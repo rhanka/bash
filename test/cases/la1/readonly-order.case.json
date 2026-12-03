@@ -1,0 +1,27 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true,
+    "rejectSteps": [
+      1
+    ]
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/readonly-order",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "printf x > /scratch/note; mcp_read '{\"key\":\"topic\"}' > /input/new"
+    },
+    {
+      "rawScript": true,
+      "script": "cat /scratch/note"
+    }
+  ],
+  "title": "readonly-order"
+}

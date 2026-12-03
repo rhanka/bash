@@ -1,0 +1,32 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/grep-file",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "grep -n '^MATCH' 'source note'"
+    },
+    {
+      "rawScript": true,
+      "script": "grep -n MATCH absent"
+    },
+    {
+      "rawScript": true,
+      "script": "grep -n MATCH /input"
+    },
+    {
+      "rawScript": true,
+      "script": "grep -n '[' 'source note'"
+    }
+  ],
+  "title": "grep-file"
+}

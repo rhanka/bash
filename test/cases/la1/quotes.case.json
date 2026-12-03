@@ -1,0 +1,28 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/quotes",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "printf '<%s>\\n' '$PWD' \"$PWD\" \"${PWD}\" a\\ b '' pre\" mid\"end"
+    },
+    {
+      "rawScript": true,
+      "script": "printf '%s%%\\n' café"
+    },
+    {
+      "rawScript": true,
+      "script": "printf"
+    }
+  ],
+  "title": "quotes"
+}

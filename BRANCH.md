@@ -4,13 +4,15 @@
 Specify LA1, the first end-to-end shell slice for the agent loop and code mode (lot 2 of the simple-loop framing), and record the owner decisions of 2026-12-03 in Track.
 
 ## Scope / Guardrails
-- Scope limited to the LA1 lot spec and Track events.
+- Scope covers the LA1 lot spec, its Room 1 parity fixtures and the existing Track decisions.
 - Branch work in worktree `tmp/lot-specs-la1`.
 - No AI/agent attribution (hook + CI). Zero Python. All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `spec/lots/LA1.md`
+  - `test/cases/la1/*.case.json`
+  - `test/snapshots/la1/*.snap.json`
   - `.track/**`
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:

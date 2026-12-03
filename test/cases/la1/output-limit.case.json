@@ -1,0 +1,21 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true,
+    "maxOutput": 8
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/output-limit",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "printf 'hello'; printf 'world'"
+    }
+  ],
+  "title": "output-limit"
+}
