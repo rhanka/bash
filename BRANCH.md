@@ -25,7 +25,7 @@ Specify lot L7a (VFS completion, link Model B validated by the owner on 2026-12-
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
 
 ## Feedback Loop
-- none
+- BR06-EX1 permits `test/snapshots/l7a/cases.jsonl` to carry the exact Room-1 cases alongside the specs. It adds test data only. Revert the file with the corresponding spec change to roll back.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 1 — Specs**: L7a (Model B update; similarity 2.6%, public API signatures) and L12 (review findings fixed).
