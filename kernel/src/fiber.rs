@@ -20,6 +20,7 @@ pub(crate) mod io;
 pub(crate) mod sites;
 mod syntax;
 mod vm;
+use array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs};
 pub(crate) use expand::BYTE_CHUNK;
 use syntax::{utf16_len, Ast};
 use vm::{ResolveOutcome, Vm};
@@ -284,6 +285,12 @@ pub struct Fiber {
     failed: Option<Fail>,
     pub(crate) env: Env,
     overlay: Env,
+    pub(crate) opts: ShellOpts,
+    pub(crate) shopt: ShoptOpts,
+    pub(crate) arrays: ArrayStore,
+    pub(crate) current_line: u32,
+    pub(crate) bash_pid: u32,
+    pub(crate) next_virtual_pid: u32,
     pub(crate) cwd: KBytes,
     pub(crate) last_exit: i32,
     last_arg: Option<KRc<KBytes>>,
@@ -435,6 +442,12 @@ impl Fiber {
             last_arg: None,
             coverage: KVec::new_in(&live),
             trace: KVec::new_in(&live),
+            opts: ShellOpts::default(),
+            shopt: ShoptOpts::default(),
+            arrays: ArrayStore::new_in(&live),
+            current_line: 1,
+            bash_pid: shell.process_info.pid,
+            next_virtual_pid: shell.process_info.pid.saturating_add(1),
             shell,
             live,
             scratch,
