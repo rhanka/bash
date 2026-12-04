@@ -902,122 +902,238 @@ fn parse_radix_digits_f64(digits: &[u8], radix_bits: u32) -> f64 {
 /// Parses a `printf` integer argument (`%d`, `%i`, `%o`, `%u`, `%x`, `%X`), reproducing
 /// character constants, whitespace rules, and partial-parse error recovery.
 pub fn parse_printf_int(raw: &[u8]) -> PrintfInt {
-    let (trimmed, has_trailing_ws) = trim_js_ws(raw);
-    if trimmed.is_empty() {
-        return PrintfInt { value: 0.0, invalid: false };
-    }
-
-    // Character constants: 'c, "c, \'c, \"c
-    if trimmed[0] == b'\'' || trimmed[0] == b'"' {
-        if trimmed.len() >= 2 {
-            let (cp, _) = next_utf8_recovery(&trimmed[1..]);
-            return PrintfInt { value: first_utf16_unit(cp) as f64, invalid: false };
-        }
-    } else if trimmed.len() >= 3 && trimmed[0] == b'\\' && (trimmed[1] == b'\'' || trimmed[1] == b'"') {
-        let (cp, _) = next_utf8_recovery(&trimmed[2..]);
-        return PrintfInt { value: first_utf16_unit(cp) as f64, invalid: false };
-    }
-
-    // Strip a single leading '+'
-    let s = if trimmed[0] == b'+' { &trimmed[1..] } else { trimmed };
-    if s.is_empty() {
-        return PrintfInt { value: 0.0, invalid: true };
-    }
-
-    // Hexadecimal 0x / 0X
-    if s.len() >= 2 && s[0] == b'0' && (s[1] == b'x' || s[1] == b'X') {
-        let hex_end = 2 + s[2..].iter().take_while(|b| b.is_ascii_hexdigit()).count();
-        if hex_end > 2 {
-            let val = parse_radix_digits_f64(&s[2..hex_end], 4);
-            return PrintfInt { value: if val == 0.0 { 0.0 } else { val }, invalid: has_trailing_ws };
+    let mut scan = PrintfIntScan::default();
+    loop {
+        if let Some(number) = scan.step(raw) {
+            return number;
         }
     }
-
-    // Octal ^0[0-7]+$
-    if s.len() > 1 && s[0] == b'0' && s[1..].iter().all(|b| matches!(b, b'0'..=b'7')) {
-        let val = parse_radix_digits_f64(&s[1..], 3);
-        return PrintfInt { value: if val == 0.0 { 0.0 } else { val }, invalid: has_trailing_ws };
-    }
-
-    // Arbitrary-base prefix ^\d+#
-    let digit_run = s.iter().take_while(|b| b.is_ascii_digit()).count();
-    if digit_run > 0 && s.get(digit_run) == Some(&b'#') {
-        let val = parse_dec_ascii_f64(&s[..digit_run]);
-        return PrintfInt { value: val, invalid: true };
-    }
-
-    // Exact decimal ^-?[0-9]+$
-    let neg = s[0] == b'-';
-    let dec_start = usize::from(neg);
-    if dec_start < s.len() && s[dec_start..].iter().all(|b| b.is_ascii_digit()) {
-        let val = parse_dec_ascii_f64(s);
-        return PrintfInt { value: val, invalid: has_trailing_ws };
-    }
-
-    // Partial decimal fallback ^[+-]?[0-9]+
-    let sign_len = usize::from(s[0] == b'+' || s[0] == b'-');
-    let digits_len = s[sign_len..].iter().take_while(|b| b.is_ascii_digit()).count();
-    let val = if digits_len > 0 {
-        parse_dec_ascii_f64(&s[..sign_len + digits_len])
-    } else {
-        0.0
-    };
-    PrintfInt { value: val, invalid: true }
 }
 
-/// Scans the longest JS float prefix (optional sign, digits/dot, optional exponent) starting at `s[0]`.
-fn scan_decimal_float_prefix(s: &[u8]) -> Option<usize> {
-    let mut i = 0usize;
-    if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
-        i += 1;
-    }
-    let int_digits = s[i..].iter().take_while(|b| b.is_ascii_digit()).count();
-    i += int_digits;
-    let mut frac_digits = 0usize;
-    if i < s.len() && s[i] == b'.' {
-        i += 1;
-        frac_digits = s[i..].iter().take_while(|b| b.is_ascii_digit()).count();
-        i += frac_digits;
-    }
-    if int_digits == 0 && frac_digits == 0 {
-        return None;
-    }
-    if i < s.len() && (s[i] == b'e' || s[i] == b'E') {
-        let mut j = i + 1;
-        if j < s.len() && (s[j] == b'+' || s[j] == b'-') {
-            j += 1;
-        }
-        let exp_digits = s[j..].iter().take_while(|b| b.is_ascii_digit()).count();
-        if exp_digits > 0 {
-            i = j + exp_digits;
-        }
-    }
-    Some(i)
+#[derive(Default)]
+pub(crate) struct PrintfIntScan {
+    offset: usize,
+    start: usize,
+    end: usize,
+    digits: IntDigits,
 }
 
-/// JavaScript `Number.parseFloat` prefix parser.
+impl PrintfIntScan {
+    pub(crate) fn step(&mut self, raw: &[u8]) -> Option<PrintfInt> {
+        if self.offset < raw.len() {
+            let (cp, len) = next_utf8_recovery(&raw[self.offset..]);
+            self.offset += len;
+            if !is_js_ws_cp(cp) {
+                self.end = self.offset;
+            } else if self.end == 0 {
+                self.start = self.offset;
+            }
+            return None;
+        }
+        let end = self.start.max(self.end);
+        self.digits.step(&raw[self.start..end], end < raw.len())
+    }
+}
+
+#[derive(Default)]
+struct IntDigits {
+    cursor: usize,
+    significant: Option<usize>,
+    radix_value: f64,
+    octal: bool,
+}
+
+impl IntDigits {
+    fn step(&mut self, trimmed: &[u8], has_trailing_ws: bool) -> Option<PrintfInt> {
+        if trimmed.is_empty() {
+            return Some(PrintfInt { value: 0.0, invalid: false });
+        }
+
+        // Character constants: 'c, "c, \'c, \"c
+        if trimmed[0] == b'\'' || trimmed[0] == b'"' {
+            if trimmed.len() >= 2 {
+                let (cp, _) = next_utf8_recovery(&trimmed[1..]);
+                return Some(PrintfInt { value: first_utf16_unit(cp) as f64, invalid: false });
+            }
+        } else if trimmed.len() >= 3 && trimmed[0] == b'\\' && (trimmed[1] == b'\'' || trimmed[1] == b'"') {
+            let (cp, _) = next_utf8_recovery(&trimmed[2..]);
+            return Some(PrintfInt { value: first_utf16_unit(cp) as f64, invalid: false });
+        }
+
+        // Strip a single leading '+'
+        let s = if trimmed[0] == b'+' { &trimmed[1..] } else { trimmed };
+        if s.is_empty() {
+            return Some(PrintfInt { value: 0.0, invalid: true });
+        }
+
+        // A nonempty hex prefix permits a suffix. The other radices require all digits.
+        if s.len() >= 3 && s[0] == b'0' && matches!(s[1], b'x' | b'X') && s[2].is_ascii_hexdigit() {
+            self.cursor = self.cursor.max(2);
+            if let Some(digit) = s.get(self.cursor).and_then(|&byte| hex_val(byte)) {
+                self.radix_value = self.radix_value * 16.0 + digit as f64;
+                self.cursor += 1;
+                return None;
+            }
+            return Some(PrintfInt { value: self.radix_value, invalid: has_trailing_ws });
+        }
+
+        let sign = usize::from(matches!(s[0], b'+' | b'-'));
+        if self.cursor == 0 {
+            self.cursor = sign;
+            self.octal = s.len() > 1 && s[0] == b'0';
+        }
+        if let Some(&digit) = s.get(self.cursor).filter(|b| b.is_ascii_digit()) {
+            if self.octal {
+                self.octal = digit <= b'7';
+                self.radix_value = self.radix_value * 8.0 + (digit - b'0') as f64;
+            }
+            if digit != b'0' && self.significant.is_none() {
+                self.significant = Some(self.cursor);
+            }
+            self.cursor += 1;
+            return None;
+        }
+
+        let invalid = has_trailing_ws || self.cursor != s.len() || self.cursor == sign || s[0] == b'+';
+        let value = if self.octal && self.cursor == s.len() {
+            self.radix_value
+        } else if let Some(start) = self.significant {
+            let magnitude = if self.cursor - start > 309 {
+                f64::INFINITY
+            } else {
+                parse_dec_ascii_f64(&s[start..self.cursor])
+            };
+            if s[0] == b'-' { -magnitude } else { magnitude }
+        } else {
+            0.0
+        };
+        Some(PrintfInt { value, invalid })
+    }
+}
+
+/// JavaScript Number.parseFloat prefix parser.
 pub fn parse_f64_prefix(raw: &[u8]) -> Option<f64> {
-    let mut start = 0usize;
-    while start < raw.len() {
-        let (cp, len) = next_utf8_recovery(&raw[start..]);
-        if !is_js_ws_cp(cp) {
-            break;
+    let mut scan = PrintfFloatScan::default();
+    loop {
+        if let Some(number) = scan.step(raw) {
+            return number;
         }
-        start += len;
     }
-    let s = &raw[start..];
-    if s.is_empty() {
-        return None;
+}
+
+#[derive(Default)]
+pub(crate) struct PrintfFloatScan {
+    offset: usize,
+    started: bool,
+    negative: bool,
+    saw_digit: bool,
+    dot: bool,
+    first: Option<usize>,
+    kept: usize,
+    power: i64,
+    sticky: bool,
+    exponent: Option<i64>,
+    exponent_negative: bool,
+}
+
+// Binary64 rounding midpoints have up to 768 significant decimal digits
+// (a <= 54-bit integer times 5^1075 in the longest case). Keep extra digits
+// and a sticky bit to distinguish an exact midpoint from values above it.
+const FLOAT_DIGITS: usize = 769;
+
+impl PrintfFloatScan {
+    pub(crate) fn step(&mut self, raw: &[u8]) -> Option<Option<f64>> {
+        if !self.started {
+            let bytes = &raw[self.offset..];
+            if !bytes.is_empty() {
+                let (cp, len) = next_utf8_recovery(bytes);
+                if is_js_ws_cp(cp) {
+                    self.offset += len;
+                    return None;
+                }
+            }
+            self.started = true;
+            if matches!(bytes.first(), Some(b'+' | b'-')) {
+                self.negative = bytes[0] == b'-';
+                self.offset += 1;
+            }
+            if raw[self.offset..].starts_with(b"Infinity") {
+                return Some(Some(if self.negative { f64::NEG_INFINITY } else { f64::INFINITY }));
+            }
+        }
+
+        let byte = raw.get(self.offset).copied();
+        if let Some(exponent) = &mut self.exponent {
+            if let Some(digit) = byte.filter(u8::is_ascii_digit) {
+                *exponent = exponent.saturating_mul(10).saturating_add((digit - b'0') as i64);
+                self.offset += 1;
+                return None;
+            }
+        } else {
+            match byte {
+                Some(digit) if digit.is_ascii_digit() => {
+                    self.saw_digit = true;
+                    if digit != b'0' {
+                        self.first.get_or_insert(self.offset);
+                    }
+                    if self.kept < FLOAT_DIGITS {
+                        self.kept += usize::from(self.first.is_some());
+                        self.power -= i64::from(self.dot);
+                    } else {
+                        self.sticky |= digit != b'0';
+                        self.power += i64::from(!self.dot);
+                    }
+                    self.offset += 1;
+                    return None;
+                }
+                Some(b'.') if !self.dot => {
+                    self.dot = true;
+                    self.offset += 1;
+                    return None;
+                }
+                Some(b'e' | b'E') if self.saw_digit => {
+                    let sign = raw.get(self.offset + 1);
+                    let digits = self.offset + 1 + usize::from(matches!(sign, Some(b'+' | b'-')));
+                    if raw.get(digits).is_some_and(u8::is_ascii_digit) {
+                        self.exponent_negative = sign == Some(&b'-');
+                        self.exponent = Some(0);
+                        self.offset = digits;
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(self.finish(raw))
     }
-    if s.starts_with(b"Infinity") || s.starts_with(b"+Infinity") {
-        return Some(f64::INFINITY);
+
+    fn finish(&self, raw: &[u8]) -> Option<f64> {
+        let Some(start) = self.first else {
+            return self.saw_digit.then_some(if self.negative { -0.0 } else { 0.0 });
+        };
+        let mut digits = [0u8; FLOAT_DIGITS + 24];
+        let mut n = 0;
+        for &b in raw[start..].iter().take(self.kept + 1) {
+            if b != b'.' {
+                digits[n] = b;
+                n += 1;
+                if n == self.kept { break }
+            }
+        }
+        if self.sticky {
+            digits[n] = b'1';
+            n += 1;
+        }
+        let exp = self.exponent.unwrap_or(0);
+        let exp = if self.exponent_negative { -exp } else { exp };
+        let power = self.power.saturating_add(exp).saturating_sub(i64::from(self.sticky));
+        let mut suffix = StackBuf::new();
+        write!(suffix, "e{power}").ok()?;
+        let suffix = suffix.as_slice();
+        digits[n..n + suffix.len()].copy_from_slice(suffix);
+        let value: f64 = core::str::from_utf8(&digits[..n + suffix.len()]).ok()?.parse().ok()?;
+        Some(if self.negative { -value } else { value })
     }
-    if s.starts_with(b"-Infinity") {
-        return Some(f64::NEG_INFINITY);
-    }
-    let len = scan_decimal_float_prefix(s)?;
-    let slice = core::str::from_utf8(&s[..len]).ok()?;
-    slice.parse::<f64>().ok()
 }
 
 /// JavaScript `Number(s)` full-string parser.
@@ -1043,12 +1159,12 @@ pub fn parse_f64_strict(raw: &[u8]) -> Option<f64> {
             return Some(parse_radix_digits_f64(&s[2..], 3));
         }
     }
-    let len = scan_decimal_float_prefix(s)?;
-    if len != s.len() {
-        return None;
+    let mut scan = PrintfFloatScan::default();
+    loop {
+        if let Some(number) = scan.step(s) {
+            return if scan.offset == s.len() { number } else { None };
+        }
     }
-    let slice = core::str::from_utf8(s).ok()?;
-    slice.parse::<f64>().ok()
 }
 
 #[cfg(test)]
@@ -1377,5 +1493,26 @@ mod tests {
         assert_eq!(parse_f64_prefix(b"12e+"), Some(12.0));
         assert_eq!(parse_f64_prefix(b"12e-x"), Some(12.0));
         assert_eq!(parse_f64_prefix(b"+.25e2"), Some(25.0));
+    }
+
+    #[test]
+    fn printf_float_rounds_long_mantissas_and_exponents() {
+        let midpoint = "1.00000000000000011102230246251565404236316680908203125";
+        let zeros = "0".repeat(2_048);
+        let at_midpoint = std::format!("{midpoint}{zeros}");
+        let above_midpoint = std::format!("{at_midpoint}1");
+        assert_eq!(parse_f64_prefix(at_midpoint.as_bytes()), Some(1.0));
+        assert_eq!(parse_f64_prefix(above_midpoint.as_bytes()), Some(1.0 + f64::EPSILON));
+        for raw in [
+            std::format!("125{zeros}e-2050"),
+            std::format!("-0.{zeros}125e2050"),
+            std::format!("1.{zeros}11e-{zeros}324"),
+            std::format!("1e9{zeros}"),
+            std::format!("-1e-9{zeros}"),
+        ] {
+            let expected = raw.parse::<f64>().unwrap().to_bits();
+            assert_eq!(parse_f64_prefix(raw.as_bytes()).unwrap().to_bits(), expected);
+            assert_eq!(parse_f64_strict(raw.as_bytes()).unwrap().to_bits(), expected);
+        }
     }
 }

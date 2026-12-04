@@ -8,7 +8,9 @@ mod strftime;
 use crate::mem::MemError;
 
 pub use escape::{process_b_escapes, process_format_escapes, shell_quote_printf, BEscapeOut};
+pub(crate) use escape::{resume_format_escapes, FormatEscapeState};
 pub use printf::{format_awk_printf, format_printf, AwkArg, PrintfOpts, PrintfOutput};
+pub(crate) use printf::{resume_printf, PrintfState};
 pub use strftime::{civil_from_timestamp, format_strftime, parse_tz_spec, CivilDateTime, TzSpec};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -45,6 +47,18 @@ mod tests {
 
     fn budget() -> Budget {
         Budget::root(LimitId(30), u64::MAX).unwrap()
+    }
+
+    #[test]
+    fn awk_printf_checks_small_output_before_allocating_for_large_operands() {
+        let b = Budget::root(LimitId(30), 128).unwrap();
+        let raw = [b'x'; 8_192];
+        let args = [AwkArg::Str(&raw)];
+        let mut work = |_: u64| Ok(());
+        let value = format_awk_printf(b"%.1s", &args, 1, &b, &mut work).unwrap();
+        assert_eq!(value.as_slice(), b"x");
+        assert_eq!(format_awk_printf(b"%s", &args, 1, &b, &mut work).unwrap_err(),
+            FormatLimitKind::FormattedValueSize { limit_bytes: 1 });
     }
 
     fn opts(max_output_bytes: usize) -> PrintfOpts<'static> {

@@ -372,11 +372,36 @@ pub fn format_strftime(
     b: &Budget,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<KVec<u8>, FormatLimitKind> {
-    let tz_spec = parse_tz_spec(tz);
-    let dt = civil_from_timestamp(epoch_sec, tz_spec.offset_east_sec);
-    let mut out = KVec::new_in(b);
-    let mut ops = 0usize;
-    let mut i = 0usize;
+    let mut state = StrftimeState::new(epoch_sec, parse_tz_spec(tz), b);
+    Ok(resume_strftime(format, max_operations, max_output_bytes, b, work, &mut state, || true)?.unwrap())
+}
+
+pub(super) struct StrftimeState {
+    epoch_sec: i64,
+    tz_spec: TzSpec,
+    out: KVec<u8>,
+    ops: usize,
+    i: usize,
+}
+
+impl StrftimeState {
+    pub(super) fn new(epoch_sec: i64, tz_spec: TzSpec, b: &Budget) -> Self {
+        Self { epoch_sec, tz_spec, out: KVec::new_in(b), ops: 0, i: 0 }
+    }
+}
+
+pub(super) fn resume_strftime(
+    format: &[u8],
+    max_operations: usize,
+    max_output_bytes: usize,
+    b: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    state: &mut StrftimeState,
+    ready: impl Fn() -> bool,
+) -> Result<Option<KVec<u8>>, FormatLimitKind> {
+    let StrftimeState { epoch_sec, tz_spec, out, ops, i: saved_i } = state;
+    let dt = civil_from_timestamp(*epoch_sec, tz_spec.offset_east_sec);
+    let mut i = *saved_i;
 
     let jan1_wday = ((dt.weekday as i32) + 7 - (((dt.yday as i32) - 1) % 7)).rem_euclid(7);
     let first_sun = (7 - jan1_wday) % 7;
@@ -384,21 +409,25 @@ pub fn format_strftime(
     let first_mon = (7 - jan1_mon) % 7;
 
     while i < format.len() {
-        ops += 1;
-        if ops > max_operations {
+        if *ops % 64 == 0 && !ready() {
+            *saved_i = i;
+            return Ok(None);
+        }
+        *ops += 1;
+        if *ops > max_operations {
             return Err(FormatLimitKind::StrftimeIterations { max_ops: max_operations });
         }
-        if ops % 64 == 0 && work(1).is_err() {
+        if *ops % 64 == 0 && work(1).is_err() {
             return Err(FormatLimitKind::StrftimeIterations { max_ops: max_operations });
         }
 
         if format[i] != b'%' {
-            push_checked(&mut out, &format[i..i + 1], max_output_bytes)?;
+            push_checked(out, &format[i..i + 1], max_output_bytes)?;
             i += 1;
             continue;
         }
         if i + 1 >= format.len() {
-            push_checked(&mut out, b"%", max_output_bytes)?;
+            push_checked(out, b"%", max_output_bytes)?;
             i += 1;
             continue;
         }
@@ -583,13 +612,13 @@ pub fn format_strftime(
         }
 
         if handled {
-            push_checked(&mut out, buf.as_bytes(), max_output_bytes)?;
+            push_checked(out, buf.as_bytes(), max_output_bytes)?;
             i += 2;
         } else {
-            push_checked(&mut out, b"%", max_output_bytes)?;
+            push_checked(out, b"%", max_output_bytes)?;
             i += 1;
         }
     }
 
-    Ok(out)
+    Ok(Some(core::mem::replace(out, KVec::new_in(b))))
 }
