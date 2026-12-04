@@ -1,7 +1,7 @@
-# Feat: LA1-D agent slice agent exec and bounded cancellation
+# Feat: LA1-F agent slice Bash.forAgent and pilot preflight
 
 ## Objective
-- Deliver LA1 increments 10 and 11 through the internal agent path and the production driver.
+- Deliver LA1 increment 15 through public pilot execution and replay all 15 Room 1 oracle cases.
 
 ## Scope / Guardrails
 - Use the LA1 spec and the recorded Room 1 fixtures.
@@ -12,11 +12,15 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `host/core/agent.js`
-  - `host/core/driver.js`
+  - `host/core/analysis.js`
   - `host/core/facade.js`
-  - `host/core/serve-custom.js`
-  - `test/la1-host.test.mjs`
   - `types/core.d.ts`
+  - `test/la1-analysis.test.mjs`
+  - `test/la1-host.test.mjs`
+  - `test/la1-workspace.test.mjs`
+  - `test/parity/la1.test.mjs`
+  - `test/fixtures/consumer/main.ts`
+  - `harness/parity/la1-adapter.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -31,11 +35,9 @@
   - Declare a `BRxx-EXn` in the Feedback Loop with rationale, impact, and rollback.
 
 ## Feedback Loop
-- **BR10-EX1** — Allow `host/core/bytes.js` to count delivered UTF-8 in the decoder and size input in bounded ranges. This reuses the codec for BOM handling, invalid-byte fallback and surrogate pairs. Roll back with the agent metrics and input bounds patches.
+- **BR15-EX1** — Allow `host/core/driver.js` to run pilot admission before fiber creation and carry the per-exec authorization to custom dispatch. Roll back with the public pilot factory.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 10 — Route private agent execution through the production driver**
-  - [ ] Verify delivered bytes, terminal reason, duration and early limits.
-- [ ] **Lot 11 — Clamp each deadline and cancel an entered read**
-  - [ ] Verify both clamp directions, setup, abort, cleanup and overlapping calls.
-  - [ ] Run `make check`.
+- [ ] **Lot 15 — Publish the sealed pilot and require whole-script admission**
+  - [x] Verify §7 witnesses through the public API.
+  - [x] Replay all §8 oracle cases and run `make check`.
