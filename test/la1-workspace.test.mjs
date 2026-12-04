@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Bash, defineCommand, InMemoryFs } from "../host/index.js";
+import { forAgent } from "../host/agent.js";
 import { Instance } from "../host/core/instance.js";
 
 test("the public pilot mounts only RAM and retains guarded scratch across execs", async (t) => {
@@ -29,7 +30,7 @@ test("the public pilot mounts only RAM and retains guarded scratch across execs"
   process.env[key] = "host only";
   t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
   const file = "quiet\nMATCH café\nseparator\nMATCH final";
-  const bash = Bash.forAgent({ files: { "/input/source note": file }, read: async () => { calls++; return null; } });
+  const bash = forAgent({ files: { "/input/source note": file }, read: async () => { calls++; return null; } });
   assert.equal((await bash.exec("ls")).stdout, "source note\n");
   assert.equal((await bash.exec("cat 'source note'")).stdout, file);
   const cited = (await bash.exec("grep -n MATCH 'source note'")).stdout.trimEnd().split("\n").at(-1);
@@ -60,7 +61,7 @@ test("the public pilot mounts only RAM and retains guarded scratch across execs"
   assert.equal(commands.length, before);
   assert.deepEqual((await bash.fs.readdir("/scratch")).sort(), ["file", "note"]);
   assert.equal((await bash.exec("cat /scratch/file")).stdout, "first");
-  assert.deepEqual(await Bash.forAgent({ files: {}, read: async () => null }).fs.readdir("/scratch"), []);
+  assert.deepEqual(await forAgent({ files: {}, read: async () => null }).fs.readdir("/scratch"), []);
   assert.deepEqual([calls, network.mock.callCount()], [0, 0]);
 });
 

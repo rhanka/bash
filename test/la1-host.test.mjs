@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Bash } from "../host/index.js";
+import { forAgent } from "../host/agent.js";
 
 test("the factory fixes pilot options and seals custom registration", async () => {
   const options = { files: {}, read: async () => null };
   const invalid = { name: "TypeError", message: "invalid agent option" };
   for (const override of [{ cwd: "/" }, { env: {} }, { sleep() {} }, { [Symbol()]: true }]) {
-    assert.throws(() => Bash.forAgent({ ...options, ...override }), invalid);
+    assert.throws(() => forAgent({ ...options, ...override }), invalid);
   }
-  const bash = Bash.forAgent(options);
+  const bash = forAgent(options);
   assert.throws(() => bash.registerCommand({ name: "mcp_read", execute() {} }), invalid);
   for (const override of [{ env: {} }, { cwd: "/" }, { rawScript: false }, { stdinKind: "bytes" },
     { args: [] }, { stdin: new Uint8Array() }, { bypass: "mcp_read" }, { signal: {} },
@@ -21,7 +22,7 @@ test("the factory fixes pilot options and seals custom registration", async () =
 
 test("pilot admission refuses utility switches outside the slice and preserves printf data", async () => {
   let calls = 0;
-  const bash = Bash.forAgent({ files: {}, read: async () => { calls++; return "read"; } });
+  const bash = forAgent({ files: {}, read: async () => { calls++; return "read"; } });
   const read = `mcp_read '{"key":"topic"}'`;
   for (const script of ["pwd x", "ls -a", "cat -- x", "grep -n -v x", "printf -v value '%s' x", "printf '%d' 1"]) {
     const result = await bash.exec(`${read}; ${script}`);
@@ -34,7 +35,7 @@ test("pilot admission refuses utility switches outside the slice and preserves p
 
 test("the public pilot sends only a decoded key and a bounded revocable port", async () => {
   const calls = [];
-  const bash = Bash.forAgent({ files: {}, read: async (args, options) => {
+  const bash = forAgent({ files: {}, read: async (args, options) => {
     calls.push([args, options]);
     if (args.key === "missing") return null;
     if (args.key === "failed") throw new Error("private");
@@ -75,7 +76,7 @@ test("the public pilot sends only a decoded key and a bounded revocable port", a
 
 async function agentShell(options = {}, loader) {
   const Shell = loader ? (await import("../host/core/facade.js")).createFacade(loader).Bash : Bash;
-  const bash = Shell.forAgent({ files: {}, read: async () => null, ...options });
+  const bash = (loader ? Shell.forAgent : forAgent)({ files: {}, read: async () => null, ...options });
   return { bash, exec: bash.exec.bind(bash) };
 }
 

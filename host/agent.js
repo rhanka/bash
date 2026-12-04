@@ -3,4 +3,4 @@
 import { Bash } from "./index.js";
 
 export const forAgent = (options) => Bash.forAgent(options);
-export const analyze = (bash, script) => Bash.prototype.analyze.call(bash, script);
+export const analyze = (bash, script) => bash.analyze(script);

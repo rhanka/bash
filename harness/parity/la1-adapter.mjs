@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import manifest from "../../package.json" with { type: "json" };
-import { Bash } from "../../host/index.js";
+import { forAgent } from "../../host/agent.js";
 
 export default {
   name: manifest.name,
@@ -13,7 +13,7 @@ export default {
     let aborts = 0;
     let controller;
     let index = 0;
-    const bash = Bash.forAgent({
+    const bash = forAgent({
       files,
       executionLimitProfile: profile,
       executionLimits: maxOutput === undefined ? undefined : { maxOutputSize: maxOutput },
