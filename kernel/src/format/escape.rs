@@ -166,6 +166,10 @@ pub(crate) fn resume_format_escapes(
             return Ok(None);
         }
         fuel_steps += 1;
+        steps += 1;
+        if steps % 64 == 0 && work(1).is_err() {
+            return Err(esc_limit(max_bytes));
+        }
 
         // Check the recovered input length before applying escapes. Escape syntax
         // is ASCII, so the second pass can recover scalars directly from the raw input.
@@ -176,9 +180,6 @@ pub(crate) fn resume_format_escapes(
                 return Err(esc_limit(max_bytes));
             }
             checked += len;
-            if checked == s.len() {
-                out.try_reserve_exact(decoded_len)?;
-            }
             continue;
         }
 
@@ -215,11 +216,6 @@ pub(crate) fn resume_format_escapes(
                 hex_run = None;
             }
             continue;
-        }
-
-        steps += 1;
-        if steps % 64 == 0 && work(1).is_err() {
-            return Err(FormatLimitKind::EscapedStringSize { limit_bytes: max_bytes });
         }
 
         if s[i] != b'\\' {

@@ -12,12 +12,9 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 }];
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
-    let Some((_, values)) = args.split_first() else {
+    if args.is_empty() {
         ctx.stderr(b"printf: usage: printf format [arguments]\n")?;
         return Ok(CmdPoll::Done(2));
-    };
-    for value in values {
-        ctx.charge_work((value.len() as u64).div_ceil(64).max(1))?;
     }
     let mut frame = Printf { args, escape_state: None, state: None };
     let poll = frame.resume(ctx, None)?;

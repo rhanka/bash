@@ -92,6 +92,10 @@ fn to_uint32_f64(val: f64) -> f64 {
     u as f64
 }
 
+fn charge_bytes(work: &mut dyn FnMut(u64) -> Result<(), ()>, len: usize, cap: usize) -> Result<(), FormatLimitKind> {
+    work((len as u64).div_ceil(64).max(1)).map_err(|_| FormatLimitKind::OutputSize { limit_bytes: cap })
+}
+
 struct PrintfField {
     leading: usize,
     prefix: &'static [u8],
@@ -358,6 +362,10 @@ pub(crate) fn resume_printf(
                 return Ok(None);
             }
             fuel_steps += 1;
+            steps += 1;
+            if steps % 64 == 0 && work(1).is_err() {
+                return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
+            }
 
             if let Some((decoder, width, left_align)) = &mut escape {
                 let rem = opts.max_output_bytes.saturating_sub(out.len());
@@ -417,11 +425,6 @@ pub(crate) fn resume_printf(
                 continue;
             }
 
-            steps += 1;
-            if steps % 64 == 0 && work(1).is_err() {
-                return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
-            }
-
             if fmt[i] != b'%' {
                 let rem = opts.max_output_bytes.saturating_sub(out.len());
                 if rem == 0 {
@@ -470,8 +473,10 @@ pub(crate) fn resume_printf(
                 } else if arg == b"-2" {
                     opts.start_sec
                 } else {
+                    charge_bytes(work, arg.len(), rem)?;
                     parse_leading_i64(arg)
                 };
+                charge_bytes(work, opts.tz.map_or(0, <[u8]>::len), rem)?;
                 let formatted = format_strftime(tfmt, ts, opts.tz, rem, rem, b, work)?;
                 field = Some(PrintfField::text(formatted, width, precision, left_align, rem));
                 i = next_i;
@@ -504,6 +509,7 @@ pub(crate) fn resume_printf(
                 let w_arg = arg(arg_pos);
                 arg_pos += 1;
                 args_consumed += 1;
+                charge_bytes(work, w_arg.len(), rem)?;
                 let w = parse_leading_int_f64(w_arg);
                 let abs_w = w.abs();
                 if abs_w > (rem as f64) || abs_w > MAX_SAFE_INT_F64 {
@@ -534,6 +540,7 @@ pub(crate) fn resume_printf(
                     let p_arg = arg(arg_pos);
                     arg_pos += 1;
                     args_consumed += 1;
+                    charge_bytes(work, p_arg.len(), rem)?;
                     let p = parse_leading_int_f64(p_arg);
                     if p >= 0.0 {
                         if p > (rem as f64) || p > MAX_SAFE_INT_F64 {
@@ -596,6 +603,9 @@ pub(crate) fn resume_printf(
 
             let zero_eff = flag_zero && !flag_minus && precision.is_none();
 
+            if !matches!(spec, b'c' | b's' | b'q' | b'b') {
+                charge_bytes(work, arg.len(), rem)?;
+            }
             match spec {
                 b'd' | b'i' => {
                     let parsed = parse_printf_int(arg);
