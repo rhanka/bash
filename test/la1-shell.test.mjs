@@ -115,6 +115,21 @@ test("printf yields and charges work for numeric zero padding", async () => {
   }
 });
 
+test("printf resumes operand escape and quoting scans under one-unit fuel", async () => {
+  const script = 'printf "$FMT" "$VALUE" end';
+  const hex = "\\xf0\\x9f\\x98\\x80".repeat(1_024);
+  for (const [FMT, VALUE, expected] of [
+    ["%b|%s", hex + "\\xc3\\x28\\cignored", "😀".repeat(1_024) + "Ã("],
+    ["%q|%s", "a".repeat(16_384) + "\t", "$'" + "a".repeat(16_384) + "\\t'|end"],
+  ]) {
+    const control = oneUnitFuel();
+    await expectExec(control.bash, script, [VALUE[0], "", 0], { env: { FMT: "%c%.0s", VALUE } });
+    const probe = oneUnitFuel();
+    await expectExec(probe.bash, script, [expected, "", 0], { env: { FMT, VALUE } });
+    assert.ok(probe.yields > control.yields, FMT);
+  }
+});
+
 const cat = oracle("cases", "cat", "case");
 const catResults = oracle("snapshots", "cat", "snap").steps;
 for (const [i, { script }] of cat.steps.entries()) {

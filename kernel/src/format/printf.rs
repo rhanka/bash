@@ -1,7 +1,7 @@
 //! Complete bash `printf` engine and `awk` `sprintf`/`printf`/`OFMT` formatter.
 
 use super::escape::{
-    decode_utf8_recovery, process_format_escapes, resume_b_escapes, shell_quote_printf, BEscapeState,
+    decode_utf8_recovery, process_format_escapes, resume_b_escapes, resume_quote, BEscapeState, QuoteState,
     truncate_utf16, utf16_units_len,
 };
 use super::strftime::format_strftime;
@@ -301,7 +301,12 @@ pub(crate) struct PrintfState {
     output: PrintfOutput,
     string: Option<PrintfString>,
     field: Option<PrintfField>,
-    escape: Option<(BEscapeState, usize, bool)>,
+    escape: Option<(ArgumentEscape, usize, bool)>,
+}
+
+enum ArgumentEscape {
+    Backslash(BEscapeState),
+    Quote(QuoteState),
 }
 
 struct PrintfString {
@@ -345,7 +350,7 @@ pub(crate) fn resume_printf(
     let mut fuel_steps = 0usize;
     'format: loop {
         while (i < fmt.len() && !stopped) || string.is_some() || field.is_some() || escape.is_some() {
-            if fuel_steps % 64 == 0 && !ready() {
+            if escape.is_none() && fuel_steps % 64 == 0 && !ready() {
                 *state = Some(PrintfState {
                     i, arg_pos, args_consumed, steps, string, field, escape,
                     output: PrintfOutput { bytes: out, had_error, stderr, stopped },
@@ -356,15 +361,24 @@ pub(crate) fn resume_printf(
 
             if let Some((decoder, width, left_align)) = &mut escape {
                 let rem = opts.max_output_bytes.saturating_sub(out.len());
-                let Some(decoded) = resume_b_escapes(arg(arg_pos - 1), rem, b, work, decoder, &ready)? else {
+                let raw = arg(arg_pos - 1);
+                let decoded = match decoder {
+                    ArgumentEscape::Backslash(state) => {
+                        resume_b_escapes(raw, rem, b, work, state, &ready)?.map(|value| {
+                            stopped = value.stopped;
+                            value.bytes
+                        })
+                    }
+                    ArgumentEscape::Quote(state) => resume_quote(raw, rem, b, work, state, &ready)?,
+                };
+                let Some(bytes) = decoded else {
                     *state = Some(PrintfState {
                         i, arg_pos, args_consumed, steps, string, field, escape,
                         output: PrintfOutput { bytes: out, had_error, stderr, stopped },
                     });
                     return Ok(None);
                 };
-                field = Some(PrintfField::text(decoded.bytes, *width, None, *left_align, rem));
-                stopped = decoded.stopped;
+                field = Some(PrintfField::text(bytes, *width, None, *left_align, rem));
                 escape = None;
                 continue;
             }
@@ -778,11 +792,10 @@ pub(crate) fn resume_printf(
                     });
                 }
                 b'q' => {
-                    let quoted = shell_quote_printf(arg, rem, b, work)?;
-                    field = Some(PrintfField::text(quoted, width, None, flag_minus, rem));
+                    escape = Some((ArgumentEscape::Quote(QuoteState::new(b)), width, flag_minus));
                 }
                 b'b' => {
-                    escape = Some((BEscapeState::new(b), width, flag_minus));
+                    escape = Some((ArgumentEscape::Backslash(BEscapeState::new(b)), width, flag_minus));
                 }
                 _ => unreachable!(),
             }
