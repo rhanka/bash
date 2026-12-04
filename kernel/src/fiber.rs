@@ -185,6 +185,7 @@ impl From<MemError> for Fail {
 pub(crate) enum Pending {
     Custom,
     Kernel,
+    Redirect,
     /// A command-path stat issued by VM dispatch against a host mount.
     ResolveStat,
     #[allow(dead_code)]
@@ -927,6 +928,10 @@ impl Fiber {
             );
             return Ok(self.done_step());
         }
+        if matches!(pending, Pending::Redirect) {
+            self.vm.redirect_reply = Some(io::write_reply(outcome));
+            return Ok(self.advance());
+        }
         if matches!(pending, Pending::Kernel) {
             return Ok(match self.resume_command(Some(outcome)) {
                 Ok(Some(step)) => step,
@@ -1182,7 +1187,7 @@ impl Fiber {
                 _ => return Err(CompleteError::BadOutcome),
             },
             Pending::ResolveStat => return self.complete_resolve(o),
-            Pending::Kernel => return Err(CompleteError::BadOutcome),
+            Pending::Kernel | Pending::Redirect => return Err(CompleteError::BadOutcome),
             Pending::Test(code, aux) => return self.complete_test(code, aux, o),
         }
         Ok(None)
