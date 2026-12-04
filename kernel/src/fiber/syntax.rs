@@ -15,7 +15,7 @@ mod tests;
 pub use ast::*;
 
 pub(super) const TOKEN_CAP: usize = 100_000;
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(super) const ANALYSIS_DEPTH: u32 = 64;
 pub(super) const ANALYSIS_ARGV: usize = 64;
 pub(super) const DEPTH_CAP: u32 = 200;
@@ -221,7 +221,7 @@ impl Ast {
         parser::parse_script(source, max_heredoc_size, budget, work, DEPTH_CAP)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(super) fn parse_analysis(
         source: &[u8],
         max_heredoc_size: u64,

@@ -613,3 +613,25 @@ impl Report {
         Ok(wire.len)
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn analyze_wire(
+    source: &[u8], output: &mut [u8], work_limit: u32, live_limit: u32, heredoc_limit: u32,
+) -> i32 {
+    let Ok(budget) = Budget::root(crate::limits::id_of_index(crate::limits::I_LIVE_BYTES), live_limit.into()) else {
+        return -1;
+    };
+    let mut remaining = u64::from(work_limit.min(100_000));
+    let mut work = |units: u64| {
+        remaining = remaining.checked_sub(units).ok_or(())?;
+        Ok(())
+    };
+    match Report::analyze(source, heredoc_limit.into(), &budget, &mut work) {
+        Ok(report) => report.encode(output, &mut work).map_or(-1, |len| len as i32),
+        Err(Error::Lexer { .. } | Error::Parser { .. }) if output.len() >= 4 && work(1).is_ok() => {
+            output[..4].copy_from_slice(&[1, 0, 0, 0]);
+            4
+        }
+        Err(_) => -1,
+    }
+}
