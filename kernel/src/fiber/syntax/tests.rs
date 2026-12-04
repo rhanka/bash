@@ -1365,3 +1365,25 @@ fn analysis_marks_hidden_dispatch() {
     assert_eq!(hidden, expected);
     assert!(report.opaque && !report.pilot);
 }
+
+#[test]
+fn analysis_pilot_redirect_and_word_shapes() {
+    use crate::fiber::sites::Report;
+    for (source, pilot) in [
+        ("printf x > '../scratch//a/../note'", true),
+        ("printf x > /scratch/dir/file", false),
+        ("printf x > /scratch-sibling/dir/file", true),
+        ("printf x > 'source note'", true),
+        ("printf x 2> /scratch/a", false),
+        ("printf x >> /scratch/a", false),
+        ("printf x > /scratch/a > /scratch/b", false),
+        ("printf x > \"$target\"", false),
+        ("printf '%s' \"$VAR\"", true),
+        ("printf \"$FMT\" value", false),
+        ("! ! pwd", false),
+        ("printf $\"x\"", false),
+    ] {
+        let ast = parse_ok(source);
+        assert_eq!(Report::walk(&ast, &mut |_| Ok(())).unwrap().pilot, pilot, "{source}");
+    }
+}

@@ -570,6 +570,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             commands: Span::new(c_start, self.ctx.ast.cmd_lists.len()),
             pipe_stderr: Span::empty(),
             negated,
+            has_negation: negated,
             timed,
             time_posix,
         })
@@ -649,6 +650,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             commands: Span::new(c_start, self.ctx.ast.cmd_lists.len()),
             pipe_stderr: Span::new(p_start, self.ctx.ast.pipe_stderr.len()),
             negated,
+            has_negation: leading_bangs > 0,
             timed,
             time_posix,
         })

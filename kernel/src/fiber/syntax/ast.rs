@@ -121,7 +121,7 @@ impl Ast {
 
     pub fn push_word(&mut self, parts: Span) -> Result<WordId, MemError> {
         let id = self.words.len() as u32;
-        self.words.try_push(Word { parts })?;
+        self.words.try_push(Word { parts, localized: false })?;
         Ok(WordId(id))
     }
 
@@ -186,6 +186,7 @@ pub struct Pipeline {
     pub commands: Span,    // into `Ast::cmd_lists`
     pub pipe_stderr: Span, // into `Ast::pipe_stderr` (count == command count - 1, saturating)
     pub negated: bool,
+    pub has_negation: bool,
     pub timed: bool,
     pub time_posix: bool,
 }
@@ -287,6 +288,7 @@ pub struct Redir {
 #[derive(Clone, Copy, Debug)]
 pub struct Word {
     pub parts: Span, // into `Ast::parts`
+    pub localized: bool,
 }
 
 #[derive(Clone, Copy, Debug)]

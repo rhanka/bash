@@ -1,5 +1,5 @@
 //! Static command-site analysis over the runtime parser's arenas.
-use super::syntax::{identifier, ArithExpr, ArithId, Ast, CmdId, Command, CondExpr, CondId, Error, BraceItem, ParamOp, RedirTarget, SimpleCmd, Span, WordId, WordPart};
+use super::syntax::{identifier, ArithExpr, ArithId, Ast, CmdId, Command, CondExpr, CondId, Error, BraceItem, ParamOp, RedirOp, RedirTarget, SimpleCmd, Span, WordId, WordPart};
 use crate::mem::{KBytes, KVec};
 
 const FIELD_CAP: usize = 1024;
@@ -73,7 +73,7 @@ pub(super) fn fold(
         data: [0; FIELD_CAP],
         len: 0,
         dynamic: false,
-        pilot: true,
+        pilot: !ast.words[word.0 as usize].localized,
         opaque: false,
     };
     state.parts(ast, ast.words[word.0 as usize].parts, false, work)?;
@@ -190,7 +190,7 @@ impl Walker<'_, '_> {
             for index in stmt.pipelines.range() {
                 self.charge(1)?;
                 let pipe = ast.pipelines[index];
-                self.report.pilot &= !pipe.negated && !pipe.timed && pipe.commands.len() <= 2
+                self.report.pilot &= !pipe.has_negation && !pipe.timed && pipe.commands.len() <= 2
                     && !pipe.pipe_stderr.range().any(|i| ast.pipe_stderr[i]);
                 for index in pipe.commands.range() {
                     self.push(Edge::Command(ast.cmd_lists[index], stmt.root_source.unwrap_or_default()))?;
@@ -280,12 +280,52 @@ impl Walker<'_, '_> {
 
     fn redirs(&mut self, span: Span, source: Span) -> Result<(), Error> {
         for index in span.range() {
-            let word = match self.ast.redirs[index].target {
-                RedirTarget::Word(word) | RedirTarget::HereDoc { content: word, .. } => word,
+            self.charge(1)?;
+            let redir = self.ast.redirs[index];
+            let word = match redir.target {
+                RedirTarget::Word(word) => {
+                    let target = fold(self.ast, word, self.work)?;
+                    self.report.opaque |= target.opaque;
+                    let shallow = match target.value {
+                        Some(path) => self.shallow_target(&path)?,
+                        None => false,
+                    };
+                    self.report.pilot &= span.len() == 1 && redir.op == RedirOp::Out
+                        && redir.fd.unwrap_or(1) == 1 && redir.fd_var.is_none() && target.pilot && shallow;
+                    word
+                }
+                RedirTarget::HereDoc { content, .. } => {
+                    self.report.pilot = false;
+                    content
+                }
             };
             self.word(word, source)?;
         }
         Ok(())
+    }
+
+    fn shallow_target(&mut self, path: &[u8]) -> Result<bool, Error> {
+        self.charge((path.len() as u64).div_ceil(32))?;
+        if path.contains(&0) {
+            return Ok(false);
+        }
+        // Track the depth and root component of the normalized path relative to /input.
+        let mut depth = usize::from(!path.starts_with(b"/"));
+        let mut scratch = false;
+        for component in path.split(|&b| b == b'/') {
+            self.charge(1)?;
+            match component {
+                b"" | b"." => {}
+                b".." => depth = depth.saturating_sub(1),
+                _ => {
+                    if depth == 0 {
+                        scratch = component == b"scratch";
+                    }
+                    depth += 1;
+                }
+            }
+        }
+        Ok(!scratch || depth <= 2)
     }
 
     fn parts(&mut self, parts: Span, source: Span) -> Result<(), Error> {
@@ -466,7 +506,7 @@ impl Walker<'_, '_> {
             }
             self.words(assign.array.unwrap_or_default(), source)?;
         }
-        self.report.pilot &= simple.assigns.is_empty() && simple.redirs.is_empty();
+        self.report.pilot &= simple.assigns.is_empty();
         let Some(word) = simple.name else {
             self.report.pilot = false;
             return Ok(());

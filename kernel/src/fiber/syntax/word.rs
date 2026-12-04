@@ -186,6 +186,7 @@ fn parse_word_impl(
         0
     };
     let mut lit_start = i;
+    let mut localized = false;
     let mut brace_scan = BraceScan::new(ctx.budget);
     let mut paren_scan = ParenScan::new(ctx.budget);
     let mut can_have_rbracket = true;
@@ -218,6 +219,7 @@ fn parse_word_impl(
                 lit_start = i;
             }
             b'$' if raw.get(i + 1) == Some(&b'"') => {
+                localized = true;
                 flush_lit(raw, lit_start, i, &mut parts, ctx)?;
                 let (part, next_i) = parse_double_quoted(raw, i + 1, err_pos, ctx)?;
                 parts.try_push(part)?;
@@ -280,7 +282,9 @@ fn parse_word_impl(
 
     let p_start = ctx.ast.parts.len();
     ctx.ast.parts.try_extend_from_slice(&parts)?;
-    Ok(ctx.ast.push_word(Span::new(p_start, ctx.ast.parts.len()))?)
+    let word = ctx.ast.push_word(Span::new(p_start, ctx.ast.parts.len()))?;
+    ctx.ast.words[word.0 as usize].localized = localized;
+    Ok(word)
 }
 
 #[inline(never)]
