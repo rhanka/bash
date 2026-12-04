@@ -103,7 +103,7 @@ for (const mode of ["throws", "returns a wrapper"]) {
     const vfs = engine.Vfs.create(1n << 20n);
     const root = encode("/");
     assert.deepEqual(vfs.op({ tag: "exists", val: root }), { tag: "ok", val: { tag: "flag", val: true } });
-    assert.throws(() => vfs.mountVfs(root, vfs), { code: "unsupported" });
+    assert.throws(() => vfs.mountVfs(root, vfs), { code: "invalid" });
     vfs.mountHost(root, 1);
     assert.throws(() => vfs.mountHost(root, 2), { code: "exists" });
     vfs.unmount(root);
