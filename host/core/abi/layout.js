@@ -1,7 +1,20 @@
 // Precompiled ABI layouts from flat numeric/op tables (generated at build time).
 // The shipped JS decodes tables.js instead of the WIT AST (descriptors.js) and has no
 // layout compiler for named types; layout() only supports test-fixture descriptors.
-import { F, M, N, S, T, TN, limitsIdx, tableNamespace, tableResourceKinds } from "./tables.js";
+import { F as FP, M, N, S as SP, T as TP, TN, limitsIdx, tableNamespace, tableResourceKinds } from "./tables.js";
+
+const S = SP.split(" ");
+const decCh = (s, i) => { const c = s.charCodeAt(i) - 40; return c > 51 ? c - 5 : c; };
+const decRows = (str) => str.split(" ").map((s) => {
+  const a = [];
+  for (let i = 0; i < s.length; ) {
+    const c = decCh(s, i++);
+    a.push(c < 76 ? c : (c - 76) * 76 + decCh(s, i++));
+  }
+  return a;
+});
+const T = decRows(TP);
+const F = decRows(FP);
 
 export const namespace = tableNamespace;
 export const resourceKinds = tableResourceKinds;
@@ -47,25 +60,16 @@ for (const [typeIdx, fieldPos, maxBytes] of M) {
 }
 
 function buildRecord(entry, idx) {
-  // Flat entry: [11, fieldCount, k1, t1, k2, t2, ...]; caps live in M.
-  let size = 0;
-  let align = 1;
-  const flat = [];
-  let dynamic = false;
-  const members = [];
-  const count = entry[1];
-  const caps = capByField.get(idx);
-  let p = 2;
-  for (let i = 0; i < count; i++) {
-    const keyIdx = entry[p++];
-    const typeIdx = entry[p++];
-    const type = getType(typeIdx);
+  let size = 0, align = 1, dynamic = false;
+  const flat = [], members = [], caps = capByField.get(idx);
+  for (let i = 0, p = 1; p < entry.length; i++) {
+    const key = S[entry[p++]], type = getType(entry[p++]);
     const offset = alignTo(size, type.align);
     size = offset + type.size;
     align = Math.max(align, type.align);
     flat.push(...type.flat);
     dynamic ||= !!type.dynamic;
-    const member = { key: S[keyIdx], type, offset };
+    const member = { key, type, offset };
     const maxBytes = caps?.get(i);
     if (maxBytes) member.maxBytes = maxBytes;
     members.push(member);
@@ -76,21 +80,10 @@ function buildRecord(entry, idx) {
   return out;
 }
 
-function buildSum(kind, entry) {
-  // Flat variant entry: [14, caseCount, tag1, t1, tag2, t2, ...].
-  const count = entry[1];
-  const resolved = [];
-  let p = 2;
-  for (let i = 0; i < count; i++) {
-    const tagIdx = entry[p++];
-    const typeIdx = entry[p++];
-    resolved.push({ tag: S[tagIdx], type: getType(typeIdx) });
-  }
+function buildSumCases(kind, resolved) {
   const tag = discriminant(resolved.length);
   const payload = [];
-  let payloadAlign = 1;
-  let payloadSize = 0;
-  let dynamic = false;
+  let payloadAlign = 1, payloadSize = 0, dynamic = false;
   for (const { type } of resolved) {
     payloadAlign = Math.max(payloadAlign, type.align);
     payloadSize = Math.max(payloadSize, type.size);
@@ -105,41 +98,32 @@ function buildSum(kind, entry) {
   return out;
 }
 
+function buildSum(kind, entry) {
+  const resolved = [];
+  for (let p = 1; p < entry.length; ) resolved.push({ tag: S[entry[p++]], type: getType(entry[p++]) });
+  return buildSumCases(kind, resolved);
+}
+
 function getType(idx) {
   if (idx < 10) return P[idx];
   const hit = cache.get(idx);
   if (hit) return hit;
-  const e = T[idx - 10];
-  const kind = e[0];
+  const e = T[idx - 10], kind = e[0];
   let out;
-  if (kind === 10) {
-    const element = getType(e[1]);
-    out = { kind: "list", size: 8, align: 4, flat: ["i32", "i32"], dynamic: true, element };
-  } else if (kind === 11) {
-    out = buildRecord(e, idx);
-  } else if (kind === 12) {
-    const count = e[1];
-    const labels = [];
-    for (let i = 0; i < count; i++) labels.push(S[e[2 + i]]);
-    out = { ...discriminant(labels.length), kind: "enum", labels };
-  } else if (kind === 13) {
-    const count = e[1];
-    const labels = [];
-    for (let i = 0; i < count; i++) labels.push(S[e[2 + i]]);
-    if (labels.length < 1 || labels.length > 32) throw new Error("unsupported flags width");
-    const size = labels.length <= 8 ? 1 : labels.length <= 16 ? 2 : 4;
-    out = { ...scalar("flags", size), labels, mask: (2 ** labels.length - 1) >>> 0 };
-  } else if (kind === 14) {
-    out = buildSum("variant", e);
-  } else if (kind === 15) {
-    out = buildSum("option", e);
-  } else if (kind === 16) {
-    out = buildSum("result", e);
-  } else if (kind === 17 || kind === 18) {
-    out = { ...scalar(kind === 17 ? "own" : "borrow", 4), resource: resourceKinds[e[1]] };
-  } else {
-    throw new Error("unsupported ABI table entry " + kind);
-  }
+  if (kind === 10) out = { kind: "list", ...sequence, element: getType(e[1]) };
+  else if (kind === 11) out = buildRecord(e, idx);
+  else if (kind === 12 || kind === 13) {
+    const labels = e.slice(1).map((i) => S[i]);
+    if (kind === 12) out = { ...discriminant(labels.length), kind: "enum", labels };
+    else {
+      if (labels.length < 1 || labels.length > 32) throw new Error("unsupported flags width");
+      out = { ...scalar("flags", labels.length <= 8 ? 1 : labels.length <= 16 ? 2 : 4), labels, mask: (2 ** labels.length - 1) >>> 0 };
+    }
+  } else if (kind === 14) out = buildSum("variant", e);
+  else if (kind === 15) out = buildSumCases("option", [{ tag: "none", type: unit }, { tag: "some", type: getType(e[1]) }]);
+  else if (kind === 16) out = buildSumCases("result", [{ tag: "ok", type: getType(e[1]) }, { tag: "err", type: getType(e[2]) }]);
+  else if (kind === 17 || kind === 18) out = { ...scalar(kind === 17 ? "own" : "borrow", 4), resource: resourceKinds[e[1]] };
+  else throw new Error("unsupported ABI table entry " + kind);
   cache.set(idx, out);
   return out;
 }
