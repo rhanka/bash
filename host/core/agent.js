@@ -22,16 +22,19 @@ function textSize(text, cap, limit, charge) {
   return bytes;
 }
 
+function workspaceWork(work) {
+  return (units) => {
+    work -= units;
+    if (work < 0) throw limitError("maxWorkUnits");
+  };
+}
+
 export function snapshotAgentFiles(files, limits, headroom) {
   if (!files || typeof files !== "object" || Array.isArray(files)) throw new TypeError("invalid agent option");
   const snapshot = new Map();
   const dirs = new Set(["/input"]);
   let remaining = limits.maxFileSystemBytes;
-  let work = limits.maxWorkUnits;
-  const charge = (units) => {
-    work -= units;
-    if (work < 0) throw limitError("maxWorkUnits");
-  };
+  const charge = workspaceWork(limits.maxWorkUnits);
   const reserve = (bytes) => {
     remaining -= bytes;
     if (remaining < 0) throw limitError("maxFileSystemBytes");
@@ -82,17 +85,20 @@ const MUTATIONS = ["writeFile", "appendFile", "mkdir", "createExclusive", "rm", 
 export function sealAgentWorkspace(ram, ready, limits, headroom, readDir, fsError) {
   const fs = Object.create(null);
   const cap = Math.min(limits.maxStringLength, Math.floor(headroom / 2));
-  const resolve = (base, path) => {
+  const checkPath = (path, charge) => {
     if (typeof path !== "string") throw pathError();
-    let work = limits.maxWorkUnits;
-    textSize(path, cap, "maxStringLength", (units) => {
-      work -= units;
-      if (work < 0) throw limitError("maxWorkUnits");
-    });
+    textSize(path, cap, "maxStringLength", charge);
     if (path.includes("\0") || !path.isWellFormed()) throw pathError();
+  };
+  const resolve = (base, path, charge = workspaceWork(limits.maxWorkUnits)) => {
+    checkPath(path, charge);
+    if (!path.startsWith("/")) checkPath(base, charge);
     return resolvePath(base, path);
   };
   const writable = (path) => path.startsWith("/scratch/");
+  const statIfPresent = (path) => ram.stat(path).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
 
   for (const name of READ_METHODS) {
     fs[name] = async (path, ...args) => {
@@ -100,7 +106,7 @@ export function sealAgentWorkspace(ram, ready, limits, headroom, readDir, fsErro
       return ram[name](resolve("/input", path), ...args);
     };
   }
-  fs.resolvePath = resolve;
+  fs.resolvePath = (base, path) => resolve(base, path);
   let initialized = false;
   ready.then(() => { initialized = true; }, () => {});
   fs.getAllPaths = () => {
@@ -115,19 +121,30 @@ export function sealAgentWorkspace(ram, ready, limits, headroom, readDir, fsErro
   for (const name of MUTATIONS) {
     fs[name] = async (path, ...args) => {
       await ready;
-      const first = resolve("/input", path);
+      const charge = workspaceWork(limits.maxWorkUnits);
+      const first = resolve("/input", path, charge);
       if (!writable(first)) {
         // An admitted opening write to an existing directory has a shell diagnostic.
-        if (name === "writeFile" && (await ram.stat(first).catch((error) => {
-          if (error.code !== "ENOENT") throw error;
-        }))?.isDirectory) throw fsError("is-directory", "write", first);
+        if (name === "writeFile" && (await statIfPresent(first))?.isDirectory) throw fsError("is-directory", "write", first);
         throw fsError("read-only", "write", first);
       }
       if (name === "mv" || name === "cp" || name === "link" || name === "symlink") {
-        const second = resolve("/input", args[0]);
+        const second = resolve("/input", args[0], charge);
         if (!writable(second)) throw fsError("read-only", "write", second);
         if (name === "link" || name === "symlink") throw fsError("unsupported", name, second);
         args[0] = second;
+      }
+      if (name === "writeFile" || name === "appendFile") {
+        const [value, encoding] = args;
+        const text = typeof value === "string";
+        if (!text && !(value instanceof Uint8Array)) throw new TypeError("file content must be a string or a Uint8Array");
+        const size = name === "appendFile" ? (await statIfPresent(first))?.size ?? 0 : 0;
+        const room = limits.maxFileSystemBytes - size;
+        const binary = typeof encoding === "string" && /^(?:latin-?1|binary)$/i.test(encoding);
+        const bytes = text && !binary ? textSize(value, room, "maxFileSystemBytes", charge)
+          : text ? value.length : value.byteLength;
+        if (bytes > room) throw limitError("maxFileSystemBytes");
+        charge(Math.ceil(bytes / WORK_CHUNK));
       }
       return ram[name](first, ...args);
     };

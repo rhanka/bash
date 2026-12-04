@@ -151,3 +151,16 @@ test("private agent workspace guards aliased mutations and retains isolated scra
   assert.deepEqual(await other.fs.readdir("/scratch"), []);
   assert.equal(await other.fs.exists("/input"), true);
 });
+
+test("the workspace checks the public write byte cap before changing a file", async () => {
+  const { createFacade } = await import("../host/core/facade.js");
+  const { nodeLoader } = await import("../host/node/load.js");
+  const { createAgentWorkspace } = createFacade(nodeLoader);
+  const cap = 2 * 1024 * 1024;
+  const { fs } = createAgentWorkspace({}, "contain", { maxFileSystemBytes: cap });
+  await fs.writeFile("/scratch/note", "before");
+  for (const operation of ["writeFile", "appendFile"]) {
+    await assert.rejects(fs[operation]("/scratch/note", "é".repeat(cap / 2 + 1)), /maxFileSystemBytes/);
+    assert.equal(await fs.readFile("/scratch/note"), "before");
+  }
+});
