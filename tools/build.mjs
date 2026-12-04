@@ -258,11 +258,11 @@ async function stageJcoPackage(bundlePackage) {
     "  }, options);\n" +
     "  const proto = result.engine.Vfs.prototype;\n" +
     "  const op = proto.op;\n" +
-    "  proto.op = function (req, work) {\n" +
+    "  proto.op = function (req, work, entries) {\n" +
     "    if (work === undefined) return op.call(this, req);\n" +
-    "    scanWork(work);\n" +
-    "    try { return { result: op.call(this, req), visited: scanWork(-1n) }; }\n" +
-    "    finally { scanWork(-1n); }\n" +
+    "    scanWork(work, entries);\n" +
+    "    try { return { result: op.call(this, req), visited: scanWork(-1n, -1n) }; }\n" +
+    "    finally { scanWork(-1n, -1n); }\n" +
     "  };\n" +
     "  const capture = (step) => {\n" +
     "    if (step.tag === 'host-call' && step.val.req.tag === 'fs-batch') {\n" +

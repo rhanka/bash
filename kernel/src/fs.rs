@@ -341,11 +341,23 @@ impl Vfs {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn read_dir_with_work(&self, path: &[u8], work: u64, visited: &mut u64) -> Result<Ok_, Code> {
-        self.read_dir(path, |_| {
-            *visited += 1;
-            if *visited > work { Err(Code::TooLarge) } else { Ok(()) }
-        })
+    pub(crate) fn read_dir_bounded(
+        &self, path: &[u8], work: u64, mut entries: u64,
+    ) -> (Result<Ok_, Code>, u64, bool) {
+        let mut visited = 0;
+        let mut entries_exceeded = false;
+        let result = self.read_dir(path, |is_entry| {
+            if is_entry {
+                let Some(left) = entries.checked_sub(1) else {
+                    entries_exceeded = true;
+                    return Err(Code::TooLarge);
+                };
+                entries = left;
+            }
+            visited += 1;
+            if visited > work { Err(Code::TooLarge) } else { Ok(()) }
+        });
+        (result, visited, entries_exceeded)
     }
 
     /// Check each visited key before copying an immediate entry into the listing.

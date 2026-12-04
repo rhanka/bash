@@ -203,12 +203,12 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
             codec.flatten(fn.params, staged, slots);
           }
           const scan = fn.name === "[method]vfs.op" && args[1] !== undefined;
-          if (scan) core.__vfs_read_dir_work(args[1]);
+          if (scan) core.__vfs_read_dir_work(args[1], args[2]);
           if (fn.name === "[method]fiber.resume" && args[2]) core.__fiber_fs_work(args[2]);
           const raw = core[fn.exportName](...slots);
           result = fn.indirectResult ? codec.read(fn.result, unsigned32(raw), streamLimit) : codec.liftFlat(fn.result, [raw]);
           if (fn.postName) core[fn.postName](raw);
-          if (scan) result = { result, visited: core.__vfs_read_dir_work(-1n) };
+          if (scan) result = { result, visited: core.__vfs_read_dir_work(-1n, -1n) };
           const step = fn.name === "[method]fiber.resume" ? result.val : result;
           if (step?.tag === "host-call" && step.val.req.tag === "fs-batch") {
             const remaining = core.__fiber_fs_work(0n);

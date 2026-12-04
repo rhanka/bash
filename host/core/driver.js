@@ -343,9 +343,13 @@ export function serveKernelVolume(x, pc, volFs) {
     try {
       if (work === undefined) r = target.call(() => st.vfs.op(op));
       else {
-        const { result, visited } = target.call(() => st.vfs.op(op, work));
-        r = result;
+        const entries = BigInt(x.B.limits?.maxTraversalEntries ?? -1);
+        const scan = target.call(() => st.vfs.op(op, work, entries));
+        const entriesExceeded = scan.visited < 0n;
+        const visited = entriesExceeded ? ~scan.visited : scan.visited;
+        r = scan.result;
         if (remaining !== undefined) spent += aggregateFirst || visited <= work ? visited : work;
+        if (entriesExceeded) return { outcome: { tag: "limit-exceeded", val: "maxTraversalEntries" }, work: spent };
       }
     } catch {
       // The volume was lost mid-batch: the remaining ops report `io` without

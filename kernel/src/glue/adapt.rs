@@ -165,14 +165,16 @@ impl E::Guest for Kernel {
 
 pub struct VfsRes(KRc<Vfs>);
 
-// The host binding exchanges the scan limit and visited count around one vfs.op.
+// The host binding exchanges the scan limits and visited count around one vfs.op.
 static READ_DIR_WORK: AtomicU64 = AtomicU64::new(u64::MAX);
+static READ_DIR_ENTRIES: AtomicU64 = AtomicU64::new(u64::MAX);
 static READ_DIR_VISITED: AtomicU64 = AtomicU64::new(0);
 
 // SAFETY: this symbol is private to the core and uniquely named.
 #[unsafe(no_mangle)]
-extern "C" fn __vfs_read_dir_work(work: u64) -> u64 {
+extern "C" fn __vfs_read_dir_work(work: u64, entries: u64) -> u64 {
     READ_DIR_WORK.store(work, Relaxed);
+    READ_DIR_ENTRIES.store(entries, Relaxed);
     READ_DIR_VISITED.swap(0, Relaxed)
 }
 
@@ -301,11 +303,12 @@ impl E::GuestVfs for VfsRes {
 
     fn op(&self, req: T::FsOp) -> T::FsResult {
         let work = READ_DIR_WORK.swap(u64::MAX, Relaxed);
+        let entries = READ_DIR_ENTRIES.swap(u64::MAX, Relaxed);
         let result = match to_op(&req) {
             Op::ReadDir(path) if work != u64::MAX => {
-                let mut visited = 0;
-                let result = self.0.read_dir_with_work(path, work, &mut visited);
-                READ_DIR_VISITED.store(visited, Relaxed);
+                let (result, visited, entries_exceeded) = self.0.read_dir_bounded(path, work, entries);
+                // A negative i64 reports entry overflow along with the debitable visits.
+                READ_DIR_VISITED.store(if entries_exceeded { !visited } else { visited }, Relaxed);
                 result
             }
             op => self.0.op(op),

@@ -288,6 +288,17 @@ test("kernel-mounted ls charges visited keys to the remaining execution work", a
   }
 });
 
+test("kernel-mounted ls stops at the entry cap before later traversal work", async () => {
+  const files = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`/input/f${i}`, ""]));
+  const jco = await import("../packages/bash-jco/dist/js/index.js");
+  for (const { Bash: Shell, InMemoryFs: Volume } of [{ Bash, InMemoryFs }, jco]) {
+    const fs = new Volume(files);
+    const options = { cwd: "/input", fs, executionLimits: { maxTraversalEntries: 1, maxTraversalWork: 32 } };
+    await expectExec(new Shell(options), "ls", ["", "bash: maxTraversalEntries exceeded\n", 126]);
+    assert.equal((await fs.readdir("/input")).length, 64);
+  }
+});
+
 test("grep -n matches the numbered-pipe, grep-file and stdin oracles", async () => {
   for (const name of ["numbered-pipe", "grep-file", "stdin"]) {
     const { cwd, files, steps } = oracle("cases", name, "case");
