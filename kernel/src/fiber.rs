@@ -854,7 +854,8 @@ impl Fiber {
     /// A stage pays one unit up front. Longer stages spend another unit for
     /// every 16 small operations, including each 256-byte chunk or field.
     pub(crate) fn tick(&self) -> bool {
-        if self.fuel_credit.get() == 0 && !self.take_fuel() {
+        // A refused link resolution yields at once so that the next slice reports the work limit.
+        if self.shell.root.link_exhausted() || (self.fuel_credit.get() == 0 && !self.take_fuel()) {
             return false;
         }
         self.fuel_credit.set(self.fuel_credit.get() - 1);
@@ -956,7 +957,20 @@ impl Fiber {
         matches!(self.state, State::Done)
     }
 
+    /// Runs one slice with the volume's link hops charged as work units (one per lookup). A
+    /// resolution past the remaining work is refused, and the next slice ends with `Fail::Work`.
     fn advance(&mut self) -> Step {
+        let left = self.shell.lim.vals[I_WORK_UNITS].saturating_sub(self.work.get());
+        self.shell.root.limit_link_hops(left);
+        let step = self.advance_slice();
+        let (hops, refused) = self.shell.root.take_link_hops();
+        if self.charge_work(hops).is_err() || refused {
+            self.failed.get_or_insert(Fail::Work);
+        }
+        step
+    }
+
+    fn advance_slice(&mut self) -> Step {
         match self.state {
             State::Done => return self.done_step(),
             State::Pending(_) | State::Spin => return Step::OutOfFuel,

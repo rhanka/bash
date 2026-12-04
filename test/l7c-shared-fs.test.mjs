@@ -279,13 +279,13 @@ test("gate 3: one six-op batch is one request, six ordered results, one same-epo
   const a = bash({ fs: vol.fs }, w.extra);
   const r = await a.exec("__fsbatch 1");
   assert.equal(r.exitCode, 0);
-  assert.deepEqual(r.stdout.split("\n").filter(Boolean), ["ok none", "err unsupported", "ok none", "ok entries", "ok info", "ok none"]);
+  assert.deepEqual(r.stdout.split("\n").filter(Boolean), ["ok none", "ok none", "ok none", "ok entries", "ok info", "ok none"]);
   assert.deepEqual(w.state.requests, ["fs-batch"], "exactly one host call");
   assert.equal(w.state.runs.length, 1, "one host-call step");
   assert.deepEqual(w.state.resumes, [{ epoch: w.state.runs[0], tag: "fs" }], "one same-epoch resume");
   // execSync proves the branch performs zero awaits: any yield would throw.
   const s = a.execSync("__fsbatch 1");
-  assert.deepEqual(s.stdout.split("\n").filter(Boolean), ["ok none", "err unsupported", "ok none", "ok entries", "ok info", "ok none"]);
+  assert.deepEqual(s.stdout.split("\n").filter(Boolean), ["ok none", "ok none", "ok none", "ok entries", "ok info", "ok none"]);
 });
 
 test("gate 3: unshared and shared local echo produce zero FS crossings", async () => {
@@ -301,12 +301,16 @@ test("gate 3: unshared and shared local echo produce zero FS crossings", async (
 });
 
 test("gate 3: all 21 op tags match the volume's direct results", async () => {
-  const vol = volume();
-  const a = bash({ fs: vol.fs });
-  void a;
-  await vol.fs.mkdir("/md");
-  await vol.fs.writeFile("/tag", "old");
-  const st = fsState(vol.fs);
+  // Two volumes prepared alike: the batch runs on one, the same ops run directly on the other.
+  const prepare = async () => {
+    const vol = volume();
+    void bash({ fs: vol.fs });
+    await vol.fs.mkdir("/md");
+    await vol.fs.writeFile("/tag", "old");
+    return vol;
+  };
+  const [vol, twin] = [await prepare(), await prepare()];
+  const tw = fsState(twin.fs);
   const headroom = 1 << 20;
   const x = { B: { headroom } };
   const enc = utf8;
@@ -333,17 +337,16 @@ test("gate 3: all 21 op tags match the volume's direct results", async () => {
     { tag: "chmod", val: { path: enc("/bin/echo"), mode: 0o644 } },
     { tag: "utimes", val: { path: enc("/bin/echo"), atimeMs: 1n, mtimeMs: 2n } },
   ];
+  const direct = ops.map((op) => tw.holder.instance.call(() => tw.vfs.op(op)));
   const outcome = serveKernelVolume(x, { req: { val: { mountId: 1, ops } } }, vol.fs);
   assert.equal(outcome.outcome.tag, "fs");
   const results = outcome.outcome.val;
   assert.equal(results.length, 21);
-  // The bridge is a pass-through: each result equals a direct vfs.op on the
-  // volume, including the unsupported cases L7a has yet to implement.
-  const direct = ops.map((op) => st.holder.instance.call(() => st.vfs.op(op)));
+  // The bridge is a pass-through: each result equals the direct vfs.op on the twin volume.
   assert.deepEqual(results, direct);
   const codes = results.map((r) => (r.tag === "ok" ? `ok ${r.val.tag}` : `err ${r.val.code}`));
-  assert.deepEqual(codes.slice(0, 10), ["ok info", "ok info", "ok flag", "err unsupported", "err unsupported", "ok entries", "err unsupported", "err unsupported", "ok paths", "ok data"]);
-  assert.deepEqual(codes.slice(10), ["ok none", "err unsupported", "err unsupported", "ok none", "ok none", "err unsupported", "err unsupported", "err unsupported", "err unsupported", "err unsupported", "err unsupported"]);
+  assert.deepEqual(codes.slice(0, 10), ["ok info", "ok info", "ok flag", "err invalid", "ok path", "ok entries", "ok entries-plus", "err too-large", "ok paths", "ok data"]);
+  assert.deepEqual(codes.slice(10), ["ok none", "ok path", "ok none", "ok none", "ok none", "ok none", "ok none", "ok none", "ok none", "ok none", "ok none"]);
 });
 
 test("gate 3: unknown mount ids are denied before touching any owner, missing grants make zero calls", async () => {
@@ -516,18 +519,15 @@ test("gate 4: oversized listings stop the batch, keep mutations and deliver no p
   // all-paths over a large tree overflows the same way.
   out = boundServe(2000, [{ tag: "all-paths" }], fs);
   assert.equal(out.tag, "limit-exceeded");
-  // read-dir-plus and walk stay unsupported: no truncation, no partial listing.
+  // read-dir-plus and walk overflow the same way: no truncation, no partial listing.
   for (const op of [{ tag: "read-dir-plus", val: utf8("/big") }, { tag: "walk", val: { root: utf8("/big"), maxDepth: 9, maxEntries: 9999 } }]) {
     out = boundServe(2000, [op], fs);
-    assert.equal(out.tag, "fs");
-    assert.equal(out.val[0].tag, "err");
-    assert.equal(out.val[0].val.code, "unsupported");
+    assert.equal(out.tag, "limit-exceeded");
   }
 });
 
 test("gate 4: read-dir-plus and walk overflow via fixture results", () => {
-  // The volume leaves both tags unsupported, so the response bound is covered
-  // with fixture entries-plus results (56 per entry plus the path, as lowered).
+  // The response bound is covered with fixed fixture entries-plus results (56 per entry plus the path, as lowered).
   // 15 ten-byte paths encode to 16 + 15 * (56 + 10) = 1006.
   const { fs } = volume();
   void bash({ fs });

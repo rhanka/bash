@@ -124,7 +124,12 @@ impl Shell {
             custom: RefCell::new(custom), env, cwd, live, meta,
             virt_ms: Cell::new(0), rng: Cell::new(0x9E37_79B9_7F4A_7C15),
         };
+        // Layout dirt is cleared on a fresh volume; pending changes of a seeded one are kept.
+        let fresh = shell.root.is_pristine();
         shell.layout(cfg.default_layout)?;
+        if fresh {
+            shell.root.clear_dirty();
+        }
         Ok(shell)
     }
 
