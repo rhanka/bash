@@ -102,7 +102,9 @@ test("gate 18: every operation of the filesystem slice", () => {
   assert.equal(ok(v.op({ tag: "stat", val: p("/") })).val.kind, "directory");
   assert.equal(ok(v.op({ tag: "exists", val: p("/nope") })).val, false);
   assert.equal(err(v.op({ tag: "stat", val: p("/nope") })), "not-found");
-  assert.equal(err(v.op({ tag: "write-file", val: { path: p("/no/dir/f"), data: p("x"), offset: 0n, truncate: true } })), "not-found");
+  // A write creates its missing parents (L7a).
+  ok(v.op({ tag: "write-file", val: { path: p("/no/dir/f"), data: p("x"), offset: 0n, truncate: true } }));
+  ok(v.op({ tag: "remove", val: { path: p("/no"), recursive: true, force: false } }));
   ok(v.op({ tag: "write-file", val: { path: p("/a"), data: p("hello"), offset: 0n, truncate: true, mode: 0o600, mtimeMs: 5n } }));
   const st = ok(v.op({ tag: "lstat", val: p("/a") })).val;
   assert.deepEqual([st.kind, st.size, st.mode, st.mtimeMs], ["file", 5n, 0o600, 5n]);
@@ -125,16 +127,20 @@ test("gate 18: every operation of the filesystem slice", () => {
   ok(v.op({ tag: "remove", val: { path: p("/d"), recursive: false, force: true } }));
   assert.equal(err(v.op({ tag: "write-file", val: { path: p("/big"), data: new Uint8Array(5000), offset: 0n, truncate: true } })), "no-space");
   assert.ok(v.usedBytes() <= 2000n);
-  for (const tag of ["read-link", "real-path", "read-dir-plus"]) assert.equal(err(v.op({ tag, val: p("/a") })), "unsupported");
-  assert.equal(err(v.op({ tag: "copy", val: { source: p("/a"), target: p("/b"), recursive: false } })), "unsupported");
-  assert.equal(err(v.op({ tag: "chmod", val: { path: p("/a"), mode: 0 } })), "unsupported");
+  assert.equal(err(v.op({ tag: "read-link", val: p("/a") })), "invalid");
+  assert.equal(dec(ok(v.op({ tag: "real-path", val: p("/d/../a") })).val), "/a");
+  assert.equal(err(v.op({ tag: "read-dir-plus", val: p("/a") })), "not-directory");
+  ok(v.op({ tag: "copy", val: { source: p("/a"), target: p("/b"), recursive: false } }));
+  ok(v.op({ tag: "chmod", val: { path: p("/a"), mode: 0 } }));
   engine.Shell.create(engine.Vfs.create(16_384n), config());
   const other = engine.Vfs.create(2000n);
-  assert.equal(thrown(() => v.mountVfs(p("/m"), other)).code, "unsupported");
+  assert.equal(thrown(() => v.mountVfs(p("/"), other)).code, "invalid");
+  assert.equal(thrown(() => v.mountVfs(p("/m"), v)).code, "invalid");
   v.mountHost(p("/m"), 1);
   assert.equal(err(v.op({ tag: "stat", val: p("/m") })), "unsupported");
   v.unmount(p("/m"));
   assert.equal(thrown(() => v.unmount(p("/m"))).code, "not-found");
+  assert.deepEqual(v.takeDirty().map((c) => `${dec(c.path)}:${c.removed}`), ["/a:false", "/b:false", "/d:true", "/d/b:true", "/d/e:true", "/no:true", "/no/dir:true", "/no/dir/f:true"]);
   assert.deepEqual(v.takeDirty(), []);
 });
 
@@ -250,7 +256,7 @@ test("a limit result includes its name and diagnostic after ordinary heap growth
   const before = engine.usage().used;
   fiber.pushCallData(epoch, "body", new Uint8Array(2 * 65_536 + 32_768));
   assert.equal(engine.usage().used - before, 163_840n + 3n * 4n);
-  assert.equal(fill("/fill2", 130_000n).tag, "ok");
+  assert.equal(fill("/fill2", 150_000n).tag, "ok");
   // The one-byte input fits, but the 32 KiB tail cannot grow to its next size class.
   fiber.pushCallData(epoch, "body", enc("x"));
   const result = fiber.resume(epoch, { tag: "command-exit", val: 0 });
