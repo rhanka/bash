@@ -332,17 +332,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
-    fn check_inline_depth(&mut self, extra: u32) -> Result<(), Error> {
-        if self.depth_cap < DEPTH_CAP {
-            let depth = self.depth + extra;
-            if depth > self.depth_cap {
-                return Err(Error::Work);
-            }
-            self.lexical_depth = self.lexical_depth.max(depth as u8);
-        }
-        Ok(())
-    }
-
     fn enter_depth(&mut self) -> Result<(), Error> {
         self.charge()?;
         self.depth += 1;
@@ -355,7 +344,29 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
             ));
         }
-        self.check_inline_depth(0)
+        if self.depth_cap < DEPTH_CAP {
+            self.lexical_depth = self.lexical_depth.max(self.depth as u8);
+        }
+        Ok(())
+    }
+
+    fn enter_inline_depth(&mut self) -> Result<(), Error> {
+        if self.depth_cap < DEPTH_CAP {
+            self.enter_depth()?;
+        }
+        Ok(())
+    }
+
+    fn leave_inline_depth(&mut self) {
+        self.depth -= u32::from(self.depth_cap < DEPTH_CAP);
+    }
+
+    fn scan_nested(&mut self, scan: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<(), Error> {
+        let outer_depth = self.depth;
+        self.enter_depth()?;
+        let result = scan(self);
+        self.depth = outer_depth;
+        result
     }
 
     fn peek(&self) -> Option<u8> {
@@ -1297,10 +1308,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     fn scan_double_quote(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.enter_depth()?;
-        let res = self.scan_double_quote_inner(buf);
-        self.depth -= 1;
-        res
+        self.scan_nested(|lexer| lexer.scan_double_quote_inner(buf))
     }
 
     fn scan_double_quote_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
@@ -1360,10 +1368,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     fn scan_brace_expand(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.enter_depth()?;
-        let res = self.scan_brace_expand_inner(buf);
-        self.depth -= 1;
-        res
+        self.scan_nested(|lexer| lexer.scan_brace_expand_inner(buf))
     }
 
     fn scan_brace_expand_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
@@ -1379,9 +1384,10 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     if depth == 0 {
                         return Ok(());
                     }
+                    self.leave_inline_depth();
                 }
                 b'{' => {
-                    self.check_inline_depth(depth)?;
+                    self.enter_inline_depth()?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1513,10 +1519,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     fn scan_arith_subst(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.enter_depth()?;
-        let res = self.scan_arith_subst_inner(buf);
-        self.depth -= 1;
-        res
+        self.scan_nested(|lexer| lexer.scan_arith_subst_inner(buf))
     }
 
     fn scan_arith_subst_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
@@ -1528,7 +1531,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
             self.checkpoint()?;
             match b {
                 b'(' => {
-                    self.check_inline_depth(depth - 1)?;
+                    if depth >= 2 {
+                        self.enter_inline_depth()?;
+                    }
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1539,6 +1544,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         return Ok(());
                     }
                     self.copy_one(buf)?;
+                    if depth > 2 {
+                        self.leave_inline_depth();
+                    }
                     if depth > 0 {
                         depth -= 1;
                     }
@@ -1586,10 +1594,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     fn scan_legacy_arith(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.enter_depth()?;
-        let res = self.scan_legacy_arith_inner(buf);
-        self.depth -= 1;
-        res
+        self.scan_nested(|lexer| lexer.scan_legacy_arith_inner(buf))
     }
 
     fn scan_legacy_arith_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
@@ -1599,7 +1604,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
             self.checkpoint()?;
             match b {
                 b'[' => {
-                    self.check_inline_depth(depth)?;
+                    self.enter_inline_depth()?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1609,6 +1614,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     if depth == 0 {
                         return Ok(());
                     }
+                    self.leave_inline_depth();
                 }
                 b'\\' => {
                     if self.peek_at(1) == Some(b'\n') {
@@ -1637,10 +1643,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     /// Scans `$(...)`, `<(...)`, or `>(...)` starting at `(`, aware of quotes, comments,
     /// `case ... in ... esac` patterns, nested `$((...))`, and heredocs.
     fn scan_proc_or_cmd_subst(&mut self, buf: &mut KVec<u8>, open: u8) -> Result<(), Error> {
-        self.enter_depth()?;
-        let res = self.scan_proc_or_cmd_subst_inner(buf, open);
-        self.depth -= 1;
-        res
+        self.scan_nested(|lexer| lexer.scan_proc_or_cmd_subst_inner(buf, open))
     }
 
     fn scan_proc_or_cmd_subst_inner(&mut self, buf: &mut KVec<u8>, _open: u8) -> Result<(), Error> {
@@ -1756,7 +1759,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 }
                 b'(' => {
                     if !in_case_pat {
-                        self.check_inline_depth(paren_depth)?;
+                        self.enter_inline_depth()?;
                         paren_depth += 1;
                     }
                     self.copy_one(buf)?;
@@ -1772,6 +1775,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         if paren_depth == 0 {
                             return Ok(());
                         }
+                        self.leave_inline_depth();
                         word_start = true;
                     }
                 }
@@ -1830,10 +1834,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     fn scan_balanced_parens(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.enter_depth()?;
-        let res = self.scan_balanced_parens_inner(buf);
-        self.depth -= 1;
-        res
+        self.scan_nested(|lexer| lexer.scan_balanced_parens_inner(buf))
     }
 
     fn scan_balanced_parens_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
@@ -1855,7 +1856,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 b'\'' => self.scan_single_quote(buf)?,
                 b'"' => self.scan_double_quote(buf)?,
                 b'(' => {
-                    self.check_inline_depth(depth)?;
+                    self.enter_inline_depth()?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1865,6 +1866,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     if depth == 0 {
                         return Ok(());
                     }
+                    self.leave_inline_depth();
                 }
                 _ => {
                     self.copy_one(buf)?;
@@ -1875,10 +1877,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     fn scan_array_literal(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.enter_depth()?;
-        let res = self.scan_array_literal_inner(buf);
-        self.depth -= 1;
-        res
+        self.scan_nested(|lexer| lexer.scan_array_literal_inner(buf))
     }
 
     fn scan_array_literal_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
@@ -1922,7 +1921,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 },
                 b'`' => self.scan_backtick(buf, false)?,
                 b'(' => {
-                    self.check_inline_depth(depth)?;
+                    self.enter_inline_depth()?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1932,6 +1931,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     if depth == 0 {
                         return Ok(());
                     }
+                    self.leave_inline_depth();
                 }
                 _ => {
                     self.copy_one(buf)?;
@@ -2031,10 +2031,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     fn scan_balanced_brackets(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.enter_depth()?;
-        let res = self.scan_balanced_brackets_inner(buf);
-        self.depth -= 1;
-        res
+        self.scan_nested(|lexer| lexer.scan_balanced_brackets_inner(buf))
     }
 
     fn scan_balanced_brackets_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
@@ -2056,7 +2053,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 b'\'' => self.scan_single_quote(buf)?,
                 b'"' => self.scan_double_quote(buf)?,
                 b'[' => {
-                    self.check_inline_depth(depth)?;
+                    self.enter_inline_depth()?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -2066,6 +2063,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     if depth == 0 {
                         return Ok(());
                     }
+                    self.leave_inline_depth();
                 }
                 _ => {
                     self.copy_one(buf)?;

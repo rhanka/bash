@@ -171,7 +171,7 @@ test("analysis adds inline nesting to the enclosing groups", async () => {
   assert.equal((await bash.analyze(grouped(64, "pwd"))).complete, true);
   assert.deepEqual(await bash.analyze(grouped(65, "pwd")), refusal("limit"));
   for (const [depth, command] of [[63, "printf @(a)"], [62, "printf @(@(a))"],
-    [62, "printf $(printf @(a))"]]) {
+    [61, 'printf @(@("a"))'], [62, "printf $(printf @(a))"]]) {
     assert.equal((await bash.analyze(grouped(depth, command))).complete, true, command);
     assert.deepEqual(await bash.analyze(grouped(depth + 1, command)), refusal("limit"), command);
   }
