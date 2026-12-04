@@ -558,3 +558,58 @@ impl Walker<'_, '_> {
         Ok(())
     }
 }
+
+pub(crate) const REPORT_CAP: usize = 65_536;
+
+struct Encoder<'a, 'w> {
+    output: &'a mut [u8],
+    len: usize,
+    work: &'w mut dyn FnMut(u64) -> Result<(), ()>,
+}
+
+impl Encoder<'_, '_> {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        (self.work)(1 + (bytes.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
+        let end = self.len + bytes.len();
+        let dest = self.output.get_mut(self.len..end).ok_or(Error::Work)?;
+        dest.copy_from_slice(bytes);
+        self.len = end;
+        Ok(())
+    }
+
+    fn field(&mut self, field: Option<&[u8]>) -> Result<(), Error> {
+        if let Some(bytes) = field {
+            if bytes.len() > FIELD_CAP {
+                return Err(Error::Work);
+            }
+            self.write(&(bytes.len() as u16).to_le_bytes())?;
+            self.write(bytes)
+        } else {
+            self.write(&u16::MAX.to_le_bytes())
+        }
+    }
+}
+
+impl Report {
+    pub(super) fn encode(
+        &self,
+        output: &mut [u8],
+        work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    ) -> Result<usize, Error> {
+        let capacity = output.len().min(REPORT_CAP);
+        let mut wire = Encoder { output: &mut output[..capacity], len: 0, work };
+        wire.write(&[if self.opaque { 3 } else { 0 }, u8::from(self.pilot)])?;
+        wire.write(&(self.sites.len() as u16).to_le_bytes())?;
+        for site in self.sites.iter() {
+            wire.write(&site.span.start.to_le_bytes())?;
+            wire.write(&site.span.end.to_le_bytes())?;
+            wire.write(&[u8::from(site.dynamic) | (u8::from(site.indeterminate) << 1)])?;
+            wire.write(&(site.args.len() as u16).to_le_bytes())?;
+            wire.field(site.name.as_deref())?;
+            for arg in site.args.iter() {
+                wire.field(arg.as_deref())?;
+            }
+        }
+        Ok(wire.len)
+    }
+}

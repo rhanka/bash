@@ -1446,3 +1446,35 @@ fn analysis_lexer_checks_one_unit_on_long_scans() {
         assert_eq!(budget.used(), 0);
     }
 }
+
+#[test]
+fn analysis_wire_caps_and_fuel() {
+    use crate::fiber::sites::{Report, Site};
+    let budget = Budget::root(LimitId::HEADROOM, CEIL).unwrap();
+    let mut out = [0; 65_537];
+    for last in [188, 189] {
+        let mut report = Report { pilot: true, opaque: false, sites: KVec::new_in(&budget) };
+        for index in 0..64 {
+            let bytes = [b'x'; 1024];
+            let len = if index == 63 { last } else { 1024 };
+            report.sites.try_push(Site {
+                span: Span::new(index, index + 1),
+                name: Some(crate::util::bytes_in(&bytes[..len], &budget).unwrap()),
+                args: KVec::new_in(&budget),
+                dynamic: false,
+                indeterminate: false,
+            }).unwrap();
+        }
+        let mut fuel = 1u64;
+        assert!(matches!(report.encode(&mut out, &mut |n| {
+            fuel = fuel.checked_sub(n).ok_or(())?;
+            Ok(())
+        }), Err(Error::Work)));
+        let encoded = report.encode(&mut out, &mut |_| Ok(()));
+        if last == 188 {
+            assert_eq!(encoded.unwrap(), 65_536);
+        } else {
+            assert!(matches!(encoded, Err(Error::Work)));
+        }
+    }
+}
