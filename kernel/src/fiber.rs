@@ -461,6 +461,13 @@ impl Fiber {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub(crate) fn charge_transfer_work(&mut self, units: u64) {
+        if let Err(fail) = self.charge_work(units) {
+            self.failed.get_or_insert(fail);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn work_remaining(&self) -> u64 {
         self.shell.lim.vals[I_WORK_UNITS].saturating_sub(self.work.get())
     }

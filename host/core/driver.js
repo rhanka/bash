@@ -161,6 +161,7 @@ export function* execLoop(B, script, o) {
   let overflow;
   let bytes;
   let stdin = o.stdin;
+  let transferWork;
   if (o.meter) {
     let reason = cancelReason(o);
     if (reason) return cancelledResult(B, reason, o);
@@ -181,6 +182,7 @@ export function* execLoop(B, script, o) {
     if (inputBytes < 0) return limitResult(B, cap === L.maxInputBytes ? "maxInputBytes" : "maxStringLength", o,
       `bash: stdin size limit exceeded (${cap} bytes)\n`);
     if (bytes + inputBytes > L.maxLiveBytes) return limitResult(B, "maxLiveBytes", o);
+    transferWork = BigInt(work.steps);
     stdin = utf8(stdin);
   } else {
     bytes = utf8Length(script);
@@ -249,7 +251,7 @@ export function* execLoop(B, script, o) {
         cwd: cwd === undefined ? undefined : utf8(cwd),
         rawScript: !!o.rawScript,
         bypassCustom: o.bypass,
-      }),
+      }, transferWork),
     );
     if (o.deadline !== undefined) reason = cancelReason(x) ?? reason;
     reason ??= o.signal?.aborted ? "aborted" : undefined;

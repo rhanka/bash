@@ -32,6 +32,7 @@
 
 ## Feedback Loop
 - **BR10-EX1** — Allow `host/core/bytes.js` to count delivered UTF-8 in the decoder and size input in bounded ranges. This reuses the codec for BOM handling, invalid-byte fallback and surrogate pairs. Roll back with the agent metrics and input bounds patches.
+- **BR10-EX2** — Allow `host/core/abi/binding.js`, `kernel/src/fiber.rs`, `kernel/src/glue/adapt.rs`, and `tools/build.mjs` to transfer agent scan charges through both bindings into the kernel work counter. Roll back with the aggregate work accounting patch.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 10 — Route private agent execution through the production driver**
