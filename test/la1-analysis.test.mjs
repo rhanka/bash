@@ -72,7 +72,7 @@ const site = (startByte, endByte, name, args, dynamic = false, indeterminate = f
 test("Node and browser analyze exact UTF-8 source without executing it", async () => {
   await BrowserBash.precompile(readFileSync(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url)));
   for (const Shell of [Bash, BrowserBash]) {
-    const bash = new Shell();
+    const bash = Shell.forAgent({ files: {}, read: async ({ key }) => key });
     assert.deepEqual(await bash.analyze("# é\n  printf '%s' \"a b\" '' | grep -n a"), {
       complete: true, reason: null, pilotSyntax: true,
       sites: [site(7, 13, "printf", ["%s", "a b", ""]), site(30, 34, "grep", ["-n", "a"])],
@@ -80,6 +80,7 @@ test("Node and browser analyze exact UTF-8 source without executing it", async (
     assert.deepEqual(await bash.analyze("pwd '"), refusal("syntax"));
     assert.deepEqual(await bash.analyze("é".repeat(8193)), refusal("limit"));
     assert.deepEqual(await bash.analyze(""), { complete: true, reason: null, pilotSyntax: true, sites: [] });
+    assert.equal((await bash.exec(`mcp_read '{"key":"browser"}'`)).stdout, '{"key":"browser","value":"browser"}\n');
   }
 });
 
@@ -206,4 +207,83 @@ test("public pilot preflight refuses the whole script before spawning a fiber", 
   assert.equal((await bash.exec(read)).stdout, '{"key":"topic","value":"ok"}\n');
   assert.deepEqual([entries, spawns], [1, 1]);
   assert.ok(hostCalls > 0);
+});
+
+test("public analysis covers literal and opaque syntax and enforces each reachable cap", async () => {
+  const bash = Bash.forAgent({ files: {}, read: async () => assert.fail("analysis invoked the read port") });
+  const { sites } = await bash.analyze("# é\n  printf '%s' \"a b\" | grep -n a");
+  assert.deepEqual(sites, [site(7, 13, "printf", ["%s", "a b"]), site(27, 31, "grep", ["-n", "a"])]);
+  const conditional = await bash.analyze('if pwd; then cat \'a b\'; else "$C" x; fi');
+  assert.deepEqual(conditional, { complete: true, reason: null, pilotSyntax: false,
+    sites: [site(3, 6, "pwd", []), site(13, 16, "cat", ["a b"]), site(29, 33, null, ["x"], true, true)] });
+  const nested = await bash.analyze('printf \'%s\' "$(mcp_read \'x\')"');
+  assert.deepEqual(nested, { complete: true, reason: null, pilotSyntax: false,
+    sites: [site(0, 6, "printf", ["%s", null], true), site(15, 23, "mcp_read", ["x"])] });
+  const redirect = await bash.analyze('pwd > "$(cat)"');
+  assert.equal(redirect.pilotSyntax, false);
+  assert.deepEqual(redirect.sites, [site(0, 3, "pwd", []), site(9, 12, "cat", [])]);
+  assert.deepEqual((await bash.analyze('p\'rint\'f "%s" \'$(pwd); *\'; pwd')).sites,
+    [site(0, 8, "printf", ["%s", "$(pwd); *"]), site(27, 30, "pwd", [])]);
+  for (const script of ["pwd() { cat; }; pwd", "eval pwd"]) {
+    assert.equal((await bash.analyze(script)).reason, "opaque");
+    assert.equal((await bash.exec(script)).metrics.status, "refused");
+  }
+  const groups = (count) => "{ ".repeat(count) + "pwd;" + " };".repeat(count);
+  for (const [equal, above] of [
+    ["#" + "é".repeat(8191) + "x", "#" + "é".repeat(8192)],
+    ["pwd;".repeat(128), "pwd;".repeat(129)],
+    ["cat" + " x".repeat(63), "cat" + " x".repeat(64)],
+    [`cat '${"é".repeat(512)}'`, `cat '${"é".repeat(512)}x'`],
+    [`pwd > '${"x".repeat(1024)}'`, `pwd > '${"x".repeat(1025)}'`],
+    [groups(64), groups(65)],
+  ]) {
+    assert.equal((await bash.analyze(equal)).complete, true);
+    assert.deepEqual(await bash.analyze(above), refusal("limit"));
+    assert.equal((await bash.exec(above)).metrics.status, "refused");
+  }
+  assert.equal((await bash.exec("pwd")).stdout, "/input\n");
+});
+
+test("public pilot refuses busy and absent private analysis support", async (t) => {
+  await Bash.precompile();
+  const WasmInstance = WebAssembly.Instance;
+  let core;
+  let hideAnalysis = false;
+  t.mock.method(WebAssembly, "Instance", function (...args) {
+    const instance = new WasmInstance(...args);
+    core = instance.exports;
+    if (hideAnalysis) return { exports: { ...core, __analysis_reserve: undefined } };
+    return instance;
+  });
+  const options = { files: {}, read: async () => assert.fail("read should not dispatch") };
+  const bash = Bash.forAgent(options);
+  await bash.fs.stat("/scratch");
+  const clean = core.__snapshot_probe();
+  assert.notEqual(core.__analysis_reserve(0), 0);
+  try {
+    assert.deepEqual(await bash.analyze("pwd"), refusal("limit"));
+    assert.equal((await bash.exec("pwd")).metrics.status, "refused");
+  } finally {
+    core.__analysis_release();
+  }
+  assert.equal(core.__snapshot_probe(), clean);
+  assert.equal((await bash.exec("pwd")).stdout, "/input\n");
+  hideAnalysis = true;
+  const unsupported = Bash.forAgent(options);
+  assert.deepEqual(await unsupported.analyze("pwd"), refusal("opaque"));
+  assert.equal((await unsupported.exec("pwd")).metrics.status, "refused");
+});
+
+test("pilot admission checks one unit of work before validating a long format or site list", async () => {
+  const { admitAgentScript } = await import("../host/core/agent.js");
+  const bash = Bash.forAgent({ files: {}, read: async () => assert.fail("read should not dispatch") });
+  for (const script of [`printf '${"%s".repeat(512)}'`, "pwd;".repeat(128)]) {
+    const analysis = await bash.analyze(script);
+    assert.equal(analysis.pilotSyntax, true);
+    let remaining = 1;
+    assert.equal(admitAgentScript(analysis, (units) => (remaining -= units) >= 0), undefined);
+  }
+  const format = await bash.analyze(`printf '${"%s".repeat(512)}'`);
+  let remaining = 2;
+  assert.equal(admitAgentScript(format, (units) => (remaining -= units) >= 0), undefined);
 });
