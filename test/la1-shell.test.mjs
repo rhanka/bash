@@ -140,14 +140,16 @@ test("cat resumes a partial VFS read across one-unit fuel slices", async () => {
   assert.ok(probe.yields > 1, "the production kernel yielded repeatedly");
 });
 
-function mountedRam(files, delay = async () => {}) {
+function mountedRam(files, beforeRead = async () => {}, onRead = () => {}) {
   const ram = new InMemoryFs(files);
   return {
     stat: ram.stat.bind(ram),
     readdirWithFileTypes: ram.readdirWithFileTypes.bind(ram),
     async readFileBuffer(path) {
-      await delay(path);
-      return ram.readFileBuffer(path);
+      await beforeRead(path);
+      const bytes = await ram.readFileBuffer(path);
+      onRead(bytes.length);
+      return bytes;
     },
   };
 }
@@ -163,8 +165,51 @@ test("cat reads delayed chunks from a RAM root supplied through fs", async () =>
   await expectExec(bash, "cat 'source note'", [cat.files["/input/source note"], "", 0]);
   await expectExec(bash, "cat empty large", [large, "", 0]);
   await expectExec(bash, "cat absent B", ["upper\n", "cat: absent: No such file or directory\n", 1]);
+  await expectExec(bash, "cat large large", [large + large, "", 0]);
   assert.deepEqual(reads, ["/input/source note", "/input/empty", "/input/large",
-    "/input/large", "/input/absent", "/input/B"]);
+    "/input/B", "/input/large", "/input/large"]);
+});
+
+for (const command of ["cat", "grep -n MATCH"]) {
+  test(`${command} fetches mounted RAM bytes linearly`, async () => {
+    for (const size of [1024, 4096]) {
+      const content = "x\n".repeat((size - 6) / 2) + "MATCH\n";
+      let fetched = 0;
+      const fs = mountedRam({ "/input/file": content }, undefined, (bytes) => { fetched += bytes; });
+      const bash = new Bash({ cwd: "/input", fs });
+      const stdout = command === "cat" ? content : `${(size - 6) / 2 + 1}:MATCH\n`;
+      await expectExec(bash, `${command} file`, [stdout, "", 0]);
+      assert.equal(fetched, size, `${size}-byte file`);
+    }
+  });
+}
+
+test("aborting a mounted read releases its snapshot before the next exec", async () => {
+  const content = "x".repeat(513);
+  const abort = new AbortController();
+  let reads = 0;
+  const fs = mountedRam({ "/input/file": content }, () => { reads++; });
+  const bash = new Bash({ cwd: "/input", fs,
+    [Symbol.for("@sentropic/bash.internal")]: { onHostCall(req) {
+      if (req.tag === "fs-batch" && req.val.ops.some((op) => op.tag === "read-file" && op.val.offset === 256n)) {
+        abort.abort();
+      }
+    } },
+  });
+  await expectExec(bash, "cat file", [content.slice(0, 256), "bash: execution aborted\n", 124], { signal: abort.signal });
+  assert.equal(reads, 1);
+  await expectExec(bash, "cat file", [content, "", 0]);
+  assert.equal(reads, 2);
+});
+
+test("a mounted read checks its snapshot budget before fetching the file", async () => {
+  let reads = 0;
+  const fs = mountedRam({ "/input/large": "x".repeat(65537), "/input/small": "ok" }, () => { reads++; });
+  const bash = new Bash({ cwd: "/input", fs, executionLimits: { maxLiveBytes: 65536 } });
+  await expectExec(bash, "cat large", ["", "bash: maxLiveBytes exceeded\n", 126]);
+  assert.equal(reads, 0);
+  await expectExec(bash, "cat small", ["ok", "", 0]);
+  assert.equal(reads, 1);
 });
 
 for (const mounted of [false, true]) {

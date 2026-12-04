@@ -14,6 +14,8 @@ const ERRNO = new Map([
 ]);
 
 const ROOT = utf8("/");
+const EMPTY = new Uint8Array(0);
+class FsLimit extends Error {}
 const failure = (code, path) => ({ tag: "err", val: { code, path } });
 const ok = (tag, val) => ({ tag: "ok", val: tag === "none" ? { tag } : { tag, val } });
 const kind = (info) => info.isDirectory ? "directory" : info.isSymbolicLink ? "symlink" : "file";
@@ -144,6 +146,24 @@ async function createExclusive(g, path, mode, directory) {
   await g.chmod(path, mode);
 }
 
+function fileRange(bytes, { offset, len }, budget, exact = false) {
+  const start = Number(offset < BigInt(bytes.length) ? offset : BigInt(bytes.length));
+  const length = Math.min(len, bytes.length - start, CHUNK);
+  if (exact && length > budget.remaining) throw new FsLimit("headroom");
+  const take = Math.min(length, budget.remaining);
+  consume(budget, take);
+  return ok("data", Uint8Array.from(bytes.subarray(start, start + take)));
+}
+
+async function snapshot(g, scope, path, info, cap) {
+  if (info.kind === "directory") throw new Error("EISDIR:");
+  if (info.size > BigInt(cap)) throw new FsLimit("maxLiveBytes");
+  const bytes = await g.readFileBuffer(path);
+  scope.check();
+  if (bytes.length > cap) throw new FsLimit("maxLiveBytes");
+  return Uint8Array.from(bytes);
+}
+
 async function runOp(g, scope, { tag, val }, path, limits, budget) {
   switch (tag) {
     case "stat": return ok("info", stat(await g.stat(path)));
@@ -169,13 +189,7 @@ async function runOp(g, scope, { tag, val }, path, limits, budget) {
       }
       return ok("paths", paths);
     }
-    case "read-file": {
-      const contents = await g.readFileBuffer(path);
-      const start = Number(val.offset < BigInt(contents.length) ? val.offset : BigInt(contents.length));
-      const len = Math.min(val.len, contents.length - start, CHUNK, budget.remaining);
-      consume(budget, len);
-      return ok("data", Uint8Array.from(contents.subarray(start, start + len)));
-    }
+    case "read-file": return fileRange(await g.readFileBuffer(path), val, budget);
     case "write-file": await writeFile(g, path, val, limits); break;
     case "write-lazy": throw new Error("ENOSYS:");
     case "create-exclusive": await createExclusive(g, path, val.mode, val.directory); break;
@@ -205,6 +219,16 @@ export function* serveFsBatch(x, batch, serveExtension) {
   if (fixed > CHUNK || paths.some((path) => path.length > CHUNK || !consume(budget, path.length))) {
     return { outcome: { tag: "limit-exceeded", val: "headroom" } };
   }
+  const prior = x.fsReadSnapshot;
+  x.fsReadSnapshot = undefined;
+  const readIndex = batch.ops.length - 1;
+  const read = batch.ops[readIndex];
+  // The first range is paired with stat by cat and grep. Reuse its bytes only
+  // for contiguous ranges on this fiber, and release them at EOF.
+  const start = readIndex === 1 && batch.ops[0].tag === "stat" && read.tag === "read-file" &&
+    read.val.offset === 0n && decodeUtf8(paths[0]) === decodeUtf8(paths[1]);
+  const continued = prior && readIndex === 0 && read.tag === "read-file" &&
+    prior.mountId === batch.mountId && prior.offset === read.val.offset && prior.path === decodeUtf8(paths[0]) ? prior : null;
   return yield* serveExtension(x, async (scope) => {
     const g = scope.wrap(fs, FS_METHODS);
     const results = [];
@@ -213,9 +237,27 @@ export function* serveFsBatch(x, batch, serveExtension) {
       scope.check();
       const path = paths[i];
       try {
-        results.push(await runOp(g, scope, batch.ops[i], decodeUtf8(path), B.limits, budget));
+        const name = decodeUtf8(path);
+        if (i !== readIndex || (!start && !continued)) {
+          results.push(await runOp(g, scope, batch.ops[i], name, B.limits, budget));
+          continue;
+        }
+        if (start && results[0].tag === "err") {
+          results.push(failure(results[0].val.code, path));
+          continue;
+        }
+        const bytes = continued?.bytes ?? await snapshot(g, scope, name, results[0].val.val, B.limits.maxLiveBytes);
+        const range = fileRange(bytes, read.val, budget, true);
+        const length = range.val.val.length;
+        if (length > 0 && length === read.val.len) {
+          const offset = read.val.offset + BigInt(length);
+          x.fsReadSnapshot = { mountId: batch.mountId, path: name, offset,
+            bytes: offset === BigInt(bytes.length) ? EMPTY : bytes };
+        }
+        results.push(range);
       } catch (error) {
         scope.check();
+        if (error instanceof FsLimit) return { tag: "limit-exceeded", val: error.message };
         const code = /^([A-Z_0-9]+):/.exec(String(error?.message))?.[1] ?? error?.code;
         results.push(failure(ERRNO.get(code) ?? "io", path));
       }

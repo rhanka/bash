@@ -30,14 +30,30 @@
   - `Dockerfile*`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.track/**`
-  - `kernel/src/format/mod.rs`
-  - `kernel/src/format/escape.rs`
-  - `kernel/src/format/printf.rs`
+  - `host/core/driver.js`
+  - `host/core/fs-batch.js`
+  - `kernel/src/fs.rs`
+  - `host/core/abi/binding.js`
+  - `kernel/src/glue/adapt.rs`
+  - `tools/abi-check.mjs`
+  - `tools/build.mjs`
+  - `kernel/src/mem/map.rs`
 - **Exception process**:
   - Declare a `BRxx-EXn` in the Feedback Loop with rationale, impact, and rollback.
 
 ## Feedback Loop
-- **BR1a-EX1** (lane exception **BR-LA1A-EX1**) covers `kernel/src/format/mod.rs`, `kernel/src/format/escape.rs`, and `kernel/src/format/printf.rs` so format escape decoding, `%s` argument scans, and `%s` padding can checkpoint and resume in place. This is the shared L8b formatter, so the L8b tests must stay green. Roll back by reverting the printf checkpoint commits in reverse order, including the command integration, tests, and this exception.
+- **BR34-EX1** (`BR-LA1B-EX1` in the lane)
+  - Reason. The mounted filesystem adapter exposes whole-file reads, and the local VFS owns directory enumeration.
+  - Impact. `host/core/driver.js` and `host/core/fs-batch.js` bound and release mounted read snapshots and report mounted listing overflow. `kernel/src/fs.rs` lets `ls` stop a local scan before materializing excess entries.
+  - Rollback. Revert the review fix and this exception together to restore the preceding read and listing paths.
+- **BR34-EX2**
+  - Reason. The volume owner's separate kernel must receive the requesting shell's traversal work limit before reading a directory.
+  - Impact. `host/core/driver.js`, `host/core/abi/binding.js`, `kernel/src/glue/adapt.rs`, `kernel/src/fs.rs`, and `tools/abi-check.mjs` pass and check a one-call work limit using a private core export. `tools/build.mjs` passes the same limit through the JCO adapter.
+  - Rollback. Revert the private export, its driver and binding integration, and the sparse-directory test together.
+- **BR34-EX3**
+  - Reason. A paused local listing must resume at a saved key even if another operation edits the volume.
+  - Impact. `kernel/src/fs.rs` and `kernel/src/mem/map.rs` support an inclusive seek. The command retains owned keys across fuel pauses.
+  - Rollback. Revert both local fuel changes before reverting the scan cursor and its test.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 4 — Read from a mounted RAM root**

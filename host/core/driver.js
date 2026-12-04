@@ -233,6 +233,7 @@ export function* execLoop(B, script, o) {
     if (!x.fiber && e?.code === "ceiling") return limitResult(B, e.detail || "memory-ceiling", o.env);
     throw e;
   } finally {
+    x.fsReadSnapshot = undefined;
     for (const s of x.scopes) s.revoke();
     if (x.fiber && !inst.poisoned) {
       try {
@@ -401,6 +402,7 @@ function batchOpPath(op) {
 function* serve(x, pc) {
   const B = x.B;
   const req = pc.req;
+  if (req.tag !== "fs-batch" && req.tag !== "trace-clock") x.fsReadSnapshot = undefined;
   if (req.tag === "trace-clock") {
     const ns = B.hooks?.traceClockNs ? BigInt(B.hooks.traceClockNs()) : BigInt(Math.round(now() * 1e6));
     return { outcome: { tag: "clock", val: { wallMs: 0n, monotonicNs: ns } } };
