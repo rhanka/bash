@@ -234,6 +234,9 @@ fn try_parse_strftime_directive<'a>(
     Ok(None)
 }
 
+// Format offset, next argument, and arguments consumed in the current pass.
+pub(crate) struct PrintfState(usize, usize, usize, PrintfOutput);
+
 pub fn format_printf(
     format: &[u8],
     args: &[&[u8]],
@@ -242,20 +245,32 @@ pub fn format_printf(
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<PrintfOutput, FormatLimitKind> {
     let esc_fmt = process_format_escapes(format, opts.max_output_bytes, b, work)?;
-    let fmt = esc_fmt.as_slice();
+    Ok(resume_printf(&esc_fmt, args, opts, b, work, &mut None, || true)?.unwrap())
+}
 
-    let mut out = KVec::new_in(b);
-    let mut stderr = KString::new_in(b);
-    let mut had_error = false;
-    let mut stopped = false;
-    let mut arg_pos = 0usize;
-
-    loop {
-        let mut args_consumed = 0usize;
-        let mut i = 0usize;
-        let mut steps = 0usize;
-
+pub(crate) fn resume_printf(
+    fmt: &[u8],
+    args: &[impl core::ops::Deref<Target = [u8]>],
+    opts: &PrintfOpts<'_>,
+    b: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    state: &mut Option<PrintfState>,
+    ready: impl Fn() -> bool,
+) -> Result<Option<PrintfOutput>, FormatLimitKind> {
+    let PrintfState(mut i, mut arg_pos, mut args_consumed, output) =
+        state.take().unwrap_or_else(|| PrintfState(0, 0, 0, PrintfOutput {
+            bytes: KVec::new_in(b), stderr: KString::new_in(b), had_error: false, stopped: false,
+        }));
+    let PrintfOutput { bytes: mut out, mut stderr, mut had_error, mut stopped } = output;
+    let arg = |index: usize| args.get(index).map_or(b"".as_slice(), |value| &**value);
+    let mut steps = 0;
+    'format: loop {
         while i < fmt.len() {
+            if steps % 64 == 0 && !ready() {
+                *state = Some(PrintfState(i, arg_pos, args_consumed,
+                    PrintfOutput { bytes: out, had_error, stderr, stopped }));
+                return Ok(None);
+            }
             steps += 1;
             if steps % 64 == 0 && work(1).is_err() {
                 return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
@@ -300,7 +315,7 @@ pub fn format_printf(
             if let Some((next_i, width, left_align, precision, tfmt)) =
                 try_parse_strftime_directive(fmt, i + 1, rem)?
             {
-                let arg = args.get(arg_pos).copied().unwrap_or(b"");
+                let arg = arg(arg_pos);
                 arg_pos += 1;
                 args_consumed += 1;
 
@@ -345,7 +360,7 @@ pub fn format_printf(
             let mut width = 0usize;
             if j < fmt.len() && fmt[j] == b'*' {
                 j += 1;
-                let w_arg = args.get(arg_pos).copied().unwrap_or(b"");
+                let w_arg = arg(arg_pos);
                 arg_pos += 1;
                 args_consumed += 1;
                 let w = parse_leading_int_f64(w_arg);
@@ -375,7 +390,7 @@ pub fn format_printf(
                 j += 1;
                 if j < fmt.len() && fmt[j] == b'*' {
                     j += 1;
-                    let p_arg = args.get(arg_pos).copied().unwrap_or(b"");
+                    let p_arg = arg(arg_pos);
                     arg_pos += 1;
                     args_consumed += 1;
                     let p = parse_leading_int_f64(p_arg);
@@ -415,7 +430,7 @@ pub fn format_printf(
                 stderr.clear();
                 stderr.try_push_str("printf: [sprintf] unexpected placeholder\n")?;
                 out.clear();
-                return Ok(PrintfOutput { bytes: out, had_error, stderr, stopped: false });
+                break 'format;
             }
 
             let spec = fmt[j];
@@ -431,10 +446,10 @@ pub fn format_printf(
                 stderr.clear();
                 stderr.try_push_str("printf: [sprintf] unexpected placeholder\n")?;
                 out.clear();
-                return Ok(PrintfOutput { bytes: out, had_error, stderr, stopped: false });
+                break 'format;
             }
 
-            let arg = args.get(arg_pos).copied().unwrap_or(b"");
+            let arg = arg(arg_pos);
             arg_pos += 1;
             args_consumed += 1;
 
@@ -593,7 +608,7 @@ pub fn format_printf(
                         };
                         stderr.try_push_str(msg)?;
                         out.clear();
-                        return Ok(PrintfOutput { bytes: out, had_error, stderr, stopped: false });
+                        break 'format;
                     }
                     let mut body = match body {
                         Ok(s) => s,
@@ -665,14 +680,16 @@ pub fn format_printf(
         if stopped || arg_pos >= args.len() || args_consumed == 0 {
             break;
         }
+        i = 0;
+        args_consumed = 0;
     }
 
-    Ok(PrintfOutput {
+    Ok(Some(PrintfOutput {
         bytes: out,
         had_error,
         stderr,
         stopped,
-    })
+    }))
 }
 
 fn awk_num(arg: Option<&AwkArg<'_>>) -> f64 {
