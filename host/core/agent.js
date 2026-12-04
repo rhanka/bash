@@ -1,5 +1,5 @@
 import { utf8, utf8Length } from "./bytes.js";
-import { dirname } from "./paths.js";
+import { dirname, resolvePath } from "./paths.js";
 
 const WORK_CHUNK = 256;
 const pathError = () => new TypeError("invalid agent input path");
@@ -73,4 +73,64 @@ export function snapshotAgentFiles(files, limits, headroom) {
     snapshot.set(path, text ? utf8(value) : new Uint8Array(value));
   }
   return snapshot;
+}
+
+const READ_METHODS = ["readFile", "readFileBytes", "readFileBuffer", "exists", "stat", "lstat", "readlink", "realpath"];
+const MUTATIONS = ["writeFile", "appendFile", "mkdir", "createExclusive", "rm", "chmod", "utimes",
+  "cp", "mv", "link", "symlink"];
+
+export function sealAgentWorkspace(ram, ready, limits, headroom, readDir, fsError) {
+  const fs = Object.create(null);
+  const cap = Math.min(limits.maxStringLength, Math.floor(headroom / 2));
+  const resolve = (base, path) => {
+    if (typeof path !== "string") throw pathError();
+    let work = limits.maxWorkUnits;
+    textSize(path, cap, "maxStringLength", (units) => {
+      work -= units;
+      if (work < 0) throw limitError("maxWorkUnits");
+    });
+    if (path.includes("\0") || !path.isWellFormed()) throw pathError();
+    return resolvePath(base, path);
+  };
+  const writable = (path) => path.startsWith("/scratch/");
+
+  for (const name of READ_METHODS) {
+    fs[name] = async (path, ...args) => {
+      await ready;
+      return ram[name](resolve("/input", path), ...args);
+    };
+  }
+  fs.resolvePath = resolve;
+  let initialized = false;
+  ready.then(() => { initialized = true; }, () => {});
+  fs.getAllPaths = () => {
+    if (!initialized) throw new TypeError("agent workspace is not ready");
+    return ram.getAllPaths();
+  };
+  fs.readdirWithFileTypes = async (path) => {
+    await ready;
+    return readDir(resolve("/input", path));
+  };
+  fs.readdir = async (path) => (await fs.readdirWithFileTypes(path)).map((entry) => entry.name);
+  for (const name of MUTATIONS) {
+    fs[name] = async (path, ...args) => {
+      await ready;
+      const first = resolve("/input", path);
+      if (!writable(first)) {
+        // An admitted opening write to an existing directory has a shell diagnostic.
+        if (name === "writeFile" && (await ram.stat(first).catch((error) => {
+          if (error.code !== "ENOENT") throw error;
+        }))?.isDirectory) throw fsError("is-directory", "write", first);
+        throw fsError("read-only", "write", first);
+      }
+      if (name === "mv" || name === "cp" || name === "link" || name === "symlink") {
+        const second = resolve("/input", args[0]);
+        if (!writable(second)) throw fsError("read-only", "write", second);
+        if (name === "link" || name === "symlink") throw fsError("unsupported", name, second);
+        args[0] = second;
+      }
+      return ram[name](first, ...args);
+    };
+  }
+  return Object.freeze(fs);
 }
