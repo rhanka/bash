@@ -248,13 +248,16 @@ export function* execLoop(B, script, o) {
         bypassCustom: o.bypass,
       }),
     );
-    reason = cancelReason(x) ?? reason;
+    if (o.deadline !== undefined) reason = cancelReason(x) ?? reason;
+    reason ??= o.signal?.aborted ? "aborted" : undefined;
     if (reason) return finish(x, cancel(x, reason));
     // stdin in chunks of at most 1 MiB, the last with `last = true`.
     let pos = 0;
     do {
-      reason = cancelReason(x);
-      if (reason) return finish(x, cancel(x, reason));
+      if (o.deadline !== undefined) {
+        reason = cancelReason(x);
+        if (reason) return finish(x, cancel(x, reason));
+      }
       const end = Math.min(stdin.length, pos + CHUNK);
       const last = end >= stdin.length;
       const chunk = stdin.subarray(pos, end);
@@ -281,7 +284,7 @@ export function* execLoop(B, script, o) {
       }
       // host-call
       const served = yield* serve(x, step.val);
-      reason = served.cancel ?? cancelReason(x);
+      reason = served.cancel ?? (o.deadline === undefined ? undefined : cancelReason(x));
       if (reason) return finish(x, cancel(x, reason));
       rejectReadOnlyRedirect(step.val.req, served.outcome);
       step = inst.call(() => x.fiber.resume(step.val.epoch, served.outcome, served.work));

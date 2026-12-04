@@ -544,7 +544,7 @@ export function createFacade(loader, { browser = false } = {}) {
       };
     }
 
-    #runLogged(B, command, o, sync) {
+    #runLogged(B, command, o, sync, earlyReason) {
       const lg = Boolean(B.logger) && !o.bypass && command.trim() !== "";
       if (lg) B.logger.info("exec", { command });
       const end = (r) => {
@@ -555,6 +555,7 @@ export function createFacade(loader, { browser = false } = {}) {
         }
         return r;
       };
+      if (earlyReason) return end(cancelledResult(B, earlyReason, o));
       const gen = execLoop(B, command, o);
       return sync ? end(runSync(gen)) : runAsync(gen).then(end);
     }
@@ -567,8 +568,7 @@ export function createFacade(loader, { browser = false } = {}) {
       const o = this.#normalize(B, options, false);
       o.deadline = deadline;
       const reason = await setupReason(B, o);
-      if (reason) return cancelledResult(B, reason, o);
-      return this.#runLogged(B, commandLine, o, false);
+      return this.#runLogged(B, commandLine, o, false, B.holder.instance ? undefined : reason);
     }
 
     execSync(commandLine, options) {
