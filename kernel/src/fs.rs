@@ -218,6 +218,50 @@ fn utf16_units(s: &[u8]) -> u64 {
     s.iter().map(|&c| match c { 0x80..=0xbf => 0, 0xf0..=0xff => 2, _ => 1 }).sum()
 }
 
+/// Whether `p` lies strictly beneath `dir`.
+fn under(p: &[u8], dir: &[u8]) -> bool {
+    p.len() > dir.len() && p.starts_with(dir) && (dir == b"/" || p[dir.len()] == b'/')
+}
+
+/// The caller paths of an operation (a link's stored target is data, not a path).
+fn op_paths<'a>(op: &Op<'a>) -> (Option<&'a [u8]>, Option<&'a [u8]>) {
+    match *op {
+        Op::Stat(p) | Op::Lstat(p) | Op::Exists(p) | Op::ReadLink(p) | Op::RealPath(p) | Op::ReadDir(p) | Op::ReadDirPlus(p) => (Some(p), None),
+        Op::Walk { root: p, .. } | Op::ReadFile { path: p, .. } | Op::WriteFile { path: p, .. } | Op::WriteLazy { path: p, .. } => (Some(p), None),
+        Op::CreateExclusive { path: p, .. } | Op::Mkdir { path: p, .. } | Op::Remove { path: p, .. } => (Some(p), None),
+        Op::Chmod { path: p, .. } | Op::Utimes { path: p, .. } | Op::Symlink { target: p, .. } => (Some(p), None),
+        Op::Copy { source, target, .. } | Op::Rename { source, target } | Op::HardLink { source, target } => (Some(source), Some(target)),
+        Op::AllPaths => (None, None),
+    }
+}
+
+/// The operation with its caller paths replaced by `a` and `b`.
+fn remap<'c>(op: &Op<'c>, a: &'c [u8], b: &'c [u8]) -> Op<'c> {
+    match *op {
+        Op::Stat(_) => Op::Stat(a),
+        Op::Lstat(_) => Op::Lstat(a),
+        Op::Exists(_) => Op::Exists(a),
+        Op::ReadLink(_) => Op::ReadLink(a),
+        Op::RealPath(_) => Op::RealPath(a),
+        Op::ReadDir(_) => Op::ReadDir(a),
+        Op::ReadDirPlus(_) => Op::ReadDirPlus(a),
+        Op::Walk { max_depth, max_entries, .. } => Op::Walk { root: a, max_depth, max_entries },
+        Op::AllPaths => Op::AllPaths,
+        Op::ReadFile { offset, len, .. } => Op::ReadFile { path: a, offset, len },
+        Op::WriteFile { data, offset, truncate, mode, mtime_ms, .. } => Op::WriteFile { path: a, data, offset, truncate, mode, mtime_ms },
+        Op::WriteLazy { mode, mtime_ms, .. } => Op::WriteLazy { path: a, mode, mtime_ms },
+        Op::CreateExclusive { mode, directory, .. } => Op::CreateExclusive { path: a, mode, directory },
+        Op::Mkdir { recursive, mode, .. } => Op::Mkdir { path: a, recursive, mode },
+        Op::Remove { recursive, force, .. } => Op::Remove { path: a, recursive, force },
+        Op::Copy { recursive, .. } => Op::Copy { source: a, target: b, recursive },
+        Op::Rename { .. } => Op::Rename { source: a, target: b },
+        Op::Symlink { source, .. } => Op::Symlink { source, target: a },
+        Op::HardLink { .. } => Op::HardLink { source: a, target: b },
+        Op::Chmod { mode, .. } => Op::Chmod { path: a, mode },
+        Op::Utimes { atime_ms, mtime_ms, .. } => Op::Utimes { path: a, atime_ms, mtime_ms },
+    }
+}
+
 /// Uncounts the bytes of a dropped entry when it held the last handle on its body.
 fn release(content: &mut u64, gone: Option<Node>) {
     if let Some(n) = gone {
@@ -265,6 +309,8 @@ pub struct Vfs {
     scratch: Budget,
     inner: RefCell<Inner>,
     mounts: RefCell<KVec<(KBytes, u32)>>,
+    /// Intra-kernel mounts of other volumes (`mount_vfs`), never nested.
+    vmounts: RefCell<KVec<(KBytes, KRc<Vfs>)>>,
     /// Cap on retained file bytes (`maxTotalBytes`), beside the heap budget.
     content_cap: Cell<u64>,
     /// Lazy registrations made by this volume (the second field of an origin).
@@ -297,9 +343,10 @@ impl Vfs {
         let root = bytes_in(b"/", &budget)?;
         map.try_insert(root, Node { content: Content::Dir, mode: 0o755, mtime_ms: 0, ino: 1 })?;
         let mounts = RefCell::new(KVec::new_in(&budget));
+        let vmounts = RefCell::new(KVec::new_in(&budget));
         let dev = NEXT_DEV.fetch_add(1, Relaxed);
         let dirty = RefCell::new(KMap::new_in(&scratch));
-        Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, content_cap: Cell::new(u64::MAX),
+        Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, vmounts, content_cap: Cell::new(u64::MAX),
             next_lazy: Cell::new(1), lazy_hit: RefCell::new(None), dirty })
     }
 
@@ -402,8 +449,76 @@ impl Vfs {
         mounts.try_push((stored, mount_id)).map_err(map_mem)
     }
 
+    /// Attaches another kernel volume at `path`. The root, a mount nested in or containing another
+    /// one and any cycle give `Invalid`; mounting again at the same path replaces the volume.
+    pub fn mount_vfs(&self, path: &[u8], source: KRc<Vfs>) -> Result<(), Code> {
+        let path = self.mount_path(path)?;
+        if path.as_slice() == b"/" || source.reaches(self) {
+            return Err(Code::Invalid);
+        }
+        let mut vm = self.vmounts.borrow_mut();
+        if vm.iter().any(|(mp, _)| under(&path, mp) || under(mp, &path)) {
+            return Err(Code::Invalid);
+        }
+        if let Some(slot) = vm.iter_mut().find(|(mp, _)| mp.as_slice() == path.as_slice()) {
+            slot.1 = source;
+            return Ok(());
+        }
+        let stored = bytes_in(&path, &self.budget).map_err(map_mem)?;
+        vm.try_push((stored, source)).map_err(map_mem)
+    }
+
+    /// Whether `target` is this volume or a volume mounted (transitively) beneath it.
+    fn reaches(&self, target: &Vfs) -> bool {
+        core::ptr::eq(self, target) || self.vmounts.borrow().iter().any(|(_, v)| v.reaches(target))
+    }
+
+    /// The intra-kernel mount owning a normalized path, with the path relative to its root.
+    fn route<'p>(&self, p: &'p [u8]) -> Option<(KRc<Vfs>, &'p [u8])> {
+        self.vmounts.borrow().iter().find_map(|(mp, v)| match p.strip_prefix(mp.as_slice()) {
+            Some([]) => Some((v.clone(), &b"/"[..])),
+            Some(rest) if rest.starts_with(b"/") => Some((v.clone(), rest)),
+            _ => None,
+        })
+    }
+
+    /// Runs an operation on the mounted volume that owns its paths. Removing or renaming a mount
+    /// point, or removing its ancestor, gives `Busy`; a hard link across volumes `CrossDevice`.
+    fn routed(&self, op: &Op<'_>) -> Result<Option<Result<Ok_, Code>>, Code> {
+        let (Some(a), b) = op_paths(op) else { return Ok(None) };
+        let a = self.norm(a)?;
+        let busy = |p: &[u8]| self.vmounts.borrow().iter().any(|(mp, _)| mp.as_slice() == p || under(mp, p));
+        if matches!(op, Op::Remove { .. } | Op::Rename { .. }) && busy(&a) {
+            return Err(Code::Busy);
+        }
+        let ra = self.route(&a);
+        let Some(b) = b else {
+            let Some((v, rel)) = ra else { return Ok(None) };
+            return Ok(Some(self.adopt(&v, v.op(remap(op, rel, b"")))));
+        };
+        let b = self.norm(b)?;
+        match (ra, self.route(&b)) {
+            (None, None) => Ok(None),
+            (Some((v, x)), Some((w, y))) if KRc::ptr_eq(&v, &w) => Ok(Some(self.adopt(&v, v.op(remap(op, x, y))))),
+            _ => Err(Code::CrossDevice),
+        }
+    }
+
+    /// Carries a mounted volume's lazy hit over to this one.
+    fn adopt(&self, v: &Vfs, r: Result<Ok_, Code>) -> Result<Ok_, Code> {
+        if r.is_err() {
+            *self.lazy_hit.borrow_mut() = v.lazy_hit.borrow_mut().take();
+        }
+        r
+    }
+
     pub fn unmount(&self, path: &[u8]) -> Result<(), Code> {
         let path = self.mount_path(path)?;
+        let mut vm = self.vmounts.borrow_mut();
+        if let Some(i) = vm.iter().position(|(mp, _)| mp.as_slice() == path.as_slice()) {
+            vm.swap_remove(i);
+            return Ok(());
+        }
         let mut mounts = self.mounts.borrow_mut();
         let index = mounts.iter().position(|(p, _)| p.as_slice() == path.as_slice()).ok_or(Code::NotFound)?;
         mounts.swap_remove(index);
@@ -649,6 +764,11 @@ impl Vfs {
     }
 
     pub fn op(&self, op: Op<'_>) -> Result<Ok_, Code> {
+        if !self.vmounts.borrow().is_empty() {
+            if let Some(r) = self.routed(&op)? {
+                return r;
+            }
+        }
         match op {
             Op::Stat(p) | Op::Lstat(p) => {
                 let leaf = matches!(op, Op::Stat(_));

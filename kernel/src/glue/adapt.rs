@@ -346,8 +346,9 @@ impl E::GuestVfs for VfsRes {
         })
     }
 
-    fn mount_vfs(&self, path: Vec<u8>, _source: E::VfsBorrow<'_>) -> Result<(), T::FsError> {
-        Err(T::FsError { code: T::FsErrorCode::Unsupported, path })
+    fn mount_vfs(&self, path: Vec<u8>, source: E::VfsBorrow<'_>) -> Result<(), T::FsError> {
+        let src = source.get::<VfsRes>().0.clone();
+        self.0.mount_vfs(&path, src).map_err(|c| T::FsError { code: fs_code(c), path })
     }
 
     fn mount_host(&self, path: Vec<u8>, mount_id: u32) -> Result<(), T::FsError> {
