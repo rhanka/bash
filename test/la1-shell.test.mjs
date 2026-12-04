@@ -323,3 +323,20 @@ test("grep -n matches the numbered-pipe, grep-file and stdin oracles", async () 
     }
   }
 });
+
+test("grep yields while processing short lines and emitting a long line", async () => {
+  const many = oneUnitFuel();
+  await expectExec(many.bash, "grep -n z", ["", "", 1], { stdin: "\n".repeat(256) });
+  assert.ok(many.yields > 8, "many lines in one input chunk yield");
+  const long = oneUnitFuel();
+  const line = "x".repeat(32_768);
+  await expectExec(long.bash, "grep -n x", [`1:${line}\n`, "", 0], { stdin: line });
+  assert.ok(long.yieldedOutput > 0 && long.yieldedOutput < line.length + 3);
+});
+
+test("grep checks the output cap before streaming a matched line", async () => {
+  const bash = new Bash({ executionLimits: { maxOutputSize: 1024 } });
+  await expectExec(bash, "grep -n x", [
+    "1:", "bash: pipeline: total output size exceeded (>1024 bytes), increase executionLimits.maxOutputSize\n", 126,
+  ], { stdin: "x".repeat(2048) });
+});
