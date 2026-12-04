@@ -456,3 +456,23 @@ test("local redirection resumes under one-unit fuel and scopes the sink to one s
   assert.equal(await probe.bash.fs.readFile("/note"), content);
   assert.ok(probe.yields > 16, "reading and flushing the file both spend fuel");
 });
+
+test("the redirect target fold yields under one-unit fuel", async () => {
+  const control = oneUnitFuel();
+  await expectExec(control.bash, "echo ok > /note", ["", "", 0]);
+  const fragmented = oneUnitFuel();
+  await expectExec(fragmented.bash, "echo ok > /n" + "''".repeat(256) + '"o"te', ["", "", 0]);
+  assert.equal(await fragmented.bash.fs.readFile("/note"), "ok\n");
+  assert.ok(fragmented.yields > control.yields + 8);
+});
+
+test("the redirect target cap admits its boundary and refuses one byte above", async () => {
+  const bash = new Bash();
+  const target = "/" + "a".repeat(1023);
+  await expectExec(bash, `echo ok > ${target}`, ["", "", 0]);
+  assert.equal(await bash.fs.readFile(target), "ok\n");
+  const result = await bash.exec(`echo too-long > ${target}x`, { rawScript: true });
+  assert.equal(result.exitCode, 126);
+  assert.equal(result.stdout, "");
+  assert.equal(await bash.fs.exists(target + "x"), false);
+});
