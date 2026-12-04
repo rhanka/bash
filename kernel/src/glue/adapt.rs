@@ -179,12 +179,13 @@ extern "C" fn __vfs_read_dir_work(work: u64, entries: u64) -> u64 {
 }
 
 static FS_WORK_REMAINING: AtomicU64 = AtomicU64::new(u64::MAX);
-static FS_WORK_SPENT: AtomicU64 = AtomicU64::new(0);
+// The binding stages host work immediately before spawn (transfer) or resume (filesystem).
+static HOST_WORK_SPENT: AtomicU64 = AtomicU64::new(0);
 
 // SAFETY: this symbol is private to the core and uniquely named.
 #[unsafe(no_mangle)]
 extern "C" fn __fiber_fs_work(spent: u64) -> u64 {
-    FS_WORK_SPENT.store(spent, Relaxed);
+    HOST_WORK_SPENT.store(spent, Relaxed);
     FS_WORK_REMAINING.swap(u64::MAX, Relaxed)
 }
 
@@ -702,10 +703,14 @@ fn spawn_fiber(shell: KRc<Shell>, parent: Option<&Fiber>, o: &T::ExecOpts) -> Re
 
 impl E::GuestFiber for FiberRes {
     fn spawn(owner: E::ShellBorrow<'_>, parent: Option<E::FiberBorrow<'_>>, opts: T::ExecOpts) -> Result<E::Fiber, T::KernelError> {
+        let work = HOST_WORK_SPENT.swap(0, Relaxed);
         configured()?;
         let shell = owner.get::<ShellRes>().0.clone();
         let parent = parent.as_ref().map(|p| p.get::<FiberRes>().0.borrow());
-        let f = spawn_fiber(shell, parent.as_deref(), &opts)?;
+        let mut f = spawn_fiber(shell, parent.as_deref(), &opts)?;
+        if work != 0 {
+            f.charge_transfer_work(work);
+        }
         rt::new_resource(FiberRes(RefCell::new(f)), |ptr| {
             // SAFETY: `ptr` is an owned FiberRes with the layout expected by the generated destructor.
             unsafe { E::Fiber::from_handle(Self::_resource_new(ptr)) }
@@ -724,7 +729,7 @@ impl E::GuestFiber for FiberRes {
 
     fn resume(&self, epoch: u64, outcome: T::HostOutcome) -> Result<T::Step, T::KernelError> {
         let mut f = self.0.borrow_mut();
-        let work = FS_WORK_SPENT.swap(0, Relaxed);
+        let work = HOST_WORK_SPENT.swap(0, Relaxed);
         let step = f.resume_charged(epoch, outcome_in(&outcome), work).map_err(call_err)?;
         Ok(step_out(&mut f, step))
     }

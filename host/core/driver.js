@@ -162,6 +162,7 @@ export function* execLoop(B, script, o) {
   let bytes;
   let authorizedReads;
   let stdin = o.stdin;
+  let transferWork;
   if (o.meter) {
     let reason = cancelReason(o);
     if (reason) return cancelledResult(B, reason, o);
@@ -202,6 +203,8 @@ export function* execLoop(B, script, o) {
         return { stdout: "", stderr, exitCode: invalidRead ? 2 : 126, env };
       }
     }
+    // Carry every transfer charge (source and stdin scans, preflight admission) into the fiber budget.
+    transferWork = BigInt(L.maxWorkUnits - Math.max(0, work.left));
     stdin = utf8(stdin);
   } else {
     bytes = utf8Length(script);
@@ -271,7 +274,7 @@ export function* execLoop(B, script, o) {
         cwd: cwd === undefined ? undefined : utf8(cwd),
         rawScript: !!o.rawScript,
         bypassCustom: o.bypass,
-      }),
+      }, transferWork),
     );
     if (o.deadline !== undefined) reason = cancelReason(x) ?? reason;
     reason ??= o.signal?.aborted ? "aborted" : undefined;

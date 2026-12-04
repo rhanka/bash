@@ -271,7 +271,15 @@ async function stageJcoPackage(bundlePackage) {
     "    }\n" +
     "    return step;\n" +
     "  };\n" +
-    "  const fiber = result.engine.Fiber.prototype;\n" +
+    "  const Fiber = result.engine.Fiber;\n" +
+    "  const { spawn } = Fiber;\n" +
+    "  Fiber.spawn = function (owner, parent, opts, work = 0n) {\n" +
+    "    if (!work) return spawn.call(this, owner, parent, opts);\n" +
+    "    fiberWork(work);\n" +
+    "    try { return spawn.call(this, owner, parent, opts); }\n" +
+    "    finally { fiberWork(0n); }\n" +
+    "  };\n" +
+    "  const fiber = Fiber.prototype;\n" +
     "  const { run, resume } = fiber;\n" +
     "  fiber.run = function (fuel) { return capture(run.call(this, fuel)); };\n" +
     "  fiber.resume = function (epoch, outcome, work = 0n) {\n" +

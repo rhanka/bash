@@ -166,6 +166,27 @@ test("agent exec checks source and stdin bounds before encoding", async (t) => {
     "a".repeat(255) + "�😀");
 });
 
+test("agent source and stdin scans spend the fiber's aggregate work budget", async () => {
+  const ordinary = (maxWorkUnits) => new Bash({ executionLimits: { maxWorkUnits } })
+    .execSync("pwd", { rawScript: true });
+  const limited = ordinary(3);
+  assert.equal(limited.exitCode, 126);
+  assert.match(limited.stderr, /aggregate work limit exceeded \(3\)/);
+  assert.equal(ordinary(4).exitCode, 0);
+
+  for (const [stdin, required] of [["", 5], ["x".repeat(257), 7]]) {
+    const run = async (maxWorkUnits) => (await agentShell({ executionLimits: { maxWorkUnits } }))
+      .exec("pwd", { stdin });
+    const capped = await run(required - 1);
+    assert.equal(capped.exitCode, 126);
+    checkMetrics(capped, "limit-exceeded", "maxWorkUnits");
+    const completed = await run(required);
+    assert.equal(completed.exitCode, 0);
+    assert.equal(completed.stdout, "/input\n");
+    checkMetrics(completed, "completed");
+  }
+});
+
 const waitScript = `mcp_read '{"key":"wait"}'`;
 
 function checkCancelled(result, status) {
