@@ -45,11 +45,11 @@ the WIT adapter alignment, the resumable `VfsAccess` helper, the `__vfs` test co
 ## Feedback Loop
 - `BR7a-EX1` (attention): `test/l7c-shared-fs.test.mjs` asserted the L2-slice stubs (`unsupported` for
   the 12 ops L7a implements, idempotent re-runs of mutating ops). Reason: the kernel now implements them.
-  Impact: expectations only (new result codes; the read-only prefix is compared before the batch runs).
+  Impact: expectations only (new result codes; the 21 batched results equal direct ops on a twin volume).
   Rollback: revert the test hunk together with the kernel commits.
 - `BR7a-EX2` (attention): `test/l1b-kernel.test.mjs` gate 18 asserted the same stubs, and a heap-layout
   calibration (`/fill2` size) shifted with the new volume metadata. Impact: expectations and one fill size
-  (130,000 -> 150,000 B; the assertion that the 32 KiB tail cannot grow is unchanged). Rollback: revert the hunk.
+  (130,000 -> 147,457 B, the measured smallest that holds; window 147,457..163,840 B against 98,305..163,840 B on the base; the assertion that the 32 KiB tail cannot grow is unchanged). Rollback: revert the hunk.
 - `BR7a-EX3` (attention): `test/abi/differential.test.mjs` and `test/transpile.test.mjs` expected
   `mount-vfs` at `/` to be `unsupported`; it is now refused as `invalid` (spec 4.1, root rejection).
   Impact: one expected code each. Rollback: revert the two lines.
