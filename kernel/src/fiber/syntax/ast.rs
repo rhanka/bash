@@ -195,7 +195,7 @@ pub struct Pipeline {
 pub enum Command {
     Simple(SimpleCmd),
     If { clauses: Span, else_body: Option<Span>, redirs: Span },
-    For { var: Span, words: Option<Span>, body: Span, redirs: Span },
+    For { var: Span, words: Option<Span>, body: Span, redirs: Span, select_source: Option<Span> },
     CStyleFor {
         init: Option<ArithId>,
         cond: Option<ArithId>,
@@ -212,6 +212,7 @@ pub enum Command {
     FunctionDef { name: Span, body: CmdId, redirs: Span },
     Arithmetic { expr: ArithId, redirs: Span, line: u32 },
     Conditional { expr: CondId, redirs: Span, line: u32 },
+    AnalysisCoprocess { body: CmdId, source: Option<Span> },
 }
 
 #[derive(Clone, Copy, Debug)]

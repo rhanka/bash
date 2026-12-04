@@ -235,7 +235,10 @@ impl Walker<'_, '_> {
                 self.push(Edge::List(cond))?;
                 self.push(Edge::List(body))?;
             }
-            Command::For { words, body, redirs, .. } => {
+            Command::For { words, body, redirs, select_source, .. } => {
+                if let Some(span) = select_source {
+                    self.opaque_site(span)?;
+                }
                 self.words(words.unwrap_or_default(), source)?;
                 self.redirs(redirs, source)?;
                 self.push(Edge::List(body))?;
@@ -272,6 +275,11 @@ impl Walker<'_, '_> {
             Command::Conditional { expr, redirs, .. } => {
                 self.push(Edge::Cond(expr, source))?;
                 self.redirs(redirs, source)?;
+            }
+            Command::AnalysisCoprocess { body, source: coproc } => {
+                let span = coproc.unwrap_or(source);
+                self.opaque_site(span)?;
+                self.push(Edge::Command(body, span))?;
             }
             Command::Simple(_) => unreachable!(),
         }
@@ -357,10 +365,7 @@ impl Walker<'_, '_> {
                     }
                 }
                 WordPart::Glob { pattern } => {
-                    self.charge((pattern.len() as u64).div_ceil(32))?;
-                    if self.ast.bytes(pattern).iter().any(|b| matches!(b, b'$' | 0x60 | b'<' | b'>')) {
-                        self.opaque_site(source)?;
-                    }
+                    self.raw_operand(pattern, source)?;
                 }
                 WordPart::ArithExpand(id) => self.push(Edge::Arith(id, source))?,
                 WordPart::ParamExpand(index) => self.push(Edge::Param(index, source))?,
@@ -438,14 +443,18 @@ impl Walker<'_, '_> {
                 }
             }
             ArithExpr::Unary { operand, .. } | ArithExpr::Group(operand)
-            | ArithExpr::Nested(operand) | ArithExpr::DoubleSubscript { index: operand, .. }
-            | ArithExpr::ArrayElement { index: Some(operand), .. } => {
+            | ArithExpr::Nested(operand) => {
                 self.push(Edge::Arith(operand, source))?;
             }
-            ArithExpr::Assign { subscript, value, .. } => {
-                if let Some(id) = subscript {
-                    self.push(Edge::Arith(id, source))?;
-                }
+            ArithExpr::DoubleSubscript { index, .. } => {
+                self.opaque_site(source)?;
+                self.push(Edge::Arith(index, source))?;
+            }
+            ArithExpr::ArrayElement { index, string_key, .. } => {
+                self.arith_subscript(index, string_key, source)?;
+            }
+            ArithExpr::Assign { subscript, string_key, value, .. } => {
+                self.arith_subscript(subscript, string_key, source)?;
                 self.push(Edge::Arith(value, source))?;
             }
             ArithExpr::Concat(items) => {
@@ -455,8 +464,27 @@ impl Walker<'_, '_> {
             }
             ArithExpr::CommandSubst { body, .. } => self.push(Edge::List(body))?,
             ArithExpr::BracedExp(_) | ArithExpr::DynamicBase { .. }
-            | ArithExpr::DynamicNumber { .. } | ArithExpr::SyntaxError { .. } => self.opaque_site(source)?,
+            | ArithExpr::DynamicNumber { .. } | ArithExpr::NumberSubscript { .. }
+            | ArithExpr::SyntaxError { .. } => self.opaque_site(source)?,
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn arith_subscript(&mut self, index: Option<ArithId>, key: Option<Span>, source: Span) -> Result<(), Error> {
+        if let Some(index) = index {
+            self.push(Edge::Arith(index, source))?;
+        }
+        if let Some(key) = key {
+            self.raw_operand(key, source)?;
+        }
+        Ok(())
+    }
+
+    fn raw_operand(&mut self, operand: Span, source: Span) -> Result<(), Error> {
+        self.charge((operand.len() as u64).div_ceil(32))?;
+        if self.ast.bytes(operand).iter().any(|b| matches!(b, b'$' | b'`' | b'<' | b'>')) {
+            self.opaque_site(source)?;
         }
         Ok(())
     }
@@ -492,12 +520,10 @@ impl Walker<'_, '_> {
             (self.work)(1).map_err(|()| Error::Work)?;
             let Some(name) = site.name.as_deref() else { continue };
             (self.work)((name.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
-            let mut hidden = name.contains(&b'/') || matches!(name,
-                b"eval" | b"source" | b"." | b"exec" | b"command" | b"builtin" | b"env"
-                | b"xargs" | b"find" | b"sudo" | b"su" | b"trap" | b"alias" | b"enable"
-                | b"sh" | b"bash" | b"dash" | b"ash" | b"zsh" | b"ksh" | b"fish"
-                | b"busybox" | b"node" | b"deno" | b"bun" | b"python" | b"python2" | b"python3"
-                | b"perl" | b"ruby" | b"lua" | b"php" | b"awk" | b"make");
+            // Shell builtins and slice commands with no operand that can dispatch shell code.
+            let mut hidden = !matches!(name,
+                b":" | b"true" | b"false" | b"[" | b"test" | b"echo"
+                | b"pwd" | b"ls" | b"cat" | b"grep" | b"printf" | b"mcp_read");
             for &function in self.functions.iter() {
                 if hidden {
                     break;

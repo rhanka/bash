@@ -287,3 +287,69 @@ test("pilot admission checks one unit of work before validating a long format or
   let remaining = 2;
   assert.equal(admitAgentScript(format, (units) => (remaining -= units) >= 0), undefined);
 });
+
+test("arithmetic array keys with substitutions are opaque", async () => {
+  const bash = new Bash();
+  for (const source of ['(( a["$($C)"] ))', '(( a["$($C)"]=1 ))']) {
+    assert.deepEqual(await bash.analyze(source), {
+      ...refusal("opaque"), sites: [site(0, source.length, null, [], true, true)],
+    }, source);
+  }
+  assert.deepEqual(await bash.analyze('(( a["key"] ))'), {
+    complete: true, reason: null, pilotSyntax: false, sites: [],
+  });
+});
+
+test("analysis adds inline nesting to the enclosing groups", async () => {
+  const bash = new Bash();
+  const grouped = (depth, command) => "{ ".repeat(depth) + command + "; " + "}; ".repeat(depth);
+  assert.equal((await bash.analyze(grouped(64, "pwd"))).complete, true);
+  assert.deepEqual(await bash.analyze(grouped(65, "pwd")), refusal("limit"));
+  for (const [depth, command] of [[63, "printf @(a)"], [62, "printf @(@(a))"],
+    [61, 'printf @(@("a"))'], [62, "printf $(printf @(a))"]]) {
+    assert.equal((await bash.analyze(grouped(depth, command))).complete, true, command);
+    assert.deepEqual(await bash.analyze(grouped(depth + 1, command)), refusal("limit"), command);
+  }
+});
+
+test("literal dispatch outside the closed set is opaque", async () => {
+  const bash = new Bash();
+  for (const [name, args] of [["python3.12", ["-c", "pass"]], ["timeout", ["1", "pwd"]],
+    ["eval", ["pwd"]], ["./script", []]]) {
+    assert.deepEqual(await bash.analyze([name, ...args].join(" ")), {
+      ...refusal("opaque"), sites: [site(0, name.length, name, args, false, true)],
+    });
+  }
+  assert.deepEqual(await bash.analyze("pwd; pwd() { echo x; }"), {
+    ...refusal("opaque"), sites: [site(0, 3, "pwd", [], false, true), site(13, 17, "echo", ["x"])],
+  });
+});
+
+test("analysis walks substitution operands in defaults, here-strings, patterns and loop lists", async () => {
+  const bash = new Bash();
+  for (const [script, sites] of [
+    ['printf "%s" "${x:-$(pwd)}"', [site(0, 6, "printf", ["%s", null], true), site(20, 23, "pwd", [])]],
+    ['cat <<< "$(pwd)"', [site(0, 3, "cat", []), site(11, 14, "pwd", [])]],
+    ['case x in "$(pwd)") pwd;; esac', [site(13, 16, "pwd", []), site(20, 23, "pwd", [])]],
+    ['for x in "$(pwd)"; do pwd; done', [site(12, 15, "pwd", []), site(22, 25, "pwd", [])]],
+  ]) {
+    assert.deepEqual(await bash.analyze(script), { complete: true, reason: null, pilotSyntax: false, sites });
+  }
+});
+
+test("select and coproc are opaque and retain visible body and operand sites", async () => {
+  const bash = new Bash();
+  const select = 'select x in "$(pwd)"; do pwd; done';
+  assert.deepEqual(await bash.analyze(select), {
+    ...refusal("opaque"),
+    sites: [site(0, select.length, null, [], true, true), site(15, 18, "pwd", []), site(25, 28, "pwd", [])],
+  });
+  for (const script of ['coproc cat <<< "$(pwd)"', 'coproc JOB { cat <<< "$(pwd)"; }', 'coproc (cat <<< "$(pwd)")']) {
+    const cat = script.indexOf("cat");
+    const pwd = script.indexOf("pwd");
+    assert.deepEqual(await bash.analyze(script), {
+      ...refusal("opaque"),
+      sites: [site(0, script.length, null, [], true, true), site(cat, cat + 3, "cat", []), site(pwd, pwd + 3, "pwd", [])],
+    });
+  }
+});

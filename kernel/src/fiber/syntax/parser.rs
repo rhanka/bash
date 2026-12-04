@@ -77,6 +77,13 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     pub fn leave_depth(&mut self) {
         self.depth = self.depth.saturating_sub(1);
     }
+
+    fn check_lexical_depth(&self, lexical_depth: u8) -> Result<(), Error> {
+        if self.depth + u32::from(lexical_depth) > self.depth_cap {
+            return Err(Error::Work);
+        }
+        Ok(())
+    }
 }
 
 pub fn parse_script(
@@ -264,10 +271,21 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     }
 
     fn set_word_origin(&mut self, raw: &[u8], token: super::lexer::Token) -> Result<(), Error> {
+        self.ctx.check_lexical_depth(token.lexical_depth)?;
         self.set_origin(raw, token.src_start, token.src_end, token.kind == TokenKind::HeredocContent)
     }
 
     pub(super) fn set_buffer_origin(&mut self, raw: &[u8], start: u32) -> Result<(), Error> {
+        if self.ctx.analyzing() {
+            for index in (0..self.at).rev() {
+                let token = self.lex.at(index);
+                if token.src_start < start {
+                    break;
+                }
+                (self.ctx.work)(1).map_err(|()| Error::Work)?;
+                self.ctx.check_lexical_depth(token.lexical_depth)?;
+            }
+        }
         self.set_origin(raw, start, self.prev_src_end().max(start), false)
     }
 
@@ -678,7 +696,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         self.step()?;
         match self.kind() {
             TokenKind::If => self.parse_if(),
-            TokenKind::For => self.parse_for(),
+            TokenKind::For => self.parse_for(false),
             TokenKind::While => self.parse_while_until(false),
             TokenKind::Until => self.parse_while_until(true),
             TokenKind::Case => self.parse_case(),
@@ -687,6 +705,12 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             TokenKind::DParenStart => self.parse_arith_cmd(),
             TokenKind::DBrackStart => self.parse_cond_cmd(),
             TokenKind::Function => self.parse_function_keyword(),
+            TokenKind::Name if self.ctx.analyzing() && !self.is_quoted() && self.lexeme() == b"select" => {
+                self.parse_for(true)
+            }
+            TokenKind::Name if self.ctx.analyzing() && !self.is_quoted() && self.lexeme() == b"coproc" => {
+                self.parse_coproc()
+            }
             TokenKind::Name | TokenKind::Word
                 if self.peek_kind(1) == TokenKind::LParen
                     && self.peek_kind(2) == TokenKind::RParen
@@ -708,6 +732,24 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
 
     fn enter_compound(&mut self) -> Result<(), Error> {
         self.ctx.enter_depth(self.pos())
+    }
+
+    fn parse_coproc(&mut self) -> Result<CmdId, Error> {
+        let start = self.src_start();
+        self.advance(); // consume `coproc`
+        // An optional coprocess name precedes a compound command.
+        if self.kind() == TokenKind::Name && !self.is_quoted() && matches!(self.peek_kind(1),
+            TokenKind::LBrace | TokenKind::LParen | TokenKind::If | TokenKind::For
+            | TokenKind::While | TokenKind::Until | TokenKind::Case
+            | TokenKind::DParenStart | TokenKind::DBrackStart)
+        {
+            self.advance();
+        }
+        self.enter_compound()?;
+        let body = self.parse_command();
+        self.ctx.leave_depth();
+        let source = self.root_span(start, self.prev_src_end());
+        Ok(self.ctx.ast.push_cmd(Command::AnalysisCoprocess { body: body?, source })?)
     }
 
     fn parse_if(&mut self) -> Result<CmdId, Error> {
@@ -775,13 +817,14 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         })?)
     }
 
-    fn parse_for(&mut self) -> Result<CmdId, Error> {
+    fn parse_for(&mut self, select: bool) -> Result<CmdId, Error> {
+        let start = self.src_start();
         let start_line = self.pos().line;
         self.advance(); // consume `for`
         self.enter_compound()?;
 
         // C-style `for (( init; cond; update ))`
-        if self.kind() == TokenKind::DParenStart {
+        if !select && self.kind() == TokenKind::DParenStart {
             let cmd = self.parse_c_style_for(start_line);
             self.ctx.depth -= 1;
             return cmd;
@@ -838,11 +881,13 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         self.ctx.depth -= 1;
 
         let redirs = self.parse_trailing_redirs()?;
+        let select_source = select.then(|| self.root_span(start, self.prev_src_end())).flatten();
         Ok(self.ctx.ast.push_cmd(Command::For {
             var,
             words,
             body,
             redirs,
+            select_source,
         })?)
     }
 
@@ -1103,7 +1148,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             TokenKind::LBrace => self.parse_group(),
             TokenKind::LParen => self.parse_subshell(),
             TokenKind::If => self.parse_if(),
-            TokenKind::For => self.parse_for(),
+            TokenKind::For => self.parse_for(false),
             TokenKind::While => self.parse_while_until(false),
             TokenKind::Until => self.parse_while_until(true),
             TokenKind::Case => self.parse_case(),

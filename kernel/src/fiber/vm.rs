@@ -972,6 +972,7 @@ impl Fiber {
             | Command::FunctionDef { redirs, .. }
             | Command::Arithmetic { redirs, .. }
             | Command::Conditional { redirs, .. } => redirs,
+            Command::AnalysisCoprocess { .. } => unreachable!("analysis-only command"),
         }
     }
 
@@ -1201,6 +1202,7 @@ impl Fiber {
                 self.hit("bash:cmd:ConditionalCommand")?;
                 self.last_exit = 0;
             }
+            Command::AnalysisCoprocess { .. } => unreachable!("analysis-only command"),
         }
         Ok(())
     }
