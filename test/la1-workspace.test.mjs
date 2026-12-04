@@ -94,3 +94,25 @@ test("a refused mounted opening write rejects before dispatch and preserves prio
   assert.equal((await exec("mcp_read '{}'")).stdout, "read");
   assert.equal(calls, 1);
 });
+
+test("agent snapshot preflights paths and copies caller bytes within construction limits", async () => {
+  const { snapshotAgentFiles } = await import("../host/core/agent.js");
+  const snapshot = (files, overrides = {}) => snapshotAgentFiles(files, {
+    maxFileSystemBytes: 8192, maxStringLength: 1024, maxTraversalEntries: 32,
+    maxTraversalDepth: 4, maxWorkUnits: 100, ...overrides,
+  }, 16384);
+  for (const path of ["x", "/input", "/input2/x", "/input/a/", "/input//x",
+    "/input/./x", "/input/../x", "/input/x\0", "/input/\ud800"]) {
+    assert.throws(() => snapshot({ [path]: "" }), { name: "TypeError", message: "invalid agent input path" });
+  }
+  for (const files of [{ "/input/a": "", "/input/a/b": "" }, { "/input/a/b": "", "/input/a": "" }]) {
+    assert.throws(() => snapshot(files), { name: "TypeError", message: "invalid agent input path" });
+  }
+  const bytes = Buffer.from("ok");
+  const files = snapshot({ "/input/a": bytes });
+  bytes[0] = 0;
+  assert.deepEqual(files.get("/input/a"), Uint8Array.of(111, 107));
+  assert.throws(() => snapshot({ "/input/a": "é".repeat(32) }, { maxFileSystemBytes: 64 }), /maxFileSystemBytes/);
+  assert.throws(() => snapshot({ "/input/a": "", "/input/b": "" }, { maxTraversalEntries: 1 }), /maxTraversalEntries/);
+  assert.throws(() => snapshot({ "/input/a": "" }, { maxWorkUnits: 1 }), /maxWorkUnits/);
+});
