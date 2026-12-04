@@ -736,7 +736,6 @@ impl Vfs {
             Op::WriteFile { path, data, offset, truncate, mode, mtime_ms } => self.write_file(path, data, offset, truncate, mode, mtime_ms),
             Op::Mkdir { path, recursive, mode } => self.mkdir(path, recursive, mode.unwrap_or(0o755)),
             Op::Remove { path, recursive, force } => self.remove(path, recursive, force),
-            _ => Err(Code::Unsupported),
         }
     }
 
@@ -1293,6 +1292,21 @@ mod tests {
             _ => panic!(),
         }
         assert!(matches!(v.op(Op::Walk { root: b"/", max_depth: 2, max_entries: 2 }), Err(Code::TooLarge)));
+    }
+
+    #[test]
+    fn dirty_paths_coalesce() {
+        let v = vol(1 << 20);
+        assert!(v.is_pristine());
+        for _ in 0..1000 {
+            write(&v, b"/a", b"x").unwrap();
+        }
+        assert_eq!(v.take_dirty().unwrap().len(), 1);
+        v.op(Op::Rename { source: b"/a", target: b"/b" }).unwrap();
+        let d = v.take_dirty().unwrap();
+        let d: std::vec::Vec<_> = d.iter().map(|e| (e.path.as_slice().to_vec(), e.removed)).collect();
+        assert_eq!(d, [(b"/a".to_vec(), true), (b"/b".to_vec(), false)]);
+        assert!(v.take_dirty().unwrap().is_empty());
     }
 
     #[test]
