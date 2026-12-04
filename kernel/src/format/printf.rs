@@ -297,6 +297,37 @@ fn try_parse_strftime_directive<'a>(
     Ok(None)
 }
 
+const PLUS: u8 = 1;
+const MINUS: u8 = 2;
+const ZERO: u8 = 4;
+const SPACE: u8 = 8;
+const HASH: u8 = 16;
+
+struct Directive {
+    end: usize,
+    flags: u8,
+}
+
+impl Directive {
+    fn new(end: usize) -> Self {
+        Self { end, flags: 0 }
+    }
+
+    fn scan_flag(&mut self, fmt: &[u8]) -> bool {
+        self.flags |= match fmt.get(self.end) {
+            Some(b'+') => PLUS,
+            Some(b'-') => MINUS,
+            Some(b'0') => ZERO,
+            Some(b' ') => SPACE,
+            Some(b'#') => HASH,
+            Some(b'\'') => 0,
+            _ => return false,
+        };
+        self.end += 1;
+        true
+    }
+}
+
 pub(crate) struct PrintfState {
     i: usize,
     arg_pos: usize,
@@ -306,6 +337,7 @@ pub(crate) struct PrintfState {
     string: Option<PrintfString>,
     field: Option<PrintfField>,
     escape: Option<(ArgumentEscape, usize, bool)>,
+    directive: Option<Directive>,
 }
 
 enum ArgumentEscape {
@@ -342,9 +374,9 @@ pub(crate) fn resume_printf(
     state: &mut Option<PrintfState>,
     ready: impl Fn() -> bool,
 ) -> Result<Option<PrintfOutput>, FormatLimitKind> {
-    let PrintfState { mut i, mut arg_pos, mut args_consumed, mut steps, output, mut string, mut field, mut escape } =
+    let PrintfState { mut i, mut arg_pos, mut args_consumed, mut steps, output, mut string, mut field, mut escape, mut directive } =
         state.take().unwrap_or_else(|| PrintfState {
-            i: 0, arg_pos: 0, args_consumed: 0, steps: 0, string: None, field: None, escape: None,
+            i: 0, arg_pos: 0, args_consumed: 0, steps: 0, string: None, field: None, escape: None, directive: None,
             output: PrintfOutput {
                 bytes: KVec::new_in(b), stderr: KString::new_in(b), had_error: false, stopped: false,
             },
@@ -356,7 +388,7 @@ pub(crate) fn resume_printf(
         while (i < fmt.len() && !stopped) || string.is_some() || field.is_some() || escape.is_some() {
             if escape.is_none() && fuel_steps % 64 == 0 && !ready() {
                 *state = Some(PrintfState {
-                    i, arg_pos, args_consumed, steps, string, field, escape,
+                    i, arg_pos, args_consumed, steps, string, field, escape, directive,
                     output: PrintfOutput { bytes: out, had_error, stderr, stopped },
                 });
                 return Ok(None);
@@ -381,7 +413,7 @@ pub(crate) fn resume_printf(
                 };
                 let Some(bytes) = decoded else {
                     *state = Some(PrintfState {
-                        i, arg_pos, args_consumed, steps, string, field, escape,
+                        i, arg_pos, args_consumed, steps, string, field, escape, directive,
                         output: PrintfOutput { bytes: out, had_error, stderr, stopped },
                     });
                     return Ok(None);
@@ -461,47 +493,41 @@ pub(crate) fn resume_printf(
 
             let rem = opts.max_output_bytes.saturating_sub(out.len());
 
-            if let Some((next_i, width, left_align, precision, tfmt)) =
-                try_parse_strftime_directive(fmt, i + 1, rem)?
-            {
-                let arg = arg(arg_pos);
-                arg_pos += 1;
-                args_consumed += 1;
-
-                let ts = if arg.is_empty() || arg == b"-1" {
-                    opts.now_sec
-                } else if arg == b"-2" {
-                    opts.start_sec
-                } else {
-                    charge_bytes(work, arg.len(), rem)?;
-                    parse_leading_i64(arg)
-                };
-                charge_bytes(work, opts.tz.map_or(0, <[u8]>::len), rem)?;
-                let formatted = format_strftime(tfmt, ts, opts.tz, rem, rem, b, work)?;
-                field = Some(PrintfField::text(formatted, width, precision, left_align, rem));
-                i = next_i;
-                continue;
+            if directive.is_none() {
+                if let Some((next_i, width, left_align, precision, tfmt)) =
+                    try_parse_strftime_directive(fmt, i + 1, rem)?
+                {
+                    let arg = arg(arg_pos);
+                    arg_pos += 1;
+                    args_consumed += 1;
+    
+                    let ts = if arg.is_empty() || arg == b"-1" {
+                        opts.now_sec
+                    } else if arg == b"-2" {
+                        opts.start_sec
+                    } else {
+                        charge_bytes(work, arg.len(), rem)?;
+                        parse_leading_i64(arg)
+                    };
+                    charge_bytes(work, opts.tz.map_or(0, <[u8]>::len), rem)?;
+                    let formatted = format_strftime(tfmt, ts, opts.tz, rem, rem, b, work)?;
+                    field = Some(PrintfField::text(formatted, width, precision, left_align, rem));
+                    i = next_i;
+                    continue;
+                }
             }
 
             // General specifier: %[+-0 #']*[width|*][.[precision|*]][hlL]<spec>
-            let mut j = i + 1;
-            let mut flag_plus = false;
-            let mut flag_minus = false;
-            let mut flag_zero = false;
-            let mut flag_space = false;
-            let mut flag_hash = false;
-            while j < fmt.len() {
-                match fmt[j] {
-                    b'+' => flag_plus = true,
-                    b'-' => flag_minus = true,
-                    b'0' => flag_zero = true,
-                    b' ' => flag_space = true,
-                    b'#' => flag_hash = true,
-                    b'\'' => {}
-                    _ => break,
-                }
-                j += 1;
+            let scan = directive.get_or_insert_with(|| Directive::new(i + 1));
+            if scan.scan_flag(fmt) {
+                continue;
             }
+            let Directive { end: mut j, flags } = directive.take().unwrap();
+            let flag_plus = flags & PLUS != 0;
+            let mut flag_minus = flags & MINUS != 0;
+            let flag_zero = flags & ZERO != 0;
+            let flag_space = flags & SPACE != 0;
+            let flag_hash = flags & HASH != 0;
 
             let mut width = 0usize;
             if j < fmt.len() && fmt[j] == b'*' {
