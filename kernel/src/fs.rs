@@ -1,16 +1,21 @@
 //! First slice of the filesystem (spec section 6): an in-memory tree keyed by normalized absolute paths.
 //! Content is charged to the volume budget (`maxFileSystemBytes`). Every operation outside the slice is
 //! `unsupported` and belongs to L7a.
-use crate::mem::{Budget, KChunks, KBytes, KMap, KVec, LimitId, MemError, MemResult};
-use crate::util::bytes_in;
-use core::cell::RefCell;
+use crate::mem::{Budget, KChunks, KBytes, KMap, KRc, KVec, TryClone, LimitId, MemError, MemResult};
+use crate::util::{bytes_in, parse_u64};
+use core::cell::{Cell, RefCell};
 use core::ops::ControlFlow;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     File,
     Dir,
+    Symlink,
 }
+
+/// Hop count at which a single component chain returns `Code::LinkLoop`.
+pub const MAX_SYMLINK_DEPTH: usize = 40;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Code {
@@ -129,6 +134,7 @@ pub struct Stat {
     pub size: u64,
     pub mode: u32,
     pub mtime_ms: i64,
+    pub dev: u64,
     pub ino: u64,
 }
 
@@ -137,45 +143,244 @@ pub enum Op<'a> {
     Stat(&'a [u8]),
     Lstat(&'a [u8]),
     Exists(&'a [u8]),
+    ReadLink(&'a [u8]),
+    RealPath(&'a [u8]),
     ReadDir(&'a [u8]),
+    ReadDirPlus(&'a [u8]),
+    Walk { root: &'a [u8], max_depth: u32, max_entries: u32 },
     AllPaths,
     ReadFile { path: &'a [u8], offset: u64, len: u32 },
     WriteFile { path: &'a [u8], data: &'a [u8], offset: Option<u64>, truncate: bool, mode: Option<u32>, mtime_ms: Option<i64> },
+    WriteLazy { path: &'a [u8], mode: u32, mtime_ms: Option<i64> },
+    CreateExclusive { path: &'a [u8], mode: u32, directory: bool },
     Mkdir { path: &'a [u8], recursive: bool, mode: Option<u32> },
     Remove { path: &'a [u8], recursive: bool, force: bool },
-    /// Any operation of the contract that this lot does not implement.
-    Other,
+    Copy { source: &'a [u8], target: &'a [u8], recursive: bool },
+    Rename { source: &'a [u8], target: &'a [u8] },
+    /// `source` is the stored link target; `target` is the link path created (WIT `pair-req`).
+    Symlink { source: &'a [u8], target: &'a [u8] },
+    /// `source` is the existing path; `target` is the new path.
+    HardLink { source: &'a [u8], target: &'a [u8] },
+    Chmod { path: &'a [u8], mode: u32 },
+    Utimes { path: &'a [u8], atime_ms: i64, mtime_ms: i64 },
 }
 
 pub enum Ok_ {
     None,
     Flag(bool),
     Info(Stat),
+    Path(KBytes),
     Data(KBytes),
     Paths(KVec<KBytes>),
     Entries(KVec<(KBytes, Kind)>),
+    EntriesPlus(KVec<(KBytes, Stat)>),
+}
+
+/// File bytes, shared by hard links until the first content write.
+type Body = KRc<RefCell<KChunks>>;
+
+enum Content {
+    Dir,
+    File(Body),
+    /// The stored link target, verbatim.
+    Link(KBytes),
+    /// An unmaterialized lazy file: its opaque origin (provider registration).
+    Lazy(KBytes),
 }
 
 struct Node {
-    kind: Kind,
-    data: KChunks,
+    content: Content,
     mode: u32,
     mtime_ms: i64,
     ino: u64,
 }
 
+impl Node {
+    fn kind(&self) -> Kind {
+        match self.content {
+            Content::Dir => Kind::Dir,
+            Content::Link(_) => Kind::Symlink,
+            Content::File(_) | Content::Lazy(_) => Kind::File,
+        }
+    }
+
+    fn size(&self) -> u64 {
+        match &self.content {
+            Content::File(b) => b.borrow().len(),
+            Content::Link(t) => utf16_units(t),
+            Content::Dir | Content::Lazy(_) => 0,
+        }
+    }
+}
+
+/// UTF-16 code units of UTF-8 bytes (a link size, as the reference reports it).
+fn utf16_units(s: &[u8]) -> u64 {
+    s.iter().map(|&c| match c { 0x80..=0xbf => 0, 0xf0..=0xff => 2, _ => 1 }).sum()
+}
+
+/// Copies an entry between volumes with the cross-mount rules (spec 5.1, 5.5): file bytes and mode
+/// replace any entry but a directory's descendants; a link needs an absent name; a directory merges.
+fn cross_copy(sv: &Vfs, sp: &[u8], dv: &Vfs, dp: &[u8], recursive: bool) -> Result<(), Code> {
+    let Ok_::Info(st) = sv.op(Op::Lstat(sp))? else { return Err(Code::Io) };
+    let dst = match dv.op(Op::Lstat(dp)) {
+        Ok(Ok_::Info(s)) => Some(s.kind),
+        Err(Code::NotFound) => None,
+        Err(e) => return Err(e),
+        Ok(_) => return Err(Code::Io),
+    };
+    match st.kind {
+        Kind::File => {
+            let len = u32::try_from(st.size).map_err(|_| Code::TooLarge)?;
+            let Ok_::Data(data) = sv.op(Op::ReadFile { path: sp, offset: 0, len })? else { return Err(Code::Io) };
+            if dst == Some(Kind::Symlink) {
+                dv.op(Op::Remove { path: dp, recursive: false, force: false })?;
+            }
+            dv.op(Op::WriteFile { path: dp, data: &data, offset: Some(0), truncate: true, mode: Some(st.mode), mtime_ms: None })?;
+        }
+        Kind::Symlink => {
+            if dst.is_some() {
+                return Err(Code::Exists);
+            }
+            let Ok_::Path(target) = sv.op(Op::ReadLink(sp))? else { return Err(Code::Io) };
+            dv.op(Op::Symlink { source: &target, target: dp })?;
+        }
+        Kind::Dir => {
+            if !recursive {
+                return Err(Code::IsDirectory);
+            }
+            dv.op(Op::Mkdir { path: dp, recursive: true, mode: None })?;
+            let Ok_::Entries(list) = sv.op(Op::ReadDir(sp))? else { return Err(Code::Io) };
+            for (name, _) in list.iter() {
+                let join = |base: &[u8]| -> Result<KBytes, Code> {
+                    let mut p = bytes_in(base, &sv.scratch).map_err(map_mem)?;
+                    if base != b"/" {
+                        p.try_push(b'/').map_err(map_mem)?;
+                    }
+                    p.try_extend_from_slice(name).map_err(map_mem)?;
+                    Ok(p)
+                };
+                cross_copy(sv, &join(sp)?, dv, &join(dp)?, true)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `p` lies strictly beneath `dir`.
+fn under(p: &[u8], dir: &[u8]) -> bool {
+    p.len() > dir.len() && p.starts_with(dir) && (dir == b"/" || p[dir.len()] == b'/')
+}
+
+/// The caller paths of an operation (a link's stored target is data, not a path).
+fn op_paths<'a>(op: &Op<'a>) -> (Option<&'a [u8]>, Option<&'a [u8]>) {
+    match *op {
+        Op::Stat(p) | Op::Lstat(p) | Op::Exists(p) | Op::ReadLink(p) | Op::RealPath(p) | Op::ReadDir(p) | Op::ReadDirPlus(p) => (Some(p), None),
+        Op::Walk { root: p, .. } | Op::ReadFile { path: p, .. } | Op::WriteFile { path: p, .. } | Op::WriteLazy { path: p, .. } => (Some(p), None),
+        Op::CreateExclusive { path: p, .. } | Op::Mkdir { path: p, .. } | Op::Remove { path: p, .. } => (Some(p), None),
+        Op::Chmod { path: p, .. } | Op::Utimes { path: p, .. } | Op::Symlink { target: p, .. } => (Some(p), None),
+        Op::Copy { source, target, .. } | Op::Rename { source, target } | Op::HardLink { source, target } => (Some(source), Some(target)),
+        Op::AllPaths => (None, None),
+    }
+}
+
+/// The operation with its caller paths replaced by `a` and `b`.
+fn remap<'c>(op: &Op<'c>, a: &'c [u8], b: &'c [u8]) -> Op<'c> {
+    match *op {
+        Op::Stat(_) => Op::Stat(a),
+        Op::Lstat(_) => Op::Lstat(a),
+        Op::Exists(_) => Op::Exists(a),
+        Op::ReadLink(_) => Op::ReadLink(a),
+        Op::RealPath(_) => Op::RealPath(a),
+        Op::ReadDir(_) => Op::ReadDir(a),
+        Op::ReadDirPlus(_) => Op::ReadDirPlus(a),
+        Op::Walk { max_depth, max_entries, .. } => Op::Walk { root: a, max_depth, max_entries },
+        Op::AllPaths => Op::AllPaths,
+        Op::ReadFile { offset, len, .. } => Op::ReadFile { path: a, offset, len },
+        Op::WriteFile { data, offset, truncate, mode, mtime_ms, .. } => Op::WriteFile { path: a, data, offset, truncate, mode, mtime_ms },
+        Op::WriteLazy { mode, mtime_ms, .. } => Op::WriteLazy { path: a, mode, mtime_ms },
+        Op::CreateExclusive { mode, directory, .. } => Op::CreateExclusive { path: a, mode, directory },
+        Op::Mkdir { recursive, mode, .. } => Op::Mkdir { path: a, recursive, mode },
+        Op::Remove { recursive, force, .. } => Op::Remove { path: a, recursive, force },
+        Op::Copy { recursive, .. } => Op::Copy { source: a, target: b, recursive },
+        Op::Rename { .. } => Op::Rename { source: a, target: b },
+        Op::Symlink { source, .. } => Op::Symlink { source, target: a },
+        Op::HardLink { .. } => Op::HardLink { source: a, target: b },
+        Op::Chmod { mode, .. } => Op::Chmod { path: a, mode },
+        Op::Utimes { atime_ms, mtime_ms, .. } => Op::Utimes { path: a, atime_ms, mtime_ms },
+    }
+}
+
+/// Uncounts the bytes of a dropped entry when it held the last handle on its body.
+fn release(content: &mut u64, gone: Option<Node>) {
+    if let Some(n) = gone {
+        release_content(content, n.content);
+    }
+}
+
+fn release_content(content: &mut u64, gone: Content) {
+    if let Content::File(b) = gone {
+        if KRc::strong_count(&b) == 1 {
+            *content -= b.borrow().len();
+        }
+    }
+}
+
+fn push_dec(out: &mut KBytes, mut n: u64) -> Result<(), Code> {
+    let mut digits = [0u8; 20];
+    let mut i = digits.len();
+    loop {
+        i -= 1;
+        digits[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.try_extend_from_slice(&digits[i..]).map_err(map_mem)
+}
+
+fn new_body(budget: &Budget) -> Result<Body, Code> {
+    KRc::try_new_in(RefCell::new(KChunks::new_in(budget)), budget).map_err(|(_, e)| map_mem(e))
+}
+
 struct Inner {
     map: KMap<KBytes, Node>,
     next_ino: u64,
+    /// Retained file bytes, each shared body counted once.
+    content: u64,
 }
 
 /// A volume.
 pub struct Vfs {
+    dev: u64,
     budget: Budget,
     scratch: Budget,
     inner: RefCell<Inner>,
     mounts: RefCell<KVec<(KBytes, u32)>>,
+    /// Intra-kernel mounts of other volumes (`mount_vfs`), never nested.
+    vmounts: RefCell<KVec<(KBytes, KRc<Vfs>)>>,
+    /// Cap on retained file bytes (`maxTotalBytes`), beside the heap budget.
+    content_cap: Cell<u64>,
+    /// Lazy registrations made by this volume (the second field of an origin).
+    next_lazy: Cell<u64>,
+    /// Token of the last lazy stub an operation reached (read by `op_detailed`).
+    lazy_hit: RefCell<Option<KBytes>>,
+    /// Changed paths since the last drain: `true` when removed.
+    dirty: RefCell<KMap<KBytes, bool>>,
+    /// Link hops taken since `limit_link_hops`, each one work unit, and their cap.
+    link_hops: Cell<u64>,
+    link_budget: Cell<u64>,
+    /// Set when a resolution was refused because the cap was reached.
+    link_exhausted: Cell<bool>,
 }
+
+pub struct ChangedEntry {
+    pub path: KBytes,
+    pub removed: bool,
+}
+
+/// Volume ids, unique per kernel instance and assigned from 1 without host clock or entropy.
+static NEXT_DEV: AtomicU64 = AtomicU64::new(1);
 
 fn map_mem(e: MemError) -> Code {
     let _ = e;
@@ -189,13 +394,64 @@ impl Vfs {
         let scratch = Budget::root(LimitId::HEADROOM, u64::MAX)?;
         let mut map = KMap::new_in(&budget);
         let root = bytes_in(b"/", &budget)?;
-        map.try_insert(root, Node { kind: Kind::Dir, data: KChunks::new_in(&budget), mode: 0o755, mtime_ms: 0, ino: 1 })?;
+        map.try_insert(root, Node { content: Content::Dir, mode: 0o755, mtime_ms: 0, ino: 1 })?;
         let mounts = RefCell::new(KVec::new_in(&budget));
-        Ok(Vfs { budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2 }), mounts })
+        let vmounts = RefCell::new(KVec::new_in(&budget));
+        let dev = NEXT_DEV.fetch_add(1, Relaxed);
+        let dirty = RefCell::new(KMap::new_in(&scratch));
+        Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, vmounts, content_cap: Cell::new(u64::MAX),
+            next_lazy: Cell::new(1), lazy_hit: RefCell::new(None), dirty,
+            link_hops: Cell::new(0), link_budget: Cell::new(u64::MAX), link_exhausted: Cell::new(false) })
     }
 
     pub fn used_bytes(&self) -> u64 {
         self.budget.used()
+    }
+
+    /// Records a change, coalesced per path.
+    fn mark(&self, path: &[u8], removed: bool) -> Result<(), Code> {
+        let mut dirty = self.dirty.borrow_mut();
+        if let Some(r) = dirty.get_mut(path) {
+            *r = removed;
+            return Ok(());
+        }
+        let key = bytes_in(path, &self.scratch).map_err(map_mem)?;
+        dirty.try_insert(key, removed).map(drop).map_err(map_mem)
+    }
+
+    /// A copy of the changed paths; the set stays pending until `clear_dirty`.
+    pub fn peek_dirty(&self) -> MemResult<KVec<ChangedEntry>> {
+        let dirty = self.dirty.borrow();
+        let mut out = KVec::new_in(&self.scratch);
+        for (path, removed) in dirty.iter() {
+            out.try_push(ChangedEntry { path: bytes_in(path, &self.scratch)?, removed: *removed })?;
+        }
+        Ok(out)
+    }
+
+    pub fn take_dirty(&self) -> MemResult<KVec<ChangedEntry>> {
+        let out = self.peek_dirty()?;
+        self.clear_dirty();
+        Ok(out)
+    }
+
+    pub fn clear_dirty(&self) {
+        self.dirty.borrow_mut().clear();
+    }
+
+    /// Only the root, with nothing pending: a fresh volume whose layout dirt can be cleared.
+    pub fn is_pristine(&self) -> bool {
+        self.inner.borrow().map.len() == 1 && self.dirty.borrow().is_empty()
+    }
+
+    /// Exact sum of unique materialized file bytes.
+    pub fn retained_content_bytes(&self) -> u64 {
+        self.inner.borrow().content
+    }
+
+    /// Caps retained file bytes (`maxTotalBytes`); writes past it give `NoSpace`.
+    pub fn set_content_cap(&self, cap: u64) {
+        self.content_cap.set(cap);
     }
 
     /// Normalizes a path: absolute, `.` and `..` collapsed, never above `/`.
@@ -247,8 +503,87 @@ impl Vfs {
         mounts.try_push((stored, mount_id)).map_err(map_mem)
     }
 
+    /// Attaches another kernel volume at `path`. The root, a mount nested in or containing another
+    /// one and any cycle give `Invalid`; mounting again at the same path replaces the volume.
+    pub fn mount_vfs(&self, path: &[u8], source: KRc<Vfs>) -> Result<(), Code> {
+        let path = self.mount_path(path)?;
+        if path.as_slice() == b"/" || source.reaches(self) {
+            return Err(Code::Invalid);
+        }
+        let mut vm = self.vmounts.borrow_mut();
+        if vm.iter().any(|(mp, _)| under(&path, mp) || under(mp, &path)) {
+            return Err(Code::Invalid);
+        }
+        if let Some(slot) = vm.iter_mut().find(|(mp, _)| mp.as_slice() == path.as_slice()) {
+            slot.1 = source;
+            return Ok(());
+        }
+        let stored = bytes_in(&path, &self.budget).map_err(map_mem)?;
+        vm.try_push((stored, source)).map_err(map_mem)
+    }
+
+    /// Whether `target` is this volume or a volume mounted (transitively) beneath it.
+    fn reaches(&self, target: &Vfs) -> bool {
+        core::ptr::eq(self, target) || self.vmounts.borrow().iter().any(|(_, v)| v.reaches(target))
+    }
+
+    /// The intra-kernel mount owning a normalized path, with the path relative to its root.
+    fn route<'p>(&self, p: &'p [u8]) -> Option<(KRc<Vfs>, &'p [u8])> {
+        self.vmounts.borrow().iter().find_map(|(mp, v)| match p.strip_prefix(mp.as_slice()) {
+            Some([]) => Some((v.clone(), &b"/"[..])),
+            Some(rest) if rest.starts_with(b"/") => Some((v.clone(), rest)),
+            _ => None,
+        })
+    }
+
+    /// Runs an operation on the mounted volume that owns its paths. Removing or renaming a mount
+    /// point, or removing its ancestor, gives `Busy`; a hard link across volumes `CrossDevice`.
+    fn routed(&self, op: &Op<'_>) -> Result<Option<Result<Ok_, Code>>, Code> {
+        let (Some(a), b) = op_paths(op) else { return Ok(None) };
+        let a = self.norm(a)?;
+        let busy = |p: &[u8]| self.vmounts.borrow().iter().any(|(mp, _)| mp.as_slice() == p || under(mp, p));
+        if matches!(op, Op::Remove { .. } | Op::Rename { .. }) && busy(&a) {
+            return Err(Code::Busy);
+        }
+        let ra = self.route(&a);
+        let Some(b) = b else {
+            let Some((v, rel)) = ra else { return Ok(None) };
+            return Ok(Some(self.adopt(&v, v.op(remap(op, rel, b"")))));
+        };
+        let b = self.norm(b)?;
+        match (ra, self.route(&b)) {
+            (None, None) => Ok(None),
+            (Some((v, x)), Some((w, y))) if KRc::ptr_eq(&v, &w) => Ok(Some(self.adopt(&v, v.op(remap(op, x, y))))),
+            (ra, rb) if matches!(op, Op::Copy { .. } | Op::Rename { .. }) => {
+                let (sv, sp): (&Vfs, &[u8]) = match &ra { Some((v, x)) => (v, x), None => (self, &a) };
+                let (dv, dp): (&Vfs, &[u8]) = match &rb { Some((v, y)) => (v, y), None => (self, &b) };
+                let mv = matches!(op, Op::Rename { .. });
+                let recursive = mv || matches!(op, Op::Copy { recursive: true, .. });
+                // A following stat of the source first; a move removes it after the whole copy.
+                let r = sv.op(Op::Stat(sp))
+                    .and_then(|_| cross_copy(sv, sp, dv, dp, recursive))
+                    .and_then(|()| if mv { sv.op(Op::Remove { path: sp, recursive: true, force: false }) } else { Ok(Ok_::None) });
+                Ok(Some(self.adopt(sv, r.map(|_| Ok_::None))))
+            }
+            _ => Err(Code::CrossDevice),
+        }
+    }
+
+    /// Carries a mounted volume's lazy hit over to this one.
+    fn adopt(&self, v: &Vfs, r: Result<Ok_, Code>) -> Result<Ok_, Code> {
+        if r.is_err() {
+            *self.lazy_hit.borrow_mut() = v.lazy_hit.borrow_mut().take();
+        }
+        r
+    }
+
     pub fn unmount(&self, path: &[u8]) -> Result<(), Code> {
         let path = self.mount_path(path)?;
+        let mut vm = self.vmounts.borrow_mut();
+        if let Some(i) = vm.iter().position(|(mp, _)| mp.as_slice() == path.as_slice()) {
+            vm.swap_remove(i);
+            return Ok(());
+        }
         let mut mounts = self.mounts.borrow_mut();
         let index = mounts.iter().position(|(p, _)| p.as_slice() == path.as_slice()).ok_or(Code::NotFound)?;
         mounts.swap_remove(index);
@@ -269,11 +604,254 @@ impl Vfs {
     }
 
     fn local_path(&self, path: &[u8]) -> Result<KBytes, Code> {
+        if path.contains(&0) {
+            return Err(Code::NotFound);
+        }
         let p = self.norm(path)?;
         if self.resolve_host_mount(&p).is_some() {
             return Err(Code::Unsupported);
         }
         Ok(p)
+    }
+
+    /// Key named by the link stored at `link`: absolute targets start at the volume root, relative ones
+    /// at the link's parent; `..` is clamped at the root.
+    fn link_key(&self, link: &[u8], target: &[u8]) -> Result<KBytes, Code> {
+        if target.starts_with(b"/") {
+            return self.norm(target);
+        }
+        let mut full = bytes_in(self.parent(link).unwrap_or(b"/"), &self.scratch).map_err(map_mem)?;
+        full.try_push(b'/').map_err(map_mem)?;
+        full.try_extend_from_slice(target).map_err(map_mem)?;
+        self.norm(&full)
+    }
+
+    /// Starts a work window: later link hops count from zero, and a hop past `budget` is refused.
+    pub(crate) fn limit_link_hops(&self, budget: u64) {
+        self.link_hops.set(0);
+        self.link_budget.set(budget);
+        self.link_exhausted.set(false);
+    }
+
+    /// Hops taken in the window, and whether one was refused; the window becomes unbounded.
+    pub(crate) fn take_link_hops(&self) -> (u64, bool) {
+        let taken = (self.link_hops.get(), self.link_exhausted.get());
+        self.limit_link_hops(u64::MAX);
+        taken
+    }
+
+    pub(crate) fn link_exhausted(&self) -> bool {
+        self.link_exhausted.get()
+    }
+
+    /// Charges one link lookup, or refuses it with `TooLarge` once the window is spent.
+    fn hop(&self) -> Result<(), Code> {
+        let n = self.link_hops.get() + 1;
+        if n > self.link_budget.get() {
+            self.link_exhausted.set(true);
+            return Err(Code::TooLarge);
+        }
+        self.link_hops.set(n);
+        Ok(())
+    }
+
+    /// Follows links component by component (spec 5.1.4), the leaf only when `leaf` is set. A link
+    /// target is looked up as a whole key; the remaining caller components are then appended to it.
+    fn walk_links(&self, inner: &Inner, path: &[u8], leaf: bool) -> Result<KBytes, Code> {
+        let mut cur = KBytes::new_in(&self.scratch);
+        // One ordered set per lookup: a repeat ends it, so its hops never exceed its distinct links.
+        let mut seen: KMap<KBytes, ()> = KMap::new_in(&self.scratch);
+        let mut comps = path.split(|&c| c == b'/').filter(|c| !c.is_empty()).peekable();
+        while let Some(comp) = comps.next() {
+            cur.try_push(b'/').map_err(map_mem)?;
+            cur.try_extend_from_slice(comp).map_err(map_mem)?;
+            if comps.peek().is_none() && !leaf {
+                break;
+            }
+            let mut hops = 0;
+            while let Some(Node { content: Content::Link(t), .. }) = inner.map.get(cur.as_slice()) {
+                hops += 1;
+                self.hop()?;
+                if hops >= MAX_SYMLINK_DEPTH || seen.contains_key(cur.as_slice()) {
+                    return Err(Code::LinkLoop);
+                }
+                let next = self.link_key(&cur, t)?;
+                seen.try_insert(core::mem::replace(&mut cur, next), ()).map_err(map_mem)?;
+            }
+        }
+        if cur.is_empty() {
+            cur.try_push(b'/').map_err(map_mem)?;
+        }
+        Ok(cur)
+    }
+
+    /// A directory listing looks up the literal key, then follows a leaf chain until a repeat. The
+    /// chain has no depth cap (spec 5.1.5: a 42-link acyclic chain lists); each hop is charged.
+    fn dir_key(&self, inner: &Inner, path: &[u8]) -> Result<KBytes, Code> {
+        let mut cur = bytes_in(path, &self.scratch).map_err(map_mem)?;
+        let mut seen: KMap<KBytes, ()> = KMap::new_in(&self.scratch);
+        while let Some(Node { content: Content::Link(t), .. }) = inner.map.get(cur.as_slice()) {
+            self.hop()?;
+            if seen.contains_key(cur.as_slice()) {
+                return Err(Code::LinkLoop);
+            }
+            let next = self.link_key(&cur, t)?;
+            seen.try_insert(core::mem::replace(&mut cur, next), ()).map_err(map_mem)?;
+        }
+        Ok(cur)
+    }
+
+    /// Creates the missing ancestors of `p` (mode `0o755`) down from the nearest existing entry.
+    fn make_parents(&self, inner: &mut Inner, p: &[u8]) -> Result<(), Code> {
+        let mut chain: KVec<usize> = KVec::new_in(&self.scratch);
+        let mut cur = p;
+        while let Some(parent) = self.parent(cur) {
+            if inner.map.contains_key(parent) {
+                break;
+            }
+            chain.try_push(parent.len()).map_err(map_mem)?;
+            cur = parent;
+        }
+        while let Some(len) = chain.pop() {
+            self.insert_dir(inner, &p[..len], 0o755)?;
+        }
+        Ok(())
+    }
+
+    /// `Unsupported` on a lazy stub, recording its token: origin, destination volume, ino and path,
+    /// joined by NUL (spec 5.4.1).
+    fn materialized(&self, n: &Node, path: &[u8]) -> Result<(), Code> {
+        let Content::Lazy(origin) = &n.content else {
+            return Ok(());
+        };
+        let mut t = bytes_in(origin, &self.scratch).map_err(map_mem)?;
+        for (field, last) in [(self.dev, false), (n.ino, true)] {
+            t.try_push(0).map_err(map_mem)?;
+            push_dec(&mut t, field)?;
+            if last {
+                t.try_push(0).map_err(map_mem)?;
+            }
+        }
+        t.try_extend_from_slice(path).map_err(map_mem)?;
+        *self.lazy_hit.borrow_mut() = Some(t);
+        Err(Code::Unsupported)
+    }
+
+    /// Descendants of a directory in key order, at most `max_depth` levels below it; more than
+    /// `max_entries` gives `TooLarge`. Lazy files materialize so sizes are exact.
+    fn walk(&self, root: &[u8], max_depth: u32, max_entries: u32) -> Result<Ok_, Code> {
+        let p = self.local_path(root)?;
+        let inner = self.inner.borrow();
+        let key = self.dir_key(&inner, &p)?;
+        if inner.map.get(key.as_slice()).ok_or(Code::NotFound)?.kind() != Kind::Dir {
+            return Err(Code::NotDirectory);
+        }
+        let prefix = Self::prefix_of(&key, &self.scratch)?;
+        let mut out = KVec::new_in(&self.scratch);
+        for (k, n) in inner.map.iter_from(Some(prefix.as_slice())) {
+            let Some(rest) = k.strip_prefix(prefix.as_slice()) else { break };
+            if rest.is_empty() || rest.iter().filter(|&&c| c == b'/').count() as u64 >= u64::from(max_depth) {
+                continue;
+            }
+            if out.len() >= max_entries as usize {
+                return Err(Code::TooLarge);
+            }
+            self.materialized(n, k)?;
+            out.try_push((bytes_in(k, &self.scratch).map_err(map_mem)?, stat_of(n, self.dev))).map_err(map_mem)?;
+        }
+        Ok(Ok_::EntriesPlus(out))
+    }
+
+    /// Like `op`; a lazy hit carries its token, any other error an empty path.
+    pub fn op_detailed(&self, op: Op<'_>) -> Result<Ok_, (Code, KBytes)> {
+        self.lazy_hit.borrow_mut().take();
+        self.op(op).map_err(|c| {
+            let token = self.lazy_hit.borrow_mut().take().filter(|_| c == Code::Unsupported);
+            (c, token.unwrap_or_else(|| KBytes::new_in(&self.scratch)))
+        })
+    }
+
+    /// Installs a lazy stub through links (V15) and returns its token. A directory or file entry is
+    /// replaced without calling an earlier provider.
+    fn write_lazy(&self, path: &[u8], mode: u32, mtime_ms: Option<i64>) -> Result<Ok_, Code> {
+        let p = self.local_path(path)?;
+        let mut guard = self.inner.borrow_mut();
+        let inner = &mut *guard;
+        let key = self.walk_links(inner, &p, true)?;
+        if key.as_slice() == b"/" {
+            return Err(Code::IsDirectory);
+        }
+        let mut origin = KBytes::new_in(&self.budget);
+        push_dec(&mut origin, self.dev)?;
+        origin.try_push(0).map_err(map_mem)?;
+        push_dec(&mut origin, self.next_lazy.get())?;
+        self.make_parents(inner, &key)?;
+        let k = bytes_in(&key, &self.budget).map_err(map_mem)?;
+        let node = Node { content: Content::Lazy(origin), mode, mtime_ms: mtime_ms.unwrap_or(0), ino: inner.next_ino };
+        let old = inner.map.try_insert(k, node).map_err(map_mem)?;
+        release(&mut inner.content, old);
+        inner.next_ino += 1;
+        self.next_lazy.set(self.next_lazy.get() + 1);
+        self.mark(&key, false)?;
+        let n = inner.map.get(key.as_slice()).ok_or(Code::Io)?;
+        match self.materialized(n, &key) {
+            Err(Code::Unsupported) => self.lazy_hit.borrow_mut().take().map(Ok_::Path).ok_or(Code::Io),
+            r => r.map(|()| Ok_::None),
+        }
+    }
+
+    /// Publishes provider bytes at the destination captured by `token`, keeping the metadata of the
+    /// entry there (or the token's ino when it is gone). Atomic on `NoSpace`; drains `body`.
+    pub(crate) fn materialize_lazy(&self, token: &[u8], body: &mut KChunks) -> Result<(), Code> {
+        let mut fields = token.splitn(5, |&c| c == 0).skip(2);
+        let (Some(dev), Some(ino), Some(path)) = (fields.next(), fields.next(), fields.next()) else {
+            return Err(Code::Invalid);
+        };
+        let ino = parse_u64(ino).ok_or(Code::Invalid)?;
+        if parse_u64(dev) != Some(self.dev) || !path.starts_with(b"/") {
+            return Err(Code::Invalid);
+        }
+        let mut guard = self.inner.borrow_mut();
+        let inner = &mut *guard;
+        let len = body.len();
+        let credit = match inner.map.get(path).map(|n| &n.content) {
+            Some(Content::File(b)) if KRc::strong_count(b) == 1 => b.borrow().len(),
+            _ => 0,
+        };
+        if inner.content - credit + len > self.content_cap.get() {
+            return Err(Code::NoSpace);
+        }
+        let data = new_body(&self.budget)?;
+        for chunk in body.chunks() {
+            data.borrow_mut().try_append(chunk).map_err(map_mem)?;
+        }
+        if let Some(n) = inner.map.get_mut(path) {
+            let old = core::mem::replace(&mut n.content, Content::File(data));
+            release_content(&mut inner.content, old);
+        } else {
+            self.make_parents(inner, path)?;
+            let key = bytes_in(path, &self.budget).map_err(map_mem)?;
+            inner.map.try_insert(key, Node { content: Content::File(data), mode: 0o644, mtime_ms: 0, ino }).map_err(map_mem)?;
+        }
+        inner.content += len;
+        body.clear();
+        self.mark(path, false)?;
+        Ok(())
+    }
+
+    /// Publishes a lazy result on this volume or the kernel mount whose volume the token names.
+    pub(crate) fn materialize_routed(&self, token: &[u8], body: &mut KChunks) -> Result<(), Code> {
+        match self.materialize_lazy(token, body) {
+            Err(Code::Invalid) => {}
+            r => return r,
+        }
+        for (_, v) in self.vmounts.borrow().iter() {
+            match v.materialize_routed(token, body) {
+                Err(Code::Invalid) => {}
+                r => return r,
+            }
+        }
+        Err(Code::Invalid)
     }
 
     /// Parent of a normalized path (`/` for top-level entries). `None` for `/` itself.
@@ -295,19 +873,80 @@ impl Vfs {
     }
 
     pub(crate) fn stat_normalized(&self, path: &[u8]) -> Result<Stat, Code> {
-        self.inner.borrow().map.get(path).map(stat_of).ok_or(Code::NotFound)
+        self.inner.borrow().map.get(path).map(|n| stat_of(n, self.dev)).ok_or(Code::NotFound)
     }
 
     pub fn op(&self, op: Op<'_>) -> Result<Ok_, Code> {
+        if !self.vmounts.borrow().is_empty() {
+            // Mounted volumes resolve within what is left of this window and charge it.
+            let left = self.link_budget.get() - self.link_hops.get();
+            self.vmounts.borrow().iter().for_each(|(_, v)| v.limit_link_hops(left));
+            let r = self.routed(&op);
+            for (_, v) in self.vmounts.borrow().iter() {
+                let (n, refused) = v.take_link_hops();
+                self.link_hops.set(self.link_hops.get().saturating_add(n).min(self.link_budget.get()));
+                self.link_exhausted.set(self.link_exhausted.get() | refused);
+            }
+            if let Some(r) = r? {
+                return r;
+            }
+        }
         match op {
             Op::Stat(p) | Op::Lstat(p) => {
+                let leaf = matches!(op, Op::Stat(_));
                 let p = self.local_path(p)?;
-                self.stat_normalized(&p).map(Ok_::Info)
+                let inner = self.inner.borrow();
+                let key = self.walk_links(&inner, &p, leaf)?;
+                let n = inner.map.get(key.as_slice()).ok_or(Code::NotFound)?;
+                self.materialized(n, &key)?;
+                Ok(Ok_::Info(stat_of(n, self.dev)))
             }
             Op::Exists(p) => {
-                let p = self.local_path(p)?;
-                Ok(Ok_::Flag(self.inner.borrow().map.contains_key(p.as_slice())))
+                let p = match self.local_path(p) {
+                    Err(Code::NotFound) => return Ok(Ok_::Flag(false)),
+                    p => p?,
+                };
+                let inner = self.inner.borrow();
+                let found = self.walk_links(&inner, &p, true).is_ok_and(|k| inner.map.contains_key(k.as_slice()));
+                Ok(Ok_::Flag(found))
             }
+            Op::ReadLink(p) => {
+                let p = self.local_path(p)?;
+                match &self.inner.borrow().map.get(p.as_slice()).ok_or(Code::NotFound)?.content {
+                    Content::Link(t) => Ok(Ok_::Path(bytes_in(t, &self.scratch).map_err(map_mem)?)),
+                    _ => Err(Code::Invalid),
+                }
+            }
+            Op::RealPath(p) => {
+                let p = self.local_path(p)?;
+                let inner = self.inner.borrow();
+                let key = self.walk_links(&inner, &p, true)?;
+                if inner.map.contains_key(key.as_slice()) { Ok(Ok_::Path(key)) } else { Err(Code::NotFound) }
+            }
+            Op::Symlink { source, target } => self.symlink(source, target),
+            Op::HardLink { source, target } => self.hard_link(source, target),
+            Op::WriteLazy { path, mode, mtime_ms } => self.write_lazy(path, mode, mtime_ms),
+            Op::ReadDirPlus(p) => {
+                let p = self.local_path(p)?;
+                let mut out = KVec::new_in(&self.scratch);
+                self.scan_dir(&p, None, |key, entry| {
+                    if let Some((name, _)) = entry {
+                        let inner = self.inner.borrow();
+                        let n = inner.map.get(key).ok_or(Code::Io)?;
+                        self.materialized(n, key)?;
+                        let name = bytes_in(name, &self.scratch).map_err(map_mem)?;
+                        out.try_push((name, stat_of(n, self.dev))).map_err(map_mem)?;
+                    }
+                    Ok::<_, Code>(ControlFlow::Continue(()))
+                })?;
+                Ok(Ok_::EntriesPlus(out))
+            }
+            Op::Walk { root, max_depth, max_entries } => self.walk(root, max_depth, max_entries),
+            Op::Copy { source, target, recursive } => self.transfer(source, target, recursive, false),
+            Op::Rename { source, target } => self.transfer(source, target, true, true),
+            Op::CreateExclusive { path, mode, directory } => self.create_exclusive(path, mode, directory),
+            Op::Chmod { path, mode } => self.set_meta(path, Some(mode), None),
+            Op::Utimes { path, mtime_ms, .. } => self.set_meta(path, None, Some(mtime_ms)),
             Op::ReadDir(p) => self.read_dir(p, |_| Ok(())),
             Op::AllPaths => {
                 if self.resolve_host_mount(b"/").is_some() {
@@ -318,25 +957,41 @@ impl Vfs {
                 for k in inner.map.keys() {
                     out.try_push(bytes_in(k, &self.scratch).map_err(map_mem)?).map_err(map_mem)?;
                 }
+                // Mounted volumes under their mount point, with virtual ancestors.
+                for (mp, v) in self.vmounts.borrow().iter() {
+                    for i in (1..=mp.len()).filter(|&i| i == mp.len() || mp[i] == b'/') {
+                        if !out.iter().any(|p| p.as_slice() == &mp[..i]) {
+                            out.try_push(bytes_in(&mp[..i], &self.scratch).map_err(map_mem)?).map_err(map_mem)?;
+                        }
+                    }
+                    let Ok_::Paths(sub) = v.op(Op::AllPaths)? else { return Err(Code::Io) };
+                    for p in sub.iter().filter(|p| p.as_slice() != b"/") {
+                        let mut full = bytes_in(mp, &self.scratch).map_err(map_mem)?;
+                        full.try_extend_from_slice(p).map_err(map_mem)?;
+                        out.try_push(full).map_err(map_mem)?;
+                    }
+                }
                 Ok(Ok_::Paths(out))
             }
             Op::ReadFile { path, offset, len } => {
                 let p = self.local_path(path)?;
                 let inner = self.inner.borrow();
-                let n = inner.map.get(p.as_slice()).ok_or(Code::NotFound)?;
-                if n.kind == Kind::Dir {
-                    return Err(Code::IsDirectory);
-                }
-                let len = (n.data.len().saturating_sub(offset)).min(len as u64) as usize;
+                let key = self.walk_links(&inner, &p, true)?;
+                let n = inner.map.get(key.as_slice()).ok_or(Code::NotFound)?;
+                self.materialized(n, &key)?;
+                let Content::File(body) = &n.content else {
+                    return Err(if n.kind() == Kind::Dir { Code::IsDirectory } else { Code::Unsupported });
+                };
+                let data = body.borrow();
+                let len = (data.len().saturating_sub(offset)).min(len as u64) as usize;
                 let mut bytes = KBytes::new_in(&self.scratch);
                 bytes.try_resize(len, 0).map_err(map_mem)?;
-                n.data.read_at(offset, bytes.as_mut_slice());
+                data.read_at(offset, bytes.as_mut_slice());
                 Ok(Ok_::Data(bytes))
             }
             Op::WriteFile { path, data, offset, truncate, mode, mtime_ms } => self.write_file(path, data, offset, truncate, mode, mtime_ms),
             Op::Mkdir { path, recursive, mode } => self.mkdir(path, recursive, mode.unwrap_or(0o755)),
             Op::Remove { path, recursive, force } => self.remove(path, recursive, force),
-            Op::Other => Err(Code::Unsupported),
         }
     }
 
@@ -346,6 +1001,8 @@ impl Vfs {
     ) -> (Result<Ok_, Code>, u64, bool) {
         let mut visited = 0;
         let mut entries_exceeded = false;
+        // Link hops of the listing lookup share the traversal work.
+        self.limit_link_hops(work);
         let result = self.read_dir(path, |is_entry| {
             if is_entry {
                 let Some(left) = entries.checked_sub(1) else {
@@ -355,9 +1012,9 @@ impl Vfs {
                 entries = left;
             }
             visited += 1;
-            if visited > work { Err(Code::TooLarge) } else { Ok(()) }
+            if visited + self.link_hops.get() > work { Err(Code::TooLarge) } else { Ok(()) }
         });
-        (result, visited, entries_exceeded)
+        (result, visited + self.take_link_hops().0, entries_exceeded)
     }
 
     /// Check each visited key before copying an immediate entry into the listing.
@@ -388,14 +1045,16 @@ impl Vfs {
         mut visit: impl FnMut(&[u8], Option<(&[u8], Kind)>) -> Result<ControlFlow<()>, E>,
     ) -> Result<(), E> {
         let inner = self.inner.borrow();
-        if inner.map.get(path).ok_or(Code::NotFound)?.kind != Kind::Dir {
+        let key = self.dir_key(&inner, path)?;
+        let path = key.as_slice();
+        if inner.map.get(path).ok_or(Code::NotFound)?.kind() != Kind::Dir {
             return Err(Code::NotDirectory.into());
         }
         for (key, node) in inner.map.iter_from(start) {
             let entry = key.strip_prefix(path)
                 .and_then(|rest| if path == b"/" { Some(rest) } else { rest.strip_prefix(b"/") })
                 .filter(|rest| !rest.is_empty() && !rest.contains(&b'/'))
-                .map(|name| (name, node.kind));
+                .map(|name| (name, node.kind()));
             if visit(key, entry)?.is_break() {
                 break;
             }
@@ -403,52 +1062,80 @@ impl Vfs {
         Ok(())
     }
 
-    fn write_file(&self, path: &[u8], data: &[u8], offset: Option<u64>, truncate: bool, mode: Option<u32>, mtime_ms: Option<i64>) -> Result<Ok_, Code> {
+    /// Writes through links (V15). A whole write (`truncate` from 0) replaces a directory entry, a lazy stub
+    /// or a shared body; an append or patch of a shared body copies it first (copy-on-write).
+    fn write_file(&self, path: &[u8], bytes: &[u8], offset: Option<u64>, truncate: bool, mode: Option<u32>, mtime_ms: Option<i64>) -> Result<Ok_, Code> {
         let p = self.local_path(path)?;
-        let mut inner = self.inner.borrow_mut();
-        if p.as_slice() == b"/" {
+        let mut guard = self.inner.borrow_mut();
+        let inner = &mut *guard;
+        let key = self.walk_links(inner, &p, true)?;
+        if key.as_slice() == b"/" {
             return Err(Code::IsDirectory);
         }
-        let parent = self.parent(&p).ok_or(Code::Invalid)?;
-        match inner.map.get(parent) {
-            None => return Err(Code::NotFound),
-            Some(n) if n.kind != Kind::Dir => return Err(Code::NotDirectory),
-            Some(_) => {}
+        let whole = truncate && offset.unwrap_or(0) == 0;
+        let append = !truncate && offset.is_none();
+        let (old, exists) = match inner.map.get(key.as_slice()) {
+            None => (None, false),
+            Some(n) => match &n.content {
+                Content::File(b) => (Some(b.clone()), true),
+                // Only a public whole write (explicit offset) replaces a directory; redirections refuse it.
+                Content::Dir if whole && offset.is_some() => (None, true),
+                Content::Lazy(_) if whole => (None, true),
+                Content::Dir => return Err(Code::IsDirectory),
+                _ => return Err(self.materialized(n, &key).err().unwrap_or(Code::Unsupported)),
+            },
+        };
+        let old_len = old.as_ref().map_or(0, |b| b.borrow().len());
+        // `old` holds one extra handle while it is inspected.
+        let shared = old.as_ref().is_some_and(|b| KRc::strong_count(b) > 2);
+        let start = match offset { Some(o) => o, None if truncate => 0, None => old_len };
+        let end = start.checked_add(bytes.len() as u64).ok_or(Code::NoSpace)?;
+        let new_len = if truncate { end } else { end.max(old_len) };
+        let retained = if shared { inner.content + new_len } else { inner.content - old_len + new_len };
+        if retained > self.content_cap.get() {
+            return Err(Code::NoSpace);
         }
-        let write = |n: &mut Node| -> Result<(), Code> {
-            if n.kind == Kind::Dir {
-                return Err(Code::IsDirectory);
-            }
-            let len = n.data.len();
-            let start = match offset {
-                Some(o) => o,
-                None if truncate => 0,
-                None => len,
-            };
-            let end = start.checked_add(data.len() as u64).ok_or(Code::NoSpace)?;
-            // Chunk growth reserves first, so a refused write leaves the existing file intact.
-            n.data.try_write_at(start, data).map_err(map_mem)?;
+        let write = |d: &mut KChunks| -> Result<(), Code> {
+            d.try_write_at(start, bytes).map_err(map_mem)?;
             if truncate {
-                n.data.truncate(end);
-            }
-            if let Some(m) = mode {
-                n.mode = m;
-            }
-            if let Some(t) = mtime_ms {
-                n.mtime_ms = t;
+                d.truncate(end);
             }
             Ok(())
         };
-        if let Some(n) = inner.map.get_mut(p.as_slice()) {
-            write(n)?;
-        } else {
-            let ino = inner.next_ino;
-            let mut node = Node { kind: Kind::File, data: KChunks::new_in(&self.budget), mode: 0o644, mtime_ms: 0, ino };
-            write(&mut node)?;
-            let key = bytes_in(&p, &self.budget).map_err(map_mem)?;
-            inner.map.try_insert(key, node).map_err(map_mem)?;
+        match old {
+            Some(b) if !shared => write(&mut b.borrow_mut())?,
+            old => {
+                let body = new_body(&self.budget)?;
+                if let Some(b) = old.filter(|_| !whole) {
+                    *body.borrow_mut() = b.borrow().try_clone().map_err(map_mem)?;
+                }
+                write(&mut body.borrow_mut())?;
+                if exists {
+                    inner.map.get_mut(key.as_slice()).ok_or(Code::Io)?.content = Content::File(body);
+                } else {
+                    self.make_parents(inner, &key)?;
+                    let k = bytes_in(&key, &self.budget).map_err(map_mem)?;
+                    inner.map.try_insert(k, Node { content: Content::File(body), mode: 0o644, mtime_ms: 0, ino: 0 }).map_err(map_mem)?;
+                }
+            }
+        }
+        inner.content = retained;
+        let ino = inner.next_ino;
+        let n = inner.map.get_mut(key.as_slice()).ok_or(Code::Io)?;
+        if whole {
+            n.mode = mode.unwrap_or(0o644);
+        } else if let Some(m) = mode {
+            n.mode = m;
+        }
+        if let Some(t) = mtime_ms {
+            n.mtime_ms = t;
+        }
+        // A standalone write or a copy-on-write split gives the entry a new identity.
+        if whole || append || shared || !exists {
+            n.ino = ino;
             inner.next_ino += 1;
         }
+        self.mark(&key, false)?;
         Ok(Ok_::None)
     }
 
@@ -456,7 +1143,7 @@ impl Vfs {
     pub(crate) fn allocate_file(&self, path: &[u8], len: u64) -> MemResult<bool> {
         let path = self.norm(path).map_err(|_| MemError::Ceiling)?;
         let mut inner = self.inner.borrow_mut();
-        if inner.map.get(path.as_slice()).is_some_and(|n| n.kind == Kind::Dir) {
+        if inner.map.get(path.as_slice()).is_some_and(|n| n.kind() == Kind::Dir) {
             return Ok(false);
         }
         if len > self.budget.cap().saturating_sub(self.budget.used()) {
@@ -464,53 +1151,192 @@ impl Vfs {
         }
         let path = bytes_in(&path, &self.budget)?;
         let ino = inner.next_ino;
-        let mut data = KChunks::new_in(&self.budget);
+        let body = new_body(&self.budget).map_err(|_| MemError::Limit(self.budget.limit()))?;
         // Extending an empty sequence zero-fills its chunks after the allocation succeeds.
-        data.try_write_at(len, &[])?;
-        inner.map.try_insert(path, Node { kind: Kind::File, data, mode: 0o644, mtime_ms: 0, ino })?;
+        body.borrow_mut().try_write_at(len, &[])?;
+        inner.map.try_insert(path, Node { content: Content::File(body), mode: 0o644, mtime_ms: 0, ino })?;
         inner.next_ino += 1;
         Ok(true)
     }
 
+    fn symlink(&self, target: &[u8], link: &[u8]) -> Result<Ok_, Code> {
+        let p = self.local_path(link)?;
+        let mut inner = self.inner.borrow_mut();
+        if inner.map.contains_key(p.as_slice()) {
+            return Err(Code::Exists);
+        }
+        let stored = bytes_in(target, &self.budget).map_err(map_mem)?;
+        self.make_parents(&mut inner, &p)?;
+        self.insert(&mut inner, &p, Content::Link(stored), 0o777, 0)
+    }
+
+    /// Literal path. An existing parent entry of any kind suffices; `recursive` supplies missing ones.
     fn mkdir(&self, path: &[u8], recursive: bool, mode: u32) -> Result<Ok_, Code> {
         let p = self.local_path(path)?;
         let mut inner = self.inner.borrow_mut();
         if let Some(n) = inner.map.get(p.as_slice()) {
-            return if recursive && n.kind == Kind::Dir { Ok(Ok_::None) } else { Err(Code::Exists) };
+            return if recursive && n.kind() != Kind::File { Ok(Ok_::None) } else { Err(Code::Exists) };
         }
-        let mut chain: KVec<usize> = KVec::new_in(&self.scratch);
-        let mut cur = p.as_slice();
-        loop {
-            let parent = match self.parent(cur) {
-                Some(x) => x,
-                None => break,
-            };
-            match inner.map.get(parent) {
-                Some(n) if n.kind == Kind::Dir => break,
-                Some(_) => return Err(Code::NotDirectory),
-                None => {
-                    if !recursive {
-                        return Err(Code::NotFound);
-                    }
-                    chain.try_push(parent.len()).map_err(map_mem)?;
-                    cur = parent;
+        if self.parent(&p).is_some_and(|parent| !inner.map.contains_key(parent)) {
+            if !recursive {
+                return Err(Code::NotFound);
+            }
+            self.make_parents(&mut inner, &p)?;
+        }
+        self.insert_dir(&mut inner, &p, mode)?;
+        Ok(Ok_::None)
+    }
+
+    /// The parent path is resolved, never the leaf: any entry there, even a dangling link, exists.
+    fn create_exclusive(&self, path: &[u8], mode: u32, directory: bool) -> Result<Ok_, Code> {
+        let p = self.local_path(path)?;
+        let mut inner = self.inner.borrow_mut();
+        let key = self.walk_links(&inner, &p, false)?;
+        if inner.map.contains_key(key.as_slice()) {
+            return Err(Code::Exists);
+        }
+        match self.parent(&key).filter(|q| *q != b"/").map(|q| inner.map.get(q)) {
+            Some(None) => return Err(Code::NotFound),
+            Some(Some(n)) if n.kind() != Kind::Dir => return Err(Code::NotDirectory),
+            _ => {}
+        }
+        let content = if directory { Content::Dir } else { Content::File(new_body(&self.budget)?) };
+        self.insert(&mut inner, &key, content, mode, 0)
+    }
+
+    fn insert(&self, inner: &mut Inner, path: &[u8], content: Content, mode: u32, mtime_ms: i64) -> Result<Ok_, Code> {
+        let key = bytes_in(path, &self.budget).map_err(map_mem)?;
+        let ino = inner.next_ino;
+        inner.map.try_insert(key, Node { content, mode, mtime_ms, ino }).map_err(map_mem)?;
+        inner.next_ino += 1;
+        self.mark(path, false)?;
+        Ok(Ok_::None)
+    }
+
+    /// Direct copy or move on literal keys (spec 5.1 tables). Entries are visited in key order, so a
+    /// directory precedes its descendants; a failure keeps the changes already made.
+    fn transfer(&self, src: &[u8], dst: &[u8], recursive: bool, mv: bool) -> Result<Ok_, Code> {
+        let (s, d) = (self.local_path(src)?, self.local_path(dst)?);
+        if mv && s == d {
+            return Ok(Ok_::None);
+        }
+        let mut guard = self.inner.borrow_mut();
+        let inner = &mut *guard;
+        let is_dir = inner.map.get(s.as_slice()).ok_or(Code::NotFound)?.kind() == Kind::Dir;
+        let prefix = Self::prefix_of(&s, &self.scratch)?;
+        if is_dir && !mv && !recursive {
+            return Err(Code::IsDirectory);
+        }
+        if is_dir && (d == s || d.starts_with(prefix.as_slice())) {
+            return Err(Code::Invalid);
+        }
+        let mut keys: KVec<KBytes> = KVec::new_in(&self.scratch);
+        keys.try_push(bytes_in(&s, &self.scratch).map_err(map_mem)?).map_err(map_mem)?;
+        if is_dir {
+            for k in inner.map.keys().filter(|k| k.starts_with(prefix.as_slice())) {
+                keys.try_push(bytes_in(k, &self.scratch).map_err(map_mem)?).map_err(map_mem)?;
+            }
+        }
+        self.make_parents(inner, &d)?;
+        for k in keys.iter() {
+            let mut to = bytes_in(&d, &self.budget).map_err(map_mem)?;
+            to.try_extend_from_slice(&k[s.len()..]).map_err(map_mem)?;
+            self.place(inner, k, to, mv)?;
+        }
+        if mv {
+            for k in keys.iter().rev() {
+                if inner.map.get(k.as_slice()).is_some_and(|n| n.kind() == Kind::Dir) {
+                    inner.map.remove(k.as_slice());
+                    self.mark(k, true)?;
                 }
             }
         }
-        // Create the missing ancestors from the top, then the directory itself.
-        while let Some(len) = chain.pop() {
-            self.insert_dir(&mut inner, &p[..len], mode)?;
+        Ok(Ok_::None)
+    }
+
+    /// One entry of a transfer. A directory merges into a directory or a link and collides with a file;
+    /// any other entry replaces the destination entry (whose descendants stay).
+    fn place(&self, inner: &mut Inner, from: &[u8], to: KBytes, mv: bool) -> Result<(), Code> {
+        let src = inner.map.get(from).ok_or(Code::NotFound)?;
+        let dst = inner.map.get(to.as_slice());
+        if src.kind() == Kind::Dir {
+            return match dst.map(Node::kind) {
+                None => self.insert(inner, &to, Content::Dir, 0o755, 0).map(drop),
+                Some(Kind::File) => Err(Code::Exists),
+                Some(_) => Ok(()),
+            };
         }
-        self.insert_dir(&mut inner, &p, mode)?;
+        let node = if mv {
+            self.mark(from, true)?;
+            inner.map.remove(from).ok_or(Code::Io)?
+        } else {
+            let content = match &src.content {
+                Content::File(b) => {
+                    let len = b.borrow().len();
+                    let credit = match dst.map(|n| &n.content) {
+                        Some(Content::File(o)) if KRc::strong_count(o) == 1 => o.borrow().len(),
+                        _ => 0,
+                    };
+                    if inner.content - credit + len > self.content_cap.get() {
+                        return Err(Code::NoSpace);
+                    }
+                    let body = new_body(&self.budget)?;
+                    *body.borrow_mut() = b.borrow().try_clone().map_err(map_mem)?;
+                    inner.content += len;
+                    Content::File(body)
+                }
+                Content::Link(t) => Content::Link(bytes_in(t, &self.budget).map_err(map_mem)?),
+                Content::Lazy(t) => Content::Lazy(bytes_in(t, &self.budget).map_err(map_mem)?),
+                Content::Dir => return Err(Code::Io),
+            };
+            let node = Node { content, mode: src.mode, mtime_ms: src.mtime_ms, ino: inner.next_ino };
+            inner.next_ino += 1;
+            node
+        };
+        self.mark(&to, false)?;
+        let old = inner.map.try_insert(to, node).map_err(map_mem)?;
+        release(&mut inner.content, old);
+        Ok(())
+    }
+
+    /// Literal paths. The new entry shares the body, mode, mtime and identity of a regular file.
+    fn hard_link(&self, existing: &[u8], new: &[u8]) -> Result<Ok_, Code> {
+        let (src, dst) = (self.local_path(existing)?, self.local_path(new)?);
+        let mut inner = self.inner.borrow_mut();
+        let n = inner.map.get(src.as_slice()).ok_or(Code::NotFound)?;
+        let (body, mode, mtime_ms, ino) = match &n.content {
+            Content::File(b) => (b.clone(), n.mode, n.mtime_ms, n.ino),
+            Content::Lazy(_) => return Err(self.materialized(n, &src).err().unwrap_or(Code::Io)),
+            Content::Dir | Content::Link(_) => return Err(Code::Permission),
+        };
+        if inner.map.contains_key(dst.as_slice()) {
+            return Err(Code::Exists);
+        }
+        self.make_parents(&mut inner, &dst)?;
+        let key = bytes_in(&dst, &self.budget).map_err(map_mem)?;
+        inner.map.try_insert(key, Node { content: Content::File(body), mode, mtime_ms, ino }).map_err(map_mem)?;
+        self.mark(&dst, false)?;
+        Ok(Ok_::None)
+    }
+
+    /// Follows links (V15 for `chmod`); updates the target's mode or mtime.
+    fn set_meta(&self, path: &[u8], mode: Option<u32>, mtime_ms: Option<i64>) -> Result<Ok_, Code> {
+        let p = self.local_path(path)?;
+        let mut inner = self.inner.borrow_mut();
+        let key = self.walk_links(&inner, &p, true)?;
+        let n = inner.map.get_mut(key.as_slice()).ok_or(Code::NotFound)?;
+        n.mode = mode.unwrap_or(n.mode);
+        n.mtime_ms = mtime_ms.unwrap_or(n.mtime_ms);
+        self.mark(&key, false)?;
         Ok(Ok_::None)
     }
 
     fn insert_dir(&self, inner: &mut Inner, path: &[u8], mode: u32) -> Result<(), Code> {
         let key = bytes_in(path, &self.budget).map_err(map_mem)?;
         let ino = inner.next_ino;
-        inner.map.try_insert(key, Node { kind: Kind::Dir, data: KChunks::new_in(&self.budget), mode, mtime_ms: 0, ino }).map_err(map_mem)?;
+        inner.map.try_insert(key, Node { content: Content::Dir, mode, mtime_ms: 0, ino }).map_err(map_mem)?;
         inner.next_ino += 1;
-        Ok(())
+        self.mark(path, false)
     }
 
     fn remove(&self, path: &[u8], recursive: bool, force: bool) -> Result<Ok_, Code> {
@@ -519,10 +1345,7 @@ impl Vfs {
         let Some(n) = inner.map.get(p.as_slice()) else {
             return if force { Ok(Ok_::None) } else { Err(Code::NotFound) };
         };
-        if p.as_slice() == b"/" {
-            return Err(Code::Permission);
-        }
-        if n.kind == Kind::Dir {
+        if n.kind() == Kind::Dir {
             let prefix = Self::prefix_of(&p, &self.scratch)?;
             let mut doomed: KVec<KBytes> = KVec::new_in(&self.scratch);
             for k in inner.map.keys() {
@@ -534,16 +1357,20 @@ impl Vfs {
                 }
             }
             for k in doomed.iter() {
-                inner.map.remove(k.as_slice());
+                let gone = inner.map.remove(k.as_slice());
+                release(&mut inner.content, gone);
+                self.mark(k, true)?;
             }
         }
-        inner.map.remove(p.as_slice());
+        let gone = inner.map.remove(p.as_slice());
+        release(&mut inner.content, gone);
+        self.mark(&p, true)?;
         Ok(Ok_::None)
     }
 }
 
-fn stat_of(n: &Node) -> Stat {
-    Stat { kind: n.kind, size: n.data.len(), mode: n.mode, mtime_ms: n.mtime_ms, ino: n.ino }
+fn stat_of(n: &Node, dev: u64) -> Stat {
+    Stat { kind: n.kind(), size: n.size(), mode: n.mode, mtime_ms: n.mtime_ms, dev, ino: n.ino }
 }
 
 #[cfg(test)]
@@ -566,6 +1393,276 @@ mod tests {
         }
     }
 
+    fn info(v: &Vfs, op: Op<'_>) -> Result<Stat, Code> {
+        match v.op(op)? {
+            Ok_::Info(s) => Ok(s),
+            _ => unreachable!(),
+        }
+    }
+
+    fn path_of(v: &Vfs, op: Op<'_>) -> Result<std::vec::Vec<u8>, Code> {
+        match v.op(op)? {
+            Ok_::Path(p) => Ok(p.as_slice().to_vec()),
+            _ => unreachable!(),
+        }
+    }
+
+    fn link(v: &Vfs, target: &[u8], at: &[u8]) -> Result<Ok_, Code> {
+        v.op(Op::Symlink { source: target, target: at })
+    }
+
+    #[test]
+    fn symlinks_resolve_per_component_and_by_whole_key() {
+        let v = vol(1 << 20);
+        write(&v, b"/dir/target.txt", b"hello").unwrap();
+        link(&v, b"target.txt", b"/dir/rel.txt").unwrap();
+        link(&v, b"/dir/rel.txt", b"/abs.txt").unwrap();
+        assert_eq!(read(&v, b"/abs.txt").unwrap(), b"hello");
+        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).unwrap().size, 12);
+        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).unwrap().kind, Kind::Symlink);
+        assert_eq!(path_of(&v, Op::RealPath(b"/abs.txt")).unwrap(), b"/dir/target.txt");
+        assert_eq!(path_of(&v, Op::ReadLink(b"/dir/rel.txt")).unwrap(), b"target.txt");
+        assert!(matches!(v.op(Op::ReadLink(b"/dir")), Err(Code::Invalid)));
+        link(&v, b"/nope", b"/dangling").unwrap();
+        assert!(matches!(v.op(Op::Exists(b"/dangling")), Ok(Ok_::Flag(false))));
+        assert!(matches!(link(&v, b"/x", b"/dangling"), Err(Code::Exists)));
+        assert!(matches!(v.op(Op::Exists(b"/bad\0")), Ok(Ok_::Flag(false))));
+        // A parent alias resolves for reads but not for a literal directory listing.
+        link(&v, b"dir", b"/alias").unwrap();
+        assert_eq!(read(&v, b"/alias/target.txt").unwrap(), b"hello");
+        assert!(matches!(v.op(Op::ReadDir(b"/alias")), Ok(Ok_::Entries(_))));
+        // A link to the root makes child lookups miss (strict case 006).
+        link(&v, b"/", b"/r").unwrap();
+        write(&v, b"/f", b"present").unwrap();
+        assert!(matches!(v.op(Op::Exists(b"/r/f")), Ok(Ok_::Flag(false))));
+        assert!(matches!(v.op(Op::Lstat(b"/r/f")), Err(Code::NotFound)));
+    }
+
+    #[test]
+    fn link_loops_and_depth() {
+        let v = vol(1 << 20);
+        link(&v, b"/b", b"/a").unwrap();
+        link(&v, b"/a", b"/b").unwrap();
+        assert!(matches!(v.op(Op::Stat(b"/a")), Err(Code::LinkLoop)));
+        assert!(matches!(v.op(Op::ReadDir(b"/a")), Err(Code::LinkLoop)));
+        assert!(matches!(v.op(Op::Lstat(b"/a/child")), Err(Code::LinkLoop)));
+        assert!(matches!(v.op(Op::Exists(b"/a")), Ok(Ok_::Flag(false))));
+        write(&v, b"/end", b"ok").unwrap();
+        for i in 0..42 {
+            let next = if i == 41 { std::string::String::from("/end") } else { std::format!("/s{}", i + 1) };
+            link(&v, next.as_bytes(), std::format!("/s{i}").as_bytes()).unwrap();
+        }
+        assert_eq!(read(&v, b"/s3").unwrap(), b"ok");
+        assert!(matches!(v.op(Op::ReadFile { path: b"/s2", offset: 0, len: 9 }), Err(Code::LinkLoop)));
+    }
+
+    /// Every lookup is one work unit; `limit_link_hops` caps a window and `take_link_hops` reads it.
+    #[test]
+    fn link_resolution_is_bounded_and_charged() {
+        let fmt = |p: &str, i: usize| std::format!("{p}{i}");
+        let v = vol(1 << 22);
+        let start = |v: &Vfs, cap| v.limit_link_hops(cap);
+        // Deep chain: 39 hops resolve, the 40th of one component gives ELOOP.
+        write(&v, b"/end", b"ok").unwrap();
+        for i in 0..42 {
+            let next = if i == 41 { "/end".into() } else { fmt("/s", i + 1) };
+            link(&v, next.as_bytes(), fmt("/s", i).as_bytes()).unwrap();
+        }
+        start(&v, u64::MAX);
+        assert_eq!(read(&v, b"/s3").unwrap(), b"ok");
+        assert_eq!(v.take_link_hops(), (39, false));
+        assert!(matches!(v.op(Op::ReadFile { path: b"/s2", offset: 0, len: 9 }), Err(Code::LinkLoop)));
+        assert_eq!(v.take_link_hops(), (40, false));
+        // A listing follows a 42-link acyclic chain (no depth cap), within the window.
+        v.op(Op::Mkdir { path: b"/dir", recursive: false, mode: None }).unwrap();
+        for i in 0..42 {
+            let next = if i == 41 { "/dir".into() } else { fmt("/d", i + 1) };
+            link(&v, next.as_bytes(), fmt("/d", i).as_bytes()).unwrap();
+        }
+        start(&v, u64::MAX);
+        assert!(matches!(v.op(Op::ReadDir(b"/d0")), Ok(Ok_::Entries(_))));
+        assert_eq!(v.take_link_hops(), (42, false));
+        start(&v, 10);
+        assert!(matches!(v.op(Op::ReadDir(b"/d0")), Err(Code::TooLarge)));
+        assert_eq!(v.take_link_hops(), (10, true));
+        // Long path: three components of 39 hops each resolve (117 units); a 100-unit window refuses.
+        for (j, (from, to)) in [("/a", "/A"), ("/A/b", "/B"), ("/B/c", "/C")].into_iter().enumerate() {
+            if j < 2 {
+                v.op(Op::Mkdir { path: to.as_bytes(), recursive: false, mode: None }).unwrap();
+            }
+            for i in 0..39 {
+                let next = if i == 38 { to.into() } else { fmt(from, i + 1) };
+                link(&v, next.as_bytes(), fmt(from, i).as_bytes()).unwrap();
+            }
+        }
+        write(&v, b"/C", b"ok").unwrap();
+        start(&v, u64::MAX);
+        assert_eq!(read(&v, b"/a0/b0/c0").unwrap(), b"ok");
+        assert_eq!(v.take_link_hops(), (117, false));
+        start(&v, 100);
+        assert!(matches!(v.op(Op::Stat(b"/a0/b0/c0")), Err(Code::TooLarge)));
+        assert_eq!(v.take_link_hops(), (100, true));
+        // A 1000-component path through a link back to its parent repeats at once: ELOOP in 2 hops.
+        link(&v, b"/dir", b"/dir/l").unwrap();
+        let long = std::format!("/dir{}", "/l".repeat(1000));
+        start(&v, u64::MAX);
+        assert!(matches!(v.op(Op::Stat(long.as_bytes())), Err(Code::LinkLoop)));
+        assert_eq!(v.take_link_hops(), (2, false));
+        // Loop: the repeat is the third lookup, for resolution and for listings alike.
+        link(&v, b"/y", b"/x").unwrap();
+        link(&v, b"/x", b"/y").unwrap();
+        for op in [Op::Stat(b"/x"), Op::ReadDir(b"/x")] {
+            start(&v, u64::MAX);
+            assert!(matches!(v.op(op), Err(Code::LinkLoop)));
+            assert_eq!(v.take_link_hops(), (3, false));
+        }
+        // A kernel mount charges its hops to the volume that routed the operation.
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        let w = vol(1 << 20);
+        w.mount_vfs(b"/m", KRc::try_new_in(v, &meta).ok().unwrap()).unwrap();
+        start(&w, u64::MAX);
+        assert!(matches!(w.op(Op::Stat(b"/m/x")), Err(Code::LinkLoop)));
+        assert_eq!(w.take_link_hops(), (3, false));
+    }
+
+    #[test]
+    fn hard_links_share_until_written_and_count_once() {
+        let v = vol(1 << 20);
+        v.set_content_cap(12);
+        write(&v, b"/a", b"12345678").unwrap();
+        v.op(Op::HardLink { source: b"/a", target: b"/sub/b" }).unwrap();
+        assert_eq!(info(&v, Op::Stat(b"/a")).unwrap().ino, info(&v, Op::Stat(b"/sub/b")).unwrap().ino);
+        assert_eq!(v.retained_content_bytes(), 8);
+        v.op(Op::Remove { path: b"/a", recursive: false, force: false }).unwrap();
+        assert!(matches!(write(&v, b"/c", b"12345"), Err(Code::NoSpace)));
+        write(&v, b"/c", b"1234").unwrap();
+        v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }).unwrap();
+        assert!(matches!(v.op(Op::HardLink { source: b"/d", target: b"/d2" }), Err(Code::Permission)));
+        let v = vol(1 << 20);
+        write(&v, b"/x", b"old").unwrap();
+        v.op(Op::HardLink { source: b"/x", target: b"/y" }).unwrap();
+        v.op(Op::WriteFile { path: b"/y", data: b"+", offset: None, truncate: false, mode: None, mtime_ms: None }).unwrap();
+        assert_eq!((read(&v, b"/x").unwrap(), read(&v, b"/y").unwrap()), (b"old".to_vec(), b"old+".to_vec()));
+        assert_ne!(info(&v, Op::Stat(b"/x")).unwrap().ino, info(&v, Op::Stat(b"/y")).unwrap().ino);
+    }
+
+    #[test]
+    fn writes_chmod_and_utimes_follow_links() {
+        let v = vol(1 << 20);
+        write(&v, b"/f", b"old").unwrap();
+        link(&v, b"/f", b"/s").unwrap();
+        write(&v, b"/s", b"new").unwrap();
+        assert_eq!(read(&v, b"/f").unwrap(), b"new");
+        v.op(Op::Chmod { path: b"/s", mode: 0o600 }).unwrap();
+        v.op(Op::Utimes { path: b"/s", atime_ms: 0, mtime_ms: 17 }).unwrap();
+        assert!(matches!(info(&v, Op::Stat(b"/f")), Ok(Stat { mode: 0o600, mtime_ms: 17, .. })));
+        assert!(matches!(info(&v, Op::Lstat(b"/s")), Ok(Stat { kind: Kind::Symlink, mode: 0o777, .. })));
+        link(&v, b"/new/file", b"/d").unwrap();
+        write(&v, b"/d", b"created").unwrap();
+        assert_eq!(read(&v, b"/new/file").unwrap(), b"created");
+        v.op(Op::Mkdir { path: b"/tmp", recursive: false, mode: None }).unwrap();
+        link(&v, b"/tmp", b"/tl").unwrap();
+        v.op(Op::CreateExclusive { path: b"/tl/priv", mode: 0o600, directory: false }).unwrap();
+        assert_eq!(info(&v, Op::Stat(b"/tmp/priv")).unwrap().mode, 0o600);
+        assert!(matches!(v.op(Op::CreateExclusive { path: b"/d", mode: 0, directory: false }), Err(Code::Exists)));
+        assert!(matches!(v.op(Op::CreateExclusive { path: b"/no/f", mode: 0, directory: false }), Err(Code::NotFound)));
+    }
+
+    #[test]
+    fn copy_and_rename() {
+        let v = vol(1 << 20);
+        v.set_content_cap(10);
+        write(&v, b"/big", b"0123456789").unwrap();
+        v.op(Op::Rename { source: b"/big", target: b"/sub/moved" }).unwrap();
+        assert_eq!(read(&v, b"/sub/moved").unwrap(), b"0123456789");
+        assert!(matches!(v.op(Op::Copy { source: b"/sub/moved", target: b"/c", recursive: false }), Err(Code::NoSpace)));
+        assert!(matches!(v.op(Op::Copy { source: b"/sub", target: b"/s2", recursive: false }), Err(Code::IsDirectory)));
+        assert!(matches!(v.op(Op::Rename { source: b"/sub", target: b"/sub/x" }), Err(Code::Invalid)));
+        v.op(Op::Rename { source: b"/sub", target: b"/dst" }).unwrap();
+        assert!(matches!(v.op(Op::Exists(b"/sub")), Ok(Ok_::Flag(false))));
+        link(&v, b"/target", b"/l").unwrap();
+        v.op(Op::Copy { source: b"/l", target: b"/l2", recursive: false }).unwrap();
+        assert_eq!(path_of(&v, Op::ReadLink(b"/l2")).unwrap(), b"/target");
+        v.set_content_cap(100);
+        v.op(Op::Copy { source: b"/dst", target: b"/l", recursive: true }).unwrap();
+        assert_eq!(path_of(&v, Op::ReadLink(b"/l")).unwrap(), b"/target");
+        assert!(matches!(v.op(Op::Lstat(b"/l/moved")), Err(Code::NotFound)));
+    }
+
+    #[test]
+    fn lazy_stubs_report_tokens_and_materialize() {
+        let v = vol(1 << 20);
+        let Ok(Ok_::Path(token)) = v.op(Op::WriteLazy { path: b"/dir/lazy", mode: 0o640, mtime_ms: Some(5) }) else { panic!() };
+        let token = token.as_slice().to_vec();
+        assert_eq!(token.split(|&c| c == 0).nth(4), Some(&b"/dir/lazy"[..]));
+        assert!(matches!(v.op(Op::Exists(b"/dir/lazy")), Ok(Ok_::Flag(true))));
+        assert!(matches!(v.op(Op::ReadDir(b"/dir")), Ok(Ok_::Entries(_))));
+        match v.op_detailed(Op::Stat(b"/dir/lazy")) {
+            Err((Code::Unsupported, t)) => assert_eq!(t.as_slice(), token.as_slice()),
+            _ => panic!(),
+        }
+        assert!(matches!(v.op_detailed(Op::ReadDirPlus(b"/dir")), Err((Code::Unsupported, _))));
+        v.op(Op::Copy { source: b"/dir/lazy", target: b"/copy", recursive: false }).unwrap();
+        let mut body = KChunks::new_in(&v.scratch);
+        body.try_append(b"computed").unwrap();
+        v.materialize_lazy(&token, &mut body).unwrap();
+        assert_eq!(read(&v, b"/dir/lazy").unwrap(), b"computed");
+        assert!(matches!(info(&v, Op::Stat(b"/dir/lazy")), Ok(Stat { mode: 0o640, mtime_ms: 5, size: 8, .. })));
+        assert!(matches!(v.op(Op::ReadFile { path: b"/copy", offset: 0, len: 9 }), Err(Code::Unsupported)));
+        match v.op(Op::Walk { root: b"/", max_depth: 2, max_entries: 9 }) {
+            Err(Code::Unsupported) => {}
+            _ => panic!("the copied stub is still lazy"),
+        }
+        write(&v, b"/copy", b"x").unwrap();
+        match v.op(Op::Walk { root: b"/", max_depth: 1, max_entries: 9 }).unwrap() {
+            Ok_::EntriesPlus(e) => assert_eq!(e.iter().map(|(p, _)| p.as_slice().to_vec()).collect::<std::vec::Vec<_>>(), [b"/copy".to_vec(), b"/dir".to_vec()]),
+            _ => panic!(),
+        }
+        assert!(matches!(v.op(Op::Walk { root: b"/", max_depth: 2, max_entries: 2 }), Err(Code::TooLarge)));
+    }
+
+    #[test]
+    fn dirty_paths_coalesce() {
+        let v = vol(1 << 20);
+        assert!(v.is_pristine());
+        for _ in 0..1000 {
+            write(&v, b"/a", b"x").unwrap();
+        }
+        assert_eq!(v.take_dirty().unwrap().len(), 1);
+        v.op(Op::Rename { source: b"/a", target: b"/b" }).unwrap();
+        let d = v.take_dirty().unwrap();
+        let d: std::vec::Vec<_> = d.iter().map(|e| (e.path.as_slice().to_vec(), e.removed)).collect();
+        assert_eq!(d, [(b"/a".to_vec(), true), (b"/b".to_vec(), false)]);
+        assert!(v.take_dirty().unwrap().is_empty());
+    }
+
+    #[test]
+    fn kernel_mounts_route_guard_and_cross_copy() {
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        let a = KRc::try_new_in(vol(1 << 20), &meta).ok().unwrap();
+        let b = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).unwrap(), &meta).ok().unwrap();
+        assert_eq!(a.mount_vfs(b"/", b.clone()), Err(Code::Invalid));
+        assert_eq!(a.mount_vfs(b"/self", a.clone()), Err(Code::Invalid));
+        a.mount_vfs(b"/mnt/b", b.clone()).unwrap();
+        assert_eq!(b.mount_vfs(b"/a", a.clone()), Err(Code::Invalid));
+        assert_eq!(a.mount_vfs(b"/mnt", b.clone()), Err(Code::Invalid));
+        write(&a, b"/mnt/b/f", b"in-b").unwrap();
+        assert_eq!(read(&b, b"/f").unwrap(), b"in-b");
+        assert!(matches!(a.op(Op::Remove { path: b"/mnt/b", recursive: true, force: false }), Err(Code::Busy)));
+        assert!(matches!(a.op(Op::Remove { path: b"/mnt", recursive: true, force: false }), Err(Code::Busy)));
+        assert!(matches!(a.op(Op::Rename { source: b"/mnt/b", target: b"/x" }), Err(Code::Busy)));
+        assert!(matches!(a.op(Op::HardLink { source: b"/mnt/b/f", target: b"/h" }), Err(Code::CrossDevice)));
+        a.op(Op::HardLink { source: b"/mnt/b/f", target: b"/mnt/b/g" }).unwrap();
+        a.op(Op::Copy { source: b"/mnt/b/f", target: b"/c", recursive: false }).unwrap();
+        a.op(Op::Rename { source: b"/c", target: b"/mnt/b/d/c" }).unwrap();
+        assert_eq!(read(&b, b"/d/c").unwrap(), b"in-b");
+        assert!(matches!(a.op(Op::Exists(b"/c")), Ok(Ok_::Flag(false))));
+        let Ok_::Paths(p) = a.op(Op::AllPaths).unwrap() else { panic!() };
+        assert!(p.iter().any(|p| p.as_slice() == b"/mnt") && p.iter().any(|p| p.as_slice() == b"/mnt/b/d/c"));
+        a.unmount(b"/mnt/b").unwrap();
+        assert!(matches!(a.op(Op::Exists(b"/mnt/b/f")), Ok(Ok_::Flag(false))));
+    }
+
     #[test]
     fn write_read_stat_and_paths() {
         let v = vol(1 << 20);
@@ -576,7 +1673,8 @@ mod tests {
             Ok_::Info(s) => assert_eq!((s.kind, s.size, s.mode), (Kind::File, 5, 0o644)),
             _ => panic!(),
         }
-        assert!(matches!(write(&v, b"/no/dir/f", b"x"), Err(Code::NotFound)));
+        write(&v, b"/no/dir/f", b"x").unwrap();
+        assert!(matches!(v.op(Op::Stat(b"/no/dir")), Ok(Ok_::Info(Stat { kind: Kind::Dir, mode: 0o755, .. }))));
         assert!(matches!(v.op(Op::Stat(b"/zzz")), Err(Code::NotFound)));
         assert!(matches!(v.op(Op::Exists(b"/../..")), Ok(Ok_::Flag(true))));
     }
@@ -613,7 +1711,6 @@ mod tests {
         assert!(matches!(v.op(Op::Stat(b"/d/e")), Err(Code::NotFound)));
         assert!(matches!(v.op(Op::Remove { path: b"/d", recursive: false, force: false }), Err(Code::NotFound)));
         v.op(Op::Remove { path: b"/d", recursive: false, force: true }).unwrap();
-        assert!(matches!(v.op(Op::Other), Err(Code::Unsupported)));
     }
 
     #[test]

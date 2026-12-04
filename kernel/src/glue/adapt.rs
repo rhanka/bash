@@ -6,7 +6,7 @@ use super::rt;
 use crate::fiber::{self, CallError, Chan, Fiber, HostReq, Outcome, Status, Step};
 use crate::fs::{self, BatchList, BatchOk, BatchOp, BatchResult, Code, HostKind, HostStat, Ok_, Op, Vfs};
 use crate::limits::{self, Resolved};
-use crate::mem::{self, Budget, KRc, LimitId, MemError};
+use crate::mem::{self, Budget, KBytes, KRc, LimitId, MemError};
 use crate::shell::{Config, CreateError, ProcessInfo, Shell};
 use crate::util::Env;
 use crate::mem::abi::{String, Vec};
@@ -237,7 +237,12 @@ fn kind_out(k: fs::Kind) -> T::NodeKind {
     match k {
         fs::Kind::File => T::NodeKind::File,
         fs::Kind::Dir => T::NodeKind::Directory,
+        fs::Kind::Symlink => T::NodeKind::Symlink,
     }
+}
+
+fn stat_out(s: &fs::Stat) -> T::Stat {
+    T::Stat { kind: kind_out(s.kind), size: s.size, mode: s.mode, mtime_ms: s.mtime_ms, dev: s.dev, ino: s.ino }
 }
 
 fn op_path(op: T::FsOp) -> Vec<u8> {
@@ -269,7 +274,18 @@ fn to_op(op: &T::FsOp) -> Op<'_> {
         T::FsOp::WriteFile(w) => Op::WriteFile { path: &w.path, data: &w.data, offset: w.offset, truncate: w.truncate, mode: w.mode, mtime_ms: w.mtime_ms },
         T::FsOp::Mkdir(m) => Op::Mkdir { path: &m.path, recursive: m.recursive, mode: m.mode },
         T::FsOp::Remove(r) => Op::Remove { path: &r.path, recursive: r.recursive, force: r.force },
-        _ => Op::Other,
+        T::FsOp::ReadLink(p) => Op::ReadLink(p),
+        T::FsOp::RealPath(p) => Op::RealPath(p),
+        T::FsOp::ReadDirPlus(p) => Op::ReadDirPlus(p),
+        T::FsOp::Walk(w) => Op::Walk { root: &w.root, max_depth: w.max_depth, max_entries: w.max_entries },
+        T::FsOp::WriteLazy(w) => Op::WriteLazy { path: &w.path, mode: w.mode, mtime_ms: w.mtime_ms },
+        T::FsOp::CreateExclusive(c) => Op::CreateExclusive { path: &c.path, mode: c.mode, directory: c.directory },
+        T::FsOp::Copy(p) => Op::Copy { source: &p.source, target: &p.target, recursive: p.recursive },
+        T::FsOp::Rename(p) => Op::Rename { source: &p.source, target: &p.target },
+        T::FsOp::Symlink(p) => Op::Symlink { source: &p.source, target: &p.target },
+        T::FsOp::HardLink(p) => Op::HardLink { source: &p.source, target: &p.target },
+        T::FsOp::Chmod(c) => Op::Chmod { path: &c.path, mode: c.mode },
+        T::FsOp::Utimes(u) => Op::Utimes { path: &u.path, atime_ms: u.atime_ms, mtime_ms: u.mtime_ms },
     }
 }
 
@@ -277,7 +293,8 @@ fn fs_ok(o: Ok_) -> Result<T::FsOk, MemError> {
     Ok(match o {
         Ok_::None => T::FsOk::None,
         Ok_::Flag(b) => T::FsOk::Flag(b),
-        Ok_::Info(s) => T::FsOk::Info(T::Stat { kind: kind_out(s.kind), size: s.size, mode: s.mode, mtime_ms: s.mtime_ms, dev: 0, ino: s.ino }),
+        Ok_::Info(s) => T::FsOk::Info(stat_out(&s)),
+        Ok_::Path(b) => T::FsOk::Path(copy(&b)?),
         Ok_::Data(d) => T::FsOk::Data(copy(&d)?),
         Ok_::Paths(p) => {
             let paths = collect(p.iter(), |x| copy(x))?;
@@ -288,6 +305,11 @@ fn fs_ok(o: Ok_) -> Result<T::FsOk, MemError> {
             let entries = collect(e.iter(), |(n, k)| Ok(T::DirEntry { name: copy(n)?, kind: kind_out(*k) }))?;
             rt::prepare_lowering(&[(entries.len(), 12, 4)])?;
             T::FsOk::Entries(entries)
+        }
+        Ok_::EntriesPlus(e) => {
+            let entries = collect(e.iter(), |(p, s)| Ok(T::WalkEntry { path: copy(p)?, info: stat_out(s) }))?;
+            rt::prepare_lowering(&[(entries.len(), 56, 8)])?;
+            T::FsOk::EntriesPlus(entries)
         }
     })
 }
@@ -305,21 +327,28 @@ impl E::GuestVfs for VfsRes {
     fn op(&self, req: T::FsOp) -> T::FsResult {
         let work = READ_DIR_WORK.swap(u64::MAX, Relaxed);
         let entries = READ_DIR_ENTRIES.swap(u64::MAX, Relaxed);
-        let result = match to_op(&req) {
+        let result: Result<Ok_, (Code, Option<KBytes>)> = match to_op(&req) {
             Op::ReadDir(path) if work != u64::MAX => {
                 let (result, visited, entries_exceeded) = self.0.read_dir_bounded(path, work, entries);
                 // A negative i64 reports entry overflow along with the debitable visits.
                 READ_DIR_VISITED.store(if entries_exceeded { !visited } else { visited }, Relaxed);
-                result
+                result.map_err(|c| (c, None))
             }
-            op => self.0.op(op),
+            op => self.0.op_detailed(op).map_err(|(c, token)| (c, Some(token))),
         };
-        result.and_then(|o| fs_ok(o).map_err(|_| Code::NoSpace))
-            .map_err(|c| T::FsError { code: fs_code(c), path: op_path(req) })
+        // A lazy hit reports its token as the error path (spec 4.2); other errors keep the operation path.
+        result.and_then(|o| fs_ok(o).map_err(|_| (Code::NoSpace, None))).map_err(|(c, token)| match token.filter(|t| !t.is_empty()) {
+            Some(t) => match copy(&t) {
+                Ok(path) => T::FsError { code: fs_code(c), path },
+                Err(_) => T::FsError { code: T::FsErrorCode::NoSpace, path: Vec::new() },
+            },
+            None => T::FsError { code: fs_code(c), path: op_path(req) },
+        })
     }
 
-    fn mount_vfs(&self, path: Vec<u8>, _source: E::VfsBorrow<'_>) -> Result<(), T::FsError> {
-        Err(T::FsError { code: T::FsErrorCode::Unsupported, path })
+    fn mount_vfs(&self, path: Vec<u8>, source: E::VfsBorrow<'_>) -> Result<(), T::FsError> {
+        let src = source.get::<VfsRes>().0.clone();
+        self.0.mount_vfs(&path, src).map_err(|c| T::FsError { code: fs_code(c), path })
     }
 
     fn mount_host(&self, path: Vec<u8>, mount_id: u32) -> Result<(), T::FsError> {
@@ -331,7 +360,27 @@ impl E::GuestVfs for VfsRes {
     }
 
     fn take_dirty(&self) -> Vec<T::ChangedFile> {
-        Vec::new()
+        let encode = || {
+            let list = self.0.peek_dirty()?;
+            let out = collect(list.iter(), |e| Ok(T::ChangedFile { path: copy(&e.path)?, removed: e.removed }))?;
+            rt::prepare_lowering(&[(out.len(), 12, 4)])?;
+            Ok::<_, MemError>(out)
+        };
+        match encode() {
+            Ok(out) => {
+                self.0.clear_dirty();
+                out
+            }
+            // The set stays pending; the reserved zero-byte path reports the refusal (spec 4.2).
+            Err(_) => mem::reserve_scope(|| {
+                let mut one = Vec::new();
+                if one.try_reserve(1).is_err() || rt::prepare_lowering(&[(1, 12, 4)]).is_err() {
+                    return Vec::new();
+                }
+                one.push(T::ChangedFile { path: Vec::new(), removed: false });
+                one
+            }),
+        }
     }
 
     fn used_bytes(&self) -> u64 {
