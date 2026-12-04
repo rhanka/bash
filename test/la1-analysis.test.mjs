@@ -5,6 +5,7 @@ import { Bash as BrowserBash } from "../host/browser.js";
 import { Bash } from "../host/index.js";
 import { INTERNAL } from "../host/core/instance.js";
 import { linkEngine } from "../host/core/abi/binding.js";
+import { analyzeCore } from "../host/core/analysis.js";
 
 function inspectShell(options = {}) {
   let seen;
@@ -60,7 +61,8 @@ test("the binding releases the slot on malformed lifts", () => {
       },
       __analysis_release() { events.push("release"); },
     }), { onTrap: () => events.push("trap") }, []);
-    assert.throws(() => _util.analyzeSites(Uint8Array.of(0xc3, 0xa9), 1000, 1000, 1000),
+    assert.throws(() => _util.guest((core, calls) =>
+      analyzeCore(core, calls, Uint8Array.of(0xc3, 0xa9), 1000, 1000, 1000)),
       WebAssembly.RuntimeError);
     assert.deepEqual(events, ["release", "trap"]);
   }

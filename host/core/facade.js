@@ -2,7 +2,7 @@ import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
 import { admitAgentScript, agentReadExecutor, agentResult, authorizeAgentRead,
   sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
-import { analysisRefusal } from "./analysis.js";
+import { analysisRefusal, analyzeSites } from "./analysis.js";
 import { decodeUtf8, unsafeBytesFromLatin1, utf8, utf8Length } from "./bytes.js";
 import { anySignal, cancelReason, cancelledResult, envToObject, execLoop, FsLimit, markKernelVolume, now,
   nullObject, raceExec, runAsync, runSync } from "./driver.js";
@@ -41,12 +41,6 @@ function isAbortSignal(value) {
   } catch {
     return false;
   }
-}
-
-function analyzeSites(inst, limits, script, work, meter) {
-  if (!inst.util?.analyzeSites) return analysisRefusal("opaque");
-  return inst.call(() => inst.util.analyzeSites(utf8(script), work,
-    Math.min(0xffffffff, limits.maxLiveBytes), Math.min(16_384, limits.maxHeredocSize), meter));
 }
 
 function deadlineFor(B, timeoutMs, start) {
