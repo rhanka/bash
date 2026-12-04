@@ -25,6 +25,7 @@ the WIT adapter alignment, the resumable `VfsAccess` helper, the `__vfs` test co
   - `harness/parity/l7a-adapter.mjs`
   - `test/cases/l7a/*.case.json`
   - `test/l7a-*.test.mjs`
+  - `test/l7c-shared-fs.test.mjs` (exception `BR7a-EX1`)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -40,7 +41,10 @@ the WIT adapter alignment, the resumable `VfsAccess` helper, the `__vfs` test co
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- subagent/agent: none yet.
+- `BR7a-EX1` (attention): `test/l7c-shared-fs.test.mjs` asserted the L2-slice stubs (`unsupported` for
+  the 12 ops L7a implements, idempotent re-runs of mutating ops). Reason: the kernel now implements them.
+  Impact: expectations only (new result codes; the read-only prefix is compared before the batch runs).
+  Rollback: revert the test hunk together with the kernel commits.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline & constraints**
