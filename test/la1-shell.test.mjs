@@ -130,6 +130,35 @@ test("printf resumes operand escape and quoting scans under one-unit fuel", asyn
   }
 });
 
+test("printf resumes long flags, precision digits, and modifiers under one-unit fuel", async () => {
+  const directive = "%" + "-".repeat(8_192) + "." + "0".repeat(8_192) + "1" + "l".repeat(8_192) + "s";
+  const script = 'printf "$FMT" "$VALUE" x';
+  const control = oneUnitFuel();
+  await expectExec(control.bash, script, ["", "", 0], { env: { FMT: "%b" + directive, VALUE: "\\c" } });
+  const probe = oneUnitFuel();
+  await expectExec(probe.bash, script, ["\\cx", "", 0], { env: { FMT: "%s" + directive, VALUE: "\\c" } });
+  assert.ok(probe.yields > control.yields, "the same format needs extra fuel when its directive is reached");
+});
+
+test("printf resumes dynamic sizes, numeric values, and time rendering", async () => {
+  const zeros = "0".repeat(16_384);
+  const value = zeros + "7";
+  const control = oneUnitFuel();
+  const script = 'printf "$FMT" "$VALUE"';
+  await expectExec(control.bash, script, ["0", "", 0], { env: { FMT: "%c", VALUE: value } });
+  for (const [FMT, expected] of [["%d", "7"], ["%.1f", "7.0"]]) {
+    const probe = oneUnitFuel();
+    await expectExec(probe.bash, script, [expected, "", 0], { env: { FMT, VALUE: value } });
+    assert.ok(probe.yields > control.yields, FMT);
+  }
+  await expectExec(control.bash, 'printf "%*.*s" "$WIDTH" "$PRECISION" abc',
+    ["    ab", "", 0], { env: { WIDTH: zeros + "6", PRECISION: zeros + "2" } });
+  const literal = "x".repeat(8_192);
+  await expectExec(control.bash, script, [literal + " +0500|end", "", 0], {
+    env: { FMT: "%(" + literal + " %z)T|end", VALUE: value, TZ: "Etc/GMT-" + zeros + "5" },
+  });
+});
+
 const cat = oracle("cases", "cat", "case");
 const catResults = oracle("snapshots", "cat", "snap").steps;
 for (const [i, { script }] of cat.steps.entries()) {
