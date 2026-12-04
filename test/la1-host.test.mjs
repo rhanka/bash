@@ -19,6 +19,19 @@ test("the factory fixes pilot options and seals custom registration", async () =
   assert.equal((await bash.exec("  pwd", { rawScript: true, stdinKind: "text" })).stdout, "/input\n");
 });
 
+test("pilot admission refuses utility switches outside the slice and preserves printf data", async () => {
+  let calls = 0;
+  const bash = Bash.forAgent({ files: {}, read: async () => { calls++; return "read"; } });
+  const read = `mcp_read '{"key":"topic"}'`;
+  for (const script of ["pwd x", "ls -a", "cat -- x", "grep -n -v x", "printf -v value '%s' x", "printf '%d' 1"]) {
+    const result = await bash.exec(`${read}; ${script}`);
+    assert.deepEqual([result.stdout, result.stderr, result.exitCode], ["", "bash: agent script refused\n", 126]);
+    assert.equal(result.metrics.status, "refused");
+  }
+  assert.equal(calls, 0);
+  assert.equal((await bash.exec("printf '%s' '-v'")).stdout, "-v");
+});
+
 test("the public pilot sends only a decoded key and a bounded revocable port", async () => {
   const calls = [];
   const bash = Bash.forAgent({ files: {}, read: async (args, options) => {

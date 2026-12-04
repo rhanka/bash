@@ -171,11 +171,11 @@ export function admitAgentScript(report, charge) {
       case "cat": if (!args.every(operand)) return "shape"; break;
       case "grep":
         if (first !== "-n" || args.length < 2 || args.length > 3 ||
-            args[1] === null || (args.length === 3 && !operand(args[2]))) return "shape";
+            !operand(args[1]) || (args.length === 3 && !operand(args[2]))) return "shape";
         break;
       case "printf":
-        if (first === null) return "shape";
         if (first !== undefined) {
+          if (!operand(first)) return "shape";
           if (!charge(Math.ceil(first.length / 32))) return;
           if (!printfFormat.test(first)) return "shape";
         }
