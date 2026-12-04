@@ -240,6 +240,24 @@ test("ls rejects traversal overflow on local and mounted roots", async () => {
   }
 });
 
+test("ls bounds the volume scan for a sparse directory on both roots", async () => {
+  const files = { "/input/only": "" };
+  for (let i = 0; i < 128; i++) files[`/else/f${i}`] = "";
+  const jco = await import("../packages/bash-jco/dist/js/index.js");
+  for (const [Shell, source] of [
+    [Bash, { files }],
+    [Bash, { fs: new InMemoryFs(files) }],
+    [jco.Bash, { fs: new jco.InMemoryFs(files) }],
+  ]) {
+    const options = { cwd: "/input", ...source };
+    const limited = new Shell({ ...options, executionLimits: { maxTraversalWork: 4 } });
+    await expectExec(limited, "ls", ["", "bash: maxTraversalWork exceeded\n", 126]);
+    if (source.fs) assert.deepEqual(await source.fs.readdir("/input"), ["only"]);
+    const higher = new Shell({ ...options, executionLimits: { maxTraversalWork: 512 } });
+    await expectExec(higher, "ls", ["only\n", "", 0]);
+  }
+});
+
 test("grep -n matches the numbered-pipe, grep-file and stdin oracles", async () => {
   for (const name of ["numbered-pipe", "grep-file", "stdin"]) {
     const { cwd, files, steps } = oracle("cases", name, "case");

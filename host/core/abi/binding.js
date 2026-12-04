@@ -202,6 +202,7 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
           } else {
             codec.flatten(fn.params, staged, slots);
           }
+          if (args[1] !== undefined && fn.name === "[method]vfs.op") core.__vfs_read_dir_work(args[1]);
           const raw = core[fn.exportName](...slots);
           result = fn.indirectResult ? codec.read(fn.result, unsigned32(raw), streamLimit) : codec.liftFlat(fn.result, [raw]);
           if (fn.postName) core[fn.postName](raw);

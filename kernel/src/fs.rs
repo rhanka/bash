@@ -339,6 +339,14 @@ impl Vfs {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn read_dir_with_work(&self, path: &[u8], mut work: u64) -> Result<Ok_, Code> {
+        self.read_dir(path, |_| {
+            work = work.checked_sub(1).ok_or(Code::TooLarge)?;
+            Ok(())
+        })
+    }
+
     /// Check each visited key before copying an immediate entry into the listing.
     pub(crate) fn read_dir<E: From<Code>>(
         &self,

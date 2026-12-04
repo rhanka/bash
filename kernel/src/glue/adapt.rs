@@ -11,7 +11,7 @@ use crate::shell::{Config, CreateError, ProcessInfo, Shell};
 use crate::util::Env;
 use crate::mem::abi::{String, Vec};
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 static CONFIGURED: AtomicBool = AtomicBool::new(false);
 
@@ -165,6 +165,15 @@ impl E::Guest for Kernel {
 
 pub struct VfsRes(KRc<Vfs>);
 
+// The host binding sets this immediately before one canonical vfs.op call.
+static READ_DIR_WORK: AtomicU64 = AtomicU64::new(u64::MAX);
+
+// SAFETY: this symbol is private to the core and uniquely named.
+#[unsafe(no_mangle)]
+extern "C" fn __vfs_read_dir_work(work: u64) {
+    READ_DIR_WORK.store(work, Relaxed);
+}
+
 impl rt::Resource for VfsRes {
     type Rep = VfsRes;
 }
@@ -279,7 +288,12 @@ impl E::GuestVfs for VfsRes {
     }
 
     fn op(&self, req: T::FsOp) -> T::FsResult {
-        self.0.op(to_op(&req)).and_then(|o| fs_ok(o).map_err(|_| Code::NoSpace))
+        let work = READ_DIR_WORK.swap(u64::MAX, Relaxed);
+        let result = match to_op(&req) {
+            Op::ReadDir(path) if work != u64::MAX => self.0.read_dir_with_work(path, work),
+            op => self.0.op(op),
+        };
+        result.and_then(|o| fs_ok(o).map_err(|_| Code::NoSpace))
             .map_err(|c| T::FsError { code: fs_code(c), path: op_path(req) })
     }
 

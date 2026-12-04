@@ -91,6 +91,7 @@ export function checkLoaderCore(wat) {
     __restore_grow: wasmSignature(["i32"], ["i32"]),
     __restore_default: wasmSignature([], ["i64"]),
     __snapshot_probe: wasmSignature([], ["i64"]),
+    __vfs_read_dir_work: wasmSignature(["i64"]),
   };
   if (memories.length !== 1 || !/^  \(memory \(;0;\) \d+\)$/.test(memories[0])) {
     throw new Error("ABI core must have one unshared wasm32 memory without a maximum");

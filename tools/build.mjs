@@ -244,10 +244,27 @@ async function stageJcoPackage(bundlePackage) {
     "import { instantiate as jcoInstantiate } from \"./kernel.js\";\n" +
     "import { shims } from \"./kernel.shims.js\";\n" +
     "export function instantiate(getCoreModule, imports, instantiateCore, options) {\n" +
-    "  return jcoInstantiate((path) => {\n" +
-    "    if (path in shims) return new WebAssembly.Module(shims[path]);\n" +
+    "  const wasm = options?.shim?.globals?.WebAssembly ?? WebAssembly;\n" +
+    "  const instantiate = instantiateCore ?? ((module, imports) => new wasm.Instance(module, imports));\n" +
+    "  let setReadDirWork;\n" +
+    "  const result = jcoInstantiate((path) => {\n" +
+    "    if (path in shims) return new wasm.Module(shims[path]);\n" +
     "    return getCoreModule(path);\n" +
-    "  }, imports, instantiateCore, options);\n}\n");
+    "  }, imports, (module, imports) => {\n" +
+    "    const instance = instantiate(module, imports);\n" +
+    "    setReadDirWork ??= instance.exports.__vfs_read_dir_work;\n" +
+    "    return instance;\n" +
+    "  }, options);\n" +
+    "  const proto = result.engine.Vfs.prototype;\n" +
+    "  const op = proto.op;\n" +
+    "  proto.op = function (req, work) {\n" +
+    "    if (work === undefined) return op.call(this, req);\n" +
+    "    setReadDirWork(work);\n" +
+    "    try { return op.call(this, req); }\n" +
+    "    finally { setReadDirWork(0xffff_ffff_ffff_ffffn); }\n" +
+    "  };\n" +
+    "  return result;\n" +
+    "}\n");
   const result = await bundlePackage({
     ...entryInputs(),
     outShared: join(jcoJs, "shared.js"),

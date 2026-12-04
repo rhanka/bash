@@ -334,13 +334,17 @@ export function serveKernelVolume(x, pc, volFs) {
   const results = [];
   let response = 0;
   for (const op of ops) {
+    const work = op.tag === "read-dir" ? x.B.limits?.maxTraversalWork : undefined;
     let r;
     try {
-      r = target.call(() => st.vfs.op(op));
+      r = target.call(() => work === undefined ? st.vfs.op(op) : st.vfs.op(op, BigInt(work)));
     } catch {
       // The volume was lost mid-batch: the remaining ops report `io` without
       // touching the failed owner again.
       return { outcome: { tag: "fs", val: [...results, ...ops.slice(results.length).map(io)] } };
+    }
+    if (work !== undefined && r.tag === "err" && r.val.code === "too-large") {
+      return { outcome: { tag: "limit-exceeded", val: "maxTraversalWork" } };
     }
     response += resultSize(r);
     if (response > bound) return { outcome: { tag: "limit-exceeded", val: "headroom" } };
