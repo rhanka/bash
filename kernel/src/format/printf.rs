@@ -100,10 +100,64 @@ struct PrintfField {
     offset: usize,
     trailing: usize,
     limit_bytes: usize,
+    text: Option<FieldText>,
+}
+
+struct FieldText {
+    offset: usize,
+    units: usize,
+    width: usize,
+    precision: Option<usize>,
+    left_align: bool,
 }
 
 impl PrintfField {
+    fn text(bytes: KVec<u8>, width: usize, precision: Option<usize>, left_align: bool, rem: usize) -> Self {
+        Self {
+            leading: 0, prefix: b"", zeros: 0, bytes, offset: 0, trailing: 0, limit_bytes: rem,
+            text: Some(FieldText { offset: 0, units: 0, width, precision, left_align }),
+        }
+    }
+
     fn step(&mut self, out: &mut KVec<u8>, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<bool, FormatLimitKind> {
+        let limit = || FormatLimitKind::FormattedValueSize { limit_bytes: self.limit_bytes };
+        if let Some(text) = &mut self.text {
+            let end = text.offset.saturating_add(64);
+            while text.offset < self.bytes.len() {
+                if text.precision == Some(text.units) {
+                    self.bytes.truncate(text.offset);
+                    break;
+                }
+                if text.precision.is_none() && text.units >= text.width {
+                    break;
+                }
+                let (cp, len) = next_utf8_recovery(&self.bytes[text.offset..]);
+                let units = usize::from(cp > 0xffff) + 1;
+                if units == 2 && text.precision == Some(text.units + 1) {
+                    self.bytes.truncate(text.offset);
+                    self.bytes.try_extend_from_slice("\u{FFFD}".as_bytes())?;
+                    text.units += 1;
+                    break;
+                }
+                text.offset += len;
+                text.units += units;
+                if text.offset >= end {
+                    work(1).map_err(|_| limit())?;
+                    return Ok(false);
+                }
+            }
+            let pad = text.width.saturating_sub(text.units);
+            if self.bytes.len().saturating_add(pad) > self.limit_bytes {
+                return Err(limit());
+            }
+            if text.left_align {
+                self.trailing = pad;
+            } else {
+                self.leading = pad;
+            }
+            self.text = None;
+        }
+
         let (padding, byte) = if self.leading > 0 {
             (&mut self.leading, b' ')
         } else if !self.prefix.is_empty() {
@@ -123,7 +177,7 @@ impl PrintfField {
         if *padding == 0 {
             return Ok(true);
         }
-        work(1).map_err(|_| FormatLimitKind::FormattedValueSize { limit_bytes: self.limit_bytes })?;
+        work(1).map_err(|_| limit())?;
         let take = (*padding).min(64);
         out.try_extend_from_slice(&[byte; 64][..take])?;
         *padding -= take;
@@ -148,7 +202,7 @@ fn push_padded_utf16(
         return Err(FormatLimitKind::FormattedValueSize { limit_bytes: rem });
     }
     let (leading, trailing) = if left_align { (0, pad) } else { (pad, 0) };
-    Ok(PrintfField { leading, prefix: b"", zeros: 0, bytes, offset: 0, trailing, limit_bytes: rem })
+    Ok(PrintfField { leading, prefix: b"", zeros: 0, bytes, offset: 0, trailing, limit_bytes: rem, text: None })
 }
 
 fn push_padded_numeric(
@@ -174,6 +228,7 @@ fn push_padded_numeric(
         offset: 0,
         trailing: if left_align { width_pad } else { 0 },
         limit_bytes: rem,
+        text: None,
     })
 }
 
@@ -388,13 +443,7 @@ pub(crate) fn resume_printf(
                     parse_leading_i64(arg)
                 };
                 let formatted = format_strftime(tfmt, ts, opts.tz, rem, rem, b, work)?;
-                let truncated = if let Some(p) = precision {
-                    truncate_utf16(formatted.as_slice(), p, b)?
-                } else {
-                    formatted
-                };
-                let units = utf16_units_len(&truncated);
-                field = Some(push_padded_utf16(truncated, units, width, left_align, rem)?);
+                field = Some(PrintfField::text(formatted, width, precision, left_align, rem));
                 i = next_i;
                 continue;
             }
@@ -714,13 +763,11 @@ pub(crate) fn resume_printf(
                 }
                 b'q' => {
                     let quoted = shell_quote_printf(arg, rem, b, work)?;
-                    let units = utf16_units_len(&quoted);
-                    field = Some(push_padded_utf16(quoted, units, width, flag_minus, rem)?);
+                    field = Some(PrintfField::text(quoted, width, None, flag_minus, rem));
                 }
                 b'b' => {
                     let b_out = process_b_escapes(arg, rem, b, work)?;
-                    let units = utf16_units_len(&b_out.bytes);
-                    field = Some(push_padded_utf16(b_out.bytes, units, width, flag_minus, rem)?);
+                    field = Some(PrintfField::text(b_out.bytes, width, None, flag_minus, rem));
                     stopped = b_out.stopped;
                 }
                 _ => unreachable!(),
