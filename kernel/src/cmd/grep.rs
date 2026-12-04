@@ -1,7 +1,7 @@
 use super::{CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
 use crate::fiber::{io, BYTE_CHUNK};
 use crate::fs::Code;
-use crate::regex::{BreDialect, CompiledRegex, MatchError, RegexError, RegexMode::Basic};
+use crate::regex::{BreDialect, CompiledRegex, MatchError, PikeSearch, RegexError, RegexMode::Basic};
 use crate::util::fmt_in;
 use core::fmt::Write;
 
@@ -31,7 +31,7 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
     };
     let mut grep = Grep {
         regex, file, offset: 0, line: KBytes::new_in(budget), number: 1, matched: false,
-        input: [0; BYTE_CHUNK], pos: 0, len: 0, eof: false, output: None,
+        input: [0; BYTE_CHUNK], pos: 0, len: 0, eof: false, output: None, search: None,
     };
     let poll = grep.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
@@ -53,6 +53,7 @@ struct Grep {
     len: usize,
     eof: bool,
     output: Option<usize>,
+    search: Option<PikeSearch>,
 }
 
 fn diagnostic(ctx: &mut CmdCtx<'_>, parts: &[&[u8]], status: i32) -> Result<CmdPoll, Fail> {
@@ -73,13 +74,22 @@ fn file_error(ctx: &mut CmdCtx<'_>, operand: &[u8], code: Code) -> Result<CmdPol
 }
 
 impl Grep {
-    fn finish_line(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+    fn start_line_match(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        ctx.charge_work(1)?;
+        self.search = Some(self.regex.start_match(ctx.live_budget())?);
+        Ok(())
+    }
+
+    fn match_line(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let search = self.search.as_mut().expect("line matcher");
         let mut charge = |units| ctx.fiber.charge_work(units).map_err(|_| ());
-        let matched = self.regex.is_match(&self.line, ctx.live_budget(), &mut charge);
-        if matched.map_err(|err| match err {
+        let result = self.regex.is_match_window(&self.line, search, BYTE_CHUNK, ctx.live_budget(), &mut charge);
+        let Some(matched) = result.map_err(|err| match err {
             MatchError::Mem(err) => Fail::Mem(err),
             _ => Fail::Work,
-        })? {
+        })? else { return Ok(()) };
+        self.search = None;
+        if matched {
             let prefix = fmt_in(ctx.live_budget(), |out| write!(out, "{}:", self.number))?;
             ctx.stdout(prefix.as_bytes())?;
             if !ctx.fiber.out_len_ok(self.line.len() as u64) {
@@ -105,7 +115,9 @@ impl CmdFrame for Grep {
             if outcome.is_none() && ctx.should_yield() {
                 return Ok(CmdPoll::Yield);
             }
-            if let Some(pos) = self.output {
+            if self.search.is_some() {
+                self.match_line(ctx)?;
+            } else if let Some(pos) = self.output {
                 if pos == self.line.len() {
                     ctx.stdout(b"\n")?;
                     self.output = None;
@@ -122,13 +134,13 @@ impl CmdFrame for Grep {
                 self.pos += end;
                 if self.pos < self.len {
                     self.pos += 1;
-                    self.finish_line(ctx)?;
+                    self.start_line_match(ctx)?;
                 }
             } else if self.eof {
                 if self.line.is_empty() {
                     return Ok(CmdPoll::Done(i32::from(!self.matched)));
                 }
-                self.finish_line(ctx)?;
+                self.start_line_match(ctx)?;
             } else {
                 self.len = if let Some((operand, path)) = &self.file {
                     let read = io::read_file(ctx, path, self.offset, outcome.take());

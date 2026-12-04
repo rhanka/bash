@@ -334,6 +334,17 @@ test("grep yields while processing short lines and emitting a long line", async 
   assert.ok(long.yieldedOutput > 0 && long.yieldedOutput < line.length + 3);
 });
 
+test("grep resumes matching a single long line under one-unit fuel", async () => {
+  const line = "a".repeat(255) + "é" + "b".repeat(65_280) + "z";
+  const options = { stdin: line };
+  const early = oneUnitFuel();
+  await expectExec(early.bash, "grep -n '^a'", [`1:${line}\n`, "", 0], options);
+  const late = oneUnitFuel();
+  await expectExec(late.bash, "grep -n '^a*éb*z$'", [`1:${line}\n`, "", 0], options);
+  assert.ok(late.yields > early.yields + 8, "the spanning match adds fuel pauses");
+  await expectExec(late.bash, "grep -n '^a*éb*y$'", ["", "", 1], options);
+});
+
 test("grep checks the output cap before streaming a matched line", async () => {
   const bash = new Bash({ executionLimits: { maxOutputSize: 1024 } });
   await expectExec(bash, "grep -n x", [
