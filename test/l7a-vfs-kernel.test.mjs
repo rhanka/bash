@@ -67,3 +67,27 @@ test("__vfs reads and writes 2.5 MiB through a host mount in 1 MiB batches", asy
   assert.equal(r.stdout, data);
   assert.deepEqual(batches.map((op) => op.tag), ["read-file", "read-file", "read-file"]);
 });
+
+test("link hops are work units: a listing chain past the remaining work ends the exec at the limit", async () => {
+  const b = bash({ executionLimits: { maxWorkUnits: 2000 } });
+  await b.exec("__vfs mkdir 755 /dir");
+  // 3000 links /d0 -> /d1 -> ... -> /d2999 -> /dir, created 50 per exec to stay within the limit.
+  for (let k = 0; k < 3000; k += 50) {
+    const lines = Array.from({ length: 50 }, (_, j) => k + j).map((i) => `__vfs ln -s ${i === 2999 ? "/dir" : `/d${i + 1}`} /d${i}`);
+    assert.equal((await b.exec(lines.join("\n"))).exitCode, 0);
+  }
+  assert.equal((await b.exec("__vfs readdir /d2990; echo $?")).stdout, "0\n");
+  const r = await b.exec("__vfs readdir /d0; echo $?");
+  assert.deepEqual([r.exitCode, r.stdout, r.stderr], [126, "", "err:too-large\nbash: execution: aggregate work limit exceeded (2000)\n"]);
+  assert.equal((await b.exec("echo next")).stdout, "next\n");
+});
+
+test("__vfs reports link-loop for a 40-hop chain and for a cycle", async () => {
+  const b = bash({});
+  const chain = Array.from({ length: 42 }, (_, i) => `__vfs ln -s ${i === 41 ? "/end" : `/s${i + 1}`} /s${i}`);
+  await b.exec(["__vfs write /end ok", ...chain, "__vfs ln -s /b /a", "__vfs ln -s /a /b"].join("\n"));
+  for (const [script, code, out] of [["__vfs read /s3", 0, "ok"], ["__vfs read /s2", 1, "err:link-loop\n"], ["__vfs stat /a", 1, "err:link-loop\n"], ["__vfs readdir /a", 1, "err:link-loop\n"]]) {
+    const r = await b.exec(script);
+    assert.deepEqual([r.exitCode, code ? r.stderr : r.stdout], [code, out], script);
+  }
+});
