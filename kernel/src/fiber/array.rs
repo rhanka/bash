@@ -146,3 +146,102 @@ fn join_enabled(entries: &[(bool, &[u8])], out: &mut KBytes) -> MemResult<()> {
     }
     Ok(())
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct ShoptOpts {
+    pub extglob: bool,
+    pub dotglob: bool,
+    pub nullglob: bool,
+    pub failglob: bool,
+    pub globstar: bool,
+    pub globskipdots: bool,
+    pub nocaseglob: bool,
+    pub nocasematch: bool,
+    pub expand_aliases: bool,
+    pub lastpipe: bool,
+    pub xpg_echo: bool,
+}
+
+impl Default for ShoptOpts {
+    fn default() -> Self {
+        Self {
+            extglob: false,
+            dotglob: false,
+            nullglob: false,
+            failglob: false,
+            globstar: false,
+            globskipdots: true,
+            nocaseglob: false,
+            nocasematch: false,
+            expand_aliases: false,
+            lastpipe: false,
+            xpg_echo: false,
+        }
+    }
+}
+
+impl ShoptOpts {
+    pub fn set_opt(&mut self, name: &[u8], val: bool) -> bool {
+        match name {
+            b"extglob" => self.extglob = val,
+            b"dotglob" => self.dotglob = val,
+            b"nullglob" => self.nullglob = val,
+            b"failglob" => self.failglob = val,
+            b"globstar" => self.globstar = val,
+            b"globskipdots" => self.globskipdots = val,
+            b"nocaseglob" => self.nocaseglob = val,
+            b"nocasematch" => self.nocasematch = val,
+            b"expand_aliases" => self.expand_aliases = val,
+            b"lastpipe" => self.lastpipe = val,
+            b"xpg_echo" => self.xpg_echo = val,
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn get_opt(&self, name: &[u8]) -> Option<bool> {
+        Some(match name {
+            b"extglob" => self.extglob,
+            b"dotglob" => self.dotglob,
+            b"nullglob" => self.nullglob,
+            b"failglob" => self.failglob,
+            b"globstar" => self.globstar,
+            b"globskipdots" => self.globskipdots,
+            b"nocaseglob" => self.nocaseglob,
+            b"nocasematch" => self.nocasematch,
+            b"expand_aliases" => self.expand_aliases,
+            b"lastpipe" => self.lastpipe,
+            b"xpg_echo" => self.xpg_echo,
+            _ => return None,
+        })
+    }
+
+    pub fn format_bashopts(&self, out: &mut KBytes) -> MemResult<()> {
+        let entries: [(bool, &[u8]); 11] = [
+            (self.dotglob, b"dotglob"),
+            (self.expand_aliases, b"expand_aliases"),
+            (self.extglob, b"extglob"),
+            (self.failglob, b"failglob"),
+            (self.globskipdots, b"globskipdots"),
+            (self.globstar, b"globstar"),
+            (self.lastpipe, b"lastpipe"),
+            (self.nocaseglob, b"nocaseglob"),
+            (self.nocasematch, b"nocasematch"),
+            (self.nullglob, b"nullglob"),
+            (self.xpg_echo, b"xpg_echo"),
+        ];
+        join_enabled(&entries, out)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct VarAttrs(pub u8);
+
+impl VarAttrs {
+    pub const EXPORTED: u8 = 1 << 0;
+    pub const READONLY: u8 = 1 << 1;
+    pub const INTEGER: u8 = 1 << 2;
+    pub const LOWER: u8 = 1 << 3;
+    pub const UPPER: u8 = 1 << 4;
+    pub const NAMEREF: u8 = 1 << 5;
+}
