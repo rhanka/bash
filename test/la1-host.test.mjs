@@ -18,10 +18,9 @@ test("the factory fixes pilot options and seals custom registration", async () =
   assert.equal((await bash.exec("  pwd", { rawScript: true, stdinKind: "text" })).stdout, "/input\n");
 });
 
-test("the internal read adapter only sends a decoded key and a bounded revocable port", async () => {
-  const { createAgentRead } = await import("../host/core/facade.js");
+test("the public pilot sends only a decoded key and a bounded revocable port", async () => {
   const calls = [];
-  const command = createAgentRead(async (args, options) => {
+  const bash = Bash.forAgent({ files: {}, read: async (args, options) => {
     calls.push([args, options]);
     if (args.key === "missing") return null;
     if (args.key === "failed") throw new Error("private");
@@ -29,12 +28,12 @@ test("the internal read adapter only sends a decoded key and a bounded revocable
     if (args.key === "edge") return "é".repeat(114) + '"';
     if (args.key === "next") return "é".repeat(114) + '"!';
     return "café";
-  });
-  assert.equal(command.trusted, false);
-  const bash = new Bash({ customCommands: [command] });
+  } });
   const exec = async (script, expected) => {
-    const { stdout, stderr, exitCode } = await bash.exec(script, { rawScript: true });
+    const result = await bash.exec(script, { rawScript: true });
+    const { stdout, stderr, exitCode } = result;
     assert.deepEqual([stdout, stderr, exitCode], expected);
+    checkMetrics(result, exitCode === 2 ? "refused" : "completed");
   };
   for (const argv of ["", "'{'", "'{}'", "'{\"key\":\"UP\"}'", "'{\"key\":\"x\",\"extra\":1}'",
     "'{\"key\":\"topic\"}' extra", `'${"é".repeat(129)}'`]) {
@@ -53,12 +52,17 @@ test("the internal read adapter only sends a decoded key and a bounded revocable
   const line = JSON.stringify({ key: "edge", value: "é".repeat(114) + '"' }) + "\n";
   assert.equal(Buffer.byteLength(line), 256);
   await exec(`mcp_read '{"key":"edge"}'`, [line, "", 0]);
+  const padded = '{"key":"edge"}'.padEnd(256);
+  await exec(`mcp_read '${padded}'`, [line, "", 0]);
+  const before = calls.length;
+  await exec(`mcp_read '${padded} '`, ["", "mcp_read: invalid arguments\n", 2]);
+  assert.equal(calls.length, before);
 });
 
 async function agentShell(options = {}, loader) {
-  const { createFacade } = await import("../host/core/facade.js");
-  const { nodeLoader } = await import("../host/node/load.js");
-  return createFacade(loader ?? nodeLoader).createAgentShell({ files: {}, read: async () => null, ...options });
+  const Shell = loader ? (await import("../host/core/facade.js")).createFacade(loader).Bash : Bash;
+  const bash = Shell.forAgent({ files: {}, read: async () => null, ...options });
+  return { bash, exec: bash.exec.bind(bash) };
 }
 
 function checkMetrics(result, status, limitReason = null) {
@@ -95,6 +99,12 @@ test("agent exec measures delivered bytes and preserves terminal status", async 
   const noMatch = await exec("grep -n never", { stdin: "content" });
   assert.equal(noMatch.exitCode, 1);
   checkMetrics(noMatch, "completed");
+  const numbered = await exec("grep -n MATCH", { stdin: "quiet\nMATCH café\nseparator\nMATCH final" });
+  assert.equal(numbered.stdout, "2:MATCH café\n4:MATCH final\n");
+  assert.equal(numbered.metrics.stdoutBytes, 28);
+  checkMetrics(numbered, "completed");
+  checkMetrics(await exec("cat absent"), "completed");
+  checkMetrics(await exec("echo refused"), "refused");
   const bytes = await exec("cat bytes");
   assert.equal(bytes.stdout, "ÿ\n");
   checkMetrics(bytes, "completed");
@@ -177,7 +187,7 @@ test("agent deadlines use the lower limit and revoke an entered read", async (t)
   }
 });
 
-test("explicit agent abort outranks a deadline and invalid timeouts reject", async () => {
+test("explicit agent abort outranks a deadline and invalid timeouts reject", async (t) => {
   const entered = Promise.withResolvers();
   let calls = 0;
   let aborts = 0;
@@ -190,7 +200,9 @@ test("explicit agent abort outranks a deadline and invalid timeouts reject", asy
   const pending = exec(waitScript, { signal: controller.signal, timeoutMs: 500 });
   await entered.promise;
   controller.abort();
-  checkCancelled(await pending, "aborted");
+  const aborted = await pending;
+  checkCancelled(aborted, "aborted");
+  t.diagnostic(`abort after entry took ${aborted.metrics.durationMs.toFixed(1)} ms`);
   assert.equal(aborts, 1);
   checkCancelled(await exec(waitScript, { timeoutMs: 0, signal: controller.signal }), "aborted");
   checkCancelled(await exec(waitScript, { timeoutMs: 0 }), "deadline");
@@ -198,7 +210,8 @@ test("explicit agent abort outranks a deadline and invalid timeouts reject", asy
     await assert.rejects(exec(waitScript, { timeoutMs }), { message: "timeoutMs must be a nonnegative safe integer", name: "TypeError" });
   }
   assert.equal(calls, 1);
-  const ordinary = await bash.exec(waitScript, { timeoutMs: 0 });
+  assert.equal((await bash.exec("pwd")).stdout, "/input\n");
+  const ordinary = await new Bash().exec(waitScript, { timeoutMs: 0 });
   assert.equal(ordinary.exitCode, 124);
   assert.equal(Object.hasOwn(ordinary, "metrics"), false);
 });

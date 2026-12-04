@@ -2,6 +2,67 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Bash, defineCommand, InMemoryFs } from "../host/index.js";
+import { Instance } from "../host/core/instance.js";
+
+test("the public pilot mounts only RAM and retains guarded scratch across execs", async (t) => {
+  await Bash.precompile();
+  const commands = [];
+  const call = Instance.prototype.call;
+  const engines = new Set();
+  t.mock.method(Instance.prototype, "call", function (fn) {
+    const engine = this.engine;
+    if (!engines.has(engine)) {
+      engines.add(engine);
+      const spawn = engine.Fiber.spawn;
+      t.mock.method(engine.Fiber, "spawn", function (...args) {
+        commands.push(new TextDecoder().decode(args[2].script));
+        return spawn.apply(this, args);
+      });
+    }
+    return call.call(this, fn);
+  });
+  let calls = 0;
+  const network = t.mock.method(globalThis, "fetch", () => assert.fail("host fetch called"));
+  const key = "LA1_HOST_ONLY";
+  t.mock.method(process, "getBuiltinModule", () => assert.fail("host module opened"));
+  const previous = process.env[key];
+  process.env[key] = "host only";
+  t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  const file = "quiet\nMATCH café\nseparator\nMATCH final";
+  const bash = Bash.forAgent({ files: { "/input/source note": file }, read: async () => { calls++; return null; } });
+  assert.equal((await bash.exec("ls")).stdout, "source note\n");
+  assert.equal((await bash.exec("cat 'source note'")).stdout, file);
+  const cited = (await bash.exec("grep -n MATCH 'source note'")).stdout.trimEnd().split("\n").at(-1);
+  assert.equal(cited, "4:MATCH final");
+  for (const note of ["first long note", cited, ""]) {
+    assert.equal((await bash.exec(`printf '%s' '${note}' > ../scratch//./note; cat /scratch/note`)).stdout, note);
+    assert.equal(await bash.readFile("/scratch/note"), note);
+  }
+  for (const [operand, path] of [["'source note'", "/input/source note"], ["/input/new", "/input/new"],
+    ["/scratch/../input/new", "/input/new"], ["/scratch-prefix/new", "/scratch-prefix/new"]]) {
+    await assert.rejects(bash.exec(`mcp_read '{"key":"topic"}' > ${operand}`),
+      (error) => error.constructor === Error && error.code === undefined &&
+        error.message === `EROFS: read-only file system, write '${path}'`);
+    assert.equal((await bash.exec("pwd")).stdout, "/input\n");
+  }
+  assert.equal(await bash.readFile("source note"), file);
+  const diskPath = new URL("./cases/la1/isolation.case.json", import.meta.url).pathname;
+  assert.ok(readFileSync(diskPath).length > 0);
+  assert.equal((await bash.exec(`cat '${diskPath}'`)).stderr, `cat: ${diskPath}: No such file or directory\n`);
+  assert.equal((await bash.exec(`printf '<%s>' "$${key}"`)).stdout, "<>");
+  assert.equal((await bash.exec("printf first > /scratch/file")).exitCode, 0);
+  const before = commands.length;
+  for (const script of ["curl https://example.invalid", "sh -c pwd",
+    "ls; printf x > /scratch/missing/note; printf after", "ls; printf x > /scratch/file/note; printf after"]) {
+    const { stdout, stderr, exitCode } = await bash.exec(script);
+    assert.deepEqual([stdout, stderr, exitCode], ["", "bash: agent script refused\n", 126]);
+  }
+  assert.equal(commands.length, before);
+  assert.deepEqual((await bash.fs.readdir("/scratch")).sort(), ["file", "note"]);
+  assert.equal((await bash.exec("cat /scratch/file")).stdout, "first");
+  assert.deepEqual(await Bash.forAgent({ files: {}, read: async () => null }).fs.readdir("/scratch"), []);
+  assert.deepEqual([calls, network.mock.callCount()], [0, 0]);
+});
 
 function mount(ram, beforeWrite = () => {}) {
   return {
