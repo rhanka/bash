@@ -29,6 +29,9 @@ const SETTLE_AT_SETTLED = 2;
 // Super-linear work overshoots this budget by orders of magnitude: N^1.5 grows 8x at 4N and N^2 grows 16x,
 // which the synthetic series in the self-test below shows on charged work alone, with no elapsed time.
 const LINEAR_ALLOWANCE = 256;
+// For 2-, 8- and 32-byte glob subjects, the nested-plus fixture settles at 9, 26 and 313 units.
+// An allowance of 192 leaves 23 units of headroom at 32 bytes and rejects 377 units.
+const GLOB_LINEAR_ALLOWANCE = 192;
 const SCALING_FACTORS = [4, 16];
 
 function statusProbe() {
@@ -109,12 +112,12 @@ async function sampleWork(cmd, stdin, wantExit, what, wantStderr) {
 }
 
 // Pure, so the self-test runs it on a synthetic series as well as on the kernel.
-function assertLinearWork(label, work, factors = SCALING_FACTORS) {
+function assertLinearWork(label, work, allowance = LINEAR_ALLOWANCE) {
   const unit = work[0];
   const failures = [];
-  factors.forEach((x, i) => {
-    const budget = x * unit + LINEAR_ALLOWANCE;
-    if (work[i + 1] > budget) failures.push(`${x}N charged ${work[i + 1]} > ${budget} (${x} x ${unit} + ${LINEAR_ALLOWANCE})`);
+  SCALING_FACTORS.forEach((x, i) => {
+    const budget = x * unit + allowance;
+    if (work[i + 1] > budget) failures.push(`${x}N charged ${work[i + 1]} > ${budget} (${x} x ${unit} + ${allowance})`);
   });
   assert.deepEqual(failures, [], `${label} non-linear growth in charged work`);
 }
@@ -154,12 +157,12 @@ async function measureScaling(fam, variant = () => WORK_SEARCH_CEIL, { settle = 
 
 // The charged-work verdict is a ladder over maxWorkUnits and elapsed time is only a safety cap, so the two
 // helpers below are the whole measurement layer: settle the work of every sample, then check the series.
-async function assertLinearScaling(fam, variant = () => WORK_SEARCH_CEIL) {
+async function assertLinearScaling(fam, variant = () => WORK_SEARCH_CEIL, allowance = LINEAR_ALLOWANCE) {
   const work = [];
   for (const size of [fam.n, ...SCALING_FACTORS.map((x) => fam.n * x)]) {
     work.push(await sampleWork(fam.cmd(size), fam.stdin(size), fam.wantExit, `${fam.label} N=${size}`));
   }
-  assertLinearWork(fam.label, work);
+  assertLinearWork(fam.label, work, allowance);
   const times = await measureScaling(fam, variant);
   assert.ok(times.large < ABS_CAP_MS, `${fam.label} 4N took ${times.large.toFixed(1)} ms (safety cap ${ABS_CAP_MS} ms)`);
 }
@@ -178,6 +181,8 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
     assert.throws(() => assertLinearWork("N^1.5", n15), assert.AssertionError);
     // N^2 grows 16x at 4N.
     assert.throws(() => assertLinearWork("N^2", [1_000, 16_000, 256_000]), assert.AssertionError);
+    // Adding floor(size² / 16) to the measured glob work gives this series at 2, 8 and 32 bytes.
+    assert.throws(() => assertLinearWork("glob with added quadratic work", [9, 30, 377], GLOB_LINEAR_ALLOWANCE), assert.AssertionError);
     // Sub-linear and constant series pass: the check rejects growth, not small or flat numbers.
     assertLinearWork("N^0.5", [1_000, 2_000, 4_000]);
     assertLinearWork("constant", [1, 1, 1]);
@@ -439,6 +444,7 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
         0,
       ),
       () => 131_072,
+      GLOB_LINEAR_ALLOWANCE,
     );
     await assertLinearScaling(
       family(
@@ -449,6 +455,7 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
         0,
       ),
       () => 32_768,
+      GLOB_LINEAR_ALLOWANCE,
     );
 
     const unclosed40 = "@(".repeat(40);
@@ -488,6 +495,7 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
         0,
       ),
       () => 524_288,
+      GLOB_LINEAR_ALLOWANCE,
     );
     await assertLinearScaling(
       family(
@@ -498,6 +506,7 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
         0,
       ),
       () => 524_288,
+      GLOB_LINEAR_ALLOWANCE,
     );
 
     // 2. Bounded backtracker on nullable capture loops `(a*)*\1` and `((a?)+)*\1`.
