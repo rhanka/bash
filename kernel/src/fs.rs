@@ -921,6 +921,133 @@ mod tests {
         }
     }
 
+    fn info(v: &Vfs, op: Op<'_>) -> Result<Stat, Code> {
+        match v.op(op)? {
+            Ok_::Info(s) => Ok(s),
+            _ => unreachable!(),
+        }
+    }
+
+    fn path_of(v: &Vfs, op: Op<'_>) -> Result<std::vec::Vec<u8>, Code> {
+        match v.op(op)? {
+            Ok_::Path(p) => Ok(p.as_slice().to_vec()),
+            _ => unreachable!(),
+        }
+    }
+
+    fn link(v: &Vfs, target: &[u8], at: &[u8]) -> Result<Ok_, Code> {
+        v.op(Op::Symlink { source: target, target: at })
+    }
+
+    #[test]
+    fn symlinks_resolve_per_component_and_by_whole_key() {
+        let v = vol(1 << 20);
+        write(&v, b"/dir/target.txt", b"hello").unwrap();
+        link(&v, b"target.txt", b"/dir/rel.txt").unwrap();
+        link(&v, b"/dir/rel.txt", b"/abs.txt").unwrap();
+        assert_eq!(read(&v, b"/abs.txt").unwrap(), b"hello");
+        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).unwrap().size, 12);
+        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).unwrap().kind, Kind::Symlink);
+        assert_eq!(path_of(&v, Op::RealPath(b"/abs.txt")).unwrap(), b"/dir/target.txt");
+        assert_eq!(path_of(&v, Op::ReadLink(b"/dir/rel.txt")).unwrap(), b"target.txt");
+        assert!(matches!(v.op(Op::ReadLink(b"/dir")), Err(Code::Invalid)));
+        link(&v, b"/nope", b"/dangling").unwrap();
+        assert!(matches!(v.op(Op::Exists(b"/dangling")), Ok(Ok_::Flag(false))));
+        assert!(matches!(link(&v, b"/x", b"/dangling"), Err(Code::Exists)));
+        assert!(matches!(v.op(Op::Exists(b"/bad\0")), Ok(Ok_::Flag(false))));
+        // A parent alias resolves for reads but not for a literal directory listing.
+        link(&v, b"dir", b"/alias").unwrap();
+        assert_eq!(read(&v, b"/alias/target.txt").unwrap(), b"hello");
+        assert!(matches!(v.op(Op::ReadDir(b"/alias")), Ok(Ok_::Entries(_))));
+        // A link to the root makes child lookups miss (strict case 006).
+        link(&v, b"/", b"/r").unwrap();
+        write(&v, b"/f", b"present").unwrap();
+        assert!(matches!(v.op(Op::Exists(b"/r/f")), Ok(Ok_::Flag(false))));
+        assert!(matches!(v.op(Op::Lstat(b"/r/f")), Err(Code::NotFound)));
+    }
+
+    #[test]
+    fn link_loops_and_depth() {
+        let v = vol(1 << 20);
+        link(&v, b"/b", b"/a").unwrap();
+        link(&v, b"/a", b"/b").unwrap();
+        assert!(matches!(v.op(Op::Stat(b"/a")), Err(Code::LinkLoop)));
+        assert!(matches!(v.op(Op::ReadDir(b"/a")), Err(Code::LinkLoop)));
+        assert!(matches!(v.op(Op::Lstat(b"/a/child")), Err(Code::LinkLoop)));
+        assert!(matches!(v.op(Op::Exists(b"/a")), Ok(Ok_::Flag(false))));
+        write(&v, b"/end", b"ok").unwrap();
+        for i in 0..42 {
+            let next = if i == 41 { std::string::String::from("/end") } else { std::format!("/s{}", i + 1) };
+            link(&v, next.as_bytes(), std::format!("/s{i}").as_bytes()).unwrap();
+        }
+        assert_eq!(read(&v, b"/s3").unwrap(), b"ok");
+        assert!(matches!(v.op(Op::ReadFile { path: b"/s2", offset: 0, len: 9 }), Err(Code::LinkLoop)));
+    }
+
+    #[test]
+    fn hard_links_share_until_written_and_count_once() {
+        let v = vol(1 << 20);
+        v.set_content_cap(12);
+        write(&v, b"/a", b"12345678").unwrap();
+        v.op(Op::HardLink { source: b"/a", target: b"/sub/b" }).unwrap();
+        assert_eq!(info(&v, Op::Stat(b"/a")).unwrap().ino, info(&v, Op::Stat(b"/sub/b")).unwrap().ino);
+        assert_eq!(v.retained_content_bytes(), 8);
+        v.op(Op::Remove { path: b"/a", recursive: false, force: false }).unwrap();
+        assert!(matches!(write(&v, b"/c", b"12345"), Err(Code::NoSpace)));
+        write(&v, b"/c", b"1234").unwrap();
+        v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }).unwrap();
+        assert!(matches!(v.op(Op::HardLink { source: b"/d", target: b"/d2" }), Err(Code::Permission)));
+        let v = vol(1 << 20);
+        write(&v, b"/x", b"old").unwrap();
+        v.op(Op::HardLink { source: b"/x", target: b"/y" }).unwrap();
+        v.op(Op::WriteFile { path: b"/y", data: b"+", offset: None, truncate: false, mode: None, mtime_ms: None }).unwrap();
+        assert_eq!((read(&v, b"/x").unwrap(), read(&v, b"/y").unwrap()), (b"old".to_vec(), b"old+".to_vec()));
+        assert_ne!(info(&v, Op::Stat(b"/x")).unwrap().ino, info(&v, Op::Stat(b"/y")).unwrap().ino);
+    }
+
+    #[test]
+    fn writes_chmod_and_utimes_follow_links() {
+        let v = vol(1 << 20);
+        write(&v, b"/f", b"old").unwrap();
+        link(&v, b"/f", b"/s").unwrap();
+        write(&v, b"/s", b"new").unwrap();
+        assert_eq!(read(&v, b"/f").unwrap(), b"new");
+        v.op(Op::Chmod { path: b"/s", mode: 0o600 }).unwrap();
+        v.op(Op::Utimes { path: b"/s", atime_ms: 0, mtime_ms: 17 }).unwrap();
+        assert!(matches!(info(&v, Op::Stat(b"/f")), Ok(Stat { mode: 0o600, mtime_ms: 17, .. })));
+        assert!(matches!(info(&v, Op::Lstat(b"/s")), Ok(Stat { kind: Kind::Symlink, mode: 0o777, .. })));
+        link(&v, b"/new/file", b"/d").unwrap();
+        write(&v, b"/d", b"created").unwrap();
+        assert_eq!(read(&v, b"/new/file").unwrap(), b"created");
+        v.op(Op::Mkdir { path: b"/tmp", recursive: false, mode: None }).unwrap();
+        link(&v, b"/tmp", b"/tl").unwrap();
+        v.op(Op::CreateExclusive { path: b"/tl/priv", mode: 0o600, directory: false }).unwrap();
+        assert_eq!(info(&v, Op::Stat(b"/tmp/priv")).unwrap().mode, 0o600);
+        assert!(matches!(v.op(Op::CreateExclusive { path: b"/d", mode: 0, directory: false }), Err(Code::Exists)));
+        assert!(matches!(v.op(Op::CreateExclusive { path: b"/no/f", mode: 0, directory: false }), Err(Code::NotFound)));
+    }
+
+    #[test]
+    fn copy_and_rename() {
+        let v = vol(1 << 20);
+        v.set_content_cap(10);
+        write(&v, b"/big", b"0123456789").unwrap();
+        v.op(Op::Rename { source: b"/big", target: b"/sub/moved" }).unwrap();
+        assert_eq!(read(&v, b"/sub/moved").unwrap(), b"0123456789");
+        assert!(matches!(v.op(Op::Copy { source: b"/sub/moved", target: b"/c", recursive: false }), Err(Code::NoSpace)));
+        assert!(matches!(v.op(Op::Copy { source: b"/sub", target: b"/s2", recursive: false }), Err(Code::IsDirectory)));
+        assert!(matches!(v.op(Op::Rename { source: b"/sub", target: b"/sub/x" }), Err(Code::Invalid)));
+        v.op(Op::Rename { source: b"/sub", target: b"/dst" }).unwrap();
+        assert!(matches!(v.op(Op::Exists(b"/sub")), Ok(Ok_::Flag(false))));
+        link(&v, b"/target", b"/l").unwrap();
+        v.op(Op::Copy { source: b"/l", target: b"/l2", recursive: false }).unwrap();
+        assert_eq!(path_of(&v, Op::ReadLink(b"/l2")).unwrap(), b"/target");
+        v.set_content_cap(100);
+        v.op(Op::Copy { source: b"/dst", target: b"/l", recursive: true }).unwrap();
+        assert_eq!(path_of(&v, Op::ReadLink(b"/l")).unwrap(), b"/target");
+        assert!(matches!(v.op(Op::Lstat(b"/l/moved")), Err(Code::NotFound)));
+    }
+
     #[test]
     fn write_read_stat_and_paths() {
         let v = vol(1 << 20);
