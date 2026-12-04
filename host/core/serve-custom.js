@@ -4,10 +4,93 @@
 // specifier G2-clean; `execSync` with custom commands already rejects with
 // `AsyncCapabilityError`, so the yielded import preserves the sync contract.
 import { concat, decodeUtf8, latin1FromBytes, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
-import { CHUNK, anySignal, cancelReason, nullObject, raceExec, sanitizeMessage, shellQuote } from "./driver.js";
+import { CHUNK, cancelReason, hostPathHints, now, nullObject } from "./driver.js";
+import { checkCommand } from "./facade.js";
 import { KernelPoisonedError } from "./errors.js";
 import { stringLimit } from "./limits.js";
 import { FS_METHODS, Scope, settleWithin } from "./membrane.js";
+
+function anySignal(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([a, b]);
+  const c = new AbortController();
+  const abort = (e) => {
+    a.removeEventListener("abort", abort);
+    b.removeEventListener("abort", abort);
+    c.abort(e.target.reason);
+  };
+  if (a.aborted || b.aborted) c.abort((a.aborted ? a : b).reason);
+  else {
+    a.addEventListener("abort", abort, { once: true });
+    b.addEventListener("abort", abort, { once: true });
+  }
+  return c.signal;
+}
+
+async function resolveCommand(entry) {
+  if (!entry.cmd) {
+    entry.cmd = typeof entry.src.execute === "function" ? entry.src : await entry.src.load();
+    if (entry.cmd !== entry.src) checkCommand(entry.cmd);
+  }
+  return entry.cmd;
+}
+
+const PATH_TAIL = String.raw`[^\s'":<>|]*`;
+const GENERIC_HOST_PREFIX = String.raw`file:\/\/(?:(?:[^\s/'":<>|]*\/)?[A-Za-z]:)?|[A-Za-z]:[\\/]|\/(?:Users|root|var|tmp|private|opt|mnt|usr|srv|etc|workspace|app|nix|proc|run)\/|\/home\/(?!user(?:\/|\b))`;
+let hostPath;
+let hintCount = -1;
+
+function sanitizeMessage(text) {
+  if (hintCount !== hostPathHints.size) {
+    hintCount = hostPathHints.size;
+    const hints = [...hostPathHints].sort((a, b) => b.length - a.length).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    hostPath = new RegExp(`(?:${[...hints, GENERIC_HOST_PREFIX].join("|")})${PATH_TAIL}`, "g");
+  }
+  return String(text).replace(hostPath, "<path>");
+}
+
+function shellQuote(s) {
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`;
+}
+
+// Setup and extensions share the absolute clock. Observe late rejections after detaching the wait.
+export function raceExec(x, promise) {
+  return new Promise((resolve) => {
+    let control = x;
+    let timer;
+    let offPoison;
+    const finish = (result) => {
+      if (!control) return;
+      control.signal?.removeEventListener("abort", abort);
+      control = null;
+      clearTimeout(timer);
+      offPoison?.();
+      offPoison = undefined;
+      resolve(result);
+    };
+    const abort = () => finish({ kind: "abort" });
+    const poison = () => finish({ kind: "poison" });
+    const interrupted = () => {
+      const reason = cancelReason(control);
+      if (reason) return { kind: reason === "aborted" ? "abort" : "deadline" };
+      if (control.inst?.poisoned) return { kind: "poison" };
+    };
+    const schedule = () => {
+      const result = interrupted();
+      if (result) return finish(result);
+      const delay = Math.ceil(control.deadline - now());
+      timer = setTimeout(schedule, Math.min(2 ** 31 - 1, Math.max(1, delay)));
+    };
+    const deliver = (result) => { if (control) finish(interrupted() ?? result); };
+    promise.then((value) => deliver({ kind: "ok", value }), (error) => deliver({ kind: "err", error }));
+    const already = interrupted();
+    if (already) return finish(already);
+    control.signal?.addEventListener("abort", abort, { once: true });
+    offPoison = control.inst?.onPoison(poison);
+    schedule();
+  });
+}
 
 function pushText(x, epoch, channel, text) {
   if (text) pushBytes(x, epoch, channel, utf8(text));
@@ -141,11 +224,11 @@ export function* serveCustom(x, epoch, call) {
         if (!envFlags.has(n)) envFlags.set(n, false);
         if (envFlags.get(n)) ctx.exportedEnv[n] = v;
       };
-      ctx.exec = scope.guard((command, options) => B.runChild(command, options, scope, x));
-      ctx.origCommand = scope.guard((args) => B.runChild([name, ...args].map(shellQuote).join(" "), { cwd: ctx.cwd, bypass: name }, scope, x));
+      ctx.exec = scope.guard((command, options) => B.runChild(command, options, anySignal, scope, x));
+      ctx.origCommand = scope.guard((args) => B.runChild([name, ...args].map(shellQuote).join(" "), { cwd: ctx.cwd, bypass: name }, anySignal, scope, x));
       let r;
       try {
-        const cmd = await B.resolveCommand(entry);
+        const cmd = await resolveCommand(entry);
         if (cancelReason(x)) scope.revoke();
         scope.check();
         r = await cmd.execute(call.args.map((a) => decodeUtf8(a)), ctx);
