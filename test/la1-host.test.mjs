@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Bash, InMemoryFs } from "../host/index.js";
+import { AsyncCapabilityError, Bash, InMemoryFs } from "../host/index.js";
 import { forAgent } from "../host/agent.js";
 import { agentApi } from "../host/core/agent-api.js";
 
@@ -340,4 +340,25 @@ test("ordinary exec preserves the environment overlay on cancellation", async ()
   const options = { env: { EXTRA: "value" }, signal: AbortSignal.abort() };
   const result = await bash.exec("pwd", options);
   assert.deepEqual(result, bash.execSync("pwd", options));
+});
+
+test("a forAgent shell refuses execSync and later command registration", async () => {
+  const bash = forAgent({ files: { "/input/a": "x" }, read: async () => null });
+  for (const ready of [false, true]) {
+    if (ready) await bash.fs.stat("/scratch");
+    assert.throws(() => bash.execSync("pwd"), AsyncCapabilityError);
+    assert.throws(() => bash.registerCommand({ name: "extra", execute: () => ({ stdout: "", stderr: "", exitCode: 0 }) }),
+      { name: "TypeError", message: "invalid agent option" });
+  }
+  assert.deepEqual(bash.getCommandNames(), ["cat", "grep", "ls", "printf", "pwd"]);
+  assert.equal((await bash.exec("pwd")).stdout, "/input\n");
+});
+
+test("a plain Bash.exec ignores an injected preflight option", async () => {
+  let calls = 0;
+  const preflight = function* () { calls++; return { result: { stdout: "hijacked", stderr: "", exitCode: 0, env: {} } }; };
+  const bash = new Bash();
+  const result = await bash.exec("echo hi", { preflight, meter: {} });
+  assert.deepEqual([result.stdout, result.stderr, result.exitCode, calls], ["hi\n", "", 0, 0]);
+  assert.equal(Object.hasOwn(result, "metrics"), false);
 });
