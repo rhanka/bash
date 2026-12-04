@@ -92,30 +92,10 @@ fn to_uint32_f64(val: f64) -> f64 {
     u as f64
 }
 
-fn push_spaces(out: &mut KVec<u8>, count: usize) -> Result<(), FormatLimitKind> {
-    const SPACES: &[u8] = b"                                ";
-    let mut rem = count;
-    while rem > 0 {
-        let take = rem.min(SPACES.len());
-        out.try_extend_from_slice(&SPACES[..take])?;
-        rem -= take;
-    }
-    Ok(())
-}
-
-fn push_zeros(out: &mut KVec<u8>, count: usize) -> Result<(), FormatLimitKind> {
-    const ZEROS: &[u8] = b"00000000000000000000000000000000";
-    let mut rem = count;
-    while rem > 0 {
-        let take = rem.min(ZEROS.len());
-        out.try_extend_from_slice(&ZEROS[..take])?;
-        rem -= take;
-    }
-    Ok(())
-}
-
 struct PrintfField {
     leading: usize,
+    prefix: &'static [u8],
+    zeros: usize,
     bytes: KVec<u8>,
     offset: usize,
     trailing: usize,
@@ -124,22 +104,28 @@ struct PrintfField {
 
 impl PrintfField {
     fn step(&mut self, out: &mut KVec<u8>, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<bool, FormatLimitKind> {
-        let padding = if self.leading > 0 {
-            &mut self.leading
+        let (padding, byte) = if self.leading > 0 {
+            (&mut self.leading, b' ')
+        } else if !self.prefix.is_empty() {
+            out.try_extend_from_slice(self.prefix)?;
+            self.prefix = b"";
+            return Ok(false);
+        } else if self.zeros > 0 {
+            (&mut self.zeros, b'0')
         } else if self.offset < self.bytes.len() {
             let end = (self.offset + 64).min(self.bytes.len());
             out.try_extend_from_slice(&self.bytes[self.offset..end])?;
             self.offset = end;
             return Ok(false);
         } else {
-            &mut self.trailing
+            (&mut self.trailing, b' ')
         };
         if *padding == 0 {
             return Ok(true);
         }
         work(1).map_err(|_| FormatLimitKind::FormattedValueSize { limit_bytes: self.limit_bytes })?;
         let take = (*padding).min(64);
-        push_spaces(out, take)?;
+        out.try_extend_from_slice(&[byte; 64][..take])?;
         *padding -= take;
         Ok(false)
     }
@@ -162,44 +148,33 @@ fn push_padded_utf16(
         return Err(FormatLimitKind::FormattedValueSize { limit_bytes: rem });
     }
     let (leading, trailing) = if left_align { (0, pad) } else { (pad, 0) };
-    Ok(PrintfField { leading, bytes, offset: 0, trailing, limit_bytes: rem })
+    Ok(PrintfField { leading, prefix: b"", zeros: 0, bytes, offset: 0, trailing, limit_bytes: rem })
 }
 
 fn push_padded_numeric(
-    out: &mut KVec<u8>,
-    prefix: &[u8],
+    prefix: &'static [u8],
     zero_pad_min: usize,
-    digits: &[u8],
+    digits: KVec<u8>,
     width: usize,
     left_align: bool,
     zero_flag: bool,
     rem: usize,
-) -> Result<(), FormatLimitKind> {
+) -> Result<PrintfField, FormatLimitKind> {
     let prec_zeros = zero_pad_min.saturating_sub(digits.len());
     let core_len = prefix.len().saturating_add(prec_zeros).saturating_add(digits.len());
     let width_pad = width.saturating_sub(core_len);
-    let total = core_len.saturating_add(width_pad);
-    if total > rem {
+    if core_len.saturating_add(width_pad) > rem {
         return Err(FormatLimitKind::FormattedValueSize { limit_bytes: rem });
     }
-
-    if left_align {
-        out.try_extend_from_slice(prefix)?;
-        push_zeros(out, prec_zeros)?;
-        out.try_extend_from_slice(digits)?;
-        push_spaces(out, width_pad)?;
-    } else if zero_flag {
-        out.try_extend_from_slice(prefix)?;
-        push_zeros(out, width_pad)?;
-        push_zeros(out, prec_zeros)?;
-        out.try_extend_from_slice(digits)?;
-    } else {
-        push_spaces(out, width_pad)?;
-        out.try_extend_from_slice(prefix)?;
-        push_zeros(out, prec_zeros)?;
-        out.try_extend_from_slice(digits)?;
-    }
-    Ok(())
+    Ok(PrintfField {
+        leading: if !left_align && !zero_flag { width_pad } else { 0 },
+        prefix,
+        zeros: prec_zeros + if zero_flag && !left_align { width_pad } else { 0 },
+        bytes: digits,
+        offset: 0,
+        trailing: if left_align { width_pad } else { 0 },
+        limit_bytes: rem,
+    })
 }
 
 /// Parses optional `%(fmt)T` directive starting at `fmt[pos]` (right after `'%'`).
@@ -566,16 +541,15 @@ pub(crate) fn resume_printf(
                         b""
                     };
                     let abs_str = f64_to_js_string(val.abs(), b)?;
-                    push_padded_numeric(
-                        &mut out,
+                    field = Some(push_padded_numeric(
                         prefix,
                         precision.unwrap_or(0),
-                        abs_str.as_bytes(),
+                        abs_str.into_bytes(),
                         width,
                         flag_minus,
                         zero_eff,
                         rem,
-                    )?;
+                    )?);
                 }
                 b'u' => {
                     let parsed = parse_printf_int(arg);
@@ -604,16 +578,15 @@ pub(crate) fn resume_printf(
                         b""
                     };
                     let abs_str = f64_to_js_string(val, b)?;
-                    push_padded_numeric(
-                        &mut out,
+                    field = Some(push_padded_numeric(
                         prefix,
                         precision.unwrap_or(0),
-                        abs_str.as_bytes(),
+                        abs_str.into_bytes(),
                         width,
                         flag_minus,
                         zero_eff,
                         rem,
-                    )?;
+                    )?);
                 }
                 b'o' | b'x' | b'X' => {
                     let parsed = parse_printf_int(arg);
@@ -636,16 +609,15 @@ pub(crate) fn resume_printf(
                             && !digits.as_bytes().starts_with(b"0")
                             && prec <= digits.len();
                         let prefix: &[u8] = if need_hash_zero { b"0" } else { b"" };
-                        push_padded_numeric(
-                            &mut out,
+                        field = Some(push_padded_numeric(
                             prefix,
                             prec,
-                            digits.as_bytes(),
+                            digits.into_bytes(),
                             width,
                             flag_minus,
                             zero_eff,
                             rem,
-                        )?;
+                        )?);
                     } else {
                         let val_is_zero = parsed.value == 0.0;
                         let prefix: &[u8] = if flag_hash && !val_is_zero {
@@ -653,16 +625,15 @@ pub(crate) fn resume_printf(
                         } else {
                             b""
                         };
-                        push_padded_numeric(
-                            &mut out,
+                        field = Some(push_padded_numeric(
                             prefix,
                             prec,
-                            digits.as_bytes(),
+                            digits.into_bytes(),
                             width,
                             flag_minus,
                             zero_eff,
                             rem,
-                        )?;
+                        )?);
                     }
                 }
                 b'f' | b'F' | b'e' | b'E' | b'g' | b'G' => {
@@ -715,16 +686,15 @@ pub(crate) fn resume_printf(
                         b""
                     };
                     let zero_pad = flag_zero && !flag_minus && val.is_finite();
-                    push_padded_numeric(
-                        &mut out,
+                    field = Some(push_padded_numeric(
                         prefix,
                         0,
-                        body.as_bytes(),
+                        body.into_bytes(),
                         width,
                         flag_minus,
                         zero_pad,
                         rem,
-                    )?;
+                    )?);
                 }
                 b'c' => {
                     let mut bytes = KVec::new_in(b);
@@ -1073,10 +1043,9 @@ pub fn format_awk_printf(
                 };
                 let abs_str = f64_to_js_string(val.abs(), b)?;
                 push_padded_numeric(
-                    &mut out,
                     prefix,
                     precision.unwrap_or(0),
-                    abs_str.as_bytes(),
+                    abs_str.into_bytes(),
                     width,
                     flag_minus,
                     zero_eff,
@@ -1086,7 +1055,7 @@ pub fn format_awk_printf(
                         FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes }
                     }
                     other => other,
-                })?;
+                })?.finish(&mut out, work)?;
             }
             b'o' | b'x' | b'X' => {
                 let num = f64_floor(awk_num(arg));
@@ -1096,10 +1065,9 @@ pub fn format_awk_printf(
                 let radix = if spec == b'o' { 8 } else { 16 };
                 fmt_f64_abs_radix(val, radix, spec == b'X', &mut digits)?;
                 push_padded_numeric(
-                    &mut out,
                     prefix,
                     precision.unwrap_or(0),
-                    digits.as_bytes(),
+                    digits.into_bytes(),
                     width,
                     flag_minus,
                     zero_eff,
@@ -1109,7 +1077,7 @@ pub fn format_awk_printf(
                         FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes }
                     }
                     other => other,
-                })?;
+                })?.finish(&mut out, work)?;
             }
             b'f' | b'e' | b'E' | b'g' | b'G' => {
                 let prec = precision.unwrap_or(6);
@@ -1152,10 +1120,9 @@ pub fn format_awk_printf(
                     }
                 };
                 push_padded_numeric(
-                    &mut out,
                     prefix,
                     0,
-                    body.as_bytes(),
+                    body.into_bytes(),
                     width,
                     flag_minus,
                     false,
@@ -1165,7 +1132,7 @@ pub fn format_awk_printf(
                         FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes }
                     }
                     other => other,
-                })?;
+                })?.finish(&mut out, work)?;
             }
             _ => unreachable!(),
         }
