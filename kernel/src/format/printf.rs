@@ -43,33 +43,56 @@ fn is_ascii_js_ws(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
-/// Parses leading `[+-]?[0-9]+` integer (JS `parseInt(s, 10) || 0`) as `f64`.
+#[derive(Default)]
+struct LeadingInt {
+    offset: usize,
+    after_sign: bool,
+    negative: bool,
+    significant: Option<usize>,
+}
+
+impl LeadingInt {
+    // Leading zeros do not affect the value. Over 309 significant decimal digits
+    // always overflow f64, so the final library parse has a fixed-size input.
+    fn step(&mut self, raw: &[u8]) -> Option<f64> {
+        if let Some(&byte) = raw.get(self.offset) {
+            if !self.after_sign {
+                if !is_ascii_js_ws(byte) {
+                    self.after_sign = true;
+                    if !matches!(byte, b'+' | b'-') {
+                        return self.step(raw);
+                    }
+                    self.negative = byte == b'-';
+                }
+                self.offset += 1;
+                return None;
+            }
+            if byte.is_ascii_digit() {
+                if byte != b'0' && self.significant.is_none() {
+                    self.significant = Some(self.offset);
+                }
+                self.offset += 1;
+                if self.significant.is_none_or(|start| self.offset - start <= 309) {
+                    return None;
+                }
+                return Some(if self.negative { f64::NEG_INFINITY } else { f64::INFINITY });
+            }
+        }
+
+        let Some(start) = self.significant else { return Some(0.0) };
+        let value = core::str::from_utf8(&raw[start..self.offset]).ok()
+            .and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+        Some(if self.negative { -value } else { value })
+    }
+}
+
 fn parse_leading_int_f64(raw: &[u8]) -> f64 {
-    let mut i = 0usize;
-    while i < raw.len() && is_ascii_js_ws(raw[i]) {
-        i += 1;
+    let mut scan = LeadingInt::default();
+    loop {
+        if let Some(value) = scan.step(raw) {
+            return value;
+        }
     }
-    let s = &raw[i..];
-    if s.is_empty() {
-        return 0.0;
-    }
-    let start = 0usize;
-    let mut pos = 0usize;
-    if s[pos] == b'+' || s[pos] == b'-' {
-        pos += 1;
-    }
-    let d_start = pos;
-    while pos < s.len() && s[pos].is_ascii_digit() {
-        pos += 1;
-    }
-    if pos == d_start {
-        return 0.0;
-    }
-    core::str::from_utf8(&s[start..pos])
-        .ok()
-        .and_then(|t| t.parse::<f64>().ok())
-        .map(|v| if v == 0.0 { 0.0 } else { v })
-        .unwrap_or(0.0)
 }
 
 fn parse_leading_i64(raw: &[u8]) -> i64 {
