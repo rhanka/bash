@@ -205,6 +205,11 @@ async function bundleDefault(bundlePackage) {
     outBrowser: join(jsDir, "browser.js"),
     outLoad: join(jsDir, "node", "load.js"),
     urls: { browser: CORE_URLS.browser, load: CORE_URLS.load },
+    // The agent entry (owner decision 04/12) ships outside the default closure.
+    extraEntries: [
+      [join(repoRoot, "host", "agent.js"), join(jsDir, "agent.js")],
+      [join(repoRoot, "host", "agent-browser.js"), join(jsDir, "agent-browser.js")],
+    ],
   });
   for (const p of walk(jsDir, (f) => !f.endsWith(".wasm"))) report(p);
   console.log(`bundle default: ${result.modules} modules in ${relative(repoRoot, result.shared)}`);

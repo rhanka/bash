@@ -1,4 +1,8 @@
-// Bounded private wire format shared by the Node and browser bindings.
+// Bounded private wire format and core transfer of the command-site analysis. It ships only in the
+// agent entry (owner decision 04/12); the default binding exposes only its guarded `_util.guest`.
+import { trap } from "./abi/codec.js";
+import { utf8 } from "./bytes.js";
+
 export const ANALYSIS_REPORT_BYTES = 65_536;
 const REASONS = [null, "syntax", "limit", "opaque"];
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -49,4 +53,43 @@ export function liftAnalysis(bytes, source) {
   }
   if (offset !== view.byteLength) malformed();
   return { complete: reason === null, reason, pilotSyntax: Boolean(pilot), sites };
+}
+
+/** Transfers one source through the private core slot; runs inside the binding's guarded entry. */
+export function analyzeCore(core, calls, source, workLimit, liveLimit, heredocLimit, meter) {
+  if (typeof core.__analysis_reserve !== "function" || typeof core.__analyze_sites !== "function" ||
+      typeof core.__analysis_release !== "function") return analysisRefusal("opaque");
+  if (calls) calls.push("__analysis_reserve");
+  const ptr = core.__analysis_reserve(source.length) >>> 0;
+  if (ptr === 0) return analysisRefusal("limit");
+  try {
+    new Uint8Array(core.memory.buffer, ptr, source.length).set(source);
+    const output = ptr + source.length;
+    if (calls) calls.push("__analyze_sites");
+    const size = core.__analyze_sites(ptr, source.length, output, ANALYSIS_REPORT_BYTES,
+      workLimit, liveLimit, heredocLimit);
+    if (size !== -1 && (!Number.isInteger(size) || size < 4 || size > ANALYSIS_REPORT_BYTES)) {
+      throw trap("invalid command analysis length");
+    }
+    if (meter) {
+      const used = new DataView(core.memory.buffer, output + ANALYSIS_REPORT_BYTES, 4).getUint32(0, true);
+      if (size === -1 && used === 0xffffffff) return;
+      if (used > workLimit) throw trap("invalid command analysis work");
+      meter.work = used;
+    }
+    if (size === -1) return analysisRefusal("limit");
+    return liftAnalysis(new Uint8Array(core.memory.buffer, output, size), source);
+  } finally {
+    if (calls) calls.push("__analysis_release");
+    core.__analysis_release();
+  }
+}
+
+// A binding without the guarded entry (the jco control) returns the opaque report with no sites.
+export function analyzeSites(inst, limits, script, work, meter) {
+  const guest = inst.util?.guest;
+  if (!guest) return analysisRefusal("opaque");
+  const source = utf8(script);
+  return inst.call(() => guest((core, calls) => analyzeCore(core, calls, source, work,
+    Math.min(0xffffffff, limits.maxLiveBytes), Math.min(16_384, limits.maxHeredocSize), meter)));
 }

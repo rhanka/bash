@@ -52,20 +52,20 @@ export function envToObject(list) {
   return o;
 }
 
-function fatalResult(B, meter) {
+export function fatalResult(B, meter) {
   const r = { stdout: "", stderr: FATAL_STDERR, exitCode: 1, env: nullObject(Object.entries(B.initialEnv)) };
   Object.defineProperty(r, "fatal", { value: true, enumerable: false });
   if (meter) Object.assign(meter, { status: "failed", stderrBytes: r.stderr.length });
   return r;
 }
 
-function earlyEnv(B, overlay) {
+export function earlyEnv(B, overlay) {
   const env = nullObject(Object.entries(B.initialEnv));
   for (const [key, value] of overlay) env[key] = value;
   return env;
 }
 
-function limitResult(B, name, { env: overlay, meter }, stderr = `bash: ${name} exceeded\n`) {
+export function limitResult(B, name, { env: overlay, meter }, stderr = `bash: ${name} exceeded\n`) {
   if (meter) Object.assign(meter, { status: "limit-exceeded", limitReason: name, stderrBytes: stderr.length });
   return { stdout: "", stderr, exitCode: 126, env: earlyEnv(B, overlay) };
 }
@@ -74,23 +74,6 @@ export function cancelledResult(B, reason, { env: overlay, meter }) {
   const stderr = "bash: execution aborted\n";
   if (meter) Object.assign(meter, { status: reason, limitReason: reason, stderrBytes: stderr.length });
   return { stdout: "", stderr, exitCode: 124, env: earlyEnv(B, overlay) };
-}
-
-// A negative length means the byte cap was exceeded. Undefined means work stopped.
-function* agentInputSize(text, cap, work, control) {
-  if (text.length > cap) return -1;
-  let size = 0;
-  for (let pos = 0; pos < text.length;) {
-    if (work.left-- <= 0 || cancelReason(control)) return;
-    let end = Math.min(pos + 256, text.length);
-    if (end < text.length && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800 &&
-        (text.charCodeAt(end) & 0xfc00) === 0xdc00) end++;
-    size += utf8Length(text, pos, end);
-    if (size > cap) return -1;
-    pos = end;
-    if (++work.steps % 64 === 0 && pos < text.length) yield { tick: true };
-  }
-  return size;
 }
 
 /** Awaits the end of an asynchronous generator-driven loop. */
@@ -163,49 +146,11 @@ export function* execLoop(B, script, o) {
   let authorizedReads;
   let stdin = o.stdin;
   let transferWork;
-  if (o.meter) {
-    let reason = cancelReason(o);
-    if (reason) return cancelledResult(B, reason, o);
-    const work = { left: L.maxWorkUnits, steps: 0 };
-    const workLimit = () => limitResult(B, "maxWorkUnits", o,
-      `bash: execution: aggregate work limit exceeded (${L.maxWorkUnits})\n`);
-    bytes = yield* agentInputSize(script, L.maxSourceBytes, work, o);
-    reason = cancelReason(o);
-    if (reason) return cancelledResult(B, reason, o);
-    if (bytes === undefined) return workLimit();
-    if (bytes < 0) return limitResult(B, "maxSourceBytes", o,
-      `bash: script input size limit exceeded (${L.maxSourceBytes} bytes)\n`);
-    const cap = Math.min(L.maxInputBytes, L.maxStringLength);
-    const inputBytes = yield* agentInputSize(stdin, cap, work, o);
-    reason = cancelReason(o);
-    if (reason) return cancelledResult(B, reason, o);
-    if (inputBytes === undefined) return workLimit();
-    if (inputBytes < 0) return limitResult(B, cap === L.maxInputBytes ? "maxInputBytes" : "maxStringLength", o,
-      `bash: stdin size limit exceeded (${cap} bytes)\n`);
-    if (bytes + inputBytes > L.maxLiveBytes) return limitResult(B, "maxLiveBytes", o);
-    if (B.admitAgent) {
-      try {
-        authorizedReads = B.admitAgent(script, bytes, work.left, (units) =>
-          (work.left -= units) >= 0 && !cancelReason(o));
-      } catch (error) {
-        if (error instanceof KernelPoisonedError) return fatalResult(B, o.meter);
-        throw error;
-      }
-      reason = cancelReason(o);
-      if (reason) return cancelledResult(B, reason, o);
-      if (authorizedReads === undefined) return workLimit();
-      if (typeof authorizedReads === "string") {
-        const invalidRead = authorizedReads === "read";
-        const stderr = invalidRead ? "mcp_read: invalid arguments\n" : "bash: agent script refused\n";
-        const env = earlyEnv(B, o.env);
-        if (invalidRead) env["?"] = "2";
-        Object.assign(o.meter, { status: "refused", stderrBytes: stderr.length });
-        return { stdout: "", stderr, exitCode: invalidRead ? 2 : 126, env };
-      }
-    }
-    // Carry every transfer charge (source and stdin scans, preflight admission) into the fiber budget.
-    transferWork = BigInt(L.maxWorkUnits - Math.max(0, work.left));
-    stdin = utf8(stdin);
+  if (o.preflight) {
+    // The agent entry's pilot preflight (owner decision 04/12): bounded transfers and admission.
+    const pre = yield* o.preflight(B, script, o);
+    if (pre.result) return pre.result;
+    ({ bytes, authorizedReads, transferWork, stdin } = pre);
   } else {
     bytes = utf8Length(script);
   }

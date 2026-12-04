@@ -6,7 +6,7 @@ import { cpus, release, type } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { repoRoot, toolBin, toolsDir } from "./lib.mjs";
+import { repoRoot, sha256File, toolBin, toolsDir } from "./lib.mjs";
 import { scanImports } from "./gates.mjs";
 import { transpileComponent } from "./transpile.mjs";
 
@@ -170,7 +170,12 @@ function sizes(tree, env) {
  * - N: raw bytes of all remaining shipped JS;
  * - T = B_total + N (total raw shipped JS);
  * - Z_total: per-file gzip level-9 sum of all shipped JS.
- * Decimal bytes.
+ * The agent entry (owner decision 04/12) is measured on its own: files reachable only from
+ * `dist/js/agent.js` or `dist/js/agent-browser.js` leave the default-entry measures above and form
+ * `agent`: A_cold (raw bytes the browser agent entry adds to the browser static closure), Z_agent
+ * (their gzip level-9 sum) and A_total (raw bytes of all agent-only shipped JS). T_package and
+ * Z_package keep the whole-package totals for the record. The owner validated this scope of N, T and
+ * Z_total (default-entry files only) and the agent budgets in `decideAgentL2` on 04/12. Decimal bytes.
  */
 export function packageSplit(tree, env) {
   const files = packedJsFiles(tree, env);
@@ -188,6 +193,17 @@ export function packageSplit(tree, env) {
   }
   const indexRel = relative(tree, indexEntry);
   if (files.includes(indexRel)) coldSet.add(indexRel);
+  const defaultAll = new Set(browserAll);
+  for (const entry of [indexEntry, loadEntry]) {
+    if (existsSync(entry)) for (const p of browserImports(tree, entry, { dynamic: true })) defaultAll.add(p);
+  }
+  const agentBrowser = join(tree, "dist", "js", "agent-browser.js");
+  const agentAll = new Set();
+  for (const entry of [agentBrowser, join(tree, "dist", "js", "agent.js")]) {
+    if (built && existsSync(entry)) for (const p of browserImports(tree, entry, { dynamic: true })) agentAll.add(p);
+  }
+  const agentCold = built && existsSync(agentBrowser) ? browserImports(tree, agentBrowser, { dynamic: false }) : new Set();
+  const agent = { A_cold: 0, Z_agent: 0, A_total: 0, coldFiles: [], files: [] };
   const perFile = {};
   let B_cold = 0, Z_cold = 0, B_total = 0, N = 0, Z_total = 0;
   const browserColdFiles = [];
@@ -196,6 +212,16 @@ export function packageSplit(tree, env) {
   const nodeFiles = [];
   for (const path of files.sort()) {
     const s = perFile[path] = size(tree, path);
+    if (agentAll.has(path) && !defaultAll.has(path)) {
+      agent.A_total += s.raw;
+      agent.Z_agent += s.gzip;
+      agent.files.push(path);
+      if (agentCold.has(path)) {
+        agent.A_cold += s.raw;
+        agent.coldFiles.push(path);
+      }
+      continue;
+    }
     Z_total += s.gzip;
     if (browserCold.has(path)) {
       B_cold += s.raw;
@@ -215,8 +241,25 @@ export function packageSplit(tree, env) {
   }
   return {
     B_cold, Z_cold, B_total, Z_total, N, T: B_total + N,
+    T_package: B_total + N + agent.A_total, Z_package: Z_total + agent.Z_agent, agent,
     perFile, browserColdFiles, coldFiles, browserFiles, nodeFiles,
   };
+}
+
+/** SHA-256 of every packed JS file and the loader core: ties a results file to one build. */
+export function buildFingerprint(tree, env) {
+  const paths = [...packedJsFiles(tree, env), "dist/js/kernel/kernel.core.wasm"].sort();
+  return Object.fromEntries(paths.map((path) => [path, sha256File(join(tree, path))]));
+}
+
+/**
+ * The agent entry budgets, validated by the owner on 04/12 (measured value plus about 10%):
+ * A_cold <= 14,200 B, Z_agent <= 6,100 B, A_total <= 14,400 B and the cold first `forAgent` exec
+ * MA1 <= 48.3 ms. Inclusive bounds; returns `{ pass, checks }`.
+ */
+export function decideAgentL2({ aCold, zAgent, aTotal, ma1 }) {
+  const checks = { aCold: aCold <= 14200, zAgent: zAgent <= 6100, aTotal: aTotal <= 14400, ma1: ma1 <= 48.3 };
+  return { pass: Object.values(checks).every(Boolean), checks };
 }
 
 /**
@@ -322,6 +365,34 @@ function seriesFor(label, entry, node) {
   return { summary: summarizeRuns(runs), runs };
 }
 
+/**
+ * The agent entry's first exec (owner decision 04/12): per seed, 30 fresh processes each time the
+ * import of `@sentropic/bash/agent`, `forAgent` and the first `exec("pwd")`. Reported like M1.
+ */
+export function agentSeriesFor(label, entry, node) {
+  const code = [
+    'const start = performance.now();',
+    'const { forAgent } = await import(' + entry + ');',
+    'const imported = performance.now();',
+    'const bash = forAgent({ files: { "/input/a": "hi\\n" }, read: async () => null });',
+    'const constructed = performance.now();',
+    'const r = await bash.exec("pwd");',
+    'const executed = performance.now();',
+    'if (r.stdout !== "/input\\n" || r.exitCode !== 0 || r.metrics.status !== "completed") throw new Error("agent smoke test failed");',
+    'console.log(JSON.stringify({ tImport: imported - start, tNew: constructed - imported,',
+    '  tExec: executed - constructed, tCold: executed - start }));',
+  ].join("\n");
+  const runs = [];
+  for (const seed of [0x6c320001, 0x6c320002, 0x6c320003]) {
+    console.error(label + " agent repetition " + (runs.length + 1));
+    const samples = [];
+    for (let i = 0; i < 30; i++) samples.push(JSON.parse(node(code)));
+    const field = (name) => distribution(samples.map((sample) => sample[name]));
+    runs.push({ seed, samples, metrics: { MA1: field("tCold"), tImport: field("tImport"), tNew: field("tNew"), tExec: field("tExec") } });
+  }
+  return { summary: summarizeRuns(runs), runs };
+}
+
 async function main(args) {
   const [flag, value, ...extra] = args;
   const variant = value ?? "committed";
@@ -377,6 +448,10 @@ async function main(args) {
       measured[label] = { tree, ...seriesFor(variant + "/" + label, entry, node) };
       measured[label].sizes = sizes(tree, env);
       measured[label].split = packageSplit(tree, env);
+      const agentEntry = join(tree, "dist", "js", "agent.js");
+      if (existsSync(agentEntry)) {
+        measured[label].agent = agentSeriesFor(variant + "/" + label, JSON.stringify(pathToFileURL(agentEntry).href), node);
+      }
     }
     const result = { variant, environment, wasmOpt, measured };
     // Backwards-compatible top-level aliases for the default package.
@@ -385,6 +460,8 @@ async function main(args) {
       result.sizes = measured.default.sizes;
       result.split = measured.default.split;
       result.runs = measured.default.runs;
+      result.agent = measured.default.agent;
+      result.build = buildFingerprint(measured.default.tree, env);
       result.control = { summary: measured.jco.summary, sizes: measured.jco.sizes, split: measured.jco.split };
     } else {
       result.summary = measured.jco.summary;
@@ -394,7 +471,7 @@ async function main(args) {
     }
     writeFileSync(join(dest, "results.json"), JSON.stringify(result) + "\n");
     console.log(JSON.stringify({ variant, wasmOpt, summary: result.summary, split: result.split,
-      control: result.control?.summary }, null, 2));
+      agent: result.agent?.summary, control: result.control?.summary }, null, 2));
     return;
   }
 

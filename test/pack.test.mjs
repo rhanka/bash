@@ -13,7 +13,10 @@ const EXPECTED_DEFAULT = [
   "DIVERGENCES.md",
   "LICENSE",
   "README.md",
+  "dist/js/agent-browser.js",
+  "dist/js/agent.js",
   "dist/js/browser.js",
+  "dist/js/core/agent-api.js",
   "dist/js/core/ext.js",
   "dist/js/index.js",
   "dist/js/kernel/kernel.core.wasm",
@@ -22,6 +25,8 @@ const EXPECTED_DEFAULT = [
   "dist/js/shared.js",
   "dist/kernel.component.wasm",
   "package.json",
+  "types/agent-browser.d.ts",
+  "types/agent.d.ts",
   "types/browser.d.ts",
   "types/core.d.ts",
   "types/index.d.ts",
@@ -51,8 +56,8 @@ const EXPECTED_JCO = [
 ];
 
 const PACKS = [
-  { name: "@sentropic/bash", dir: repoRoot, expected: EXPECTED_DEFAULT },
-  { name: "@sentropic/bash-jco", dir: join(repoRoot, "packages", "bash-jco"), expected: EXPECTED_JCO },
+  { name: "@sentropic/bash", dir: repoRoot, expected: EXPECTED_DEFAULT, agent: true },
+  { name: "@sentropic/bash-jco", dir: join(repoRoot, "packages", "bash-jco"), expected: EXPECTED_JCO, agent: false },
 ];
 
 const env = () => ({
@@ -163,7 +168,7 @@ function installedAdapter(Bash) {
   };
 }
 
-for (const { name, dir, expected } of PACKS) {
+for (const { name, dir, expected, agent } of PACKS) {
   test(name + ": the tarball holds exactly the expected files and installs offline", () => {
     const { tarball, files } = pack(dir);
     assert.deepEqual(files, expected);
@@ -181,7 +186,8 @@ for (const { name, dir, expected } of PACKS) {
       assert.equal(sha256File(join(pkgRoot, path)), sha256File(join(repoRoot, path)), path);
     }
     // Each installed declaration matches its root types/** file byte for byte.
-    for (const f of ["types/index.d.ts", "types/browser.d.ts", "types/core.d.ts"]) {
+    const declarations = agent ? ["types/agent.d.ts", "types/agent-browser.d.ts"] : [];
+    for (const f of ["types/index.d.ts", "types/browser.d.ts", "types/core.d.ts", ...declarations]) {
       assert.equal(readFileSync(join(pkgRoot, f), "utf8"), readFileSync(join(repoRoot, f), "utf8"), f);
     }
     // G2 on the shipped paths and the G5 loader-core/base64 invariants.
@@ -192,11 +198,11 @@ for (const { name, dir, expected } of PACKS) {
   test(name + ": the installed package runs Node ESM, CJS and the browser entry", async () => {
     const { tarball } = pack(dir);
     const consumer = install(tarball);
-    const reason = JSON.stringify(name === "@sentropic/bash" ? null : "opaque");
     const quoted = JSON.stringify(pathToFileURL(join(pkgRootOf(consumer, name), "dist/js/index.js")).href);
     const esm = `import assert from "node:assert/strict";\nimport * as node from ${quoted};\n` +
       `assert.equal((await new node.Bash().exec("echo hi")).stdout, "hi\\n");\n` +
-      `assert.equal((await new node.Bash().analyze("pwd")).reason, ${reason});\n`;
+      (agent ? `const agent = await import(${JSON.stringify(name + "/agent")});\n` +
+        `assert.equal((await agent.analyze(new node.Bash(), "pwd")).reason, null);\n` : "");
     const r = spawnSync(process.execPath, ["--input-type=module", "--eval", esm],
       { cwd: consumer, encoding: "utf8", env: env() });
     assert.equal(r.status, 0, r.stderr);
@@ -212,7 +218,9 @@ for (const { name, dir, expected } of PACKS) {
       `await browser.Bash.precompile(readFileSync(new URL(${JSON.stringify("./node_modules/" + name + "/dist/js/kernel/kernel.core.wasm")}, import.meta.url)));\n` +
       `assert.equal((await new browser.Bash().exec("echo hi")).stdout, "hi\\n");\n` +
       `assert.equal(new browser.Bash().execSync("echo hi").stdout, "hi\\n");\n` +
-      `assert.equal((await new browser.Bash().analyze("pwd")).reason, ${reason});\n`;
+      (agent ? `const agent = await import(${JSON.stringify(name + "/agent/browser")});\n` +
+        `assert.equal((await agent.analyze(new browser.Bash(), "pwd")).reason, null);\n` +
+        `assert.equal((await agent.forAgent({ files: {}, read: async () => null }).exec("pwd")).stdout, "/input\\n");\n` : "");
     writeFileSync(join(consumer, "browser-main.mjs"), browserMain);
     const b = spawnSync(process.execPath, ["browser-main.mjs"], { cwd: consumer, encoding: "utf8", env: env() });
     assert.equal(b.status, 0, b.stderr);
@@ -228,7 +236,8 @@ for (const { name, dir, expected } of PACKS) {
       compilerOptions: {
         noEmit: true, strict: true, target: "es2022", module: "esnext", moduleResolution: "bundler",
         lib: ["es2022", "dom"], types: [],
-        paths: { [name]: [rel + "/types/index.d.ts"], [name + "/browser"]: [rel + "/types/browser.d.ts"] },
+        paths: { [name]: [rel + "/types/index.d.ts"], [name + "/browser"]: [rel + "/types/browser.d.ts"],
+          [name + "/agent"]: [rel + "/types/agent.d.ts"] },
       },
       files: ["main.ts"],
     }));
@@ -238,8 +247,9 @@ for (const { name, dir, expected } of PACKS) {
       `import { Bash as BrowserBash } from "${name}/browser";\n` +
       `const bash: InstanceType<typeof Bash> = new Bash();\n` +
       `const browser: InstanceType<typeof BrowserBash> = new BrowserBash();\n` +
-      `const analysis: Promise<CommandAnalysis> = bash.analyze("pwd");\n` +
-      `void analysis; void browser.analyze("pwd"); void defineCommand; void getCommandNames;\n`);
+      (agent ? `import { analyze } from "${name}/agent";\n` +
+        `const analysis: Promise<CommandAnalysis> = analyze(bash, "pwd");\nvoid analysis;\n` : "") +
+      `void browser; void defineCommand; void getCommandNames;\n`);
     const t = spawnSync(tsc, ["--noEmit", "-p", "tsconfig.json"], { cwd: consumer, encoding: "utf8", env: env() });
     assert.equal(t.status, 0, t.stdout + t.stderr);
   });

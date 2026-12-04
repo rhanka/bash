@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Bash, defineCommand, InMemoryFs } from "../host/index.js";
+import { forAgent } from "../host/agent.js";
+import { agentApi } from "../host/core/agent-api.js";
 import { Instance } from "../host/core/instance.js";
 
 test("the public pilot mounts only RAM and retains guarded scratch across execs", async (t) => {
@@ -29,7 +31,7 @@ test("the public pilot mounts only RAM and retains guarded scratch across execs"
   process.env[key] = "host only";
   t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
   const file = "quiet\nMATCH café\nseparator\nMATCH final";
-  const bash = Bash.forAgent({ files: { "/input/source note": file }, read: async () => { calls++; return null; } });
+  const bash = forAgent({ files: { "/input/source note": file }, read: async () => { calls++; return null; } });
   assert.equal((await bash.exec("ls")).stdout, "source note\n");
   assert.equal((await bash.exec("cat 'source note'")).stdout, file);
   const cited = (await bash.exec("grep -n MATCH 'source note'")).stdout.trimEnd().split("\n").at(-1);
@@ -60,7 +62,7 @@ test("the public pilot mounts only RAM and retains guarded scratch across execs"
   assert.equal(commands.length, before);
   assert.deepEqual((await bash.fs.readdir("/scratch")).sort(), ["file", "note"]);
   assert.equal((await bash.exec("cat /scratch/file")).stdout, "first");
-  assert.deepEqual(await Bash.forAgent({ files: {}, read: async () => null }).fs.readdir("/scratch"), []);
+  assert.deepEqual(await forAgent({ files: {}, read: async () => null }).fs.readdir("/scratch"), []);
   assert.deepEqual([calls, network.mock.callCount()], [0, 0]);
 });
 
@@ -181,7 +183,7 @@ test("agent snapshot preflights paths and copies caller bytes within constructio
 test("private agent workspace guards aliased mutations and retains isolated scratch", async () => {
   const { createFacade } = await import("../host/core/facade.js");
   const { nodeKernelModule } = await import("../host/node/load.js");
-  const { createAgentWorkspace } = createFacade({ syncModule: () => null, asyncModule: async () => nodeKernelModule() });
+  const { createAgentWorkspace } = agentWorkspace(createFacade, { syncModule: () => null, asyncModule: async () => nodeKernelModule() });
   const bytes = Buffer.from("seed");
   const { fs, ready } = createAgentWorkspace({ "/input/sub/file": bytes });
   assert.throws(() => fs.getAllPaths(), /agent workspace is not ready/);
@@ -216,7 +218,7 @@ test("private agent workspace guards aliased mutations and retains isolated scra
 test("the workspace checks the public write byte cap before changing a file", async () => {
   const { createFacade } = await import("../host/core/facade.js");
   const { nodeLoader } = await import("../host/node/load.js");
-  const { createAgentWorkspace } = createFacade(nodeLoader);
+  const { createAgentWorkspace } = agentWorkspace(createFacade, nodeLoader);
   const cap = 2 * 1024 * 1024;
   const { fs } = createAgentWorkspace({}, "contain", { maxFileSystemBytes: cap });
   await fs.writeFile("/scratch/note", "before");
@@ -230,7 +232,7 @@ for (const limit of ["maxTraversalEntries", "maxTraversalWork"]) {
   test(`the mounted workspace stops execution when ${limit} is exceeded`, async () => {
     const { createFacade } = await import("../host/core/facade.js");
     const { nodeLoader } = await import("../host/node/load.js");
-    const { createAgentWorkspace } = createFacade(nodeLoader);
+    const { createAgentWorkspace } = agentWorkspace(createFacade, nodeLoader);
     const { fs } = createAgentWorkspace({}, "normal", { [limit]: 1 });
     await fs.writeFile("/scratch/a", "");
     await fs.writeFile("/scratch/b", "");
@@ -238,4 +240,9 @@ for (const limit of ["maxTraversalEntries", "maxTraversalWork"]) {
     const { stdout, stderr, exitCode } = await bash.exec("ls /scratch; printf after", { rawScript: true });
     assert.deepEqual([stdout, stderr, exitCode], ["", `bash: ${limit} exceeded\n`, 126]);
   });
+}
+
+function agentWorkspace(createFacade, loader) {
+  const { Bash: Shell, InMemoryFs: Volume } = createFacade(loader);
+  return agentApi(Shell, Volume);
 }

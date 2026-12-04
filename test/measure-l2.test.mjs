@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { decideGateL2, measureWarm, packageSplit, packedJsFiles, stagePackage } from "../tools/measure-l2.mjs";
-import { scratch } from "./helpers.mjs";
+import { buildFingerprint, decideAgentL2, decideGateL2, measureWarm, packageSplit, packedJsFiles, stagePackage } from "../tools/measure-l2.mjs";
+import { repoRoot, scratch } from "./helpers.mjs";
 
 test("each warm process collects discarded warmup objects before sampling its workload", () => {
   const fixture = `
@@ -122,6 +122,28 @@ test("packageSplit classifies dynamic literal import() chunks under B_total and 
   assert.equal(s.Z_total, Object.values(s.perFile).reduce((acc, v) => acc + v.gzip, 0));
 });
 
+test("packageSplit measures the agent entry apart from the default-entry gates", () => {
+  const tree = scratch("split-agent");
+  for (const d of ["dist/js/core", "dist/js/node"]) mkdirSync(join(tree, d), { recursive: true });
+  writeFileSync(join(tree, "package.json"), JSON.stringify({ name: "l2-agent", version: "0.0.0", files: ["dist/js/"] }));
+  writeFileSync(join(tree, "dist/js/shared.js"), "export const s = 1;\n");
+  writeFileSync(join(tree, "dist/js/browser.js"), `export { s } from "./shared.js";\n`);
+  writeFileSync(join(tree, "dist/js/node/load.js"), "export const l = 1;\n");
+  writeFileSync(join(tree, "dist/js/index.js"), `export { s } from "./shared.js"; export { l } from "./node/load.js";\n`);
+  writeFileSync(join(tree, "dist/js/core/agent.js"), `import { s } from "../shared.js"; export const a = s;\n`);
+  writeFileSync(join(tree, "dist/js/agent.js"), `import { s } from "./index.js"; export { a } from "./core/agent.js";\n`);
+  writeFileSync(join(tree, "dist/js/agent-browser.js"), `import { s } from "./browser.js"; export { a } from "./core/agent.js";\n`);
+  const s = packageSplit(tree, { ...process.env, npm_config_cache: join(tree, "cache"), TMPDIR: tree });
+  const raw = (...paths) => paths.reduce((acc, p) => acc + s.perFile[p].raw, 0);
+  assert.deepEqual(s.agent.files, ["dist/js/agent-browser.js", "dist/js/agent.js", "dist/js/core/agent.js"]);
+  assert.deepEqual(s.agent.coldFiles, ["dist/js/agent-browser.js", "dist/js/core/agent.js"]);
+  assert.equal(s.B_cold, raw("dist/js/browser.js", "dist/js/shared.js"));
+  assert.equal(s.T, raw("dist/js/browser.js", "dist/js/shared.js", "dist/js/index.js", "dist/js/node/load.js"));
+  assert.equal(s.agent.A_cold, raw("dist/js/agent-browser.js", "dist/js/core/agent.js"));
+  assert.equal(s.T_package, s.T + s.agent.A_total);
+  assert.equal(s.Z_package, Object.values(s.perFile).reduce((acc, v) => acc + v.gzip, 0));
+});
+
 test("the verdict function decides each bound at equality and just over", () => {
   // Owner decision of 22/11: cold path (B_cold, Z_cold) split from total shipped (B_total, Z_total, T).
   const passing = {
@@ -158,6 +180,15 @@ test("the verdict function passes all kernel and JS bounds on the measured numbe
     return;
   }
   const measured = JSON.parse(readFileSync(results));
+  // A results file from another build says nothing about this one: skip it with the reason.
+  const current = buildFingerprint(repoRoot, { ...process.env, npm_config_cache: join(repoRoot, "tmp", "npmcache") });
+  const stale = !measured.build ? "it records no build fingerprint" :
+    Object.keys(current).find((path) => measured.build[path] !== current[path]);
+  if (stale) {
+    t.skip("tmp/bench-l2/committed/results.json does not match the current build (" +
+      (measured.build ? "differs at " + stale : stale) + "); rerun node tools/measure-l2.mjs");
+    return;
+  }
   const { summary, split, sizes } = measured;
   const f = (v) => typeof v === "number" ? v : v.median;
   const out = decideGateL2({
@@ -178,6 +209,21 @@ test("the verdict function passes all kernel and JS bounds on the measured numbe
   assert.equal(out.js.t, true);
   assert.equal(out.verdict, "go");
   assert.equal(out.reason, "all thresholds pass");
+  if (measured.agent) {
+    const agent = decideAgentL2({ aCold: split.agent.A_cold, zAgent: split.agent.Z_agent, aTotal: split.agent.A_total,
+      ma1: f(measured.agent.summary.MA1) });
+    assert.deepEqual(agent.checks, { aCold: true, zAgent: true, aTotal: true, ma1: true });
+  }
+});
+
+test("the owner-validated agent budgets decide each bound at equality and just over", () => {
+  const at = { aCold: 14200, zAgent: 6100, aTotal: 14400, ma1: 48.3 };
+  assert.equal(decideAgentL2(at).pass, true);
+  for (const [key, over] of [["aCold", 14201], ["zAgent", 6101], ["aTotal", 14401], ["ma1", 48.31]]) {
+    const out = decideAgentL2({ ...at, [key]: over });
+    assert.equal(out.pass, false, key);
+    assert.equal(out.checks[key], false, key);
+  }
 });
 
 test("the wasm-opt request records that Binaryen optimization was not measured", () => {
