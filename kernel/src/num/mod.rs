@@ -1011,36 +1011,6 @@ impl IntDigits {
     }
 }
 
-/// Scans the longest JS float prefix (optional sign, digits/dot, optional exponent) starting at `s[0]`.
-fn scan_decimal_float_prefix(s: &[u8]) -> Option<usize> {
-    let mut i = 0usize;
-    if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
-        i += 1;
-    }
-    let int_digits = s[i..].iter().take_while(|b| b.is_ascii_digit()).count();
-    i += int_digits;
-    let mut frac_digits = 0usize;
-    if i < s.len() && s[i] == b'.' {
-        i += 1;
-        frac_digits = s[i..].iter().take_while(|b| b.is_ascii_digit()).count();
-        i += frac_digits;
-    }
-    if int_digits == 0 && frac_digits == 0 {
-        return None;
-    }
-    if i < s.len() && (s[i] == b'e' || s[i] == b'E') {
-        let mut j = i + 1;
-        if j < s.len() && (s[j] == b'+' || s[j] == b'-') {
-            j += 1;
-        }
-        let exp_digits = s[j..].iter().take_while(|b| b.is_ascii_digit()).count();
-        if exp_digits > 0 {
-            i = j + exp_digits;
-        }
-    }
-    Some(i)
-}
-
 /// JavaScript Number.parseFloat prefix parser.
 pub fn parse_f64_prefix(raw: &[u8]) -> Option<f64> {
     let mut scan = PrintfFloatScan::default();
@@ -1189,12 +1159,12 @@ pub fn parse_f64_strict(raw: &[u8]) -> Option<f64> {
             return Some(parse_radix_digits_f64(&s[2..], 3));
         }
     }
-    let len = scan_decimal_float_prefix(s)?;
-    if len != s.len() {
-        return None;
+    let mut scan = PrintfFloatScan::default();
+    loop {
+        if let Some(number) = scan.step(s) {
+            return if scan.offset == s.len() { number } else { None };
+        }
     }
-    let slice = core::str::from_utf8(s).ok()?;
-    slice.parse::<f64>().ok()
 }
 
 #[cfg(test)]
