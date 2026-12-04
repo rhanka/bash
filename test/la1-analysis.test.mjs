@@ -380,7 +380,7 @@ test("a coproc name precedes every compound keyword without hiding its sites", a
       const sites = [head, ...opaque,
         ...inside.map(([start, end, name]) => site(at(start), at(end), name, []))];
       sites.sort((left, right) => left.startByte - right.startByte);
-      assert.deepEqual(await bash.analyze(script), { ...refusal("opaque"), sites }, script);
+      assert.deepEqual(await analyze(bash, script), { ...refusal("opaque"), sites }, script);
     }
   }
 });
