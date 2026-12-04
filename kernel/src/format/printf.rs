@@ -911,6 +911,14 @@ fn strip_awk_g_zeros(s: &str, b: &Budget) -> Result<KString, FormatLimitKind> {
     Ok(out)
 }
 
+fn awk_step(steps: &mut usize, work: &mut dyn FnMut(u64) -> Result<(), ()>, max_bytes: usize) -> Result<(), FormatLimitKind> {
+    if *steps % 64 == 0 && work(1).is_err() {
+        return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
+    }
+    *steps += 1;
+    Ok(())
+}
+
 pub fn format_awk_printf(
     format: &[u8],
     args: &[AwkArg<'_>],
@@ -919,26 +927,32 @@ pub fn format_awk_printf(
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<KVec<u8>, FormatLimitKind> {
     let cap = 10_000usize.min(max_bytes);
-    let input = decode_utf8_recovery(format, b)?;
-    let fmt = input.as_slice();
+    let fmt = format;
     let mut out = KVec::new_in(b);
     let mut value_idx = 0usize;
     let mut i = 0usize;
     let mut steps = 0usize;
 
-    let push_bytes = |out: &mut KVec<u8>, slice: &[u8]| -> Result<(), FormatLimitKind> {
+    let push_bytes = |out: &mut KVec<u8>, mut slice: &[u8], steps: &mut usize, work: &mut dyn FnMut(u64) -> Result<(), ()>| -> Result<(), FormatLimitKind> {
         if out.len().saturating_add(slice.len()) > max_bytes {
             return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
         }
-        out.try_extend_from_slice(slice)?;
+        while !slice.is_empty() {
+            awk_step(steps, work, max_bytes)?;
+            let (cp, len) = next_utf8_recovery(slice);
+            let mut buf = [0; 4];
+            let bytes = char::from_u32(cp).unwrap_or('\u{FFFD}').encode_utf8(&mut buf).as_bytes();
+            if out.len().saturating_add(bytes.len()) > max_bytes {
+                return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
+            }
+            out.try_extend_from_slice(bytes)?;
+            slice = &slice[len..];
+        }
         Ok(())
     };
 
     while i < fmt.len() {
-        steps += 1;
-        if steps % 64 == 0 && work(1).is_err() {
-            return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
-        }
+        awk_step(&mut steps, work, max_bytes)?;
 
         if fmt[i] == b'\\' {
             if i + 1 < fmt.len() {
@@ -949,10 +963,16 @@ pub fn format_awk_printf(
                     b'\\' => b'\\',
                     other => other,
                 };
-                push_bytes(&mut out, &[ch])?;
-                i += 2;
+                if fmt[i + 1].is_ascii() {
+                    push_bytes(&mut out, &[ch], &mut steps, work)?;
+                    i += 2;
+                } else {
+                    let (_, len) = next_utf8_recovery(&fmt[i + 1..]);
+                    push_bytes(&mut out, &fmt[i + 1..i + 1 + len], &mut steps, work)?;
+                    i += 1 + len;
+                }
             } else {
-                push_bytes(&mut out, b"\\")?;
+                push_bytes(&mut out, b"\\", &mut steps, work)?;
                 i += 1;
             }
             continue;
@@ -960,18 +980,18 @@ pub fn format_awk_printf(
 
         if fmt[i] != b'%' {
             let (_, len) = next_utf8_recovery(&fmt[i..]);
-            push_bytes(&mut out, &fmt[i..i + len])?;
+            push_bytes(&mut out, &fmt[i..i + len], &mut steps, work)?;
             i += len;
             continue;
         }
 
         if i + 1 >= fmt.len() {
-            push_bytes(&mut out, b"%")?;
+            push_bytes(&mut out, b"%", &mut steps, work)?;
             i += 1;
             continue;
         }
         if fmt[i + 1] == b'%' {
-            push_bytes(&mut out, b"%")?;
+            push_bytes(&mut out, b"%", &mut steps, work)?;
             i += 2;
             continue;
         }
@@ -982,14 +1002,13 @@ pub fn format_awk_printf(
         // Optional `%n$` 1-based positional index
         let mut explicit_idx: Option<usize> = None;
         let d_start = j;
+        let mut pos_num = 0usize;
         while j < fmt.len() && fmt[j].is_ascii_digit() {
+            awk_step(&mut steps, work, max_bytes)?;
+            pos_num = pos_num.saturating_mul(10).saturating_add((fmt[j] - b'0') as usize);
             j += 1;
         }
         if j > d_start && j < fmt.len() && fmt[j] == b'$' {
-            let mut pos_num = 0usize;
-            for &dig in &fmt[d_start..j] {
-                pos_num = pos_num.saturating_mul(10).saturating_add((dig - b'0') as usize);
-            }
             explicit_idx = Some(pos_num.saturating_sub(1));
             j += 1;
         } else {
@@ -1001,6 +1020,7 @@ pub fn format_awk_printf(
         let mut flag_zero = false;
         let mut flag_space = false;
         while j < fmt.len() {
+            awk_step(&mut steps, work, max_bytes)?;
             match fmt[j] {
                 b'+' => flag_plus = true,
                 b'-' => flag_minus = true,
@@ -1027,6 +1047,7 @@ pub fn format_awk_printf(
             width = abs_w as usize;
         } else {
             while j < fmt.len() && fmt[j].is_ascii_digit() {
+                awk_step(&mut steps, work, max_bytes)?;
                 width = width
                     .checked_mul(10)
                     .and_then(|v| v.checked_add((fmt[j] - b'0') as usize))
@@ -1055,6 +1076,7 @@ pub fn format_awk_printf(
                 let p_start = j;
                 let mut p = 0usize;
                 while j < fmt.len() && fmt[j].is_ascii_digit() {
+                    awk_step(&mut steps, work, max_bytes)?;
                     p = p
                         .checked_mul(10)
                         .and_then(|v| v.checked_add((fmt[j] - b'0') as usize))
@@ -1072,22 +1094,24 @@ pub fn format_awk_printf(
 
         // Length modifiers: hh, ll, l, z, j, h
         while j < fmt.len() && matches!(fmt[j], b'h' | b'l' | b'z' | b'j') {
+            awk_step(&mut steps, work, max_bytes)?;
             j += 1;
         }
 
         if j >= fmt.len() {
-            push_bytes(&mut out, &fmt[dir_start..])?;
+            push_bytes(&mut out, &fmt[dir_start..], &mut steps, work)?;
             break;
         }
 
         let spec = fmt[j];
-        let dir_end = j + 1;
+        let (_, spec_len) = next_utf8_recovery(&fmt[j..]);
+        let dir_end = j + spec_len;
 
         if !matches!(
             spec,
             b's' | b'd' | b'i' | b'o' | b'x' | b'X' | b'f' | b'e' | b'E' | b'g' | b'G' | b'c'
         ) {
-            push_bytes(&mut out, &fmt[dir_start..dir_end])?;
+            push_bytes(&mut out, &fmt[dir_start..dir_end], &mut steps, work)?;
             i = dir_end;
             continue;
         }
