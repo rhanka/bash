@@ -36,6 +36,7 @@
 
 ## Feedback Loop
 - **BR15-EX1** — Allow `host/core/driver.js` to run pilot admission before fiber creation and carry the per-exec authorization to custom dispatch. Roll back with the public pilot factory.
+- **BR15-EX2** — Allow `kernel/src/fiber/sites.rs`, `kernel/src/glue/analysis.rs`, and `host/core/abi/binding.js` to return exact analysis work and distinguish exhaustion in pilot admission. Roll back the private work field and its admission consumer together.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 15 — Publish the sealed pilot and require whole-script admission**

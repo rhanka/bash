@@ -43,10 +43,10 @@ function isAbortSignal(value) {
   }
 }
 
-function analyzeSites(inst, limits, script, work) {
+function analyzeSites(inst, limits, script, work, meter) {
   if (!inst.util?.analyzeSites) return analysisRefusal("opaque");
   return inst.call(() => inst.util.analyzeSites(utf8(script), work,
-    Math.min(0xffffffff, limits.maxLiveBytes), Math.min(16_384, limits.maxHeredocSize)));
+    Math.min(0xffffffff, limits.maxLiveBytes), Math.min(16_384, limits.maxHeredocSize), meter));
 }
 
 function deadlineFor(B, timeoutMs, start) {
@@ -720,8 +720,9 @@ export function createFacade(loader, { browser = false } = {}) {
         if (bytes > Math.min(16_384, B.limits.maxInputBytes)) return "shape";
         const copy = Math.ceil(bytes / 32);
         if (!charge(copy)) return;
-        const report = analyzeSites(B.holder.instance, B.limits, script, Math.min(100_000, work - copy));
-        return admitAgentScript(report, charge);
+        const meter = { work: 0 };
+        const report = analyzeSites(B.holder.instance, B.limits, script, Math.min(100_000, work - copy), meter);
+        if (report !== undefined && charge(meter.work)) return admitAgentScript(report, charge);
       };
       B.authorizeAgentRead = authorizeAgentRead;
     }

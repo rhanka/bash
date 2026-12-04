@@ -174,7 +174,9 @@ test("agent source and stdin scans spend the fiber's aggregate work budget", asy
   assert.match(limited.stderr, /aggregate work limit exceeded \(3\)/);
   assert.equal(ordinary(4).exitCode, 0);
 
-  for (const [stdin, required] of [["", 5], ["x".repeat(257), 7]]) {
+  // Both boundaries include 4 execution units, 1 source scan, 1 preflight copy,
+  // 36 analysis units and 1 admission unit. The 257-byte stdin adds 2 scan units.
+  for (const [stdin, required] of [["", 43], ["x".repeat(257), 45]]) {
     const run = async (maxWorkUnits) => (await agentShell({ executionLimits: { maxWorkUnits } }))
       .exec("pwd", { stdin });
     const capped = await run(required - 1);
