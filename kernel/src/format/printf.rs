@@ -86,23 +86,6 @@ impl LeadingInt {
     }
 }
 
-fn parse_leading_int_f64(raw: &[u8]) -> f64 {
-    let mut scan = LeadingInt::default();
-    loop {
-        if let Some(value) = scan.step(raw) {
-            return value;
-        }
-    }
-}
-
-fn parse_leading_i64(raw: &[u8]) -> i64 {
-    let v = parse_leading_int_f64(raw);
-    if !v.is_finite() {
-        return 0;
-    }
-    f64_trunc(v) as i64
-}
-
 fn to_uint32_f64(val: f64) -> f64 {
     if !val.is_finite() {
         return 0.0;
@@ -607,6 +590,22 @@ pub(crate) fn resume_printf(
                 continue;
             }
 
+            let timestamp = if scan.time.is_some() {
+                let raw = arg(arg_pos);
+                let timestamp = if raw.is_empty() || raw == b"-1" {
+                    opts.now_sec
+                } else if raw == b"-2" {
+                    opts.start_sec
+                } else {
+                    let Some(value) = scan.operand.step(raw) else { continue };
+                    if value.is_finite() { f64_trunc(value) as i64 } else { 0 }
+                };
+                arg_pos += 1;
+                args_consumed += 1;
+                Some(timestamp)
+            } else {
+                None
+            };
             let Directive { end: j, flags, width, precision, time: inner_time, .. } = directive.take().unwrap();
             let flag_plus = flags & PLUS != 0;
             let flag_minus = flags & MINUS != 0;
@@ -614,18 +613,7 @@ pub(crate) fn resume_printf(
             let flag_space = flags & SPACE != 0;
             let flag_hash = flags & HASH != 0;
 
-            if let Some(inner) = inner_time {
-                let arg = arg(arg_pos);
-                arg_pos += 1;
-                args_consumed += 1;
-                let ts = if arg.is_empty() || arg == b"-1" {
-                    opts.now_sec
-                } else if arg == b"-2" {
-                    opts.start_sec
-                } else {
-                    charge_bytes(work, arg.len(), rem)?;
-                    parse_leading_i64(arg)
-                };
+            if let (Some(inner), Some(ts)) = (inner_time, timestamp) {
                 charge_bytes(work, opts.tz.map_or(0, <[u8]>::len), rem)?;
                 time = Some(PrintfTime {
                     inner, width, precision, left_align: flag_minus,
