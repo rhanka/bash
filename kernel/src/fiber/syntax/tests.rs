@@ -1329,3 +1329,15 @@ fn analysis_visits_every_control_arm() {
     assert_eq!(starts.len(), 9);
     assert!(!report.pilot);
 }
+
+#[test]
+fn analysis_visits_operand_substitutions() {
+    use crate::fiber::sites::Report;
+    let ast = parse_ok(r#"A=($(pwd)); printf '%s' "$(mcp_read 'x')" '$(ignored)' "${A:-$(ls)}" > >(cat)"#);
+    let report = Report::walk(&ast, &mut |_| Ok(())).unwrap();
+    let names: std::vec::Vec<_> = report.sites.iter().map(|site| site.name.as_deref()).collect();
+    let expected = ["pwd", "printf", "mcp_read", "ls", "cat"].map(|name| Some(name.as_bytes()));
+    assert_eq!(names, expected);
+    assert!(report.sites[1].dynamic && !report.sites[1].indeterminate && !report.pilot);
+    assert!(!report.opaque);
+}

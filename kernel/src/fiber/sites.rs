@@ -1,5 +1,5 @@
 //! Static command-site analysis over the runtime parser's arenas.
-use super::syntax::{identifier, Ast, CmdId, Command, Error, SimpleCmd, Span, WordId, WordPart};
+use super::syntax::{identifier, Ast, CmdId, Command, Error, BraceItem, ParamOp, RedirTarget, SimpleCmd, Span, WordId, WordPart};
 use crate::mem::{KBytes, KVec};
 
 const FIELD_CAP: usize = 1024;
@@ -112,6 +112,8 @@ pub(super) struct Report {
 enum Edge {
     List(Span),
     Command(CmdId, Span),
+    Parts(Span, Span),
+    Param(u32, Span),
 }
 
 struct Walker<'a, 'w> {
@@ -139,6 +141,8 @@ impl Report {
             match edge {
                 Edge::List(list) => walker.list(list)?,
                 Edge::Command(id, source) => walker.command(id, source)?,
+                Edge::Parts(parts, source) => walker.parts(parts, source)?,
+                Edge::Param(index, source) => walker.param(index, source)?,
             }
         }
         for mut index in 1..walker.report.sites.len() {
@@ -189,11 +193,12 @@ impl Walker<'_, '_> {
         let ast = self.ast;
         let cmd = ast.commands[id.0 as usize];
         if let Command::Simple(simple) = cmd {
-            return self.simple(simple);
+            return self.simple(simple, source);
         }
         self.report.pilot = false;
         match cmd {
-            Command::If { clauses, else_body, .. } => {
+            Command::If { clauses, else_body, redirs } => {
+                self.redirs(redirs, source)?;
                 for index in clauses.range() {
                     let clause = ast.if_clauses[index];
                     self.push(Edge::List(clause.cond))?;
@@ -203,27 +208,119 @@ impl Walker<'_, '_> {
                     self.push(Edge::List(body))?;
                 }
             }
-            Command::While { cond, body, .. } | Command::Until { cond, body, .. } => {
+            Command::While { cond, body, redirs } | Command::Until { cond, body, redirs } => {
+                self.redirs(redirs, source)?;
                 self.push(Edge::List(cond))?;
                 self.push(Edge::List(body))?;
             }
-            Command::For { body, .. } | Command::CStyleFor { body, .. }
-            | Command::Group { body, .. } | Command::Subshell { body, .. } => {
+            Command::For { words, body, redirs, .. } => {
+                self.words(words.unwrap_or_default(), source)?;
+                self.redirs(redirs, source)?;
                 self.push(Edge::List(body))?;
             }
-            Command::Case { items, .. } => {
+            Command::CStyleFor { body, redirs, .. }
+            | Command::Group { body, redirs } | Command::Subshell { body, redirs } => {
+                self.redirs(redirs, source)?;
+                self.push(Edge::List(body))?;
+            }
+            Command::Case { word, items, redirs } => {
+                self.word(word, source)?;
+                self.redirs(redirs, source)?;
                 for index in items.range() {
-                    self.push(Edge::List(ast.case_items[index].body))?;
+                    let item = ast.case_items[index];
+                    self.words(item.patterns, source)?;
+                    self.push(Edge::List(item.body))?;
                 }
             }
-            Command::FunctionDef { body, .. } => self.push(Edge::Command(body, source))?,
-            Command::Arithmetic { .. } | Command::Conditional { .. } => {}
+            Command::FunctionDef { body, redirs, .. } => {
+                self.redirs(redirs, source)?;
+                self.push(Edge::Command(body, source))?;
+            }
+            Command::Arithmetic { redirs, .. } | Command::Conditional { redirs, .. } => {
+                self.redirs(redirs, source)?;
+            }
             Command::Simple(_) => unreachable!(),
         }
         Ok(())
     }
 
-    fn simple(&mut self, simple: SimpleCmd) -> Result<(), Error> {
+    fn word(&mut self, word: WordId, source: Span) -> Result<(), Error> {
+        self.push(Edge::Parts(self.ast.words[word.0 as usize].parts, source))
+    }
+
+    fn words(&mut self, span: Span, source: Span) -> Result<(), Error> {
+        for index in span.range() {
+            self.word(self.ast.word_lists[index], source)?;
+        }
+        Ok(())
+    }
+
+    fn redirs(&mut self, span: Span, source: Span) -> Result<(), Error> {
+        for index in span.range() {
+            let word = match self.ast.redirs[index].target {
+                RedirTarget::Word(word) | RedirTarget::HereDoc { content: word, .. } => word,
+            };
+            self.word(word, source)?;
+        }
+        Ok(())
+    }
+
+    fn parts(&mut self, parts: Span, source: Span) -> Result<(), Error> {
+        for index in parts.range() {
+            self.charge(1)?;
+            match self.ast.parts[index] {
+                WordPart::DoubleQuoted(inner) => self.push(Edge::Parts(inner, source))?,
+                WordPart::CommandSubst { body, .. } | WordPart::ProcessSubst { body, .. } => {
+                    self.push(Edge::List(body))?;
+                }
+                WordPart::BraceExpand(arms) => {
+                    for index in arms.range() {
+                        self.charge(1)?;
+                        if let BraceItem::Word(word) = self.ast.brace_items[index] {
+                            self.word(word, source)?;
+                        }
+                    }
+                }
+                WordPart::ParamExpand(index) => self.push(Edge::Param(index, source))?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn param(&mut self, index: u32, source: Span) -> Result<(), Error> {
+        let param = self.ast.param_expands[index as usize];
+        let word = match param.op {
+            Some(ParamOp::DefaultValue { word, .. } | ParamOp::AssignDefault { word, .. }
+                | ParamOp::UseAlternative { word, .. }) => Some(word),
+            Some(ParamOp::ErrorIfUnset { word, .. } | ParamOp::CaseModification { pattern: word, .. }) => word,
+            Some(ParamOp::PatternRemoval { pattern, .. }) => Some(pattern),
+            Some(ParamOp::PatternReplacement { pattern, replacement, .. }) => {
+                self.word(pattern, source)?;
+                replacement
+            }
+            Some(ParamOp::Indirection { inner_op: Some(index) }) => {
+                self.push(Edge::Param(index, source))?;
+                None
+            }
+            _ => None,
+        };
+        if let Some(word) = word {
+            self.word(word, source)?;
+        }
+        Ok(())
+    }
+
+    fn simple(&mut self, simple: SimpleCmd, source: Span) -> Result<(), Error> {
+        self.redirs(simple.redirs, source)?;
+        for index in simple.assigns.range() {
+            self.charge(1)?;
+            let assign = self.ast.assigns[index];
+            if let Some(word) = assign.value {
+                self.word(word, source)?;
+            }
+            self.words(assign.array.unwrap_or_default(), source)?;
+        }
         self.report.pilot &= simple.assigns.is_empty() && simple.redirs.is_empty();
         let Some(word) = simple.name else {
             self.report.pilot = false;
@@ -237,6 +334,7 @@ impl Walker<'_, '_> {
         if self.report.sites.len() == SITE_CAP || simple.args.len() >= ARGV_CAP {
             return Err(Error::Work);
         }
+        self.word(word, span)?;
         let name = fold(self.ast, word, self.work)?;
         let mut site = Site {
             span,
@@ -250,7 +348,9 @@ impl Walker<'_, '_> {
         let mut allow_scalar = false;
         for (arg, index) in simple.args.range().enumerate() {
             self.charge(1)?;
-            let value = fold(self.ast, self.ast.word_lists[index], self.work)?;
+            let word = self.ast.word_lists[index];
+            self.word(word, source)?;
+            let value = fold(self.ast, word, self.work)?;
             self.report.opaque |= value.opaque;
             self.report.pilot &= value.pilot && (value.value.is_some() || allow_scalar);
             site.dynamic |= value.value.is_none() && !value.opaque;
