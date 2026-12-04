@@ -120,6 +120,7 @@ enum Edge {
 
 struct Walker<'a, 'w> {
     pending: KVec<Edge>,
+    functions: KVec<Span>,
     ast: &'a Ast,
     work: &'w mut dyn FnMut(u64) -> Result<(), ()>,
     report: Report,
@@ -129,6 +130,7 @@ impl Report {
     pub(super) fn walk(ast: &Ast, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Self, Error> {
         let mut walker = Walker {
             pending: KVec::new_in(ast.bytes.budget()),
+            functions: KVec::new_in(ast.bytes.budget()),
             ast,
             work,
             report: Report {
@@ -149,6 +151,7 @@ impl Report {
                 Edge::Cond(id, source) => walker.cond(id, source)?,
             }
         }
+        walker.classify_dispatch()?;
         for mut index in 1..walker.report.sites.len() {
             while index > 0 {
                 walker.charge(1)?;
@@ -179,6 +182,10 @@ impl Walker<'_, '_> {
         for index in list.range() {
             self.charge(1)?;
             let stmt = ast.stmts[ast.stmt_lists[index].0 as usize];
+            if stmt.origin_unknown || stmt.deferred_error.is_some() {
+                self.opaque_site(stmt.root_source.unwrap_or_default())?;
+                continue;
+            }
             self.report.pilot &= stmt.ops.is_empty() && !stmt.background && stmt.deferred_error.is_none();
             for index in stmt.pipelines.range() {
                 self.charge(1)?;
@@ -242,7 +249,8 @@ impl Walker<'_, '_> {
                     self.push(Edge::List(item.body))?;
                 }
             }
-            Command::FunctionDef { body, redirs, .. } => {
+            Command::FunctionDef { name, body, redirs } => {
+                self.functions.try_push(name)?;
                 self.redirs(redirs, source)?;
                 self.push(Edge::Command(body, source))?;
             }
@@ -306,7 +314,16 @@ impl Walker<'_, '_> {
 
     fn param(&mut self, index: u32, source: Span) -> Result<(), Error> {
         let param = self.ast.param_expands[index as usize];
+        self.charge((param.parameter.len() as u64).div_ceil(32))?;
+        if self.ast.bytes(param.parameter).contains(&b'[') {
+            self.opaque_site(source)?;
+        }
         let word = match param.op {
+            Some(ParamOp::BadSubstitution { .. } | ParamOp::LengthSliceError
+                | ParamOp::Transform { operator: b'P' }) => {
+                self.opaque_site(source)?;
+                None
+            }
             Some(ParamOp::DefaultValue { word, .. } | ParamOp::AssignDefault { word, .. }
                 | ParamOp::UseAlternative { word, .. }) => Some(word),
             Some(ParamOp::ErrorIfUnset { word, .. } | ParamOp::CaseModification { pattern: word, .. }) => word,
@@ -379,8 +396,60 @@ impl Walker<'_, '_> {
                 }
             }
             ArithExpr::CommandSubst { body, .. } => self.push(Edge::List(body))?,
+            ArithExpr::BracedExp(_) | ArithExpr::DynamicBase { .. }
+            | ArithExpr::DynamicNumber { .. } | ArithExpr::SyntaxError { .. } => self.opaque_site(source)?,
             _ => {}
         }
+        Ok(())
+    }
+
+    fn opaque_site(&mut self, span: Span) -> Result<(), Error> {
+        self.report.opaque = true;
+        self.report.pilot = false;
+        for index in 0..self.report.sites.len() {
+            self.charge(1)?;
+            let site = &self.report.sites[index];
+            if site.span == span && site.name.is_none() && site.args.is_empty() {
+                return Ok(());
+            }
+        }
+        if self.report.sites.len() == SITE_CAP {
+            return Err(Error::Work);
+        }
+        self.report.sites.try_push(Site {
+            span,
+            name: None,
+            args: KVec::new_in(self.ast.bytes.budget()),
+            dynamic: true,
+            indeterminate: true,
+        })?;
+        Ok(())
+    }
+
+    fn classify_dispatch(&mut self) -> Result<(), Error> {
+        for site in self.report.sites.iter_mut() {
+            (self.work)(1).map_err(|()| Error::Work)?;
+            let Some(name) = site.name.as_deref() else { continue };
+            (self.work)((name.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
+            let mut hidden = name.contains(&b'/') || matches!(name,
+                b"eval" | b"source" | b"." | b"exec" | b"command" | b"builtin" | b"env"
+                | b"xargs" | b"find" | b"sudo" | b"su" | b"trap" | b"alias" | b"enable"
+                | b"sh" | b"bash" | b"dash" | b"ash" | b"zsh" | b"ksh" | b"fish"
+                | b"busybox" | b"node" | b"deno" | b"bun" | b"python" | b"python2" | b"python3"
+                | b"perl" | b"ruby" | b"lua" | b"php" | b"awk" | b"make");
+            for &function in self.functions.iter() {
+                if hidden {
+                    break;
+                }
+                let candidate = self.ast.bytes(function);
+                let units = 1 + if name.len() == candidate.len() { name.len() as u64 / 32 } else { 0 };
+                (self.work)(units).map_err(|()| Error::Work)?;
+                hidden = candidate == name;
+            }
+            site.indeterminate |= hidden;
+            self.report.opaque |= hidden;
+        }
+        self.report.pilot &= !self.report.opaque;
         Ok(())
     }
 
@@ -389,6 +458,9 @@ impl Walker<'_, '_> {
         for index in simple.assigns.range() {
             self.charge(1)?;
             let assign = self.ast.assigns[index];
+            if assign.subscript.is_some() {
+                self.opaque_site(source)?;
+            }
             if let Some(word) = assign.value {
                 self.word(word, source)?;
             }
@@ -400,9 +472,7 @@ impl Walker<'_, '_> {
             return Ok(());
         };
         let Some(span) = simple.name_source else {
-            self.report.opaque = true;
-            self.report.pilot = false;
-            return Ok(());
+            return self.opaque_site(source);
         };
         if self.report.sites.len() == SITE_CAP || simple.args.len() >= ARGV_CAP {
             return Err(Error::Work);
