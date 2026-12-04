@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { Bash as BrowserBash } from "../host/browser.js";
 import { Bash } from "../host/index.js";
 import { INTERNAL } from "../host/core/instance.js";
 import { linkEngine } from "../host/core/abi/binding.js";
@@ -62,4 +64,51 @@ test("the binding releases the slot on malformed lifts", () => {
       WebAssembly.RuntimeError);
     assert.deepEqual(events, ["release", "trap"]);
   }
+});
+const refusal = (reason) => ({ complete: false, reason, pilotSyntax: false, sites: [] });
+const site = (startByte, endByte, name, args, dynamic = false, indeterminate = false) =>
+  ({ startByte, endByte, name, args, dynamic, indeterminate });
+
+test("Node and browser analyze exact UTF-8 source without executing it", async () => {
+  await BrowserBash.precompile(readFileSync(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url)));
+  for (const Shell of [Bash, BrowserBash]) {
+    const bash = new Shell();
+    assert.deepEqual(await bash.analyze("# é\n  printf '%s' \"a b\" '' | grep -n a"), {
+      complete: true, reason: null, pilotSyntax: true,
+      sites: [site(7, 13, "printf", ["%s", "a b", ""]), site(30, 34, "grep", ["-n", "a"])],
+    });
+    assert.deepEqual(await bash.analyze("pwd '"), refusal("syntax"));
+    assert.deepEqual(await bash.analyze("é".repeat(8193)), refusal("limit"));
+    assert.deepEqual(await bash.analyze(""), { complete: true, reason: null, pilotSyntax: true, sites: [] });
+  }
+});
+
+test("analysis reports both branches and substitutions without dispatch", async () => {
+  let calls = 0;
+  const command = { name: "mcp_read", execute() { calls++; return { stdout: "", stderr: "", exitCode: 0 }; } };
+  const { bash, seen } = inspectShell({ customCommands: [command] });
+  const before = seen.calls.length;
+  assert.deepEqual(await bash.analyze('if pwd; then cat \'a b\'; else "$C" x; fi'), {
+    complete: true, reason: null, pilotSyntax: false,
+    sites: [site(3, 6, "pwd", []), site(13, 16, "cat", ["a b"]), site(29, 33, null, ["x"], true, true)],
+  });
+  assert.deepEqual(await bash.analyze('printf \'%s\' "$(mcp_read \'x\')"'), {
+    complete: true, reason: null, pilotSyntax: false,
+    sites: [site(0, 6, "printf", ["%s", null], true), site(15, 23, "mcp_read", ["x"])],
+  });
+  assert.equal(calls, 0);
+  assert.deepEqual(seen.calls.slice(before), ["__analysis_reserve", "__analyze_sites", "__analysis_release",
+    "__analysis_reserve", "__analyze_sites", "__analysis_release"]);
+});
+
+test("an unavailable analysis slot leaves the shell usable", async () => {
+  const { bash, seen } = inspectShell();
+  assert.notEqual(seen.exports.__analysis_reserve(0), 0);
+  try {
+    assert.deepEqual(await bash.analyze("pwd"), refusal("limit"));
+  } finally {
+    seen.exports.__analysis_release();
+  }
+  assert.deepEqual((await bash.analyze("pwd")).sites, [site(0, 3, "pwd", [])]);
+  assert.equal((await bash.exec("echo ok")).stdout, "ok\n");
 });

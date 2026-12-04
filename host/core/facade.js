@@ -1,6 +1,7 @@
 import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
-import { decodeUtf8, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
+import { decodeUtf8, unsafeBytesFromLatin1, utf8, utf8Length } from "./bytes.js";
+import { analysisRefusal } from "./analysis.js";
 import { anySignal, envToObject, execLoop, markKernelVolume, nullObject, runAsync, runSync } from "./driver.js";
 import { AsyncCapabilityError, NotSupportedError } from "./errors.js";
 import { addFiles, createInMemoryFs, fsError, fsState } from "./fs.js";
@@ -512,6 +513,21 @@ export function createFacade(loader, { browser = false } = {}) {
         bypass: options.bypass,
         parent: options.parent,
       };
+    }
+
+    async analyze(script) {
+      if (typeof script !== "string") throw fail("the command line must be a string");
+      const B = STATE.get(this);
+      const limits = B.limits;
+      const sourceLimit = Math.min(16_384, limits.maxSourceBytes, limits.maxInputBytes);
+      if (script.length > sourceLimit || utf8Length(script) > sourceLimit) {
+        return analysisRefusal("limit");
+      }
+      const inst = await B.holder.ensure();
+      inst.check();
+      if (!inst.util?.analyzeSites) return analysisRefusal("opaque");
+      return inst.call(() => inst.util.analyzeSites(utf8(script), Math.min(100_000, limits.maxWorkUnits),
+        Math.min(0xffffffff, limits.maxLiveBytes), Math.min(16_384, limits.maxHeredocSize)));
     }
 
     #runLogged(B, command, o, sync) {
