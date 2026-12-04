@@ -9,15 +9,59 @@ const CORE = new URL("../../dist/js/kernel/kernel.core.wasm", import.meta.url);
 let compiled = null;
 let fsMod = null;
 let urlMod = null;
+let adapters = null;
+let loadCjs = null;
+
+function getBuiltin(name) {
+  const proc = globalThis.process;
+  const fn = proc?.getBuiltinModule;
+  if (typeof fn !== "function") throw new Error("the Node loader needs process.getBuiltinModule");
+  return fn.call(proc, name);
+}
 
 /** Synchronously resolves the Node built-ins for the first construction. */
 function nodeBuiltins() {
-  const proc = globalThis.process;
-  const getBuiltin = proc?.getBuiltinModule;
-  if (typeof getBuiltin !== "function") throw new Error("the Node loader needs process.getBuiltinModule");
-  fsMod ??= getBuiltin.call(proc, "node:fs");
-  urlMod ??= getBuiltin.call(proc, "node:url");
+  fsMod ??= getBuiltin("node:fs");
+  urlMod ??= getBuiltin("node:url");
   return { fs: fsMod, url: urlMod };
+}
+
+/** Loads the bundled Node FS adapters synchronously on first use (keeps them off cold import). */
+export function lazyAdapter(name) {
+  let real = null;
+  const resolve = () => {
+    if (!real) {
+      if (!adapters) {
+        loadCjs ??= getBuiltin("node:module").createRequire(import.meta.url);
+        adapters = loadCjs("./adapters.js");
+      }
+      real = adapters[name];
+    }
+    return real;
+  };
+  const stub = (function () {}).bind();
+  const proxy = new Proxy(stub, {
+    construct(_, args, newTarget) {
+      const C = resolve();
+      return Reflect.construct(C, args, newTarget === proxy ? C : newTarget);
+    },
+    get(_, prop, receiver) {
+      if (prop === Symbol.hasInstance) return (inst) => real !== null && inst instanceof real;
+      if (prop === "name" && !real) return name;
+      const C = resolve();
+      return Reflect.get(C, prop, receiver === proxy ? C : receiver);
+    },
+    getOwnPropertyDescriptor(_, prop) {
+      return Reflect.getOwnPropertyDescriptor(resolve(), prop);
+    },
+    ownKeys() {
+      return Reflect.ownKeys(resolve());
+    },
+    has(_, prop) {
+      return Reflect.has(resolve(), prop);
+    },
+  });
+  return proxy;
 }
 
 /** Compiles the kernel core module (cached for the process). */

@@ -43,6 +43,7 @@ test("cold new Bash() and first echo do not load lazy extension or node-fs-only 
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout), ["node:fs", "node:url"]);
   assert.doesNotMatch(r.stderr, /dist\/js\/core\/ext\.js/);
+  assert.doesNotMatch(r.stderr, /dist\/js\/node\/adapters\.js/);
 });
 
 test("require of the package root", () => {
