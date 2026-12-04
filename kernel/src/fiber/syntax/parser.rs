@@ -200,8 +200,12 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     }
 
     pub(super) fn lexeme(&self) -> &'a [u8] {
+        self.lexeme_at(0)
+    }
+
+    pub(super) fn lexeme_at(&self, offset: usize) -> &'a [u8] {
         self.lex
-            .get(self.at)
+            .get(self.at + offset)
             .map_or(b"", |t| t.text.get(&self.lex.bytes))
     }
 
@@ -737,12 +741,9 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     fn parse_coproc(&mut self) -> Result<CmdId, Error> {
         let start = self.src_start();
         self.advance(); // consume `coproc`
-        // An optional coprocess name precedes a compound command.
-        if self.kind() == TokenKind::Name && !self.is_quoted() && matches!(self.peek_kind(1),
-            TokenKind::LBrace | TokenKind::LParen | TokenKind::If | TokenKind::For
-            | TokenKind::While | TokenKind::Until | TokenKind::Case
-            | TokenKind::DParenStart | TokenKind::DBrackStart)
-        {
+        // An optional coprocess name precedes a compound command. `select` stays a Name token, so the
+        // lookahead compares its lexeme the same way parse_command does.
+        if self.kind() == TokenKind::Name && !self.is_quoted() && self.starts_coproc_body() {
             self.advance();
         }
         self.enter_compound()?;
@@ -750,6 +751,16 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         self.ctx.leave_depth();
         let source = self.root_span(start, self.prev_src_end());
         Ok(self.ctx.ast.push_cmd(Command::AnalysisCoprocess { body: body?, source })?)
+    }
+
+    fn starts_coproc_body(&self) -> bool {
+        match self.peek_kind(1) {
+            TokenKind::LBrace | TokenKind::LParen | TokenKind::If | TokenKind::For
+            | TokenKind::While | TokenKind::Until | TokenKind::Case
+            | TokenKind::DParenStart | TokenKind::DBrackStart => true,
+            TokenKind::Name => self.lexeme_at(1) == b"select",
+            _ => false,
+        }
     }
 
     fn parse_if(&mut self) -> Result<CmdId, Error> {
