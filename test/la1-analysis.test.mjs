@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Bash } from "../host/index.js";
 import { INTERNAL } from "../host/core/instance.js";
+import { linkEngine } from "../host/core/abi/binding.js";
 
 function inspectShell(options = {}) {
   let seen;
@@ -32,4 +33,33 @@ test("the private analysis slot is bounded, exclusive and reusable", async () =>
   }
   assert.equal(core.__snapshot_probe(), clean);
   assert.equal((await bash.exec("echo ok")).stdout, "ok\n");
+});
+
+test("the binding releases the slot on malformed lifts", () => {
+  const good = new Uint8Array([0, 1, 1, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 2, 0, 0xc3, 0xa9]);
+  const variants = [
+    good.slice(0, -1), new Uint8Array([...good, 0]),
+    ...[[0, 4], [1, 2], [2, 129], [4, 1], [8, 3], [12, 4], [13, 64], [17, 0xff]].map(([i, v]) => {
+      const bad = good.slice();
+      bad[i] = v;
+      return bad;
+    }),
+  ];
+  for (const wire of variants) {
+    const memory = new WebAssembly.Memory({ initial: 2 });
+    const events = [];
+    const { _util } = linkEngine(() => ({
+      memory,
+      __analysis_reserve: () => 16,
+      __analyze_sites(_ptr, _len, output) {
+        memory.grow(1);
+        new Uint8Array(memory.buffer, output, wire.length).set(wire);
+        return wire.length;
+      },
+      __analysis_release() { events.push("release"); },
+    }), { onTrap: () => events.push("trap") }, []);
+    assert.throws(() => _util.analyzeSites(Uint8Array.of(0xc3, 0xa9), 1000, 1000, 1000),
+      WebAssembly.RuntimeError);
+    assert.deepEqual(events, ["release", "trap"]);
+  }
 });

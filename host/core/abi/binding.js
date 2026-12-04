@@ -1,4 +1,5 @@
 // One synchronous engine store with canonical resource intrinsics and post-return handling.
+import { ANALYSIS_REPORT_BYTES, analysisRefusal, liftAnalysis } from "../analysis.js";
 import { KernelPoisonedError } from "../errors.js";
 import { Codec, LOWER_BUDGET, MAX_ONESHOT_BYTES, trap, unsigned32 } from "./codec.js";
 import { camelCase, functions, namespace, resourceKinds } from "./layout.js";
@@ -261,6 +262,40 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
     }
   }
 
+  const supportsAnalysis = typeof core.__analysis_reserve === "function" &&
+    typeof core.__analyze_sites === "function" && typeof core.__analysis_release === "function";
+
+  function analyzeSites(source, workLimit, liveLimit, heredocLimit) {
+    checkEntry();
+    busy = true;
+    inGuest = true;
+    try {
+      if (calls) calls.push("__analysis_reserve");
+      const ptr = core.__analysis_reserve(source.length) >>> 0;
+      if (ptr === 0) return analysisRefusal("limit");
+      try {
+        new Uint8Array(core.memory.buffer, ptr, source.length).set(source);
+        const output = ptr + source.length;
+        if (calls) calls.push("__analyze_sites");
+        const size = core.__analyze_sites(ptr, source.length, output, ANALYSIS_REPORT_BYTES,
+          workLimit, liveLimit, heredocLimit);
+        if (size === -1) return analysisRefusal("limit");
+        if (!Number.isInteger(size) || size < 4 || size > ANALYSIS_REPORT_BYTES) {
+          throw trap("invalid command analysis length");
+        }
+        return liftAnalysis(new Uint8Array(core.memory.buffer, output, size), source);
+      } finally {
+        if (calls) calls.push("__analysis_release");
+        core.__analysis_release();
+      }
+    } catch (error) {
+      throw fail(error);
+    } finally {
+      inGuest = false;
+      busy = false;
+    }
+  }
+
   // Passive observation for the offline snapshot capture tool (and ABI fixtures). Production
   // passes no `inspect`, so this changes nothing observable there.
   if (inspect) {
@@ -285,6 +320,7 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
       },
       async whenIdle() {},
       ...(restoreExport ? { restoreDefault } : null),
+      ...(supportsAnalysis ? { analyzeSites } : null),
     },
   };
 }
