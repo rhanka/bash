@@ -224,7 +224,7 @@ function volWrite(vfs, inst, path, contents) {
   }));
 }
 
-function seedVolumeLayout(vfs, inst, { defaultLayout, cwd, processInfo, commandNames }) {
+export function seedVolumeLayout(vfs, inst, { defaultLayout, cwd, processInfo, commandNames }) {
   const mkdir = (path) => {
     const r = inst.call(() => vfs.op({ tag: "mkdir", val: { path: utf8(path), recursive: true, mode: 0o755 } }));
     if (r.tag === "err") throw fsError(r.val.code, "mkdir", path);

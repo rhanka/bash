@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Bash, defineCommand, InMemoryFs } from "../host/index.js";
 import { forAgent } from "../host/agent.js";
+import { agentApi } from "../host/core/agent-api.js";
 import { Instance } from "../host/core/instance.js";
 
 test("the public pilot mounts only RAM and retains guarded scratch across execs", async (t) => {
@@ -182,7 +183,7 @@ test("agent snapshot preflights paths and copies caller bytes within constructio
 test("private agent workspace guards aliased mutations and retains isolated scratch", async () => {
   const { createFacade } = await import("../host/core/facade.js");
   const { nodeKernelModule } = await import("../host/node/load.js");
-  const { createAgentWorkspace } = createFacade({ syncModule: () => null, asyncModule: async () => nodeKernelModule() });
+  const { createAgentWorkspace } = agentWorkspace(createFacade, { syncModule: () => null, asyncModule: async () => nodeKernelModule() });
   const bytes = Buffer.from("seed");
   const { fs, ready } = createAgentWorkspace({ "/input/sub/file": bytes });
   assert.throws(() => fs.getAllPaths(), /agent workspace is not ready/);
@@ -217,7 +218,7 @@ test("private agent workspace guards aliased mutations and retains isolated scra
 test("the workspace checks the public write byte cap before changing a file", async () => {
   const { createFacade } = await import("../host/core/facade.js");
   const { nodeLoader } = await import("../host/node/load.js");
-  const { createAgentWorkspace } = createFacade(nodeLoader);
+  const { createAgentWorkspace } = agentWorkspace(createFacade, nodeLoader);
   const cap = 2 * 1024 * 1024;
   const { fs } = createAgentWorkspace({}, "contain", { maxFileSystemBytes: cap });
   await fs.writeFile("/scratch/note", "before");
@@ -231,7 +232,7 @@ for (const limit of ["maxTraversalEntries", "maxTraversalWork"]) {
   test(`the mounted workspace stops execution when ${limit} is exceeded`, async () => {
     const { createFacade } = await import("../host/core/facade.js");
     const { nodeLoader } = await import("../host/node/load.js");
-    const { createAgentWorkspace } = createFacade(nodeLoader);
+    const { createAgentWorkspace } = agentWorkspace(createFacade, nodeLoader);
     const { fs } = createAgentWorkspace({}, "normal", { [limit]: 1 });
     await fs.writeFile("/scratch/a", "");
     await fs.writeFile("/scratch/b", "");
@@ -239,4 +240,9 @@ for (const limit of ["maxTraversalEntries", "maxTraversalWork"]) {
     const { stdout, stderr, exitCode } = await bash.exec("ls /scratch; printf after", { rawScript: true });
     assert.deepEqual([stdout, stderr, exitCode], ["", `bash: ${limit} exceeded\n`, 126]);
   });
+}
+
+function agentWorkspace(createFacade, loader) {
+  const { Bash: Shell, InMemoryFs: Volume } = createFacade(loader);
+  return agentApi(Shell, Volume);
 }
