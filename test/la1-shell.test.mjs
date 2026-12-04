@@ -25,3 +25,38 @@ for (const [{ script }, { stdout, stderr, exitCode }] of quotes.steps.map((step,
     await expectExec(new Bash({ cwd: quotes.cwd }), script, [stdout, stderr, exitCode]);
   });
 }
+
+const cat = oracle("cases", "cat", "case");
+const catResults = oracle("snapshots", "cat", "snap").steps;
+for (const [i, { script }] of cat.steps.entries()) {
+  test(`cat oracle: ${script}`, async () => {
+    const { stdout, stderr, exitCode } = catResults[i];
+    await expectExec(new Bash({ cwd: cat.cwd, files: cat.files }), script, [stdout, stderr, exitCode]);
+  });
+}
+
+test("cat continues after errors and reads fd 0", async () => {
+  const bash = new Bash({ cwd: cat.cwd, files: cat.files });
+  await expectExec(bash, "cat B absent b", ["upper\nlower\n", "cat: absent: No such file or directory\n", 1]);
+  await expectExec(bash, "cat", ["", "", 0]);
+  await expectExec(bash, "cat", ["café\n", "", 0], { stdin: "café\n" });
+  await expectExec(bash, "printf ok | cat", ["ok", "", 0]);
+});
+
+test("cat resumes a partial VFS read across one-unit fuel slices", async () => {
+  const content = "A".repeat(65_535) + "café\n" + "Z".repeat(4096) + "!";
+  let yields = 0;
+  const bash = new Bash({
+    files: { "/input/large": content },
+    [Symbol.for("@sentropic/bash.internal")]: { onEngine(engine) {
+      const run = engine.Fiber.prototype.run;
+      engine.Fiber.prototype.run = function () {
+        const step = run.call(this, 1n);
+        if (step.tag === "out-of-fuel") yields++;
+        return step;
+      };
+    } },
+  });
+  await expectExec(bash, "cat /input/large", [content, "", 0]);
+  assert.ok(yields > 1, "the production kernel yielded repeatedly");
+});
