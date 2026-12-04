@@ -121,8 +121,16 @@ fn push_padded_utf16(
     left_align: bool,
     rem: usize,
 ) -> Result<(), FormatLimitKind> {
-    let units = utf16_units_len(val_utf8);
-    let pad = width.saturating_sub(units);
+    push_padded_string(out, val_utf8, width.saturating_sub(utf16_units_len(val_utf8)), left_align, rem)
+}
+
+fn push_padded_string(
+    out: &mut KVec<u8>,
+    val_utf8: &[u8],
+    pad: usize,
+    left_align: bool,
+    rem: usize,
+) -> Result<(), FormatLimitKind> {
     if val_utf8.len().saturating_add(pad) > rem {
         return Err(FormatLimitKind::FormattedValueSize { limit_bytes: rem });
     }
@@ -234,8 +242,23 @@ fn try_parse_strftime_directive<'a>(
     Ok(None)
 }
 
-// Format offset, next argument, and arguments consumed in the current pass.
-pub(crate) struct PrintfState(usize, usize, usize, PrintfOutput);
+pub(crate) struct PrintfState {
+    i: usize,
+    arg_pos: usize,
+    args_consumed: usize,
+    steps: usize,
+    output: PrintfOutput,
+    string: Option<PrintfString>,
+}
+
+struct PrintfString {
+    offset: usize,
+    units: usize,
+    bytes: KVec<u8>,
+    precision: Option<usize>,
+    width: usize,
+    left_align: bool,
+}
 
 pub fn format_printf(
     format: &[u8],
@@ -257,20 +280,49 @@ pub(crate) fn resume_printf(
     state: &mut Option<PrintfState>,
     ready: impl Fn() -> bool,
 ) -> Result<Option<PrintfOutput>, FormatLimitKind> {
-    let PrintfState(mut i, mut arg_pos, mut args_consumed, output) =
-        state.take().unwrap_or_else(|| PrintfState(0, 0, 0, PrintfOutput {
-            bytes: KVec::new_in(b), stderr: KString::new_in(b), had_error: false, stopped: false,
-        }));
+    let PrintfState { mut i, mut arg_pos, mut args_consumed, mut steps, output, mut string } =
+        state.take().unwrap_or_else(|| PrintfState {
+            i: 0, arg_pos: 0, args_consumed: 0, steps: 0, string: None,
+            output: PrintfOutput {
+                bytes: KVec::new_in(b), stderr: KString::new_in(b), had_error: false, stopped: false,
+            },
+        });
     let PrintfOutput { bytes: mut out, mut stderr, mut had_error, mut stopped } = output;
     let arg = |index: usize| args.get(index).map_or(b"".as_slice(), |value| &**value);
-    let mut steps = 0;
+    let mut fuel_steps = 0usize;
     'format: loop {
-        while i < fmt.len() {
-            if steps % 64 == 0 && !ready() {
-                *state = Some(PrintfState(i, arg_pos, args_consumed,
-                    PrintfOutput { bytes: out, had_error, stderr, stopped }));
+        while i < fmt.len() || string.is_some() {
+            if fuel_steps % 64 == 0 && !ready() {
+                *state = Some(PrintfState {
+                    i, arg_pos, args_consumed, steps, string,
+                    output: PrintfOutput { bytes: out, had_error, stderr, stopped },
+                });
                 return Ok(None);
             }
+            fuel_steps += 1;
+
+            if let Some(value) = &mut string {
+                // The conversion already consumed its value and any star operands.
+                let raw = arg(arg_pos - 1);
+                if value.offset < raw.len() && value.precision != Some(value.units) {
+                    let (cp, len) = next_utf8_recovery(&raw[value.offset..]);
+                    let mut ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+                    if ch.len_utf16() == 2 && value.precision == Some(value.units + 1) {
+                        ch = '\u{FFFD}';
+                    }
+                    let mut buf = [0; 4];
+                    value.bytes.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())?;
+                    value.units += ch.len_utf16();
+                    value.offset += len;
+                } else {
+                    let pad = value.width.saturating_sub(value.units);
+                    let rem = opts.max_output_bytes.saturating_sub(out.len());
+                    push_padded_string(&mut out, value.bytes.as_slice(), pad, value.left_align, rem)?;
+                    string = None;
+                }
+                continue;
+            }
+
             steps += 1;
             if steps % 64 == 0 && work(1).is_err() {
                 return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
@@ -650,13 +702,11 @@ pub(crate) fn resume_printf(
                     }
                 }
                 b's' => {
-                    let decoded = decode_utf8_recovery(arg, b)?;
-                    let truncated = if let Some(p) = precision {
-                        truncate_utf16(decoded.as_slice(), p, b)?
-                    } else {
-                        decoded
-                    };
-                    push_padded_utf16(&mut out, truncated.as_slice(), width, flag_minus, rem)?;
+                    string = Some(PrintfString {
+                        offset: 0, units: 0, bytes: KVec::with_capacity_in(arg.len(), b)?,
+                        precision, width,
+                        left_align: flag_minus,
+                    });
                 }
                 b'q' => {
                     let quoted = shell_quote_printf(arg, rem, b, work)?;

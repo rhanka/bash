@@ -56,6 +56,19 @@ test("printf yields while decoding the format under one-unit fuel", async () => 
   assert.ok(decode.yields > control.yields, "the same decoded format takes extra fuel to scan more escape bytes");
 });
 
+test("printf yields while scanning a single %s argument under one-unit fuel", async () => {
+  const script = 'printf "$FMT" "$VALUE"';
+  const value = "A".repeat(63) + "😀café".repeat(512) + "!";
+  const control = oneUnitFuel();
+  await expectExec(control.bash, script, ["       A", "", 0], { env: { FMT: "%8c", VALUE: value } });
+  const scan = oneUnitFuel();
+  await expectExec(scan.bash, script, [value, "", 0], { env: { FMT: "%8s", VALUE: value } });
+  assert.ok(scan.yields > control.yields, "%s uses extra fuel to scan the same argument");
+  const prefix = "A".repeat(63) + "😀café".repeat(400);
+  await expectExec(scan.bash, `printf '%*.*s|%s' -${prefix.length + 3} ${prefix.length + 1} "$VALUE" end`,
+    [prefix + "\uFFFD  |end", "", 0], { env: { VALUE: value } });
+});
+
 const cat = oracle("cases", "cat", "case");
 const catResults = oracle("snapshots", "cat", "snap").steps;
 for (const [i, { script }] of cat.steps.entries()) {
