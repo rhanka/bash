@@ -157,11 +157,18 @@ pub struct VfsAccess {
     data: KBytes,
     out: KChunks,
     pos: u64,
+    /// End of the write chunk in flight.
+    next: u64,
     wait: Wait,
 }
 
-/// Chunk size of host reads and writes.
+/// Chunk size of local reads, and the bound of one encoded host batch.
 const VFS_CHUNK: usize = 1 << 20;
+/// Fixed encoded sizes of one host request and one result record, outside their payloads.
+const HOST_REQ_FIXED: usize = 72;
+const HOST_RES_FIXED: usize = 16;
+/// A host read asks for what fits one result record in a 1 MiB batch.
+const HOST_READ: usize = VFS_CHUNK - HOST_RES_FIXED;
 
 fn absolute(ctx: &CmdCtx<'_>, path: &[u8]) -> MemResult<KBytes> {
     let p = ctx.vfs().resolve(ctx.cwd(), path).map_err(|_| MemError::Ceiling)?;
@@ -176,7 +183,7 @@ impl VfsAccess {
             (_, Some(b)) => absolute(ctx, b)?,
             (_, None) => KBytes::new_in(budget),
         };
-        Ok(Self { req, a: absolute(ctx, a)?, b, data: bytes_in(data, budget)?, out: KChunks::new_in(budget), pos: 0, wait: Wait::Idle })
+        Ok(Self { req, a: absolute(ctx, a)?, b, data: bytes_in(data, budget)?, out: KChunks::new_in(budget), pos: 0, next: 0, wait: Wait::Idle })
     }
     pub fn stat(ctx: &CmdCtx<'_>, path: &[u8], follow: bool) -> MemResult<Self> { Self::new(ctx, Req::Stat(follow), path, None, b"") }
     pub fn exists(ctx: &CmdCtx<'_>, path: &[u8]) -> MemResult<Self> { Self::new(ctx, Req::Exists, path, None, b"") }
@@ -303,10 +310,11 @@ impl VfsAccess {
             Req::ReadDir(false) => BatchOp::ReadDir(p(rel)?),
             Req::ReadDir(true) => BatchOp::ReadDirPlus(p(rel)?),
             Req::Walk(max_depth, max_entries) => BatchOp::Walk { root: p(rel)?, max_depth, max_entries },
-            Req::Read(_) => BatchOp::ReadFile { path: p(rel)?, offset: self.pos, len: VFS_CHUNK as u32 },
+            Req::Read(_) => BatchOp::ReadFile { path: p(rel)?, offset: self.pos, len: HOST_READ as u32 },
             Req::Write { append, mode, mtime_ms, .. } => {
                 let start = self.pos as usize;
-                let end = (start + VFS_CHUNK).min(self.data.len());
+                let end = (start + VFS_CHUNK - HOST_REQ_FIXED - rel.len()).min(self.data.len());
+                self.next = end as u64;
                 let offset = if append { None } else { Some(self.pos) };
                 BatchOp::WriteFile { path: p(rel)?, data: p(&self.data[start..end])?, offset, truncate: !append && start == 0, mode, mtime_ms }
             }
@@ -357,13 +365,13 @@ impl VfsAccess {
                 }
                 self.out.try_append(d)?;
                 self.pos += d.len() as u64;
-                if d.len() == VFS_CHUNK {
+                if d.len() == HOST_READ {
                     return self.poll(ctx, None);
                 }
                 VfsReply::Bytes(core::mem::replace(&mut self.out, KChunks::new_in(&budget)))
             }
             (Req::Write { .. }, BatchOk::None) => {
-                self.pos = (self.pos + VFS_CHUNK as u64).min(self.data.len() as u64);
+                self.pos = self.next;
                 if self.pos < self.data.len() as u64 {
                     return self.poll(ctx, None);
                 }
