@@ -301,12 +301,16 @@ test("gate 3: unshared and shared local echo produce zero FS crossings", async (
 });
 
 test("gate 3: all 21 op tags match the volume's direct results", async () => {
-  const vol = volume();
-  const a = bash({ fs: vol.fs });
-  void a;
-  await vol.fs.mkdir("/md");
-  await vol.fs.writeFile("/tag", "old");
-  const st = fsState(vol.fs);
+  // Two volumes prepared alike: the batch runs on one, the same ops run directly on the other.
+  const prepare = async () => {
+    const vol = volume();
+    void bash({ fs: vol.fs });
+    await vol.fs.mkdir("/md");
+    await vol.fs.writeFile("/tag", "old");
+    return vol;
+  };
+  const [vol, twin] = [await prepare(), await prepare()];
+  const tw = fsState(twin.fs);
   const headroom = 1 << 20;
   const x = { B: { headroom } };
   const enc = utf8;
@@ -333,15 +337,13 @@ test("gate 3: all 21 op tags match the volume's direct results", async () => {
     { tag: "chmod", val: { path: enc("/bin/echo"), mode: 0o644 } },
     { tag: "utimes", val: { path: enc("/bin/echo"), atimeMs: 1n, mtimeMs: 2n } },
   ];
-  // The read-only prefix, observed directly before the batch mutates the volume.
-  const direct = ops.slice(0, 10).map((op) => st.holder.instance.call(() => st.vfs.op(op)));
+  const direct = ops.map((op) => tw.holder.instance.call(() => tw.vfs.op(op)));
   const outcome = serveKernelVolume(x, { req: { val: { mountId: 1, ops } } }, vol.fs);
   assert.equal(outcome.outcome.tag, "fs");
   const results = outcome.outcome.val;
   assert.equal(results.length, 21);
-  // The bridge is a pass-through: the read-only prefix equals a direct vfs.op on the volume
-  // (the mutations ran once, so later results are checked by their codes).
-  assert.deepEqual(results.slice(0, 10), direct);
+  // The bridge is a pass-through: each result equals the direct vfs.op on the twin volume.
+  assert.deepEqual(results, direct);
   const codes = results.map((r) => (r.tag === "ok" ? `ok ${r.val.tag}` : `err ${r.val.code}`));
   assert.deepEqual(codes.slice(0, 10), ["ok info", "ok info", "ok flag", "err invalid", "ok path", "ok entries", "ok entries-plus", "err too-large", "ok paths", "ok data"]);
   assert.deepEqual(codes.slice(10), ["ok none", "ok path", "ok none", "ok none", "ok none", "ok none", "ok none", "ok none", "ok none", "ok none", "ok none"]);
