@@ -357,27 +357,25 @@ test("select and coproc are opaque and retain visible body and operand sites", a
 test("a coproc name precedes every compound keyword without hiding its sites", async () => {
   const bash = new Bash();
   const compounds = [
-    ['select x in "$(pwd)"; do pwd; done', "$(pwd)"],
-    ['for x in "$(pwd)"; do pwd; done', "$(pwd)"],
-    ["while true; do pwd; done"],
-    ["until false; do pwd; done"],
-    ["if true; then pwd; fi"],
-    ["case x in x) pwd;; esac"],
-    ["{ pwd; }"],
-    ["(pwd)"],
-    ['[[ -n "$(pwd)" ]]', "$(pwd)"],
-    ["(( 1 + $(pwd) ))", "$(pwd)"],
+    ['select x in "$(pwd)"; do pwd; done', [[15, 18, "pwd"], [25, 28, "pwd"]], true],
+    ['for x in "$(pwd)"; do pwd; done', [[12, 15, "pwd"], [22, 25, "pwd"]]],
+    ["while true; do pwd; done", [[6, 10, "true"], [15, 18, "pwd"]]],
+    ["until false; do pwd; done", [[6, 11, "false"], [16, 19, "pwd"]]],
+    ["if true; then pwd; fi", [[3, 7, "true"], [14, 17, "pwd"]]],
+    ["case x in x) pwd;; esac", [[13, 16, "pwd"]]],
+    ["{ pwd; }", [[2, 5, "pwd"]]],
+    ["(pwd)", [[1, 4, "pwd"]]],
+    ['[[ -n "$(pwd)" ]]', [[9, 12, "pwd"]]],
+    ["(( 1 + $(pwd) ))", [[9, 12, "pwd"]]],
   ];
-  for (const [body, operand] of compounds) {
+  for (const [body, inside, select] of compounds) {
     for (const script of [`coproc JOB ${body}`, `coproc JOB ${body} > out`]) {
-      const sites = [site(0, script.length, null, [], true, true), site(script.indexOf("pwd"), 0, "pwd")];
-      if (operand) {
-        sites.push(site(script.indexOf(operand), 0, "pwd"));
-      }
+      const at = (index) => 11 + index;
+      const head = site(0, script.length, null, [], true, true);
+      const opaque = select ? [site(script.indexOf("select"), script.length, null, [], true, true)] : [];
+      const sites = [head, ...opaque,
+        ...inside.map(([start, end, name]) => site(at(start), at(end), name, []))];
       sites.sort((left, right) => left.startByte - right.startByte);
-      for (const entry of sites.slice(1)) {
-        entry.endByte = entry.startByte + 3;
-      }
       assert.deepEqual(await bash.analyze(script), { ...refusal("opaque"), sites }, script);
     }
   }

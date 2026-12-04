@@ -238,6 +238,7 @@ pub fn lex<'a>(
         last_kind: None,
         expect_cmd: true,
         after_fn_name: false,
+        after_coproc: false,
         depth: 0,
         depth_cap,
         lexical_depth: 0,
@@ -291,6 +292,7 @@ struct Lexer<'a, 'w> {
     last_kind: Option<TokenKind>,
     expect_cmd: bool,
     after_fn_name: bool,
+    after_coproc: bool,
     depth: u32,
     depth_cap: u32,
     lexical_depth: u8,
@@ -492,7 +494,11 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     | TokenKind::If
                     | TokenKind::While
                     | TokenKind::Until
-            );
+            )
+            || (self.after_coproc && matches!(kind, TokenKind::Name | TokenKind::Word));
+        self.after_coproc = !quoted
+            && matches!(kind, TokenKind::Name | TokenKind::Word)
+            && text.get(&self.bytes) == b"coproc";
         Ok(())
     }
 

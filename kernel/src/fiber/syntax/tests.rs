@@ -1504,7 +1504,7 @@ fn analysis_caps_lexical_nesting_inside_glob_patterns() {
 fn analysis_coproc_name_precedes_each_compound_keyword() {
     use crate::fiber::sites::Report;
     for (body, sites) in [
-        (r#"select x in "$(pwd)"; do pwd; done"#, 3),
+        (r#"select x in "$(pwd)"; do pwd; done"#, 4),
         (r#"for x in "$(pwd)"; do pwd; done"#, 3),
         ("while true; do pwd; done", 3),
         ("until false; do pwd; done", 3),
