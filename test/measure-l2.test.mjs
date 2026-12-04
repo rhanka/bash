@@ -122,6 +122,28 @@ test("packageSplit classifies dynamic literal import() chunks under B_total and 
   assert.equal(s.Z_total, Object.values(s.perFile).reduce((acc, v) => acc + v.gzip, 0));
 });
 
+test("packageSplit measures the agent entry apart from the default-entry gates", () => {
+  const tree = scratch("split-agent");
+  for (const d of ["dist/js/core", "dist/js/node"]) mkdirSync(join(tree, d), { recursive: true });
+  writeFileSync(join(tree, "package.json"), JSON.stringify({ name: "l2-agent", version: "0.0.0", files: ["dist/js/"] }));
+  writeFileSync(join(tree, "dist/js/shared.js"), "export const s = 1;\n");
+  writeFileSync(join(tree, "dist/js/browser.js"), `export { s } from "./shared.js";\n`);
+  writeFileSync(join(tree, "dist/js/node/load.js"), "export const l = 1;\n");
+  writeFileSync(join(tree, "dist/js/index.js"), `export { s } from "./shared.js"; export { l } from "./node/load.js";\n`);
+  writeFileSync(join(tree, "dist/js/core/agent.js"), `import { s } from "../shared.js"; export const a = s;\n`);
+  writeFileSync(join(tree, "dist/js/agent.js"), `import { s } from "./index.js"; export { a } from "./core/agent.js";\n`);
+  writeFileSync(join(tree, "dist/js/agent-browser.js"), `import { s } from "./browser.js"; export { a } from "./core/agent.js";\n`);
+  const s = packageSplit(tree, { ...process.env, npm_config_cache: join(tree, "cache"), TMPDIR: tree });
+  const raw = (...paths) => paths.reduce((acc, p) => acc + s.perFile[p].raw, 0);
+  assert.deepEqual(s.agent.files, ["dist/js/agent-browser.js", "dist/js/agent.js", "dist/js/core/agent.js"]);
+  assert.deepEqual(s.agent.coldFiles, ["dist/js/agent-browser.js", "dist/js/core/agent.js"]);
+  assert.equal(s.B_cold, raw("dist/js/browser.js", "dist/js/shared.js"));
+  assert.equal(s.T, raw("dist/js/browser.js", "dist/js/shared.js", "dist/js/index.js", "dist/js/node/load.js"));
+  assert.equal(s.agent.A_cold, raw("dist/js/agent-browser.js", "dist/js/core/agent.js"));
+  assert.equal(s.T_package, s.T + s.agent.A_total);
+  assert.equal(s.Z_package, Object.values(s.perFile).reduce((acc, v) => acc + v.gzip, 0));
+});
+
 test("the verdict function decides each bound at equality and just over", () => {
   // Owner decision of 22/11: cold path (B_cold, Z_cold) split from total shipped (B_total, Z_total, T).
   const passing = {
