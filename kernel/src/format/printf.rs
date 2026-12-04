@@ -1,7 +1,7 @@
 //! Complete bash `printf` engine and `awk` `sprintf`/`printf`/`OFMT` formatter.
 
 use super::escape::{
-    decode_utf8_recovery, process_b_escapes, process_format_escapes, shell_quote_printf,
+    decode_utf8_recovery, process_format_escapes, resume_b_escapes, shell_quote_printf, BEscapeState,
     truncate_utf16, utf16_units_len,
 };
 use super::strftime::format_strftime;
@@ -301,6 +301,7 @@ pub(crate) struct PrintfState {
     output: PrintfOutput,
     string: Option<PrintfString>,
     field: Option<PrintfField>,
+    escape: Option<(BEscapeState, usize, bool)>,
 }
 
 struct PrintfString {
@@ -332,9 +333,9 @@ pub(crate) fn resume_printf(
     state: &mut Option<PrintfState>,
     ready: impl Fn() -> bool,
 ) -> Result<Option<PrintfOutput>, FormatLimitKind> {
-    let PrintfState { mut i, mut arg_pos, mut args_consumed, mut steps, output, mut string, mut field } =
+    let PrintfState { mut i, mut arg_pos, mut args_consumed, mut steps, output, mut string, mut field, mut escape } =
         state.take().unwrap_or_else(|| PrintfState {
-            i: 0, arg_pos: 0, args_consumed: 0, steps: 0, string: None, field: None,
+            i: 0, arg_pos: 0, args_consumed: 0, steps: 0, string: None, field: None, escape: None,
             output: PrintfOutput {
                 bytes: KVec::new_in(b), stderr: KString::new_in(b), had_error: false, stopped: false,
             },
@@ -343,15 +344,30 @@ pub(crate) fn resume_printf(
     let arg = |index: usize| args.get(index).map_or(b"".as_slice(), |value| &**value);
     let mut fuel_steps = 0usize;
     'format: loop {
-        while (i < fmt.len() && !stopped) || string.is_some() || field.is_some() {
+        while (i < fmt.len() && !stopped) || string.is_some() || field.is_some() || escape.is_some() {
             if fuel_steps % 64 == 0 && !ready() {
                 *state = Some(PrintfState {
-                    i, arg_pos, args_consumed, steps, string, field,
+                    i, arg_pos, args_consumed, steps, string, field, escape,
                     output: PrintfOutput { bytes: out, had_error, stderr, stopped },
                 });
                 return Ok(None);
             }
             fuel_steps += 1;
+
+            if let Some((decoder, width, left_align)) = &mut escape {
+                let rem = opts.max_output_bytes.saturating_sub(out.len());
+                let Some(decoded) = resume_b_escapes(arg(arg_pos - 1), rem, b, work, decoder, &ready)? else {
+                    *state = Some(PrintfState {
+                        i, arg_pos, args_consumed, steps, string, field, escape,
+                        output: PrintfOutput { bytes: out, had_error, stderr, stopped },
+                    });
+                    return Ok(None);
+                };
+                field = Some(PrintfField::text(decoded.bytes, *width, None, *left_align, rem));
+                stopped = decoded.stopped;
+                escape = None;
+                continue;
+            }
 
             if let Some(pending) = &mut field {
                 if pending.step(&mut out, work)? {
@@ -766,9 +782,7 @@ pub(crate) fn resume_printf(
                     field = Some(PrintfField::text(quoted, width, None, flag_minus, rem));
                 }
                 b'b' => {
-                    let b_out = process_b_escapes(arg, rem, b, work)?;
-                    field = Some(PrintfField::text(b_out.bytes, width, None, flag_minus, rem));
-                    stopped = b_out.stopped;
+                    escape = Some((BEscapeState::new(b), width, flag_minus));
                 }
                 _ => unreachable!(),
             }

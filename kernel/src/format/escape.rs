@@ -20,18 +20,6 @@ fn hex_digit(b: u8) -> Option<u32> {
     }
 }
 
-/// Computes the UTF-8 byte length of `raw` after applying Latin-1 recovery (`0x80..=0xFF` -> 2-byte UTF-8).
-pub(crate) fn decoded_utf8_len(raw: &[u8]) -> usize {
-    let mut i = 0usize;
-    let mut total = 0usize;
-    while i < raw.len() {
-        let (cp, len) = next_utf8_recovery(&raw[i..]);
-        total += char::from_u32(cp).map_or(3, char::len_utf8);
-        i += len;
-    }
-    total
-}
-
 /// Decodes `raw` using UTF-8 with Latin-1 recovery into a UTF-8 `KVec<u8>`.
 pub(crate) fn decode_utf8_recovery(raw: &[u8], b: &Budget) -> Result<KVec<u8>, FormatLimitKind> {
     let mut out = KVec::with_capacity_in(raw.len(), b)?;
@@ -369,68 +357,104 @@ pub fn process_b_escapes(
     b: &Budget,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<BEscapeOut, FormatLimitKind> {
-    if decoded_utf8_len(raw) > max_bytes {
-        return Err(FormatLimitKind::OutputSize { limit_bytes: max_bytes });
+    let mut state = BEscapeState::new(b);
+    Ok(resume_b_escapes(raw, max_bytes, b, work, &mut state, || true)?.unwrap())
+}
+
+pub(super) struct BEscapeState {
+    checked: usize,
+    decoded_len: usize,
+    i: usize,
+    out: KVec<u8>,
+}
+
+impl BEscapeState {
+    pub(super) fn new(b: &Budget) -> Self {
+        Self { checked: 0, decoded_len: 0, i: 0, out: KVec::new_in(b) }
     }
-    let input = decode_utf8_recovery(raw, b)?;
-    let s = input.as_slice();
-    let mut out = KVec::with_capacity_in(s.len(), b)?;
-    let mut i = 0usize;
-    let mut steps = 0usize;
+}
+
+pub(super) fn resume_b_escapes(
+    s: &[u8],
+    max_bytes: usize,
+    b: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    state: &mut BEscapeState,
+    ready: impl Fn() -> bool,
+) -> Result<Option<BEscapeOut>, FormatLimitKind> {
+    if s.len() > max_bytes {
+        return Err(out_limit(max_bytes));
+    }
+    let BEscapeState { checked, decoded_len, i: saved_i, out } = state;
+    let mut i = *saved_i;
+    let mut steps = 0;
 
     while i < s.len() {
+        if steps % 64 == 0 {
+            if !ready() {
+                *saved_i = i;
+                return Ok(None);
+            }
+            work(1).map_err(|_| out_limit(max_bytes))?;
+        }
         steps += 1;
-        if steps % 64 == 0 && work(1).is_err() {
-            return Err(FormatLimitKind::OutputSize { limit_bytes: max_bytes });
+        if *checked < s.len() {
+            let (cp, len) = next_utf8_recovery(&s[*checked..]);
+            *decoded_len += char::from_u32(cp).map_or(3, char::len_utf8);
+            if *decoded_len > max_bytes {
+                return Err(out_limit(max_bytes));
+            }
+            *checked += len;
+            continue;
         }
 
         if s[i] != b'\\' {
             let (cp, len) = next_utf8_recovery(&s[i..]);
             let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
-            push_char_checked(&mut out, ch, max_bytes, out_limit)?;
+            push_char_checked(out, ch, max_bytes, out_limit)?;
             i += len;
             continue;
         }
         if i + 1 >= s.len() {
-            push_char_checked(&mut out, '\\', max_bytes, out_limit)?;
+            push_char_checked(out, '\\', max_bytes, out_limit)?;
             i += 1;
             continue;
         }
 
         match s[i + 1] {
             b'a' => {
-                push_char_checked(&mut out, '\x07', max_bytes, out_limit)?;
+                push_char_checked(out, '\x07', max_bytes, out_limit)?;
                 i += 2;
             }
             b'b' => {
-                push_char_checked(&mut out, '\x08', max_bytes, out_limit)?;
+                push_char_checked(out, '\x08', max_bytes, out_limit)?;
                 i += 2;
             }
             b'c' => {
-                return Ok(BEscapeOut { bytes: out, stopped: true });
+                return Ok(Some(BEscapeOut { bytes: core::mem::replace(out, KVec::new_in(b)), stopped: true }));
             }
             b'f' => {
-                push_char_checked(&mut out, '\x0c', max_bytes, out_limit)?;
+                push_char_checked(out, '\x0c', max_bytes, out_limit)?;
                 i += 2;
             }
             b'n' => {
-                push_char_checked(&mut out, '\n', max_bytes, out_limit)?;
+                push_char_checked(out, '\n', max_bytes, out_limit)?;
                 i += 2;
             }
             b'r' => {
-                push_char_checked(&mut out, '\r', max_bytes, out_limit)?;
+                push_char_checked(out, '\r', max_bytes, out_limit)?;
                 i += 2;
             }
             b't' => {
-                push_char_checked(&mut out, '\t', max_bytes, out_limit)?;
+                push_char_checked(out, '\t', max_bytes, out_limit)?;
                 i += 2;
             }
             b'v' => {
-                push_char_checked(&mut out, '\x0b', max_bytes, out_limit)?;
+                push_char_checked(out, '\x0b', max_bytes, out_limit)?;
                 i += 2;
             }
             b'\\' => {
-                push_char_checked(&mut out, '\\', max_bytes, out_limit)?;
+                push_char_checked(out, '\\', max_bytes, out_limit)?;
                 i += 2;
             }
             b'0' => {
@@ -446,7 +470,7 @@ pub fn process_b_escapes(
                     digits += 1;
                 }
                 let ch = char::from_u32(val).unwrap_or('\u{FFFD}');
-                push_char_checked(&mut out, ch, max_bytes, out_limit)?;
+                push_char_checked(out, ch, max_bytes, out_limit)?;
                 i += 2 + digits;
             }
             b'1'..=b'7' => {
@@ -461,36 +485,36 @@ pub fn process_b_escapes(
                     digits += 1;
                 }
                 let ch = char::from_u32(val).unwrap_or('\u{FFFD}');
-                push_char_checked(&mut out, ch, max_bytes, out_limit)?;
+                push_char_checked(out, ch, max_bytes, out_limit)?;
                 i += 1 + digits;
             }
             b'x' => {
                 if let Some((ch, consumed)) = b_hex_scalar(&s[i..]) {
-                    push_char_checked(&mut out, ch, max_bytes, out_limit)?;
+                    push_char_checked(out, ch, max_bytes, out_limit)?;
                     i += consumed;
                 } else {
-                    push_slice_checked(&mut out, b"\\x", max_bytes, out_limit)?;
+                    push_slice_checked(out, b"\\x", max_bytes, out_limit)?;
                     i += 2;
                 }
             }
             b'u' => {
                 if let Some((ch, digits)) = parse_unicode_escape(&s[i + 2..], 4) {
-                    push_char_checked(&mut out, ch, max_bytes, out_limit)?;
+                    push_char_checked(out, ch, max_bytes, out_limit)?;
                     i += 2 + digits;
                 } else {
-                    push_slice_checked(&mut out, b"\\u", max_bytes, out_limit)?;
+                    push_slice_checked(out, b"\\u", max_bytes, out_limit)?;
                     i += 2;
                 }
             }
             _ => {
                 // `\e`, `\E`, `\U`, or any other `\X` stays literal.
-                push_char_checked(&mut out, '\\', max_bytes, out_limit)?;
+                push_char_checked(out, '\\', max_bytes, out_limit)?;
                 i += 1;
             }
         }
     }
 
-    Ok(BEscapeOut { bytes: out, stopped: false })
+    Ok(Some(BEscapeOut { bytes: core::mem::replace(out, KVec::new_in(b)), stopped: false }))
 }
 
 #[inline]
