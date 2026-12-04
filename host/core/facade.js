@@ -1,6 +1,7 @@
 import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
-import { agentReadExecutor, agentResult, sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
+import { admitAgentScript, agentReadExecutor, agentResult, authorizeAgentRead,
+  sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
 import { analysisRefusal } from "./analysis.js";
 import { decodeUtf8, unsafeBytesFromLatin1, utf8, utf8Length } from "./bytes.js";
 import { anySignal, cancelReason, cancelledResult, envToObject, execLoop, FsLimit, markKernelVolume, now,
@@ -20,6 +21,32 @@ const OPTION_NAMES = new Set([
 
 function fail(message) {
   return new TypeError(message);
+}
+
+// Only the trusted host supplies the option records. Copy own fields once after validating their names.
+function agentOptions(options, allowed) {
+  if (!isObject(options)) throw fail("invalid agent option");
+  const values = Object.create(null);
+  for (const name of Reflect.ownKeys(options)) {
+    if (!allowed.includes(name)) throw fail("invalid agent option");
+    values[name] = options[name];
+  }
+  return values;
+}
+
+function isAbortSignal(value) {
+  try {
+    Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted").get.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function analyzeSites(inst, limits, script, work, meter) {
+  if (!inst.util?.analyzeSites) return analysisRefusal("opaque");
+  return inst.call(() => inst.util.analyzeSites(utf8(script), work,
+    Math.min(0xffffffff, limits.maxLiveBytes), Math.min(16_384, limits.maxHeredocSize), meter));
 }
 
 function deadlineFor(B, timeoutMs, start) {
@@ -481,6 +508,7 @@ export function createFacade(loader, { browser = false } = {}) {
 
     registerCommand(command) {
       const B = STATE.get(this);
+      if (B.agentExec) throw fail("invalid agent option");
       B.holder.instance?.check();
       this.#register(B, command, true);
     }
@@ -508,6 +536,7 @@ export function createFacade(loader, { browser = false } = {}) {
     async readFile(path) {
       const B = STATE.get(this);
       B.holder.instance?.check();
+      if (B.agentExec) return B.userFs.readFile(path);
       if (B.seeded) await B.seeded;
       return this.fs.readFile(resolvePath(B.initialCwd, path));
     }
@@ -515,6 +544,7 @@ export function createFacade(loader, { browser = false } = {}) {
     async writeFile(path, content) {
       const B = STATE.get(this);
       B.holder.instance?.check();
+      if (B.agentExec) return B.userFs.writeFile(path, content);
       if (B.seeded) await B.seeded;
       return this.fs.writeFile(resolvePath(B.initialCwd, path), content);
     }
@@ -558,9 +588,7 @@ export function createFacade(loader, { browser = false } = {}) {
       if (bytes > sourceLimit || workLimit <= 0) return analysisRefusal("limit");
       const inst = await B.holder.ensure();
       inst.check();
-      if (!inst.util?.analyzeSites) return analysisRefusal("opaque");
-      return inst.call(() => inst.util.analyzeSites(utf8(script), workLimit,
-        Math.min(0xffffffff, limits.maxLiveBytes), Math.min(16_384, limits.maxHeredocSize)));
+      return analyzeSites(inst, limits, script, workLimit);
     }
 
     #runLogged(B, command, o, sync, earlyReason) {
@@ -582,6 +610,7 @@ export function createFacade(loader, { browser = false } = {}) {
     async exec(commandLine, options) {
       const start = now();
       const B = STATE.get(this);
+      if (B.agentExec) return B.agentExec(commandLine, options, start);
       const deadline = deadlineFor(B, options?.timeoutMs, start);
       if (typeof commandLine !== "string") throw fail("the command line must be a string");
       const o = this.#normalize(B, options, false);
@@ -624,6 +653,10 @@ export function createFacade(loader, { browser = false } = {}) {
 
     static precompile(source) {
       return loader.precompile(source);
+    }
+
+    static forAgent(options) {
+      return createAgentShell(agentOptions(options, ["files", "read", "executionLimitProfile", "executionLimits"]), true).bash;
     }
   }
 
@@ -676,14 +709,33 @@ export function createFacade(loader, { browser = false } = {}) {
     return { fs: sealAgentWorkspace(ram, ready, limits, headroom, readDir, fsError), ready };
   }
 
-  function createAgentShell({ files, read, executionLimitProfile, executionLimits }) {
+  function createAgentShell({ files, read, executionLimitProfile, executionLimits }, pilot = false) {
     const command = createAgentRead(read);
     const { fs, ready } = createAgentWorkspace(files, executionLimitProfile, executionLimits);
     const bash = new Bash({ fs, cwd: "/input", commands: ["cat", "grep", "ls", "printf", "pwd"],
       customCommands: [command], executionLimitProfile, executionLimits });
     const B = STATE.get(bash);
-    return { bash, async exec(script, { stdin = "", signal, timeoutMs } = {}) {
-      const started = now();
+    if (pilot) {
+      B.admitAgent = (script, bytes, work, charge) => {
+        if (bytes > Math.min(16_384, B.limits.maxInputBytes)) return "shape";
+        const copy = Math.ceil(bytes / 32);
+        if (!charge(copy)) return;
+        const remaining = work - copy;
+        const analysisWork = Math.min(100_000, remaining);
+        const meter = { work: 0 };
+        const report = analyzeSites(B.holder.instance, B.limits, script, analysisWork, meter);
+        if (report === undefined) return analysisWork < remaining ? "shape" : undefined;
+        if (charge(meter.work)) return admitAgentScript(report, charge);
+      };
+      B.authorizeAgentRead = authorizeAgentRead;
+    }
+    const exec = async (script, options = {}, started = now()) => {
+      if (pilot) options = agentOptions(options, ["stdin", "stdinKind", "rawScript", "signal", "timeoutMs"]);
+      const { stdin = "", signal, timeoutMs, stdinKind, rawScript } = options;
+      if (pilot && (typeof stdin !== "string" || (signal !== undefined && !isAbortSignal(signal)) ||
+          (stdinKind !== undefined && stdinKind !== "text") || (rawScript !== undefined && rawScript !== true))) {
+        throw fail("invalid agent option");
+      }
       const deadline = deadlineFor(B, timeoutMs, started);
       if (typeof script !== "string") throw fail("the command line must be a string");
       if (typeof stdin !== "string") throw fail("stdin must be a string");
@@ -692,7 +744,9 @@ export function createFacade(loader, { browser = false } = {}) {
       const reason = await setupReason(B, o, ready);
       const result = reason ? cancelledResult(B, reason, o) : await runAsync(execLoop(B, script, o));
       return agentResult(result, now() - started, meter);
-    } };
+    };
+    if (pilot) B.agentExec = exec;
+    return { bash, exec };
   }
 
   return { Bash, InMemoryFs, createAgentWorkspace, createAgentShell };

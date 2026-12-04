@@ -267,7 +267,7 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
   const supportsAnalysis = typeof core.__analysis_reserve === "function" &&
     typeof core.__analyze_sites === "function" && typeof core.__analysis_release === "function";
 
-  function analyzeSites(source, workLimit, liveLimit, heredocLimit) {
+  function analyzeSites(source, workLimit, liveLimit, heredocLimit, meter) {
     checkEntry();
     busy = true;
     inGuest = true;
@@ -281,10 +281,16 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
         if (calls) calls.push("__analyze_sites");
         const size = core.__analyze_sites(ptr, source.length, output, ANALYSIS_REPORT_BYTES,
           workLimit, liveLimit, heredocLimit);
-        if (size === -1) return analysisRefusal("limit");
-        if (!Number.isInteger(size) || size < 4 || size > ANALYSIS_REPORT_BYTES) {
+        if (size !== -1 && (!Number.isInteger(size) || size < 4 || size > ANALYSIS_REPORT_BYTES)) {
           throw trap("invalid command analysis length");
         }
+        if (meter) {
+          const used = new DataView(core.memory.buffer, output + ANALYSIS_REPORT_BYTES, 4).getUint32(0, true);
+          if (size === -1 && used === 0xffffffff) return;
+          if (used > workLimit) throw trap("invalid command analysis work");
+          meter.work = used;
+        }
+        if (size === -1) return analysisRefusal("limit");
         return liftAnalysis(new Uint8Array(core.memory.buffer, output, size), source);
       } finally {
         if (calls) calls.push("__analysis_release");

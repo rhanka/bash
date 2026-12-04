@@ -250,6 +250,33 @@ export type CommandAnalysis = {
   sites: CommandSite[];
 };
 
+export type AgentBashOptions = {
+  files: Readonly<Record<string, string | Uint8Array>>;
+  read: (args: Readonly<{ key: string }>, options: { signal: AbortSignal; maxBytes: number }) => Promise<string | null>;
+  executionLimitProfile?: ExecutionLimitProfile;
+  executionLimits?: ExecutionLimits;
+};
+
+export type AgentExecOptions = Pick<ExecOptions, "signal" | "stdin" | "timeoutMs"> & {
+  rawScript?: true;
+  stdinKind?: "text";
+};
+
+export type ExecMetrics = Readonly<{
+  durationMs: number;
+  status: "completed" | "limit-exceeded" | "aborted" | "deadline" | "refused" | "failed";
+  limitReason: string | null;
+  stdoutBytes: number;
+  stderrBytes: number;
+  outputBytes: number;
+  truncated: boolean;
+}>;
+
+export type AgentExecResult = BashExecResult & { readonly metrics: ExecMetrics };
+export type AgentBash = Omit<Bash, "exec"> & {
+  exec(script: string, options?: AgentExecOptions): Promise<AgentExecResult>;
+};
+
 export declare class Bash {
   constructor(options?: BashOptions);
   readonly fs: IFileSystem;
@@ -264,6 +291,7 @@ export declare class Bash {
   registerCommand(command: Command): void;
   transform(...args: unknown[]): never;
   registerTransformPlugin(...args: unknown[]): never;
+  static forAgent(options: AgentBashOptions): AgentBash;
   static precompile(source?: unknown): Promise<void>;
 }
 
