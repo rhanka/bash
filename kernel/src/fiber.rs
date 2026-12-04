@@ -13,6 +13,7 @@ use crate::shell::{Shell, G_CUSTOM, G_HOST_FS};
 use crate::util::{bytes_in, fmt_in, str_in, Env, EnvValue};
 use core::{cell::Cell, fmt::Write};
 
+mod array;
 mod expand;
 pub(crate) mod io;
 #[cfg(any(test, target_arch = "wasm32"))]
