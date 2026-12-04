@@ -145,3 +145,10 @@ test("source and lower instance work budgets include the exact boundary", async 
   }
   assert.deepEqual(await new Bash({ executionLimits: { maxWorkUnits: 1 } }).analyze("pwd"), refusal("limit"));
 });
+
+test("one unit of work cannot lower a long analysis script", async () => {
+  const { bash, seen } = inspectShell({ executionLimits: { maxWorkUnits: 1 } });
+  const before = seen.calls.length;
+  assert.deepEqual(await bash.analyze("#" + "x".repeat(2048)), refusal("limit"));
+  assert.equal(seen.calls.length, before);
+});

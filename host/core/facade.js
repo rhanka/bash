@@ -520,13 +520,16 @@ export function createFacade(loader, { browser = false } = {}) {
       const B = STATE.get(this);
       const limits = B.limits;
       const sourceLimit = Math.min(16_384, limits.maxSourceBytes, limits.maxInputBytes);
-      if (script.length > sourceLimit || utf8Length(script) > sourceLimit) {
-        return analysisRefusal("limit");
-      }
+      // Charge each bounded UTF-16 scan and UTF-8 copy before running it.
+      const afterScan = Math.min(100_000, limits.maxWorkUnits) - Math.ceil(script.length / 32);
+      if (script.length > sourceLimit || afterScan <= 0) return analysisRefusal("limit");
+      const bytes = utf8Length(script);
+      const workLimit = afterScan - Math.ceil(bytes / 32);
+      if (bytes > sourceLimit || workLimit <= 0) return analysisRefusal("limit");
       const inst = await B.holder.ensure();
       inst.check();
       if (!inst.util?.analyzeSites) return analysisRefusal("opaque");
-      return inst.call(() => inst.util.analyzeSites(utf8(script), Math.min(100_000, limits.maxWorkUnits),
+      return inst.call(() => inst.util.analyzeSites(utf8(script), workLimit,
         Math.min(0xffffffff, limits.maxLiveBytes), Math.min(16_384, limits.maxHeredocSize)));
     }
 
