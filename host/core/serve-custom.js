@@ -4,7 +4,7 @@
 // specifier G2-clean; `execSync` with custom commands already rejects with
 // `AsyncCapabilityError`, so the yielded import preserves the sync contract.
 import { concat, decodeUtf8, latin1FromBytes, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
-import { CHUNK, anySignal, cancelReason, now, nullObject, sanitizeMessage, shellQuote } from "./driver.js";
+import { CHUNK, anySignal, cancelReason, nullObject, raceExec, sanitizeMessage, shellQuote } from "./driver.js";
 import { KernelPoisonedError } from "./errors.js";
 import { stringLimit } from "./limits.js";
 import { FS_METHODS, Scope, settleWithin } from "./membrane.js";
@@ -18,40 +18,6 @@ function pushBytes(x, epoch, channel, bytes) {
     const chunk = bytes.subarray(pos, pos + CHUNK);
     x.inst.call(() => x.fiber.pushCallData(epoch, channel, chunk));
   }
-}
-
-/** Waits for `promise` or for the first of abort, wall-time deadline and poisoning. */
-function raceExec(x, promise) {
-  return new Promise((resolve) => {
-    let over = false;
-    const cleanups = [];
-    const fin = (r) => {
-      if (over) return;
-      over = true;
-      for (const c of cleanups) c();
-      resolve(r);
-    };
-    const interrupted = () => {
-      if (x.inst.poisoned) return { kind: "poison" };
-      const reason = cancelReason(x);
-      if (reason) return { kind: reason === "aborted" ? "abort" : "deadline" };
-    };
-    promise.then(
-      (value) => fin(interrupted() ?? { kind: "ok", value }),
-      (error) => fin(interrupted() ?? { kind: "err", error }),
-    );
-    const already = interrupted();
-    if (already) return fin(already);
-    const sig = x.signal;
-    if (sig) {
-      const on = () => fin({ kind: "abort" });
-      sig.addEventListener("abort", on, { once: true });
-      cleanups.push(() => sig.removeEventListener("abort", on));
-    }
-    const t = setTimeout(() => fin(interrupted() ?? { kind: "deadline" }), Math.max(0, Math.ceil(x.deadline - now())));
-    cleanups.push(() => clearTimeout(t));
-    cleanups.push(x.inst.onPoison(() => fin({ kind: "poison" })));
-  });
 }
 
 /** Runs an extension call in a fresh scope; handles abort, deadline, poison and rejection. */

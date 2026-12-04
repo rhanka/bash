@@ -186,3 +186,34 @@ test("explicit agent abort outranks a deadline and invalid timeouts reject", asy
   assert.equal(ordinary.exitCode, 124);
   assert.equal(Object.hasOwn(ordinary, "metrics"), false);
 });
+
+test("agent deadlines bound pending setup without stopping shared initialization", async () => {
+  const { nodeKernelModule } = await import("../host/node/load.js");
+  const load = Promise.withResolvers();
+  const loader = { syncModule: () => null, asyncModule: () => load.promise };
+  let calls = 0;
+  const { exec } = await agentShell({ read: async () => { calls++; return "ok"; } }, loader);
+  const module = nodeKernelModule();
+  const fallback = setTimeout(() => load.resolve(module), 300);
+  try {
+    const result = await exec(waitScript, { timeoutMs: 20 });
+    checkCancelled(result, "deadline");
+    assert.equal(calls, 0);
+    assert.ok(result.metrics.durationMs < 200, `waited ${result.metrics.durationMs} ms for setup`);
+  } finally {
+    clearTimeout(fallback);
+    load.resolve(module);
+  }
+  assert.equal((await exec(waitScript)).stdout, '{"key":"wait","value":"ok"}\n');
+  assert.equal(calls, 1);
+});
+
+test("a safe-integer timeout beyond the timer range stays a future deadline", async () => {
+  const { exec } = await agentShell({
+    executionLimits: { maxExecutionTimeMs: Number.MAX_SAFE_INTEGER },
+    read: () => new Promise((resolve) => setTimeout(() => resolve("ready"), 15)),
+  });
+  const result = await exec(waitScript, { timeoutMs: Number.MAX_SAFE_INTEGER });
+  assert.equal(result.stdout, '{"key":"wait","value":"ready"}\n');
+  checkMetrics(result, "completed");
+});

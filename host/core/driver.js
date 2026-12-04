@@ -65,7 +65,7 @@ function limitResult(B, name, { env: overlay, meter }, stderr = `bash: ${name} e
 
 export function cancelledResult(B, reason, meter) {
   const stderr = "bash: execution aborted\n";
-  Object.assign(meter, { status: reason, limitReason: reason, stderrBytes: stderr.length });
+  if (meter) Object.assign(meter, { status: reason, limitReason: reason, stderrBytes: stderr.length });
   return { stdout: "", stderr, exitCode: 124, env: nullObject(Object.entries(B.initialEnv)) };
 }
 
@@ -301,6 +301,44 @@ export function* execLoop(B, script, o) {
 export function cancelReason(x) {
   if (x.signal?.aborted) return "aborted";
   if (x.deadline !== undefined && now() >= x.deadline) return "deadline";
+}
+
+// Setup and extensions share the absolute clock. Observe late rejections after detaching the wait.
+export function raceExec(x, promise) {
+  return new Promise((resolve) => {
+    let control = x;
+    let timer;
+    let offPoison;
+    const finish = (result) => {
+      if (!control) return;
+      control.signal?.removeEventListener("abort", abort);
+      control = null;
+      clearTimeout(timer);
+      offPoison?.();
+      offPoison = undefined;
+      resolve(result);
+    };
+    const abort = () => finish({ kind: "abort" });
+    const poison = () => finish({ kind: "poison" });
+    const interrupted = () => {
+      const reason = cancelReason(control);
+      if (reason) return { kind: reason === "aborted" ? "abort" : "deadline" };
+      if (control.inst?.poisoned) return { kind: "poison" };
+    };
+    const schedule = () => {
+      const result = interrupted();
+      if (result) return finish(result);
+      const delay = Math.ceil(control.deadline - now());
+      timer = setTimeout(schedule, Math.min(2 ** 31 - 1, Math.max(1, delay)));
+    };
+    const deliver = (result) => { if (control) finish(interrupted() ?? result); };
+    promise.then((value) => deliver({ kind: "ok", value }), (error) => deliver({ kind: "err", error }));
+    const already = interrupted();
+    if (already) return finish(already);
+    control.signal?.addEventListener("abort", abort, { once: true });
+    offPoison = control.inst?.onPoison(poison);
+    schedule();
+  });
 }
 
 function cancel(x, reason) {

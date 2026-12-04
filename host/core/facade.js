@@ -2,7 +2,8 @@ import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
 import { agentReadExecutor, agentResult, sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
 import { decodeUtf8, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
-import { anySignal, envToObject, execLoop, markKernelVolume, now, nullObject, runAsync, runSync } from "./driver.js";
+import { anySignal, cancelReason, cancelledResult, envToObject, execLoop, markKernelVolume, now,
+  nullObject, raceExec, runAsync, runSync } from "./driver.js";
 import { AsyncCapabilityError, NotSupportedError } from "./errors.js";
 import { addFiles, createInMemoryFs, fsError, fsState } from "./fs.js";
 import { Holder } from "./holder.js";
@@ -26,6 +27,22 @@ function deadlineFor(B, timeoutMs, start) {
   }
   const ceiling = B.limits.maxExecutionTimeMs;
   return start + Math.min(timeoutMs ?? ceiling, ceiling);
+}
+
+async function setupReason(B, control, ready) {
+  if (ready || B.seeded || !B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
+    const setup = (async () => {
+      if (ready) await ready;
+      if (B.seeded) await B.seeded;
+      if (B.volumeHolder) await B.volumeHolder.ensure();
+      await B.holder.ensure();
+    })();
+    const result = await raceExec(control, setup);
+    if (result.kind === "err") throw result.error;
+    if (result.kind === "abort") return "aborted";
+    if (result.kind === "deadline") return "deadline";
+  }
+  return cancelReason(control);
 }
 
 function isObject(v) {
@@ -546,15 +563,11 @@ export function createFacade(loader, { browser = false } = {}) {
       const start = now();
       const B = STATE.get(this);
       const deadline = deadlineFor(B, options?.timeoutMs, start);
-      if (B.seeded) await B.seeded;
       if (typeof commandLine !== "string") throw fail("the command line must be a string");
       const o = this.#normalize(B, options, false);
       o.deadline = deadline;
-      // A separate volume is laid out on its own holder: both stores are ready
-      // before the shell enters its driver.
-      if (B.volumeHolder) await B.volumeHolder.ensure();
-      const inst = await B.holder.ensure();
-      inst.check();
+      const reason = await setupReason(B, o);
+      if (reason) return cancelledResult(B, reason);
       return this.#runLogged(B, commandLine, o, false);
     }
 
@@ -656,11 +669,9 @@ export function createFacade(loader, { browser = false } = {}) {
       if (typeof script !== "string") throw fail("the command line must be a string");
       if (typeof stdin !== "string") throw fail("stdin must be a string");
       const meter = {};
-      await ready;
-      await B.holder.ensure();
-      const result = await runAsync(execLoop(B, script, {
-        env: [], args: [], rawScript: true, stdin, signal, deadline, meter,
-      }));
+      const o = { env: [], args: [], rawScript: true, stdin, signal, deadline, meter };
+      const reason = await setupReason(B, o, ready);
+      const result = reason ? cancelledResult(B, reason, meter) : await runAsync(execLoop(B, script, o));
       return agentResult(result, now() - started, meter);
     } };
   }
