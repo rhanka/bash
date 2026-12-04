@@ -213,6 +213,7 @@ pub fn lex<'a>(
     max_heredoc_size: u64,
     budget: &'a Budget,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    depth_cap: u32,
 ) -> Result<LexOutput, Error> {
     let mut lx = Lexer {
         src,
@@ -235,6 +236,8 @@ pub fn lex<'a>(
         expect_cmd: true,
         after_fn_name: false,
         depth: 0,
+        depth_cap,
+        next_checkpoint: 0,
         rparen_stats: None,
         rparens_seen: 0,
         dparen_fail_until: 0,
@@ -244,6 +247,7 @@ pub fn lex<'a>(
     lx.run()?;
     let total_tokens = lx.count + 1; // include synthetic EOF token per spec §6.1.2
     if total_tokens > TOKEN_CAP {
+        if depth_cap < DEPTH_CAP { return Err(Error::Work); }
         return Err(parser_err(
             Pos { line: 1, col: 1 },
             budget,
@@ -284,6 +288,8 @@ struct Lexer<'a, 'w> {
     expect_cmd: bool,
     after_fn_name: bool,
     depth: u32,
+    depth_cap: u32,
+    next_checkpoint: usize,
     rparen_stats: Option<(usize, Option<usize>)>,
     rparens_seen: usize,
     dparen_fail_until: usize,
@@ -313,11 +319,27 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
+    fn checkpoint(&mut self) -> Result<(), Error> {
+        if self.depth_cap < DEPTH_CAP && self.at >= self.next_checkpoint {
+            self.charge()?;
+            self.next_checkpoint = self.at + 32;
+        }
+        Ok(())
+    }
+
+    fn check_inline_depth(&self, extra: u32) -> Result<(), Error> {
+        if self.depth_cap < DEPTH_CAP && self.depth + extra > self.depth_cap {
+            return Err(Error::Work);
+        }
+        Ok(())
+    }
+
     fn enter_depth(&mut self) -> Result<(), Error> {
         self.charge()?;
         self.depth += 1;
-        if self.depth > DEPTH_CAP {
+        if self.depth > self.depth_cap {
             self.depth -= 1;
+            if self.depth_cap < DEPTH_CAP { return Err(Error::Work); }
             return Err(parser_err(
                 self.pos(),
                 self.budget,
@@ -454,6 +476,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
     fn run(&mut self) -> Result<(), Error> {
         while self.at < self.src.len() {
+            self.checkpoint()?;
             // Skip horizontal whitespace and line continuations.
             match self.peek() {
                 Some(b' ' | b'\t' | b'\r') => {
@@ -467,6 +490,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 }
                 Some(b'#') if !self.dparen_active => {
                     while let Some(b) = self.peek() {
+                        self.checkpoint()?;
                         if b == b'\n' {
                             break;
                         }
@@ -715,14 +739,16 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 || matches!(self.last_kind, None | Some(TokenKind::RParen)))
     }
 
-    fn rparen_stats(&mut self) -> (usize, Option<usize>) {
+    fn rparen_stats(&mut self) -> Result<(usize, Option<usize>), Error> {
         if let Some(stats) = self.rparen_stats {
-            return stats;
+            return Ok(stats);
         }
         let mut total = 0usize;
         let mut last_dparen = None;
         let bytes = self.src;
+        let mut next_charge = 0;
         for (idx, &b) in bytes.iter().enumerate() {
+            if self.depth_cap < DEPTH_CAP { self.charge_scan(idx, &mut next_charge)?; }
             if b == b')' {
                 total += 1;
                 if bytes.get(idx + 1) == Some(&b')') {
@@ -732,17 +758,19 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
         let stats = (total, last_dparen);
         self.rparen_stats = Some(stats);
-        stats
+        Ok(stats)
     }
 
-    fn rbracket_stats(&mut self) -> (usize, Option<usize>) {
+    fn rbracket_stats(&mut self) -> Result<(usize, Option<usize>), Error> {
         if let Some(stats) = self.rbracket_stats {
-            return stats;
+            return Ok(stats);
         }
         let mut total = 0usize;
         let mut last_assign = None;
         let bytes = self.src;
+        let mut next_charge = 0;
         for (idx, &b) in bytes.iter().enumerate() {
+            if self.depth_cap < DEPTH_CAP { self.charge_scan(idx, &mut next_charge)?; }
             if b == b']' {
                 total += 1;
                 if matches!(
@@ -755,7 +783,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
         let stats = (total, last_assign);
         self.rbracket_stats = Some(stats);
-        stats
+        Ok(stats)
     }
 
     /// Advances `dparen_fail_until` past the first `skip_parens` opening `(` in `start..prefix_end`.
@@ -782,7 +810,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         if start < self.dparen_fail_until {
             return Ok(false);
         }
-        let (total_rparens, last_dparen) = self.rparen_stats();
+        let (total_rparens, last_dparen) = self.rparen_stats()?;
         let Some(last_close) = last_dparen else {
             return Ok(false);
         };
@@ -1006,7 +1034,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
         // Fast path: plain ASCII identifier/word with no quoting/special chars (zero temp heap alloc).
         if !in_dparen {
             let mut end = self.at;
+            let mut next_charge = self.at;
             while let Some(&b) = self.src.get(end) {
+                if self.depth_cap < DEPTH_CAP { self.charge_scan(end, &mut next_charge)?; }
                 if is_delimiter(b)
                     || matches!(b, b'\\' | b'\'' | b'"' | b'$' | b'`' | b'[' | b']' | b'=' | b'{' | b'}')
                     || b >= 0x80
@@ -1040,6 +1070,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         let mut quoted = false;
 
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             if in_dparen {
                 if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'(' | b')' | b';') {
                     break;
@@ -1217,6 +1248,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         let open_line = self.line;
         self.copy_one(buf)?; // opening '\''
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             self.copy_one(buf)?;
             if b == b'\'' {
                 return Ok(());
@@ -1233,6 +1265,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         let open_line = self.line;
         self.copy_one(buf)?; // opening '\''
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             if b == b'\\' {
                 self.copy_one(buf)?;
                 if self.peek().is_some() {
@@ -1263,6 +1296,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         let open_line = self.line;
         self.copy_one(buf)?; // opening '"'
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             match b {
                 b'"' => {
                     self.copy_one(buf)?;
@@ -1326,6 +1360,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.copy_one(buf)?;
         let mut depth: u32 = 1;
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             match b {
                 b'}' => {
                     self.copy_one(buf)?;
@@ -1335,6 +1370,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     }
                 }
                 b'{' => {
+                    self.check_inline_depth(depth)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1390,7 +1426,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         if self.depth >= DEPTH_CAP {
             return Ok(false);
         }
-        let (total_rparens, _) = self.rparen_stats();
+        let (total_rparens, _) = self.rparen_stats()?;
         let mut rem_rparens = total_rparens.saturating_sub(self.rparens_seen);
         if rem_rparens == 0 {
             return Ok(true);
@@ -1478,8 +1514,10 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.copy_one(buf)?;
         let mut depth: u32 = 2;
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             match b {
                 b'(' => {
+                    self.check_inline_depth(depth - 1)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1547,8 +1585,10 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.copy_one(buf)?; // '['
         let mut depth: u32 = 1;
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             match b {
                 b'[' => {
+                    self.check_inline_depth(depth)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1602,6 +1642,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         let mut word_len: usize = 0;
 
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             // Check word completion on delimiter
             if is_delimiter(b) && word_len > 0 {
                 let w = &word_buf[..word_len];
@@ -1622,6 +1663,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 }
                 b'#' if word_start => {
                     while let Some(c) = self.peek() {
+                        self.checkpoint()?;
                         if c == b'\n' {
                             break;
                         }
@@ -1702,10 +1744,11 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     word_start = true;
                 }
                 b'(' => {
-                    self.copy_one(buf)?;
                     if !in_case_pat {
+                        self.check_inline_depth(paren_depth)?;
                         paren_depth += 1;
                     }
+                    self.copy_one(buf)?;
                     word_start = true;
                 }
                 b')' => {
@@ -1751,6 +1794,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     fn scan_backtick(&mut self, buf: &mut KVec<u8>, _in_dq: bool) -> Result<(), Error> {
         self.copy_one(buf)?; // opening '`'
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             if b == b'\\' {
                 if self.peek_at(1) == Some(b'\n') {
                     self.advance_n(2);
@@ -1785,6 +1829,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.copy_one(buf)?; // '('
         let mut depth: u32 = 1;
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             match b {
                 b'\\' => {
                     if self.peek_at(1) == Some(b'\n') {
@@ -1799,6 +1844,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 b'\'' => self.scan_single_quote(buf)?,
                 b'"' => self.scan_double_quote(buf)?,
                 b'(' => {
+                    self.check_inline_depth(depth)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1828,6 +1874,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.copy_one(buf)?; // '('
         let mut depth: u32 = 1;
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             match b {
                 b'\\' => {
                     if self.peek_at(1) == Some(b'\n') {
@@ -1864,6 +1911,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 },
                 b'`' => self.scan_backtick(buf, false)?,
                 b'(' => {
+                    self.check_inline_depth(depth)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1887,7 +1935,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     fn peek_subscript_assign(&mut self, start: usize) -> Result<bool, Error> {
-        let (total_rbrackets, last_assign) = self.rbracket_stats();
+        let (total_rbrackets, last_assign) = self.rbracket_stats()?;
         let Some(last_close) = last_assign else {
             return Ok(false);
         };
@@ -1982,6 +2030,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.copy_one(buf)?; // '['
         let mut depth: u32 = 1;
         while let Some(b) = self.peek() {
+            self.checkpoint()?;
             match b {
                 b'\\' => {
                     if self.peek_at(1) == Some(b'\n') {
@@ -1996,6 +2045,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 b'\'' => self.scan_single_quote(buf)?,
                 b'"' => self.scan_double_quote(buf)?,
                 b'[' => {
+                    self.check_inline_depth(depth)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -2017,7 +2067,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
     /// Pre-scan the delimiter after `<<` / `<<-` without consuming it from the token stream.
     fn prescan_heredoc_delim(&mut self, strip_tabs: bool) -> Result<(), Error> {
         let mut i = self.at;
+        let mut next_charge = i;
         while i < self.src.len() && matches!(self.src[i], b' ' | b'\t') {
+            if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
             i += 1;
         }
         if i >= self.src.len() || is_delimiter(self.src[i]) {
@@ -2026,12 +2078,14 @@ impl<'a, 'w> Lexer<'a, 'w> {
         let mut delim = KBytes::new_in(self.budget);
         let mut quoted = false;
         while i < self.src.len() && !is_delimiter(self.src[i]) {
+            if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
             match self.src[i] {
                 b'\'' => {
                     quoted = true;
                     i += 1;
                     let start = i;
                     while i < self.src.len() && self.src[i] != b'\'' {
+                        if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
                         i += 1;
                     }
                     if i >= self.src.len() {
@@ -2048,6 +2102,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     quoted = true;
                     i += 1;
                     while i < self.src.len() && self.src[i] != b'"' {
+                        if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
                         if self.src[i] == b'\\' && i + 1 < self.src.len() {
                             i += 1;
                         }
@@ -2068,6 +2123,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     i += 2;
                     let start = i;
                     while i < self.src.len() && self.src[i] != b'\'' {
+                        if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
                         if self.src[i] == b'\\' && i + 1 < self.src.len() {
                             i += 2;
                             continue;
@@ -2088,6 +2144,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     quoted = true;
                     i += 2;
                     while i < self.src.len() && self.src[i] != b'"' {
+                        if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
                         if self.src[i] == b'\\' && i + 1 < self.src.len() {
                             i += 1;
                         }
@@ -2108,6 +2165,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     i += 2;
                     let mut p = 1u32;
                     while i < self.src.len() && p > 0 {
+                        if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
                         match self.src[i] {
                             b'(' => p += 1,
                             b')' => p -= 1,
@@ -2154,9 +2212,11 @@ impl<'a, 'w> Lexer<'a, 'w> {
             let pos = self.pos();
             let mut body = KBytes::new_in(self.budget);
             while self.at < self.src.len() {
+                self.checkpoint()?;
                 let line_start = self.at;
                 let line_num = self.line;
                 while let Some(b) = self.peek() {
+                    self.checkpoint()?;
                     if b == b'\n' {
                         break;
                     }
@@ -2183,13 +2243,10 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 } else {
                     raw_line
                 };
-                if !hd.quoted && has_odd_trailing_backslashes(content_line) && had_nl {
-                    body.try_extend_from_slice(&content_line[..content_line.len() - 1])?;
-                } else {
-                    body.try_extend_from_slice(content_line)?;
-                    body.try_push(b'\n')?;
-                }
-                if body.len() as u64 > self.max_heredoc_size {
+                let joins = !hd.quoted && had_nl && has_odd_trailing_backslashes(content_line);
+                let added = if joins { content_line.len() - 1 } else { content_line.len() + 1 };
+                if (body.len() + added) as u64 > self.max_heredoc_size {
+                    if self.depth_cap < DEPTH_CAP { return Err(Error::Work); }
                     return Err(lexer_err(
                         line_num,
                         self.budget,
@@ -2198,6 +2255,12 @@ impl<'a, 'w> Lexer<'a, 'w> {
                             self.max_heredoc_size
                         ),
                     ));
+                }
+                if joins {
+                    body.try_extend_from_slice(&content_line[..added])?;
+                } else {
+                    body.try_extend_from_slice(content_line)?;
+                    body.try_push(b'\n')?;
                 }
             }
             let text = self.push_bytes(&body)?;

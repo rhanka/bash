@@ -7,7 +7,7 @@ use super::ast::{
 };
 use super::lexer::{lex, LexOutput, TokenKind};
 use super::word::{parse_array_elements, parse_heredoc_word, parse_word, parse_word_no_brace};
-use super::{parser_err, Error, DEPTH_CAP, STEP_CAP, TOKEN_CAP, TOP_STMT_CAP};
+use super::{parser_err, Error, ANALYSIS_ARGV, DEPTH_CAP, STEP_CAP, TOKEN_CAP, TOP_STMT_CAP};
 use crate::mem::{Budget, KBytes, KVec};
 use crate::util::parse_u64;
 
@@ -19,14 +19,28 @@ pub struct ParseCtx<'a, 'w> {
     pub max_heredoc_size: u64,
     pub cumulative_tokens: usize,
     pub depth: u32,
+    depth_cap: u32,
     pub iterations: usize,
+    word_origin: (usize, usize, Option<usize>, Option<Span>),
 }
 
 impl<'a, 'w> ParseCtx<'a, 'w> {
+    pub(super) fn analyzing(&self) -> bool {
+        self.depth_cap < DEPTH_CAP
+    }
+    pub(super) fn source_span(&self, bytes: &[u8]) -> (Option<usize>, Option<Span>) {
+        let (addr, len, base, enclosing) = self.word_origin;
+        let offset = (bytes.as_ptr() as usize).checked_sub(addr);
+        let exact = offset.filter(|&i| i <= len && bytes.len() <= len - i)
+            .and_then(|i| base.map(|base| base + i));
+        (exact, exact.map(|i| Span::new(i, i + bytes.len())).or(enclosing))
+    }
+
     pub fn step(&mut self, pos: Pos) -> Result<(), Error> {
         (self.work)(1).map_err(|()| Error::Work)?;
         self.iterations += 1;
         if self.iterations > STEP_CAP {
+            if self.analyzing() { return Err(Error::Work); }
             return Err(parser_err(
                 pos,
                 self.budget,
@@ -48,8 +62,9 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
 
     pub fn enter_depth(&mut self, pos: Pos) -> Result<(), Error> {
         self.depth += 1;
-        if self.depth > DEPTH_CAP {
+        if self.depth > self.depth_cap {
             self.depth -= 1;
+            if self.analyzing() { return Err(Error::Work); }
             return Err(parser_err(
                 pos,
                 self.budget,
@@ -69,8 +84,9 @@ pub fn parse_script(
     max_heredoc_size: u64,
     budget: &Budget,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    depth_cap: u32,
 ) -> Result<Ast, Error> {
-    let lex_out = lex(source, max_heredoc_size, budget, work)?;
+    let lex_out = lex(source, max_heredoc_size, budget, work, depth_cap)?;
     let token_count = lex_out.len() + 1; // include synthetic EOF token per spec §6.1.2
     let mut ctx = ParseCtx {
         ast: Ast::new_in(budget),
@@ -79,10 +95,12 @@ pub fn parse_script(
         max_heredoc_size,
         cumulative_tokens: token_count,
         depth: 0,
+        depth_cap,
         iterations: 0,
+        word_origin: (0, 0, None, None),
     };
     let root = {
-        let mut p = Parser::new(&lex_out, &mut ctx);
+        let mut p = Parser::new(&lex_out, &mut ctx, source, Some(0), None);
         p.parse_root_list()?
     };
     ctx.ast.root = root;
@@ -96,20 +114,31 @@ pub fn parse_sub_script(
     err_pos: Pos,
     ctx: &mut ParseCtx<'_, '_>,
 ) -> Result<Span, Error> {
+    let (origin, enclosing) = ctx.source_span(source);
+    parse_sub_script_at(source, err_pos, ctx, origin, enclosing)
+}
+
+pub(super) fn parse_sub_script_at(
+    source: &[u8], err_pos: Pos, ctx: &mut ParseCtx<'_, '_>,
+    origin: Option<usize>, enclosing: Option<Span>,
+) -> Result<Span, Error> {
     ctx.enter_depth(err_pos)?;
+    let previous = ctx.word_origin;
     let res = (|| {
-        let lex_out = lex(source, ctx.max_heredoc_size, ctx.budget, ctx.work)?;
+        let lex_out = lex(source, ctx.max_heredoc_size, ctx.budget, ctx.work, ctx.depth_cap)?;
         ctx.cumulative_tokens = ctx.cumulative_tokens.saturating_add(lex_out.len() + 1);
         if ctx.cumulative_tokens > TOKEN_CAP {
+            if ctx.analyzing() { return Err(Error::Work); }
             return Err(parser_err(
                 Pos { line: 1, col: 1 },
                 ctx.budget,
                 format_args!("Too many tokens: cumulative count exceeds limit of {TOKEN_CAP}"),
             ));
         }
-        let mut p = Parser::new(&lex_out, ctx);
+        let mut p = Parser::new(&lex_out, ctx, source, origin, enclosing);
         p.parse_root_list()
     })();
+    ctx.word_origin = previous;
     ctx.leave_depth();
     res
 }
@@ -124,16 +153,25 @@ pub(super) struct Parser<'a, 'b, 'w> {
     pub(super) lex: &'a LexOutput,
     pub(super) ctx: &'a mut ParseCtx<'b, 'w>,
     pub(super) at: usize,
+    origin: Option<usize>,
+    source: &'a [u8],
+    enclosing: Option<Span>,
     pending_heredocs: KVec<PendingHeredocRedir>,
 }
 
 impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
-    fn new(lex: &'a LexOutput, ctx: &'a mut ParseCtx<'b, 'w>) -> Self {
+    fn new(
+        lex: &'a LexOutput, ctx: &'a mut ParseCtx<'b, 'w>, source: &'a [u8],
+        origin: Option<usize>, enclosing: Option<Span>,
+    ) -> Self {
         let budget = ctx.budget;
         Self {
             lex,
             ctx,
             at: 0,
+            origin,
+            source,
+            enclosing,
             pending_heredocs: KVec::new_in(budget),
         }
     }
@@ -166,7 +204,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             .map_or(self.lex.eof_pos, |t| t.pos)
     }
 
-    fn src_start(&self) -> u32 {
+    pub(super) fn src_start(&self) -> u32 {
         self.lex
             .get(self.at)
             .map_or(self.lex.src_len, |t| t.src_start)
@@ -225,6 +263,35 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         Ok(())
     }
 
+    fn set_word_origin(&mut self, raw: &[u8], token: super::lexer::Token) -> Result<(), Error> {
+        self.set_origin(raw, token.src_start, token.src_end, token.kind == TokenKind::HeredocContent)
+    }
+
+    pub(super) fn set_buffer_origin(&mut self, raw: &[u8], start: u32) -> Result<(), Error> {
+        self.set_origin(raw, start, self.prev_src_end().max(start), false)
+    }
+
+    fn set_origin(&mut self, raw: &[u8], start: u32, end: u32, prefix: bool) -> Result<(), Error> {
+        if !self.ctx.analyzing() {
+            return Ok(());
+        }
+        let start = start as usize;
+        let end = end as usize;
+        let enclosing = self.origin.map(|base| Span::new(base + start, base + end)).or(self.enclosing);
+        let mut origin = None;
+        if let Some(base) = self.origin {
+            (self.ctx.work)((raw.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
+            // Here-doc content may end before its delimiter. Other tokens must match in full.
+            if (prefix || raw.len() == end - start)
+                && self.source[start..end].starts_with(raw)
+            {
+                origin = Some(base + start);
+            }
+        }
+        self.ctx.word_origin = (raw.as_ptr() as usize, raw.len(), origin, enclosing);
+        Ok(())
+    }
+
     fn attach_pending_heredocs(&mut self) -> Result<(), Error> {
         if self.pending_heredocs.is_empty() {
             return Ok(());
@@ -235,7 +302,9 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         );
         for item in pending.iter() {
             let content = if self.kind() == TokenKind::HeredocContent {
-                let raw = self.lex.at(self.at).text.get(&self.lex.bytes);
+                let token = self.lex.at(self.at);
+                let raw = token.text.get(&self.lex.bytes);
+                self.set_word_origin(raw, token)?;
                 self.advance();
                 let err_pos = self.pos();
                 parse_heredoc_word(raw, item.quoted, err_pos, self.ctx)?
@@ -265,6 +334,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             self.step()?;
             top_count += 1;
             if top_count > TOP_STMT_CAP {
+                if self.ctx.analyzing() { return Err(Error::Work); }
                 return Err(self.error_here(format_args!(
                     "Parser stuck: too many iterations (>{TOP_STMT_CAP})"
                 )));
@@ -285,6 +355,8 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
                     ops: Span::empty(),
                     background: false,
                     deferred_error: Some(msg),
+                    root_source: self.root_span(src_start, self.prev_src_end()),
+                    origin_unknown: self.origin.is_none(),
                     source_span: Span::new(src_start as usize, self.prev_src_end() as usize),
                     line: 1,
                 })?
@@ -381,6 +453,11 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         )
     }
 
+    fn root_span(&self, start: u32, end: u32) -> Option<Span> {
+        self.origin.map(|base| Span::new(base + start as usize, base + end as usize))
+            .or(self.enclosing)
+    }
+
     fn parse_statement(&mut self) -> Result<StmtId, Error> {
         // Reject unexpected statement-start tokens immediately.
         if matches!(
@@ -458,6 +535,8 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             ops: ops_span,
             background,
             deferred_error: None,
+            root_source: self.root_span(src_start, src_end),
+            origin_unknown: self.origin.is_none(),
             source_span: Span::new(src_start as usize, src_end as usize),
             line: start_pos.line,
         })?)
@@ -498,6 +577,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         let cmd = self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
             assigns: Span::empty(),
             name: None,
+            name_source: None,
             args: Span::empty(),
             redirs: Span::empty(),
             line: self.pos().line,
@@ -508,6 +588,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             commands: Span::new(c_start, self.ctx.ast.cmd_lists.len()),
             pipe_stderr: Span::empty(),
             negated,
+            has_negation: negated,
             timed,
             time_posix,
         })
@@ -561,6 +642,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
                 let empty = self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
                     assigns: Span::empty(),
                     name: None,
+                    name_source: None,
                     args: Span::empty(),
                     redirs: Span::empty(),
                     line: self.pos().line,
@@ -586,6 +668,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             commands: Span::new(c_start, self.ctx.ast.cmd_lists.len()),
             pipe_stderr: Span::new(p_start, self.ctx.ast.pipe_stderr.len()),
             negated,
+            has_negation: leading_bangs > 0,
             timed,
             time_posix,
         })
@@ -624,13 +707,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     }
 
     fn enter_compound(&mut self) -> Result<(), Error> {
-        self.ctx.depth += 1;
-        if self.ctx.depth > DEPTH_CAP {
-            return Err(self.error_here(format_args!(
-                "Maximum parser nesting depth exceeded ({DEPTH_CAP})"
-            )));
-        }
-        Ok(())
+        self.ctx.enter_depth(self.pos())
     }
 
     fn parse_if(&mut self) -> Result<CmdId, Error> {
@@ -824,12 +901,16 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     }
 
     fn collect_c_for_clause(&mut self) -> Result<Option<super::ast::ArithId>, Error> {
+        let start = self.src_start();
         let mut buf = KBytes::new_in(self.ctx.budget);
         let mut prev_end: Option<u32> = None;
         while !matches!(
             self.kind(),
             TokenKind::Semicolon | TokenKind::DParenEnd | TokenKind::Eof
         ) {
+            if self.ctx.analyzing() {
+                self.step()?;
+            }
             let tok = self.lex.at(self.at);
             if let Some(pe) = prev_end {
                 if tok.src_start > pe {
@@ -844,6 +925,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             Ok(None)
         } else {
             let err_pos = self.pos();
+            self.set_buffer_origin(&buf, start)?;
             Ok(Some(parse_arith(&buf, err_pos, self.ctx)?))
         }
     }
@@ -1034,9 +1116,13 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     fn parse_arith_cmd(&mut self) -> Result<CmdId, Error> {
         let line = self.pos().line;
         self.advance(); // consume `((`
+        let start = self.src_start();
         let mut buf = KBytes::new_in(self.ctx.budget);
         let mut prev_end: Option<u32> = None;
         while !matches!(self.kind(), TokenKind::DParenEnd | TokenKind::Eof) {
+            if self.ctx.analyzing() {
+                self.step()?;
+            }
             let tok = self.lex.at(self.at);
             if let Some(pe) = prev_end {
                 if tok.src_start > pe {
@@ -1047,6 +1133,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             prev_end = Some(tok.src_end);
             self.advance();
         }
+        self.set_buffer_origin(&buf, start)?;
         self.expect(TokenKind::DParenEnd)?;
         let err_pos = self.pos();
         let expr = parse_arith(&buf, err_pos, self.ctx)?;
@@ -1076,6 +1163,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         let mut args = KVec::new_in(self.ctx.budget);
         let mut redirs = KVec::new_in(self.ctx.budget);
         let mut name: Option<WordId> = None;
+        let mut name_source = None;
 
         loop {
             // Check redirection prefix: `[NUMBER | FD_VARIABLE] redir_op` or bare `redir_op`
@@ -1099,9 +1187,16 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
 
             // Accept words (and after command name, reserved words / `{` / `}` / `!` / `ASSIGNMENT_WORD`)
             if self.is_simple_word(name.is_some()) {
+                if self.ctx.analyzing() && args.len() >= ANALYSIS_ARGV - 1 {
+                    return Err(Error::Work);
+                }
+                let token = self.lex.at(self.at);
                 let w = self.consume_word(true)?;
                 if name.is_none() {
                     name = Some(w);
+                    name_source = self.origin.map(|base| {
+                        Span::new(base + token.src_start as usize, base + token.src_end as usize)
+                    });
                 } else {
                     args.try_push(w)?;
                 }
@@ -1125,6 +1220,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         Ok(self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
             assigns: Span::new(a_start, self.ctx.ast.assigns.len()),
             name,
+            name_source,
             args: Span::new(arg_start, self.ctx.ast.word_lists.len()),
             redirs: Span::new(r_start, self.ctx.ast.redirs.len()),
             line,
@@ -1184,8 +1280,9 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         ) && !self.kind().is_redir_op()
     }
 
-    fn consume_word(&mut self, allow_brace: bool) -> Result<WordId, Error> {
+    pub(super) fn consume_word(&mut self, allow_brace: bool) -> Result<WordId, Error> {
         let raw = self.lexeme();
+        self.set_word_origin(raw, self.lex.at(self.at))?;
         self.advance();
         // Error position is `self.pos()` AFTER consuming the word token, matching `just-bash@3.6.0`!
         let err_pos = self.pos();
@@ -1198,24 +1295,23 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
 
     fn parse_assignment(&mut self) -> Result<Assign, Error> {
         let raw = self.lexeme();
-        let mut copy = KBytes::with_capacity_in(raw.len(), self.ctx.budget)?;
-        copy.try_extend_from_slice(raw)?;
+        self.set_word_origin(raw, self.lex.at(self.at))?;
         self.advance();
         let err_pos = self.pos();
 
         // Parse `name`, optional `[subscript]`, optional `+`, `=`, RHS
         let mut i = 0;
-        while i < copy.len() && super::ident_byte(copy[i]) {
+        while i < raw.len() && super::ident_byte(raw[i]) {
             i += 1;
         }
-        let name = self.ctx.ast.push_bytes(&copy[..i])?;
-        let subscript = if copy.get(i) == Some(&b'[') {
+        let name = self.ctx.ast.push_bytes(&raw[..i])?;
+        let subscript = if raw.get(i) == Some(&b'[') {
             let sub_start = i + 1;
             let mut depth = 1u32;
             i += 1;
-            while i < copy.len() && depth > 0 {
-                match copy[i] {
-                    b'\\' if i + 1 < copy.len() => i += 2,
+            while i < raw.len() && depth > 0 {
+                match raw[i] {
+                    b'\\' if i + 1 < raw.len() => i += 2,
                     b'[' => {
                         depth += 1;
                         i += 1;
@@ -1228,20 +1324,20 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
                 }
             }
             let sub_end = i.saturating_sub(1);
-            Some(self.ctx.ast.push_bytes(&copy[sub_start..sub_end])?)
+            Some(self.ctx.ast.push_bytes(&raw[sub_start..sub_end])?)
         } else {
             None
         };
-        let append = if copy.get(i) == Some(&b'+') {
+        let append = if raw.get(i) == Some(&b'+') {
             i += 1;
             true
         } else {
             false
         };
-        if copy.get(i) == Some(&b'=') {
+        if raw.get(i) == Some(&b'=') {
             i += 1;
         }
-        let rhs = &copy[i..];
+        let rhs = &raw[i..];
 
         // Array literal `name=(...)` / `name+=(...)`
         if subscript.is_none() && rhs.starts_with(b"(") && rhs.ends_with(b")") && rhs.len() >= 2 {

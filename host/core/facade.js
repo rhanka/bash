@@ -1,7 +1,8 @@
 import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
 import { agentReadExecutor, agentResult, sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
-import { decodeUtf8, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
+import { analysisRefusal } from "./analysis.js";
+import { decodeUtf8, unsafeBytesFromLatin1, utf8, utf8Length } from "./bytes.js";
 import { anySignal, cancelReason, cancelledResult, envToObject, execLoop, FsLimit, markKernelVolume, now,
   nullObject, raceExec, runAsync, runSync } from "./driver.js";
 import { AsyncCapabilityError, NotSupportedError } from "./errors.js";
@@ -542,6 +543,24 @@ export function createFacade(loader, { browser = false } = {}) {
         bypass: options.bypass,
         parent: options.parent,
       };
+    }
+
+    async analyze(script) {
+      if (typeof script !== "string") throw fail("the command line must be a string");
+      const B = STATE.get(this);
+      const limits = B.limits;
+      const sourceLimit = Math.min(16_384, limits.maxSourceBytes, limits.maxInputBytes);
+      // Charge each bounded UTF-16 scan and UTF-8 copy before running it.
+      const afterScan = Math.min(100_000, limits.maxWorkUnits) - Math.ceil(script.length / 32);
+      if (script.length > sourceLimit || afterScan <= 0) return analysisRefusal("limit");
+      const bytes = utf8Length(script);
+      const workLimit = afterScan - Math.ceil(bytes / 32);
+      if (bytes > sourceLimit || workLimit <= 0) return analysisRefusal("limit");
+      const inst = await B.holder.ensure();
+      inst.check();
+      if (!inst.util?.analyzeSites) return analysisRefusal("opaque");
+      return inst.call(() => inst.util.analyzeSites(utf8(script), workLimit,
+        Math.min(0xffffffff, limits.maxLiveBytes), Math.min(16_384, limits.maxHeredocSize)));
     }
 
     #runLogged(B, command, o, sync, earlyReason) {

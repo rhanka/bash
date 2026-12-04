@@ -5,7 +5,7 @@ use super::ast::{
     WordPart,
 };
 use super::lexer::decode_ansic;
-use super::parser::{parse_sub_script, ParseCtx};
+use super::parser::{parse_sub_script, parse_sub_script_at, ParseCtx};
 use super::{ident_byte, ident_start, identifier, parser_err, Error};
 use crate::mem::{KBytes, KVec};
 
@@ -186,6 +186,7 @@ fn parse_word_impl(
         0
     };
     let mut lit_start = i;
+    let mut localized = false;
     let mut brace_scan = BraceScan::new(ctx.budget);
     let mut paren_scan = ParenScan::new(ctx.budget);
     let mut can_have_rbracket = true;
@@ -218,6 +219,7 @@ fn parse_word_impl(
                 lit_start = i;
             }
             b'$' if raw.get(i + 1) == Some(&b'"') => {
+                localized = true;
                 flush_lit(raw, lit_start, i, &mut parts, ctx)?;
                 let (part, next_i) = parse_double_quoted(raw, i + 1, err_pos, ctx)?;
                 parts.try_push(part)?;
@@ -280,7 +282,12 @@ fn parse_word_impl(
 
     let p_start = ctx.ast.parts.len();
     ctx.ast.parts.try_extend_from_slice(&parts)?;
-    Ok(ctx.ast.push_word(Span::new(p_start, ctx.ast.parts.len()))?)
+    let word = ctx.ast.push_word(Span::new(p_start, ctx.ast.parts.len()))?;
+    let (_, source) = ctx.source_span(raw);
+    let data = &mut ctx.ast.words[word.0 as usize];
+    data.localized = localized;
+    data.source = source;
+    Ok(word)
 }
 
 #[inline(never)]
@@ -685,7 +692,11 @@ fn parse_backtick(
     let mut i = open_idx + 1;
     let mut closed = false;
     let mut unescaped = KBytes::new_in(ctx.budget);
+    let mut checkpoint = i;
     while i < raw.len() {
+        if ctx.analyzing() {
+            ctx.charge_scan(i, &mut checkpoint)?;
+        }
         if raw[i] == b'`' {
             i += 1;
             closed = true;
@@ -711,7 +722,13 @@ fn parse_backtick(
             format_args!("unexpected EOF while looking for matching ``'"),
         ));
     }
-    let body = parse_sub_script(&unescaped, err_pos, ctx)?;
+    let original = &raw[open_idx + 1..i - 1];
+    let body = if original.len() == unescaped.len() {
+        parse_sub_script(original, err_pos, ctx)?
+    } else {
+        let (_, enclosing) = ctx.source_span(&raw[open_idx..i]);
+        parse_sub_script_at(&unescaped, err_pos, ctx, None, enclosing)?
+    };
     Ok((
         WordPart::CommandSubst {
             body,

@@ -121,7 +121,7 @@ impl Ast {
 
     pub fn push_word(&mut self, parts: Span) -> Result<WordId, MemError> {
         let id = self.words.len() as u32;
-        self.words.try_push(Word { parts })?;
+        self.words.try_push(Word { parts, localized: false, source: None })?;
         Ok(WordId(id))
     }
 
@@ -174,6 +174,8 @@ pub struct Stmt {
     pub pipelines: Span, // into `Ast::pipelines`
     pub ops: Span,       // into `Ast::list_ops` (count == pipeline count - 1, saturating)
     pub background: bool,
+    pub root_source: Option<Span>, // original range, or enclosing transformed source
+    pub origin_unknown: bool,
     pub deferred_error: Option<Span>, // into `Ast::bytes`
     pub source_span: Span,            // byte span in normalized source for `set -v` (L5)
     pub line: u32,                    // 1-based start line (`0` when unset on deferred error -> reported as 1)
@@ -184,6 +186,7 @@ pub struct Pipeline {
     pub commands: Span,    // into `Ast::cmd_lists`
     pub pipe_stderr: Span, // into `Ast::pipe_stderr` (count == command count - 1, saturating)
     pub negated: bool,
+    pub has_negation: bool,
     pub timed: bool,
     pub time_posix: bool,
 }
@@ -215,6 +218,7 @@ pub enum Command {
 pub struct SimpleCmd {
     pub assigns: Span, // into `Ast::assigns`
     pub name: Option<WordId>,
+    pub name_source: Option<Span>, // original command-name byte range when known
     pub args: Span,    // into `Ast::word_lists`
     pub redirs: Span,  // into `Ast::redirs`
     pub line: u32,
@@ -284,6 +288,8 @@ pub struct Redir {
 #[derive(Clone, Copy, Debug)]
 pub struct Word {
     pub parts: Span, // into `Ast::parts`
+    pub localized: bool,
+    pub source: Option<Span>,
 }
 
 #[derive(Clone, Copy, Debug)]
