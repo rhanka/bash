@@ -1303,3 +1303,18 @@ fn analysis_backtick_origins() {
     assert!(ast.stmts.iter().any(|stmt| stmt.root_source == Some(Span::new(9, 12)) && !stmt.origin_unknown));
     assert!(ast.stmts.iter().any(|stmt| stmt.root_source == Some(Span::new(16, 25)) && stmt.origin_unknown));
 }
+
+#[test]
+fn analysis_reachable_simple_sites() {
+    use crate::fiber::sites::Report;
+    let ast = parse_ok("# é\n  printf '%s' \"a b\" | grep -n a; X=1; \"$C\" x");
+    let report = Report::walk(&ast, &mut |_| Ok(())).unwrap();
+    let names: std::vec::Vec<_> = report.sites.iter().map(|site| site.name.as_deref()).collect();
+    assert_eq!(names, [Some(b"printf".as_slice()), Some(b"grep".as_slice()), None]);
+    assert!(report.sites[2].dynamic && report.sites[2].indeterminate && !report.pilot);
+    let mut fuel = 1u64;
+    assert!(matches!(Report::walk(&ast, &mut |n| {
+        fuel = fuel.checked_sub(n).ok_or(())?;
+        Ok(())
+    }), Err(Error::Work)));
+}

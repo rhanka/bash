@@ -1,6 +1,6 @@
 //! Static command-site analysis over the runtime parser's arenas.
-use super::syntax::{identifier, Ast, Error, Span, WordId, WordPart};
-use crate::mem::KBytes;
+use super::syntax::{identifier, Ast, Command, Error, SimpleCmd, Span, WordId, WordPart};
+use crate::mem::{KBytes, KVec};
 
 const FIELD_CAP: usize = 1024;
 
@@ -90,4 +90,113 @@ pub(super) fn fold(
         }
     };
     Ok(Folded { value, pilot: state.pilot, opaque: state.opaque })
+}
+
+const SITE_CAP: usize = 128;
+const ARGV_CAP: usize = 64;
+
+pub(super) struct Site {
+    pub span: Span,
+    pub name: Option<KBytes>,
+    pub args: KVec<Option<KBytes>>,
+    pub dynamic: bool,
+    pub indeterminate: bool,
+}
+
+pub(super) struct Report {
+    pub pilot: bool,
+    pub opaque: bool,
+    pub sites: KVec<Site>,
+}
+
+struct Walker<'a, 'w> {
+    ast: &'a Ast,
+    work: &'w mut dyn FnMut(u64) -> Result<(), ()>,
+    report: Report,
+}
+
+impl Report {
+    pub(super) fn walk(ast: &Ast, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Self, Error> {
+        let mut walker = Walker {
+            ast,
+            work,
+            report: Report {
+                pilot: true,
+                opaque: false,
+                sites: KVec::new_in(ast.bytes.budget()),
+            },
+        };
+        walker.list(ast.root)?;
+        Ok(walker.report)
+    }
+}
+
+impl Walker<'_, '_> {
+    fn charge(&mut self, units: u64) -> Result<(), Error> {
+        (self.work)(units).map_err(|()| Error::Work)
+    }
+
+    fn list(&mut self, list: Span) -> Result<(), Error> {
+        let ast = self.ast;
+        for index in list.range() {
+            self.charge(1)?;
+            let stmt = ast.stmts[ast.stmt_lists[index].0 as usize];
+            self.report.pilot &= stmt.ops.is_empty() && !stmt.background && stmt.deferred_error.is_none();
+            for index in stmt.pipelines.range() {
+                self.charge(1)?;
+                let pipe = ast.pipelines[index];
+                self.report.pilot &= !pipe.negated && !pipe.timed && pipe.commands.len() <= 2
+                    && !pipe.pipe_stderr.range().any(|i| ast.pipe_stderr[i]);
+                for index in pipe.commands.range() {
+                    self.charge(1)?;
+                    match ast.commands[ast.cmd_lists[index].0 as usize] {
+                        Command::Simple(simple) => self.simple(simple)?,
+                        _ => self.report.pilot = false,
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn simple(&mut self, simple: SimpleCmd) -> Result<(), Error> {
+        self.report.pilot &= simple.assigns.is_empty() && simple.redirs.is_empty();
+        let Some(word) = simple.name else {
+            self.report.pilot = false;
+            return Ok(());
+        };
+        let Some(span) = simple.name_source else {
+            self.report.opaque = true;
+            self.report.pilot = false;
+            return Ok(());
+        };
+        if self.report.sites.len() == SITE_CAP || simple.args.len() >= ARGV_CAP {
+            return Err(Error::Work);
+        }
+        let name = fold(self.ast, word, self.work)?;
+        let mut site = Site {
+            span,
+            dynamic: name.value.is_none() && !name.opaque,
+            indeterminate: name.value.is_none(),
+            name: name.value,
+            args: KVec::with_capacity_in(simple.args.len(), self.ast.bytes.budget())?,
+        };
+        self.report.opaque |= name.opaque;
+        self.report.pilot &= name.pilot && !site.indeterminate;
+        let mut allow_scalar = false;
+        for (arg, index) in simple.args.range().enumerate() {
+            self.charge(1)?;
+            let value = fold(self.ast, self.ast.word_lists[index], self.work)?;
+            self.report.opaque |= value.opaque;
+            self.report.pilot &= value.pilot && (value.value.is_some() || allow_scalar);
+            site.dynamic |= value.value.is_none() && !value.opaque;
+            site.indeterminate |= value.opaque;
+            if arg == 0 {
+                allow_scalar = site.name.as_deref() == Some(b"printf") && value.value.is_some();
+            }
+            site.args.try_push(value.value)?;
+        }
+        self.report.sites.try_push(site)?;
+        Ok(())
+    }
 }
