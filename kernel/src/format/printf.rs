@@ -263,7 +263,7 @@ const ZERO: u8 = 4;
 const SPACE: u8 = 8;
 const HASH: u8 = 16;
 
-enum DirectivePart { Flags, Width, Dot, Precision, Length, Time(usize) }
+enum DirectivePart { Flags, Width, Dot, Precision, Length, Time(usize), Done }
 
 struct Directive {
     end: usize,
@@ -275,12 +275,13 @@ struct Directive {
     star_precision: bool,
     time_allowed: bool,
     time: Option<core::ops::Range<usize>>,
+    operand: LeadingInt,
 }
 
 impl Directive {
     fn new(end: usize) -> Self {
         Self { end, flags: 0, part: DirectivePart::Flags, width: 0, precision: None,
-            star_width: false, star_precision: false, time_allowed: true, time: None }
+            star_width: false, star_precision: false, time_allowed: true, time: None, operand: LeadingInt::default() }
     }
 
     fn scan(&mut self, fmt: &[u8], rem: usize) -> Result<bool, FormatLimitKind> {
@@ -328,7 +329,10 @@ impl Directive {
                 self.end += 1;
                 self.part = Time(self.end);
             }
-            Length => return Ok(false),
+            Length | Done => {
+                self.part = Done;
+                return Ok(false);
+            }
             Time(start) if byte == Some(b')') || byte.is_none() => {
                 if byte == Some(b')') && fmt.get(self.end + 1) == Some(&b'T') {
                     self.time = Some(start..self.end);
@@ -336,6 +340,7 @@ impl Directive {
                 } else {
                     self.end = start - 1;
                 }
+                self.part = Done;
                 return Ok(false);
             }
             Time(_) => self.end += 1,
@@ -575,9 +580,36 @@ pub(crate) fn resume_printf(
             if scan.scan(fmt, rem)? {
                 continue;
             }
-            let Directive { end: j, flags, mut width, mut precision, star_width, star_precision, time: inner_time, .. } = directive.take().unwrap();
+            if scan.star_width || scan.star_precision {
+                let Some(value) = scan.operand.step(arg(arg_pos)) else { continue };
+                let absolute = value.abs();
+                if absolute > MAX_SAFE_INT_F64 || (absolute > rem as f64 && (scan.star_width || value >= 0.0)) {
+                    return Err(if scan.star_width {
+                        FormatLimitKind::Width { limit_bytes: rem }
+                    } else {
+                        FormatLimitKind::Precision { limit_bytes: rem }
+                    });
+                }
+                if scan.star_width {
+                    scan.width = absolute as usize;
+                    if value < 0.0 {
+                        scan.flags |= MINUS;
+                    }
+                    scan.star_width = false;
+                } else {
+                    // Negative .* precision is omitted.
+                    scan.precision = (value >= 0.0).then_some(value as usize);
+                    scan.star_precision = false;
+                }
+                arg_pos += 1;
+                args_consumed += 1;
+                scan.operand = LeadingInt::default();
+                continue;
+            }
+
+            let Directive { end: j, flags, width, precision, time: inner_time, .. } = directive.take().unwrap();
             let flag_plus = flags & PLUS != 0;
-            let mut flag_minus = flags & MINUS != 0;
+            let flag_minus = flags & MINUS != 0;
             let flag_zero = flags & ZERO != 0;
             let flag_space = flags & SPACE != 0;
             let flag_hash = flags & HASH != 0;
@@ -601,41 +633,6 @@ pub(crate) fn resume_printf(
                 });
                 i = j;
                 continue;
-            }
-
-            if star_width {
-                let w_arg = arg(arg_pos);
-                arg_pos += 1;
-                args_consumed += 1;
-                charge_bytes(work, w_arg.len(), rem)?;
-                let w = parse_leading_int_f64(w_arg);
-                let abs_w = w.abs();
-                if abs_w > (rem as f64) || abs_w > MAX_SAFE_INT_F64 {
-                    return Err(FormatLimitKind::Width { limit_bytes: rem });
-                }
-                if w < 0.0 {
-                    flag_minus = true;
-                }
-                width = abs_w as usize;
-            }
-
-            if star_precision {
-                let p_arg = arg(arg_pos);
-                arg_pos += 1;
-                args_consumed += 1;
-                charge_bytes(work, p_arg.len(), rem)?;
-                let p = parse_leading_int_f64(p_arg);
-                if p >= 0.0 {
-                    if p > (rem as f64) || p > MAX_SAFE_INT_F64 {
-                        return Err(FormatLimitKind::Precision { limit_bytes: rem });
-                    }
-                    precision = Some(p as usize);
-                } else if p < -MAX_SAFE_INT_F64 {
-                    return Err(FormatLimitKind::Precision { limit_bytes: rem });
-                } else {
-                    // Owner decision (22/11): negative .* precision is omitted (upstream-defect).
-                    precision = None;
-                }
             }
 
             if j >= fmt.len() {
