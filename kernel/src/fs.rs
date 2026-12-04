@@ -5,12 +5,17 @@ use crate::mem::{Budget, KChunks, KBytes, KMap, KVec, LimitId, MemError, MemResu
 use crate::util::bytes_in;
 use core::cell::RefCell;
 use core::ops::ControlFlow;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     File,
     Dir,
+    Symlink,
 }
+
+/// Hop count at which a single component chain returns `Code::LinkLoop`.
+pub const MAX_SYMLINK_DEPTH: usize = 40;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Code {
@@ -129,6 +134,7 @@ pub struct Stat {
     pub size: u64,
     pub mode: u32,
     pub mtime_ms: i64,
+    pub dev: u64,
     pub ino: u64,
 }
 
@@ -137,23 +143,37 @@ pub enum Op<'a> {
     Stat(&'a [u8]),
     Lstat(&'a [u8]),
     Exists(&'a [u8]),
+    ReadLink(&'a [u8]),
+    RealPath(&'a [u8]),
     ReadDir(&'a [u8]),
+    ReadDirPlus(&'a [u8]),
+    Walk { root: &'a [u8], max_depth: u32, max_entries: u32 },
     AllPaths,
     ReadFile { path: &'a [u8], offset: u64, len: u32 },
     WriteFile { path: &'a [u8], data: &'a [u8], offset: Option<u64>, truncate: bool, mode: Option<u32>, mtime_ms: Option<i64> },
+    WriteLazy { path: &'a [u8], mode: u32, mtime_ms: Option<i64> },
+    CreateExclusive { path: &'a [u8], mode: u32, directory: bool },
     Mkdir { path: &'a [u8], recursive: bool, mode: Option<u32> },
     Remove { path: &'a [u8], recursive: bool, force: bool },
-    /// Any operation of the contract that this lot does not implement.
-    Other,
+    Copy { source: &'a [u8], target: &'a [u8], recursive: bool },
+    Rename { source: &'a [u8], target: &'a [u8] },
+    /// `source` is the stored link target; `target` is the link path created (WIT `pair-req`).
+    Symlink { source: &'a [u8], target: &'a [u8] },
+    /// `source` is the existing path; `target` is the new path.
+    HardLink { source: &'a [u8], target: &'a [u8] },
+    Chmod { path: &'a [u8], mode: u32 },
+    Utimes { path: &'a [u8], atime_ms: i64, mtime_ms: i64 },
 }
 
 pub enum Ok_ {
     None,
     Flag(bool),
     Info(Stat),
+    Path(KBytes),
     Data(KBytes),
     Paths(KVec<KBytes>),
     Entries(KVec<(KBytes, Kind)>),
+    EntriesPlus(KVec<(KBytes, Stat)>),
 }
 
 struct Node {
@@ -171,11 +191,15 @@ struct Inner {
 
 /// A volume.
 pub struct Vfs {
+    dev: u64,
     budget: Budget,
     scratch: Budget,
     inner: RefCell<Inner>,
     mounts: RefCell<KVec<(KBytes, u32)>>,
 }
+
+/// Volume ids, unique per kernel instance and assigned from 1 without host clock or entropy.
+static NEXT_DEV: AtomicU64 = AtomicU64::new(1);
 
 fn map_mem(e: MemError) -> Code {
     let _ = e;
@@ -191,7 +215,8 @@ impl Vfs {
         let root = bytes_in(b"/", &budget)?;
         map.try_insert(root, Node { kind: Kind::Dir, data: KChunks::new_in(&budget), mode: 0o755, mtime_ms: 0, ino: 1 })?;
         let mounts = RefCell::new(KVec::new_in(&budget));
-        Ok(Vfs { budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2 }), mounts })
+        let dev = NEXT_DEV.fetch_add(1, Relaxed);
+        Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2 }), mounts })
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -295,7 +320,7 @@ impl Vfs {
     }
 
     pub(crate) fn stat_normalized(&self, path: &[u8]) -> Result<Stat, Code> {
-        self.inner.borrow().map.get(path).map(stat_of).ok_or(Code::NotFound)
+        self.inner.borrow().map.get(path).map(|n| stat_of(n, self.dev)).ok_or(Code::NotFound)
     }
 
     pub fn op(&self, op: Op<'_>) -> Result<Ok_, Code> {
@@ -336,7 +361,7 @@ impl Vfs {
             Op::WriteFile { path, data, offset, truncate, mode, mtime_ms } => self.write_file(path, data, offset, truncate, mode, mtime_ms),
             Op::Mkdir { path, recursive, mode } => self.mkdir(path, recursive, mode.unwrap_or(0o755)),
             Op::Remove { path, recursive, force } => self.remove(path, recursive, force),
-            Op::Other => Err(Code::Unsupported),
+            _ => Err(Code::Unsupported),
         }
     }
 
@@ -542,8 +567,8 @@ impl Vfs {
     }
 }
 
-fn stat_of(n: &Node) -> Stat {
-    Stat { kind: n.kind, size: n.data.len(), mode: n.mode, mtime_ms: n.mtime_ms, ino: n.ino }
+fn stat_of(n: &Node, dev: u64) -> Stat {
+    Stat { kind: n.kind, size: n.data.len(), mode: n.mode, mtime_ms: n.mtime_ms, dev, ino: n.ino }
 }
 
 #[cfg(test)]
@@ -613,7 +638,6 @@ mod tests {
         assert!(matches!(v.op(Op::Stat(b"/d/e")), Err(Code::NotFound)));
         assert!(matches!(v.op(Op::Remove { path: b"/d", recursive: false, force: false }), Err(Code::NotFound)));
         v.op(Op::Remove { path: b"/d", recursive: false, force: true }).unwrap();
-        assert!(matches!(v.op(Op::Other), Err(Code::Unsupported)));
     }
 
     #[test]

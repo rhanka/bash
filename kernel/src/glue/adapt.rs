@@ -237,7 +237,12 @@ fn kind_out(k: fs::Kind) -> T::NodeKind {
     match k {
         fs::Kind::File => T::NodeKind::File,
         fs::Kind::Dir => T::NodeKind::Directory,
+        fs::Kind::Symlink => T::NodeKind::Symlink,
     }
+}
+
+fn stat_out(s: &fs::Stat) -> T::Stat {
+    T::Stat { kind: kind_out(s.kind), size: s.size, mode: s.mode, mtime_ms: s.mtime_ms, dev: s.dev, ino: s.ino }
 }
 
 fn op_path(op: T::FsOp) -> Vec<u8> {
@@ -269,7 +274,18 @@ fn to_op(op: &T::FsOp) -> Op<'_> {
         T::FsOp::WriteFile(w) => Op::WriteFile { path: &w.path, data: &w.data, offset: w.offset, truncate: w.truncate, mode: w.mode, mtime_ms: w.mtime_ms },
         T::FsOp::Mkdir(m) => Op::Mkdir { path: &m.path, recursive: m.recursive, mode: m.mode },
         T::FsOp::Remove(r) => Op::Remove { path: &r.path, recursive: r.recursive, force: r.force },
-        _ => Op::Other,
+        T::FsOp::ReadLink(p) => Op::ReadLink(p),
+        T::FsOp::RealPath(p) => Op::RealPath(p),
+        T::FsOp::ReadDirPlus(p) => Op::ReadDirPlus(p),
+        T::FsOp::Walk(w) => Op::Walk { root: &w.root, max_depth: w.max_depth, max_entries: w.max_entries },
+        T::FsOp::WriteLazy(w) => Op::WriteLazy { path: &w.path, mode: w.mode, mtime_ms: w.mtime_ms },
+        T::FsOp::CreateExclusive(c) => Op::CreateExclusive { path: &c.path, mode: c.mode, directory: c.directory },
+        T::FsOp::Copy(p) => Op::Copy { source: &p.source, target: &p.target, recursive: p.recursive },
+        T::FsOp::Rename(p) => Op::Rename { source: &p.source, target: &p.target },
+        T::FsOp::Symlink(p) => Op::Symlink { source: &p.source, target: &p.target },
+        T::FsOp::HardLink(p) => Op::HardLink { source: &p.source, target: &p.target },
+        T::FsOp::Chmod(c) => Op::Chmod { path: &c.path, mode: c.mode },
+        T::FsOp::Utimes(u) => Op::Utimes { path: &u.path, atime_ms: u.atime_ms, mtime_ms: u.mtime_ms },
     }
 }
 
@@ -277,7 +293,8 @@ fn fs_ok(o: Ok_) -> Result<T::FsOk, MemError> {
     Ok(match o {
         Ok_::None => T::FsOk::None,
         Ok_::Flag(b) => T::FsOk::Flag(b),
-        Ok_::Info(s) => T::FsOk::Info(T::Stat { kind: kind_out(s.kind), size: s.size, mode: s.mode, mtime_ms: s.mtime_ms, dev: 0, ino: s.ino }),
+        Ok_::Info(s) => T::FsOk::Info(stat_out(&s)),
+        Ok_::Path(b) => T::FsOk::Path(copy(&b)?),
         Ok_::Data(d) => T::FsOk::Data(copy(&d)?),
         Ok_::Paths(p) => {
             let paths = collect(p.iter(), |x| copy(x))?;
@@ -288,6 +305,11 @@ fn fs_ok(o: Ok_) -> Result<T::FsOk, MemError> {
             let entries = collect(e.iter(), |(n, k)| Ok(T::DirEntry { name: copy(n)?, kind: kind_out(*k) }))?;
             rt::prepare_lowering(&[(entries.len(), 12, 4)])?;
             T::FsOk::Entries(entries)
+        }
+        Ok_::EntriesPlus(e) => {
+            let entries = collect(e.iter(), |(p, s)| Ok(T::WalkEntry { path: copy(p)?, info: stat_out(s) }))?;
+            rt::prepare_lowering(&[(entries.len(), 56, 8)])?;
+            T::FsOk::EntriesPlus(entries)
         }
     })
 }
