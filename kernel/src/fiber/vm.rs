@@ -495,9 +495,6 @@ impl Fiber {
                     if static_word {
                         let operand = &word.operand;
                         let cwd = if operand.starts_with(b"/") { b"/".as_slice() } else { &self.cwd };
-                        if cwd.len() > 1024 {
-                            return Err(Fail::StringLength);
-                        }
                         self.charge_work((cwd.len() as u64 + operand.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
                         let result = if operand.contains(&0) { Err(Code::Invalid) }
                             else { self.shell.root.resolve(cwd, operand) };
