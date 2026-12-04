@@ -1,9 +1,9 @@
 //! First slice of the filesystem (spec section 6): an in-memory tree keyed by normalized absolute paths.
 //! Content is charged to the volume budget (`maxFileSystemBytes`). Every operation outside the slice is
 //! `unsupported` and belongs to L7a.
-use crate::mem::{Budget, KChunks, KBytes, KMap, KRc, KVec, LimitId, MemError, MemResult};
+use crate::mem::{Budget, KChunks, KBytes, KMap, KRc, KVec, TryClone, LimitId, MemError, MemResult};
 use crate::util::bytes_in;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -218,6 +218,15 @@ fn utf16_units(s: &[u8]) -> u64 {
     s.iter().map(|&c| match c { 0x80..=0xbf => 0, 0xf0..=0xff => 2, _ => 1 }).sum()
 }
 
+/// Uncounts the bytes of a dropped entry when it held the last handle on its body.
+fn release(content: &mut u64, gone: Option<Node>) {
+    if let Some(Node { content: Content::File(b), .. }) = gone {
+        if KRc::strong_count(&b) == 1 {
+            *content -= b.borrow().len();
+        }
+    }
+}
+
 fn new_body(budget: &Budget) -> Result<Body, Code> {
     KRc::try_new_in(RefCell::new(KChunks::new_in(budget)), budget).map_err(|(_, e)| map_mem(e))
 }
@@ -225,6 +234,8 @@ fn new_body(budget: &Budget) -> Result<Body, Code> {
 struct Inner {
     map: KMap<KBytes, Node>,
     next_ino: u64,
+    /// Retained file bytes, each shared body counted once.
+    content: u64,
 }
 
 /// A volume.
@@ -234,6 +245,8 @@ pub struct Vfs {
     scratch: Budget,
     inner: RefCell<Inner>,
     mounts: RefCell<KVec<(KBytes, u32)>>,
+    /// Cap on retained file bytes (`maxTotalBytes`), beside the heap budget.
+    content_cap: Cell<u64>,
 }
 
 /// Volume ids, unique per kernel instance and assigned from 1 without host clock or entropy.
@@ -254,7 +267,7 @@ impl Vfs {
         map.try_insert(root, Node { content: Content::Dir, mode: 0o755, mtime_ms: 0, ino: 1 })?;
         let mounts = RefCell::new(KVec::new_in(&budget));
         let dev = NEXT_DEV.fetch_add(1, Relaxed);
-        Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2 }), mounts })
+        Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, content_cap: Cell::new(u64::MAX) })
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -566,52 +579,77 @@ impl Vfs {
         Ok(())
     }
 
+    /// Writes through links (V15). A whole write (`truncate` from 0) replaces a directory entry, a lazy stub
+    /// or a shared body; an append or patch of a shared body copies it first (copy-on-write).
     fn write_file(&self, path: &[u8], bytes: &[u8], offset: Option<u64>, truncate: bool, mode: Option<u32>, mtime_ms: Option<i64>) -> Result<Ok_, Code> {
         let p = self.local_path(path)?;
-        let mut inner = self.inner.borrow_mut();
-        if p.as_slice() == b"/" {
+        let mut guard = self.inner.borrow_mut();
+        let inner = &mut *guard;
+        let key = self.walk_links(inner, &p, true)?;
+        if key.as_slice() == b"/" {
             return Err(Code::IsDirectory);
         }
-        let parent = self.parent(&p).ok_or(Code::Invalid)?;
-        match inner.map.get(parent) {
-            None => return Err(Code::NotFound),
-            Some(n) if n.kind() != Kind::Dir => return Err(Code::NotDirectory),
-            Some(_) => {}
+        let whole = truncate && offset.unwrap_or(0) == 0;
+        let append = !truncate && offset.is_none();
+        let (old, exists) = match inner.map.get(key.as_slice()) {
+            None => (None, false),
+            Some(n) => match &n.content {
+                Content::File(b) => (Some(b.clone()), true),
+                // Only a public whole write (explicit offset) replaces a directory; redirections refuse it.
+                Content::Dir if whole && offset.is_some() => (None, true),
+                Content::Lazy(_) if whole => (None, true),
+                Content::Dir => return Err(Code::IsDirectory),
+                _ => return Err(Code::Unsupported),
+            },
+        };
+        let old_len = old.as_ref().map_or(0, |b| b.borrow().len());
+        // `old` holds one extra handle while it is inspected.
+        let shared = old.as_ref().is_some_and(|b| KRc::strong_count(b) > 2);
+        let start = match offset { Some(o) => o, None if truncate => 0, None => old_len };
+        let end = start.checked_add(bytes.len() as u64).ok_or(Code::NoSpace)?;
+        let new_len = if truncate { end } else { end.max(old_len) };
+        let retained = if shared { inner.content + new_len } else { inner.content - old_len + new_len };
+        if retained > self.content_cap.get() {
+            return Err(Code::NoSpace);
         }
-        let write = |n: &mut Node| -> Result<(), Code> {
-            let Content::File(body) = &n.content else {
-                return Err(if n.kind() == Kind::Dir { Code::IsDirectory } else { Code::Unsupported });
-            };
-            let mut data = body.borrow_mut();
-            let len = data.len();
-            let start = match offset {
-                Some(o) => o,
-                None if truncate => 0,
-                None => len,
-            };
-            let end = start.checked_add(bytes.len() as u64).ok_or(Code::NoSpace)?;
-            // Chunk growth reserves first, so a refused write leaves the existing file intact.
-            data.try_write_at(start, bytes).map_err(map_mem)?;
+        let write = |d: &mut KChunks| -> Result<(), Code> {
+            d.try_write_at(start, bytes).map_err(map_mem)?;
             if truncate {
-                data.truncate(end);
-            }
-            drop(data);
-            if let Some(m) = mode {
-                n.mode = m;
-            }
-            if let Some(t) = mtime_ms {
-                n.mtime_ms = t;
+                d.truncate(end);
             }
             Ok(())
         };
-        if let Some(n) = inner.map.get_mut(p.as_slice()) {
-            write(n)?;
-        } else {
-            let ino = inner.next_ino;
-            let mut node = Node { content: Content::File(new_body(&self.budget)?), mode: 0o644, mtime_ms: 0, ino };
-            write(&mut node)?;
-            let key = bytes_in(&p, &self.budget).map_err(map_mem)?;
-            inner.map.try_insert(key, node).map_err(map_mem)?;
+        match old {
+            Some(b) if !shared => write(&mut b.borrow_mut())?,
+            old => {
+                let body = new_body(&self.budget)?;
+                if let Some(b) = old.filter(|_| !whole) {
+                    *body.borrow_mut() = b.borrow().try_clone().map_err(map_mem)?;
+                }
+                write(&mut body.borrow_mut())?;
+                if exists {
+                    inner.map.get_mut(key.as_slice()).ok_or(Code::Io)?.content = Content::File(body);
+                } else {
+                    self.make_parents(inner, &key)?;
+                    let k = bytes_in(&key, &self.budget).map_err(map_mem)?;
+                    inner.map.try_insert(k, Node { content: Content::File(body), mode: 0o644, mtime_ms: 0, ino: 0 }).map_err(map_mem)?;
+                }
+            }
+        }
+        inner.content = retained;
+        let ino = inner.next_ino;
+        let n = inner.map.get_mut(key.as_slice()).ok_or(Code::Io)?;
+        if whole {
+            n.mode = mode.unwrap_or(0o644);
+        } else if let Some(m) = mode {
+            n.mode = m;
+        }
+        if let Some(t) = mtime_ms {
+            n.mtime_ms = t;
+        }
+        // A standalone write or a copy-on-write split gives the entry a new identity.
+        if whole || append || shared || !exists {
+            n.ino = ino;
             inner.next_ino += 1;
         }
         Ok(Ok_::None)
@@ -714,10 +752,12 @@ impl Vfs {
                 }
             }
             for k in doomed.iter() {
-                inner.map.remove(k.as_slice());
+                let gone = inner.map.remove(k.as_slice());
+                release(&mut inner.content, gone);
             }
         }
-        inner.map.remove(p.as_slice());
+        let gone = inner.map.remove(p.as_slice());
+        release(&mut inner.content, gone);
         Ok(Ok_::None)
     }
 }
@@ -756,7 +796,8 @@ mod tests {
             Ok_::Info(s) => assert_eq!((s.kind, s.size, s.mode), (Kind::File, 5, 0o644)),
             _ => panic!(),
         }
-        assert!(matches!(write(&v, b"/no/dir/f", b"x"), Err(Code::NotFound)));
+        write(&v, b"/no/dir/f", b"x").unwrap();
+        assert!(matches!(v.op(Op::Stat(b"/no/dir")), Ok(Ok_::Info(Stat { kind: Kind::Dir, mode: 0o755, .. }))));
         assert!(matches!(v.op(Op::Stat(b"/zzz")), Err(Code::NotFound)));
         assert!(matches!(v.op(Op::Exists(b"/../..")), Ok(Ok_::Flag(true))));
     }
