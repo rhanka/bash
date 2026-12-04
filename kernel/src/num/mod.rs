@@ -1041,29 +1041,129 @@ fn scan_decimal_float_prefix(s: &[u8]) -> Option<usize> {
     Some(i)
 }
 
-/// JavaScript `Number.parseFloat` prefix parser.
+/// JavaScript Number.parseFloat prefix parser.
 pub fn parse_f64_prefix(raw: &[u8]) -> Option<f64> {
-    let mut start = 0usize;
-    while start < raw.len() {
-        let (cp, len) = next_utf8_recovery(&raw[start..]);
-        if !is_js_ws_cp(cp) {
-            break;
+    let mut scan = PrintfFloatScan::default();
+    loop {
+        if let Some(number) = scan.step(raw) {
+            return number;
         }
-        start += len;
     }
-    let s = &raw[start..];
-    if s.is_empty() {
-        return None;
+}
+
+#[derive(Default)]
+pub(crate) struct PrintfFloatScan {
+    offset: usize,
+    started: bool,
+    negative: bool,
+    saw_digit: bool,
+    dot: bool,
+    first: Option<usize>,
+    kept: usize,
+    power: i64,
+    sticky: bool,
+    exponent: Option<i64>,
+    exponent_negative: bool,
+}
+
+// Binary64 rounding midpoints have up to 768 significant decimal digits
+// (a <= 54-bit integer times 5^1075 in the longest case). Keep extra digits
+// and a sticky bit to distinguish an exact midpoint from values above it.
+const FLOAT_DIGITS: usize = 769;
+
+impl PrintfFloatScan {
+    pub(crate) fn step(&mut self, raw: &[u8]) -> Option<Option<f64>> {
+        if !self.started {
+            let bytes = &raw[self.offset..];
+            if !bytes.is_empty() {
+                let (cp, len) = next_utf8_recovery(bytes);
+                if is_js_ws_cp(cp) {
+                    self.offset += len;
+                    return None;
+                }
+            }
+            self.started = true;
+            if matches!(bytes.first(), Some(b'+' | b'-')) {
+                self.negative = bytes[0] == b'-';
+                self.offset += 1;
+            }
+            if raw[self.offset..].starts_with(b"Infinity") {
+                return Some(Some(if self.negative { f64::NEG_INFINITY } else { f64::INFINITY }));
+            }
+        }
+
+        let byte = raw.get(self.offset).copied();
+        if let Some(exponent) = &mut self.exponent {
+            if let Some(digit) = byte.filter(u8::is_ascii_digit) {
+                *exponent = exponent.saturating_mul(10).saturating_add((digit - b'0') as i64);
+                self.offset += 1;
+                return None;
+            }
+        } else {
+            match byte {
+                Some(digit) if digit.is_ascii_digit() => {
+                    self.saw_digit = true;
+                    if digit != b'0' {
+                        self.first.get_or_insert(self.offset);
+                    }
+                    if self.kept < FLOAT_DIGITS {
+                        self.kept += usize::from(self.first.is_some());
+                        self.power -= i64::from(self.dot);
+                    } else {
+                        self.sticky |= digit != b'0';
+                        self.power += i64::from(!self.dot);
+                    }
+                    self.offset += 1;
+                    return None;
+                }
+                Some(b'.') if !self.dot => {
+                    self.dot = true;
+                    self.offset += 1;
+                    return None;
+                }
+                Some(b'e' | b'E') if self.saw_digit => {
+                    let sign = raw.get(self.offset + 1);
+                    let digits = self.offset + 1 + usize::from(matches!(sign, Some(b'+' | b'-')));
+                    if raw.get(digits).is_some_and(u8::is_ascii_digit) {
+                        self.exponent_negative = sign == Some(&b'-');
+                        self.exponent = Some(0);
+                        self.offset = digits;
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(self.finish(raw))
     }
-    if s.starts_with(b"Infinity") || s.starts_with(b"+Infinity") {
-        return Some(f64::INFINITY);
+
+    fn finish(&self, raw: &[u8]) -> Option<f64> {
+        let Some(start) = self.first else {
+            return self.saw_digit.then_some(if self.negative { -0.0 } else { 0.0 });
+        };
+        let mut digits = [0u8; FLOAT_DIGITS + 24];
+        let mut n = 0;
+        for &b in raw[start..].iter().take(self.kept + 1) {
+            if b != b'.' {
+                digits[n] = b;
+                n += 1;
+                if n == self.kept { break }
+            }
+        }
+        if self.sticky {
+            digits[n] = b'1';
+            n += 1;
+        }
+        let exp = self.exponent.unwrap_or(0);
+        let exp = if self.exponent_negative { -exp } else { exp };
+        let power = self.power.saturating_add(exp).saturating_sub(i64::from(self.sticky));
+        let mut suffix = StackBuf::new();
+        write!(suffix, "e{power}").ok()?;
+        let suffix = suffix.as_slice();
+        digits[n..n + suffix.len()].copy_from_slice(suffix);
+        let value: f64 = core::str::from_utf8(&digits[..n + suffix.len()]).ok()?.parse().ok()?;
+        Some(if self.negative { -value } else { value })
     }
-    if s.starts_with(b"-Infinity") {
-        return Some(f64::NEG_INFINITY);
-    }
-    let len = scan_decimal_float_prefix(s)?;
-    let slice = core::str::from_utf8(&s[..len]).ok()?;
-    slice.parse::<f64>().ok()
 }
 
 /// JavaScript `Number(s)` full-string parser.
