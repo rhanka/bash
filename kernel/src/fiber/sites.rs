@@ -279,7 +279,8 @@ impl Walker<'_, '_> {
     }
 
     fn word(&mut self, word: WordId, source: Span) -> Result<(), Error> {
-        self.push(Edge::Parts(self.ast.words[word.0 as usize].parts, source))
+        let word = self.ast.words[word.0 as usize];
+        self.push(Edge::Parts(word.parts, word.source.unwrap_or(source)))
     }
 
     fn words(&mut self, span: Span, source: Span) -> Result<(), Error> {
@@ -353,6 +354,12 @@ impl Walker<'_, '_> {
                         if let BraceItem::Word(word) = self.ast.brace_items[index] {
                             self.word(word, source)?;
                         }
+                    }
+                }
+                WordPart::Glob { pattern } => {
+                    self.charge((pattern.len() as u64).div_ceil(32))?;
+                    if self.ast.bytes(pattern).iter().any(|b| matches!(b, b'$' | 0x60 | b'<' | b'>')) {
+                        self.opaque_site(source)?;
                     }
                 }
                 WordPart::ArithExpand(id) => self.push(Edge::Arith(id, source))?,
@@ -457,6 +464,9 @@ impl Walker<'_, '_> {
     fn opaque_site(&mut self, span: Span) -> Result<(), Error> {
         self.report.opaque = true;
         self.report.pilot = false;
+        if span.is_empty() {
+            return Ok(());
+        }
         for index in 0..self.report.sites.len() {
             self.charge(1)?;
             let site = &self.report.sites[index];

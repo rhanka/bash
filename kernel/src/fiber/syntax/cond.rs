@@ -204,6 +204,7 @@ impl Parser<'_, '_, '_> {
         ) {
             return Ok(None);
         }
+        let start = self.src_start();
         let mut buf = KBytes::new_in(self.ctx.budget);
         let mut prev_end: Option<u32> = None;
         while self.at < idx {
@@ -217,6 +218,7 @@ impl Parser<'_, '_, '_> {
             prev_end = Some(tok.src_end);
             self.advance();
         }
+        self.set_buffer_origin(&buf, start)?;
         let err_pos = self.pos();
         Ok(Some(parse_word_no_brace(&buf, err_pos, self.ctx)?))
     }
@@ -233,6 +235,7 @@ impl Parser<'_, '_, '_> {
         ) {
             return Err(self.error_here(format_args!("Expected regex pattern after =~")));
         }
+        let start = self.src_start();
         let mut buf = KBytes::new_in(self.ctx.budget);
         let mut paren_depth = 0u32;
         let mut prev_end: Option<u32> = None;
@@ -270,6 +273,7 @@ impl Parser<'_, '_, '_> {
             prev_end = Some(tok.src_end);
             self.advance();
         }
+        self.set_buffer_origin(&buf, start)?;
         let err_pos = self.pos();
         parse_word_no_brace(&buf, err_pos, self.ctx)
     }

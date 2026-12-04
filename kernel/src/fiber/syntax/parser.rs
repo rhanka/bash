@@ -204,7 +204,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             .map_or(self.lex.eof_pos, |t| t.pos)
     }
 
-    fn src_start(&self) -> u32 {
+    pub(super) fn src_start(&self) -> u32 {
         self.lex
             .get(self.at)
             .map_or(self.lex.src_len, |t| t.src_start)
@@ -264,17 +264,25 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     }
 
     fn set_word_origin(&mut self, raw: &[u8], token: super::lexer::Token) -> Result<(), Error> {
+        self.set_origin(raw, token.src_start, token.src_end, token.kind == TokenKind::HeredocContent)
+    }
+
+    pub(super) fn set_buffer_origin(&mut self, raw: &[u8], start: u32) -> Result<(), Error> {
+        self.set_origin(raw, start, self.prev_src_end().max(start), false)
+    }
+
+    fn set_origin(&mut self, raw: &[u8], start: u32, end: u32, prefix: bool) -> Result<(), Error> {
         if !cfg!(test) && !self.ctx.analyzing() {
             return Ok(());
         }
-        let start = token.src_start as usize;
-        let end = token.src_end as usize;
+        let start = start as usize;
+        let end = end as usize;
         let enclosing = self.origin.map(|base| Span::new(base + start, base + end)).or(self.enclosing);
         let mut origin = None;
         if let Some(base) = self.origin {
             (self.ctx.work)((raw.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
             // Here-doc content may end before its delimiter. Other tokens must match in full.
-            if (token.kind == TokenKind::HeredocContent || raw.len() == end - start)
+            if (prefix || raw.len() == end - start)
                 && self.source[start..end].starts_with(raw)
             {
                 origin = Some(base + start);
@@ -893,12 +901,16 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     }
 
     fn collect_c_for_clause(&mut self) -> Result<Option<super::ast::ArithId>, Error> {
+        let start = self.src_start();
         let mut buf = KBytes::new_in(self.ctx.budget);
         let mut prev_end: Option<u32> = None;
         while !matches!(
             self.kind(),
             TokenKind::Semicolon | TokenKind::DParenEnd | TokenKind::Eof
         ) {
+            if self.ctx.analyzing() {
+                self.step()?;
+            }
             let tok = self.lex.at(self.at);
             if let Some(pe) = prev_end {
                 if tok.src_start > pe {
@@ -913,6 +925,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             Ok(None)
         } else {
             let err_pos = self.pos();
+            self.set_buffer_origin(&buf, start)?;
             Ok(Some(parse_arith(&buf, err_pos, self.ctx)?))
         }
     }
@@ -1103,9 +1116,13 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     fn parse_arith_cmd(&mut self) -> Result<CmdId, Error> {
         let line = self.pos().line;
         self.advance(); // consume `((`
+        let start = self.src_start();
         let mut buf = KBytes::new_in(self.ctx.budget);
         let mut prev_end: Option<u32> = None;
         while !matches!(self.kind(), TokenKind::DParenEnd | TokenKind::Eof) {
+            if self.ctx.analyzing() {
+                self.step()?;
+            }
             let tok = self.lex.at(self.at);
             if let Some(pe) = prev_end {
                 if tok.src_start > pe {
@@ -1116,6 +1133,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             prev_end = Some(tok.src_end);
             self.advance();
         }
+        self.set_buffer_origin(&buf, start)?;
         self.expect(TokenKind::DParenEnd)?;
         let err_pos = self.pos();
         let expr = parse_arith(&buf, err_pos, self.ctx)?;

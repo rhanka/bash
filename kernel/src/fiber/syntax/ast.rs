@@ -121,7 +121,7 @@ impl Ast {
 
     pub fn push_word(&mut self, parts: Span) -> Result<WordId, MemError> {
         let id = self.words.len() as u32;
-        self.words.try_push(Word { parts, localized: false })?;
+        self.words.try_push(Word { parts, localized: false, source: None })?;
         Ok(WordId(id))
     }
 
@@ -289,6 +289,7 @@ pub struct Redir {
 pub struct Word {
     pub parts: Span, // into `Ast::parts`
     pub localized: bool,
+    pub source: Option<Span>,
 }
 
 #[derive(Clone, Copy, Debug)]

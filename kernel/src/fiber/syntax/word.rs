@@ -283,7 +283,10 @@ fn parse_word_impl(
     let p_start = ctx.ast.parts.len();
     ctx.ast.parts.try_extend_from_slice(&parts)?;
     let word = ctx.ast.push_word(Span::new(p_start, ctx.ast.parts.len()))?;
-    ctx.ast.words[word.0 as usize].localized = localized;
+    let (_, source) = ctx.source_span(raw);
+    let data = &mut ctx.ast.words[word.0 as usize];
+    data.localized = localized;
+    data.source = source;
     Ok(word)
 }
 

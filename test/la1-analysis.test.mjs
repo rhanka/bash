@@ -112,3 +112,14 @@ test("an unavailable analysis slot leaves the shell usable", async () => {
   assert.deepEqual((await bash.analyze("pwd")).sites, [site(0, 3, "pwd", [])]);
   assert.equal((await bash.exec("echo ok")).stdout, "ok\n");
 });
+
+test("analysis reports rebuilt expression origins and raw expansion forms", async () => {
+  const bash = new Bash();
+  assert.deepEqual((await bash.analyze("(( $(pwd) + 1 ))")).sites, [site(5, 8, "pwd", [])]);
+  assert.deepEqual((await bash.analyze('[[ a =~ "$(cat)" ]]')).sites, [site(11, 14, "cat", [])]);
+  const opaque = await bash.analyze("printf @($(pwd)|a)");
+  assert.deepEqual(opaque, {
+    complete: false, reason: "opaque", pilotSyntax: false,
+    sites: [site(0, 6, "printf", [null], true), site(7, 18, null, [], true, true)],
+  });
+});
