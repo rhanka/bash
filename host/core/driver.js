@@ -160,6 +160,7 @@ export function* execLoop(B, script, o) {
   let scriptBytes;
   let overflow;
   let bytes;
+  let authorizedReads;
   let stdin = o.stdin;
   if (o.meter) {
     let reason = cancelReason(o);
@@ -181,6 +182,26 @@ export function* execLoop(B, script, o) {
     if (inputBytes < 0) return limitResult(B, cap === L.maxInputBytes ? "maxInputBytes" : "maxStringLength", o,
       `bash: stdin size limit exceeded (${cap} bytes)\n`);
     if (bytes + inputBytes > L.maxLiveBytes) return limitResult(B, "maxLiveBytes", o);
+    if (B.admitAgent) {
+      try {
+        authorizedReads = B.admitAgent(script, bytes, work.left, (units) =>
+          (work.left -= units) >= 0 && !cancelReason(o));
+      } catch (error) {
+        if (error instanceof KernelPoisonedError) return fatalResult(B, o.meter);
+        throw error;
+      }
+      reason = cancelReason(o);
+      if (reason) return cancelledResult(B, reason, o);
+      if (authorizedReads === undefined) return workLimit();
+      if (typeof authorizedReads === "string") {
+        const invalidRead = authorizedReads === "read";
+        const stderr = invalidRead ? "mcp_read: invalid arguments\n" : "bash: agent script refused\n";
+        const env = earlyEnv(B, o.env);
+        if (invalidRead) env["?"] = "2";
+        Object.assign(o.meter, { status: "refused", stderrBytes: stderr.length });
+        return { stdout: "", stderr, exitCode: invalidRead ? 2 : 126, env };
+      }
+    }
     stdin = utf8(stdin);
   } else {
     bytes = utf8Length(script);
@@ -199,6 +220,7 @@ export function* execLoop(B, script, o) {
     scopes: new Set(),
     signal: o.signal,
     meter: o.meter,
+    authorizedReads,
     deadline: o.deadline ?? now() + L.maxExecutionTimeMs,
   };
   const engine = inst.engine;
@@ -551,6 +573,9 @@ function* serve(x, pc) {
   B.hooks?.onHostCall?.(req);
   switch (req.tag) {
     case "custom-command": {
+      if (B.authorizeAgentRead && !B.authorizeAgentRead(x.authorizedReads, req.val)) {
+        return { outcome: { tag: "denied" } };
+      }
       const { ext } = yield { promise: loadExt() };
       return yield* ext.serveCustom(x, pc.epoch, req.val);
     }

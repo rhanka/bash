@@ -1,6 +1,7 @@
 import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
-import { agentReadExecutor, agentResult, sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
+import { admitAgentScript, agentReadExecutor, agentResult, authorizeAgentRead,
+  sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
 import { analysisRefusal } from "./analysis.js";
 import { decodeUtf8, unsafeBytesFromLatin1, utf8, utf8Length } from "./bytes.js";
 import { anySignal, cancelReason, cancelledResult, envToObject, execLoop, FsLimit, markKernelVolume, now,
@@ -20,6 +21,12 @@ const OPTION_NAMES = new Set([
 
 function fail(message) {
   return new TypeError(message);
+}
+
+function analyzeSites(inst, limits, script, work) {
+  if (!inst.util?.analyzeSites) return analysisRefusal("opaque");
+  return inst.call(() => inst.util.analyzeSites(utf8(script), work,
+    Math.min(0xffffffff, limits.maxLiveBytes), Math.min(16_384, limits.maxHeredocSize)));
 }
 
 function deadlineFor(B, timeoutMs, start) {
@@ -558,9 +565,7 @@ export function createFacade(loader, { browser = false } = {}) {
       if (bytes > sourceLimit || workLimit <= 0) return analysisRefusal("limit");
       const inst = await B.holder.ensure();
       inst.check();
-      if (!inst.util?.analyzeSites) return analysisRefusal("opaque");
-      return inst.call(() => inst.util.analyzeSites(utf8(script), workLimit,
-        Math.min(0xffffffff, limits.maxLiveBytes), Math.min(16_384, limits.maxHeredocSize)));
+      return analyzeSites(inst, limits, script, workLimit);
     }
 
     #runLogged(B, command, o, sync, earlyReason) {
@@ -676,12 +681,22 @@ export function createFacade(loader, { browser = false } = {}) {
     return { fs: sealAgentWorkspace(ram, ready, limits, headroom, readDir, fsError), ready };
   }
 
-  function createAgentShell({ files, read, executionLimitProfile, executionLimits }) {
+  function createAgentShell({ files, read, executionLimitProfile, executionLimits }, pilot = false) {
     const command = createAgentRead(read);
     const { fs, ready } = createAgentWorkspace(files, executionLimitProfile, executionLimits);
     const bash = new Bash({ fs, cwd: "/input", commands: ["cat", "grep", "ls", "printf", "pwd"],
       customCommands: [command], executionLimitProfile, executionLimits });
     const B = STATE.get(bash);
+    if (pilot) {
+      B.admitAgent = (script, bytes, work, charge) => {
+        if (bytes > Math.min(16_384, B.limits.maxInputBytes)) return "shape";
+        const copy = Math.ceil(bytes / 32);
+        if (!charge(copy)) return;
+        const report = analyzeSites(B.holder.instance, B.limits, script, Math.min(100_000, work - copy));
+        return admitAgentScript(report, charge);
+      };
+      B.authorizeAgentRead = authorizeAgentRead;
+    }
     return { bash, async exec(script, { stdin = "", signal, timeoutMs } = {}) {
       const started = now();
       const deadline = deadlineFor(B, timeoutMs, started);

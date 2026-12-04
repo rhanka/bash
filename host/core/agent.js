@@ -1,4 +1,4 @@
-import { utf8, utf8Length } from "./bytes.js";
+import { decodeUtf8, utf8, utf8Length } from "./bytes.js";
 import { dirname, resolvePath } from "./paths.js";
 
 const WORK_CHUNK = 256;
@@ -153,6 +153,51 @@ export function sealAgentWorkspace(ram, ready, limits, headroom, readDir, fsErro
 }
 
 const READ_BYTES = 256;
+
+const operand = (word) => word !== null && !word.startsWith("-");
+const printfFormat = /^(?:[^%\\]|%[s%]|\\n)*$/u;
+
+export function admitAgentScript(report, charge) {
+  if (!report.complete || !report.pilotSyntax) return "shape";
+  const keys = new Set();
+  let invalidRead = false;
+  for (const { name, args, indeterminate } of report.sites) {
+    if (!charge(1 + args.length)) return;
+    if (indeterminate) return "shape";
+    const first = args[0];
+    switch (name) {
+      case "pwd": if (args.length) return "shape"; break;
+      case "ls": if (args.length > 1 || !args.every(operand)) return "shape"; break;
+      case "cat": if (!args.every(operand)) return "shape"; break;
+      case "grep":
+        if (first !== "-n" || args.length < 2 || args.length > 3 ||
+            args[1] === null || (args.length === 3 && !operand(args[2]))) return "shape";
+        break;
+      case "printf":
+        if (first === null) return "shape";
+        if (first !== undefined) {
+          if (!charge(Math.ceil(first.length / 32))) return;
+          if (!printfFormat.test(first)) return "shape";
+        }
+        break;
+      case "mcp_read": {
+        if (args.includes(null)) return "shape";
+        if (!charge(8)) return;
+        const decoded = decodeAgentRead(args);
+        if (decoded) keys.add(decoded.key);
+        else invalidRead = true;
+        break;
+      }
+      default: return "shape";
+    }
+  }
+  return invalidRead ? "read" : keys;
+}
+
+export function authorizeAgentRead(keys, { name, args }) {
+  return name === "mcp_read" && args.length === 1 && args[0].length <= READ_BYTES &&
+    keys?.has(decodeAgentRead([decodeUtf8(args[0])])?.key);
+}
 
 export function agentResult(result, durationMs, meter) {
   const { status, limitReason = null, stdoutBytes = 0, stderrBytes } = meter;

@@ -152,3 +152,52 @@ test("one unit of work cannot lower a long analysis script", async () => {
   assert.deepEqual(await bash.analyze("#" + "x".repeat(2048)), refusal("limit"));
   assert.equal(seen.calls.length, before);
 });
+
+test("pilot preflight refuses the whole script before spawning a fiber", async (t) => {
+  const { Instance } = await import("../host/core/instance.js");
+  const call = Instance.prototype.call;
+  const engines = new Set();
+  t.mock.method(Instance.prototype, "call", function (fn) {
+    engines.add(this.engine);
+    return call.call(this, fn);
+  });
+  const read = `mcp_read '{"key":"topic"}'`;
+  let entries = 0;
+  const { createFacade } = await import("../host/core/facade.js");
+  const { nodeLoader } = await import("../host/node/load.js");
+  const { bash, exec } = createFacade(nodeLoader).createAgentShell({
+    files: {}, read: async () => { entries++; return "ok"; },
+  }, true);
+  assert.deepEqual(await bash.fs.readdir("/scratch"), []);
+  await bash.analyze("pwd");
+  let spawns = 0;
+  let hostCalls = 0;
+  for (const { Fiber } of engines) {
+    const spawn = Fiber.spawn;
+    t.mock.method(Fiber, "spawn", function (...args) {
+      spawns++;
+      return spawn.apply(this, args);
+    });
+    for (const method of ["run", "resume"]) {
+      const step = Fiber.prototype[method];
+      t.mock.method(Fiber.prototype, method, function (...args) {
+        const result = step.apply(this, args);
+        if (result.tag === "host-call") hostCalls++;
+        return result;
+      });
+    }
+  }
+  const unresolved = `${read}; "$UNRESOLVED"`;
+  assert.deepEqual((await bash.analyze(unresolved)).sites[1], site(28, 41, null, [], true, true));
+  const result = await exec(unresolved);
+  assert.deepEqual([result.stdout, result.stderr, result.exitCode],
+    ["", "bash: agent script refused\n", 126]);
+  assert.deepEqual(result.env, bash.getEnv());
+  assert.equal(result.metrics.status, "refused");
+  assert.equal(Object.hasOwn(result, "stdoutKind"), false);
+  assert.deepEqual([entries, spawns, hostCalls], [0, 0, 0]);
+  assert.deepEqual(await bash.fs.readdir("/scratch"), []);
+  assert.equal((await exec(read)).stdout, '{"key":"topic","value":"ok"}\n');
+  assert.deepEqual([entries, spawns], [1, 1]);
+  assert.ok(hostCalls > 0);
+});
