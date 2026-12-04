@@ -1,8 +1,7 @@
 //! Complete bash `printf` engine and `awk` `sprintf`/`printf`/`OFMT` formatter.
 
 use super::escape::{
-    decode_utf8_recovery, process_format_escapes, resume_b_escapes, resume_quote, BEscapeState, QuoteState,
-    truncate_utf16, utf16_units_len,
+    process_format_escapes, resume_b_escapes, resume_quote, utf16_units_len, BEscapeState, QuoteState,
 };
 use super::strftime::{parse_tz_spec, resume_strftime, StrftimeState};
 use super::FormatLimitKind;
@@ -854,8 +853,8 @@ pub(crate) fn resume_printf(
     }))
 }
 
-fn awk_num(arg: Option<&AwkArg<'_>>) -> f64 {
-    match arg {
+fn awk_num(arg: Option<&AwkArg<'_>>, work: &mut dyn FnMut(u64) -> Result<(), ()>, cap: usize) -> Result<f64, FormatLimitKind> {
+    Ok(match arg {
         Some(AwkArg::Num(n)) => {
             if n.is_nan() || *n == 0.0 {
                 0.0
@@ -864,22 +863,51 @@ fn awk_num(arg: Option<&AwkArg<'_>>) -> f64 {
             }
         }
         Some(AwkArg::Str(s)) => {
+            charge_bytes(work, s.len(), cap)?;
             let v = parse_f64_strict(s).unwrap_or(0.0);
             if v.is_nan() || v == 0.0 { 0.0 } else { v }
         }
         None => 0.0,
-    }
+    })
 }
 
-fn awk_str(arg: Option<&AwkArg<'_>>, b: &Budget) -> Result<KVec<u8>, FormatLimitKind> {
-    match arg {
-        Some(AwkArg::Str(s)) => decode_utf8_recovery(s, b),
+fn awk_str(
+    arg: Option<&AwkArg<'_>>,
+    precision: Option<usize>,
+    rem: usize,
+    max_bytes: usize,
+    b: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+) -> Result<(KVec<u8>, usize), FormatLimitKind> {
+    let number;
+    let mut raw = match arg {
+        Some(AwkArg::Str(raw)) => *raw,
         Some(AwkArg::Num(n)) => {
-            let s = f64_to_js_string(*n, b)?;
-            Ok(s.into_bytes())
+            number = f64_to_js_string(*n, b)?;
+            number.as_bytes()
         }
-        None => Ok(KVec::new_in(b)),
+        None => b"",
+    };
+    let mut out = KVec::new_in(b);
+    let mut units = 0;
+    let mut steps = 0;
+    while !raw.is_empty() && precision != Some(units) {
+        awk_step(&mut steps, work, max_bytes)?;
+        let (cp, len) = next_utf8_recovery(raw);
+        let mut ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+        if ch.len_utf16() == 2 && precision == Some(units + 1) {
+            ch = '\u{FFFD}';
+        }
+        let mut buf = [0; 4];
+        let bytes = ch.encode_utf8(&mut buf).as_bytes();
+        if out.len().saturating_add(bytes.len()) > rem {
+            return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
+        }
+        out.try_extend_from_slice(bytes)?;
+        raw = &raw[len..];
+        units += ch.len_utf16();
     }
+    Ok((out, units))
 }
 
 fn strip_awk_g_zeros(s: &str, b: &Budget) -> Result<KString, FormatLimitKind> {
@@ -1035,7 +1063,7 @@ pub fn format_awk_printf(
         let mut width = 0usize;
         if j < fmt.len() && fmt[j] == b'*' {
             j += 1;
-            let w_val = f64_floor(awk_num(args.get(value_idx)));
+            let w_val = f64_floor(awk_num(args.get(value_idx), work, max_bytes)?);
             value_idx += 1;
             let abs_w = w_val.abs();
             if abs_w > (cap as f64) {
@@ -1064,7 +1092,7 @@ pub fn format_awk_printf(
             j += 1;
             if j < fmt.len() && fmt[j] == b'*' {
                 j += 1;
-                let p_val = f64_floor(awk_num(args.get(value_idx)));
+                let p_val = f64_floor(awk_num(args.get(value_idx), work, max_bytes)?);
                 value_idx += 1;
                 if p_val >= 0.0 {
                     if p_val > (cap as f64) {
@@ -1130,13 +1158,7 @@ pub fn format_awk_printf(
 
         match spec {
             b's' => {
-                let s = awk_str(arg, b)?;
-                let truncated = if let Some(p) = precision {
-                    truncate_utf16(s.as_slice(), p, b)?
-                } else {
-                    s
-                };
-                let units = utf16_units_len(&truncated);
+                let (truncated, units) = awk_str(arg, precision, rem, max_bytes, b, work)?;
                 if truncated.len().saturating_add(width.saturating_sub(units)) > rem {
                     return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
                 }
@@ -1152,9 +1174,8 @@ pub fn format_awk_printf(
                         tmp.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())?;
                     }
                     Some(AwkArg::Str(s)) => {
-                        let decoded = decode_utf8_recovery(s, b)?;
-                        if !decoded.is_empty() {
-                            let (cp, _) = next_utf8_recovery(decoded.as_slice());
+                        if !s.is_empty() {
+                            let (cp, _) = next_utf8_recovery(s);
                             let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
                             let mut buf = [0u8; 4];
                             tmp.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())?;
@@ -1166,7 +1187,7 @@ pub fn format_awk_printf(
                 push_padded_utf16(tmp, units, width, flag_minus, rem)?.finish(&mut out, work)?;
             }
             b'd' | b'i' => {
-                let num = f64_floor(awk_num(arg));
+                let num = f64_floor(awk_num(arg, work, max_bytes)?);
                 let val = if num == 0.0 { 0.0 } else { num };
                 let prefix: &[u8] = if val < 0.0 {
                     b"-"
@@ -1194,7 +1215,7 @@ pub fn format_awk_printf(
                 })?.finish(&mut out, work)?;
             }
             b'o' | b'x' | b'X' => {
-                let num = f64_floor(awk_num(arg));
+                let num = f64_floor(awk_num(arg, work, max_bytes)?);
                 let val = if num == 0.0 { 0.0 } else { num };
                 let prefix: &[u8] = if val < 0.0 { b"-" } else { b"" };
                 let mut digits = KString::new_in(b);
@@ -1220,7 +1241,7 @@ pub fn format_awk_printf(
                 if prec > 100 {
                     return Err(FormatLimitKind::AwkFloatPrecision);
                 }
-                let raw_val = awk_num(arg);
+                let raw_val = awk_num(arg, work, max_bytes)?;
                 let val = if raw_val.is_nan() || raw_val == 0.0 {
                     0.0
                 } else {

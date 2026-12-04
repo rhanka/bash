@@ -20,46 +20,10 @@ fn hex_digit(b: u8) -> Option<u32> {
     }
 }
 
-/// Decodes `raw` using UTF-8 with Latin-1 recovery into a UTF-8 `KVec<u8>`.
-pub(crate) fn decode_utf8_recovery(raw: &[u8], b: &Budget) -> Result<KVec<u8>, FormatLimitKind> {
-    let mut out = KVec::with_capacity_in(raw.len(), b)?;
-    let mut i = 0usize;
-    while i < raw.len() {
-        let (cp, len) = next_utf8_recovery(&raw[i..]);
-        let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
-        let mut buf = [0u8; 4];
-        out.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())?;
-        i += len;
-    }
-    Ok(out)
-}
-
 #[inline]
 pub(crate) fn utf16_units_len(utf8: &[u8]) -> usize {
     let s = core::str::from_utf8(utf8).unwrap_or("");
     s.chars().map(char::len_utf16).sum()
-}
-
-/// Truncates valid UTF-8 `utf8` to `max_units` UTF-16 code units, replacing a split astral pair
-/// with `U+FFFD` (`0xEF 0xBF 0xBD`).
-pub(crate) fn truncate_utf16(utf8: &[u8], max_units: usize, b: &Budget) -> Result<KVec<u8>, FormatLimitKind> {
-    let s = core::str::from_utf8(utf8).unwrap_or("");
-    let mut units = 0usize;
-    let mut out = KVec::new_in(b);
-    for ch in s.chars() {
-        let need = ch.len_utf16();
-        if units + need <= max_units {
-            let mut buf = [0u8; 4];
-            out.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())?;
-            units += need;
-        } else {
-            if need == 2 && units + 1 == max_units {
-                out.try_extend_from_slice("\u{FFFD}".as_bytes())?;
-            }
-            break;
-        }
-    }
-    Ok(out)
 }
 
 fn push_char_checked(
