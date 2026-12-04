@@ -332,11 +332,85 @@ impl Vfs {
     }
 
     fn local_path(&self, path: &[u8]) -> Result<KBytes, Code> {
+        if path.contains(&0) {
+            return Err(Code::NotFound);
+        }
         let p = self.norm(path)?;
         if self.resolve_host_mount(&p).is_some() {
             return Err(Code::Unsupported);
         }
         Ok(p)
+    }
+
+    /// Key named by the link stored at `link`: absolute targets start at the volume root, relative ones
+    /// at the link's parent; `..` is clamped at the root.
+    fn link_key(&self, link: &[u8], target: &[u8]) -> Result<KBytes, Code> {
+        if target.starts_with(b"/") {
+            return self.norm(target);
+        }
+        let mut full = bytes_in(self.parent(link).unwrap_or(b"/"), &self.scratch).map_err(map_mem)?;
+        full.try_push(b'/').map_err(map_mem)?;
+        full.try_extend_from_slice(target).map_err(map_mem)?;
+        self.norm(&full)
+    }
+
+    /// Follows links component by component (spec 5.1.4), the leaf only when `leaf` is set. A link
+    /// target is looked up as a whole key; the remaining caller components are then appended to it.
+    fn walk_links(&self, inner: &Inner, path: &[u8], leaf: bool) -> Result<KBytes, Code> {
+        let mut cur = KBytes::new_in(&self.scratch);
+        let mut seen: KVec<KBytes> = KVec::new_in(&self.scratch);
+        let mut comps = path.split(|&c| c == b'/').filter(|c| !c.is_empty()).peekable();
+        while let Some(comp) = comps.next() {
+            cur.try_push(b'/').map_err(map_mem)?;
+            cur.try_extend_from_slice(comp).map_err(map_mem)?;
+            if comps.peek().is_none() && !leaf {
+                break;
+            }
+            let mut hops = 0;
+            while let Some(Node { content: Content::Link(t), .. }) = inner.map.get(cur.as_slice()) {
+                hops += 1;
+                if hops >= MAX_SYMLINK_DEPTH || seen.iter().any(|s| s.as_slice() == cur.as_slice()) {
+                    return Err(Code::LinkLoop);
+                }
+                let next = self.link_key(&cur, t)?;
+                seen.try_push(core::mem::replace(&mut cur, next)).map_err(map_mem)?;
+            }
+        }
+        if cur.is_empty() {
+            cur.try_push(b'/').map_err(map_mem)?;
+        }
+        Ok(cur)
+    }
+
+    /// A directory listing looks up the literal key, then follows a leaf chain until a repeat.
+    fn dir_key(&self, inner: &Inner, path: &[u8]) -> Result<KBytes, Code> {
+        let mut cur = bytes_in(path, &self.scratch).map_err(map_mem)?;
+        let mut seen: KVec<KBytes> = KVec::new_in(&self.scratch);
+        while let Some(Node { content: Content::Link(t), .. }) = inner.map.get(cur.as_slice()) {
+            if seen.iter().any(|s| s.as_slice() == cur.as_slice()) {
+                return Err(Code::LinkLoop);
+            }
+            let next = self.link_key(&cur, t)?;
+            seen.try_push(core::mem::replace(&mut cur, next)).map_err(map_mem)?;
+        }
+        Ok(cur)
+    }
+
+    /// Creates the missing ancestors of `p` (mode `0o755`) down from the nearest existing entry.
+    fn make_parents(&self, inner: &mut Inner, p: &[u8]) -> Result<(), Code> {
+        let mut chain: KVec<usize> = KVec::new_in(&self.scratch);
+        let mut cur = p;
+        while let Some(parent) = self.parent(cur) {
+            if inner.map.contains_key(parent) {
+                break;
+            }
+            chain.try_push(parent.len()).map_err(map_mem)?;
+            cur = parent;
+        }
+        while let Some(len) = chain.pop() {
+            self.insert_dir(inner, &p[..len], 0o755)?;
+        }
+        Ok(())
     }
 
     /// Parent of a normalized path (`/` for top-level entries). `None` for `/` itself.
@@ -364,13 +438,35 @@ impl Vfs {
     pub fn op(&self, op: Op<'_>) -> Result<Ok_, Code> {
         match op {
             Op::Stat(p) | Op::Lstat(p) => {
+                let leaf = matches!(op, Op::Stat(_));
                 let p = self.local_path(p)?;
-                self.stat_normalized(&p).map(Ok_::Info)
+                let inner = self.inner.borrow();
+                let key = self.walk_links(&inner, &p, leaf)?;
+                inner.map.get(key.as_slice()).map(|n| Ok_::Info(stat_of(n, self.dev))).ok_or(Code::NotFound)
             }
             Op::Exists(p) => {
-                let p = self.local_path(p)?;
-                Ok(Ok_::Flag(self.inner.borrow().map.contains_key(p.as_slice())))
+                let p = match self.local_path(p) {
+                    Err(Code::NotFound) => return Ok(Ok_::Flag(false)),
+                    p => p?,
+                };
+                let inner = self.inner.borrow();
+                let found = self.walk_links(&inner, &p, true).is_ok_and(|k| inner.map.contains_key(k.as_slice()));
+                Ok(Ok_::Flag(found))
             }
+            Op::ReadLink(p) => {
+                let p = self.local_path(p)?;
+                match &self.inner.borrow().map.get(p.as_slice()).ok_or(Code::NotFound)?.content {
+                    Content::Link(t) => Ok(Ok_::Path(bytes_in(t, &self.scratch).map_err(map_mem)?)),
+                    _ => Err(Code::Invalid),
+                }
+            }
+            Op::RealPath(p) => {
+                let p = self.local_path(p)?;
+                let inner = self.inner.borrow();
+                let key = self.walk_links(&inner, &p, true)?;
+                if inner.map.contains_key(key.as_slice()) { Ok(Ok_::Path(key)) } else { Err(Code::NotFound) }
+            }
+            Op::Symlink { source, target } => self.symlink(source, target),
             Op::ReadDir(p) => self.read_dir(p, |_| Ok(())),
             Op::AllPaths => {
                 if self.resolve_host_mount(b"/").is_some() {
@@ -386,7 +482,8 @@ impl Vfs {
             Op::ReadFile { path, offset, len } => {
                 let p = self.local_path(path)?;
                 let inner = self.inner.borrow();
-                let n = inner.map.get(p.as_slice()).ok_or(Code::NotFound)?;
+                let key = self.walk_links(&inner, &p, true)?;
+                let n = inner.map.get(key.as_slice()).ok_or(Code::NotFound)?;
                 let Content::File(body) = &n.content else {
                     return Err(if n.kind() == Kind::Dir { Code::IsDirectory } else { Code::Unsupported });
                 };
@@ -452,6 +549,8 @@ impl Vfs {
         mut visit: impl FnMut(&[u8], Option<(&[u8], Kind)>) -> Result<ControlFlow<()>, E>,
     ) -> Result<(), E> {
         let inner = self.inner.borrow();
+        let key = self.dir_key(&inner, path)?;
+        let path = key.as_slice();
         if inner.map.get(path).ok_or(Code::NotFound)?.kind() != Kind::Dir {
             return Err(Code::NotDirectory.into());
         }
@@ -536,6 +635,21 @@ impl Vfs {
         inner.map.try_insert(path, Node { content: Content::File(body), mode: 0o644, mtime_ms: 0, ino })?;
         inner.next_ino += 1;
         Ok(true)
+    }
+
+    fn symlink(&self, target: &[u8], link: &[u8]) -> Result<Ok_, Code> {
+        let p = self.local_path(link)?;
+        let mut inner = self.inner.borrow_mut();
+        if inner.map.contains_key(p.as_slice()) {
+            return Err(Code::Exists);
+        }
+        let stored = bytes_in(target, &self.budget).map_err(map_mem)?;
+        self.make_parents(&mut inner, &p)?;
+        let key = bytes_in(&p, &self.budget).map_err(map_mem)?;
+        let ino = inner.next_ino;
+        inner.map.try_insert(key, Node { content: Content::Link(stored), mode: 0o777, mtime_ms: 0, ino }).map_err(map_mem)?;
+        inner.next_ino += 1;
+        Ok(Ok_::None)
     }
 
     fn mkdir(&self, path: &[u8], recursive: bool, mode: u32) -> Result<Ok_, Code> {
