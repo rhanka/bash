@@ -19,6 +19,7 @@ pub(super) struct Vm {
     call_depth: u64,
     pub targets: [Option<usize>; 2],
     pub pipes: KVec<KChunks>,
+    pub(super) redirect_reply: Option<Result<(), Code>>,
 }
 
 impl Vm {
@@ -31,6 +32,7 @@ impl Vm {
             call_depth: 0,
             targets: [None; 2],
             pipes: KVec::new_in(live),
+            redirect_reply: None,
         }
     }
 }
@@ -70,6 +72,7 @@ enum Frame {
         in_cond: bool,
     },
     RedirectOpen { cmd: CmdId, in_cond: bool, word: KBox<io::RedirectWord> },
+    RedirectStart { cmd: CmdId, in_cond: bool, path: KBytes, operand: KBytes },
     RedirectWrite { path: KBytes, prior: Option<usize>, written: usize },
     PrepStdin(KBox<PrepStdin>),
     RestoreStdin(KChunks),
@@ -497,25 +500,40 @@ impl Fiber {
                         }
                         self.charge_work((cwd.len() as u64 + operand.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
                         let result = if operand.contains(&0) { Err(Code::Invalid) }
-                            else { self.shell.root.resolve(cwd, operand) }
-                            .and_then(|path| io::write_local(self, &path, b"", true).map(|()| path));
+                            else { self.shell.root.resolve(cwd, operand) };
                         match result {
-                            Ok(path) => {
-                                let prior = self.vm.targets[0].replace(self.vm.pipes.len());
-                                self.vm.pipes.try_push(KChunks::new_in(&self.live))?;
-                                self.vm.frames.try_push(Frame::RedirectWrite { path, prior, written: 0 })?;
-                            }
-                            Err(code) => {
-                                self.redirect_error(operand, code)?;
-                                continue;
-                            }
+                            Ok(path) => self.vm.frames.try_push(Frame::RedirectStart {
+                                cmd, in_cond, path, operand: KBox::into_inner(word).operand,
+                            })?,
+                            Err(code) => self.redirect_error(operand, code)?,
                         }
+                    } else {
+                        self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
                     }
-                    self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
+                }
+                Frame::RedirectStart { cmd, in_cond, path, operand } => {
+                    let opened = match self.vm.redirect_reply.take() {
+                        Some(result) => result.map(|()| None),
+                        None => io::write_redirect(self, &path, b"", true),
+                    };
+                    match opened {
+                        Ok(Some(req)) => {
+                            self.vm.frames.try_push(Frame::RedirectStart { cmd, in_cond, path, operand })?;
+                            return Ok(Some(self.host(Pending::Redirect, req)));
+                        }
+                        Ok(None) => {
+                            let prior = self.vm.targets[0].replace(self.vm.pipes.len());
+                            self.vm.pipes.try_push(KChunks::new_in(&self.live))?;
+                            self.vm.frames.try_push(Frame::RedirectWrite { path, prior, written: 0 })?;
+                            self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
+                        }
+                        Err(code) => self.redirect_error(&operand, code)?,
+                    }
                 }
                 Frame::RedirectWrite { path, prior, mut written } => {
                     let sink = self.vm.pipes.len() - 1;
-                    while (written as u64) < self.vm.pipes[sink].len() {
+                    let mut result = self.vm.redirect_reply.take().unwrap_or(Ok(()));
+                    while result.is_ok() && (written as u64) < self.vm.pipes[sink].len() {
                         if !self.tick() {
                             self.vm.frames.try_push(Frame::RedirectWrite { path, prior, written })?;
                             return Ok(Some(Step::OutOfFuel));
@@ -524,14 +542,24 @@ impl Fiber {
                         let block = self.vm.pipes[sink].chunks().nth(written / KChunks::CHUNK).unwrap();
                         let start = written % KChunks::CHUNK;
                         let chunk = &block[start..(start + BYTE_CHUNK).min(block.len())];
-                        if let Err(code) = io::write_local(self, &path, chunk, false) {
-                            self.redirect_error(&path, code)?;
+                        written += chunk.len();
+                        if written as u64 > self.shell.lim.vals[crate::limits::I_FS_BYTES] {
+                            result = Err(Code::NoSpace);
                             break;
                         }
-                        written += chunk.len();
+                        result = match io::write_redirect(self, &path, chunk, false) {
+                            Ok(Some(req)) => {
+                                self.vm.frames.try_push(Frame::RedirectWrite { path, prior, written })?;
+                                return Ok(Some(self.host(Pending::Redirect, req)));
+                            }
+                            other => other.map(|_| ()),
+                        };
                     }
                     self.vm.targets[0] = prior;
                     self.vm.pipes.pop();
+                    if let Err(code) = result {
+                        self.redirect_error(&path, code)?;
+                    }
                 }
                 Frame::PrepStdin(mut ps) => {
                     let ex = self.expander(program);

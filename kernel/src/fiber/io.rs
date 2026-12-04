@@ -117,10 +117,27 @@ impl RedirectWord {
     }
 }
 
-pub(super) fn write_local(
+pub(super) fn write_redirect(
     fiber: &super::Fiber, path: &[u8], data: &[u8], truncate: bool,
-) -> Result<(), Code> {
+) -> Result<Option<HostReq>, Code> {
+    let offset = truncate.then_some(0);
+    if let Some((id, relative)) = fiber.shell.root.resolve_host_mount(path) {
+        let mut ops = KVec::new_in(&fiber.live);
+        ops.try_push(BatchOp::WriteFile {
+            path: bytes_in(relative, &fiber.live).map_err(|_| Code::NoSpace)?,
+            data: bytes_in(data, &fiber.live).map_err(|_| Code::NoSpace)?,
+            offset, truncate, mode: None, mtime_ms: None,
+        }).map_err(|_| Code::NoSpace)?;
+        return fiber.host_fs_batch(id, ops).map(Some);
+    }
     fiber.shell.root.op(Op::WriteFile {
-        path, data, offset: truncate.then_some(0), truncate, mode: None, mtime_ms: None,
-    }).map(|_| ())
+        path, data, offset, truncate, mode: None, mtime_ms: None,
+    }).map(|_| None)
+}
+
+pub(super) fn write_reply(outcome: Outcome<'_>) -> Result<(), Code> {
+    match reply(outcome)? {
+        BatchOk::None => Ok(()),
+        _ => Err(Code::Io),
+    }
 }
