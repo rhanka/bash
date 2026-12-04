@@ -81,32 +81,14 @@ const hasBom = (b, i) => b[i] === 0xef && b[i + 1] === 0xbb && b[i + 2] === 0xbf
 
 function decodeLenient(b, countBytes) {
   const out = [];
-  let i = 0;
-  let size = 0;
-  let run = "";
-  const flush = () => {
-    if (run) out.push(run);
-    run = "";
-  };
+  let i = 0, size = 0, run = "";
   while (i < b.length) {
     const c = b[i];
-    let len = 0;
-    if (c < 0x80) len = 1;
-    else if (c >= 0xc2 && c <= 0xdf) len = 2;
-    else if (c >= 0xe0 && c <= 0xef) len = 3;
-    else if (c >= 0xf0 && c <= 0xf4) len = 4;
+    const len = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
     let ok = len > 0 && i + len <= b.length;
-    if (ok) {
-      for (let j = 1; j < len; j++) if ((b[i + j] & 0xc0) !== 0x80) ok = false;
-    }
-    if (ok && len === 3) {
-      if (c === 0xe0 && b[i + 1] < 0xa0) ok = false;
-      if (c === 0xed && b[i + 1] >= 0xa0) ok = false;
-    }
-    if (ok && len === 4) {
-      if (c === 0xf0 && b[i + 1] < 0x90) ok = false;
-      if (c === 0xf4 && b[i + 1] >= 0x90) ok = false;
-    }
+    for (let j = 1; ok && j < len; j++) if ((b[i + j] & 0xc0) !== 0x80) ok = false;
+    if (ok && ((len === 3 && ((c === 0xe0 && b[i + 1] < 0xa0) || (c === 0xed && b[i + 1] >= 0xa0))) ||
+        (len === 4 && ((c === 0xf0 && b[i + 1] < 0x90) || (c === 0xf4 && b[i + 1] >= 0x90))))) ok = false;
     if (ok) {
       run += strictDecoder.decode(b.subarray(i, i + len));
       if (countBytes && !hasBom(b, i)) size += len;
@@ -114,11 +96,11 @@ function decodeLenient(b, countBytes) {
     } else {
       run += String.fromCharCode(c);
       if (countBytes) size += 2;
-      i += 1;
+      i++;
     }
-    if (run.length > 4096) flush();
+    if (run.length > 4096) { out.push(run); run = ""; }
   }
-  flush();
+  if (run) out.push(run);
   countBytes?.(size);
   return out.join("");
 }
