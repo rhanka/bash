@@ -800,6 +800,21 @@ impl Vfs {
         Ok(())
     }
 
+    /// Publishes a lazy result on this volume or the kernel mount whose volume the token names.
+    pub(crate) fn materialize_routed(&self, token: &[u8], body: &mut KChunks) -> Result<(), Code> {
+        match self.materialize_lazy(token, body) {
+            Err(Code::Invalid) => {}
+            r => return r,
+        }
+        for (_, v) in self.vmounts.borrow().iter() {
+            match v.materialize_routed(token, body) {
+                Err(Code::Invalid) => {}
+                r => return r,
+            }
+        }
+        Err(Code::Invalid)
+    }
+
     /// Parent of a normalized path (`/` for top-level entries). `None` for `/` itself.
     fn parent<'a>(&self, p: &'a [u8]) -> Option<&'a [u8]> {
         if p == b"/" {

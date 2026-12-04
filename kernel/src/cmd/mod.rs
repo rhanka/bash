@@ -1,7 +1,7 @@
 //! Registered kernel commands and their resumable execution contract.
 use crate::fiber::{Chan, Fail, Fiber, HostReq, Outcome};
 pub use crate::fiber::{FindTraceStats, TraceDetail, TraceEvent, TraceValue};
-use crate::fs::{Code, Kind, Stat, Vfs};
+use crate::fs::{Code, Kind, Ok_, Op, Stat, Vfs};
 use crate::limits::Resolved;
 use crate::mem::{Budget, KBox, KBytes, KChunks, KVec, MemError, MemResult};
 use crate::util::bytes_in;
@@ -214,6 +214,122 @@ impl VfsAccess {
     pub fn chmod(ctx: &CmdCtx<'_>, path: &[u8], mode: u32) -> MemResult<Self> { Self::new(ctx, Req::Chmod(mode), path, None, b"") }
     pub fn utimes(ctx: &CmdCtx<'_>, path: &[u8], atime_ms: i64, mtime_ms: i64) -> MemResult<Self> {
         Self::new(ctx, Req::Utimes(atime_ms, mtime_ms), path, None, b"")
+    }
+}
+
+impl VfsAccess {
+    /// Advances the access: `Pending` carries the host request to forward, whose outcome is passed back.
+    pub fn poll(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<VfsPoll<VfsReply>, Fail> {
+        match core::mem::replace(&mut self.wait, Wait::Idle) {
+            Wait::Lazy(token) => {
+                let fiber = &mut *ctx.fiber;
+                let r = match outcome {
+                    Some(Outcome::Completed) => fiber.shell.root.materialize_routed(&token, &mut fiber.body),
+                    Some(Outcome::Denied) => Err(Code::Permission),
+                    _ => Err(Code::Io),
+                };
+                fiber.body.clear();
+                if let Err(c) = r {
+                    return Ok(VfsPoll::Ready(Err(c)));
+                }
+            }
+            Wait::Host => return self.host_reply(ctx, outcome),
+            Wait::Idle => {}
+        }
+        if let Some(req) = self.host_request(ctx)? {
+            self.wait = Wait::Host;
+            return Ok(VfsPoll::Pending(CmdPoll::Host(req)));
+        }
+        let r = self.local(ctx.vfs())?;
+        match r {
+            Err((Code::Unsupported, token)) if !token.is_empty() => {
+                ctx.fiber.body.clear();
+                let req = HostReq::LazyFile(bytes_in(&token, ctx.live_budget())?);
+                self.wait = Wait::Lazy(token);
+                Ok(VfsPoll::Pending(CmdPoll::Host(req)))
+            }
+            Err((c, _)) => Ok(VfsPoll::Ready(Err(c))),
+            Ok(ok) => Ok(VfsPoll::Ready(Ok(self.reply(ok)))),
+        }
+    }
+
+    fn local(&mut self, vfs: &Vfs) -> Result<Result<Ok_, (Code, KBytes)>, Fail> {
+        let (a, b) = (self.a.as_slice(), self.b.as_slice());
+        let budget = self.out.budget().clone();
+        let err = move |c| Err((c, KBytes::new_in(&budget)));
+        Ok(match self.req {
+            Req::Read(max) => loop {
+                match vfs.op_detailed(Op::ReadFile { path: a, offset: self.pos, len: VFS_CHUNK as u32 }) {
+                    Ok(Ok_::Data(d)) if self.pos + d.len() as u64 > max => break err(Code::TooLarge),
+                    Ok(Ok_::Data(d)) => {
+                        self.out.try_append(&d)?;
+                        self.pos += d.len() as u64;
+                        if d.len() < VFS_CHUNK {
+                            break Ok(Ok_::None);
+                        }
+                    }
+                    Ok(_) => break err(Code::Io),
+                    Err(e) => break Err(e),
+                }
+            },
+            Req::Write { append, auto_parents, mode, mtime_ms } => {
+                let parent = &a[..a.iter().rposition(|&c| c == b'/').unwrap_or(0).max(1)];
+                if !auto_parents && matches!(vfs.op(Op::Exists(parent)), Ok(Ok_::Flag(false))) {
+                    return Ok(err(Code::NotFound));
+                }
+                let offset = if append { None } else { Some(0) };
+                vfs.op_detailed(Op::WriteFile { path: a, data: &self.data, offset, truncate: !append, mode, mtime_ms })
+            }
+            _ => vfs.op_detailed(self.op(a, b)),
+        })
+    }
+
+    /// Host mounts are served in a later step; every path is local here.
+    fn host_request(&mut self, _ctx: &CmdCtx<'_>) -> Result<Option<HostReq>, Fail> {
+        Ok(None)
+    }
+
+    fn host_reply(&mut self, _ctx: &mut CmdCtx<'_>, _outcome: Option<Outcome<'_>>) -> Result<VfsPoll<VfsReply>, Fail> {
+        Ok(VfsPoll::Ready(Err(Code::Io)))
+    }
+
+    /// The single operation of every request but chunked reads and writes.
+    fn op<'s>(&self, a: &'s [u8], b: &'s [u8]) -> Op<'s> {
+        match self.req {
+            Req::Stat(true) => Op::Stat(a),
+            Req::Stat(false) => Op::Lstat(a),
+            Req::Exists => Op::Exists(a),
+            Req::ReadLink => Op::ReadLink(a),
+            Req::RealPath => Op::RealPath(a),
+            Req::ReadDir(false) => Op::ReadDir(a),
+            Req::ReadDir(true) => Op::ReadDirPlus(a),
+            Req::Walk(max_depth, max_entries) => Op::Walk { root: a, max_depth, max_entries },
+            Req::Excl(mode, directory) => Op::CreateExclusive { path: a, mode, directory },
+            Req::Mkdir(recursive, mode) => Op::Mkdir { path: a, recursive, mode },
+            Req::Remove(recursive, force) => Op::Remove { path: a, recursive, force },
+            Req::Copy(recursive) => Op::Copy { source: a, target: b, recursive },
+            Req::Rename => Op::Rename { source: a, target: b },
+            Req::Symlink => Op::Symlink { source: b, target: a },
+            Req::HardLink => Op::HardLink { source: a, target: b },
+            Req::Chmod(mode) => Op::Chmod { path: a, mode },
+            Req::Utimes(atime_ms, mtime_ms) => Op::Utimes { path: a, atime_ms, mtime_ms },
+            Req::Read(_) | Req::Write { .. } => Op::AllPaths,
+        }
+    }
+
+    fn reply(&mut self, ok: Ok_) -> VfsReply {
+        match ok {
+            _ if matches!(self.req, Req::Read(_)) => {
+                let budget = self.out.budget().clone();
+                VfsReply::Bytes(core::mem::replace(&mut self.out, KChunks::new_in(&budget)))
+            }
+            Ok_::Flag(f) => VfsReply::Flag(f),
+            Ok_::Info(s) => VfsReply::Info(s),
+            Ok_::Path(p) => VfsReply::Path(p),
+            Ok_::Entries(e) => VfsReply::Entries(e),
+            Ok_::EntriesPlus(e) => VfsReply::EntriesPlus(e),
+            Ok_::None | Ok_::Data(_) | Ok_::Paths(_) => VfsReply::None,
+        }
     }
 }
 
