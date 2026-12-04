@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { Bash, InMemoryFs } from "../host/index.js";
+import { Bash, defineCommand, InMemoryFs } from "../host/index.js";
 
 function mount(ram, beforeWrite = () => {}) {
   return {
@@ -39,4 +40,57 @@ test("mounted scratch redirection resumes opening and writing across fuel slices
   assert.deepEqual([result.stdout, result.stderr, result.exitCode], [input, "", 0]);
   assert.equal(await ram.readFile("/scratch/note"), input);
   assert.ok(pauses > 2);
+});
+
+test("aborting a mounted append releases the redirect sink and preserves completed writes", async () => {
+  const payload = "x".repeat(8192);
+  const ram = new InMemoryFs({ "/input/source": payload, "/scratch/note": "old" });
+  const fs = mount(ram);
+  const abort = new AbortController();
+  let appends = 0;
+  fs.appendFile = async (path, bytes) => {
+    appends++;
+    if (appends === 2) {
+      abort.abort();
+      throw new Error("late append failure");
+    }
+    await ram.appendFile(path, bytes);
+  };
+  const bash = new Bash({ cwd: "/input", fs });
+  const result = await bash.exec("printf prior > /scratch/earlier; cat source > /scratch/note", {
+    signal: abort.signal, rawScript: true,
+  });
+  assert.deepEqual([result.stdout, result.stderr, result.exitCode], ["", "bash: execution aborted\n", 124]);
+  assert.equal(await ram.readFile("/scratch/earlier"), "prior");
+  assert.equal(await ram.readFile("/scratch/note"), "");
+  assert.equal((await bash.exec("printf next")).stdout, "next");
+});
+
+test("a refused mounted opening write rejects before dispatch and preserves prior effects", async () => {
+  const fixture = JSON.parse(readFileSync(new URL("./cases/la1/readonly-order.case.json", import.meta.url), "utf8"));
+  const ram = new InMemoryFs(fixture.files);
+  await ram.mkdir("/scratch");
+  let denied = 0;
+  let calls = 0;
+  const fs = mount(ram, (path) => {
+    if (path !== "/input/new") return;
+    denied++;
+    throw Object.assign(new Error("fixture refusal"), { code: "EROFS" });
+  });
+  const spy = defineCommand("mcp_read", async () => {
+    calls++;
+    return { stdout: "read", stderr: "", exitCode: 0 };
+  }, { trusted: false });
+  const bash = new Bash({ cwd: fixture.cwd, fs, customCommands: [spy] });
+  const exec = (script) => bash.exec(script, { rawScript: true });
+  for (const script of [fixture.steps[0].script, "mcp_read '{}' > /scratch/../input/new"]) {
+    await assert.rejects(exec(script), (error) => error.constructor === Error && error.code === undefined &&
+      error.message === "EROFS: read-only file system, write '/input/new'");
+    assert.equal(calls, 0);
+    const result = await exec(fixture.steps[1].script);
+    assert.deepEqual([result.stdout, result.stderr, result.exitCode], ["x", "", 0]);
+  }
+  assert.equal(denied, 2);
+  assert.equal((await exec("mcp_read '{}'")).stdout, "read");
+  assert.equal(calls, 1);
 });
