@@ -361,6 +361,27 @@ struct MatchSlots {
     slots: KVec<Option<usize>>,
 }
 
+pub(crate) struct PikeSearch {
+    pos: usize,
+    seen: KVec<u32>,
+    generation: u32,
+    curr: KVec<PikeThread>,
+    next: KVec<PikeThread>,
+    best: Option<MatchSlots>,
+    work_steps: u64,
+}
+
+impl PikeSearch {
+    pub(crate) fn new(pos: usize, insts: usize, budget: &Budget) -> MemResult<Self> {
+        let mut seen = KVec::new_in(budget);
+        seen.try_resize(insts, 0)?;
+        Ok(Self {
+            pos, seen, generation: 0, curr: KVec::new_in(budget), next: KVec::new_in(budget),
+            best: None, work_steps: 0,
+        })
+    }
+}
+
 impl<'a> ExecCtx<'a> {
     fn charge(&mut self, units: u64) -> Result<(), MatchError> {
         if units == 0 {
@@ -860,27 +881,32 @@ impl<'a> ExecCtx<'a> {
         start_at: usize,
         track_caps: bool,
     ) -> Result<Option<MatchSlots>, MatchError> {
+        let mut search = PikeSearch::new(start_at, self.insts.len(), self.b)?;
+        self.pikevm_window(&mut search, track_caps, usize::MAX)?;
+        Ok(search.best)
+    }
+
+    pub(crate) fn is_match_window(
+        &mut self, search: &mut PikeSearch, bytes: usize,
+    ) -> Result<Option<bool>, MatchError> {
+        let end = search.pos.saturating_add(bytes);
+        let done = self.pikevm_window(search, false, end)?;
+        Ok(if search.best.is_some() { Some(true) } else { done.then_some(false) })
+    }
+
+    fn pikevm_window(
+        &mut self, search: &mut PikeSearch, track_caps: bool, end: usize,
+    ) -> Result<bool, MatchError> {
         let num_slots = if track_caps {
             ((self.groups as usize) + 1) * 2
         } else {
             0
         };
-        let n_insts = self.insts.len();
-        let mut seen = KVec::with_capacity_in(n_insts, self.b)?;
-        for _ in 0..n_insts {
-            seen.try_push(0u32)?;
-        }
-        let mut gen_counter = 0u32;
-
-        let mut curr: KVec<PikeThread> = KVec::new_in(self.b);
-        let mut next: KVec<PikeThread> = KVec::new_in(self.b);
-        let mut best: Option<MatchSlots> = None;
-        let mut work_steps = 0u64;
-
-        let mut pos = start_at;
-        loop {
-            let prev_cls = prev_class_at(self.haystack, pos);
-            let next_cls = next_class_at(self.haystack, pos);
+        let PikeSearch { pos, seen, generation, curr, next, best, work_steps } = search;
+        while *pos < end {
+            let at = *pos;
+            let prev_cls = prev_class_at(self.haystack, at);
+            let next_cls = next_class_at(self.haystack, at);
 
             // Spawn unanchored start thread at lowest priority if no match has been found yet.
             if best.is_none() {
@@ -890,22 +916,22 @@ impl<'a> ExecCtx<'a> {
                 }
                 curr.try_push(PikeThread {
                     pc: 0,
-                    start: pos,
+                    start: at,
                     keep: None,
                     slots,
                 })?;
             }
 
             if curr.is_empty() {
-                break;
+                return Ok(true);
             }
 
-            gen_counter = gen_counter.wrapping_add(1);
-            if gen_counter == 0 {
+            *generation = generation.wrapping_add(1);
+            if *generation == 0 {
                 for x in seen.as_mut_slice() {
                     *x = 0;
                 }
-                gen_counter = 1;
+                *generation = 1;
             }
 
             // Expand epsilon closures in strict priority order.
@@ -925,15 +951,15 @@ impl<'a> ExecCtx<'a> {
                 i += 1;
                 if self.pike_add(
                     th,
-                    pos,
+                    at,
                     prev_cls,
                     next_cls,
                     track_caps,
-                    &mut seen,
-                    gen_counter,
+                    seen,
+                    *generation,
                     &mut active,
-                    &mut best,
-                    &mut work_steps,
+                    best,
+                    work_steps,
                 )? {
                     matched_here = true;
                     break;
@@ -941,15 +967,15 @@ impl<'a> ExecCtx<'a> {
             }
             curr.clear();
 
-            if pos >= self.haystack.len() || (matched_here && active.is_empty()) {
-                break;
+            if at >= self.haystack.len() || (matched_here && active.is_empty()) {
+                return Ok(true);
             }
 
-            let (ch, step_len) = decode_scalar(self.haystack, pos);
+            let (ch, step_len) = decode_scalar(self.haystack, at);
             next.clear();
             for j in 0..active.len() {
-                work_steps += 1;
-                if work_steps & 63 == 0 {
+                *work_steps += 1;
+                if *work_steps & 63 == 0 {
                     self.charge(1)?;
                 }
                 let th = core::mem::replace(
@@ -983,11 +1009,11 @@ impl<'a> ExecCtx<'a> {
                 }
             }
 
-            core::mem::swap(&mut curr, &mut next);
-            pos += step_len;
+            core::mem::swap(curr, next);
+            *pos += step_len;
         }
 
-        Ok(best)
+        Ok(false)
     }
 
     #[allow(clippy::too_many_arguments)]

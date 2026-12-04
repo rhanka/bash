@@ -244,10 +244,43 @@ async function stageJcoPackage(bundlePackage) {
     "import { instantiate as jcoInstantiate } from \"./kernel.js\";\n" +
     "import { shims } from \"./kernel.shims.js\";\n" +
     "export function instantiate(getCoreModule, imports, instantiateCore, options) {\n" +
-    "  return jcoInstantiate((path) => {\n" +
-    "    if (path in shims) return new WebAssembly.Module(shims[path]);\n" +
+    "  const wasm = options?.shim?.globals?.WebAssembly ?? WebAssembly;\n" +
+    "  const instantiate = instantiateCore ?? ((module, imports) => new wasm.Instance(module, imports));\n" +
+    "  let scanWork, fiberWork;\n" +
+    "  const result = jcoInstantiate((path) => {\n" +
+    "    if (path in shims) return new wasm.Module(shims[path]);\n" +
     "    return getCoreModule(path);\n" +
-    "  }, imports, instantiateCore, options);\n}\n");
+    "  }, imports, (module, imports) => {\n" +
+    "    const instance = instantiate(module, imports);\n" +
+    "    scanWork ??= instance.exports.__vfs_read_dir_work;\n" +
+    "    fiberWork ??= instance.exports.__fiber_fs_work;\n" +
+    "    return instance;\n" +
+    "  }, options);\n" +
+    "  const proto = result.engine.Vfs.prototype;\n" +
+    "  const op = proto.op;\n" +
+    "  proto.op = function (req, work, entries) {\n" +
+    "    if (work === undefined) return op.call(this, req);\n" +
+    "    scanWork(work, entries);\n" +
+    "    try { return { result: op.call(this, req), visited: scanWork(-1n, -1n) }; }\n" +
+    "    finally { scanWork(-1n, -1n); }\n" +
+    "  };\n" +
+    "  const capture = (step) => {\n" +
+    "    if (step.tag === 'host-call' && step.val.req.tag === 'fs-batch') {\n" +
+    "      const remaining = fiberWork(0n);\n" +
+    "      if (remaining !== -1n) Object.defineProperty(step.val, 'workRemaining', { value: remaining });\n" +
+    "    }\n" +
+    "    return step;\n" +
+    "  };\n" +
+    "  const fiber = result.engine.Fiber.prototype;\n" +
+    "  const { run, resume } = fiber;\n" +
+    "  fiber.run = function (fuel) { return capture(run.call(this, fuel)); };\n" +
+    "  fiber.resume = function (epoch, outcome, work = 0n) {\n" +
+    "    if (work) fiberWork(work);\n" +
+    "    try { return capture(resume.call(this, epoch, outcome)); }\n" +
+    "    finally { if (work) fiberWork(0n); }\n" +
+    "  };\n" +
+    "  return result;\n" +
+    "}\n");
   const result = await bundlePackage({
     ...entryInputs(),
     outShared: join(jcoJs, "shared.js"),

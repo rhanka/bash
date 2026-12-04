@@ -11,7 +11,7 @@ use crate::shell::{Config, CreateError, ProcessInfo, Shell};
 use crate::util::Env;
 use crate::mem::abi::{String, Vec};
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 static CONFIGURED: AtomicBool = AtomicBool::new(false);
 
@@ -165,6 +165,29 @@ impl E::Guest for Kernel {
 
 pub struct VfsRes(KRc<Vfs>);
 
+// The host binding exchanges the scan limits and visited count around one vfs.op.
+static READ_DIR_WORK: AtomicU64 = AtomicU64::new(u64::MAX);
+static READ_DIR_ENTRIES: AtomicU64 = AtomicU64::new(u64::MAX);
+static READ_DIR_VISITED: AtomicU64 = AtomicU64::new(0);
+
+// SAFETY: this symbol is private to the core and uniquely named.
+#[unsafe(no_mangle)]
+extern "C" fn __vfs_read_dir_work(work: u64, entries: u64) -> u64 {
+    READ_DIR_WORK.store(work, Relaxed);
+    READ_DIR_ENTRIES.store(entries, Relaxed);
+    READ_DIR_VISITED.swap(0, Relaxed)
+}
+
+static FS_WORK_REMAINING: AtomicU64 = AtomicU64::new(u64::MAX);
+static FS_WORK_SPENT: AtomicU64 = AtomicU64::new(0);
+
+// SAFETY: this symbol is private to the core and uniquely named.
+#[unsafe(no_mangle)]
+extern "C" fn __fiber_fs_work(spent: u64) -> u64 {
+    FS_WORK_SPENT.store(spent, Relaxed);
+    FS_WORK_REMAINING.swap(u64::MAX, Relaxed)
+}
+
 impl rt::Resource for VfsRes {
     type Rep = VfsRes;
 }
@@ -279,7 +302,18 @@ impl E::GuestVfs for VfsRes {
     }
 
     fn op(&self, req: T::FsOp) -> T::FsResult {
-        self.0.op(to_op(&req)).and_then(|o| fs_ok(o).map_err(|_| Code::NoSpace))
+        let work = READ_DIR_WORK.swap(u64::MAX, Relaxed);
+        let entries = READ_DIR_ENTRIES.swap(u64::MAX, Relaxed);
+        let result = match to_op(&req) {
+            Op::ReadDir(path) if work != u64::MAX => {
+                let (result, visited, entries_exceeded) = self.0.read_dir_bounded(path, work, entries);
+                // A negative i64 reports entry overflow along with the debitable visits.
+                READ_DIR_VISITED.store(if entries_exceeded { !visited } else { visited }, Relaxed);
+                result
+            }
+            op => self.0.op(op),
+        };
+        result.and_then(|o| fs_ok(o).map_err(|_| Code::NoSpace))
             .map_err(|c| T::FsError { code: fs_code(c), path: op_path(req) })
     }
 
@@ -549,7 +583,12 @@ fn step_out(f: &mut Fiber, s: Step) -> T::Step {
         }
         Step::Done(r) => result_out(&r, 0, 0).map(T::Step::Done),
         Step::OutOfFuel => return T::Step::OutOfFuel,
-        Step::Host { epoch, req } => req_out(&req).map(|req| T::Step::HostCall(T::PendingCall { epoch, req })),
+        Step::Host { epoch, req } => req_out(&req).map(|req| {
+            if matches!(&req, T::HostReq::FsBatch(batch) if batch.ops.iter().any(|op| matches!(op, T::FsOp::ReadDir(_)))) {
+                FS_WORK_REMAINING.store(f.work_remaining(), Relaxed);
+            }
+            T::Step::HostCall(T::PendingCall { epoch, req })
+        }),
     };
     result.unwrap_or_else(|_| {
         f.fail_abi_transfer();
@@ -685,7 +724,8 @@ impl E::GuestFiber for FiberRes {
 
     fn resume(&self, epoch: u64, outcome: T::HostOutcome) -> Result<T::Step, T::KernelError> {
         let mut f = self.0.borrow_mut();
-        let step = f.resume(epoch, outcome_in(&outcome)).map_err(call_err)?;
+        let work = FS_WORK_SPENT.swap(0, Relaxed);
+        let step = f.resume_charged(epoch, outcome_in(&outcome), work).map_err(call_err)?;
         Ok(step_out(&mut f, step))
     }
 

@@ -634,24 +634,31 @@ impl<K: Ord, V> KMap<K, V> {
         }
     }
 
-    fn raw_iter(&self) -> RawIter<K, V> {
+    fn raw_iter<Q: Ord + ?Sized>(&self, start: Option<&Q>) -> RawIter<K, V>
+    where
+        K: Borrow<Q>,
+    {
         let mut it = RawIter {
             stack: [None; MAX_HEIGHT + 1],
             depth: 0,
             remaining: self.len,
+            exact: start.is_none(),
             leaf: self.height + 1,
         };
         if let Some(root) = self.root {
             let mut node = root;
             let mut h = self.height;
             loop {
-                it.stack[it.depth] = Some((node, 0));
+                // SAFETY: node is live and the map borrow keeps its keys stable.
+                let position = start.map_or(Err(0), |key| unsafe { search(node, key) });
+                let i = position.unwrap_or_else(|i| i);
+                it.stack[it.depth] = Some((node, i));
                 it.depth += 1;
-                if h == 0 {
+                if h == 0 || position.is_ok() {
                     break;
                 }
-                // SAFETY: an internal node has edge 0.
-                node = unsafe { *edg(node, 0) };
+                // SAFETY: search yields an insertion index in 0..=len, a live edge.
+                node = unsafe { *edg(node, i) };
                 h -= 1;
             }
         }
@@ -660,14 +667,22 @@ impl<K: Ord, V> KMap<K, V> {
 
     /// Pairs in ascending key order.
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        let it = self.raw_iter();
+        self.iter_from::<K>(None)
+    }
+
+    /// Pairs starting at the first key greater than or equal to the bound.
+    pub(crate) fn iter_from<Q: Ord + ?Sized>(&self, start: Option<&Q>) -> impl Iterator<Item = (&K, &V)>
+    where
+        K: Borrow<Q>,
+    {
+        let it = self.raw_iter(start);
         // SAFETY: the shared borrow of the map keeps every entry alive and unmodified.
         it.map(|(key, value)| unsafe { (&*key, &*value) })
     }
 
     /// Pairs in ascending key order, values mutable.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
-        let it = self.raw_iter();
+        let it = self.raw_iter::<K>(None);
         // SAFETY: the exclusive borrow of the map gives access to each entry once; keys stay shared.
         it.map(|(key, value)| unsafe { (&*key, &mut *value) })
     }
@@ -725,6 +740,7 @@ struct RawIter<K, V> {
     stack: [Option<(Node<K, V>, usize)>; MAX_HEIGHT + 1],
     depth: usize,
     remaining: usize,
+    exact: bool,
     leaf: usize,
 }
 
@@ -765,7 +781,7 @@ impl<K, V> Iterator for RawIter<K, V> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
+        (if self.exact { self.remaining } else { 0 }, Some(self.remaining))
     }
 }
 

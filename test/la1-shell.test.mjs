@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { Bash } from "../host/index.js";
+import { Bash, InMemoryFs } from "../host/index.js";
 
 async function expectExec(bash, script, expected, options) {
   const { stdout, stderr, exitCode } = await bash.exec(script, { rawScript: true, ...options });
@@ -178,26 +178,28 @@ test("cat continues after errors and reads fd 0", async () => {
 
 function oneUnitFuel(options, stdout) {
   let yields = 0;
+  let yieldedOutput = 0;
   const bash = new Bash({
     ...options,
     [Symbol.for("@sentropic/bash.internal")]: { onEngine(engine) {
       const run = engine.Fiber.prototype.run;
+      const takeStdout = engine.Fiber.prototype.takeStdout;
+      let paused = false;
       engine.Fiber.prototype.run = function () {
         const step = run.call(this, 1n);
-        if (step.tag === "out-of-fuel") yields++;
+        paused = step.tag === "out-of-fuel";
+        if (paused) yields++;
         return step;
       };
-      if (stdout) {
-        const takeStdout = engine.Fiber.prototype.takeStdout;
-        engine.Fiber.prototype.takeStdout = function (max) {
-          const chunk = takeStdout.call(this, max);
-          if (chunk.length > 0) stdout.push(Buffer.from(chunk));
-          return chunk;
-        };
-      }
+      engine.Fiber.prototype.takeStdout = function (max) {
+        const bytes = takeStdout.call(this, max);
+        if (paused) yieldedOutput += bytes.length;
+        if (stdout && bytes.length > 0) stdout.push(Buffer.from(bytes));
+        return bytes;
+      };
     } },
   });
-  return { bash, get yields() { return yields; } };
+  return { bash, get yields() { return yields; }, get yieldedOutput() { return yieldedOutput; } };
 }
 
 test("cat resumes a partial VFS read across one-unit fuel slices", async () => {
@@ -205,4 +207,225 @@ test("cat resumes a partial VFS read across one-unit fuel slices", async () => {
   const probe = oneUnitFuel({ files: { "/input/large": content } });
   await expectExec(probe.bash, "cat /input/large", [content, "", 0]);
   assert.ok(probe.yields > 1, "the production kernel yielded repeatedly");
+});
+
+function mountedRam(files, beforeRead = async () => {}, onRead = () => {}) {
+  const ram = new InMemoryFs(files);
+  return {
+    stat: ram.stat.bind(ram),
+    readdirWithFileTypes: ram.readdirWithFileTypes.bind(ram),
+    async readFileBuffer(path) {
+      await beforeRead(path);
+      const bytes = await ram.readFileBuffer(path);
+      onRead(bytes.length);
+      return bytes;
+    },
+  };
+}
+
+test("cat reads delayed chunks from a RAM root supplied through fs", async () => {
+  const large = "a".repeat(255) + "é";
+  const reads = [];
+  const fs = mountedRam({ ...cat.files, "/input/empty": "", "/input/large": large }, async (path) => {
+    await new Promise((resolve) => setImmediate(resolve));
+    reads.push(path);
+  });
+  const bash = new Bash({ cwd: cat.cwd, fs });
+  await expectExec(bash, "cat 'source note'", [cat.files["/input/source note"], "", 0]);
+  await expectExec(bash, "cat empty large", [large, "", 0]);
+  await expectExec(bash, "cat absent B", ["upper\n", "cat: absent: No such file or directory\n", 1]);
+  await expectExec(bash, "cat large large", [large + large, "", 0]);
+  assert.deepEqual(reads, ["/input/source note", "/input/empty", "/input/large",
+    "/input/B", "/input/large", "/input/large"]);
+});
+
+for (const command of ["cat", "grep -n MATCH"]) {
+  test(`${command} fetches mounted RAM bytes linearly`, async () => {
+    for (const size of [1024, 4096]) {
+      const content = "x\n".repeat((size - 6) / 2) + "MATCH\n";
+      let fetched = 0;
+      const fs = mountedRam({ "/input/file": content }, undefined, (bytes) => { fetched += bytes; });
+      const bash = new Bash({ cwd: "/input", fs });
+      const stdout = command === "cat" ? content : `${(size - 6) / 2 + 1}:MATCH\n`;
+      await expectExec(bash, `${command} file`, [stdout, "", 0]);
+      assert.equal(fetched, size, `${size}-byte file`);
+    }
+  });
+}
+
+test("aborting a mounted read releases its snapshot before the next exec", async () => {
+  const content = "x".repeat(513);
+  const abort = new AbortController();
+  let reads = 0;
+  const fs = mountedRam({ "/input/file": content }, () => { reads++; });
+  const bash = new Bash({ cwd: "/input", fs,
+    [Symbol.for("@sentropic/bash.internal")]: { onHostCall(req) {
+      if (req.tag === "fs-batch" && req.val.ops.some((op) => op.tag === "read-file" && op.val.offset === 256n)) {
+        abort.abort();
+      }
+    } },
+  });
+  await expectExec(bash, "cat file", [content.slice(0, 256), "bash: execution aborted\n", 124], { signal: abort.signal });
+  assert.equal(reads, 1);
+  await expectExec(bash, "cat file", [content, "", 0]);
+  assert.equal(reads, 2);
+});
+
+test("a mounted read checks its snapshot budget before fetching the file", async () => {
+  let reads = 0;
+  const fs = mountedRam({ "/input/large": "x".repeat(65537), "/input/small": "ok" }, () => { reads++; });
+  const bash = new Bash({ cwd: "/input", fs, executionLimits: { maxLiveBytes: 65536 } });
+  await expectExec(bash, "cat large", ["", "bash: maxLiveBytes exceeded\n", 126]);
+  assert.equal(reads, 0);
+  await expectExec(bash, "cat small", ["ok", "", 0]);
+  assert.equal(reads, 1);
+});
+
+for (const mounted of [false, true]) {
+  test(`ls lists, prints file operands and reports missing paths on a ${mounted ? "mounted" : "local"} root`, async () => {
+    const { cwd, files, steps } = oracle("cases", "pwd-ls", "case");
+    const bash = new Bash({ cwd, ...(mounted ? { fs: mountedRam(files) } : { files }) });
+    const { steps: expected } = oracle("snapshots", "pwd-ls", "snap");
+    for (const [i, { script }] of steps.entries()) {
+      const { stdout, stderr, exitCode } = expected[i];
+      await expectExec(bash, script, [stdout, stderr, exitCode]);
+    }
+    const extra = { "/input/sort/\uE000": "", "/input/sort/𐀀": "", "/input/empty/.hidden": "" };
+    const nested = new Bash({ cwd, ...(mounted ? { fs: mountedRam(extra) } : { files: extra }) });
+    await expectExec(nested, "ls ./sort", ["𐀀\n\uE000\n", "", 0]);
+    await expectExec(nested, "ls empty", ["", "", 0]);
+  });
+}
+
+test("ls rejects traversal overflow on local and mounted roots", async () => {
+  const files = { "/input/a": "", "/input/b": "" };
+  for (const source of [{ files }, { fs: mountedRam(files) }, { fs: new InMemoryFs(files) }]) {
+    for (const limit of ["maxTraversalEntries", "maxTraversalWork"]) {
+      const bash = new Bash({ cwd: "/input", executionLimits: { [limit]: 1 }, ...source });
+      await expectExec(bash, "ls", ["", `bash: ${limit} exceeded\n`, 126]);
+    }
+    const bash = new Bash({ cwd: "/input", executionLimits: { maxTraversalEntries: 2 }, ...source });
+    await expectExec(bash, "ls", ["a\nb\n", "", 0]);
+  }
+});
+
+test("ls bounds the volume scan for a sparse directory on both roots", async () => {
+  const files = { "/input/only": "" };
+  for (let i = 0; i < 128; i++) files[`/else/f${i}`] = "";
+  const jco = await import("../packages/bash-jco/dist/js/index.js");
+  for (const [Shell, source] of [
+    [Bash, { files }],
+    [Bash, { fs: new InMemoryFs(files) }],
+    [jco.Bash, { fs: new jco.InMemoryFs(files) }],
+  ]) {
+    const options = { cwd: "/input", ...source };
+    const limited = new Shell({ ...options, executionLimits: { maxTraversalWork: 4 } });
+    await expectExec(limited, "ls", ["", "bash: maxTraversalWork exceeded\n", 126]);
+    if (source.fs) assert.deepEqual(await source.fs.readdir("/input"), ["only"]);
+    const higher = new Shell({ ...options, executionLimits: { maxTraversalWork: 512 } });
+    await expectExec(higher, "ls", ["only\n", "", 0]);
+  }
+});
+
+test("local ls resumes a 1024-file listing under one-unit fuel", async () => {
+  const names = Array.from({ length: 1022 }, (_, i) => String(i).padStart(4, "0"));
+  names.push("𐀀", "\uE000");
+  const files = Object.fromEntries(names.map((name) => [`/input/${name}`, ""]));
+  const probe = oneUnitFuel({ cwd: "/input", files });
+  const expected = names.join("\n") + "\n";
+  await expectExec(probe.bash, "ls", [expected, "", 0]);
+  assert.ok(probe.yieldedOutput > 0 && probe.yieldedOutput < Buffer.byteLength(expected),
+    "stdout made progress before the listing completed");
+  assert.ok(probe.yields > 1, `expected repeated fuel yields, got ${probe.yields}`);
+});
+
+test("kernel-mounted ls charges visited keys to the remaining execution work", async () => {
+  const jco = await import("../packages/bash-jco/dist/js/index.js");
+  for (const { Bash: Shell, InMemoryFs: Volume } of [{ Bash, InMemoryFs }, jco]) {
+    const files = { "/input/only": "" };
+    for (let i = 0; i < 144; i++) files[`/else/f${i}`] = "";
+    const executionLimits = { maxWorkUnits: 256 };
+    const options = { cwd: "/input", executionLimits };
+    const shell = new Shell({ ...options, fs: new Volume(files) });
+    const failure = "bash: execution: aggregate work limit exceeded (256)\n";
+    await expectExec(shell, "ls", ["only\n", "", 0]);
+    await expectExec(shell, "ls; ls", ["only\n", failure, 126]);
+    for (let i = 144; i < 1024; i++) files[`/else/f${i}`] = "";
+    await expectExec(new Shell({ ...options, fs: new Volume(files) }), "ls", ["", failure, 126]);
+  }
+});
+
+test("kernel-mounted ls stops at the entry cap before later traversal work", async () => {
+  const files = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`/input/f${i}`, ""]));
+  const jco = await import("../packages/bash-jco/dist/js/index.js");
+  for (const { Bash: Shell, InMemoryFs: Volume } of [{ Bash, InMemoryFs }, jco]) {
+    const fs = new Volume(files);
+    const options = { cwd: "/input", fs, executionLimits: { maxTraversalEntries: 1, maxTraversalWork: 32 } };
+    await expectExec(new Shell(options), "ls", ["", "bash: maxTraversalEntries exceeded\n", 126]);
+    assert.equal((await fs.readdir("/input")).length, 64);
+  }
+});
+
+test("mounted ls orders and prints a 1024-file listing across fuel slices", async () => {
+  const names = Array.from({ length: 1022 }, (_, i) => String(i).padStart(4, "0"));
+  names.push("𐀀", "\uE000");
+  const files = Object.fromEntries(names.map((name) => [`/input/${name}`, ""]));
+  const expected = names.join("\n") + "\n";
+  for (const fs of [new InMemoryFs(files), mountedRam(files)]) {
+    const probe = oneUnitFuel({ cwd: "/input", fs });
+    await expectExec(probe.bash, "ls", [expected, "", 0]);
+    assert.ok(probe.yields > 64, "fuel pauses span ordering as well as output");
+    assert.ok(probe.yieldedOutput > 0 && probe.yieldedOutput < Buffer.byteLength(expected));
+  }
+});
+
+test("grep -n matches the numbered-pipe, grep-file and stdin oracles", async () => {
+  for (const name of ["numbered-pipe", "grep-file", "stdin"]) {
+    const { cwd, files, steps } = oracle("cases", name, "case");
+    const { steps: expected } = oracle("snapshots", name, "snap");
+    const bash = new Bash({ cwd, fs: mountedRam(files) });
+    for (const [i, { script, stdin }] of steps.entries()) {
+      const { stdout, stderr, exitCode } = expected[i];
+      await expectExec(bash, script, [stdout, stderr, exitCode], { stdin });
+    }
+  }
+});
+
+test("grep yields while processing short lines and emitting a long line", async () => {
+  const many = oneUnitFuel();
+  await expectExec(many.bash, "grep -n z", ["", "", 1], { stdin: "\n".repeat(256) });
+  assert.ok(many.yields > 8, "many lines in one input chunk yield");
+  const long = oneUnitFuel();
+  const line = "x".repeat(32_768);
+  await expectExec(long.bash, "grep -n x", [`1:${line}\n`, "", 0], { stdin: line });
+  assert.ok(long.yieldedOutput > 0 && long.yieldedOutput < line.length + 3);
+});
+
+test("grep resumes matching a single long line under one-unit fuel", async () => {
+  const line = "a".repeat(255) + "é" + "b".repeat(65_280) + "z";
+  const options = { stdin: line };
+  const early = oneUnitFuel();
+  await expectExec(early.bash, "grep -n '^a'", [`1:${line}\n`, "", 0], options);
+  const late = oneUnitFuel();
+  await expectExec(late.bash, "grep -n '^a*éb*z$'", [`1:${line}\n`, "", 0], options);
+  assert.ok(late.yields > early.yields + 8, "the spanning match adds fuel pauses");
+  await expectExec(late.bash, "grep -n '^a*éb*y$'", ["", "", 1], options);
+});
+
+test("grep checks the output cap before streaming a matched line", async () => {
+  const bash = new Bash({ executionLimits: { maxOutputSize: 1024 } });
+  await expectExec(bash, "grep -n x", [
+    "1:", "bash: pipeline: total output size exceeded (>1024 bytes), increase executionLimits.maxOutputSize\n", 126,
+  ], { stdin: "x".repeat(2048) });
+});
+
+test("cat charges repeated file reads for the resolved path length", async () => {
+  const cwd = "/" + "d".repeat(4096);
+  const file = "x".repeat(8192);
+  const bash = new Bash({ cwd, files: { [`${cwd}/file`]: file }, executionLimits: { maxWorkUnits: 256 } });
+  const { stdout, stderr, exitCode } = await bash.exec("cat file", { rawScript: true });
+  assert.equal(exitCode, 126);
+  assert.equal(stderr, "bash: execution: aggregate work limit exceeded (256)\n");
+  assert.ok(stdout.length > 0 && stdout.length < file.length);
+  assert.equal(stdout, file.slice(0, stdout.length));
 });
