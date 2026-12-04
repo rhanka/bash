@@ -14,6 +14,7 @@ use crate::util::{bytes_in, fmt_in, str_in, Env, EnvValue};
 use core::{cell::Cell, fmt::Write};
 
 mod expand;
+pub(crate) mod io;
 mod syntax;
 mod vm;
 pub(crate) use expand::BYTE_CHUNK;
