@@ -9,7 +9,7 @@ use crate::mem::{Budget, KString, KVec};
 use crate::num::{
     exact_decimal_exp, f64_floor, f64_to_js_string, f64_trunc, fmt_f64_abs_radix, fmt_f64_exp,
     fmt_f64_fixed, fmt_f64_prec, next_utf8_recovery, parse_f64_prefix, parse_f64_strict,
-    parse_printf_int, FloatFmtError, MAX_SAFE_INT_F64,
+    FloatFmtError, PrintfIntScan, MAX_SAFE_INT_F64,
 };
 
 pub struct PrintfOpts<'a> {
@@ -260,13 +260,14 @@ struct Directive {
     time: Option<core::ops::Range<usize>>,
     operand: LeadingInt,
     tz_offset: usize,
+    integer: PrintfIntScan,
 }
 
 impl Directive {
     fn new(end: usize) -> Self {
         Self { end, flags: 0, part: DirectivePart::Flags, width: 0, precision: None,
             star_width: false, star_precision: false, time_allowed: true, time: None,
-            operand: LeadingInt::default(), tz_offset: 8 }
+            operand: LeadingInt::default(), tz_offset: 8, integer: PrintfIntScan::default() }
     }
 
     fn scan(&mut self, fmt: &[u8], rem: usize) -> Result<bool, FormatLimitKind> {
@@ -631,6 +632,12 @@ pub(crate) fn resume_printf(
             } else {
                 None
             };
+            let parsed = if scan.time.is_none() && matches!(fmt.get(scan.end), Some(b'd' | b'i' | b'u' | b'o' | b'x' | b'X')) {
+                let Some(value) = scan.integer.step(arg(arg_pos)) else { continue };
+                Some(value)
+            } else {
+                None
+            };
             let Directive { end: j, flags, width, precision, time: inner_time, .. } = directive.take().unwrap();
             let flag_plus = flags & PLUS != 0;
             let flag_minus = flags & MINUS != 0;
@@ -677,24 +684,18 @@ pub(crate) fn resume_printf(
 
             let zero_eff = flag_zero && !flag_minus && precision.is_none();
 
-            if !matches!(spec, b'c' | b's' | b'q' | b'b') {
+            if parsed.is_none() && !matches!(spec, b'c' | b's' | b'q' | b'b') {
                 charge_bytes(work, arg.len(), rem)?;
             }
-            let parsed = if matches!(spec, b'd' | b'i' | b'u' | b'o' | b'x' | b'X') {
-                let parsed = parse_printf_int(arg);
-                if parsed.invalid {
-                    had_error = true;
-                    let min_size = stderr.len().saturating_add(arg.len()).saturating_add("printf: : invalid number\n".len());
-                    if min_size > opts.max_output_bytes {
-                        return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
-                    }
-                    stderr.try_push_str("printf: ")?;
-                    diagnostic = Some(0);
+            if parsed.is_some_and(|number| number.invalid) {
+                had_error = true;
+                let min_size = stderr.len().saturating_add(arg.len()).saturating_add("printf: : invalid number\n".len());
+                if min_size > opts.max_output_bytes {
+                    return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
                 }
-                Some(parsed)
-            } else {
-                None
-            };
+                stderr.try_push_str("printf: ")?;
+                diagnostic = Some(0);
+            }
             match spec {
                 b'd' | b'i' => {
                     let parsed = parsed.unwrap();

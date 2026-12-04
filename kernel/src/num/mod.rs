@@ -903,6 +903,34 @@ fn parse_radix_digits_f64(digits: &[u8], radix_bits: u32) -> f64 {
 /// character constants, whitespace rules, and partial-parse error recovery.
 pub fn parse_printf_int(raw: &[u8]) -> PrintfInt {
     let (trimmed, has_trailing_ws) = trim_js_ws(raw);
+    parse_trimmed_printf_int(trimmed, has_trailing_ws)
+}
+
+#[derive(Default)]
+pub(crate) struct PrintfIntScan {
+    offset: usize,
+    start: usize,
+    end: usize,
+}
+
+impl PrintfIntScan {
+    pub(crate) fn step(&mut self, raw: &[u8]) -> Option<PrintfInt> {
+        if self.offset < raw.len() {
+            let (cp, len) = next_utf8_recovery(&raw[self.offset..]);
+            self.offset += len;
+            if !is_js_ws_cp(cp) {
+                self.end = self.offset;
+            } else if self.end == 0 {
+                self.start = self.offset;
+            }
+            return None;
+        }
+        let end = self.start.max(self.end);
+        Some(parse_trimmed_printf_int(&raw[self.start..end], end < raw.len()))
+    }
+}
+
+fn parse_trimmed_printf_int(trimmed: &[u8], has_trailing_ws: bool) -> PrintfInt {
     if trimmed.is_empty() {
         return PrintfInt { value: 0.0, invalid: false };
     }
