@@ -272,7 +272,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     }
 
     fn set_origin(&mut self, raw: &[u8], start: u32, end: u32, prefix: bool) -> Result<(), Error> {
-        if !cfg!(test) && !self.ctx.analyzing() {
+        if !self.ctx.analyzing() {
             return Ok(());
         }
         let start = start as usize;

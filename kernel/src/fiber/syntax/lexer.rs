@@ -327,6 +327,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
+    fn check_inline_depth(&self, extra: u32) -> Result<(), Error> {
+        if self.depth_cap < DEPTH_CAP && self.depth + extra > self.depth_cap {
+            return Err(Error::Work);
+        }
+        Ok(())
+    }
+
     fn enter_depth(&mut self) -> Result<(), Error> {
         self.charge()?;
         self.depth += 1;
@@ -1363,6 +1370,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     }
                 }
                 b'{' => {
+                    self.check_inline_depth(depth)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1509,6 +1517,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
             self.checkpoint()?;
             match b {
                 b'(' => {
+                    self.check_inline_depth(depth - 1)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1579,6 +1588,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
             self.checkpoint()?;
             match b {
                 b'[' => {
+                    self.check_inline_depth(depth)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1734,10 +1744,11 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     word_start = true;
                 }
                 b'(' => {
-                    self.copy_one(buf)?;
                     if !in_case_pat {
+                        self.check_inline_depth(paren_depth)?;
                         paren_depth += 1;
                     }
+                    self.copy_one(buf)?;
                     word_start = true;
                 }
                 b')' => {
@@ -1833,6 +1844,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 b'\'' => self.scan_single_quote(buf)?,
                 b'"' => self.scan_double_quote(buf)?,
                 b'(' => {
+                    self.check_inline_depth(depth)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -1899,6 +1911,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 },
                 b'`' => self.scan_backtick(buf, false)?,
                 b'(' => {
+                    self.check_inline_depth(depth)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
@@ -2032,6 +2045,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 b'\'' => self.scan_single_quote(buf)?,
                 b'"' => self.scan_double_quote(buf)?,
                 b'[' => {
+                    self.check_inline_depth(depth)?;
                     self.copy_one(buf)?;
                     depth += 1;
                 }
