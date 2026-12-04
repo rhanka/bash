@@ -1456,6 +1456,75 @@ mod tests {
         assert!(matches!(v.op(Op::ReadFile { path: b"/s2", offset: 0, len: 9 }), Err(Code::LinkLoop)));
     }
 
+    /// Every lookup is one work unit; `limit_link_hops` caps a window and `take_link_hops` reads it.
+    #[test]
+    fn link_resolution_is_bounded_and_charged() {
+        let fmt = |p: &str, i: usize| std::format!("{p}{i}");
+        let v = vol(1 << 22);
+        let start = |v: &Vfs, cap| v.limit_link_hops(cap);
+        // Deep chain: 39 hops resolve, the 40th of one component gives ELOOP.
+        write(&v, b"/end", b"ok").unwrap();
+        for i in 0..42 {
+            let next = if i == 41 { "/end".into() } else { fmt("/s", i + 1) };
+            link(&v, next.as_bytes(), fmt("/s", i).as_bytes()).unwrap();
+        }
+        start(&v, u64::MAX);
+        assert_eq!(read(&v, b"/s3").unwrap(), b"ok");
+        assert_eq!(v.take_link_hops(), (39, false));
+        assert!(matches!(v.op(Op::ReadFile { path: b"/s2", offset: 0, len: 9 }), Err(Code::LinkLoop)));
+        assert_eq!(v.take_link_hops(), (40, false));
+        // A listing follows a 42-link acyclic chain (no depth cap), within the window.
+        v.op(Op::Mkdir { path: b"/dir", recursive: false, mode: None }).unwrap();
+        for i in 0..42 {
+            let next = if i == 41 { "/dir".into() } else { fmt("/d", i + 1) };
+            link(&v, next.as_bytes(), fmt("/d", i).as_bytes()).unwrap();
+        }
+        start(&v, u64::MAX);
+        assert!(matches!(v.op(Op::ReadDir(b"/d0")), Ok(Ok_::Entries(_))));
+        assert_eq!(v.take_link_hops(), (42, false));
+        start(&v, 10);
+        assert!(matches!(v.op(Op::ReadDir(b"/d0")), Err(Code::TooLarge)));
+        assert_eq!(v.take_link_hops(), (10, true));
+        // Long path: three components of 39 hops each resolve (117 units); a 100-unit window refuses.
+        for (j, (from, to)) in [("/a", "/A"), ("/A/b", "/B"), ("/B/c", "/C")].into_iter().enumerate() {
+            if j < 2 {
+                v.op(Op::Mkdir { path: to.as_bytes(), recursive: false, mode: None }).unwrap();
+            }
+            for i in 0..39 {
+                let next = if i == 38 { to.into() } else { fmt(from, i + 1) };
+                link(&v, next.as_bytes(), fmt(from, i).as_bytes()).unwrap();
+            }
+        }
+        write(&v, b"/C", b"ok").unwrap();
+        start(&v, u64::MAX);
+        assert_eq!(read(&v, b"/a0/b0/c0").unwrap(), b"ok");
+        assert_eq!(v.take_link_hops(), (117, false));
+        start(&v, 100);
+        assert!(matches!(v.op(Op::Stat(b"/a0/b0/c0")), Err(Code::TooLarge)));
+        assert_eq!(v.take_link_hops(), (100, true));
+        // A 1000-component path through a link back to its parent repeats at once: ELOOP in 2 hops.
+        link(&v, b"/dir", b"/dir/l").unwrap();
+        let long = std::format!("/dir{}", "/l".repeat(1000));
+        start(&v, u64::MAX);
+        assert!(matches!(v.op(Op::Stat(long.as_bytes())), Err(Code::LinkLoop)));
+        assert_eq!(v.take_link_hops(), (2, false));
+        // Loop: the repeat is the third lookup, for resolution and for listings alike.
+        link(&v, b"/y", b"/x").unwrap();
+        link(&v, b"/x", b"/y").unwrap();
+        for op in [Op::Stat(b"/x"), Op::ReadDir(b"/x")] {
+            start(&v, u64::MAX);
+            assert!(matches!(v.op(op), Err(Code::LinkLoop)));
+            assert_eq!(v.take_link_hops(), (3, false));
+        }
+        // A kernel mount charges its hops to the volume that routed the operation.
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        let w = vol(1 << 20);
+        w.mount_vfs(b"/m", KRc::try_new_in(v, &meta).ok().unwrap()).unwrap();
+        start(&w, u64::MAX);
+        assert!(matches!(w.op(Op::Stat(b"/m/x")), Err(Code::LinkLoop)));
+        assert_eq!(w.take_link_hops(), (3, false));
+    }
+
     #[test]
     fn hard_links_share_until_written_and_count_once() {
         let v = vol(1 << 20);
