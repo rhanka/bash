@@ -18,9 +18,9 @@ test("the probe lives exclusively in the test build", () => {
 test("the generated registry sorts standard commands and filters each shell", async () => {
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
-  assert.deepEqual(getCommandNames(), ["echo", "printf", "pwd"]);
+  assert.deepEqual(getCommandNames(), ["cat", "echo", "printf", "pwd"]);
   const bash = new Bash();
-  assert.deepEqual(bash.getCommandNames(), ["echo", "printf", "pwd"]);
+  assert.deepEqual(bash.getCommandNames(), ["cat", "echo", "printf", "pwd"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
