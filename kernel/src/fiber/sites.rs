@@ -1,5 +1,5 @@
 //! Static command-site analysis over the runtime parser's arenas.
-use super::syntax::{identifier, Ast, CmdId, Command, Error, BraceItem, ParamOp, RedirTarget, SimpleCmd, Span, WordId, WordPart};
+use super::syntax::{identifier, ArithExpr, ArithId, Ast, CmdId, Command, CondExpr, CondId, Error, BraceItem, ParamOp, RedirTarget, SimpleCmd, Span, WordId, WordPart};
 use crate::mem::{KBytes, KVec};
 
 const FIELD_CAP: usize = 1024;
@@ -114,6 +114,8 @@ enum Edge {
     Command(CmdId, Span),
     Parts(Span, Span),
     Param(u32, Span),
+    Arith(ArithId, Span),
+    Cond(CondId, Span),
 }
 
 struct Walker<'a, 'w> {
@@ -143,6 +145,8 @@ impl Report {
                 Edge::Command(id, source) => walker.command(id, source)?,
                 Edge::Parts(parts, source) => walker.parts(parts, source)?,
                 Edge::Param(index, source) => walker.param(index, source)?,
+                Edge::Arith(id, source) => walker.arith(id, source)?,
+                Edge::Cond(id, source) => walker.cond(id, source)?,
             }
         }
         for mut index in 1..walker.report.sites.len() {
@@ -218,8 +222,14 @@ impl Walker<'_, '_> {
                 self.redirs(redirs, source)?;
                 self.push(Edge::List(body))?;
             }
-            Command::CStyleFor { body, redirs, .. }
-            | Command::Group { body, redirs } | Command::Subshell { body, redirs } => {
+            Command::CStyleFor { init, cond, update, body, redirs, .. } => {
+                for id in [init, cond, update].into_iter().flatten() {
+                    self.push(Edge::Arith(id, source))?;
+                }
+                self.redirs(redirs, source)?;
+                self.push(Edge::List(body))?;
+            }
+            Command::Group { body, redirs } | Command::Subshell { body, redirs } => {
                 self.redirs(redirs, source)?;
                 self.push(Edge::List(body))?;
             }
@@ -236,7 +246,12 @@ impl Walker<'_, '_> {
                 self.redirs(redirs, source)?;
                 self.push(Edge::Command(body, source))?;
             }
-            Command::Arithmetic { redirs, .. } | Command::Conditional { redirs, .. } => {
+            Command::Arithmetic { expr, redirs, .. } => {
+                self.push(Edge::Arith(expr, source))?;
+                self.redirs(redirs, source)?;
+            }
+            Command::Conditional { expr, redirs, .. } => {
+                self.push(Edge::Cond(expr, source))?;
                 self.redirs(redirs, source)?;
             }
             Command::Simple(_) => unreachable!(),
@@ -281,6 +296,7 @@ impl Walker<'_, '_> {
                         }
                     }
                 }
+                WordPart::ArithExpand(id) => self.push(Edge::Arith(id, source))?,
                 WordPart::ParamExpand(index) => self.push(Edge::Param(index, source))?,
                 _ => {}
             }
@@ -299,6 +315,13 @@ impl Walker<'_, '_> {
                 self.word(pattern, source)?;
                 replacement
             }
+            Some(ParamOp::Substring { offset, length }) => {
+                self.push(Edge::Arith(offset, source))?;
+                if let Some(length) = length {
+                    self.push(Edge::Arith(length, source))?;
+                }
+                None
+            }
             Some(ParamOp::Indirection { inner_op: Some(index) }) => {
                 self.push(Edge::Param(index, source))?;
                 None
@@ -307,6 +330,56 @@ impl Walker<'_, '_> {
         };
         if let Some(word) = word {
             self.word(word, source)?;
+        }
+        Ok(())
+    }
+
+    fn cond(&mut self, id: CondId, source: Span) -> Result<(), Error> {
+        match self.ast.cond_nodes[id.0 as usize] {
+            CondExpr::And { left, right } | CondExpr::Or { left, right } => {
+                self.push(Edge::Cond(left, source))?;
+                self.push(Edge::Cond(right, source))?;
+            }
+            CondExpr::Group(id) | CondExpr::Not(id) => self.push(Edge::Cond(id, source))?,
+            CondExpr::Binary { left, right, .. } => {
+                self.word(left, source)?;
+                self.word(right, source)?;
+            }
+            CondExpr::Unary { operand, .. } | CondExpr::Word(operand) => self.word(operand, source)?,
+        }
+        Ok(())
+    }
+
+    fn arith(&mut self, id: ArithId, source: Span) -> Result<(), Error> {
+        let ast = self.ast;
+        match ast.arith_nodes[id.0 as usize] {
+            ArithExpr::Binary { left, right, .. } => {
+                self.push(Edge::Arith(left, source))?;
+                self.push(Edge::Arith(right, source))?;
+            }
+            ArithExpr::Ternary { cond, consequent, alternate } => {
+                for id in [cond, consequent, alternate] {
+                    self.push(Edge::Arith(id, source))?;
+                }
+            }
+            ArithExpr::Unary { operand, .. } | ArithExpr::Group(operand)
+            | ArithExpr::Nested(operand) | ArithExpr::DoubleSubscript { index: operand, .. }
+            | ArithExpr::ArrayElement { index: Some(operand), .. } => {
+                self.push(Edge::Arith(operand, source))?;
+            }
+            ArithExpr::Assign { subscript, value, .. } => {
+                if let Some(id) = subscript {
+                    self.push(Edge::Arith(id, source))?;
+                }
+                self.push(Edge::Arith(value, source))?;
+            }
+            ArithExpr::Concat(items) => {
+                for index in items.range() {
+                    self.push(Edge::Arith(ast.arith_lists[index], source))?;
+                }
+            }
+            ArithExpr::CommandSubst { body, .. } => self.push(Edge::List(body))?,
+            _ => {}
         }
         Ok(())
     }

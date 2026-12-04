@@ -1253,7 +1253,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         ) && !self.kind().is_redir_op()
     }
 
-    fn consume_word(&mut self, allow_brace: bool) -> Result<WordId, Error> {
+    pub(super) fn consume_word(&mut self, allow_brace: bool) -> Result<WordId, Error> {
         let raw = self.lexeme();
         self.set_word_origin(raw, self.lex.at(self.at))?;
         self.advance();

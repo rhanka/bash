@@ -178,12 +178,7 @@ impl Parser<'_, '_, '_> {
     }
 
     fn consume_cond_word(&mut self) -> Result<WordId, Error> {
-        let raw = self.lexeme();
-        let mut copy = KBytes::with_capacity_in(raw.len(), self.ctx.budget)?;
-        copy.try_extend_from_slice(raw)?;
-        self.advance();
-        let err_pos = self.pos();
-        parse_word_no_brace(&copy, err_pos, self.ctx)
+        self.consume_word(false)
     }
 
     fn try_consume_extglob_negation(&mut self) -> Result<Option<WordId>, Error> {

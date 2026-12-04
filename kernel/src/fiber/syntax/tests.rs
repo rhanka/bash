@@ -1341,3 +1341,14 @@ fn analysis_visits_operand_substitutions() {
     assert!(report.sites[1].dynamic && !report.sites[1].indeterminate && !report.pilot);
     assert!(!report.opaque);
 }
+
+#[test]
+fn analysis_visits_expression_operands() {
+    use crate::fiber::sites::Report;
+    let source = r#"printf "%s" "$((1 + $(pwd)))"; [[ -n "$(cat)" ]]"#;
+    let ast = parse_ok(source);
+    let report = Report::walk(&ast, &mut |_| Ok(())).unwrap();
+    assert_eq!(report.sites.len(), 3);
+    assert_eq!(report.sites[1].span.get(source.as_bytes()), b"pwd");
+    assert_eq!(report.sites[2].span.get(source.as_bytes()), b"cat");
+}
