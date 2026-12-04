@@ -1147,7 +1147,7 @@ fn lexer_dparen_depth_exit_does_not_overskip_prefix() {
         "1",
         ")".repeat(203)
     );
-    let toks = super::lexer::lex(depth_case.as_bytes(), 1 << 20, &b, &mut charge).unwrap();
+    let toks = super::lexer::lex(depth_case.as_bytes(), 1 << 20, &b, &mut charge, DEPTH_CAP).unwrap();
     assert_eq!(toks.at(0).kind, super::lexer::TokenKind::LParen);
     assert_eq!(toks.at(1).kind, super::lexer::TokenKind::DParenStart);
 
@@ -1163,7 +1163,7 @@ fn lexer_dparen_depth_exit_does_not_overskip_prefix() {
         ") ".repeat(12),
         "))"
     );
-    let toks2 = super::lexer::lex(rparen_case.as_bytes(), 1 << 20, &b, &mut charge).unwrap();
+    let toks2 = super::lexer::lex(rparen_case.as_bytes(), 1 << 20, &b, &mut charge, DEPTH_CAP).unwrap();
     assert_eq!(toks2.at(0).kind, super::lexer::TokenKind::LParen);
     assert_eq!(toks2.at(1).kind, super::lexer::TokenKind::DParenStart);
     let err = parse_err(&rparen_case);
@@ -1181,7 +1181,7 @@ fn lexer_dparen_depth_exit_does_not_overskip_prefix() {
         ") ".repeat(7),
         "))"
     );
-    let toks3 = super::lexer::lex(quoted_rparen_case.as_bytes(), 1 << 20, &b, &mut charge).unwrap();
+    let toks3 = super::lexer::lex(quoted_rparen_case.as_bytes(), 1 << 20, &b, &mut charge, DEPTH_CAP).unwrap();
     assert_eq!(toks3.at(0).kind, super::lexer::TokenKind::LParen);
     assert_eq!(toks3.at(1).kind, super::lexer::TokenKind::DParenStart);
 }
@@ -1244,4 +1244,258 @@ fn lexer_is_arith_subst_charges_work_and_scales_linearly() {
         Ast::parse(nested_subst.as_bytes(), 1 << 20, &b, &mut nested_charge),
         Err(Error::Work)
     ));
+}
+
+#[test]
+fn analysis_command_word_ranges() {
+    let source = "# é\n  printf '%s' \"a b\" | grep -n a; 'p'w\\d";
+    let ast = parse_ok(source);
+    let spans: std::vec::Vec<_> = ast.commands.iter().filter_map(|cmd| match cmd {
+        Command::Simple(simple) => simple.name_source.map(|span| span.range()),
+        _ => None,
+    }).collect();
+    assert_eq!(spans, [7..13, 27..31, 38..44]);
+}
+
+#[test]
+fn analysis_fold_static_argv() {
+    use crate::fiber::sites::fold;
+    let ast = parse_ok(r#"printf '%s' "a b" '' pre" mid"end \* $'\xc3\xa9' "$VAR" * ~ {a,b} $'\xff' | grep -n a"#);
+    let cases: &[&[Option<&str>]] = &[
+        &[Some("printf"), Some("%s"), Some("a b"), Some(""), Some("pre midend"), Some("*"),
+          Some("é"), None, None, None, None, Some("ÿ")],
+        &[Some("grep"), Some("-n"), Some("a")],
+    ];
+    for (command, expected) in ast.commands.iter().zip(cases) {
+        let Command::Simple(simple) = command else { panic!("expected simple command") };
+        let words = simple.name.into_iter().chain(simple.args.range().map(|i| ast.word_lists[i]));
+        for (word, expected) in words.zip(*expected) {
+            let folded = fold(&ast, word, &mut |_| Ok(())).unwrap();
+            if expected == &Some("ÿ") {
+                assert!(!folded.pilot && !folded.opaque);
+            }
+            assert_eq!(folded.value.as_deref(), expected.map(str::as_bytes));
+        }
+    }
+    let word = first_arg_word(&ast);
+    assert!(!word.parts.is_empty());
+    let mut fuel = 1;
+    let arg = ast.word_lists[3];
+    assert!(matches!(fold(&ast, arg, &mut |units| {
+        fuel = u64::checked_sub(fuel, units).ok_or(())?;
+        Ok(())
+    }), Err(Error::Work)));
+}
+
+fn parse_analysis_ok(src: &str) -> Ast {
+    crate::mem::testing::reset(CEIL);
+    let budget = Budget::root(LimitId::HEADROOM, CEIL).unwrap();
+    Ast::parse_analysis(src.as_bytes(), 1 << 20, &budget, &mut |_| Ok(()))
+        .unwrap_or_else(|error| panic!("analysis parse failed for {src:?}: {error}"))
+}
+
+#[test]
+fn analysis_nested_word_origins() {
+    let ast = parse_analysis_ok(r#"VAR=$(pwd); printf '%s' "${VAR:-$(mcp_read 'x')}" > >(cat)"#);
+    let starts: std::vec::Vec<_> = ast.commands.iter().filter_map(|cmd| match cmd {
+        Command::Simple(simple) => simple.name_source.map(|span| span.range()),
+        _ => None,
+    }).collect();
+    assert_eq!(starts, [6..9, 34..42, 54..57, 12..18]);
+}
+
+#[test]
+fn analysis_backtick_origins() {
+    let ast = parse_analysis_ok(r#"printf "`pwd`" "`cat \$X`""#);
+    assert!(ast.stmts.iter().any(|stmt| stmt.root_source == Some(Span::new(9, 12)) && !stmt.origin_unknown));
+    assert!(ast.stmts.iter().any(|stmt| stmt.root_source == Some(Span::new(16, 25)) && stmt.origin_unknown));
+}
+
+#[test]
+fn analysis_reachable_simple_sites() {
+    use crate::fiber::sites::Report;
+    let ast = parse_analysis_ok("# é\n  printf '%s' \"a b\" | grep -n a; X=1; \"$C\" x");
+    let report = Report::walk(&ast, &mut |_| Ok(())).unwrap();
+    let names: std::vec::Vec<_> = report.sites.iter().map(|site| site.name.as_deref()).collect();
+    assert_eq!(names, [Some(b"printf".as_slice()), Some(b"grep".as_slice()), None]);
+    assert!(report.sites[2].dynamic && report.sites[2].indeterminate && !report.pilot);
+    let mut fuel = 1u64;
+    assert!(matches!(Report::walk(&ast, &mut |n| {
+        fuel = fuel.checked_sub(n).ok_or(())?;
+        Ok(())
+    }), Err(Error::Work)));
+}
+
+#[test]
+fn analysis_visits_every_control_arm() {
+    use crate::fiber::sites::Report;
+    let ast = parse_analysis_ok(r#"if pwd; then cat 'a b'; else "$C" x; fi; while ls; do (printf a && grep b); done; f() { echo c; }; case x in x) pwd;; y) cat;; esac"#);
+    let report = Report::walk(&ast, &mut |_| Ok(())).unwrap();
+    let starts: std::vec::Vec<_> = report.sites.iter().map(|site| site.span.start).collect();
+    assert_eq!(&starts[..starts.len().min(3)], [3, 13, 29]);
+    assert_eq!(starts.len(), 9);
+    assert!(!report.pilot);
+}
+
+#[test]
+fn analysis_visits_operand_substitutions() {
+    use crate::fiber::sites::Report;
+    let ast = parse_analysis_ok(r#"A=($(pwd)); printf '%s' "$(mcp_read 'x')" '$(ignored)' "${A:-$(ls)}" > >(cat)"#);
+    let report = Report::walk(&ast, &mut |_| Ok(())).unwrap();
+    let names: std::vec::Vec<_> = report.sites.iter().map(|site| site.name.as_deref()).collect();
+    let expected = ["pwd", "printf", "mcp_read", "ls", "cat"].map(|name| Some(name.as_bytes()));
+    assert_eq!(names, expected);
+    assert!(report.sites[1].dynamic && !report.sites[1].indeterminate && !report.pilot);
+    assert!(!report.opaque);
+}
+
+#[test]
+fn analysis_visits_expression_operands() {
+    use crate::fiber::sites::Report;
+    let source = r#"printf "%s" "$((1 + $(pwd)))"; [[ -n "$(cat)" ]]"#;
+    let ast = parse_analysis_ok(source);
+    let report = Report::walk(&ast, &mut |_| Ok(())).unwrap();
+    assert_eq!(report.sites.len(), 3);
+    assert_eq!(report.sites[1].span.get(source.as_bytes()), b"pwd");
+    assert_eq!(report.sites[2].span.get(source.as_bytes()), b"cat");
+}
+
+#[test]
+fn analysis_marks_hidden_dispatch() {
+    use crate::fiber::sites::Report;
+    let source = r#"pwd; pwd() { cat x; }; eval x; ./script; printf "`cat \$X`"; }"#;
+    let ast = parse_analysis_ok(source);
+    let report = Report::walk(&ast, &mut |_| Ok(())).unwrap();
+    let hidden: std::vec::Vec<_> = report.sites.iter().filter(|site| site.indeterminate)
+        .map(|site| site.span.get(source.as_bytes())).collect();
+    let expected = ["pwd", "eval", "./script", "`cat \\$X`", "}"].map(str::as_bytes);
+    assert_eq!(hidden, expected);
+    assert!(report.opaque && !report.pilot);
+}
+
+#[test]
+fn analysis_pilot_redirect_and_word_shapes() {
+    use crate::fiber::sites::Report;
+    for (source, pilot) in [
+        ("printf x > '../scratch//a/../note'", true),
+        ("printf x > /scratch/dir/file", false),
+        ("printf x > /scratch-sibling/dir/file", true),
+        ("printf x > 'source note'", true),
+        ("printf x 2> /scratch/a", false),
+        ("printf x >> /scratch/a", false),
+        ("printf x > /scratch/a > /scratch/b", false),
+        ("printf x > \"$target\"", false),
+        ("printf '%s' \"$VAR\"", true),
+        ("printf \"$FMT\" value", false),
+        ("! ! pwd", false),
+        ("printf $\"x\"", false),
+    ] {
+        let ast = parse_analysis_ok(source);
+        assert_eq!(Report::walk(&ast, &mut |_| Ok(())).unwrap().pilot, pilot, "{source}");
+    }
+}
+
+#[test]
+fn analysis_parser_caps_at_equality() {
+    let budget = Budget::root(LimitId::HEADROOM, CEIL).unwrap();
+    let parse = |source: &str, heredoc| Ast::parse_analysis(source.as_bytes(), heredoc, &budget, &mut |_| Ok(()));
+    for depth in [64, 65] {
+        let source = std::format!("{}pwd; {}", "{ ".repeat(depth), "}; ".repeat(depth));
+        let result = parse(&source, 1024);
+        assert_eq!(result.is_ok(), depth == 64);
+        if depth == 65 {
+            assert!(matches!(result, Err(Error::Work)));
+        }
+    }
+    assert!(parse(&std::format!("pwd{}", " x".repeat(63)), 1024).is_ok());
+    assert!(matches!(parse(&std::format!("pwd{}", " x".repeat(64)), 1024), Err(Error::Work)));
+    assert!(parse("cat <<EOF\nx\nEOF\n", 2).is_ok());
+    assert!(matches!(parse("cat <<EOF\nx\nEOF\n", 1), Err(Error::Work)));
+}
+
+#[test]
+fn analysis_report_caps_and_release() {
+    use crate::fiber::sites::Report;
+    let budget = Budget::root(LimitId::HEADROOM, CEIL).unwrap();
+    for (source, allowed) in [
+        ("pwd;".repeat(128), true),
+        ("pwd;".repeat(129), false),
+        (std::format!("printf '%s' '{}'", "é".repeat(512)), true),
+        (std::format!("printf '%s' '{}a'", "é".repeat(512)), false),
+        (std::format!("pwd > '{}'", "x".repeat(1025)), false),
+        (" ".repeat(16384), true),
+        (std::format!("{}x", " ".repeat(16384)), false),
+    ] {
+        let result = Report::analyze(source.as_bytes(), 4096, &budget, &mut |_| Ok(()));
+        assert_eq!(result.is_ok(), allowed);
+        if !allowed {
+            assert!(matches!(result, Err(Error::Work)));
+        }
+        drop(result);
+        assert_eq!(budget.used(), 0);
+    }
+}
+
+#[test]
+fn analysis_lexer_checks_one_unit_on_long_scans() {
+    let budget = Budget::root(LimitId::HEADROOM, CEIL).unwrap();
+    for input in [
+        "x".repeat(2048),
+        std::format!("#{}", "x".repeat(2048)),
+        std::format!("printf '%s' '{}'", "x".repeat(2048)),
+        std::format!("cat <<EOF\n{}\nEOF\n", "x".repeat(2048)),
+    ] {
+        let mut fuel = 1u64;
+        assert!(matches!(super::lexer::lex(input.as_bytes(), 4096, &budget, &mut |n| {
+            fuel = fuel.checked_sub(n).ok_or(())?;
+            Ok(())
+        }, ANALYSIS_DEPTH), Err(Error::Work)));
+        assert_eq!(budget.used(), 0);
+    }
+}
+
+#[test]
+fn analysis_wire_caps_and_fuel() {
+    use crate::fiber::sites::{Report, Site};
+    let budget = Budget::root(LimitId::HEADROOM, CEIL).unwrap();
+    let mut out = [0; 65_537];
+    for last in [188, 189] {
+        let mut report = Report { pilot: true, opaque: false, sites: KVec::new_in(&budget) };
+        for index in 0..64 {
+            let bytes = [b'x'; 1024];
+            let len = if index == 63 { last } else { 1024 };
+            report.sites.try_push(Site {
+                span: Span::new(index, index + 1),
+                name: Some(crate::util::bytes_in(&bytes[..len], &budget).unwrap()),
+                args: KVec::new_in(&budget),
+                dynamic: false,
+                indeterminate: false,
+            }).unwrap();
+        }
+        let mut fuel = 1u64;
+        assert!(matches!(report.encode(&mut out, &mut |n| {
+            fuel = fuel.checked_sub(n).ok_or(())?;
+            Ok(())
+        }), Err(Error::Work)));
+        let encoded = report.encode(&mut out, &mut |_| Ok(()));
+        if last == 188 {
+            assert_eq!(encoded.unwrap(), 65_536);
+        } else {
+            assert!(matches!(encoded, Err(Error::Work)));
+        }
+    }
+}
+
+#[test]
+fn analysis_caps_lexical_nesting_inside_glob_patterns() {
+    for depth in [64, 65] {
+        let source = std::format!("pwd {}x{}", "@(".repeat(depth), ")".repeat(depth));
+        let budget = Budget::root(LimitId::HEADROOM, CEIL).unwrap();
+        let result = Ast::parse_analysis(source.as_bytes(), 1024, &budget, &mut |_| Ok(()));
+        if depth == 64 {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(Error::Work)));
+        }
+    }
 }

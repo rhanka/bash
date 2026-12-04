@@ -7,6 +7,7 @@
 #[path = "../bindings/kernel.rs"]
 pub mod kernel;
 mod adapt;
+mod analysis;
 mod restore;
 pub mod rt;
 

@@ -192,10 +192,11 @@ for (const { name, dir, expected } of PACKS) {
   test(name + ": the installed package runs Node ESM, CJS and the browser entry", async () => {
     const { tarball } = pack(dir);
     const consumer = install(tarball);
+    const reason = JSON.stringify(name === "@sentropic/bash" ? null : "opaque");
     const quoted = JSON.stringify(pathToFileURL(join(pkgRootOf(consumer, name), "dist/js/index.js")).href);
     const esm = `import assert from "node:assert/strict";\nimport * as node from ${quoted};\n` +
       `assert.equal((await new node.Bash().exec("echo hi")).stdout, "hi\\n");\n` +
-      `assert.equal(node.Bash ? "ok" : "missing", "ok");\n`;
+      `assert.equal((await new node.Bash().analyze("pwd")).reason, ${reason});\n`;
     const r = spawnSync(process.execPath, ["--input-type=module", "--eval", esm],
       { cwd: consumer, encoding: "utf8", env: env() });
     assert.equal(r.status, 0, r.stderr);
@@ -210,7 +211,8 @@ for (const { name, dir, expected } of PACKS) {
       `import * as browser from ${JSON.stringify(name + "/browser")};\n` +
       `await browser.Bash.precompile(readFileSync(new URL(${JSON.stringify("./node_modules/" + name + "/dist/js/kernel/kernel.core.wasm")}, import.meta.url)));\n` +
       `assert.equal((await new browser.Bash().exec("echo hi")).stdout, "hi\\n");\n` +
-      `assert.equal(new browser.Bash().execSync("echo hi").stdout, "hi\\n");\n`;
+      `assert.equal(new browser.Bash().execSync("echo hi").stdout, "hi\\n");\n` +
+      `assert.equal((await new browser.Bash().analyze("pwd")).reason, ${reason});\n`;
     writeFileSync(join(consumer, "browser-main.mjs"), browserMain);
     const b = spawnSync(process.execPath, ["browser-main.mjs"], { cwd: consumer, encoding: "utf8", env: env() });
     assert.equal(b.status, 0, b.stderr);
@@ -232,10 +234,12 @@ for (const { name, dir, expected } of PACKS) {
     }));
     writeFileSync(join(consumer, "main.ts"),
       `import { Bash, defineCommand, getCommandNames } from "${name}";\n` +
+      `import type { CommandAnalysis } from "${name}";\n` +
       `import { Bash as BrowserBash } from "${name}/browser";\n` +
       `const bash: InstanceType<typeof Bash> = new Bash();\n` +
       `const browser: InstanceType<typeof BrowserBash> = new BrowserBash();\n` +
-      `void bash; void browser; void defineCommand; void getCommandNames;\n`);
+      `const analysis: Promise<CommandAnalysis> = bash.analyze("pwd");\n` +
+      `void analysis; void browser.analyze("pwd"); void defineCommand; void getCommandNames;\n`);
     const t = spawnSync(tsc, ["--noEmit", "-p", "tsconfig.json"], { cwd: consumer, encoding: "utf8", env: env() });
     assert.equal(t.status, 0, t.stdout + t.stderr);
   });

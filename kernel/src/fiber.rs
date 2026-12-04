@@ -15,6 +15,8 @@ use core::{cell::Cell, fmt::Write};
 
 mod expand;
 pub(crate) mod io;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) mod sites;
 mod syntax;
 mod vm;
 pub(crate) use expand::BYTE_CHUNK;

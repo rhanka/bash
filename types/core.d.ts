@@ -234,9 +234,26 @@ export interface BashExecResult {
   stdoutKind?: "text" | "bytes";
 }
 
+export type CommandSite = {
+  startByte: number;
+  endByte: number;
+  name: string | null;
+  args: (string | null)[];
+  dynamic: boolean;
+  indeterminate: boolean;
+};
+
+export type CommandAnalysis = {
+  complete: boolean;
+  reason: null | "syntax" | "limit" | "opaque";
+  pilotSyntax: boolean;
+  sites: CommandSite[];
+};
+
 export declare class Bash {
   constructor(options?: BashOptions);
   readonly fs: IFileSystem;
+  analyze(script: string): Promise<CommandAnalysis>;
   exec(commandLine: string, options?: ExecOptions): Promise<BashExecResult>;
   execSync(commandLine: string, options?: Omit<ExecOptions, "signal" | "timeoutMs">): BashExecResult;
   readFile(path: string): Promise<string>;
