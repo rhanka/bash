@@ -56,12 +56,28 @@ function fatalResult(B, meter) {
   return r;
 }
 
-function limitResult(B, name, { env: overlay, meter }) {
+function limitResult(B, name, { env: overlay, meter }, stderr = `bash: ${name} exceeded\n`) {
   const env = nullObject(Object.entries(B.initialEnv));
   for (const [key, value] of overlay) env[key] = value;
-  const stderr = `bash: ${name} exceeded\n`;
   if (meter) Object.assign(meter, { status: "limit-exceeded", limitReason: name, stderrBytes: stderr.length });
   return { stdout: "", stderr, exitCode: 126, env };
+}
+
+// A negative length means the byte cap was exceeded. Undefined means no work remains.
+function* agentInputSize(text, cap, work) {
+  if (text.length > cap) return -1;
+  let size = 0;
+  for (let pos = 0; pos < text.length;) {
+    if (work.left-- <= 0) return;
+    let end = Math.min(pos + 256, text.length);
+    if (end < text.length && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800 &&
+        (text.charCodeAt(end) & 0xfc00) === 0xdc00) end++;
+    size += utf8Length(text, pos, end);
+    if (size > cap) return -1;
+    pos = end;
+    if (++work.steps % 64 === 0 && pos < text.length) yield { tick: true };
+  }
+  return size;
 }
 
 /** Awaits the end of an asynchronous generator-driven loop. */
@@ -130,8 +146,27 @@ export function* execLoop(B, script, o) {
   const utf16 = script.length;
   let scriptBytes;
   let overflow;
-  const bytes = utf8Length(script);
-  if (bytes > SCRIPT_MAX_BYTES) {
+  let bytes;
+  let stdin = o.stdin;
+  if (o.meter) {
+    const work = { left: L.maxWorkUnits, steps: 0 };
+    const workLimit = () => limitResult(B, "maxWorkUnits", o,
+      `bash: execution: aggregate work limit exceeded (${L.maxWorkUnits})\n`);
+    bytes = yield* agentInputSize(script, L.maxSourceBytes, work);
+    if (bytes === undefined) return workLimit();
+    if (bytes < 0) return limitResult(B, "maxSourceBytes", o,
+      `bash: script input size limit exceeded (${L.maxSourceBytes} bytes)\n`);
+    const cap = Math.min(L.maxInputBytes, L.maxStringLength);
+    const inputBytes = yield* agentInputSize(stdin, cap, work);
+    if (inputBytes === undefined) return workLimit();
+    if (inputBytes < 0) return limitResult(B, cap === L.maxInputBytes ? "maxInputBytes" : "maxStringLength", o,
+      `bash: stdin size limit exceeded (${cap} bytes)\n`);
+    if (bytes + inputBytes > L.maxLiveBytes) return limitResult(B, "maxLiveBytes", o);
+    stdin = utf8(stdin);
+  } else {
+    bytes = utf8Length(script);
+  }
+  if (bytes > SCRIPT_MAX_BYTES || (o.meter && utf16 > 1_000_000)) {
     overflow = { utf16Units: BigInt(utf16), utf8Bytes: BigInt(bytes) };
     scriptBytes = new Uint8Array(0);
   } else scriptBytes = utf8(script);
@@ -200,7 +235,6 @@ export function* execLoop(B, script, o) {
     reason ??= o.signal?.aborted ? "aborted" : undefined;
     if (reason) return finish(x, cancel(x, reason));
     // stdin in chunks of at most 1 MiB, the last with `last = true`.
-    const stdin = o.stdin;
     let pos = 0;
     do {
       const end = Math.min(stdin.length, pos + CHUNK);

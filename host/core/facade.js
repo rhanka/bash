@@ -645,7 +645,7 @@ export function createFacade(loader, { browser = false } = {}) {
       await ready;
       await B.holder.ensure();
       const result = await runAsync(execLoop(B, script, {
-        env: [], args: [], rawScript: true, stdin: utf8(stdin), signal, meter,
+        env: [], args: [], rawScript: true, stdin, signal, meter,
       }));
       return agentResult(result, now() - started, meter);
     } };
