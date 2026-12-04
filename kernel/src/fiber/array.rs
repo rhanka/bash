@@ -442,3 +442,69 @@ impl TryClone for ShellOpts {
         Ok(*self)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::limits::LIMITS;
+    use crate::mem::LimitId;
+
+    fn budget() -> Budget {
+        Budget::root(LimitId::HEADROOM, u64::MAX).unwrap()
+    }
+
+    #[test]
+    fn limit_indices_match_table() {
+        assert_eq!(LIMITS[I_SUBST_DEPTH].name, "maxSubstitutionDepth");
+        assert_eq!(LIMITS[I_LOOP_ITER].name, "maxLoopIterations");
+        assert_eq!(LIMITS[I_GLOB_OPS].name, "maxGlobOperations");
+        assert_eq!(LIMITS[I_BRACE_RESULTS].name, "maxBraceExpansionResults");
+        assert_eq!(LIMITS[I_FILE_DESC].name, "maxFileDescriptors");
+    }
+
+    #[test]
+    fn shell_and_shopt_defaults_and_formatting() {
+        let b = budget();
+        let mut opts = ShellOpts::default();
+        let mut buf = KBytes::new_in(&b);
+        opts.format_dash(&mut buf).unwrap();
+        assert_eq!(buf.as_slice(), b"hBs");
+        opts.set_short(b'u', true);
+        opts.set_short(b'f', true);
+        buf.clear();
+        opts.format_dash(&mut buf).unwrap();
+        assert_eq!(buf.as_slice(), b"hfuBs");
+        buf.clear();
+        opts.format_shellopts(&mut buf).unwrap();
+        assert_eq!(buf.as_slice(), b"braceexpand:hashall:interactive-comments:noglob:nounset");
+
+        let mut shopt = ShoptOpts::default();
+        buf.clear();
+        shopt.format_bashopts(&mut buf).unwrap();
+        assert_eq!(buf.as_slice(), b"globskipdots");
+        assert!(shopt.set_opt(b"extglob", true));
+        assert!(shopt.set_opt(b"nullglob", true));
+        buf.clear();
+        shopt.format_bashopts(&mut buf).unwrap();
+        assert_eq!(buf.as_slice(), b"extglob:globskipdots:nullglob");
+    }
+
+    #[test]
+    fn sparse_indexed_and_assoc_array_ordering() {
+        let b = budget();
+        let mut store = ArrayStore::new_in(&b);
+        let arr = store.ensure_indexed(b"a", &b).unwrap();
+        arr.set_indexed(5, b"five", false, 10, &b).unwrap();
+        arr.set_indexed(1, b"one", false, 10, &b).unwrap();
+        arr.set_indexed(5, b"!", true, 10, &b).unwrap();
+        assert_eq!(arr.get_indexed(1), Some(b"one".as_slice()));
+        assert_eq!(arr.get_indexed(5), Some(b"five!".as_slice()));
+        assert_eq!(arr.max_index(), Some(5));
+
+        let map = store.ensure_assoc(b"m", &b).unwrap();
+        map.set_assoc(b"k2", b"v2", false, 10, &b).unwrap();
+        map.set_assoc(b"k1", b"v1", false, 10, &b).unwrap();
+        assert_eq!(map.get_assoc(b"k1"), Some(b"v1".as_slice()));
+        assert_eq!(map.get_assoc(b"k2"), Some(b"v2".as_slice()));
+    }
+}

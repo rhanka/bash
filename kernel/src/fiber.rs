@@ -1458,6 +1458,9 @@ impl Fiber {
         diagnostic: Option<core::fmt::Arguments<'_>>,
     ) {
         self.vm = Vm::new(&self.live);
+        self.arrays = ArrayStore::new_in(&self.live);
+        self.opts = ShellOpts::default();
+        self.shopt = ShoptOpts::default();
         self.script = None;
         self.program = None;
         self.active = None;
@@ -1513,6 +1516,26 @@ impl Fiber {
         self.result.limit_name = limit_name;
         self.result.stdout_bytes = self.stdout_bytes;
         self.state = State::Done;
+    }
+
+    pub(crate) fn is_readonly(&self, name: &[u8]) -> bool {
+        readonly(name) || self.arrays.has_attr(name, VarAttrs::READONLY)
+    }
+
+    pub(crate) fn sync_shellopts(&mut self) -> Result<(), Fail> {
+        let mut buf = KBytes::new_in(&self.live);
+        self.opts.format_shellopts(&mut buf)?;
+        let exported = self.env.get(b"SHELLOPTS").is_some_and(|e| e.exported);
+        self.env.set(b"SHELLOPTS", &buf, exported)?;
+        Ok(())
+    }
+
+    pub(crate) fn sync_bashopts(&mut self) -> Result<(), Fail> {
+        let mut buf = KBytes::new_in(&self.live);
+        self.shopt.format_bashopts(&mut buf)?;
+        let exported = self.env.get(b"BASHOPTS").is_some_and(|e| e.exported);
+        self.env.set(b"BASHOPTS", &buf, exported)?;
+        Ok(())
     }
 
     pub fn cancel(&mut self, reason: CancelReason) -> ExecResult {
