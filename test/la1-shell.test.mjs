@@ -26,6 +26,23 @@ for (const [{ script }, { stdout, stderr, exitCode }] of quotes.steps.map((step,
   });
 }
 
+test("printf applies the output cap to formatted bytes and cumulative output", async () => {
+  const output = oracle("cases", "output-limit", "case");
+  const [{ stdout, stderr, exitCode }] = oracle("snapshots", "output-limit", "snap").steps;
+  await expectExec(new Bash({ executionLimits: { maxOutputSize: output.engine.maxOutput } }),
+    output.steps[0].script, [stdout, stderr, exitCode]);
+  await expectExec(new Bash({ executionLimits: { maxOutputSize: 1 } }), "printf '%s' x", ["x", "", 0]);
+});
+
+test("printf yields during format reuse under one-unit fuel", async () => {
+  const script = 'printf "$FMT" ' + "café % Z ".repeat(512);
+  const control = oneUnitFuel();
+  await expectExec(control.bash, script, ["<%>", "", 0], { env: { FMT: "<%%>" } });
+  const reuse = oneUnitFuel();
+  await expectExec(reuse.bash, script, ["<café><%><Z>".repeat(512), "", 0], { env: { FMT: "<%s>" } });
+  assert.ok(reuse.yields > control.yields, "format reuse adds fuel yields for the same script and arguments");
+});
+
 const cat = oracle("cases", "cat", "case");
 const catResults = oracle("snapshots", "cat", "snap").steps;
 for (const [i, { script }] of cat.steps.entries()) {
@@ -43,11 +60,10 @@ test("cat continues after errors and reads fd 0", async () => {
   await expectExec(bash, "printf ok | cat", ["ok", "", 0]);
 });
 
-test("cat resumes a partial VFS read across one-unit fuel slices", async () => {
-  const content = "A".repeat(65_535) + "café\n" + "Z".repeat(4096) + "!";
+function oneUnitFuel(options) {
   let yields = 0;
   const bash = new Bash({
-    files: { "/input/large": content },
+    ...options,
     [Symbol.for("@sentropic/bash.internal")]: { onEngine(engine) {
       const run = engine.Fiber.prototype.run;
       engine.Fiber.prototype.run = function () {
@@ -57,6 +73,12 @@ test("cat resumes a partial VFS read across one-unit fuel slices", async () => {
       };
     } },
   });
-  await expectExec(bash, "cat /input/large", [content, "", 0]);
-  assert.ok(yields > 1, "the production kernel yielded repeatedly");
+  return { bash, get yields() { return yields; } };
+}
+
+test("cat resumes a partial VFS read across one-unit fuel slices", async () => {
+  const content = "A".repeat(65_535) + "café\n" + "Z".repeat(4096) + "!";
+  const probe = oneUnitFuel({ files: { "/input/large": content } });
+  await expectExec(probe.bash, "cat /input/large", [content, "", 0]);
+  assert.ok(probe.yields > 1, "the production kernel yielded repeatedly");
 });
