@@ -4,6 +4,7 @@
 use crate::mem::{Budget, KChunks, KBytes, KMap, KVec, LimitId, MemError, MemResult};
 use crate::util::bytes_in;
 use core::cell::RefCell;
+use core::ops::ControlFlow;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -307,7 +308,7 @@ impl Vfs {
                 let p = self.local_path(p)?;
                 Ok(Ok_::Flag(self.inner.borrow().map.contains_key(p.as_slice())))
             }
-            Op::ReadDir(p) => self.read_dir(p),
+            Op::ReadDir(p) => self.read_dir(p, |_| Ok(())),
             Op::AllPaths => {
                 if self.resolve_host_mount(b"/").is_some() {
                     return Err(Code::Unsupported);
@@ -339,25 +340,67 @@ impl Vfs {
         }
     }
 
-    fn read_dir(&self, p: &[u8]) -> Result<Ok_, Code> {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn read_dir_bounded(
+        &self, path: &[u8], work: u64, mut entries: u64,
+    ) -> (Result<Ok_, Code>, u64, bool) {
+        let mut visited = 0;
+        let mut entries_exceeded = false;
+        let result = self.read_dir(path, |is_entry| {
+            if is_entry {
+                let Some(left) = entries.checked_sub(1) else {
+                    entries_exceeded = true;
+                    return Err(Code::TooLarge);
+                };
+                entries = left;
+            }
+            visited += 1;
+            if visited > work { Err(Code::TooLarge) } else { Ok(()) }
+        });
+        (result, visited, entries_exceeded)
+    }
+
+    /// Check each visited key before copying an immediate entry into the listing.
+    pub(crate) fn read_dir<E: From<Code>>(
+        &self,
+        p: &[u8],
+        mut check: impl FnMut(bool) -> Result<(), E>,
+    ) -> Result<Ok_, E> {
         let p = self.local_path(p)?;
-        let inner = self.inner.borrow();
-        let n = inner.map.get(p.as_slice()).ok_or(Code::NotFound)?;
-        if n.kind != Kind::Dir {
-            return Err(Code::NotDirectory);
-        }
-        let prefix = Self::prefix_of(&p, &self.scratch)?;
         let mut out = KVec::new_in(&self.scratch);
-        for (k, v) in inner.map.iter() {
-            if k.len() > prefix.len() && k.starts_with(prefix.as_slice()) {
-                let rest = &k[prefix.len()..];
-                if !rest.contains(&b'/') {
-                    let name = bytes_in(rest, &self.scratch).map_err(map_mem)?;
-                    out.try_push((name, v.kind)).map_err(map_mem)?;
-                }
+        self.scan_dir(&p, None, |_, entry| {
+            check(entry.is_some())?;
+            if let Some((name, kind)) = entry {
+                let name = bytes_in(name, &self.scratch).map_err(map_mem)?;
+                out.try_push((name, kind)).map_err(map_mem)?;
+            }
+            Ok::<_, E>(ControlFlow::Continue(()))
+        })?;
+        Ok(Ok_::Entries(out))
+    }
+
+    /// Visit volume keys from an inclusive cursor, with names for immediate entries.
+    /// The directory path must already be normalized and local.
+    pub(crate) fn scan_dir<E: From<Code>>(
+        &self,
+        path: &[u8],
+        start: Option<&[u8]>,
+        mut visit: impl FnMut(&[u8], Option<(&[u8], Kind)>) -> Result<ControlFlow<()>, E>,
+    ) -> Result<(), E> {
+        let inner = self.inner.borrow();
+        if inner.map.get(path).ok_or(Code::NotFound)?.kind != Kind::Dir {
+            return Err(Code::NotDirectory.into());
+        }
+        for (key, node) in inner.map.iter_from(start) {
+            let entry = key.strip_prefix(path)
+                .and_then(|rest| if path == b"/" { Some(rest) } else { rest.strip_prefix(b"/") })
+                .filter(|rest| !rest.is_empty() && !rest.contains(&b'/'))
+                .map(|name| (name, node.kind));
+            if visit(key, entry)?.is_break() {
+                break;
             }
         }
-        Ok(Ok_::Entries(out))
+        Ok(())
     }
 
     fn write_file(&self, path: &[u8], data: &[u8], offset: Option<u64>, truncate: bool, mode: Option<u32>, mtime_ms: Option<i64>) -> Result<Ok_, Code> {
@@ -571,6 +614,31 @@ mod tests {
         assert!(matches!(v.op(Op::Remove { path: b"/d", recursive: false, force: false }), Err(Code::NotFound)));
         v.op(Op::Remove { path: b"/d", recursive: false, force: true }).unwrap();
         assert!(matches!(v.op(Op::Other), Err(Code::Unsupported)));
+    }
+
+    #[test]
+    fn directory_scan_resumes_at_or_after_its_cursor() {
+        let v = vol(1 << 20);
+        v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }).unwrap();
+        let names: std::vec::Vec<_> = (0..128).map(|i| std::format!("/d/{i:03}")).collect();
+        for name in &names {
+            write(&v, name.as_bytes(), b"").unwrap();
+        }
+        for (i, name) in names.iter().enumerate() {
+            let mut first = None;
+            v.scan_dir(b"/d", Some(name.as_bytes()), |key, _| {
+                first = Some(key.to_vec());
+                Ok::<_, Code>(ControlFlow::Break(()))
+            }).unwrap();
+            assert_eq!(first.as_deref(), Some(name.as_bytes()));
+            let after = std::format!("{name}x");
+            let mut rest = std::vec::Vec::new();
+            v.scan_dir(b"/d", Some(after.as_bytes()), |key, _| {
+                rest.push(key.to_vec());
+                Ok::<_, Code>(ControlFlow::Continue(()))
+            }).unwrap();
+            assert!(rest.iter().map(|key| key.as_slice()).eq(names[i + 1..].iter().map(|name| name.as_bytes())));
+        }
     }
 
     #[test]

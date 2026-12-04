@@ -16,6 +16,7 @@ mod parser;
 mod tests;
 
 pub(crate) use engine::{char_matches_icase, decode_scalar, RAW_BYTE_BASE};
+pub(crate) use engine::PikeSearch;
 pub(crate) use parser::posix_ranges;
 
 use crate::mem::{Budget, KBytes, KVec, MemError};
@@ -270,6 +271,19 @@ impl CompiledRegex {
         work: &mut dyn FnMut(u64) -> Result<(), ()>,
     ) -> Result<bool, MatchError> {
         self.exec_ctx(haystack, b, work).is_match()
+    }
+
+    pub(crate) fn start_match(&self, budget: &Budget) -> Result<PikeSearch, MemError> {
+        debug_assert!(!self.has_backrefs);
+        PikeSearch::new(0, self.insts.len(), budget)
+    }
+
+    pub(crate) fn is_match_window(
+        &mut self, haystack: &[u8], search: &mut PikeSearch, bytes: usize,
+        budget: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    ) -> Result<Option<bool>, MatchError> {
+        let bytes = bytes.min((4096 / self.insts.len().max(1)).max(1));
+        self.exec_ctx(haystack, budget, work).is_match_window(search, bytes)
     }
 
     pub fn find_at(
