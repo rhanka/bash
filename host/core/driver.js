@@ -49,16 +49,19 @@ export function envToObject(list) {
   return o;
 }
 
-function fatalResult(B) {
+function fatalResult(B, meter) {
   const r = { stdout: "", stderr: FATAL_STDERR, exitCode: 1, env: nullObject(Object.entries(B.initialEnv)) };
   Object.defineProperty(r, "fatal", { value: true, enumerable: false });
+  if (meter) Object.assign(meter, { status: "failed", stderrBytes: r.stderr.length });
   return r;
 }
 
-function limitResult(B, name, overlay) {
+function limitResult(B, name, { env: overlay, meter }) {
   const env = nullObject(Object.entries(B.initialEnv));
   for (const [key, value] of overlay) env[key] = value;
-  return { stdout: "", stderr: `bash: ${name} exceeded\n`, exitCode: 126, env };
+  const stderr = `bash: ${name} exceeded\n`;
+  if (meter) Object.assign(meter, { status: "limit-exceeded", limitReason: name, stderrBytes: stderr.length });
+  return { stdout: "", stderr, exitCode: 126, env };
 }
 
 /** Awaits the end of an asynchronous generator-driven loop. */
@@ -122,7 +125,7 @@ export function* execLoop(B, script, o) {
   if (cwd && !cwd.startsWith("/")) cwd = `${B.initialCwd === "/" ? "" : B.initialCwd}/${cwd}`;
   const strings = [...o.env.flat(), ...o.args, cwd ?? "", o.bypass ?? ""];
   const limit = stringLimit(strings, L.maxStringLength, B.headroom, o.env.length * 20 + o.args.length * 8);
-  if (limit) return limitResult(B, limit, o.env);
+  if (limit) return limitResult(B, limit, o);
 
   const utf16 = script.length;
   let scriptBytes;
@@ -141,6 +144,7 @@ export function* execLoop(B, script, o) {
     err: [],
     scopes: new Set(),
     signal: o.signal,
+    meter: o.meter,
     deadline: now() + L.maxExecutionTimeMs,
   };
   const engine = inst.engine;
@@ -230,8 +234,8 @@ export function* execLoop(B, script, o) {
       step = inst.call(() => x.fiber.resume(step.val.epoch, served.outcome, served.work));
     }
   } catch (e) {
-    if (e instanceof KernelPoisonedError) return fatalResult(B);
-    if (!x.fiber && e?.code === "ceiling") return limitResult(B, e.detail || "memory-ceiling", o.env);
+    if (e instanceof KernelPoisonedError) return fatalResult(B, o.meter);
+    if (!x.fiber && e?.code === "ceiling") return limitResult(B, e.detail || "memory-ceiling", o);
     throw e;
   } finally {
     x.fsReadSnapshot = undefined;
@@ -289,20 +293,30 @@ function drain(x) {
 function finish(x, er) {
   drain(x);
   const env = envToObject(er.env);
-  let stderr = decodeUtf8(concat(x.err));
+  const { meter } = x;
+  let stderr = decodeUtf8(concat(x.err), meter && ((bytes) => { meter.stderrBytes = bytes; }));
   if (x.err.length === 0) {
     if (er.status === "limit-exceeded" && er.limitName) {
       stderr = `bash: ${er.limitName} exceeded\n`;
     }
     if (er.status === "aborted" || er.status === "deadline") stderr = "bash: execution aborted\n";
+    if (meter) meter.stderrBytes = stderr.length;
   }
+  const bytes = concat(x.out);
+  const stdout = er.stdoutKind === "bytes" ? latin1FromBytes(bytes) :
+    decodeUtf8(bytes, meter && ((size) => { meter.stdoutBytes = size; }));
   const r = {
-    stdout: (er.stdoutKind === "bytes" ? latin1FromBytes : decodeUtf8)(concat(x.out)),
+    stdout,
     stderr,
     exitCode: er.exitCode,
     env,
   };
   if (er.stdoutKind === "bytes") r.stdoutKind = "bytes";
+  if (meter) {
+    meter.status = er.status;
+    meter.limitReason = er.status === "aborted" || er.status === "deadline" ? er.status : er.limitName;
+    if (er.stdoutKind === "bytes") meter.stdoutBytes = bytes.length;
+  }
   return r;
 }
 

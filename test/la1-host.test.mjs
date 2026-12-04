@@ -38,3 +38,36 @@ test("the internal read adapter only sends a decoded key and a bounded revocable
   assert.equal(Buffer.byteLength(line), 256);
   await exec(`mcp_read '{"key":"edge"}'`, [line, "", 0]);
 });
+
+async function agentShell(options = {}, loader) {
+  const { createFacade } = await import("../host/core/facade.js");
+  const { nodeLoader } = await import("../host/node/load.js");
+  return createFacade(loader ?? nodeLoader).createAgentShell({ files: {}, read: async () => null, ...options });
+}
+
+function checkMetrics(result, status, limitReason = null) {
+  const { metrics } = result;
+  assert.ok(metrics, "missing agent metrics");
+  const stdoutBytes = result.stdoutKind === "bytes" ? result.stdout.length : Buffer.byteLength(result.stdout);
+  const stderrBytes = Buffer.byteLength(result.stderr);
+  assert.deepEqual({ ...metrics, durationMs: 0 }, {
+    durationMs: 0, stdoutBytes, stderrBytes, outputBytes: stdoutBytes + stderrBytes,
+    status, limitReason, truncated: limitReason === "maxOutputSize",
+  });
+  assert.equal(Object.isFrozen(metrics), true);
+  assert.equal(Object.getOwnPropertyDescriptor(result, "metrics").writable, false);
+  assert.equal(Object.keys(result).includes("metrics"), false);
+}
+test("agent exec measures cumulative and early resource limits", async () => {
+  const { exec } = await agentShell({ executionLimits: { maxOutputSize: 8, maxSourceBytes: 40 } });
+  const output = await exec("printf 'hello'; printf 'world'");
+  assert.deepEqual([output.stdout, output.stderr, output.exitCode], [
+    "hello", "bash: pipeline: total output size exceeded (>8 bytes), increase executionLimits.maxOutputSize\n", 126,
+  ]);
+  checkMetrics(output, "limit-exceeded", "maxOutputSize");
+  const early = await exec("é".repeat(21));
+  assert.deepEqual([early.stdout, early.stderr, early.exitCode], [
+    "", "bash: script input size limit exceeded (40 bytes)\n", 126,
+  ]);
+  checkMetrics(early, "limit-exceeded", "maxSourceBytes");
+});
