@@ -158,6 +158,7 @@ pub enum CallError {
     Denied,
 }
 /// Terminal limits and recoverable expansion errors.
+#[allow(dead_code)]
 #[derive(Debug)]
 pub enum Fail {
     Output,
@@ -170,8 +171,20 @@ pub enum Fail {
     ExecDepth,
     Work,
     LoopLimit(&'static str),
+    BraceLimit(u64),
+    GlobLimit(u64),
+    GlobStarsCap,
+    SubstDepth { proc: bool, cap: u64 },
+    ProcSubstCap(u64),
     DeferredSyntax(KBytes),
     BadSubstitution(KBytes),
+    Nounset(KBytes),
+    ParamExit(KBytes),
+    Arith(KBytes),
+    BraceSeq(KBytes),
+    Failglob(KBytes),
+    AmbiguousRedirect(KBytes),
+    IndirectUnset(KBytes),
     Readonly(KBytes),
     Mem(MemError),
 }
@@ -1311,6 +1324,53 @@ impl Fiber {
                     "bash: {kind} loop: too many iterations ({cap}), increase executionLimits.maxLoopIterations"
                 );
                 "maxLoopIterations"
+            }
+            Fail::BraceLimit(cap) => {
+                let _ = writeln!(
+                    text,
+                    "bash: brace expansion: brace_operations work limit exceeded ({cap})"
+                );
+                "maxBraceExpansionResults"
+            }
+            Fail::GlobLimit(cap) => {
+                let _ = writeln!(text, "bash: Glob operation limit exceeded ({cap})");
+                "maxGlobOperations"
+            }
+            Fail::GlobStarsCap => {
+                let _ = writeln!(text, "bash: Glob pattern has too many ** segments (max 5)");
+                "maxGlobOperations"
+            }
+            Fail::SubstDepth { proc, cap } => {
+                let kind = if proc { "Process" } else { "Command" };
+                let _ = writeln!(text, "bash: {kind} substitution nesting limit exceeded ({cap})");
+                "maxSubstitutionDepth"
+            }
+            Fail::ProcSubstCap(cap) => {
+                let _ = writeln!(
+                    text,
+                    "bash: Process substitution limit exceeded ({cap} concurrent)"
+                );
+                "maxFileDescriptors"
+            }
+            Fail::Nounset(name) => {
+                let name = core::str::from_utf8(&name).unwrap_or("?");
+                self.finish_early(
+                    1,
+                    Status::Completed,
+                    None,
+                    Some(format_args!("bash: {name}: unbound variable\n")),
+                );
+                return self.done_step();
+            }
+            Fail::ParamExit(msg) => {
+                let msg = core::str::from_utf8(&msg).unwrap_or("error");
+                self.finish_early(
+                    1,
+                    Status::Completed,
+                    None,
+                    Some(format_args!("bash: {msg}\n")),
+                );
+                return self.done_step();
             }
             Fail::DeferredSyntax(msg) => {
                 self.stdout.clear();
