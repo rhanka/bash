@@ -720,9 +720,12 @@ export function createFacade(loader, { browser = false } = {}) {
         if (bytes > Math.min(16_384, B.limits.maxInputBytes)) return "shape";
         const copy = Math.ceil(bytes / 32);
         if (!charge(copy)) return;
+        const remaining = work - copy;
+        const analysisWork = Math.min(100_000, remaining);
         const meter = { work: 0 };
-        const report = analyzeSites(B.holder.instance, B.limits, script, Math.min(100_000, work - copy), meter);
-        if (report !== undefined && charge(meter.work)) return admitAgentScript(report, charge);
+        const report = analyzeSites(B.holder.instance, B.limits, script, analysisWork, meter);
+        if (report === undefined) return analysisWork < remaining ? "shape" : undefined;
+        if (charge(meter.work)) return admitAgentScript(report, charge);
       };
       B.authorizeAgentRead = authorizeAgentRead;
     }

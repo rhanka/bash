@@ -189,6 +189,23 @@ test("agent source and stdin scans spend the fiber's aggregate work budget", asy
   }
 });
 
+test("pilot analysis and execution work ceilings retain their own outcomes", async () => {
+  // Nested substitutions force repeated scans of a long body within the source cap.
+  const script = "printf " + "$(printf ".repeat(40) + "x;".repeat(7_500) + ")".repeat(40);
+  const transfer = Math.ceil(script.length / 256) + Math.ceil(script.length / 32);
+  const run = async (maxWorkUnits) => (await agentShell({ executionLimits: { maxWorkUnits } })).exec(script);
+  for (const maxWorkUnits of [1_000, transfer + 100_000]) {
+    const limited = await run(maxWorkUnits);
+    assert.deepEqual([limited.stdout, limited.stderr, limited.exitCode], [
+      "", `bash: execution: aggregate work limit exceeded (${maxWorkUnits})\n`, 126,
+    ]);
+    checkMetrics(limited, "limit-exceeded", "maxWorkUnits");
+  }
+  const refused = await run(transfer + 100_001);
+  assert.deepEqual([refused.stdout, refused.stderr, refused.exitCode], ["", "bash: agent script refused\n", 126]);
+  checkMetrics(refused, "refused");
+});
+
 const waitScript = `mcp_read '{"key":"wait"}'`;
 
 function checkCancelled(result, status) {
