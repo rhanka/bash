@@ -12,7 +12,6 @@ use crate::num::{
     fmt_f64_fixed, fmt_f64_prec, next_utf8_recovery, parse_f64_prefix, parse_f64_strict,
     parse_printf_int, FloatFmtError, MAX_SAFE_INT_F64,
 };
-use core::fmt::Write;
 
 pub struct PrintfOpts<'a> {
     /// Value of `$TZ` from the fiber environment (`None` when unset -> UTC).
@@ -355,6 +354,7 @@ pub(crate) struct PrintfState {
     escape: Option<(ArgumentEscape, usize, bool)>,
     directive: Option<Directive>,
     time: Option<PrintfTime>,
+    diagnostic: Option<usize>,
 }
 
 struct PrintfTime {
@@ -399,9 +399,9 @@ pub(crate) fn resume_printf(
     state: &mut Option<PrintfState>,
     ready: impl Fn() -> bool,
 ) -> Result<Option<PrintfOutput>, FormatLimitKind> {
-    let PrintfState { mut i, mut arg_pos, mut args_consumed, mut steps, output, mut string, mut field, mut escape, mut directive, mut time } =
+    let PrintfState { mut i, mut arg_pos, mut args_consumed, mut steps, output, mut string, mut field, mut escape, mut directive, mut time, mut diagnostic } =
         state.take().unwrap_or_else(|| PrintfState {
-            i: 0, arg_pos: 0, args_consumed: 0, steps: 0, string: None, field: None, escape: None, directive: None, time: None,
+            i: 0, arg_pos: 0, args_consumed: 0, steps: 0, string: None, field: None, escape: None, directive: None, time: None, diagnostic: None,
             output: PrintfOutput {
                 bytes: KVec::new_in(b), stderr: KString::new_in(b), had_error: false, stopped: false,
             },
@@ -412,14 +412,14 @@ pub(crate) fn resume_printf(
     macro_rules! suspend {
         () => {{
             *state = Some(PrintfState {
-                i, arg_pos, args_consumed, steps, string, field, escape, directive, time,
+                i, arg_pos, args_consumed, steps, string, field, escape, directive, time, diagnostic,
                 output: PrintfOutput { bytes: out, had_error, stderr, stopped },
             });
             return Ok(None);
         }};
     }
     'format: loop {
-        while (i < fmt.len() && !stopped) || string.is_some() || field.is_some() || escape.is_some() || time.is_some() {
+        while (i < fmt.len() && !stopped) || string.is_some() || field.is_some() || escape.is_some() || time.is_some() || diagnostic.is_some() {
             if escape.is_none() && time.is_none() && fuel_steps % 64 == 0 && !ready() {
                 suspend!();
             }
@@ -458,6 +458,23 @@ pub(crate) fn resume_printf(
                 };
                 field = Some(PrintfField::text(bytes, *width, None, *left_align, rem));
                 escape = None;
+                continue;
+            }
+
+            if let Some(offset) = &mut diagnostic {
+                let raw = arg(arg_pos - 1);
+                if *offset == raw.len() {
+                    stderr.try_push_str(": invalid number\n")?;
+                    diagnostic = None;
+                } else {
+                    let (cp, len) = next_utf8_recovery(&raw[*offset..]);
+                    let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+                    if stderr.len().saturating_add(ch.len_utf8() + ": invalid number\n".len()) > opts.max_output_bytes {
+                        return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
+                    }
+                    stderr.try_push(ch)?;
+                    *offset += len;
+                }
                 continue;
             }
 
@@ -632,19 +649,24 @@ pub(crate) fn resume_printf(
             if !matches!(spec, b'c' | b's' | b'q' | b'b') {
                 charge_bytes(work, arg.len(), rem)?;
             }
+            let parsed = if matches!(spec, b'd' | b'i' | b'u' | b'o' | b'x' | b'X') {
+                let parsed = parse_printf_int(arg);
+                if parsed.invalid {
+                    had_error = true;
+                    let min_size = stderr.len().saturating_add(arg.len()).saturating_add("printf: : invalid number\n".len());
+                    if min_size > opts.max_output_bytes {
+                        return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
+                    }
+                    stderr.try_push_str("printf: ")?;
+                    diagnostic = Some(0);
+                }
+                Some(parsed)
+            } else {
+                None
+            };
             match spec {
                 b'd' | b'i' => {
-                    let parsed = parse_printf_int(arg);
-                    if parsed.invalid {
-                        had_error = true;
-                        let arg_text = decode_utf8_recovery(arg, b)?;
-                        let s_arg = core::str::from_utf8(arg_text.as_slice()).unwrap_or("");
-                        if write!(stderr, "printf: {s_arg}: invalid number\n").is_err() {
-                            if let Some(e) = stderr.take_fmt_error() {
-                                return Err(FormatLimitKind::Mem(e));
-                            }
-                        }
-                    }
+                    let parsed = parsed.unwrap();
                     let val = if parsed.value == 0.0 { 0.0 } else { parsed.value };
                     let prefix: &[u8] = if val < 0.0 {
                         b"-"
@@ -667,17 +689,7 @@ pub(crate) fn resume_printf(
                     )?);
                 }
                 b'u' => {
-                    let parsed = parse_printf_int(arg);
-                    if parsed.invalid {
-                        had_error = true;
-                        let arg_text = decode_utf8_recovery(arg, b)?;
-                        let s_arg = core::str::from_utf8(arg_text.as_slice()).unwrap_or("");
-                        if write!(stderr, "printf: {s_arg}: invalid number\n").is_err() {
-                            if let Some(e) = stderr.take_fmt_error() {
-                                return Err(FormatLimitKind::Mem(e));
-                            }
-                        }
-                    }
+                    let parsed = parsed.unwrap();
                     let val = if parsed.value < 0.0 {
                         to_uint32_f64(parsed.value)
                     } else if parsed.value == 0.0 {
@@ -704,17 +716,7 @@ pub(crate) fn resume_printf(
                     )?);
                 }
                 b'o' | b'x' | b'X' => {
-                    let parsed = parse_printf_int(arg);
-                    if parsed.invalid {
-                        had_error = true;
-                        let arg_text = decode_utf8_recovery(arg, b)?;
-                        let s_arg = core::str::from_utf8(arg_text.as_slice()).unwrap_or("");
-                        if write!(stderr, "printf: {s_arg}: invalid number\n").is_err() {
-                            if let Some(e) = stderr.take_fmt_error() {
-                                return Err(FormatLimitKind::Mem(e));
-                            }
-                        }
-                    }
+                    let parsed = parsed.unwrap();
                     let mut digits = KString::new_in(b);
                     let radix = if spec == b'o' { 8 } else { 16 };
                     fmt_f64_abs_radix(parsed.value, radix, spec == b'X', &mut digits)?;
