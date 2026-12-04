@@ -523,6 +523,43 @@ impl Cursor {
                 | WordPart::Escaped(s) => {
                     self.visit(ex.ast.bytes(s), true, false, false, &mut visit)?
                 }
+                WordPart::TildeExpand { .. }
+                | WordPart::ArithExpand(_)
+                | WordPart::ParamExpand(_) => {
+                    match self.next_expand(ex, part, quoted, eligible, fields, &mut complete_part, &mut visit)? {
+                        0 => false,
+                        1 => true,
+                        2 => return Ok(true),
+                        _ => continue,
+                    }
+                }
+                WordPart::BraceExpand(_)
+                | WordPart::CommandSubst { .. }
+                | WordPart::ProcessSubst { .. } => true,
+            };
+
+            if complete_part && done {
+                self.advance_part();
+                self.value = None;
+                self.temp = None;
+            }
+            return Ok(true);
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn next_expand(
+        &mut self,
+        ex: &Expander<'_>,
+        part: WordPart,
+        quoted: bool,
+        eligible: bool,
+        fields: bool,
+        complete_part: &mut bool,
+        visit: &mut dyn FnMut(Piece<'_>) -> Result<usize, Fail>,
+    ) -> Result<u8, Fail> {
+        let done = match part {
                 WordPart::TildeExpand { user } => {
                     if self.temp.is_none() {
                         let mut buf = KBytes::new_in(&ex.fiber.live);
@@ -533,7 +570,7 @@ impl Cursor {
                         self.temp = Some(buf);
                     }
                     let temp = self.temp.take().unwrap();
-                    let ok = self.visit(&temp, quoted, false, false, &mut visit)?;
+                    let ok = self.visit_dyn(&temp, quoted, false, false, visit)?;
                     if !ok {
                         self.temp = Some(temp);
                     }
@@ -541,7 +578,7 @@ impl Cursor {
                 }
                 WordPart::ArithExpand(id) => {
                     let n = ex.eval_arith(id);
-                    self.visit(number(n).bytes(), quoted, eligible, false, &mut visit)?
+                    self.visit_dyn(number(n).bytes(), quoted, eligible, false, visit)?
                 }
                 WordPart::ParamExpand(idx) => {
                     let pe = ex.ast.param_expands[idx as usize];
@@ -553,7 +590,7 @@ impl Cursor {
                                 Fiber::name_work(name.len(), ex.fiber.env.len(), 1)
                             });
                             if !ex.fiber.pay_bytes(left) {
-                                return Ok(true);
+                                return Ok(2);
                             }
                             self.lookup_left = None;
                             let val = match pe.op {
@@ -586,11 +623,11 @@ impl Cursor {
 
                     match resolved {
                         Value::Text(bytes) => {
-                            self.visit(bytes, quoted, eligible, false, &mut visit)?
+                            self.visit_dyn(bytes, quoted, eligible, false, visit)?
                         }
                         Value::Temp => {
                             let temp = self.temp.take().unwrap();
-                            let ok = self.visit(&temp, quoted, eligible, false, &mut visit)?;
+                            let ok = self.visit_dyn(&temp, quoted, eligible, false, visit)?;
                             if !ok {
                                 self.temp = Some(temp);
                             }
@@ -602,9 +639,9 @@ impl Cursor {
                                 .last_arg
                                 .as_deref()
                                 .map_or(b"".as_slice(), KBytes::as_slice);
-                            self.visit(last_arg, quoted, eligible, false, &mut visit)?
+                            self.visit_dyn(last_arg, quoted, eligible, false, visit)?
                         }
-                        Value::Env(i) => self.visit(
+                        Value::Env(i) => self.visit_dyn(
                             &ex.fiber
                                 .env
                                 .entry(i)
@@ -614,13 +651,13 @@ impl Cursor {
                             quoted,
                             eligible,
                             false,
-                            &mut visit,
+                            visit,
                         )?,
                         Value::Arg(i) => {
-                            self.visit(&ex.fiber.params[i], quoted, eligible, false, &mut visit)?
+                            self.visit_dyn(&ex.fiber.params[i], quoted, eligible, false, visit)?
                         }
                         Value::Number(n) => {
-                            self.visit(number(n).bytes(), quoted, eligible, false, &mut visit)?
+                            self.visit_dyn(number(n).bytes(), quoted, eligible, false, visit)?
                         }
                         Value::Positional(at) => {
                             let separate = fields && (at || eligible);
@@ -631,22 +668,22 @@ impl Cursor {
                                 self.param = 0;
                                 self.join = false;
                                 if keep_empty {
-                                    self.visit(b"", true, false, false, &mut visit)?;
-                                    return Ok(true);
+                                    self.visit_dyn(b"", true, false, false, visit)?;
+                                    return Ok(2);
                                 }
-                                continue;
+                                return Ok(3);
                             };
-                            complete_part = false;
+                            *complete_part = false;
                             if self.join && !separate {
-                                if self.visit(ex.joiner(at), false, false, false, &mut visit)? {
+                                if self.visit_dyn(ex.joiner(at), false, false, false, visit)? {
                                     self.join = false;
                                 }
-                            } else if self.visit(
+                            } else if self.visit_dyn(
                                 arg,
                                 quoted,
                                 eligible,
                                 separate && self.param > 0,
-                                &mut visit,
+                                visit,
                             )? {
                                 self.param += 1;
                                 self.join = true;
@@ -655,18 +692,31 @@ impl Cursor {
                         }
                     }
                 }
-                WordPart::BraceExpand(_)
-                | WordPart::CommandSubst { .. }
-                | WordPart::ProcessSubst { .. } => true,
-            };
+                _ => unreachable!(),
+        };
+        Ok(u8::from(done))
+    }
 
-            if complete_part && done {
-                self.advance_part();
-                self.value = None;
-                self.temp = None;
-            }
-            return Ok(true);
+    fn visit_dyn(
+        &mut self,
+        bytes: &[u8],
+        quoted: bool,
+        split: bool,
+        separate: bool,
+        visit: &mut dyn FnMut(Piece<'_>) -> Result<usize, Fail>,
+    ) -> Result<bool, Fail> {
+        let rest = &bytes[self.offset..];
+        self.offset += visit(Piece {
+            bytes: rest,
+            quoted,
+            split,
+            separate: separate && self.offset == 0,
+        })?;
+        let done = self.offset == bytes.len();
+        if done {
+            self.offset = 0;
         }
+        Ok(done)
     }
 
     fn advance_part(&mut self) {
@@ -911,7 +961,19 @@ impl Argument {
                 }
                 Ok(true)
             }
-            Self::Fields(fields) => {
+            Self::Fields(fields) => Self::run_fields(fields, ex, word, delims, args, cap),
+        }
+    }
+
+    #[inline(never)]
+    fn run_fields(
+        fields: &mut Fields,
+        ex: &Expander<'_>,
+        word: WordId,
+        delims: &mut Delimiters,
+        args: &mut KVec<KBytes>,
+        cap: u64,
+    ) -> Result<bool, Fail> {
                 if fields.split && !delims.prepare(ex)? {
                     return Ok(false);
                 }
@@ -933,8 +995,6 @@ impl Argument {
                     }
                 }
                 Ok(false)
-            }
-        }
     }
 }
 
