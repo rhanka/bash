@@ -274,6 +274,16 @@ impl Vfs {
         self.budget.used()
     }
 
+    /// Exact sum of unique materialized file bytes.
+    pub fn retained_content_bytes(&self) -> u64 {
+        self.inner.borrow().content
+    }
+
+    /// Caps retained file bytes (`maxTotalBytes`); writes past it give `NoSpace`.
+    pub fn set_content_cap(&self, cap: u64) {
+        self.content_cap.set(cap);
+    }
+
     /// Normalizes a path: absolute, `.` and `..` collapsed, never above `/`.
     pub(crate) fn resolve(&self, cwd: &[u8], path: &[u8]) -> Result<KBytes, Code> {
         if path.starts_with(b"/") {
@@ -480,6 +490,10 @@ impl Vfs {
                 if inner.map.contains_key(key.as_slice()) { Ok(Ok_::Path(key)) } else { Err(Code::NotFound) }
             }
             Op::Symlink { source, target } => self.symlink(source, target),
+            Op::HardLink { source, target } => self.hard_link(source, target),
+            Op::CreateExclusive { path, mode, directory } => self.create_exclusive(path, mode, directory),
+            Op::Chmod { path, mode } => self.set_meta(path, Some(mode), None),
+            Op::Utimes { path, mtime_ms, .. } => self.set_meta(path, None, Some(mtime_ms)),
             Op::ReadDir(p) => self.read_dir(p, |_| Ok(())),
             Op::AllPaths => {
                 if self.resolve_host_mount(b"/").is_some() {
@@ -690,36 +704,75 @@ impl Vfs {
         Ok(Ok_::None)
     }
 
+    /// Literal path. An existing parent entry of any kind suffices; `recursive` supplies missing ones.
     fn mkdir(&self, path: &[u8], recursive: bool, mode: u32) -> Result<Ok_, Code> {
         let p = self.local_path(path)?;
         let mut inner = self.inner.borrow_mut();
         if let Some(n) = inner.map.get(p.as_slice()) {
-            return if recursive && n.kind() == Kind::Dir { Ok(Ok_::None) } else { Err(Code::Exists) };
+            return if recursive && n.kind() != Kind::File { Ok(Ok_::None) } else { Err(Code::Exists) };
         }
-        let mut chain: KVec<usize> = KVec::new_in(&self.scratch);
-        let mut cur = p.as_slice();
-        loop {
-            let parent = match self.parent(cur) {
-                Some(x) => x,
-                None => break,
-            };
-            match inner.map.get(parent) {
-                Some(n) if n.kind() == Kind::Dir => break,
-                Some(_) => return Err(Code::NotDirectory),
-                None => {
-                    if !recursive {
-                        return Err(Code::NotFound);
-                    }
-                    chain.try_push(parent.len()).map_err(map_mem)?;
-                    cur = parent;
-                }
+        if self.parent(&p).is_some_and(|parent| !inner.map.contains_key(parent)) {
+            if !recursive {
+                return Err(Code::NotFound);
             }
-        }
-        // Create the missing ancestors from the top, then the directory itself.
-        while let Some(len) = chain.pop() {
-            self.insert_dir(&mut inner, &p[..len], mode)?;
+            self.make_parents(&mut inner, &p)?;
         }
         self.insert_dir(&mut inner, &p, mode)?;
+        Ok(Ok_::None)
+    }
+
+    /// The parent path is resolved, never the leaf: any entry there, even a dangling link, exists.
+    fn create_exclusive(&self, path: &[u8], mode: u32, directory: bool) -> Result<Ok_, Code> {
+        let p = self.local_path(path)?;
+        let mut inner = self.inner.borrow_mut();
+        let key = self.walk_links(&inner, &p, false)?;
+        if inner.map.contains_key(key.as_slice()) {
+            return Err(Code::Exists);
+        }
+        match self.parent(&key).filter(|q| *q != b"/").map(|q| inner.map.get(q)) {
+            Some(None) => return Err(Code::NotFound),
+            Some(Some(n)) if n.kind() != Kind::Dir => return Err(Code::NotDirectory),
+            _ => {}
+        }
+        let content = if directory { Content::Dir } else { Content::File(new_body(&self.budget)?) };
+        self.insert(&mut inner, &key, content, mode, 0)
+    }
+
+    fn insert(&self, inner: &mut Inner, path: &[u8], content: Content, mode: u32, mtime_ms: i64) -> Result<Ok_, Code> {
+        let key = bytes_in(path, &self.budget).map_err(map_mem)?;
+        let ino = inner.next_ino;
+        inner.map.try_insert(key, Node { content, mode, mtime_ms, ino }).map_err(map_mem)?;
+        inner.next_ino += 1;
+        Ok(Ok_::None)
+    }
+
+    /// Literal paths. The new entry shares the body, mode, mtime and identity of a regular file.
+    fn hard_link(&self, existing: &[u8], new: &[u8]) -> Result<Ok_, Code> {
+        let (src, dst) = (self.local_path(existing)?, self.local_path(new)?);
+        let mut inner = self.inner.borrow_mut();
+        let n = inner.map.get(src.as_slice()).ok_or(Code::NotFound)?;
+        let (body, mode, mtime_ms, ino) = match &n.content {
+            Content::File(b) => (b.clone(), n.mode, n.mtime_ms, n.ino),
+            Content::Lazy(_) => return Err(Code::Unsupported),
+            Content::Dir | Content::Link(_) => return Err(Code::Permission),
+        };
+        if inner.map.contains_key(dst.as_slice()) {
+            return Err(Code::Exists);
+        }
+        self.make_parents(&mut inner, &dst)?;
+        let key = bytes_in(&dst, &self.budget).map_err(map_mem)?;
+        inner.map.try_insert(key, Node { content: Content::File(body), mode, mtime_ms, ino }).map_err(map_mem)?;
+        Ok(Ok_::None)
+    }
+
+    /// Follows links (V15 for `chmod`); updates the target's mode or mtime.
+    fn set_meta(&self, path: &[u8], mode: Option<u32>, mtime_ms: Option<i64>) -> Result<Ok_, Code> {
+        let p = self.local_path(path)?;
+        let mut inner = self.inner.borrow_mut();
+        let key = self.walk_links(&inner, &p, true)?;
+        let n = inner.map.get_mut(key.as_slice()).ok_or(Code::NotFound)?;
+        n.mode = mode.unwrap_or(n.mode);
+        n.mtime_ms = mtime_ms.unwrap_or(n.mtime_ms);
         Ok(Ok_::None)
     }
 
@@ -737,9 +790,6 @@ impl Vfs {
         let Some(n) = inner.map.get(p.as_slice()) else {
             return if force { Ok(Ok_::None) } else { Err(Code::NotFound) };
         };
-        if p.as_slice() == b"/" {
-            return Err(Code::Permission);
-        }
         if n.kind() == Kind::Dir {
             let prefix = Self::prefix_of(&p, &self.scratch)?;
             let mut doomed: KVec<KBytes> = KVec::new_in(&self.scratch);
