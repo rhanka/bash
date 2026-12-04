@@ -3,7 +3,7 @@
 use super::escape::{
     process_format_escapes, resume_b_escapes, resume_quote, utf16_units_len, BEscapeState, QuoteState,
 };
-use super::strftime::{parse_tz_spec, resume_strftime, StrftimeState};
+use super::strftime::{parse_tz_spec, resume_strftime, StrftimeState, TzSpec};
 use super::FormatLimitKind;
 use crate::mem::{Budget, KString, KVec};
 use crate::num::{
@@ -259,12 +259,14 @@ struct Directive {
     time_allowed: bool,
     time: Option<core::ops::Range<usize>>,
     operand: LeadingInt,
+    tz_offset: usize,
 }
 
 impl Directive {
     fn new(end: usize) -> Self {
         Self { end, flags: 0, part: DirectivePart::Flags, width: 0, precision: None,
-            star_width: false, star_precision: false, time_allowed: true, time: None, operand: LeadingInt::default() }
+            star_width: false, star_precision: false, time_allowed: true, time: None,
+            operand: LeadingInt::default(), tz_offset: 8 }
     }
 
     fn scan(&mut self, fmt: &[u8], rem: usize) -> Result<bool, FormatLimitKind> {
@@ -351,6 +353,28 @@ impl Directive {
 fn add_digit(value: usize, byte: u8, cap: usize) -> Option<usize> {
     let next = value.checked_mul(10)?.checked_add((byte - b'0') as usize)?;
     (next <= cap).then_some(next)
+}
+
+fn printf_zone(raw: Option<&[u8]>, offset: &mut usize) -> Option<TzSpec> {
+    let Some(raw) = raw else { return Some(TzSpec::utc()) };
+    // The longest fixed-offset form is <12345678>+HH:MM:SS.
+    if raw.len() <= 19 {
+        return Some(parse_tz_spec(Some(raw)));
+    }
+    if raw.starts_with(b"Etc/GMT+") || raw.starts_with(b"Etc/GMT-") {
+        // Etc/GMT permits arbitrarily many leading zeros before its 0–14 hour value.
+        if raw.get(*offset) == Some(&b'0') {
+            *offset += 1;
+            return None;
+        }
+        if (1..=2).contains(&(raw.len() - *offset)) {
+            let mut short = [0; 10];
+            short[..8].copy_from_slice(&raw[..8]);
+            short[8..8 + raw.len() - *offset].copy_from_slice(&raw[*offset..]);
+            return Some(parse_tz_spec(Some(&short[..8 + raw.len() - *offset])));
+        }
+    }
+    Some(TzSpec::utc())
 }
 
 pub(crate) struct PrintfState {
@@ -591,6 +615,7 @@ pub(crate) fn resume_printf(
             }
 
             let timestamp = if scan.time.is_some() {
+                let Some(zone) = printf_zone(opts.tz, &mut scan.tz_offset) else { continue };
                 let raw = arg(arg_pos);
                 let timestamp = if raw.is_empty() || raw == b"-1" {
                     opts.now_sec
@@ -602,7 +627,7 @@ pub(crate) fn resume_printf(
                 };
                 arg_pos += 1;
                 args_consumed += 1;
-                Some(timestamp)
+                Some((timestamp, zone))
             } else {
                 None
             };
@@ -613,11 +638,10 @@ pub(crate) fn resume_printf(
             let flag_space = flags & SPACE != 0;
             let flag_hash = flags & HASH != 0;
 
-            if let (Some(inner), Some(ts)) = (inner_time, timestamp) {
-                charge_bytes(work, opts.tz.map_or(0, <[u8]>::len), rem)?;
+            if let (Some(inner), Some((ts, zone))) = (inner_time, timestamp) {
                 time = Some(PrintfTime {
                     inner, width, precision, left_align: flag_minus,
-                    renderer: StrftimeState::new(ts, parse_tz_spec(opts.tz), b),
+                    renderer: StrftimeState::new(ts, zone, b),
                 });
                 i = j;
                 continue;
