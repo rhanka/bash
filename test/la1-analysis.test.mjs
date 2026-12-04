@@ -123,3 +123,25 @@ test("analysis reports rebuilt expression origins and raw expansion forms", asyn
     sites: [site(0, 6, "printf", [null], true), site(7, 18, null, [], true, true)],
   });
 });
+
+test("source and lower instance work budgets include the exact boundary", async () => {
+  const exact = "#" + "é".repeat(8191) + "x";
+  const { bash, seen } = inspectShell();
+  assert.equal((await bash.analyze(exact)).complete, true);
+  assert.deepEqual(await bash.analyze(exact + "x"), refusal("limit"));
+  const core = seen.exports;
+  const ptr = core.__analysis_reserve(3) >>> 0;
+  assert.notEqual(ptr, 0);
+  try {
+    new Uint8Array(core.memory.buffer, ptr, 3).set([112, 119, 100]);
+    const analyze = (work) => core.__analyze_sites(ptr, 3, ptr + 3, 65536, work, 65536, 1024);
+    let units = 1;
+    while (units < 100 && analyze(units) === -1) units++;
+    assert.ok(units < 100);
+    assert.equal(analyze(units), 20);
+    assert.equal(analyze(units - 1), -1);
+  } finally {
+    core.__analysis_release();
+  }
+  assert.deepEqual(await new Bash({ executionLimits: { maxWorkUnits: 1 } }).analyze("pwd"), refusal("limit"));
+});
