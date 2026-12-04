@@ -34,6 +34,14 @@ test("printf applies the output cap to formatted bytes and cumulative output", a
   await expectExec(new Bash({ executionLimits: { maxOutputSize: 1 } }), "printf '%s' x", ["x", "", 0]);
 });
 
+test("printf rejects a long %s at the output cap under tight live memory", async () => {
+  const bash = new Bash({ executionLimits: { maxOutputSize: 1, maxLiveBytes: 180_000 } });
+  const options = { env: { VALUE: "x".repeat(50_000) } };
+  await expectExec(bash, 'printf "%c" "$VALUE"', ["x", "", 0], options);
+  await expectExec(bash, 'printf "%s" "$VALUE"',
+    ["", "bash: pipeline: total output size exceeded (>1 bytes), increase executionLimits.maxOutputSize\n", 126], options);
+});
+
 test("printf yields during format reuse under one-unit fuel", async () => {
   const script = 'printf "$FMT" ' + "café % Z ".repeat(512);
   const control = oneUnitFuel();

@@ -304,7 +304,12 @@ pub(crate) fn resume_printf(
                         ch = '\u{FFFD}';
                     }
                     let mut buf = [0; 4];
-                    value.bytes.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())?;
+                    let bytes = ch.encode_utf8(&mut buf).as_bytes();
+                    let rem = opts.max_output_bytes.saturating_sub(out.len());
+                    if value.bytes.len().saturating_add(bytes.len()) > rem {
+                        return Err(FormatLimitKind::FormattedValueSize { limit_bytes: rem });
+                    }
+                    value.bytes.try_extend_from_slice(bytes)?;
                     value.units += ch.len_utf16();
                     value.offset += len;
                     continue;
@@ -722,7 +727,8 @@ pub(crate) fn resume_printf(
                 }
                 b's' => {
                     string = Some(PrintfString {
-                        offset: 0, units: 0, bytes: KVec::with_capacity_in(arg.len(), b)?,
+                        offset: 0, units: 0,
+                        bytes: KVec::with_capacity_in(arg.len().min(rem).min(64), b)?,
                         precision, width,
                         left_align: flag_minus,
                         padding: None,

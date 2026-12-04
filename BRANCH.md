@@ -33,11 +33,13 @@
   - `kernel/src/format/mod.rs`
   - `kernel/src/format/escape.rs`
   - `kernel/src/format/printf.rs`
+  - `kernel/src/format/strftime.rs`
+  - `kernel/src/num/mod.rs`
 - **Exception process**:
   - Declare a `BRxx-EXn` in the Feedback Loop with rationale, impact, and rollback.
 
 ## Feedback Loop
-- **BR1a-EX1** (lane exception **BR-LA1A-EX1**) covers `kernel/src/format/mod.rs`, `kernel/src/format/escape.rs`, and `kernel/src/format/printf.rs` so format escape decoding, `%s` argument scans, and `%s` padding can checkpoint and resume in place. This is the shared L8b formatter, so the L8b tests must stay green. Roll back by reverting the printf checkpoint commits in reverse order, including the command integration, tests, and this exception.
+- **BR1a-EX1** (lane exception **BR-LA1A-EX1**) covers `kernel/src/format/mod.rs`, `kernel/src/format/escape.rs`, `kernel/src/format/printf.rs`, `kernel/src/format/strftime.rs`, and `kernel/src/num/mod.rs` so format parsing, argument scans, time rendering, and field padding can checkpoint and resume. This is the shared L8b formatter, so the L8b tests must stay green. Roll back by reverting the printf checkpoint commits in reverse order, including the command integration, tests, and this exception.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 1 — Register pwd**
