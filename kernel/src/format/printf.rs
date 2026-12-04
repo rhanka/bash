@@ -8,8 +8,8 @@ use super::FormatLimitKind;
 use crate::mem::{Budget, KString, KVec};
 use crate::num::{
     exact_decimal_exp, f64_floor, f64_to_js_string, f64_trunc, fmt_f64_abs_radix, fmt_f64_exp,
-    fmt_f64_fixed, fmt_f64_prec, next_utf8_recovery, parse_f64_prefix, parse_f64_strict,
-    FloatFmtError, PrintfIntScan, MAX_SAFE_INT_F64,
+    fmt_f64_fixed, fmt_f64_prec, next_utf8_recovery, parse_f64_strict,
+    FloatFmtError, PrintfFloatScan, PrintfIntScan, MAX_SAFE_INT_F64,
 };
 
 pub struct PrintfOpts<'a> {
@@ -261,13 +261,15 @@ struct Directive {
     operand: LeadingInt,
     tz_offset: usize,
     integer: PrintfIntScan,
+    float: PrintfFloatScan,
 }
 
 impl Directive {
     fn new(end: usize) -> Self {
         Self { end, flags: 0, part: DirectivePart::Flags, width: 0, precision: None,
             star_width: false, star_precision: false, time_allowed: true, time: None,
-            operand: LeadingInt::default(), tz_offset: 8, integer: PrintfIntScan::default() }
+            operand: LeadingInt::default(), tz_offset: 8, integer: PrintfIntScan::default(),
+            float: PrintfFloatScan::default() }
     }
 
     fn scan(&mut self, fmt: &[u8], rem: usize) -> Result<bool, FormatLimitKind> {
@@ -638,6 +640,12 @@ pub(crate) fn resume_printf(
             } else {
                 None
             };
+            let parsed_float = if scan.time.is_none() && matches!(fmt.get(scan.end), Some(b'f' | b'F' | b'e' | b'E' | b'g' | b'G')) {
+                let Some(value) = scan.float.step(arg(arg_pos)) else { continue };
+                value.unwrap_or(0.0)
+            } else {
+                0.0
+            };
             let Directive { end: j, flags, width, precision, time: inner_time, .. } = directive.take().unwrap();
             let flag_plus = flags & PLUS != 0;
             let flag_minus = flags & MINUS != 0;
@@ -684,9 +692,6 @@ pub(crate) fn resume_printf(
 
             let zero_eff = flag_zero && !flag_minus && precision.is_none();
 
-            if parsed.is_none() && !matches!(spec, b'c' | b's' | b'q' | b'b') {
-                charge_bytes(work, arg.len(), rem)?;
-            }
             if parsed.is_some_and(|number| number.invalid) {
                 had_error = true;
                 let min_size = stderr.len().saturating_add(arg.len()).saturating_add("printf: : invalid number\n".len());
@@ -786,7 +791,7 @@ pub(crate) fn resume_printf(
                     }
                 }
                 b'f' | b'F' | b'e' | b'E' | b'g' | b'G' => {
-                    let raw_val = parse_f64_prefix(arg).unwrap_or(0.0);
+                    let raw_val = parsed_float;
                     let val = if raw_val.is_nan() || raw_val == 0.0 {
                         0.0
                     } else {
