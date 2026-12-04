@@ -1,7 +1,10 @@
 //! Shell option state (`ShellOpts`, `ShoptOpts`), variable attributes (`VarAttrs`),
 //! sparse indexed / associative array storage (`ArrayStore`), and limit index table.
 #![allow(dead_code)]
-use crate::mem::{KBytes, MemResult};
+use super::syntax::Span;
+use super::Fail;
+use crate::mem::{Budget, KBytes, KMap, KVec, MemResult, TryClone};
+use crate::util::bytes_in;
 
 pub(crate) const I_SUBST_DEPTH: usize = 3;
 pub(crate) const I_LOOP_ITER: usize = 6;
@@ -244,4 +247,120 @@ impl VarAttrs {
     pub const LOWER: u8 = 1 << 3;
     pub const UPPER: u8 = 1 << 4;
     pub const NAMEREF: u8 = 1 << 5;
+}
+
+pub(crate) enum ShellArray {
+    Indexed(KVec<(u64, KBytes)>),
+    Assoc(KVec<(KBytes, KBytes)>),
+}
+
+impl ShellArray {
+    pub fn try_clone_in(&self, budget: &Budget) -> MemResult<Self> {
+        match self {
+            Self::Indexed(v) => {
+                let mut out = KVec::with_capacity_in(v.len(), budget)?;
+                for (i, val) in v.iter() {
+                    out.try_push((*i, bytes_in(val, budget)?))?;
+                }
+                Ok(Self::Indexed(out))
+            }
+            Self::Assoc(v) => {
+                let mut out = KVec::with_capacity_in(v.len(), budget)?;
+                for (k, val) in v.iter() {
+                    out.try_push((bytes_in(k, budget)?, bytes_in(val, budget)?))?;
+                }
+                Ok(Self::Assoc(out))
+            }
+        }
+    }
+
+    pub fn max_index(&self) -> Option<u64> {
+        match self {
+            Self::Indexed(v) => v.last().map(|(i, _)| *i),
+            Self::Assoc(_) => None,
+        }
+    }
+
+    pub fn get_indexed(&self, idx: u64) -> Option<&[u8]> {
+        match self {
+            Self::Indexed(v) => v
+                .binary_search_by_key(&idx, |(i, _)| *i)
+                .ok()
+                .map(|p| v[p].1.as_slice()),
+            Self::Assoc(_) => None,
+        }
+    }
+
+    pub fn get_assoc(&self, key: &[u8]) -> Option<&[u8]> {
+        match self {
+            Self::Assoc(v) => v
+                .binary_search_by(|(k, _)| k.as_slice().cmp(key))
+                .ok()
+                .map(|p| v[p].1.as_slice()),
+            Self::Indexed(_) => None,
+        }
+    }
+
+    pub fn set_indexed(
+        &mut self,
+        idx: u64,
+        val: &[u8],
+        append: bool,
+        max_elems: u64,
+        budget: &Budget,
+    ) -> Result<(), Fail> {
+        let Self::Indexed(v) = self else {
+            return Ok(());
+        };
+        match v.binary_search_by_key(&idx, |(i, _)| *i) {
+            Ok(pos) => {
+                if append {
+                    v.as_mut_slice()[pos].1.try_extend_from_slice(val)?;
+                } else {
+                    v.as_mut_slice()[pos].1 = bytes_in(val, budget)?;
+                }
+            }
+            Err(pos) => {
+                if v.len() as u64 >= max_elems {
+                    return Err(Fail::Elements);
+                }
+                let copy = bytes_in(val, budget)?;
+                v.try_reserve(1)?;
+                v.try_insert(pos, (idx, copy))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_assoc(
+        &mut self,
+        key: &[u8],
+        val: &[u8],
+        append: bool,
+        max_elems: u64,
+        budget: &Budget,
+    ) -> Result<(), Fail> {
+        let Self::Assoc(v) = self else {
+            return Ok(());
+        };
+        match v.binary_search_by(|(k, _)| k.as_slice().cmp(key)) {
+            Ok(pos) => {
+                if append {
+                    v.as_mut_slice()[pos].1.try_extend_from_slice(val)?;
+                } else {
+                    v.as_mut_slice()[pos].1 = bytes_in(val, budget)?;
+                }
+            }
+            Err(pos) => {
+                if v.len() as u64 >= max_elems {
+                    return Err(Fail::Elements);
+                }
+                let kcopy = bytes_in(key, budget)?;
+                let vcopy = bytes_in(val, budget)?;
+                v.try_reserve(1)?;
+                v.try_insert(pos, (kcopy, vcopy))?;
+            }
+        }
+        Ok(())
+    }
 }
