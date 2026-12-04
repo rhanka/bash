@@ -367,6 +367,11 @@ pub struct Vfs {
     lazy_hit: RefCell<Option<KBytes>>,
     /// Changed paths since the last drain: `true` when removed.
     dirty: RefCell<KMap<KBytes, bool>>,
+    /// Link hops taken since `limit_link_hops`, each one work unit, and their cap.
+    link_hops: Cell<u64>,
+    link_budget: Cell<u64>,
+    /// Set when a resolution was refused because the cap was reached.
+    link_exhausted: Cell<bool>,
 }
 
 pub struct ChangedEntry {
@@ -395,7 +400,8 @@ impl Vfs {
         let dev = NEXT_DEV.fetch_add(1, Relaxed);
         let dirty = RefCell::new(KMap::new_in(&scratch));
         Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, vmounts, content_cap: Cell::new(u64::MAX),
-            next_lazy: Cell::new(1), lazy_hit: RefCell::new(None), dirty })
+            next_lazy: Cell::new(1), lazy_hit: RefCell::new(None), dirty,
+            link_hops: Cell::new(0), link_budget: Cell::new(u64::MAX), link_exhausted: Cell::new(false) })
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -620,11 +626,41 @@ impl Vfs {
         self.norm(&full)
     }
 
+    /// Starts a work window: later link hops count from zero, and a hop past `budget` is refused.
+    pub(crate) fn limit_link_hops(&self, budget: u64) {
+        self.link_hops.set(0);
+        self.link_budget.set(budget);
+        self.link_exhausted.set(false);
+    }
+
+    /// Hops taken in the window, and whether one was refused; the window becomes unbounded.
+    pub(crate) fn take_link_hops(&self) -> (u64, bool) {
+        let taken = (self.link_hops.get(), self.link_exhausted.get());
+        self.limit_link_hops(u64::MAX);
+        taken
+    }
+
+    pub(crate) fn link_exhausted(&self) -> bool {
+        self.link_exhausted.get()
+    }
+
+    /// Charges one link lookup, or refuses it with `TooLarge` once the window is spent.
+    fn hop(&self) -> Result<(), Code> {
+        let n = self.link_hops.get() + 1;
+        if n > self.link_budget.get() {
+            self.link_exhausted.set(true);
+            return Err(Code::TooLarge);
+        }
+        self.link_hops.set(n);
+        Ok(())
+    }
+
     /// Follows links component by component (spec 5.1.4), the leaf only when `leaf` is set. A link
     /// target is looked up as a whole key; the remaining caller components are then appended to it.
     fn walk_links(&self, inner: &Inner, path: &[u8], leaf: bool) -> Result<KBytes, Code> {
         let mut cur = KBytes::new_in(&self.scratch);
-        let mut seen: KVec<KBytes> = KVec::new_in(&self.scratch);
+        // One ordered set per lookup: a repeat ends it, so its hops never exceed its distinct links.
+        let mut seen: KMap<KBytes, ()> = KMap::new_in(&self.scratch);
         let mut comps = path.split(|&c| c == b'/').filter(|c| !c.is_empty()).peekable();
         while let Some(comp) = comps.next() {
             cur.try_push(b'/').map_err(map_mem)?;
@@ -635,11 +671,12 @@ impl Vfs {
             let mut hops = 0;
             while let Some(Node { content: Content::Link(t), .. }) = inner.map.get(cur.as_slice()) {
                 hops += 1;
-                if hops >= MAX_SYMLINK_DEPTH || seen.iter().any(|s| s.as_slice() == cur.as_slice()) {
+                self.hop()?;
+                if hops >= MAX_SYMLINK_DEPTH || seen.contains_key(cur.as_slice()) {
                     return Err(Code::LinkLoop);
                 }
                 let next = self.link_key(&cur, t)?;
-                seen.try_push(core::mem::replace(&mut cur, next)).map_err(map_mem)?;
+                seen.try_insert(core::mem::replace(&mut cur, next), ()).map_err(map_mem)?;
             }
         }
         if cur.is_empty() {
@@ -648,16 +685,18 @@ impl Vfs {
         Ok(cur)
     }
 
-    /// A directory listing looks up the literal key, then follows a leaf chain until a repeat.
+    /// A directory listing looks up the literal key, then follows a leaf chain until a repeat. The
+    /// chain has no depth cap (spec 5.1.5: a 42-link acyclic chain lists); each hop is charged.
     fn dir_key(&self, inner: &Inner, path: &[u8]) -> Result<KBytes, Code> {
         let mut cur = bytes_in(path, &self.scratch).map_err(map_mem)?;
-        let mut seen: KVec<KBytes> = KVec::new_in(&self.scratch);
+        let mut seen: KMap<KBytes, ()> = KMap::new_in(&self.scratch);
         while let Some(Node { content: Content::Link(t), .. }) = inner.map.get(cur.as_slice()) {
-            if seen.iter().any(|s| s.as_slice() == cur.as_slice()) {
+            self.hop()?;
+            if seen.contains_key(cur.as_slice()) {
                 return Err(Code::LinkLoop);
             }
             let next = self.link_key(&cur, t)?;
-            seen.try_push(core::mem::replace(&mut cur, next)).map_err(map_mem)?;
+            seen.try_insert(core::mem::replace(&mut cur, next), ()).map_err(map_mem)?;
         }
         Ok(cur)
     }
@@ -839,7 +878,16 @@ impl Vfs {
 
     pub fn op(&self, op: Op<'_>) -> Result<Ok_, Code> {
         if !self.vmounts.borrow().is_empty() {
-            if let Some(r) = self.routed(&op)? {
+            // Mounted volumes resolve within what is left of this window and charge it.
+            let left = self.link_budget.get() - self.link_hops.get();
+            self.vmounts.borrow().iter().for_each(|(_, v)| v.limit_link_hops(left));
+            let r = self.routed(&op);
+            for (_, v) in self.vmounts.borrow().iter() {
+                let (n, refused) = v.take_link_hops();
+                self.link_hops.set(self.link_hops.get().saturating_add(n).min(self.link_budget.get()));
+                self.link_exhausted.set(self.link_exhausted.get() | refused);
+            }
+            if let Some(r) = r? {
                 return r;
             }
         }
@@ -953,6 +1001,8 @@ impl Vfs {
     ) -> (Result<Ok_, Code>, u64, bool) {
         let mut visited = 0;
         let mut entries_exceeded = false;
+        // Link hops of the listing lookup share the traversal work.
+        self.limit_link_hops(work);
         let result = self.read_dir(path, |is_entry| {
             if is_entry {
                 let Some(left) = entries.checked_sub(1) else {
@@ -962,9 +1012,9 @@ impl Vfs {
                 entries = left;
             }
             visited += 1;
-            if visited > work { Err(Code::TooLarge) } else { Ok(()) }
+            if visited + self.link_hops.get() > work { Err(Code::TooLarge) } else { Ok(()) }
         });
-        (result, visited, entries_exceeded)
+        (result, visited + self.take_link_hops().0, entries_exceeded)
     }
 
     /// Check each visited key before copying an immediate entry into the listing.
