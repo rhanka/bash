@@ -1,10 +1,7 @@
 import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
-import { admitAgentScript, agentReadExecutor, agentResult, authorizeAgentRead, preflight,
-  sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
-import { analysisRefusal, analyzeSites } from "./analysis.js";
-import { decodeUtf8, unsafeBytesFromLatin1, utf8, utf8Length } from "./bytes.js";
-import { anySignal, cancelReason, cancelledResult, envToObject, execLoop, FsLimit, markKernelVolume, now,
+import { decodeUtf8, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
+import { anySignal, cancelReason, cancelledResult, envToObject, execLoop, markKernelVolume, now,
   nullObject, raceExec, runAsync, runSync } from "./driver.js";
 import { AsyncCapabilityError, NotSupportedError } from "./errors.js";
 import { addFiles, createInMemoryFs, fsError, fsState } from "./fs.js";
@@ -21,26 +18,6 @@ const OPTION_NAMES = new Set([
 
 function fail(message) {
   return new TypeError(message);
-}
-
-// Only the trusted host supplies the option records. Copy own fields once after validating their names.
-function agentOptions(options, allowed) {
-  if (!isObject(options)) throw fail("invalid agent option");
-  const values = Object.create(null);
-  for (const name of Reflect.ownKeys(options)) {
-    if (!allowed.includes(name)) throw fail("invalid agent option");
-    values[name] = options[name];
-  }
-  return values;
-}
-
-function isAbortSignal(value) {
-  try {
-    Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted").get.call(value);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // Private facade state of every shell, read by the agent entry (owner decision 04/12).
@@ -117,10 +94,6 @@ export function defineCommand(name, execute, options) {
   const c = { name, execute, trusted: options?.trusted };
   checkCommand(c);
   return c;
-}
-
-export function createAgentRead(read) {
-  return defineCommand("mcp_read", agentReadExecutor(read), { trusted: false });
 }
 
 export const getCommandNames = () => [...COMMAND_NAMES];
@@ -572,22 +545,6 @@ export function createFacade(loader, { browser = false } = {}) {
       };
     }
 
-    async analyze(script) {
-      if (typeof script !== "string") throw fail("the command line must be a string");
-      const B = STATE.get(this);
-      const limits = B.limits;
-      const sourceLimit = Math.min(16_384, limits.maxSourceBytes, limits.maxInputBytes);
-      // Charge each bounded UTF-16 scan and UTF-8 copy before running it.
-      const afterScan = Math.min(100_000, limits.maxWorkUnits) - Math.ceil(script.length / 32);
-      if (script.length > sourceLimit || afterScan <= 0) return analysisRefusal("limit");
-      const bytes = utf8Length(script);
-      const workLimit = afterScan - Math.ceil(bytes / 32);
-      if (bytes > sourceLimit || workLimit <= 0) return analysisRefusal("limit");
-      const inst = await B.holder.ensure();
-      inst.check();
-      return analyzeSites(inst, limits, script, workLimit);
-    }
-
     #runLogged(B, command, o, sync, earlyReason) {
       const lg = Boolean(B.logger) && !o.bypass && command.trim() !== "";
       if (lg) B.logger.info("exec", { command });
@@ -651,101 +608,8 @@ export function createFacade(loader, { browser = false } = {}) {
     static precompile(source) {
       return loader.precompile(source);
     }
-
-    static forAgent(options) {
-      return createAgentShell(agentOptions(options, ["files", "read", "executionLimitProfile", "executionLimits"]), true).bash;
-    }
   }
 
-  function createAgentWorkspace(files, profile = DEFAULT_PROFILE, overrides) {
-    const limits = resolveLimits(profile, overrides, PROFILES[profile]?.ceiling);
-    const { headroom } = PROFILES[profile];
-    const snapshot = snapshotAgentFiles(files, limits, headroom);
-    const ram = new InMemoryFs(undefined, {
-      profile, maxFileSystemBytes: limits.maxFileSystemBytes, maxStringLength: limits.maxStringLength,
-    });
-    const state = fsState(ram);
-    const ready = (async () => {
-      const inst = await state.holder.ensure();
-      const commandNames = ["cat", "grep", "ls", "printf", "pwd", "mcp_read"];
-      seedVolumeLayout(state.vfs, inst, { cwd: "/input", commandNames });
-      ram.mkdirSync("/scratch");
-      let operations = 0;
-      for (const [path, bytes] of snapshot) {
-        ram.mkdirSync(dirname(path), { recursive: true });
-        const encoded = utf8(path);
-        let offset = 0;
-        do {
-          if (++operations % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-          const data = bytes.subarray(offset, offset + 65_536);
-          const r = inst.call(() => state.vfs.op({ tag: "write-file", val: {
-            path: encoded, data, offset: BigInt(offset), truncate: offset === 0, mode: 0o644, mtimeMs: 0n,
-          } }));
-          if (r.tag === "err") throw fsError(r.val.code, "write", path);
-          offset += data.length;
-        } while (offset < bytes.length);
-        snapshot.delete(path);
-      }
-    })().catch((error) => {
-      state.holder.instance?.poison();
-      throw error;
-    }).finally(() => snapshot.clear());
-    ready.catch(() => {});
-    const readDir = (path) => {
-      const inst = state.holder.instance;
-      const { result, visited } = inst.call(() => state.vfs.op({ tag: "read-dir", val: utf8(path) },
-        BigInt(limits.maxTraversalWork), BigInt(limits.maxTraversalEntries)));
-      if (visited < 0n || (result.tag === "err" && result.val.code === "too-large")) {
-        throw new FsLimit(visited < 0n ? "maxTraversalEntries" : "maxTraversalWork");
-      }
-      if (result.tag === "err") throw fsError(result.val.code, "readdir", path);
-      return result.val.val.map(({ name, kind }) => ({
-        name: decodeUtf8(name), isFile: kind === "file", isDirectory: kind === "directory", isSymbolicLink: kind === "symlink",
-      }));
-    };
-    return { fs: sealAgentWorkspace(ram, ready, limits, headroom, readDir, fsError), ready };
-  }
-
-  function createAgentShell({ files, read, executionLimitProfile, executionLimits }, pilot = false) {
-    const command = createAgentRead(read);
-    const { fs, ready } = createAgentWorkspace(files, executionLimitProfile, executionLimits);
-    const bash = new Bash({ fs, cwd: "/input", commands: ["cat", "grep", "ls", "printf", "pwd"],
-      customCommands: [command], executionLimitProfile, executionLimits });
-    const B = STATE.get(bash);
-    if (pilot) {
-      B.admitAgent = (script, bytes, work, charge) => {
-        if (bytes > Math.min(16_384, B.limits.maxInputBytes)) return "shape";
-        const copy = Math.ceil(bytes / 32);
-        if (!charge(copy)) return;
-        const remaining = work - copy;
-        const analysisWork = Math.min(100_000, remaining);
-        const meter = { work: 0 };
-        const report = analyzeSites(B.holder.instance, B.limits, script, analysisWork, meter);
-        if (report === undefined) return analysisWork < remaining ? "shape" : undefined;
-        if (charge(meter.work)) return admitAgentScript(report, charge);
-      };
-      B.authorizeAgentRead = authorizeAgentRead;
-    }
-    const exec = async (script, options = {}, started = now()) => {
-      if (pilot) options = agentOptions(options, ["stdin", "stdinKind", "rawScript", "signal", "timeoutMs"]);
-      const { stdin = "", signal, timeoutMs, stdinKind, rawScript } = options;
-      if (pilot && (typeof stdin !== "string" || (signal !== undefined && !isAbortSignal(signal)) ||
-          (stdinKind !== undefined && stdinKind !== "text") || (rawScript !== undefined && rawScript !== true))) {
-        throw fail("invalid agent option");
-      }
-      const deadline = deadlineFor(B, timeoutMs, started);
-      if (typeof script !== "string") throw fail("the command line must be a string");
-      if (typeof stdin !== "string") throw fail("stdin must be a string");
-      const meter = {};
-      const o = { env: [], args: [], rawScript: true, stdin, signal, deadline, meter, preflight };
-      const reason = await setupReason(B, o, ready);
-      const result = reason ? cancelledResult(B, reason, o) : await runAsync(execLoop(B, script, o));
-      return agentResult(result, now() - started, meter);
-    };
-    if (pilot) B.agentExec = exec;
-    return { bash, exec };
-  }
-
-  return { Bash, InMemoryFs, createAgentWorkspace, createAgentShell };
+  return { Bash, InMemoryFs };
 }
 

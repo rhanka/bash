@@ -1,5 +1,5 @@
-// Bounded private wire format and core transfer of the command-site analysis. The default binding
-// exposes only its guarded `_util.guest`; the transfer itself runs here.
+// Bounded private wire format and core transfer of the command-site analysis. It ships only in the
+// agent entry (owner decision 04/12); the default binding exposes only its guarded `_util.guest`.
 import { trap } from "./abi/codec.js";
 import { utf8 } from "./bytes.js";
 
