@@ -143,6 +143,8 @@ test("cat resumes a partial VFS read across one-unit fuel slices", async () => {
 function mountedRam(files, delay = async () => {}) {
   const ram = new InMemoryFs(files);
   return {
+    stat: ram.stat.bind(ram),
+    readdirWithFileTypes: ram.readdirWithFileTypes.bind(ram),
     async readFileBuffer(path) {
       await delay(path);
       return ram.readFileBuffer(path);
@@ -164,3 +166,19 @@ test("cat reads delayed chunks from a RAM root supplied through fs", async () =>
   assert.deepEqual(reads, ["/input/source note", "/input/empty", "/input/large",
     "/input/large", "/input/absent", "/input/B"]);
 });
+
+for (const mounted of [false, true]) {
+  test(`ls lists, prints file operands and reports missing paths on a ${mounted ? "mounted" : "local"} root`, async () => {
+    const { cwd, files, steps } = oracle("cases", "pwd-ls", "case");
+    const bash = new Bash({ cwd, ...(mounted ? { fs: mountedRam(files) } : { files }) });
+    const { steps: expected } = oracle("snapshots", "pwd-ls", "snap");
+    for (const [i, { script }] of steps.entries()) {
+      const { stdout, stderr, exitCode } = expected[i];
+      await expectExec(bash, script, [stdout, stderr, exitCode]);
+    }
+    const extra = { "/input/sort/\uE000": "", "/input/sort/𐀀": "", "/input/empty/.hidden": "" };
+    const nested = new Bash({ cwd, ...(mounted ? { fs: mountedRam(extra) } : { files: extra }) });
+    await expectExec(nested, "ls ./sort", ["𐀀\n\uE000\n", "", 0]);
+    await expectExec(nested, "ls empty", ["", "", 0]);
+  });
+}
