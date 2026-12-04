@@ -189,3 +189,32 @@ test("literal dispatch outside the closed set is opaque", async () => {
     ...refusal("opaque"), sites: [site(0, 3, "pwd", [], false, true), site(13, 17, "echo", ["x"])],
   });
 });
+
+test("analysis walks substitution operands in defaults, here-strings, patterns and loop lists", async () => {
+  const bash = new Bash();
+  for (const [script, sites] of [
+    ['printf "%s" "${x:-$(pwd)}"', [site(0, 6, "printf", ["%s", null], true), site(20, 23, "pwd", [])]],
+    ['cat <<< "$(pwd)"', [site(0, 3, "cat", []), site(11, 14, "pwd", [])]],
+    ['case x in "$(pwd)") pwd;; esac', [site(13, 16, "pwd", []), site(20, 23, "pwd", [])]],
+    ['for x in "$(pwd)"; do pwd; done', [site(12, 15, "pwd", []), site(22, 25, "pwd", [])]],
+  ]) {
+    assert.deepEqual(await bash.analyze(script), { complete: true, reason: null, pilotSyntax: false, sites });
+  }
+});
+
+test("select and coproc are opaque and retain visible body and operand sites", async () => {
+  const bash = new Bash();
+  const select = 'select x in "$(pwd)"; do pwd; done';
+  assert.deepEqual(await bash.analyze(select), {
+    ...refusal("opaque"),
+    sites: [site(0, select.length, null, [], true, true), site(15, 18, "pwd", []), site(25, 28, "pwd", [])],
+  });
+  for (const script of ['coproc cat <<< "$(pwd)"', 'coproc JOB { cat <<< "$(pwd)"; }', 'coproc (cat <<< "$(pwd)")']) {
+    const cat = script.indexOf("cat");
+    const pwd = script.indexOf("pwd");
+    assert.deepEqual(await bash.analyze(script), {
+      ...refusal("opaque"),
+      sites: [site(0, script.length, null, [], true, true), site(cat, cat + 3, "cat", []), site(pwd, pwd + 3, "pwd", [])],
+    });
+  }
+});

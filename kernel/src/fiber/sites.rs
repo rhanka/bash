@@ -235,7 +235,10 @@ impl Walker<'_, '_> {
                 self.push(Edge::List(cond))?;
                 self.push(Edge::List(body))?;
             }
-            Command::For { words, body, redirs, .. } => {
+            Command::For { words, body, redirs, select_source, .. } => {
+                if let Some(span) = select_source {
+                    self.opaque_site(span)?;
+                }
                 self.words(words.unwrap_or_default(), source)?;
                 self.redirs(redirs, source)?;
                 self.push(Edge::List(body))?;
@@ -272,6 +275,11 @@ impl Walker<'_, '_> {
             Command::Conditional { expr, redirs, .. } => {
                 self.push(Edge::Cond(expr, source))?;
                 self.redirs(redirs, source)?;
+            }
+            Command::AnalysisCoprocess { body, source: coproc } => {
+                let span = coproc.unwrap_or(source);
+                self.opaque_site(span)?;
+                self.push(Edge::Command(body, span))?;
             }
             Command::Simple(_) => unreachable!(),
         }

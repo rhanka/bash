@@ -39,6 +39,7 @@ Analyze command sites from the runtime parser and expose the bounded report thro
 
 ## Feedback Loop
 - BR13-EX1 allows `kernel/src/fiber/syntax/cond.rs` to pass conditional operands through the origin-aware word parser and retain source ranges for reconstructed operand buffers. The change keeps the same word flags. Roll back the conditional parser hunk to restore its prior operand path.
+- BR13-EX2 allows `kernel/src/fiber/vm.rs` to exclude analysis-only coprocess nodes from runtime scheduling. Roll back the coprocess AST, parser, walker and VM changes together to restore the prior command variants.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
