@@ -271,6 +271,13 @@ pub struct Vfs {
     next_lazy: Cell<u64>,
     /// Token of the last lazy stub an operation reached (read by `op_detailed`).
     lazy_hit: RefCell<Option<KBytes>>,
+    /// Changed paths since the last drain: `true` when removed.
+    dirty: RefCell<KMap<KBytes, bool>>,
+}
+
+pub struct ChangedEntry {
+    pub path: KBytes,
+    pub removed: bool,
 }
 
 /// Volume ids, unique per kernel instance and assigned from 1 without host clock or entropy.
@@ -291,12 +298,49 @@ impl Vfs {
         map.try_insert(root, Node { content: Content::Dir, mode: 0o755, mtime_ms: 0, ino: 1 })?;
         let mounts = RefCell::new(KVec::new_in(&budget));
         let dev = NEXT_DEV.fetch_add(1, Relaxed);
+        let dirty = RefCell::new(KMap::new_in(&scratch));
         Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, content_cap: Cell::new(u64::MAX),
-            next_lazy: Cell::new(1), lazy_hit: RefCell::new(None) })
+            next_lazy: Cell::new(1), lazy_hit: RefCell::new(None), dirty })
     }
 
     pub fn used_bytes(&self) -> u64 {
         self.budget.used()
+    }
+
+    /// Records a change, coalesced per path.
+    fn mark(&self, path: &[u8], removed: bool) -> Result<(), Code> {
+        let mut dirty = self.dirty.borrow_mut();
+        if let Some(r) = dirty.get_mut(path) {
+            *r = removed;
+            return Ok(());
+        }
+        let key = bytes_in(path, &self.scratch).map_err(map_mem)?;
+        dirty.try_insert(key, removed).map(drop).map_err(map_mem)
+    }
+
+    /// A copy of the changed paths; the set stays pending until `clear_dirty`.
+    pub fn peek_dirty(&self) -> MemResult<KVec<ChangedEntry>> {
+        let dirty = self.dirty.borrow();
+        let mut out = KVec::new_in(&self.scratch);
+        for (path, removed) in dirty.iter() {
+            out.try_push(ChangedEntry { path: bytes_in(path, &self.scratch)?, removed: *removed })?;
+        }
+        Ok(out)
+    }
+
+    pub fn take_dirty(&self) -> MemResult<KVec<ChangedEntry>> {
+        let out = self.peek_dirty()?;
+        self.clear_dirty();
+        Ok(out)
+    }
+
+    pub fn clear_dirty(&self) {
+        self.dirty.borrow_mut().clear();
+    }
+
+    /// Only the root, with nothing pending: a fresh volume whose layout dirt can be cleared.
+    pub fn is_pristine(&self) -> bool {
+        self.inner.borrow().map.len() == 1 && self.dirty.borrow().is_empty()
     }
 
     /// Exact sum of unique materialized file bytes.
@@ -535,6 +579,7 @@ impl Vfs {
         release(&mut inner.content, old);
         inner.next_ino += 1;
         self.next_lazy.set(self.next_lazy.get() + 1);
+        self.mark(&key, false)?;
         let n = inner.map.get(key.as_slice()).ok_or(Code::Io)?;
         match self.materialized(n, &key) {
             Err(Code::Unsupported) => self.lazy_hit.borrow_mut().take().map(Ok_::Path).ok_or(Code::Io),
@@ -577,6 +622,7 @@ impl Vfs {
         }
         inner.content += len;
         body.clear();
+        self.mark(path, false)?;
         Ok(())
     }
 
@@ -832,6 +878,7 @@ impl Vfs {
             n.ino = ino;
             inner.next_ino += 1;
         }
+        self.mark(&key, false)?;
         Ok(Ok_::None)
     }
 
@@ -863,11 +910,7 @@ impl Vfs {
         }
         let stored = bytes_in(target, &self.budget).map_err(map_mem)?;
         self.make_parents(&mut inner, &p)?;
-        let key = bytes_in(&p, &self.budget).map_err(map_mem)?;
-        let ino = inner.next_ino;
-        inner.map.try_insert(key, Node { content: Content::Link(stored), mode: 0o777, mtime_ms: 0, ino }).map_err(map_mem)?;
-        inner.next_ino += 1;
-        Ok(Ok_::None)
+        self.insert(&mut inner, &p, Content::Link(stored), 0o777, 0)
     }
 
     /// Literal path. An existing parent entry of any kind suffices; `recursive` supplies missing ones.
@@ -909,6 +952,7 @@ impl Vfs {
         let ino = inner.next_ino;
         inner.map.try_insert(key, Node { content, mode, mtime_ms, ino }).map_err(map_mem)?;
         inner.next_ino += 1;
+        self.mark(path, false)?;
         Ok(Ok_::None)
     }
 
@@ -946,6 +990,7 @@ impl Vfs {
             for k in keys.iter().rev() {
                 if inner.map.get(k.as_slice()).is_some_and(|n| n.kind() == Kind::Dir) {
                     inner.map.remove(k.as_slice());
+                    self.mark(k, true)?;
                 }
             }
         }
@@ -965,6 +1010,7 @@ impl Vfs {
             };
         }
         let node = if mv {
+            self.mark(from, true)?;
             inner.map.remove(from).ok_or(Code::Io)?
         } else {
             let content = match &src.content {
@@ -990,6 +1036,7 @@ impl Vfs {
             inner.next_ino += 1;
             node
         };
+        self.mark(&to, false)?;
         let old = inner.map.try_insert(to, node).map_err(map_mem)?;
         release(&mut inner.content, old);
         Ok(())
@@ -1011,6 +1058,7 @@ impl Vfs {
         self.make_parents(&mut inner, &dst)?;
         let key = bytes_in(&dst, &self.budget).map_err(map_mem)?;
         inner.map.try_insert(key, Node { content: Content::File(body), mode, mtime_ms, ino }).map_err(map_mem)?;
+        self.mark(&dst, false)?;
         Ok(Ok_::None)
     }
 
@@ -1022,6 +1070,7 @@ impl Vfs {
         let n = inner.map.get_mut(key.as_slice()).ok_or(Code::NotFound)?;
         n.mode = mode.unwrap_or(n.mode);
         n.mtime_ms = mtime_ms.unwrap_or(n.mtime_ms);
+        self.mark(&key, false)?;
         Ok(Ok_::None)
     }
 
@@ -1030,7 +1079,7 @@ impl Vfs {
         let ino = inner.next_ino;
         inner.map.try_insert(key, Node { content: Content::Dir, mode, mtime_ms: 0, ino }).map_err(map_mem)?;
         inner.next_ino += 1;
-        Ok(())
+        self.mark(path, false)
     }
 
     fn remove(&self, path: &[u8], recursive: bool, force: bool) -> Result<Ok_, Code> {
@@ -1053,10 +1102,12 @@ impl Vfs {
             for k in doomed.iter() {
                 let gone = inner.map.remove(k.as_slice());
                 release(&mut inner.content, gone);
+                self.mark(k, true)?;
             }
         }
         let gone = inner.map.remove(p.as_slice());
         release(&mut inner.content, gone);
+        self.mark(&p, true)?;
         Ok(Ok_::None)
     }
 }
