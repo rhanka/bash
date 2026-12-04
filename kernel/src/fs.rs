@@ -341,10 +341,10 @@ impl Vfs {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn read_dir_with_work(&self, path: &[u8], mut work: u64) -> Result<Ok_, Code> {
+    pub(crate) fn read_dir_with_work(&self, path: &[u8], work: u64, visited: &mut u64) -> Result<Ok_, Code> {
         self.read_dir(path, |_| {
-            work = work.checked_sub(1).ok_or(Code::TooLarge)?;
-            Ok(())
+            *visited += 1;
+            if *visited > work { Err(Code::TooLarge) } else { Ok(()) }
         })
     }
 

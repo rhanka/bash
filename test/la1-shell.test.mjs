@@ -272,6 +272,22 @@ test("local ls resumes a 1024-file listing under one-unit fuel", async () => {
   assert.ok(probe.yields > 1, `expected repeated fuel yields, got ${probe.yields}`);
 });
 
+test("kernel-mounted ls charges visited keys to the remaining execution work", async () => {
+  const jco = await import("../packages/bash-jco/dist/js/index.js");
+  for (const { Bash: Shell, InMemoryFs: Volume } of [{ Bash, InMemoryFs }, jco]) {
+    const files = { "/input/only": "" };
+    for (let i = 0; i < 144; i++) files[`/else/f${i}`] = "";
+    const executionLimits = { maxWorkUnits: 256 };
+    const options = { cwd: "/input", executionLimits };
+    const shell = new Shell({ ...options, fs: new Volume(files) });
+    const failure = "bash: execution: aggregate work limit exceeded (256)\n";
+    await expectExec(shell, "ls", ["only\n", "", 0]);
+    await expectExec(shell, "ls; ls", ["only\n", failure, 126]);
+    for (let i = 144; i < 1024; i++) files[`/else/f${i}`] = "";
+    await expectExec(new Shell({ ...options, fs: new Volume(files) }), "ls", ["", failure, 126]);
+  }
+});
+
 test("grep -n matches the numbered-pipe, grep-file and stdin oracles", async () => {
   for (const name of ["numbered-pipe", "grep-file", "stdin"]) {
     const { cwd, files, steps } = oracle("cases", name, "case");

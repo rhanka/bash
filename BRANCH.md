@@ -38,6 +38,8 @@
   - `tools/abi-check.mjs`
   - `tools/build.mjs`
   - `kernel/src/mem/map.rs`
+  - `kernel/src/regex/engine.rs`
+  - `kernel/src/regex/mod.rs`
 - **Exception process**:
   - Declare a `BRxx-EXn` in the Feedback Loop with rationale, impact, and rollback.
 
@@ -54,6 +56,14 @@
   - Reason. A paused local listing must resume at a saved key even if another operation edits the volume.
   - Impact. `kernel/src/fs.rs` and `kernel/src/mem/map.rs` support an inclusive seek. The command retains owned keys across fuel pauses.
   - Rollback. Revert both local fuel changes before reverting the scan cursor and its test.
+- **BR34-EX4**
+  - Reason. The mounted volume must apply both directory caps before copying entries and return the visited-key count to the requesting fiber.
+  - Impact. The private core exports and both JS bindings exchange the remaining work and the visited count at the existing epoch boundary.
+  - Rollback. Revert the entry-cap change before reverting the work accounting change and their tests.
+- **BR34-EX5**
+  - Reason. A grep match must preserve active regex threads and anchor context between fuel slices.
+  - Impact. The regex engine retains its PikeVM state between windows. The existing synchronous entry points still use the same PikeVM.
+  - Rollback. Revert the windowed matcher and its spanning-line test together.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 4 — Read from a mounted RAM root**

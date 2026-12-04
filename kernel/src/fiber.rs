@@ -459,6 +459,11 @@ impl Fiber {
         Ok(())
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn work_remaining(&self) -> u64 {
+        self.shell.lim.vals[I_WORK_UNITS].saturating_sub(self.work.get())
+    }
+
     pub(crate) fn out_len_ok(&self, n: u64) -> bool {
         self.out_total
             .checked_add(n)
@@ -898,9 +903,16 @@ impl Fiber {
     }
 
     pub fn resume(&mut self, epoch: u64, outcome: Outcome<'_>) -> Result<Step, CallError> {
+        self.resume_charged(epoch, outcome, 0)
+    }
+
+    pub(crate) fn resume_charged(&mut self, epoch: u64, outcome: Outcome<'_>, work: u64) -> Result<Step, CallError> {
         let pending = self.check_call(epoch)?;
         self.state = State::Ready;
         if let Some(fail) = self.take_failure() {
+            return Ok(self.end_fail(fail));
+        }
+        if let Err(fail) = self.charge_work(work) {
             return Ok(self.end_fail(fail));
         }
         if let Outcome::LimitExceeded(name) = outcome {

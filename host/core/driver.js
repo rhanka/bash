@@ -226,7 +226,7 @@ export function* execLoop(B, script, o) {
       // host-call
       const served = yield* serve(x, step.val);
       if (served.cancel) return finish(x, cancel(x, served.cancel));
-      step = inst.call(() => x.fiber.resume(step.val.epoch, served.outcome));
+      step = inst.call(() => x.fiber.resume(step.val.epoch, served.outcome, served.work));
     }
   } catch (e) {
     if (e instanceof KernelPoisonedError) return fatalResult(B);
@@ -333,24 +333,34 @@ export function serveKernelVolume(x, pc, volFs) {
   if (request > bound) return { outcome: { tag: "limit-exceeded", val: "headroom" } };
   const results = [];
   let response = 0;
+  let spent = 0n;
   for (const op of ops) {
-    const work = op.tag === "read-dir" ? x.B.limits?.maxTraversalWork : undefined;
+    const traversal = op.tag === "read-dir" ? x.B.limits?.maxTraversalWork : undefined;
+    const remaining = pc.workRemaining === undefined ? undefined : pc.workRemaining - spent;
+    const aggregateFirst = remaining !== undefined && traversal !== undefined && remaining < BigInt(traversal);
+    const work = aggregateFirst ? remaining : traversal === undefined ? undefined : BigInt(traversal);
     let r;
     try {
-      r = target.call(() => work === undefined ? st.vfs.op(op) : st.vfs.op(op, BigInt(work)));
+      if (work === undefined) r = target.call(() => st.vfs.op(op));
+      else {
+        const { result, visited } = target.call(() => st.vfs.op(op, work));
+        r = result;
+        if (remaining !== undefined) spent += aggregateFirst || visited <= work ? visited : work;
+      }
     } catch {
       // The volume was lost mid-batch: the remaining ops report `io` without
       // touching the failed owner again.
-      return { outcome: { tag: "fs", val: [...results, ...ops.slice(results.length).map(io)] } };
+      return { outcome: { tag: "fs", val: [...results, ...ops.slice(results.length).map(io)] }, work: spent };
     }
     if (work !== undefined && r.tag === "err" && r.val.code === "too-large") {
-      return { outcome: { tag: "limit-exceeded", val: "maxTraversalWork" } };
+      if (aggregateFirst) return { outcome: { tag: "fs", val: [] }, work: spent };
+      return { outcome: { tag: "limit-exceeded", val: "maxTraversalWork" }, work: spent };
     }
     response += resultSize(r);
-    if (response > bound) return { outcome: { tag: "limit-exceeded", val: "headroom" } };
+    if (response > bound) return { outcome: { tag: "limit-exceeded", val: "headroom" }, work: spent };
     results.push(r);
   }
-  return { outcome: { tag: "fs", val: results } };
+  return { outcome: { tag: "fs", val: results }, work: spent };
 }
 
 /** Fixed per-record sizes for the synchronous mount bounds (the kernel batch gate uses 72 per op). */
