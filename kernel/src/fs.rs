@@ -1,7 +1,7 @@
 //! First slice of the filesystem (spec section 6): an in-memory tree keyed by normalized absolute paths.
 //! Content is charged to the volume budget (`maxFileSystemBytes`). Every operation outside the slice is
 //! `unsupported` and belongs to L7a.
-use crate::mem::{Budget, KChunks, KBytes, KMap, KVec, LimitId, MemError, MemResult};
+use crate::mem::{Budget, KChunks, KBytes, KMap, KRc, KVec, LimitId, MemError, MemResult};
 use crate::util::bytes_in;
 use core::cell::RefCell;
 use core::ops::ControlFlow;
@@ -176,12 +176,50 @@ pub enum Ok_ {
     EntriesPlus(KVec<(KBytes, Stat)>),
 }
 
+/// File bytes, shared by hard links until the first content write.
+type Body = KRc<RefCell<KChunks>>;
+
+enum Content {
+    Dir,
+    File(Body),
+    /// The stored link target, verbatim.
+    Link(KBytes),
+    /// An unmaterialized lazy file: its opaque origin (provider registration).
+    Lazy(KBytes),
+}
+
 struct Node {
-    kind: Kind,
-    data: KChunks,
+    content: Content,
     mode: u32,
     mtime_ms: i64,
     ino: u64,
+}
+
+impl Node {
+    fn kind(&self) -> Kind {
+        match self.content {
+            Content::Dir => Kind::Dir,
+            Content::Link(_) => Kind::Symlink,
+            Content::File(_) | Content::Lazy(_) => Kind::File,
+        }
+    }
+
+    fn size(&self) -> u64 {
+        match &self.content {
+            Content::File(b) => b.borrow().len(),
+            Content::Link(t) => utf16_units(t),
+            Content::Dir | Content::Lazy(_) => 0,
+        }
+    }
+}
+
+/// UTF-16 code units of UTF-8 bytes (a link size, as the reference reports it).
+fn utf16_units(s: &[u8]) -> u64 {
+    s.iter().map(|&c| match c { 0x80..=0xbf => 0, 0xf0..=0xff => 2, _ => 1 }).sum()
+}
+
+fn new_body(budget: &Budget) -> Result<Body, Code> {
+    KRc::try_new_in(RefCell::new(KChunks::new_in(budget)), budget).map_err(|(_, e)| map_mem(e))
 }
 
 struct Inner {
@@ -213,7 +251,7 @@ impl Vfs {
         let scratch = Budget::root(LimitId::HEADROOM, u64::MAX)?;
         let mut map = KMap::new_in(&budget);
         let root = bytes_in(b"/", &budget)?;
-        map.try_insert(root, Node { kind: Kind::Dir, data: KChunks::new_in(&budget), mode: 0o755, mtime_ms: 0, ino: 1 })?;
+        map.try_insert(root, Node { content: Content::Dir, mode: 0o755, mtime_ms: 0, ino: 1 })?;
         let mounts = RefCell::new(KVec::new_in(&budget));
         let dev = NEXT_DEV.fetch_add(1, Relaxed);
         Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2 }), mounts })
@@ -349,13 +387,14 @@ impl Vfs {
                 let p = self.local_path(path)?;
                 let inner = self.inner.borrow();
                 let n = inner.map.get(p.as_slice()).ok_or(Code::NotFound)?;
-                if n.kind == Kind::Dir {
-                    return Err(Code::IsDirectory);
-                }
-                let len = (n.data.len().saturating_sub(offset)).min(len as u64) as usize;
+                let Content::File(body) = &n.content else {
+                    return Err(if n.kind() == Kind::Dir { Code::IsDirectory } else { Code::Unsupported });
+                };
+                let data = body.borrow();
+                let len = (data.len().saturating_sub(offset)).min(len as u64) as usize;
                 let mut bytes = KBytes::new_in(&self.scratch);
                 bytes.try_resize(len, 0).map_err(map_mem)?;
-                n.data.read_at(offset, bytes.as_mut_slice());
+                data.read_at(offset, bytes.as_mut_slice());
                 Ok(Ok_::Data(bytes))
             }
             Op::WriteFile { path, data, offset, truncate, mode, mtime_ms } => self.write_file(path, data, offset, truncate, mode, mtime_ms),
@@ -413,14 +452,14 @@ impl Vfs {
         mut visit: impl FnMut(&[u8], Option<(&[u8], Kind)>) -> Result<ControlFlow<()>, E>,
     ) -> Result<(), E> {
         let inner = self.inner.borrow();
-        if inner.map.get(path).ok_or(Code::NotFound)?.kind != Kind::Dir {
+        if inner.map.get(path).ok_or(Code::NotFound)?.kind() != Kind::Dir {
             return Err(Code::NotDirectory.into());
         }
         for (key, node) in inner.map.iter_from(start) {
             let entry = key.strip_prefix(path)
                 .and_then(|rest| if path == b"/" { Some(rest) } else { rest.strip_prefix(b"/") })
                 .filter(|rest| !rest.is_empty() && !rest.contains(&b'/'))
-                .map(|name| (name, node.kind));
+                .map(|name| (name, node.kind()));
             if visit(key, entry)?.is_break() {
                 break;
             }
@@ -428,7 +467,7 @@ impl Vfs {
         Ok(())
     }
 
-    fn write_file(&self, path: &[u8], data: &[u8], offset: Option<u64>, truncate: bool, mode: Option<u32>, mtime_ms: Option<i64>) -> Result<Ok_, Code> {
+    fn write_file(&self, path: &[u8], bytes: &[u8], offset: Option<u64>, truncate: bool, mode: Option<u32>, mtime_ms: Option<i64>) -> Result<Ok_, Code> {
         let p = self.local_path(path)?;
         let mut inner = self.inner.borrow_mut();
         if p.as_slice() == b"/" {
@@ -437,25 +476,27 @@ impl Vfs {
         let parent = self.parent(&p).ok_or(Code::Invalid)?;
         match inner.map.get(parent) {
             None => return Err(Code::NotFound),
-            Some(n) if n.kind != Kind::Dir => return Err(Code::NotDirectory),
+            Some(n) if n.kind() != Kind::Dir => return Err(Code::NotDirectory),
             Some(_) => {}
         }
         let write = |n: &mut Node| -> Result<(), Code> {
-            if n.kind == Kind::Dir {
-                return Err(Code::IsDirectory);
-            }
-            let len = n.data.len();
+            let Content::File(body) = &n.content else {
+                return Err(if n.kind() == Kind::Dir { Code::IsDirectory } else { Code::Unsupported });
+            };
+            let mut data = body.borrow_mut();
+            let len = data.len();
             let start = match offset {
                 Some(o) => o,
                 None if truncate => 0,
                 None => len,
             };
-            let end = start.checked_add(data.len() as u64).ok_or(Code::NoSpace)?;
+            let end = start.checked_add(bytes.len() as u64).ok_or(Code::NoSpace)?;
             // Chunk growth reserves first, so a refused write leaves the existing file intact.
-            n.data.try_write_at(start, data).map_err(map_mem)?;
+            data.try_write_at(start, bytes).map_err(map_mem)?;
             if truncate {
-                n.data.truncate(end);
+                data.truncate(end);
             }
+            drop(data);
             if let Some(m) = mode {
                 n.mode = m;
             }
@@ -468,7 +509,7 @@ impl Vfs {
             write(n)?;
         } else {
             let ino = inner.next_ino;
-            let mut node = Node { kind: Kind::File, data: KChunks::new_in(&self.budget), mode: 0o644, mtime_ms: 0, ino };
+            let mut node = Node { content: Content::File(new_body(&self.budget)?), mode: 0o644, mtime_ms: 0, ino };
             write(&mut node)?;
             let key = bytes_in(&p, &self.budget).map_err(map_mem)?;
             inner.map.try_insert(key, node).map_err(map_mem)?;
@@ -481,7 +522,7 @@ impl Vfs {
     pub(crate) fn allocate_file(&self, path: &[u8], len: u64) -> MemResult<bool> {
         let path = self.norm(path).map_err(|_| MemError::Ceiling)?;
         let mut inner = self.inner.borrow_mut();
-        if inner.map.get(path.as_slice()).is_some_and(|n| n.kind == Kind::Dir) {
+        if inner.map.get(path.as_slice()).is_some_and(|n| n.kind() == Kind::Dir) {
             return Ok(false);
         }
         if len > self.budget.cap().saturating_sub(self.budget.used()) {
@@ -489,10 +530,10 @@ impl Vfs {
         }
         let path = bytes_in(&path, &self.budget)?;
         let ino = inner.next_ino;
-        let mut data = KChunks::new_in(&self.budget);
+        let body = new_body(&self.budget).map_err(|_| MemError::Limit(self.budget.limit()))?;
         // Extending an empty sequence zero-fills its chunks after the allocation succeeds.
-        data.try_write_at(len, &[])?;
-        inner.map.try_insert(path, Node { kind: Kind::File, data, mode: 0o644, mtime_ms: 0, ino })?;
+        body.borrow_mut().try_write_at(len, &[])?;
+        inner.map.try_insert(path, Node { content: Content::File(body), mode: 0o644, mtime_ms: 0, ino })?;
         inner.next_ino += 1;
         Ok(true)
     }
@@ -501,7 +542,7 @@ impl Vfs {
         let p = self.local_path(path)?;
         let mut inner = self.inner.borrow_mut();
         if let Some(n) = inner.map.get(p.as_slice()) {
-            return if recursive && n.kind == Kind::Dir { Ok(Ok_::None) } else { Err(Code::Exists) };
+            return if recursive && n.kind() == Kind::Dir { Ok(Ok_::None) } else { Err(Code::Exists) };
         }
         let mut chain: KVec<usize> = KVec::new_in(&self.scratch);
         let mut cur = p.as_slice();
@@ -511,7 +552,7 @@ impl Vfs {
                 None => break,
             };
             match inner.map.get(parent) {
-                Some(n) if n.kind == Kind::Dir => break,
+                Some(n) if n.kind() == Kind::Dir => break,
                 Some(_) => return Err(Code::NotDirectory),
                 None => {
                     if !recursive {
@@ -533,7 +574,7 @@ impl Vfs {
     fn insert_dir(&self, inner: &mut Inner, path: &[u8], mode: u32) -> Result<(), Code> {
         let key = bytes_in(path, &self.budget).map_err(map_mem)?;
         let ino = inner.next_ino;
-        inner.map.try_insert(key, Node { kind: Kind::Dir, data: KChunks::new_in(&self.budget), mode, mtime_ms: 0, ino }).map_err(map_mem)?;
+        inner.map.try_insert(key, Node { content: Content::Dir, mode, mtime_ms: 0, ino }).map_err(map_mem)?;
         inner.next_ino += 1;
         Ok(())
     }
@@ -547,7 +588,7 @@ impl Vfs {
         if p.as_slice() == b"/" {
             return Err(Code::Permission);
         }
-        if n.kind == Kind::Dir {
+        if n.kind() == Kind::Dir {
             let prefix = Self::prefix_of(&p, &self.scratch)?;
             let mut doomed: KVec<KBytes> = KVec::new_in(&self.scratch);
             for k in inner.map.keys() {
@@ -568,7 +609,7 @@ impl Vfs {
 }
 
 fn stat_of(n: &Node, dev: u64) -> Stat {
-    Stat { kind: n.kind, size: n.data.len(), mode: n.mode, mtime_ms: n.mtime_ms, dev, ino: n.ino }
+    Stat { kind: n.kind(), size: n.size(), mode: n.mode, mtime_ms: n.mtime_ms, dev, ino: n.ino }
 }
 
 #[cfg(test)]
