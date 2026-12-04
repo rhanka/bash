@@ -5,8 +5,8 @@ use crate::base64::{self, Base64DecodeMode, Base64Error, Base64Limits};
 use crate::format::{
     format_printf, format_strftime, FormatLimitKind, PrintfOpts,
 };
-use crate::cmd::{coverage_id, CmdCtx, CmdFrame, CmdPoll, FindTraceStats, TraceDetail, TraceEvent, TraceValue};
-use crate::fs::{BatchOk, Code, Ok_, Op};
+use crate::cmd::{coverage_id, CmdCtx, CmdFrame, CmdPoll, VfsAccess, VfsPoll, VfsReply, FindTraceStats, TraceDetail, TraceEvent, TraceValue};
+use crate::fs::{BatchOk, Code, Kind, Ok_, Op};
 use crate::hash::{Md5, Sha1, Sha256};
 use crate::limits::{I_ARRAY_ELEMENTS, I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::num::{
@@ -25,11 +25,12 @@ use crate::shell::{G_ENTROPY, G_HOST_FS, G_NETWORK, G_REAL_CLOCK, G_REAL_SLEEP};
 use crate::util::parse_u64;
 
 /// The names of the test-only commands, matched by index so that they exist as data in this build only.
-const CMDS: [&[u8]; 29] = [
+const CMDS: [&[u8]; 30] = [
     b"__out", b"__err", b"__stdin", b"__alloc", b"__spin", b"__exit", b"__setenv", b"__write",
     b"__cat", b"__hostfs", b"__lazy", b"__fetch", b"__sleep", b"__clock", b"__entropy", b"__trap",
     b"__fsalloc", b"__work", b"__walk", b"__fsbatch",
     b"__num", b"__printf", b"__strftime", b"__hash", b"__base64", b"__cov", b"__trace", b"__regex", b"__glob",
+    b"__vfs",
 ];
 const C_OUT: usize = 0;
 const C_ERR: usize = 1;
@@ -60,6 +61,7 @@ const C_COV: usize = 25;
 const C_TRACE: usize = 26;
 const C_REGEX: usize = 27;
 const C_GLOB: usize = 28;
+const C_VFS: usize = 29;
 
 const T_HOSTFS: u8 = 1;
 const T_LAZY: u8 = 2;
@@ -533,6 +535,7 @@ impl Fiber {
             C_STRFTIME => self.exec_test_strftime(name, args),
             C_HASH => self.exec_test_hash(name, args),
             C_BASE64 => self.exec_test_base64(name, args),
+            C_VFS => self.exec_test_vfs(name, args),
             C_COV => {
                 let Some(count) = num(0) else { return Some(self.t_bad(name)) };
                 let feature = match args.get(1) {
@@ -1699,4 +1702,121 @@ fn push_usize_prefix(out: &mut KBytes, n: usize) -> MemResult<()> {
     }
     out.try_extend_from_slice(&buf[i..])?;
     out.try_push(b':')
+}
+
+/// What `__vfs` prints for a successful reply.
+#[derive(Clone, Copy)]
+enum Show {
+    Stat,
+    Flag,
+    Path,
+    Entries,
+    Plus,
+    Bytes,
+    Nothing,
+}
+
+/// `__vfs`: one `VfsAccess` operation from inside the fiber (spec 6.1).
+struct VfsFrame {
+    access: VfsAccess,
+    show: Show,
+}
+
+fn kind_name(k: Kind) -> &'static str {
+    match k {
+        Kind::File => "file",
+        Kind::Dir => "dir",
+        Kind::Symlink => "symlink",
+    }
+}
+
+impl CmdFrame for VfsFrame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let reply = match self.access.poll(ctx, outcome)? {
+            VfsPoll::Pending(poll) => return Ok(poll),
+            VfsPoll::Ready(Err(code)) => {
+                let line = fmt_in(ctx.live_budget(), |s| write!(s, "err:{}\n", code.name()))?;
+                ctx.stderr(line.as_str().as_bytes())?;
+                return Ok(CmdPoll::Done(1));
+            }
+            VfsPoll::Ready(Ok(reply)) => reply,
+        };
+        let b = ctx.live_budget().clone();
+        match (self.show, reply) {
+            (Show::Stat, VfsReply::Info(s)) => {
+                let line = fmt_in(&b, |o| write!(o, "{} {:o} {} {}\n", kind_name(s.kind), s.mode, s.size, s.ino))?;
+                ctx.stdout(line.as_str().as_bytes())?;
+            }
+            (Show::Flag, VfsReply::Flag(f)) => ctx.stdout(if f { b"1\n" } else { b"0\n" })?,
+            (Show::Path, VfsReply::Path(p)) => {
+                ctx.stdout(&p)?;
+                ctx.stdout(b"\n")?;
+            }
+            (Show::Entries, VfsReply::Entries(list)) => {
+                for (name, kind) in list.iter() {
+                    ctx.stdout(kind_name(*kind).as_bytes())?;
+                    ctx.stdout(b" ")?;
+                    ctx.stdout(name)?;
+                    ctx.stdout(b"\n")?;
+                }
+            }
+            (Show::Plus, VfsReply::EntriesPlus(list)) => {
+                for (path, s) in list.iter() {
+                    let head = fmt_in(&b, |o| write!(o, "{} {} ", kind_name(s.kind), s.size))?;
+                    ctx.stdout(head.as_str().as_bytes())?;
+                    ctx.stdout(path)?;
+                    ctx.stdout(b"\n")?;
+                }
+            }
+            (Show::Bytes, VfsReply::Bytes(data)) => {
+                for chunk in data.chunks() {
+                    ctx.stdout(chunk)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(CmdPoll::Done(0))
+    }
+}
+
+impl Fiber {
+    fn exec_test_vfs(&mut self, name: &[u8], args: &[&[u8]]) -> Flow {
+        let oct = |a: &[u8]| core::str::from_utf8(a).ok().and_then(|s| u32::from_str_radix(s, 8).ok());
+        let (Some((sub, rest)), ctx) = (args.split_first(), CmdCtx { fiber: self, xpg_echo: false }) else { return self.t_bad(name) };
+        let c = &ctx;
+        let flag = |f: &[u8], ch: u8| f.first() == Some(&b'-') && f.contains(&ch);
+        let built = match (*sub, rest) {
+            (b"stat", [p]) => Some(VfsAccess::stat(c, p, true).map(|a| (a, Show::Stat))),
+            (b"lstat", [p]) => Some(VfsAccess::stat(c, p, false).map(|a| (a, Show::Stat))),
+            (b"exists", [p]) => Some(VfsAccess::exists(c, p).map(|a| (a, Show::Flag))),
+            (b"readlink", [p]) => Some(VfsAccess::read_link(c, p).map(|a| (a, Show::Path))),
+            (b"realpath", [p]) => Some(VfsAccess::real_path(c, p).map(|a| (a, Show::Path))),
+            (b"readdir", [p]) => Some(VfsAccess::read_dir(c, p, false).map(|a| (a, Show::Entries))),
+            (b"readdir-plus", [p]) => Some(VfsAccess::read_dir(c, p, true).map(|a| (a, Show::Plus))),
+            (b"read", [p]) => Some(VfsAccess::read_all(c, p, u64::MAX).map(|a| (a, Show::Bytes))),
+            (b"write" | b"append", [p, d]) => Some(VfsAccess::write_all(c, p, d, *sub == b"append", true, None, None).map(|a| (a, Show::Nothing))),
+            (b"excl", [k, m, p]) => oct(m).map(|m| VfsAccess::create_exclusive(c, p, m, *k == b"dir").map(|a| (a, Show::Nothing))),
+            (b"mkdir", [f, m, p]) if *f == b"-p" => oct(m).map(|m| VfsAccess::mkdir(c, p, true, Some(m)).map(|a| (a, Show::Nothing))),
+            (b"mkdir", [m, p]) => oct(m).map(|m| VfsAccess::mkdir(c, p, false, Some(m)).map(|a| (a, Show::Nothing))),
+            (b"rm", [f, p]) if f.first() == Some(&b'-') => Some(VfsAccess::remove(c, p, flag(f, b'r'), flag(f, b'f')).map(|a| (a, Show::Nothing))),
+            (b"rm", [p]) => Some(VfsAccess::remove(c, p, false, false).map(|a| (a, Show::Nothing))),
+            (b"cp", [f, s, d]) if *f == b"-r" => Some(VfsAccess::copy(c, s, d, true).map(|a| (a, Show::Nothing))),
+            (b"cp", [s, d]) => Some(VfsAccess::copy(c, s, d, false).map(|a| (a, Show::Nothing))),
+            (b"mv", [s, d]) => Some(VfsAccess::rename(c, s, d).map(|a| (a, Show::Nothing))),
+            (b"ln", [f, t, l]) if *f == b"-s" => Some(VfsAccess::symlink(c, t, l).map(|a| (a, Show::Nothing))),
+            (b"ln", [e, n]) => Some(VfsAccess::hard_link(c, e, n).map(|a| (a, Show::Nothing))),
+            (b"chmod", [m, p]) => oct(m).map(|m| VfsAccess::chmod(c, p, m).map(|a| (a, Show::Nothing))),
+            (b"utimes", [t, p]) => parse_u64(t).map(|t| VfsAccess::utimes(c, p, 0, t as i64).map(|a| (a, Show::Nothing))),
+            _ => None,
+        };
+        drop(ctx);
+        match built {
+            None => self.t_bad(name),
+            Some(Err(e)) => Flow::Fail(Fail::Mem(e)),
+            Some(Ok((access, show))) => match KBox::try_new_in(VfsFrame { access, show }, &self.live) {
+                Ok(frame) => self.start_frame(crate::kbox_unsize!(frame, dyn CmdFrame)),
+                Err((_, e)) => Flow::Fail(Fail::Mem(e)),
+            },
+        }
+    }
 }
