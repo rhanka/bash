@@ -29,10 +29,23 @@ const SETTLE_AT_SETTLED = 2;
 // Super-linear work overshoots this budget by orders of magnitude: N^1.5 grows 8x at 4N and N^2 grows 16x,
 // which the synthetic series in the self-test below shows on charged work alone, with no elapsed time.
 const LINEAR_ALLOWANCE = 256;
-// For 2-, 8- and 32-byte glob subjects, the nested-plus fixture settles at 9, 26 and 313 units.
-// An allowance of 192 leaves 23 units of headroom at 32 bytes and rejects 377 units.
-const GLOB_LINEAR_ALLOWANCE = 192;
 const SCALING_FACTORS = [4, 16];
+const GLOB_N = 2;
+
+// Settled maxWorkUnits baselines measured at N, 4N, and 16N.
+// Family                   Input sizes (bytes)      Work units
+// Q15 match                  2,      8,     32      10, 25, 161
+// Nested-plus match          2,      8,     32       9, 26, 313
+// Strip suffix               2,      8,     32       9, 18,  86
+// Replace all                2,      8,     32       9, 18,  86
+// DFA full scan miss     4,096, 16,384, 65,536      23, 71, 263
+const WORK_BASELINES = {
+  q15Match: { n: GLOB_N, work: [10, 25, 161] },
+  nestedPlusMatch: { n: GLOB_N, work: [9, 26, 313] },
+  stripSuffix: { n: GLOB_N, work: [9, 18, 86] },
+  replaceAll: { n: GLOB_N, work: [9, 18, 86] },
+  dfaMiss: { n: 4_096, work: [23, 71, 263] },
+};
 
 function statusProbe() {
   const last = {};
@@ -122,6 +135,19 @@ function assertLinearWork(label, work, allowance = LINEAR_ALLOWANCE) {
   assert.deepEqual(failures, [], `${label} non-linear growth in charged work`);
 }
 
+function scalingSizes(n) {
+  return [n, ...SCALING_FACTORS.map((factor) => n * factor)];
+}
+
+function assertCalibratedWork(label, work, baseline) {
+  scalingSizes(baseline.n).forEach((size, i) => {
+    const measured = baseline.work[i];
+    // Allow up to 10% more charged work plus two units of fixed overhead at each size.
+    const budget = measured + Math.floor(measured / 10) + 2;
+    assert.ok(work[i] <= budget, `${label} at ${size} bytes charged ${work[i]} > ${budget} (baseline ${measured})`);
+  });
+}
+
 // One scaling family: the command and the stdin at a given input size, and the exit code every size must
 // produce. The small size is `n`, the others are `n * 4` and `n * 16`.
 function family(label, cmd, stdin, n, wantExit) {
@@ -157,12 +183,17 @@ async function measureScaling(fam, variant = () => WORK_SEARCH_CEIL, { settle = 
 
 // The charged-work verdict is a ladder over maxWorkUnits and elapsed time is only a safety cap, so the two
 // helpers below are the whole measurement layer: settle the work of every sample, then check the series.
-async function assertLinearScaling(fam, variant = () => WORK_SEARCH_CEIL, allowance = LINEAR_ALLOWANCE) {
+async function assertWorkScaling(fam, { variant, baseline } = {}) {
   const work = [];
-  for (const size of [fam.n, ...SCALING_FACTORS.map((x) => fam.n * x)]) {
+  for (const size of scalingSizes(fam.n)) {
     work.push(await sampleWork(fam.cmd(size), fam.stdin(size), fam.wantExit, `${fam.label} N=${size}`));
   }
-  assertLinearWork(fam.label, work, allowance);
+  if (baseline) {
+    assert.equal(fam.n, baseline.n, `${fam.label} baseline input size`);
+    assertCalibratedWork(fam.label, work, baseline);
+  } else {
+    assertLinearWork(fam.label, work);
+  }
   const times = await measureScaling(fam, variant);
   assert.ok(times.large < ABS_CAP_MS, `${fam.label} 4N took ${times.large.toFixed(1)} ms (safety cap ${ABS_CAP_MS} ms)`);
 }
@@ -181,12 +212,18 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
     assert.throws(() => assertLinearWork("N^1.5", n15), assert.AssertionError);
     // N^2 grows 16x at 4N.
     assert.throws(() => assertLinearWork("N^2", [1_000, 16_000, 256_000]), assert.AssertionError);
-    // Adding floor(size² / 16) to the measured glob work gives this series at 2, 8 and 32 bytes.
-    assert.throws(() => assertLinearWork("glob with added quadratic work", [9, 30, 377], GLOB_LINEAR_ALLOWANCE), assert.AssertionError);
     // Sub-linear and constant series pass: the check rejects growth, not small or flat numbers.
     assertLinearWork("N^0.5", [1_000, 2_000, 4_000]);
     assertLinearWork("constant", [1, 1, 1]);
   });
+
+  for (const [label, baseline] of Object.entries(WORK_BASELINES)) {
+    it(`charged-work bound rejects a quadratic increment for ${label}`, () => {
+      const quadratic = scalingSizes(baseline.n).map((size, i) => baseline.work[i] + Math.floor(size ** 2 / 16));
+      assertCalibratedWork(label, baseline.work, baseline);
+      assert.throws(() => assertCalibratedWork(label, quadratic, baseline), assert.AssertionError);
+    });
+  }
 
   it("Gate 3: classic backtracking traps stay within O(N) maxWorkUnits and linear O(N) scaling", async () => {
     const sh = bash({ executionLimitProfile: "normal" });
@@ -234,7 +271,7 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
       ["perl", "(.*a){25}b", 6_400, 1],
     ];
     for (const [mode, pat, n, wantExit] of scaled) {
-      await assertLinearScaling(
+      await assertWorkScaling(
         family(
           `Gate 3 ${mode} ${pat}`,
           () => `__regex ${mode} - ${quote(pat)}`,
@@ -305,7 +342,7 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
     // The full scan miss charges per byte and must stay linear. The prefilter hit settles at the fixed floor
     // of an exec for every haystack, so it is asserted above (exit 0 within 2_000 units over 64 KiB) and is
     // deliberately not given a growth series: a flat one would read the floor three times and prove nothing.
-    await assertLinearScaling(
+    await assertWorkScaling(
       family(
         "Gate 4 DFA full scan miss",
         () => `__regex ere - ${quote("a[ab]{20}c")}`,
@@ -314,9 +351,10 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
           assert.equal(stdin.length, size + 1, "DFA stdin length including the line terminator");
           return stdin;
         },
-        4_096,
+        WORK_BASELINES.dfaMiss.n,
         1,
       ),
+      { baseline: WORK_BASELINES.dfaMiss },
     );
   });
 
@@ -429,33 +467,30 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
     // Keep every subject plus its end position in one 64-bit DP word, so the ladder varies the
     // subject length at a fixed bitset width.
     const q8 = buildQ(8);
-    const globN = 2;
     const quoteGlobSubject = (unit, size) => {
       const subject = unit.repeat(size / unit.length);
       assert.equal(subject.length, size, "glob subject length");
       return quote(subject);
     };
-    await assertLinearScaling(
+    await assertWorkScaling(
       family(
         "PR #22 nested !(...) Q15 match",
         (size) => `__glob match e ${quote(q15)} ${quoteGlobSubject("ab", size)}`,
         () => "",
-        globN,
+        WORK_BASELINES.q15Match.n,
         0,
       ),
-      () => 131_072,
-      GLOB_LINEAR_ALLOWANCE,
+      { variant: () => 131_072, baseline: WORK_BASELINES.q15Match },
     );
-    await assertLinearScaling(
+    await assertWorkScaling(
       family(
         "PR #22 nested +(...!(a)...) match",
         (size) => `__glob match e ${quote(plus40)} ${quoteGlobSubject("a", size)}`,
         () => "",
-        globN,
+        WORK_BASELINES.nestedPlusMatch.n,
         0,
       ),
-      () => 32_768,
-      GLOB_LINEAR_ALLOWANCE,
+      { variant: () => 32_768, baseline: WORK_BASELINES.nestedPlusMatch },
     );
 
     const unclosed40 = "@(".repeat(40);
@@ -486,27 +521,25 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
       assert.equal(srProbe.last.limit, "maxWorkUnits");
     }
 
-    await assertLinearScaling(
+    await assertWorkScaling(
       family(
         "PR #22 nested !(...) strip-suffix-greedy",
         (size) => `__glob strip-suffix-greedy e ${quote(q8)} ${quoteGlobSubject("ab", size)}`,
         () => "",
-        globN,
+        WORK_BASELINES.stripSuffix.n,
         0,
       ),
-      () => 524_288,
-      GLOB_LINEAR_ALLOWANCE,
+      { variant: () => 524_288, baseline: WORK_BASELINES.stripSuffix },
     );
-    await assertLinearScaling(
+    await assertWorkScaling(
       family(
         "PR #22 nested !(...) replace-all",
         (size) => `__glob replace-all e ${quote(q8)} ${quoteGlobSubject("ab", size)} ${quote("X")}`,
         () => "",
-        globN,
+        WORK_BASELINES.replaceAll.n,
         0,
       ),
-      () => 524_288,
-      GLOB_LINEAR_ALLOWANCE,
+      { variant: () => 524_288, baseline: WORK_BASELINES.replaceAll },
     );
 
     // 2. Bounded backtracker on nullable capture loops `(a*)*\1` and `((a?)+)*\1`.
@@ -530,7 +563,7 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
 
     // The bounded backtracker charges one unit per 16 visited states, on top of the fixed floor of an exec,
     // so the ladder needs a subject long enough for the visit table to dominate that floor.
-    await assertLinearScaling(
+    await assertWorkScaling(
       family(
         "PR #22 nullable capture loop",
         () => `__regex ere b ${quote("(a*)*\\1")}`,
