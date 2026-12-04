@@ -19,6 +19,7 @@
   - `host/agent.js`
   - `host/agent-browser.js`
   - `host/core/agent.js`
+  - `host/core/agent-api.js`
   - `host/core/analysis.js`
   - `host/core/facade.js`
   - `host/core/driver.js`
@@ -61,23 +62,27 @@
   agent files to `files`. Reason: the owner decision of 04/12 requires a separate public import.
   Impact: package surface only; `dependencies` stays empty. Rollback: revert the export and `files`
   entries together with the entry files.
+- **attention** — Gate L2 stays No-go after the split: `B_cold` 62,478 > 58,000 (−4,478, non-agent growth
+  since GO) and `M1` 28.0 ms > 25 ms (new +0.78, first exec +2.81 against GO). The M1 lot was not started.
+  `T`, `N` and `Z_total` now count the default entries only; this scope and the provisional agent budgets
+  await owner validation (`plan/reports/GATE_L2.md`).
 - Generated files: `dist/**` and `packages/bash-jco/dist/**` are build outputs (git-ignored); none is
   committed.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
-  - [ ] Declare this BRANCH.md; `git config core.hooksPath .githooks`.
-- [ ] **Lot 1 — Agent entry split**
-  - [ ] Private hooks in the default closure (facade state, guarded binding entry, driver preflight).
-  - [ ] Agent code in `host/core/agent.js` + `host/core/analysis.js`; entries `host/agent.js`,
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Declare this BRANCH.md; `git config core.hooksPath .githooks`.
+- [x] **Lot 1 — Agent entry split**
+  - [x] Private hooks in the default closure (facade state, guarded binding entry, driver preflight).
+  - [x] Agent code in `host/core/agent.js` + `host/core/analysis.js`; entries `host/agent.js`,
         `host/agent-browser.js`; bundler, build, package exports, types, consumer fixture.
-  - [ ] LA1 tests and `harness/parity/la1-adapter.mjs` import the new entry; 15/15 LA1 replay.
-- [ ] **Lot 2 — Measures**
-  - [ ] `tools/measure-l2.mjs`: default measures unchanged; separate agent measures.
-  - [ ] Matched interleaved rounds against GO `20dbf9d`, with load.
-- [ ] **Lot 3 — Reports**
-  - [ ] `plan/reports/GATE_L2.md`: #23 provenance, clean table, provisional agent budgets, unverified.
-  - [ ] `spec/lots/LA1.md` section 5 entry note.
+  - [x] LA1 tests and `harness/parity/la1-adapter.mjs` import the new entry; 15/15 LA1 replay.
+- [x] **Lot 2 — Measures**
+  - [x] `tools/measure-l2.mjs`: default measures unchanged; separate agent measures.
+  - [x] Matched interleaved rounds against GO `20dbf9d`, with load.
+- [x] **Lot 3 — Reports**
+  - [x] `plan/reports/GATE_L2.md`: #23 provenance, clean table, provisional agent budgets, unverified.
+  - [x] `spec/lots/LA1.md` section 5 entry note.
 - [ ] **Lot N — Final validation**
-  - [ ] `make check` green.
+  - [ ] `make check` green: 685/695 pass, 9 TODO, 1 fail (the local Gate L2 verdict test, No-go).
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
