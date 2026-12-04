@@ -2,7 +2,7 @@ import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
 import { agentReadExecutor, sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
 import { decodeUtf8, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
-import { anySignal, envToObject, execLoop, markKernelVolume, nullObject, runAsync, runSync } from "./driver.js";
+import { anySignal, envToObject, execLoop, FsLimit, markKernelVolume, nullObject, runAsync, runSync } from "./driver.js";
 import { AsyncCapabilityError, NotSupportedError } from "./errors.js";
 import { addFiles, createInMemoryFs, fsError, fsState } from "./fs.js";
 import { Holder } from "./holder.js";
@@ -621,7 +621,7 @@ export function createFacade(loader, { browser = false } = {}) {
       const { result, visited } = inst.call(() => state.vfs.op({ tag: "read-dir", val: utf8(path) },
         BigInt(limits.maxTraversalWork), BigInt(limits.maxTraversalEntries)));
       if (visited < 0n || (result.tag === "err" && result.val.code === "too-large")) {
-        throw new RangeError(visited < 0n ? "maxTraversalEntries" : "maxTraversalWork");
+        throw new FsLimit(visited < 0n ? "maxTraversalEntries" : "maxTraversalWork");
       }
       if (result.tag === "err") throw fsError(result.val.code, "readdir", path);
       return result.val.val.map(({ name, kind }) => ({

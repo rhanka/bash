@@ -21,6 +21,9 @@ const YIELD_MS = 10;
 const SCRIPT_MAX_BYTES = 3 << 20;
 const FATAL_STDERR = "bash: internal error: sandbox instance failed\n";
 
+/** Internal filesystem limit reported by mounted filesystems and the batch bridge. */
+export class FsLimit extends RangeError {}
+
 export const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 /** Driver-private tag for a mount entry backed by a kernel `InMemoryFs` volume (L7c D27). */

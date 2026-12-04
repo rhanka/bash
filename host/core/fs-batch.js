@@ -1,5 +1,6 @@
 // Filesystem operations are performed in a single revocable extension turn.
 import { decodeUtf8, utf8 } from "./bytes.js";
+import { FsLimit } from "./driver.js";
 import { FS_METHODS } from "./membrane.js";
 import { dirname, resolvePath } from "./paths.js";
 
@@ -15,7 +16,6 @@ const ERRNO = new Map([
 
 const ROOT = utf8("/");
 const EMPTY = new Uint8Array(0);
-class FsLimit extends Error {}
 const failure = (code, path) => ({ tag: "err", val: { code, path } });
 const ok = (tag, val) => ({ tag: "ok", val: tag === "none" ? { tag } : { tag, val } });
 const kind = (info) => info.isDirectory ? "directory" : info.isSymbolicLink ? "symlink" : "file";

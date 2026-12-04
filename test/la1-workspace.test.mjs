@@ -164,3 +164,17 @@ test("the workspace checks the public write byte cap before changing a file", as
     assert.equal(await fs.readFile("/scratch/note"), "before");
   }
 });
+
+for (const limit of ["maxTraversalEntries", "maxTraversalWork"]) {
+  test(`the mounted workspace stops execution when ${limit} is exceeded`, async () => {
+    const { createFacade } = await import("../host/core/facade.js");
+    const { nodeLoader } = await import("../host/node/load.js");
+    const { createAgentWorkspace } = createFacade(nodeLoader);
+    const { fs } = createAgentWorkspace({}, "normal", { [limit]: 1 });
+    await fs.writeFile("/scratch/a", "");
+    await fs.writeFile("/scratch/b", "");
+    const bash = new Bash({ cwd: "/input", fs });
+    const { stdout, stderr, exitCode } = await bash.exec("ls /scratch; printf after", { rawScript: true });
+    assert.deepEqual([stdout, stderr, exitCode], ["", `bash: ${limit} exceeded\n`, 126]);
+  });
+}
