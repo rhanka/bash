@@ -15,6 +15,7 @@ mod tests;
 pub use ast::*;
 
 pub(super) const TOKEN_CAP: usize = 100_000;
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const ANALYSIS_DEPTH: u32 = 64;
 pub(super) const ANALYSIS_ARGV: usize = 64;
 pub(super) const DEPTH_CAP: u32 = 200;

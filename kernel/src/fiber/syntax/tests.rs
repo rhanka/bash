@@ -1405,3 +1405,44 @@ fn analysis_parser_caps_at_equality() {
     assert!(parse("cat <<EOF\nx\nEOF\n", 2).is_ok());
     assert!(matches!(parse("cat <<EOF\nx\nEOF\n", 1), Err(Error::Work)));
 }
+
+#[test]
+fn analysis_report_caps_and_release() {
+    use crate::fiber::sites::Report;
+    let budget = Budget::root(LimitId::HEADROOM, CEIL).unwrap();
+    for (source, allowed) in [
+        ("pwd;".repeat(128), true),
+        ("pwd;".repeat(129), false),
+        (std::format!("printf '%s' '{}'", "é".repeat(512)), true),
+        (std::format!("printf '%s' '{}a'", "é".repeat(512)), false),
+        (std::format!("pwd > '{}'", "x".repeat(1025)), false),
+        (" ".repeat(16384), true),
+        (std::format!("{}x", " ".repeat(16384)), false),
+    ] {
+        let result = Report::analyze(source.as_bytes(), 4096, &budget, &mut |_| Ok(()));
+        assert_eq!(result.is_ok(), allowed);
+        if !allowed {
+            assert!(matches!(result, Err(Error::Work)));
+        }
+        drop(result);
+        assert_eq!(budget.used(), 0);
+    }
+}
+
+#[test]
+fn analysis_lexer_checks_one_unit_on_long_scans() {
+    let budget = Budget::root(LimitId::HEADROOM, CEIL).unwrap();
+    for input in [
+        "x".repeat(2048),
+        std::format!("#{}", "x".repeat(2048)),
+        std::format!("printf '%s' '{}'", "x".repeat(2048)),
+        std::format!("cat <<EOF\n{}\nEOF\n", "x".repeat(2048)),
+    ] {
+        let mut fuel = 1u64;
+        assert!(matches!(super::lexer::lex(input.as_bytes(), 4096, &budget, &mut |n| {
+            fuel = fuel.checked_sub(n).ok_or(())?;
+            Ok(())
+        }, ANALYSIS_DEPTH), Err(Error::Work)));
+        assert_eq!(budget.used(), 0);
+    }
+}

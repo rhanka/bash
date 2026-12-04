@@ -1,7 +1,8 @@
 //! Static command-site analysis over the runtime parser's arenas.
 use super::syntax::{identifier, ANALYSIS_ARGV, ArithExpr, ArithId, Ast, CmdId, Command, CondExpr, CondId, Error, BraceItem, ParamOp, RedirOp, RedirTarget, SimpleCmd, Span, WordId, WordPart};
-use crate::mem::{KBytes, KVec};
+use crate::mem::{Budget, KBytes, KVec};
 
+pub(crate) const SOURCE_CAP: usize = 16_384;
 const FIELD_CAP: usize = 1024;
 
 pub(super) struct Folded {
@@ -126,6 +127,17 @@ struct Walker<'a, 'w> {
 }
 
 impl Report {
+    pub(super) fn analyze(
+        source: &[u8], heredoc_limit: u64, budget: &Budget,
+        work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    ) -> Result<Self, Error> {
+        if source.len() > SOURCE_CAP {
+            return Err(Error::Work);
+        }
+        let ast = Ast::parse_analysis(source, heredoc_limit, budget, work)?;
+        Self::walk(&ast, work)
+    }
+
     pub(super) fn walk(ast: &Ast, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Self, Error> {
         let mut walker = Walker {
             pending: KVec::new_in(ast.bytes.budget()),
