@@ -236,74 +236,13 @@ fn push_padded_numeric(
     })
 }
 
-/// Parses optional `%(fmt)T` directive starting at `fmt[pos]` (right after `'%'`).
-/// Returns `Some((next_pos, width, left_align, precision, inner_fmt_slice))` if matched.
-fn try_parse_strftime_directive<'a>(
-    fmt: &'a [u8],
-    pos: usize,
-    rem: usize,
-) -> Result<Option<(usize, usize, bool, Option<usize>, &'a [u8])>, FormatLimitKind> {
-    let mut i = pos;
-    let mut left_align = false;
-    if i < fmt.len() && fmt[i] == b'-' {
-        left_align = true;
-        i += 1;
-    }
-    let mut width = 0usize;
-    let mut has_width = false;
-    while i < fmt.len() && fmt[i].is_ascii_digit() {
-        has_width = true;
-        width = width
-            .checked_mul(10)
-            .and_then(|w| w.checked_add((fmt[i] - b'0') as usize))
-            .ok_or(FormatLimitKind::Width { limit_bytes: rem })?;
-        if width > rem {
-            return Err(FormatLimitKind::Width { limit_bytes: rem });
-        }
-        i += 1;
-    }
-    let mut precision = None;
-    if i < fmt.len() && fmt[i] == b'.' {
-        i += 1;
-        let mut p = 0usize;
-        while i < fmt.len() && fmt[i].is_ascii_digit() {
-            p = p
-                .checked_mul(10)
-                .and_then(|v| v.checked_add((fmt[i] - b'0') as usize))
-                .ok_or(FormatLimitKind::Precision { limit_bytes: rem })?;
-            if p > rem {
-                return Err(FormatLimitKind::Precision { limit_bytes: rem });
-            }
-            i += 1;
-        }
-        precision = Some(p);
-    }
-    let _ = has_width;
-    if i < fmt.len() && fmt[i] == b'(' {
-        let inner_start = i + 1;
-        if let Some(close_rel) = fmt[inner_start..].iter().position(|&b| b == b')') {
-            let close = inner_start + close_rel;
-            if close + 1 < fmt.len() && fmt[close + 1] == b'T' {
-                return Ok(Some((
-                    close + 2,
-                    width,
-                    left_align,
-                    precision,
-                    &fmt[inner_start..close],
-                )));
-            }
-        }
-    }
-    Ok(None)
-}
-
 const PLUS: u8 = 1;
 const MINUS: u8 = 2;
 const ZERO: u8 = 4;
 const SPACE: u8 = 8;
 const HASH: u8 = 16;
 
-enum DirectivePart { Flags, Width, Dot, Precision, Length }
+enum DirectivePart { Flags, Width, Dot, Precision, Length, Time(usize) }
 
 struct Directive {
     end: usize,
@@ -313,12 +252,14 @@ struct Directive {
     precision: Option<usize>,
     star_width: bool,
     star_precision: bool,
+    time_allowed: bool,
+    time: Option<core::ops::Range<usize>>,
 }
 
 impl Directive {
     fn new(end: usize) -> Self {
         Self { end, flags: 0, part: DirectivePart::Flags, width: 0, precision: None,
-            star_width: false, star_precision: false }
+            star_width: false, star_precision: false, time_allowed: true, time: None }
     }
 
     fn scan(&mut self, fmt: &[u8], rem: usize) -> Result<bool, FormatLimitKind> {
@@ -358,14 +299,31 @@ impl Directive {
                 self.end += 1;
             }
             Precision => self.part = Length,
-            Length if matches!(byte, Some(b'h' | b'l' | b'L')) => self.end += 1,
+            Length if matches!(byte, Some(b'h' | b'l' | b'L')) => {
+                self.time_allowed = false;
+                self.end += 1;
+            }
+            Length if byte == Some(b'(') && self.time_allowed && !self.star_width && !self.star_precision => {
+                self.end += 1;
+                self.part = Time(self.end);
+            }
             Length => return Ok(false),
+            Time(start) if byte == Some(b')') || byte.is_none() => {
+                if byte == Some(b')') && fmt.get(self.end + 1) == Some(&b'T') {
+                    self.time = Some(start..self.end);
+                    self.end += 2;
+                } else {
+                    self.end = start - 1;
+                }
+                return Ok(false);
+            }
+            Time(_) => self.end += 1,
         }
         Ok(true)
     }
 
     fn scan_flag(&mut self, fmt: &[u8]) -> bool {
-        self.flags |= match fmt.get(self.end) {
+        let flag = match fmt.get(self.end) {
             Some(b'+') => PLUS,
             Some(b'-') => MINUS,
             Some(b'0') => ZERO,
@@ -374,6 +332,8 @@ impl Directive {
             Some(b'\'') => 0,
             _ => return false,
         };
+        self.time_allowed &= flag == ZERO || (flag == MINUS && self.flags == 0);
+        self.flags |= flag;
         self.end += 1;
         true
     }
@@ -549,41 +509,36 @@ pub(crate) fn resume_printf(
 
             let rem = opts.max_output_bytes.saturating_sub(out.len());
 
-            if directive.is_none() {
-                if let Some((next_i, width, left_align, precision, tfmt)) =
-                    try_parse_strftime_directive(fmt, i + 1, rem)?
-                {
-                    let arg = arg(arg_pos);
-                    arg_pos += 1;
-                    args_consumed += 1;
-    
-                    let ts = if arg.is_empty() || arg == b"-1" {
-                        opts.now_sec
-                    } else if arg == b"-2" {
-                        opts.start_sec
-                    } else {
-                        charge_bytes(work, arg.len(), rem)?;
-                        parse_leading_i64(arg)
-                    };
-                    charge_bytes(work, opts.tz.map_or(0, <[u8]>::len), rem)?;
-                    let formatted = format_strftime(tfmt, ts, opts.tz, rem, rem, b, work)?;
-                    field = Some(PrintfField::text(formatted, width, precision, left_align, rem));
-                    i = next_i;
-                    continue;
-                }
-            }
-
             // General specifier: %[+-0 #']*[width|*][.[precision|*]][hlL]<spec>
             let scan = directive.get_or_insert_with(|| Directive::new(i + 1));
             if scan.scan(fmt, rem)? {
                 continue;
             }
-            let Directive { end: j, flags, mut width, mut precision, star_width, star_precision, .. } = directive.take().unwrap();
+            let Directive { end: j, flags, mut width, mut precision, star_width, star_precision, time: inner_time, .. } = directive.take().unwrap();
             let flag_plus = flags & PLUS != 0;
             let mut flag_minus = flags & MINUS != 0;
             let flag_zero = flags & ZERO != 0;
             let flag_space = flags & SPACE != 0;
             let flag_hash = flags & HASH != 0;
+
+            if let Some(inner) = inner_time {
+                let arg = arg(arg_pos);
+                arg_pos += 1;
+                args_consumed += 1;
+                let ts = if arg.is_empty() || arg == b"-1" {
+                    opts.now_sec
+                } else if arg == b"-2" {
+                    opts.start_sec
+                } else {
+                    charge_bytes(work, arg.len(), rem)?;
+                    parse_leading_i64(arg)
+                };
+                charge_bytes(work, opts.tz.map_or(0, <[u8]>::len), rem)?;
+                let formatted = format_strftime(&fmt[inner], ts, opts.tz, rem, rem, b, work)?;
+                field = Some(PrintfField::text(formatted, width, precision, flag_minus, rem));
+                i = j;
+                continue;
+            }
 
             if star_width {
                 let w_arg = arg(arg_pos);
