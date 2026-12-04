@@ -429,3 +429,57 @@ test("cat charges repeated file reads for the resolved path length", async () =>
   assert.ok(stdout.length > 0 && stdout.length < file.length);
   assert.equal(stdout, file.slice(0, stdout.length));
 });
+
+test("local scratch redirection matches the scratch and empty-file oracles", async () => {
+  for (const name of ["scratch", "empty-redirect"]) {
+    const { cwd, files, steps } = oracle("cases", name, "case");
+    const expected = oracle("snapshots", name, "snap");
+    const bash = new Bash({ cwd, files });
+    await bash.fs.mkdir("/scratch");
+    for (const [i, { script }] of steps.entries()) {
+      const { stdout, stderr, exitCode } = expected.steps[i];
+      await expectExec(bash, script, [stdout, stderr, exitCode]);
+    }
+    for (const [path, entry] of Object.entries(expected.fs)) {
+      assert.equal((await bash.fs.stat(path)).mode, entry.mode);
+      assert.deepEqual(await bash.fs.readFileBuffer(path), Uint8Array.from(Buffer.from(entry.content.base64, "base64")));
+    }
+  }
+});
+
+test("local redirection resumes under one-unit fuel and scopes the sink to one stage", async () => {
+  const content = "a".repeat(32_768);
+  const probe = oneUnitFuel({ files: { "/input": content } });
+  await expectExec(probe.bash, "cat absent /input > /note | cat; printf after", [
+    "after", "cat: absent: No such file or directory\n", 0,
+  ]);
+  assert.equal(await probe.bash.fs.readFile("/note"), content);
+  assert.ok(probe.yields > 16, "reading and flushing the file both spend fuel");
+});
+
+test("the redirect target fold yields under one-unit fuel", async () => {
+  const control = oneUnitFuel();
+  await expectExec(control.bash, "echo ok > /note", ["", "", 0]);
+  const fragmented = oneUnitFuel();
+  await expectExec(fragmented.bash, "echo ok > /n" + "''".repeat(256) + '"o"te', ["", "", 0]);
+  assert.equal(await fragmented.bash.fs.readFile("/note"), "ok\n");
+  assert.ok(fragmented.yields > control.yields + 8);
+});
+
+test("the redirect target cap admits its boundary and refuses one byte above", async () => {
+  const bash = new Bash();
+  const target = "/" + "a".repeat(1023);
+  await expectExec(bash, `echo ok > ${target}`, ["", "", 0]);
+  assert.equal(await bash.fs.readFile(target), "ok\n");
+  const result = await bash.exec(`echo too-long > ${target}x`, { rawScript: true });
+  assert.equal(result.exitCode, 126);
+  assert.equal(result.stdout, "");
+  assert.equal(await bash.fs.exists(target + "x"), false);
+});
+
+test("a short relative redirect works in a cwd longer than the folded word cap", async () => {
+  const cwd = "/deep".repeat(230);
+  const bash = new Bash({ cwd });
+  await expectExec(bash, "printf note > note", ["", "", 0]);
+  assert.equal(await bash.fs.readFile(`${cwd}/note`), "note");
+});

@@ -1,5 +1,6 @@
 // Filesystem operations are performed in a single revocable extension turn.
 import { decodeUtf8, utf8 } from "./bytes.js";
+import { FsLimit } from "./driver.js";
 import { FS_METHODS } from "./membrane.js";
 import { dirname, resolvePath } from "./paths.js";
 
@@ -15,7 +16,6 @@ const ERRNO = new Map([
 
 const ROOT = utf8("/");
 const EMPTY = new Uint8Array(0);
-class FsLimit extends Error {}
 const failure = (code, path) => ({ tag: "err", val: { code, path } });
 const ok = (tag, val) => ({ tag: "ok", val: tag === "none" ? { tag } : { tag, val } });
 const kind = (info) => info.isDirectory ? "directory" : info.isSymbolicLink ? "symlink" : "file";
@@ -120,8 +120,9 @@ async function directory(g, scope, path, plus, limits, budget) {
 }
 
 async function writeFile(g, path, { data, offset, truncate, mode, mtimeMs }, limits) {
-  if (offset === undefined) await g.appendFile(path, data);
-  else if (offset === 0n && truncate) await g.writeFile(path, data);
+  if (data.length > limits.maxFileSystemBytes) throw new Error("EFBIG:");
+  if (offset === undefined && !truncate) await g.appendFile(path, data);
+  else if ((offset ?? 0n) === 0n && truncate) await g.writeFile(path, data);
   else {
     if (offset > BigInt(limits.maxFileSystemBytes - data.length)) throw new Error("EFBIG:");
     let prior;
@@ -267,7 +268,7 @@ export function* serveFsBatch(x, batch, serveExtension) {
       } catch (error) {
         scope.check();
         if (error instanceof FsLimit) return { tag: "limit-exceeded", val: error.message };
-        const code = /^([A-Z_0-9]+):/.exec(String(error?.message))?.[1] ?? error?.code;
+        const code = error?.code ?? /^([A-Z_0-9]+):/.exec(String(error?.message))?.[1];
         results.push(failure(ERRNO.get(code) ?? "io", path));
       }
     }
