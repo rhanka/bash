@@ -16,6 +16,7 @@ const EXPECTED_DEFAULT = [
   "dist/js/agent-browser.js",
   "dist/js/agent.js",
   "dist/js/browser.js",
+  "dist/js/core/agent-api.js",
   "dist/js/core/ext.js",
   "dist/js/index.js",
   "dist/js/kernel/kernel.core.wasm",

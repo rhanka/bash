@@ -43,7 +43,11 @@ function isAbortSignal(value) {
   }
 }
 
-function deadlineFor(B, timeoutMs, start) {
+// Private facade state of every shell, read by the agent entry (owner decision 04/12).
+const STATE = new WeakMap();
+export const bashState = (bash) => STATE.get(bash);
+
+export function deadlineFor(B, timeoutMs, start) {
   if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0)) {
     throw fail("timeoutMs must be a nonnegative safe integer");
   }
@@ -51,7 +55,7 @@ function deadlineFor(B, timeoutMs, start) {
   return start + Math.min(timeoutMs ?? ceiling, ceiling);
 }
 
-async function setupReason(B, control, ready) {
+export async function setupReason(B, control, ready) {
   if (ready || B.seeded || !B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
     const setup = (async () => {
       if (ready) await ready;
@@ -67,7 +71,7 @@ async function setupReason(B, control, ready) {
   return cancelReason(control);
 }
 
-function isObject(v) {
+export function isObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
@@ -273,7 +277,6 @@ function seedVolumeStubs(vfs, inst, names) {
  */
 export function createFacade(loader, { browser = false } = {}) {
   const InMemoryFs = createInMemoryFs(loader);
-  const STATE = new WeakMap();
 
   class Bash {
     constructor(options = {}) {

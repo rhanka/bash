@@ -1,3 +1,6 @@
+// The LA1 agent slice helpers: workspace sealing, the projected read, admission and the exec
+// preflight. They ship only in the agent entry (owner decision 04/12), never in the default closure.
+import { analyzeSites } from "./analysis.js";
 import { decodeUtf8, utf8, utf8Length } from "./bytes.js";
 import { cancelReason, cancelledResult, earlyEnv, fatalResult, limitResult } from "./driver.js";
 import { KernelPoisonedError } from "./errors.js";
@@ -277,6 +280,18 @@ function* inputSize(text, cap, work, control) {
   return size;
 }
 
+function admit(B, script, bytes, work, charge) {
+  if (bytes > Math.min(16_384, B.limits.maxInputBytes)) return "shape";
+  const copy = Math.ceil(bytes / 32);
+  if (!charge(copy)) return;
+  const remaining = work - copy;
+  const analysisWork = Math.min(100_000, remaining);
+  const meter = { work: 0 };
+  const report = analyzeSites(B.holder.instance, B.limits, script, analysisWork, meter);
+  if (report === undefined) return analysisWork < remaining ? "shape" : undefined;
+  if (charge(meter.work)) return admitAgentScript(report, charge);
+}
+
 // The driver runs this before any fiber exists: bounded source and stdin transfers, then whole-script
 // admission. It returns `{ result }` for an early result, or the admitted transfer state.
 export function* preflight(B, script, o) {
@@ -302,17 +317,15 @@ export function* preflight(B, script, o) {
     `bash: stdin size limit exceeded (${cap} bytes)\n`));
   if (bytes + inputBytes > L.maxLiveBytes) return early(limitResult(B, "maxLiveBytes", o));
   let authorizedReads;
-  if (B.admitAgent) {
-    try {
-      authorizedReads = B.admitAgent(script, bytes, work.left, (units) => (work.left -= units) >= 0 && !cancelReason(o));
-    } catch (error) {
-      if (error instanceof KernelPoisonedError) return early(fatalResult(B, o.meter));
-      throw error;
-    }
-    reason = cancelReason(o);
-    if (reason) return early(cancelledResult(B, reason, o));
-    if (authorizedReads === undefined) return workLimit();
+  try {
+    authorizedReads = admit(B, script, bytes, work.left, (units) => (work.left -= units) >= 0 && !cancelReason(o));
+  } catch (error) {
+    if (error instanceof KernelPoisonedError) return early(fatalResult(B, o.meter));
+    throw error;
   }
+  reason = cancelReason(o);
+  if (reason) return early(cancelledResult(B, reason, o));
+  if (authorizedReads === undefined) return workLimit();
   if (typeof authorizedReads === "string") {
     const invalidRead = authorizedReads === "read";
     const stderr = invalidRead ? "mcp_read: invalid arguments\n" : "bash: agent script refused\n";

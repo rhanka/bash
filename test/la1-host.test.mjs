@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Bash } from "../host/index.js";
+import { Bash, InMemoryFs } from "../host/index.js";
 import { forAgent } from "../host/agent.js";
+import { agentApi } from "../host/core/agent-api.js";
 
 test("the factory fixes pilot options and seals custom registration", async () => {
   const options = { files: {}, read: async () => null };
@@ -75,8 +76,8 @@ test("the public pilot sends only a decoded key and a bounded revocable port", a
 });
 
 async function agentShell(options = {}, loader) {
-  const Shell = loader ? (await import("../host/core/facade.js")).createFacade(loader).Bash : Bash;
-  const bash = (loader ? Shell.forAgent : forAgent)({ files: {}, read: async () => null, ...options });
+  const facade = loader ? (await import("../host/core/facade.js")).createFacade(loader) : { Bash, InMemoryFs };
+  const bash = (loader ? agentApi(facade.Bash, facade.InMemoryFs).forAgent : forAgent)({ files: {}, read: async () => null, ...options });
   return { bash, exec: bash.exec.bind(bash) };
 }
 
