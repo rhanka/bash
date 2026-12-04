@@ -114,26 +114,55 @@ fn push_zeros(out: &mut KVec<u8>, count: usize) -> Result<(), FormatLimitKind> {
     Ok(())
 }
 
+struct PrintfField {
+    leading: usize,
+    bytes: KVec<u8>,
+    offset: usize,
+    trailing: usize,
+    limit_bytes: usize,
+}
+
+impl PrintfField {
+    fn step(&mut self, out: &mut KVec<u8>, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<bool, FormatLimitKind> {
+        let padding = if self.leading > 0 {
+            &mut self.leading
+        } else if self.offset < self.bytes.len() {
+            let end = (self.offset + 64).min(self.bytes.len());
+            out.try_extend_from_slice(&self.bytes[self.offset..end])?;
+            self.offset = end;
+            return Ok(false);
+        } else {
+            &mut self.trailing
+        };
+        if *padding == 0 {
+            return Ok(true);
+        }
+        work(1).map_err(|_| FormatLimitKind::FormattedValueSize { limit_bytes: self.limit_bytes })?;
+        let take = (*padding).min(64);
+        push_spaces(out, take)?;
+        *padding -= take;
+        Ok(false)
+    }
+
+    fn finish(mut self, out: &mut KVec<u8>, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<(), FormatLimitKind> {
+        while !self.step(out, work)? {}
+        Ok(())
+    }
+}
+
 fn push_padded_utf16(
-    out: &mut KVec<u8>,
-    val_utf8: &[u8],
+    bytes: KVec<u8>,
+    units: usize,
     width: usize,
     left_align: bool,
     rem: usize,
-) -> Result<(), FormatLimitKind> {
-    let units = utf16_units_len(val_utf8);
+) -> Result<PrintfField, FormatLimitKind> {
     let pad = width.saturating_sub(units);
-    if val_utf8.len().saturating_add(pad) > rem {
+    if bytes.len().saturating_add(pad) > rem {
         return Err(FormatLimitKind::FormattedValueSize { limit_bytes: rem });
     }
-    if left_align {
-        out.try_extend_from_slice(val_utf8)?;
-        push_spaces(out, pad)?;
-    } else {
-        push_spaces(out, pad)?;
-        out.try_extend_from_slice(val_utf8)?;
-    }
-    Ok(())
+    let (leading, trailing) = if left_align { (0, pad) } else { (pad, 0) };
+    Ok(PrintfField { leading, bytes, offset: 0, trailing, limit_bytes: rem })
 }
 
 fn push_padded_numeric(
@@ -241,6 +270,7 @@ pub(crate) struct PrintfState {
     steps: usize,
     output: PrintfOutput,
     string: Option<PrintfString>,
+    field: Option<PrintfField>,
 }
 
 struct PrintfString {
@@ -250,7 +280,6 @@ struct PrintfString {
     precision: Option<usize>,
     width: usize,
     left_align: bool,
-    padding: Option<usize>,
 }
 
 pub fn format_printf(
@@ -273,9 +302,9 @@ pub(crate) fn resume_printf(
     state: &mut Option<PrintfState>,
     ready: impl Fn() -> bool,
 ) -> Result<Option<PrintfOutput>, FormatLimitKind> {
-    let PrintfState { mut i, mut arg_pos, mut args_consumed, mut steps, output, mut string } =
+    let PrintfState { mut i, mut arg_pos, mut args_consumed, mut steps, output, mut string, mut field } =
         state.take().unwrap_or_else(|| PrintfState {
-            i: 0, arg_pos: 0, args_consumed: 0, steps: 0, string: None,
+            i: 0, arg_pos: 0, args_consumed: 0, steps: 0, string: None, field: None,
             output: PrintfOutput {
                 bytes: KVec::new_in(b), stderr: KString::new_in(b), had_error: false, stopped: false,
             },
@@ -284,15 +313,22 @@ pub(crate) fn resume_printf(
     let arg = |index: usize| args.get(index).map_or(b"".as_slice(), |value| &**value);
     let mut fuel_steps = 0usize;
     'format: loop {
-        while i < fmt.len() || string.is_some() {
+        while (i < fmt.len() && !stopped) || string.is_some() || field.is_some() {
             if fuel_steps % 64 == 0 && !ready() {
                 *state = Some(PrintfState {
-                    i, arg_pos, args_consumed, steps, string,
+                    i, arg_pos, args_consumed, steps, string, field,
                     output: PrintfOutput { bytes: out, had_error, stderr, stopped },
                 });
                 return Ok(None);
             }
             fuel_steps += 1;
+
+            if let Some(pending) = &mut field {
+                if pending.step(&mut out, work)? {
+                    field = None;
+                }
+                continue;
+            }
 
             if let Some(value) = &mut string {
                 // The conversion already consumed its value and any star operands.
@@ -315,35 +351,9 @@ pub(crate) fn resume_printf(
                     continue;
                 }
 
-                let remaining = match value.padding {
-                    Some(remaining) => remaining,
-                    None => {
-                        let pad = value.width.saturating_sub(value.units);
-                        let rem = opts.max_output_bytes.saturating_sub(out.len());
-                        if value.bytes.len().saturating_add(pad) > rem {
-                            return Err(FormatLimitKind::FormattedValueSize { limit_bytes: rem });
-                        }
-                        if value.left_align {
-                            out.try_extend_from_slice(value.bytes.as_slice())?;
-                        }
-                        pad
-                    }
-                };
-                let take = remaining.min(64);
-                if take > 0 {
-                    if work(1).is_err() {
-                        return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
-                    }
-                    push_spaces(&mut out, take)?;
-                }
-                if remaining == take {
-                    if !value.left_align {
-                        out.try_extend_from_slice(value.bytes.as_slice())?;
-                    }
-                    string = None;
-                } else {
-                    value.padding = Some(remaining - take);
-                }
+                let value = string.take().unwrap();
+                let rem = opts.max_output_bytes.saturating_sub(out.len());
+                field = Some(push_padded_utf16(value.bytes, value.units, value.width, value.left_align, rem)?);
                 continue;
             }
 
@@ -408,7 +418,8 @@ pub(crate) fn resume_printf(
                 } else {
                     formatted
                 };
-                push_padded_utf16(&mut out, truncated.as_slice(), width, left_align, rem)?;
+                let units = utf16_units_len(&truncated);
+                field = Some(push_padded_utf16(truncated, units, width, left_align, rem)?);
                 i = next_i;
                 continue;
             }
@@ -716,14 +727,12 @@ pub(crate) fn resume_printf(
                     )?;
                 }
                 b'c' => {
-                    if arg.is_empty() {
-                        push_padded_utf16(&mut out, b"", width, flag_minus, rem)?;
-                    } else {
-                        let ch = char::from(arg[0]);
-                        let mut buf = [0u8; 4];
-                        let s = ch.encode_utf8(&mut buf).as_bytes();
-                        push_padded_utf16(&mut out, s, width, flag_minus, rem)?;
+                    let mut bytes = KVec::new_in(b);
+                    if let Some(&first) = arg.first() {
+                        let mut buf = [0; 4];
+                        bytes.try_extend_from_slice(char::from(first).encode_utf8(&mut buf).as_bytes())?;
                     }
+                    field = Some(push_padded_utf16(bytes, usize::from(!arg.is_empty()), width, flag_minus, rem)?);
                 }
                 b's' => {
                     string = Some(PrintfString {
@@ -731,23 +740,18 @@ pub(crate) fn resume_printf(
                         bytes: KVec::with_capacity_in(arg.len().min(rem).min(64), b)?,
                         precision, width,
                         left_align: flag_minus,
-                        padding: None,
                     });
                 }
                 b'q' => {
                     let quoted = shell_quote_printf(arg, rem, b, work)?;
-                    push_padded_utf16(&mut out, quoted.as_slice(), width, flag_minus, rem)?;
+                    let units = utf16_units_len(&quoted);
+                    field = Some(push_padded_utf16(quoted, units, width, flag_minus, rem)?);
                 }
                 b'b' => {
                     let b_out = process_b_escapes(arg, rem, b, work)?;
-                    if out.len().saturating_add(b_out.bytes.len()) > opts.max_output_bytes {
-                        return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
-                    }
-                    out.try_extend_from_slice(b_out.bytes.as_slice())?;
-                    if b_out.stopped {
-                        stopped = true;
-                        break;
-                    }
+                    let units = utf16_units_len(&b_out.bytes);
+                    field = Some(push_padded_utf16(b_out.bytes, units, width, flag_minus, rem)?);
+                    stopped = b_out.stopped;
                 }
                 _ => unreachable!(),
             }
@@ -1026,10 +1030,11 @@ pub fn format_awk_printf(
                 } else {
                     s
                 };
-                if truncated.len().saturating_add(width.saturating_sub(utf16_units_len(truncated.as_slice()))) > rem {
+                let units = utf16_units_len(&truncated);
+                if truncated.len().saturating_add(width.saturating_sub(units)) > rem {
                     return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
                 }
-                push_padded_utf16(&mut out, truncated.as_slice(), width, flag_minus, rem)?;
+                push_padded_utf16(truncated, units, width, flag_minus, rem)?.finish(&mut out, work)?;
             }
             b'c' => {
                 let mut tmp = KVec::new_in(b);
@@ -1051,11 +1056,8 @@ pub fn format_awk_printf(
                     }
                     None => {}
                 }
-                let pad = width.saturating_sub(utf16_units_len(tmp.as_slice()));
-                if tmp.len().saturating_add(pad) > rem {
-                    return Err(FormatLimitKind::FormattedValueSize { limit_bytes: max_bytes });
-                }
-                push_padded_utf16(&mut out, tmp.as_slice(), width, flag_minus, rem)?;
+                let units = utf16_units_len(&tmp);
+                push_padded_utf16(tmp, units, width, flag_minus, rem)?.finish(&mut out, work)?;
             }
             b'd' | b'i' => {
                 let num = f64_floor(awk_num(arg));
