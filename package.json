@@ -16,6 +16,15 @@
     "./browser": {
       "types": "./types/browser.d.ts",
       "default": "./dist/js/browser.js"
+    },
+    "./agent": {
+      "types": "./types/agent.d.ts",
+      "browser": "./dist/js/agent-browser.js",
+      "default": "./dist/js/agent.js"
+    },
+    "./agent/browser": {
+      "types": "./types/agent-browser.d.ts",
+      "default": "./dist/js/agent-browser.js"
     }
   },
   "files": [
@@ -23,6 +32,8 @@
     "dist/js/index.js",
     "dist/js/browser.js",
     "dist/js/core/ext.js",
+    "dist/js/agent.js",
+    "dist/js/agent-browser.js",
     "dist/js/node/adapters.js",
     "dist/js/node/load.js",
     "dist/js/kernel/kernel.core.wasm",

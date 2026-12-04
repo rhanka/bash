@@ -18,6 +18,8 @@ test("cold entries do not load the test-only probe", () => {
     assert.doesNotMatch(trace.stderr, /\/host\//);
     assert.doesNotMatch(trace.stderr, /\/probe\/probe\.js|browser-probe\.js/);
     assert.doesNotMatch(trace.stderr, /dist\/js\/core\/ext\.js/);
+    // The agent slice ships only in `@sentropic/bash/agent` (owner decision 04/12).
+    assert.doesNotMatch(trace.stderr, /dist\/js\/(?:core\/)?agent/);
     if (entry.endsWith("browser")) {
       assert.doesNotMatch(trace.stderr, /dist\/js\/node\/load\.js/);
       assert.doesNotMatch(trace.stderr, /dist\/js\/node\/adapters\.js/);

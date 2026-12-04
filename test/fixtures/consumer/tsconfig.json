@@ -7,7 +7,8 @@
     "moduleResolution": "bundler",
     "lib": ["es2022", "dom"],
     "types": [],
-    "paths": { "@sentropic/bash": ["../../../types/index.d.ts"], "@sentropic/bash/browser": ["../../../types/browser.d.ts"] }
+    "paths": { "@sentropic/bash": ["../../../types/index.d.ts"], "@sentropic/bash/browser": ["../../../types/browser.d.ts"],
+      "@sentropic/bash/agent": ["../../../types/agent.d.ts"], "@sentropic/bash/agent/browser": ["../../../types/agent-browser.d.ts"] }
   },
   "files": ["main.ts"]
 }

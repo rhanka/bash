@@ -280,7 +280,6 @@ export type AgentBash = Omit<Bash, "exec"> & {
 export declare class Bash {
   constructor(options?: BashOptions);
   readonly fs: IFileSystem;
-  analyze(script: string): Promise<CommandAnalysis>;
   exec(commandLine: string, options?: ExecOptions): Promise<BashExecResult>;
   execSync(commandLine: string, options?: Omit<ExecOptions, "signal" | "timeoutMs">): BashExecResult;
   readFile(path: string): Promise<string>;
@@ -291,7 +290,6 @@ export declare class Bash {
   registerCommand(command: Command): void;
   transform(...args: unknown[]): never;
   registerTransformPlugin(...args: unknown[]): never;
-  static forAgent(options: AgentBashOptions): AgentBash;
   static precompile(source?: unknown): Promise<void>;
 }
 

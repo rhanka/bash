@@ -10,6 +10,9 @@ import type {
   ExecutionLimits, IFileSystem, InitialFiles, LazyCommand, NetworkConfig, OverlayFsOptions, ReadWriteFsOptions, SecureFetch, SyncWriteOptions, TraceEvent,
 } from "@sentropic/bash";
 import { Bash as BrowserBash } from "@sentropic/bash/browser";
+import { analyze, forAgent } from "@sentropic/bash/agent";
+import type { CommandAnalysis } from "@sentropic/bash/agent";
+import { forAgent as browserForAgent } from "@sentropic/bash/agent/browser";
 
 const profile: ExecutionLimitProfile = "contain";
 const overlayOptions: OverlayFsOptions = { root: ".", mountPoint: "/project", maxMemoryBytes: 1024 };
@@ -49,10 +52,12 @@ const syncWrite: SyncWriteOptions = { encoding: "utf8", mode: 0o600, mtime: new 
 void [separate, shared, syncWrite];
 
 async function main(): Promise<void> {
-  const agent: AgentBash = Bash.forAgent({ files: {}, read: async ({ key }, { maxBytes }) =>
+  const agent: AgentBash = forAgent({ files: {}, read: async ({ key }, { maxBytes }) =>
     key.length <= maxBytes ? key : null });
   const result: AgentExecResult = await agent.exec("pwd", { timeoutMs: 100, rawScript: true, stdinKind: "text" });
   const metrics: ExecMetrics = result.metrics;
+  const analysis: CommandAnalysis = await analyze(agent, "pwd");
+  void [analysis, await analyze(new Bash(), "pwd"), browserForAgent];
   // @ts-expect-error Agent execution fixes the working directory.
   void agent.exec("pwd", { cwd: "/" });
   void metrics;

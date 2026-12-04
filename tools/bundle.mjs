@@ -854,15 +854,18 @@ function restoreLazyQuotes(minified, relPaths) {
 // Packs one package: the shared browser-safe chunk plus the entry files, minified. `files`
 // names the entry sources and outputs; `alias` swaps the engine adapter; `externals` maps kept
 // separate files to their specifier from the shared chunk; `urls` rewrites core-URL literals.
+// `extraEntries` ([source, output] pairs, the agent entry) import the public entries and private
+// chunks; those chunks flatten like lazy chunks, so their code never joins the shared chunk.
 export async function bundlePackage({
   root = repoRoot,
   indexEntry, browserEntry, loadEntry,
   outShared, outIndex, outBrowser, outLoad,
-  alias = {}, externals = new Map(), urls = {},
+  alias = {}, externals = new Map(), urls = {}, extraEntries = [],
 }) {
   const modules = loadGraph(browserEntry, { alias, externals: new Set(externals.keys()), root });
   loadGraph(indexEntry, { alias, externals: new Set(externals.keys()), root, modules });
   loadGraph(loadEntry, { alias, externals: new Set(externals.keys()), root, modules });
+  for (const [entry] of extraEntries) loadGraph(entry, { alias, externals: new Set(externals.keys()), root, modules });
   const browserClosure = new Set(topoOrder(modules, browserEntry));
   const indexClosure = new Set(topoOrder(modules, indexEntry));
   const sharedIds = new Set([...browserClosure].filter((id) =>
@@ -927,6 +930,22 @@ export async function bundlePackage({
     const runtimeOut = sharedIds.has(id) ? outShared : outAdapters;
     enqueueLazy(id, runtimeOut, modules.get(id));
   }
+  // Extra-entry chunks export only the names their entries import.
+  const publicEntries = new Set([indexEntry, browserEntry, loadEntry]);
+  const chunkExports = new Map();
+  for (const [entry] of extraEntries) {
+    for (const imp of modules.get(entry).imports) {
+      const target = imp.target;
+      if (publicEntries.has(target) || sharedIds.has(target) || externals.has(target) || !modules.has(target)) continue;
+      if (imp.namespace || imp.reExport) throw new Error(relative(root, entry) + ": only named chunk imports are supported");
+      if (!chunkExports.has(target)) chunkExports.set(target, new Set());
+      for (const { imported } of imp.names) chunkExports.get(target).add(imported);
+      if (!lazySeen.has(target)) {
+        lazySeen.add(target);
+        lazyQueue.push(target);
+      }
+    }
+  }
   const lazyChunks = [];
   const lazyChunkSet = new Set();
   for (let qi = 0; qi < lazyQueue.length; qi++) {
@@ -976,7 +995,7 @@ export async function bundlePackage({
   };
   for (const [entry, out, entryUrls] of [
     [indexEntry, outIndex, urls.index ?? []], [browserEntry, outBrowser, urls.browser ?? []],
-    [loadEntry, outLoad, urls.load ?? []],
+    [loadEntry, outLoad, urls.load ?? []], ...extraEntries.map(([source, output]) => [source, output, []]),
   ]) {
     const r = rewriteEntry(entry, out, outShared, modules, sharedIds, mapping, root, entryUrls);
     rewritten.set(entry, r);
@@ -1038,7 +1057,8 @@ export async function bundlePackage({
   // as flattened minified modules under `dist/js/`, with shared imports pointed at
   // `shared.js`. Their specifiers in the importing code are rewritten to the shipped path.
   for (const { chunkRoot, chunkOut, chunkOrder } of lazyChunks) {
-    const exportSpecs = declaredExports(modules.get(chunkRoot)).map((name) => [chunkRoot, name]);
+    const names = chunkExports.get(chunkRoot) ?? declaredExports(modules.get(chunkRoot));
+    const exportSpecs = [...names].map((name) => [chunkRoot, name]);
     const { out: chunkCode } = flattenClosure(chunkOrder, chunkOut, exportSpecs);
     flatOuts.push([chunkOut, chunkCode]);
   }
@@ -1052,7 +1072,7 @@ export async function bundlePackage({
   );
   mkdirSync(dirname(outShared), { recursive: true });
   writeFileSync(outShared, minifiedShared);
-  for (const [entry, out] of [[indexEntry, outIndex], [browserEntry, outBrowser], [loadEntry, outLoad]]) {
+  for (const [entry, out] of [[indexEntry, outIndex], [browserEntry, outBrowser], [loadEntry, outLoad], ...extraEntries]) {
     const entryCode = rewritten.get(entry).code;
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, await minifyFile(relative(root, out), entryCode));
@@ -1065,7 +1085,7 @@ export async function bundlePackage({
     );
     writeFileSync(out, minified);
   }
-  return { shared: outShared, modules: ordered.length + nodePrivate.length + lazyChunks.length };
+  return { shared: outShared, modules: ordered.length + nodePrivate.length + lazyChunks.length + extraEntries.length };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
