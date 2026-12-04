@@ -1494,4 +1494,25 @@ mod tests {
         assert_eq!(parse_f64_prefix(b"12e-x"), Some(12.0));
         assert_eq!(parse_f64_prefix(b"+.25e2"), Some(25.0));
     }
+
+    #[test]
+    fn printf_float_rounds_long_mantissas_and_exponents() {
+        let midpoint = "1.00000000000000011102230246251565404236316680908203125";
+        let zeros = "0".repeat(2_048);
+        let at_midpoint = std::format!("{midpoint}{zeros}");
+        let above_midpoint = std::format!("{at_midpoint}1");
+        assert_eq!(parse_f64_prefix(at_midpoint.as_bytes()), Some(1.0));
+        assert_eq!(parse_f64_prefix(above_midpoint.as_bytes()), Some(1.0 + f64::EPSILON));
+        for raw in [
+            std::format!("125{zeros}e-2050"),
+            std::format!("-0.{zeros}125e2050"),
+            std::format!("1.{zeros}11e-{zeros}324"),
+            std::format!("1e9{zeros}"),
+            std::format!("-1e-9{zeros}"),
+        ] {
+            let expected = raw.parse::<f64>().unwrap().to_bits();
+            assert_eq!(parse_f64_prefix(raw.as_bytes()).unwrap().to_bits(), expected);
+            assert_eq!(parse_f64_strict(raw.as_bytes()).unwrap().to_bits(), expected);
+        }
+    }
 }
