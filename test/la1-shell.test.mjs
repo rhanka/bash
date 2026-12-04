@@ -476,3 +476,10 @@ test("the redirect target cap admits its boundary and refuses one byte above", a
   assert.equal(result.stdout, "");
   assert.equal(await bash.fs.exists(target + "x"), false);
 });
+
+test("a short relative redirect works in a cwd longer than the folded word cap", async () => {
+  const cwd = "/deep".repeat(230);
+  const bash = new Bash({ cwd });
+  await expectExec(bash, "printf note > note", ["", "", 0]);
+  assert.equal(await bash.fs.readFile(`${cwd}/note`), "note");
+});
