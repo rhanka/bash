@@ -531,6 +531,36 @@ fn needs_backslash_q(cp: u32) -> bool {
     )
 }
 
+fn push_dollar_quote_scalar(out: &mut KVec<u8>, cp: u32, max_bytes: usize) -> Result<(), FormatLimitKind> {
+    match cp {
+        0x27 => push_slice_checked(out, b"\\'", max_bytes, out_limit)?,
+        0x5c => push_slice_checked(out, b"\\\\", max_bytes, out_limit)?,
+        0x0a => push_slice_checked(out, b"\\n", max_bytes, out_limit)?,
+        0x09 => push_slice_checked(out, b"\\t", max_bytes, out_limit)?,
+        0x0d => push_slice_checked(out, b"\\r", max_bytes, out_limit)?,
+        0x07 => push_slice_checked(out, b"\\a", max_bytes, out_limit)?,
+        0x08 => push_slice_checked(out, b"\\b", max_bytes, out_limit)?,
+        0x0c => push_slice_checked(out, b"\\f", max_bytes, out_limit)?,
+        0x0b => push_slice_checked(out, b"\\v", max_bytes, out_limit)?,
+        0x1b => push_slice_checked(out, b"\\E", max_bytes, out_limit)?,
+        0x22 => push_slice_checked(out, b"\\\"", max_bytes, out_limit)?,
+        c if c <= 0x1f || (0x7f..=0xff).contains(&c) => {
+            let oct = [
+                b'\\',
+                b'0' + ((c >> 6) & 7) as u8,
+                b'0' + ((c >> 3) & 7) as u8,
+                b'0' + (c & 7) as u8,
+            ];
+            push_slice_checked(out, &oct, max_bytes, out_limit)?;
+        }
+        c => {
+            let ch = char::from_u32(c).unwrap_or('\u{FFFD}');
+            push_char_checked(out, ch, max_bytes, out_limit)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn shell_quote_printf(
     raw: &[u8],
     max_bytes: usize,
@@ -583,32 +613,7 @@ pub fn shell_quote_printf(
             }
             let (cp, len) = next_utf8_recovery(&raw[pos..]);
             pos += len;
-            match cp {
-                0x27 => push_slice_checked(&mut out, b"\\'", max_bytes, out_limit)?,
-                0x5c => push_slice_checked(&mut out, b"\\\\", max_bytes, out_limit)?,
-                0x0a => push_slice_checked(&mut out, b"\\n", max_bytes, out_limit)?,
-                0x09 => push_slice_checked(&mut out, b"\\t", max_bytes, out_limit)?,
-                0x0d => push_slice_checked(&mut out, b"\\r", max_bytes, out_limit)?,
-                0x07 => push_slice_checked(&mut out, b"\\a", max_bytes, out_limit)?,
-                0x08 => push_slice_checked(&mut out, b"\\b", max_bytes, out_limit)?,
-                0x0c => push_slice_checked(&mut out, b"\\f", max_bytes, out_limit)?,
-                0x0b => push_slice_checked(&mut out, b"\\v", max_bytes, out_limit)?,
-                0x1b => push_slice_checked(&mut out, b"\\E", max_bytes, out_limit)?,
-                0x22 => push_slice_checked(&mut out, b"\\\"", max_bytes, out_limit)?,
-                c if c <= 0x1f || (0x7f..=0xff).contains(&c) => {
-                    let oct = [
-                        b'\\',
-                        b'0' + ((c >> 6) & 7) as u8,
-                        b'0' + ((c >> 3) & 7) as u8,
-                        b'0' + (c & 7) as u8,
-                    ];
-                    push_slice_checked(&mut out, &oct, max_bytes, out_limit)?;
-                }
-                c => {
-                    let ch = char::from_u32(c).unwrap_or('\u{FFFD}');
-                    push_char_checked(&mut out, ch, max_bytes, out_limit)?;
-                }
-            }
+            push_dollar_quote_scalar(&mut out, cp, max_bytes)?;
         }
         push_char_checked(&mut out, '\'', max_bytes, out_limit)?;
     } else {
