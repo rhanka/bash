@@ -15,7 +15,7 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
         Ok(path) => path,
         Err(code) => return missing(ctx, spelling, code),
     };
-    let mut ls = Ls { operand, path, listing: false, local: None };
+    let mut ls = Ls { operand, path, listing: false, entries: None };
     let poll = ls.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let frame = KBox::try_new_in(ls, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -28,7 +28,7 @@ struct Ls {
     operand: Option<KBytes>,
     path: KBytes,
     listing: bool,
-    local: Option<LocalListing>,
+    entries: Option<Listing>,
 }
 
 fn missing(ctx: &mut CmdCtx<'_>, operand: &[u8], code: Code) -> Result<CmdPoll, Fail> {
@@ -44,8 +44,8 @@ fn missing(ctx: &mut CmdCtx<'_>, operand: &[u8], code: Code) -> Result<CmdPoll, 
 impl CmdFrame for Ls {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         let operand = self.operand.as_deref().unwrap_or(b".");
-        if let Some(local) = &mut self.local {
-            return local.resume(ctx, &self.path, operand);
+        if let Some(entries) = &mut self.entries {
+            return entries.resume(ctx, &self.path, operand);
         }
         loop {
             if outcome.is_none() {
@@ -62,10 +62,16 @@ impl CmdFrame for Ls {
             }
             if self.listing {
                 if let Some(reply) = outcome {
-                    return list_mounted(ctx, operand, reply);
+                    let entries = match mounted_names(ctx, reply)? {
+                        Ok(entries) => entries,
+                        Err(code) => return missing(ctx, operand, code),
+                    };
+                    let mut listing = Listing::new(ctx);
+                    listing.pending = Some(entries);
+                    self.entries = Some(listing);
                 }
-                let local = self.local.insert(LocalListing::new(ctx));
-                return local.resume(ctx, &self.path, operand);
+                let entries = self.entries.get_or_insert_with(|| Listing::new(ctx));
+                return entries.resume(ctx, &self.path, operand);
             }
             let dir = match outcome.take() {
                 Some(reply) => io::reply(reply).and_then(|ok| match ok {
@@ -119,21 +125,37 @@ impl PartialOrd for Name {
     }
 }
 
-struct LocalListing {
-    names: KMap<Name, ()>,
+struct Listing {
+    names: KMap<(Name, usize), ()>,
+    pending: Option<KVec<KBytes>>,
     next_key: Option<KBytes>,
-    next_name: Option<Name>,
+    next_name: Option<(Name, usize)>,
     work: u64,
     name_work: u64,
 }
 
-impl LocalListing {
+impl Listing {
     fn new(ctx: &CmdCtx<'_>) -> Self {
-        Self { names: KMap::new_in(ctx.live_budget()), next_key: None, next_name: None, work: 0, name_work: 0 }
+        Self {
+            names: KMap::new_in(ctx.live_budget()), pending: None, next_key: None,
+            next_name: None, work: 0, name_work: 0,
+        }
     }
 
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, path: &[u8], operand: &[u8]) -> Result<CmdPoll, Fail> {
         if self.next_name.is_some() {
+            return self.print(ctx);
+        }
+        if let Some(pending) = &mut self.pending {
+            while !pending.is_empty() {
+                if ctx.should_yield() {
+                    return Ok(CmdPoll::Yield);
+                }
+                let index = pending.len();
+                let name = pending.pop().expect("pending name");
+                self.names.try_insert((Name(name), index), ())?;
+            }
+            self.pending = None;
             return self.print(ctx);
         }
         let entries = limits::index_of("maxTraversalEntries").expect("entry limit");
@@ -156,7 +178,7 @@ impl LocalListing {
                 self.name_work += 1 + name.len() as u64;
                 let name = bytes_in(name, ctx.live_budget()).map_err(|e| ListError::Execution(e.into()))?;
                 // Build the output order within the scan's fuel checkpoints.
-                self.names.try_insert(Name(name), ()).map_err(|e| ListError::Execution(e.into()))?;
+                self.names.try_insert((Name(name), 0), ()).map_err(|e| ListError::Execution(e.into()))?;
             }
             Ok(ControlFlow::Continue(()))
         }) {
@@ -174,9 +196,9 @@ impl LocalListing {
 
     fn print(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         let start = self.next_name.take();
-        for (name, _) in self.names.iter_from(start.as_ref()) {
+        for ((name, index), _) in self.names.iter_from(start.as_ref()) {
             if ctx.should_yield() {
-                self.next_name = Some(Name(bytes_in(&name.0, ctx.live_budget())?));
+                self.next_name = Some((Name(bytes_in(&name.0, ctx.live_budget())?), *index));
                 return Ok(CmdPoll::Yield);
             }
             if !name.0.starts_with(b".") {
@@ -188,11 +210,11 @@ impl LocalListing {
     }
 }
 
-fn list_mounted(ctx: &mut CmdCtx<'_>, operand: &[u8], reply: Outcome<'_>) -> Result<CmdPoll, Fail> {
+fn mounted_names(ctx: &mut CmdCtx<'_>, reply: Outcome<'_>) -> Result<Result<KVec<KBytes>, Code>, Fail> {
     let entries = match io::reply(reply) {
         Ok(BatchOk::Entries(entries)) => entries,
-        Ok(_) => return missing(ctx, operand, Code::Io),
-        Err(code) => return missing(ctx, operand, code),
+        Ok(_) => return Ok(Err(Code::Io)),
+        Err(code) => return Ok(Err(code)),
     };
     for name in ["maxTraversalEntries", "maxTraversalWork"] {
         let index = limits::index_of(name).expect("traversal limit");
@@ -201,21 +223,17 @@ fn list_mounted(ctx: &mut CmdCtx<'_>, operand: &[u8], reply: Outcome<'_>) -> Res
         }
     }
     let mut names = KVec::new_in(ctx.live_budget());
+    let passes = u64::from(entries.len().max(1).ilog2()) + 1;
+    // The host reply is borrowed for this call. Save owned names with work
+    // prepaid for the copy and the resumable ordering pass.
     for i in 0..entries.len() {
         let Some((name, _)) = entries.at(i) else {
-            return missing(ctx, operand, Code::Io);
+            return Ok(Err(Code::Io));
         };
-        names.try_push(name)?;
+        ctx.charge_work((1 + name.len() as u64) * passes)?;
+        names.try_push(bytes_in(name, ctx.live_budget())?)?;
     }
-    let sort_passes = u64::from(names.len().max(1).ilog2()) + 1;
-    let name_work: u64 = names.iter().map(|name| 1 + name.len() as u64).sum();
-    ctx.charge_work(name_work * sort_passes)?;
-    names.as_mut_slice().sort_unstable_by(|a, b| utf16(a).cmp(utf16(b)));
-    for name in names.iter().filter(|name| !name.starts_with(b".")) {
-        ctx.stdout(name)?;
-        ctx.stdout(b"\n")?;
-    }
-    Ok(CmdPoll::Done(0))
+    Ok(Ok(names))
 }
 
 fn utf16(name: &[u8]) -> core::str::EncodeUtf16<'_> {

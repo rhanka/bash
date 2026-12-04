@@ -299,6 +299,19 @@ test("kernel-mounted ls stops at the entry cap before later traversal work", asy
   }
 });
 
+test("mounted ls orders and prints a 1024-file listing across fuel slices", async () => {
+  const names = Array.from({ length: 1022 }, (_, i) => String(i).padStart(4, "0"));
+  names.push("𐀀", "\uE000");
+  const files = Object.fromEntries(names.map((name) => [`/input/${name}`, ""]));
+  const expected = names.join("\n") + "\n";
+  for (const fs of [new InMemoryFs(files), mountedRam(files)]) {
+    const probe = oneUnitFuel({ cwd: "/input", fs });
+    await expectExec(probe.bash, "ls", [expected, "", 0]);
+    assert.ok(probe.yields > 64, "fuel pauses span ordering as well as output");
+    assert.ok(probe.yieldedOutput > 0 && probe.yieldedOutput < Buffer.byteLength(expected));
+  }
+});
+
 test("grep -n matches the numbered-pipe, grep-file and stdin oracles", async () => {
   for (const name of ["numbered-pipe", "grep-file", "stdin"]) {
     const { cwd, files, steps } = oracle("cases", name, "case");
