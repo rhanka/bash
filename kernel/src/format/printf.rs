@@ -303,14 +303,65 @@ const ZERO: u8 = 4;
 const SPACE: u8 = 8;
 const HASH: u8 = 16;
 
+enum DirectivePart { Flags, Width, Dot, Precision, Length }
+
 struct Directive {
     end: usize,
     flags: u8,
+    part: DirectivePart,
+    width: usize,
+    precision: Option<usize>,
+    star_width: bool,
+    star_precision: bool,
 }
 
 impl Directive {
     fn new(end: usize) -> Self {
-        Self { end, flags: 0 }
+        Self { end, flags: 0, part: DirectivePart::Flags, width: 0, precision: None,
+            star_width: false, star_precision: false }
+    }
+
+    fn scan(&mut self, fmt: &[u8], rem: usize) -> Result<bool, FormatLimitKind> {
+        use DirectivePart::*;
+        let byte = fmt.get(self.end).copied();
+        match self.part {
+            Flags => {
+                if !self.scan_flag(fmt) { self.part = Width; }
+            }
+            Width if byte == Some(b'*') => {
+                self.star_width = true;
+                self.end += 1;
+                self.part = Dot;
+            }
+            Width if byte.is_some_and(|b| b.is_ascii_digit()) => {
+                self.width = add_digit(self.width, byte.unwrap(), rem)
+                    .ok_or(FormatLimitKind::Width { limit_bytes: rem })?;
+                self.end += 1;
+            }
+            Width => self.part = Dot,
+            Dot => {
+                self.part = Length;
+                if byte == Some(b'.') {
+                    self.end += 1;
+                    if fmt.get(self.end) == Some(&b'*') {
+                        self.star_precision = true;
+                        self.end += 1;
+                    } else {
+                        self.precision = Some(0);
+                        self.part = Precision;
+                    }
+                }
+            }
+            Precision if byte.is_some_and(|b| b.is_ascii_digit()) => {
+                self.precision = Some(add_digit(self.precision.unwrap(), byte.unwrap(), rem)
+                    .ok_or(FormatLimitKind::Precision { limit_bytes: rem })?);
+                self.end += 1;
+            }
+            Precision => self.part = Length,
+            Length if matches!(byte, Some(b'h' | b'l' | b'L')) => self.end += 1,
+            Length => return Ok(false),
+        }
+        Ok(true)
     }
 
     fn scan_flag(&mut self, fmt: &[u8]) -> bool {
@@ -326,6 +377,11 @@ impl Directive {
         self.end += 1;
         true
     }
+}
+
+fn add_digit(value: usize, byte: u8, cap: usize) -> Option<usize> {
+    let next = value.checked_mul(10)?.checked_add((byte - b'0') as usize)?;
+    (next <= cap).then_some(next)
 }
 
 pub(crate) struct PrintfState {
@@ -519,19 +575,17 @@ pub(crate) fn resume_printf(
 
             // General specifier: %[+-0 #']*[width|*][.[precision|*]][hlL]<spec>
             let scan = directive.get_or_insert_with(|| Directive::new(i + 1));
-            if scan.scan_flag(fmt) {
+            if scan.scan(fmt, rem)? {
                 continue;
             }
-            let Directive { end: mut j, flags } = directive.take().unwrap();
+            let Directive { end: j, flags, mut width, mut precision, star_width, star_precision, .. } = directive.take().unwrap();
             let flag_plus = flags & PLUS != 0;
             let mut flag_minus = flags & MINUS != 0;
             let flag_zero = flags & ZERO != 0;
             let flag_space = flags & SPACE != 0;
             let flag_hash = flags & HASH != 0;
 
-            let mut width = 0usize;
-            if j < fmt.len() && fmt[j] == b'*' {
-                j += 1;
+            if star_width {
                 let w_arg = arg(arg_pos);
                 arg_pos += 1;
                 args_consumed += 1;
@@ -545,58 +599,25 @@ pub(crate) fn resume_printf(
                     flag_minus = true;
                 }
                 width = abs_w as usize;
-            } else {
-                while j < fmt.len() && fmt[j].is_ascii_digit() {
-                    width = width
-                        .checked_mul(10)
-                        .and_then(|v| v.checked_add((fmt[j] - b'0') as usize))
-                        .ok_or(FormatLimitKind::Width { limit_bytes: rem })?;
-                    if width > rem {
-                        return Err(FormatLimitKind::Width { limit_bytes: rem });
-                    }
-                    j += 1;
-                }
             }
 
-            let mut precision: Option<usize> = None;
-            if j < fmt.len() && fmt[j] == b'.' {
-                j += 1;
-                if j < fmt.len() && fmt[j] == b'*' {
-                    j += 1;
-                    let p_arg = arg(arg_pos);
-                    arg_pos += 1;
-                    args_consumed += 1;
-                    charge_bytes(work, p_arg.len(), rem)?;
-                    let p = parse_leading_int_f64(p_arg);
-                    if p >= 0.0 {
-                        if p > (rem as f64) || p > MAX_SAFE_INT_F64 {
-                            return Err(FormatLimitKind::Precision { limit_bytes: rem });
-                        }
-                        precision = Some(p as usize);
-                    } else if p < -MAX_SAFE_INT_F64 {
+            if star_precision {
+                let p_arg = arg(arg_pos);
+                arg_pos += 1;
+                args_consumed += 1;
+                charge_bytes(work, p_arg.len(), rem)?;
+                let p = parse_leading_int_f64(p_arg);
+                if p >= 0.0 {
+                    if p > (rem as f64) || p > MAX_SAFE_INT_F64 {
                         return Err(FormatLimitKind::Precision { limit_bytes: rem });
-                    } else {
-                        // Owner decision (22/11): negative .* precision is omitted (upstream-defect).
-                        precision = None;
                     }
+                    precision = Some(p as usize);
+                } else if p < -MAX_SAFE_INT_F64 {
+                    return Err(FormatLimitKind::Precision { limit_bytes: rem });
                 } else {
-                    let mut p = 0usize;
-                    while j < fmt.len() && fmt[j].is_ascii_digit() {
-                        p = p
-                            .checked_mul(10)
-                            .and_then(|v| v.checked_add((fmt[j] - b'0') as usize))
-                            .ok_or(FormatLimitKind::Precision { limit_bytes: rem })?;
-                        if p > rem {
-                            return Err(FormatLimitKind::Precision { limit_bytes: rem });
-                        }
-                        j += 1;
-                    }
-                    precision = Some(p);
+                    // Owner decision (22/11): negative .* precision is omitted (upstream-defect).
+                    precision = None;
                 }
-            }
-
-            while j < fmt.len() && matches!(fmt[j], b'h' | b'l' | b'L') {
-                j += 1;
             }
 
             if j >= fmt.len() {
