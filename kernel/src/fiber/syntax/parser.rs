@@ -82,7 +82,7 @@ pub fn parse_script(
         iterations: 0,
     };
     let root = {
-        let mut p = Parser::new(&lex_out, &mut ctx);
+        let mut p = Parser::new(&lex_out, &mut ctx, Some(0));
         p.parse_root_list()?
     };
     ctx.ast.root = root;
@@ -107,7 +107,7 @@ pub fn parse_sub_script(
                 format_args!("Too many tokens: cumulative count exceeds limit of {TOKEN_CAP}"),
             ));
         }
-        let mut p = Parser::new(&lex_out, ctx);
+        let mut p = Parser::new(&lex_out, ctx, None);
         p.parse_root_list()
     })();
     ctx.leave_depth();
@@ -124,16 +124,18 @@ pub(super) struct Parser<'a, 'b, 'w> {
     pub(super) lex: &'a LexOutput,
     pub(super) ctx: &'a mut ParseCtx<'b, 'w>,
     pub(super) at: usize,
+    origin: Option<usize>,
     pending_heredocs: KVec<PendingHeredocRedir>,
 }
 
 impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
-    fn new(lex: &'a LexOutput, ctx: &'a mut ParseCtx<'b, 'w>) -> Self {
+    fn new(lex: &'a LexOutput, ctx: &'a mut ParseCtx<'b, 'w>, origin: Option<usize>) -> Self {
         let budget = ctx.budget;
         Self {
             lex,
             ctx,
             at: 0,
+            origin,
             pending_heredocs: KVec::new_in(budget),
         }
     }
@@ -498,6 +500,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         let cmd = self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
             assigns: Span::empty(),
             name: None,
+            name_source: None,
             args: Span::empty(),
             redirs: Span::empty(),
             line: self.pos().line,
@@ -561,6 +564,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
                 let empty = self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
                     assigns: Span::empty(),
                     name: None,
+                    name_source: None,
                     args: Span::empty(),
                     redirs: Span::empty(),
                     line: self.pos().line,
@@ -733,6 +737,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             self.advance();
             let mut list = KVec::new_in(self.ctx.budget);
             while self.is_word_like_in_list() {
+                let token = self.lex.at(self.at);
                 let w = self.consume_word(true)?;
                 list.try_push(w)?;
             }
@@ -1076,6 +1081,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         let mut args = KVec::new_in(self.ctx.budget);
         let mut redirs = KVec::new_in(self.ctx.budget);
         let mut name: Option<WordId> = None;
+        let mut name_source = None;
 
         loop {
             // Check redirection prefix: `[NUMBER | FD_VARIABLE] redir_op` or bare `redir_op`
@@ -1099,9 +1105,13 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
 
             // Accept words (and after command name, reserved words / `{` / `}` / `!` / `ASSIGNMENT_WORD`)
             if self.is_simple_word(name.is_some()) {
+                let token = self.lex.at(self.at);
                 let w = self.consume_word(true)?;
                 if name.is_none() {
                     name = Some(w);
+                    name_source = self.origin.map(|base| {
+                        Span::new(base + token.src_start as usize, base + token.src_end as usize)
+                    });
                 } else {
                     args.try_push(w)?;
                 }
@@ -1125,6 +1135,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         Ok(self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
             assigns: Span::new(a_start, self.ctx.ast.assigns.len()),
             name,
+            name_source,
             args: Span::new(arg_start, self.ctx.ast.word_lists.len()),
             redirs: Span::new(r_start, self.ctx.ast.redirs.len()),
             line,

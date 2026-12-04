@@ -215,6 +215,7 @@ pub enum Command {
 pub struct SimpleCmd {
     pub assigns: Span, // into `Ast::assigns`
     pub name: Option<WordId>,
+    pub name_source: Option<Span>, // original command-name byte range when known
     pub args: Span,    // into `Ast::word_lists`
     pub redirs: Span,  // into `Ast::redirs`
     pub line: u32,

@@ -1245,3 +1245,14 @@ fn lexer_is_arith_subst_charges_work_and_scales_linearly() {
         Err(Error::Work)
     ));
 }
+
+#[test]
+fn analysis_command_word_ranges() {
+    let source = "# é\n  printf '%s' \"a b\" | grep -n a; 'p'w\\d";
+    let ast = parse_ok(source);
+    let spans: std::vec::Vec<_> = ast.commands.iter().filter_map(|cmd| match cmd {
+        Command::Simple(simple) => simple.name_source.map(|span| span.range()),
+        _ => None,
+    }).collect();
+    assert_eq!(spans, [7..13, 27..31, 38..44]);
+}
