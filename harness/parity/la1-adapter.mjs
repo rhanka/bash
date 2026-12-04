@@ -41,6 +41,7 @@ export default {
         }
         const before = calls;
         let result;
+        let rejected = false;
         try {
           result = await bash.exec(script, options);
         } catch (error) {
@@ -49,8 +50,12 @@ export default {
           assert.equal(error.code, undefined);
           const { name, message } = error;
           result = { stdout: JSON.stringify({ name, message }), stderr: "", exitCode: 0, env: {} };
+          rejected = true;
         }
-        if (reject) assert.equal(calls - before, 0);
+        if (reject) {
+          assert.ok(rejected, `step ${index} was expected to reject`);
+          assert.equal(calls - before, 0);
+        }
         if (abortOnEntry) assert.deepEqual([calls - before, aborts], [1, 1]);
         return result;
       },

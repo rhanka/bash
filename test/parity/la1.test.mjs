@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import adapter from "../../harness/parity/la1-adapter.mjs";
 import { runParity } from "../../harness/parity/replay.mjs";
+
+test("the LA1 adapter fails a declared rejection when exec resolves", async () => {
+  const shell = await adapter.create({ files: {}, cwd: "/input", engine: { la1: true, rejectSteps: [2] } });
+  const stdout = JSON.stringify({ name: "Error", message: "expected rejection" });
+  const step = { script: `printf '%s' '${stdout}'` };
+  assert.equal((await shell.exec(step)).stdout, stdout);
+  await assert.rejects(shell.exec(step), { name: "AssertionError", message: "step 2 was expected to reject" });
+});
 
 test("all LA1 oracle cases pass", async () => {
   const { report, outcomes } = await runParity({
