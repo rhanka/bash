@@ -1,6 +1,6 @@
 import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
-import { sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
+import { agentReadExecutor, sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
 import { decodeUtf8, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
 import { anySignal, envToObject, execLoop, markKernelVolume, nullObject, runAsync, runSync } from "./driver.js";
 import { AsyncCapabilityError, NotSupportedError } from "./errors.js";
@@ -66,6 +66,10 @@ export function defineCommand(name, execute, options) {
   const c = { name, execute, trusted: options?.trusted };
   checkCommand(c);
   return c;
+}
+
+export function createAgentRead(read) {
+  return defineCommand("mcp_read", agentReadExecutor(read), { trusted: false });
 }
 
 export const getCommandNames = () => [...COMMAND_NAMES];

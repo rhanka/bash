@@ -134,3 +134,55 @@ export function sealAgentWorkspace(ram, ready, limits, headroom, readDir, fsErro
   }
   return Object.freeze(fs);
 }
+
+const READ_BYTES = 256;
+
+export function decodeAgentRead(argv) {
+  if (argv.length !== 1) return null;
+  const [text] = argv;
+  if (typeof text !== "string" || text.length > READ_BYTES || utf8Length(text) > READ_BYTES) return null;
+  let args;
+  try {
+    args = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!args || typeof args !== "object" || Array.isArray(args) ||
+      !Object.hasOwn(args, "key") || Object.keys(args).length !== 1) return null;
+  const { key } = args;
+  if (typeof key !== "string" || key.length < 1 || key.length > 32 || /[^a-z0-9_-]/.test(key)) return null;
+  return Object.freeze({ key });
+}
+
+function recordFits(key, value) {
+  if (value.length > READ_BYTES) return false;
+  let left = READ_BYTES - 1 - utf8Length(JSON.stringify({ key, value: "" }));
+  for (const char of value) {
+    left -= utf8Length(JSON.stringify(char)) - 2;
+    if (left < 0) return false;
+  }
+  return true;
+}
+
+const readError = (message, exitCode = 1) => ({ stdout: "", stderr: `mcp_read: ${message}\n`, exitCode });
+
+export function agentReadExecutor(read) {
+  if (typeof read !== "function") throw new TypeError("invalid agent option");
+  return async (argv, { signal }) => {
+    const args = decodeAgentRead(argv);
+    if (!args) return readError("invalid arguments", 2);
+    signal.throwIfAborted();
+    let value;
+    try {
+      value = await read(args, { signal, maxBytes: READ_BYTES });
+    } catch {
+      signal.throwIfAborted();
+      return readError("read failed");
+    }
+    signal.throwIfAborted();
+    if (value === null) return readError("not found");
+    if (typeof value !== "string") return readError("read failed");
+    if (!recordFits(args.key, value)) return readError("response too large");
+    return { stdout: JSON.stringify({ key: args.key, value }) + "\n", stderr: "", exitCode: 0 };
+  };
+}
