@@ -122,16 +122,20 @@ impl PartialOrd for Name {
 struct LocalListing {
     names: KMap<Name, ()>,
     next_key: Option<KBytes>,
+    next_name: Option<Name>,
     work: u64,
     name_work: u64,
 }
 
 impl LocalListing {
     fn new(ctx: &CmdCtx<'_>) -> Self {
-        Self { names: KMap::new_in(ctx.live_budget()), next_key: None, work: 0, name_work: 0 }
+        Self { names: KMap::new_in(ctx.live_budget()), next_key: None, next_name: None, work: 0, name_work: 0 }
     }
 
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, path: &[u8], operand: &[u8]) -> Result<CmdPoll, Fail> {
+        if self.next_name.is_some() {
+            return self.print(ctx);
+        }
         let entries = limits::index_of("maxTraversalEntries").expect("entry limit");
         let work = limits::index_of("maxTraversalWork").expect("work limit");
         let start = self.next_key.take();
@@ -165,9 +169,20 @@ impl LocalListing {
         }
         let sort_passes = u64::from(self.names.len().max(1).ilog2()) + 1;
         ctx.charge_work(self.name_work * sort_passes)?;
-        for name in self.names.keys().map(|name| &name.0).filter(|name| !name.starts_with(b".")) {
-            ctx.stdout(name)?;
-            ctx.stdout(b"\n")?;
+        self.print(ctx)
+    }
+
+    fn print(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
+        let start = self.next_name.take();
+        for (name, _) in self.names.iter_from(start.as_ref()) {
+            if ctx.should_yield() {
+                self.next_name = Some(Name(bytes_in(&name.0, ctx.live_budget())?));
+                return Ok(CmdPoll::Yield);
+            }
+            if !name.0.starts_with(b".") {
+                ctx.stdout(&name.0)?;
+                ctx.stdout(b"\n")?;
+            }
         }
         Ok(CmdPoll::Done(0))
     }

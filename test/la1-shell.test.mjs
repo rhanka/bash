@@ -111,26 +111,28 @@ test("cat continues after errors and reads fd 0", async () => {
 
 function oneUnitFuel(options, stdout) {
   let yields = 0;
+  let yieldedOutput = 0;
   const bash = new Bash({
     ...options,
     [Symbol.for("@sentropic/bash.internal")]: { onEngine(engine) {
       const run = engine.Fiber.prototype.run;
+      const takeStdout = engine.Fiber.prototype.takeStdout;
+      let paused = false;
       engine.Fiber.prototype.run = function () {
         const step = run.call(this, 1n);
-        if (step.tag === "out-of-fuel") yields++;
+        paused = step.tag === "out-of-fuel";
+        if (paused) yields++;
         return step;
       };
-      if (stdout) {
-        const takeStdout = engine.Fiber.prototype.takeStdout;
-        engine.Fiber.prototype.takeStdout = function (max) {
-          const chunk = takeStdout.call(this, max);
-          if (chunk.length > 0) stdout.push(Buffer.from(chunk));
-          return chunk;
-        };
-      }
+      engine.Fiber.prototype.takeStdout = function (max) {
+        const bytes = takeStdout.call(this, max);
+        if (paused) yieldedOutput += bytes.length;
+        if (stdout && bytes.length > 0) stdout.push(Buffer.from(bytes));
+        return bytes;
+      };
     } },
   });
-  return { bash, get yields() { return yields; } };
+  return { bash, get yields() { return yields; }, get yieldedOutput() { return yieldedOutput; } };
 }
 
 test("cat resumes a partial VFS read across one-unit fuel slices", async () => {
@@ -263,7 +265,10 @@ test("local ls resumes a 1024-file listing under one-unit fuel", async () => {
   names.push("𐀀", "\uE000");
   const files = Object.fromEntries(names.map((name) => [`/input/${name}`, ""]));
   const probe = oneUnitFuel({ cwd: "/input", files });
-  await expectExec(probe.bash, "ls", [names.join("\n") + "\n", "", 0]);
+  const expected = names.join("\n") + "\n";
+  await expectExec(probe.bash, "ls", [expected, "", 0]);
+  assert.ok(probe.yieldedOutput > 0 && probe.yieldedOutput < Buffer.byteLength(expected),
+    "stdout made progress before the listing completed");
   assert.ok(probe.yields > 1, `expected repeated fuel yields, got ${probe.yields}`);
 });
 
