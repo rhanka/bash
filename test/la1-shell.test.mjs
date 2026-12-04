@@ -46,8 +46,9 @@ test("printf yields during format reuse under one-unit fuel", async () => {
 test("printf yields while decoding the format under one-unit fuel", async () => {
   const script = 'printf "$FMT" "$VALUE"';
   const prefix = "café".repeat(512);
-  const escaped = prefix + "\\n".repeat(4096);
-  const literal = prefix + "\n".repeat(4096);
+  const hex = "\\xc3\\xa9".repeat(1024);
+  const escaped = prefix + hex + "|" + hex + "\\xff\\n";
+  const literal = prefix + "é".repeat(1024) + "|" + "Ã©".repeat(1024) + "ÿ\n";
   const control = oneUnitFuel();
   await expectExec(control.bash, script, [literal, "", 0], { env: { FMT: literal, VALUE: escaped } });
   const decode = oneUnitFuel();
