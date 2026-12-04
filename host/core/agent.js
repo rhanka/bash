@@ -1,4 +1,6 @@
 import { decodeUtf8, utf8, utf8Length } from "./bytes.js";
+import { cancelReason, cancelledResult, earlyEnv, fatalResult, limitResult } from "./driver.js";
+import { KernelPoisonedError } from "./errors.js";
 import { dirname, resolvePath } from "./paths.js";
 
 const WORK_CHUNK = 256;
@@ -256,4 +258,69 @@ export function agentReadExecutor(read) {
     if (!recordFits(args.key, value)) return readError("response too large");
     return { stdout: JSON.stringify({ key: args.key, value }) + "\n", stderr: "", exitCode: 0 };
   };
+}
+
+// A negative length means the byte cap was exceeded. Undefined means work stopped.
+function* inputSize(text, cap, work, control) {
+  if (text.length > cap) return -1;
+  let size = 0;
+  for (let pos = 0; pos < text.length;) {
+    if (work.left-- <= 0 || cancelReason(control)) return;
+    let end = Math.min(pos + 256, text.length);
+    if (end < text.length && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800 &&
+        (text.charCodeAt(end) & 0xfc00) === 0xdc00) end++;
+    size += utf8Length(text, pos, end);
+    if (size > cap) return -1;
+    pos = end;
+    if (++work.steps % 64 === 0 && pos < text.length) yield { tick: true };
+  }
+  return size;
+}
+
+// The driver runs this before any fiber exists: bounded source and stdin transfers, then whole-script
+// admission. It returns `{ result }` for an early result, or the admitted transfer state.
+export function* preflight(B, script, o) {
+  const L = B.limits;
+  const early = (result) => ({ result });
+  let reason = cancelReason(o);
+  if (reason) return early(cancelledResult(B, reason, o));
+  const work = { left: L.maxWorkUnits, steps: 0 };
+  const workLimit = () => early(limitResult(B, "maxWorkUnits", o,
+    `bash: execution: aggregate work limit exceeded (${L.maxWorkUnits})\n`));
+  const bytes = yield* inputSize(script, L.maxSourceBytes, work, o);
+  reason = cancelReason(o);
+  if (reason) return early(cancelledResult(B, reason, o));
+  if (bytes === undefined) return workLimit();
+  if (bytes < 0) return early(limitResult(B, "maxSourceBytes", o,
+    `bash: script input size limit exceeded (${L.maxSourceBytes} bytes)\n`));
+  const cap = Math.min(L.maxInputBytes, L.maxStringLength);
+  const inputBytes = yield* inputSize(o.stdin, cap, work, o);
+  reason = cancelReason(o);
+  if (reason) return early(cancelledResult(B, reason, o));
+  if (inputBytes === undefined) return workLimit();
+  if (inputBytes < 0) return early(limitResult(B, cap === L.maxInputBytes ? "maxInputBytes" : "maxStringLength", o,
+    `bash: stdin size limit exceeded (${cap} bytes)\n`));
+  if (bytes + inputBytes > L.maxLiveBytes) return early(limitResult(B, "maxLiveBytes", o));
+  let authorizedReads;
+  if (B.admitAgent) {
+    try {
+      authorizedReads = B.admitAgent(script, bytes, work.left, (units) => (work.left -= units) >= 0 && !cancelReason(o));
+    } catch (error) {
+      if (error instanceof KernelPoisonedError) return early(fatalResult(B, o.meter));
+      throw error;
+    }
+    reason = cancelReason(o);
+    if (reason) return early(cancelledResult(B, reason, o));
+    if (authorizedReads === undefined) return workLimit();
+  }
+  if (typeof authorizedReads === "string") {
+    const invalidRead = authorizedReads === "read";
+    const stderr = invalidRead ? "mcp_read: invalid arguments\n" : "bash: agent script refused\n";
+    const env = earlyEnv(B, o.env);
+    if (invalidRead) env["?"] = "2";
+    Object.assign(o.meter, { status: "refused", stderrBytes: stderr.length });
+    return early({ stdout: "", stderr, exitCode: invalidRead ? 2 : 126, env });
+  }
+  // Carry every transfer charge (source and stdin scans, preflight admission) into the fiber budget.
+  return { bytes, authorizedReads, stdin: utf8(o.stdin), transferWork: BigInt(L.maxWorkUnits - Math.max(0, work.left)) };
 }

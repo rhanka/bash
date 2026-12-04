@@ -1,6 +1,6 @@
 import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
-import { admitAgentScript, agentReadExecutor, agentResult, authorizeAgentRead,
+import { admitAgentScript, agentReadExecutor, agentResult, authorizeAgentRead, preflight,
   sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
 import { analysisRefusal, analyzeSites } from "./analysis.js";
 import { decodeUtf8, unsafeBytesFromLatin1, utf8, utf8Length } from "./bytes.js";
@@ -734,7 +734,7 @@ export function createFacade(loader, { browser = false } = {}) {
       if (typeof script !== "string") throw fail("the command line must be a string");
       if (typeof stdin !== "string") throw fail("stdin must be a string");
       const meter = {};
-      const o = { env: [], args: [], rawScript: true, stdin, signal, deadline, meter };
+      const o = { env: [], args: [], rawScript: true, stdin, signal, deadline, meter, preflight };
       const reason = await setupReason(B, o, ready);
       const result = reason ? cancelledResult(B, reason, o) : await runAsync(execLoop(B, script, o));
       return agentResult(result, now() - started, meter);
