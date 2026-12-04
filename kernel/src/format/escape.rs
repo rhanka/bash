@@ -133,17 +133,102 @@ pub fn process_format_escapes(
     b: &Budget,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<KVec<u8>, FormatLimitKind> {
-    if decoded_utf8_len(raw) > max_bytes {
-        return Err(FormatLimitKind::EscapedStringSize { limit_bytes: max_bytes });
-    }
-    let input = decode_utf8_recovery(raw, b)?;
-    let s = input.as_slice();
-    let mut out = KVec::with_capacity_in(s.len(), b)?;
-    let mut hex_run = KVec::new_in(b);
-    let mut i = 0usize;
-    let mut steps = 0usize;
+    Ok(resume_format_escapes(raw, max_bytes, b, work, &mut None, || true)?.unwrap())
+}
 
-    while i < s.len() {
+pub(crate) struct FormatEscapeState {
+    checked: usize,
+    decoded_len: usize,
+    i: usize,
+    steps: usize,
+    out: KVec<u8>,
+    hex_run: Option<FormatHexRun>,
+}
+
+struct FormatHexRun {
+    end: usize,
+    latin1: bool,
+    scanning: bool,
+}
+
+fn format_hex_byte(s: &[u8]) -> Option<u8> {
+    let [b'\\', b'x', high, low] = s.get(..4)? else { return None };
+    Some(((hex_digit(*high)? << 4) | hex_digit(*low)?) as u8)
+}
+
+pub(crate) fn resume_format_escapes(
+    s: &[u8],
+    max_bytes: usize,
+    b: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    state: &mut Option<FormatEscapeState>,
+    ready: impl Fn() -> bool,
+) -> Result<Option<KVec<u8>>, FormatLimitKind> {
+    if s.len() > max_bytes {
+        return Err(esc_limit(max_bytes));
+    }
+    let FormatEscapeState { mut checked, mut decoded_len, mut i, mut steps, mut out, mut hex_run } =
+        state.take().unwrap_or_else(|| FormatEscapeState {
+            checked: 0, decoded_len: 0, i: 0, steps: 0, out: KVec::new_in(b), hex_run: None,
+        });
+    let mut fuel_steps = 0usize;
+    while checked < s.len() || i < s.len() {
+        if fuel_steps % 64 == 0 && !ready() {
+            *state = Some(FormatEscapeState { checked, decoded_len, i, steps, out, hex_run });
+            return Ok(None);
+        }
+        fuel_steps += 1;
+
+        // Check the recovered input length before applying escapes. Escape syntax
+        // is ASCII, so the second pass can recover scalars directly from the raw input.
+        if checked < s.len() {
+            let (cp, len) = next_utf8_recovery(&s[checked..]);
+            decoded_len += char::from_u32(cp).map_or(3, char::len_utf8);
+            if decoded_len > max_bytes {
+                return Err(esc_limit(max_bytes));
+            }
+            checked += len;
+            if checked == s.len() {
+                out.try_reserve_exact(decoded_len)?;
+            }
+            continue;
+        }
+
+        // A malformed UTF-8 byte makes the entire hex run Latin-1. Find its
+        // end and encoding before emitting any part of it.
+        if let Some(run) = &mut hex_run {
+            if run.scanning {
+                if let Some(byte) = format_hex_byte(&s[run.end..]) {
+                    let mut len = 1;
+                    if byte >= 0x80 && !run.latin1 {
+                        let mut bytes = [byte; 4];
+                        let mut count = 1;
+                        for token in s[run.end + 4..].chunks_exact(4).take(3) {
+                            let Some(byte) = format_hex_byte(token) else { break };
+                            bytes[count] = byte;
+                            count += 1;
+                        }
+                        (_, len) = next_utf8_recovery(&bytes[..count]);
+                        run.latin1 = len == 1;
+                    }
+                    run.end += 4 * len;
+                } else {
+                    run.scanning = false;
+                }
+            } else if i < run.end {
+                let byte = format_hex_byte(&s[i..]).expect("scanned format hex byte");
+                if run.latin1 {
+                    push_char_checked(&mut out, char::from(byte), max_bytes, esc_limit)?;
+                } else {
+                    push_slice_checked(&mut out, &[byte], max_bytes, esc_limit)?;
+                }
+                i += 4;
+            } else {
+                hex_run = None;
+            }
+            continue;
+        }
+
         steps += 1;
         if steps % 64 == 0 && work(1).is_err() {
             return Err(FormatLimitKind::EscapedStringSize { limit_bytes: max_bytes });
@@ -215,29 +300,11 @@ pub fn process_format_escapes(
                 i += 1 + digits;
             }
             b'x' => {
-                // Collect consecutive `\xHH` escapes (requiring 2 hex digits each).
-                hex_run.clear();
-                let mut j = i;
-                while j + 3 < s.len() && s[j] == b'\\' && s[j + 1] == b'x' {
-                    if let (Some(h), Some(l)) = (hex_digit(s[j + 2]), hex_digit(s[j + 3])) {
-                        hex_run.try_push(((h << 4) | l) as u8)?;
-                        j += 4;
-                    } else {
-                        break;
-                    }
-                }
-                if hex_run.is_empty() {
+                if format_hex_byte(&s[i..]).is_some() {
+                    hex_run = Some(FormatHexRun { end: i, latin1: false, scanning: true });
+                } else {
                     push_slice_checked(&mut out, b"\\x", max_bytes, esc_limit)?;
                     i += 2;
-                } else {
-                    if let Ok(valid) = core::str::from_utf8(hex_run.as_slice()) {
-                        push_slice_checked(&mut out, valid.as_bytes(), max_bytes, esc_limit)?;
-                    } else {
-                        for &byte in hex_run.as_slice() {
-                            push_char_checked(&mut out, char::from(byte), max_bytes, esc_limit)?;
-                        }
-                    }
-                    i = j;
                 }
             }
             b'u' => {
@@ -265,7 +332,7 @@ pub fn process_format_escapes(
         }
     }
 
-    Ok(out)
+    Ok(Some(out))
 }
 
 pub fn process_b_escapes(

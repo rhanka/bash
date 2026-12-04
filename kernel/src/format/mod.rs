@@ -8,6 +8,7 @@ mod strftime;
 use crate::mem::MemError;
 
 pub use escape::{process_b_escapes, process_format_escapes, shell_quote_printf, BEscapeOut};
+pub(crate) use escape::{resume_format_escapes, FormatEscapeState};
 pub use printf::{format_awk_printf, format_printf, AwkArg, PrintfOpts, PrintfOutput};
 pub(crate) use printf::{resume_printf, PrintfState};
 pub use strftime::{civil_from_timestamp, format_strftime, parse_tz_spec, CivilDateTime, TzSpec};

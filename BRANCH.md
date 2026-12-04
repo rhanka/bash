@@ -30,11 +30,14 @@
   - `Dockerfile*`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.track/**`
+  - `kernel/src/format/mod.rs`
+  - `kernel/src/format/escape.rs`
+  - `kernel/src/format/printf.rs`
 - **Exception process**:
   - Declare a `BRxx-EXn` in the Feedback Loop with rationale, impact, and rollback.
 
 ## Feedback Loop
-- No scope exceptions requested.
+- **BR1a-EX1** (lane exception **BR-LA1A-EX1**) covers `kernel/src/format/mod.rs`, `kernel/src/format/escape.rs`, and `kernel/src/format/printf.rs` so format escape decoding and `%s` argument scans can checkpoint and resume in place. This is the shared L8b formatter, so the L8b tests must stay green. Roll back by reverting the round-two fix commit, including the command integration, tests, and this exception.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 1 — Register pwd**
