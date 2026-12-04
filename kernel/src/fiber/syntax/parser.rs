@@ -737,7 +737,6 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             self.advance();
             let mut list = KVec::new_in(self.ctx.budget);
             while self.is_word_like_in_list() {
-                let token = self.lex.at(self.at);
                 let w = self.consume_word(true)?;
                 list.try_push(w)?;
             }

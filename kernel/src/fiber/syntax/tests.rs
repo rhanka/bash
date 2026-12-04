@@ -1256,3 +1256,33 @@ fn analysis_command_word_ranges() {
     }).collect();
     assert_eq!(spans, [7..13, 27..31, 38..44]);
 }
+
+#[test]
+fn analysis_fold_static_argv() {
+    use crate::fiber::sites::fold;
+    let ast = parse_ok(r#"printf '%s' "a b" '' pre" mid"end \* $'\xc3\xa9' "$VAR" * ~ {a,b} $'\xff' | grep -n a"#);
+    let cases: &[&[Option<&str>]] = &[
+        &[Some("printf"), Some("%s"), Some("a b"), Some(""), Some("pre midend"), Some("*"),
+          Some("é"), None, None, None, None, Some("ÿ")],
+        &[Some("grep"), Some("-n"), Some("a")],
+    ];
+    for (command, expected) in ast.commands.iter().zip(cases) {
+        let Command::Simple(simple) = command else { panic!("expected simple command") };
+        let words = simple.name.into_iter().chain(simple.args.range().map(|i| ast.word_lists[i]));
+        for (word, expected) in words.zip(*expected) {
+            let folded = fold(&ast, word, &mut |_| Ok(())).unwrap();
+            if expected == &Some("ÿ") {
+                assert!(!folded.pilot && !folded.opaque);
+            }
+            assert_eq!(folded.value.as_deref(), expected.map(str::as_bytes));
+        }
+    }
+    let word = first_arg_word(&ast);
+    assert!(!word.parts.is_empty());
+    let mut fuel = 1;
+    let arg = ast.word_lists[3];
+    assert!(matches!(fold(&ast, arg, &mut |units| {
+        fuel = u64::checked_sub(fuel, units).ok_or(())?;
+        Ok(())
+    }), Err(Error::Work)));
+}
