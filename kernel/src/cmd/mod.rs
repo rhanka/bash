@@ -1,7 +1,7 @@
 //! Registered kernel commands and their resumable execution contract.
 use crate::fiber::{Chan, Fail, Fiber, HostReq, Outcome};
 pub use crate::fiber::{FindTraceStats, TraceDetail, TraceEvent, TraceValue};
-use crate::fs::{Code, Kind, Ok_, Op, Stat, Vfs};
+use crate::fs::{BatchOk, BatchOp, Code, HostKind, HostStat, Kind, Ok_, Op, Stat, Vfs};
 use crate::limits::Resolved;
 use crate::mem::{Budget, KBox, KBytes, KChunks, KVec, MemError, MemResult};
 use crate::util::bytes_in;
@@ -236,9 +236,13 @@ impl VfsAccess {
             Wait::Host => return self.host_reply(ctx, outcome),
             Wait::Idle => {}
         }
-        if let Some(req) = self.host_request(ctx)? {
-            self.wait = Wait::Host;
-            return Ok(VfsPoll::Pending(CmdPoll::Host(req)));
+        match self.host_request(ctx)? {
+            Some(Ok(req)) => {
+                self.wait = Wait::Host;
+                return Ok(VfsPoll::Pending(CmdPoll::Host(req)));
+            }
+            Some(Err(code)) => return Ok(VfsPoll::Ready(Err(code))),
+            None => {}
         }
         let r = self.local(ctx.vfs())?;
         match r {
@@ -284,13 +288,109 @@ impl VfsAccess {
         })
     }
 
-    /// Host mounts are served in a later step; every path is local here.
-    fn host_request(&mut self, _ctx: &CmdCtx<'_>) -> Result<Option<HostReq>, Fail> {
-        Ok(None)
+    /// A host-mount request for the next step, or `None` when the path is served by the kernel.
+    fn host_request(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<Result<HostReq, Code>>, Fail> {
+        let root = ctx.vfs();
+        let Some((id, rel)) = root.resolve_host_mount(&self.a) else { return Ok(None) };
+        let budget = ctx.live_budget();
+        let p = |x: &[u8]| bytes_in(x, budget);
+        let op = match self.req {
+            Req::Stat(true) => BatchOp::Stat(p(rel)?),
+            Req::Stat(false) => BatchOp::Lstat(p(rel)?),
+            Req::Exists => BatchOp::Exists(p(rel)?),
+            Req::ReadLink => BatchOp::ReadLink(p(rel)?),
+            Req::RealPath => BatchOp::RealPath(p(rel)?),
+            Req::ReadDir(false) => BatchOp::ReadDir(p(rel)?),
+            Req::ReadDir(true) => BatchOp::ReadDirPlus(p(rel)?),
+            Req::Walk(max_depth, max_entries) => BatchOp::Walk { root: p(rel)?, max_depth, max_entries },
+            Req::Read(_) => BatchOp::ReadFile { path: p(rel)?, offset: self.pos, len: VFS_CHUNK as u32 },
+            Req::Write { append, mode, mtime_ms, .. } => {
+                let start = self.pos as usize;
+                let end = (start + VFS_CHUNK).min(self.data.len());
+                let offset = if append { None } else { Some(self.pos) };
+                BatchOp::WriteFile { path: p(rel)?, data: p(&self.data[start..end])?, offset, truncate: !append && start == 0, mode, mtime_ms }
+            }
+            Req::Excl(mode, directory) => BatchOp::CreateExclusive { path: p(rel)?, mode, directory },
+            Req::Mkdir(recursive, mode) => BatchOp::Mkdir { path: p(rel)?, recursive, mode },
+            Req::Remove(recursive, force) => BatchOp::Remove { path: p(rel)?, recursive, force },
+            Req::Symlink => BatchOp::Symlink { source: p(&self.b)?, target: p(rel)? },
+            Req::Chmod(mode) => BatchOp::Chmod { path: p(rel)?, mode },
+            Req::Utimes(atime_ms, mtime_ms) => BatchOp::Utimes { path: p(rel)?, atime_ms, mtime_ms },
+            Req::Copy(_) | Req::Rename | Req::HardLink => {
+                let target = match root.resolve_host_mount(&self.b) {
+                    Some((other, rest)) if other == id => p(rest)?,
+                    _ => return Ok(Some(Err(Code::CrossDevice))),
+                };
+                let source = p(rel)?;
+                match self.req {
+                    Req::Copy(recursive) => BatchOp::Copy { source, target, recursive },
+                    Req::Rename => BatchOp::Rename { source, target },
+                    _ => BatchOp::HardLink { source, target },
+                }
+            }
+        };
+        let mut ops = KVec::new_in(budget);
+        ops.try_push(op)?;
+        Ok(Some(ctx.fiber.host_fs_batch(id, ops)))
     }
 
-    fn host_reply(&mut self, _ctx: &mut CmdCtx<'_>, _outcome: Option<Outcome<'_>>) -> Result<VfsPoll<VfsReply>, Fail> {
-        Ok(VfsPoll::Ready(Err(Code::Io)))
+    fn host_reply(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<VfsPoll<VfsReply>, Fail> {
+        let first = match outcome {
+            Some(Outcome::Fs(list)) if list.len() == 1 => list.at(0),
+            Some(Outcome::Denied) => return Ok(VfsPoll::Ready(Err(Code::Permission))),
+            _ => None,
+        };
+        let ok = match first {
+            Some(Ok(ok)) => ok,
+            Some(Err((code, _))) => return Ok(VfsPoll::Ready(Err(code))),
+            None => return Ok(VfsPoll::Ready(Err(Code::Io))),
+        };
+        let budget = ctx.live_budget().clone();
+        let stat = |s: &HostStat| Stat {
+            kind: match s.kind { HostKind::File => Kind::File, HostKind::Directory => Kind::Dir, HostKind::Symlink => Kind::Symlink },
+            size: s.size, mode: s.mode, mtime_ms: s.mtime_ms, dev: s.dev, ino: s.ino,
+        };
+        let reply = match (&self.req, ok) {
+            (Req::Read(max), BatchOk::Data(d)) => {
+                if self.pos + d.len() as u64 > *max {
+                    return Ok(VfsPoll::Ready(Err(Code::TooLarge)));
+                }
+                self.out.try_append(d)?;
+                self.pos += d.len() as u64;
+                if d.len() == VFS_CHUNK {
+                    return self.poll(ctx, None);
+                }
+                VfsReply::Bytes(core::mem::replace(&mut self.out, KChunks::new_in(&budget)))
+            }
+            (Req::Write { .. }, BatchOk::None) => {
+                self.pos = (self.pos + VFS_CHUNK as u64).min(self.data.len() as u64);
+                if self.pos < self.data.len() as u64 {
+                    return self.poll(ctx, None);
+                }
+                VfsReply::None
+            }
+            (_, BatchOk::None) => VfsReply::None,
+            (_, BatchOk::Flag(f)) => VfsReply::Flag(f),
+            (_, BatchOk::Info(s)) => VfsReply::Info(stat(&s)),
+            (_, BatchOk::Path(p)) => VfsReply::Path(bytes_in(p, &budget)?),
+            (_, BatchOk::Entries(list)) => {
+                let mut out = KVec::new_in(&budget);
+                for (name, kind) in (0..list.len()).filter_map(|i| list.at(i)) {
+                    let kind = match kind { HostKind::File => Kind::File, HostKind::Directory => Kind::Dir, HostKind::Symlink => Kind::Symlink };
+                    out.try_push((bytes_in(name, &budget)?, kind))?;
+                }
+                VfsReply::Entries(out)
+            }
+            (_, BatchOk::EntriesPlus(list)) => {
+                let mut out = KVec::new_in(&budget);
+                for (path, s) in (0..list.len()).filter_map(|i| list.at(i)) {
+                    out.try_push((bytes_in(path, &budget)?, stat(&s)))?;
+                }
+                VfsReply::EntriesPlus(out)
+            }
+            (_, BatchOk::Data(_) | BatchOk::Paths(_)) => return Ok(VfsPoll::Ready(Err(Code::Io))),
+        };
+        Ok(VfsPoll::Ready(Ok(reply)))
     }
 
     /// The single operation of every request but chunked reads and writes.
