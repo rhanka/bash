@@ -2,7 +2,7 @@
 
 **Superseded (L2b baseline and L2c No-go, kept for history).** Earlier shipping builds exceeded kernel or JS budgets. L2b owns the first-party glue. The build-lot pause under PLAN section 5 remains in effect until the current verdict allows W4.
 
-The current verdict is the L2c fix5 rerun at the end of this report. Exactly one verdict is current.
+The current verdict is the agent entry split rerun at the end of this report. Exactly one verdict is current.
 
 ## Revision and protocol
 
@@ -203,9 +203,9 @@ Recommend owner review of a Cargo-feature `slim` profile. The projected raw size
 - `harness check scope` passed C2; `harness check branch` passed C1.
 - Raw samples are in `tmp/bench-l2/committed/results.json` (default install and Option D control).
 
-## L2c fix rerun on the packed default release (current)
+## L2c fix rerun on the packed default release (superseded)
 
-**Go on kernel, owner review of the JS budget (JS-only miss).** All kernel thresholds pass; browser JS exceeds 45,000 B (and 58,000 B) and total JS exceeds 60,000 B. W4 can proceed. This is the exactly one current verdict.
+**Go on kernel, owner review of the JS budget (JS-only miss).** All kernel thresholds pass; browser JS exceeds 45,000 B (and 58,000 B) and total JS exceeds 60,000 B. W4 can proceed. Superseded.
 
 `node tools/measure-l2.mjs --variant committed` ran the full Gate L2 protocol on the installed packed default release with the installed `@sentropic/bash-jco` control, after the PR #16 fix (TOCTOU single-read, ceiling, holder cleanup, coalesced snapshot, flattened bundle, lazy shellConfig, pooled codec, no-freeze descriptors) plus the fix-2 bundler cleanup (dead-code removal, keyword-regex hardening, flattener fixtures). `make check` is green (G1–G8, K1, Rust tests, bindings regen, 30/30 parity on both bindings and both packages). Raw data: `tmp/bench-l2/committed/results.json`.
 
@@ -540,9 +540,11 @@ The Option D control carries no JS gate; for the record its split is B = 311,472
 - `harness check scope` passed C2.
 - Raw samples are in `tmp/bench-l2/committed/results.json` (default install and Option D control).
 
-## L2c fix5 rerun with lazy-chunk classification and 22/11 JS budgets (current)
+## L2c fix5 rerun with lazy-chunk classification and 22/11 JS budgets (superseded)
 
-**Go on all thresholds.** All kernel thresholds pass (`M1` 22.908 ms <= 25.0, `M2` 0.12338 ms <= 0.20, `M3a` 0.04550 ms <= 0.070, `M5` 4,354,048 B <= 10,000,000, `M6-wasm` 263,883 B raw / 92,193 B gzip) and all five JS budgets settled by the owner on 22/11 pass (`B_cold` 57,627 <= 58,000 B, `Z_cold` 21,949 <= 30,000 B, `B_total` 68,852 <= 75,000 B, `Z_total` 35,382 <= 50,000 B, `T` 97,462 <= 110,000 B). `measure-l2.mjs` now classifies dynamic literal `import()` chunks (`dist/js/core/ext.js`) in the browser graph (`B_total`) and adds the warm paired `new Bash()` + first verified async echo diagnostic (`M_paired`). W4 (L3 and L8a) can start. This is the exactly one current verdict.
+**Provenance correction (04/12).** These numbers were measured on a dirty worktree over `7185f8a`, a pre-rebase commit that is not an ancestor of the merged PR #23 head `20dbf9d` (its rebased equivalent is `5b84c7b`). A clean rebuild of `20dbf9d`, packed and installed offline on 04/12, reproduced the loader SHA-256 `ebe2033e…`, the same five JS sizes, and M1 22.94 ms over 3 × 30 matched rounds. The GO verdict therefore stands for `20dbf9d`. Superseded by the agent entry split rerun below.
+
+**Go on all thresholds.** All kernel thresholds pass (`M1` 22.908 ms <= 25.0, `M2` 0.12338 ms <= 0.20, `M3a` 0.04550 ms <= 0.070, `M5` 4,354,048 B <= 10,000,000, `M6-wasm` 263,883 B raw / 92,193 B gzip) and all five JS budgets settled by the owner on 22/11 pass (`B_cold` 57,627 <= 58,000 B, `Z_cold` 21,949 <= 30,000 B, `B_total` 68,852 <= 75,000 B, `Z_total` 35,382 <= 50,000 B, `T` 97,462 <= 110,000 B). `measure-l2.mjs` now classifies dynamic literal `import()` chunks (`dist/js/core/ext.js`) in the browser graph (`B_total`) and adds the warm paired `new Bash()` + first verified async echo diagnostic (`M_paired`). W4 (L3 and L8a) can start. Superseded.
 
 `node tools/measure-l2.mjs --variant committed` ran the full Gate L2 protocol against the installed packed default release and the installed `@sentropic/bash-jco` control built from the final worktree state. Raw data: `tmp/bench-l2/committed/results.json`.
 
@@ -637,3 +639,77 @@ Recommend owner review of a Cargo-feature `slim` profile. The projected raw size
 - `make check` green: G1–G8, K1, native Rust tests, bindings regeneration, both packed entry smoke tests, and the Node suite with 435 tests (426 passes, 0 failures, 9 existing TODOs), including 30/30 parity on both bindings and both installed packages, all four limit profiles, L7b/L7c suites, cold-path non-loading assertions, `test/bundle-flatten.test.mjs` (13 tests including recursive lazy chunks, adapter/nested rewrites and destructuring/arrow/generator `collectDecls`), and `test/measure-l2.test.mjs` (7 tests including `M_paired`, `packageSplit` lazy-chunk classification, and all five 22/11 JS gates).
 - `harness check scope` passed C2 (`BR23-EX2` declared in `BRANCH.md` for `spec/SPEC_EVOL_BASH_SANDBOX.md`).
 - Raw samples are in `tmp/bench-l2/committed/results.json` (default install and Option D control).
+
+## Agent entry split rerun (current)
+
+**No-go: kernel miss (M1) and JS miss (B_cold).** Owner decision 04/12 moved `Bash.forAgent` and `bash.analyze` to the separate entry `@sentropic/bash/agent` (`forAgent(options)`, `analyze(bash, script)`; `./agent/browser` or the `browser` condition for the browser binding). The default entry ships no agent or analysis code and keeps the unchanged budgets. The split recovers 11,774 B of `B_cold` and brings `B_total` and `T` under budget; `B_cold` still misses by 4,478 B and `M1` by about 3 ms. No budget was changed.
+
+### Revision and protocol (split)
+
+| Field | Measured value |
+|---|---|
+| OS kernel / CPU / Node | Linux 7.0.0-44-generic / AMD RYZEN AI MAX+ 395 (32 CPUs) / v22.22.1 |
+| Git | `1299e7a` (branch `perf/gate-l2-restore`; recorded HEAD `b8713a2` adds only a spec commit), `dirty = false` |
+| Loader core | 615,391 B raw / 220,497 B gzip (GO `20dbf9d`: 263,883 / 92,193) |
+| Load | one-minute load 5.0 to 6.3 during `measure-l2`; 5.96 to 5.40 during the matched rounds, 14.7% CPU busy, 0.4% CPU pressure (not a quiet window) |
+
+`node tools/measure-l2.mjs --variant committed` ran the unchanged protocol on the installed packed release (seeds `0x6c320001`–`0x6c320003`, 30 cold rounds each). The matched rounds use the previous lane's method (`tmp/gl2w/matched.mjs`): GO `20dbf9d`, this branch and main `fb4535f`, each installed offline, interleaved in rotated order, 3 × 30 rounds.
+
+### Default entry against the unchanged budgets
+
+| Gate | Budget | GO `20dbf9d` | main `fb4535f` | Split | Result |
+|---|---:|---:|---:|---:|---|
+| `B_cold` | 58,000 | 57,627 | 74,252 | 62,478 | Miss (−4,478) |
+| `Z_cold` | 30,000 | 21,949 | 27,852 | 23,849 | Pass |
+| `B_total` | 75,000 | 68,852 | 86,146 | 74,372 | Pass (+628) |
+| `Z_total` | 50,000 | 35,382 | 41,476 | 37,473 | Pass |
+| `T` | 110,000 | 97,462 | 114,769 | 102,995 | Pass |
+| `M1` (`measure-l2`, ms) | 25.0 | 22.908 (fix5) | 27.50 (quiet) | 27.995 / 32.355 / 25.768 | Miss |
+| `M1` matched (ms) | 25.0 | 24.06 | 28.52 | 28.37 | Miss |
+| `M2` / `M3a` (ms) | 0.20 / 0.07 | 0.12338 / 0.04550 | — | 0.14528 / 0.05061 | Pass |
+| `M5` (B) | 10,000,000 | 4,354,048 | — | 5,562,368 | Pass |
+
+Split files: `shared.js` 60,773 B, `browser.js` 1,705, `core/ext.js` 11,894, `index.js` 1,130, `node/load.js` 739, `node/adapters.js` 26,754. `N`, `T` and `Z_total` now count the default entries' files only; the whole package is `T_package` = 116,041 B and `Z_package` = 43,018 B. This scope of `T` is pending owner validation.
+
+Matched paired deltas (median over 90 rounds): split − GO +4.20 ms (import +0.42, new +0.78, first exec +2.81), slower in 84 of 90 rounds; split − main −0.12 ms (import −0.05, new −0.08, first exec −0.02). The split leaves `M1` where main was.
+
+### M1 breakdown (input for the M1 lot, not started)
+
+| Phase (median, ms) | GO | Split | Delta |
+|---|---:|---:|---:|
+| Import | 11.78 | 12.32 | +0.42 |
+| `new Bash()` | 4.35 | 5.18 | +0.78 |
+| First `exec("echo hi")` | 7.64 | 10.54 | +2.81 |
+
+- `new`: the loader core grew 2.33 times since GO (L3 parser, L8a regex, L8b, LA1 commands and the private analysis exports). A fresh-process synchronous compile measures 0.90 ms for the GO core and 1.62 ms for this core (40 interleaved runs each), which accounts for most of the `new` delta.
+- First exec: +2.81 ms is not attributed. Suspects: lazy tier-up of larger kernel functions touched by the first run (parser and interpreter growth), the restore and the first fiber in a larger memory image, and the driver's deadline machinery (`raceExec`) on the first awaited setup.
+- Import: +0.42 ms follows the +4,838 B `shared.js` growth.
+
+### Remaining B_cold excess
+
+Per-module minified sizes against GO (each file minified alone): `driver.js` +3,557 B (observability drain, deadlines and `raceExec`, traversal work, read-only redirect, metering hooks), `facade.js` +671, `abi/binding.js` +535 (of which the private `_util.guest` hook is about 140), `bytes.js` +146. None of this is agent-entry code; closing 4,478 B needs a code-size lot or an owner decision.
+
+### Agent entry (provisional budgets, pending owner validation)
+
+| Measure | Measured | Provisional budget (+~10%) |
+|---|---:|---:|
+| `A_cold` (raw bytes the browser agent entry adds: `agent-browser.js` + `core/agent-api.js`) | 12,877 | 14,200 |
+| `Z_agent` (gzip of agent-only files) | 5,545 | 6,100 |
+| `A_total` (raw agent-only JS: `agent.js` + `agent-browser.js` + `core/agent-api.js`) | 13,046 | 14,400 |
+| `MA1` first `forAgent` exec, cold (ms; import 13.59, `forAgent` 10.70, first `exec("pwd")` 19.61) | 43.93 / 49.43 / 39.96 | 48.3 |
+
+`MA1` is the median of the three per-seed medians (43.93 / 43.46 / 45.73) under the load above. These budgets are provisional: they are recorded, not enforced by `decideGateL2`.
+
+### Verification (split)
+
+- `make check`: G1–G8, K1, cargo tests and bindings pass; the Node suite runs 695 tests, 685 pass, 9 TODO and 1 fail. The failure is `the verdict function passes all kernel and JS bounds on the measured numbers`, which reads the local `tmp/bench-l2/committed/results.json` of this run and fails on the No-go above (M1 and `B_cold`). It skips when no benchmark run exists.
+- LA1: 15/15 public oracle cases replay through `forAgent` (`test/parity/la1.test.mjs`); the LA1 suites import the agent entry.
+- `test/entries.test.mjs` asserts that neither default entry loads `dist/js/agent.js` or `dist/js/core/agent-api.js`.
+
+### Unverified
+
+- `M1` was measured under a one-minute load of 5 to 6 on 32 CPUs, not in a quiet window; GO measured 24.06 ms here against 22.94 ms in the quiet window.
+- The first-exec delta (+2.81 ms) has no measured attribution; the per-module byte attribution uses single-file minification.
+- The agent entry ran in Node only (Node and browser bindings); no real browser ran it.
+- The `T`, `N` and `Z_total` scope (default entries only) and the provisional agent budgets await owner validation.
+- `@sentropic/bash-jco` ships no agent entry.
