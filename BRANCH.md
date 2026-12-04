@@ -64,8 +64,8 @@
   entries together with the entry files.
 - **attention** — Gate L2 stays No-go after the split: `B_cold` 62,478 > 58,000 (−4,478, non-agent growth
   since GO) and `M1` 28.0 ms > 25 ms (new +0.78, first exec +2.81 against GO). The M1 lot was not started.
-  `T`, `N` and `Z_total` now count the default entries only; this scope and the provisional agent budgets
-  await owner validation (`plan/reports/GATE_L2.md`).
+  `T`, `N` and `Z_total` count the default entries only; the owner validated this scope and the agent
+  budgets (A_cold 14,200, Z_agent 6,100, A_total 14,400, MA1 48.3 ms) on 04/12 (`plan/reports/GATE_L2.md`).
 - Generated files: `dist/**` and `packages/bash-jco/dist/**` are build outputs (git-ignored); none is
   committed.
 
