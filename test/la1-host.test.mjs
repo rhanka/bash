@@ -38,3 +38,242 @@ test("the internal read adapter only sends a decoded key and a bounded revocable
   assert.equal(Buffer.byteLength(line), 256);
   await exec(`mcp_read '{"key":"edge"}'`, [line, "", 0]);
 });
+
+async function agentShell(options = {}, loader) {
+  const { createFacade } = await import("../host/core/facade.js");
+  const { nodeLoader } = await import("../host/node/load.js");
+  return createFacade(loader ?? nodeLoader).createAgentShell({ files: {}, read: async () => null, ...options });
+}
+
+function checkMetrics(result, status, limitReason = null) {
+  const { metrics } = result;
+  assert.ok(metrics, "missing agent metrics");
+  const stdoutBytes = result.stdoutKind === "bytes" ? result.stdout.length : Buffer.byteLength(result.stdout);
+  const stderrBytes = Buffer.byteLength(result.stderr);
+  assert.deepEqual({ ...metrics, durationMs: 0 }, {
+    durationMs: 0, stdoutBytes, stderrBytes, outputBytes: stdoutBytes + stderrBytes,
+    status, limitReason, truncated: limitReason === "maxOutputSize",
+  });
+  assert.ok(Number.isFinite(metrics.durationMs) && metrics.durationMs >= 0);
+  assert.equal(Object.isFrozen(metrics), true);
+  assert.equal(Object.getOwnPropertyDescriptor(result, "metrics").writable, false);
+  assert.equal(Object.keys(result).includes("metrics"), false);
+}
+
+test("agent exec measures delivered bytes and preserves terminal status", async () => {
+  let awaitedMs;
+  const { exec } = await agentShell({
+    files: { "/input/bytes": Uint8Array.of(0xef, 0xbb, 0xbf, 0xff, 10) },
+    read: async () => {
+      const start = performance.now();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      awaitedMs = performance.now() - start;
+      return "café";
+    },
+  });
+  const text = await exec("printf '%s' café");
+  assert.equal(text.stdout, "café");
+  assert.equal(text.metrics.stdoutBytes, 5);
+  checkMetrics(text, "completed");
+  assert.equal(Object.hasOwn(text, "stdoutKind"), false);
+  const noMatch = await exec("grep -n never", { stdin: "content" });
+  assert.equal(noMatch.exitCode, 1);
+  checkMetrics(noMatch, "completed");
+  const bytes = await exec("cat bytes");
+  assert.equal(bytes.stdout, "ÿ\n");
+  checkMetrics(bytes, "completed");
+  const read = await exec(`mcp_read '{"key":"topic"}'`);
+  checkMetrics(read, "completed");
+  assert.ok(read.metrics.durationMs >= awaitedMs);
+  assert.equal(Object.hasOwn(await new Bash().exec("printf ok"), "metrics"), false);
+  assert.equal(Object.hasOwn(new Bash().execSync("printf ok"), "metrics"), false);
+});
+test("agent exec measures cumulative and early resource limits", async () => {
+  const { exec } = await agentShell({ executionLimits: { maxOutputSize: 8, maxSourceBytes: 40 } });
+  const output = await exec("printf 'hello'; printf 'world'");
+  assert.deepEqual([output.stdout, output.stderr, output.exitCode], [
+    "hello", "bash: pipeline: total output size exceeded (>8 bytes), increase executionLimits.maxOutputSize\n", 126,
+  ]);
+  checkMetrics(output, "limit-exceeded", "maxOutputSize");
+  const early = await exec("é".repeat(21));
+  assert.deepEqual([early.stdout, early.stderr, early.exitCode], [
+    "", "bash: script input size limit exceeded (40 bytes)\n", 126,
+  ]);
+  checkMetrics(early, "limit-exceeded", "maxSourceBytes");
+});
+
+test("agent exec checks source and stdin bounds before encoding", async (t) => {
+  const source = "é".repeat(21);
+  const stdin = "α".repeat(6);
+  const work = "λ".repeat(257);
+  const encode = TextEncoder.prototype.encode;
+  const encoded = [];
+  t.mock.method(TextEncoder.prototype, "encode", function (text) {
+    if (text === source || text === stdin || text === work) encoded.push(text);
+    return encode.call(this, text);
+  });
+  const limited = await agentShell({ executionLimits: { maxSourceBytes: 40, maxInputBytes: 11 } });
+  checkMetrics(await limited.exec(source), "limit-exceeded", "maxSourceBytes");
+  const oversized = await limited.exec("cat", { stdin });
+  assert.equal(oversized.stderr, "bash: stdin size limit exceeded (11 bytes)\n");
+  checkMetrics(oversized, "limit-exceeded", "maxInputBytes");
+  const oneUnit = await agentShell({ executionLimits: { maxWorkUnits: 1 } });
+  checkMetrics(await oneUnit.exec("", { stdin: work }), "limit-exceeded", "maxWorkUnits");
+  assert.deepEqual(encoded.map((text) => text.length), []);
+  assert.equal((await limited.exec("cat", { stdin: "caté😀" })).stdout, "caté😀");
+  const boundary = await agentShell({ executionLimits: { maxInputBytes: 262 } });
+  assert.equal((await boundary.exec("cat", { stdin: "a".repeat(255) + "\ud800😀" })).stdout,
+    "a".repeat(255) + "�😀");
+});
+
+test("agent source and stdin scans spend the fiber's aggregate work budget", async () => {
+  const ordinary = (maxWorkUnits) => new Bash({ executionLimits: { maxWorkUnits } })
+    .execSync("pwd", { rawScript: true });
+  const limited = ordinary(3);
+  assert.equal(limited.exitCode, 126);
+  assert.match(limited.stderr, /aggregate work limit exceeded \(3\)/);
+  assert.equal(ordinary(4).exitCode, 0);
+
+  for (const [stdin, required] of [["", 5], ["x".repeat(257), 7]]) {
+    const run = async (maxWorkUnits) => (await agentShell({ executionLimits: { maxWorkUnits } }))
+      .exec("pwd", { stdin });
+    const capped = await run(required - 1);
+    assert.equal(capped.exitCode, 126);
+    checkMetrics(capped, "limit-exceeded", "maxWorkUnits");
+    const completed = await run(required);
+    assert.equal(completed.exitCode, 0);
+    assert.equal(completed.stdout, "/input\n");
+    checkMetrics(completed, "completed");
+  }
+});
+
+const waitScript = `mcp_read '{"key":"wait"}'`;
+
+function checkCancelled(result, status) {
+  assert.deepEqual([result.stdout, result.stderr, result.exitCode], ["", "bash: execution aborted\n", 124]);
+  assert.equal(Object.hasOwn(result.env, "?"), false);
+  checkMetrics(result, status, status);
+}
+
+test("agent deadlines use the lower limit and revoke an entered read", async (t) => {
+  for (const [ceiling, timeoutMs] of [[5_000, 50], [50, 5_000]]) {
+    let calls = 0;
+    let aborts = 0;
+    const { exec } = await agentShell({
+      executionLimits: { maxExecutionTimeMs: ceiling, maxExtensionCleanupTimeMs: 25 },
+      read: (_, { signal }) => new Promise((resolve) => {
+        calls++;
+        const fallback = setTimeout(() => resolve("uninterrupted"), 600);
+        signal.addEventListener("abort", () => {
+          aborts++;
+          clearTimeout(fallback);
+          resolve("late");
+        }, { once: true });
+      }),
+    });
+    assert.equal((await exec("pwd")).stdout, "/input\n");
+    const result = await exec(waitScript, { timeoutMs });
+    t.diagnostic(`ceiling=${ceiling} request=${timeoutMs} elapsed=${result.metrics.durationMs.toFixed(1)} ms`);
+    assert.equal(calls, 1);
+    checkCancelled(result, "deadline");
+    assert.equal(aborts, 1);
+    assert.ok(result.metrics.durationMs >= 40 && result.metrics.durationMs < 500);
+    assert.equal((await exec("printf ok")).stdout, "ok");
+  }
+});
+
+test("explicit agent abort outranks a deadline and invalid timeouts reject", async () => {
+  const entered = Promise.withResolvers();
+  let calls = 0;
+  let aborts = 0;
+  const { exec, bash } = await agentShell({ read: (_, { signal }) => new Promise((resolve) => {
+    calls++;
+    signal.addEventListener("abort", () => { aborts++; resolve("late"); }, { once: true });
+    entered.resolve();
+  }) });
+  const controller = new AbortController();
+  const pending = exec(waitScript, { signal: controller.signal, timeoutMs: 500 });
+  await entered.promise;
+  controller.abort();
+  checkCancelled(await pending, "aborted");
+  assert.equal(aborts, 1);
+  checkCancelled(await exec(waitScript, { timeoutMs: 0, signal: controller.signal }), "aborted");
+  checkCancelled(await exec(waitScript, { timeoutMs: 0 }), "deadline");
+  for (const timeoutMs of [-1, 1.5, Infinity, NaN, 2 ** 53, null, "1"]) {
+    await assert.rejects(exec(waitScript, { timeoutMs }), { message: "timeoutMs must be a nonnegative safe integer", name: "TypeError" });
+  }
+  assert.equal(calls, 1);
+  const ordinary = await bash.exec(waitScript, { timeoutMs: 0 });
+  assert.equal(ordinary.exitCode, 124);
+  assert.equal(Object.hasOwn(ordinary, "metrics"), false);
+});
+
+test("agent deadlines bound pending setup without stopping shared initialization", async () => {
+  const { nodeKernelModule } = await import("../host/node/load.js");
+  const load = Promise.withResolvers();
+  const loader = { syncModule: () => null, asyncModule: () => load.promise };
+  let calls = 0;
+  const { exec } = await agentShell({ read: async () => { calls++; return "ok"; } }, loader);
+  const module = nodeKernelModule();
+  const fallback = setTimeout(() => load.resolve(module), 300);
+  try {
+    const result = await exec(waitScript, { timeoutMs: 20 });
+    checkCancelled(result, "deadline");
+    assert.equal(calls, 0);
+    assert.ok(result.metrics.durationMs < 200, `waited ${result.metrics.durationMs} ms for setup`);
+  } finally {
+    clearTimeout(fallback);
+    load.resolve(module);
+  }
+  assert.equal((await exec(waitScript)).stdout, '{"key":"wait","value":"ok"}\n');
+  assert.equal(calls, 1);
+});
+
+test("a safe-integer timeout beyond the timer range stays a future deadline", async () => {
+  const { exec } = await agentShell({
+    executionLimits: { maxExecutionTimeMs: Number.MAX_SAFE_INTEGER },
+    read: () => new Promise((resolve) => setTimeout(() => resolve("ready"), 15)),
+  });
+  const result = await exec(waitScript, { timeoutMs: Number.MAX_SAFE_INTEGER });
+  assert.equal(result.stdout, '{"key":"wait","value":"ready"}\n');
+  checkMetrics(result, "completed");
+});
+
+test("overlapping deadlines ignore uncooperative fulfillment and rejection", { timeout: 5_000 }, async (t) => {
+  const first = { entered: Promise.withResolvers(), pending: Promise.withResolvers(), aborts: 0 };
+  const second = { entered: Promise.withResolvers(), pending: Promise.withResolvers(), aborts: 0 };
+  const { exec } = await agentShell({
+    executionLimits: { maxExecutionTimeMs: 2_000, maxExtensionCleanupTimeMs: 25 },
+    read: ({ key }, { signal }) => {
+      if (key === "next") return Promise.resolve("usable");
+      const port = key === "first" ? first : second;
+      assert.equal(port.signal, undefined);
+      port.signal = signal;
+      signal.addEventListener("abort", () => { port.aborts++; }, { once: true });
+      port.entered.resolve();
+      return port.pending.promise;
+    },
+  });
+  await exec("pwd");
+  const short = exec(`mcp_read '{"key":"first"}'`, { timeoutMs: 50 });
+  const long = exec(`mcp_read '{"key":"second"}'`, { timeoutMs: 220 });
+  await Promise.all([first.entered.promise, second.entered.promise]);
+  const a = await short;
+  checkCancelled(a, "deadline");
+  assert.equal(second.signal.aborted, false);
+  const b = await long;
+  checkCancelled(b, "deadline");
+  assert.deepEqual([first.aborts, second.aborts], [1, 1]);
+  assert.ok(a.metrics.durationMs < 500 && b.metrics.durationMs < 500);
+  t.diagnostic(`uncooperative waits including cleanup: ${a.metrics.durationMs.toFixed(1)}, ${b.metrics.durationMs.toFixed(1)} ms`);
+  first.pending.resolve("late");
+  second.pending.reject(new Error("late rejection"));
+  assert.equal((await exec(`mcp_read '{"key":"next"}'`)).stdout, '{"key":"next","value":"usable"}\n');
+});
+
+test("ordinary exec preserves the environment overlay on cancellation", async () => {
+  const bash = new Bash();
+  const options = { env: { EXTRA: "value" }, signal: AbortSignal.abort() };
+  const result = await bash.exec("pwd", options);
+  assert.deepEqual(result, bash.execSync("pwd", options));
+});

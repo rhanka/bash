@@ -4,7 +4,7 @@
 // specifier G2-clean; `execSync` with custom commands already rejects with
 // `AsyncCapabilityError`, so the yielded import preserves the sync contract.
 import { concat, decodeUtf8, latin1FromBytes, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
-import { CHUNK, anySignal, cancelReason, now, nullObject, sanitizeMessage, shellQuote } from "./driver.js";
+import { CHUNK, anySignal, cancelReason, nullObject, raceExec, sanitizeMessage, shellQuote } from "./driver.js";
 import { KernelPoisonedError } from "./errors.js";
 import { stringLimit } from "./limits.js";
 import { FS_METHODS, Scope, settleWithin } from "./membrane.js";
@@ -20,42 +20,10 @@ function pushBytes(x, epoch, channel, bytes) {
   }
 }
 
-/** Waits for `promise` or for the first of abort, wall-time deadline and poisoning. */
-function raceExec(x, promise) {
-  return new Promise((resolve) => {
-    let over = false;
-    const cleanups = [];
-    const fin = (r) => {
-      if (over) return;
-      over = true;
-      for (const c of cleanups) c();
-      resolve(r);
-    };
-    const interrupted = () => {
-      if (x.inst.poisoned) return { kind: "poison" };
-      const reason = cancelReason(x);
-      if (reason) return { kind: reason === "aborted" ? "abort" : "deadline" };
-    };
-    promise.then(
-      (value) => fin(interrupted() ?? { kind: "ok", value }),
-      (error) => fin(interrupted() ?? { kind: "err", error }),
-    );
-    const already = interrupted();
-    if (already) return fin(already);
-    const sig = x.signal;
-    if (sig) {
-      const on = () => fin({ kind: "abort" });
-      sig.addEventListener("abort", on, { once: true });
-      cleanups.push(() => sig.removeEventListener("abort", on));
-    }
-    const t = setTimeout(() => fin({ kind: "deadline" }), Math.max(0, x.deadline - now()));
-    cleanups.push(() => clearTimeout(t));
-    cleanups.push(x.inst.onPoison(() => fin({ kind: "poison" })));
-  });
-}
-
 /** Runs an extension call in a fresh scope; handles abort, deadline, poison and rejection. */
 export function* serveExtension(x, start, onError) {
+  const cancel = cancelReason(x);
+  if (cancel) return { cancel };
   const scope = new Scope();
   x.scopes.add(scope);
   let p;
@@ -66,13 +34,12 @@ export function* serveExtension(x, start, onError) {
   }
   const r = yield { promise: raceExec(x, p) };
   if (r.kind === "poison") throw new KernelPoisonedError();
+  scope.revoke();
+  x.scopes.delete(scope);
   if (r.kind === "abort" || r.kind === "deadline") {
-    scope.revoke();
     yield { promise: settleWithin(p, x.B.limits.maxExtensionCleanupTimeMs) };
     return { cancel: r.kind === "abort" ? "aborted" : "deadline" };
   }
-  scope.revoke();
-  x.scopes.delete(scope);
   if (r.kind === "err") return { outcome: onError };
   return { outcome: r.value };
 }
@@ -179,6 +146,7 @@ export function* serveCustom(x, epoch, call) {
       let r;
       try {
         const cmd = await B.resolveCommand(entry);
+        if (cancelReason(x)) scope.revoke();
         scope.check();
         r = await cmd.execute(call.args.map((a) => decodeUtf8(a)), ctx);
       } catch (e) {

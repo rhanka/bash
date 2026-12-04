@@ -154,6 +154,15 @@ export function sealAgentWorkspace(ram, ready, limits, headroom, readDir, fsErro
 
 const READ_BYTES = 256;
 
+export function agentResult(result, durationMs, meter) {
+  const { status, limitReason = null, stdoutBytes = 0, stderrBytes } = meter;
+  Object.defineProperty(result, "metrics", { value: Object.freeze({
+    durationMs, status, limitReason, stdoutBytes, stderrBytes,
+    outputBytes: stdoutBytes + stderrBytes, truncated: limitReason === "maxOutputSize",
+  }) });
+  return result;
+}
+
 export function decodeAgentRead(argv) {
   if (argv.length !== 1) return null;
   const [text] = argv;
