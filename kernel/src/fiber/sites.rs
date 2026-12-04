@@ -1,5 +1,5 @@
 //! Static command-site analysis over the runtime parser's arenas.
-use super::syntax::{identifier, Ast, Command, Error, SimpleCmd, Span, WordId, WordPart};
+use super::syntax::{identifier, Ast, CmdId, Command, Error, SimpleCmd, Span, WordId, WordPart};
 use crate::mem::{KBytes, KVec};
 
 const FIELD_CAP: usize = 1024;
@@ -109,7 +109,13 @@ pub(super) struct Report {
     pub sites: KVec<Site>,
 }
 
+enum Edge {
+    List(Span),
+    Command(CmdId, Span),
+}
+
 struct Walker<'a, 'w> {
+    pending: KVec<Edge>,
     ast: &'a Ast,
     work: &'w mut dyn FnMut(u64) -> Result<(), ()>,
     report: Report,
@@ -118,6 +124,7 @@ struct Walker<'a, 'w> {
 impl Report {
     pub(super) fn walk(ast: &Ast, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Self, Error> {
         let mut walker = Walker {
+            pending: KVec::new_in(ast.bytes.budget()),
             ast,
             work,
             report: Report {
@@ -126,7 +133,25 @@ impl Report {
                 sites: KVec::new_in(ast.bytes.budget()),
             },
         };
-        walker.list(ast.root)?;
+        walker.push(Edge::List(ast.root))?;
+        while let Some(edge) = walker.pending.pop() {
+            walker.charge(1)?;
+            match edge {
+                Edge::List(list) => walker.list(list)?,
+                Edge::Command(id, source) => walker.command(id, source)?,
+            }
+        }
+        for mut index in 1..walker.report.sites.len() {
+            while index > 0 {
+                walker.charge(1)?;
+                let sites = &mut walker.report.sites;
+                if sites[index - 1].span.start <= sites[index].span.start {
+                    break;
+                }
+                sites.swap(index - 1, index);
+                index -= 1;
+            }
+        }
         Ok(walker.report)
     }
 }
@@ -134,6 +159,11 @@ impl Report {
 impl Walker<'_, '_> {
     fn charge(&mut self, units: u64) -> Result<(), Error> {
         (self.work)(units).map_err(|()| Error::Work)
+    }
+
+    fn push(&mut self, edge: Edge) -> Result<(), Error> {
+        self.charge(1)?;
+        Ok(self.pending.try_push(edge)?)
     }
 
     fn list(&mut self, list: Span) -> Result<(), Error> {
@@ -148,13 +178,47 @@ impl Walker<'_, '_> {
                 self.report.pilot &= !pipe.negated && !pipe.timed && pipe.commands.len() <= 2
                     && !pipe.pipe_stderr.range().any(|i| ast.pipe_stderr[i]);
                 for index in pipe.commands.range() {
-                    self.charge(1)?;
-                    match ast.commands[ast.cmd_lists[index].0 as usize] {
-                        Command::Simple(simple) => self.simple(simple)?,
-                        _ => self.report.pilot = false,
-                    }
+                    self.push(Edge::Command(ast.cmd_lists[index], stmt.root_source.unwrap_or_default()))?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn command(&mut self, id: CmdId, source: Span) -> Result<(), Error> {
+        let ast = self.ast;
+        let cmd = ast.commands[id.0 as usize];
+        if let Command::Simple(simple) = cmd {
+            return self.simple(simple);
+        }
+        self.report.pilot = false;
+        match cmd {
+            Command::If { clauses, else_body, .. } => {
+                for index in clauses.range() {
+                    let clause = ast.if_clauses[index];
+                    self.push(Edge::List(clause.cond))?;
+                    self.push(Edge::List(clause.body))?;
+                }
+                if let Some(body) = else_body {
+                    self.push(Edge::List(body))?;
+                }
+            }
+            Command::While { cond, body, .. } | Command::Until { cond, body, .. } => {
+                self.push(Edge::List(cond))?;
+                self.push(Edge::List(body))?;
+            }
+            Command::For { body, .. } | Command::CStyleFor { body, .. }
+            | Command::Group { body, .. } | Command::Subshell { body, .. } => {
+                self.push(Edge::List(body))?;
+            }
+            Command::Case { items, .. } => {
+                for index in items.range() {
+                    self.push(Edge::List(ast.case_items[index].body))?;
+                }
+            }
+            Command::FunctionDef { body, .. } => self.push(Edge::Command(body, source))?,
+            Command::Arithmetic { .. } | Command::Conditional { .. } => {}
+            Command::Simple(_) => unreachable!(),
         }
         Ok(())
     }

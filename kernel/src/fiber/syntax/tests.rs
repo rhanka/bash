@@ -1318,3 +1318,14 @@ fn analysis_reachable_simple_sites() {
         Ok(())
     }), Err(Error::Work)));
 }
+
+#[test]
+fn analysis_visits_every_control_arm() {
+    use crate::fiber::sites::Report;
+    let ast = parse_ok(r#"if pwd; then cat 'a b'; else "$C" x; fi; while ls; do (printf a && grep b); done; f() { echo c; }; case x in x) pwd;; y) cat;; esac"#);
+    let report = Report::walk(&ast, &mut |_| Ok(())).unwrap();
+    let starts: std::vec::Vec<_> = report.sites.iter().map(|site| site.span.start).collect();
+    assert_eq!(&starts[..starts.len().min(3)], [3, 13, 29]);
+    assert_eq!(starts.len(), 9);
+    assert!(!report.pilot);
+}
