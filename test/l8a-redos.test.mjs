@@ -67,14 +67,14 @@ function trippedWork(res) {
 // Settles the work units charged to one sample. Every run is validated before it is used: a run either
 // tripped maxWorkUnits (its work is above the cap) or exited with the expected code (its work fits the cap).
 // Anything else fails here rather than supplying a duration or a cap downstream.
-async function probeWork(cmd, stdin, wantExit, what) {
+async function probeWork(cmd, stdin, wantExit, what, wantStderr) {
   const probe = statusProbe();
   const step = (cap) => execSample(cap, cmd, stdin, probe);
   const validate = (res, cap) => {
-    if (!trippedWork(res) && res.result.exitCode !== wantExit) {
-      assert.fail(
-        `${what}: exit ${res.result.exitCode} at maxWorkUnits ${cap}, expected ${wantExit} (stderr=${res.result.stderr})`,
-      );
+    if (!trippedWork(res)) {
+      const sample = `${what} at maxWorkUnits ${cap}`;
+      assert.equal(res.result.exitCode, wantExit, `${sample} (stderr=${res.result.stderr})`);
+      if (wantStderr !== undefined) assert.equal(res.result.stderr, wantStderr, `${sample} stderr`);
     }
     assert.ok(res.ms < ABS_CAP_MS, `${what} took ${res.ms.toFixed(1)} ms at maxWorkUnits ${cap} (safety cap ${ABS_CAP_MS} ms)`);
   };
@@ -95,11 +95,12 @@ async function probeWork(cmd, stdin, wantExit, what) {
   return { work: hi, probe };
 }
 
-async function sampleWork(cmd, stdin, wantExit, what) {
-  const settled = await probeWork(cmd, stdin, wantExit, what);
+async function sampleWork(cmd, stdin, wantExit, what, wantStderr) {
+  const settled = await probeWork(cmd, stdin, wantExit, what, wantStderr);
   const atWork = await execSample(settled.work, cmd, stdin, settled.probe);
   assert.equal(atWork.result.exitCode, wantExit, `${what} at maxWorkUnits ${settled.work} (stderr=${atWork.result.stderr})`);
   assert.equal(atWork.status.status, "completed", `${what} status at maxWorkUnits ${settled.work}`);
+  if (wantStderr !== undefined) assert.equal(atWork.result.stderr, wantStderr, `${what} stderr at maxWorkUnits ${settled.work}`);
   if (settled.work > 1) {
     const below = await execSample(settled.work - 1, cmd, stdin, settled.probe);
     assert.ok(trippedWork(below), `${what} should trip maxWorkUnits at ${settled.work - 1}`);
@@ -245,26 +246,28 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
     await sh.exec(`__regex ere D ${quote("a")}`, { stdin: "a\n" });
 
     const caps = [
-      ["ProgramTooLarge { limit: 65536 }", (n) => `a{500}{${n}}`, 200],
+      // The expanded program exceeds 65,536 instructions even at N, and each repeat stays below 1,000 at 16N.
+      ["ProgramTooLarge { limit: 65536 }", (n) => `a{50}{50}{${n}}`, 32],
       ["RepeatTooLarge { limit: 1000 }", (n) => `a{${n}}`, 1_001],
       ["NestingTooDeep { limit: 200 }", (n) => "(".repeat(n) + "a" + ")".repeat(n), 201],
       ["TooManyCaptures { limit: 100 }", (n) => "(a)".repeat(n), 101],
     ];
 
     for (const [tag, gen, n] of caps) {
+      const wantStderr = `__regex: CompileCap(${tag})\n`;
       const capped = bash({ executionLimitProfile: "normal", executionLimits: { maxWorkUnits: 50 } });
       await capped.exec("echo warm");
       const t0 = performance.now();
       const res = await capped.exec(`__regex ere D ${quote(gen(n))}`, { stdin: "a\n" });
       const dt = performance.now() - t0;
       assert.equal(res.exitCode, 2, `expected exit 2 for ${tag}`);
-      assert.ok(res.stderr.includes(tag), `stderr "${res.stderr}" should include "${tag}"`);
+      assert.equal(res.stderr, wantStderr, `compile cap ${tag} stderr`);
       assert.ok(dt < ABS_CAP_MS, `compile cap ${tag} took ${dt.toFixed(2)} ms (safety cap ${ABS_CAP_MS} ms)`);
 
       // A structural cap rejects the same way at every size: its work is the compile walk, not the input.
       const work = [];
       for (const size of [n, ...SCALING_FACTORS.map((x) => n * x)]) {
-        work.push(await sampleWork(`__regex ere D ${quote(gen(size))}`, "a\n", 2, `Gate 4 ${tag} N=${size}`));
+        work.push(await sampleWork(`__regex ere D ${quote(gen(size))}`, "a\n", 2, `Gate 4 ${tag} N=${size}`, wantStderr));
       }
       assertLinearWork(`Gate 4 ${tag}`, work);
     }
@@ -298,7 +301,17 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
     // of an exec for every haystack, so it is asserted above (exit 0 within 2_000 units over 64 KiB) and is
     // deliberately not given a growth series: a flat one would read the floor three times and prove nothing.
     await assertLinearScaling(
-      family("Gate 4 DFA full scan miss", () => `__regex ere - ${quote("a[ab]{20}c")}`, () => makeAb(32_000), 32_000, 1),
+      family(
+        "Gate 4 DFA full scan miss",
+        () => `__regex ere - ${quote("a[ab]{20}c")}`,
+        (size) => {
+          const stdin = makeAb(size);
+          assert.equal(stdin.length, size + 1, "DFA stdin length including the line terminator");
+          return stdin;
+        },
+        4_096,
+        1,
+      ),
     );
   });
 
@@ -408,20 +421,33 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
     assert.equal(plusRes.stdout, "match\n");
     assert.ok(dtPlus < ABS_CAP_MS, `nested +(...!(a)...) took ${dtPlus.toFixed(2)} ms (safety cap ${ABS_CAP_MS} ms)`);
 
-    // The memoized DP walk charges `ceil(subject words / 64)` units per visited state, so a short subject
-    // settles at a handful of units and proves nothing. These subjects put the DP above the fixed floor of
-    // an exec, and the ladder runs above the pattern cost so every cap it searches is spent on the subject.
+    // Keep every subject plus its end position in one 64-bit DP word, so the ladder varies the
+    // subject length at a fixed bitset width.
     const q8 = buildQ(8);
-    const subjectSmall = "ab".repeat(16);
-    const subjectLarge = "ab".repeat(160);
-    const globSmall = "a".repeat(16);
-    const globLarge = "a".repeat(64);
+    const globN = 2;
+    const quoteGlobSubject = (unit, size) => {
+      const subject = unit.repeat(size / unit.length);
+      assert.equal(subject.length, size, "glob subject length");
+      return quote(subject);
+    };
     await assertLinearScaling(
-      family("PR #22 nested !(...) Q15 match", () => `__glob match e ${quote(q15)} ${quote(subjectLarge)}`, () => "", 320, 0),
+      family(
+        "PR #22 nested !(...) Q15 match",
+        (size) => `__glob match e ${quote(q15)} ${quoteGlobSubject("ab", size)}`,
+        () => "",
+        globN,
+        0,
+      ),
       () => 131_072,
     );
     await assertLinearScaling(
-      family("PR #22 nested +(...!(a)...) match", () => `__glob match e ${quote(plus40)} ${quote(globLarge)}`, () => "", 64, 0),
+      family(
+        "PR #22 nested +(...!(a)...) match",
+        (size) => `__glob match e ${quote(plus40)} ${quoteGlobSubject("a", size)}`,
+        () => "",
+        globN,
+        0,
+      ),
       () => 32_768,
     );
 
@@ -454,11 +480,23 @@ describe("L8a S9 regex/glob ReDoS, compile caps, and bounded backrefs", () => {
     }
 
     await assertLinearScaling(
-      family("PR #22 nested !(...) strip-suffix-greedy", () => `__glob strip-suffix-greedy e ${quote(q8)} ${quote(subjectSmall)}`, () => "", 64, 0),
+      family(
+        "PR #22 nested !(...) strip-suffix-greedy",
+        (size) => `__glob strip-suffix-greedy e ${quote(q8)} ${quoteGlobSubject("ab", size)}`,
+        () => "",
+        globN,
+        0,
+      ),
       () => 524_288,
     );
     await assertLinearScaling(
-      family("PR #22 nested !(...) replace-all", () => `__glob replace-all e ${quote(q8)} ${quote(subjectSmall)} ${quote("X")}`, () => "", 64, 0),
+      family(
+        "PR #22 nested !(...) replace-all",
+        (size) => `__glob replace-all e ${quote(q8)} ${quoteGlobSubject("ab", size)} ${quote("X")}`,
+        () => "",
+        globN,
+        0,
+      ),
       () => 524_288,
     );
 
