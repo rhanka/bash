@@ -432,6 +432,7 @@ fn status_out(s: Status) -> T::ExecStatus {
     }
 }
 
+#[inline(never)]
 fn result_header(r: &fiber::ExecResult) -> T::ExecResult {
     let name = match &r.limit_name {
         Some(name) => Some(name.as_str()),
@@ -454,6 +455,7 @@ fn result_out(r: &fiber::ExecResult, changed: usize, removed: usize) -> Result<T
     Ok(result)
 }
 
+#[inline(never)]
 fn transfer_limit(stdout_bytes: bool) -> T::ExecResult {
     T::ExecResult {
         exit_code: 126,
@@ -532,6 +534,7 @@ fn batch_op_out(op: &BatchOp) -> Result<T::FsOp, MemError> {
     })
 }
 
+#[inline(never)]
 fn req_out(r: &HostReq) -> Result<T::HostReq, MemError> {
     Ok(match r {
         HostReq::FsBatch { mount_id, ops } => {

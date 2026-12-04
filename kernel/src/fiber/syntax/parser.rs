@@ -239,6 +239,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         parser_err(self.pos(), self.ctx.budget, args)
     }
 
+    #[inline(never)]
     fn unexpected_token(&self) -> Error {
         let lex = self.lexeme();
         let display = if lex.is_empty() {
@@ -310,10 +311,16 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         Ok(())
     }
 
+    #[inline(always)]
     fn attach_pending_heredocs(&mut self) -> Result<(), Error> {
         if self.pending_heredocs.is_empty() {
             return Ok(());
         }
+        self.attach_pending_heredocs_slow()
+    }
+
+    #[inline(never)]
+    fn attach_pending_heredocs_slow(&mut self) -> Result<(), Error> {
         let pending = core::mem::replace(
             &mut self.pending_heredocs,
             KVec::new_in(self.ctx.budget),
@@ -734,6 +741,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         self.ctx.enter_depth(self.pos())
     }
 
+    #[inline(never)]
     fn parse_coproc(&mut self) -> Result<CmdId, Error> {
         let start = self.src_start();
         self.advance(); // consume `coproc`
@@ -752,6 +760,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         Ok(self.ctx.ast.push_cmd(Command::AnalysisCoprocess { body: body?, source })?)
     }
 
+    #[inline(never)]
     fn parse_if(&mut self) -> Result<CmdId, Error> {
         self.advance(); // consume `if`
         self.enter_compound()?;
@@ -817,6 +826,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         })?)
     }
 
+    #[inline(never)]
     fn parse_for(&mut self, select: bool) -> Result<CmdId, Error> {
         let start = self.src_start();
         let start_line = self.pos().line;
@@ -975,6 +985,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         }
     }
 
+    #[inline(never)]
     fn parse_while_until(&mut self, until: bool) -> Result<CmdId, Error> {
         self.advance(); // consume `while` / `until`
         self.enter_compound()?;
@@ -997,6 +1008,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         })?)
     }
 
+    #[inline(never)]
     fn parse_case(&mut self) -> Result<CmdId, Error> {
         self.advance(); // consume `case`
         self.enter_compound()?;
@@ -1089,6 +1101,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         self.consume_word(false)
     }
 
+    #[inline(never)]
     fn parse_subshell(&mut self) -> Result<CmdId, Error> {
         self.advance(); // consume `(`
         self.enter_compound()?;
@@ -1099,6 +1112,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         Ok(self.ctx.ast.push_cmd(Command::Subshell { body, redirs })?)
     }
 
+    #[inline(never)]
     fn parse_group(&mut self) -> Result<CmdId, Error> {
         self.advance(); // consume `{`
         self.enter_compound()?;
@@ -1109,6 +1123,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         Ok(self.ctx.ast.push_cmd(Command::Group { body, redirs })?)
     }
 
+    #[inline(never)]
     fn parse_function_keyword(&mut self) -> Result<CmdId, Error> {
         self.advance(); // consume `function`
         if !matches!(self.kind(), TokenKind::Name | TokenKind::Word) || !self.is_valid_fn_name() {
@@ -1129,6 +1144,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             .push_cmd(Command::FunctionDef { name, body, redirs })?)
     }
 
+    #[inline(never)]
     fn parse_function_parens(&mut self) -> Result<CmdId, Error> {
         let name = self.ctx.ast.push_bytes(self.lexeme())?;
         self.advance(); // name
@@ -1158,6 +1174,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         }
     }
 
+    #[inline(never)]
     fn parse_arith_cmd(&mut self) -> Result<CmdId, Error> {
         let line = self.pos().line;
         self.advance(); // consume `((`
@@ -1189,6 +1206,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             .push_cmd(Command::Arithmetic { expr, redirs, line })?)
     }
 
+    #[inline(never)]
     fn parse_cond_cmd(&mut self) -> Result<CmdId, Error> {
         let line = self.pos().line;
         self.advance(); // consume `[[`
@@ -1260,7 +1278,9 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         let arg_start = self.ctx.ast.word_lists.len();
         self.ctx.ast.word_lists.try_extend_from_slice(&args)?;
         let r_start = self.ctx.ast.redirs.len();
-        self.commit_redirs(&redirs, r_start)?;
+        if !redirs.is_empty() {
+            self.commit_redirs(&redirs, r_start)?;
+        }
 
         Ok(self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
             assigns: Span::new(a_start, self.ctx.ast.assigns.len()),
@@ -1338,6 +1358,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         }
     }
 
+    #[inline(never)]
     fn parse_assignment(&mut self) -> Result<Assign, Error> {
         let raw = self.lexeme();
         self.set_word_origin(raw, self.lex.at(self.at))?;
@@ -1435,10 +1456,13 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             return Ok(Span::empty());
         }
         let r_start = self.ctx.ast.redirs.len();
-        self.commit_redirs(&redirs, r_start)?;
+        if !redirs.is_empty() {
+            self.commit_redirs(&redirs, r_start)?;
+        }
         Ok(Span::new(r_start, self.ctx.ast.redirs.len()))
     }
 
+    #[inline(never)]
     fn parse_redirection_entry(
         &mut self,
         redirs: &mut KVec<(Redir, Option<(bool, bool)>)>,
@@ -1509,6 +1533,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         Ok(())
     }
 
+    #[inline(never)]
     fn commit_redirs(
         &mut self,
         redirs: &[(Redir, Option<(bool, bool)>)],
