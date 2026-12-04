@@ -491,6 +491,8 @@ impl Vfs {
             }
             Op::Symlink { source, target } => self.symlink(source, target),
             Op::HardLink { source, target } => self.hard_link(source, target),
+            Op::Copy { source, target, recursive } => self.transfer(source, target, recursive, false),
+            Op::Rename { source, target } => self.transfer(source, target, true, true),
             Op::CreateExclusive { path, mode, directory } => self.create_exclusive(path, mode, directory),
             Op::Chmod { path, mode } => self.set_meta(path, Some(mode), None),
             Op::Utimes { path, mtime_ms, .. } => self.set_meta(path, None, Some(mtime_ms)),
@@ -744,6 +746,89 @@ impl Vfs {
         inner.map.try_insert(key, Node { content, mode, mtime_ms, ino }).map_err(map_mem)?;
         inner.next_ino += 1;
         Ok(Ok_::None)
+    }
+
+    /// Direct copy or move on literal keys (spec 5.1 tables). Entries are visited in key order, so a
+    /// directory precedes its descendants; a failure keeps the changes already made.
+    fn transfer(&self, src: &[u8], dst: &[u8], recursive: bool, mv: bool) -> Result<Ok_, Code> {
+        let (s, d) = (self.local_path(src)?, self.local_path(dst)?);
+        if mv && s == d {
+            return Ok(Ok_::None);
+        }
+        let mut guard = self.inner.borrow_mut();
+        let inner = &mut *guard;
+        let is_dir = inner.map.get(s.as_slice()).ok_or(Code::NotFound)?.kind() == Kind::Dir;
+        let prefix = Self::prefix_of(&s, &self.scratch)?;
+        if is_dir && !mv && !recursive {
+            return Err(Code::IsDirectory);
+        }
+        if is_dir && (d == s || d.starts_with(prefix.as_slice())) {
+            return Err(Code::Invalid);
+        }
+        let mut keys: KVec<KBytes> = KVec::new_in(&self.scratch);
+        keys.try_push(bytes_in(&s, &self.scratch).map_err(map_mem)?).map_err(map_mem)?;
+        if is_dir {
+            for k in inner.map.keys().filter(|k| k.starts_with(prefix.as_slice())) {
+                keys.try_push(bytes_in(k, &self.scratch).map_err(map_mem)?).map_err(map_mem)?;
+            }
+        }
+        self.make_parents(inner, &d)?;
+        for k in keys.iter() {
+            let mut to = bytes_in(&d, &self.budget).map_err(map_mem)?;
+            to.try_extend_from_slice(&k[s.len()..]).map_err(map_mem)?;
+            self.place(inner, k, to, mv)?;
+        }
+        if mv {
+            for k in keys.iter().rev() {
+                if inner.map.get(k.as_slice()).is_some_and(|n| n.kind() == Kind::Dir) {
+                    inner.map.remove(k.as_slice());
+                }
+            }
+        }
+        Ok(Ok_::None)
+    }
+
+    /// One entry of a transfer. A directory merges into a directory or a link and collides with a file;
+    /// any other entry replaces the destination entry (whose descendants stay).
+    fn place(&self, inner: &mut Inner, from: &[u8], to: KBytes, mv: bool) -> Result<(), Code> {
+        let src = inner.map.get(from).ok_or(Code::NotFound)?;
+        let dst = inner.map.get(to.as_slice());
+        if src.kind() == Kind::Dir {
+            return match dst.map(Node::kind) {
+                None => self.insert(inner, &to, Content::Dir, 0o755, 0).map(drop),
+                Some(Kind::File) => Err(Code::Exists),
+                Some(_) => Ok(()),
+            };
+        }
+        let node = if mv {
+            inner.map.remove(from).ok_or(Code::Io)?
+        } else {
+            let content = match &src.content {
+                Content::File(b) => {
+                    let len = b.borrow().len();
+                    let credit = match dst.map(|n| &n.content) {
+                        Some(Content::File(o)) if KRc::strong_count(o) == 1 => o.borrow().len(),
+                        _ => 0,
+                    };
+                    if inner.content - credit + len > self.content_cap.get() {
+                        return Err(Code::NoSpace);
+                    }
+                    let body = new_body(&self.budget)?;
+                    *body.borrow_mut() = b.borrow().try_clone().map_err(map_mem)?;
+                    inner.content += len;
+                    Content::File(body)
+                }
+                Content::Link(t) => Content::Link(bytes_in(t, &self.budget).map_err(map_mem)?),
+                Content::Lazy(t) => Content::Lazy(bytes_in(t, &self.budget).map_err(map_mem)?),
+                Content::Dir => return Err(Code::Io),
+            };
+            let node = Node { content, mode: src.mode, mtime_ms: src.mtime_ms, ino: inner.next_ino };
+            inner.next_ino += 1;
+            node
+        };
+        let old = inner.map.try_insert(to, node).map_err(map_mem)?;
+        release(&mut inner.content, old);
+        Ok(())
     }
 
     /// Literal paths. The new entry shares the body, mode, mtime and identity of a regular file.
