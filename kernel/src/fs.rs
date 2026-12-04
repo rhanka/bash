@@ -2,7 +2,7 @@
 //! Content is charged to the volume budget (`maxFileSystemBytes`). Every operation outside the slice is
 //! `unsupported` and belongs to L7a.
 use crate::mem::{Budget, KChunks, KBytes, KMap, KRc, KVec, TryClone, LimitId, MemError, MemResult};
-use crate::util::bytes_in;
+use crate::util::{bytes_in, parse_u64};
 use core::cell::{Cell, RefCell};
 use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -220,11 +220,31 @@ fn utf16_units(s: &[u8]) -> u64 {
 
 /// Uncounts the bytes of a dropped entry when it held the last handle on its body.
 fn release(content: &mut u64, gone: Option<Node>) {
-    if let Some(Node { content: Content::File(b), .. }) = gone {
+    if let Some(n) = gone {
+        release_content(content, n.content);
+    }
+}
+
+fn release_content(content: &mut u64, gone: Content) {
+    if let Content::File(b) = gone {
         if KRc::strong_count(&b) == 1 {
             *content -= b.borrow().len();
         }
     }
+}
+
+fn push_dec(out: &mut KBytes, mut n: u64) -> Result<(), Code> {
+    let mut digits = [0u8; 20];
+    let mut i = digits.len();
+    loop {
+        i -= 1;
+        digits[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.try_extend_from_slice(&digits[i..]).map_err(map_mem)
 }
 
 fn new_body(budget: &Budget) -> Result<Body, Code> {
@@ -247,6 +267,10 @@ pub struct Vfs {
     mounts: RefCell<KVec<(KBytes, u32)>>,
     /// Cap on retained file bytes (`maxTotalBytes`), beside the heap budget.
     content_cap: Cell<u64>,
+    /// Lazy registrations made by this volume (the second field of an origin).
+    next_lazy: Cell<u64>,
+    /// Token of the last lazy stub an operation reached (read by `op_detailed`).
+    lazy_hit: RefCell<Option<KBytes>>,
 }
 
 /// Volume ids, unique per kernel instance and assigned from 1 without host clock or entropy.
@@ -267,7 +291,8 @@ impl Vfs {
         map.try_insert(root, Node { content: Content::Dir, mode: 0o755, mtime_ms: 0, ino: 1 })?;
         let mounts = RefCell::new(KVec::new_in(&budget));
         let dev = NEXT_DEV.fetch_add(1, Relaxed);
-        Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, content_cap: Cell::new(u64::MAX) })
+        Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, content_cap: Cell::new(u64::MAX),
+            next_lazy: Cell::new(1), lazy_hit: RefCell::new(None) })
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -436,6 +461,100 @@ impl Vfs {
         Ok(())
     }
 
+    /// `Unsupported` on a lazy stub, recording its token: origin, destination volume, ino and path,
+    /// joined by NUL (spec 5.4.1).
+    fn materialized(&self, n: &Node, path: &[u8]) -> Result<(), Code> {
+        let Content::Lazy(origin) = &n.content else {
+            return Ok(());
+        };
+        let mut t = bytes_in(origin, &self.scratch).map_err(map_mem)?;
+        for (field, last) in [(self.dev, false), (n.ino, true)] {
+            t.try_push(0).map_err(map_mem)?;
+            push_dec(&mut t, field)?;
+            if last {
+                t.try_push(0).map_err(map_mem)?;
+            }
+        }
+        t.try_extend_from_slice(path).map_err(map_mem)?;
+        *self.lazy_hit.borrow_mut() = Some(t);
+        Err(Code::Unsupported)
+    }
+
+    /// Like `op`; a lazy hit carries its token, any other error an empty path.
+    pub fn op_detailed(&self, op: Op<'_>) -> Result<Ok_, (Code, KBytes)> {
+        self.lazy_hit.borrow_mut().take();
+        self.op(op).map_err(|c| {
+            let token = self.lazy_hit.borrow_mut().take().filter(|_| c == Code::Unsupported);
+            (c, token.unwrap_or_else(|| KBytes::new_in(&self.scratch)))
+        })
+    }
+
+    /// Installs a lazy stub through links (V15) and returns its token. A directory or file entry is
+    /// replaced without calling an earlier provider.
+    fn write_lazy(&self, path: &[u8], mode: u32, mtime_ms: Option<i64>) -> Result<Ok_, Code> {
+        let p = self.local_path(path)?;
+        let mut guard = self.inner.borrow_mut();
+        let inner = &mut *guard;
+        let key = self.walk_links(inner, &p, true)?;
+        if key.as_slice() == b"/" {
+            return Err(Code::IsDirectory);
+        }
+        let mut origin = KBytes::new_in(&self.budget);
+        push_dec(&mut origin, self.dev)?;
+        origin.try_push(0).map_err(map_mem)?;
+        push_dec(&mut origin, self.next_lazy.get())?;
+        self.make_parents(inner, &key)?;
+        let k = bytes_in(&key, &self.budget).map_err(map_mem)?;
+        let node = Node { content: Content::Lazy(origin), mode, mtime_ms: mtime_ms.unwrap_or(0), ino: inner.next_ino };
+        let old = inner.map.try_insert(k, node).map_err(map_mem)?;
+        release(&mut inner.content, old);
+        inner.next_ino += 1;
+        self.next_lazy.set(self.next_lazy.get() + 1);
+        let n = inner.map.get(key.as_slice()).ok_or(Code::Io)?;
+        match self.materialized(n, &key) {
+            Err(Code::Unsupported) => self.lazy_hit.borrow_mut().take().map(Ok_::Path).ok_or(Code::Io),
+            r => r.map(|()| Ok_::None),
+        }
+    }
+
+    /// Publishes provider bytes at the destination captured by `token`, keeping the metadata of the
+    /// entry there (or the token's ino when it is gone). Atomic on `NoSpace`; drains `body`.
+    pub(crate) fn materialize_lazy(&self, token: &[u8], body: &mut KChunks) -> Result<(), Code> {
+        let mut fields = token.splitn(5, |&c| c == 0).skip(2);
+        let (Some(dev), Some(ino), Some(path)) = (fields.next(), fields.next(), fields.next()) else {
+            return Err(Code::Invalid);
+        };
+        let ino = parse_u64(ino).ok_or(Code::Invalid)?;
+        if parse_u64(dev) != Some(self.dev) || !path.starts_with(b"/") {
+            return Err(Code::Invalid);
+        }
+        let mut guard = self.inner.borrow_mut();
+        let inner = &mut *guard;
+        let len = body.len();
+        let credit = match inner.map.get(path).map(|n| &n.content) {
+            Some(Content::File(b)) if KRc::strong_count(b) == 1 => b.borrow().len(),
+            _ => 0,
+        };
+        if inner.content - credit + len > self.content_cap.get() {
+            return Err(Code::NoSpace);
+        }
+        let data = new_body(&self.budget)?;
+        for chunk in body.chunks() {
+            data.borrow_mut().try_append(chunk).map_err(map_mem)?;
+        }
+        if let Some(n) = inner.map.get_mut(path) {
+            let old = core::mem::replace(&mut n.content, Content::File(data));
+            release_content(&mut inner.content, old);
+        } else {
+            self.make_parents(inner, path)?;
+            let key = bytes_in(path, &self.budget).map_err(map_mem)?;
+            inner.map.try_insert(key, Node { content: Content::File(data), mode: 0o644, mtime_ms: 0, ino }).map_err(map_mem)?;
+        }
+        inner.content += len;
+        body.clear();
+        Ok(())
+    }
+
     /// Parent of a normalized path (`/` for top-level entries). `None` for `/` itself.
     fn parent<'a>(&self, p: &'a [u8]) -> Option<&'a [u8]> {
         if p == b"/" {
@@ -465,7 +584,9 @@ impl Vfs {
                 let p = self.local_path(p)?;
                 let inner = self.inner.borrow();
                 let key = self.walk_links(&inner, &p, leaf)?;
-                inner.map.get(key.as_slice()).map(|n| Ok_::Info(stat_of(n, self.dev))).ok_or(Code::NotFound)
+                let n = inner.map.get(key.as_slice()).ok_or(Code::NotFound)?;
+                self.materialized(n, &key)?;
+                Ok(Ok_::Info(stat_of(n, self.dev)))
             }
             Op::Exists(p) => {
                 let p = match self.local_path(p) {
@@ -491,6 +612,7 @@ impl Vfs {
             }
             Op::Symlink { source, target } => self.symlink(source, target),
             Op::HardLink { source, target } => self.hard_link(source, target),
+            Op::WriteLazy { path, mode, mtime_ms } => self.write_lazy(path, mode, mtime_ms),
             Op::Copy { source, target, recursive } => self.transfer(source, target, recursive, false),
             Op::Rename { source, target } => self.transfer(source, target, true, true),
             Op::CreateExclusive { path, mode, directory } => self.create_exclusive(path, mode, directory),
@@ -513,6 +635,7 @@ impl Vfs {
                 let inner = self.inner.borrow();
                 let key = self.walk_links(&inner, &p, true)?;
                 let n = inner.map.get(key.as_slice()).ok_or(Code::NotFound)?;
+                self.materialized(n, &key)?;
                 let Content::File(body) = &n.content else {
                     return Err(if n.kind() == Kind::Dir { Code::IsDirectory } else { Code::Unsupported });
                 };
@@ -615,7 +738,7 @@ impl Vfs {
                 Content::Dir if whole && offset.is_some() => (None, true),
                 Content::Lazy(_) if whole => (None, true),
                 Content::Dir => return Err(Code::IsDirectory),
-                _ => return Err(Code::Unsupported),
+                _ => return Err(self.materialized(n, &key).err().unwrap_or(Code::Unsupported)),
             },
         };
         let old_len = old.as_ref().map_or(0, |b| b.borrow().len());
@@ -838,7 +961,7 @@ impl Vfs {
         let n = inner.map.get(src.as_slice()).ok_or(Code::NotFound)?;
         let (body, mode, mtime_ms, ino) = match &n.content {
             Content::File(b) => (b.clone(), n.mode, n.mtime_ms, n.ino),
-            Content::Lazy(_) => return Err(Code::Unsupported),
+            Content::Lazy(_) => return Err(self.materialized(n, &src).err().unwrap_or(Code::Io)),
             Content::Dir | Content::Link(_) => return Err(Code::Permission),
         };
         if inner.map.contains_key(dst.as_slice()) {
