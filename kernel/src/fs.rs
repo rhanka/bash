@@ -218,6 +218,54 @@ fn utf16_units(s: &[u8]) -> u64 {
     s.iter().map(|&c| match c { 0x80..=0xbf => 0, 0xf0..=0xff => 2, _ => 1 }).sum()
 }
 
+/// Copies an entry between volumes with the cross-mount rules (spec 5.1, 5.5): file bytes and mode
+/// replace any entry but a directory's descendants; a link needs an absent name; a directory merges.
+fn cross_copy(sv: &Vfs, sp: &[u8], dv: &Vfs, dp: &[u8], recursive: bool) -> Result<(), Code> {
+    let Ok_::Info(st) = sv.op(Op::Lstat(sp))? else { return Err(Code::Io) };
+    let dst = match dv.op(Op::Lstat(dp)) {
+        Ok(Ok_::Info(s)) => Some(s.kind),
+        Err(Code::NotFound) => None,
+        Err(e) => return Err(e),
+        Ok(_) => return Err(Code::Io),
+    };
+    match st.kind {
+        Kind::File => {
+            let len = u32::try_from(st.size).map_err(|_| Code::TooLarge)?;
+            let Ok_::Data(data) = sv.op(Op::ReadFile { path: sp, offset: 0, len })? else { return Err(Code::Io) };
+            if dst == Some(Kind::Symlink) {
+                dv.op(Op::Remove { path: dp, recursive: false, force: false })?;
+            }
+            dv.op(Op::WriteFile { path: dp, data: &data, offset: Some(0), truncate: true, mode: Some(st.mode), mtime_ms: None })?;
+        }
+        Kind::Symlink => {
+            if dst.is_some() {
+                return Err(Code::Exists);
+            }
+            let Ok_::Path(target) = sv.op(Op::ReadLink(sp))? else { return Err(Code::Io) };
+            dv.op(Op::Symlink { source: &target, target: dp })?;
+        }
+        Kind::Dir => {
+            if !recursive {
+                return Err(Code::IsDirectory);
+            }
+            dv.op(Op::Mkdir { path: dp, recursive: true, mode: None })?;
+            let Ok_::Entries(list) = sv.op(Op::ReadDir(sp))? else { return Err(Code::Io) };
+            for (name, _) in list.iter() {
+                let join = |base: &[u8]| -> Result<KBytes, Code> {
+                    let mut p = bytes_in(base, &sv.scratch).map_err(map_mem)?;
+                    if base != b"/" {
+                        p.try_push(b'/').map_err(map_mem)?;
+                    }
+                    p.try_extend_from_slice(name).map_err(map_mem)?;
+                    Ok(p)
+                };
+                cross_copy(sv, &join(sp)?, dv, &join(dp)?, true)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether `p` lies strictly beneath `dir`.
 fn under(p: &[u8], dir: &[u8]) -> bool {
     p.len() > dir.len() && p.starts_with(dir) && (dir == b"/" || p[dir.len()] == b'/')
@@ -500,6 +548,17 @@ impl Vfs {
         match (ra, self.route(&b)) {
             (None, None) => Ok(None),
             (Some((v, x)), Some((w, y))) if KRc::ptr_eq(&v, &w) => Ok(Some(self.adopt(&v, v.op(remap(op, x, y))))),
+            (ra, rb) if matches!(op, Op::Copy { .. } | Op::Rename { .. }) => {
+                let (sv, sp): (&Vfs, &[u8]) = match &ra { Some((v, x)) => (v, x), None => (self, &a) };
+                let (dv, dp): (&Vfs, &[u8]) = match &rb { Some((v, y)) => (v, y), None => (self, &b) };
+                let mv = matches!(op, Op::Rename { .. });
+                let recursive = mv || matches!(op, Op::Copy { recursive: true, .. });
+                // A following stat of the source first; a move removes it after the whole copy.
+                let r = sv.op(Op::Stat(sp))
+                    .and_then(|_| cross_copy(sv, sp, dv, dp, recursive))
+                    .and_then(|()| if mv { sv.op(Op::Remove { path: sp, recursive: true, force: false }) } else { Ok(Ok_::None) });
+                Ok(Some(self.adopt(sv, r.map(|_| Ok_::None))))
+            }
             _ => Err(Code::CrossDevice),
         }
     }
@@ -834,6 +893,20 @@ impl Vfs {
                 let mut out = KVec::new_in(&self.scratch);
                 for k in inner.map.keys() {
                     out.try_push(bytes_in(k, &self.scratch).map_err(map_mem)?).map_err(map_mem)?;
+                }
+                // Mounted volumes under their mount point, with virtual ancestors.
+                for (mp, v) in self.vmounts.borrow().iter() {
+                    for i in (1..=mp.len()).filter(|&i| i == mp.len() || mp[i] == b'/') {
+                        if !out.iter().any(|p| p.as_slice() == &mp[..i]) {
+                            out.try_push(bytes_in(&mp[..i], &self.scratch).map_err(map_mem)?).map_err(map_mem)?;
+                        }
+                    }
+                    let Ok_::Paths(sub) = v.op(Op::AllPaths)? else { return Err(Code::Io) };
+                    for p in sub.iter().filter(|p| p.as_slice() != b"/") {
+                        let mut full = bytes_in(mp, &self.scratch).map_err(map_mem)?;
+                        full.try_extend_from_slice(p).map_err(map_mem)?;
+                        out.try_push(full).map_err(map_mem)?;
+                    }
                 }
                 Ok(Ok_::Paths(out))
             }
@@ -1427,6 +1500,33 @@ mod tests {
         let d: std::vec::Vec<_> = d.iter().map(|e| (e.path.as_slice().to_vec(), e.removed)).collect();
         assert_eq!(d, [(b"/a".to_vec(), true), (b"/b".to_vec(), false)]);
         assert!(v.take_dirty().unwrap().is_empty());
+    }
+
+    #[test]
+    fn kernel_mounts_route_guard_and_cross_copy() {
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        let a = KRc::try_new_in(vol(1 << 20), &meta).ok().unwrap();
+        let b = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).unwrap(), &meta).ok().unwrap();
+        assert_eq!(a.mount_vfs(b"/", b.clone()), Err(Code::Invalid));
+        assert_eq!(a.mount_vfs(b"/self", a.clone()), Err(Code::Invalid));
+        a.mount_vfs(b"/mnt/b", b.clone()).unwrap();
+        assert_eq!(b.mount_vfs(b"/a", a.clone()), Err(Code::Invalid));
+        assert_eq!(a.mount_vfs(b"/mnt", b.clone()), Err(Code::Invalid));
+        write(&a, b"/mnt/b/f", b"in-b").unwrap();
+        assert_eq!(read(&b, b"/f").unwrap(), b"in-b");
+        assert!(matches!(a.op(Op::Remove { path: b"/mnt/b", recursive: true, force: false }), Err(Code::Busy)));
+        assert!(matches!(a.op(Op::Remove { path: b"/mnt", recursive: true, force: false }), Err(Code::Busy)));
+        assert!(matches!(a.op(Op::Rename { source: b"/mnt/b", target: b"/x" }), Err(Code::Busy)));
+        assert!(matches!(a.op(Op::HardLink { source: b"/mnt/b/f", target: b"/h" }), Err(Code::CrossDevice)));
+        a.op(Op::HardLink { source: b"/mnt/b/f", target: b"/mnt/b/g" }).unwrap();
+        a.op(Op::Copy { source: b"/mnt/b/f", target: b"/c", recursive: false }).unwrap();
+        a.op(Op::Rename { source: b"/c", target: b"/mnt/b/d/c" }).unwrap();
+        assert_eq!(read(&b, b"/d/c").unwrap(), b"in-b");
+        assert!(matches!(a.op(Op::Exists(b"/c")), Ok(Ok_::Flag(false))));
+        let Ok_::Paths(p) = a.op(Op::AllPaths).unwrap() else { panic!() };
+        assert!(p.iter().any(|p| p.as_slice() == b"/mnt") && p.iter().any(|p| p.as_slice() == b"/mnt/b/d/c"));
+        a.unmount(b"/mnt/b").unwrap();
+        assert!(matches!(a.op(Op::Exists(b"/mnt/b/f")), Ok(Ok_::Flag(false))));
     }
 
     #[test]
