@@ -217,3 +217,42 @@ test("a safe-integer timeout beyond the timer range stays a future deadline", as
   assert.equal(result.stdout, '{"key":"wait","value":"ready"}\n');
   checkMetrics(result, "completed");
 });
+
+test("overlapping deadlines ignore uncooperative fulfillment and rejection", { timeout: 5_000 }, async (t) => {
+  const first = { entered: Promise.withResolvers(), pending: Promise.withResolvers(), aborts: 0 };
+  const second = { entered: Promise.withResolvers(), pending: Promise.withResolvers(), aborts: 0 };
+  const { exec } = await agentShell({
+    executionLimits: { maxExecutionTimeMs: 2_000, maxExtensionCleanupTimeMs: 25 },
+    read: ({ key }, { signal }) => {
+      if (key === "next") return Promise.resolve("usable");
+      const port = key === "first" ? first : second;
+      assert.equal(port.signal, undefined);
+      port.signal = signal;
+      signal.addEventListener("abort", () => { port.aborts++; }, { once: true });
+      port.entered.resolve();
+      return port.pending.promise;
+    },
+  });
+  await exec("pwd");
+  const short = exec(`mcp_read '{"key":"first"}'`, { timeoutMs: 50 });
+  const long = exec(`mcp_read '{"key":"second"}'`, { timeoutMs: 220 });
+  await Promise.all([first.entered.promise, second.entered.promise]);
+  const a = await short;
+  checkCancelled(a, "deadline");
+  assert.equal(second.signal.aborted, false);
+  const b = await long;
+  checkCancelled(b, "deadline");
+  assert.deepEqual([first.aborts, second.aborts], [1, 1]);
+  assert.ok(a.metrics.durationMs < 500 && b.metrics.durationMs < 500);
+  t.diagnostic(`uncooperative waits including cleanup: ${a.metrics.durationMs.toFixed(1)}, ${b.metrics.durationMs.toFixed(1)} ms`);
+  first.pending.resolve("late");
+  second.pending.reject(new Error("late rejection"));
+  assert.equal((await exec(`mcp_read '{"key":"next"}'`)).stdout, '{"key":"next","value":"usable"}\n');
+});
+
+test("ordinary exec preserves the environment overlay on cancellation", async () => {
+  const bash = new Bash();
+  const options = { env: { EXTRA: "value" }, signal: AbortSignal.abort() };
+  const result = await bash.exec("pwd", options);
+  assert.deepEqual(result, bash.execSync("pwd", options));
+});

@@ -567,7 +567,7 @@ export function createFacade(loader, { browser = false } = {}) {
       const o = this.#normalize(B, options, false);
       o.deadline = deadline;
       const reason = await setupReason(B, o);
-      if (reason) return cancelledResult(B, reason);
+      if (reason) return cancelledResult(B, reason, o);
       return this.#runLogged(B, commandLine, o, false);
     }
 
@@ -671,7 +671,7 @@ export function createFacade(loader, { browser = false } = {}) {
       const meter = {};
       const o = { env: [], args: [], rawScript: true, stdin, signal, deadline, meter };
       const reason = await setupReason(B, o, ready);
-      const result = reason ? cancelledResult(B, reason, meter) : await runAsync(execLoop(B, script, o));
+      const result = reason ? cancelledResult(B, reason, o) : await runAsync(execLoop(B, script, o));
       return agentResult(result, now() - started, meter);
     } };
   }

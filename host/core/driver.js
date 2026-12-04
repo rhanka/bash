@@ -56,17 +56,21 @@ function fatalResult(B, meter) {
   return r;
 }
 
-function limitResult(B, name, { env: overlay, meter }, stderr = `bash: ${name} exceeded\n`) {
+function earlyEnv(B, overlay) {
   const env = nullObject(Object.entries(B.initialEnv));
   for (const [key, value] of overlay) env[key] = value;
-  if (meter) Object.assign(meter, { status: "limit-exceeded", limitReason: name, stderrBytes: stderr.length });
-  return { stdout: "", stderr, exitCode: 126, env };
+  return env;
 }
 
-export function cancelledResult(B, reason, meter) {
+function limitResult(B, name, { env: overlay, meter }, stderr = `bash: ${name} exceeded\n`) {
+  if (meter) Object.assign(meter, { status: "limit-exceeded", limitReason: name, stderrBytes: stderr.length });
+  return { stdout: "", stderr, exitCode: 126, env: earlyEnv(B, overlay) };
+}
+
+export function cancelledResult(B, reason, { env: overlay, meter }) {
   const stderr = "bash: execution aborted\n";
   if (meter) Object.assign(meter, { status: reason, limitReason: reason, stderrBytes: stderr.length });
-  return { stdout: "", stderr, exitCode: 124, env: nullObject(Object.entries(B.initialEnv)) };
+  return { stdout: "", stderr, exitCode: 124, env: earlyEnv(B, overlay) };
 }
 
 // A negative length means the byte cap was exceeded. Undefined means work stopped.
@@ -156,20 +160,20 @@ export function* execLoop(B, script, o) {
   let stdin = o.stdin;
   if (o.meter) {
     let reason = cancelReason(o);
-    if (reason) return cancelledResult(B, reason, o.meter);
+    if (reason) return cancelledResult(B, reason, o);
     const work = { left: L.maxWorkUnits, steps: 0 };
     const workLimit = () => limitResult(B, "maxWorkUnits", o,
       `bash: execution: aggregate work limit exceeded (${L.maxWorkUnits})\n`);
     bytes = yield* agentInputSize(script, L.maxSourceBytes, work, o);
     reason = cancelReason(o);
-    if (reason) return cancelledResult(B, reason, o.meter);
+    if (reason) return cancelledResult(B, reason, o);
     if (bytes === undefined) return workLimit();
     if (bytes < 0) return limitResult(B, "maxSourceBytes", o,
       `bash: script input size limit exceeded (${L.maxSourceBytes} bytes)\n`);
     const cap = Math.min(L.maxInputBytes, L.maxStringLength);
     const inputBytes = yield* agentInputSize(stdin, cap, work, o);
     reason = cancelReason(o);
-    if (reason) return cancelledResult(B, reason, o.meter);
+    if (reason) return cancelledResult(B, reason, o);
     if (inputBytes === undefined) return workLimit();
     if (inputBytes < 0) return limitResult(B, cap === L.maxInputBytes ? "maxInputBytes" : "maxStringLength", o,
       `bash: stdin size limit exceeded (${cap} bytes)\n`);
@@ -277,7 +281,8 @@ export function* execLoop(B, script, o) {
       }
       // host-call
       const served = yield* serve(x, step.val);
-      if (served.cancel) return finish(x, cancel(x, served.cancel));
+      reason = served.cancel ?? cancelReason(x);
+      if (reason) return finish(x, cancel(x, reason));
       rejectReadOnlyRedirect(step.val.req, served.outcome);
       step = inst.call(() => x.fiber.resume(step.val.epoch, served.outcome, served.work));
     }
