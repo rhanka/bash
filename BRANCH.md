@@ -34,7 +34,10 @@
   - Declare a `BRxx-EXn` in the Feedback Loop with rationale, impact, and rollback.
 
 ## Feedback Loop
-- No scope exceptions requested.
+- **BR34-EX1** (`BR-LA1B-EX1` in the lane)
+  - Reason. The mounted filesystem adapter exposes whole-file reads, and the local VFS owns directory enumeration.
+  - Impact. `host/core/driver.js` and `host/core/fs-batch.js` bound and release mounted read snapshots and report mounted listing overflow. `kernel/src/fs.rs` lets `ls` stop a local scan before materializing excess entries.
+  - Rollback. Revert the review fix and this exception together to restore the preceding read and listing paths.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 4 — Read from a mounted RAM root**

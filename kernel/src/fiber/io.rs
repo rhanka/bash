@@ -15,15 +15,24 @@ pub(crate) fn host_op(
     };
     let budget = ctx.live_budget();
     let mut ops = KVec::new_in(budget);
-    ops.try_push(op(bytes_in(relative, budget).map_err(|_| Code::NoSpace)?))
-        .map_err(|_| Code::NoSpace)?;
+    let op = op(bytes_in(relative, budget).map_err(|_| Code::NoSpace)?);
+    // A stat plus the first range identifies a snapshot read on a host adapter.
+    if let BatchOp::ReadFile { path, offset: 0, .. } = &op {
+        let path = bytes_in(path, budget).map_err(|_| Code::NoSpace)?;
+        ops.try_push(BatchOp::Stat(path)).map_err(|_| Code::NoSpace)?;
+    }
+    ops.try_push(op).map_err(|_| Code::NoSpace)?;
     ctx.fiber.host_fs_batch(id, ops).map(Some)
 }
 
 pub(crate) fn reply(outcome: Outcome<'_>) -> Result<BatchOk<'_>, Code> {
+    reply_at(outcome, 0)
+}
+
+fn reply_at(outcome: Outcome<'_>, index: usize) -> Result<BatchOk<'_>, Code> {
     match outcome {
-        Outcome::Fs(results) if results.len() == 1 => {
-            results.at(0).ok_or(Code::Io)?.map_err(|(code, _)| code)
+        Outcome::Fs(results) if results.len() == index + 1 => {
+            results.at(index).ok_or(Code::Io)?.map_err(|(code, _)| code)
         }
         Outcome::Denied => Err(Code::Permission),
         _ => Err(Code::Io),
@@ -43,7 +52,7 @@ pub(crate) fn read_file<'a>(
     outcome: Option<Outcome<'a>>,
 ) -> Result<Read<'a>, Code> {
     if let Some(outcome) = outcome {
-        return match reply(outcome)? {
+        return match reply_at(outcome, usize::from(offset == 0))? {
             BatchOk::Data(bytes) if bytes.len() <= BYTE_CHUNK => Ok(Read::Mounted(bytes)),
             _ => Err(Code::Io),
         };

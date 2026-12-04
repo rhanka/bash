@@ -1,6 +1,7 @@
 use super::{CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
 use crate::fiber::{io, BYTE_CHUNK};
 use crate::fs::{BatchOk, BatchOp, Code, HostKind, Kind, Ok_, Op};
+use crate::limits;
 use crate::mem::MemError;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "ls", kind: CommandKind::Standard, flags: &[], start }];
@@ -78,11 +79,36 @@ impl CmdFrame for Ls {
     }
 }
 
+enum ListError {
+    Fs(Code),
+    Execution(Fail),
+}
+
+impl From<Code> for ListError {
+    fn from(code: Code) -> Self {
+        Self::Fs(code)
+    }
+}
+
+fn traversal_limit(index: usize) -> Fail {
+    MemError::Limit(limits::id_of_index(index)).into()
+}
+
 fn list(ctx: &mut CmdCtx<'_>, path: &[u8], operand: &[u8], reply: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    let entries_index = limits::index_of("maxTraversalEntries").expect("entry limit");
+    let work_index = limits::index_of("maxTraversalWork").expect("work limit");
+    let max_entries = ctx.limits().vals[entries_index];
+    let max_work = ctx.limits().vals[work_index];
     let local;
     let mut names = KVec::new_in(ctx.live_budget());
     match reply.map(io::reply) {
         Some(Ok(BatchOk::Entries(entries))) => {
+            if entries.len() as u64 > max_entries {
+                return Err(traversal_limit(entries_index));
+            }
+            if entries.len() as u64 > max_work {
+                return Err(traversal_limit(work_index));
+            }
             for i in 0..entries.len() {
                 let Some((name, _)) = entries.at(i) else {
                     return missing(ctx, operand, Code::Io);
@@ -93,10 +119,23 @@ fn list(ctx: &mut CmdCtx<'_>, path: &[u8], operand: &[u8], reply: Option<Outcome
         Some(Err(code)) => return missing(ctx, operand, code),
         Some(Ok(_)) => return missing(ctx, operand, Code::Io),
         None => {
-            local = match ctx.vfs().op(Op::ReadDir(path)) {
+            let mut entries = 0;
+            let mut work = 0;
+            local = match ctx.vfs().read_dir(path, |is_entry| {
+                entries += u64::from(is_entry);
+                if entries > max_entries {
+                    return Err(ListError::Execution(traversal_limit(entries_index)));
+                }
+                work += 1;
+                if work > max_work {
+                    return Err(ListError::Execution(traversal_limit(work_index)));
+                }
+                ctx.fiber.charge_work(1).map_err(ListError::Execution)
+            }) {
                 Ok(Ok_::Entries(entries)) => entries,
                 Ok(_) => return missing(ctx, operand, Code::Io),
-                Err(code) => return missing(ctx, operand, code),
+                Err(ListError::Fs(code)) => return missing(ctx, operand, code),
+                Err(ListError::Execution(fail)) => return Err(fail),
             };
             for (name, _) in local.iter() {
                 names.try_push(name.as_slice())?;

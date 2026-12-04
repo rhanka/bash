@@ -307,7 +307,7 @@ impl Vfs {
                 let p = self.local_path(p)?;
                 Ok(Ok_::Flag(self.inner.borrow().map.contains_key(p.as_slice())))
             }
-            Op::ReadDir(p) => self.read_dir(p),
+            Op::ReadDir(p) => self.read_dir(p, |_| Ok(())),
             Op::AllPaths => {
                 if self.resolve_host_mount(b"/").is_some() {
                     return Err(Code::Unsupported);
@@ -339,22 +339,27 @@ impl Vfs {
         }
     }
 
-    fn read_dir(&self, p: &[u8]) -> Result<Ok_, Code> {
+    /// Check each visited key before copying an immediate entry into the listing.
+    pub(crate) fn read_dir<E: From<Code>>(
+        &self,
+        p: &[u8],
+        mut check: impl FnMut(bool) -> Result<(), E>,
+    ) -> Result<Ok_, E> {
         let p = self.local_path(p)?;
         let inner = self.inner.borrow();
         let n = inner.map.get(p.as_slice()).ok_or(Code::NotFound)?;
         if n.kind != Kind::Dir {
-            return Err(Code::NotDirectory);
+            return Err(Code::NotDirectory.into());
         }
         let prefix = Self::prefix_of(&p, &self.scratch)?;
         let mut out = KVec::new_in(&self.scratch);
         for (k, v) in inner.map.iter() {
-            if k.len() > prefix.len() && k.starts_with(prefix.as_slice()) {
-                let rest = &k[prefix.len()..];
-                if !rest.contains(&b'/') {
-                    let name = bytes_in(rest, &self.scratch).map_err(map_mem)?;
-                    out.try_push((name, v.kind)).map_err(map_mem)?;
-                }
+            let name = k.strip_prefix(prefix.as_slice())
+                .filter(|rest| !rest.is_empty() && !rest.contains(&b'/'));
+            check(name.is_some())?;
+            if let Some(name) = name {
+                let name = bytes_in(name, &self.scratch).map_err(map_mem)?;
+                out.try_push((name, v.kind)).map_err(map_mem)?;
             }
         }
         Ok(Ok_::Entries(out))
