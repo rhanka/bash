@@ -6,7 +6,7 @@ import { cpus, release, type } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { repoRoot, toolBin, toolsDir } from "./lib.mjs";
+import { repoRoot, sha256File, toolBin, toolsDir } from "./lib.mjs";
 import { scanImports } from "./gates.mjs";
 import { transpileComponent } from "./transpile.mjs";
 
@@ -174,7 +174,8 @@ function sizes(tree, env) {
  * `dist/js/agent.js` or `dist/js/agent-browser.js` leave the default-entry measures above and form
  * `agent`: A_cold (raw bytes the browser agent entry adds to the browser static closure), Z_agent
  * (their gzip level-9 sum) and A_total (raw bytes of all agent-only shipped JS). T_package and
- * Z_package keep the whole-package totals for the record. Decimal bytes.
+ * Z_package keep the whole-package totals for the record. The owner validated this scope of N, T and
+ * Z_total (default-entry files only) and the agent budgets in `decideAgentL2` on 04/12. Decimal bytes.
  */
 export function packageSplit(tree, env) {
   const files = packedJsFiles(tree, env);
@@ -243,6 +244,22 @@ export function packageSplit(tree, env) {
     T_package: B_total + N + agent.A_total, Z_package: Z_total + agent.Z_agent, agent,
     perFile, browserColdFiles, coldFiles, browserFiles, nodeFiles,
   };
+}
+
+/** SHA-256 of every packed JS file and the loader core: ties a results file to one build. */
+export function buildFingerprint(tree, env) {
+  const paths = [...packedJsFiles(tree, env), "dist/js/kernel/kernel.core.wasm"].sort();
+  return Object.fromEntries(paths.map((path) => [path, sha256File(join(tree, path))]));
+}
+
+/**
+ * The agent entry budgets, validated by the owner on 04/12 (measured value plus about 10%):
+ * A_cold <= 14,200 B, Z_agent <= 6,100 B, A_total <= 14,400 B and the cold first `forAgent` exec
+ * MA1 <= 48.3 ms. Inclusive bounds; returns `{ pass, checks }`.
+ */
+export function decideAgentL2({ aCold, zAgent, aTotal, ma1 }) {
+  const checks = { aCold: aCold <= 14200, zAgent: zAgent <= 6100, aTotal: aTotal <= 14400, ma1: ma1 <= 48.3 };
+  return { pass: Object.values(checks).every(Boolean), checks };
 }
 
 /**
@@ -444,6 +461,7 @@ async function main(args) {
       result.split = measured.default.split;
       result.runs = measured.default.runs;
       result.agent = measured.default.agent;
+      result.build = buildFingerprint(measured.default.tree, env);
       result.control = { summary: measured.jco.summary, sizes: measured.jco.sizes, split: measured.jco.split };
     } else {
       result.summary = measured.jco.summary;
