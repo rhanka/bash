@@ -302,7 +302,7 @@ pub enum WordPart {
     Escaped(Span),                  // escaped char/byte in `Ast::bytes`
     ParamExpand(u32),               // index into `Ast::param_expands`
     CommandSubst { body: Span, backtick: bool }, // `StmtId` list in `Ast::stmt_lists`
-    ArithExpand(ArithId),           // `$((...))` or `$[...]`
+    ArithExpand { expr: ArithId, raw: Span }, // `$((...))` or `$[...]`
     ProcessSubst { body: Span, output: bool },   // `<(...)` (`output: false`) or `>(...)` (`output: true`)
     BraceExpand(Span),              // into `Ast::brace_items`
     TildeExpand { user: Option<Span> },

@@ -247,7 +247,7 @@ impl<'a> Expander<'a> {
                     push_checked(out, self.ast.bytes(u))?;
                 }
             }
-            WordPart::ArithExpand(id) => {
+            WordPart::ArithExpand { expr: id, .. } => {
                 let n = self.eval_arith(id);
                 push_checked(out, number(n).bytes())?;
             }
@@ -351,7 +351,7 @@ impl<'a> Expander<'a> {
         let parts = &self.ast.parts[self.ast.words[word.0 as usize].parts.range()];
         let unquoted = parts
             .iter()
-            .any(|p| matches!(p, WordPart::ParamExpand(_) | WordPart::ArithExpand(_)));
+            .any(|p| matches!(p, WordPart::ParamExpand(_) | WordPart::ArithExpand { .. }));
         let positional = match parts {
             [WordPart::ParamExpand(idx)] => {
                 let pe = self.ast.param_expands[*idx as usize];
@@ -539,7 +539,7 @@ impl Cursor {
                     }
                     ok
                 }
-                WordPart::ArithExpand(id) => {
+                WordPart::ArithExpand { expr: id, .. } => {
                     let n = ex.eval_arith(id);
                     self.visit(number(n).bytes(), quoted, eligible, false, &mut visit)?
                 }
