@@ -1,7 +1,7 @@
-# Feat: LA1-C agent slice redirect, mounted writes, workspace
+# Feat: LA1-D agent slice agent exec and bounded cancellation
 
 ## Objective
-- Deliver LA1 increments 7–9 through the production shell and private factory ingredients.
+- Deliver LA1 increments 10 and 11 through the internal agent path and the production driver.
 
 ## Scope / Guardrails
 - Use the LA1 spec and the recorded Room 1 fixtures.
@@ -11,17 +11,12 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `kernel/src/fiber.rs`
-  - `kernel/src/fiber/vm.rs`
-  - `kernel/src/fiber/io.rs`
-  - `host/core/driver.js`
-  - `host/core/fs-batch.js`
   - `host/core/agent.js`
+  - `host/core/driver.js`
   - `host/core/facade.js`
-  - `test/la1-shell.test.mjs`
-  - `test/la1-workspace.test.mjs`
+  - `host/core/serve-custom.js`
   - `test/la1-host.test.mjs`
-  - `test/pack.test.mjs`
+  - `types/core.d.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -36,12 +31,11 @@
   - Declare a `BRxx-EXn` in the Feedback Loop with rationale, impact, and rollback.
 
 ## Feedback Loop
+- **BR10-EX1** — Allow `host/core/bytes.js` to count delivered UTF-8 in the decoder and size input in bounded ranges. This reuses the codec for BOM handling, invalid-byte fallback and surrogate pairs. Roll back with the agent metrics and input bounds patches.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 7 — Redirect stage stdout into a local file**
-  - [ ] Replay the scratch note and empty file cases and exercise stage isolation under one-unit fuel.
-- [ ] **Lot 8 — Resume mounted opens and writes**
-  - [ ] Replay refused writes and verify zero dispatch, retained scratch bytes and follow-up usability.
-- [ ] **Lot 9 — Prepare the private workspace and read adapter**
-  - [ ] Verify mutation guards, isolation and the bounded read port.
+- [ ] **Lot 10 — Route private agent execution through the production driver**
+  - [ ] Verify delivered bytes, terminal reason, duration and early limits.
+- [ ] **Lot 11 — Clamp each deadline and cancel an entered read**
+  - [ ] Verify both clamp directions, setup, abort, cleanup and overlapping calls.
   - [ ] Run `make check`.
