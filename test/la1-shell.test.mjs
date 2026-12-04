@@ -77,27 +77,42 @@ test("printf yields while scanning a single %s argument under one-unit fuel", as
     [prefix + "\uFFFD  |end", "", 0], { env: { VALUE: value } });
 });
 
-test("printf yields while padding a %s field under one-unit fuel", async () => {
-  const script = "printf '%*s' \"$WIDTH\" x";
-  const narrowBytes = [];
-  const narrow = oneUnitFuel({}, narrowBytes);
-  await expectExec(narrow.bash, script, ["x", "", 0], { env: { WIDTH: "1" } });
-  assert.deepEqual(Buffer.concat(narrowBytes), Buffer.from("x"));
-  const wideBytes = [];
-  const wide = oneUnitFuel({}, wideBytes);
-  const spaces = " ".repeat(99_999);
-  await expectExec(wide.bash, script, [spaces + "x", "", 0], { env: { WIDTH: "100000" } });
-  assert.deepEqual(Buffer.concat(wideBytes), Buffer.from(spaces + "x"));
-  assert.ok(wide.yields > narrow.yields, "wider fields add fuel yields");
-  await expectExec(wide.bash, "printf '%*s|%s' \"$WIDTH\" x end",
-    ["x" + spaces + "|end", "", 0], { env: { WIDTH: "-100000" } });
-});
+for (const spec of ["s", "c", "b", "d"]) {
+  test(`printf yields while padding a %${spec} field under one-unit fuel`, async () => {
+    const script = `printf '%*${spec}' "$WIDTH" 7`;
+    const narrowBytes = [];
+    const narrow = oneUnitFuel({}, narrowBytes);
+    await expectExec(narrow.bash, script, ["7", "", 0], { env: { WIDTH: "1" } });
+    assert.deepEqual(Buffer.concat(narrowBytes), Buffer.from("7"));
+    const wideBytes = [];
+    const wide = oneUnitFuel({}, wideBytes);
+    const spaces = " ".repeat(99_999);
+    await expectExec(wide.bash, script, [spaces + "7", "", 0], { env: { WIDTH: "100000" } });
+    assert.deepEqual(Buffer.concat(wideBytes), Buffer.from(spaces + "7"));
+    assert.ok(wide.yields > narrow.yields, "wider fields add fuel yields");
+    await expectExec(wide.bash, `printf '%*${spec}|%s' "$WIDTH" 7 end`,
+      ["7" + spaces + "|end", "", 0], { env: { WIDTH: "-100000" } });
+  });
 
-test("printf charges work for %s padding", async () => {
-  const bash = new Bash({ executionLimits: { maxWorkUnits: 256 } });
-  const script = "printf '%*s' \"$WIDTH\" x";
-  await expectExec(bash, script, ["x", "", 0], { env: { WIDTH: "000001" } });
-  await expectExec(bash, script, ["", "bash: execution: aggregate work limit exceeded (256)\n", 126], { env: { WIDTH: "100000" } });
+  test(`printf charges work for %${spec} padding`, async () => {
+    const bash = new Bash({ executionLimits: { maxWorkUnits: 256 } });
+    const script = `printf '%*${spec}' "$WIDTH" 7`;
+    await expectExec(bash, script, ["7", "", 0], { env: { WIDTH: "000001" } });
+    await expectExec(bash, script, ["", "bash: execution: aggregate work limit exceeded (256)\n", 126], { env: { WIDTH: "100000" } });
+  });
+}
+
+test("printf yields and charges work for numeric zero padding", async () => {
+  const control = oneUnitFuel();
+  const script = 'printf "$FMT" -7';
+  await expectExec(control.bash, script, ["-07", "", 0], { env: { FMT: "%03d" } });
+  for (const [FMT, zeros] of [["%0100000d", 99_998], ["%.100000d", 99_999]]) {
+    const probe = oneUnitFuel();
+    await expectExec(probe.bash, script, ["-" + "0".repeat(zeros) + "7", "", 0], { env: { FMT } });
+    assert.ok(probe.yields > control.yields, FMT);
+    await expectExec(new Bash({ executionLimits: { maxWorkUnits: 256 } }), script,
+      ["", "bash: execution: aggregate work limit exceeded (256)\n", 126], { env: { FMT } });
+  }
 });
 
 const cat = oracle("cases", "cat", "case");
