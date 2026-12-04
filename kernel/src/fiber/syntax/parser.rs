@@ -77,6 +77,13 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     pub fn leave_depth(&mut self) {
         self.depth = self.depth.saturating_sub(1);
     }
+
+    fn check_lexical_depth(&self, lexical_depth: u8) -> Result<(), Error> {
+        if self.depth + u32::from(lexical_depth) > self.depth_cap {
+            return Err(Error::Work);
+        }
+        Ok(())
+    }
 }
 
 pub fn parse_script(
@@ -264,10 +271,21 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     }
 
     fn set_word_origin(&mut self, raw: &[u8], token: super::lexer::Token) -> Result<(), Error> {
+        self.ctx.check_lexical_depth(token.lexical_depth)?;
         self.set_origin(raw, token.src_start, token.src_end, token.kind == TokenKind::HeredocContent)
     }
 
     pub(super) fn set_buffer_origin(&mut self, raw: &[u8], start: u32) -> Result<(), Error> {
+        if self.ctx.analyzing() {
+            for index in (0..self.at).rev() {
+                let token = self.lex.at(index);
+                if token.src_start < start {
+                    break;
+                }
+                (self.ctx.work)(1).map_err(|()| Error::Work)?;
+                self.ctx.check_lexical_depth(token.lexical_depth)?;
+            }
+        }
         self.set_origin(raw, start, self.prev_src_end().max(start), false)
     }
 

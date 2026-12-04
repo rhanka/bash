@@ -156,6 +156,8 @@ pub struct Token {
     pub pos: Pos,
     /// True if any quoting/escaping appeared in the word (or heredoc was quoted).
     pub quoted: bool,
+    /// Peak local scanner depth for this token during analysis.
+    pub lexical_depth: u8,
 }
 
 pub struct LexOutput {
@@ -200,6 +202,7 @@ const EMPTY_TOKEN: Token = Token {
     src_end: 0,
     pos: Pos { line: 1, col: 1 },
     quoted: false,
+    lexical_depth: 0,
 };
 
 struct PendingHeredoc {
@@ -237,6 +240,7 @@ pub fn lex<'a>(
         after_fn_name: false,
         depth: 0,
         depth_cap,
+        lexical_depth: 0,
         next_checkpoint: 0,
         rparen_stats: None,
         rparens_seen: 0,
@@ -289,6 +293,7 @@ struct Lexer<'a, 'w> {
     after_fn_name: bool,
     depth: u32,
     depth_cap: u32,
+    lexical_depth: u8,
     next_checkpoint: usize,
     rparen_stats: Option<(usize, Option<usize>)>,
     rparens_seen: usize,
@@ -327,9 +332,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
-    fn check_inline_depth(&self, extra: u32) -> Result<(), Error> {
-        if self.depth_cap < DEPTH_CAP && self.depth + extra > self.depth_cap {
-            return Err(Error::Work);
+    fn check_inline_depth(&mut self, extra: u32) -> Result<(), Error> {
+        if self.depth_cap < DEPTH_CAP {
+            let depth = self.depth + extra;
+            if depth > self.depth_cap {
+                return Err(Error::Work);
+            }
+            self.lexical_depth = self.lexical_depth.max(depth as u8);
         }
         Ok(())
     }
@@ -346,7 +355,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
             ));
         }
-        Ok(())
+        self.check_inline_depth(0)
     }
 
     fn peek(&self) -> Option<u8> {
@@ -423,6 +432,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 src_end: self.at as u32,
                 pos,
                 quoted,
+                lexical_depth: self.lexical_depth,
             };
             if self.tokens.is_empty() && self.inline_len < self.inline.len() {
                 self.inline[self.inline_len] = tok;
@@ -436,6 +446,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 self.tokens.try_push(tok)?;
             }
         }
+        self.lexical_depth = 0;
         let prev_kind = self.last_kind;
         self.after_fn_name = prev_kind == Some(TokenKind::Function)
             && matches!(kind, TokenKind::Name | TokenKind::Word)
