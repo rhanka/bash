@@ -182,3 +182,15 @@ for (const mounted of [false, true]) {
     await expectExec(nested, "ls empty", ["", "", 0]);
   });
 }
+
+test("grep -n matches the numbered-pipe, grep-file and stdin oracles", async () => {
+  for (const name of ["numbered-pipe", "grep-file", "stdin"]) {
+    const { cwd, files, steps } = oracle("cases", name, "case");
+    const { steps: expected } = oracle("snapshots", name, "snap");
+    const bash = new Bash({ cwd, fs: mountedRam(files) });
+    for (const [i, { script, stdin }] of steps.entries()) {
+      const { stdout, stderr, exitCode } = expected[i];
+      await expectExec(bash, script, [stdout, stderr, exitCode], { stdin });
+    }
+  }
+});
