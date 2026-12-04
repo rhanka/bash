@@ -153,7 +153,7 @@ test("one unit of work cannot lower a long analysis script", async () => {
   assert.equal(seen.calls.length, before);
 });
 
-test("pilot preflight refuses the whole script before spawning a fiber", async (t) => {
+test("public pilot preflight refuses the whole script before spawning a fiber", async (t) => {
   const { Instance } = await import("../host/core/instance.js");
   const call = Instance.prototype.call;
   const engines = new Set();
@@ -163,11 +163,7 @@ test("pilot preflight refuses the whole script before spawning a fiber", async (
   });
   const read = `mcp_read '{"key":"topic"}'`;
   let entries = 0;
-  const { createFacade } = await import("../host/core/facade.js");
-  const { nodeLoader } = await import("../host/node/load.js");
-  const { bash, exec } = createFacade(nodeLoader).createAgentShell({
-    files: {}, read: async () => { entries++; return "ok"; },
-  }, true);
+  const bash = Bash.forAgent({ files: {}, read: async () => { entries++; return "ok"; } });
   assert.deepEqual(await bash.fs.readdir("/scratch"), []);
   await bash.analyze("pwd");
   let spawns = 0;
@@ -189,15 +185,25 @@ test("pilot preflight refuses the whole script before spawning a fiber", async (
   }
   const unresolved = `${read}; "$UNRESOLVED"`;
   assert.deepEqual((await bash.analyze(unresolved)).sites[1], site(28, 41, null, [], true, true));
-  const result = await exec(unresolved);
-  assert.deepEqual([result.stdout, result.stderr, result.exitCode],
-    ["", "bash: agent script refused\n", 126]);
-  assert.deepEqual(result.env, bash.getEnv());
-  assert.equal(result.metrics.status, "refused");
-  assert.equal(Object.hasOwn(result, "stdoutKind"), false);
+  for (const script of [unresolved, `if pwd; then ${read}; else "$UNRESOLVED"; fi`,
+    `printf x > /scratch/note; ${unresolved}`, `${read}; printf '%s' "$("$UNRESOLVED")"`]) {
+    const result = await bash.exec(script);
+    assert.deepEqual([result.stdout, result.stderr, result.exitCode],
+      ["", "bash: agent script refused\n", 126]);
+    assert.deepEqual(result.env, bash.getEnv());
+    assert.equal(result.metrics.status, "refused");
+    assert.equal(Object.hasOwn(result, "stdoutKind"), false);
+  }
+  for (const prefix of ["", "printf x > /scratch/note; "]) {
+    const result = await bash.exec(`${prefix}${read}; mcp_read '{}'`);
+    assert.deepEqual([result.stdout, result.stderr, result.exitCode],
+      ["", "mcp_read: invalid arguments\n", 2]);
+    assert.deepEqual({ ...result.env }, { ...bash.getEnv(), "?": "2" });
+    assert.equal(result.metrics.status, "refused");
+  }
   assert.deepEqual([entries, spawns, hostCalls], [0, 0, 0]);
   assert.deepEqual(await bash.fs.readdir("/scratch"), []);
-  assert.equal((await exec(read)).stdout, '{"key":"topic","value":"ok"}\n');
+  assert.equal((await bash.exec(read)).stdout, '{"key":"topic","value":"ok"}\n');
   assert.deepEqual([entries, spawns], [1, 1]);
   assert.ok(hostCalls > 0);
 });

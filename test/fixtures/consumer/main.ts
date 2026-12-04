@@ -5,6 +5,7 @@ import {
   getPythonCommandNames, latin1FromBytes, stdoutAsBytes, stdoutKind, textOutput, unsafeBytesFromLatin1,
 } from "@sentropic/bash";
 import type {
+  AgentBash, AgentExecResult, ExecMetrics,
   BashExecResult, BashLogger, BashOptions, Command, CommandContext, CustomCommand, ExecOptions, ExecResult, ExecutionLimitProfile,
   ExecutionLimits, IFileSystem, InitialFiles, LazyCommand, NetworkConfig, OverlayFsOptions, ReadWriteFsOptions, SecureFetch, SyncWriteOptions, TraceEvent,
 } from "@sentropic/bash";
@@ -48,6 +49,13 @@ const syncWrite: SyncWriteOptions = { encoding: "utf8", mode: 0o600, mtime: new 
 void [separate, shared, syncWrite];
 
 async function main(): Promise<void> {
+  const agent: AgentBash = Bash.forAgent({ files: {}, read: async ({ key }, { maxBytes }) =>
+    key.length <= maxBytes ? key : null });
+  const result: AgentExecResult = await agent.exec("pwd", { timeoutMs: 100, rawScript: true, stdinKind: "text" });
+  const metrics: ExecMetrics = result.metrics;
+  // @ts-expect-error Agent execution fixes the working directory.
+  void agent.exec("pwd", { cwd: "/" });
+  void metrics;
   const bash = new Bash(options);
   const eo: ExecOptions = { env: {}, replaceEnv: true, cwd: "/", rawScript: false, stdin: "x", stdinKind: "bytes", signal: new AbortController().signal, args: ["a"] };
   const r: BashExecResult = await bash.exec("echo", eo);

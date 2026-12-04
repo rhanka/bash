@@ -2,6 +2,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Bash } from "../host/index.js";
 
+test("the factory fixes pilot options and seals custom registration", async () => {
+  const options = { files: {}, read: async () => null };
+  const invalid = { name: "TypeError", message: "invalid agent option" };
+  for (const override of [{ cwd: "/" }, { env: {} }, { sleep() {} }, { [Symbol()]: true }]) {
+    assert.throws(() => Bash.forAgent({ ...options, ...override }), invalid);
+  }
+  const bash = Bash.forAgent(options);
+  assert.throws(() => bash.registerCommand({ name: "mcp_read", execute() {} }), invalid);
+  for (const override of [{ env: {} }, { cwd: "/" }, { rawScript: false }, { stdinKind: "bytes" },
+    { args: [] }, { stdin: new Uint8Array() }, { bypass: "mcp_read" }, { signal: {} }]) {
+    await assert.rejects(bash.exec("pwd", override), invalid);
+  }
+  assert.deepEqual(bash.getCommandNames(), ["cat", "grep", "ls", "printf", "pwd"]);
+  assert.equal((await bash.exec("  pwd", { rawScript: true, stdinKind: "text" })).stdout, "/input\n");
+});
+
 test("the internal read adapter only sends a decoded key and a bounded revocable port", async () => {
   const { createAgentRead } = await import("../host/core/facade.js");
   const calls = [];
