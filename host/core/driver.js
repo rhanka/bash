@@ -52,16 +52,45 @@ export function envToObject(list) {
   return o;
 }
 
-function fatalResult(B) {
+function fatalResult(B, meter) {
   const r = { stdout: "", stderr: FATAL_STDERR, exitCode: 1, env: nullObject(Object.entries(B.initialEnv)) };
   Object.defineProperty(r, "fatal", { value: true, enumerable: false });
+  if (meter) Object.assign(meter, { status: "failed", stderrBytes: r.stderr.length });
   return r;
 }
 
-function limitResult(B, name, overlay) {
+function earlyEnv(B, overlay) {
   const env = nullObject(Object.entries(B.initialEnv));
   for (const [key, value] of overlay) env[key] = value;
-  return { stdout: "", stderr: `bash: ${name} exceeded\n`, exitCode: 126, env };
+  return env;
+}
+
+function limitResult(B, name, { env: overlay, meter }, stderr = `bash: ${name} exceeded\n`) {
+  if (meter) Object.assign(meter, { status: "limit-exceeded", limitReason: name, stderrBytes: stderr.length });
+  return { stdout: "", stderr, exitCode: 126, env: earlyEnv(B, overlay) };
+}
+
+export function cancelledResult(B, reason, { env: overlay, meter }) {
+  const stderr = "bash: execution aborted\n";
+  if (meter) Object.assign(meter, { status: reason, limitReason: reason, stderrBytes: stderr.length });
+  return { stdout: "", stderr, exitCode: 124, env: earlyEnv(B, overlay) };
+}
+
+// A negative length means the byte cap was exceeded. Undefined means work stopped.
+function* agentInputSize(text, cap, work, control) {
+  if (text.length > cap) return -1;
+  let size = 0;
+  for (let pos = 0; pos < text.length;) {
+    if (work.left-- <= 0 || cancelReason(control)) return;
+    let end = Math.min(pos + 256, text.length);
+    if (end < text.length && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800 &&
+        (text.charCodeAt(end) & 0xfc00) === 0xdc00) end++;
+    size += utf8Length(text, pos, end);
+    if (size > cap) return -1;
+    pos = end;
+    if (++work.steps % 64 === 0 && pos < text.length) yield { tick: true };
+  }
+  return size;
 }
 
 /** Awaits the end of an asynchronous generator-driven loop. */
@@ -125,13 +154,40 @@ export function* execLoop(B, script, o) {
   if (cwd && !cwd.startsWith("/")) cwd = `${B.initialCwd === "/" ? "" : B.initialCwd}/${cwd}`;
   const strings = [...o.env.flat(), ...o.args, cwd ?? "", o.bypass ?? ""];
   const limit = stringLimit(strings, L.maxStringLength, B.headroom, o.env.length * 20 + o.args.length * 8);
-  if (limit) return limitResult(B, limit, o.env);
+  if (limit) return limitResult(B, limit, o);
 
   const utf16 = script.length;
   let scriptBytes;
   let overflow;
-  const bytes = utf8Length(script);
-  if (bytes > SCRIPT_MAX_BYTES) {
+  let bytes;
+  let stdin = o.stdin;
+  let transferWork;
+  if (o.meter) {
+    let reason = cancelReason(o);
+    if (reason) return cancelledResult(B, reason, o);
+    const work = { left: L.maxWorkUnits, steps: 0 };
+    const workLimit = () => limitResult(B, "maxWorkUnits", o,
+      `bash: execution: aggregate work limit exceeded (${L.maxWorkUnits})\n`);
+    bytes = yield* agentInputSize(script, L.maxSourceBytes, work, o);
+    reason = cancelReason(o);
+    if (reason) return cancelledResult(B, reason, o);
+    if (bytes === undefined) return workLimit();
+    if (bytes < 0) return limitResult(B, "maxSourceBytes", o,
+      `bash: script input size limit exceeded (${L.maxSourceBytes} bytes)\n`);
+    const cap = Math.min(L.maxInputBytes, L.maxStringLength);
+    const inputBytes = yield* agentInputSize(stdin, cap, work, o);
+    reason = cancelReason(o);
+    if (reason) return cancelledResult(B, reason, o);
+    if (inputBytes === undefined) return workLimit();
+    if (inputBytes < 0) return limitResult(B, cap === L.maxInputBytes ? "maxInputBytes" : "maxStringLength", o,
+      `bash: stdin size limit exceeded (${cap} bytes)\n`);
+    if (bytes + inputBytes > L.maxLiveBytes) return limitResult(B, "maxLiveBytes", o);
+    transferWork = BigInt(work.steps);
+    stdin = utf8(stdin);
+  } else {
+    bytes = utf8Length(script);
+  }
+  if (bytes > SCRIPT_MAX_BYTES || (o.meter && utf16 > 1_000_000)) {
     overflow = { utf16Units: BigInt(utf16), utf8Bytes: BigInt(bytes) };
     scriptBytes = new Uint8Array(0);
   } else scriptBytes = utf8(script);
@@ -144,7 +200,8 @@ export function* execLoop(B, script, o) {
     err: [],
     scopes: new Set(),
     signal: o.signal,
-    deadline: now() + L.maxExecutionTimeMs,
+    meter: o.meter,
+    deadline: o.deadline ?? now() + L.maxExecutionTimeMs,
   };
   const engine = inst.engine;
   try {
@@ -194,14 +251,18 @@ export function* execLoop(B, script, o) {
         cwd: cwd === undefined ? undefined : utf8(cwd),
         rawScript: !!o.rawScript,
         bypassCustom: o.bypass,
-      }),
+      }, transferWork),
     );
+    if (o.deadline !== undefined) reason = cancelReason(x) ?? reason;
     reason ??= o.signal?.aborted ? "aborted" : undefined;
     if (reason) return finish(x, cancel(x, reason));
     // stdin in chunks of at most 1 MiB, the last with `last = true`.
-    const stdin = o.stdin;
     let pos = 0;
     do {
+      if (o.deadline !== undefined) {
+        reason = cancelReason(x);
+        if (reason) return finish(x, cancel(x, reason));
+      }
       const end = Math.min(stdin.length, pos + CHUNK);
       const last = end >= stdin.length;
       const chunk = stdin.subarray(pos, end);
@@ -228,13 +289,14 @@ export function* execLoop(B, script, o) {
       }
       // host-call
       const served = yield* serve(x, step.val);
-      if (served.cancel) return finish(x, cancel(x, served.cancel));
+      reason = served.cancel ?? (o.deadline === undefined ? undefined : cancelReason(x));
+      if (reason) return finish(x, cancel(x, reason));
       rejectReadOnlyRedirect(step.val.req, served.outcome);
       step = inst.call(() => x.fiber.resume(step.val.epoch, served.outcome, served.work));
     }
   } catch (e) {
-    if (e instanceof KernelPoisonedError) return fatalResult(B);
-    if (!x.fiber && e?.code === "ceiling") return limitResult(B, e.detail || "memory-ceiling", o.env);
+    if (e instanceof KernelPoisonedError) return fatalResult(B, o.meter);
+    if (!x.fiber && e?.code === "ceiling") return limitResult(B, e.detail || "memory-ceiling", o);
     throw e;
   } finally {
     x.fsReadSnapshot = undefined;
@@ -251,7 +313,45 @@ export function* execLoop(B, script, o) {
 
 export function cancelReason(x) {
   if (x.signal?.aborted) return "aborted";
-  if (now() >= x.deadline) return "deadline";
+  if (x.deadline !== undefined && now() >= x.deadline) return "deadline";
+}
+
+// Setup and extensions share the absolute clock. Observe late rejections after detaching the wait.
+export function raceExec(x, promise) {
+  return new Promise((resolve) => {
+    let control = x;
+    let timer;
+    let offPoison;
+    const finish = (result) => {
+      if (!control) return;
+      control.signal?.removeEventListener("abort", abort);
+      control = null;
+      clearTimeout(timer);
+      offPoison?.();
+      offPoison = undefined;
+      resolve(result);
+    };
+    const abort = () => finish({ kind: "abort" });
+    const poison = () => finish({ kind: "poison" });
+    const interrupted = () => {
+      const reason = cancelReason(control);
+      if (reason) return { kind: reason === "aborted" ? "abort" : "deadline" };
+      if (control.inst?.poisoned) return { kind: "poison" };
+    };
+    const schedule = () => {
+      const result = interrupted();
+      if (result) return finish(result);
+      const delay = Math.ceil(control.deadline - now());
+      timer = setTimeout(schedule, Math.min(2 ** 31 - 1, Math.max(1, delay)));
+    };
+    const deliver = (result) => { if (control) finish(interrupted() ?? result); };
+    promise.then((value) => deliver({ kind: "ok", value }), (error) => deliver({ kind: "err", error }));
+    const already = interrupted();
+    if (already) return finish(already);
+    control.signal?.addEventListener("abort", abort, { once: true });
+    offPoison = control.inst?.onPoison(poison);
+    schedule();
+  });
 }
 
 function cancel(x, reason) {
@@ -292,20 +392,30 @@ function drain(x) {
 function finish(x, er) {
   drain(x);
   const env = envToObject(er.env);
-  let stderr = decodeUtf8(concat(x.err));
+  const { meter } = x;
+  let stderr = decodeUtf8(concat(x.err), meter && ((bytes) => { meter.stderrBytes = bytes; }));
   if (x.err.length === 0) {
     if (er.status === "limit-exceeded" && er.limitName) {
       stderr = `bash: ${er.limitName} exceeded\n`;
     }
     if (er.status === "aborted" || er.status === "deadline") stderr = "bash: execution aborted\n";
+    if (meter) meter.stderrBytes = stderr.length;
   }
+  const bytes = concat(x.out);
+  const stdout = er.stdoutKind === "bytes" ? latin1FromBytes(bytes) :
+    decodeUtf8(bytes, meter && ((size) => { meter.stdoutBytes = size; }));
   const r = {
-    stdout: (er.stdoutKind === "bytes" ? latin1FromBytes : decodeUtf8)(concat(x.out)),
+    stdout,
     stderr,
     exitCode: er.exitCode,
     env,
   };
   if (er.stdoutKind === "bytes") r.stdoutKind = "bytes";
+  if (meter) {
+    meter.status = er.status;
+    meter.limitReason = er.status === "aborted" || er.status === "deadline" ? er.status : er.limitName;
+    if (er.stdoutKind === "bytes") meter.stdoutBytes = bytes.length;
+  }
   return r;
 }
 

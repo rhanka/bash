@@ -1,8 +1,9 @@
 import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
-import { agentReadExecutor, sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
+import { agentReadExecutor, agentResult, sealAgentWorkspace, snapshotAgentFiles } from "./agent.js";
 import { decodeUtf8, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
-import { anySignal, envToObject, execLoop, FsLimit, markKernelVolume, nullObject, runAsync, runSync } from "./driver.js";
+import { anySignal, cancelReason, cancelledResult, envToObject, execLoop, FsLimit, markKernelVolume, now,
+  nullObject, raceExec, runAsync, runSync } from "./driver.js";
 import { AsyncCapabilityError, NotSupportedError } from "./errors.js";
 import { addFiles, createInMemoryFs, fsError, fsState } from "./fs.js";
 import { Holder } from "./holder.js";
@@ -18,6 +19,30 @@ const OPTION_NAMES = new Set([
 
 function fail(message) {
   return new TypeError(message);
+}
+
+function deadlineFor(B, timeoutMs, start) {
+  if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0)) {
+    throw fail("timeoutMs must be a nonnegative safe integer");
+  }
+  const ceiling = B.limits.maxExecutionTimeMs;
+  return start + Math.min(timeoutMs ?? ceiling, ceiling);
+}
+
+async function setupReason(B, control, ready) {
+  if (ready || B.seeded || !B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
+    const setup = (async () => {
+      if (ready) await ready;
+      if (B.seeded) await B.seeded;
+      if (B.volumeHolder) await B.volumeHolder.ensure();
+      await B.holder.ensure();
+    })();
+    const result = await raceExec(control, setup);
+    if (result.kind === "err") throw result.error;
+    if (result.kind === "abort") return "aborted";
+    if (result.kind === "deadline") return "deadline";
+  }
+  return cancelReason(control);
 }
 
 function isObject(v) {
@@ -519,7 +544,7 @@ export function createFacade(loader, { browser = false } = {}) {
       };
     }
 
-    #runLogged(B, command, o, sync) {
+    #runLogged(B, command, o, sync, earlyReason) {
       const lg = Boolean(B.logger) && !o.bypass && command.trim() !== "";
       if (lg) B.logger.info("exec", { command });
       const end = (r) => {
@@ -530,21 +555,20 @@ export function createFacade(loader, { browser = false } = {}) {
         }
         return r;
       };
+      if (earlyReason) return end(cancelledResult(B, earlyReason, o));
       const gen = execLoop(B, command, o);
       return sync ? end(runSync(gen)) : runAsync(gen).then(end);
     }
 
     async exec(commandLine, options) {
+      const start = now();
       const B = STATE.get(this);
-      if (B.seeded) await B.seeded;
+      const deadline = deadlineFor(B, options?.timeoutMs, start);
       if (typeof commandLine !== "string") throw fail("the command line must be a string");
       const o = this.#normalize(B, options, false);
-      // A separate volume is laid out on its own holder: both stores are ready
-      // before the shell enters its driver.
-      if (B.volumeHolder) await B.volumeHolder.ensure();
-      const inst = await B.holder.ensure();
-      inst.check();
-      return this.#runLogged(B, commandLine, o, false);
+      o.deadline = deadline;
+      const reason = await setupReason(B, o);
+      return this.#runLogged(B, commandLine, o, false, B.holder.instance ? undefined : reason);
     }
 
     execSync(commandLine, options) {
@@ -561,10 +585,12 @@ export function createFacade(loader, { browser = false } = {}) {
     }
 
     async #runChild(B, command, options, scope, parent) {
+      const start = now();
       if (typeof command !== "string") throw fail("the command line must be a string");
       const o = this.#normalize(B, options ?? {}, false);
       o.signal = anySignal(scope.signal, o.signal);
       o.parent = parent;
+      o.deadline = Math.min(parent.deadline, deadlineFor(B, options?.timeoutMs, start));
       const { stdout, stderr, exitCode, stdoutKind } = await this.#runLogged(B, command, o, false);
       return stdoutKind === "bytes" ? { stdout, stderr, exitCode, stdoutKind } : { stdout, stderr, exitCode };
     }
@@ -631,6 +657,25 @@ export function createFacade(loader, { browser = false } = {}) {
     return { fs: sealAgentWorkspace(ram, ready, limits, headroom, readDir, fsError), ready };
   }
 
-  return { Bash, InMemoryFs, createAgentWorkspace };
+  function createAgentShell({ files, read, executionLimitProfile, executionLimits }) {
+    const command = createAgentRead(read);
+    const { fs, ready } = createAgentWorkspace(files, executionLimitProfile, executionLimits);
+    const bash = new Bash({ fs, cwd: "/input", commands: ["cat", "grep", "ls", "printf", "pwd"],
+      customCommands: [command], executionLimitProfile, executionLimits });
+    const B = STATE.get(bash);
+    return { bash, async exec(script, { stdin = "", signal, timeoutMs } = {}) {
+      const started = now();
+      const deadline = deadlineFor(B, timeoutMs, started);
+      if (typeof script !== "string") throw fail("the command line must be a string");
+      if (typeof stdin !== "string") throw fail("stdin must be a string");
+      const meter = {};
+      const o = { env: [], args: [], rawScript: true, stdin, signal, deadline, meter };
+      const reason = await setupReason(B, o, ready);
+      const result = reason ? cancelledResult(B, reason, o) : await runAsync(execLoop(B, script, o));
+      return agentResult(result, now() - started, meter);
+    } };
+  }
+
+  return { Bash, InMemoryFs, createAgentWorkspace, createAgentShell };
 }
 

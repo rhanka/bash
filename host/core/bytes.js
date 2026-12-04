@@ -62,18 +62,27 @@ export function stdoutAsBytes(result) {
 }
 
 /** Decodes bytes by the rule of Annex D.2: valid UTF-8 sequences, else one character per byte. */
-export function decodeUtf8(bytes) {
-  if (bytes.length === 0) return "";
-  try {
-    return strictDecoder.decode(bytes);
-  } catch {
-    return decodeLenient(bytes);
+export function decodeUtf8(bytes, countBytes) {
+  if (bytes.length === 0) {
+    countBytes?.(0);
+    return "";
   }
+  let text;
+  try {
+    text = strictDecoder.decode(bytes);
+  } catch {
+    return decodeLenient(bytes, countBytes);
+  }
+  if (countBytes) countBytes(bytes.length - (hasBom(bytes, 0) ? 3 : 0));
+  return text;
 }
 
-function decodeLenient(b) {
+const hasBom = (b, i) => b[i] === 0xef && b[i + 1] === 0xbb && b[i + 2] === 0xbf;
+
+function decodeLenient(b, countBytes) {
   const out = [];
   let i = 0;
+  let size = 0;
   let run = "";
   const flush = () => {
     if (run) out.push(run);
@@ -100,14 +109,17 @@ function decodeLenient(b) {
     }
     if (ok) {
       run += strictDecoder.decode(b.subarray(i, i + len));
+      if (countBytes && !hasBom(b, i)) size += len;
       i += len;
     } else {
       run += String.fromCharCode(c);
+      if (countBytes) size += 2;
       i += 1;
     }
     if (run.length > 4096) flush();
   }
   flush();
+  countBytes?.(size);
   return out.join("");
 }
 
@@ -117,13 +129,13 @@ export function utf8(text) {
 }
 
 /** Length of the UTF-8 form of a string, without encoding it. */
-export function utf8Length(text) {
+export function utf8Length(text, start = 0, end = text.length) {
   let n = 0;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = start; i < end; i++) {
     const c = text.charCodeAt(i);
     if (c < 0x80) n += 1;
     else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < end && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
       n += 4;
       i++;
     } else n += 3;
