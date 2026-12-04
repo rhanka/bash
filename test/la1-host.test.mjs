@@ -11,7 +11,8 @@ test("the factory fixes pilot options and seals custom registration", async () =
   const bash = Bash.forAgent(options);
   assert.throws(() => bash.registerCommand({ name: "mcp_read", execute() {} }), invalid);
   for (const override of [{ env: {} }, { cwd: "/" }, { rawScript: false }, { stdinKind: "bytes" },
-    { args: [] }, { stdin: new Uint8Array() }, { bypass: "mcp_read" }, { signal: {} }]) {
+    { args: [] }, { stdin: new Uint8Array() }, { bypass: "mcp_read" }, { signal: {} },
+    { signal: Object.create(AbortSignal.prototype) }]) {
     await assert.rejects(bash.exec("pwd", override), invalid);
   }
   assert.deepEqual(bash.getCommandNames(), ["cat", "grep", "ls", "printf", "pwd"]);

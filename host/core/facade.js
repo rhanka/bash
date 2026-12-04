@@ -34,6 +34,15 @@ function agentOptions(options, allowed) {
   return values;
 }
 
+function isAbortSignal(value) {
+  try {
+    Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted").get.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function analyzeSites(inst, limits, script, work) {
   if (!inst.util?.analyzeSites) return analysisRefusal("opaque");
   return inst.call(() => inst.util.analyzeSites(utf8(script), work,
@@ -719,7 +728,7 @@ export function createFacade(loader, { browser = false } = {}) {
     const exec = async (script, options = {}, started = now()) => {
       if (pilot) options = agentOptions(options, ["stdin", "stdinKind", "rawScript", "signal", "timeoutMs"]);
       const { stdin = "", signal, timeoutMs, stdinKind, rawScript } = options;
-      if (pilot && (typeof stdin !== "string" || (signal !== undefined && !(signal instanceof AbortSignal)) ||
+      if (pilot && (typeof stdin !== "string" || (signal !== undefined && !isAbortSignal(signal)) ||
           (stdinKind !== undefined && stdinKind !== "text") || (rawScript !== undefined && rawScript !== true))) {
         throw fail("invalid agent option");
       }
