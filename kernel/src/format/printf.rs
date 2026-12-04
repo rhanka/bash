@@ -121,16 +121,8 @@ fn push_padded_utf16(
     left_align: bool,
     rem: usize,
 ) -> Result<(), FormatLimitKind> {
-    push_padded_string(out, val_utf8, width.saturating_sub(utf16_units_len(val_utf8)), left_align, rem)
-}
-
-fn push_padded_string(
-    out: &mut KVec<u8>,
-    val_utf8: &[u8],
-    pad: usize,
-    left_align: bool,
-    rem: usize,
-) -> Result<(), FormatLimitKind> {
+    let units = utf16_units_len(val_utf8);
+    let pad = width.saturating_sub(units);
     if val_utf8.len().saturating_add(pad) > rem {
         return Err(FormatLimitKind::FormattedValueSize { limit_bytes: rem });
     }
@@ -258,6 +250,7 @@ struct PrintfString {
     precision: Option<usize>,
     width: usize,
     left_align: bool,
+    padding: Option<usize>,
 }
 
 pub fn format_printf(
@@ -314,11 +307,37 @@ pub(crate) fn resume_printf(
                     value.bytes.try_extend_from_slice(ch.encode_utf8(&mut buf).as_bytes())?;
                     value.units += ch.len_utf16();
                     value.offset += len;
-                } else {
-                    let pad = value.width.saturating_sub(value.units);
-                    let rem = opts.max_output_bytes.saturating_sub(out.len());
-                    push_padded_string(&mut out, value.bytes.as_slice(), pad, value.left_align, rem)?;
+                    continue;
+                }
+
+                let remaining = match value.padding {
+                    Some(remaining) => remaining,
+                    None => {
+                        let pad = value.width.saturating_sub(value.units);
+                        let rem = opts.max_output_bytes.saturating_sub(out.len());
+                        if value.bytes.len().saturating_add(pad) > rem {
+                            return Err(FormatLimitKind::FormattedValueSize { limit_bytes: rem });
+                        }
+                        if value.left_align {
+                            out.try_extend_from_slice(value.bytes.as_slice())?;
+                        }
+                        pad
+                    }
+                };
+                let take = remaining.min(64);
+                if take > 0 {
+                    if work(1).is_err() {
+                        return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
+                    }
+                    push_spaces(&mut out, take)?;
+                }
+                if remaining == take {
+                    if !value.left_align {
+                        out.try_extend_from_slice(value.bytes.as_slice())?;
+                    }
                     string = None;
+                } else {
+                    value.padding = Some(remaining - take);
                 }
                 continue;
             }
@@ -706,6 +725,7 @@ pub(crate) fn resume_printf(
                         offset: 0, units: 0, bytes: KVec::with_capacity_in(arg.len(), b)?,
                         precision, width,
                         left_align: flag_minus,
+                        padding: None,
                     });
                 }
                 b'q' => {

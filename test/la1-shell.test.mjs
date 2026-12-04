@@ -69,6 +69,29 @@ test("printf yields while scanning a single %s argument under one-unit fuel", as
     [prefix + "\uFFFD  |end", "", 0], { env: { VALUE: value } });
 });
 
+test("printf yields while padding a %s field under one-unit fuel", async () => {
+  const script = "printf '%*s' \"$WIDTH\" x";
+  const narrowBytes = [];
+  const narrow = oneUnitFuel({}, narrowBytes);
+  await expectExec(narrow.bash, script, ["x", "", 0], { env: { WIDTH: "1" } });
+  assert.deepEqual(Buffer.concat(narrowBytes), Buffer.from("x"));
+  const wideBytes = [];
+  const wide = oneUnitFuel({}, wideBytes);
+  const spaces = " ".repeat(99_999);
+  await expectExec(wide.bash, script, [spaces + "x", "", 0], { env: { WIDTH: "100000" } });
+  assert.deepEqual(Buffer.concat(wideBytes), Buffer.from(spaces + "x"));
+  assert.ok(wide.yields > narrow.yields, "wider fields add fuel yields");
+  await expectExec(wide.bash, "printf '%*s|%s' \"$WIDTH\" x end",
+    ["x" + spaces + "|end", "", 0], { env: { WIDTH: "-100000" } });
+});
+
+test("printf charges work for %s padding", async () => {
+  const bash = new Bash({ executionLimits: { maxWorkUnits: 256 } });
+  const script = "printf '%*s' \"$WIDTH\" x";
+  await expectExec(bash, script, ["x", "", 0], { env: { WIDTH: "000001" } });
+  await expectExec(bash, script, ["", "bash: execution: aggregate work limit exceeded (256)\n", 126], { env: { WIDTH: "100000" } });
+});
+
 const cat = oracle("cases", "cat", "case");
 const catResults = oracle("snapshots", "cat", "snap").steps;
 for (const [i, { script }] of cat.steps.entries()) {
@@ -86,7 +109,7 @@ test("cat continues after errors and reads fd 0", async () => {
   await expectExec(bash, "printf ok | cat", ["ok", "", 0]);
 });
 
-function oneUnitFuel(options) {
+function oneUnitFuel(options, stdout) {
   let yields = 0;
   const bash = new Bash({
     ...options,
@@ -97,6 +120,14 @@ function oneUnitFuel(options) {
         if (step.tag === "out-of-fuel") yields++;
         return step;
       };
+      if (stdout) {
+        const takeStdout = engine.Fiber.prototype.takeStdout;
+        engine.Fiber.prototype.takeStdout = function (max) {
+          const chunk = takeStdout.call(this, max);
+          if (chunk.length > 0) stdout.push(Buffer.from(chunk));
+          return chunk;
+        };
+      }
     } },
   });
   return { bash, get yields() { return yields; } };
