@@ -657,6 +657,8 @@ Recommend owner review of a Cargo-feature `slim` profile. The projected raw size
 
 ### Default entry against the unchanged budgets
 
+Per the owner decision of 04/12, `N`, `T` and `Z_total` count default-entry files only and exclude the agent entry files (`agent.js`, `agent-browser.js`, `core/agent-api.js`); `B_cold`, `Z_cold` and `B_total` keep their definitions.
+
 | Gate | Budget | GO `20dbf9d` | main `fb4535f` | Split | Result |
 |---|---:|---:|---:|---:|---|
 | `B_cold` | 58,000 | 57,627 | 74,252 | 62,478 | Miss (−4,478) |
@@ -669,7 +671,7 @@ Recommend owner review of a Cargo-feature `slim` profile. The projected raw size
 | `M2` / `M3a` (ms) | 0.20 / 0.07 | 0.12338 / 0.04550 | — | 0.14528 / 0.05061 | Pass |
 | `M5` (B) | 10,000,000 | 4,354,048 | — | 5,562,368 | Pass |
 
-Split files: `shared.js` 60,773 B, `browser.js` 1,705, `core/ext.js` 11,894, `index.js` 1,130, `node/load.js` 739, `node/adapters.js` 26,754. `N`, `T` and `Z_total` now count the default entries' files only; the whole package is `T_package` = 116,041 B and `Z_package` = 43,018 B. This scope of `T` is pending owner validation.
+Split files: `shared.js` 60,773 B, `browser.js` 1,705, `core/ext.js` 11,894, `index.js` 1,130, `node/load.js` 739, `node/adapters.js` 26,754. `N`, `T` and `Z_total` now count the default entries' files only; the whole package is `T_package` = 116,041 B and `Z_package` = 43,018 B. The owner validated this scope of `N`, `T` and `Z_total` on 04/12.
 
 Matched paired deltas (median over 90 rounds): split − GO +4.20 ms (import +0.42, new +0.78, first exec +2.81), slower in 84 of 90 rounds; split − main −0.12 ms (import −0.05, new −0.08, first exec −0.02). The split leaves `M1` where main was.
 
@@ -689,20 +691,20 @@ Matched paired deltas (median over 90 rounds): split − GO +4.20 ms (import +0.
 
 Per-module minified sizes against GO (each file minified alone): `driver.js` +3,557 B (observability drain, deadlines and `raceExec`, traversal work, read-only redirect, metering hooks), `facade.js` +671, `abi/binding.js` +535 (of which the private `_util.guest` hook is about 140), `bytes.js` +146. None of this is agent-entry code; closing 4,478 B needs a code-size lot or an owner decision.
 
-### Agent entry (provisional budgets, pending owner validation)
+### Agent entry (budgets validated by the owner on 04/12)
 
-| Measure | Measured | Provisional budget (+~10%) |
+| Measure | Measured | Budget (measured +~10%, owner 04/12) |
 |---|---:|---:|
 | `A_cold` (raw bytes the browser agent entry adds: `agent-browser.js` + `core/agent-api.js`) | 12,877 | 14,200 |
 | `Z_agent` (gzip of agent-only files) | 5,545 | 6,100 |
 | `A_total` (raw agent-only JS: `agent.js` + `agent-browser.js` + `core/agent-api.js`) | 13,046 | 14,400 |
 | `MA1` first `forAgent` exec, cold (ms; import 13.59, `forAgent` 10.70, first `exec("pwd")` 19.61) | 43.93 / 49.43 / 39.96 | 48.3 |
 
-`MA1` is the median of the three per-seed medians (43.93 / 43.46 / 45.73) under the load above. These budgets are provisional: they are recorded, not enforced by `decideGateL2`.
+`MA1` is the median of the three per-seed medians (43.93 / 43.46 / 45.73) under the load above. The owner validated these budgets on 04/12; `decideAgentL2` in `tools/measure-l2.mjs` applies them, separately from `decideGateL2`. All four pass on this run.
 
 ### Verification (split)
 
-- `make check`: G1–G8, K1, cargo tests and bindings pass; the Node suite runs 695 tests, 685 pass, 9 TODO and 1 fail. The failure is `the verdict function passes all kernel and JS bounds on the measured numbers`, which reads the local `tmp/bench-l2/committed/results.json` of this run and fails on the No-go above (M1 and `B_cold`). It skips when no benchmark run exists.
+- `make check`: G1–G8, K1, cargo tests and bindings pass; the Node suite runs 695 tests, 685 pass, 9 TODO and 1 fail. The failure was `the verdict function passes all kernel and JS bounds on the measured numbers`, which read the local `tmp/bench-l2/committed/results.json` of this run and failed on the No-go above (M1 and `B_cold`). That test now skips, naming the reason, when the results file has no build fingerprint or one that differs from the current build.
 - LA1: 15/15 public oracle cases replay through `forAgent` (`test/parity/la1.test.mjs`); the LA1 suites import the agent entry.
 - `test/entries.test.mjs` asserts that neither default entry loads `dist/js/agent.js` or `dist/js/core/agent-api.js`.
 
@@ -711,5 +713,4 @@ Per-module minified sizes against GO (each file minified alone): `driver.js` +3,
 - `M1` was measured under a one-minute load of 5 to 6 on 32 CPUs, not in a quiet window; GO measured 24.06 ms here against 22.94 ms in the quiet window.
 - The first-exec delta (+2.81 ms) has no measured attribution; the per-module byte attribution uses single-file minification.
 - The agent entry ran in Node only (Node and browser bindings); no real browser ran it.
-- The `T`, `N` and `Z_total` scope (default entries only) and the provisional agent budgets await owner validation.
 - `@sentropic/bash-jco` ships no agent entry.
