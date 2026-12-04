@@ -26,6 +26,7 @@ the WIT adapter alignment, the resumable `VfsAccess` helper, the `__vfs` test co
   - `test/cases/l7a/*.case.json`
   - `test/l7a-*.test.mjs`
   - `test/l7c-shared-fs.test.mjs` (exception `BR7a-EX1`)
+  - `test/l1b-kernel.test.mjs` (exception `BR7a-EX2`)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -45,6 +46,9 @@ the WIT adapter alignment, the resumable `VfsAccess` helper, the `__vfs` test co
   the 12 ops L7a implements, idempotent re-runs of mutating ops). Reason: the kernel now implements them.
   Impact: expectations only (new result codes; the read-only prefix is compared before the batch runs).
   Rollback: revert the test hunk together with the kernel commits.
+- `BR7a-EX2` (attention): `test/l1b-kernel.test.mjs` gate 18 asserted the same stubs, and a heap-layout
+  calibration (`/fill2` size) shifted with the new volume metadata. Impact: expectations and one fill size
+  (130,000 -> 150,000 B; the assertion that the 32 KiB tail cannot grow is unchanged). Rollback: revert the hunk.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline & constraints**
