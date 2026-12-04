@@ -512,12 +512,10 @@ impl Walker<'_, '_> {
             (self.work)(1).map_err(|()| Error::Work)?;
             let Some(name) = site.name.as_deref() else { continue };
             (self.work)((name.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
-            let mut hidden = name.contains(&b'/') || matches!(name,
-                b"eval" | b"source" | b"." | b"exec" | b"command" | b"builtin" | b"env"
-                | b"xargs" | b"find" | b"sudo" | b"su" | b"trap" | b"alias" | b"enable"
-                | b"sh" | b"bash" | b"dash" | b"ash" | b"zsh" | b"ksh" | b"fish"
-                | b"busybox" | b"node" | b"deno" | b"bun" | b"python" | b"python2" | b"python3"
-                | b"perl" | b"ruby" | b"lua" | b"php" | b"awk" | b"make");
+            // Shell builtins and slice commands with no operand that can dispatch shell code.
+            let mut hidden = !matches!(name,
+                b":" | b"true" | b"false" | b"[" | b"test" | b"echo"
+                | b"pwd" | b"ls" | b"cat" | b"grep" | b"printf" | b"mcp_read");
             for &function in self.functions.iter() {
                 if hidden {
                     break;

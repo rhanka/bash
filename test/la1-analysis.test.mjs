@@ -176,3 +176,16 @@ test("analysis adds inline nesting to the enclosing groups", async () => {
     assert.deepEqual(await bash.analyze(grouped(depth + 1, command)), refusal("limit"), command);
   }
 });
+
+test("literal dispatch outside the closed set is opaque", async () => {
+  const bash = new Bash();
+  for (const [name, args] of [["python3.12", ["-c", "pass"]], ["timeout", ["1", "pwd"]],
+    ["eval", ["pwd"]], ["./script", []]]) {
+    assert.deepEqual(await bash.analyze([name, ...args].join(" ")), {
+      ...refusal("opaque"), sites: [site(0, name.length, name, args, false, true)],
+    });
+  }
+  assert.deepEqual(await bash.analyze("pwd; pwd() { echo x; }"), {
+    ...refusal("opaque"), sites: [site(0, 3, "pwd", [], false, true), site(13, 17, "echo", ["x"])],
+  });
+});
