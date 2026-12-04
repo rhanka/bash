@@ -88,14 +88,23 @@ async function directory(g, scope, path, plus, limits, budget) {
   const result = [];
   let work = limits.maxTraversalWork;
   for (const entry of await list(g, path)) {
-    if (work-- <= 0 || result.length >= limits.maxTraversalEntries) break;
+    const limit = result.length >= limits.maxTraversalEntries ? "maxTraversalEntries"
+      : work <= 0 ? "maxTraversalWork" : null;
+    if (limit) {
+      if (plus) break;
+      throw new FsLimit(limit);
+    }
+    work--;
     if (work % YIELD_EVERY === 0) {
       await letTimersRun();
       scope.check();
     }
     const bytes = utf8(plus ? resolvePath(path, entry.name) : entry.name);
     const fixed = plus ? 56 : 12;
-    if (bytes.length > CHUNK || (result.length + 1) * fixed > CHUNK || !consume(budget, bytes.length + fixed)) break;
+    if (bytes.length > CHUNK || (result.length + 1) * fixed > CHUNK || !consume(budget, bytes.length + fixed)) {
+      if (plus) break;
+      throw new FsLimit("headroom");
+    }
     let info = entry;
     if (plus || entry.isDirectory === undefined) {
       try {

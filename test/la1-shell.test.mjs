@@ -228,6 +228,18 @@ for (const mounted of [false, true]) {
   });
 }
 
+test("ls rejects traversal overflow on local and mounted roots", async () => {
+  const files = { "/input/a": "", "/input/b": "" };
+  for (const source of [{ files }, { fs: mountedRam(files) }, { fs: new InMemoryFs(files) }]) {
+    for (const limit of ["maxTraversalEntries", "maxTraversalWork"]) {
+      const bash = new Bash({ cwd: "/input", executionLimits: { [limit]: 1 }, ...source });
+      await expectExec(bash, "ls", ["", `bash: ${limit} exceeded\n`, 126]);
+    }
+    const bash = new Bash({ cwd: "/input", executionLimits: { maxTraversalEntries: 2 }, ...source });
+    await expectExec(bash, "ls", ["a\nb\n", "", 0]);
+  }
+});
+
 test("grep -n matches the numbered-pipe, grep-file and stdin oracles", async () => {
   for (const name of ["numbered-pipe", "grep-file", "stdin"]) {
     const { cwd, files, steps } = oracle("cases", name, "case");
