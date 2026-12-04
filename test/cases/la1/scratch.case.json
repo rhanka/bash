@@ -1,0 +1,28 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/scratch",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "printf '%s\\n' 'first long note' > '/scratch/note x'"
+    },
+    {
+      "rawScript": true,
+      "script": "printf '%s\\n' 'café' > /scratch/note\\ x; cat '/scratch/note x'"
+    },
+    {
+      "rawScript": true,
+      "script": "cat '/scratch/note x'"
+    }
+  ],
+  "title": "scratch"
+}

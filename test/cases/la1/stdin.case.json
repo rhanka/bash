@@ -1,0 +1,30 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/stdin",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "printf 'a\\n\\n' | grep -n '^$'"
+    },
+    {
+      "rawScript": true,
+      "script": "cat",
+      "stdin": "café\n"
+    },
+    {
+      "rawScript": true,
+      "script": "grep -n '^end$'",
+      "stdin": "begin\nend"
+    }
+  ],
+  "title": "stdin"
+}

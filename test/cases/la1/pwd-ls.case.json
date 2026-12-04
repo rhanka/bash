@@ -1,0 +1,32 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/pwd-ls",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "pwd"
+    },
+    {
+      "rawScript": true,
+      "script": "ls"
+    },
+    {
+      "rawScript": true,
+      "script": "ls /input/B"
+    },
+    {
+      "rawScript": true,
+      "script": "ls /input/absent"
+    }
+  ],
+  "title": "pwd-ls"
+}

@@ -1,0 +1,24 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/empty-redirect",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "printf '' > /scratch/empty"
+    },
+    {
+      "rawScript": true,
+      "script": "cat /scratch/empty"
+    }
+  ],
+  "title": "empty-redirect"
+}

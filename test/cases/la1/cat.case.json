@@ -1,0 +1,32 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/cat",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "cat 'source note'"
+    },
+    {
+      "rawScript": true,
+      "script": "cat absent"
+    },
+    {
+      "rawScript": true,
+      "script": "cat /input"
+    },
+    {
+      "rawScript": true,
+      "script": "cat B b"
+    }
+  ],
+  "title": "cat"
+}

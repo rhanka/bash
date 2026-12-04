@@ -1,0 +1,24 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/isolation",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "printf '<%s>\\n' \"$LA1_HOST_ONLY\""
+    },
+    {
+      "rawScript": true,
+      "script": "cat /outside-canary"
+    }
+  ],
+  "title": "isolation"
+}

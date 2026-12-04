@@ -1,0 +1,31 @@
+{
+  "case": "la1/output-limit",
+  "caseHash": "28c33a1f35d46ae096df06f75ee8e26e5defd67c64cdc474af8c58947e619f36",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/input",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/input",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 126,
+      "stderr": "bash: pipeline: total output size exceeded (>8 bytes), increase executionLimits.maxOutputSize\n",
+      "stdout": "hello"
+    }
+  ]
+}

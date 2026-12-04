@@ -1,0 +1,28 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/numbered-pipe",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "cat 'source note' | grep -n MATCH"
+    },
+    {
+      "rawScript": true,
+      "script": "cat 'source note' | grep -n '^never$'"
+    },
+    {
+      "rawScript": true,
+      "script": "cat absent | grep -n MATCH"
+    }
+  ],
+  "title": "numbered-pipe"
+}

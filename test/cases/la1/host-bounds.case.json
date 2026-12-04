@@ -1,0 +1,32 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/host-bounds",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "mcp_read '{'"
+    },
+    {
+      "rawScript": true,
+      "script": "mcp_read '{\"key\":\"topic\",\"extra\":1}'"
+    },
+    {
+      "rawScript": true,
+      "script": "mcp_read '{\"key\":\"missing\"}'"
+    },
+    {
+      "rawScript": true,
+      "script": "mcp_read '{\"key\":\"large\"}'"
+    }
+  ],
+  "title": "host-bounds"
+}

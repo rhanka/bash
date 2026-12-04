@@ -1,0 +1,24 @@
+{
+  "cwd": "/input",
+  "engine": {
+    "la1": true
+  },
+  "files": {
+    "/input/.meta": "hidden\n",
+    "/input/B": "upper\n",
+    "/input/b": "lower\n",
+    "/input/source note": "quiet\nMATCH café\nseparator\nMATCH final"
+  },
+  "id": "la1/host-read",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "mcp_read '{\"key\":\"topic\"}'"
+    },
+    {
+      "rawScript": true,
+      "script": "mcp_read '{\"key\":\"topic\"}' | grep -n topic"
+    }
+  ],
+  "title": "host-read"
+}
