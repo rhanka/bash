@@ -364,3 +364,81 @@ impl ShellArray {
         Ok(())
     }
 }
+
+pub(crate) struct ArrayStore {
+    pub arrays: KMap<KBytes, ShellArray>,
+    pub attrs: KMap<KBytes, VarAttrs>,
+}
+
+impl ArrayStore {
+    pub fn new_in(budget: &Budget) -> Self {
+        Self {
+            arrays: KMap::new_in(budget),
+            attrs: KMap::new_in(budget),
+        }
+    }
+
+    pub fn try_clone_in(&self, budget: &Budget) -> MemResult<Self> {
+        let mut arrays = KMap::new_in(budget);
+        for (k, arr) in self.arrays.iter() {
+            arrays.try_insert(bytes_in(k, budget)?, arr.try_clone_in(budget)?)?;
+        }
+        let mut attrs = KMap::new_in(budget);
+        for (k, &a) in self.attrs.iter() {
+            attrs.try_insert(bytes_in(k, budget)?, a)?;
+        }
+        Ok(Self { arrays, attrs })
+    }
+
+    pub fn is_assoc(&self, name: &[u8]) -> bool {
+        matches!(self.arrays.get(name), Some(ShellArray::Assoc(_)))
+    }
+
+    pub fn has_attr(&self, name: &[u8], flag: u8) -> bool {
+        self.attrs.get(name).is_some_and(|a| a.0 & flag != 0)
+    }
+
+    pub fn set_attr(&mut self, name: &[u8], flag: u8, budget: &Budget) -> MemResult<()> {
+        if let Some(a) = self.attrs.get_mut(name) {
+            a.0 |= flag;
+        } else {
+            self.attrs.try_insert(bytes_in(name, budget)?, VarAttrs(flag))?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_attr(&mut self, name: &[u8], flag: u8) {
+        if let Some(a) = self.attrs.get_mut(name) {
+            a.0 &= !flag;
+        }
+    }
+
+    pub fn ensure_indexed(&mut self, name: &[u8], budget: &Budget) -> MemResult<&mut ShellArray> {
+        if !self.arrays.contains_key(name) {
+            self.arrays
+                .try_insert(bytes_in(name, budget)?, ShellArray::Indexed(KVec::new_in(budget)))?;
+        }
+        Ok(self.arrays.get_mut(name).expect("just inserted"))
+    }
+
+    pub fn ensure_assoc(&mut self, name: &[u8], budget: &Budget) -> MemResult<&mut ShellArray> {
+        if !matches!(self.arrays.get(name), Some(ShellArray::Assoc(_))) {
+            self.arrays
+                .try_insert(bytes_in(name, budget)?, ShellArray::Assoc(KVec::new_in(budget)))?;
+        }
+        Ok(self.arrays.get_mut(name).expect("just inserted"))
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) struct ProcSubstEntry {
+    pub fd: u8,
+    pub path: KBytes,
+    pub output_body: Option<Span>,
+}
+
+impl TryClone for ShellOpts {
+    fn try_clone(&self) -> MemResult<Self> {
+        Ok(*self)
+    }
+}
