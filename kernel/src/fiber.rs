@@ -888,8 +888,8 @@ impl Fiber {
     /// A stage pays one unit up front. Longer stages spend another unit for
     /// every 16 small operations, including each 256-byte chunk or field.
     pub(crate) fn tick(&self) -> bool {
-        // A refused link resolution yields so that the next slice reports the work limit.
-        if self.fuel_credit.get() == 0 && (self.shell.root.link_exhausted() || !self.take_fuel()) {
+        // A refused link resolution yields at once so that the next slice reports the work limit.
+        if self.shell.root.link_exhausted() || (self.fuel_credit.get() == 0 && !self.take_fuel()) {
             return false;
         }
         self.fuel_credit.set(self.fuel_credit.get() - 1);
