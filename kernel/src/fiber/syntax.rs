@@ -15,6 +15,8 @@ mod tests;
 pub use ast::*;
 
 pub(super) const TOKEN_CAP: usize = 100_000;
+pub(super) const ANALYSIS_DEPTH: u32 = 64;
+pub(super) const ANALYSIS_ARGV: usize = 64;
 pub(super) const DEPTH_CAP: u32 = 200;
 pub(super) const TOP_STMT_CAP: usize = 10_000;
 pub(super) const STEP_CAP: usize = 1_000_000;
@@ -215,6 +217,16 @@ impl Ast {
         budget: &Budget,
         work: &mut dyn FnMut(u64) -> Result<(), ()>,
     ) -> Result<Self, Error> {
-        parser::parse_script(source, max_heredoc_size, budget, work)
+        parser::parse_script(source, max_heredoc_size, budget, work, DEPTH_CAP)
+    }
+
+    #[cfg(test)]
+    pub(super) fn parse_analysis(
+        source: &[u8],
+        max_heredoc_size: u64,
+        budget: &Budget,
+        work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    ) -> Result<Self, Error> {
+        parser::parse_script(source, max_heredoc_size, budget, work, ANALYSIS_DEPTH)
     }
 }

@@ -1147,7 +1147,7 @@ fn lexer_dparen_depth_exit_does_not_overskip_prefix() {
         "1",
         ")".repeat(203)
     );
-    let toks = super::lexer::lex(depth_case.as_bytes(), 1 << 20, &b, &mut charge).unwrap();
+    let toks = super::lexer::lex(depth_case.as_bytes(), 1 << 20, &b, &mut charge, DEPTH_CAP).unwrap();
     assert_eq!(toks.at(0).kind, super::lexer::TokenKind::LParen);
     assert_eq!(toks.at(1).kind, super::lexer::TokenKind::DParenStart);
 
@@ -1163,7 +1163,7 @@ fn lexer_dparen_depth_exit_does_not_overskip_prefix() {
         ") ".repeat(12),
         "))"
     );
-    let toks2 = super::lexer::lex(rparen_case.as_bytes(), 1 << 20, &b, &mut charge).unwrap();
+    let toks2 = super::lexer::lex(rparen_case.as_bytes(), 1 << 20, &b, &mut charge, DEPTH_CAP).unwrap();
     assert_eq!(toks2.at(0).kind, super::lexer::TokenKind::LParen);
     assert_eq!(toks2.at(1).kind, super::lexer::TokenKind::DParenStart);
     let err = parse_err(&rparen_case);
@@ -1181,7 +1181,7 @@ fn lexer_dparen_depth_exit_does_not_overskip_prefix() {
         ") ".repeat(7),
         "))"
     );
-    let toks3 = super::lexer::lex(quoted_rparen_case.as_bytes(), 1 << 20, &b, &mut charge).unwrap();
+    let toks3 = super::lexer::lex(quoted_rparen_case.as_bytes(), 1 << 20, &b, &mut charge, DEPTH_CAP).unwrap();
     assert_eq!(toks3.at(0).kind, super::lexer::TokenKind::LParen);
     assert_eq!(toks3.at(1).kind, super::lexer::TokenKind::DParenStart);
 }
@@ -1386,4 +1386,22 @@ fn analysis_pilot_redirect_and_word_shapes() {
         let ast = parse_ok(source);
         assert_eq!(Report::walk(&ast, &mut |_| Ok(())).unwrap().pilot, pilot, "{source}");
     }
+}
+
+#[test]
+fn analysis_parser_caps_at_equality() {
+    let budget = Budget::root(LimitId::HEADROOM, CEIL).unwrap();
+    let parse = |source: &str, heredoc| Ast::parse_analysis(source.as_bytes(), heredoc, &budget, &mut |_| Ok(()));
+    for depth in [64, 65] {
+        let source = std::format!("{}pwd; {}", "{ ".repeat(depth), "}; ".repeat(depth));
+        let result = parse(&source, 1024);
+        assert_eq!(result.is_ok(), depth == 64);
+        if depth == 65 {
+            assert!(matches!(result, Err(Error::Work)));
+        }
+    }
+    assert!(parse(&std::format!("pwd{}", " x".repeat(63)), 1024).is_ok());
+    assert!(matches!(parse(&std::format!("pwd{}", " x".repeat(64)), 1024), Err(Error::Work)));
+    assert!(parse("cat <<EOF\nx\nEOF\n", 2).is_ok());
+    assert!(matches!(parse("cat <<EOF\nx\nEOF\n", 1), Err(Error::Work)));
 }

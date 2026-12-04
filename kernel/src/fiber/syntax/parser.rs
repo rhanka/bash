@@ -7,7 +7,7 @@ use super::ast::{
 };
 use super::lexer::{lex, LexOutput, TokenKind};
 use super::word::{parse_array_elements, parse_heredoc_word, parse_word, parse_word_no_brace};
-use super::{parser_err, Error, DEPTH_CAP, STEP_CAP, TOKEN_CAP, TOP_STMT_CAP};
+use super::{parser_err, Error, ANALYSIS_ARGV, DEPTH_CAP, STEP_CAP, TOKEN_CAP, TOP_STMT_CAP};
 use crate::mem::{Budget, KBytes, KVec};
 use crate::util::parse_u64;
 
@@ -19,11 +19,15 @@ pub struct ParseCtx<'a, 'w> {
     pub max_heredoc_size: u64,
     pub cumulative_tokens: usize,
     pub depth: u32,
+    depth_cap: u32,
     pub iterations: usize,
     word_origin: (usize, usize, Option<usize>, Option<Span>),
 }
 
 impl<'a, 'w> ParseCtx<'a, 'w> {
+    pub(super) fn analyzing(&self) -> bool {
+        self.depth_cap < DEPTH_CAP
+    }
     pub(super) fn source_span(&self, bytes: &[u8]) -> (Option<usize>, Option<Span>) {
         let (addr, len, base, enclosing) = self.word_origin;
         let offset = (bytes.as_ptr() as usize).checked_sub(addr);
@@ -36,6 +40,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         (self.work)(1).map_err(|()| Error::Work)?;
         self.iterations += 1;
         if self.iterations > STEP_CAP {
+            if self.analyzing() { return Err(Error::Work); }
             return Err(parser_err(
                 pos,
                 self.budget,
@@ -57,8 +62,9 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
 
     pub fn enter_depth(&mut self, pos: Pos) -> Result<(), Error> {
         self.depth += 1;
-        if self.depth > DEPTH_CAP {
+        if self.depth > self.depth_cap {
             self.depth -= 1;
+            if self.analyzing() { return Err(Error::Work); }
             return Err(parser_err(
                 pos,
                 self.budget,
@@ -78,8 +84,9 @@ pub fn parse_script(
     max_heredoc_size: u64,
     budget: &Budget,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    depth_cap: u32,
 ) -> Result<Ast, Error> {
-    let lex_out = lex(source, max_heredoc_size, budget, work)?;
+    let lex_out = lex(source, max_heredoc_size, budget, work, depth_cap)?;
     let token_count = lex_out.len() + 1; // include synthetic EOF token per spec §6.1.2
     let mut ctx = ParseCtx {
         ast: Ast::new_in(budget),
@@ -88,6 +95,7 @@ pub fn parse_script(
         max_heredoc_size,
         cumulative_tokens: token_count,
         depth: 0,
+        depth_cap,
         iterations: 0,
         word_origin: (0, 0, None, None),
     };
@@ -117,9 +125,10 @@ pub(super) fn parse_sub_script_at(
     ctx.enter_depth(err_pos)?;
     let previous = ctx.word_origin;
     let res = (|| {
-        let lex_out = lex(source, ctx.max_heredoc_size, ctx.budget, ctx.work)?;
+        let lex_out = lex(source, ctx.max_heredoc_size, ctx.budget, ctx.work, ctx.depth_cap)?;
         ctx.cumulative_tokens = ctx.cumulative_tokens.saturating_add(lex_out.len() + 1);
         if ctx.cumulative_tokens > TOKEN_CAP {
+            if ctx.analyzing() { return Err(Error::Work); }
             return Err(parser_err(
                 Pos { line: 1, col: 1 },
                 ctx.budget,
@@ -255,7 +264,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     }
 
     fn set_word_origin(&mut self, raw: &[u8], token: super::lexer::Token) -> Result<(), Error> {
-        if !cfg!(test) {
+        if !cfg!(test) && !self.ctx.analyzing() {
             return Ok(());
         }
         let start = token.src_start as usize;
@@ -317,6 +326,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             self.step()?;
             top_count += 1;
             if top_count > TOP_STMT_CAP {
+                if self.ctx.analyzing() { return Err(Error::Work); }
                 return Err(self.error_here(format_args!(
                     "Parser stuck: too many iterations (>{TOP_STMT_CAP})"
                 )));
@@ -689,13 +699,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     }
 
     fn enter_compound(&mut self) -> Result<(), Error> {
-        self.ctx.depth += 1;
-        if self.ctx.depth > DEPTH_CAP {
-            return Err(self.error_here(format_args!(
-                "Maximum parser nesting depth exceeded ({DEPTH_CAP})"
-            )));
-        }
-        Ok(())
+        self.ctx.enter_depth(self.pos())
     }
 
     fn parse_if(&mut self) -> Result<CmdId, Error> {
@@ -1165,6 +1169,9 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
 
             // Accept words (and after command name, reserved words / `{` / `}` / `!` / `ASSIGNMENT_WORD`)
             if self.is_simple_word(name.is_some()) {
+                if self.ctx.analyzing() && args.len() >= ANALYSIS_ARGV - 1 {
+                    return Err(Error::Work);
+                }
                 let token = self.lex.at(self.at);
                 let w = self.consume_word(true)?;
                 if name.is_none() {

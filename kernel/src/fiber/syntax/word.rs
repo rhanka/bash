@@ -691,7 +691,7 @@ fn parse_backtick(
     let mut unescaped = KBytes::new_in(ctx.budget);
     let mut checkpoint = i;
     while i < raw.len() {
-        if cfg!(test) {
+        if cfg!(test) || ctx.analyzing() {
             ctx.charge_scan(i, &mut checkpoint)?;
         }
         if raw[i] == b'`' {

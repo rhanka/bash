@@ -213,6 +213,7 @@ pub fn lex<'a>(
     max_heredoc_size: u64,
     budget: &'a Budget,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    depth_cap: u32,
 ) -> Result<LexOutput, Error> {
     let mut lx = Lexer {
         src,
@@ -235,6 +236,7 @@ pub fn lex<'a>(
         expect_cmd: true,
         after_fn_name: false,
         depth: 0,
+        depth_cap,
         rparen_stats: None,
         rparens_seen: 0,
         dparen_fail_until: 0,
@@ -244,6 +246,7 @@ pub fn lex<'a>(
     lx.run()?;
     let total_tokens = lx.count + 1; // include synthetic EOF token per spec §6.1.2
     if total_tokens > TOKEN_CAP {
+        if depth_cap < DEPTH_CAP { return Err(Error::Work); }
         return Err(parser_err(
             Pos { line: 1, col: 1 },
             budget,
@@ -284,6 +287,7 @@ struct Lexer<'a, 'w> {
     expect_cmd: bool,
     after_fn_name: bool,
     depth: u32,
+    depth_cap: u32,
     rparen_stats: Option<(usize, Option<usize>)>,
     rparens_seen: usize,
     dparen_fail_until: usize,
@@ -316,8 +320,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
     fn enter_depth(&mut self) -> Result<(), Error> {
         self.charge()?;
         self.depth += 1;
-        if self.depth > DEPTH_CAP {
+        if self.depth > self.depth_cap {
             self.depth -= 1;
+            if self.depth_cap < DEPTH_CAP { return Err(Error::Work); }
             return Err(parser_err(
                 self.pos(),
                 self.budget,
@@ -2183,13 +2188,10 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 } else {
                     raw_line
                 };
-                if !hd.quoted && has_odd_trailing_backslashes(content_line) && had_nl {
-                    body.try_extend_from_slice(&content_line[..content_line.len() - 1])?;
-                } else {
-                    body.try_extend_from_slice(content_line)?;
-                    body.try_push(b'\n')?;
-                }
-                if body.len() as u64 > self.max_heredoc_size {
+                let joins = !hd.quoted && had_nl && has_odd_trailing_backslashes(content_line);
+                let added = if joins { content_line.len() - 1 } else { content_line.len() + 1 };
+                if (body.len() + added) as u64 > self.max_heredoc_size {
+                    if self.depth_cap < DEPTH_CAP { return Err(Error::Work); }
                     return Err(lexer_err(
                         line_num,
                         self.budget,
@@ -2198,6 +2200,12 @@ impl<'a, 'w> Lexer<'a, 'w> {
                             self.max_heredoc_size
                         ),
                     ));
+                }
+                if joins {
+                    body.try_extend_from_slice(&content_line[..added])?;
+                } else {
+                    body.try_extend_from_slice(content_line)?;
+                    body.try_push(b'\n')?;
                 }
             }
             let text = self.push_bytes(&body)?;

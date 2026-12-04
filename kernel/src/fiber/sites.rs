@@ -1,5 +1,5 @@
 //! Static command-site analysis over the runtime parser's arenas.
-use super::syntax::{identifier, ArithExpr, ArithId, Ast, CmdId, Command, CondExpr, CondId, Error, BraceItem, ParamOp, RedirOp, RedirTarget, SimpleCmd, Span, WordId, WordPart};
+use super::syntax::{identifier, ANALYSIS_ARGV, ArithExpr, ArithId, Ast, CmdId, Command, CondExpr, CondId, Error, BraceItem, ParamOp, RedirOp, RedirTarget, SimpleCmd, Span, WordId, WordPart};
 use crate::mem::{KBytes, KVec};
 
 const FIELD_CAP: usize = 1024;
@@ -93,7 +93,6 @@ pub(super) fn fold(
 }
 
 const SITE_CAP: usize = 128;
-const ARGV_CAP: usize = 64;
 
 pub(super) struct Site {
     pub span: Span,
@@ -514,7 +513,7 @@ impl Walker<'_, '_> {
         let Some(span) = simple.name_source else {
             return self.opaque_site(source);
         };
-        if self.report.sites.len() == SITE_CAP || simple.args.len() >= ARGV_CAP {
+        if self.report.sites.len() == SITE_CAP || simple.args.len() >= ANALYSIS_ARGV {
             return Err(Error::Work);
         }
         self.word(word, span)?;
