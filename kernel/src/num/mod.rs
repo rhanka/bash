@@ -902,8 +902,12 @@ fn parse_radix_digits_f64(digits: &[u8], radix_bits: u32) -> f64 {
 /// Parses a `printf` integer argument (`%d`, `%i`, `%o`, `%u`, `%x`, `%X`), reproducing
 /// character constants, whitespace rules, and partial-parse error recovery.
 pub fn parse_printf_int(raw: &[u8]) -> PrintfInt {
-    let (trimmed, has_trailing_ws) = trim_js_ws(raw);
-    parse_trimmed_printf_int(trimmed, has_trailing_ws)
+    let mut scan = PrintfIntScan::default();
+    loop {
+        if let Some(number) = scan.step(raw) {
+            return number;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -911,6 +915,7 @@ pub(crate) struct PrintfIntScan {
     offset: usize,
     start: usize,
     end: usize,
+    digits: IntDigits,
 }
 
 impl PrintfIntScan {
@@ -926,71 +931,84 @@ impl PrintfIntScan {
             return None;
         }
         let end = self.start.max(self.end);
-        Some(parse_trimmed_printf_int(&raw[self.start..end], end < raw.len()))
+        self.digits.step(&raw[self.start..end], end < raw.len())
     }
 }
 
-fn parse_trimmed_printf_int(trimmed: &[u8], has_trailing_ws: bool) -> PrintfInt {
-    if trimmed.is_empty() {
-        return PrintfInt { value: 0.0, invalid: false };
-    }
+#[derive(Default)]
+struct IntDigits {
+    cursor: usize,
+    significant: Option<usize>,
+    radix_value: f64,
+    octal: bool,
+}
 
-    // Character constants: 'c, "c, \'c, \"c
-    if trimmed[0] == b'\'' || trimmed[0] == b'"' {
-        if trimmed.len() >= 2 {
-            let (cp, _) = next_utf8_recovery(&trimmed[1..]);
-            return PrintfInt { value: first_utf16_unit(cp) as f64, invalid: false };
+impl IntDigits {
+    fn step(&mut self, trimmed: &[u8], has_trailing_ws: bool) -> Option<PrintfInt> {
+        if trimmed.is_empty() {
+            return Some(PrintfInt { value: 0.0, invalid: false });
         }
-    } else if trimmed.len() >= 3 && trimmed[0] == b'\\' && (trimmed[1] == b'\'' || trimmed[1] == b'"') {
-        let (cp, _) = next_utf8_recovery(&trimmed[2..]);
-        return PrintfInt { value: first_utf16_unit(cp) as f64, invalid: false };
-    }
 
-    // Strip a single leading '+'
-    let s = if trimmed[0] == b'+' { &trimmed[1..] } else { trimmed };
-    if s.is_empty() {
-        return PrintfInt { value: 0.0, invalid: true };
-    }
-
-    // Hexadecimal 0x / 0X
-    if s.len() >= 2 && s[0] == b'0' && (s[1] == b'x' || s[1] == b'X') {
-        let hex_end = 2 + s[2..].iter().take_while(|b| b.is_ascii_hexdigit()).count();
-        if hex_end > 2 {
-            let val = parse_radix_digits_f64(&s[2..hex_end], 4);
-            return PrintfInt { value: if val == 0.0 { 0.0 } else { val }, invalid: has_trailing_ws };
+        // Character constants: 'c, "c, \'c, \"c
+        if trimmed[0] == b'\'' || trimmed[0] == b'"' {
+            if trimmed.len() >= 2 {
+                let (cp, _) = next_utf8_recovery(&trimmed[1..]);
+                return Some(PrintfInt { value: first_utf16_unit(cp) as f64, invalid: false });
+            }
+        } else if trimmed.len() >= 3 && trimmed[0] == b'\\' && (trimmed[1] == b'\'' || trimmed[1] == b'"') {
+            let (cp, _) = next_utf8_recovery(&trimmed[2..]);
+            return Some(PrintfInt { value: first_utf16_unit(cp) as f64, invalid: false });
         }
-    }
 
-    // Octal ^0[0-7]+$
-    if s.len() > 1 && s[0] == b'0' && s[1..].iter().all(|b| matches!(b, b'0'..=b'7')) {
-        let val = parse_radix_digits_f64(&s[1..], 3);
-        return PrintfInt { value: if val == 0.0 { 0.0 } else { val }, invalid: has_trailing_ws };
-    }
+        // Strip a single leading '+'
+        let s = if trimmed[0] == b'+' { &trimmed[1..] } else { trimmed };
+        if s.is_empty() {
+            return Some(PrintfInt { value: 0.0, invalid: true });
+        }
 
-    // Arbitrary-base prefix ^\d+#
-    let digit_run = s.iter().take_while(|b| b.is_ascii_digit()).count();
-    if digit_run > 0 && s.get(digit_run) == Some(&b'#') {
-        let val = parse_dec_ascii_f64(&s[..digit_run]);
-        return PrintfInt { value: val, invalid: true };
-    }
+        // A nonempty hex prefix permits a suffix. The other radices require all digits.
+        if s.len() >= 3 && s[0] == b'0' && matches!(s[1], b'x' | b'X') && s[2].is_ascii_hexdigit() {
+            self.cursor = self.cursor.max(2);
+            if let Some(digit) = s.get(self.cursor).and_then(|&byte| hex_val(byte)) {
+                self.radix_value = self.radix_value * 16.0 + digit as f64;
+                self.cursor += 1;
+                return None;
+            }
+            return Some(PrintfInt { value: self.radix_value, invalid: has_trailing_ws });
+        }
 
-    // Exact decimal ^-?[0-9]+$
-    let neg = s[0] == b'-';
-    let dec_start = usize::from(neg);
-    if dec_start < s.len() && s[dec_start..].iter().all(|b| b.is_ascii_digit()) {
-        let val = parse_dec_ascii_f64(s);
-        return PrintfInt { value: val, invalid: has_trailing_ws };
-    }
+        let sign = usize::from(matches!(s[0], b'+' | b'-'));
+        if self.cursor == 0 {
+            self.cursor = sign;
+            self.octal = s.len() > 1 && s[0] == b'0';
+        }
+        if let Some(&digit) = s.get(self.cursor).filter(|b| b.is_ascii_digit()) {
+            if self.octal {
+                self.octal = digit <= b'7';
+                self.radix_value = self.radix_value * 8.0 + (digit - b'0') as f64;
+            }
+            if digit != b'0' && self.significant.is_none() {
+                self.significant = Some(self.cursor);
+            }
+            self.cursor += 1;
+            return None;
+        }
 
-    // Partial decimal fallback ^[+-]?[0-9]+
-    let sign_len = usize::from(s[0] == b'+' || s[0] == b'-');
-    let digits_len = s[sign_len..].iter().take_while(|b| b.is_ascii_digit()).count();
-    let val = if digits_len > 0 {
-        parse_dec_ascii_f64(&s[..sign_len + digits_len])
-    } else {
-        0.0
-    };
-    PrintfInt { value: val, invalid: true }
+        let invalid = has_trailing_ws || self.cursor != s.len() || self.cursor == sign || s[0] == b'+';
+        let value = if self.octal && self.cursor == s.len() {
+            self.radix_value
+        } else if let Some(start) = self.significant {
+            let magnitude = if self.cursor - start > 309 {
+                f64::INFINITY
+            } else {
+                parse_dec_ascii_f64(&s[start..self.cursor])
+            };
+            if s[0] == b'-' { -magnitude } else { magnitude }
+        } else {
+            0.0
+        };
+        Some(PrintfInt { value, invalid })
+    }
 }
 
 /// Scans the longest JS float prefix (optional sign, digits/dot, optional exponent) starting at `s[0]`.
