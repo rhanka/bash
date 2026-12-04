@@ -1,9 +1,18 @@
 //! Filesystem I/O shared by resumable standard commands.
-use super::{HostReq, Outcome, BYTE_CHUNK};
+use super::{Fail, HostReq, Outcome, BYTE_CHUNK};
 use crate::cmd::CmdCtx;
 use crate::fs::{BatchOk, BatchOp, Code, Ok_, Op};
 use crate::mem::{KBytes, KVec};
 use crate::util::bytes_in;
+
+pub(crate) fn charge_path(ctx: &mut CmdCtx<'_>, bytes: usize) -> Result<(), Fail> {
+    ctx.charge_work((bytes as u64).div_ceil(BYTE_CHUNK as u64).max(1))
+}
+
+pub(crate) fn charge_resolve(ctx: &mut CmdCtx<'_>, path: &[u8]) -> Result<(), Fail> {
+    let cwd_bytes = if path.starts_with(b"/") { 0 } else { ctx.cwd().len() };
+    charge_path(ctx, cwd_bytes + path.len())
+}
 
 pub(crate) fn host_op(
     ctx: &CmdCtx<'_>,

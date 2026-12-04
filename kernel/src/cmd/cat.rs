@@ -75,7 +75,11 @@ impl CmdFrame for Cat {
                 if ctx.should_yield() {
                     return Ok(CmdPoll::Yield);
                 }
-                ctx.charge_work((arg.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                if let Some(path) = &self.path {
+                    io::charge_path(ctx, path.len())?;
+                } else {
+                    io::charge_resolve(ctx, arg)?;
+                }
             }
             let read = self.read_file(ctx, outcome.take());
             let bytes = match read {

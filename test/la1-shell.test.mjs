@@ -351,3 +351,14 @@ test("grep checks the output cap before streaming a matched line", async () => {
     "1:", "bash: pipeline: total output size exceeded (>1024 bytes), increase executionLimits.maxOutputSize\n", 126,
   ], { stdin: "x".repeat(2048) });
 });
+
+test("cat charges repeated file reads for the resolved path length", async () => {
+  const cwd = "/" + "d".repeat(4096);
+  const file = "x".repeat(8192);
+  const bash = new Bash({ cwd, files: { [`${cwd}/file`]: file }, executionLimits: { maxWorkUnits: 256 } });
+  const { stdout, stderr, exitCode } = await bash.exec("cat file", { rawScript: true });
+  assert.equal(exitCode, 126);
+  assert.equal(stderr, "bash: execution: aggregate work limit exceeded (256)\n");
+  assert.ok(stdout.length > 0 && stdout.length < file.length);
+  assert.equal(stdout, file.slice(0, stdout.length));
+});

@@ -22,6 +22,7 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
         };
     let file = if args.len() == 3 {
         let operand = args.remove(2);
+        io::charge_resolve(ctx, &operand)?;
         match ctx.vfs().resolve(ctx.cwd(), &operand) {
             Ok(path) => Some((operand, path)),
             Err(code) => return file_error(ctx, &operand, code),
@@ -30,7 +31,7 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
         None
     };
     let mut grep = Grep {
-        regex, file, offset: 0, line: KBytes::new_in(budget), number: 1, matched: false,
+        regex, file, offset: 0, line: KBytes::new_in(ctx.live_budget()), number: 1, matched: false,
         input: [0; BYTE_CHUNK], pos: 0, len: 0, eof: false, output: None, search: None,
     };
     let poll = grep.resume(ctx, None)?;
@@ -143,6 +144,9 @@ impl CmdFrame for Grep {
                 self.start_line_match(ctx)?;
             } else {
                 self.len = if let Some((operand, path)) = &self.file {
+                    if outcome.is_none() {
+                        io::charge_path(ctx, path.len())?;
+                    }
                     let read = io::read_file(ctx, path, self.offset, outcome.take());
                     let bytes = match read {
                         Ok(io::Read::Local(ref bytes)) => bytes.as_slice(),

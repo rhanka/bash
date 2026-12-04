@@ -1,5 +1,5 @@
 use super::{CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
-use crate::fiber::{io, BYTE_CHUNK};
+use crate::fiber::io;
 use crate::fs::{BatchOk, BatchOp, Code, HostKind, Kind, Ok_, Op};
 use crate::limits;
 use crate::mem::{KMap, MemError};
@@ -11,6 +11,7 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "ls", kind: CommandKind::
 fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let operand = args.pop();
     let spelling = operand.as_deref().unwrap_or(b".");
+    io::charge_resolve(ctx, spelling)?;
     let path = match ctx.vfs().resolve(ctx.cwd(), spelling) {
         Ok(path) => path,
         Err(code) => return missing(ctx, spelling, code),
@@ -52,7 +53,7 @@ impl CmdFrame for Ls {
                 if ctx.should_yield() {
                     return Ok(CmdPoll::Yield);
                 }
-                ctx.charge_work((self.path.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
+                io::charge_path(ctx, self.path.len())?;
                 let op = if self.listing { BatchOp::ReadDir } else { BatchOp::Stat };
                 match io::host_op(ctx, &self.path, op) {
                     Ok(Some(req)) => return Ok(CmdPoll::Host(req)),
@@ -131,14 +132,13 @@ struct Listing {
     next_key: Option<KBytes>,
     next_name: Option<(Name, usize)>,
     work: u64,
-    name_work: u64,
 }
 
 impl Listing {
     fn new(ctx: &CmdCtx<'_>) -> Self {
         Self {
             names: KMap::new_in(ctx.live_budget()), pending: None, next_key: None,
-            next_name: None, work: 0, name_work: 0,
+            next_name: None, work: 0,
         }
     }
 
@@ -175,7 +175,8 @@ impl Listing {
             self.work += 1;
             ctx.fiber.charge_work(1).map_err(ListError::Execution)?;
             if let Some((name, _)) = entry {
-                self.name_work += 1 + name.len() as u64;
+                let passes = u64::from((self.names.len() + 1).ilog2()) + 1;
+                ctx.fiber.charge_work((1 + name.len() as u64) * passes).map_err(ListError::Execution)?;
                 let name = bytes_in(name, ctx.live_budget()).map_err(|e| ListError::Execution(e.into()))?;
                 // Build the output order within the scan's fuel checkpoints.
                 self.names.try_insert((Name(name), 0), ()).map_err(|e| ListError::Execution(e.into()))?;
@@ -189,8 +190,6 @@ impl Listing {
         if self.next_key.is_some() {
             return Ok(CmdPoll::Yield);
         }
-        let sort_passes = u64::from(self.names.len().max(1).ilog2()) + 1;
-        ctx.charge_work(self.name_work * sort_passes)?;
         self.print(ctx)
     }
 
