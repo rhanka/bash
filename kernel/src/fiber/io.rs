@@ -1,4 +1,5 @@
 //! Filesystem I/O shared by resumable standard commands.
+use super::syntax::{utf16_len, Ast, Span, WordPart};
 use super::{Fail, HostReq, Outcome, BYTE_CHUNK};
 use crate::cmd::CmdCtx;
 use crate::fs::{BatchOk, BatchOp, Code, Ok_, Op};
@@ -74,4 +75,52 @@ pub(crate) fn read_file<'a>(
         Ok_::Data(bytes) => Ok(Read::Local(bytes)),
         _ => Err(Code::Io),
     }
+}
+
+pub(super) struct RedirectWord {
+    pub(super) operand: KBytes,
+    parts: core::ops::Range<usize>,
+    quoted: core::ops::Range<usize>,
+    units: u64,
+}
+
+impl RedirectWord {
+    pub(super) fn new(parts: Span, budget: &crate::mem::Budget) -> Self {
+        Self { operand: KBytes::new_in(budget), parts: parts.range(), quoted: 0..0, units: 0 }
+    }
+
+    // Each part is charged before it is copied. A folded target fits the pilot word cap.
+    pub(super) fn poll(&mut self, fiber: &super::Fiber, ast: &Ast) -> Result<Option<bool>, Fail> {
+        while fiber.tick() {
+            let Some(i) = self.quoted.next().or_else(|| self.parts.next()) else {
+                return Ok(Some(true));
+            };
+            fiber.charge_work(1)?;
+            match ast.parts[i] {
+                WordPart::DoubleQuoted(parts) => self.quoted = parts.range(),
+                WordPart::Literal(s) | WordPart::SingleQuoted(s) | WordPart::Escaped(s) => {
+                    let bytes = ast.bytes(s);
+                    if self.operand.len() + bytes.len() > 1024 {
+                        return Err(Fail::StringLength);
+                    }
+                    fiber.charge_work((bytes.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
+                    self.units += utf16_len(bytes);
+                    if self.units > fiber.shell.lim.vals[super::I_STRING_LENGTH] {
+                        return Err(Fail::StringLength);
+                    }
+                    self.operand.try_extend_from_slice(bytes)?;
+                }
+                _ => return Ok(Some(false)),
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub(super) fn write_local(
+    fiber: &super::Fiber, path: &[u8], data: &[u8], truncate: bool,
+) -> Result<(), Code> {
+    fiber.shell.root.op(Op::WriteFile {
+        path, data, offset: truncate.then_some(0), truncate, mode: None, mtime_ms: None,
+    }).map(|_| ())
 }

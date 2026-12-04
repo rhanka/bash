@@ -3,7 +3,7 @@
 //! and deferred statement syntax errors.
 use super::expand::{Argument, Delimiters, Expander, Fields, Scalar, BYTE_CHUNK};
 use super::syntax::{
-    identifier, CmdId, Command, ListOp, RedirOp, RedirTarget, SimpleCmd, Span, StmtId, WordId,
+    identifier, CmdId, Command, ListOp, Redir, RedirOp, RedirTarget, SimpleCmd, Span, StmtId, WordId,
 };
 use super::*;
 use crate::cmd::{CommandSpec, COVERAGE_FEATURES};
@@ -69,6 +69,8 @@ enum Frame {
         cmd: CmdId,
         in_cond: bool,
     },
+    RedirectOpen { cmd: CmdId, in_cond: bool, word: KBox<io::RedirectWord> },
+    RedirectWrite { path: KBytes, prior: Option<usize>, written: usize },
     PrepStdin(KBox<PrepStdin>),
     RestoreStdin(KChunks),
     Define {
@@ -481,6 +483,55 @@ impl Fiber {
                             in_cond,
                         })?;
                     }
+                }
+                Frame::RedirectOpen { cmd, in_cond, mut word } => {
+                    let Some(static_word) = word.poll(self, ast)? else {
+                        self.vm.frames.try_push(Frame::RedirectOpen { cmd, in_cond, word })?;
+                        return Ok(Some(Step::OutOfFuel));
+                    };
+                    if static_word {
+                        let operand = &word.operand;
+                        let cwd = if operand.starts_with(b"/") { b"/".as_slice() } else { &self.cwd };
+                        if cwd.len() > 1024 {
+                            return Err(Fail::StringLength);
+                        }
+                        self.charge_work((cwd.len() as u64 + operand.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
+                        let result = if operand.contains(&0) { Err(Code::Invalid) }
+                            else { self.shell.root.resolve(cwd, operand) }
+                            .and_then(|path| io::write_local(self, &path, b"", true).map(|()| path));
+                        match result {
+                            Ok(path) => {
+                                let prior = self.vm.targets[0].replace(self.vm.pipes.len());
+                                self.vm.pipes.try_push(KChunks::new_in(&self.live))?;
+                                self.vm.frames.try_push(Frame::RedirectWrite { path, prior, written: 0 })?;
+                            }
+                            Err(code) => {
+                                self.redirect_error(operand, code)?;
+                                continue;
+                            }
+                        }
+                    }
+                    self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
+                }
+                Frame::RedirectWrite { path, prior, mut written } => {
+                    let sink = self.vm.pipes.len() - 1;
+                    while (written as u64) < self.vm.pipes[sink].len() {
+                        if !self.tick() {
+                            self.vm.frames.try_push(Frame::RedirectWrite { path, prior, written })?;
+                            return Ok(Some(Step::OutOfFuel));
+                        }
+                        self.charge_work(1 + (path.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
+                        let block = self.vm.pipes[sink].chunks().nth(written / KChunks::CHUNK).unwrap();
+                        let start = written % KChunks::CHUNK;
+                        let chunk = &block[start..(start + BYTE_CHUNK).min(block.len())];
+                        if let Err(code) = io::write_local(self, &path, chunk, false) {
+                            self.redirect_error(&path, code)?;
+                            break;
+                        }
+                        written += chunk.len();
+                    }
+                    self.vm.targets[0] = prior;
+                    self.vm.pipes.pop();
                 }
                 Frame::PrepStdin(mut ps) => {
                     let ex = self.expander(program);
@@ -907,6 +958,13 @@ impl Fiber {
     ) -> Result<(), Fail> {
         let ast = &program.ast;
         let redirs = &ast.redirs[Self::command_redirs(ast, cmd).range()];
+        if let [Redir { fd: None | Some(1), fd_var: None, op: RedirOp::Out, target: RedirTarget::Word(word) }] = redirs {
+            if matches!(ast.commands[cmd.0 as usize], Command::Simple(_)) {
+                let word = io::RedirectWord::new(ast.words[word.0 as usize].parts, &self.live);
+                let word = KBox::try_new_in(word, &self.live).map_err(|(_, e)| e)?;
+                return Ok(self.vm.frames.try_push(Frame::RedirectOpen { cmd, in_cond, word })?);
+            }
+        }
         // Find the last fd-0 heredoc or herestring redirection on this command.
         let mut last_stdin_redir: Option<(WordId, bool, bool)> = None;
         for r in redirs {
@@ -950,6 +1008,20 @@ impl Fiber {
         } else {
             self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
         }
+        Ok(())
+    }
+
+    fn redirect_error(&mut self, operand: &[u8], code: Code) -> Result<(), Fail> {
+        let message: &[u8] = match code {
+            Code::IsDirectory => b": Is a directory\n",
+            Code::NotDirectory => b": Not a directory\n",
+            Code::NotFound => b": No such file or directory\n",
+            _ => b": cannot write file\n",
+        };
+        for bytes in [b"bash: ".as_slice(), operand, message] {
+            self.write_out(Chan::Stderr, bytes)?;
+        }
+        self.last_exit = 1;
         Ok(())
     }
 

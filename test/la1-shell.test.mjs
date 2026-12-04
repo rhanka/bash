@@ -429,3 +429,30 @@ test("cat charges repeated file reads for the resolved path length", async () =>
   assert.ok(stdout.length > 0 && stdout.length < file.length);
   assert.equal(stdout, file.slice(0, stdout.length));
 });
+
+test("local scratch redirection matches the scratch and empty-file oracles", async () => {
+  for (const name of ["scratch", "empty-redirect"]) {
+    const { cwd, files, steps } = oracle("cases", name, "case");
+    const expected = oracle("snapshots", name, "snap");
+    const bash = new Bash({ cwd, files });
+    await bash.fs.mkdir("/scratch");
+    for (const [i, { script }] of steps.entries()) {
+      const { stdout, stderr, exitCode } = expected.steps[i];
+      await expectExec(bash, script, [stdout, stderr, exitCode]);
+    }
+    for (const [path, entry] of Object.entries(expected.fs)) {
+      assert.equal((await bash.fs.stat(path)).mode, entry.mode);
+      assert.deepEqual(await bash.fs.readFileBuffer(path), Uint8Array.from(Buffer.from(entry.content.base64, "base64")));
+    }
+  }
+});
+
+test("local redirection resumes under one-unit fuel and scopes the sink to one stage", async () => {
+  const content = "a".repeat(32_768);
+  const probe = oneUnitFuel({ files: { "/input": content } });
+  await expectExec(probe.bash, "cat absent /input > /note | cat; printf after", [
+    "after", "cat: absent: No such file or directory\n", 0,
+  ]);
+  assert.equal(await probe.bash.fs.readFile("/note"), content);
+  assert.ok(probe.yields > 16, "reading and flushing the file both spend fuel");
+});
