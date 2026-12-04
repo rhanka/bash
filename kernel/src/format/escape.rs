@@ -335,6 +335,34 @@ pub(crate) fn resume_format_escapes(
     Ok(Some(out))
 }
 
+// At most four consecutive hex escapes are needed for one recovered scalar.
+fn b_hex_scalar(s: &[u8]) -> Option<(char, usize)> {
+    let mut bytes = [0; 4];
+    let mut ends = [0; 4];
+    let mut count = 0;
+    let mut offset = 0;
+    for slot in 0..4 {
+        let Some(rest) = s[offset..].strip_prefix(b"\\x") else { break };
+        let Some(first) = rest.first().and_then(|&c| hex_digit(c)) else { break };
+        let (byte, digits) = match rest.get(1).and_then(|&c| hex_digit(c)) {
+            Some(second) => ((first << 4) | second, 2),
+            None => (first, 1),
+        };
+        bytes[slot] = byte as u8;
+        offset += 2 + digits;
+        ends[slot] = offset;
+        count += 1;
+        if slot == 0 && byte < 0x80 {
+            break;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let (cp, len) = next_utf8_recovery(&bytes[..count]);
+    Some((char::from_u32(cp).unwrap_or('\u{FFFD}'), ends[len - 1]))
+}
+
 pub fn process_b_escapes(
     raw: &[u8],
     max_bytes: usize,
@@ -347,7 +375,6 @@ pub fn process_b_escapes(
     let input = decode_utf8_recovery(raw, b)?;
     let s = input.as_slice();
     let mut out = KVec::with_capacity_in(s.len(), b)?;
-    let mut hex_run = KVec::new_in(b);
     let mut i = 0usize;
     let mut steps = 0usize;
 
@@ -438,36 +465,12 @@ pub fn process_b_escapes(
                 i += 1 + digits;
             }
             b'x' => {
-                // Collect consecutive `\xH` or `\xHH` escapes and decode with UTF-8 recovery.
-                hex_run.clear();
-                let mut j = i;
-                while j + 2 < s.len() && s[j] == b'\\' && s[j + 1] == b'x' {
-                    let Some(h0) = hex_digit(s[j + 2]) else {
-                        break;
-                    };
-                    if j + 3 < s.len() {
-                        if let Some(h1) = hex_digit(s[j + 3]) {
-                            hex_run.try_push(((h0 << 4) | h1) as u8)?;
-                            j += 4;
-                            continue;
-                        }
-                    }
-                    hex_run.try_push(h0 as u8)?;
-                    j += 3;
-                }
-                if hex_run.is_empty() {
+                if let Some((ch, consumed)) = b_hex_scalar(&s[i..]) {
+                    push_char_checked(&mut out, ch, max_bytes, out_limit)?;
+                    i += consumed;
+                } else {
                     push_slice_checked(&mut out, b"\\x", max_bytes, out_limit)?;
                     i += 2;
-                } else {
-                    let mut k = 0usize;
-                    let run = hex_run.as_slice();
-                    while k < run.len() {
-                        let (cp, len) = next_utf8_recovery(&run[k..]);
-                        let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
-                        push_char_checked(&mut out, ch, max_bytes, out_limit)?;
-                        k += len;
-                    }
-                    i = j;
                 }
             }
             b'u' => {
