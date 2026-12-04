@@ -518,11 +518,6 @@ pub(super) fn resume_b_escapes(
 }
 
 #[inline]
-fn is_safe_q_ascii(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-')
-}
-
-#[inline]
 fn needs_backslash_q(cp: u32) -> bool {
     matches!(
         cp,
@@ -567,72 +562,73 @@ pub fn shell_quote_printf(
     b: &Budget,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<KVec<u8>, FormatLimitKind> {
+    let mut state = QuoteState::new(b);
+    Ok(resume_quote(raw, max_bytes, b, work, &mut state, || true)?.unwrap())
+}
+
+pub(super) struct QuoteState {
+    offset: usize,
+    dollar: Option<bool>,
+    out: KVec<u8>,
+}
+
+impl QuoteState {
+    pub(super) fn new(b: &Budget) -> Self {
+        Self { offset: 0, dollar: None, out: KVec::new_in(b) }
+    }
+}
+
+pub(super) fn resume_quote(
+    raw: &[u8],
+    max_bytes: usize,
+    b: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    state: &mut QuoteState,
+    ready: impl Fn() -> bool,
+) -> Result<Option<KVec<u8>>, FormatLimitKind> {
+    if raw.len() > max_bytes {
+        return Err(out_limit(max_bytes));
+    }
+    let QuoteState { offset, dollar, out } = state;
     if raw.is_empty() {
-        if max_bytes < 2 {
-            return Err(FormatLimitKind::OutputSize { limit_bytes: max_bytes });
-        }
-        let mut out = KVec::with_capacity_in(2, b)?;
-        out.try_extend_from_slice(b"''")?;
-        return Ok(out);
+        push_slice_checked(out, b"''", max_bytes, out_limit)?;
+        return Ok(Some(core::mem::replace(out, KVec::new_in(b))));
     }
-
-    if raw.iter().all(|&c| is_safe_q_ascii(c)) {
-        if raw.len() > max_bytes {
-            return Err(FormatLimitKind::OutputSize { limit_bytes: max_bytes });
+    let mut steps = 0;
+    while *offset < raw.len() || dollar.is_none() {
+        if steps % 64 == 0 {
+            if !ready() {
+                return Ok(None);
+            }
+            work(1).map_err(|_| out_limit(max_bytes))?;
         }
-        let mut out = KVec::with_capacity_in(raw.len(), b)?;
-        out.try_extend_from_slice(raw)?;
-        return Ok(out);
-    }
-
-    let mut needs_dollar = false;
-    let mut i = 0usize;
-    let mut steps = 0usize;
-    while i < raw.len() {
         steps += 1;
-        if steps % 64 == 0 && work(1).is_err() {
-            return Err(FormatLimitKind::OutputSize { limit_bytes: max_bytes });
+        if *offset == raw.len() {
+            *dollar = Some(false);
+            *offset = 0;
+            continue;
         }
-        let (cp, len) = next_utf8_recovery(&raw[i..]);
-        if cp <= 0x1f || (0x7f..=0xff).contains(&cp) {
-            needs_dollar = true;
-            break;
-        }
-        i += len;
-    }
-
-    let mut out = KVec::new_in(b);
-    if needs_dollar {
-        push_slice_checked(&mut out, b"$'", max_bytes, out_limit)?;
-        let mut pos = 0usize;
-        let mut nsteps = 0usize;
-        while pos < raw.len() {
-            nsteps += 1;
-            if nsteps % 64 == 0 && work(1).is_err() {
-                return Err(FormatLimitKind::OutputSize { limit_bytes: max_bytes });
+        let (cp, len) = next_utf8_recovery(&raw[*offset..]);
+        *offset += len;
+        match *dollar {
+            None if cp <= 0x1f || (0x7f..=0xff).contains(&cp) => {
+                push_slice_checked(out, b"$'", max_bytes, out_limit)?;
+                *dollar = Some(true);
+                *offset = 0;
             }
-            let (cp, len) = next_utf8_recovery(&raw[pos..]);
-            pos += len;
-            push_dollar_quote_scalar(&mut out, cp, max_bytes)?;
-        }
-        push_char_checked(&mut out, '\'', max_bytes, out_limit)?;
-    } else {
-        let mut pos = 0usize;
-        let mut nsteps = 0usize;
-        while pos < raw.len() {
-            nsteps += 1;
-            if nsteps % 64 == 0 && work(1).is_err() {
-                return Err(FormatLimitKind::OutputSize { limit_bytes: max_bytes });
+            None => {}
+            Some(false) => {
+                if needs_backslash_q(cp) {
+                    push_char_checked(out, '\\', max_bytes, out_limit)?;
+                }
+                let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+                push_char_checked(out, ch, max_bytes, out_limit)?;
             }
-            let (cp, len) = next_utf8_recovery(&raw[pos..]);
-            pos += len;
-            if needs_backslash_q(cp) {
-                push_char_checked(&mut out, '\\', max_bytes, out_limit)?;
-            }
-            let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
-            push_char_checked(&mut out, ch, max_bytes, out_limit)?;
+            Some(true) => push_dollar_quote_scalar(out, cp, max_bytes)?,
         }
     }
-
-    Ok(out)
+    if *dollar == Some(true) {
+        push_char_checked(out, '\'', max_bytes, out_limit)?;
+    }
+    Ok(Some(core::mem::replace(out, KVec::new_in(b))))
 }
