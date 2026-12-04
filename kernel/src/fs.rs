@@ -480,6 +480,31 @@ impl Vfs {
         Err(Code::Unsupported)
     }
 
+    /// Descendants of a directory in key order, at most `max_depth` levels below it; more than
+    /// `max_entries` gives `TooLarge`. Lazy files materialize so sizes are exact.
+    fn walk(&self, root: &[u8], max_depth: u32, max_entries: u32) -> Result<Ok_, Code> {
+        let p = self.local_path(root)?;
+        let inner = self.inner.borrow();
+        let key = self.dir_key(&inner, &p)?;
+        if inner.map.get(key.as_slice()).ok_or(Code::NotFound)?.kind() != Kind::Dir {
+            return Err(Code::NotDirectory);
+        }
+        let prefix = Self::prefix_of(&key, &self.scratch)?;
+        let mut out = KVec::new_in(&self.scratch);
+        for (k, n) in inner.map.iter_from(Some(prefix.as_slice())) {
+            let Some(rest) = k.strip_prefix(prefix.as_slice()) else { break };
+            if rest.is_empty() || rest.iter().filter(|&&c| c == b'/').count() as u64 >= u64::from(max_depth) {
+                continue;
+            }
+            if out.len() >= max_entries as usize {
+                return Err(Code::TooLarge);
+            }
+            self.materialized(n, k)?;
+            out.try_push((bytes_in(k, &self.scratch).map_err(map_mem)?, stat_of(n, self.dev))).map_err(map_mem)?;
+        }
+        Ok(Ok_::EntriesPlus(out))
+    }
+
     /// Like `op`; a lazy hit carries its token, any other error an empty path.
     pub fn op_detailed(&self, op: Op<'_>) -> Result<Ok_, (Code, KBytes)> {
         self.lazy_hit.borrow_mut().take();
@@ -613,6 +638,22 @@ impl Vfs {
             Op::Symlink { source, target } => self.symlink(source, target),
             Op::HardLink { source, target } => self.hard_link(source, target),
             Op::WriteLazy { path, mode, mtime_ms } => self.write_lazy(path, mode, mtime_ms),
+            Op::ReadDirPlus(p) => {
+                let p = self.local_path(p)?;
+                let mut out = KVec::new_in(&self.scratch);
+                self.scan_dir(&p, None, |key, entry| {
+                    if let Some((name, _)) = entry {
+                        let inner = self.inner.borrow();
+                        let n = inner.map.get(key).ok_or(Code::Io)?;
+                        self.materialized(n, key)?;
+                        let name = bytes_in(name, &self.scratch).map_err(map_mem)?;
+                        out.try_push((name, stat_of(n, self.dev))).map_err(map_mem)?;
+                    }
+                    Ok::<_, Code>(ControlFlow::Continue(()))
+                })?;
+                Ok(Ok_::EntriesPlus(out))
+            }
+            Op::Walk { root, max_depth, max_entries } => self.walk(root, max_depth, max_entries),
             Op::Copy { source, target, recursive } => self.transfer(source, target, recursive, false),
             Op::Rename { source, target } => self.transfer(source, target, true, true),
             Op::CreateExclusive { path, mode, directory } => self.create_exclusive(path, mode, directory),
@@ -1169,6 +1210,38 @@ mod tests {
         v.op(Op::Copy { source: b"/dst", target: b"/l", recursive: true }).unwrap();
         assert_eq!(path_of(&v, Op::ReadLink(b"/l")).unwrap(), b"/target");
         assert!(matches!(v.op(Op::Lstat(b"/l/moved")), Err(Code::NotFound)));
+    }
+
+    #[test]
+    fn lazy_stubs_report_tokens_and_materialize() {
+        let v = vol(1 << 20);
+        let Ok(Ok_::Path(token)) = v.op(Op::WriteLazy { path: b"/dir/lazy", mode: 0o640, mtime_ms: Some(5) }) else { panic!() };
+        let token = token.as_slice().to_vec();
+        assert_eq!(token.split(|&c| c == 0).nth(4), Some(&b"/dir/lazy"[..]));
+        assert!(matches!(v.op(Op::Exists(b"/dir/lazy")), Ok(Ok_::Flag(true))));
+        assert!(matches!(v.op(Op::ReadDir(b"/dir")), Ok(Ok_::Entries(_))));
+        match v.op_detailed(Op::Stat(b"/dir/lazy")) {
+            Err((Code::Unsupported, t)) => assert_eq!(t.as_slice(), token.as_slice()),
+            _ => panic!(),
+        }
+        assert!(matches!(v.op_detailed(Op::ReadDirPlus(b"/dir")), Err((Code::Unsupported, _))));
+        v.op(Op::Copy { source: b"/dir/lazy", target: b"/copy", recursive: false }).unwrap();
+        let mut body = KChunks::new_in(&v.scratch);
+        body.try_append(b"computed").unwrap();
+        v.materialize_lazy(&token, &mut body).unwrap();
+        assert_eq!(read(&v, b"/dir/lazy").unwrap(), b"computed");
+        assert!(matches!(info(&v, Op::Stat(b"/dir/lazy")), Ok(Stat { mode: 0o640, mtime_ms: 5, size: 8, .. })));
+        assert!(matches!(v.op(Op::ReadFile { path: b"/copy", offset: 0, len: 9 }), Err(Code::Unsupported)));
+        match v.op(Op::Walk { root: b"/", max_depth: 2, max_entries: 9 }) {
+            Err(Code::Unsupported) => {}
+            _ => panic!("the copied stub is still lazy"),
+        }
+        write(&v, b"/copy", b"x").unwrap();
+        match v.op(Op::Walk { root: b"/", max_depth: 1, max_entries: 9 }).unwrap() {
+            Ok_::EntriesPlus(e) => assert_eq!(e.iter().map(|(p, _)| p.as_slice().to_vec()).collect::<std::vec::Vec<_>>(), [b"/copy".to_vec(), b"/dir".to_vec()]),
+            _ => panic!(),
+        }
+        assert!(matches!(v.op(Op::Walk { root: b"/", max_depth: 2, max_entries: 2 }), Err(Code::TooLarge)));
     }
 
     #[test]
