@@ -1,5 +1,7 @@
 use super::{CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
-use crate::format::{process_format_escapes, resume_printf, FormatLimitKind, PrintfOpts, PrintfState};
+use crate::format::{
+    resume_format_escapes, resume_printf, FormatEscapeState, FormatLimitKind, PrintfOpts, PrintfState,
+};
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -17,7 +19,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     for value in values {
         ctx.charge_work((value.len() as u64).div_ceil(64).max(1))?;
     }
-    let mut frame = Printf { args, state: None };
+    let mut frame = Printf { args, escape_state: None, state: None };
     let poll = frame.resume(ctx, None)?;
     if matches!(poll, CmdPoll::Yield) {
         let frame = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -28,6 +30,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 
 struct Printf {
     args: KVec<KBytes>,
+    escape_state: Option<FormatEscapeState>,
     state: Option<PrintfState>,
 }
 
@@ -52,12 +55,16 @@ fn resume(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
     let mut work = |units| fiber.charge_work(units).map_err(|_| work_exceeded = true);
     let result = (|| {
         let (format, values) = frame.args.split_first_mut().expect("printf has a format");
+        let ready = || !ctx.should_yield();
         if frame.state.is_none() {
-            *format = process_format_escapes(format, string_cap as usize, budget, &mut work)?;
+            let Some(decoded) = resume_format_escapes(
+                format, string_cap as usize, budget, &mut work, &mut frame.escape_state, ready,
+            )? else {
+                return Ok(None);
+            };
+            *format = decoded;
         }
-        resume_printf(format, values, &opts, budget, &mut work, &mut frame.state, || {
-            !ctx.should_yield()
-        })
+        resume_printf(format, values, &opts, budget, &mut work, &mut frame.state, ready)
     })();
     let Some(result) = result.map_err(|err| match err {
         _ if work_exceeded => Fail::Work,

@@ -133,17 +133,56 @@ pub fn process_format_escapes(
     b: &Budget,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<KVec<u8>, FormatLimitKind> {
-    if decoded_utf8_len(raw) > max_bytes {
-        return Err(FormatLimitKind::EscapedStringSize { limit_bytes: max_bytes });
-    }
-    let input = decode_utf8_recovery(raw, b)?;
-    let s = input.as_slice();
-    let mut out = KVec::with_capacity_in(s.len(), b)?;
-    let mut hex_run = KVec::new_in(b);
-    let mut i = 0usize;
-    let mut steps = 0usize;
+    Ok(resume_format_escapes(raw, max_bytes, b, work, &mut None, || true)?.unwrap())
+}
 
-    while i < s.len() {
+pub(crate) struct FormatEscapeState {
+    checked: usize,
+    decoded_len: usize,
+    i: usize,
+    steps: usize,
+    out: KVec<u8>,
+}
+
+pub(crate) fn resume_format_escapes(
+    s: &[u8],
+    max_bytes: usize,
+    b: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    state: &mut Option<FormatEscapeState>,
+    ready: impl Fn() -> bool,
+) -> Result<Option<KVec<u8>>, FormatLimitKind> {
+    if s.len() > max_bytes {
+        return Err(esc_limit(max_bytes));
+    }
+    let FormatEscapeState { mut checked, mut decoded_len, mut i, mut steps, mut out } =
+        state.take().unwrap_or_else(|| FormatEscapeState {
+            checked: 0, decoded_len: 0, i: 0, steps: 0, out: KVec::new_in(b),
+        });
+    let mut hex_run = KVec::new_in(b);
+    let mut fuel_steps = 0usize;
+    while checked < s.len() || i < s.len() {
+        if fuel_steps % 64 == 0 && !ready() {
+            *state = Some(FormatEscapeState { checked, decoded_len, i, steps, out });
+            return Ok(None);
+        }
+        fuel_steps += 1;
+
+        // Check the recovered input length before applying escapes. Escape syntax
+        // is ASCII, so the second pass can recover scalars directly from the raw input.
+        if checked < s.len() {
+            let (cp, len) = next_utf8_recovery(&s[checked..]);
+            decoded_len += char::from_u32(cp).map_or(3, char::len_utf8);
+            if decoded_len > max_bytes {
+                return Err(esc_limit(max_bytes));
+            }
+            checked += len;
+            if checked == s.len() {
+                out.try_reserve_exact(decoded_len)?;
+            }
+            continue;
+        }
+
         steps += 1;
         if steps % 64 == 0 && work(1).is_err() {
             return Err(FormatLimitKind::EscapedStringSize { limit_bytes: max_bytes });
@@ -265,7 +304,7 @@ pub fn process_format_escapes(
         }
     }
 
-    Ok(out)
+    Ok(Some(out))
 }
 
 pub fn process_b_escapes(

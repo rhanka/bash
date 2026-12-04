@@ -43,6 +43,18 @@ test("printf yields during format reuse under one-unit fuel", async () => {
   assert.ok(reuse.yields > control.yields, "format reuse adds fuel yields for the same script and arguments");
 });
 
+test("printf yields while decoding the format under one-unit fuel", async () => {
+  const script = 'printf "$FMT" "$VALUE"';
+  const prefix = "café".repeat(512);
+  const escaped = prefix + "\\n".repeat(4096);
+  const literal = prefix + "\n".repeat(4096);
+  const control = oneUnitFuel();
+  await expectExec(control.bash, script, [literal, "", 0], { env: { FMT: literal, VALUE: escaped } });
+  const decode = oneUnitFuel();
+  await expectExec(decode.bash, script, [literal, "", 0], { env: { FMT: escaped, VALUE: literal } });
+  assert.ok(decode.yields > control.yields, "the same decoded format takes extra fuel to scan more escape bytes");
+});
+
 const cat = oracle("cases", "cat", "case");
 const catResults = oracle("snapshots", "cat", "snap").steps;
 for (const [i, { script }] of cat.steps.entries()) {
