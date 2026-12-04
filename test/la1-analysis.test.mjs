@@ -152,3 +152,15 @@ test("one unit of work cannot lower a long analysis script", async () => {
   assert.deepEqual(await bash.analyze("#" + "x".repeat(2048)), refusal("limit"));
   assert.equal(seen.calls.length, before);
 });
+
+test("arithmetic array keys with substitutions are opaque", async () => {
+  const bash = new Bash();
+  for (const source of ['(( a["$($C)"] ))', '(( a["$($C)"]=1 ))']) {
+    assert.deepEqual(await bash.analyze(source), {
+      ...refusal("opaque"), sites: [site(0, source.length, null, [], true, true)],
+    }, source);
+  }
+  assert.deepEqual(await bash.analyze('(( a["key"] ))'), {
+    complete: true, reason: null, pilotSyntax: false, sites: [],
+  });
+});

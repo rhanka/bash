@@ -357,10 +357,7 @@ impl Walker<'_, '_> {
                     }
                 }
                 WordPart::Glob { pattern } => {
-                    self.charge((pattern.len() as u64).div_ceil(32))?;
-                    if self.ast.bytes(pattern).iter().any(|b| matches!(b, b'$' | 0x60 | b'<' | b'>')) {
-                        self.opaque_site(source)?;
-                    }
+                    self.raw_operand(pattern, source)?;
                 }
                 WordPart::ArithExpand(id) => self.push(Edge::Arith(id, source))?,
                 WordPart::ParamExpand(index) => self.push(Edge::Param(index, source))?,
@@ -438,14 +435,18 @@ impl Walker<'_, '_> {
                 }
             }
             ArithExpr::Unary { operand, .. } | ArithExpr::Group(operand)
-            | ArithExpr::Nested(operand) | ArithExpr::DoubleSubscript { index: operand, .. }
-            | ArithExpr::ArrayElement { index: Some(operand), .. } => {
+            | ArithExpr::Nested(operand) => {
                 self.push(Edge::Arith(operand, source))?;
             }
-            ArithExpr::Assign { subscript, value, .. } => {
-                if let Some(id) = subscript {
-                    self.push(Edge::Arith(id, source))?;
-                }
+            ArithExpr::DoubleSubscript { index, .. } => {
+                self.opaque_site(source)?;
+                self.push(Edge::Arith(index, source))?;
+            }
+            ArithExpr::ArrayElement { index, string_key, .. } => {
+                self.arith_subscript(index, string_key, source)?;
+            }
+            ArithExpr::Assign { subscript, string_key, value, .. } => {
+                self.arith_subscript(subscript, string_key, source)?;
                 self.push(Edge::Arith(value, source))?;
             }
             ArithExpr::Concat(items) => {
@@ -455,8 +456,27 @@ impl Walker<'_, '_> {
             }
             ArithExpr::CommandSubst { body, .. } => self.push(Edge::List(body))?,
             ArithExpr::BracedExp(_) | ArithExpr::DynamicBase { .. }
-            | ArithExpr::DynamicNumber { .. } | ArithExpr::SyntaxError { .. } => self.opaque_site(source)?,
+            | ArithExpr::DynamicNumber { .. } | ArithExpr::NumberSubscript { .. }
+            | ArithExpr::SyntaxError { .. } => self.opaque_site(source)?,
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn arith_subscript(&mut self, index: Option<ArithId>, key: Option<Span>, source: Span) -> Result<(), Error> {
+        if let Some(index) = index {
+            self.push(Edge::Arith(index, source))?;
+        }
+        if let Some(key) = key {
+            self.raw_operand(key, source)?;
+        }
+        Ok(())
+    }
+
+    fn raw_operand(&mut self, operand: Span, source: Span) -> Result<(), Error> {
+        self.charge((operand.len() as u64).div_ceil(32))?;
+        if self.ast.bytes(operand).iter().any(|b| matches!(b, b'$' | b'`' | b'<' | b'>')) {
+            self.opaque_site(source)?;
         }
         Ok(())
     }
