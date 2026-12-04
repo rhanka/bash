@@ -65,5 +65,5 @@ the WIT adapter alignment, the resumable `VfsAccess` helper, the `__vfs` test co
 - [x] **Lot 2 — Adapter alignment (spec §4.2)**
 - [x] **Lot 3 — `VfsAccess` helper and `__vfs` (spec §4.3, §6.1)**
 - [x] **Lot 4 — Parity adapter and oracle cases (spec §6.2, §7)**: 18/29 on the kernel target; 11 pending part 2.
-- [ ] **Lot N — Final validation**
-  - [ ] `make check`
+- [x] **Lot N — Final validation**
+  - [x] `make check` (727 tests, 0 fail, 20 todo)
