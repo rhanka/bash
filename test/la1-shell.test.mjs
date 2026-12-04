@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { Bash } from "../host/index.js";
+import { Bash, InMemoryFs } from "../host/index.js";
 
 async function expectExec(bash, script, expected, options) {
   const { stdout, stderr, exitCode } = await bash.exec(script, { rawScript: true, ...options });
@@ -138,4 +138,29 @@ test("cat resumes a partial VFS read across one-unit fuel slices", async () => {
   const probe = oneUnitFuel({ files: { "/input/large": content } });
   await expectExec(probe.bash, "cat /input/large", [content, "", 0]);
   assert.ok(probe.yields > 1, "the production kernel yielded repeatedly");
+});
+
+function mountedRam(files, delay = async () => {}) {
+  const ram = new InMemoryFs(files);
+  return {
+    async readFileBuffer(path) {
+      await delay(path);
+      return ram.readFileBuffer(path);
+    },
+  };
+}
+
+test("cat reads delayed chunks from a RAM root supplied through fs", async () => {
+  const large = "a".repeat(255) + "é";
+  const reads = [];
+  const fs = mountedRam({ ...cat.files, "/input/empty": "", "/input/large": large }, async (path) => {
+    await new Promise((resolve) => setImmediate(resolve));
+    reads.push(path);
+  });
+  const bash = new Bash({ cwd: cat.cwd, fs });
+  await expectExec(bash, "cat 'source note'", [cat.files["/input/source note"], "", 0]);
+  await expectExec(bash, "cat empty large", [large, "", 0]);
+  await expectExec(bash, "cat absent B", ["upper\n", "cat: absent: No such file or directory\n", 1]);
+  assert.deepEqual(reads, ["/input/source note", "/input/empty", "/input/large",
+    "/input/large", "/input/absent", "/input/B"]);
 });
