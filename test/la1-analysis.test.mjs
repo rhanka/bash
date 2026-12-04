@@ -353,3 +353,33 @@ test("select and coproc are opaque and retain visible body and operand sites", a
     });
   }
 });
+
+test("a coproc name precedes every compound keyword without hiding its sites", async () => {
+  const bash = new Bash();
+  const compounds = [
+    ['select x in "$(pwd)"; do pwd; done', "$(pwd)"],
+    ['for x in "$(pwd)"; do pwd; done', "$(pwd)"],
+    ["while true; do pwd; done"],
+    ["until false; do pwd; done"],
+    ["if true; then pwd; fi"],
+    ["case x in x) pwd;; esac"],
+    ["{ pwd; }"],
+    ["(pwd)"],
+    ['[[ -n "$(pwd)" ]]', "$(pwd)"],
+    ["(( 1 + $(pwd) ))", "$(pwd)"],
+  ];
+  for (const [body, operand] of compounds) {
+    for (const script of [`coproc JOB ${body}`, `coproc JOB ${body} > out`]) {
+      const sites = [site(0, script.length, null, [], true, true), site(script.indexOf("pwd"), 0, "pwd")];
+      if (operand) {
+        sites.push(site(script.indexOf(operand), 0, "pwd"));
+      }
+      sites.sort((left, right) => left.startByte - right.startByte);
+      for (const entry of sites.slice(1)) {
+        entry.endByte = entry.startByte + 3;
+      }
+      assert.deepEqual(await bash.analyze(script), { ...refusal("opaque"), sites }, script);
+    }
+  }
+});
+

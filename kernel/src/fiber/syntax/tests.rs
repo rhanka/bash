@@ -1499,3 +1499,32 @@ fn analysis_caps_lexical_nesting_inside_glob_patterns() {
         }
     }
 }
+
+#[test]
+fn analysis_coproc_name_precedes_each_compound_keyword() {
+    use crate::fiber::sites::Report;
+    for (body, sites) in [
+        (r#"select x in "$(pwd)"; do pwd; done"#, 3),
+        (r#"for x in "$(pwd)"; do pwd; done"#, 3),
+        ("while true; do pwd; done", 3),
+        ("until false; do pwd; done", 3),
+        ("if true; then pwd; fi", 3),
+        ("case x in x) pwd;; esac", 2),
+        ("{ pwd; }", 2),
+        ("(pwd)", 2),
+        (r#"[[ -n "$(pwd)" ]]"#, 2),
+        ("(( 1 + $(pwd) ))", 2),
+    ] {
+        let source = std::format!("coproc JOB {body}");
+        let ast = parse_analysis_ok(&source);
+        let report = Report::walk(&ast, &mut |_| Ok(())).unwrap();
+        assert!(report.opaque, "{source}");
+        assert_eq!(report.sites.len(), sites, "{source}");
+        let head = &report.sites[0];
+        assert_eq!(head.span, Span::new(0, source.len()), "{source}");
+        assert!(head.dynamic && head.indeterminate && head.name.is_none(), "{source}");
+        let names: std::vec::Vec<_> = report.sites[1..].iter().map(|site| site.name.as_deref()).collect();
+        assert!(!names.contains(&Some(b"JOB".as_slice())), "{source}");
+        assert!(names.contains(&Some(b"pwd".as_slice())), "{source}");
+    }
+}
