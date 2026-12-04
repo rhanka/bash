@@ -51,15 +51,15 @@ the WIT adapter alignment, the resumable `VfsAccess` helper, the `__vfs` test co
   (130,000 -> 150,000 B; the assertion that the 32 KiB tail cannot grow is unchanged). Rollback: revert the hunk.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
+- [x] **Lot 0 — Baseline & constraints**
   - [x] Worktree `tmp/l7a` on `feat/l7a-vfs` from `main` `fb4535f`; baseline `make build` green.
-- [ ] **Lot 1 — Kernel `Vfs` (spec §4.1, §5.1, §5.2)**
-  - [ ] Symlink kind, `dev`, full `Op`/`Ok_` set, lexical and symlink resolution.
-  - [ ] Symlink, read-link, real-path, hard links with shared bodies and copy-on-write.
-  - [ ] Create-exclusive, chmod, utimes, copy, rename, read-dir-plus, walk, lazy stubs.
-  - [ ] `mount_vfs`, dirty tracking.
-- [ ] **Lot 2 — Adapter alignment (spec §4.2)**
-- [ ] **Lot 3 — `VfsAccess` helper and `__vfs` (spec §4.3, §6.1)**
-- [ ] **Lot 4 — Parity adapter and oracle cases (spec §6.2, §7)**
+- [x] **Lot 1 — Kernel `Vfs` (spec §4.1, §5.1, §5.2)**
+  - [x] Symlink kind, `dev`, full `Op`/`Ok_` set, lexical and symlink resolution.
+  - [x] Symlink, read-link, real-path, hard links with shared bodies and copy-on-write.
+  - [x] Create-exclusive, chmod, utimes, copy, rename, read-dir-plus, walk, lazy stubs.
+  - [x] `mount_vfs`, dirty tracking.
+- [x] **Lot 2 — Adapter alignment (spec §4.2)**
+- [x] **Lot 3 — `VfsAccess` helper and `__vfs` (spec §4.3, §6.1)**
+- [x] **Lot 4 — Parity adapter and oracle cases (spec §6.2, §7)**: 18/29 on the kernel target; 11 pending part 2.
 - [ ] **Lot N — Final validation**
   - [ ] `make check`
