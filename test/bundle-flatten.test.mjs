@@ -206,3 +206,41 @@ test("bundlePackage recurses into lazy chunks and rewrites adapters and nested l
   assert.equal(await browserMod.run(), "a+b");
   assert.equal(await indexMod.useNodeLazy(), "node-lazy");
 });
+
+test("bundlePackage ships an extra entry's private chunk outside the shared chunk", async (t) => {
+  if (!existsSync(join(toolsDir(), "npm", "node_modules", "oxc-minify", "index.js"))) {
+    t.skip("oxc-minify not staged");
+    return;
+  }
+  const root = scratch("bundle-extra-entry");
+  for (const dir of ["host/core", "host/node", "dist/js"]) mkdirSync(join(root, dir), { recursive: true });
+  writeFileSync(join(root, "host/core/main.js"), `export const base = () => "base";\n`);
+  writeFileSync(join(root, "host/browser.js"), `import { base } from "./core/main.js";\nexport { base };\n`);
+  writeFileSync(join(root, "host/node/load.js"), `export const load = () => 1;\n`);
+  writeFileSync(join(root, "host/index.js"), `import { base } from "./core/main.js";\nexport { base };\n`);
+  writeFileSync(join(root, "host/core/extra.js"), [
+    `import { base } from "./main.js";`,
+    `export const extra = (f) => f() + "+" + base() + "+extra-only";`,
+    `export const unused = 1;`,
+  ].join("\n"));
+  writeFileSync(join(root, "host/extra.js"),
+    `import { base } from "./index.js";\nimport { extra } from "./core/extra.js";\nexport const run = () => extra(base);\n`);
+  const outJs = join(root, "dist", "js");
+  await bundlePackage({
+    root,
+    indexEntry: join(root, "host/index.js"),
+    browserEntry: join(root, "host/browser.js"),
+    loadEntry: join(root, "host/node/load.js"),
+    outShared: join(outJs, "shared.js"),
+    outIndex: join(outJs, "index.js"),
+    outBrowser: join(outJs, "browser.js"),
+    outLoad: join(outJs, "node/load.js"),
+    extraEntries: [[join(root, "host/extra.js"), join(outJs, "extra.js")]],
+  });
+  assert.doesNotMatch(readFileSync(join(outJs, "shared.js"), "utf8"), /extra-only/);
+  const chunk = readFileSync(join(outJs, "core/extra.js"), "utf8");
+  assert.match(chunk, /extra-only/);
+  assert.doesNotMatch(chunk, /unused/);
+  const mod = await import(pathToFileURL(join(outJs, "extra.js")).href);
+  assert.equal(mod.run(), "base+base+extra-only");
+});
