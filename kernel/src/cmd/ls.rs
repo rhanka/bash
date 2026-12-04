@@ -2,7 +2,9 @@ use super::{CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBy
 use crate::fiber::{io, BYTE_CHUNK};
 use crate::fs::{BatchOk, BatchOp, Code, HostKind, Kind, Ok_, Op};
 use crate::limits;
-use crate::mem::MemError;
+use crate::mem::{KMap, MemError};
+use crate::util::bytes_in;
+use core::{cmp::Ordering, ops::ControlFlow};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "ls", kind: CommandKind::Standard, flags: &[], start }];
 
@@ -13,7 +15,7 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
         Ok(path) => path,
         Err(code) => return missing(ctx, spelling, code),
     };
-    let mut ls = Ls { operand, path, listing: false };
+    let mut ls = Ls { operand, path, listing: false, local: None };
     let poll = ls.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let frame = KBox::try_new_in(ls, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -26,6 +28,7 @@ struct Ls {
     operand: Option<KBytes>,
     path: KBytes,
     listing: bool,
+    local: Option<LocalListing>,
 }
 
 fn missing(ctx: &mut CmdCtx<'_>, operand: &[u8], code: Code) -> Result<CmdPoll, Fail> {
@@ -41,6 +44,9 @@ fn missing(ctx: &mut CmdCtx<'_>, operand: &[u8], code: Code) -> Result<CmdPoll, 
 impl CmdFrame for Ls {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         let operand = self.operand.as_deref().unwrap_or(b".");
+        if let Some(local) = &mut self.local {
+            return local.resume(ctx, &self.path, operand);
+        }
         loop {
             if outcome.is_none() {
                 if ctx.should_yield() {
@@ -55,7 +61,11 @@ impl CmdFrame for Ls {
                 }
             }
             if self.listing {
-                return list(ctx, &self.path, operand, outcome);
+                if let Some(reply) = outcome {
+                    return list_mounted(ctx, operand, reply);
+                }
+                let local = self.local.insert(LocalListing::new(ctx));
+                return local.resume(ctx, &self.path, operand);
             }
             let dir = match outcome.take() {
                 Some(reply) => io::reply(reply).and_then(|ok| match ok {
@@ -94,53 +104,93 @@ fn traversal_limit(index: usize) -> Fail {
     MemError::Limit(limits::id_of_index(index)).into()
 }
 
-fn list(ctx: &mut CmdCtx<'_>, path: &[u8], operand: &[u8], reply: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-    let entries_index = limits::index_of("maxTraversalEntries").expect("entry limit");
-    let work_index = limits::index_of("maxTraversalWork").expect("work limit");
-    let max_entries = ctx.limits().vals[entries_index];
-    let max_work = ctx.limits().vals[work_index];
-    let local;
+#[derive(Eq, PartialEq)]
+struct Name(KBytes);
+
+impl Ord for Name {
+    fn cmp(&self, other: &Self) -> Ordering {
+        utf16(&self.0).cmp(utf16(&other.0)).then_with(|| self.0.cmp(&other.0))
+    }
+}
+
+impl PartialOrd for Name {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+struct LocalListing {
+    names: KMap<Name, ()>,
+    next_key: Option<KBytes>,
+    work: u64,
+    name_work: u64,
+}
+
+impl LocalListing {
+    fn new(ctx: &CmdCtx<'_>) -> Self {
+        Self { names: KMap::new_in(ctx.live_budget()), next_key: None, work: 0, name_work: 0 }
+    }
+
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, path: &[u8], operand: &[u8]) -> Result<CmdPoll, Fail> {
+        let entries = limits::index_of("maxTraversalEntries").expect("entry limit");
+        let work = limits::index_of("maxTraversalWork").expect("work limit");
+        let start = self.next_key.take();
+        match ctx.vfs().scan_dir(path, start.as_deref(), |key, entry| {
+            if ctx.should_yield() {
+                self.next_key = Some(bytes_in(key, ctx.live_budget()).map_err(|e| ListError::Execution(e.into()))?);
+                return Ok(ControlFlow::Break(()));
+            }
+            if entry.is_some() && self.names.len() as u64 >= ctx.limits().vals[entries] {
+                return Err(ListError::Execution(traversal_limit(entries)));
+            }
+            if self.work >= ctx.limits().vals[work] {
+                return Err(ListError::Execution(traversal_limit(work)));
+            }
+            self.work += 1;
+            ctx.fiber.charge_work(1).map_err(ListError::Execution)?;
+            if let Some((name, _)) = entry {
+                self.name_work += 1 + name.len() as u64;
+                let name = bytes_in(name, ctx.live_budget()).map_err(|e| ListError::Execution(e.into()))?;
+                // Build the output order within the scan's fuel checkpoints.
+                self.names.try_insert(Name(name), ()).map_err(|e| ListError::Execution(e.into()))?;
+            }
+            Ok(ControlFlow::Continue(()))
+        }) {
+            Ok(()) => {}
+            Err(ListError::Fs(code)) => return missing(ctx, operand, code),
+            Err(ListError::Execution(fail)) => return Err(fail),
+        }
+        if self.next_key.is_some() {
+            return Ok(CmdPoll::Yield);
+        }
+        let sort_passes = u64::from(self.names.len().max(1).ilog2()) + 1;
+        ctx.charge_work(self.name_work * sort_passes)?;
+        for name in self.names.keys().map(|name| &name.0).filter(|name| !name.starts_with(b".")) {
+            ctx.stdout(name)?;
+            ctx.stdout(b"\n")?;
+        }
+        Ok(CmdPoll::Done(0))
+    }
+}
+
+fn list_mounted(ctx: &mut CmdCtx<'_>, operand: &[u8], reply: Outcome<'_>) -> Result<CmdPoll, Fail> {
+    let entries = match io::reply(reply) {
+        Ok(BatchOk::Entries(entries)) => entries,
+        Ok(_) => return missing(ctx, operand, Code::Io),
+        Err(code) => return missing(ctx, operand, code),
+    };
+    for name in ["maxTraversalEntries", "maxTraversalWork"] {
+        let index = limits::index_of(name).expect("traversal limit");
+        if entries.len() as u64 > ctx.limits().vals[index] {
+            return Err(traversal_limit(index));
+        }
+    }
     let mut names = KVec::new_in(ctx.live_budget());
-    match reply.map(io::reply) {
-        Some(Ok(BatchOk::Entries(entries))) => {
-            if entries.len() as u64 > max_entries {
-                return Err(traversal_limit(entries_index));
-            }
-            if entries.len() as u64 > max_work {
-                return Err(traversal_limit(work_index));
-            }
-            for i in 0..entries.len() {
-                let Some((name, _)) = entries.at(i) else {
-                    return missing(ctx, operand, Code::Io);
-                };
-                names.try_push(name)?;
-            }
-        }
-        Some(Err(code)) => return missing(ctx, operand, code),
-        Some(Ok(_)) => return missing(ctx, operand, Code::Io),
-        None => {
-            let mut entries = 0;
-            let mut work = 0;
-            local = match ctx.vfs().read_dir(path, |is_entry| {
-                entries += u64::from(is_entry);
-                if entries > max_entries {
-                    return Err(ListError::Execution(traversal_limit(entries_index)));
-                }
-                work += 1;
-                if work > max_work {
-                    return Err(ListError::Execution(traversal_limit(work_index)));
-                }
-                ctx.fiber.charge_work(1).map_err(ListError::Execution)
-            }) {
-                Ok(Ok_::Entries(entries)) => entries,
-                Ok(_) => return missing(ctx, operand, Code::Io),
-                Err(ListError::Fs(code)) => return missing(ctx, operand, code),
-                Err(ListError::Execution(fail)) => return Err(fail),
-            };
-            for (name, _) in local.iter() {
-                names.try_push(name.as_slice())?;
-            }
-        }
+    for i in 0..entries.len() {
+        let Some((name, _)) = entries.at(i) else {
+            return missing(ctx, operand, Code::Io);
+        };
+        names.try_push(name)?;
     }
     let sort_passes = u64::from(names.len().max(1).ilog2()) + 1;
     let name_work: u64 = names.iter().map(|name| 1 + name.len() as u64).sum();

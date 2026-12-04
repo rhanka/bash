@@ -258,6 +258,15 @@ test("ls bounds the volume scan for a sparse directory on both roots", async () 
   }
 });
 
+test("local ls resumes a 1024-file listing under one-unit fuel", async () => {
+  const names = Array.from({ length: 1022 }, (_, i) => String(i).padStart(4, "0"));
+  names.push("𐀀", "\uE000");
+  const files = Object.fromEntries(names.map((name) => [`/input/${name}`, ""]));
+  const probe = oneUnitFuel({ cwd: "/input", files });
+  await expectExec(probe.bash, "ls", [names.join("\n") + "\n", "", 0]);
+  assert.ok(probe.yields > 1, `expected repeated fuel yields, got ${probe.yields}`);
+});
+
 test("grep -n matches the numbered-pipe, grep-file and stdin oracles", async () => {
   for (const name of ["numbered-pipe", "grep-file", "stdin"]) {
     const { cwd, files, steps } = oracle("cases", name, "case");
