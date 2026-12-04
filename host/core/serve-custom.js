@@ -48,7 +48,7 @@ function raceExec(x, promise) {
       sig.addEventListener("abort", on, { once: true });
       cleanups.push(() => sig.removeEventListener("abort", on));
     }
-    const t = setTimeout(() => fin({ kind: "deadline" }), Math.max(0, x.deadline - now()));
+    const t = setTimeout(() => fin(interrupted() ?? { kind: "deadline" }), Math.max(0, Math.ceil(x.deadline - now())));
     cleanups.push(() => clearTimeout(t));
     cleanups.push(x.inst.onPoison(() => fin({ kind: "poison" })));
   });
@@ -56,6 +56,8 @@ function raceExec(x, promise) {
 
 /** Runs an extension call in a fresh scope; handles abort, deadline, poison and rejection. */
 export function* serveExtension(x, start, onError) {
+  const cancel = cancelReason(x);
+  if (cancel) return { cancel };
   const scope = new Scope();
   x.scopes.add(scope);
   let p;
@@ -66,13 +68,12 @@ export function* serveExtension(x, start, onError) {
   }
   const r = yield { promise: raceExec(x, p) };
   if (r.kind === "poison") throw new KernelPoisonedError();
+  scope.revoke();
+  x.scopes.delete(scope);
   if (r.kind === "abort" || r.kind === "deadline") {
-    scope.revoke();
     yield { promise: settleWithin(p, x.B.limits.maxExtensionCleanupTimeMs) };
     return { cancel: r.kind === "abort" ? "aborted" : "deadline" };
   }
-  scope.revoke();
-  x.scopes.delete(scope);
   if (r.kind === "err") return { outcome: onError };
   return { outcome: r.value };
 }
@@ -179,6 +180,7 @@ export function* serveCustom(x, epoch, call) {
       let r;
       try {
         const cmd = await B.resolveCommand(entry);
+        if (cancelReason(x)) scope.revoke();
         scope.check();
         r = await cmd.execute(call.args.map((a) => decodeUtf8(a)), ctx);
       } catch (e) {

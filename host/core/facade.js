@@ -20,6 +20,14 @@ function fail(message) {
   return new TypeError(message);
 }
 
+function deadlineFor(B, timeoutMs, start) {
+  if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0)) {
+    throw fail("timeoutMs must be a nonnegative safe integer");
+  }
+  const ceiling = B.limits.maxExecutionTimeMs;
+  return start + Math.min(timeoutMs ?? ceiling, ceiling);
+}
+
 function isObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
@@ -535,10 +543,13 @@ export function createFacade(loader, { browser = false } = {}) {
     }
 
     async exec(commandLine, options) {
+      const start = now();
       const B = STATE.get(this);
+      const deadline = deadlineFor(B, options?.timeoutMs, start);
       if (B.seeded) await B.seeded;
       if (typeof commandLine !== "string") throw fail("the command line must be a string");
       const o = this.#normalize(B, options, false);
+      o.deadline = deadline;
       // A separate volume is laid out on its own holder: both stores are ready
       // before the shell enters its driver.
       if (B.volumeHolder) await B.volumeHolder.ensure();
@@ -561,10 +572,12 @@ export function createFacade(loader, { browser = false } = {}) {
     }
 
     async #runChild(B, command, options, scope, parent) {
+      const start = now();
       if (typeof command !== "string") throw fail("the command line must be a string");
       const o = this.#normalize(B, options ?? {}, false);
       o.signal = anySignal(scope.signal, o.signal);
       o.parent = parent;
+      o.deadline = Math.min(parent.deadline, deadlineFor(B, options?.timeoutMs, start));
       const { stdout, stderr, exitCode, stdoutKind } = await this.#runLogged(B, command, o, false);
       return stdoutKind === "bytes" ? { stdout, stderr, exitCode, stdoutKind } : { stdout, stderr, exitCode };
     }
@@ -637,15 +650,16 @@ export function createFacade(loader, { browser = false } = {}) {
     const bash = new Bash({ fs, cwd: "/input", commands: ["cat", "grep", "ls", "printf", "pwd"],
       customCommands: [command], executionLimitProfile, executionLimits });
     const B = STATE.get(bash);
-    return { bash, async exec(script, { stdin = "", signal } = {}) {
+    return { bash, async exec(script, { stdin = "", signal, timeoutMs } = {}) {
       const started = now();
+      const deadline = deadlineFor(B, timeoutMs, started);
       if (typeof script !== "string") throw fail("the command line must be a string");
       if (typeof stdin !== "string") throw fail("stdin must be a string");
       const meter = {};
       await ready;
       await B.holder.ensure();
       const result = await runAsync(execLoop(B, script, {
-        env: [], args: [], rawScript: true, stdin, signal, meter,
+        env: [], args: [], rawScript: true, stdin, signal, deadline, meter,
       }));
       return agentResult(result, now() - started, meter);
     } };

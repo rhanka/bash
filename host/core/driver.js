@@ -63,12 +63,18 @@ function limitResult(B, name, { env: overlay, meter }, stderr = `bash: ${name} e
   return { stdout: "", stderr, exitCode: 126, env };
 }
 
-// A negative length means the byte cap was exceeded. Undefined means no work remains.
-function* agentInputSize(text, cap, work) {
+export function cancelledResult(B, reason, meter) {
+  const stderr = "bash: execution aborted\n";
+  Object.assign(meter, { status: reason, limitReason: reason, stderrBytes: stderr.length });
+  return { stdout: "", stderr, exitCode: 124, env: nullObject(Object.entries(B.initialEnv)) };
+}
+
+// A negative length means the byte cap was exceeded. Undefined means work stopped.
+function* agentInputSize(text, cap, work, control) {
   if (text.length > cap) return -1;
   let size = 0;
   for (let pos = 0; pos < text.length;) {
-    if (work.left-- <= 0) return;
+    if (work.left-- <= 0 || cancelReason(control)) return;
     let end = Math.min(pos + 256, text.length);
     if (end < text.length && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800 &&
         (text.charCodeAt(end) & 0xfc00) === 0xdc00) end++;
@@ -149,15 +155,21 @@ export function* execLoop(B, script, o) {
   let bytes;
   let stdin = o.stdin;
   if (o.meter) {
+    let reason = cancelReason(o);
+    if (reason) return cancelledResult(B, reason, o.meter);
     const work = { left: L.maxWorkUnits, steps: 0 };
     const workLimit = () => limitResult(B, "maxWorkUnits", o,
       `bash: execution: aggregate work limit exceeded (${L.maxWorkUnits})\n`);
-    bytes = yield* agentInputSize(script, L.maxSourceBytes, work);
+    bytes = yield* agentInputSize(script, L.maxSourceBytes, work, o);
+    reason = cancelReason(o);
+    if (reason) return cancelledResult(B, reason, o.meter);
     if (bytes === undefined) return workLimit();
     if (bytes < 0) return limitResult(B, "maxSourceBytes", o,
       `bash: script input size limit exceeded (${L.maxSourceBytes} bytes)\n`);
     const cap = Math.min(L.maxInputBytes, L.maxStringLength);
-    const inputBytes = yield* agentInputSize(stdin, cap, work);
+    const inputBytes = yield* agentInputSize(stdin, cap, work, o);
+    reason = cancelReason(o);
+    if (reason) return cancelledResult(B, reason, o.meter);
     if (inputBytes === undefined) return workLimit();
     if (inputBytes < 0) return limitResult(B, cap === L.maxInputBytes ? "maxInputBytes" : "maxStringLength", o,
       `bash: stdin size limit exceeded (${cap} bytes)\n`);
@@ -180,7 +192,7 @@ export function* execLoop(B, script, o) {
     scopes: new Set(),
     signal: o.signal,
     meter: o.meter,
-    deadline: now() + L.maxExecutionTimeMs,
+    deadline: o.deadline ?? now() + L.maxExecutionTimeMs,
   };
   const engine = inst.engine;
   try {
@@ -232,11 +244,13 @@ export function* execLoop(B, script, o) {
         bypassCustom: o.bypass,
       }),
     );
-    reason ??= o.signal?.aborted ? "aborted" : undefined;
+    reason = cancelReason(x) ?? reason;
     if (reason) return finish(x, cancel(x, reason));
     // stdin in chunks of at most 1 MiB, the last with `last = true`.
     let pos = 0;
     do {
+      reason = cancelReason(x);
+      if (reason) return finish(x, cancel(x, reason));
       const end = Math.min(stdin.length, pos + CHUNK);
       const last = end >= stdin.length;
       const chunk = stdin.subarray(pos, end);
@@ -286,7 +300,7 @@ export function* execLoop(B, script, o) {
 
 export function cancelReason(x) {
   if (x.signal?.aborted) return "aborted";
-  if (now() >= x.deadline) return "deadline";
+  if (x.deadline !== undefined && now() >= x.deadline) return "deadline";
 }
 
 function cancel(x, reason) {

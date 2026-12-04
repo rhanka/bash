@@ -125,3 +125,64 @@ test("agent exec checks source and stdin bounds before encoding", async (t) => {
   assert.equal((await boundary.exec("cat", { stdin: "a".repeat(255) + "\ud800😀" })).stdout,
     "a".repeat(255) + "�😀");
 });
+
+const waitScript = `mcp_read '{"key":"wait"}'`;
+
+function checkCancelled(result, status) {
+  assert.deepEqual([result.stdout, result.stderr, result.exitCode], ["", "bash: execution aborted\n", 124]);
+  assert.equal(Object.hasOwn(result.env, "?"), false);
+  checkMetrics(result, status, status);
+}
+
+test("agent deadlines use the lower limit and revoke an entered read", async (t) => {
+  for (const [ceiling, timeoutMs] of [[5_000, 50], [50, 5_000]]) {
+    let calls = 0;
+    let aborts = 0;
+    const { exec } = await agentShell({
+      executionLimits: { maxExecutionTimeMs: ceiling, maxExtensionCleanupTimeMs: 25 },
+      read: (_, { signal }) => new Promise((resolve) => {
+        calls++;
+        const fallback = setTimeout(() => resolve("uninterrupted"), 600);
+        signal.addEventListener("abort", () => {
+          aborts++;
+          clearTimeout(fallback);
+          resolve("late");
+        }, { once: true });
+      }),
+    });
+    assert.equal((await exec("pwd")).stdout, "/input\n");
+    const result = await exec(waitScript, { timeoutMs });
+    t.diagnostic(`ceiling=${ceiling} request=${timeoutMs} elapsed=${result.metrics.durationMs.toFixed(1)} ms`);
+    assert.equal(calls, 1);
+    checkCancelled(result, "deadline");
+    assert.equal(aborts, 1);
+    assert.ok(result.metrics.durationMs >= 40 && result.metrics.durationMs < 500);
+    assert.equal((await exec("printf ok")).stdout, "ok");
+  }
+});
+
+test("explicit agent abort outranks a deadline and invalid timeouts reject", async () => {
+  const entered = Promise.withResolvers();
+  let calls = 0;
+  let aborts = 0;
+  const { exec, bash } = await agentShell({ read: (_, { signal }) => new Promise((resolve) => {
+    calls++;
+    signal.addEventListener("abort", () => { aborts++; resolve("late"); }, { once: true });
+    entered.resolve();
+  }) });
+  const controller = new AbortController();
+  const pending = exec(waitScript, { signal: controller.signal, timeoutMs: 500 });
+  await entered.promise;
+  controller.abort();
+  checkCancelled(await pending, "aborted");
+  assert.equal(aborts, 1);
+  checkCancelled(await exec(waitScript, { timeoutMs: 0, signal: controller.signal }), "aborted");
+  checkCancelled(await exec(waitScript, { timeoutMs: 0 }), "deadline");
+  for (const timeoutMs of [-1, 1.5, Infinity, NaN, 2 ** 53, null, "1"]) {
+    await assert.rejects(exec(waitScript, { timeoutMs }), { message: "timeoutMs must be a nonnegative safe integer", name: "TypeError" });
+  }
+  assert.equal(calls, 1);
+  const ordinary = await bash.exec(waitScript, { timeoutMs: 0 });
+  assert.equal(ordinary.exitCode, 124);
+  assert.equal(Object.hasOwn(ordinary, "metrics"), false);
+});

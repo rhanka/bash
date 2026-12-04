@@ -222,6 +222,7 @@ export interface ExecOptions {
   stdin?: string;
   stdinKind?: "text" | "bytes";
   signal?: AbortSignal;
+  timeoutMs?: number;
   args?: string[];
 }
 
@@ -237,7 +238,7 @@ export declare class Bash {
   constructor(options?: BashOptions);
   readonly fs: IFileSystem;
   exec(commandLine: string, options?: ExecOptions): Promise<BashExecResult>;
-  execSync(commandLine: string, options?: Omit<ExecOptions, "signal">): BashExecResult;
+  execSync(commandLine: string, options?: Omit<ExecOptions, "signal" | "timeoutMs">): BashExecResult;
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;
   getCommandNames(): string[];
