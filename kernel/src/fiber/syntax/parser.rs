@@ -20,9 +20,18 @@ pub struct ParseCtx<'a, 'w> {
     pub cumulative_tokens: usize,
     pub depth: u32,
     pub iterations: usize,
+    word_origin: (usize, usize, Option<usize>, Option<Span>),
 }
 
 impl<'a, 'w> ParseCtx<'a, 'w> {
+    pub(super) fn source_span(&self, bytes: &[u8]) -> (Option<usize>, Option<Span>) {
+        let (addr, len, base, enclosing) = self.word_origin;
+        let offset = (bytes.as_ptr() as usize).checked_sub(addr);
+        let exact = offset.filter(|&i| i <= len && bytes.len() <= len - i)
+            .and_then(|i| base.map(|base| base + i));
+        (exact, exact.map(|i| Span::new(i, i + bytes.len())).or(enclosing))
+    }
+
     pub fn step(&mut self, pos: Pos) -> Result<(), Error> {
         (self.work)(1).map_err(|()| Error::Work)?;
         self.iterations += 1;
@@ -80,9 +89,10 @@ pub fn parse_script(
         cumulative_tokens: token_count,
         depth: 0,
         iterations: 0,
+        word_origin: (0, 0, None, None),
     };
     let root = {
-        let mut p = Parser::new(&lex_out, &mut ctx, Some(0));
+        let mut p = Parser::new(&lex_out, &mut ctx, source, Some(0), None);
         p.parse_root_list()?
     };
     ctx.ast.root = root;
@@ -96,7 +106,16 @@ pub fn parse_sub_script(
     err_pos: Pos,
     ctx: &mut ParseCtx<'_, '_>,
 ) -> Result<Span, Error> {
+    let (origin, enclosing) = ctx.source_span(source);
+    parse_sub_script_at(source, err_pos, ctx, origin, enclosing)
+}
+
+pub(super) fn parse_sub_script_at(
+    source: &[u8], err_pos: Pos, ctx: &mut ParseCtx<'_, '_>,
+    origin: Option<usize>, enclosing: Option<Span>,
+) -> Result<Span, Error> {
     ctx.enter_depth(err_pos)?;
+    let previous = ctx.word_origin;
     let res = (|| {
         let lex_out = lex(source, ctx.max_heredoc_size, ctx.budget, ctx.work)?;
         ctx.cumulative_tokens = ctx.cumulative_tokens.saturating_add(lex_out.len() + 1);
@@ -107,9 +126,10 @@ pub fn parse_sub_script(
                 format_args!("Too many tokens: cumulative count exceeds limit of {TOKEN_CAP}"),
             ));
         }
-        let mut p = Parser::new(&lex_out, ctx, None);
+        let mut p = Parser::new(&lex_out, ctx, source, origin, enclosing);
         p.parse_root_list()
     })();
+    ctx.word_origin = previous;
     ctx.leave_depth();
     res
 }
@@ -125,17 +145,24 @@ pub(super) struct Parser<'a, 'b, 'w> {
     pub(super) ctx: &'a mut ParseCtx<'b, 'w>,
     pub(super) at: usize,
     origin: Option<usize>,
+    source: &'a [u8],
+    enclosing: Option<Span>,
     pending_heredocs: KVec<PendingHeredocRedir>,
 }
 
 impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
-    fn new(lex: &'a LexOutput, ctx: &'a mut ParseCtx<'b, 'w>, origin: Option<usize>) -> Self {
+    fn new(
+        lex: &'a LexOutput, ctx: &'a mut ParseCtx<'b, 'w>, source: &'a [u8],
+        origin: Option<usize>, enclosing: Option<Span>,
+    ) -> Self {
         let budget = ctx.budget;
         Self {
             lex,
             ctx,
             at: 0,
             origin,
+            source,
+            enclosing,
             pending_heredocs: KVec::new_in(budget),
         }
     }
@@ -227,6 +254,27 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         Ok(())
     }
 
+    fn set_word_origin(&mut self, raw: &[u8], token: super::lexer::Token) -> Result<(), Error> {
+        if !cfg!(test) {
+            return Ok(());
+        }
+        let start = token.src_start as usize;
+        let end = token.src_end as usize;
+        let enclosing = self.origin.map(|base| Span::new(base + start, base + end)).or(self.enclosing);
+        let mut origin = None;
+        if let Some(base) = self.origin {
+            (self.ctx.work)((raw.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
+            // Here-doc content may end before its delimiter. Other tokens must match in full.
+            if (token.kind == TokenKind::HeredocContent || raw.len() == end - start)
+                && self.source[start..end].starts_with(raw)
+            {
+                origin = Some(base + start);
+            }
+        }
+        self.ctx.word_origin = (raw.as_ptr() as usize, raw.len(), origin, enclosing);
+        Ok(())
+    }
+
     fn attach_pending_heredocs(&mut self) -> Result<(), Error> {
         if self.pending_heredocs.is_empty() {
             return Ok(());
@@ -237,7 +285,9 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         );
         for item in pending.iter() {
             let content = if self.kind() == TokenKind::HeredocContent {
-                let raw = self.lex.at(self.at).text.get(&self.lex.bytes);
+                let token = self.lex.at(self.at);
+                let raw = token.text.get(&self.lex.bytes);
+                self.set_word_origin(raw, token)?;
                 self.advance();
                 let err_pos = self.pos();
                 parse_heredoc_word(raw, item.quoted, err_pos, self.ctx)?
@@ -287,6 +337,8 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
                     ops: Span::empty(),
                     background: false,
                     deferred_error: Some(msg),
+                    root_source: self.root_span(src_start, self.prev_src_end()),
+                    origin_unknown: self.origin.is_none(),
                     source_span: Span::new(src_start as usize, self.prev_src_end() as usize),
                     line: 1,
                 })?
@@ -383,6 +435,11 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         )
     }
 
+    fn root_span(&self, start: u32, end: u32) -> Option<Span> {
+        self.origin.map(|base| Span::new(base + start as usize, base + end as usize))
+            .or(self.enclosing)
+    }
+
     fn parse_statement(&mut self) -> Result<StmtId, Error> {
         // Reject unexpected statement-start tokens immediately.
         if matches!(
@@ -460,6 +517,8 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             ops: ops_span,
             background,
             deferred_error: None,
+            root_source: self.root_span(src_start, src_end),
+            origin_unknown: self.origin.is_none(),
             source_span: Span::new(src_start as usize, src_end as usize),
             line: start_pos.line,
         })?)
@@ -1196,6 +1255,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
 
     fn consume_word(&mut self, allow_brace: bool) -> Result<WordId, Error> {
         let raw = self.lexeme();
+        self.set_word_origin(raw, self.lex.at(self.at))?;
         self.advance();
         // Error position is `self.pos()` AFTER consuming the word token, matching `just-bash@3.6.0`!
         let err_pos = self.pos();
@@ -1208,24 +1268,23 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
 
     fn parse_assignment(&mut self) -> Result<Assign, Error> {
         let raw = self.lexeme();
-        let mut copy = KBytes::with_capacity_in(raw.len(), self.ctx.budget)?;
-        copy.try_extend_from_slice(raw)?;
+        self.set_word_origin(raw, self.lex.at(self.at))?;
         self.advance();
         let err_pos = self.pos();
 
         // Parse `name`, optional `[subscript]`, optional `+`, `=`, RHS
         let mut i = 0;
-        while i < copy.len() && super::ident_byte(copy[i]) {
+        while i < raw.len() && super::ident_byte(raw[i]) {
             i += 1;
         }
-        let name = self.ctx.ast.push_bytes(&copy[..i])?;
-        let subscript = if copy.get(i) == Some(&b'[') {
+        let name = self.ctx.ast.push_bytes(&raw[..i])?;
+        let subscript = if raw.get(i) == Some(&b'[') {
             let sub_start = i + 1;
             let mut depth = 1u32;
             i += 1;
-            while i < copy.len() && depth > 0 {
-                match copy[i] {
-                    b'\\' if i + 1 < copy.len() => i += 2,
+            while i < raw.len() && depth > 0 {
+                match raw[i] {
+                    b'\\' if i + 1 < raw.len() => i += 2,
                     b'[' => {
                         depth += 1;
                         i += 1;
@@ -1238,20 +1297,20 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
                 }
             }
             let sub_end = i.saturating_sub(1);
-            Some(self.ctx.ast.push_bytes(&copy[sub_start..sub_end])?)
+            Some(self.ctx.ast.push_bytes(&raw[sub_start..sub_end])?)
         } else {
             None
         };
-        let append = if copy.get(i) == Some(&b'+') {
+        let append = if raw.get(i) == Some(&b'+') {
             i += 1;
             true
         } else {
             false
         };
-        if copy.get(i) == Some(&b'=') {
+        if raw.get(i) == Some(&b'=') {
             i += 1;
         }
-        let rhs = &copy[i..];
+        let rhs = &raw[i..];
 
         // Array literal `name=(...)` / `name+=(...)`
         if subscript.is_none() && rhs.starts_with(b"(") && rhs.ends_with(b")") && rhs.len() >= 2 {

@@ -1286,3 +1286,20 @@ fn analysis_fold_static_argv() {
         Ok(())
     }), Err(Error::Work)));
 }
+
+#[test]
+fn analysis_nested_word_origins() {
+    let ast = parse_ok(r#"VAR=$(pwd); printf '%s' "${VAR:-$(mcp_read 'x')}" > >(cat)"#);
+    let starts: std::vec::Vec<_> = ast.commands.iter().filter_map(|cmd| match cmd {
+        Command::Simple(simple) => simple.name_source.map(|span| span.range()),
+        _ => None,
+    }).collect();
+    assert_eq!(starts, [6..9, 34..42, 54..57, 12..18]);
+}
+
+#[test]
+fn analysis_backtick_origins() {
+    let ast = parse_ok(r#"printf "`pwd`" "`cat \$X`""#);
+    assert!(ast.stmts.iter().any(|stmt| stmt.root_source == Some(Span::new(9, 12)) && !stmt.origin_unknown));
+    assert!(ast.stmts.iter().any(|stmt| stmt.root_source == Some(Span::new(16, 25)) && stmt.origin_unknown));
+}

@@ -5,7 +5,7 @@ use super::ast::{
     WordPart,
 };
 use super::lexer::decode_ansic;
-use super::parser::{parse_sub_script, ParseCtx};
+use super::parser::{parse_sub_script, parse_sub_script_at, ParseCtx};
 use super::{ident_byte, ident_start, identifier, parser_err, Error};
 use crate::mem::{KBytes, KVec};
 
@@ -685,7 +685,11 @@ fn parse_backtick(
     let mut i = open_idx + 1;
     let mut closed = false;
     let mut unescaped = KBytes::new_in(ctx.budget);
+    let mut checkpoint = i;
     while i < raw.len() {
+        if cfg!(test) {
+            ctx.charge_scan(i, &mut checkpoint)?;
+        }
         if raw[i] == b'`' {
             i += 1;
             closed = true;
@@ -711,7 +715,13 @@ fn parse_backtick(
             format_args!("unexpected EOF while looking for matching ``'"),
         ));
     }
-    let body = parse_sub_script(&unescaped, err_pos, ctx)?;
+    let original = &raw[open_idx + 1..i - 1];
+    let body = if original.len() == unescaped.len() {
+        parse_sub_script(original, err_pos, ctx)?
+    } else {
+        let (_, enclosing) = ctx.source_span(&raw[open_idx..i]);
+        parse_sub_script_at(&unescaped, err_pos, ctx, None, enclosing)?
+    };
     Ok((
         WordPart::CommandSubst {
             body,

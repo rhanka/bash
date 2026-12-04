@@ -174,6 +174,8 @@ pub struct Stmt {
     pub pipelines: Span, // into `Ast::pipelines`
     pub ops: Span,       // into `Ast::list_ops` (count == pipeline count - 1, saturating)
     pub background: bool,
+    pub root_source: Option<Span>, // original range, or enclosing transformed source
+    pub origin_unknown: bool,
     pub deferred_error: Option<Span>, // into `Ast::bytes`
     pub source_span: Span,            // byte span in normalized source for `set -v` (L5)
     pub line: u32,                    // 1-based start line (`0` when unset on deferred error -> reported as 1)
