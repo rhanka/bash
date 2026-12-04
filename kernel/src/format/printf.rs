@@ -4,7 +4,7 @@ use super::escape::{
     decode_utf8_recovery, process_format_escapes, resume_b_escapes, resume_quote, BEscapeState, QuoteState,
     truncate_utf16, utf16_units_len,
 };
-use super::strftime::format_strftime;
+use super::strftime::{parse_tz_spec, resume_strftime, StrftimeState};
 use super::FormatLimitKind;
 use crate::mem::{Budget, KString, KVec};
 use crate::num::{
@@ -354,6 +354,15 @@ pub(crate) struct PrintfState {
     field: Option<PrintfField>,
     escape: Option<(ArgumentEscape, usize, bool)>,
     directive: Option<Directive>,
+    time: Option<PrintfTime>,
+}
+
+struct PrintfTime {
+    inner: core::ops::Range<usize>,
+    width: usize,
+    precision: Option<usize>,
+    left_align: bool,
+    renderer: StrftimeState,
 }
 
 enum ArgumentEscape {
@@ -390,9 +399,9 @@ pub(crate) fn resume_printf(
     state: &mut Option<PrintfState>,
     ready: impl Fn() -> bool,
 ) -> Result<Option<PrintfOutput>, FormatLimitKind> {
-    let PrintfState { mut i, mut arg_pos, mut args_consumed, mut steps, output, mut string, mut field, mut escape, mut directive } =
+    let PrintfState { mut i, mut arg_pos, mut args_consumed, mut steps, output, mut string, mut field, mut escape, mut directive, mut time } =
         state.take().unwrap_or_else(|| PrintfState {
-            i: 0, arg_pos: 0, args_consumed: 0, steps: 0, string: None, field: None, escape: None, directive: None,
+            i: 0, arg_pos: 0, args_consumed: 0, steps: 0, string: None, field: None, escape: None, directive: None, time: None,
             output: PrintfOutput {
                 bytes: KVec::new_in(b), stderr: KString::new_in(b), had_error: false, stopped: false,
             },
@@ -400,19 +409,36 @@ pub(crate) fn resume_printf(
     let PrintfOutput { bytes: mut out, mut stderr, mut had_error, mut stopped } = output;
     let arg = |index: usize| args.get(index).map_or(b"".as_slice(), |value| &**value);
     let mut fuel_steps = 0usize;
+    macro_rules! suspend {
+        () => {{
+            *state = Some(PrintfState {
+                i, arg_pos, args_consumed, steps, string, field, escape, directive, time,
+                output: PrintfOutput { bytes: out, had_error, stderr, stopped },
+            });
+            return Ok(None);
+        }};
+    }
     'format: loop {
-        while (i < fmt.len() && !stopped) || string.is_some() || field.is_some() || escape.is_some() {
-            if escape.is_none() && fuel_steps % 64 == 0 && !ready() {
-                *state = Some(PrintfState {
-                    i, arg_pos, args_consumed, steps, string, field, escape, directive,
-                    output: PrintfOutput { bytes: out, had_error, stderr, stopped },
-                });
-                return Ok(None);
+        while (i < fmt.len() && !stopped) || string.is_some() || field.is_some() || escape.is_some() || time.is_some() {
+            if escape.is_none() && time.is_none() && fuel_steps % 64 == 0 && !ready() {
+                suspend!();
             }
             fuel_steps += 1;
             steps += 1;
             if steps % 64 == 0 && work(1).is_err() {
                 return Err(FormatLimitKind::OutputSize { limit_bytes: opts.max_output_bytes });
+            }
+
+            if let Some(pending) = &mut time {
+                let rem = opts.max_output_bytes.saturating_sub(out.len());
+                let Some(bytes) = resume_strftime(
+                    &fmt[pending.inner.clone()], rem, rem, b, work, &mut pending.renderer, &ready,
+                )? else {
+                    suspend!();
+                };
+                field = Some(PrintfField::text(bytes, pending.width, pending.precision, pending.left_align, rem));
+                time = None;
+                continue;
             }
 
             if let Some((decoder, width, left_align)) = &mut escape {
@@ -428,11 +454,7 @@ pub(crate) fn resume_printf(
                     ArgumentEscape::Quote(state) => resume_quote(raw, rem, b, work, state, &ready)?,
                 };
                 let Some(bytes) = decoded else {
-                    *state = Some(PrintfState {
-                        i, arg_pos, args_consumed, steps, string, field, escape, directive,
-                        output: PrintfOutput { bytes: out, had_error, stderr, stopped },
-                    });
-                    return Ok(None);
+                    suspend!();
                 };
                 field = Some(PrintfField::text(bytes, *width, None, *left_align, rem));
                 escape = None;
@@ -534,8 +556,10 @@ pub(crate) fn resume_printf(
                     parse_leading_i64(arg)
                 };
                 charge_bytes(work, opts.tz.map_or(0, <[u8]>::len), rem)?;
-                let formatted = format_strftime(&fmt[inner], ts, opts.tz, rem, rem, b, work)?;
-                field = Some(PrintfField::text(formatted, width, precision, flag_minus, rem));
+                time = Some(PrintfTime {
+                    inner, width, precision, left_align: flag_minus,
+                    renderer: StrftimeState::new(ts, parse_tz_spec(opts.tz), b),
+                });
                 i = j;
                 continue;
             }
