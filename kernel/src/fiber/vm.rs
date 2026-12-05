@@ -2,7 +2,11 @@
 //! `While`, `Until`, `Subshell`, `Group`, `FunctionDef`), `time [-p]`, fd-0 heredocs/herestrings,
 //! and deferred statement syntax errors.
 use super::array::{VarAttrs, I_LOOP_ITER};
-use super::expand::{Argument, Delimiters, Expander, Fields, Scalar, BYTE_CHUNK};
+use super::brace::word_has_brace;
+use super::expand::{
+    word_has_colon_tilde, word_needs_mut_expand, Argument, Delimiters, Expander, Fields, Scalar,
+    BYTE_CHUNK,
+};
 use super::syntax::{
     identifier, ArithId, CmdId, Command, ListOp, Redir, RedirOp, RedirTarget, SimpleCmd, Span,
     StmtId, WordId,
@@ -749,6 +753,12 @@ impl Fiber {
                         let mut yielded = false;
                         while fi.word_idx < list.len() {
                             let w = list[fi.word_idx];
+                            if word_has_brace(ast, w) || word_needs_mut_expand(ast, w) {
+                                self.hit("bash:expansion:word_glob")?;
+                                self.expand_mut_arg(ast, w, &mut fi.items)?;
+                                fi.word_idx += 1;
+                                continue;
+                            }
                             if fi.arg.is_none() {
                                 let (split, _) = self.expander(program).splitting(w);
                                 fi.arg = Some(Argument::new(&self.expander(program), w, split));
@@ -868,8 +878,7 @@ impl Fiber {
                                 return Ok(Some(Step::OutOfFuel));
                             }
                             cf.iter += 1;
-                            let max_iter = limits::index_of("maxLoopIterations")
-                                .map_or(u64::MAX, |i| self.shell.lim.vals[i]);
+                            let max_iter = self.shell.lim.vals[I_LOOP_ITER];
                             if cf.iter > max_iter {
                                 return Err(Fail::LoopLimit("for"));
                             }
@@ -1450,7 +1459,18 @@ impl Fiber {
                 s.assign_idx += 1;
                 continue;
             };
-            let value = {
+            let value = if word_needs_mut_expand(ast, val_word)
+                || word_has_colon_tilde(ast, val_word)
+            {
+                a.position = self.env.position(name);
+                let mut v = self.expand_word_l4(ast, val_word, true, false)?;
+                if let Some(prev) = a.position.filter(|_| a.append) {
+                    let mut joined = bytes_in(&self.env.entry(prev).expect("env").1.value, &self.live)?;
+                    joined.try_extend_from_slice(&v)?;
+                    v = joined;
+                }
+                v
+            } else {
                 let ex = self.expander(program);
                 let scalar = s.scalar.get_or_insert_with(|| {
                     a.position = self.env.position(name);
@@ -1501,12 +1521,17 @@ impl Fiber {
         };
 
         if !s.name_done {
-            let ex = self.expander(program);
-            let scalar = s.scalar.get_or_insert_with(|| Scalar::new(&ex));
-            let Some(name) = scalar.run(&ex, cmd_word, b"")? else {
-                return Ok(None);
+            let name = if word_needs_mut_expand(ast, cmd_word) {
+                self.expand_word_l4(ast, cmd_word, false, false)?
+            } else {
+                let ex = self.expander(program);
+                let scalar = s.scalar.get_or_insert_with(|| Scalar::new(&ex));
+                let Some(name) = scalar.run(&ex, cmd_word, b"")? else {
+                    return Ok(None);
+                };
+                s.scalar = None;
+                name
             };
-            s.scalar = None;
             s.name = Some(name);
             s.name_done = true;
         }
@@ -1514,6 +1539,12 @@ impl Fiber {
         let arg_words = &ast.word_lists[scmd.args.range()];
         while s.arg_idx < arg_words.len() {
             let word = arg_words[s.arg_idx];
+            if word_has_brace(ast, word) || word_needs_mut_expand(ast, word) {
+                self.hit("bash:expansion:word_glob")?;
+                self.expand_mut_arg(ast, word, &mut s.args)?;
+                s.arg_idx += 1;
+                continue;
+            }
             if s.arg.is_none() {
                 self.hit("bash:expansion:word_glob")?;
                 let (split, positional) = self.expander(program).splitting(word);
@@ -1651,6 +1682,16 @@ impl Fiber {
         }
         self.command_error(name, b"command not found", 127)?;
         Ok(Some(Flow::Next))
+    }
+
+    /// Expands one argument word through the mutating L4 path: brace words branch first,
+    /// other words (tilde, arithmetic, subscripts) expand and split in place.
+    fn expand_mut_arg(&mut self, ast: &Ast, word: WordId, out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        if word_has_brace(ast, word) {
+            self.expand_brace_word_args(ast, word, out)
+        } else {
+            self.expand_arg_l4(ast, word, out)
+        }
     }
 
     fn write_arith_error(&mut self, msg: &[u8], is_cmd: bool) -> Result<(), Fail> {
