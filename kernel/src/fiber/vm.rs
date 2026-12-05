@@ -249,6 +249,7 @@ pub(super) struct Simple {
     last_arg: KBytes,
     dispatch_ready: bool,
     pub(super) path: PathSearch,
+    ev: Option<KBox<WordEval>>,
 }
 
 #[derive(Default)]
@@ -717,13 +718,27 @@ impl Fiber {
                         last_arg: KBytes::new_in(&self.live),
                         dispatch_ready: false,
                         path: PathSearch::default(),
+                        ev: None,
                     });
                     let flow = match self.simple(program, scmd, &mut simple) {
                         Ok(Some(flow)) => flow,
+                        Ok(None) if self.vm.subst_req.is_some() => {
+                            let part = self.vm.subst_req.take().expect("substitution request");
+                            let simple = KBox::try_new_in(simple, &self.live).map_err(|(_, e)| e)?;
+                            self.vm.frames.try_push(Frame::SimpleResume(cmd_id, simple))?;
+                            self.start_subst(ast, part)?;
+                            return Ok(None);
+                        }
                         Ok(None) => {
                             self.vm.simple = Some(simple);
                             self.vm.frames.try_push(Frame::SimpleCmd(cmd_id))?;
                             return Ok(Some(Step::OutOfFuel));
+                        }
+                        Err(Fail::Unsupported(msg)) => {
+                            self.restore_after_command(&mut simple)?;
+                            self.write_error(b"", msg.as_bytes())?;
+                            self.last_exit = 1;
+                            Flow::Next
                         }
                         Err(Fail::BadSubstitution(inner)) => {
                             self.restore_after_command(&mut simple)?;
@@ -1620,7 +1635,9 @@ impl Fiber {
             {
                 // Expansion may add or remove variables (`$((a[1]=5))` promotes `a` to an
                 // array), so the slot is resolved by name only afterwards.
-                let mut v = self.expand_word_l4(ast, val_word, true, false)?;
+                let job = self.word_job(ast, &mut s.ev, |f| f.start_scalar(ast, Src::Word(val_word), true, false))?;
+                let Some(mut ev) = job else { return Ok(false) };
+                let mut v = ev.take_scalar(self);
                 a.position = self.env.position(name);
                 if let Some((_, prev)) = a.position.filter(|_| a.append).and_then(|p| self.env.entry(p)) {
                     let mut joined = bytes_in(&prev.value, &self.live)?;
@@ -1720,7 +1737,9 @@ impl Fiber {
 
         if !s.name_done {
             let name = if self.needs_mut(ast, cmd_word) {
-                self.expand_word_l4(ast, cmd_word, false, false)?
+                let job = self.word_job(ast, &mut s.ev, |f| f.start_scalar(ast, Src::Word(cmd_word), false, false))?;
+                let Some(mut ev) = job else { return Ok(None) };
+                ev.take_scalar(self)
             } else {
                 let ex = self.expander(program);
                 let scalar = s.scalar.get_or_insert_with(|| Scalar::new(&ex));
@@ -1737,9 +1756,19 @@ impl Fiber {
         let arg_words = &ast.word_lists[scmd.args.range()];
         while s.arg_idx < arg_words.len() {
             let word = arg_words[s.arg_idx];
-            if word_has_brace(ast, word) || self.needs_mut(ast, word) {
+            if word_has_brace(ast, word) {
                 self.hit("bash:expansion:word_glob")?;
-                self.expand_mut_arg(ast, word, &mut s.args)?;
+                self.expand_brace_word_args(ast, word, &mut s.args)?;
+                s.arg_idx += 1;
+                continue;
+            }
+            if self.needs_mut(ast, word) {
+                if s.ev.is_none() {
+                    self.hit("bash:expansion:word_glob")?;
+                }
+                let job = self.word_job(ast, &mut s.ev, |f| f.start_fields(ast, Src::Word(word)))?;
+                let Some(ev) = job else { return Ok(None) };
+                self.finish_fields(ast, &ev.segs, &mut s.args)?;
                 s.arg_idx += 1;
                 continue;
             }
