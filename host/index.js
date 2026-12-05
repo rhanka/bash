@@ -4,9 +4,9 @@ import { createFacade, defineCommand, getCommandNames, getJavaScriptCommandNames
 import { AsyncCapabilityError, ExecutionAbortedError, KernelPoisonedError, NotSupportedError } from "./core/errors.js";
 import * as bytes from "./core/bytes.js";
 
-const { Bash, InMemoryFs } = createFacade(nodeLoader, { browser: false });
+const { Bash, InMemoryFs, MountableFs } = createFacade(nodeLoader, { browser: false });
 
-export { Bash, InMemoryFs, defineCommand, getCommandNames, getNetworkCommandNames, getPythonCommandNames, getJavaScriptCommandNames };
+export { Bash, InMemoryFs, MountableFs, defineCommand, getCommandNames, getNetworkCommandNames, getPythonCommandNames, getJavaScriptCommandNames };
 export { AsyncCapabilityError, ExecutionAbortedError, KernelPoisonedError, NotSupportedError };
 export { OverlayFs } from "./node/overlay-fs.js";
 export { ReadWriteFs } from "./node/read-write-fs.js";

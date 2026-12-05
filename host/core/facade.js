@@ -6,6 +6,7 @@ import { cancelReason, cancelledResult, envToObject, execLoop, loadExt, markKern
 import { AsyncCapabilityError, NotSupportedError } from "./errors.js";
 import { addFiles, createInMemoryFs, fsError, fsState } from "./fs.js";
 import { Holder } from "./holder.js";
+import { createMountableFs } from "./mountable-fs.js";
 import { DEFAULT_PROFILE, PROFILE_NAMES, PROFILES, resolveLimits, stringLimit } from "./limits.js";
 import { dirname, resolvePath } from "./paths.js";
 import { INTERNAL } from "./instance.js";
@@ -595,6 +596,6 @@ export function createFacade(loader, { browser = false } = {}) {
     }
   }
 
-  return { Bash, InMemoryFs };
+  return { Bash, InMemoryFs, MountableFs: createMountableFs(InMemoryFs) };
 }
 
