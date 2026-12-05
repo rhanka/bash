@@ -1719,6 +1719,8 @@ impl Fiber {
                 }
             }
             b"test" => eval_test_args(args),
+            b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
+            b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"break" | b"continue" => {
                 self.exec_loop_jump(args, name == b"continue")?;
                 0
@@ -1736,6 +1738,109 @@ impl Fiber {
             _ => return Ok(None),
         };
         Ok(Some(Flow::Next))
+    }
+
+    fn exec_set_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        let mut i = 0;
+        let mut changed = false;
+        while i < args.len() {
+            let a = args[i].as_slice();
+            if a.len() < 2 || !matches!(a[0], b'-' | b'+') {
+                break;
+            }
+            i += 1;
+            if a == b"--" {
+                break;
+            }
+            let enable = a[0] == b'-';
+            if &a[1..] == b"o" {
+                let Some(opt) = args.get(i) else { continue };
+                if !self.opts.set_named(opt, enable) {
+                    return self.command_error(b"set", b"invalid option name", 2);
+                }
+                changed = true;
+                i += 1;
+                continue;
+            }
+            for &flag in &a[1..] {
+                if !self.opts.set_short(flag, enable) {
+                    return self.command_error(b"set", b"invalid option", 2);
+                }
+                changed = true;
+            }
+        }
+        if i < args.len() || args.get(i.wrapping_sub(1)).is_some_and(|a| a.as_slice() == b"--") {
+            let mut next = KVec::with_capacity_in(args.len() - i, &self.live)?;
+            for arg in &args[i..] {
+                next.try_push(bytes_in(arg, &self.live)?)?;
+            }
+            self.params = next;
+        }
+        if changed {
+            self.sync_shellopts()?;
+        }
+        self.last_exit = 0;
+        Ok(())
+    }
+
+    fn exec_shopt_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        let (mut set_f, mut unset_f, mut quiet, mut use_o) = (false, false, false, false);
+        let mut i = 0;
+        while let Some(a) = args.get(i).map(KBytes::as_slice).filter(|a| a.len() >= 2 && a[0] == b'-') {
+            i += 1;
+            if a == b"--" {
+                break;
+            }
+            for &f in &a[1..] {
+                match f {
+                    b's' => set_f = true,
+                    b'u' => unset_f = true,
+                    b'q' => quiet = true,
+                    b'o' => use_o = true,
+                    b'p' => {}
+                    _ => return self.command_error(b"shopt", b"invalid option", 2),
+                }
+            }
+        }
+        let mut code = 0;
+        for arg in &args[i..] {
+            let opt = arg.as_slice();
+            let state = if set_f || unset_f {
+                let ok = if use_o {
+                    self.opts.set_named(opt, set_f)
+                } else {
+                    self.shopt.set_opt(opt, set_f)
+                };
+                ok.then_some(true)
+            } else if use_o {
+                self.opts.get_named(opt)
+            } else {
+                self.shopt.get_opt(opt)
+            };
+            match state {
+                None => {
+                    self.write_error(b"shopt", b"invalid shell option name")?;
+                    code = 1;
+                }
+                Some(_) if set_f || unset_f => {}
+                Some(on) => {
+                    code = if on { code } else { 1 };
+                    if !quiet {
+                        self.write_out(Chan::Stdout, opt)?;
+                        self.write_out(Chan::Stdout, if on { b"\ton\n" } else { b"\toff\n" })?;
+                    }
+                }
+            }
+        }
+        if set_f || unset_f {
+            if use_o {
+                self.sync_shellopts()?;
+            } else {
+                self.sync_bashopts()?;
+            }
+        }
+        self.last_exit = code;
+        Ok(())
     }
 
     /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n`, stopping at a
