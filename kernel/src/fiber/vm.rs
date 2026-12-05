@@ -1565,6 +1565,12 @@ impl Fiber {
             return Ok(Some(Flow::Next));
         };
 
+        if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
+            self.restore_after_command(s)?;
+            self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()])?;
+            return Ok(Some(Flow::Next));
+        }
+
         if !s.name_done {
             let name = if word_needs_mut_expand(ast, cmd_word) {
                 self.expand_word_l4(ast, cmd_word, false, false)?
@@ -2014,6 +2020,48 @@ impl Fiber {
             self.sync_shellopts()?;
         }
         self.last_exit = 0;
+        Ok(())
+    }
+
+    /// Runs a literal assignment builtin: `name=(...)` operands assign arrays, other operands
+    /// expand as single unsplit words.
+    fn exec_assign_builtin(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId]) -> Result<(), Fail> {
+        let mut flags = DeclareFlags::new(builtin);
+        let mut i = 0;
+        while let Some(&[WordPart::Literal(lit)]) = words.get(i).map(|w| &ast.parts[ast.words[w.0 as usize].parts.range()]) {
+            if !flags.parse(ast.bytes(lit)) {
+                i += usize::from(ast.bytes(lit) == b"--");
+                break;
+            }
+            i += 1;
+        }
+        self.last_exit = 0;
+        for &w in &words[i..] {
+            let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
+            let Some((name, append, groups)) = split_builtin_array_arg(ast, parts, &self.scratch)? else {
+                let item = self.expand_word_l4(ast, w, true, false)?;
+                self.apply_declare_item(&item, &flags)?;
+                continue;
+            };
+            if self.is_readonly(&name) {
+                return self.command_error(&name, b"readonly variable", 1);
+            }
+            if flags.set != 0 {
+                self.arrays.set_attr(&name, flags.set, &self.live)?;
+            }
+            self.arrays.clear_attr(&name, flags.clear);
+            let assoc = flags.assoc || self.arrays.is_assoc(&name);
+            let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+            self.prepare_array(&name, assoc, !append, None, cap)?;
+            if let Some(pos) = self.env.position(&name) {
+                self.env.remove_at(pos);
+            }
+            let mut slices = KVec::with_capacity_in(groups.len(), &self.scratch)?;
+            for g in groups.iter() {
+                slices.try_push(g.as_slice())?;
+            }
+            self.fill_array(ast, &name, assoc, &slices, None)?;
+        }
         Ok(())
     }
 
@@ -2505,6 +2553,65 @@ impl Fiber {
         self.last_exit = code;
         self.write_error(name, message)
     }
+}
+
+/// Returns the builtin name when a command word is a literal assignment builtin.
+fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
+    match ast.parts[ast.words[word.0 as usize].parts.range()] {
+        [WordPart::Literal(s)] => Some(ast.bytes(s))
+            .filter(|b| matches!(*b, b"declare" | b"typeset" | b"export" | b"readonly" | b"local")),
+        _ => None,
+    }
+}
+
+/// Splits a builtin operand `name=(...)` / `name+=(...)` into its name, the append flag, and
+/// the element part groups (literal text splits on blanks).
+#[allow(clippy::type_complexity)]
+fn split_builtin_array_arg(
+    ast: &Ast,
+    parts: &[WordPart],
+    budget: &Budget,
+) -> Result<Option<(KBytes, bool, KVec<KVec<WordPart>>)>, Fail> {
+    let (Some(&WordPart::Literal(first)), Some(&WordPart::Literal(last))) = (parts.first(), parts.last()) else {
+        return Ok(None);
+    };
+    let fb = ast.bytes(first);
+    let Some(eq) = fb.iter().position(|&c| c == b'=').filter(|&p| fb.get(p + 1) == Some(&b'(')) else {
+        return Ok(None);
+    };
+    let append = eq > 0 && fb[eq - 1] == b'+';
+    let name = &fb[..eq - usize::from(append)];
+    if !identifier(name) || !ast.bytes(last).ends_with(b")") || (parts.len() == 1 && fb.len() < eq + 3) {
+        return Ok(None);
+    }
+    let blank = |c: u8| matches!(c, b' ' | b'\t' | b'\r' | b'\n');
+    let mut groups: KVec<KVec<WordPart>> = KVec::new_in(budget);
+    let mut cur: KVec<WordPart> = KVec::new_in(budget);
+    for (idx, &p) in parts.iter().enumerate() {
+        let WordPart::Literal(sp) = p else {
+            cur.try_push(p)?;
+            continue;
+        };
+        let start = sp.start as usize + if idx == 0 { eq + 2 } else { 0 };
+        let end = sp.end as usize - usize::from(idx + 1 == parts.len());
+        let bytes = ast.bytes(Span::new(start, end.max(start)));
+        let mut i = 0;
+        while i < bytes.len() {
+            let run = bytes[i..].iter().take_while(|&&c| blank(c) == blank(bytes[i])).count();
+            if blank(bytes[i]) {
+                if !cur.is_empty() {
+                    groups.try_push(core::mem::replace(&mut cur, KVec::new_in(budget)))?;
+                }
+            } else {
+                cur.try_push(WordPart::Literal(Span::new(start + i, start + i + run)))?;
+            }
+            i += run;
+        }
+    }
+    if !cur.is_empty() {
+        groups.try_push(cur)?;
+    }
+    Ok(Some((bytes_in(name, budget)?, append, groups)))
 }
 
 /// Attribute options of `declare`/`typeset`/`local`/`export`/`readonly`.
