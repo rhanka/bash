@@ -326,3 +326,70 @@ impl Fiber {
         }
     }
 
+    /// `@a` letters in order `a`, `A`, `i`, `n`, `r`, `x`.
+    fn attr_letters(&self, base: &[u8]) -> Result<KBytes, Fail> {
+        let mut out = KBytes::new_in(&self.live);
+        if !identifier(base) {
+            return Ok(out);
+        }
+        match self.arrays.arrays.get(base) {
+            Some(ShellArray::Indexed(_)) => out.try_push(b'a')?,
+            Some(ShellArray::Assoc(_)) => out.try_push(b'A')?,
+            None => {}
+        }
+        let flags = self.arrays.attrs.get(base).map_or(0, |a| a.0);
+        let exported = self.env.get(base).is_some_and(|e| e.exported) || flags & VarAttrs::EXPORTED != 0;
+        for (on, l) in [(flags & VarAttrs::INTEGER != 0, b'i'), (flags & VarAttrs::NAMEREF != 0, b'n'), (flags & VarAttrs::READONLY != 0, b'r'), (exported, b'x')] {
+            if on {
+                out.try_push(l)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Array `@K` (one `key "value"` string) and `@k` (alternating key and value words), `V14`.
+    fn kv_transform(&mut self, base: &[u8], words: bool, star: bool) -> Result<PVal, Fail> {
+        let mut keys = KVec::new_in(&self.live);
+        let mut vals = KVec::new_in(&self.live);
+        match self.arrays.arrays.get(base) {
+            Some(ShellArray::Indexed(v)) => {
+                for (i, x) in v.iter() {
+                    keys.try_push(bytes_in(super::expand::number(*i as i64).bytes(), &self.live)?)?;
+                    vals.try_push(bytes_in(x, &self.live)?)?;
+                }
+            }
+            Some(ShellArray::Assoc(v)) => {
+                for (k, x) in v.iter() {
+                    keys.try_push(bytes_in(k, &self.live)?)?;
+                    vals.try_push(bytes_in(x, &self.live)?)?;
+                }
+            }
+            None => {}
+        }
+        if words {
+            if keys.len() as u64 * 2 > self.shell.lim.vals[crate::limits::I_ARRAY_ELEMENTS] {
+                return Err(Fail::Elements);
+            }
+            let mut out = KVec::with_capacity_in(keys.len() * 2, &self.live)?;
+            for (k, v) in keys.as_mut_slice().iter_mut().zip(vals.as_mut_slice()) {
+                out.try_push(core::mem::replace(k, KBytes::new_in(&self.live)))?;
+                out.try_push(core::mem::replace(v, KBytes::new_in(&self.live)))?;
+            }
+            return Ok(PVal::List(out, star));
+        }
+        if keys.is_empty() {
+            return Ok(PVal::List(keys, star));
+        }
+        let mut out = KBytes::new_in(&self.live);
+        for (i, (k, v)) in keys.iter().zip(vals.iter()).enumerate() {
+            if i > 0 {
+                out.try_push(b' ')?;
+            }
+            quote_kv(k, true, &mut out)?;
+            out.try_push(b' ')?;
+            quote_kv(v, false, &mut out)?;
+            self.charge_work(1 + (k.len() + v.len()) as u64 / 64)?;
+        }
+        Ok(PVal::Str(self.checked(out)?))
+    }
+}
