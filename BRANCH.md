@@ -62,7 +62,9 @@ materialization behind `serveKernelVolume` (spec 5.4), dirty tracking on the hos
   command on the same store deadlocks (documented in the types, `not covered`).
 - Journal memory (`partial`, documented): the host checkpoint holds a full copy of the volume, so a journaled
   volume can use up to twice its byte cap; every modified file is copied whole at each checkpoint.
-- agent: `blocked` — Gate L2 B_total after the review fix: 82,117 against 82,000 (+117 B). B_cold 57,958
+- BR7a-EX7 (owner decision 05/12: B_total 82,000 -> 83,000 for the L7a part 3 compact lock; startup budgets unchanged). Same paths and rollback as BR7a-EX6, for `B_total` only. The
+  `AbortSignal.any` fallback stays.
+- agent: `resolved` by BR7a-EX7 (was `blocked`) — Gate L2 B_total after the review fix: 82,117 against 82,000 (+117 B). B_cold 57,958
   (42 B left), T 111,223 (<= 113,000). Savings already taken: shared lazy-key helper, default sort, a
   single `#file` helper for `readFile`/`writeFile`, the `later` setup chain. Options: (a) owner rebudget
   B_total (for example 82,500); (b) drop the `AbortSignal.any` fallback in `serve-custom.js` (about 350 B;
