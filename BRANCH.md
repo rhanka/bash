@@ -39,11 +39,11 @@ builtin dispatch coverage), with the same structure and rigor as `spec/lots/L4.m
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Worktree `tmp/l5-spec` on `docs/l5-spec` from main `6910dde`.
   - [x] Scope boundaries declared; no exception needed.
-- [ ] **Lot 1 — L5 spec**
-  - [ ] Header, lane rules, scope and slice plan.
-  - [ ] Allowed paths, divergences, interfaces.
-  - [ ] Behavioural specification per area.
-  - [ ] Oracle case list, gates, size and M1 plan, owner questions.
+- [x] **Lot 1 — L5 spec**
+  - [x] Header, lane rules, scope and slice plan.
+  - [x] Allowed paths, divergences, interfaces.
+  - [x] Behavioural specification per area.
+  - [x] Oracle case list, gates, size and M1 plan, owner questions.
 - [ ] **Lot N — Final validation**
   - [ ] `make check` unaffected (docs only).
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
