@@ -35,6 +35,10 @@ on the shipped kernel core WASM in the release build, to shrink the core and cut
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
+- BR53-EX1. Paths: `test/fetch-tools.test.mjs`, `test/measure-l2.test.mjs`. Reason: the new pin field
+  `extract` in `tools/fetch-tools.mjs` needs its own tests (kept members only, option-like or parent
+  members refused), and the `--variant wasm-opt` result of `tools/measure-l2.mjs` stops saying that
+  Binaryen is not pinned. Impact: tests only, no runtime or budget change. Rollback: revert these commits.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline & constraints**
