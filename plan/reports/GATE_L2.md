@@ -828,7 +828,7 @@ passes 10/10 on this run, 0 skipped; its new built-tree test asserts the five JS
 overrun now fails `make check`. The `M6-wasm` growth is `unverified` by source: the part 2 column was
 measured on its branch before the merge into `main`, and this run does not attribute the delta.
 
-## L7a part 3 review fix under the 05/12 B_total budget (current)
+## L7a part 3 review fix under the 05/12 B_total budget
 
 **Go.** Owner decision 05/12: B_total 82,000 -> 83,000 for the L7a part 3 compact lock; startup budgets
 unchanged. Branch `feat/l7a-journal` after merging `main` `27da574` (L4-2). The review fix runs
@@ -854,3 +854,72 @@ Shipped default-entry JS (raw / gzip): `shared.js` 56,222 / 21,542, `browser.js`
 unchanged): `A_cold` 12,899, `Z_agent` 5,564, `A_total` 13,068, `MA1` 40.248 ms. `test/measure-l2.test.mjs`
 passes 10/10, 0 skipped. The `M6-wasm` and `M5` growth includes the L4-2 kernel merged from `main`; the
 split between the two is `unverified` by source.
+
+## Binaryen wasm-opt on the shipped kernel core (current)
+
+**Go.** Owner decision 05/12: pin Binaryen and run `wasm-opt` on the shipped core before L5-3. Branch
+`build/wasm-opt` at `d437ac9` (`main` `06489b5` plus tools only). Binaryen 132 (`version_132`
+x86_64-linux release, archive SHA-256 `195ddc94...0572`, only `bin/wasm-opt` extracted) runs in
+`tools/build.mjs` on the kernel core after `cargo build` and before the snapshot capture, so the image
+matches the shipped code. Flags: `--mvp-features --enable-mutable-globals --enable-sign-ext
+--enable-bulk-memory --enable-nontrapping-float-to-int --enable-reference-types --no-inline=* -Oz`; the
+result must validate with `wasm-tools validate` restricted to the same feature set. The probe and the
+`kernel-test` core stay unoptimized. Budgets unchanged.
+
+Flag selection (scratch interleaved rounds, 60 cold `new Bash().exec("echo hi")` per variant, same
+installed tree with only the loader core swapped, one-minute load about 3):
+
+| Flags (after the feature flags) | Loader core raw / gzip B | M1 median (ms) | First exec (ms) | Paired delta vs none (ms) |
+|---|---:|---:|---:|---:|
+| none | 891,316 / 312,834 | 23.715-23.839 | 7.86-7.90 | - |
+| `-Oz` | 766,750 / 306,253 | 27.016-27.143 | 11.46-11.48 | +3.205 to +3.455 |
+| `-Oz --converge` | 766,269 / 306,050 | 27.061 | 11.42 | +3.437 |
+| `-Os` / `-Os --converge` | 773,649 / 773,001 raw | 26.890 / 27.126 | 11.31 / 11.37 | +3.134 / +3.259 |
+| `-O2` / `-O2 --converge` / `-O3` | 782,668 / 782,313 / 777,476 raw | 27.217 / 27.364 / 27.054 | 11.33-11.59 | +3.30 to +3.45 |
+| `--no-inline=* -Oz` (chosen) | 768,596 / 299,426 | 23.426 | 7.77 | -0.483 |
+| `--no-inline=* -Oz --converge` | 767,636 / 299,226 | 23.512 | 7.80 | -0.228 |
+| `--no-inline=* -Os` / `-O2` | 780,730 / 789,269 raw | 23.684 / 23.605 | 7.83 / 7.76 | -0.279 / -0.139 |
+| `-ocimfs=0 -Oz` | 768,061 / 299,133 | 23.455 | 7.79 | -0.342 |
+
+Every level with Binaryen inlining adds about 3.3 ms to the first exec: inlining folds the cold arms
+outlined with `#[inline(never)]` (gl2-size) back into hot functions, which V8 Liftoff then compiles
+lazily on `echo hi`. `--no-inline=*` must come before `-Oz` (wasm-opt runs passes in order).
+`--converge` saves under 1 KB and is not kept.
+
+Gate 10 protocol: 3 back-to-back pairs of `node tools/measure-l2.mjs` (unchanged protocol), each pair
+`node tools/build.mjs --no-wasm-opt` then `node tools/build.mjs`, clean tree `d437ac9`, one-minute
+load 3.5 to 7.1.
+
+| Pair | Variant | Loader core raw / gzip B | Component raw / gzip B | M1 median / p95 (ms) | Import / new / first exec (ms) | M5 (B) | Load (1 min) |
+|---|---|---:|---:|---:|---:|---:|---|
+| 1 | unoptimized | 891,316 / 312,834 | 921,577 / 320,910 | 23.847 / 25.531 | 10.385 / 5.509 / 7.818 | 5,410,816 | 3.88-4.72 |
+| 1 | wasm-opt | 768,596 / 299,426 | 798,857 / 307,632 | 23.482 / 26.110 | 10.263 / 5.417 / 7.737 | 5,367,808 | 4.19-4.28 |
+| 2 | unoptimized | 891,316 / 312,834 | 921,577 / 320,910 | 24.142 / 26.432 | 10.617 / 5.523 / 7.978 | 5,322,752 | 3.72-3.46 |
+| 2 | wasm-opt | 768,596 / 299,426 | 798,857 / 307,632 | 23.555 / 25.960 | 10.286 / 5.382 / 7.752 | 5,332,992 | 4.07-6.42 |
+| 3 | unoptimized | 891,316 / 312,834 | 921,577 / 320,910 | 24.039 / 27.548 | 10.578 / 5.437 / 7.929 | 5,150,720 | 7.05-4.93 |
+| 3 | wasm-opt | 768,596 / 299,426 | 798,857 / 307,632 | 23.946 / 27.243 | 10.485 / 5.365 / 7.870 | 5,230,592 | 5.31-4.07 |
+
+| Gate | Budget | Unoptimized (median of 3) | wasm-opt (median of 3) | Result |
+|---|---:|---:|---:|---|
+| `M1` (ms) | 25.0 | 24.039 (p95 26.432) | 23.555 (p95 26.110) | Pass (-0.484; per pair -0.365 / -0.587 / -0.093) |
+| `M2` / `M3a` (ms) | 0.20 / 0.07 | 0.14370 / 0.04977 | 0.14306 / 0.04954 | Pass |
+| `M5` (B) | 10,000,000 | 5,322,752 | 5,332,992 | Pass |
+| `M6-wasm` (raw / gzip B) | 1,500,000 / 700,000 | 891,316 / 312,834 | 768,596 / 299,426 | Pass (-122,720 raw, -13.8%; -13,408 gzip, -4.3%) |
+| `B_cold` / `B_total` / `T` | 58,000 / 83,000 / 113,000 | 57,958 / 82,117 / 111,223 | 57,958 / 82,117 / 111,223 | Pass (JS unchanged) |
+
+JS sizes are byte-identical between the variants (`Z_cold` 23,511, `Z_total` 41,864, `N` 29,106). Agent
+entry `MA1` 40.045 / 40.559 / 41.649 ms unoptimized and 41.017 / 40.178 / 41.144 ms optimized (no budget
+change; the difference is within the run spread). Option D control `M1` 39.27 to 40.21 ms in both.
+
+Most of the raw gain is LEB re-encoding of the linker's padded indices, which gzip already compressed:
+gzip drops 4.3% for a 13.8% raw drop. The M1 gain is small and within the per-pair spread (pair 3:
+-0.093 ms); the interleaved screening gives the same sign (-0.483 ms paired). The cap of spec/lots/L5.md
+§8.2 can be recomputed from the gzip and raw deltas above.
+
+Verification: `make check` green on the optimized build: G1-G8, K1 (774,402 B core after the
+snapshot), cargo test, bindings, the ABI check of both engines, and the Node suite (858 tests: 829 pass,
+0 fail, 20 existing exclusions skipped, 9 todo). Reproducibility: G3 two-build identity covers the
+wasm-opt step; two in-place builds gave the same 54 artefact hashes (loader core SHA-256
+`425c088d7d935fceadca9d6cf4b364f4b7953628690abc8d80403689e6304be8`); three `wasm-opt` runs on the
+same input gave identical bytes. Raw samples:
+`tmp/exp/pairs/r-<pair>-<variant>.json` in the lane worktree (not committed).
