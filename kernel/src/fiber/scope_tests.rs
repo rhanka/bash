@@ -157,3 +157,27 @@ fn bad_loop_arguments_are_fatal() {
         assert_eq!(run(script), (code, String::new(), err.into()), "{script}");
     }
 }
+
+#[test]
+fn nameref_chains_elements_cycles_and_invalid_targets() {
+    assert_eq!(
+        run("a=1; declare -n r=a s=r; s=2; echo \"$a\"; arr=(x y z); declare -n e='arr[1]'; e=Y; echo \"${arr[*]}\"; declare -n c1=c2 c2=c1; echo \"[$c1]\"; c1=v; echo s:$?; declare -n bad=@; echo b:$?"),
+        (0, "2\nx Y z\n[]\ns:1\nb:1\n".into(), "bash: c1: circular name reference\nbash: declare: `@': invalid variable name for name reference\n".into()),
+    );
+}
+
+#[test]
+fn nameref_attributes_outlive_the_frame_and_empty_targets_retarget_to_variables() {
+    ok("f(){ local -n r=x; }; f; r=5; echo \"[$r][${x-unset}]\"; v=1; r=v; r=7; echo \"$v\"", "[][unset]\n7\n");
+    assert_eq!(run("f(){ local -n q=@; echo $?; }; f").2, "bash: local: `@': invalid variable name for name reference\n");
+}
+
+#[test]
+fn a_101_link_nameref_chain_is_circular_with_status_1() {
+    let mut script = String::from("v0=end; ");
+    for i in 1..=101 {
+        script.push_str(&std::format!("declare -n v{i}=v{}; ", i - 1));
+    }
+    script.push_str("echo \"[$v100][$v101]\"; v100=a; echo $? $v0; v101=b; echo $? $v0");
+    assert_eq!(run(&script), (0, "[end][]\n0 a\n1 a\n".into(), "bash: v101: circular name reference\n".into()));
+}
