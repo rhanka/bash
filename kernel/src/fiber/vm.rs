@@ -1946,6 +1946,15 @@ impl Fiber {
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
+            b"export" | b"readonly" | b"declare" | b"typeset" | b"local" => {
+                let mut flags = DeclareFlags::new(name);
+                let start = args.iter().take_while(|a| flags.parse(a)).count();
+                let start = start + usize::from(args.get(start).is_some_and(|a| a.as_slice() == b"--"));
+                for arg in &args[start..] {
+                    self.apply_declare_item(arg, &flags)?;
+                }
+                0
+            }
             b"break" | b"continue" => {
                 self.exec_loop_jump(args, name == b"continue")?;
                 0
@@ -2006,6 +2015,49 @@ impl Fiber {
         }
         self.last_exit = 0;
         Ok(())
+    }
+
+    /// Applies one `name`, `name=value` or `name+=value` operand of an assignment builtin.
+    fn apply_declare_item(&mut self, item: &[u8], flags: &DeclareFlags) -> Result<(), Fail> {
+        let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
+            Some(p) if p > 0 && item[p - 1] == b'+' => (&item[..p - 1], Some(&item[p + 1..]), true),
+            Some(p) => (&item[..p], Some(&item[p + 1..]), false),
+            None => (item, None, false),
+        };
+        if !identifier(lhs) {
+            return Ok(());
+        }
+        if rhs.is_some() && self.is_readonly(lhs) {
+            return self.command_error(lhs, b"readonly variable", 1);
+        }
+        if flags.set != 0 {
+            self.arrays.set_attr(lhs, flags.set, &self.live)?;
+        }
+        self.arrays.clear_attr(lhs, flags.clear);
+        if flags.assoc {
+            if let Some(pos) = self.env.position(lhs) {
+                self.env.remove_at(pos);
+            }
+            self.arrays.ensure_assoc(lhs, &self.live)?;
+        } else if flags.indexed {
+            self.arrays.ensure_indexed(lhs, &self.live)?;
+        }
+        let previous = self.env.get(lhs).map(|e| (bytes_in(&e.value, &self.live), e.exported));
+        let exported = self.opts.allexport
+            || self.arrays.has_attr(lhs, VarAttrs::EXPORTED)
+            || previous.as_ref().is_some_and(|p| p.1);
+        let value = match (rhs, previous) {
+            (Some(val), Some((prev, _))) if append => {
+                let mut buf = prev?;
+                buf.try_extend_from_slice(val)?;
+                buf
+            }
+            (Some(val), _) => bytes_in(val, &self.live)?,
+            (None, Some((prev, _))) if flags.set & VarAttrs::EXPORTED != 0 => prev?,
+            (None, _) => return Ok(()),
+        };
+        let value = if rhs.is_some() { self.apply_var_attrs(lhs, value)? } else { value };
+        Ok(self.env.set(lhs, &value, exported)?)
     }
 
     fn exec_cd_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
@@ -2452,6 +2504,58 @@ impl Fiber {
     fn command_error(&mut self, name: &[u8], message: &[u8], code: i32) -> Result<(), Fail> {
         self.last_exit = code;
         self.write_error(name, message)
+    }
+}
+
+/// Attribute options of `declare`/`typeset`/`local`/`export`/`readonly`.
+struct DeclareFlags {
+    set: u8,
+    clear: u8,
+    indexed: bool,
+    assoc: bool,
+}
+
+impl DeclareFlags {
+    fn new(builtin: &[u8]) -> Self {
+        let set = match builtin {
+            b"export" => VarAttrs::EXPORTED,
+            b"readonly" => VarAttrs::READONLY,
+            _ => 0,
+        };
+        Self { set, clear: 0, indexed: false, assoc: false }
+    }
+
+    /// Records an option word such as `-aix` or `+x`; false for operands and `--`.
+    fn parse(&mut self, arg: &[u8]) -> bool {
+        if arg.len() < 2 || !matches!(arg[0], b'-' | b'+') || arg.contains(&b'=') || arg == b"--" {
+            return false;
+        }
+        let add = arg[0] == b'-';
+        for &f in &arg[1..] {
+            let bit = match f {
+                b'a' => {
+                    self.indexed |= add;
+                    continue;
+                }
+                b'A' => {
+                    self.assoc |= add;
+                    continue;
+                }
+                b'i' => VarAttrs::INTEGER,
+                b'l' => VarAttrs::LOWER,
+                b'u' => VarAttrs::UPPER,
+                b'r' if add => VarAttrs::READONLY,
+                b'x' => VarAttrs::EXPORTED,
+                b'n' => VarAttrs::NAMEREF,
+                _ => continue,
+            };
+            if add {
+                self.set |= bit;
+            } else {
+                self.clear |= bit;
+            }
+        }
+        true
     }
 }
 
