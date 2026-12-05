@@ -177,6 +177,11 @@ struct CStyleForState {
 
 struct SubshellEnd {
     env: Env,
+    state: ShellState,
+}
+
+/// Shell state a subshell or pipeline stage changes without affecting its parent.
+struct ShellState {
     arrays: ArrayStore,
     opts: ShellOpts,
     shopt: ShoptOpts,
@@ -194,7 +199,7 @@ struct StageEnd {
     pipeline_idx: usize,
     next_stage: Option<usize>,
     previous_exit: i32,
-    last_arg: Option<KRc<KBytes>>,
+    state: ShellState,
     remaining: Option<usize>,
     in_cond: bool,
 }
@@ -526,12 +531,12 @@ impl Fiber {
                         pipeline_idx,
                         next_stage,
                         previous_exit,
-                        last_arg,
+                        state,
                         remaining: _,
                         in_cond,
                     } = KBox::into_inner(end);
                     self.env = env;
-                    self.last_arg = last_arg;
+                    self.restore_state(state);
                     self.vm.targets = targets;
                     if let Some(input) = input {
                         self.stdin = input;
@@ -1056,26 +1061,9 @@ impl Fiber {
                     }
                 },
                 Frame::SubshellEnd(saved) => {
-                    let SubshellEnd {
-                        env,
-                        arrays,
-                        opts,
-                        shopt,
-                        bash_pid,
-                        params,
-                        cwd,
-                        functions,
-                        last_arg,
-                    } = KBox::into_inner(saved);
+                    let SubshellEnd { env, state } = KBox::into_inner(saved);
                     self.env = env;
-                    self.arrays = arrays;
-                    self.opts = opts;
-                    self.shopt = shopt;
-                    self.bash_pid = bash_pid;
-                    self.params = params;
-                    self.cwd = cwd;
-                    self.vm.functions = functions;
-                    self.last_arg = last_arg;
+                    self.restore_state(state);
                 }
                 Frame::Restore {
                     mut undo,
@@ -1332,34 +1320,9 @@ impl Fiber {
                     self.last_exit = 0;
                     return Ok(());
                 }
-                let saved_env = self.env.try_clone()?;
-                let saved_arrays = self.arrays.try_clone_in(&self.live)?;
-                let mut saved_params = KVec::with_capacity_in(self.params.len(), &self.live)?;
-                for p in self.params.iter() {
-                    saved_params.try_push(bytes_in(p, &self.live)?)?;
-                }
-                let saved_cwd = bytes_in(&self.cwd, &self.live)?;
-                let mut saved_fns = KMap::new_in(&self.live);
-                for (k, &v) in self.vm.functions.iter() {
-                    saved_fns.try_insert(bytes_in(k, &self.live)?, v)?;
-                }
-                let saved = KBox::try_new_in(
-                    SubshellEnd {
-                        env: saved_env,
-                        arrays: saved_arrays,
-                        opts: self.opts,
-                        shopt: self.shopt,
-                        bash_pid: self.bash_pid,
-                        params: saved_params,
-                        cwd: saved_cwd,
-                        functions: saved_fns,
-                        last_arg: self.last_arg.clone(),
-                    },
-                    &self.live,
-                )
-                .map_err(|(_, e)| e)?;
-                self.bash_pid = self.next_virtual_pid;
-                self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
+                let env = self.env.try_clone()?;
+                let state = self.save_state()?;
+                let saved = KBox::try_new_in(SubshellEnd { env, state }, &self.live).map_err(|(_, e)| e)?;
                 self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
                 self.vm.frames.try_push(Frame::StmtList {
                     list: body,
@@ -1469,7 +1432,7 @@ impl Fiber {
             pipeline_idx,
             next_stage,
             previous_exit: self.last_exit,
-            last_arg: self.last_arg.clone(),
+            state: self.save_state()?,
             remaining: None,
             in_cond,
         };
@@ -1484,6 +1447,43 @@ impl Fiber {
         let end = KBox::try_new_in(end, &self.live).map_err(|(_, e)| e)?;
         self.vm.frames.try_push(Frame::StageEnd(end))?;
         Ok(())
+    }
+
+    /// Copies the state a subshell or pipeline stage may change, and gives the child its own
+    /// `BASHPID`.
+    fn save_state(&mut self) -> Result<ShellState, Fail> {
+        let mut params = KVec::with_capacity_in(self.params.len(), &self.live)?;
+        for p in self.params.iter() {
+            params.try_push(bytes_in(p, &self.live)?)?;
+        }
+        let mut functions = KMap::new_in(&self.live);
+        for (k, &v) in self.vm.functions.iter() {
+            functions.try_insert(bytes_in(k, &self.live)?, v)?;
+        }
+        let state = ShellState {
+            arrays: self.arrays.try_clone_in(&self.live)?,
+            opts: self.opts,
+            shopt: self.shopt,
+            bash_pid: self.bash_pid,
+            params,
+            cwd: bytes_in(&self.cwd, &self.live)?,
+            functions,
+            last_arg: self.last_arg.clone(),
+        };
+        self.bash_pid = self.next_virtual_pid;
+        self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
+        Ok(state)
+    }
+
+    fn restore_state(&mut self, s: ShellState) {
+        self.arrays = s.arrays;
+        self.opts = s.opts;
+        self.shopt = s.shopt;
+        self.bash_pid = s.bash_pid;
+        self.params = s.params;
+        self.cwd = s.cwd;
+        self.vm.functions = s.functions;
+        self.last_arg = s.last_arg;
     }
 
     fn hit(&mut self, feature: &str) -> Result<(), Fail> {
