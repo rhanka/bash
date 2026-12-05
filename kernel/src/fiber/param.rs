@@ -118,3 +118,131 @@ impl WordEval {
         Ok(())
     }
 
+    fn push_level(&mut self, fiber: &Fiber, pat: bool) -> Result<(), Fail> {
+        let buf = KBytes::new_in(&fiber.live);
+        self.levels.try_push(Level { buf, quoted: false, pat, units: 0 })?;
+        Ok(())
+    }
+
+    /// Appends to the innermost operand, escaping quoted text in a pattern operand; at the
+    /// top level the piece becomes a field-splitting segment.
+    pub(super) fn emit(&mut self, fiber: &Fiber, bytes: &[u8], kind: Kind) -> Result<(), Fail> {
+        let Some(l) = self.levels.last_mut() else {
+            let bytes = bytes_in(bytes, &fiber.live)?;
+            return Ok(self.segs.try_push(Seg { kind, bytes })?);
+        };
+        if kind == Kind::Break {
+            return Ok(());
+        }
+        l.quoted |= kind == Kind::Quoted;
+        if l.pat && kind == Kind::Quoted {
+            for &c in bytes {
+                if b"*?[]\\()|".contains(&c) {
+                    l.buf.try_push(b'\\')?;
+                }
+                l.buf.try_push(c)?;
+            }
+        } else {
+            l.buf.try_extend_from_slice(bytes)?;
+        }
+        l.units += utf16_len(bytes);
+        if l.units > fiber.shell.lim.vals[I_STRING_LENGTH] {
+            return Err(Fail::StringLength);
+        }
+        Ok(())
+    }
+}
+
+impl Fiber {
+    /// Expands without field splitting (assignment values, operands, single parts).
+    pub(super) fn eval_scalar(&mut self, ast: &Ast, src: Src<'_>, colon_tilde: bool, brace_literal: bool) -> Result<KBytes, Fail> {
+        let mut ev = WordEval::new(self, colon_tilde, brace_literal);
+        ev.push_level(self, false)?;
+        ev.push_src(ast, src, false)?;
+        self.run_tasks(ast, &mut ev)?;
+        Ok(ev.levels.pop().map_or_else(|| KBytes::new_in(&self.live), |l| l.buf))
+    }
+
+    /// Expands a word (or an array element's parts) into field-splitting segments.
+    pub(super) fn eval_fields(&mut self, ast: &Ast, src: Src<'_>) -> Result<KVec<Seg>, Fail> {
+        let mut ev = WordEval::new(self, false, false);
+        ev.at_tilde = false;
+        ev.standalone = match src {
+            Src::Word(w) => standalone(ast, &ast.parts[ast.words[w.0 as usize].parts.range()]),
+            Src::Parts(parts) => standalone(ast, parts),
+            Src::One(..) => None,
+        };
+        ev.push_src(ast, src, false)?;
+        self.run_tasks(ast, &mut ev)?;
+        Ok(ev.segs)
+    }
+
+    fn run_tasks(&mut self, ast: &Ast, ev: &mut WordEval) -> Result<(), Fail> {
+        while let Some(task) = ev.tasks.pop() {
+            self.charge_work(1)?;
+            match task {
+                Task::Parts { span, idx, dq } => {
+                    let Some(&part) = ast.parts[span.range()].get(idx as usize) else { continue };
+                    ev.tasks.try_push(Task::Parts { span, idx: idx + 1, dq })?;
+                    self.eval_part(ast, ev, part, dq)?;
+                }
+                Task::One { part, dq } => self.eval_part(ast, ev, part, dq)?,
+                Task::Op { op, name, dq, stage, pat, vector } => {
+                    self.resume_op(ast, ev, op, name, dq, stage, pat, vector)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn eval_part(&mut self, ast: &Ast, ev: &mut WordEval, part: WordPart, dq: bool) -> Result<(), Fail> {
+        match part {
+            WordPart::DoubleQuoted(inner) => {
+                ev.at_tilde = false;
+                if inner.is_empty() {
+                    return ev.emit(self, b"", Kind::Quoted);
+                }
+                ev.tasks.try_push(Task::Parts { span: inner, idx: 0, dq: true })?;
+                Ok(())
+            }
+            WordPart::ParamExpand(i) => {
+                ev.at_tilde = false;
+                self.start_param(ast, ev, i, dq)
+            }
+            _ => {
+                let mut tmp = KBytes::new_in(&self.live);
+                self.expand_one_part_l4(ast, part, dq, ev.colon_tilde, ev.brace_literal, &mut ev.at_tilde, &mut tmp)?;
+                let kind = match part {
+                    WordPart::SingleQuoted(_) | WordPart::AnsiCQuoted(_) | WordPart::Escaped(_) => Kind::Quoted,
+                    // A tilde result is not split and keeps an empty word (`HOME=''; echo ~`).
+                    WordPart::TildeExpand { .. } => Kind::Quoted,
+                    _ if dq => Kind::Quoted,
+                    WordPart::ArithExpand { .. } | WordPart::CommandSubst { .. } => Kind::Split,
+                    _ => Kind::Text,
+                };
+                ev.emit(self, &tmp, kind)
+            }
+        }
+    }
+
+    fn start_param(&mut self, ast: &Ast, ev: &mut WordEval, idx: u32, dq: bool) -> Result<(), Fail> {
+        let pe = ast.param_expands[idx as usize];
+        let raw = ast.bytes(pe.parameter);
+        let alone = ev.levels.is_empty() && ev.standalone == Some(idx);
+        let (name, op) = match pe.op {
+            Some(ParamOp::BadSubstitution { text }) => {
+                return Err(Fail::BadSubstitution(bytes_in(ast.bytes(text), &self.live)?));
+            }
+            Some(ParamOp::LengthSliceError) => return Err(Fail::BadSubstitution(bytes_in(raw, &self.live)?)),
+            Some(ParamOp::Indirection { inner_op }) => {
+                let op = inner_op.and_then(|i| ast.param_expands[i as usize].op);
+                match self.indirect_target(raw, op, alone)? {
+                    Ok(name) => (name, op),
+                    Err(value) => return self.emit_val(ev, PVal::Str(value), dq, alone),
+                }
+            }
+            op => (bytes_in(raw, &self.live)?, op),
+        };
+        self.apply_op(ast, ev, name, op, dq, alone)
+    }
+
