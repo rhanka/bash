@@ -9,6 +9,7 @@ import { cancelledResult, execLoop, FsLimit, now, runAsync } from "./driver.js";
 import { bashState, deadlineFor, defineCommand, isObject, seedVolumeLayout, setupReason } from "./facade.js";
 import { fsError, fsState } from "./fs.js";
 import { DEFAULT_PROFILE, PROFILES, resolveLimits } from "./limits.js";
+import { INTERNAL } from "./instance.js";
 import { dirname } from "./paths.js";
 
 const fail = (message) => new TypeError(message);
@@ -57,9 +58,9 @@ export function agentApi(Bash, InMemoryFs) {
     const limits = resolveLimits(profile, overrides, PROFILES[profile]?.ceiling);
     const { headroom } = PROFILES[profile];
     const snapshot = snapshotAgentFiles(files, limits, headroom);
-    const ram = new InMemoryFs(undefined, {
+    const ram = new InMemoryFs(undefined, { [INTERNAL]: {
       profile, maxFileSystemBytes: limits.maxFileSystemBytes, maxStringLength: limits.maxStringLength,
-    });
+    } });
     const state = fsState(ram);
     const ready = (async () => {
       const inst = await state.holder.ensure();

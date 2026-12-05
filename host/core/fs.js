@@ -141,13 +141,24 @@ export function createInMemoryFs(loader) {
   class InMemoryFs {
     /**
      * @param {Record<string, unknown>} [initialFiles]
+     * @param {{ maxTotalBytes?: number }} [options] public options; the facade passes `[INTERNAL]`
      */
-    constructor(initialFiles, internal) {
+    constructor(initialFiles, options) {
+      // Internal callers pass `[INTERNAL]` (tests may still pass a plain object carrying `hooks`).
+      const internal = options?.[INTERNAL] ?? (options?.hooks && options);
+      let cap;
+      if (!internal) {
+        // A null options value throws TypeError here; a value without the property takes the default.
+        cap = (options === undefined ? {} : options).maxTotalBytes ?? 2 ** 30;
+        if (!Number.isSafeInteger(cap) || cap < 0) throw new RangeError("InMemoryFs: invalid maxTotalBytes");
+      }
       const hooks = internal?.hooks;
       const profile = internal?.profile ?? DEFAULT_PROFILE;
       const limits = profileLimits(profile);
-      const maxBytes = internal?.maxFileSystemBytes ?? limits.maxFileSystemBytes;
-      const ceiling = hooks?.ceilingBytes ?? PROFILES[profile].ceiling;
+      // A standalone volume sits on a normal-ceiling store so the default 1 GiB cap fits (spec 5.2.2).
+      const ceiling = hooks?.ceilingBytes ?? PROFILES[internal ? profile : "normal"].ceiling;
+      const maxBytes = internal?.maxFileSystemBytes ??
+        (internal ? limits.maxFileSystemBytes : Math.min(ceiling - PROFILES.normal.headroom, cap + MIB));
       // A caller-provided holder co-locates this volume with an execution store
       // (L7c separate mode); otherwise the volume owns a fresh VFS-only store.
       // `deferVfs` (L2c restorable default) propagates to the holder so the first
@@ -155,7 +166,7 @@ export function createInMemoryFs(loader) {
       // store creation instead.
       const holder = internal?.holder ?? new Holder(loader, hooks, ceiling, { expectRestore: internal?.deferVfs === true });
       const st = {
-        holder, vfs: null, lazy: new Set(), owner: internal?.owner ?? null,
+        holder, vfs: null, owner: internal?.owner ?? null,
         maxStringLength: internal?.maxStringLength ?? limits.maxStringLength,
         headroom: PROFILES[profile].headroom,
       };
@@ -164,84 +175,19 @@ export function createInMemoryFs(loader) {
       // populates `st.vfs` from the restored handles (or from ordinary setup on refusal).
       if (!internal?.deferVfs) {
         holder.stage((inst) => {
-          st.vfs = inst.call(() => inst.engine.Vfs.create(BigInt(maxBytes)));
+          st.vfs = inst.call(() => inst.engine.Vfs.create(BigInt(maxBytes), internal ? undefined : BigInt(cap)));
         });
       }
       if (initialFiles !== undefined) addFiles(this, initialFiles);
     }
 
-    #state() {
-      const st = STATE.get(this);
-      return st;
+    /** Runs `fn(instance)` now on a ready store, else staged before compilation. */
+    #sync(fn) {
+      const holder = STATE.get(this).holder;
+      if (!holder.instance) return holder.stage(fn);
+      holder.instance.check();
+      return fn(holder.instance);
     }
-
-    #instance() {
-      const inst = this.#state().holder.instance;
-      if (!inst) throw new TypeError("the kernel module is not compiled yet: call `await Bash.precompile()` before synchronous reads");
-      inst.check();
-      return inst;
-    }
-
-    /** Runs one vfs operation; the result is `{tag: "ok" | "err", val}`. */
-    #op(inst, req) {
-      const st = this.#state();
-      return inst.call(() => st.vfs.op(req));
-    }
-
-    #unwrap(inst, req, syscall, path) {
-      const r = this.#op(inst, req);
-      if (r.tag === "err") throw fsError(r.val.code, syscall, path);
-      return r.val.val;
-    }
-
-    async #ready() {
-      const inst = await this.#state().holder.ensure();
-      inst.check();
-      return inst;
-    }
-
-    #encodePath(path, syscall) {
-      const { holder, maxStringLength, headroom } = this.#state();
-      holder.instance?.check();
-      if (stringLimit([path], maxStringLength, headroom)) throw fsError("too-large", syscall, path);
-      return utf8(path);
-    }
-
-    #writeSync(path, bytes, opts = {}, append = false) {
-      const encoded = this.#encodePath(path, "open");
-      const holder = this.#state().holder;
-      const run = (inst) => {
-        let pos = 0;
-        do {
-          const chunk = bytes.subarray(pos, pos + CHUNK);
-          const first = pos === 0;
-          this.#unwrap(
-            inst,
-            {
-              tag: "write-file",
-              val: {
-                path: encoded,
-                data: chunk,
-                offset: append ? undefined : BigInt(pos),
-                truncate: first && !append,
-                mode: opts.mode,
-                mtimeMs: toMs(opts.mtime) ?? BigInt(Date.now()),
-              },
-            },
-            "open",
-            path,
-          );
-          pos += chunk.length;
-        } while (pos < bytes.length);
-        this.#state().lazy.delete(path);
-      };
-      if (holder.instance) {
-        holder.instance.check();
-        run(holder.instance);
-      } else holder.stage(run);
-    }
-
-    // ---- synchronous additions ----
 
     mkdirSync(path, options) {
       const p = resolve("/", path);
