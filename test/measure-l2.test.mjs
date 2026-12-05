@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildFingerprint, decideAgentL2, decideGateL2, measureWarm, packageSplit, packedJsFiles, stagePackage } from "../tools/measure-l2.mjs";
+import { JS_BUDGETS, buildFingerprint, decideAgentL2, decideGateL2, measureWarm, packageSplit, packedJsFiles, stagePackage } from "../tools/measure-l2.mjs";
 import { repoRoot, scratch } from "./helpers.mjs";
 
 test("each warm process collects discarded warmup objects before sampling its workload", () => {
@@ -171,6 +171,19 @@ test("the verdict function decides each bound at equality and just over", () => 
   assert.equal(decideGateL2({ ...passing, m1: 30, bCold: 60000 }).verdict, "no-go");
   // A red correctness suite blocks the verdict whatever the numbers say.
   assert.equal(decideGateL2({ ...passing, suitesPass: false }).verdict, "no-go");
+});
+
+test("the built default entry stays within every JS byte budget", (t) => {
+  // make check builds dist/js before the suite, so the byte gates (T included) fail the check
+  // directly instead of waiting for a committed benchmark run.
+  if (!existsSync(join(repoRoot, "dist", "js", "browser.js"))) {
+    t.skip("dist/js is not built; run node tools/build.mjs");
+    return;
+  }
+  const split = packageSplit(repoRoot, { ...process.env, npm_config_cache: join(repoRoot, "tmp", "npmcache") });
+  for (const [name, budget] of Object.entries(JS_BUDGETS)) {
+    assert.ok(split[name] <= budget, `${name} is ${split[name]} B, over its ${budget} B budget`);
+  }
 });
 
 test("the verdict function passes all kernel and JS bounds on the measured numbers", (t) => {
