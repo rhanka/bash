@@ -273,6 +273,8 @@ struct StageEnd {
     state: ShellState,
     remaining: Option<usize>,
     in_cond: bool,
+    /// `return`, `break` or `continue` left the pipeline: later stages never run.
+    abort: bool,
 }
 
 struct AssignmentState {
@@ -625,6 +627,7 @@ impl Fiber {
                         state,
                         remaining: _,
                         in_cond,
+                        abort,
                     } = KBox::into_inner(end);
                     self.env = env;
                     self.restore_state(state);
@@ -634,6 +637,9 @@ impl Fiber {
                     }
                     if let Some(stage_idx) = next_stage {
                         let input = self.vm.pipes.pop().expect("pipeline has an output buffer");
+                        if abort {
+                            return Ok(None);
+                        }
                         self.last_exit = previous_exit;
                         self.vm.frames.try_push(Frame::PipelineStage {
                             pipeline_idx,
@@ -1476,6 +1482,7 @@ impl Fiber {
             state: self.save_state()?,
             remaining: None,
             in_cond,
+            abort: false,
         };
         if next_stage.is_some() {
             let i = self.vm.pipes.len();
@@ -1897,7 +1904,7 @@ impl Fiber {
                 name,
                 b"true" | b":" | b"false" | b"[" | b"test" | b"set" | b"shopt" | b"cd" | b"break"
                     | b"continue" | b"exit" | b"export" | b"readonly" | b"declare" | b"typeset"
-                    | b"local"
+                    | b"local" | b"return"
             ) {
                 if let Some(flow) = self.try_shell_builtin(name, args)? {
                     let _ = self.finish_dispatch(args, last_arg)?;
@@ -2197,6 +2204,7 @@ impl Fiber {
                 0
             }
             b"exit" => return self.exec_exit(args).map(Some),
+            b"return" => return self.exec_return(args).map(Some),
             _ => return Ok(None),
         };
         Ok(Some(Flow::Next))
@@ -2493,26 +2501,32 @@ impl Fiber {
         Ok(())
     }
 
-    /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n`, stopping at a
-    /// subshell, function or pipeline-stage boundary. Frames that undo state (prefix assignments,
-    /// stdin, redirected output, `$_`) are kept and pushed back so they still run, innermost first.
+    /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n` (§5.4). The
+    /// loop depth is dynamic: the jump crosses function frames and pipeline stages and stops at a
+    /// subshell or substitution. Undo frames (prefix assignments, stdin, redirected output, `$_`,
+    /// function scopes, stage state) are pushed back so they still run, innermost first.
     fn exec_loop_jump(&mut self, args: &[KBytes], is_continue: bool) -> Result<(), Fail> {
+        let name = if is_continue { "continue" } else { "break" };
+        let n = match args {
+            [] => 1,
+            [a] if a.iter().all(u8::is_ascii_digit) && a.iter().any(|&c| c != b'0') => parse_int(a),
+            [a] => {
+                let arg = Some(bytes_in(a, &self.live)?);
+                return Err(Fail::LoopArg { name, arg, status: if is_continue { 1 } else { 128 } });
+            }
+            _ => return Err(Fail::LoopArg { name, arg: None, status: 1 }),
+        };
         let depth = self
             .vm
             .frames
             .iter()
             .rev()
-            .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::Func(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)))
+            .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
             .filter(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }))
             .count() as i64;
-        if depth == 0 {
-            let name: &[u8] = if is_continue { b"continue" } else { b"break" };
-            self.write_error(name, b"only meaningful in a `for', `while', or `until' loop")?;
-            self.last_exit = 0;
-            return Ok(());
-        }
-        // `break n` past the outermost loop leaves that loop.
-        let mut n = args.first().map_or(1i64, |a| parse_int(a)).clamp(1, depth);
+        self.last_exit = 0;
+        // Outside a loop the jump does nothing; past the outermost loop it leaves that loop.
+        let mut n = if depth == 0 { return Ok(()) } else { n.clamp(1, depth) };
         let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
             let resume = match frame {
@@ -2528,20 +2542,10 @@ impl Fiber {
                     let phase = LoopPhase::CondStart;
                     Frame::Loop { until, cond, body, phase, iter, last_body_exit, in_cond }
                 }
-                Frame::Restore { .. }
-                | Frame::RestoreStdin(_)
-                | Frame::RedirectWrite { .. }
-                | Frame::Targets(_)
-                | Frame::ProcCleanup { .. }
-                | Frame::SetLastArg(_) => {
-                    undo.try_push(frame)?;
+                frame => {
+                    Self::keep_undo(frame, &mut undo)?;
                     continue;
                 }
-                Frame::SubshellEnd(_) | Frame::Func(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {
-                    self.vm.frames.try_push(frame)?;
-                    break;
-                }
-                _ => continue,
             };
             n -= 1;
             if n == 0 {
@@ -2555,6 +2559,50 @@ impl Fiber {
             self.vm.frames.try_push(frame)?;
         }
         Ok(())
+    }
+
+    /// Keeps a frame that undoes state while `return`, `break` or `continue` unwinds; a crossed
+    /// pipeline stage still restores its state but runs no later stage.
+    fn keep_undo(frame: Frame, undo: &mut KVec<Frame>) -> Result<(), Fail> {
+        match frame {
+            Frame::StageEnd(mut end) => {
+                end.abort = true;
+                undo.try_push(Frame::StageEnd(end))?;
+            }
+            Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::Targets(_)
+            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) => undo.try_push(frame)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// `return [n]` (§5.3): unwinds to the innermost function frame, or ends the subshell or
+    /// substitution the function runs; a non-numeric argument stays in the function.
+    fn exec_return(&mut self, args: &[KBytes]) -> Result<Flow, Fail> {
+        if self.vm.call_depth == 0 {
+            self.diag(&[b"return: can only `return' from a function or sourced script"], 1)?;
+            return Ok(Flow::Next);
+        }
+        if let Some(a) = args.first() {
+            let digits = a.strip_prefix(b"-").unwrap_or(a);
+            if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+                self.diag(&[b"return: ", a, b": numeric argument required"], 2)?;
+                return Ok(Flow::Next);
+            }
+            self.last_exit = parse_int(a) as i32 & 0xff;
+        }
+        let mut undo = KVec::new_in(&self.live);
+        while let Some(frame) = self.vm.frames.pop() {
+            if matches!(frame, Frame::Func(_) | Frame::SubshellEnd(_) | Frame::SubstEnd(_)) {
+                self.vm.frames.try_push(frame)?;
+                break;
+            }
+            Self::keep_undo(frame, &mut undo)?;
+        }
+        while let Some(frame) = undo.pop() {
+            self.vm.frames.try_push(frame)?;
+        }
+        Ok(Flow::Next)
     }
 
     /// `exit [n]`: ends the enclosing subshell or pipeline stage, else the script. Undo frames
@@ -3291,7 +3339,7 @@ mod l3_vm_tests {
         );
         assert_eq!(res.exit, 0);
         assert_eq!(out, "a\nb\n1\ne\n1a\n2a\nf\n");
-        assert_eq!(err, "bash: break: only meaningful in a `for', `while', or `until' loop\n");
+        assert_eq!(err, "");
     }
 
     #[test]

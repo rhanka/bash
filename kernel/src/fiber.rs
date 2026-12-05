@@ -204,6 +204,8 @@ pub enum Fail {
     AmbiguousRedirect(KBytes),
     IndirectUnset(KBytes),
     Readonly(KBytes),
+    /// `break`/`continue` with a bad argument (`None`: too many arguments); script-fatal.
+    LoopArg { name: &'static str, arg: Option<KBytes>, status: i32 },
     /// A construct this sandbox does not run (fails closed, status 1).
     Unsupported(&'static str),
     Mem(MemError),
@@ -1542,6 +1544,13 @@ impl Fiber {
                     None,
                     Some(format_args!("bash: {var}: readonly variable\n")),
                 );
+                return self.done_step();
+            }
+            Fail::LoopArg { name, arg, status } => {
+                let _ = self.env.set(b"?", expand::number(i64::from(status)).bytes(), false);
+                let what = arg.as_deref().map_or("", |a| core::str::from_utf8(a).unwrap_or("?"));
+                let text = if arg.is_some() { ": numeric argument required" } else { "too many arguments" };
+                self.finish(status, Status::Completed, None, false, Some(format_args!("bash: {name}: {what}{text}\n")));
                 return self.done_step();
             }
             Fail::Unsupported(msg) => {
