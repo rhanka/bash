@@ -25,8 +25,14 @@ mod subst;
 mod redir;
 #[path = "scope.rs"]
 mod scope;
+#[path = "pattern.rs"]
+mod pattern;
+#[path = "case.rs"]
+mod case;
 #[path = "cond.rs"]
 mod cond;
+#[path = "cond_ops.rs"]
+mod cond_ops;
 use redir::RedirSetup;
 pub(super) use redir::{ERR_SLOT, OUT_SLOT};
 pub(super) use scope::is_call_var;
@@ -34,6 +40,15 @@ use scope::is_special_builtin;
 #[cfg(test)]
 #[path = "scope_tests.rs"]
 mod scope_tests;
+#[cfg(test)]
+#[path = "case_tests.rs"]
+mod case_tests;
+#[cfg(test)]
+#[path = "cond_tests.rs"]
+mod cond_tests;
+#[cfg(test)]
+#[path = "pred_tests.rs"]
+mod pred_tests;
 
 /// A defined function: its body and definition redirections, read against `prog` (§4.3).
 #[derive(Clone)]
@@ -75,6 +90,7 @@ pub(super) struct Vm {
     pub(super) glob_miss: Option<KBytes>,
     pub(super) read_reply: Option<Result<KBytes, Code>>,
     pub(super) stat_reply: Option<Option<Stat>>,
+    pub(super) pred_reply: Option<bool>,
     redir_req: Option<Span>,
 }
 
@@ -104,6 +120,7 @@ impl Vm {
             glob_miss: None,
             read_reply: None,
             stat_reply: None,
+            pred_reply: None,
             redir_req: None,
         }
     }
@@ -167,6 +184,7 @@ enum Frame {
     SubstEnd(KBox<SubstEnd>),
     /// `(( ... ))` whose text holds `${...}` or a substitution, expanded resumably first.
     ArithText { word: WordId, ev: Option<KBox<WordEval>> },
+    Case(KBox<case::CaseState>),
     Conditional(KBox<cond::CondState>),
     If {
         clauses: Span,
@@ -1184,6 +1202,7 @@ impl Fiber {
                         Err(other) => return Err(other),
                     }
                 }
+                Frame::Case(st) => return self.step_case(program, st),
                 Frame::Conditional(st) => return self.step_conditional(program, st),
                 Frame::SubshellEnd(saved) => {
                     let SubshellEnd { env, state } = KBox::into_inner(saved);
@@ -1437,9 +1456,9 @@ impl Fiber {
                 .map_err(|(_, e)| e)?;
                 self.vm.frames.try_push(Frame::CStyleFor(cf))?;
             }
-            Command::Case { .. } => {
+            Command::Case { word, items, .. } => {
                 self.hit("bash:cmd:Case")?;
-                self.last_exit = 0;
+                self.start_case(word, items, in_cond)?;
             }
             Command::Arithmetic { expr, line, .. } => {
                 self.hit("bash:cmd:ArithmeticCommand")?;
@@ -1453,8 +1472,9 @@ impl Fiber {
                     Err(other) => return Err(other),
                 }
             }
-            Command::Conditional { expr, .. } => {
+            Command::Conditional { expr, line, .. } => {
                 self.hit("bash:cmd:ConditionalCommand")?;
+                self.current_line = line;
                 self.start_conditional(expr)?;
             }
             Command::AnalysisCoprocess { .. } => unreachable!("analysis-only command"),
@@ -2243,16 +2263,16 @@ impl Fiber {
                 break;
             }
             let enable = a[0] == b'-';
-            if &a[1..] == b"o" {
-                let Some(opt) = args.get(i) else { continue };
-                if !self.opts.set_named(opt, enable) {
-                    return self.command_error(b"set", b"invalid option name", 2);
-                }
-                changed = true;
-                i += 1;
-                continue;
-            }
             for &flag in &a[1..] {
+                if flag == b'o' {
+                    let Some(opt) = args.get(i) else { continue };
+                    if !self.opts.set_named(opt, enable) {
+                        return self.command_error(b"set", b"invalid option name", 2);
+                    }
+                    changed = true;
+                    i += 1;
+                    continue;
+                }
                 if !self.opts.set_short(flag, enable) {
                     return self.command_error(b"set", b"invalid option", 2);
                 }
