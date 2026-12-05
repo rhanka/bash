@@ -177,3 +177,114 @@ fn read_line(&mut self, spec: &ReadSpec) -> Result<LinePoll, Fail>;
 
 ---
 
+## 5. Complete behavioural specification
+
+Every row describes just-bash 3.6.0 as read for this spec and is confirmed only once its §6 case is recorded. The **Basis** column says why the row is believed: `ref-test` means a test of the reference asserts the behaviour; `unverified` means it was read from the reference's code only (observed in reference, to confirm by snapshot). Items marked *(quirk)* differ from GNU bash 5 and are reproduced unless §9 says otherwise. All diagnostics end with `\n`. "Fatal" means the error ends the current shell (script, subshell, pipeline stage, `$(...)`; `eval` and `source` contain it as `spec/lots/L5.md` §5.8.6 says) with the status shown.
+
+### 5.1 `declare` / `typeset` (L6a-1)
+
+#### 5.1.1 Options
+One handler serves both names. Parsing is `Scan::Anywhere` with bundling (`-ix`): **every** argument starting with `-` or `+` and containing no `=` is an option group, wherever it stands, so `declare x=1 -r` makes `x` readonly *(quirk, unverified)*. `--` ends option parsing. An invalid letter stops the builtin before any change.
+
+| Option | Effect | Basis |
+|---|---|---|
+| `-a` | indexed array | ref-test |
+| `-A` | associative array; wins over `-a` when both are given, silently | ref-test / unverified |
+| `-i` | integer: each assigned value is evaluated as arithmetic; an arithmetic error assigns `0` silently *(quirk)* | unverified |
+| `-l` / `-u` | lower / upper case on assignment; with both, `-u` wins (applied last) | unverified |
+| `-n` | nameref (target rules: `spec/lots/L5.md` §5.5) | ref-test |
+| `-r` | readonly | ref-test |
+| `-x` | export | ref-test |
+| `-g` | inside a function, assign at global scope instead of declaring a local (§5.1.2 item 2) | ref-test |
+| `-p` | print mode (§5.1.3) | ref-test |
+| `-f` | function mode (§5.1.5) | ref-test |
+| `-F` | function names only (§5.1.5) | ref-test |
+| `+x` | remove export; with `=value` the value is also assigned | ref-test |
+| `+n` | remove the nameref attribute, keep the value | unverified |
+| `+a` | `name=(...)` is assigned as the literal scalar string `(...)` | unverified |
+| `+r`, `+i`, `+f`, `+F` | accepted, no effect; `+r` therefore never removes readonly | ref-test (`+r`) |
+| `-t`, `-I`, `+l`, `+u`, `+g`, `+A`, `+p`, any other letter | invalid option (table below) | unverified |
+
+#### 5.1.2 Operands
+1. `name`, `name=value`, `name+=value`, `name=(...)`, `name+=(...)`, `name[sub]=value`. When the command word is a literal `declare`/`typeset`/`local`/`export`/`readonly`, operands are not split or globbed and `name=(...)` keeps its structure (L4 behaviour on `main`); through a variable (`d=declare; $d x=$v`) they split (recorded by `l4/assign-builtin-and-empty-cmd`).
+2. Inside a function `declare`/`typeset` without `-g` declare a local through the L5 cell stack (`spec/lots/L5.md` §5.2 item 5). With `-g`, the write goes to the visible binding of the name; when a local of that name is visible the global write lands on that local cell *(quirk, unverified: the reference has one flat variable map)*.
+3. `name` without a value and with no attribute change records `DECLARED` (§4.3) and assigns nothing; an existing value is kept.
+4. `name=(...)` replaces the previous contents. Indexed literals accept `[expr]=v` with arithmetic subscripts and continue from the last index + 1 for unkeyed elements. With `-A`, unkeyed elements `(k1 v1 k2 v2)` are read as alternating key/value pairs (unverified). `-i`, `-l`, `-u` are **not** applied to elements of a `name=(...)` operand *(quirk, unverified)*.
+5. `name+=value`: with `-i` the sum is evaluated; on an indexed array it appends to element 0 (unverified).
+6. Under `set -a`, scalars assigned by `declare` are exported (unverified).
+7. Names such as `__proto__`, `constructor`, `toString` are ordinary names (ref-test; S10).
+
+#### 5.1.3 Print mode (`-p`)
+1. `declare -p name...`: one line per name, in argument order. Scalar: `declare <flags> name=<v>` with `<flags>` from `attr_letters` (`--` when no letter applies; letters in the fixed order `i l n r u x`) and `<v>` from `quote_double` (ref-test: `declare -rx x="42"`). Declared without a value: `declare -- x` (unverified).
+2. Indexed array: `declare -a name=([0]="v" [3]="w")`, ascending indices, values through `quote_double`; empty: `declare -a name=()`. **Only `-a` is ever shown** for an indexed array, even when it is readonly or exported *(quirk, ref-test)*.
+3. Associative array: `declare -A name=(['k']=v ['k2']='a b')`, keys through `quote_key` and sorted, values through `quote_safe`, and no space before `)` *(quirk: GNU bash double-quotes values and ends with ` )`; ref-test)*. An empty one is `declare -A name=()` (unverified).
+4. A name that is neither set nor declared prints `bash: declare: NAME: not found`, status 1, and the other names still print (ref-test; the text says `declare` also for `typeset`).
+5. `declare -p` with no name lists every variable (scalars, indexed and associative arrays, visible locals), sorted by name, each in the form of items 1–3; names starting with `BASH_` and declared-without-value names are skipped. Filters combine with AND: `-x`, `-r`, `-n`, `-a`, `-A` restrict the listing; `-i`, `-l`, `-u` do not filter (ref-test).
+6. `quote_double`: `"..."` escaping `\`, `"`, `$` and `` ` ``; when the value holds any byte below `0x20` or `0x7F`, the whole value is written as `$'...'` with `\a \b \t \n \v \f \r \e \' \\` and other control bytes as three-digit octal `\NNN` (unverified for the octal form).
+7. `quote_safe`: bare when every byte is in `[A-Za-z0-9_/.:@%+,=-]`; `''` when empty; `$'...'` (item 6 rules) when a control byte is present; else single-quoted with `'\''` for an embedded quote.
+
+#### 5.1.4 Listings without `-p`
+1. `declare` / `typeset` with no operand and no option: `name=<quote_safe value>` lines for scalars only, sorted; arrays, functions and `BASH_*` names are skipped (ref-test).
+2. `declare -a` / `declare -A` with no operand: the matching arrays only, in the item 2–3 forms of §5.1.3 (unverified).
+3. `declare -r`, `-x`, `-i` (and other attribute options) with no operand and no `-p`: the unfiltered listing of item 1 *(quirk, unverified)*.
+
+#### 5.1.5 Functions (`-f`, `-F`)
+1. `declare -F`: `declare -f name` per function, sorted (ref-test). `declare -F name...`: each existing name on its own line; status 1 if any is missing, with no message (ref-test).
+2. `declare -f` with no operand: for each function, sorted, the four lines `name ()`, `{`, `    # function body`, `}` — the reference stores no function source *(quirk, unverified; Q-F1)*.
+3. `declare -f name...`: prints nothing; status 0 when every name is a function, else 1 with no message (ref-test; Q-F1).
+4. `-f` and `-F` never assign; other options given with them are ignored.
+
+#### 5.1.6 Errors
+| Condition | stderr | Status | Fatality | Basis |
+|---|---|---|---|---|
+| invalid option letter `X` (with `-` or `+`) | `bash: typeset: -X: invalid option` (`+X` for the `+` form; always `typeset`, no usage line) | 2 | recoverable, nothing changed | unverified |
+| invalid name (`1x=2`, `a-b`, `a[1]` without `=`) | ``bash: typeset: `1x': not a valid identifier`` (name part only, without `=value`) | 1 | recoverable, later operands still processed | ref-test (status) |
+| assignment to a readonly name (also `+r` then assign) | `bash: NAME: readonly variable` | 1 | **fatal** | ref-test |
+| `-A` on a non-empty indexed array | `bash: declare: NAME: cannot convert indexed to associative array` | 1 | recoverable | unverified |
+| `name=(...)` without `-A` on an associative array | `bash: declare: NAME: cannot convert associative to indexed array` | 1 | recoverable | unverified |
+| `-n` with an invalid target | ``bash: declare: `VAL': invalid variable name for name reference`` | 1 | recoverable | L5 §5.5 |
+| `-p name` not found | `bash: declare: NAME: not found` | 1 | recoverable | ref-test |
+| `-f`/`-F` name not a function | none | 1 | recoverable | ref-test |
+| `-A` on an empty indexed array; `-a -A` together; `declare -r x` on a readonly `x` with no value | none | 0 | — | unverified |
+| array literal over `maxArrayElements` / `maxStringLength` | §5.12 | 126 | limit | ref-test |
+
+### 5.2 `local` (L6a-1; the scope mechanism is `spec/lots/L5.md` §5.2)
+1. Outside a function: `bash: local: can only be used in a function`, status 1, recoverable (L5).
+2. Options: `-a`, `-n`, `-p` are recognised and may be bundled; **every other letter is accepted and ignored** (`-r -x -i -A -l -u -g`, L5 §5.2 item 3) *(quirk)*. `--` is an empty option group and does **not** end option parsing; an argument starting with `-` that contains `=` is an operand (unverified).
+3. Invalid name: ``bash: local: `ARG': not a valid identifier`` quoting the **whole** argument (`1x=3`), status 1, later operands still processed (unverified). Invalid nameref target: ``bash: local: `VAL': invalid variable name for name reference``, status 1 (unverified). Readonly: fatal (L5).
+4. `name=(...)` is always indexed. Each `local name=value` in the same frame updates the frame's cell (L5 §4.2).
+5. `local` and `local -p` with no operand: `name=value` lines for the **current frame's** locals that hold a value, sorted, with the value **raw** (no quoting) *(quirk; ref-test for the plain form)*.
+6. `local -p name`: declares `name` (as `local name`) and prints nothing (unverified).
+
+### 5.3 `readonly` (L6a-1)
+1. Options (`Scan::ExactWords`): `-a`, `-A`, `-p` are accepted and ignored (`readonly -A m` does **not** create an associative array); `--` ends parsing; **every other word starting with `-` is dropped silently**, at any position, so `readonly -f g` marks nothing as a function and `readonly -Z x` marks `x` *(quirk, unverified)*. There is no option diagnostic.
+2. Operands: `name`, `name=value`, `name+=value`, `name=(...)` (indexed), `name[sub]=value` (arithmetic subscript). **No identifier check**: `readonly 1x=2` stores `1x` *(quirk, unverified)*. `readonly name` on a name already readonly is accepted. `readonly` never creates a local, even inside a function (unverified).
+3. Assigning a readonly name: `bash: NAME: readonly variable`, status 1, fatal (ref-test).
+4. Listing (no operand, with or without `-p`): `declare -r name="value"` per readonly **scalar with a value**, sorted, through `quote_min` (only `\` and `"` escaped, no `$'...'`), and only `-r` is shown even for an exported name *(quirk, ref-test)*.
+5. `readonly -p name`: marks `name` readonly and prints nothing (ref-test).
+
+### 5.4 `export` (L6a-1)
+1. Options (`Scan::ExactWords`): only the exact words `-n` and `-p`, at any position; `--` is ignored at any position (it does not end parsing). Any other word starting with `-` (`-f`, `-np`, `-Z`) is an operand and fails the identifier check: ``bash: export: `-f': not a valid identifier``, status 1 *(quirk, unverified)*.
+2. Operands: `name`, `name=value`, `name+=value`. Invalid name: ``bash: export: `ARG': not a valid identifier`` quoting the **whole** argument, status 1; in normal mode the next operand is still processed; with `-n` the builtin stops at the first invalid name (unverified).
+3. `export name` when `name` is unset creates it as the **empty string**, exported *(quirk, ref-test)*; on an existing array name it also creates an empty scalar beside the array (unverified).
+4. `export -n name[=v]`: assigns `v` when given, then removes the export attribute and keeps the value; `export -n` alone does nothing, status 0 (ref-test).
+5. Listing (no operand, with or without `-p`): `declare -x name="value"` per exported scalar with a value, sorted, through `quote_double`; no other attribute letter is shown (ref-test). `export -p name` ignores `-p` and exports `name` (ref-test).
+6. Readonly: `export R=2` and `export -n R=2` on a readonly `R` are fatal with `bash: R: readonly variable` (ref-test).
+7. `name+=value` appends without the `maxStringLength` check the other declaration builtins apply *(quirk, unverified)*; the kernel keeps the check (§3.4 row 4, `sandbox`, conductor decision under S3 and S4).
+
+### 5.5 `unset` (L6a-2; cell-stack interplay from `spec/lots/L5.md` §5.2 item 7)
+1. Options (`Scan::Modal`): the exact words `-v` and `-f` switch the mode for the following operands, so `unset -f a -v b` is valid; default mode is `-v`. There is **no** `-n`, no bundling and no `--`: each such word is an operand and fails with ``bash: unset: `-n': not a valid identifier``, status 1 *(quirk, unverified)*.
+2. `-f name`: removes the function; a missing function is silent, status 0 (ref-test).
+3. Variables: a missing name is silent, status 0 (ref-test). Unsetting clears the export attribute (unverified). Through a nameref, `unset ref` unsets the **target** and the nameref stays (unverified).
+4. Scope (L5 cell stack): in the frame that declared the local, `unset x` clears the value and `x` stays local (so a later assignment stays local); from a deeper frame it removes that local cell and reveals the next outer value; unsetting a prefix-assignment binding reveals the underlying value (ref-test for the same-frame and in-function forms).
+5. Array elements: `unset 'a[i]'` on an indexed array evaluates `i` as arithmetic (an arithmetic error falls back to the leading digits, else 0); a **negative** index counts back among the **set** elements (the k-th element from the end in index order), not from max index + 1 *(quirk on sparse arrays, unverified)*; out of range: `bash: line N: unset: [-K]: bad array subscript`, status 1 (unverified). On an associative array a single-quoted key is literal, a double-quoted key or a key with `$` is expanded, any other key is taken as written (ref-test). `unset 'a[@]'` / `'a[*]'` removes the whole array and any scalar of that name (unverified).
+6. **Default mode also removes the function of the same name** (`x=1; f(){ :; }; unset f` removes function `f`; `unset x` removes a function `x` too) *(quirk, unverified; GNU bash removes the function only when no variable of that name exists; Q-U1)*.
+
+| Condition | stderr | Status | Fatality | Basis |
+|---|---|---|---|---|
+| invalid name (including `-n`, `--`, `-x`) | ``bash: unset: `ARG': not a valid identifier`` | 1 | recoverable, later operands processed | unverified |
+| readonly name or element of a readonly array | `bash: unset: NAME: cannot unset: readonly variable` | 1 | recoverable | ref-test |
+| `name[i]` when `name` is a scalar | `bash: unset: NAME: not an array variable` | 1 | recoverable | unverified |
+| quoted subscript on an indexed array (`unset "a['k']"`) | `bash: unset: 'k': not a valid identifier` (subscript text as written, no backquote) | 1 | recoverable | unverified |
+| negative index beyond the first element | `bash: line N: unset: [-K]: bad array subscript` | 1 | recoverable | unverified |
+
