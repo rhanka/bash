@@ -1,7 +1,7 @@
 //! Non-recursive explicit-stack VM for L3: pipelines, lists, control flow (`If`, `For`,
 //! `While`, `Until`, `Subshell`, `Group`, `FunctionDef`), `time [-p]`, fd-0 heredocs/herestrings,
 //! and deferred statement syntax errors.
-use super::array::{VarAttrs, I_LOOP_ITER};
+use super::array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs, I_LOOP_ITER};
 use super::brace::word_has_brace;
 use super::expand::{
     word_has_colon_tilde, word_needs_mut_expand, Argument, Delimiters, Expander, Fields, Scalar,
@@ -175,6 +175,10 @@ struct CStyleForState {
 
 struct SubshellEnd {
     env: Env,
+    arrays: ArrayStore,
+    opts: ShellOpts,
+    shopt: ShoptOpts,
+    bash_pid: u32,
     params: KVec<KBytes>,
     cwd: KBytes,
     functions: KMap<KBytes, CmdId>,
@@ -1011,12 +1015,20 @@ impl Fiber {
                 Frame::SubshellEnd(saved) => {
                     let SubshellEnd {
                         env,
+                        arrays,
+                        opts,
+                        shopt,
+                        bash_pid,
                         params,
                         cwd,
                         functions,
                         last_arg,
                     } = KBox::into_inner(saved);
                     self.env = env;
+                    self.arrays = arrays;
+                    self.opts = opts;
+                    self.shopt = shopt;
+                    self.bash_pid = bash_pid;
                     self.params = params;
                     self.cwd = cwd;
                     self.vm.functions = functions;
@@ -1249,6 +1261,7 @@ impl Fiber {
                     return Ok(());
                 }
                 let saved_env = self.env.try_clone()?;
+                let saved_arrays = self.arrays.try_clone_in(&self.live)?;
                 let mut saved_params = KVec::with_capacity_in(self.params.len(), &self.live)?;
                 for p in self.params.iter() {
                     saved_params.try_push(bytes_in(p, &self.live)?)?;
@@ -1261,6 +1274,10 @@ impl Fiber {
                 let saved = KBox::try_new_in(
                     SubshellEnd {
                         env: saved_env,
+                        arrays: saved_arrays,
+                        opts: self.opts,
+                        shopt: self.shopt,
+                        bash_pid: self.bash_pid,
                         params: saved_params,
                         cwd: saved_cwd,
                         functions: saved_fns,
@@ -1269,6 +1286,8 @@ impl Fiber {
                     &self.live,
                 )
                 .map_err(|(_, e)| e)?;
+                self.bash_pid = self.next_virtual_pid;
+                self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
                 self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
                 self.vm.frames.try_push(Frame::StmtList {
                     list: body,
