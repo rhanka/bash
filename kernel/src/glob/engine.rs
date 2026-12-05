@@ -629,10 +629,10 @@ fn nfa_find(
             stack.clear();
             stack.try_push(pc0)?;
             while let Some(pc) = stack.pop() {
+                // One unit per thread step: successive searches of a global replace may rescan
+                // the same suffix, so their total is bounded by the work limit, not by 1/64 of it.
                 *steps += 1;
-                if (*steps & 63) == 0 {
-                    work(1).map_err(|()| GlobError::FuelExhausted)?;
-                }
+                work(1).map_err(|()| GlobError::FuelExhausted)?;
                 let idx = pc as usize;
                 if seen[idx] == gen_tag {
                     continue;
