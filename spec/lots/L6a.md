@@ -432,3 +432,99 @@ Sandbox rules: no L6a builtin issues a host request other than the existing `FsB
 
 ---
 
+## 6. Room-1 oracle cases (`test/cases/l6a/`, all "to record")
+
+Room 1 records each case against `just-bash@3.6.0` with the L10a schema (`id: "l6a/<name>"`, `title`, `files?`, `env?`, `replaceEnv?`, `cwd?`, `engine?`, `capture?`, `steps`). No expected output below is a recorded fact. Every case sets `capture: { coverage: true }` unless noted, so gate 3 compares hit sequences. Groups A–D are strict parity (`divergence: null`) unless §6.0 says otherwise; Group E holds the expected divergences that §9 may decide, asserted directly on `@sentropic/bash`. Cases use only constructs on `main` after L5 (functions, `[[ ]]`, `case`, redirections, `eval`, `source`, `exec` redirections, `cat`, `echo`, `printf`, `pwd`, `ls`, `grep`, `cd`, `set`, `shopt`, process substitution) and the builtins of their own slice; no shim command.
+
+### 6.0 Case to slice to feature table
+| Cases | Slice whose exit includes them | Required features (all must have landed) | Status at that slice |
+|---|---|---|---|
+| 1–24 | L6a-1 | option parser, formatter, `declare`/`typeset`, `local` listings, `readonly`, `export` | parity |
+| 25–30, 33–38 | L6a-2 | `unset`, `command`, `builtin`, describer | parity |
+| 31, 32 | L6a-2 | `exec cmd` | parity; if Q-X1 diverges, recorded with `divergence` = §3.4 row 2 and asserted on case 62 |
+| 39–49, 51–57 | L6a-3 | line reader, `read`, `mapfile` | parity; case 55 carries §3.4 row 3 for its `-u` step if Q-M1 diverges |
+| 29, 43, 54, 55, 56, 63 | their own slice | also `declare -p` (L6a-1) | `pending-l6a-1` until L6a-1 has merged |
+| 50 | L6a-3 | `read` under `command`/`builtin` (L6a-2) | `pending-l6a-2` until L6a-2 has merged |
+| `l5/redir-loop-stdin-ownership` (L5 case 37) | L6a-3 | `read` | leaves `pending-l6a` |
+| 58–60, `l5/dispatch-command-builtin` (L5 case 77) | L6a-4 | all three earlier slices | parity |
+| 61, 62 | L6a-2 | `unset`, `exec cmd` | expected divergence, only if Q-U1 / Q-X1 diverge (§3.4 rows 1–2) |
+| 63 | L6a-3 | `mapfile -u` | expected divergence, only if Q-M1 diverges (§3.4 row 3) |
+
+Cases 3, 4, 9, 10, 12, 13, 17, 20, 24 use `declare -p` and therefore belong to L6a-1 even when they exercise other builtins. A Group E case whose question keeps parity is dropped, and the matching parity step stays as recorded.
+
+### Group A — Slice L6a-1 (declaration builtins: 24 cases)
+1. `l6a/decl-attrs-assign`: `declare -i n=2+3 e=1/0; declare -l lo=ABC; declare -u up=abc; declare -lu b=Mixed; declare -i a; a+=5; a+=2; echo "$n|$e|$lo|$up|$b|$a"; declare -i arr=(1+1 2); declare -u ua=(x y); echo "${arr[0]}|${ua[*]}"`.
+2. `l6a/decl-print-scalars`: ``declare -rx x=42; declare -i i=3; declare -n r=x; declare -l l=A; declare -u u=a; declare -- p='a"b$c`d\e'; declare ctl=$'t\tn\nb\x01'; declare d; declare -p x i r l u p ctl d`` (the `p` value holds `"`, `$`, a backquote and `\`).
+3. `l6a/decl-print-arrays`: `a=([3]=w [0]='v "q"'); declare -r -a ra=(1); declare -a e=(); declare -A m=([b]='a b' [a]=v [c]='' [d]=$'x\ty' [e]="it's"); declare -A em=(); declare -p a ra e m em`.
+4. `l6a/decl-print-all-filters`: `replaceEnv: true`, `env: { "X": "1" }`, `export X; s=1; readonly ro=2; declare -n nr=s; a=(1); declare -A m=([k]=v); BASH_X=1; declare u; declare -p; echo --; declare -px; echo --; declare -pr; echo --; declare -pn; echo --; declare -pa; echo --; declare -pA; echo --; declare -paA; echo --; declare -pi`.
+5. `l6a/decl-bare-listings`: `replaceEnv: true`, `s='x y'; t=plain; e=; a=(1 2); declare -A m=([k]=v); f(){ :; }; declare; echo --; declare -a; echo --; declare -A; echo --; declare -r; echo s:$?`.
+6. `l6a/decl-functions`: `g(){ :; }; f(){ echo x; }; declare -F; declare -F f nosuch; echo s:$?; declare -f; declare -f f; echo s:$?; declare -f nosuch; echo s:$?; typeset -F g`.
+7. `l6a/decl-option-errors`: steps `declare -Z x=1; echo "s:$? [${x-unset}]"`, `declare +l y; echo s:$?`, `typeset -t z; echo s:$?`, `declare -I w; echo s:$?`.
+8. `l6a/decl-name-errors`: `declare 1x=2 ok=3 a-b; echo "s:$? $ok"; declare 'a[1]'; echo s:$?; typeset 9=1; echo s:$?; declare -p nosuch; echo s:$?; typeset -p ok nosuch2; echo s:$?`.
+9. `l6a/decl-array-conversions`: `a=(1 2); declare -A a; echo s:$?; declare -p a; declare -A m=([k]=v); declare m=(x); echo s:$?; declare -p m; e=(); declare -A e; declare -p e; declare -a -A both; declare -p both; declare -r q; declare -r q; echo q:$?`.
+10. `l6a/decl-plus-forms`: `declare -x e=1; declare +x e; declare -p e; declare +x f=2; declare -p f; x=1; declare -n r=x; declare +n r; declare -p r; declare +a s=(x y); echo "[$s]"; declare +i +f +F z=1; echo "s:$? $z"`.
+11. `l6a/decl-late-options-readonly`: steps `declare x=1 -r; x=2; echo unreachable` (fatal), `declare -r R=1; declare +r R; R=2; echo unreachable`, `declare -r Q=1; declare -r Q; echo ok:$?; declare Q=3; echo unreachable`.
+12. `l6a/decl-global-in-function`: `L=outer; f(){ local L=in; declare -g G=1; declare -g L=g; echo "f:$L"; declare -gx GX=2; }; f; echo "$G|$L|$GX"; declare -p GX`.
+13. `l6a/decl-assoc-pairs-append`: `declare -A p=(k1 v1 k2 v2); declare -p p; a=(x); declare a+=y; echo "${a[*]}"; declare -i n=5; declare n+=3; echo $n; s=ab; declare s+=cd; echo $s`.
+14. `l6a/decl-allexport-dynamic`: `set -a; declare v=1; declare -p v; set +a; d=declare; w='a b'; $d q=$w; echo "[$q]"; typeset t=$w; echo "[$t]"`.
+15. `l6a/local-listing-options`: `f(){ local a=1 b='x y' c; local -a arr=(1); local; echo --; local -p; local -p q; echo "[${q-unset}]"; local -x -i -A m=1+1; echo "$m"; local -- d=4; echo "$d"; local -z=1; echo s:$?; }; g=1; f`.
+16. `l6a/local-errors`: steps `f(){ local 1x=3 ok=1; echo "s:$? $ok"; local -n r=@; echo s:$?; }; f` and `local -p; echo s:$?`.
+17. `l6a/readonly-forms`: `readonly a=1 b; readonly -a arr=(1 2); readonly -A as=(x y); declare -p arr as; readonly -f g; readonly -Z z=1; readonly 1x=2; echo s:$?; readonly i[2]=5; declare -p i; readonly -- c=3; readonly p+=q; echo "$p|$c|$z"; readonly -p`.
+18. `l6a/readonly-listing`: `replaceEnv: true`, `readonly r1='a"b\c$d' r2=$'t\tx'; export r3=1; readonly r3; readonly r4; readonly; echo --; readonly -p; echo --; readonly -p r5; echo "[${r5-unset}]"; r5=1; echo unreachable`.
+19. `l6a/readonly-in-function`: `f(){ readonly fr=1; }; f; echo "$fr"; readonly rr=1; readonly rr; echo ok:$?; rr=2; echo unreachable`.
+20. `l6a/export-forms`: `replaceEnv: true`, `export A=1 B; export -p; echo --; export; echo --; export -n A; echo "[$A]"; export -p; export -n; echo n:$?; export -- C=3 --; echo "$C"; export -p D; declare -p D; export U; declare -p U; arr=(1); export arr; declare -p arr; s=a; export s+=b; echo $s`.
+21. `l6a/export-errors`: steps `export 1x=2 ok=1 -f; echo "s:$? $ok"; export -np; echo s:$?`, `export -n 1y ok2=v; echo "s:$? [${ok2-unset}]"`, `readonly RO=1; export RO=2; echo unreachable`, `readonly RN=1; export -n RN=2; echo unreachable`.
+22. `l6a/decl-array-cap`: `engine: { executionLimits: { maxArrayElements: 3 } }`, steps `declare -a a=(1 2 3 4); echo unreachable`, `f(){ local -a l=(1 2 3 4); }; f; echo unreachable`, `readonly -a r=(1 2 3 4); echo unreachable` — exit 126, `limitName`.
+23. `l6a/decl-listing-output-cap`: `engine: { executionLimits: { maxOutputSize: 64 } }`, `v=0123456789; v=$v$v$v$v$v$v$v$v; declare -p v; echo unreachable` — limit result; whether a partial line is written is taken from the snapshot.
+24. `l6a/decl-special-names`: `declare __proto__=1 constructor=2; export toString=3; declare -p __proto__ constructor toString; constructor+=x; declare -p constructor; export -p` (S10).
+
+### Group B — Slice L6a-2 (`unset`, `exec cmd`, `command`, `builtin`: 14 cases)
+25. `l6a/unset-vars-modes`: `x=1; y=2; unset x; echo "[${x-unset}]"; f(){ :; }; g(){ :; }; unset -f f; f 2>/dev/null; echo f:$?; unset -v y -f g; echo "[${y-unset}]"; g 2>/dev/null; echo g:$?; unset nosuch; unset -f nosuch; echo s:$?`.
+26. `l6a/unset-errors`: `unset -n r; echo s:$?; unset -- x; echo s:$?; unset -vf a; echo s:$?; unset 1x ok; echo s:$?; readonly R=1; unset R; echo "s:$? $R"; readonly -a RA=(1 2); unset 'RA[0]'; echo s:$?; s=1; unset 's[0]'; echo "s:$? $s"`.
+27. `l6a/unset-indexed-elements`: `a=(0 1 2 3 4); unset 'a[1]'; echo "${!a[*]}"; unset 'a[-1]'; echo "${!a[*]}"; unset 'a[1+1]'; echo "${!a[*]}"; b=([0]=x [5]=y [9]=z); unset 'b[-2]'; echo "${!b[*]}"; unset 'b[-9]'; echo s:$?; c=(1 2); c=s; unset 'c[@]'; echo "[${c-unset}]"; d=(1); unset "d['k']"; echo s:$?`.
+28. `l6a/unset-assoc-keys`: `declare -A m=([a]=1 [x]=2 [lit]=3 ['a b']=4 ['$k']=5); k=x; unset 'm[$k]'; unset "m[a]"; unset 'm[a b]'; declare -p m` — single-quoted `$k` is literal, double-quoted expands (§5.5 item 5).
+29. `l6a/unset-nameref-export`: `x=1; declare -n r=x; unset r; echo "[${x-unset}]"; declare -p r; export E=1; unset E; E=2; declare -p E` (`declare -p` needs L6a-1: the case runs at the later of L6a-1 and L6a-2).
+30. `l6a/unset-local-scopes`: `x=g; f(){ local x=f; unset x; echo "f:[${x-unset}]"; x=again; g; echo "f2:$x"; }; g(){ echo "g:[${x-unset}]"; }; f; echo "top:$x"; h(){ local y=h; k; echo "h:$y"; }; k(){ unset y; echo "k:[${y-unset}]"; }; y=outer; h; t(){ unset z; echo "t:[${z-unset}]"; }; z=base; z=temp t; echo "$z"`.
+31. `l6a/exec-command-word`: `exec echo hi; echo after:$?; f(){ echo "F:$1"; return 3; }; exec f a; echo f:$?; exec nosuch; echo s:$?; exec -a n echo x; echo a:$?; exec -c echo y; echo c:$?; exec -l echo z; echo l:$?; g(){ echo "v=$v"; }; v=pre exec g; echo "[${v-unset}]"`.
+32. `l6a/exec-cmd-redirections`: `exec echo one >/o; echo two; exec >&2; cat /o; exec printf 'p\n' 3>/t; echo q >&3; cat /t` — redirections on `exec cmd` persist (§5.6 item 2).
+33. `l6a/command-dispatch`: `true(){ echo F-true; }; command true; echo c:$?; f(){ echo F; }; command f; echo f:$?; command; echo n:$?; command --; echo d:$?; command -x true; echo x:$?; command -- true; echo dd:$?; command command echo cc`.
+34. `l6a/command-p-path`: `PATH=/nowhere; command ls / >/dev/null; echo plain:$?; command -p ls / >/dev/null; echo p:$?; echo "$PATH"`.
+35. `l6a/command-v`: `f(){ :; }; command -v for echo f cd ls nosuch; echo s:$?; command -v ''; echo e:$?; command -v /bin/ls; echo p:$?; command -v; echo none:$?; PATH=/bin:/usr/bin; command -v ls`.
+36. `l6a/command-V`: `f(){ :; }; command -V for echo f cd ls nosuch; echo s:$?; command -vV echo; command -Vv if; command -V /bin/ls`.
+37. `l6a/builtin-dispatch`: `cd(){ echo F-cd; }; builtin cd /; pwd; builtin; echo n:$?; builtin --; echo d:$?; builtin ls; echo l:$?; builtin -x; echo x:$?; builtin command echo hi; builtin echo hi2; echo e:$?; builtin jobs; echo j:$?`.
+38. `l6a/command-count-wrapper`: `engine: { executionLimits: { maxCommandCount: 4 } }`, `command true; builtin true; exec true; command true; echo fifth` — pins the charging rule of §5.12 (the snapshot says whether `fifth` runs).
+
+### Group C — Slice L6a-3 (`read`, `mapfile`: 19 cases)
+39. `l6a/read-ifs-fields`: `read a b c <<< '  one  two   three four  '; echo "[$a][$b][$c]"; read a b c <<< 'x'; echo "[$a][$b][$c]"; IFS=: read a b c <<< ':x::y:'; echo "[$a][$b][$c]"; IFS=: read a b <<< 'p:q:r:'; echo "[$a][$b]"; IFS=: read a b <<< 'p:q:'; echo "[$a][$b]"; IFS= read -r l <<< '  sp  '; echo "[$l]"; IFS='x ' read a b <<< ' 1x 2 x3 '; echo "[$a][$b]"`.
+40. `l6a/read-reply`: `read <<< '  lead  trail  '; echo "[$REPLY]"; read REPLY <<< '  lead  '; echo "[$REPLY]"; read -r <<< 'a\b'; echo "[$REPLY]"; read <<< 'a\b'; echo "[$REPLY]"`.
+41. `l6a/read-backslash`: `files: { "/bs": "a\\\nb c\nd\\ e f\nx\\,y,z\nraw\\n\n" }` (content: `a\`, newline, `b c`, newline, `d\ e f`, newline, `x\,y,z`, newline, `raw\n`, newline), `exec 3</bs; read -u3 p q; echo "[$p][$q]"; read -u3 p q; echo "[$p][$q]"; read -u3 -d , p; echo "[$p]"; read -u3 l; echo "[$l]"; read -r -u3 l; echo "[$l]"`.
+42. `l6a/read-delim-counts`: `read -d , a <<< 'x,y'; echo "[$a]"; printf 'n1\0n2\0' >/z; read -d '' a </z; echo "[$a]"; read -n 3 a <<< 'abcdef'; echo "[$a]"; read -n3 b <<< 'ab'; echo "s:$? [$b]"; read -rn1 c <<< 'xyz'; echo "[$c]"; read -N 4 d <<< $'ab\ncd'; echo "[$d]"; read -n 0 e <<< 'q'; echo "s:$? [$e]"; read -d xy f <<< 'axyb'; echo "s:$? [$f]"; read -N 2 -a arr <<< 'zz'; echo "[$REPLY][${arr[*]-unset}]"; read -n 2 g <<< $'\xc3\xa9x'; echo "[${#g}]"; read -n 2 h <<< 'a\bc'; echo "[$h]"`.
+43. `l6a/read-array`: `a=(old old old old); read -a a <<< 'x y'; declare -p a; IFS=, read -ra b <<< '1,,3'; declare -p b; declare -A m; read -a m <<< 'k v'; declare -p m; read -a e </dev/null; echo "s:$? ${#e[@]}"` (`declare -p` from L6a-1: the case runs at the later of L6a-1 and L6a-3).
+44. `l6a/read-eof-status`: `read x </dev/null; echo "s:$? [$x]"; y=keep; read y </dev/null; echo "[$y]"; printf abc >/p; read z </p; echo "s:$? [$z]"; read d </; echo d:$?`.
+45. `l6a/read-ignored-options`: `read -p 'prompt> ' -s -e -P a <<< 'v'; echo "[$a]"; read -i init -r b <<< 'w'; echo "[$b]"; read -Z c <<< 'q'; echo "s:$? [$c]"; read d -r <<< 'a\b'; echo "[$d]"; read -- -r <<< 'z'; echo s:$?; read -d <<< 'm'; echo "s:$? [$REPLY]"`.
+46. `l6a/read-timeout`: `read -t 0 a <<< 'x'; echo "s:$? [$a]"; REPLY=old; read -t 0 <<< 'y'; echo "[$REPLY]"; read -t 0.5 b <<< 'v'; echo "s:$? [$b]"; read -t -0.5 c <<< 'w'; echo s:$?; read -t -1 d <<< 'u'; echo "s:$? [$d]"; read -t 1 e </dev/null; echo s:$?; read -t 0 -u 9; echo u:$?; read -t abc f <<< 'q'; echo "s:$? [$f]"`.
+47. `l6a/read-fd-sources`: `printf 'l1\nl2\nl3\n' >/f; exec 3</f; read -u 3 a; read -u3 b; echo "$a|$b"; read -u 9 c; echo s:$?; read -u 1 c; echo s1:$?; read -u -3 c; echo neg:$?; exec 4>/w; read -u 4 c; echo wo:$?; read -u3 -N 2 d; echo "[$d]"`.
+48. `l6a/read-name-errors`: steps `read 1x <<< 'v'; echo s:$?; read 'a[1]' <<< v; echo s:$?; read -n -1 x <<< v; echo s:$?; read -n abc x <<< v; echo "s:$? [$x]"` and `readonly R=1; read R <<< v; echo unreachable`.
+49. `l6a/read-loop-offsets`: `printf 'a\nb\nc\nd\n' >/f; { read x; read y; } </f; echo "$x$y"; while read l; do echo "[$l]"; read skip; done </f; exec 3</f; read -u3 one; cat <&3`.
+50. `l6a/read-wrapped-offset`: `printf '1\n2\n3\n4\n' >/f; exec 3</f; read a <&3; command read b <&3; builtin read c <&3; read d <&3; echo "$a|$b|$c|$d"` (§5.10.6 item 3).
+51. `l6a/read-empty-redirect`: `printf 'L1\nL2\n' >/f; while read x; do read y </dev/null; echo "[$x][$y]"; done </f` (§5.10.6 item 4).
+52. `l6a/read-mapfile-line-cap`: `engine: { executionLimits: { maxStringLength: 16 } }`, `files: { "/big": "<40 x a>\n" }`, steps `read x </big; echo unreachable` and `mapfile -t a </big; echo unreachable` — exit 126 with the §5.12 texts.
+53. `l6a/read-mapfile-array-cap`: `engine: { executionLimits: { maxArrayElements: 3 } }`, steps `read -a a <<< '1 2 3 4'; echo unreachable` and `printf '1\n2\n3\n4\n5\n' >/f; mapfile -t m </f; echo "s:$? ${#m[@]}"` (limit for `read`, recoverable status 1 for `mapfile`).
+54. `l6a/mapfile-basic`: `printf 'a\nb\r\n\nc' >/f; mapfile </f; declare -p MAPFILE; mapfile -t arr </f; declare -p arr; readarray -t -n 2 r2 </f; declare -p r2; mapfile -t -s 1 -n 2 r3 </f; declare -p r3; printf 'x\0y\0' >/z; mapfile -d '' -t z </z; declare -p z; mapfile -d ab -t m <<< 'xaby'; declare -p m; printf 'p\0q\nr\n' >/nul; mapfile -t nn </nul; declare -p nn` (runs at the later of L6a-1 and L6a-3).
+55. `l6a/mapfile-origin-quirks`: `a=(0 1 2); mapfile -O 2 -t a <<< $'x\ny'; declare -p a; b=(0 1); mapfile -O 0 -t b <<< 'z'; declare -p b; mapfile -tn1 c <<< $'1\n2'; declare -p c; mapfile -t -n -1 d < <(printf 'u\nv'); declare -p d; cb(){ echo CB; }; mapfile -C cb -c 1 -t e <<< $'1\n2'; declare -p e; exec 3</dev/null; mapfile -u 3 -t f <<< 'stdin'; declare -p f; mapfile -t -- g <<< 'gg'; declare -p g; mapfile -n x -t h <<< 'hh'; declare -p h`.
+56. `l6a/mapfile-errors`: steps `mapfile 1x <<< v; echo s:$?; mapfile -O -1 a <<< v; echo s:$?; declare -A m; mapfile -t m <<< 'v'; declare -p m; s=str; mapfile -t s <<< 'w'; declare -p s; mapfile d </; echo d:$?` and `readonly -a RA=(1); mapfile RA <<< v; echo unreachable`.
+57. `l6a/mapfile-consumes-all`: `printf '1\n2\n3\n' >/f; { mapfile -n1 -t a; read b; } </f; echo "${a[*]}|$b"; printf 'x\ny\n' | { mapfile -t p; echo "${#p[@]}"; }`.
+
+### Group D — Slice L6a-4 (`eval`/`source` rows, coverage, child fibers: 3 cases, plus L5 case 77)
+58. `l6a/eval-source-rows`: `files: { "/s.sh": "echo \"s:$#:$1\"\n", "/d/k": "" }`, `eval -; echo e:$?; eval echo -x; source -- /s.sh a; source -x; echo x:$?; source /d; echo d:$?; . /s.sh b; source(){ echo F; }; source /s.sh c; eval(){ echo FE; }; eval echo real`.
+59. `l6a/coverage-builtin-hits`: `capture: { coverage: true }`, `declare a=1; typeset b=2; f(){ local c=3; }; f; readonly d=4; export e=5; unset a; eval :; source /dev/null; . /dev/null; exec 3>/dev/null; command true; builtin true; read r <<< x; mapfile m <<< y; readarray n <<< z` — the `bash:builtin:*` sequence of the 15 names.
+60. `l6a/ctx-exec-builtins`: harness-level case (L10a custom-command fixture, or `test/l6a-reentrancy.test.mjs` with the reference output recorded once by Room 1, as `l5/ctx-exec-state`): a custom command `nested` runs `ctx.exec('declare -p v lv 2>&1; command -v fn; echo s:$?; export -p; read -r line; echo "line=$line"', { stdin: "child-in\n" })` from inside `fn(){ local lv=L; nested; }; v=V; export X=1; fn <<< parent-in` — locals arrive as plain values, functions do not, `read` reads the child's stdin.
+- `l5/dispatch-command-builtin` (L5 case 77) leaves its `pending-l6a` exclusion here.
+
+### Group E — Expected divergences (only if §9 decides "diverge")
+61. `l6a/div-unset-function` (row 1, Q-U1): `f(){ echo F; }; f=1; unset f; f; x(){ echo X; }; unset x; x 2>/dev/null; echo s:$?` — GNU bash: `F` (the variable went, the function stays), then `s:127` (no variable `x`, so the function goes).
+62. `l6a/div-exec-ends-shell` (row 2, Q-X1): steps `exec echo hi; echo after` (prints `hi`, exit 0), `( exec printf sub; echo no ); echo " back:$?"` (`sub back:0`), `exec false; echo no` (exit 1), `exec nosuch; echo no` (`bash: nosuch: command not found`, exit 127).
+63. `l6a/div-mapfile-u` (row 3, Q-M1): `printf 'a\nb\n' >/f; exec 3</f; mapfile -t -u 3 x <<< 'stdin'; declare -p x; read -u 3 y; echo "[$y]"` — `x=([0]="a" [1]="b")`, `[]`.
+
+---
+
