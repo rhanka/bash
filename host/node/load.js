@@ -32,7 +32,8 @@ function nodeBuiltins() {
  * real class's own properties are copied onto that target, every trap then operates on the
  * target, so reflection, freezing and statics behave like a plain class. `apply` and
  * `construct` go to the real class, and its `prototype.constructor` points back to the export.
- * Residue: Function.prototype.toString shows native code for a Proxy, not the class source.
+ * Residue: Function.prototype.toString shows native code for a Proxy, not the class source, and util.inspect
+ * prints a bound function before first use (owner-accepted 04/12).
  */
 export function lazyAdapter(name) {
   let real = null;
