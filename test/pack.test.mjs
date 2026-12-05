@@ -201,6 +201,9 @@ for (const { name, dir, expected, agent } of PACKS) {
     const quoted = JSON.stringify(pathToFileURL(join(pkgRootOf(consumer, name), "dist/js/index.js")).href);
     const esm = `import assert from "node:assert/strict";\nimport * as node from ${quoted};\n` +
       `assert.equal((await new node.Bash().exec("echo hi")).stdout, "hi\\n");\n` +
+      `assert.equal(typeof node.MountableFs, "function");\n` +
+      `const compacted = new node.Bash();\nawait compacted.exec("echo hi > /tmp/f");\nawait compacted.compact();\n` +
+      `assert.equal(await compacted.readFile("/tmp/f"), "hi\\n");\n` +
       (agent ? `const agent = await import(${JSON.stringify(name + "/agent")});\n` +
         `assert.equal((await agent.analyze(new node.Bash(), "pwd")).reason, null);\n` : "");
     const r = spawnSync(process.execPath, ["--input-type=module", "--eval", esm],
@@ -242,14 +245,15 @@ for (const { name, dir, expected, agent } of PACKS) {
       files: ["main.ts"],
     }));
     writeFileSync(join(consumer, "main.ts"),
-      `import { Bash, defineCommand, getCommandNames } from "${name}";\n` +
+      `import { Bash, MountableFs, defineCommand, getCommandNames } from "${name}";\n` +
       `import type { CommandAnalysis } from "${name}";\n` +
       `import { Bash as BrowserBash } from "${name}/browser";\n` +
       `const bash: InstanceType<typeof Bash> = new Bash();\n` +
       `const browser: InstanceType<typeof BrowserBash> = new BrowserBash();\n` +
       (agent ? `import { analyze } from "${name}/agent";\n` +
         `const analysis: Promise<CommandAnalysis> = analyze(bash, "pwd");\nvoid analysis;\n` : "") +
-      `void browser; void defineCommand; void getCommandNames;\n`);
+      `const compacted: Promise<void> = bash.compact();\nconst mounts: MountableFs = new MountableFs();\n` +
+      `void compacted; void mounts; void browser; void defineCommand; void getCommandNames;\n`);
     const t = spawnSync(tsc, ["--noEmit", "-p", "tsconfig.json"], { cwd: consumer, encoding: "utf8", env: env() });
     assert.equal(t.status, 0, t.stdout + t.stderr);
   });
