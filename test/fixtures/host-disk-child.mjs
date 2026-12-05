@@ -7,9 +7,9 @@ writeFileSync(sentinel, "secret");
 const calls = [];
 let recording = false;
 let depth = 0;
-// The ESM loader reading the package's own lazy JS chunk is code loading, not guest disk access.
+// The ESM loader reading the package's lazy chunk (dist/js/core/ext.js) is code loading, not guest disk access.
 const ownCode = new Set();
-const isOwnCode = (name, arg) => name === "openSync" ? /\/dist\/js\/[\w/-]+\.js$/.test(String(arg)) : ownCode.has(arg);
+const isOwnCode = (name, arg) => name === "openSync" ? /\/dist\/js\/core\/ext\.js$/.test(String(arg)) : ownCode.has(arg);
 for (const name of Object.keys(fs)) {
   const f = fs[name];
   if (typeof f !== "function" || /^[A-Z]/.test(name)) continue;
