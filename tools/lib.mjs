@@ -56,11 +56,29 @@ export function toolProblem(pin, tdir = toolsDir()) {
   return null;
 }
 
-/** Returns an error string when a pin is not an https URL with a sha256, else null. */
+/** Returns an error string when a pin is not an https URL with a sha256 and a valid extract list, else
+ * null. The `extract` member list is held to the same rule `fetch-tools` applies before it hands the
+ * members to tar: strings, no option-like member, no `..` component, no absolute path. */
 export function pinsProblem(list) {
   for (const p of list) {
     if (!/^https:\/\/[^/\s]+\//.test(p.url ?? "")) return `pin ${p.name} does not use an https:// URL`;
     if (!/^[0-9a-f]{64}$/.test(p.sha256 ?? "")) return `pin ${p.name} has no valid sha256`;
+    const bad = extractProblem(p.extract);
+    if (bad) return `pin ${p.name} ${bad}`;
+  }
+  return null;
+}
+
+/** Returns an error string when an `extract` member list is unsafe to hand to tar, else null. An absent
+ * list is valid: it then means the whole archive. */
+export function extractProblem(members) {
+  if (members === undefined) return null;
+  if (!Array.isArray(members)) return "has an extract list that is not an array";
+  for (const m of members) {
+    if (typeof m !== "string" || m === "") return "has an extract list with a member that is not a path";
+    if (m.startsWith("-")) return `has an extract member that looks like an option: ${m}`;
+    if (m.split("/").includes("..")) return `has an extract member with a parent component: ${m}`;
+    if (m.startsWith("/")) return `has an extract member that is an absolute path: ${m}`;
   }
   return null;
 }

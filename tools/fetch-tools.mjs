@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // Acquires and verifies the pinned build tools. Never executes anything from an archive and never
-// updates pins.json. Usage: node tools/fetch-tools.mjs [--offline] [--skip-npm]
+// updates pins.json. Usage: node tools/fetch-tools.mjs [--offline] [--skip-npm] [--skip-binaryen]
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { repoRoot, readJson, sha256, sha256File, toolsDir, toolDir, toolProblem, tryRun, lockResolution, lockProblem, markerText, nonRegularEntries, pinsProblem } from "./lib.mjs";
+import { repoRoot, readJson, sha256, sha256File, toolsDir, toolDir, toolProblem, tryRun, lockResolution, lockProblem, markerText, nonRegularEntries, pinsProblem, extractProblem } from "./lib.mjs";
 
 const args = process.argv.slice(2);
 const offline = args.includes("--offline");
 const skipNpm = args.includes("--skip-npm");
+// `--skip-binaryen` drops the optimizer from the required set: a build with `--no-wasm-opt` never runs
+// it, so preflight must not demand it.
+const wanted = (pin) => pin.name !== "binaryen" || !args.includes("--skip-binaryen");
 const pinsFile = process.env.SENTROPIC_PINS ? resolve(process.env.SENTROPIC_PINS) : join(repoRoot, "tools", "pins.json");
 const dir = toolsDir();
 // A non-https pin is accepted only for the test hook (SENTROPIC_PINS); the committed tools/pins.json is
@@ -43,18 +46,24 @@ async function fetchNative(pin) {
   const got = sha256(buf);
   if (got !== pin.sha256) return fail(`tool ${pin.name} ${pin.version} ERROR hash mismatch: expected ${pin.sha256}, got ${got}`);
   const dl = join(dir, "dl");
-  mkdirSync(dl, { recursive: true });
-  const archive = join(dl, `${pin.name}-${pin.version}.tar.gz`);
-  writeFileSync(archive, buf);
+  // A copy of the verified buffer is kept for inspection only, and it is not part of the verified path:
+  // extraction never reads it back, so a failure to seed it does not fail the pin.
+  try {
+    mkdirSync(dl, { recursive: true });
+    writeFileSync(join(dl, `${pin.name}-${pin.version}.tar.gz`), buf);
+  } catch (e) {
+    console.log(`tool ${pin.name} ${pin.version} note: archive copy not kept (${e.message})`);
+  }
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   // An optional `extract` list names the archive members to keep (paths before the first component is
   // stripped); a large release then contributes only the executables the build runs.
   const members = pin.extract ?? [];
-  if (!Array.isArray(members) || members.some((m) => typeof m !== "string" || m.startsWith("-") || m.split("/").includes(".."))) {
-    return fail(`tool ${pin.name} ${pin.version} ERROR invalid extract list`);
-  }
-  const r = tryRun("tar", ["-xzf", archive, "-C", out, "--strip-components=1", "--no-same-owner", "--no-same-permissions", "--", ...members]);
+  const badList = extractProblem(pin.extract);
+  if (badList) return fail(`tool ${pin.name} ${pin.version} ERROR invalid extract list: ${badList}`);
+  // `-` makes tar read the archive from stdin, so the bytes unpacked are the buffer whose hash was
+  // checked above; no path on disk sits between the verification and the extraction.
+  const r = tryRun("tar", ["-xzf", "-", "-C", out, "--strip-components=1", "--no-same-owner", "--no-same-permissions", "--", ...members], { input: buf });
   if (r.status !== 0) return fail(`tool ${pin.name} ${pin.version} ERROR extraction failed: ${r.stderr.trim()}`);
   const odd = nonRegularEntries(out);
   if (odd.length) {
@@ -124,6 +133,6 @@ if (!testPins) {
     process.exit(1);
   }
 }
-for (const pin of pins) await fetchNative(pin);
+for (const pin of pins) if (wanted(pin)) await fetchNative(pin);
 if (!skipNpm) fetchNpm();
 process.exit(failed ? 1 : 0);
