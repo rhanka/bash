@@ -1,6 +1,6 @@
 //! Expansion over L3 flat-arena `WordId` / `WordPart`, keeping literal bytes sticky,
 //! fuel-sliced, and offering IFS splitting only to unquoted parameter/arithmetic values.
-use super::array::{ShellArray, I_BRACE_RESULTS};
+use super::array::I_BRACE_RESULTS;
 use super::brace::{
     apply_post_brace_tilde, expand_brace_word, expand_tilde_user, reconstruct_brace_literal,
     BracePiece,
@@ -8,6 +8,7 @@ use super::brace::{
 use super::syntax::{
     identifier, utf16_len, Ast, ParamOp, Span, WordId, WordPart,
 };
+use super::param::Src;
 use super::{Diagnostic, Fail, Fiber};
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
 use crate::mem::{KBytes, KVec};
@@ -1133,8 +1134,29 @@ pub(super) fn strip_key_quotes(raw: &[u8]) -> &[u8] {
 }
 
 impl Fiber {
-    /// Expands a word into a single scalar `KBytes` (handling tilde, colon-tilde, arithmetic,
-    /// array subscripts, and optional literal brace reconstruction for keyed array values).
+    /// Words whose parameters read arrays or namerefs, or run under `set -u`, take the
+    /// mutating L4 path as well.
+    pub(super) fn needs_mut(&self, ast: &Ast, word: WordId) -> bool {
+        if word_needs_mut_expand(ast, word) {
+            return true;
+        }
+        let dynamic = |p: &WordPart| match *p {
+            WordPart::ParamExpand(idx) => {
+                let name = ast.bytes(ast.param_expands[idx as usize].parameter);
+                self.opts.nounset
+                    || self.arrays.arrays.contains_key(name)
+                    || self.arrays.has_attr(name, super::array::VarAttrs::NAMEREF)
+            }
+            _ => false,
+        };
+        ast.parts[ast.words[word.0 as usize].parts.range()].iter().any(|p| match *p {
+            WordPart::DoubleQuoted(inner) => ast.parts[inner.range()].iter().any(dynamic),
+            _ => dynamic(p),
+        })
+    }
+
+    /// Expands a word into a single scalar `KBytes` (no field splitting), with optional
+    /// colon-tilde and literal brace reconstruction for keyed array values.
     pub(crate) fn expand_word_l4(
         &mut self,
         ast: &Ast,
@@ -1142,11 +1164,7 @@ impl Fiber {
         colon_tilde: bool,
         brace_literal: bool,
     ) -> Result<KBytes, Fail> {
-        let span = ast.words[word.0 as usize].parts;
-        let mut out = KBytes::new_in(&self.live);
-        let mut at_tilde = true;
-        self.expand_part_span_l4(ast, span, false, colon_tilde, brace_literal, &mut at_tilde, &mut out)?;
-        Ok(out)
+        self.eval_scalar(ast, Src::Word(word), colon_tilde, brace_literal)
     }
 
     pub(crate) fn expand_part_slice_l4(
@@ -1156,34 +1174,11 @@ impl Fiber {
         colon_tilde: bool,
         brace_literal: bool,
     ) -> Result<KBytes, Fail> {
-        let mut out = KBytes::new_in(&self.live);
-        let mut at_tilde = true;
-        for &p in parts {
-            self.expand_one_part_l4(ast, p, false, colon_tilde, brace_literal, &mut at_tilde, &mut out)?;
-        }
-        Ok(out)
+        self.eval_scalar(ast, Src::Parts(parts), colon_tilde, brace_literal)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn expand_part_span_l4(
-        &mut self,
-        ast: &Ast,
-        span: Span,
-        in_dq: bool,
-        colon_tilde: bool,
-        brace_literal: bool,
-        at_tilde: &mut bool,
-        out: &mut KBytes,
-    ) -> Result<(), Fail> {
-        for idx in span.range() {
-            let p = ast.parts[idx];
-            self.expand_one_part_l4(ast, p, in_dq, colon_tilde, brace_literal, at_tilde, out)?;
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn expand_one_part_l4(
+    pub(super) fn expand_one_part_l4(
         &mut self,
         ast: &Ast,
         part: WordPart,
@@ -1211,9 +1206,10 @@ impl Fiber {
                 out.try_extend_from_slice(ast.bytes(s))?;
                 *at_tilde = false;
             }
-            WordPart::DoubleQuoted(inner) => {
+            WordPart::DoubleQuoted(_) | WordPart::ParamExpand(_) => {
                 *at_tilde = false;
-                self.expand_part_span_l4(ast, inner, true, false, brace_literal, at_tilde, out)?;
+                let val = self.eval_scalar(ast, Src::One(part, in_dq), false, brace_literal)?;
+                out.try_extend_from_slice(&val)?;
             }
             WordPart::TildeExpand { user } => {
                 *at_tilde = true;

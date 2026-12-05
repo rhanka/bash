@@ -4,7 +4,7 @@
 use super::array::{ArrayStore, ShellArray, ShellOpts, ShoptOpts, VarAttrs, I_LOOP_ITER};
 use super::brace::word_has_brace;
 use super::expand::{
-    strip_key_quotes, word_has_colon_tilde, word_needs_mut_expand, Argument, Delimiters, Expander, Fields, Scalar,
+    strip_key_quotes, word_has_colon_tilde, Argument, Delimiters, Expander, Fields, Scalar,
     BYTE_CHUNK,
 };
 use super::syntax::{
@@ -805,7 +805,7 @@ impl Fiber {
                         let mut yielded = false;
                         while fi.word_idx < list.len() {
                             let w = list[fi.word_idx];
-                            if word_has_brace(ast, w) || word_needs_mut_expand(ast, w) {
+                            if word_has_brace(ast, w) || self.needs_mut(ast, w) {
                                 self.hit("bash:expansion:word_glob")?;
                                 self.expand_mut_arg(ast, w, &mut fi.items)?;
                                 fi.word_idx += 1;
@@ -1563,7 +1563,7 @@ impl Fiber {
                 s.assign_idx += 1;
                 continue;
             };
-            let value = if word_needs_mut_expand(ast, val_word)
+            let value = if self.needs_mut(ast, val_word)
                 || word_has_colon_tilde(ast, val_word)
             {
                 // Expansion may add or remove variables (`$((a[1]=5))` promotes `a` to an
@@ -1667,7 +1667,7 @@ impl Fiber {
         }
 
         if !s.name_done {
-            let name = if word_needs_mut_expand(ast, cmd_word) {
+            let name = if self.needs_mut(ast, cmd_word) {
                 self.expand_word_l4(ast, cmd_word, false, false)?
             } else {
                 let ex = self.expander(program);
@@ -1685,7 +1685,7 @@ impl Fiber {
         let arg_words = &ast.word_lists[scmd.args.range()];
         while s.arg_idx < arg_words.len() {
             let word = arg_words[s.arg_idx];
-            if word_has_brace(ast, word) || word_needs_mut_expand(ast, word) {
+            if word_has_brace(ast, word) || self.needs_mut(ast, word) {
                 self.hit("bash:expansion:word_glob")?;
                 self.expand_mut_arg(ast, word, &mut s.args)?;
                 s.arg_idx += 1;
@@ -1860,7 +1860,7 @@ impl Fiber {
     }
 
     /// Evaluates an indexed-array subscript, counting negative values back from the end.
-    fn array_index(&mut self, name: &[u8], raw: &[u8]) -> Result<u64, Fail> {
+    pub(super) fn array_index(&mut self, name: &[u8], raw: &[u8]) -> Result<u64, Fail> {
         let i = crate::num::f64_trunc(self.eval_arith_str(raw)?) as i64;
         if i >= 0 {
             return Ok(i as u64);
@@ -1890,22 +1890,27 @@ impl Fiber {
         }
         let val = self.expand_word_l4(ast, val_word, true, false)?;
         let val = self.apply_var_attrs(name, val)?;
+        self.assign_subscript(name, sub_raw, &val, append)
+    }
+
+    /// Stores `name[sub_raw]=val` (or `+=`), promoting a scalar `name` to an indexed array.
+    pub(super) fn assign_subscript(&mut self, name: &[u8], sub_raw: &[u8], val: &[u8], append: bool) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         if self.arrays.is_assoc(name) {
             let key = strip_key_quotes(sub_raw);
-            self.append_fits(name, Err(key), &val, append)?;
+            self.append_fits(name, Err(key), val, append)?;
             let arr = self.arrays.ensure_assoc(name, &self.live)?;
-            return arr.set_assoc(key, &val, append, cap, &self.live);
+            return arr.set_assoc(key, val, append, cap, &self.live);
         }
         let idx = self.array_index(name, sub_raw)?;
-        self.append_fits(name, Ok(idx), &val, append)?;
+        self.append_fits(name, Ok(idx), val, append)?;
         if let Some(pos) = self.env.position(name) {
             let (_, prev) = self.env.remove_at(pos);
             let arr = self.arrays.ensure_indexed(name, &self.live)?;
             arr.set_indexed(0, &prev.value, false, cap, &self.live)?;
         }
         let arr = self.arrays.ensure_indexed(name, &self.live)?;
-        arr.set_indexed(idx, &val, append, cap, &self.live)
+        arr.set_indexed(idx, val, append, cap, &self.live)
     }
 
     /// Assigns `name=(...)` / `name+=(...)`. A prefix assignment before a command exports the
@@ -2405,7 +2410,7 @@ impl Fiber {
         Ok(flow)
     }
 
-    fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
+    pub(super) fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
         let flags = self.arrays.attrs.get(name).map_or(0, |a| a.0);
         if flags & VarAttrs::INTEGER != 0 {
             // Arithmetic, work and memory failures propagate (the caller reports `Fail::Arith`).
