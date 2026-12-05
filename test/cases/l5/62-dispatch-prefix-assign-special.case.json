@@ -1,0 +1,21 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/62-dispatch-prefix-assign-special",
+  "steps": [
+    {
+      "script": "x=1 :; echo \"[${x-unset}]\"; y=2 eval 'echo in:$y'; echo \"[${y-unset}]\""
+    },
+    {
+      "script": "eval(){ echo F-eval; }; eval 'echo nonposix'; set -o posix; eval 'echo posix_real'; x=1 :; echo \"[${x-unset}]\"; y=2 eval 'echo in:$y'; echo \"[${y-unset}]\"; z=3 exec >/dev/null; echo \"[${z-unset}]\""
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "dispatch",
+    "posix",
+    "vars"
+  ],
+  "title": "Prefix assignment undo in default mode vs POSIX special-builtin persistence (except unset, eval, and redir-only exec)"
+}

@@ -1,0 +1,21 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/84-dispatch-posix-special-fndef",
+  "steps": [
+    {
+      "script": "for name in : . break continue eval exec exit export readonly return set shift trap unset; do (set -o posix; eval \"$name() { :; }\"); echo \"$name:$?\"; done"
+    },
+    {
+      "script": "(trap(){ echo FT:$*; }; exec(){ echo FE:$*; }; set -o posix; trap a; exec echo b)"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "dispatch",
+    "posix",
+    "functions"
+  ],
+  "title": "POSIX-mode fatal special-builtin function definitions (all 14) vs pre-defined trap/exec function shadowing"
+}

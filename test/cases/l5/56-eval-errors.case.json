@@ -1,0 +1,20 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/56-eval-errors",
+  "steps": [
+    {
+      "script": "eval 'if then'; echo s:$?"
+    },
+    {
+      "script": "eval \"echo 'open\"; echo after"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "eval",
+    "errors"
+  ],
+  "title": "eval recoverable parser error (status 1) vs scope-fatal lexer error (exit 2)"
+}
