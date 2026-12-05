@@ -2,8 +2,9 @@
 //! for `$((...))`, `$[...]`, `((...))`, `for ((;;))`, and array subscripts.
 //! Zero Rust recursion on expression depth or variable indirection.
 use super::array::{ShellArray, VarAttrs};
+use super::param::PVal;
 use super::syntax::{
-    ident_byte, ident_start, ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Ast,
+    identifier, ident_byte, ident_start, ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Ast,
     Span,
 };
 use super::{Fail, Fiber};
@@ -721,9 +722,39 @@ impl Fiber {
                             };
                             return Err(Fail::Arith(out.into_bytes()));
                         }
-                        ArithExpr::CommandSubst { .. } | ArithExpr::BracedExp(_) => {
-                            // CommandSubst and BracedExp inside arithmetic are wired in L4-2/L4-3.
-                            vals.try_push(0.0)?;
+                        ArithExpr::CommandSubst { .. } => {
+                            return Err(Fail::Unsupported("arithmetic: command substitution is not supported"));
+                        }
+                        ArithExpr::BracedExp(span) => {
+                            // `${name}` and `${name[i]}` read like the bare operand, and `${#name}` /
+                            // `${#name[@]}` push the length; other operators fail closed.
+                            let text = bytes_in(ast_at(root_ast, &indirs, ai).bytes(span), &self.scratch)?;
+                            let (base, sub) = match text.iter().position(|&c| c == b'[') {
+                                Some(i) if text.ends_with(b"]") => (&text[..i], Some(&text[i + 1..text.len() - 1])),
+                                _ => (&text[..], None),
+                            };
+                            let special = |n: &[u8]| n.len() == 1 && b"@*#?$!-".contains(&n[0]) || (!n.is_empty() && n.iter().all(u8::is_ascii_digit));
+                            if let Some(name) = base.strip_prefix(b"#").filter(|n| identifier(n) || special(n) && sub.is_none()) {
+                                if sub.is_some_and(|s| s != b"@" && s != b"*") {
+                                    return Err(Fail::Unsupported("arithmetic: ${#name[index]} is not supported"));
+                                }
+                                let len = match self.param_length(if sub.is_some() { &text[1..] } else { name })? {
+                                    PVal::Str(len) => try_parse_signed_literal(&len).unwrap_or(0.0),
+                                    PVal::List(..) => 0.0,
+                                };
+                                vals.try_push(len)?;
+                            } else if sub.is_none() && (identifier(base) || special(base)) {
+                                let raw_val = self.read_arith_var_bytes(base, true)?;
+                                match try_parse_signed_literal(&raw_val) {
+                                    Some(v) => vals.try_push(v)?,
+                                    None if special(base) => vals.try_push(0.0)?,
+                                    None => self.push_arith_indir(&mut tasks, &mut indirs, bytes_in(base, &self.scratch)?, &raw_val)?,
+                                }
+                            } else if identifier(base) {
+                                self.push_arith_indir(&mut tasks, &mut indirs, bytes_in(&text, &self.scratch)?, &text)?;
+                            } else {
+                                return Err(Fail::Unsupported("arithmetic: ${...} with an operator is not supported"));
+                            }
                         }
                     }
                 }

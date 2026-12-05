@@ -171,3 +171,12 @@ fn regex_words_escape_only_backslash_and_tilde() {
     assert_eq!(word(&[], "a.'b.'\"c+\"\\.", true), "a.b.c+\\.");
     assert_eq!(word(&[(b"HOME", b"/h.x", true)], "~", true), "/h\\.x");
 }
+
+#[test]
+fn braced_operands_in_arithmetic_read_values_or_fail_closed() {
+    assert_eq!(out("a=(1 2 3); x=4; echo $(( ${#a[@]} - 1 + ${a[1]} * ${x} ))"), "10\n");
+    assert_eq!(out("set -- a b; s=abc; echo $(( ${#} + ${#s} ))"), "5\n");
+    let (_, o, err) = run_lim("echo $(( ${x:-3} )); echo $(( $(echo 1) )); echo after", &[]);
+    assert_eq!(o, "after\n");
+    assert_eq!(err, "bash: arithmetic: ${...} with an operator is not supported\nbash: arithmetic: command substitution is not supported\n");
+}
