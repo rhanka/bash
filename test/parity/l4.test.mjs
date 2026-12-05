@@ -102,3 +102,17 @@ test("l4-1 caps & stack safety: maxBraceExpansionResults, maxLoopIterations, dee
   assert.equal(indirRes.exitCode, 1);
   assert.equal(indirRes.stderr, "bash: maximum variable indirection depth exceeded\n");
 });
+
+test("l4-1 review witnesses run on the WASM kernel without trapping", async () => {
+  const cases = [
+    ['x="x++"; echo $((x++)); x="x+=1"; ((x+=1)); echo st:$?', "st:1\n"],
+    ["a=1; c=3; c=$((a[1]=5)); a=1; b=2; c=3; b=$((a[1]=5)); echo \"b=$b c=$c\"", "b=5 c=3\n"],
+    ["echo a; break; echo b; for i in 1 2; do echo $i; break 5; done; echo e", "a\nb\n1\ne\n"],
+    ["exit 3 | echo hi; echo after $?", "hi\nafter 0\n"],
+  ];
+  for (const [script, stdout] of cases) {
+    const r = await new Bash({ executionLimitProfile: "normal" }).exec(script);
+    assert.equal(r.stdout, stdout, script);
+    assert.equal(r.exitCode, 0, script);
+  }
+});
