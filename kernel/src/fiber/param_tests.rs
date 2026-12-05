@@ -106,3 +106,105 @@ fn extglob_pattern_removal() {
     assert_eq!(out("shopt -s extglob; x=aaabbb; echo \"${x##+(a)}\""), "bbb\n");
 }
 
+#[test]
+fn pattern_replacement_forms() {
+    assert_eq!(out("s=aba_aba; echo \"${s/a/X}|${s//a/X}|${s/#ab/S}|${s/%ba/E}|${s/#/P}|${s/%/Q}|${s//*/ALL}\""), "Xba_aba|XbX_XbX|Sa_aba|aba_aE|Paba_aba|aba_abaQ|ALL\n");
+}
+
+#[test]
+fn invalid_range_patterns_never_trap() {
+    assert_eq!(out("v=abc; echo \"${v#[z-a]}|${v/[z-a]/x}|${v^^[z-a]}\""), "abc|abc|abc\n");
+}
+
+#[test]
+fn case_modification_with_and_without_patterns() {
+    assert_eq!(out("s='hElLo WoRlD'; echo \"${s^}|${s^^}|${s,}|${s,,}|${s^^[hlw]}|${s,,[EO]}\""), "HElLo WoRlD|HELLO WORLD|hElLo WoRlD|hello world|HELLo WoRLD|helLo WoRlD\n");
+}
+
+#[test]
+fn case_toggle_follows_gnu_bash_v12() {
+    assert_eq!(out("s='hElLo 42'; a=(fOo BaR); echo \"${s~}|${s~~}|${a[@]~~}\""), "HElLo 42|HeLlO 42|FoO bAr\n");
+}
+
+#[test]
+fn quote_transform_uses_ansi_c_for_quotes_and_controls() {
+    assert_eq!(out("x=\"a'b\"; c=$'hi\\x07\\n'; e=''; echo \"${x@Q}|${c@Q}|${e@Q}|${unset@Q}|${x@A}\""), "$'a\\'b'|$'hi\\007\\n'|''||x=$'a\\'b'\n");
+}
+
+#[test]
+fn escape_and_case_transforms() {
+    assert_eq!(out("y='l1\\tl2'; x=\"a'b\"; echo \"${y@E}|${x@u}|${x@U}|${x@L}\""), "l1\tl2|A'b|A'B|a'b\n");
+}
+
+#[test]
+fn attribute_transform_letters() {
+    assert_eq!(out("export ex=1; declare -il iv=7; a=(1 2); echo \"${ex@a}|${iv@a}|${a@a}|${a[@]@a}\""), "x|i|a|a a\n");
+}
+
+#[test]
+fn prompt_escapes_without_clock() {
+    assert_eq!(out("p='u:\\u|h:\\h|s:\\s|\\$|\\101'; echo \"${p@P}\""), "u:user|h:localhost|s:bash|$|A\n");
+}
+
+#[test]
+fn prompt_clock_reads_the_virtual_clock_v11() {
+    let env: &[(&[u8], &[u8], bool)] = &[(b"TZ", b"UTC", true)];
+    assert_eq!(run_env("p='\\d|\\t|\\@|\\D{%F}'; echo \"${p@P}\"", env).1, "Thu Jan  1|00:00:00|12:00 AM|1970-01-01\n");
+}
+
+#[test]
+fn kv_transforms_follow_gnu_bash_v14() {
+    assert_eq!(out("a=(one 'two 2'); e=(); echo \"${a[@]@K}|${a[*]@k}|${e[@]@K}|\""), "0 \"one\" 1 \"two 2\"|0 one 1 two 2||\n");
+    assert_eq!(out("declare -A m=(['k 2']='v \"2\"' [k1]=v1); echo \"${m[@]@K}\""), "\"k 2\" \"v \\\"2\\\"\" k1 \"v1\"\n");
+}
+
+#[test]
+fn indirection_nameref_and_arrays() {
+    assert_eq!(out("t=hi; r=t; e=''; declare -n nr=t; a=(x y); ra='a[@]'; echo \"${!r}|${!u:+alt}|${!e}|${!nr}|$nr|${!ra}\""), "hi|||t|hi|x y\n");
+}
+
+#[test]
+fn unset_indirection_is_recoverable() {
+    let (code, o, e) = run_env("echo \"${!nope}\"; echo after:$?", &[]);
+    assert_eq!((code, o.as_str(), e.as_str()), (0, "after:1\n", "bash: ${!nope}: bad substitution\n"));
+}
+
+#[test]
+fn array_keys_and_name_prefixes() {
+    assert_eq!(out("IFS=:; P_B=1; P_A=2; a=([2]=u [7]=v); echo \"${!a[@]}|${!a[*]}|${!P_*}|${!P_@}\""), "2 7|2:7|P_A:P_B|P_A P_B\n");
+}
+
+#[test]
+fn nounset_exemptions_and_failures() {
+    assert_eq!(out("set -u; set --; a=(); echo \"$#|$@|$*|${a[@]}|${#a[@]}|${u:-ok}\""), "0||||0|ok\n");
+    assert_eq!(run_env("set -u; echo $missing; echo no", &[]), (1, String::new(), "bash: missing: unbound variable\n".into()));
+    assert_eq!(run_env("set -u; echo \"x${!a[@]}\"", &[]).2, "bash: : unbound variable\n");
+}
+
+#[test]
+fn nounset_in_a_subshell_ends_only_the_subshell() {
+    assert_eq!(out("(set -u; echo $nope; echo no); echo after $?"), "after 1\n");
+}
+
+#[test]
+fn ifs_whitespace_and_non_whitespace_splitting() {
+    assert_eq!(out("x='  a  b  '; y=':a::b:'; z=' '; echo $x -$x- a${z}b; IFS=:; echo $y"), "a b -a b - a b\n a  b\n");
+}
+
+#[test]
+fn positional_and_array_word_matrix() {
+    assert_eq!(
+        out("set -- 'a b' '' 'c d'; IFS=:; printf '<%s>' \"$@\" \"$*\" \"p$@s\" $@ $*; echo"),
+        "<a b><><c d><a b::c d><pa b><><c ds><a b><><c d><a b><><c d>\n"
+    );
+}
+
+#[test]
+fn literal_declare_array_splits_unquoted_values() {
+    assert_eq!(out("v='a b'; declare -a z=(1 $v \"$v\"); echo ${#z[@]} \"${z[3]}\""), "4 a b\n");
+}
+
+#[test]
+fn pipeline_stages_keep_their_own_state() {
+    assert_eq!(out("set -- x; set -- a b | echo; a[0]=1 | echo; echo $# ${#a[@]}"), "\n\n1 0\n");
+}
