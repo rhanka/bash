@@ -1,0 +1,60 @@
+{
+  "case": "l5/80-cond-utf16-ordering",
+  "caseHash": "ed18ebe9329b52210a3f00e090724229082d1dde00ed02e10875f3e04532fed1",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:ConditionalCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:ConditionalCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:ConditionalCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:ConditionalCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "u_bmp": "！",
+        "u_lat": "é",
+        "u_sup": "\\U0001f600"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "bmp_gt_sup:0\nbmp_lt_sup:1\nlat_gt_z:0\npua_gt_linb:0\n"
+    }
+  ]
+}

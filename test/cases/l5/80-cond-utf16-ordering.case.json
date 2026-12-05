@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/80-cond-utf16-ordering",
+  "steps": [
+    {
+      "script": "u_bmp=$'\\uff01'; u_sup=$'\\U0001f600'; u_lat=$'\\u00e9'; [[ $u_bmp > $u_sup ]]; echo bmp_gt_sup:$?; [[ $u_bmp < $u_sup ]]; echo bmp_lt_sup:$?; [[ $u_lat > z ]]; echo lat_gt_z:$?; [[ $'\\ue000' > $'\\U00010000' ]]; echo pua_gt_linb:$?"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "cond",
+    "unicode"
+  ],
+  "title": "UTF-16 code-unit lexicographic ordering on [[ < ]] and [[ > ]] with BMP vs supplementary scalars"
+}

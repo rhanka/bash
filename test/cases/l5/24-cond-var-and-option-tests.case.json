@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/24-cond-var-and-option-tests",
+  "steps": [
+    {
+      "script": "a=(1 2); declare -A m=([k]=v); x=; [[ -v x && -v a[1] && ! -v a[5] && -v m[k] && -v a ]] && echo v; [[ -v a[-9] ]]; echo neg:$?; set -euo pipefail -x -C -f; [[ -o errexit && -o e && -o nounset && -o u && -o pipefail && -o xtrace && -o x ]] && echo on7; set +x +e +u; [[ -o noclobber || -o noglob || -o posix || -o unknown ]]; echo off:$?; [[ -R x ]]; echo R:$?"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "cond",
+    "vars",
+    "options"
+  ],
+  "title": "[[ -v ]], out-of-range negative subscript in -v, [[ -o ]] 7-option set, and [[ -R ]]"
+}

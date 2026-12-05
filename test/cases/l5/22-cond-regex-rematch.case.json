@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/22-cond-regex-rematch",
+  "steps": [
+    {
+      "script": "s='key=val'; [[ $s =~ ^([a-z]+)=(v.*)$ ]] && echo \"${BASH_REMATCH[0]}|${BASH_REMATCH[1]}|${BASH_REMATCH[2]}\"; [[ abc =~ ^\"a.c\"$ ]]; echo mixed:$?; [[ 'a b' =~ '^(a b)$' ]]; echo quoted:$?; [[ x =~ (a)?x ]]; echo \"[${BASH_REMATCH[1]}]\"; [[ a =~ ([) ]]; echo bad:$?:${#BASH_REMATCH[@]}; br='^(a)b\\1$'; [[ aba =~ $br ]]; echo backref:$?; [[ '😀' =~ ^.$ ]]; echo uni:$?"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "cond",
+    "regex"
+  ],
+  "title": "[[ =~ ]] ERE matching, BASH_REMATCH captures, partial/full quoting, invalid ERE, backrefs, and Unicode"
+}

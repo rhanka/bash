@@ -1,0 +1,29 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 3565
+    }
+  },
+  "id": "l5/23-cond-file-predicates",
+  "steps": [
+    {
+      "script": "[[ -a f ]]; a0=$?; [[ -a missing ]]; a1=$?; echo \"-a:$a0$a1\"; [[ -e f ]]; e0=$?; [[ -e e ]]; e1=$?; [[ -e d ]]; e2=$?; [[ -e missing ]]; e3=$?; echo \"-e:$e0$e1$e2$e3\"; [[ -f f ]]; f0=$?; [[ -f e ]]; f1=$?; [[ -f d ]]; f2=$?; [[ -f missing ]]; f3=$?; echo \"-f:$f0$f1$f2$f3\"; [[ -d f ]]; d0=$?; [[ -d d ]]; d1=$?; [[ -d missing ]]; d2=$?; echo \"-d:$d0$d1$d2\"; [[ -s f ]]; s0=$?; [[ -s e ]]; s1=$?; [[ -s missing ]]; s2=$?; echo \"-s:$s0$s1$s2\"; [[ -L f ]]; l0=$?; [[ -h f ]]; h0=$?; [[ -L missing ]]; l1=$?; echo \"-Lh:$l0$h0$l1\"; [[ -r f ]]; r0=$?; [[ -r e ]]; r1=$?; [[ -w f ]]; w0=$?; [[ -w e ]]; w1=$?; [[ -x f ]]; x0=$?; [[ -x e ]]; x1=$?; echo \"rwx:$r0$r1$w0$w1$x0$x1\"; [[ -u f ]]; u0=$?; [[ -u e ]]; u1=$?; [[ -g f ]]; g0=$?; [[ -g e ]]; g1=$?; [[ -k f ]]; k0=$?; echo \"ugk:$u0$u1$g0$g1$k0\"; [[ -O f ]]; o0=$?; [[ -O missing ]]; o1=$?; [[ -G f ]]; gr0=$?; [[ -N f ]]; n0=$?; echo \"OGN:$o0$o1$gr0$n0\"; for dev in /dev/null /dev/zero /dev/urandom /dev/tty /dev/stdin /dev/stdout /dev/stderr /w/f; do [[ -c $dev ]]; echo \"c:$dev:$?\"; done; [[ -b f ]]; b0=$?; [[ -p f ]]; p0=$?; [[ -S f ]]; so0=$?; [[ -t 0 ]]; t0=$?; echo \"bpSt:$b0$p0$so0$t0\"; [[ f -ef f ]]; ef0=$?; [[ f -ef e ]]; ef1=$?; [[ f -nt e ]]; nt0=$?; [[ f -ot e ]]; ot0=$?; echo \"cmp:$ef0$ef1$nt0$ot0\""
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "cond",
+    "fs"
+  ],
+  "title": "[[ ]] unary and binary file predicates on VFS files, directories, modes, and /dev character devices"
+}

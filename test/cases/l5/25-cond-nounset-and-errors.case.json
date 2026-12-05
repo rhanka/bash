@@ -1,0 +1,24 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/25-cond-nounset-and-errors",
+  "steps": [
+    {
+      "script": "set -u; [[ $nope ]]; echo after:$?"
+    },
+    {
+      "script": "[[ -n ${x:?boom} ]]; echo after:$?"
+    },
+    {
+      "script": "[[ -n ${#x:1} ]]; echo after:$?"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "cond",
+    "errors",
+    "nounset"
+  ],
+  "title": "Non-limit expansion errors inside [[ ]] caught with conditional expression diagnostic and status 2"
+}

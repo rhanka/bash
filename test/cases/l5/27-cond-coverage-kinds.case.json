@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/27-cond-coverage-kinds",
+  "steps": [
+    {
+      "script": "[[ a ]]; case x in x) [[ b ]];; esac"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "cond",
+    "case",
+    "coverage"
+  ],
+  "title": "bash:cmd:ConditionalCommand and bash:cmd:Case coverage without bash:builtin:[["
+}

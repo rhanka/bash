@@ -1,0 +1,16 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/19-cond-string-pattern",
+  "steps": [
+    {
+      "script": "x=abc; [[ $x == a* ]] && echo 1; [[ $x == \"a*\" ]] || echo 2; [[ $x = a?c && $x != b* ]] && echo 3; [[ ! -z $x && -n $x || nope ]] && echo 4; [[ b < c && ! ( a > b ) ]] && echo 5"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "cond"
+  ],
+  "title": "[[ ]] pattern matching, quoted literal RHS, -z/-n, boolean operators, and ASCII < >"
+}
