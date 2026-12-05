@@ -39,20 +39,26 @@ on the shipped kernel core WASM in the release build, to shrink the core and cut
   `extract` in `tools/fetch-tools.mjs` needs its own tests (kept members only, option-like or parent
   members refused), and the `--variant wasm-opt` result of `tools/measure-l2.mjs` stops saying that
   Binaryen is not pinned. Impact: tests only, no runtime or budget change. Rollback: revert these commits.
+- agent: `attention` — plain `-Oz`/`-Os`/`-O2` slow M1 by about 3.3 ms (Binaryen inlining undoes the
+  `#[inline(never)]` cold-arm outlining, so V8 compiles more on the first exec). The build uses
+  `--no-inline=* -Oz`: loader core 891,316 -> 768,596 B raw, 312,834 -> 299,426 B gzip; M1 median of 3
+  pairs 24.039 -> 23.555 ms (small, within the per-pair spread). Details in `plan/reports/GATE_L2.md`.
+- agent: `attention` — a tools dir without `binaryen-132` fails the offline build until
+  `node tools/fetch-tools.mjs` runs once online (CI already does, its cache key hashes `tools/pins.json`).
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
+- [x] **Lot 0 — Baseline & constraints**
   - [x] Worktree `tmp/wasm-opt` from main 06489b5; hooks installed.
-  - [ ] Baseline build and gate 10 numbers on the unoptimized core.
-- [ ] **Lot 1 — Pin Binaryen**
-  - [ ] `tools/pins.json`: Binaryen 132 (`version_132`) x86_64-linux release, sha256; extract only `wasm-opt`.
-- [ ] **Lot 2 — wasm-opt in the release build**
-  - [ ] `tools/build.mjs` + `tools/components.json`: optimize the kernel core before the snapshot.
-  - [ ] Flag selection by measurement; feature flags explicit.
-- [ ] **Lot 3 — Measurement and report**
-  - [ ] 3 back-to-back pairs of `node tools/measure-l2.mjs`; update `plan/reports/GATE_L2.md`.
-  - [ ] Reproducibility: two builds, same bytes (G3 and a manual double build).
+  - [x] Baseline build and gate 10 numbers on the unoptimized core.
+- [x] **Lot 1 — Pin Binaryen**
+  - [x] `tools/pins.json`: Binaryen 132 (`version_132`) x86_64-linux release, sha256; extract only `wasm-opt`.
+- [x] **Lot 2 — wasm-opt in the release build**
+  - [x] `tools/build.mjs` + `tools/components.json`: optimize the kernel core before the snapshot.
+  - [x] Flag selection by measurement; feature flags explicit.
+- [x] **Lot 3 — Measurement and report**
+  - [x] 3 back-to-back pairs of `node tools/measure-l2.mjs`; update `plan/reports/GATE_L2.md`.
+  - [x] Reproducibility: two builds, same bytes (G3 and a manual double build).
 - [ ] **Lot N — Final validation**
-  - [ ] `make check`
+  - [x] `make check`
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
