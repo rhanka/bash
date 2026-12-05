@@ -1,8 +1,12 @@
 //! Expansion over L3 flat-arena `WordId` / `WordPart`, keeping literal bytes sticky,
 //! fuel-sliced, and offering IFS splitting only to unquoted parameter/arithmetic values.
+use super::array::{ShellArray, I_BRACE_RESULTS};
+use super::brace::{
+    apply_post_brace_tilde, expand_brace_word, expand_tilde_user, reconstruct_brace_literal,
+    BracePiece,
+};
 use super::syntax::{
-    identifier, utf16_len, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Ast, ParamOp, Span,
-    WordId, WordPart,
+    identifier, utf16_len, Ast, ParamOp, Span, WordId, WordPart,
 };
 use super::{Diagnostic, Fail, Fiber};
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
@@ -18,6 +22,7 @@ pub(super) struct Expander<'a> {
 #[derive(Clone, Copy)]
 enum Value {
     Text(&'static [u8]),
+    DashFlags,
     LastArg,
     Env(usize),
     Arg(usize),
@@ -33,11 +38,12 @@ impl<'a> Expander<'a> {
         let value = match name {
             b"?" => Value::Number(f.last_exit as i64),
             b"#" => Value::Number(f.params.len() as i64),
-            b"$" | b"BASHPID" => Value::Number(info.pid as i64),
+            b"$" => Value::Number(info.pid as i64),
+            b"BASHPID" => Value::Number(f.bash_pid as i64),
             b"PPID" => Value::Number(info.ppid as i64),
             b"UID" | b"EUID" => Value::Number(info.uid as i64),
             b"!" => Value::Text(b"0"),
-            b"-" => Value::Text(b"hBs"),
+            b"-" => Value::DashFlags,
             b"_" => Value::LastArg,
             b"BASH_VERSION" => Value::Text(b"5.1.0(1)-release"),
             b"@" => Value::Positional(true),
@@ -91,6 +97,11 @@ impl<'a> Expander<'a> {
         let val = self.value(name)?;
         let len = match val {
             Value::Text(b) => utf16_len(b),
+            Value::DashFlags => {
+                let mut tmp = KBytes::new_in(&f.scratch);
+                f.opts.format_dash(&mut tmp)?;
+                tmp.len() as u64
+            }
             Value::LastArg => f.last_arg.as_deref().map_or(0, |v| utf16_len(v)),
             Value::Env(i) => utf16_len(&f.env.entry(i).expect("env stable").1.value),
             Value::Arg(i) => utf16_len(&f.params[i]),
@@ -99,107 +110,6 @@ impl<'a> Expander<'a> {
             Value::Temp => 0,
         };
         Ok(len as i64)
-    }
-
-    fn eval_arith(&self, id: ArithId) -> i64 {
-        self.eval_arith_bounded(id, 0)
-    }
-
-    fn eval_arith_bounded(&self, id: ArithId, depth: u32) -> i64 {
-        if depth > 256 {
-            return 0;
-        }
-        match self.ast.arith_nodes[id.0 as usize] {
-            ArithExpr::Number(n) => n,
-            ArithExpr::NumberOverflow => 0,
-            ArithExpr::SingleQuote { value, .. } => value,
-            ArithExpr::Var { name, .. } => {
-                let name = self.ast.bytes(name);
-                let raw = self
-                    .fiber
-                    .env
-                    .get(name)
-                    .map_or(b"".as_slice(), |e| e.value.as_slice());
-                parse_i64_trimmed(raw)
-            }
-            ArithExpr::SpecialVar { name } => match self.value(self.ast.bytes(name)) {
-                Ok(Value::Number(n)) => n,
-                Ok(Value::Arg(i)) => parse_i64_trimmed(&self.fiber.params[i]),
-                Ok(Value::Text(b)) => parse_i64_trimmed(b),
-                _ => 0,
-            },
-            ArithExpr::Group(inner) | ArithExpr::Nested(inner) => {
-                self.eval_arith_bounded(inner, depth + 1)
-            }
-            ArithExpr::Unary { op, operand, .. } => {
-                let v = self.eval_arith_bounded(operand, depth + 1);
-                match op {
-                    ArithUnaryOp::Pos => v,
-                    ArithUnaryOp::Neg => v.wrapping_neg(),
-                    ArithUnaryOp::LogNot => i64::from(v == 0),
-                    ArithUnaryOp::BitNot => !v,
-                    ArithUnaryOp::Inc => v.wrapping_add(1),
-                    ArithUnaryOp::Dec => v.wrapping_sub(1),
-                }
-            }
-            ArithExpr::Binary { op, left, right } => {
-                let l = self.eval_arith_bounded(left, depth + 1);
-                match op {
-                    ArithBinOp::LogAnd => {
-                        if l == 0 {
-                            0
-                        } else {
-                            i64::from(self.eval_arith_bounded(right, depth + 1) != 0)
-                        }
-                    }
-                    ArithBinOp::LogOr => {
-                        if l != 0 {
-                            1
-                        } else {
-                            i64::from(self.eval_arith_bounded(right, depth + 1) != 0)
-                        }
-                    }
-                    _ => {
-                        let r = self.eval_arith_bounded(right, depth + 1);
-                        match op {
-                            ArithBinOp::Add => l.wrapping_add(r),
-                            ArithBinOp::Sub => l.wrapping_sub(r),
-                            ArithBinOp::Mul => l.wrapping_mul(r),
-                            ArithBinOp::Div => if r == 0 { 0 } else { l.wrapping_div(r) },
-                            ArithBinOp::Mod => if r == 0 { 0 } else { l.wrapping_rem(r) },
-                            ArithBinOp::Pow => {
-                                if r < 0 { 0 } else { l.wrapping_pow(r as u32) }
-                            }
-                            ArithBinOp::Shl => l.wrapping_shl(r as u32),
-                            ArithBinOp::Shr => l.wrapping_shr(r as u32),
-                            ArithBinOp::BitAnd => l & r,
-                            ArithBinOp::BitOr => l | r,
-                            ArithBinOp::BitXor => l ^ r,
-                            ArithBinOp::Lt => i64::from(l < r),
-                            ArithBinOp::Le => i64::from(l <= r),
-                            ArithBinOp::Gt => i64::from(l > r),
-                            ArithBinOp::Ge => i64::from(l >= r),
-                            ArithBinOp::Eq => i64::from(l == r),
-                            ArithBinOp::Ne => i64::from(l != r),
-                            ArithBinOp::Comma => r,
-                            ArithBinOp::LogAnd | ArithBinOp::LogOr => unreachable!(),
-                        }
-                    }
-                }
-            }
-            ArithExpr::Ternary {
-                cond,
-                consequent,
-                alternate,
-            } => {
-                if self.eval_arith_bounded(cond, depth + 1) != 0 {
-                    self.eval_arith_bounded(consequent, depth + 1)
-                } else {
-                    self.eval_arith_bounded(alternate, depth + 1)
-                }
-            }
-            _ => 0,
-        }
     }
 
     /// Eagerly expands a short default word (e.g. `${x:-default}`) into `KBytes`.
@@ -247,10 +157,7 @@ impl<'a> Expander<'a> {
                     push_checked(out, self.ast.bytes(u))?;
                 }
             }
-            WordPart::ArithExpand { expr: id, .. } => {
-                let n = self.eval_arith(id);
-                push_checked(out, number(n).bytes())?;
-            }
+            WordPart::ArithExpand { .. } => {}
             WordPart::ParamExpand(idx) => {
                 let pe = self.ast.param_expands[idx as usize];
                 let name = self.ast.bytes(pe.parameter);
@@ -289,6 +196,15 @@ impl<'a> Expander<'a> {
     fn append_value_eager(&self, val: Value, out: &mut KBytes, cap: u64) -> Result<(), Fail> {
         let slice = match val {
             Value::Text(b) => b,
+            Value::DashFlags => {
+                let mut tmp = KBytes::new_in(&self.fiber.scratch);
+                self.fiber.opts.format_dash(&mut tmp)?;
+                out.try_extend_from_slice(&tmp)?;
+                if utf16_len(out) > cap {
+                    return Err(Fail::StringLength);
+                }
+                return Ok(());
+            }
             Value::LastArg => self
                 .fiber
                 .last_arg
