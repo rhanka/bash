@@ -450,6 +450,13 @@ mod tests {
     }
 
     #[test]
+    fn tilde_on_every_colon_segment_when_the_value_starts_with_tilde() {
+        let (r, out, _) = run("y=~:~; z=~root:~/b; echo \"$y $z\" ~:x");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "/home/u:/home/u /root:/home/u/b ~:x\n");
+    }
+
+    #[test]
     fn array_literal_indexed_sparse_append_assoc_and_brace_suppression() {
         let (r, out, _) = run("a=(one two [5]=five); a+=(six); declare -A m=([k1]=v1 ['k 2']={a,b}); m[k3]=v3; echo \"${a[0]}|${a[1]}|${a[5]}|${a[6]}|${m[k1]}|${m['k 2']}|${m[k3]}\"");
         assert_eq!(r.exit, 0);

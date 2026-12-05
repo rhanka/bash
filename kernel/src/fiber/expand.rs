@@ -1158,28 +1158,7 @@ impl Fiber {
             WordPart::Literal(s) => {
                 let bytes = ast.bytes(s);
                 if colon_tilde && !in_dq {
-                    let mut i = 0;
-                    while i < bytes.len() {
-                        if *at_tilde && bytes[i] == b'~' {
-                            let mut end = i + 1;
-                            while end < bytes.len() && bytes[end] != b'/' && bytes[end] != b':' {
-                                end += 1;
-                            }
-                            self.hit_coverage("bash:expansion:tilde")?;
-                            let u = if end > i + 1 { Some(&bytes[i + 1..end]) } else { None };
-                            expand_tilde_user(&self.env, u, out)?;
-                            *at_tilde = false;
-                            i = end;
-                        } else if bytes[i] == b':' {
-                            out.try_push(b':')?;
-                            *at_tilde = true;
-                            i += 1;
-                        } else {
-                            out.try_push(bytes[i])?;
-                            *at_tilde = false;
-                            i += 1;
-                        }
-                    }
+                    self.push_colon_tilde_text(bytes, at_tilde, out)?;
                 } else {
                     out.try_extend_from_slice(bytes)?;
                     *at_tilde = false;
@@ -1197,12 +1176,19 @@ impl Fiber {
                 self.expand_part_span_l4(ast, inner, true, false, brace_literal, at_tilde, out)?;
             }
             WordPart::TildeExpand { user } => {
-                *at_tilde = false;
+                *at_tilde = true;
                 let u = user.map(|s| ast.bytes(s));
-                if !in_dq {
+                if colon_tilde && !in_dq && u.is_some_and(|b| b.contains(&b':')) {
+                    // In an assignment the tilde prefix ends at `:` (`y=~:~`): rescan as text.
+                    let mut text = bytes_in(b"~", &self.scratch)?;
+                    text.try_extend_from_slice(u.unwrap_or_default())?;
+                    self.push_colon_tilde_text(&text, at_tilde, out)?;
+                } else if !in_dq {
+                    *at_tilde = false;
                     self.hit_coverage("bash:expansion:tilde")?;
                     expand_tilde_user(&self.env, u, out)?;
                 } else {
+                    *at_tilde = false;
                     out.try_push(b'~')?;
                     if let Some(ub) = u {
                         out.try_extend_from_slice(ub)?;
@@ -1259,6 +1245,25 @@ impl Fiber {
         }
         if utf16_len(out) > cap {
             return Err(Fail::StringLength);
+        }
+        Ok(())
+    }
+
+    /// Copies assignment text, expanding `~` / `~user` at the start and after every `:`.
+    fn push_colon_tilde_text(&mut self, bytes: &[u8], at_tilde: &mut bool, out: &mut KBytes) -> Result<(), Fail> {
+        let mut i = 0;
+        while i < bytes.len() {
+            if *at_tilde && bytes[i] == b'~' {
+                let end = bytes[i + 1..].iter().position(|&b| b == b'/' || b == b':').map_or(bytes.len(), |p| i + 1 + p);
+                self.hit_coverage("bash:expansion:tilde")?;
+                expand_tilde_user(&self.env, (end > i + 1).then(|| &bytes[i + 1..end]), out)?;
+                *at_tilde = false;
+                i = end;
+            } else {
+                out.try_push(bytes[i])?;
+                *at_tilde = bytes[i] == b':';
+                i += 1;
+            }
         }
         Ok(())
     }
