@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { repoRoot, scratch } from "./helpers.mjs";
-import { sha256File } from "../tools/lib.mjs";
+import { readJson, sha256File } from "../tools/lib.mjs";
 
 const script = join(repoRoot, "tools", "fetch-tools.mjs");
 
@@ -94,4 +94,31 @@ test("an extract list with an option-like or parent member is refused", () => {
     assert.notEqual(r.status, 0);
     assert.match(r.stdout, /invalid extract list/);
   }
+});
+
+test("extraction does not depend on the archive file under dl", () => {
+  // The `dl` path is occupied by a directory, so the cache copy cannot be written there. Extraction reads
+  // the verified buffer from stdin, so the pin still verifies and the tool is still installed.
+  const f = fixture();
+  mkdirSync(join(f.tools, "dl", "faketool-1.0.0.tar.gz"), { recursive: true });
+  const r = run(f);
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(readFileSync(join(f.tools, "faketool-1.0.0", "tool"), "utf8"), "#!/bin/sh\n");
+});
+
+test("--skip-binaryen tolerates a directory holding no binaryen tool", () => {
+  // The pin set is the pinned Binaryen entry alone: with the flag the run does not look at it, so a
+  // tools directory without that tool still succeeds. Without the flag it fails for the missing tool.
+  const dir = scratch("fetch-skip");
+  const pinsFile = join(dir, "pins.json");
+  const binaryen = readJson(join(repoRoot, "tools", "pins.json")).tools.find((p) => p.name === "binaryen");
+  writeFileSync(pinsFile, JSON.stringify({ tools: [binaryen] }));
+  const tools = join(dir, "tools");
+  const skip = (flag) =>
+    spawnSync("node", [script, "--skip-npm", "--offline", ...(flag ? ["--skip-binaryen"] : [])], {
+      encoding: "utf8",
+      env: { ...process.env, SENTROPIC_PINS: pinsFile, SENTROPIC_TOOLS_DIR: tools },
+    });
+  assert.notEqual(skip(false).status, 0);
+  assert.equal(skip(true).status, 0);
 });
