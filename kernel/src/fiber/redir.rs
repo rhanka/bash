@@ -73,4 +73,91 @@ impl Fiber {
     }
 
     /// Applies redirection `st.idx`: `Some(true)` done, `Some(false)` no more, `None` suspended.
+    fn redir_one(&mut self, ast: &Ast, st: &mut RedirSetup) -> Result<Option<bool>, Fail2> {
+        if let Some((path, fds)) = st.opening.take() {
+            match self.vm.redirect_reply.take().unwrap_or(Ok(())) {
+                Ok(()) => self.redirect_out(path, fds)?,
+                Err(code) => return Err(Fail2::Message(open_error(&path, code, &self.live)?)),
+            }
+            return Ok(Some(true));
+        }
+        let Some(&r) = ast.redirs[st.redirs.range()].get(st.idx) else { return Ok(Some(false)) };
+        let fd = r.fd.unwrap_or(if matches!(r.op, RedirOp::In | RedirOp::HereStr | RedirOp::DupIn) { 0 } else { 1 });
+        if r.fd_var.is_some() || fd > 2 {
+            return Err(self.unsupported());
+        }
+        let word = match r.target {
+            RedirTarget::HereDoc { content, quoted, .. } if fd == 0 => {
+                let text = if quoted {
+                    let mut text = KBytes::new_in(&self.live);
+                    for &part in &ast.parts[ast.words[content.0 as usize].parts.range()] {
+                        if let WordPart::Literal(s) = part {
+                            text.try_extend_from_slice(ast.bytes(s))?;
+                        }
+                    }
+                    text
+                } else {
+                    let job = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::Word(content), false, false))?;
+                    let Some(mut ev) = job else { return Ok(None) };
+                    ev.take_scalar(self)
+                };
+                self.redirect_stdin(&text, false)?;
+                return Ok(Some(true));
+            }
+            RedirTarget::Word(w) => w,
+            RedirTarget::HereDoc { .. } => return Err(self.unsupported()),
+        };
+        match r.op {
+            RedirOp::HereStr if fd == 0 => {
+                let job = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::Word(word), false, false))?;
+                let Some(mut ev) = job else { return Ok(None) };
+                let text = ev.take_scalar(self);
+                self.redirect_stdin(&text, true)?;
+            }
+            RedirOp::DupOut | RedirOp::DupIn if fd > 0 => {
+                let to = self.eval_scalar(ast, Src::Word(word), false, false)?;
+                let to = match to.as_slice() {
+                    b"1" => self.vm.targets[0].unwrap_or(OUT_SLOT),
+                    b"2" => self.vm.targets[1].unwrap_or(ERR_SLOT),
+                    _ => return Err(self.unsupported()),
+                };
+                self.push_undo(Frame::Targets(self.vm.targets))?;
+                self.vm.targets[fd as usize - 1] = Some(to);
+            }
+            RedirOp::In if fd == 0 => {
+                let Some(path) = self.redirect_path(ast, word, &mut st.ev)? else { return Ok(None) };
+                let data = self.read_redirect(&path)?;
+                self.redirect_stdin(&data, false)?;
+            }
+            RedirOp::Out | RedirOp::Clobber | RedirOp::Append | RedirOp::AndOut | RedirOp::AndAppend if fd > 0 => {
+                let Some(path) = self.redirect_path(ast, word, &mut st.ev)? else { return Ok(None) };
+                let both = matches!(r.op, RedirOp::AndOut | RedirOp::AndAppend);
+                let fds = [both || fd == 1, both || fd == 2];
+                if path.as_slice() == b"/dev/null" {
+                    self.redirect_out(KBytes::new_in(&self.live), fds)?;
+                    return Ok(Some(true));
+                }
+                let truncate = !matches!(r.op, RedirOp::Append | RedirOp::AndAppend);
+                match io::write_redirect(self, &path, b"", truncate) {
+                    Ok(None) => self.redirect_out(path, fds)?,
+                    Ok(Some(req)) => {
+                        st.opening = Some((path, fds));
+                        self.vm.host_req = Some(req);
+                        return Ok(None);
+                    }
+                    Err(code) => return Err(Fail2::Message(open_error(&path, code, &self.live)?)),
+                }
+            }
+            _ => return Err(self.unsupported()),
+        }
+        Ok(Some(true))
+    }
+
+    fn unsupported(&self) -> Fail2 {
+        match bytes_in(b"bash: redirection: not supported\n", &self.live) {
+            Ok(msg) => Fail2::Message(msg),
+            Err(e) => Fail2::Fatal(e.into()),
+        }
+    }
+
 }
