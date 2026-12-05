@@ -43,6 +43,7 @@ impl<'a> Expander<'a> {
             b"BASHPID" => Value::Number(f.bash_pid as i64),
             b"PPID" => Value::Number(info.ppid as i64),
             b"UID" | b"EUID" => Value::Number(info.uid as i64),
+            b"RANDOM" | b"SECONDS" => Value::Number(f.dynamic_special(name).unwrap_or(0)),
             b"!" => Value::Text(b"0"),
             b"-" => Value::DashFlags,
             b"_" => Value::LastArg,
@@ -72,7 +73,7 @@ impl<'a> Expander<'a> {
         let f = self.fiber;
         match name {
             b"?" | b"#" | b"$" | b"BASHPID" | b"PPID" | b"UID" | b"EUID" | b"!" | b"-"
-            | b"BASH_VERSION" => true,
+            | b"BASH_VERSION" | b"RANDOM" | b"SECONDS" => true,
             b"_" => f.last_arg.as_deref().is_some_and(|v| !check_empty || !v.is_empty()),
             b"@" | b"*" => !f.params.is_empty(),
             b"" => false,

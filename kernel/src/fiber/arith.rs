@@ -327,6 +327,10 @@ impl Fiber {
                 let s = fmt_in(&self.scratch, |w| write!(w, "{}", self.bash_pid))?;
                 return Ok(s.into_bytes());
             }
+            b"RANDOM" | b"SECONDS" => {
+                let n = self.dynamic_special(name).unwrap_or(0);
+                return Ok(fmt_in(&self.scratch, |w| write!(w, "{n}"))?.into_bytes());
+            }
             b"-" => {
                 self.opts.format_dash(&mut buf)?;
                 return Ok(buf);

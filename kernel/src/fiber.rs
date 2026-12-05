@@ -311,6 +311,9 @@ pub struct Fiber {
     pub(crate) arrays: ArrayStore,
     pub(crate) current_line: u32,
     pub(crate) bash_pid: u32,
+    /// `RANDOM=seed` / `SECONDS=n` state: the assigned value (held, so a new assignment is a
+    /// new allocation) and the generator state or the virtual time of the assignment.
+    pub(crate) dyn_vars: core::cell::RefCell<[Option<(KRc<KBytes>, u64)>; 2]>,
     pub(crate) next_virtual_pid: u32,
     pub(crate) cwd: KBytes,
     pub(crate) last_exit: i32,
@@ -434,6 +437,7 @@ impl Fiber {
             arrays: ArrayStore::new_in(&live),
             current_line: 1,
             bash_pid: shell.process_info.pid,
+            dyn_vars: core::cell::RefCell::new([None, None]),
             next_virtual_pid: shell.process_info.pid.saturating_add(1),
             shell,
             live,
