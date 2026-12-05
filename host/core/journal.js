@@ -3,75 +3,64 @@
 import { concat, decodeUtf8, utf8 } from "./bytes.js";
 import { KernelPoisonedError } from "./errors.js";
 import { bashState } from "./facade.js";
-import { fsState, volumeOp, writeChunks } from "./fs.js";
+import { fsError, fsState, volumeOp, writeChunks } from "./fs.js";
 import { Holder } from "./holder.js";
 import { dirname } from "./paths.js";
 
-const MIB = 1 << 20;
 /** The published checkpoint of each journaled volume, keyed by its stable `InMemoryFs` object. */
 const VOLUMES = new WeakMap();
-/** Staging name of an entry whose parent is a link (a following write would land at the link target). */
-const STAGE = "/\u0001journal-stage";
 
-const run = (st, inst, tag, val, path) => volumeOp(st, inst, val === undefined ? { tag } : { tag, val }, tag, path);
+/** One `vfs.op` on a volume, throwing the POSIX-coded error. */
+const run = (st, tag, val, path = "/") => volumeOp(st, st.holder.instance, val ? { tag, val } : { tag }, tag, path);
 const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-
-function readAll(st, inst, path8, path) {
-  const parts = [];
-  for (let offset = 0n; ;) {
-    const d = run(st, inst, "read-file", { path: path8, offset, len: MIB }, path);
-    parts.push(d);
-    offset += BigInt(d.length);
-    if (d.length < MIB) return concat(parts);
-  }
-}
+const STAGE = "/\u0001journal-stage";
+const sorted = (list) => list.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+const paths = (st) => sorted(run(st, "all-paths").map((p) => decodeUtf8(p)));
 
 /** The descriptor of one stored entry (bytes copied out of Wasm memory), or null when it is gone. A lazy
  * stub keeps its provider uncalled. */
-function describe(st, inst, path) {
+function describe(st, path) {
   const path8 = utf8(path);
   let s;
   try {
-    s = run(st, inst, "lstat", path8, path);
+    s = run(st, "lstat", path8, path);
   } catch (e) {
-    if (e.code === "ENOENT") return null;
     const f = e.raw?.code === "unsupported" && decodeUtf8(e.raw.path).split("\0");
-    const entry = f?.length === 5 && st.holder.lazy?.get(f[0] + "\0" + f[1]);
-    if (!entry) throw e;
-    return { kind: "lazy", lazyLoad: entry.load, mode: entry.mode, mtimeMs: entry.mtimeMs };
+    const entry = f && st.holder.lazy?.get(f[0] + "\0" + f[1]);
+    if (entry) return { kind: "lazy", lazyLoad: entry.load, mode: entry.mode, mtimeMs: entry.mtimeMs };
+    if (e.code === "ENOENT") return null;
+    throw e;
   }
   const d = { kind: s.kind, mode: s.mode, mtimeMs: s.mtimeMs, ino: s.ino };
-  if (s.kind === "symlink") d.target = run(st, inst, "read-link", path8, path);
-  if (s.kind === "file") d.data = readAll(st, inst, path8, path);
+  if (s.kind === "symlink") d.target = run(st, "read-link", path8, path);
+  if (s.kind === "file") {
+    const parts = [];
+    for (let offset = 0n, n = 1 << 20; n === 1 << 20; offset += BigInt(n)) {
+      parts.push(run(st, "read-file", { path: path8, offset, len: 1 << 20 }, path));
+      n = parts.at(-1).length;
+    }
+    d.data = concat(parts);
+  }
   return d;
 }
 
-/** Drains the volume's dirty set; the reserved empty-path record is the kernel's refusal (spec 4.2). */
-function drain(st, inst, pending) {
-  const list = inst.call(() => st.vfs.takeDirty());
-  if (list.length === 1 && !list[0].path.length) {
-    throw Object.assign(new Error("ENOSPC: no space left on device, checkpoint"), { code: "ENOSPC" });
-  }
-  for (const c of list) pending.set(decodeUtf8(c.path), c.removed);
-}
-
 /**
- * Publishes the pending changes of a journaled volume (spec 5.6.2). The first attachment snapshots the
- * whole tree. Drained paths stay pending on the host until every descriptor is read, then the map is
- * updated in one step; an empty drain keeps the published map.
+ * Publishes the pending changes of a journaled volume (spec 5.6.2). The first attachment (or `fresh`)
+ * snapshots the whole tree. Drained paths stay pending on the host until every descriptor is read, then the
+ * map is updated in one step; an empty drain keeps the published map. The reserved empty-path record is the
+ * kernel's refusal (spec 4.2).
  */
-export function checkpointVolume(vol, fresh) {
+function checkpointVolume(vol, fresh) {
   const st = fsState(vol);
   const inst = st.holder.instance;
   if (!inst) return;
   let cp = VOLUMES.get(vol);
   if (!cp) VOLUMES.set(vol, cp = { map: new Map(), pending: new Map() });
-  drain(st, inst, cp.pending);
-  if (!cp.published || fresh) {
-    for (const p of run(st, inst, "all-paths", undefined, "/")) cp.pending.set(decodeUtf8(p), false);
-  }
-  const next = [];
-  for (const [p, removed] of cp.pending) next.push([p, removed ? null : describe(st, inst, p)]);
+  const list = inst.call(() => st.vfs.takeDirty());
+  if (list.length === 1 && !list[0].path.length) throw fsError("no-space", "checkpoint", "/");
+  for (const c of list) cp.pending.set(decodeUtf8(c.path), c.removed);
+  if (!cp.published || fresh) for (const p of paths(st)) cp.pending.set(p, false);
+  const next = [...cp.pending].map(([p, removed]) => [p, removed ? null : describe(st, p)]);
   const map = fresh ? new Map() : cp.map;
   for (const [p, d] of next) d ? map.set(p, d) : map.delete(p);
   cp.map = map;
@@ -80,29 +69,29 @@ export function checkpointVolume(vol, fresh) {
 }
 
 const volumeOf = (B) => (B.userFs ? null : B.volumeFs ?? B.rootFs);
+/** The live working directory and environment (with exported flags) of a shell. */
+const state = (S) => {
+  const inst = S.holder.instance;
+  return { cwd: inst.call(() => S.shell.cwd()), env: inst.call(() => S.shell.env()) };
+};
 
 /** The checkpoint of a journaled shell: its volume, then its own working directory and environment. */
 function checkpoint(B) {
   const vol = volumeOf(B);
   if (vol) checkpointVolume(vol);
-  const inst = B.holder.instance;
-  if (inst) B.saved = { cwd: inst.call(() => B.shell.cwd()), env: inst.call(() => B.shell.env()) };
+  if (B.holder.instance) B.saved = state(B);
 }
 
 /** Turns journaling on once the lazy chunk is loaded: the facade calls `B.jc` around every exec. */
 export function journal(B) {
   B.journal = true;
-  // After a non-fatal return a failed checkpoint is retried at the next entry; before an entry it aborts it.
+  // Before an entry a failed checkpoint aborts it; after a non-fatal return it is retried at the next entry.
   B.jc = (S, r) => {
     if (!r) return checkpoint(S);
-    if (!r.fatal) try { checkpoint(S); } catch { /* retried before the next entry */ }
+    if (!r.fatal) try { checkpoint(S); } catch { /* retried */ }
   };
   B.seeded = null;
-  try {
-    checkpoint(B);
-  } catch {
-    /* the first exec retries */
-  }
+  try { checkpoint(B); } catch { /* the first exec retries */ }
 }
 
 // ------------------------------------------------------------------------------------------- compaction
@@ -119,37 +108,37 @@ function register(st, token, val, load) {
  * link staged and renamed so it keeps its literal path), then directory times children first.
  */
 function replay(st, inst, tree) {
-  for (const p of run(st, inst, "all-paths", undefined, "/").map((p) => decodeUtf8(p)).sort(order).reverse()) {
+  for (const p of run(st, "all-paths", undefined, "/").map((p) => decodeUtf8(p)).sort(order).reverse()) {
     const want = tree.get(p)?.kind;
-    const is = p === "/" ? "directory" : run(st, inst, "lstat", utf8(p), p).kind;
-    if (want !== is && !(want === "lazy" && is === "file")) run(st, inst, "remove", { path: utf8(p), recursive: true, force: true }, p);
+    const is = p === "/" ? "directory" : run(st, "lstat", utf8(p), p).kind;
+    if (want !== is && !(want === "lazy" && is === "file")) run(st, "remove", { path: utf8(p), recursive: true, force: true }, p);
   }
   const links = new Map();
   const dirs = [];
   for (const [p, d] of [...tree].sort(([a], [b]) => order(a, b))) {
     const path8 = utf8(p);
     if (d.kind === "directory") {
-      if (p !== "/") run(st, inst, "mkdir", { path: path8, recursive: true }, p);
-      run(st, inst, "chmod", { path: path8, mode: d.mode }, p);
+      if (p !== "/") run(st, "mkdir", { path: path8, recursive: true }, p);
+      run(st, "chmod", { path: path8, mode: d.mode }, p);
       dirs.push([path8, d.mtimeMs, p]);
     } else if (d.kind === "symlink") {
-      run(st, inst, "symlink", { source: d.target, target: path8, recursive: false }, p);
+      run(st, "symlink", { source: d.target, target: path8, recursive: false }, p);
     } else if (links.has(d.ino)) {
-      run(st, inst, "hard-link", { source: links.get(d.ino), target: path8, recursive: false }, p);
+      run(st, "hard-link", { source: links.get(d.ino), target: path8, recursive: false }, p);
     } else {
       const at = tree.get(dirname(p))?.kind === "symlink" ? STAGE : p;
       const at8 = utf8(at);
       if (d.kind === "lazy") {
         const val = { path: at8, mode: d.mode, mtimeMs: d.mtimeMs };
-        register(st, run(st, inst, "write-lazy", val, at), val, d.lazyLoad);
+        register(st, run(st, "write-lazy", val, at), val, d.lazyLoad);
       } else {
         writeChunks(st, inst, at8, d.data, { mode: d.mode, mtime: Number(d.mtimeMs) }, false, at);
         links.set(d.ino, path8);
       }
-      if (at !== p) run(st, inst, "rename", { source: at8, target: path8, recursive: false }, p);
+      if (at !== p) run(st, "rename", { source: at8, target: path8, recursive: false }, p);
     }
   }
-  for (const [path8, mtimeMs, p] of dirs.reverse()) run(st, inst, "utimes", { path: path8, atimeMs: mtimeMs, mtimeMs }, p);
+  for (const [path8, mtimeMs, p] of dirs.reverse()) run(st, "utimes", { path: path8, atimeMs: mtimeMs, mtimeMs }, p);
 }
 
 /** The whole tree of a healthy volume, as the journal would publish it. */
@@ -157,7 +146,7 @@ function snapshot(vol) {
   const st = fsState(vol);
   const inst = st.holder.instance;
   const tree = new Map();
-  for (const p of run(st, inst, "all-paths", undefined, "/").map((p) => decodeUtf8(p))) tree.set(p, describe(st, inst, p));
+  for (const p of run(st, "all-paths", undefined, "/").map((p) => decodeUtf8(p))) tree.set(p, describe(st, p));
   return tree;
 }
 
