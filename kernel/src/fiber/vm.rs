@@ -1880,7 +1880,7 @@ impl Fiber {
         search.local_only = name
             .rsplit(|&c| c == b'/')
             .next()
-            .is_some_and(|base| base.starts_with(b"__"));
+            .is_some_and(|base| matches!(base, [b'_', b'_', ..]));
         if !search.started {
             if search.explicit_left.is_some() || name.contains(&b'/') {
                 let left = search.explicit_left.get_or_insert_with(|| {
