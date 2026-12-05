@@ -36,14 +36,23 @@ materialization behind `serveKernelVolume` (spec 5.4), dirty tracking on the hos
 ## Feedback Loop
 - `host/core/journal.js` is a new lazy module; spec 5.6.3 names `vfs-ext.js`. Both are flattened into the
   same shipped `dist/js/core/ext.js`, so the shipped file list does not change.
+- agent: `blocked` — Gate L2 T. After all trims T is 110,775 against 110,000 (+775 B); B_cold 57,981
+  (19 B left), B_total 81,669 (331 B left). The journal and compaction code adds about 3.3 KB to the lazy
+  chunk and the lazy-file driver about 0.6 KB; T had 3,901 B of room at the branch base. Options for the
+  conductor or owner: (a) rebudget T (for example 111,000); (b) drop the `AbortSignal.any` fallback in
+  `serve-custom.js` (about 350 B, not enough alone); (c) cut spec features (directory times, staging of
+  entries under a link, healthy shared-store rebind: about 400 B together); (d) ship the journal as a
+  separately measured entry (package exports change). No budget was relaxed.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline**: worktree from `main` `a68bfd3`; B_cold 57,943, B_total 76,993, T 106,099.
-- [ ] **Lot 1 — Cold-path room**: the read-only redirect check moves into the host fs-batch path (lazy chunk).
-- [ ] **Lot 2 — H5 lazy driver (spec 5.4.4)**: `lazy-file` served from the lazy chunk; a stub on a kernel
+- [x] **Lot 1 — Cold-path room**: the read-only redirect check moves into the host fs-batch path (lazy chunk).
+- [x] **Lot 2 — H5 lazy driver (spec 5.4.4)**: `lazy-file` served from the lazy chunk; a stub on a kernel
   volume behind a host mount is published there and the request is retried.
-- [ ] **Lot 3 — H11-H13 journal (spec 5.6.1-5.6.2)**: `journal` option, host checkpoint per volume, shell
+- [x] **Lot 3 — H11-H13 journal (spec 5.6.1-5.6.2)**: `journal` option, host checkpoint per volume, shell
   checkpoint, ENOSPC refusal record.
-- [ ] **Lot 4 — H14 `bash.compact()` (spec 5.6.3)**: healthy rebuild and journal recovery after a trap.
-- [ ] **Lot 5 — Part 2 leftovers**: only the cheap ones.
-- [ ] **Lot N — Final validation**: `make check`, `node tools/measure-l2.mjs`.
+- [x] **Lot 4 — H14 `bash.compact()` (spec 5.6.3)**: healthy rebuild and journal recovery after a trap.
+- [ ] **Lot 5 — Part 2 leftovers**: not done, no byte room (see Blocked). A lazy provider returning an
+  ArrayBuffer keeps ENOSPC: spec 5.4.3 lists strings and `Uint8Array` only.
+- [ ] **Lot N — Final validation**: `make check` green (798 pass, 0 fail, 39 skip, 9 todo); `measure-l2`:
+  B_cold 57,981, B_total 81,669, T 110,775 (over 110,000), M1 24.0 ms. Blocked on T.
