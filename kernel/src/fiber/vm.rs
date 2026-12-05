@@ -1,7 +1,8 @@
 //! Non-recursive explicit-stack VM for L3: pipelines, lists, control flow (`If`, `For`,
 //! `While`, `Until`, `Subshell`, `Group`, `FunctionDef`), `time [-p]`, fd-0 heredocs/herestrings,
 //! and deferred statement syntax errors.
-use super::array::{ArrayStore, ShellArray, ShellOpts, ShoptOpts, VarAttrs, I_LOOP_ITER};
+use super::array::{ArrayStore, ShellArray, ShellOpts, ShoptOpts, VarAttrs, I_LOOP_ITER, I_SUBST_DEPTH};
+use super::param::{Src, WordEval};
 use super::brace::word_has_brace;
 use super::expand::{
     strip_key_quotes, word_has_colon_tilde, Argument, Delimiters, Expander, Fields, Scalar,
@@ -17,6 +18,9 @@ use crate::fs::{BatchOp, Code, HostKind, HostStat, Kind};
 use crate::mem::KMap;
 use crate::util::OrderedNames;
 
+#[path = "subst.rs"]
+mod subst;
+
 pub(super) struct Vm {
     frames: KVec<Frame>,
     pub(super) simple: Option<Simple>,
@@ -27,6 +31,11 @@ pub(super) struct Vm {
     pub pipes: KVec<KChunks>,
     pub(super) redirect_reply: Option<Result<(), Code>>,
     exit_script: bool,
+    /// The substitution a suspended word waits on, and its captured output once it ran.
+    pub(super) subst_req: Option<WordPart>,
+    pub(super) subst_out: Option<KBytes>,
+    subst_depth: u64,
+    last_subst_exit: Option<i32>,
 }
 
 impl Vm {
@@ -41,6 +50,10 @@ impl Vm {
             pipes: KVec::new_in(live),
             redirect_reply: None,
             exit_script: false,
+            subst_req: None,
+            subst_out: None,
+            subst_depth: 0,
+            last_subst_exit: None,
         }
     }
 }
@@ -90,6 +103,9 @@ enum Frame {
         remaining: usize,
     },
     SimpleCmd(CmdId),
+    /// A simple command suspended on a substitution, resumed once its output is captured.
+    SimpleResume(CmdId, KBox<Simple>),
+    SubstEnd(KBox<SubstEnd>),
     If {
         clauses: Span,
         else_body: Option<Span>,
@@ -190,6 +206,12 @@ struct ShellState {
     cwd: KBytes,
     functions: KMap<KBytes, CmdId>,
     last_arg: Option<KRc<KBytes>>,
+}
+
+struct SubstEnd {
+    env: Env,
+    state: ShellState,
+    targets: [Option<usize>; 2],
 }
 
 struct StageEnd {
@@ -1066,6 +1088,11 @@ impl Fiber {
                         })?;
                     }
                 },
+                Frame::SimpleResume(cmd_id, simple) => {
+                    self.vm.simple = Some(KBox::into_inner(simple));
+                    return self.step_simple_cmd(program, cmd_id);
+                }
+                Frame::SubstEnd(end) => self.end_subst(end)?,
                 Frame::SubshellEnd(saved) => {
                     let SubshellEnd { env, state } = KBox::into_inner(saved);
                     self.env = env;
