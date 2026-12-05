@@ -44,7 +44,7 @@ Land Slice L4-3 of `spec/lots/L4.md`: resumable command and process substitution
   - **Rollback:** revert the file to `main`.
 - **BR06-EX2** (conditional path `kernel/src/glob/engine.rs` and `kernel/src/glob/tests.rs`, follow-up (b) of L4-2):
   - **Reason:** `${x//@(ab|a*([^q])Z)/Q}` on a 64 KiB subject runs about 95 s inside one expansion under the work cap; the NFA must stay bounded.
-  - **Impact:** the engine charges one work unit per thread step, and a global replace allocates its NFA buffers once instead of once per match (the `l4-perf` 50 KiB replace gate); results are unchanged.
+  - **Impact:** the engine charges one work unit per thread step, and a global replace allocates its NFA buffers once instead of once per match (the `l4-perf` 50 KiB replace gate), and `[*]lit[*]` patterns with a short ASCII literal strip and replace by substring search (differential test against the NFA definitions); results are unchanged.
   - **Rollback:** revert both files to `main`.
 
 ## Plan / Todo (lot-based)
