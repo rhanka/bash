@@ -949,3 +949,141 @@ fn needs_text_pre_expand(raw: &[u8]) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fiber::{Opts, Status, Step};
+    use crate::fs::Vfs;
+    use crate::mem::{Budget, KRc, LimitId};
+    use crate::shell::{Config, Shell};
+
+    const CEIL: u64 = 1 << 30;
+
+    fn run_with_overrides(
+        script: &str,
+        overrides: &[(&str, u64)],
+    ) -> (crate::fiber::ExecResult, std::string::String, std::string::String) {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).unwrap(), &meta).ok().unwrap();
+        let cfg = Config {
+            profile: 0,
+            overrides,
+            env: &[
+                (b"HOME", b"/home/user", true),
+                (b"SHELLOPTS", b"braceexpand:hashall:interactive-comments", true),
+                (b"BASHOPTS", b"globskipdots", true),
+            ],
+            ..Config::default()
+        };
+        let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).unwrap(), &meta).ok().unwrap();
+        let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).unwrap();
+        let res = loop {
+            match f.run(200_000) {
+                Step::Done(r) => break r,
+                Step::OutOfFuel => {}
+                Step::Host { .. } => panic!("unexpected host call"),
+            }
+        };
+        let mut out = std::vec::Vec::new();
+        f.drain_output(false, 65536, |c| out.extend_from_slice(c));
+        let mut err = std::vec::Vec::new();
+        f.drain_output(true, 65536, |c| err.extend_from_slice(c));
+        (res, std::string::String::from_utf8_lossy(&out).into_owned(), std::string::String::from_utf8_lossy(&err).into_owned())
+    }
+
+    fn run(script: &str) -> (crate::fiber::ExecResult, std::string::String, std::string::String) {
+        run_with_overrides(script, &[])
+    }
+
+    #[test]
+    fn to_i32_js_edges() {
+        assert_eq!(to_i32_js(0.0), 0);
+        assert_eq!(to_i32_js(-0.0), 0);
+        assert_eq!(to_i32_js(f64::NAN), 0);
+        assert_eq!(to_i32_js(f64::INFINITY), 0);
+        assert_eq!(to_i32_js(-1.0), -1);
+        assert_eq!(to_i32_js(2_147_483_648.0), i32::MIN);
+        assert_eq!(to_i32_js(4_294_967_295.0), -1);
+        assert_eq!(to_i32_js(4_294_967_301.0), 5);
+        assert_eq!(to_i32_js(-2_147_483_649.0), i32::MAX);
+    }
+
+    #[test]
+    fn f64_pow_js_edges() {
+        assert_eq!(f64_pow_js(2.0, 70.0), 1.1805916207174113e+21);
+        assert_eq!(f64_pow_js(5.0, 0.0), 1.0);
+        assert_eq!(f64_pow_js(1.0, 99.0), 1.0);
+        assert_eq!(f64_pow_js(0.0, 3.0), 0.0);
+        assert_eq!(f64_pow_js(3.0, 4.0), 81.0);
+    }
+
+    #[test]
+    fn arith_f64_div_mod_and_shifts() {
+        let (r, out, err) = run("echo $((2**70)) $((1<<31)) $((-1>>1)) $((1<<33)) $((-7/2)) $((-7%2)) $((7/-2)) $((7%-2))");
+        assert_eq!(r.exit, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "1.1805916207174113e+21 -2147483648 -1 2 -3 -1 -3 1\n");
+    }
+
+    #[test]
+    fn arith_bases_2_to_64_and_max_safe_int_clamp() {
+        let (r, out, err) = run("echo $((0xff)) $((077)) $((2#101101)) $((36#zz)) $((64#@_)) $((9007199254740991)) $((9007199254740992)) $((99999999999999999999)) $((0x20000000000000))");
+        assert_eq!(r.exit, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "255 63 45 1295 4031 9007199254740991 9007199254740991 9007199254740991 9007199254740991\n");
+    }
+
+    #[test]
+    fn arith_precedence_and_short_circuit_no_side_effects() {
+        let (r, out, _) = run("x=1; echo $(( 0 && (x=9) )) $x $(( 1 || (x=8) )) $x $(( 1 ? 10 : (x=7) )) $x $(( (a=2, b=a+3, b*4) )) $a $b");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "0 1 1 1 10 1 20 2 5\n");
+    }
+
+    #[test]
+    fn arith_pre_post_inc_dec() {
+        let (r, out, _) = run("x=5; echo $((x++)) $((++x)) $((x--)) $((--x)) $x");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "5 7 7 5 5\n");
+    }
+
+    #[test]
+    fn arith_compound_assign_all_ops() {
+        let (r, out, _) = run("x=5; (( x += 3, x *= 2, x -= 4, x &= 15, x |= 16, x ^= 3, x <<= 1, x >>= 1 )); echo $x");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "31\n");
+    }
+
+    #[test]
+    fn arith_v13_div_mod_assign_zero_preserves_target() {
+        let (r, out, err) = run("x=12; (( x /= 0 )); echo c1:$?:$x; (( x %= 0 )); echo c2:$?:$x; echo $(( x /= 0 )); echo e1:$?:$x; echo $(( x %= 0 )); echo e2:$?:$x");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "c1:1:12\nc2:1:12\ne1:1:12\ne2:1:12\n");
+        assert_eq!(err, "bash: arithmetic expression: division by 0\nbash: arithmetic expression: division by 0\nbash: division by 0\nbash: division by 0\n");
+        assert_eq!(r.env.get(b"x").unwrap().value.as_slice(), b"12");
+    }
+
+    #[test]
+    fn arith_text_pre_expand_vs_var_indirection() {
+        let (r, out, _) = run("x='1 + 2'; a=b; b='3 + 4'; echo $(( $x * 3 )) $(( x * 3 )) $(( a * 2 ))");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "7 9 14\n");
+    }
+
+    #[test]
+    fn arith_indirection_cycle_and_depth_cap_100() {
+        let (_, out, err) = run("a=b; b=a; $((a)); echo $?");
+        assert_eq!(out, "1\n");
+        assert_eq!(err, "bash: arithmetic variable cycle detected at a\n");
+        let mut script = std::string::String::new();
+        for i in 0..101 {
+            let _ = core::fmt::Write::write_fmt(&mut script, format_args!("v{i}=v{}; ", i + 1));
+        }
+        script.push_str("v101=1; echo $((v0))");
+        let (r2, _, err2) = run(&script);
+        assert_eq!(r2.exit, 1);
+        assert_eq!(err2, "bash: maximum variable indirection depth exceeded\n");
+    }
+}
