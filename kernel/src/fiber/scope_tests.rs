@@ -187,3 +187,64 @@ fn posix_mode_rejects_functions_named_after_special_builtins() {
     assert_eq!(run("set -o posix\necho a\nreturn() { :; }; echo no"), (2, "a\n".into(), "bash: line 3: `return': is a special builtin\n".into()));
     ok("return() { echo r; }; set -o posix; f() { :; }; echo ok", "ok\n");
 }
+
+#[test]
+fn call_depth_cap_ends_the_exec_and_keeps_partial_output() {
+    let (code, out, err) = run_with(&[("maxCallDepth", 20)], "f(){ echo -n .; f; }; f; echo unreachable");
+    assert_eq!((code, out.as_str()), (126, "...................."));
+    assert_eq!(err, "bash: f: maximum recursion depth (20) exceeded, increase executionLimits.maxCallDepth\n");
+    let (code, _, err) = run_with(&[("maxCallDepth", 7)], "a() { b; }; b() { a; }; a");
+    assert_eq!((code, err.as_str()), (126, "bash: b: maximum recursion depth (7) exceeded, increase executionLimits.maxCallDepth\n"));
+}
+
+#[test]
+fn loop_and_command_limits_hold_inside_function_bodies() {
+    let (code, _, err) = run_with(&[("maxLoopIterations", 5)], "f(){ local i; while :; do :; done; }; f");
+    assert_eq!(code, 126, "{err}");
+    let (code, _, err) = run_with(&[("maxCommandCount", 50)], "f(){ local x=1; f; }; f");
+    assert!(code == 126 && err.contains("maxCommandCount"), "{err}");
+}
+
+#[test]
+fn dropping_a_fiber_suspended_10000_calls_deep_never_recurses() {
+    let sh = shell(&[("maxCallDepth", 20_000), ("maxCommandCount", 1_000_000), ("maxWorkUnits", 100_000_000)]);
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"f(){ local a=$1; f x; }; f", ..Opts::default() }).unwrap();
+    while f.vm.call_depth < 10_000 {
+        assert!(matches!(f.run(1_000), Step::OutOfFuel));
+    }
+    assert!(f.vm.frames.len() > 10_000);
+    drop(f);
+}
+
+#[test]
+fn locals_reach_substitutions_and_never_leak_out() {
+    ok("f(){ local x=1; y=$(echo $x; x=2); echo \"$y $x\"; }; f; echo \"[${x-unset}]\"", "1 1\n[unset]\n");
+    ok("f(){ echo $(echo $FUNCNAME) | cat; ( echo ${FUNCNAME[0]} ); }; f", "f\nf\n");
+}
+
+#[test]
+fn return_leaves_nested_loops_inside_the_function() {
+    ok("f(){ for i in 1 2 3; do while :; do return 4; done; done; }; f; echo $? $i; for j in 1 2; do f; echo j$j; done", "4 1\nj1\nj2\n");
+}
+
+#[test]
+fn exit_and_fatal_errors_inside_functions_restore_locals_in_the_result() {
+    let sh = shell(&[]);
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"x=g; f(){ local x=l; exit 3; }; f", ..Opts::default() }).unwrap();
+    let (res, _, _) = drive(&mut f);
+    assert_eq!((res.exit, res.env.get(b"x").unwrap().value.as_slice()), (3, b"g".as_slice()));
+    let sh = shell(&[]);
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"y=g; f(){ local y=l; for i in 1; do break 0; done; }; f", ..Opts::default() }).unwrap();
+    let (res, _, _) = drive(&mut f);
+    assert_eq!((res.exit, res.env.get(b"y").unwrap().value.as_slice()), (128, b"g".as_slice()));
+}
+
+#[test]
+fn functions_share_the_program_handle_and_redefinition_releases_it() {
+    let sh = shell(&[]);
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"f(){ :; }; g(){ :; }; f(){ echo; }; while :; do :; done", ..Opts::default() }).unwrap();
+    assert!(matches!(f.run(200), Step::OutOfFuel));
+    let cur = f.vm.cur.as_ref().unwrap();
+    assert_eq!(KRc::strong_count(cur), 1 + f.vm.functions.len());
+    assert!(f.vm.functions.values().all(|b| KRc::ptr_eq(&b.prog, cur)));
+}
