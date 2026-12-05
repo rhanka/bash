@@ -1209,7 +1209,7 @@ impl Fiber {
                         remaining = None;
                     }
                 }
-                Frame::Func(frame) => self.return_function(frame),
+                Frame::Func(frame) => self.return_function(frame)?,
                 _ => unreachable!(),
         }
         Ok(None)

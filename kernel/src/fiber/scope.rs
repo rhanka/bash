@@ -11,6 +11,16 @@ pub(super) struct FuncFrame {
     call_line: u32,
     /// The program active at the call site (§4.3).
     prior_prog: KRc<Program>,
+    /// Locals declared in this frame, in declaration order.
+    cells: KVec<SavedCell>,
+}
+
+/// The visible binding of one name before a `local` of this frame shadowed it. Attributes are
+/// global (§5.2 item 6), so only the values are saved.
+pub(super) struct SavedCell {
+    name: KBytes,
+    scalar: Option<EnvValue>,
+    array: Option<ShellArray>,
 }
 
 impl Fiber {
@@ -22,6 +32,7 @@ impl Fiber {
             name: bytes_in(name, &self.live)?,
             call_line: self.vm.call_line,
             prior_prog: self.switch_program(func.prog),
+            cells: KVec::new_in(&self.live),
         };
         self.vm.call_depth += 1;
         self.vm.frames.try_push(Frame::Func(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?))?;
@@ -29,12 +40,88 @@ impl Fiber {
         Ok(())
     }
 
-    /// Leaves a function frame: positionals, program and call depth return to the caller's.
-    pub(super) fn return_function(&mut self, frame: KBox<FuncFrame>) {
-        let frame = KBox::into_inner(frame);
-        self.params = frame.prior_params;
+    /// Leaves a function frame: locals (in reverse declaration order), positionals, program and
+    /// call depth return to the caller's. Restoring allocates no new value.
+    pub(super) fn return_function(&mut self, frame: KBox<FuncFrame>) -> Result<(), Fail> {
+        let mut frame = KBox::into_inner(frame);
+        self.params = core::mem::replace(&mut frame.prior_params, KVec::new_in(&self.live));
         self.switch_program(frame.prior_prog);
         self.vm.call_depth -= 1;
+        while let Some(cell) = frame.cells.pop() {
+            match cell.scalar {
+                Some(value) => self.env.replace_shared(&cell.name, value)?,
+                None => {
+                    if let Some(pos) = self.env.position(&cell.name) {
+                        drop(self.env.remove_at(pos));
+                    }
+                }
+            }
+            match cell.array {
+                Some(array) => drop(self.arrays.arrays.try_insert(cell.name, array)?),
+                None => drop(self.arrays.arrays.remove(cell.name.as_slice())),
+            }
+        }
+        Ok(())
+    }
+
+    /// Pops every frame, leaving each function scope, so a fatal end keeps no local.
+    pub(in super::super) fn unwind_scopes(&mut self) {
+        while let Some(frame) = self.vm.frames.pop() {
+            if let Frame::Func(f) = frame {
+                let _ = self.return_function(f);
+            }
+        }
+    }
+
+    /// `local name` in the innermost frame (§4.2): the first declaration of `name` there saves
+    /// its visible binding and unsets it, unless a prefix assignment of the call binds it.
+    pub(super) fn declare_local(&mut self, name: &[u8]) -> Result<(), Fail> {
+        let Some(at) = self.vm.frames.iter().rposition(|f| matches!(f, Frame::Func(_))) else {
+            return Ok(());
+        };
+        let prefixed = self.vm.frames[..at]
+            .iter()
+            .rev()
+            .take_while(|f| matches!(f, Frame::SetLastArg(_) | Frame::Restore { .. }))
+            .any(|f| matches!(f, Frame::Restore { undo, .. } if undo.position(name).is_some()));
+        let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
+        if frame.cells.iter().any(|c| c.name.as_slice() == name) {
+            return Ok(());
+        }
+        frame.cells.try_reserve(1)?;
+        let cells = frame.cells.len();
+        self.charge_work((1 + cells / 64 + 2 * Self::name_work(name.len(), self.env.len(), 3)) as u64)?;
+        let key = bytes_in(name, &self.live)?;
+        let scalar = match self.env.position(name) {
+            Some(pos) if prefixed => self.env.entry(pos).map(|(_, v)| v.clone()),
+            Some(pos) => Some(self.env.remove_at(pos).1),
+            None => None,
+        };
+        let cell = SavedCell { name: key, scalar, array: self.arrays.arrays.remove(name) };
+        let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
+        Ok(frame.cells.try_push(cell)?)
+    }
+
+    /// `local` with no operand: the innermost frame's set scalar locals as sorted `name=value`.
+    pub(super) fn print_locals(&mut self) -> Result<(), Fail> {
+        let Some(Frame::Func(frame)) = self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))) else {
+            return Ok(());
+        };
+        let mut lines = KVec::new_in(&self.scratch);
+        for cell in frame.cells.iter() {
+            if let Some(v) = self.env.get(&cell.name) {
+                let mut line = bytes_in(&cell.name, &self.scratch)?;
+                for part in [b"=".as_slice(), &v.value, b"\n"] {
+                    line.try_extend_from_slice(part)?;
+                }
+                lines.try_push(line)?;
+            }
+        }
+        lines.as_mut_slice().sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
+        for line in lines.iter() {
+            self.write_out(Chan::Stdout, line)?;
+        }
+        Ok(())
     }
 
     /// Makes `prog` current, returning the prior program; `run_vm` re-enters on a change.
