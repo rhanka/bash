@@ -108,22 +108,38 @@ Extracting ~185 lines from `vm.rs` counts both deletions and insertions, and L6a
 ### 4.1 Extended scope & variable state model (`scope.rs`, `array.rs`, `program.rs`)
 
 ```rust
-// Existing on main (kernel/src/limits.rs, kernel/src/fiber/array.rs):
-// I_SOURCE_BYTES = 0, I_CALL_DEPTH = 2, I_COMMAND_COUNT = 5, I_WORK_UNITS = 10,
-// I_ARRAY_ELEMENTS = 23, I_FILE_DESC = 25, I_LIVE_BYTES = 26, I_INPUT_BYTES = 27,
-// I_OUTPUT_SIZE = 29, I_STRING_LENGTH = 30; plus L5 I_SOURCE_DEPTH = 4 ("maxSourceDepth").
+// VarAttrs flags (kernel/src/fiber/array.rs — u8 bitmask, 0 B extra per entry):
+impl VarAttrs {
+    pub const EXPORTED: u8      = 1 << 0;
+    pub const READONLY: u8      = 1 << 1;
+    pub const INTEGER: u8       = 1 << 2;
+    pub const LOWER: u8         = 1 << 3;
+    pub const UPPER: u8         = 1 << 4;
+    pub const NAMEREF: u8       = 1 << 5;
+    pub const DECLARED: u8      = 1 << 6; // global declared-unset marker (`declare x` / `declare -g x`)
+    pub const INERT_NAMEREF: u8 = 1 << 7; // `x='bad'; declare -n x`: never dereferences
+}
 
-// Extended VarAttrs / ArrayStore (kernel/src/fiber/array.rs):
-// Add `declared: KMap<KBytes, ()>` (or `VarAttrs::DECLARED = 1 << 6` + `INERT_NAMEREF = 1 << 7`)
-// so `declare x` / `local x` (unset) is distinguished from never-declared `x` in `declare -p x`
-// and `unset X` (variable-first check), with zero allocation at Fiber construction.
+// Extended SavedCell on L5's FuncFrame (kernel/src/fiber/scope.rs):
+pub(crate) struct SavedCell {
+    pub name: KBytes,
+    pub scalar: Option<(KBytes, bool)>, // prior (value, exported) in Fiber.env
+    pub array: Option<ShellArray>,      // prior Indexed or Assoc array (restores array kind too)
+    pub was_exported: bool,             // prior VarAttrs::EXPORTED bit before local scope
+    pub was_global_declared: bool,      // prior VarAttrs::DECLARED bit before local scope
+    pub temp_env_revealed: bool,        // prefix temp-env binding was read/mutated before `local`
+    pub fully_unset: bool,              // all local cells popped by cross-frame `unset`; suppresses temp-env restore
+}
 
-// Extended L5 ProgKind (kernel/src/fiber/program.rs):
-enum ProgKind {
+// Extended ShoptOpts (kernel/src/fiber/array.rs):
+// Promotes `execfail` from L5's 43 stub shopt names to `pub execfail: bool` (default false, 12 effective shopts).
+
+// Extended ProgKind & child-script isolation barrier (kernel/src/fiber/program.rs, vm.rs):
+pub(crate) enum ProgKind {
     Eval,
-    Source { prior_params: Option<KVec<KBytes>> },
+    Source { prior_params: Option<[Option<KBytes>; 9]>, prior_argc_at: Option<(KBytes, KBytes)> },
     Trap,
-    Script, // L6a-2: child VFS user script inside SubshellEnd; counts against maxSourceDepth
+    Script, // child VFS/host-mount executable script; counts against maxSourceDepth
 }
 ```
 - **Zero-allocation construction invariant:** `ArrayStore`, `FdTable`, and `Vm` allocate nothing new in `Shell::create` or `Fiber::spawn` (`M1` / `M2` invariant, L5 §4).
