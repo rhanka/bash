@@ -1083,11 +1083,6 @@ impl Fields {
     }
 }
 
-pub(super) fn word_needs_mut_expand(ast: &Ast, word: WordId) -> bool {
-    let parts = &ast.parts[ast.words[word.0 as usize].parts.range()];
-    parts_need_mut(ast, parts, true)
-}
-
 fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
     for &p in parts {
         match p {
@@ -1141,7 +1136,11 @@ impl Fiber {
     /// Words whose parameters read arrays or namerefs, or run under `set -u`, take the
     /// mutating L4 path as well.
     pub(super) fn needs_mut(&self, ast: &Ast, word: WordId) -> bool {
-        if word_needs_mut_expand(ast, word) {
+        self.parts_need_mut(ast, &ast.parts[ast.words[word.0 as usize].parts.range()])
+    }
+
+    pub(super) fn parts_need_mut(&self, ast: &Ast, parts: &[WordPart]) -> bool {
+        if parts_need_mut(ast, parts, true) {
             return true;
         }
         let dynamic = |p: &WordPart| match *p {
@@ -1173,7 +1172,7 @@ impl Fiber {
             }
             _ => false,
         };
-        ast.parts[ast.words[word.0 as usize].parts.range()].iter().any(|p| match *p {
+        parts.iter().any(|p| match *p {
             WordPart::DoubleQuoted(inner) => ast.parts[inner.range()].iter().any(dynamic),
             _ => dynamic(p) || globs(p) || pattern(p),
         })

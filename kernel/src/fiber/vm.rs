@@ -1585,7 +1585,7 @@ impl Fiber {
                 let plain = has_command || self.arrays.is_assoc(name);
                 while let Some(&w) = words.get(s.arr_vals.len()).filter(|_| !plain) {
                     let mut vals = None;
-                    if word_has_subst(ast, w) {
+                    if self.elem_needs_job(ast, &ast.parts[ast.words[w.0 as usize].parts.range()]) {
                         let mut out = KVec::new_in(&self.live);
                         if !self.fields_job(ast, w, &mut s.ev, &mut out)? {
                             return Ok(false);
@@ -2022,7 +2022,7 @@ impl Fiber {
             groups.try_push(&ast.parts[ast.words[w.0 as usize].parts.range()])?;
         }
         let res = self.prepare_array(name, is_assoc, !append, prev_scalar.as_ref().map(|e| e.value.as_slice()), cap);
-        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some((words, pre))));
+        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some(words), pre));
         if let Err(e) = res {
             match prev_arr {
                 Some(old) => drop(self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, old)),
@@ -2061,7 +2061,8 @@ impl Fiber {
         name: &[u8],
         assoc: bool,
         groups: &[&[WordPart]],
-        mut words: Option<(&[WordId], &mut [Option<KVec<KBytes>>])>,
+        words: Option<&[WordId]>,
+        pre: &mut [Option<KVec<KBytes>>],
     ) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         let max = self.arrays.arrays.get(name).and_then(ShellArray::max_index);
@@ -2099,12 +2100,10 @@ impl Fiber {
                 continue;
             }
             self.hit("bash:expansion:word_glob")?;
-            match words.as_mut() {
-                Some((words, pre)) => match pre.get_mut(gi).and_then(Option::take) {
-                    Some(done) => vals = done,
-                    None => self.expand_mut_arg(ast, words[gi], &mut vals)?,
-                },
-                None => self.expand_fields(ast, super::param::Src::Parts(groups[gi]), &mut vals)?,
+            match (pre.get_mut(gi).and_then(Option::take), words) {
+                (Some(done), _) => vals = done,
+                (None, Some(words)) => self.expand_mut_arg(ast, words[gi], &mut vals)?,
+                (None, None) => self.expand_fields(ast, super::param::Src::Parts(groups[gi]), &mut vals)?,
             }
             for val in vals.as_mut_slice() {
                 let val = core::mem::replace(val, KBytes::new_in(&self.live));
@@ -2239,6 +2238,19 @@ impl Fiber {
                 s.decl_failed |= self.last_exit != 0;
                 continue;
             };
+            let assoc = flags.assoc || self.arrays.is_assoc(&name);
+            while let Some(g) = groups.get(s.arr_vals.len()).filter(|_| !assoc) {
+                let mut vals = None;
+                if self.elem_needs_job(ast, g) {
+                    let mut out = KVec::new_in(&self.live);
+                    if !self.fields_src_job(ast, Src::Parts(g), &mut s.ev, &mut out)? {
+                        return Ok(false);
+                    }
+                    vals = Some(out);
+                }
+                s.arr_vals.try_push(vals)?;
+            }
+            let mut pre = core::mem::replace(&mut s.arr_vals, KVec::new_in(&self.live));
             s.arg_idx += 1;
             self.last_exit = 0;
             if self.is_readonly(&name) {
@@ -2248,7 +2260,6 @@ impl Fiber {
                 self.arrays.set_attr(&name, flags.set, &self.live)?;
             }
             self.arrays.clear_attr(&name, flags.clear);
-            let assoc = flags.assoc || self.arrays.is_assoc(&name);
             let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
             self.prepare_array(&name, assoc, !append, None, cap)?;
             if let Some(pos) = self.env.position(&name) {
@@ -2258,11 +2269,18 @@ impl Fiber {
             for g in groups.iter() {
                 slices.try_push(g.as_slice())?;
             }
-            self.fill_array(ast, &name, assoc, &slices, None)?;
+            self.fill_array(ast, &name, assoc, &slices, None, &mut pre)?;
             s.decl_failed |= self.last_exit != 0;
         }
         self.last_exit = i32::from(s.decl_failed);
         Ok(true)
+    }
+
+    /// An unkeyed, brace-free array-literal element that may substitute or glob: it expands
+    /// before the assignment, resumably (substitutions, host-mount listings).
+    fn elem_needs_job(&self, ast: &Ast, parts: &[WordPart]) -> bool {
+        let keyed = matches!(parts.first(), Some(WordPart::Literal(l)) if ast.bytes(*l).starts_with(b"["));
+        !keyed && !parts.iter().any(|p| matches!(p, WordPart::BraceExpand(_))) && self.parts_need_mut(ast, parts)
     }
 
     /// Applies one `name`, `name=value` or `name+=value` operand of an assignment builtin.
@@ -2855,15 +2873,6 @@ impl Fiber {
     }
 }
 
-/// An unkeyed array-literal element with a top-level or double-quoted substitution.
-fn word_has_subst(ast: &Ast, word: WordId) -> bool {
-    let parts = &ast.parts[ast.words[word.0 as usize].parts.range()];
-    if matches!(parts.first(), Some(WordPart::Literal(l)) if ast.bytes(*l).starts_with(b"[")) || word_has_brace(ast, word) {
-        return false;
-    }
-    let is_subst = |p: &WordPart| matches!(p, WordPart::CommandSubst { .. } | WordPart::ProcessSubst { .. });
-    parts.iter().any(|p| is_subst(p) || matches!(p, WordPart::DoubleQuoted(inner) if ast.parts[inner.range()].iter().any(is_subst)))
-}
 
 /// Returns the builtin name when a command word is a literal assignment builtin.
 fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {

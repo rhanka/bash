@@ -86,3 +86,16 @@ test("S11: process substitution and $(<f) work on a read-only host / and leave n
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("host-mount globs see earlier writes and resume in array literals and declare operands", async () => {
+  const { InMemoryFs, ReadWriteFs } = await import("../host/index.js");
+  const dir = scratch("l4-glob-cache");
+  for (const fs of [new InMemoryFs(), new ReadWriteFs({ root: dir })]) {
+    const b = new Bash({ fs });
+    const r = await b.exec("echo x > /f1; echo /f*; echo y > /f2; echo /f*");
+    assert.equal(r.stdout, "/f1\n/f1 /f2\n");
+    const a = await b.exec("a=(/f*); f() { local l=(/f*); echo ${#l[@]}; }; f; declare -a d=(/f* q); echo ${#a[@]} ${d[@]}");
+    assert.deepEqual([a.stdout, a.stderr, a.exitCode], ["2\n2 /f1 /f2 q\n", "", 0]);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
