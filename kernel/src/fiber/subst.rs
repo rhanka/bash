@@ -202,13 +202,16 @@ impl Fiber {
         Ok(())
     }
 
-    /// `$(<file)`: reads the file directly; a missing or unreadable file is silent, status 1.
+    /// `$(<file)`: reads a VFS file directly; a missing or unreadable file is silent, status 1.
     fn read_shorthand(&mut self, ast: &Ast, word: WordId) -> Result<(), Fail> {
         let name = self.eval_scalar(ast, Src::Word(word), false, false)?;
         self.charge_work(1 + ((self.cwd.len() + name.len()) / BYTE_CHUNK) as u64)?;
         let root = &self.shell.root;
         let path = if name.contains(&0) { Err(Code::NotFound) } else { root.resolve(&self.cwd, &name) };
-        let path = path.ok().filter(|p| root.resolve_host_mount(p).is_none());
+        if path.as_deref().is_ok_and(|p| root.resolve_host_mount(p).is_some()) {
+            return Err(Fail::Unsupported("$(<file): host mount not supported"));
+        }
+        let path = path.ok();
         let size = path.as_deref().and_then(|p| match root.op(Op::Stat(p)) {
             Ok(Ok_::Info(st)) if st.kind == Kind::File => Some(st.size),
             _ => None,
