@@ -163,7 +163,10 @@ export declare class InMemoryFs implements IFileSystem {
   mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): void;
   /** `meta` installs the mode and mtime, for example `writeFileSync("/f", "x", undefined, { mode: 0o751 })`. */
   writeFileSync(path: string, content: FileContent, options?: string | SyncWriteOptions, meta?: { mode?: number; mtime?: Date | number }): void;
-  /** Installs a lazy file: `load` runs at the first read. */
+  /**
+   * Installs a lazy file: `load` runs at the first read. A guest read through the agent entry
+   * (`forAgent`) is denied (`EACCES`): the agent pilot authorizes only its own reads.
+   */
   writeFileLazy(path: string, load: () => FileContent | Promise<FileContent>, options?: { mode?: number; mtime?: Date | number }): void;
 }
 
@@ -249,7 +252,10 @@ export interface BashOptions {
   isolation?: "separate" | "shared";
   /**
    * Keeps a host checkpoint of the kernel volume and of the shell's cwd and environment, published before
-   * and after each exec, so `compact()` can rebuild the shell after a kernel trap.
+   * and after each exec, so `compact()` can rebuild the shell after a kernel trap. The journal runs from the
+   * lazy chunk: until it has loaded (the first `exec`, `readFile` or `writeFile` awaits it), `execSync` throws
+   * `AsyncCapabilityError`. A checkpoint copies each modified file whole, and the host copy of the volume can
+   * reach the volume's own size, so a journaled volume may hold up to twice its byte cap in memory.
    */
   journal?: boolean;
   executionLimits?: ExecutionLimits;
@@ -348,7 +354,9 @@ export declare class Bash {
   /**
    * Rebuilds the kernel instance from the live state so linear memory shrinks to the working set, or, after a
    * trap, from the journal (`journal: true`); a poisoned shell without a journal rejects with
-   * `KernelPoisonedError`.
+   * `KernelPoisonedError`. It runs under the volume lock: it waits for the in-flight `exec` calls of every
+   * shell on the store, and until it ends their new `exec`, `readFile` and `writeFile` wait and
+   * `execSync` throws `AsyncCapabilityError`. Calling it from a custom command of the same store deadlocks.
    */
   compact(): Promise<void>;
   transform(...args: unknown[]): never;
@@ -406,7 +414,10 @@ export interface CommandContext {
 
 /** Any call after a kernel trap. */
 export declare class KernelPoisonedError extends Error {}
-/** `execSync` with an asynchronous capability configured. */
+/**
+ * `execSync` with an asynchronous capability configured, before the journal of a `journal: true` shell
+ * has loaded, or while a `compact()` of its volume is pending.
+ */
 export declare class AsyncCapabilityError extends Error {}
 /** Thrown by `transform()` and `registerTransformPlugin()`, the only unsupported features. */
 export declare class NotSupportedError extends Error {}
