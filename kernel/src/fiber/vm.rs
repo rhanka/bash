@@ -1652,11 +1652,10 @@ impl Fiber {
                 })?;
                 return Ok(Some(Flow::Next));
             }
-            // Minimal shell builtins needed for L3 control-flow parity (`true`, `false`, `:`, `[`, `test`).
-            if let Some(code) = self.try_shell_builtin(name, args) {
+            // Minimal shell builtins for L3/L4 parity; `printf` and `pwd` stay commands.
+            if let Some(flow) = self.try_shell_builtin(name, args)? {
                 let _ = self.finish_dispatch(args, last_arg)?;
-                self.last_exit = code;
-                return Ok(Some(Flow::Next));
+                return Ok(Some(flow));
             }
         }
         let Some(found) = self.find_command(name, search)? else {
@@ -1707,20 +1706,75 @@ impl Fiber {
         Ok(())
     }
 
-    fn try_shell_builtin(&mut self, name: &[u8], args: &[KBytes]) -> Option<i32> {
-        match name {
-            b"true" | b":" => Some(0),
-            b"false" => Some(1),
+    fn try_shell_builtin(&mut self, name: &[u8], args: &[KBytes]) -> Result<Option<Flow>, Fail> {
+        self.last_exit = match name {
+            b"true" | b":" => 0,
+            b"false" => 1,
             b"[" => {
                 if args.last().map(KBytes::as_slice) != Some(b"]") {
-                    let _ = self.write_out(Chan::Stderr, b"bash: [: missing `]'\n");
-                    return Some(2);
+                    self.write_out(Chan::Stderr, b"bash: [: missing `]'\n")?;
+                    2
+                } else {
+                    eval_test_args(&args[..args.len() - 1])
                 }
-                Some(eval_test_args(&args[..args.len() - 1]))
             }
-            b"test" => Some(eval_test_args(args)),
-            _ => None,
+            b"test" => eval_test_args(args),
+            b"break" | b"continue" => {
+                self.exec_loop_jump(args, name == b"continue")?;
+                0
+            }
+            b"exit" => {
+                self.last_exit = args.first().map_or(self.last_exit, |a| parse_int(a) as i32) & 0xff;
+                while let Some(frame) = self.vm.frames.pop() {
+                    if let Frame::SubshellEnd(_) = frame {
+                        self.vm.frames.try_push(frame)?;
+                        return Ok(Some(Flow::Next));
+                    }
+                }
+                return Ok(Some(Flow::Exit));
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Flow::Next))
+    }
+
+    /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n`, stopping at a
+    /// subshell or function boundary.
+    fn exec_loop_jump(&mut self, args: &[KBytes], is_continue: bool) -> Result<(), Fail> {
+        let mut n = args.first().map_or(1i64, |a| parse_int(a)).max(1);
+        while let Some(frame) = self.vm.frames.pop() {
+            let resume = match frame {
+                Frame::CStyleFor(mut cf) => {
+                    cf.phase = CForPhase::AfterBody;
+                    Frame::CStyleFor(cf)
+                }
+                Frame::ForLoop(mut fl) => {
+                    fl.ran_body = false;
+                    Frame::ForLoop(fl)
+                }
+                Frame::Loop { until, cond, body, iter, last_body_exit, in_cond, .. } => {
+                    let phase = LoopPhase::CondStart;
+                    Frame::Loop { until, cond, body, phase, iter, last_body_exit, in_cond }
+                }
+                Frame::RestoreStdin(prior) => {
+                    self.stdin = prior;
+                    continue;
+                }
+                Frame::SubshellEnd(_) | Frame::FuncCall(_) => {
+                    self.vm.frames.try_push(frame)?;
+                    break;
+                }
+                _ => continue,
+            };
+            n -= 1;
+            if n == 0 {
+                if is_continue {
+                    self.vm.frames.try_push(resume)?;
+                }
+                break;
+            }
         }
+        Ok(())
     }
 
     fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
