@@ -662,11 +662,19 @@ impl Fiber {
                     });
                     let flow = match self.simple(program, scmd, &mut simple) {
                         Ok(Some(flow)) => flow,
+                        Ok(None) if self.vm.redir_req.is_some() => {
+                            let redirs = self.vm.redir_req.take().expect("redirections");
+                            let simple = KBox::try_new_in(simple, &self.live).map_err(|(_, e)| e)?;
+                            self.vm.frames.try_push(Frame::SimpleResume(cmd_id, simple))?;
+                            let setup = KBox::try_new_in(RedirSetup::new(redirs), &self.live).map_err(|(_, e)| e)?;
+                            self.vm.frames.try_push(Frame::RedirSetup(setup))?;
+                            return Ok(None);
+                        }
                         Ok(None) if self.vm.subst_req.is_some() => {
                             let part = self.vm.subst_req.take().expect("substitution request");
                             let simple = KBox::try_new_in(simple, &self.live).map_err(|(_, e)| e)?;
                             self.vm.frames.try_push(Frame::SimpleResume(cmd_id, simple))?;
-                            self.start_subst(ast, part)?;
+                            self.start_subst(ast, part, 1)?;
                             return Ok(None);
                         }
                         Ok(None) => {
@@ -1133,71 +1141,10 @@ impl Fiber {
     ) -> Result<(), Fail> {
         let ast = &program.ast;
         let redirs = &ast.redirs[Self::command_redirs(ast, cmd).range()];
-        if redirs.is_empty() {
-            self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
-            return Ok(());
-        }
-        self.schedule_command_redirs_slow(program, cmd, in_cond)
-    }
-
-    #[inline(never)]
-    fn schedule_command_redirs_slow(
-        &mut self,
-        program: &Program,
-        cmd: CmdId,
-        in_cond: bool,
-    ) -> Result<(), Fail> {
-        let ast = &program.ast;
-        let redirs = &ast.redirs[Self::command_redirs(ast, cmd).range()];
-        if let [Redir { fd: None | Some(1), fd_var: None, op: RedirOp::Out, target: RedirTarget::Word(word) }] = redirs {
-            if matches!(ast.commands[cmd.0 as usize], Command::Simple(_)) {
-                let word = io::RedirectWord::new(ast.words[word.0 as usize].parts, &self.live);
-                let word = KBox::try_new_in(word, &self.live).map_err(|(_, e)| e)?;
-                return Ok(self.vm.frames.try_push(Frame::RedirectOpen { cmd, in_cond, word })?);
-            }
-        }
-        // Find the last fd-0 heredoc or herestring redirection on this command.
-        let mut last_stdin_redir: Option<(WordId, bool, bool)> = None;
-        for r in redirs {
-            if r.fd.is_none_or(|f| f == 0) && r.fd_var.is_none() {
-                match (r.op, r.target) {
-                    (_, RedirTarget::HereDoc { content, quoted, .. }) => {
-                        last_stdin_redir = Some((content, false, quoted));
-                    }
-                    (RedirOp::HereStr, RedirTarget::Word(word)) => {
-                        last_stdin_redir = Some((word, true, false));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if let Some((word, append_nl, quoted_heredoc)) = last_stdin_redir {
-            if quoted_heredoc {
-                let mut new_stdin = KChunks::new_in(&self.live);
-                for &part in &ast.parts[ast.words[word.0 as usize].parts.range()] {
-                    if let super::syntax::WordPart::Literal(s) = part {
-                        new_stdin.try_append(ast.bytes(s))?;
-                    }
-                }
-                let prior = core::mem::replace(&mut self.stdin, new_stdin);
-                self.vm.frames.try_push(Frame::RestoreStdin(prior))?;
-                self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
-            } else {
-                let ps = KBox::try_new_in(
-                    PrepStdin {
-                        cmd,
-                        in_cond,
-                        word,
-                        append_nl,
-                        scalar: None,
-                    },
-                    &self.live,
-                )
-                .map_err(|(_, e)| e)?;
-                self.vm.frames.try_push(Frame::PrepStdin(ps))?;
-            }
-        } else {
-            self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
+        self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
+        if !redirs.is_empty() && !matches!(ast.commands[cmd.0 as usize], Command::Simple(_)) {
+            let setup = RedirSetup::new(Self::command_redirs(ast, cmd));
+            self.vm.frames.try_push(Frame::RedirSetup(KBox::try_new_in(setup, &self.live).map_err(|(_, e)| e)?))?;
         }
         Ok(())
     }
@@ -1673,6 +1620,12 @@ impl Fiber {
         let Some(cmd_word) = scmd.name else {
             self.last_arg = None;
             self.last_exit = self.vm.last_subst_exit.unwrap_or(0);
+            if !scmd.redirs.is_empty() {
+                // The redirections still apply: their continuation is a no-op frame.
+                self.vm.frames.try_push(Frame::SetLastArg(None))?;
+                let setup = KBox::try_new_in(RedirSetup::new(scmd.redirs), &self.live).map_err(|(_, e)| e)?;
+                self.vm.frames.try_push(Frame::RedirSetup(setup))?;
+            }
             return Ok(Some(Flow::Next));
         };
 
@@ -1764,6 +1717,10 @@ impl Fiber {
                 s.name = Some(s.args.remove(0));
             }
             s.dispatch_ready = true;
+            if !scmd.redirs.is_empty() {
+                self.vm.redir_req = Some(scmd.redirs);
+                return Ok(None);
+            }
         }
 
         let name = s.name.as_ref().expect("command word expanded");
@@ -2405,6 +2362,7 @@ impl Fiber {
                 Frame::Restore { .. }
                 | Frame::RestoreStdin(_)
                 | Frame::RedirectWrite { .. }
+                | Frame::Targets(_)
                 | Frame::SetLastArg(_) => {
                     undo.try_push(frame)?;
                     continue;
@@ -2452,7 +2410,7 @@ impl Fiber {
         let mut flow = Flow::Exit;
         while let Some(frame) = self.vm.frames.pop() {
             match frame {
-                Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::SetLastArg(_)
+                Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::SetLastArg(_) | Frame::Targets(_)
                 | Frame::FuncCall(_) => {
                     undo.try_push(frame)?;
                 }
