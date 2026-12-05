@@ -161,3 +161,38 @@ impl Fiber {
         Ok(Some(out))
     }
 }
+
+impl Fiber {
+    /// Writes `bash: ` and `parts` as one stderr line and sets the status (§8.2 rule 1).
+    #[inline(never)]
+    pub(super) fn diag(&mut self, parts: &[&[u8]], code: i32) -> Result<(), Fail> {
+        let len = 7 + parts.iter().map(|p| p.len()).sum::<usize>();
+        if !self.out_len_ok(len as u64) {
+            return Err(Fail::Output);
+        }
+        self.write_out(Chan::Stderr, b"bash: ")?;
+        for part in parts {
+            self.write_out(Chan::Stderr, part)?;
+        }
+        self.write_out(Chan::Stderr, b"\n")?;
+        self.last_exit = code;
+        Ok(())
+    }
+
+    /// `local` outside a function fails; with no operand it lists the frame's locals. `false`:
+    /// the builtin is done.
+    pub(super) fn local_prelude(&mut self, flags: &DeclareFlags, operands: bool) -> Result<bool, Fail> {
+        if !flags.is_local {
+            return Ok(true);
+        }
+        if self.vm.call_depth == 0 {
+            self.diag(&[b"local: can only be used in a function"], 1)?;
+            return Ok(false);
+        }
+        if !operands {
+            self.last_exit = 0;
+            self.print_locals()?;
+        }
+        Ok(operands)
+    }
+}

@@ -2,7 +2,7 @@
 //! `While`, `Until`, `Subshell`, `Group`, `FunctionDef`), `time [-p]`, fd-0 heredocs/herestrings,
 //! and deferred statement syntax errors.
 use super::array::{ArrayStore, ShellArray, ShellOpts, ShoptOpts, VarAttrs, I_LOOP_ITER, I_SUBST_DEPTH};
-use super::param::{Src, WordEval};
+use super::param::{split_sub, Src, WordEval};
 use super::brace::word_has_brace;
 use super::expand::{
     strip_key_quotes, word_has_colon_tilde, Argument, Delimiters, Expander, Fields, Scalar,
@@ -2178,13 +2178,19 @@ impl Fiber {
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
             b"export" | b"readonly" | b"declare" | b"typeset" | b"local" => {
-                let mut flags = DeclareFlags::new(name);
+                let mut flags = DeclareFlags::new(name, self.vm.call_depth > 0);
                 let start = args.iter().take_while(|a| flags.parse(a)).count();
                 let start = start + usize::from(args.get(start).is_some_and(|a| a.as_slice() == b"--"));
-                for arg in &args[start..] {
-                    self.apply_declare_item(arg, &flags)?;
+                if !self.local_prelude(&flags, start < args.len())? {
+                    return Ok(Some(Flow::Next));
                 }
-                0
+                let mut failed = false;
+                for arg in &args[start..] {
+                    self.last_exit = 0;
+                    self.apply_declare_item(arg, &flags)?;
+                    failed |= self.last_exit != 0;
+                }
+                i32::from(failed)
             }
             b"break" | b"continue" => {
                 self.exec_loop_jump(args, name == b"continue")?;
@@ -2245,7 +2251,7 @@ impl Fiber {
     /// `declare`-family operands, expanded one at a time; `false` means an operand waits on a
     /// substitution (resumed at `s.arg_idx`).
     fn exec_assign_builtin(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
-        let mut flags = DeclareFlags::new(builtin);
+        let mut flags = DeclareFlags::new(builtin, self.vm.call_depth > 0);
         let mut i = 0;
         while let Some(&[WordPart::Literal(lit)]) = words.get(i).map(|w| &ast.parts[ast.words[w.0 as usize].parts.range()]) {
             if !flags.parse(ast.bytes(lit)) {
@@ -2253,6 +2259,9 @@ impl Fiber {
                 break;
             }
             i += 1;
+        }
+        if !self.local_prelude(&flags, i < words.len())? {
+            return Ok(true);
         }
         s.arg_idx = s.arg_idx.max(i);
         while let Some(&w) = words.get(s.arg_idx) {
@@ -2283,7 +2292,13 @@ impl Fiber {
             s.arg_idx += 1;
             self.last_exit = 0;
             if self.is_readonly(&name) {
+                if flags.is_local {
+                    return Err(Fail::Readonly(name));
+                }
                 return self.command_error(&name, b"readonly variable", 1).map(|()| true);
+            }
+            if flags.local {
+                self.declare_local(&name)?;
             }
             if flags.set != 0 {
                 self.arrays.set_attr(&name, flags.set, &self.live)?;
@@ -2320,10 +2335,24 @@ impl Fiber {
             None => (item, None, false),
         };
         if !identifier(lhs) {
+            if flags.is_local {
+                return self.diag(&[b"local: `", item, b"': not a valid identifier"], 1);
+            }
             return Ok(());
         }
+        if let Some(t) = rhs.filter(|t| flags.set & VarAttrs::NAMEREF != 0 && !t.is_empty()) {
+            if !split_sub(t).map_or(identifier(t), |(base, _)| identifier(base)) {
+                return self.diag(&[flags.builtin(), b": `", t, b"': invalid variable name for name reference"], 1);
+            }
+        }
         if rhs.is_some() && self.is_readonly(lhs) {
+            if flags.is_local {
+                return Err(Fail::Readonly(bytes_in(lhs, &self.live)?));
+            }
             return self.command_error(lhs, b"readonly variable", 1);
+        }
+        if flags.local {
+            self.declare_local(lhs)?;
         }
         if flags.set != 0 {
             self.arrays.set_attr(lhs, flags.set, &self.live)?;
@@ -2968,16 +2997,25 @@ struct DeclareFlags {
     clear: u8,
     indexed: bool,
     assoc: bool,
+    /// Operands declare locals of the innermost function frame (§5.2 item 5).
+    local: bool,
+    /// `local`: only `-n` and `-a` act; `-A` gives an indexed array, other flags are ignored.
+    is_local: bool,
 }
 
 impl DeclareFlags {
-    fn new(builtin: &[u8]) -> Self {
+    fn new(builtin: &[u8], in_function: bool) -> Self {
         let set = match builtin {
             b"export" => VarAttrs::EXPORTED,
             b"readonly" => VarAttrs::READONLY,
             _ => 0,
         };
-        Self { set, clear: 0, indexed: false, assoc: false }
+        let local = in_function && matches!(builtin, b"local" | b"declare" | b"typeset");
+        Self { set, clear: 0, indexed: false, assoc: false, local, is_local: builtin == b"local" }
+    }
+
+    fn builtin(&self) -> &'static [u8] {
+        if self.is_local { b"local" } else { b"declare" }
     }
 
     /// Records an option word such as `-aix` or `+x`; false for operands and `--`.
@@ -2988,6 +3026,16 @@ impl DeclareFlags {
         let add = arg[0] == b'-';
         for &f in &arg[1..] {
             let bit = match f {
+                b'a' | b'A' if self.is_local => {
+                    self.indexed |= add;
+                    continue;
+                }
+                b'n' => VarAttrs::NAMEREF,
+                _ if self.is_local => continue,
+                b'g' => {
+                    self.local = false;
+                    continue;
+                }
                 b'a' => {
                     self.indexed |= add;
                     continue;
@@ -3001,7 +3049,6 @@ impl DeclareFlags {
                 b'u' => VarAttrs::UPPER,
                 b'r' if add => VarAttrs::READONLY,
                 b'x' => VarAttrs::EXPORTED,
-                b'n' => VarAttrs::NAMEREF,
                 _ => continue,
             };
             if add {
