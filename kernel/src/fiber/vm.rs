@@ -27,6 +27,9 @@ mod scope;
 use redir::RedirSetup;
 pub(super) use redir::{ERR_SLOT, OUT_SLOT};
 pub(super) use scope::is_call_var;
+#[cfg(test)]
+#[path = "scope_tests.rs"]
+mod scope_tests;
 
 /// A defined function: its body and definition redirections, read against `prog` (§4.3).
 #[derive(Clone)]
