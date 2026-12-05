@@ -10,7 +10,7 @@ materialization behind `serveKernelVolume` (spec 5.4), dirty tracking on the hos
 - The WIT `sentropic:bash@0.1.0-draft` stays frozen. A new kernel channel is a private core export.
 - Lane rule L7a §1: journal, compaction, dirty-drain and lazy-driver code live in modules imported only by
   `host/core/ext.js` (lazy chunk). A public method on a cold class is a one-line stub. Gate L2 budgets
-  (B_cold 58,000, B_total 82,000, T 110,000, M1 25 ms) are never relaxed.
+  (B_cold 58,000, B_total 82,000, T 113,000 since the owner decision 05/12, M1 25 ms) are never relaxed.
 - Branch work in worktree `tmp/l7a-3`. No AI/agent attribution (hook + CI). Zero Python. English only.
 - Each commit changes 150 lines or fewer (this file excepted).
 
@@ -36,7 +36,13 @@ materialization behind `serveKernelVolume` (spec 5.4), dirty tracking on the hos
 ## Feedback Loop
 - `host/core/journal.js` is a new lazy module; spec 5.6.3 names `vfs-ext.js`. Both are flattened into the
   same shipped `dist/js/core/ext.js`, so the shipped file list does not change.
-- agent: `blocked` — Gate L2 T. After all trims T is 110,775 against 110,000 (+775 B); B_cold 57,981
+- BR7a-EX6 (owner decision 05/12: T 110,000 -> 113,000 for L7a part 3 journal/compact; startup budgets
+  unchanged). Paths: `tools/measure-l2.mjs`, `test/measure-l2.test.mjs`, `spec/SPEC_EVOL_BASH_SANDBOX.md`,
+  `spec/lots/L7a.md`, `spec/lots/L12.md`, `plan/reports/GATE_L2.md`. Reason: record the new T bound
+  wherever T is defined, report the numbers, and make `test/measure-l2` assert the JS byte budgets on the
+  built tree so a T overrun fails `make check`. Impact: T only; B_cold, Z_cold, B_total, Z_total, M1 and
+  the agent budgets are unchanged. Rollback: revert these commits (T back to 110,000).
+- agent: `resolved` by BR7a-EX6 (was `blocked`) — Gate L2 T. After all trims T is 110,775 against 110,000 (+775 B); B_cold 57,981
   (19 B left), B_total 81,669 (331 B left). The journal and compaction code adds about 3.3 KB to the lazy
   chunk and the lazy-file driver about 0.6 KB; T had 3,901 B of room at the branch base. Options for the
   conductor or owner: (a) rebudget T (for example 111,000); (b) drop the `AbortSignal.any` fallback in
