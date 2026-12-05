@@ -53,6 +53,7 @@ Port the parked lot L4-1 onto current `main`: option/array state foundations and
   - [x] Wire `set`, `shopt`, `declare`/`typeset`/`export`/`readonly`, `cd`, `exit`, and indexed/assoc array assignment (main keeps `printf` and `pwd`).
   - [x] Subshells save and restore option, array and `BASHPID` state; `break n`/`continue n` unwind loop frames.
   - [x] Merge `main` d897ef0 (Flow::Exit flag, cold-path outlining); `break`/`continue` keep prefix-assignment `Restore` frames.
+  - [x] Review fixes: stack-evaluated inc/dec and compound operands, name-resolved assignment slots, loop-less `break`/`continue`, stage-scoped `exit`, colon tilde, integer-attribute errors, overflow-free subscripts, bounded element appends.
 - [x] **Lot 4 — Unit tests, `test/parity/l4.test.mjs`, divergences and final validation**
   - [x] Add the native Rust unit tests and `test/parity/l4.test.mjs`.
   - [x] Record `V13` in `DIVERGENCES.md`, configure `test/parity/exclusions.json`, run `make check` until green.
