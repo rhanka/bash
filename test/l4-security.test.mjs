@@ -165,3 +165,33 @@ test("noclobber on a host mount: a new file is written, an existing one is refus
   const r = await new Bash({ fs: new InMemoryFs() }).exec("set -C; echo a > /new; echo s:$?; echo b > /new; echo s:$?; echo c >| /new; cat /new");
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["s:0\ns:1\nc\n", "bash: /new: cannot overwrite existing file\n", 0]);
 });
+
+test("S11: two shells waiting in custom commands never reach each other's /dev/fd", async () => {
+  const { InMemoryFs, defineCommand } = await import("../host/index.js");
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+  const pair = async (writeFirst) => {
+    let release;
+    const gate = new Promise((done) => (release = done));
+    const rd = defineCommand("rd", async ([label, path], ctx) => {
+      await gate;
+      if (writeFirst) await ctx.fs.writeFile(path, `OVERWRITTEN_BY_${label}`).catch(() => {});
+      const seen = await ctx.fs.readFile(path).catch((e) => e.code ?? "error");
+      return { stdout: `${label}:${seen}`, stderr: "", exitCode: 0 };
+    });
+    const fs = new InMemoryFs();
+    const shells = ["A", "B"].map(() => new Bash({ fs, isolation: "shared", customCommands: [rd] }));
+    const runs = [];
+    for (const [i, label] of ["A", "B"].entries()) {
+      runs.push(shells[i].exec(`rd ${label} <(echo ${label}_SECRET)`));
+      await pause(30);
+    }
+    release();
+    return (await Promise.all(runs)).map((r) => r.stdout);
+  };
+  const [a, b] = await pair(false);
+  assert.doesNotMatch(a, /B_SECRET/);
+  assert.doesNotMatch(b, /A_SECRET/);
+  const [c, d] = await pair(true);
+  assert.doesNotMatch(c, /OVERWRITTEN_BY_B|B_SECRET/);
+  assert.doesNotMatch(d, /OVERWRITTEN_BY_A|A_SECRET/);
+});

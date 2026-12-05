@@ -373,8 +373,9 @@ pub struct Vfs {
     lazy_hit: RefCell<Option<KBytes>>,
     /// The running fiber's private `/dev/fd` namespace and its live fd bits (`0`: host view).
     fd_ns: Cell<(u32, u64)>,
-    /// The namespace host-API calls see: a fiber suspended in a custom command, else `0`.
-    host_fd: Cell<(u32, u64)>,
+    /// Fibers suspended in a custom command, with their live fd bits. Host-API calls see the
+    /// namespace only while exactly one waits; with two or more they see none (fail closed).
+    host_fd: RefCell<KVec<(u32, u64)>>,
     /// Changed paths since the last drain: `true` when removed.
     dirty: RefCell<KMap<KBytes, bool>>,
     /// Link hops taken since `limit_link_hops`, each one work unit, and their cap.
@@ -409,9 +410,10 @@ impl Vfs {
         let vmounts = RefCell::new(KVec::new_in(&budget));
         let dev = NEXT_DEV.fetch_add(1, Relaxed);
         let dirty = RefCell::new(KMap::new_in(&scratch));
+        let host_fd = RefCell::new(KVec::new_in(&scratch));
         Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, vmounts, content_cap: Cell::new(u64::MAX),
             write_total: Cell::new(u64::MAX), next_lazy: Cell::new(1), lazy_hit: RefCell::new(None), dirty,
-            link_hops: Cell::new(0), link_budget: Cell::new(u64::MAX), link_exhausted: Cell::new(false), fd_ns: Cell::new((0, 0)), host_fd: Cell::new((0, 0)) })
+            link_hops: Cell::new(0), link_budget: Cell::new(u64::MAX), link_exhausted: Cell::new(false), fd_ns: Cell::new((0, 0)), host_fd })
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -510,17 +512,28 @@ impl Vfs {
         self.fd_ns.set((ns, live));
     }
 
-    /// While a fiber waits on a custom command, host reads of `/dev/fd/<n>` resolve in its
-    /// namespace (`live == 0` releases it, only if it is still the holder).
+    /// Registers (`live != 0`) or releases a fiber waiting on a custom command. The host API has
+    /// no per-call fiber identity, so `/dev/fd/<n>` resolves for it only while one fiber waits.
     pub fn set_host_fd(&self, ns: u32, live: u64) {
-        if live != 0 || self.host_fd.get().0 == ns {
-            self.host_fd.set((if live == 0 { 0 } else { ns }, live));
+        let mut waiting = self.host_fd.borrow_mut();
+        let at = waiting.iter().position(|e| e.0 == ns);
+        match (at, live) {
+            (Some(i), 0) => drop(waiting.remove(i)),
+            (Some(i), _) => waiting[i].1 = live,
+            // A failed registration leaves the namespace unreachable: fail closed.
+            (None, 0) => {}
+            (None, _) => drop(waiting.try_push((ns, live))),
         }
     }
 
     fn fd_view(&self) -> (u32, u64) {
         let run = self.fd_ns.get();
-        if run.0 != 0 { run } else { self.host_fd.get() }
+        let waiting = self.host_fd.borrow();
+        match waiting.as_slice() {
+            _ if run.0 != 0 => run,
+            [one] => *one,
+            _ => (0, 0),
+        }
     }
 
     fn fd_private(&self, key: &mut KBytes) -> Result<(), Code> {
@@ -655,7 +668,7 @@ impl Vfs {
 
     pub fn resolve_host_mount<'a>(&self, normalized_path: &'a [u8]) -> Option<(u32, &'a [u8])> {
         // A fiber's `/dev/fd` stays in the kernel volume, even under a read-only host mount.
-        if self.own_fd(normalized_path).is_some() || (self.fd_view().0 != 0 && normalized_path.starts_with(b"/dev/fd/")) {
+        if self.own_fd(normalized_path).is_some() || normalized_path.starts_with(b"/dev/fd/") {
             return None;
         }
         self.mounts.borrow().iter().filter_map(|(mount, id)| {
@@ -683,7 +696,9 @@ impl Vfs {
             }
             return Err(Code::NotFound);
         }
-        if self.fd_view().0 != 0 && p.starts_with(b"/dev/fd/") {
+        // Nothing exists below the shared `/dev/fd`: no script and no host call can stage data
+        // there for another shell.
+        if p.starts_with(b"/dev/fd/") {
             return Err(Code::NotFound);
         }
         if self.resolve_host_mount(&p).is_some() {
@@ -1491,6 +1506,9 @@ mod tests {
         assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
         v.set_host_fd(4, 0);
         assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
+        v.set_host_fd(4, 1 << 63);
+        assert!(read(&v, b"/dev/fd/63").is_err(), "two waiting fibers: no host view");
+        v.set_host_fd(4, 0);
         v.set_host_fd(3, 0);
         v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).unwrap();
         // With no live entry a fiber sees the shared, empty `/dev/fd` and nothing below it.
