@@ -4,11 +4,12 @@
 #![allow(dead_code)]
 use super::array::{ShellArray, VarAttrs};
 use super::syntax::{
-    ident_byte, ident_start, ArithAssignOp, ArithBinOp, ArithId, ArithUnaryOp, Span,
+    ident_byte, ident_start, ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Ast,
+    Span,
 };
 use super::{Fail, Fiber};
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
-use crate::mem::KBytes;
+use crate::mem::{KBytes, KVec};
 use crate::num::{f64_to_js_string, f64_trunc, parse_arith_literal};
 use crate::util::{bytes_in, fmt_in};
 use core::fmt::Write;
@@ -132,6 +133,61 @@ fn try_parse_signed_literal(s: &[u8]) -> Option<f64> {
 }
 
 impl Fiber {
+    /// Evaluates `$((...))` / `$[...]` (with text-level `$var` pre-expansion when needed)
+    /// and formats the result with `f64_to_js_string`.
+    pub(crate) fn eval_arith_expand(
+        &mut self,
+        ast: &Ast,
+        expr: ArithId,
+        raw: Span,
+    ) -> Result<KBytes, Fail> {
+        let raw_bytes = ast.bytes(raw);
+        let val = if needs_text_pre_expand(raw_bytes) {
+            let expanded = self.pre_expand_arith_text(raw_bytes)?;
+            let (sub_ast, sub_id) = self.parse_arith_scratch(&expanded)?;
+            self.eval_arith_core(&sub_ast, sub_id, true)?
+        } else {
+            self.eval_arith_core(ast, expr, true)?
+        };
+        let s = f64_to_js_string(val, &self.live)?;
+        Ok(s.into_bytes())
+    }
+
+    /// Evaluates `(( ... ))` or `for ((;;))` expression (command context).
+    pub(crate) fn eval_arith_cmd(&mut self, ast: &Ast, expr: ArithId) -> Result<f64, Fail> {
+        self.eval_arith_core(ast, expr, false)
+    }
+
+    /// Parses and evaluates a raw arithmetic string (array subscripts, `declare -i`).
+    pub(crate) fn eval_arith_str(&mut self, src: &[u8]) -> Result<f64, Fail> {
+        if let Some(v) = try_parse_signed_literal(src) {
+            return Ok(v);
+        }
+        let (sub_ast, sub_id) = self.parse_arith_scratch(src)?;
+        self.eval_arith_core(&sub_ast, sub_id, false)
+    }
+
+    fn parse_arith_scratch(&mut self, src: &[u8]) -> Result<(Ast, ArithId), Fail> {
+        let work_cell = self.work.clone();
+        let work_cap = self.shell.lim.vals[crate::limits::I_WORK_UNITS];
+        let mut charge = |units: u64| -> Result<(), ()> {
+            let next = work_cell.get().checked_add(units).ok_or(())?;
+            if next > work_cap {
+                return Err(());
+            }
+            work_cell.set(next);
+            Ok(())
+        };
+        match Ast::parse_arith_only(src, &self.scratch, &mut charge) {
+            Ok(pair) => Ok(pair),
+            Err(super::syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
+            Err(super::syntax::Error::Work) => Err(Fail::Work),
+            Err(super::syntax::Error::Parser { message, .. } | super::syntax::Error::Lexer { message, .. }) => {
+                Err(Fail::Arith(bytes_in(&message, &self.live)?))
+            }
+        }
+    }
+
     /// Text-level `$var` pre-expansion for `$(( $x * 3 ))`.
     fn pre_expand_arith_text(&mut self, raw: &[u8]) -> Result<KBytes, Fail> {
         let cap = self.shell.lim.vals[I_STRING_LENGTH];

@@ -230,4 +230,15 @@ impl Ast {
     ) -> Result<Self, Error> {
         parser::parse_script(source, max_heredoc_size, budget, work, ANALYSIS_DEPTH)
     }
+
+    /// Parses a standalone arithmetic expression into a scratch `Ast`.
+    pub(crate) fn parse_arith_only(
+        src: &[u8],
+        budget: &Budget,
+        work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    ) -> Result<(Self, ArithId), Error> {
+        let mut ctx = parser::root_ctx(budget, work);
+        let id = arith::parse_arith(src, Pos { line: 1, col: 1 }, &mut ctx)?;
+        Ok((ctx.ast, id))
+    }
 }

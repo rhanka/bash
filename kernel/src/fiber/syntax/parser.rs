@@ -114,6 +114,25 @@ pub fn parse_script(
     Ok(ctx.ast)
 }
 
+/// Builds a root-level context for a standalone parse that owns its own `Ast`
+/// (for example an isolated arithmetic expression), with no enclosing lexical source.
+pub fn root_ctx<'a, 'w>(
+    budget: &'a Budget,
+    work: &'w mut dyn FnMut(u64) -> Result<(), ()>,
+) -> ParseCtx<'a, 'w> {
+    ParseCtx {
+        ast: Ast::new_in(budget),
+        budget,
+        work,
+        max_heredoc_size: 0,
+        cumulative_tokens: 0,
+        depth: 0,
+        depth_cap: DEPTH_CAP,
+        iterations: 0,
+        word_origin: (0, 0, None, None),
+    }
+}
+
 /// Parses an embedded script (`$(...)`, `` `...` ``, `<(...)`, `>(...)`) into the shared `Ast`,
 /// enforcing the shared cumulative token cap (`100_000`) and nesting depth cap (`200`).
 pub fn parse_sub_script(
