@@ -478,97 +478,103 @@ L5-5 (`spec/lots/L5.md` §5.9.2) owns `ProgEnd(Source)`, `$PATH` + `cwd` lookup,
 
 | Option / Form | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| `--` *(as first arg)* | Ends option scanning (`source -- -file.sh` sources `-file.sh`; `source --` with no second arg fails with `filename argument required`, exit `2`). Observed in reference, to confirm by snapshot. | `ref-code` | `19`, `20` |
-| Leading `-<opt>` other than `--` (e.g. `source -x`) | Not treated as an option: `-x` is used literally as the `<filename>` operand and searched in `$PATH` then `cwd`. Observed in reference, to confirm by snapshot. | `ref-code` | `20` |
-| `<file>` *(no extra args)* | Runs `<file>` in the current shell environment; caller's `$1..$N`, `$#`, `$@` remain visible (and mutable by `set --` / `shift` inside `<file>`). | `ref-test` / `ref-code` (observed in reference, to confirm by snapshot) | `19` |
-| `<file> <arg1...>` | Temporarily replaces positional parameters for `<file>` and restores caller positionals on exit (`$1..$9` restore quirk of L5 §5.9.2 / L5 Case `59`). | `ref-test` | `19`, L5 `58`–`59` |
+| `--` *(as first arg)* | Ends option scanning (`source -- -f.sh` sources `-f.sh`; `source --` with no second arg fails with exit `2`). | `ref-oracle` | `19#0`, `20#0` |
+| Leading `-<opt>` other than `--` (`source -x`) | Treated literally as `<filename>` and searched in `$PATH` then `cwd`. | `ref-oracle` | `20#1` |
+| `<file>` *(no extra args)* | Runs `<file>` in current shell environment; caller's `$1..$N`, `$#`, `$@` remain visible and mutable (`set --` inside `<file>` persists in caller). | `ref-oracle` | `19#1` |
+| `<file> <arg1...>` | Temporarily replaces `$1..$9`, `$#`, `$@` for `<file>` and restores them on exit (`L5` §5.9.2). | `ref-test` | `19#2` |
 
 #### 5.7.2 Error table (`source` / `.`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| Missing filename (`source`, `.`, `source --`, `. --`) | `bash: source: filename argument required\n` *(always `source:`, even when invoked as `.`)* | `2` | Recoverable | `ref-test` | `20` |
-| File not found (or target with `/` or `cwd` fallback is a directory) | `bash: <filename>: No such file or directory\n` | `1` | Recoverable | `ref-test` / `ref-code` (directory case observed in reference, to confirm by snapshot) | `20` |
-| Parse error in sourced file | `bash: <filename>: Parse error at <L>:<C>: <msg>\n` | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `20` |
-| `source_depth >= maxSourceDepth` | `bash: source: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`, checked before read) | `ref-code` (observed in reference, to confirm by snapshot) | `46`, L5 `60` |
-| Sourced file byte size exceeds `maxStringLength` / `maxSourceBytes` / `maxLiveBytes` (§4.2 item 3, §9.3) | `bash: source: string length limit exceeded (<cap> bytes)\n` / `bash: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (checked before `live` copy) | `ref-code` (`sandbox`, §9.3) | `46` |
+| Missing filename (`source`, `.`, `source --`, `. --`) | `bash: source: filename argument required\n` *(always `source:`, even for `.`)* | `2` | Recoverable | `ref-test` | `20#0` |
+| File missing, ungranted host mount, `NotDirectory` (`/f/sub`), or target is a directory | `bash: <filename>: No such file or directory\n` *(verified in `3.6.0` `source-notdir`)* | `1` | Recoverable | `ref-oracle` | `20#2` |
+| Host-mount read denied (`Code::Permission` / `EACCES`) or symlink loop (`Code::LinkLoop`) | `bash: <filename>: Permission denied\n` / `bash: <filename>: Too many levels of symbolic links\n` | `1` | Recoverable | `ref-oracle` | `20#3` |
+| Parse error in sourced file | `bash: <filename>: Parse error at <L>:<C>: <msg>\n` | `1` | Recoverable | `ref-oracle` | `20#4` |
+| `source_depth >= maxSourceDepth` | `bash: source: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`, checked before read) | `ref-oracle` | `50#0` |
+| Sourced file exceeds `maxStringLength` / `maxSourceBytes` / `maxLiveBytes` during read (§4.3 item 1) | `bash: source: string length limit exceeded (<cap> bytes)\n` / `bash: source: script input size limit exceeded (<cap> bytes)\n` / `bash: memory limit exceeded\n` | `126` | `LimitExceeded` (enforced during streaming read) | `div-pending` (`S-L6a-4`) | `49#2`, `49#3`, `51#5` |
 
 ---
 
-### 5.8 `exec` and VFS user-script execution (Slice `L6a-2`)
+### 5.8 `exec`, `shopt execfail`, and VFS/host-mount user scripts (Slice `L6a-3`)
 
-L5-3 (`spec/lots/L5.md` §5.10.5) owns persistent redirections when `exec` has no command operand (`exec 3>f`, `exec >out`, `exec --` with zero post-`--` arguments; prefix assignments undone, exit `0`). L6a owns `exec` with a command operand and VFS user-script execution (`Dispatch::Script`, §4.3 item 3).
+#### 5.8.1 Three-way `exec [--] cmd [args...]` contract (05/12 owner decision `D-L6a-1` + `P-L6a-1`)
+When `exec` has a command operand (superseding L5 §5.10.5 per §2.2.1), its redirections first apply persistently to `FdTable` (if any redirection fails, `cmd` does not run, prefix assignments are undone, `$?` = `1`, `ERR` fires iff unexempt, and the script continues unless `set -o posix` makes it fatal). Once redirections succeed, `exec` resolves `cmd` with `skip_functions = true` into three distinct cases:
 
-#### 5.8.1 Script-replacement semantics (owner decision, §9.1 `upstream-defect`, Case `39`)
-- In `just-bash 3.6.0`, `exec cmd args...` was a stub that ran `cmd` and continued executing subsequent statements in the script (and `exec -- cmd` silently dropped `cmd`).
-- **Decided behaviour (§9.1):** `exec [--] cmd [args...]` applies its redirections persistently to the fiber's `FdTable`, keeps prefix assignments (`FOO=1 exec cmd`) exported to `cmd`, dispatches `cmd` inside the kernel with `skip_functions = true` (emitting `bash:builtin:<cmd>` when `<cmd>` is in the 59 builtin names per L5 §5.13, never calling shell functions, and **never spawning a host process**, §4.3 item 1), and then **unwinds the current execution scope via `unwind_exit(skip_exit_trap = true)`** with `cmd`'s exit status (including `127` / `126` when `cmd` is missing or non-executable):
-  - At top-level script scope (including inside a function, `eval`, or `source` called from top level): ends the script immediately; subsequent statements do **not** run, and the script's `EXIT` trap does **not** run.
-  - Inside `( ... )`, `$(...)`, `<(...)`/`>(...)`, a multi-stage pipeline stage, or a child VFS script (`SubshellEnd` / `StageEnd` / `SubstEnd`): terminates **only** that subshell/stage/substitution/child-script without running that subshell's `EXIT` trap, returning `cmd`'s exit status to the parent shell, which continues normally.
+1. **Case A — Successful command replacement** (`cmd` resolves to an executable VFS/host-mount script `Dispatch::Script`, a registered kernel command `Dispatch::Kernel`, or a granted custom command `Dispatch::Custom`):
+   - Prefix assignments (`FOO=1 exec cmd`) remain exported in `cmd`'s environment.
+   - `cmd [args...]` executes to completion inside the kernel (never spawning an OS process, `S1`/`S2`), producing exit status `rc`.
+   - Immediately upon `cmd`'s completion, the enclosing shell scope unwinds via `unwind_exit(run_exit_trap = false)` with exit status `rc`: subsequent statements in the current script/subshell/stage/`$(...)`/child-script **never run**, and **neither `EXIT` nor `ERR` traps of the replaced scope fire** (§4.4). If inside `( ... )`, `$(...)`, `<(...)`/`>(...)`, a pipeline stage, or a child script, only that subshell/stage/script ends and the parent shell continues with `rc`.
+2. **Case B — Command resolution failure** (`cmd` is missing -> `127`; slashed path missing or `NotDirectory` -> `127`; slashed path is a directory, lacks `0o111`, or fails `Code::Permission` -> `126`; custom command lacks `G_CUSTOM` -> `126`; or `cmd` is one of the 12 unimplemented builtins in the 59-set -> `127`):
+   - Prefix assignments on `exec` are undone (while persistent redirections already opened on `exec` stay in `FdTable`, verified against GNU Bash 5.3.9).
+   - **If `shopt -s execfail` is enabled AND execution is at top-level script scope** (no `SubshellEnd`, `StageEnd`, `SubstEnd`, or `ScriptEnd` on `Vm.frames`): the shell **does not exit**; `self.last_exit` is set to `127` or `126`; the `ERR` trap fires iff unexempt; execution continues at the next statement.
+   - **Otherwise (`execfail` off, or inside any subshell/stage/`$(...)`/child-script):** the current scope unwinds via `unwind_exit(run_exit_trap = true)` with status `127` or `126`: **`ERR` does not fire**, and **that scope's `EXIT` trap DOES fire** with `$? = 127` or `126`!
+3. **Case C — Virtual builtin execution (`P-L6a-1`, `sandbox` divergence in §9.3):**
+   - In GNU Bash, `exec` invokes `execve` on `$PATH` (so `exec echo`/`exec true` execute `/usr/bin/echo`/`/usr/bin/true` while pure builtins like `exec cd` fail with `127`). Because `@sentropic/bash` has no host `/bin` binaries (`S1`, `S2`) and virtualizes utilities as shell/kernel builtins, when `cmd` names any **implemented** member of the 59-entry `bash:builtin:*` set (`echo`, `printf`, `pwd`, `true`, `false`, `:`, `cd`, `declare`, ...), `exec` executes that builtin in-kernel (`skip_functions = true`, emitting `bash:builtin:<cmd>`) and unwinds via Case A (`run_exit_trap = false`). The 12 unimplemented builtins in the 59-set emit `bash:builtin:<cmd>`, never fall back to external VFS scripts, and enter Case B (`127`).
 
 #### 5.8.2 Option table (`exec`)
 
-| Option / Form | Behaviour in `just-bash 3.6.0` (plus §9.1 / §9.2) | Basis | Case(s) |
+| Option / Form | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| *(redirections only, or `exec --` with 0 operands)* | Applies redirections persistently to `FdTable`, restores prefix assignments, returns `0` (`L5` §5.10.5). | `ref-code` (L5 `40`) | `21`, L5 `40` |
-| `exec cmd [arg...]` | Runs `cmd [arg...]` in-kernel with persistent redirections; under §9.1 owner decision (`upstream-defect`), ends the current script/subshell with `cmd`'s exit code without firing `EXIT` (`3.6.0` stub continued the script). | `ref-code` + §9.1 `upstream-defect` | `21` (parity snapshot), `39` (decided) |
-| `--` *(followed by `cmd [arg...]`)* | Under §9.1 owner decision (`upstream-defect`), ends option parsing and executes `cmd [arg...]` (`3.6.0` swallowed `cmd` and returned `0`). | `ref-code` + §9.1 `upstream-defect` | `39` |
-| `-c`, `-l`, `-a <name>` | Not implemented in `3.6.0` (`-c` / `-l` / `-a` treated as command name -> `127`). Subject to owner question `Q-L6a-3` (§9.2; recommendation: keep `--` only). Observed in reference, to confirm by snapshot. | `ref-code` | `21` / `44` |
+| *(redirections only, or `exec --` with 0 post-`--` args)* | Applies redirections persistently to `FdTable`, undoes prefix assignments, returns `0` (`L5` §5.10.5). | `ref-oracle` | `21#0`, `21#1` |
+| `exec [--] <cmd> [arg...]` | `--` ends option scanning; applies persistent redirections and executes Case A, B, or C of §5.8.1. | `div-approved` (`D-L6a-1`) + `div-pending` (`P-L6a-1`) | `39#0`–`39#6` |
+| `-c`, `-l`, `-a <name>` | Deferred by conductor decision `Q-L6a-3` (§9.2, strict `3.6.0` parity): treated as command names -> Case B resolution failure (`bash: -c: command not found\n`, `exit 127`). | `ref-oracle` | `21#3` |
 
-#### 5.8.3 Error table (`exec` & `Dispatch::Script` VFS user scripts)
+#### 5.8.3 Error table (`exec` & `Dispatch::Script`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| Redirection failure on `exec` (`exec </nosuch`) | `bash: <target>: No such file or directory\n` (or §5.10.9 L5 diagnostic) | `1` | Recoverable in `3.6.0` (`L5` §5.10.7; fatal in `set -o posix`) | `ref-code` (L5 `39`–`41`) | `21` |
-| `exec <unknown>` (command not in builtins / `$PATH`) | `<unknown>: command not found\n` *(note: `3.6.0` omits the `bash: ` prefix when `exec` dispatches a missing command — or `bash: <unknown>: command not found\n`; Room 2 matches the recorded snapshot)* | `127` | Ends current script/subshell under §9.1 (no `EXIT` trap) | `ref-code` (observed in reference, to confirm by snapshot) | `21`, `39` |
-| Explicit path (`./s.sh` or `exec ./s.sh`) does not exist | `bash: <path>: No such file or directory\n` | `127` | Recoverable for normal call; ends scope under `exec` (§9.1) | `ref-code` (observed in reference, to confirm by snapshot) | `27`, `39` |
-| Explicit path is a directory or lacks execute mode (`mode & 0o111 == 0`) | `bash: <path>: Permission denied\n` | `126` | Recoverable for normal call (`status: Completed`, NOT `LimitExceeded`); ends scope under `exec` (§9.1) | `ref-code` (observed in reference, to confirm by snapshot) | `27` |
-| Child VFS script has a parser syntax error | `bash: <resolved_path>: Parse error at <L>:<C>: <msg>\n` | `1` | Ends child script only; caller continues with `$? = 1` | `ref-code` (observed in reference, to confirm by snapshot) | `28` |
-| Child VFS script recursion reaches `maxSourceDepth` (§4.3 item 3, §9.3) | `bash: <resolved_path>: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`, checked before read) | `ref-code` (`sandbox`, §9.3) | `47` |
-| Child VFS script size exceeds `maxStringLength` / `maxSourceBytes` (§4.2 item 3, §9.3) | `bash: <ctx>: string length limit exceeded (<cap> bytes)\n` / `bash: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (checked before `live` copy) | `ref-code` (`sandbox`, §9.3) | `47` |
+| Redirection failure on `exec` (`exec </nosuch [cmd]`) | `bash: <target>: No such file or directory\n` (or L5 §5.10.9 text) | `1` | Recoverable (fatal in `set -o posix`) | `ref-oracle` | `21#2` |
+| Unslashed `<unknown>` not found (`exec nosuch` or `nosuch`) | `bash: <unknown>: command not found\n` *(verified in `3.6.0` `exec-missing-diag`)* | `127` | Normal call: recoverable; under `exec`: Case B (§5.8.1) | `ref-oracle` + `D-L6a-1` | `21#4`, `39#4`, `39#5` |
+| Slashed path missing or `NotDirectory` (`./missing.sh`, `/f/sub`) | `bash: <path>: No such file or directory\n` *(verified in `3.6.0` `exec-notdir`)* | `127` | Normal call: recoverable; under `exec`: Case B (§5.8.1) | `ref-oracle` + `D-L6a-1` | `27#4`, `39#4` |
+| Slashed path is a directory, lacks `0o111`, or host-mount `Permission` | `bash: <path>: Permission denied\n` | `126` | `Status::Completed` (recoverable for normal call; Case B under `exec`) | `ref-oracle` + `D-L6a-1` | `27#3`, `39#6` |
+| Child script parser syntax error (`bad.sh`) | `bash: <resolved_path>: Parse error at <L>:<C>: <msg>\n` | `1` | Ends child script (`ScriptEnd`) only; caller continues with `$? = 1` | `ref-oracle` | `28#0` |
+| Child script recursion `source_depth >= maxSourceDepth` (§4.3 item 5) | `bash: <invoked_path>: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`, checked before read) | `div-pending` (`S-L6a-3`) | `50#0`, `50#1` |
+| Child script exceeds `maxStringLength` or `maxSourceBytes` during read (§4.3 item 1) | `bash: <invoked_path>: string length limit exceeded (<cap> bytes)\n` / `bash: <invoked_path>: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength` / `maxSourceBytes`) | `div-pending` (`S-L6a-4`) | `50#2`, `50#3` |
 
 ---
 
-### 5.9 `command` (Slice `L6a-2`)
+### 5.9 `command` (Slice `L6a-3`)
 
-`command` bypasses shell functions (`skip_functions = true`) while keeping all pre-function and post-function builtins, registered kernel/custom commands, and executable VFS scripts reachable (`L5` §5.13). Leading arguments starting with `-` are scanned until `--` or the first non-`-` word; `-` alone is a no-op option word; bundled flags (`-pv`, `-vV`) are supported.
+`command` executes `<cmd>` with `skip_functions = true` (iterative wrapper loop, §4.3 item 4), while `-v` / `-V` introspects command resolution (**preserving** shell function reporting in `-v`/`-V` even though execution mode bypasses functions, matching both `3.6.0` and GNU bash!). Leading `-` arguments before `--` are scanned left-to-right; bare `-` is a no-op option word; bundled flags (`-pv`, `-vV`) are supported.
 
 #### 5.9.1 Option table (`command`)
 
-| Option | Behaviour in `just-bash 3.6.0` (plus §9.2 `Q-L6a-2`) | Basis | Case(s) |
+| Option | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| *(no args)*, `command --`, or `command -p` / `-v` / `-V` with 0 command operands | No-op; exit `0`, empty stdout/stderr. Observed in reference, to confirm by snapshot. | `ref-code` | `22` |
-| `command [--] <cmd> [arg...]` | Dispatches `<cmd> [arg...]` with `skip_functions = true` (emitting `bash:builtin:<cmd>` if `<cmd>` is in the 59 builtin names). Observed in reference, to confirm by snapshot. | `ref-code` | `22`, L5 `77` |
-| `-p` | Overrides `$PATH` with `/usr/bin:/bin` and bypasses `Shell.paths` hash lookup/insertion when executing `<cmd>`. (Under `Q-L6a-2`, `-p` also applies to `-v`/`-V` PATH resolution.) Observed in reference, to confirm by snapshot. | `ref-code` | `22`, `24` / `43` |
-| `-v <name...>` | Prints one concise line per found `<name>` without executing (checked in exact `3.6.0` order: alias `alias <n>='<v>'\n` -> 21 shell keywords `<n>\n` -> 59 shell builtins `<n>\n` *(before functions!)* -> defined functions `<n>\n` -> slashed VFS executable `<n>\n` -> registered command `/usr/bin/<n>\n` or `$PATH` match; plus unslashed `$PATH` executable VFS scripts if `Q-L6a-2` §9.2 is approved). Empty `""` or missing `<name>` prints nothing on stdout/stderr and sets sticky exit `1`. Observed in reference, to confirm by snapshot. | `ref-code` | `23`, `24`, `43`, L5 `77` |
-| `-V <name...>` | Verbose description (wins if combined as `-vV` / `-Vv`): alias `<n> is an alias for "<v>"\n`; keyword `<n> is a shell keyword\n`; builtin `<n> is a shell builtin\n`; function `<n> is a function\n` (no body); slashed VFS executable `<n> is <n>\n`; registered/PATH file `<n> is <path>\n`. Missing `<name>` prints `<n>: not found\n` to stderr (no `bash: ` prefix!) and sets sticky exit `1`. Observed in reference, to confirm by snapshot. | `ref-code` | `23`, `24`, `43` |
-| Unknown flag character in `-<chars>` (e.g. `command -z echo hi`) | Silently ignored in `3.6.0`; remaining options/command still run. Observed in reference, to confirm by snapshot. | `ref-code` | `22` |
+| *(0 args)*, `command --`, or `-p`/`-v`/`-V` with 0 operands | No-op; exit `0`, empty stdout/stderr. | `ref-oracle` | `22#0` |
+| `command [--] <cmd> [arg...]` | Dispatches `<cmd> [arg...]` with `skip_functions = true` in `O(1)` stack space (hitting `bash:builtin:<cmd>` when in the 59-set). | `ref-oracle` | `22#1`, L5 `77` |
+| `-p` | Uses default path `/usr/bin:/bin` (bypassing `$PATH` and `Shell.paths` hash cache) both when executing `<cmd>` (`ref-oracle`) and when searching external paths under `-v`/`-V` (`Q-L6a-2b` / `P-L6a-4`). | `ref-oracle` + `div-pending` (`P-L6a-4`) | `22#2`, `45#1` |
+| `-v <name...>` | Prints one concise line per found `<name>` without executing, checked in exact `3.6.0` order: alias `alias <n>='<v>'\n` -> 21 shell keywords `<n>\n` -> 59 shell builtins `<n>\n` *(before functions, `3.6.0` quirk!)* -> defined functions `<n>\n` -> slashed VFS/host-mount executable `<n>\n` -> first executable file or `/usr/bin`/`/bin` registered stub on effective `PATH` (`$PATH`, or `/usr/bin:/bin` under `-p`, `Q-L6a-2a`/`2b`, `P-L6a-3`/`4`), falling back to `/usr/bin/<n>` for registered commands when `/usr/bin` is absent. Empty `""` or missing `<name>` prints nothing and sets sticky exit `1`. | `ref-oracle` + `div-pending` (`P-L6a-3`, `P-L6a-4`) | `23#0`, `24#0`, `45#0`, `45#1`, L5 `77` |
+| `-V <name...>` | Verbose description (wins over `-v` in `-vV`/`-Vv`): alias `<n> is an alias for "<v>"\n`; keyword `<n> is a shell keyword\n`; builtin `<n> is a shell builtin\n`; function `<n> is a function\n` (no body); slashed executable `<n> is <n>\n`; `PATH`/registered match `<n> is <path>\n`. Missing non-empty `<name>` prints `<name>: not found\n` (no `bash: ` prefix!) and sets sticky exit `1`. | `ref-oracle` + `div-pending` (`P-L6a-3`, `P-L6a-4`) | `23#1`, `23#2`, `24#1`, `45#0` |
+| Unknown flag character in `-<chars>` (`command -z echo hi`) | Silently ignored in `3.6.0`; remaining options/command run normally. | `ref-oracle` | `22#1` |
 
 #### 5.9.2 Error table (`command`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| `command -v <missing>` or `command -v ""` | *(empty)* | `1` | Recoverable (continues remaining `<name...>` operands) | `ref-code` (observed in reference, to confirm by snapshot) | `24` |
-| `command -V <missing>` (including non-executable or directory `/path`) | `<missing>: not found\n` *(no `bash: ` prefix)* | `1` | Recoverable (continues remaining `<name...>` operands; `command -V ""` sets exit `1` with empty stderr) | `ref-code` (observed in reference, to confirm by snapshot) | `24` |
-| `command <missing>` (execution mode) | `bash: <missing>: command not found\n` (or `No such file or directory` / `Permission denied` `126` if slashed) | `127` / `126` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `22` |
+| `command -v <missing>` or `command -v ""` or `command -V ""` | *(empty)* | `1` | Recoverable (continues operands) | `ref-oracle` | `24#0`, `24#1` |
+| `command -V <missing>` (including non-executable file or directory) | `<missing>: not found\n` *(no `bash: ` prefix)* | `1` | Recoverable (continues operands) | `ref-oracle` | `24#1` |
+| `command <missing>` (execution mode) | `bash: <missing>: command not found\n` (or `No such file or directory` `127` / `Permission denied` `126` if slashed) | `127` / `126` | Recoverable | `ref-oracle` | `22#3` |
 
 ---
 
-### 5.10 `builtin` (Slice `L6a-2`)
+### 5.10 `builtin` (Slice `L6a-3`)
 
 #### 5.10.1 Option table (`builtin`)
 
-| Option / Form | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+| Option / Form | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| *(no args)* or `builtin --` *(no post-`--` args)* | No-op; exit `0`, empty stdout/stderr. Observed in reference, to confirm by snapshot. | `ref-code` | `25` |
-| `--` *(as first arg)* | Strips `--` and dispatches `args[1]` as the builtin name with `args[2..]`. Observed in reference, to confirm by snapshot. | `ref-code` | `25` |
-| `builtin [--] <name> [arg...]` | Verifies `<name>` is in the static 59-entry `bash:builtin:*` set (§4.3 item 2); if so, dispatches `<name>` with `skip_functions = true` (emitting `bash:builtin:<name>`). Note: `echo`, `printf`, `pwd`, `test`, `[`, `true`, `false` are in the 59 set and succeed even when shadowed by functions; `cat`, `ls`, `grep`, and VFS scripts are NOT in the 59 set and fail with exit `1`. Observed in reference, to confirm by snapshot. | `ref-code` | `25`, `26`, L5 `77` |
+| *(0 args)* or `builtin --` *(0 post-`--` args)* | No-op; exit `0`, empty stdout/stderr. | `ref-oracle` | `25#0` |
+| `--` *(as first arg)* | Strips `--` and treats `args[1]` as the builtin `<name>`. | `ref-oracle` | `25#1` |
+| `builtin [--] <name> [arg...]` | Checks `<name>` against the 59-entry `bash:builtin:*` table. If present, emits `bash:builtin:<name>` and dispatches **exclusively** to the kernel's shell builtin or kernel `echo`/`printf`/`pwd` handler (`skip_functions = true`, `builtin_only = true` — **never** consulting `$PATH`, VFS scripts, or custom commands, `P-L6a-7`!). | `ref-oracle` + `div-pending` (`P-L6a-7`) | `25#1`, `45#2`, L5 `77` |
 
 #### 5.10.2 Error table (`builtin`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| `<name>` is not in the 59 shell builtins (`builtin ls`, `builtin myfunc`, `./script.sh`), OR leading `-<opt>` other than `--` (`builtin -n`) | `bash: builtin: <name>: not a shell builtin\n` | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `26` |
-| `<name>` is one of the 12 unimplemented names in the 59-builtin set (e.g. `builtin caller`, `builtin ulimit`) | Emits `bash:builtin:<name>`, falls through to external lookup, and prints `bash: <name>: command not found\n` (`L5` §5.8.4) | `127` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `26` |
+| `<name>` is not in the 59 shell builtins (`builtin ls`, `builtin fn`, `builtin ./s.sh`), OR leading `-<opt>` other than `--` (`builtin -n`) | `bash: builtin: <name>: not a shell builtin\n` | `1` | Recoverable | `ref-oracle` | `26#0` |
+| `<name>` is one of the **12 unimplemented builtins** in the 59-set (`caller`, `ulimit`, `umask`, `times`, `kill`, `jobs`, `fg`, `bg`, `disown`, `suspend`, `fc`, `enable`) — **even if a VFS script `/usr/bin/<name>` or custom command `<name>` exists!** | Emits `bash:builtin:<name>` and returns `bash: <name>: command not found\n` directly **without** external fallback (`P-L6a-7`) | `127` | Recoverable | `div-pending` (`P-L6a-7`) | `26#1`, `45#2` |
 
 ---
 
