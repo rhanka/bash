@@ -250,3 +250,94 @@ fn find_dd(s: &[u8]) -> Option<usize> {
     }
     None
 }
+
+/// Expands a single tilde prefix (`~` -> `HOME ?? "/home/user"`, `~root` -> `"/root"`,
+/// other `~user` -> literal `"~user"`).
+pub(crate) fn expand_tilde_user(env: &Env, user: Option<&[u8]>, out: &mut KBytes) -> MemResult<()> {
+    match user {
+        None | Some(b"") => {
+            let home = env.get(b"HOME").map_or(b"/home/user".as_slice(), |e| &e.value);
+            out.try_extend_from_slice(home)
+        }
+        Some(b"root") => out.try_extend_from_slice(b"/root"),
+        Some(u) => {
+            out.try_push(b'~')?;
+            out.try_extend_from_slice(u)
+        }
+    }
+}
+
+/// Applies post-brace tilde expansion when a brace-generated word starts with unquoted `~`.
+pub(crate) fn apply_post_brace_tilde(
+    fiber: &mut Fiber,
+    word: &mut KBytes,
+    unquoted_prefix_len: usize,
+) -> Result<(), Fail> {
+    if unquoted_prefix_len == 0 || word.first() != Some(&b'~') {
+        return Ok(());
+    }
+    let slash = word.iter().position(|&b| b == b'/').unwrap_or(word.len());
+    if slash > unquoted_prefix_len {
+        return Ok(());
+    }
+    fiber.hit_coverage("bash:expansion:tilde")?;
+    let user = &word[1..slash];
+    let mut replaced = KBytes::with_capacity_in(word.len() + 16, &fiber.live)?;
+    let u = if user.is_empty() { None } else { Some(user) };
+    expand_tilde_user(&fiber.env, u, &mut replaced)?;
+    replaced.try_extend_from_slice(&word[slash..])?;
+    *word = replaced;
+    Ok(())
+}
+
+/// Reconstructs a `WordPart::BraceExpand` literally (iterative, zero Rust recursion).
+pub(crate) fn reconstruct_brace_literal(
+    ast: &Ast,
+    span: Span,
+    budget: &Budget,
+    out: &mut KBytes,
+) -> MemResult<()> {
+    enum Step {
+        Byte(u8),
+        Span(Span),
+        Part(WordPart),
+    }
+    let mut stack = KVec::new_in(budget);
+    stack.try_push(Step::Span(span))?;
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Byte(b) => out.try_push(b)?,
+            Step::Span(sp) => {
+                let items = &ast.brace_items[sp.range()];
+                if items.len() == 1 {
+                    if let BraceItem::Range { raw, .. } = items[0] {
+                        out.try_extend_from_slice(ast.bytes(raw))?;
+                        continue;
+                    }
+                }
+                out.try_push(b'{')?;
+                stack.try_push(Step::Byte(b'}'))?;
+                for (idx, &item) in items.iter().enumerate().rev() {
+                    if let BraceItem::Word(w) = item {
+                        for &p in ast.parts[ast.words[w.0 as usize].parts.range()].iter().rev() {
+                            stack.try_push(Step::Part(p))?;
+                        }
+                    }
+                    if idx > 0 {
+                        stack.try_push(Step::Byte(b','))?;
+                    }
+                }
+            }
+            Step::Part(p) => match p {
+                WordPart::Literal(s)
+                | WordPart::SingleQuoted(s)
+                | WordPart::AnsiCQuoted(s)
+                | WordPart::Escaped(s)
+                | WordPart::Glob { pattern: s } => out.try_extend_from_slice(ast.bytes(s))?,
+                WordPart::BraceExpand(sub) => stack.try_push(Step::Span(sub))?,
+                _ => {}
+            },
+        }
+    }
+    Ok(())
+}
