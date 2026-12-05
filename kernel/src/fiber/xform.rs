@@ -113,3 +113,126 @@ impl Fiber {
         self.checked(out)
     }
 
+    /// `^`, `^^`, `,`, `,,`, `~`, `~~` (`V12` toggles like GNU bash). `glob`: `None` without a
+    /// pattern, `Some(None)` for an invalid pattern that matches nothing.
+    pub(super) fn case_mod(&mut self, v: &[u8], dir: CaseDir, all: bool, glob: Option<Option<&CompiledGlob>>) -> Result<KBytes, Fail> {
+        let first_only = !all && (glob.is_none() || dir == CaseDir::Toggle);
+        let mut out = KBytes::with_capacity_in(v.len(), &self.live)?;
+        let mut done = false;
+        let mut k = 0;
+        for chunk in v.utf8_chunks() {
+            for c in chunk.valid().chars() {
+                let mut buf = [0u8; 4];
+                let hit = !done
+                    && !(first_only && k > 0)
+                    && match glob {
+                        None => true,
+                        Some(None) => false,
+                        Some(Some(g)) => {
+                            let mut work = self.glob_work();
+                            match g.is_match(c.encode_utf8(&mut buf).as_bytes(), &self.scratch, &mut work) {
+                                Ok(m) => m,
+                                Err(GlobError::Mem(e)) => return Err(e.into()),
+                                Err(GlobError::FuelExhausted) => return Err(Fail::Work),
+                                Err(_) => false,
+                            }
+                        }
+                    };
+                k += 1;
+                if !hit {
+                    push_char(&mut out, c)?;
+                    continue;
+                }
+                done = !all;
+                match dir {
+                    CaseDir::Upper => c.to_uppercase().try_for_each(|u| push_char(&mut out, u))?,
+                    CaseDir::Lower => c.to_lowercase().try_for_each(|u| push_char(&mut out, u))?,
+                    CaseDir::Toggle if c.is_uppercase() => c.to_lowercase().try_for_each(|u| push_char(&mut out, u))?,
+                    CaseDir::Toggle if c.is_lowercase() => c.to_uppercase().try_for_each(|u| push_char(&mut out, u))?,
+                    CaseDir::Toggle => push_char(&mut out, c)?,
+                }
+            }
+            k += chunk.invalid().len();
+            out.try_extend_from_slice(chunk.invalid())?;
+        }
+        self.charge_work(1 + v.len() as u64 / 64)?;
+        self.checked(out)
+    }
+}
+
+fn ctrl(b: u8) -> bool {
+    b < 0x20 || b == 0x7f
+}
+
+fn octal(out: &mut KBytes, b: u8) -> Result<(), Fail> {
+    Ok(out.try_extend_from_slice(&[b'\\', b'0' + (b >> 6), b'0' + ((b >> 3) & 7), b'0' + (b & 7)])?)
+}
+
+/// `@Q`: `'...'`, or `$'...'` with `\'` and octal control bytes when needed.
+pub(super) fn quote_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    if s.is_empty() {
+        return Ok(out.try_extend_from_slice(b"''")?);
+    }
+    if !s.iter().any(|&b| b == b'\'' || ctrl(b)) {
+        out.try_push(b'\'')?;
+        out.try_extend_from_slice(s)?;
+        return Ok(out.try_push(b'\'')?);
+    }
+    out.try_extend_from_slice(b"$'")?;
+    for &b in s {
+        match b {
+            b'\'' => out.try_extend_from_slice(b"\\'")?,
+            b'\\' => out.try_extend_from_slice(b"\\\\")?,
+            b'\n' => out.try_extend_from_slice(b"\\n")?,
+            b'\r' => out.try_extend_from_slice(b"\\r")?,
+            b'\t' => out.try_extend_from_slice(b"\\t")?,
+            b if ctrl(b) => octal(out, b)?,
+            b => out.try_push(b)?,
+        }
+    }
+    Ok(out.try_push(b'\'')?)
+}
+
+/// GNU bash `@K` quoting of one key or value (`V14`).
+fn quote_kv(s: &[u8], key: bool, out: &mut KBytes) -> Result<(), Fail> {
+    if s.iter().any(|&b| ctrl(b)) {
+        out.try_extend_from_slice(b"$'")?;
+        for &b in s {
+            let esc = match b {
+                b'\'' => b'\'',
+                b'\\' => b'\\',
+                7 => b'a',
+                8 => b'b',
+                0x1b => b'E',
+                0x0c => b'f',
+                b'\n' => b'n',
+                b'\r' => b'r',
+                b'\t' => b't',
+                0x0b => b'v',
+                b if ctrl(b) => {
+                    octal(out, b)?;
+                    continue;
+                }
+                b => {
+                    out.try_push(b)?;
+                    continue;
+                }
+            };
+            out.try_extend_from_slice(&[b'\\', esc])?;
+        }
+        return Ok(out.try_push(b'\'')?);
+    }
+    let meta = s.is_empty() || s == b"@" || s.iter().any(|b| b" \t\n|&;()<>'\"\\$`*?[]#~=%{}".contains(b));
+    if key && !meta {
+        return Ok(out.try_extend_from_slice(s)?);
+    }
+    out.try_push(b'"')?;
+    for &b in s {
+        if matches!(b, b'"' | b'\\' | b'$' | b'`') {
+            out.try_push(b'\\')?;
+        }
+        out.try_push(b)?;
+    }
+    Ok(out.try_push(b'"')?)
+}
+
