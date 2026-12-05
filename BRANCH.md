@@ -54,6 +54,21 @@ materialization behind `serveKernelVolume` (spec 5.4), dirty tracking on the hos
     text ("byte limit exceeded (<cap> bytes)") and the NUL-path message text. A lazy provider returning an
     `ArrayBuffer` keeps ENOSPC: spec 5.4.3 lists strings and `Uint8Array` only.
 
+- Review fix (PR #50, Opus review BLOCKER): `compact()` now runs under the volume lock. The cold facade
+  counts in-flight async execs per shell (`B.n`, woken through `B.w`), chains `compact()` behind the shell
+  setup (`B.seeded`) and refuses `execSync` while a setup or compaction is pending. The lazy compaction locks
+  every shell on the volume, serializes compactions per volume, prepares the fresh store, waits until no exec
+  of the store is in flight, then snapshots and swaps without awaiting. Calling `compact()` from a custom
+  command on the same store deadlocks (documented in the types, `not covered`).
+- Journal memory (`partial`, documented): the host checkpoint holds a full copy of the volume, so a journaled
+  volume can use up to twice its byte cap; every modified file is copied whole at each checkpoint.
+- agent: `blocked` — Gate L2 B_total after the review fix: 82,117 against 82,000 (+117 B). B_cold 57,958
+  (42 B left), T 111,223 (<= 113,000). Savings already taken: shared lazy-key helper, default sort, a
+  single `#file` helper for `readFile`/`writeFile`, the `later` setup chain. Options: (a) owner rebudget
+  B_total (for example 82,500); (b) drop the `AbortSignal.any` fallback in `serve-custom.js` (about 350 B;
+  Node >= 22.12 has it, the browser floor is not documented); (c) cut spec features (directory times or
+  staging under a link, about 100-200 B each). No budget was relaxed.
+
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline**: worktree from `main` `a68bfd3`; B_cold 57,943, B_total 76,993, T 106,099.
 - [x] **Lot 1 — Cold-path room**: the read-only redirect check moves into the host fs-batch path (lazy chunk).
