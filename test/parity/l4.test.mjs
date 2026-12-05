@@ -36,17 +36,70 @@ defineParityTests({
   reportPath,
 });
 
-test("l4-1 parity report matches Group A (14 passed, V13 excluded, L4-2/L4-3 pending)", () => {
+test("l4 parity report matches Groups A and B (32 passed, V11-V14 excluded, L4-3 pending)", () => {
   const report = JSON.parse(readFileSync(reportPath, "utf8"));
   assert.equal(report.cases, 52);
-  assert.equal(report.passed, 14);
+  assert.equal(report.passed, 32);
   assert.equal(report.failed, 0);
   assert.equal(report.notCovered, 0);
   assert.deepEqual(report.excluded, {
-    "pending-l4-2": 21,
     "pending-l4-3": 16,
-    "upstream-defect": 1,
+    sandbox: 1,
+    "upstream-defect": 3,
   });
+});
+
+/** Runs every step of a divergence case on a fresh `Bash` with the step's env. */
+async function runDivergence(name) {
+  const c = JSON.parse(readFileSync(path(`../cases/l4/${name}.case.json`), "utf8"));
+  const results = [];
+  for (const step of c.steps) {
+    results.push(await new Bash({ executionLimitProfile: "normal", env: step.env }).exec(step.script));
+  }
+  return results;
+}
+
+test("l4/div-prompt-clock (V11): @P clock escapes format the virtual clock with $TZ", async () => {
+  const [utc, est] = await runDivergence("div-prompt-clock");
+  assert.equal(utc.stdout, "Thu Jan  1|00:00:00|12:00:00|12:00 AM|00:00|00:00:00|1970-01-01 UTC\n");
+  assert.equal(est.stdout, "Wed Dec 31|19:00:00|07:00 PM|1969-12-31 19:00:00 EST -0500\n");
+  for (const r of [utc, est]) {
+    assert.equal(r.stderr, "");
+    assert.equal(r.exitCode, 0);
+  }
+});
+
+test("l4/div-case-toggle (V12): ${x~} and ${x~~} toggle case like GNU bash", async () => {
+  const [r] = await runDivergence("div-case-toggle");
+  assert.equal(r.stdout, "<HElLo 42 WoRlD><HeLlO 42 wOrLd><abC><HELLO 42 wORLD><><FOo><baR><FoO><bAr>\n");
+  assert.equal(r.stderr, "");
+  assert.equal(r.exitCode, 0);
+});
+
+test("l4/div-transform-kv (V14): @K and @k follow GNU bash on arrays and quote scalars", async () => {
+  const [r] = await runDivergence("div-transform-kv");
+  assert.equal(
+    r.stdout,
+    "<$'a\\'b'><$'a\\'b'><><>" +
+      '<0 "one" 1 "two 2"><0><one><1><two 2><0:one:1:two 2>' +
+      '<"k 2" "v \\"2\\"" k1 "v1"><k 2><v "2"><k1><v1><>\n',
+  );
+  assert.equal(r.stderr, "");
+  assert.equal(r.exitCode, 0);
+});
+
+test("l4-2 follow-ups: literal declare splits, pipeline stages keep their own state, set -u in a subshell", async () => {
+  const cases = [
+    ["v='a b'; declare -a z=(1 $v); echo ${#z[@]} ${z[2]}", "3 b\n"],
+    ["set -- x; set -- a b | cat; a[0]=1 | cat; shopt -s extglob | cat; echo $# ${#a[@]} $BASHOPTS", "1 0 globskipdots\n"],
+    ["(set -u; echo $nope; echo no); echo after $?", "after 1\n"],
+    [`echo ${"${a:-".repeat(199)}end${"}".repeat(199)}`, "end\n"],
+    ["x='  a  b  '; y=' '; printf '<%s>' -$x- a${y}b; echo", "<-a><b><-><a><b>\n"],
+  ];
+  for (const [script, stdout] of cases) {
+    const r = await new Bash({ executionLimitProfile: "normal" }).exec(script);
+    assert.equal(r.stdout, stdout, script);
+  }
 });
 
 test("l4/div-arith-divmod-assign-zero (V13): /= 0 and %= 0 raise division by 0 without mutating x", async () => {
@@ -115,5 +168,46 @@ test("l4-1 review witnesses run on the WASM kernel without trapping", async () =
     const r = await new Bash({ executionLimitProfile: "normal" }).exec(script);
     assert.equal(r.stdout, stdout, script);
     assert.equal(r.exitCode, 0, script);
+  }
+});
+
+test("l4-2 review: @P, ${x//pat/} and stage or subshell state copies stay bounded by the work limit", async () => {
+  const timed = async (script, executionLimits = {}) => {
+    const t = performance.now();
+    const r = await new Bash({ executionLimitProfile: "normal", executionLimits }).exec(script);
+    return { ...r, ms: performance.now() - t };
+  };
+  // An unclosed \D{ repeated 131,072 times: one pass over the string, not one per escape.
+  const prompt = await timed('x="\\\\D{"; for ((i=0;i<17;i++)); do x="$x$x"; done; y=${x@P}; echo ${#y}');
+  assert.equal(prompt.stdout, "393216\n");
+  assert.ok(prompt.ms < 5000, `${prompt.ms} ms`);
+  const capped = await timed('x="\\\\D{"; for ((i=0;i<17;i++)); do x="$x$x"; done; y=${x@P}', { maxWorkUnits: 20000 });
+  assert.equal(capped.exitCode, 126);
+  assert.match(capped.stderr, /aggregate work limit exceeded \(20000\)/);
+  // A pattern that never matches is one forward scan, not one scan per start position.
+  const replace = await timed("x=a; for ((i=0;i<16;i++)); do x=\"$x$x\"; done; y=${x//*b/c}; echo ${#y}");
+  assert.equal(replace.stdout, "65536\n");
+  assert.ok(replace.ms < 5000, `${replace.ms} ms`);
+  // Each pipeline stage and subshell pays for copying a 20,000-element array.
+  const fill = "a=(); for ((i=0;i<20000;i++)); do a[i]=$i; done; for ((j=0;j<20;j++)); do ";
+  assert.equal((await timed(`${fill}:; done; echo done`, { maxWorkUnits: 300000 })).stdout, "done\n");
+  for (const body of [": | :", "( : )"]) {
+    const r = await timed(`${fill}${body}; done; echo done`, { maxWorkUnits: 300000 });
+    assert.equal(r.exitCode, 126, body);
+    assert.match(r.stderr, /aggregate work limit exceeded \(300000\)/, body);
+  }
+});
+
+test("l4-2 review: stages and subshells pay for copying the environment", async () => {
+  const env = Object.fromEntries(Array.from({ length: 30000 }, (_, i) => [`v${i}`, "1"]));
+  const run = (body) =>
+    new Bash({ executionLimitProfile: "normal", executionLimits: { maxWorkUnits: 300000 }, env }).exec(
+      `for ((j=0;j<20;j++)); do ${body}; done; echo done`,
+    );
+  assert.equal((await run(":")).stdout, "done\n");
+  for (const body of [": | :", "( : )"]) {
+    const r = await run(body);
+    assert.equal(r.exitCode, 126, body);
+    assert.match(r.stderr, /aggregate work limit exceeded \(300000\)/, body);
   }
 });

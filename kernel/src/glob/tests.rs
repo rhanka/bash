@@ -638,3 +638,45 @@ fn extglob_nested_plus_of_not_and_unclosed_linear() {
     assert!(gu.is_match(unclosed.as_slice(), &b, &mut no_limit).unwrap());
     assert!(!gu.is_match(b"x", &b, &mut no_limit).unwrap());
 }
+
+#[test]
+fn replace_glob_scans_linearly_and_charges_every_search() {
+    let b = test_budget();
+    let mut subj = KBytes::with_capacity_in(65_536, &b).unwrap();
+    for _ in 0..65_536 {
+        subj.try_push(b'a').unwrap();
+    }
+    // No match: one forward pass, about 65,536 * |insts| steps, far below the old n^2 / 64.
+    let mut units = 0u64;
+    let mut count = |u: u64| {
+        units += u;
+        Ok(())
+    };
+    let r = replace_glob(subj.as_slice(), b"*b", b"c", GlobReplaceMode::All, GlobOptions::default(), &b, &mut count).unwrap();
+    assert_eq!(r.len(), 65_536);
+    assert!(units < 20_000, "{units}");
+    // A tiny budget stops the scan with FuelExhausted.
+    let mut left = 100u64;
+    let mut capped = |u: u64| left.checked_sub(u).map(|l| left = l).ok_or(());
+    let err = replace_glob(subj.as_slice(), b"*b", b"c", GlobReplaceMode::All, GlobOptions::default(), &b, &mut capped);
+    assert!(matches!(err, Err(GlobError::FuelExhausted)));
+    // Every search costs at least one unit: 4 matches of `a` in "aaaa" plus the final miss.
+    let mut units = 0u64;
+    let mut count = |u: u64| {
+        units += u;
+        Ok(())
+    };
+    let r = replace_glob(b"aaaa", b"a", b"X", GlobReplaceMode::All, GlobOptions::default(), &b, &mut count).unwrap();
+    assert_eq!(r.as_slice(), b"XXXX");
+    assert!(units >= 5, "{units}");
+    for (subj, pat, all, want) in [
+        (&b"abcabc"[..], &b"b*"[..], true, &b"aX"[..]),
+        (b"abcabc", b"c?", false, b"abXbc"),
+        (b"xxab_ab", b"a?", true, b"xxX_X"),
+        (b"aXbXc", b"X*X", true, b"aXc"),
+    ] {
+        let mode = if all { GlobReplaceMode::All } else { GlobReplaceMode::First };
+        let r = replace_glob(subj, pat, b"X", mode, GlobOptions::default(), &b, &mut no_limit).unwrap();
+        assert_eq!(r.as_slice(), want);
+    }
+}

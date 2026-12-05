@@ -20,8 +20,15 @@ mod expand;
 pub(crate) mod io;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) mod sites;
+mod param;
+#[cfg(test)]
+mod param_tests;
+mod prompt;
+mod split;
 mod syntax;
+mod vars;
 mod vm;
+mod xform;
 use array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs};
 pub(crate) use expand::BYTE_CHUNK;
 use syntax::{utf16_len, Ast};
@@ -1381,11 +1388,23 @@ impl Fiber {
             }
             Fail::Nounset(name) => {
                 let name = core::str::from_utf8(&name).unwrap_or("?");
+                let _ = self.env.set(b"?", b"1", false);
+                self.finish(
+                    1,
+                    Status::Completed,
+                    None,
+                    false,
+                    Some(format_args!("bash: {name}: unbound variable\n")),
+                );
+                return self.done_step();
+            }
+            Fail::BadSubstitution(text) => {
+                let text = core::str::from_utf8(&text).unwrap_or("?");
                 self.finish_early(
                     1,
                     Status::Completed,
                     None,
-                    Some(format_args!("bash: {name}: unbound variable\n")),
+                    Some(format_args!("bash: {text}: bad substitution\n")),
                 );
                 return self.done_step();
             }
