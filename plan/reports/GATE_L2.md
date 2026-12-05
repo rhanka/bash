@@ -776,26 +776,26 @@ Shipped default-entry JS files (raw / gzip): `shared.js` 55,877 / 21,107, `brows
 ## L7a part 2 rerun under the 04/12 B_total budget (current)
 
 **Go.** Owner decision 04/12: B_total 75,000 -> 82,000 for L7a lazy MountableFs/memfs; startup budgets
-unchanged. Branch `feat/l7a-vfs-host` at `edab699` adds the L7a host side: `BufferEncoding`,
+unchanged. Branch `feat/l7a-vfs-host` at `a42f282` (review fixes included) adds the L7a host side: `BufferEncoding`,
 `maxTotalBytes`, the full `InMemoryFs`, lazy providers and `MountableFs`. The asynchronous `InMemoryFs`
 bodies and the `MountableFs` router live in the lazy chunk `core/ext.js`; the cold path keeps the
-synchronous surface. `node tools/measure-l2.mjs` (unchanged protocol, one-minute load 5.3 to 6.1).
+synchronous surface. `node tools/measure-l2.mjs` (unchanged protocol, one-minute load 41 to 48).
 
 | Gate | Budget | Before (`d897ef0`) | L7a part 2 | Result |
 |---|---:|---:|---:|---|
-| `B_cold` | 58,000 | 57,646 | 57,981 | Pass (+19) |
-| `Z_cold` | 30,000 | 23,093 (gl2-size) | 23,429 | Pass |
-| `B_total` | 82,000 (was 75,000) | 71,184 | 76,556 | Pass (+5,444) |
-| `Z_total` | 50,000 | 37,437 (gl2-size) | 39,700 | Pass |
-| `T` | 110,000 | 100,370 (gl2-size) | 105,662 | Pass |
-| `M1` (ms) | 25.0 | 24.731 (gl2-size) | 23.528 (p95 25.482) | Pass |
-| `M2` / `M3a` (ms) | 0.20 / 0.07 | 0.15288 / 0.05096 | 0.14385 / 0.04977 | Pass |
-| `M5` (B) | 10,000,000 | 4,710,400 | 5,146,624 | Pass |
-| `M6-wasm` (raw / gzip B) | 1,500,000 / 700,000 | 620,573 / 222,524 | 661,248 / 235,268 | Pass |
+| `B_cold` | 58,000 | 57,646 | 57,943 | Pass (+57) |
+| `Z_cold` | 30,000 | 23,093 (gl2-size) | 23,407 | Pass |
+| `B_total` | 82,000 (was 75,000) | 71,184 | 76,965 | Pass (+5,035) |
+| `Z_total` | 50,000 | 37,437 (gl2-size) | 39,839 | Pass |
+| `T` | 110,000 | 100,370 (gl2-size) | 106,071 | Pass |
+| `M1` (ms) | 25.0 | 24.731 (gl2-size) | 24.053 (p95 27.488) | Pass |
+| `M2` / `M3a` (ms) | 0.20 / 0.07 | 0.15288 / 0.05096 | 0.14416 / 0.04990 | Pass |
+| `M5` (B) | 10,000,000 | 4,710,400 | 5,011,456 | Pass |
+| `M6-wasm` (raw / gzip B) | 1,500,000 / 700,000 | 620,573 / 222,524 | 661,514 / 235,414 | Pass |
 
-Shipped default-entry JS (raw / gzip): `shared.js` 56,245 / 21,460, `browser.js` 1,736 / 818, `core/ext.js`
-18,575 / 7,464, `index.js` 1,200 / 513, `node/load.js` 1,152 / 638 (`N` = 29,106). Agent entry:
-`A_cold` 12,899, `Z_agent` 5,564, `A_total` 13,068, `MA1` 42.165 ms. `test/measure-l2.test.mjs` passes 9/9 on
-this run. The first run of the same tree (load 32 to 41) measured `M1` 23.657 ms.
+Shipped default-entry JS (raw / gzip): `shared.js` 56,207 / 21,438, `browser.js` 1,736 / 818, `core/ext.js`
+19,022 / 7,625, `index.js` 1,200 / 513, `node/load.js` 1,152 / 638 (`N` = 29,106). Agent entry:
+`A_cold` 12,899, `Z_agent` 5,564, `A_total` 13,068, `MA1` 41.665 ms. `test/measure-l2.test.mjs` passes 9/9 on
+this run. Before the review fixes (`edab699`, load 5 to 6): `B_cold` 57,981, `B_total` 76,556, `M1` 23.528 ms.
 
 Unverified: real-browser timing (L19) and `wasm-opt` (no Binaryen pin) are unchanged from the previous run.
