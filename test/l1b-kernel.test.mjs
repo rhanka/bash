@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { Bash, InMemoryFs, T, bash, countKernelCalls, dec, enc, internal, module } from "./kt.mjs";
+import { Bash, INTERNAL, InMemoryFs, T, bash, countKernelCalls, dec, enc, internal, module } from "./kt.mjs";
 import { Instance } from "../host/core/instance.js";
 import { repoRoot } from "./helpers.mjs";
 import { join } from "node:path";
@@ -154,7 +154,7 @@ test("oversized filesystem paths are rejected before the kernel call", async () 
   await assert.rejects(b.fs.readFile(path), { code: "EFBIG" });
   await assert.rejects(b.fs.rm(path), { code: "EFBIG" });
   assert.equal(state.calls, before);
-  const standalone = new InMemoryFs(undefined, { hooks: internal(), profile: "micro", maxStringLength: 8 << 20 });
+  const standalone = new InMemoryFs(undefined, { [INTERNAL]: { hooks: internal(), profile: "micro", maxStringLength: 8 << 20 } });
   await assert.rejects(standalone.stat("/" + "x".repeat(4 << 20)), { code: "EFBIG" });
 });
 
@@ -339,7 +339,7 @@ test("shell cwd copies are bounded only when the full ordinary copy is refused",
 });
 
 test("gate 18: InMemoryFs methods, all backed since L7a", async () => {
-  const fs = new InMemoryFs({ "/a/b.txt": "hi", "/bin": new Uint8Array([1, 2, 3]), "/m": { content: "x", mode: 0o700 } }, { hooks: internal(), profile: "contain", maxFileSystemBytes: 1 << 20 });
+  const fs = new InMemoryFs({ "/a/b.txt": "hi", "/bin": new Uint8Array([1, 2, 3]), "/m": { content: "x", mode: 0o700 } }, { [INTERNAL]: { hooks: internal(), profile: "contain", maxFileSystemBytes: 1 << 20 } });
   assert.equal(await fs.readFile("/a/b.txt"), "hi");
   assert.deepEqual([...(await fs.readFileBuffer("/bin"))], [1, 2, 3]);
   assert.equal((await fs.stat("/m")).mode, 0o700);

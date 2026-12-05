@@ -5,7 +5,7 @@ import { resolvePath } from "./paths.js";
 
 const STATE = new WeakMap();
 
-/** Private state `{ base, mounts, gen }` of a branded `MountableFs`, or undefined. */
+/** Private state `{ base, mounts }` of a branded `MountableFs`, or undefined. */
 export const mountableState = (fs) => STATE.get(fs);
 
 /** The owning filesystem of a guest path: `{ fs, rel, mp, norm }` (`mp` is undefined on the base). */
@@ -21,7 +21,7 @@ export function route(st, path) {
 /** A synchronous method routed to the owning filesystem, or ENOSYS when it has none. */
 function routed(self, name, syscall, path, ...args) {
   const { fs, rel } = route(STATE.get(self), path);
-  if (typeof fs[name] !== "function") throw fsError("unsupported", syscall, path);
+  if (!fs[name]) throw fsError("unsupported", syscall, path);
   return fs[name](rel, ...args);
 }
 
@@ -29,7 +29,7 @@ function routed(self, name, syscall, path, ...args) {
 export function createMountableFs(InMemoryFs) {
   class MountableFs {
     constructor(options) {
-      STATE.set(this, { base: options?.base ?? new InMemoryFs(), mounts: new Map(), gen: 0 });
+      STATE.set(this, { base: options?.base ?? new InMemoryFs(), mounts: new Map() });
       for (const m of options?.mounts ?? []) this.mount(m.mountPoint, m.filesystem);
     }
 
@@ -45,13 +45,10 @@ export function createMountableFs(InMemoryFs) {
         if (e.startsWith(norm + "/")) throw new Error(`Cannot mount at '${norm}': would contain existing mount '${e}'`);
       }
       st.mounts.set(norm, filesystem);
-      st.gen++;
     }
 
     unmount(mountPoint) {
-      const st = STATE.get(this);
-      if (!st.mounts.delete(resolvePath("/", mountPoint))) throw new Error(`No filesystem mounted at '${mountPoint}'`);
-      st.gen++;
+      if (!STATE.get(this).mounts.delete(resolvePath("/", mountPoint))) throw new Error(`No filesystem mounted at '${mountPoint}'`);
     }
 
     getMounts() {

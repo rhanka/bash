@@ -15,11 +15,7 @@ export const ERRNO = Object.fromEntries(
 /** An Error whose message starts with the POSIX code (Annex D.3). */
 export function fsError(code, syscall, path) {
   const [errno, text] = ERRNO[code] ?? ERRNO.io;
-  const e = new Error(`${errno}: ${text}, ${syscall} '${path}'`);
-  e.code = errno;
-  e.syscall = syscall;
-  e.path = path;
-  return e;
+  return Object.assign(new Error(`${errno}: ${text}, ${syscall} '${path}'`), { code: errno, syscall, path });
 }
 
 /** Bytes of written content in one of the `BufferEncoding` names, matched case-sensitively (spec 5.3). */
@@ -74,12 +70,7 @@ export function writeChunks(st, inst, path8, bytes, meta, append, p, reserve = b
   } while (pos < bytes.length);
 }
 
-export function toMs(v) {
-  if (v === undefined) return undefined;
-  if (v instanceof Date) return BigInt(v.getTime());
-  if (typeof v === "number") return BigInt(Math.trunc(v));
-  return undefined;
-}
+export const toMs = (v) => v instanceof Date ? BigInt(v.getTime()) : typeof v === "number" ? BigInt(Math.trunc(v)) : undefined;
 
 /**
  * Writes the `files` option into a filesystem: a path maps to a string, bytes, a `{content, mode, mtime}`
@@ -149,8 +140,8 @@ export function createInMemoryFs(loader) {
      * @param {{ maxTotalBytes?: number }} [options] public options; the facade passes `[INTERNAL]`
      */
     constructor(initialFiles, options) {
-      // Internal callers pass `[INTERNAL]` (tests may still pass a plain object carrying `hooks`).
-      const internal = options?.[INTERNAL] ?? (options?.hooks && options);
+      // Internal callers (the facade, the agent API, tests) pass their options under `[INTERNAL]`.
+      const internal = options?.[INTERNAL];
       let cap;
       if (!internal) {
         // A null options value throws TypeError here; a value without the property takes the default.

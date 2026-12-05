@@ -179,7 +179,7 @@ test("gate 6: an allocation beyond the memory ceiling is a limit result", async 
   const overrides = { executionLimits: { maxFileSystemBytes: 4 * MIB, maxOutputSize: 8 * MIB, maxLiveBytes: 56 * MIB } };
   const hooks = { ceilingBytes: 100 * MIB };
   const { InMemoryFs } = await import("./kt.mjs");
-  const fs = new InMemoryFs(undefined, { hooks: internal(hooks), profile: "contain", maxFileSystemBytes: 4 * MIB });
+  const fs = new InMemoryFs(undefined, { [INTERNAL]: { hooks: internal(hooks), profile: "contain", maxFileSystemBytes: 4 * MIB } });
   const { defineCommand } = await import("@sentropic/bash");
   let release;
   const gate = new Promise((r) => (release = r));

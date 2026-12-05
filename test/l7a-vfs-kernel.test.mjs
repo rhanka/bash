@@ -2,7 +2,7 @@
 // and on a separately stored InMemoryFs served as a host mount (each encoded batch within 1 MiB).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { InMemoryFs, bash, internal } from "./kt.mjs";
+import { INTERNAL, InMemoryFs, bash, internal } from "./kt.mjs";
 
 const SCRIPT = [
   ["__vfs write /a/b/c hello", 0, ""],
@@ -46,14 +46,14 @@ test("__vfs runs every operation on the shell's own volume", async () => {
 });
 
 test("__vfs runs the same operations on a host-mounted InMemoryFs", async () => {
-  const fs = new InMemoryFs(undefined, { hooks: internal() });
+  const fs = new InMemoryFs(undefined, { [INTERNAL]: { hooks: internal() } });
   await replay(bash({ fs }));
   assert.equal(await fs.readFile("/y/b/c"), "hello+");
 });
 
 test("__vfs reads and writes 2.5 MiB through a host mount in 1 MiB batches", async () => {
   const batches = [];
-  const fs = new InMemoryFs(undefined, { hooks: internal() });
+  const fs = new InMemoryFs(undefined, { [INTERNAL]: { hooks: internal() } });
   const limits = { maxStringLength: 8 << 20, maxOutputSize: 8 << 20 };
   const b = bash({ fs, executionLimits: limits }, { onHostCall: (req) => req.tag === "fs-batch" && batches.push(req.val.ops[0]) });
   const data = "x".repeat(2_621_440);
