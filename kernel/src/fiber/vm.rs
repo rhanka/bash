@@ -718,6 +718,12 @@ impl Fiber {
                             self.command_error(&raw, b"invalid sequence", 1)?;
                             Flow::Next
                         }
+                        Err(Fail::Nounset(name)) => {
+                            self.restore_after_command(&mut simple)?;
+                            self.write_error(&name, b"unbound variable")?;
+                            self.last_exit = 1;
+                            self.unwind_exit()?
+                        }
                         Err(fail) => return Err(fail),
                     };
                     match flow {
@@ -2033,7 +2039,7 @@ impl Fiber {
             }
             match words {
                 Some(words) => self.expand_mut_arg(ast, words[gi], &mut vals)?,
-                None => vals.try_push(self.expand_part_slice_l4(ast, groups[gi], false, false)?)?,
+                None => self.expand_fields(ast, super::param::Src::Parts(groups[gi]), &mut vals)?,
             }
             for val in vals.as_mut_slice() {
                 let val = core::mem::replace(val, KBytes::new_in(&self.live));
@@ -2131,7 +2137,8 @@ impl Fiber {
             for arg in &args[i..] {
                 next.try_push(bytes_in(arg, &self.live)?)?;
             }
-            self.params = next;
+            let old = core::mem::replace(&mut self.params, next).len();
+            self.sync_positional_env(old)?;
         }
         if changed {
             self.sync_shellopts()?;
@@ -2219,10 +2226,35 @@ impl Fiber {
             }
             (Some(val), _) => bytes_in(val, &self.live)?,
             (None, Some((prev, _))) if flags.set & VarAttrs::EXPORTED != 0 => prev?,
+            (None, None) if flags.set & VarAttrs::EXPORTED != 0 && !self.arrays.arrays.contains_key(lhs) => {
+                KBytes::new_in(&self.live)
+            }
             (None, _) => return Ok(()),
         };
         let value = if rhs.is_some() { self.apply_var_attrs(lhs, value)? } else { value };
         Ok(self.env.set(lhs, &value, exported)?)
+    }
+
+    /// Mirrors `set --` into the `1..N`, `#`, `*` and `@` variables of the result environment.
+    fn sync_positional_env(&mut self, old: usize) -> Result<(), Fail> {
+        let n = self.params.len();
+        for i in n + 1..=old {
+            if let Some(pos) = self.env.position(super::expand::number(i as i64).bytes()) {
+                drop(self.env.remove_at(pos));
+            }
+        }
+        let mut all = KBytes::new_in(&self.live);
+        for (i, p) in self.params.iter().enumerate() {
+            self.charge_work(1 + p.len() as u64 / BYTE_CHUNK as u64)?;
+            self.env.set(super::expand::number(i as i64 + 1).bytes(), p, false)?;
+            if i > 0 {
+                all.try_push(b' ')?;
+            }
+            all.try_extend_from_slice(p)?;
+        }
+        self.env.set(b"#", super::expand::number(n as i64).bytes(), false)?;
+        self.env.set(b"*", &all, false)?;
+        Ok(self.env.set(b"@", &all, false)?)
     }
 
     fn exec_cd_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
@@ -2384,6 +2416,12 @@ impl Fiber {
                 2
             }
         };
+        self.unwind_exit()
+    }
+
+    /// Unwinds to the enclosing subshell or pipeline stage (else the script ends), keeping undo
+    /// frames: `exit`, and fatal `set -u` errors.
+    fn unwind_exit(&mut self) -> Result<Flow, Fail> {
         let mut undo = KVec::new_in(&self.live);
         let mut flow = Flow::Exit;
         while let Some(frame) = self.vm.frames.pop() {

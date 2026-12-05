@@ -1388,11 +1388,23 @@ impl Fiber {
             }
             Fail::Nounset(name) => {
                 let name = core::str::from_utf8(&name).unwrap_or("?");
+                let _ = self.env.set(b"?", b"1", false);
+                self.finish(
+                    1,
+                    Status::Completed,
+                    None,
+                    false,
+                    Some(format_args!("bash: {name}: unbound variable\n")),
+                );
+                return self.done_step();
+            }
+            Fail::BadSubstitution(text) => {
+                let text = core::str::from_utf8(&text).unwrap_or("?");
                 self.finish_early(
                     1,
                     Status::Completed,
                     None,
-                    Some(format_args!("bash: {name}: unbound variable\n")),
+                    Some(format_args!("bash: {text}: bad substitution\n")),
                 );
                 return self.done_step();
             }
