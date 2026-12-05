@@ -1,7 +1,7 @@
 //! Non-recursive explicit-stack VM for L3: pipelines, lists, control flow (`If`, `For`,
 //! `While`, `Until`, `Subshell`, `Group`, `FunctionDef`), `time [-p]`, fd-0 heredocs/herestrings,
 //! and deferred statement syntax errors.
-use super::array::I_LOOP_ITER;
+use super::array::{VarAttrs, I_LOOP_ITER};
 use super::expand::{Argument, Delimiters, Expander, Fields, Scalar, BYTE_CHUNK};
 use super::syntax::{
     identifier, ArithId, CmdId, Command, ListOp, Redir, RedirOp, RedirTarget, SimpleCmd, Span,
@@ -1450,29 +1450,37 @@ impl Fiber {
                 s.assign_idx += 1;
                 continue;
             };
-            let ex = self.expander(program);
-            let scalar = s.scalar.get_or_insert_with(|| {
-                a.position = self.env.position(name);
-                Scalar::new(&ex)
-            });
-            let previous = a
+            let value = {
+                let ex = self.expander(program);
+                let scalar = s.scalar.get_or_insert_with(|| {
+                    a.position = self.env.position(name);
+                    Scalar::new(&ex)
+                });
+                let previous = a
+                    .position
+                    .and_then(|pos| self.env.entry(pos))
+                    .map(|(_, value)| value);
+                let Some(value) = scalar.run(
+                    &ex,
+                    val_word,
+                    if a.append {
+                        previous.map_or(b"".as_slice(), |e| &e.value)
+                    } else {
+                        b""
+                    },
+                )?
+                else {
+                    return Ok(None);
+                };
+                s.scalar = None;
+                value
+            };
+            let previous_exp = a
                 .position
                 .and_then(|pos| self.env.entry(pos))
-                .map(|(_, value)| value);
-            let value = scalar.run(
-                &ex,
-                val_word,
-                if a.append {
-                    previous.map_or(b"".as_slice(), |e| &e.value)
-                } else {
-                    b""
-                },
-            )?;
-            let Some(value) = value else {
-                return Ok(None);
-            };
-            s.scalar = None;
-            let exported = has_command || previous.is_some_and(|e| e.exported);
+                .is_some_and(|(_, e)| e.exported);
+            let value = self.apply_var_attrs(name, value)?;
+            let exported = has_command || self.opts.allexport || previous_exp;
             let value = self.env.own_value(value, exported)?;
             let (key, previous) = if let Some(pos) = a.position {
                 let previous = self.env.replace_at(pos, value);
@@ -1672,6 +1680,41 @@ impl Fiber {
             b"test" => Some(eval_test_args(args)),
             _ => None,
         }
+    }
+
+    fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
+        let flags = self.arrays.attrs.get(name).map_or(0, |a| a.0);
+        if flags & VarAttrs::INTEGER != 0 {
+            let n = self.eval_arith_str(&val).unwrap_or(0.0);
+            return Ok(crate::num::f64_to_js_string(n, &self.live)?.into_bytes());
+        }
+        if flags & VarAttrs::LOWER != 0 {
+            let mut out = KBytes::with_capacity_in(val.len(), &self.live)?;
+            for c in val.utf8_chunks() {
+                for ch in c.valid().chars() {
+                    for lc in ch.to_lowercase() {
+                        let mut b = [0u8; 4];
+                        out.try_extend_from_slice(lc.encode_utf8(&mut b).as_bytes())?;
+                    }
+                }
+                out.try_extend_from_slice(c.invalid())?;
+            }
+            return Ok(out);
+        }
+        if flags & VarAttrs::UPPER != 0 {
+            let mut out = KBytes::with_capacity_in(val.len(), &self.live)?;
+            for c in val.utf8_chunks() {
+                for ch in c.valid().chars() {
+                    for uc in ch.to_uppercase() {
+                        let mut b = [0u8; 4];
+                        out.try_extend_from_slice(uc.encode_utf8(&mut b).as_bytes())?;
+                    }
+                }
+                out.try_extend_from_slice(c.invalid())?;
+            }
+            return Ok(out);
+        }
+        Ok(val)
     }
 
     fn finish_dispatch(
