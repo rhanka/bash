@@ -2,14 +2,14 @@
 //! for `$((...))`, `$[...]`, `((...))`, `for ((;;))`, and array subscripts.
 //! Zero Rust recursion on expression depth or variable indirection.
 #![allow(dead_code)]
-use super::array::ShellArray;
+use super::array::{ShellArray, VarAttrs};
 use super::syntax::{
     ident_byte, ident_start, ArithAssignOp, ArithBinOp, ArithId, ArithUnaryOp, Span,
 };
 use super::{Fail, Fiber};
-use crate::limits::I_STRING_LENGTH;
+use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
 use crate::mem::KBytes;
-use crate::num::{f64_trunc, parse_arith_literal};
+use crate::num::{f64_to_js_string, f64_trunc, parse_arith_literal};
 use crate::util::{bytes_in, fmt_in};
 use core::fmt::Write;
 
@@ -313,5 +313,120 @@ impl Fiber {
             return Err(Fail::Nounset(bytes_in(name, &self.live)?));
         }
         Ok(buf)
+    }
+
+    fn write_arith_scalar(&mut self, name: &[u8], val: f64) -> Result<(), Fail> {
+        if self.is_readonly(name) {
+            return Err(Fail::Readonly(bytes_in(name, &self.live)?));
+        }
+        let text = f64_to_js_string(norm_zero(val), &self.live)?;
+        if let Some(arr) = self.arrays.arrays.get_mut(name) {
+            let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+            match arr {
+                ShellArray::Indexed(_) => {
+                    arr.set_indexed(0, text.as_str().as_bytes(), false, cap, &self.live)?;
+                }
+                ShellArray::Assoc(_) => {
+                    arr.set_assoc(b"0", text.as_str().as_bytes(), false, cap, &self.live)?;
+                }
+            }
+            return Ok(());
+        }
+        let exported = self.opts.allexport
+            || self.arrays.has_attr(name, VarAttrs::EXPORTED)
+            || self.env.get(name).is_some_and(|e| e.exported);
+        self.env.set(name, text.as_str().as_bytes(), exported)?;
+        Ok(())
+    }
+
+    fn resolve_indexed_sub(&self, name: &[u8], raw_idx: f64) -> Result<u64, Fail> {
+        let i = f64_trunc(raw_idx) as i64;
+        if i >= 0 {
+            return Ok(i as u64);
+        }
+        let max_i = self
+            .arrays
+            .arrays
+            .get(name)
+            .and_then(ShellArray::max_index)
+            .map(|m| m as i64)
+            .or_else(|| self.env.get(name).map(|_| 0));
+        if let Some(m) = max_i {
+            let resolved = m + 1 + i;
+            if resolved >= 0 {
+                return Ok(resolved as u64);
+            }
+        }
+        let name_s = core::str::from_utf8(name).unwrap_or("?");
+        let msg = fmt_in(&self.live, |w| write!(w, "{name_s}[{i}]: bad array subscript"))?;
+        Err(Fail::Arith(msg.into_bytes()))
+    }
+
+    fn read_array_elem_bytes(&self, array: &[u8], sub: f64, key: Option<&[u8]>) -> Result<KBytes, Fail> {
+        if let Some(k) = key {
+            if let Some(arr) = self.arrays.arrays.get(array) {
+                if let Some(v) = arr.get_assoc(k) {
+                    return Ok(bytes_in(v, &self.scratch)?);
+                }
+            }
+            return Ok(KBytes::new_in(&self.scratch));
+        }
+        if self.arrays.is_assoc(array) {
+            let ks = f64_to_js_string(norm_zero(sub), &self.scratch)?;
+            if let Some(v) = self.arrays.arrays.get(array).and_then(|a| a.get_assoc(ks.as_str().as_bytes())) {
+                return Ok(bytes_in(v, &self.scratch)?);
+            }
+            return Ok(KBytes::new_in(&self.scratch));
+        }
+        let idx = self.resolve_indexed_sub(array, sub)?;
+        if let Some(arr) = self.arrays.arrays.get(array) {
+            if let Some(v) = arr.get_indexed(idx) {
+                return Ok(bytes_in(v, &self.scratch)?);
+            }
+            return Ok(KBytes::new_in(&self.scratch));
+        }
+        if idx == 0 {
+            if let Some(e) = self.env.get(array) {
+                return Ok(bytes_in(&e.value, &self.scratch)?);
+            }
+        }
+        Ok(KBytes::new_in(&self.scratch))
+    }
+
+    fn write_array_elem_num(
+        &mut self,
+        array: &[u8],
+        sub: f64,
+        key: Option<&[u8]>,
+        val: f64,
+    ) -> Result<(), Fail> {
+        if self.is_readonly(array) {
+            return Err(Fail::Readonly(bytes_in(array, &self.live)?));
+        }
+        let text = f64_to_js_string(norm_zero(val), &self.live)?;
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        if let Some(k) = key {
+            if let Some(pos) = self.env.position(array) {
+                self.env.remove_at(pos);
+            }
+            let arr = self.arrays.ensure_assoc(array, &self.live)?;
+            arr.set_assoc(k, text.as_str().as_bytes(), false, cap, &self.live)?;
+            return Ok(());
+        }
+        if self.arrays.is_assoc(array) {
+            let ks = f64_to_js_string(norm_zero(sub), &self.scratch)?;
+            let arr = self.arrays.ensure_assoc(array, &self.live)?;
+            arr.set_assoc(ks.as_str().as_bytes(), text.as_str().as_bytes(), false, cap, &self.live)?;
+            return Ok(());
+        }
+        let idx = self.resolve_indexed_sub(array, sub)?;
+        if let Some(pos) = self.env.position(array) {
+            let (_, prev) = self.env.remove_at(pos);
+            let arr = self.arrays.ensure_indexed(array, &self.live)?;
+            arr.set_indexed(0, &prev.value, false, cap, &self.live)?;
+        }
+        let arr = self.arrays.ensure_indexed(array, &self.live)?;
+        arr.set_indexed(idx, text.as_str().as_bytes(), false, cap, &self.live)?;
+        Ok(())
     }
 }
