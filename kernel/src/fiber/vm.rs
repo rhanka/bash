@@ -1458,6 +1458,7 @@ impl Fiber {
     /// Copies the state a subshell or pipeline stage may change, and gives the child its own
     /// `BASHPID`.
     fn save_state(&mut self) -> Result<ShellState, Fail> {
+        self.charge_work(self.state_cost())?;
         let mut params = KVec::with_capacity_in(self.params.len(), &self.live)?;
         for p in self.params.iter() {
             params.try_push(bytes_in(p, &self.live)?)?;
@@ -1479,6 +1480,23 @@ impl Fiber {
         self.bash_pid = self.next_virtual_pid;
         self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
         Ok(state)
+    }
+
+    /// Work units of copying the saved state: one per element, key or name, plus one per
+    /// `BYTE_CHUNK` bytes, so a large array cannot make every stage or subshell free to copy.
+    fn state_cost(&self) -> u64 {
+        let bytes = |b: &[u8]| 1 + (b.len() / BYTE_CHUNK) as u64;
+        let mut cost = 1 + bytes(&self.cwd);
+        cost += self.params.iter().map(|p| bytes(p)).sum::<u64>();
+        cost += (self.vm.functions.len() + self.arrays.attrs.len()) as u64;
+        for (name, arr) in self.arrays.arrays.iter() {
+            cost += bytes(name);
+            cost += match arr {
+                ShellArray::Indexed(v) => v.iter().map(|(_, x)| bytes(x)).sum::<u64>(),
+                ShellArray::Assoc(v) => v.iter().map(|(k, x)| bytes(k) + bytes(x)).sum::<u64>(),
+            };
+        }
+        cost
     }
 
     fn restore_state(&mut self, s: ShellState) {
