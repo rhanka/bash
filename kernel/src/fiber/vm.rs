@@ -1845,6 +1845,20 @@ impl Fiber {
         }
     }
 
+    /// Rejects `name[key]+=val` when the joined element would exceed `maxStringLength`.
+    fn append_fits(&self, name: &[u8], key: Result<u64, &[u8]>, val: &[u8], append: bool) -> Result<(), Fail> {
+        let arr = self.arrays.arrays.get(name).filter(|_| append);
+        let cur = arr.and_then(|a| match key {
+            Ok(idx) => a.get_indexed(idx),
+            Err(k) => a.get_assoc(k),
+        });
+        let joined = cur.map_or(0, super::syntax::utf16_len) + super::syntax::utf16_len(val);
+        if append && joined > self.shell.lim.vals[I_STRING_LENGTH] {
+            return Err(Fail::StringLength);
+        }
+        Ok(())
+    }
+
     /// Evaluates an indexed-array subscript, counting negative values back from the end.
     fn array_index(&mut self, name: &[u8], raw: &[u8]) -> Result<u64, Fail> {
         let i = crate::num::f64_trunc(self.eval_arith_str(raw)?) as i64;
@@ -1878,10 +1892,13 @@ impl Fiber {
         let val = self.apply_var_attrs(name, val)?;
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         if self.arrays.is_assoc(name) {
+            let key = strip_key_quotes(sub_raw);
+            self.append_fits(name, Err(key), &val, append)?;
             let arr = self.arrays.ensure_assoc(name, &self.live)?;
-            return arr.set_assoc(strip_key_quotes(sub_raw), &val, append, cap, &self.live);
+            return arr.set_assoc(key, &val, append, cap, &self.live);
         }
         let idx = self.array_index(name, sub_raw)?;
+        self.append_fits(name, Ok(idx), &val, append)?;
         if let Some(pos) = self.env.position(name) {
             let (_, prev) = self.env.remove_at(pos);
             let arr = self.arrays.ensure_indexed(name, &self.live)?;
@@ -1984,10 +2001,12 @@ impl Fiber {
                 let val = self.expand_part_slice_l4(ast, &parts, true, true)?;
                 let val = self.apply_var_attrs(name, val)?;
                 if assoc {
+                    self.append_fits(name, Err(strip_key_quotes(&key)), &val, elem_append)?;
                     let arr = self.arrays.ensure_assoc(name, &self.live)?;
                     arr.set_assoc(strip_key_quotes(&key), &val, elem_append, cap, &self.live)?;
                 } else {
                     let idx = self.array_index(name, &key)?;
+                    self.append_fits(name, Ok(idx), &val, elem_append)?;
                     let arr = self.arrays.ensure_indexed(name, &self.live)?;
                     arr.set_indexed(idx, &val, elem_append, cap, &self.live)?;
                     next = idx.saturating_add(1);

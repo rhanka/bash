@@ -1221,4 +1221,15 @@ mod tests {
         assert_eq!(err, "bash: syntax error: operand expected (error token is \"+\")\n".repeat(2));
     }
 
+    #[test]
+    fn array_element_append_respects_max_string_length() {
+        for script in ["a=(abcde); a[0]+=fghij; echo no", "declare -A m=([k]=abcde); m[k]+=fghij; echo no", "a=(abcde); a+=([0]+=fghij); echo no"] {
+            let (r, out, _) = run_with_overrides(script, &[("maxStringLength", 8)]);
+            assert_eq!((r.exit, r.status, out.as_str()), (126, Status::LimitExceeded, ""), "{script}");
+            assert_eq!(r.limit_name.as_deref(), Some("maxStringLength"));
+        }
+        let (r, out, _) = run_with_overrides("a=(abc); a[0]+=defgh; echo ${a[0]}", &[("maxStringLength", 8)]);
+        assert_eq!((r.exit, out.as_str()), (0, "abcdefgh\n"));
+    }
+
 }
