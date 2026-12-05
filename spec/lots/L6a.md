@@ -528,3 +528,83 @@ Cases 3, 4, 9, 10, 12, 13, 17, 20, 24 use `declare -p` and therefore belong to L
 
 ---
 
+## 7. Executable exit gates
+
+Every slice passes `make check`, gates 1, 2, 8 and 10, and the parts of gates 3–7 for the features it lands; L6a-4 passes all ten gates over the whole lot before the lot closes.
+
+1. **Repo and zero-dependency gates (`G1`–`G8`, `K1`, `make check`).** `wasm32-wasip2` release build with zero warnings and zero imports; `wasm-tools component wit` equals `wit/sentropic-bash.wit`; `Cargo.lock` lists one crate; zero `.py`; zero attribution trailers; `git diff --stat main -- host wit tools harness` is empty.
+2. **Parity gate (`test/parity/l6a.test.mjs`).** Replays every `test/cases/l6a/*.case.json` against `sentropic-adapter.mjs` with `exclusions.json`: `failed === 0`, `notCovered === 0`, `passed === recorded - excluded`, and `excluded` lists only the `pending-l6a-N` entries of §6.0 for slices not yet merged. At L6a-3 the L5 case 37 and at L6a-4 the L5 case 77 leave the exclusion list and pass in `test/parity/l5.test.mjs`. Group E cases are asserted directly on `@sentropic/bash`. The `l1d`, `l2`, `l3`, `l4`, `l5`, `l7a`, `l8a`, `l8b`, `l10a`, `la1` suites stay at 100 %. **Option and error coverage:** a table in `test/parity/l6a.test.mjs` maps every option row and every error row of §5.1–§5.11 to the case id that exercises it; the test fails when a row has no case.
+3. **Coverage gate (`test/l6a-coverage.test.mjs`).** `bash:builtin:<name>` is hit for `declare`, `typeset`, `local`, `readonly`, `export`, `unset`, `eval`, `source`, `.`, `exec`, `command`, `builtin`, `read`, `mapfile`, `readarray`; for every case with `capture.coverage`, the hit **sequence** equals the snapshot (both words of `command echo`, `builtin true`, `exec f` hit, L5 §5.13 item 2); nothing is emitted when coverage capture is off.
+4. **Caps and resilience gate (`test/l6a-caps.test.mjs`), grown per slice.** Each limit is triggered on one `Bash` instance and asserts `exitCode`, `limitName` (for limit results), the exact diagnostic of §5.12, zero Wasm traps, then `await bash.exec("echo alive")` on the same instance returns `alive\n`, exit 0:
+   - L6a-1: array literals over `maxArrayElements` through `declare`, `local`, `readonly`; `export s+=...` and `declare s+=...` past `maxStringLength` (§3.4 row 4); `declare -p` of a 100 000-element array under `maxOutputSize` 64 KiB; `declare -p` with no operand over 10 000 variables in `micro` ends with a limit result (`maxOutputSize` or `maxLiveBytes`), never a Wasm OOM;
+   - L6a-2: `f(){ exec f; }; f` and `f(){ command f; }`-style recursion through a wrapper hit `maxCallDepth`; the `maxCommandCount` charging of case 38; `builtin`/`command` nested 1 000 deep in one word list (`command command ... true`) is a loop, not a trap;
+   - L6a-3: a `read` line over `maxStringLength` from a file, from a pipe and from a here-document; `read -a` over `maxArrayElements`; a `mapfile` line over `maxStringLength` (limit) and `mapfile` over `maxArrayElements` (status 1, the script continues); `while read l; do :; done` over `maxLoopIterations`; a 1 MiB `mapfile` in `micro` charges `maxWorkUnits` per line;
+   - L6a-4: none new; the earlier tests run at the final merge.
+5. **D4 re-entrancy gate (`test/l6a-reentrancy.test.mjs`, L6a-3 and L6a-4).** Two overlapping execs on one `Bash`, interleaving at a custom command that sleeps, each `read` their own stdin line by line, `declare -p` their own variables and `unset` the same name: outputs, variables and offsets never cross. The child of `ctx.exec` (case 60) sees what L5 §5.13 item 7 says and reads its own stdin. A stale `resume` while a `read` waits on a host-mount `FsBatch` returns `stale-epoch` and leaves the fiber state unchanged (S5).
+6. **Security gate (`test/l6a-security.test.mjs`, grown per slice).** S2: with no grants, a recording driver sees zero host calls for scripts using every L6a builtin on VFS files; a source scan asserts that `HostReq` gained no variant and that no L6a module names a process, spawn or exec request (§5.6 item 6). S3: the fuzz corpus of gate 9 and 1 000-deep `command`/`builtin`/`exec` chains produce zero traps. S4: `mapfile` and `declare -p` growth in `micro` ends with `limitName === "maxLiveBytes"` or the named limit, never a Wasm OOM. S10: `__proto__`, `constructor`, `toString` as variable names, array keys, `read` targets and `mapfile` array names behave as ordinary names and `Object.getPrototypeOf(res.env) === null`. S11: `read -t 1` and `read -t 0` give identical results under two different virtual-clock and trace-clock sequences.
+7. **Per-builtin performance gate (`test/l6a-perf.test.mjs`, L6a-4; each slice reports its own rows earlier).** Release Wasm, 3 warm-up runs, median of 5:
+   - `while read -r l; do :; done < f` over 1 000 lines: `<= 25 ms`;
+   - `mapfile -t a < f` over 10 000 lines: `<= 15 ms`;
+   - 1 000 `declare -p x >/dev/null` on a scalar: `<= 20 ms`;
+   - one `declare -p a >/dev/null` of a 10 000-element array: `<= 15 ms`;
+   - 1 000 `command -v cd >/dev/null`: `<= 20 ms`;
+   - 1 000 `unset x; x=1`: `<= 15 ms`;
+   - EVOL M3 1 000-iteration `echo` loop: no regression above the Annex H noise rule against `main`.
+   - **Calibration.** Same scale as `spec/lots/L5.md` §7 gate 7 (20–40 µs per construct against the Annex H M3 reference cost of 7.4 µs per loop turn in just-bash 3.6.0). Each PR reports the median of its rows and, on the same machine, the just-bash 3.6.0 median of the same script (L10a bench harness); a ceiling the first measurement exceeds is not raised by the builder: the conductor decides with both numbers.
+8. **Native unit gate (`cargo test --lib`, with and without `test-commands`).** At least **85** new tests across `kernel/src/fiber/` (25 each in L6a-1 to L6a-3, 10 in L6a-4): every `OptPolicy` of §4.2 against its option rows, every formatter of §4.3 on control bytes and quotes, `read` splitting tables, `DECLARED` visibility.
+9. **Deterministic fuzz gate (`test/l6a-fuzz.test.mjs` + native, L6a-4).** Seed `0x5345_4E54_4C36_4146`; at least **1 500** grammar-combined and byte-mutated scripts mixing the twelve builtins with option words drawn from a table holding every option letter of §5, invalid letters, `--`, `+x`, values with control bytes, `IFS` variants, here-strings with backslashes and NUL-delimited input. Each script runs with `maxWorkUnits: 200 000`, `maxCommandCount: 2 000`, `maxCallDepth: 50`, `maxSourceDepth: 20`, `maxLoopIterations: 1 000`, `maxArrayElements: 1 000`; per script it ends with a completed or limit result, zero traps, panics and hangs, and `exec("echo ok")` succeeds after it. Wall time is reported, backstop `< 60 000 ms` for the corpus.
+10. **Size and startup gate (§8).** At every slice merge: `M6-wasm` within the slice share of §8.2, the five JS budgets equal to `main`, and `M1`, `M2`, `M3a` from **at least 3 back-to-back pairs** under the protocol of `spec/lots/L5.md` §7 gate 10: the median of pair medians must give `M1 <= 25.0 ms`, `M2 <= 0.20 ms`, `M3a <= 0.070 ms`, with no metric regressing against `main` beyond the Annex H noise rule.
+
+---
+
+## 8. Size, startup and the points the builder reports
+
+### 8.1 Baseline
+| Metric | Budget | Last measurement | Source |
+|---|---:|---:|---|
+| `M6-wasm` loader core raw / gzip (B) | 1 500 000 / 700 000 | 768 596 / 299 426 with `wasm-opt` (`--no-inline=* -Oz`, Binaryen 132) | `plan/reports/GATE_L2.md`, wasm-opt section, `main` `06489b5` |
+| `M1` median (ms) | 25.0 | 23.555 (p95 26.110) with `wasm-opt`; 24.039 unoptimized | same |
+| `M2` / `M3a` (ms) | 0.20 / 0.070 | 0.14306 / 0.04954 | same |
+| `B_cold` / `B_total` / `T` (B) | 58 000 / 83 000 / 113 000 | 57 958 / 82 117 / 111 223 | same; **L6a adds 0 B** |
+
+That measurement predates L4-3 (about +52 KB of unoptimized core) and L5 (cap `+78 000` to `+100 000` B raw, `spec/lots/L5.md` §8.2). `wasm-opt` cut the raw core by 13.8 % but `M1` by only about 0.5 ms: the measured slope of `spec/lots/L5.md` §8.1 (about **0.86 ms per 100 KB** of unoptimized core) still applies to new code, about **1.0 ms per 100 KB** of optimized core. If L5 lands at its cap, `M1` on `main` at L6a entry is estimated at 24.5–25.0 ms: L6a may have **0.0–0.5 ms** of headroom.
+
+### 8.2 Size budget per slice
+- **Entry measurement (conductor, before L6a-1 branches).** `main` after L5 is measured under the gate 10 protocol; the headroom `H = 25.0 - M1` (median of pair medians) fixes the L6a cap at `min(40 000 B, H / 1.0 ms per 100 KB)` raw optimized core and `<= 14 000 B` gzip. With `H >= 0.4 ms` the full cap applies.
+- **Provisional cap (full):** `<= +40 000 B` raw optimized core, `<= +14 000 B` gzip, split `L6a-1 <= 14 KB` (option tables, formatter, listings), `L6a-2 <= 9 KB` (`unset`, describer, wrappers), `L6a-3 <= 13 KB` (line reader, `read` splitter, `mapfile`), `L6a-4 <= 4 KB`.
+- **If `H < 0.4 ms`** the reduced cap applies proportionally; if `H < 0.2 ms` (below about 20 KB), L6a does not branch until the owner answers Q-P1 (§9).
+- A slice over its share recovers the excess before review or carries a written justification that the remaining slices absorb it; the lot total never exceeds the cap, and `M1` (gate 10) binds regardless of size.
+- Size discipline (checked in review), in addition to `spec/lots/L5.md` §8.2 rules 1–6 (no `core::fmt`, no closure generics, builtin ids, outlined cold arms, reuse, no eager allocation):
+  1. One table-driven option parser (§4.2) for the twelve builtins; per-builtin code interprets `Parsed` only.
+  2. One formatter set (§4.3) shared by `declare -p`, `export -p`, `readonly`, `local`, and later by `set` and L6b; one describer (§4.4) shared later by `type`.
+  3. `read` splitting reuses the `IFS` classification of `split.rs`; the line reader is the only input loop of `read` and `mapfile`.
+  4. Listings are built into one buffer and written once; diagnostics use the L5 `diag(&[&[u8]])` helper.
+  5. Wrappers (`exec cmd`, `command`, `builtin`) re-enter dispatch with a `Bypass` value; no copied dispatch code.
+
+### 8.3 Measurement protocol per slice
+As `spec/lots/L5.md` §8.3: raw and level-9 gzip bytes of the optimized loader core against `main` built on the same machine; at least 3 back-to-back `node tools/measure-l2.mjs` pairs; the 20 largest per-function deltas from an unstripped build (script kept under `tmp/`, not committed); if `M1 > 25.0 ms` after the §8.2 levers, the slice does not merge and the conductor takes the numbers to the owner.
+
+### 8.4 Points the builder confirms in each PR and in the lane report
+1. Slice diffstat `<= 1 500` and every commit `<= 150` lines.
+2. Zero-recursion audit: wrapper re-dispatch, listings over arrays and namerefs, the line reader; measured Wasm stack at 1 000-deep wrapper chains.
+3. Limit table: every row of §5.12 triggered by a test with its exact diagnostic.
+4. Option and error coverage table of gate 2, with the case id of every row.
+5. Handoff to L6b: signatures of `parse_opts`/`OptPolicy`, the formatter set, `describe`, `read_line`, and the `DECLARED` rule.
+6. Gate metrics: case counts per group, coverage identifiers, perf medians against ceilings with the just-bash medians, fuzz wall time, size and `M1` rows of §8.3.
+
+---
+
+## 9. Owner questions and observed quirks
+
+Only genuine upstream-feature and performance-target decisions are asked. Each "diverge" answer becomes a `DIVERGENCES.md` row (§3.4) under the next free `V` number at registration, registered by Room 1 before the slice in the last column branches. Every other difference keeps parity under EVOL D1.
+
+| # | Question | just-bash 3.6.0 behaviour (observed in reference, to confirm by snapshot) | Recommendation | Row (§3.4) | Slice |
+|---|---|---|---|---|---|
+| Q-X1 | Should `exec cmd args` end the current shell? | The reference has no process to replace: `exec cmd` runs `cmd` like a plain command and the script **continues** (its code calls this a stub); `exec nosuch` prints `command not found`, 127, and continues (§5.6) | **Diverge to GNU bash**: once `cmd` returns, unwind like `exit <status>` (the `EXIT` trap of the L5 subset runs), no host process in any case. Scripts that end with `exec "$@"` or `exec cmd` then stop as written instead of running the lines after it. Cost under 1 KB (reuses the `exit` unwinder) | row 2, `upstream-defect`; case 62 | L6a-2 |
+| Q-U1 | Should `unset NAME` (no `-f`) also delete the function `NAME`? | Yes: default mode deletes the variable **and** any function of that name, so `f=1; unset f` silently removes function `f` (§5.5 item 6) | **Diverge to GNU bash**: remove the variable; remove the function only when no variable of that name exists. Silent loss of a function is a correctness hazard for agents; cost negligible | row 1, `upstream-defect`; case 61 | L6a-2 |
+| Q-M1 | Should `mapfile -u FD` read fd `FD`? | `-u`, `-C` and `-c` and their values are swallowed: `-u 3` still reads stdin, and the callback never runs (§5.11) | **Diverge for `-u` only**: read through the L5 fd table like `read -u` (the reader exists, cost under 1 KB). Keep `-C`/`-c` accepted and ignored (parity): a callback adds a re-entrant command path for little use | row 3, `upstream-defect`; case 63 | L6a-3 |
+| Q-F1 | Should `declare -f` print function bodies? | No source is stored: `declare -f` prints `name ()`, `{`, `    # function body`, `}` per function, and `declare -f name` prints nothing (§5.1.5) | **Parity.** A function printer is a full AST pretty-printer (an estimated 15–25 KB of core, about 0.2 ms of `M1`), above the L6a share; revisit after v1 if agents need it | none (a fifth row if the owner asks for bodies) | L6a-1 |
+| Q-P1 | What happens if `M1` headroom at L6a entry is under 0.2 ms (§8.2)? | Not applicable (`M1` 118.8 ms in the reference) | **Keep `M1 <= 25.0 ms`** and run a size-recovery lane on `main` before L6a-1 branches (outline remaining cold arms, replace `core::fmt` in `Fiber::end_fail` and other diagnostics with the `diag` helper, measure under gate 10); raise the budget only if that lane cannot free 0.4 ms | none | before L6a-1 |
+
+### 9.1 Observed quirks reproduced as parity
+Each is plain parity under EVOL D1, observed in reference and to confirm by snapshot: readonly assignment fatal in every declaration builtin, `read` and `mapfile` (§5.1.6, §5.10.2, §5.11); `declare` options recognised after operands and the `typeset` word in its diagnostics (§5.1.1, §5.1.6); `-i -l -u` not applied to array literals (§5.1.2); `declare -p` showing only `-a` for arrays and the associative form without a trailing space (§5.1.3); `local` ignoring most letters and listing raw values (§5.2); `readonly` dropping unknown options and skipping the identifier check (§5.3); `export name` creating an empty value and rejecting `-f` as an identifier (§5.4); `unset` without `-n` or `--`, and negative indices counting among set elements (§5.5); `exec -a/-c/-l` as commands (§5.6); `command` ignoring unknown letters and `-v` returning 1 on any miss (§5.7); `builtin -x` as a non-builtin name (§5.8); `source DIR` reporting `No such file or directory` (§5.9); `read` with no invalid-option diagnostic, `-p` never printed, `-t 0` clearing variables, explicit `read REPLY` not trimmed, multi-byte `-d` never matching, byte counts for `-n`/`-N` (§5.10); `mapfile` without bundling, `-O 0` clearing, consuming all input, and a recoverable element-limit status 1 (§5.11).
