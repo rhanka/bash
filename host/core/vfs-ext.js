@@ -1,7 +1,8 @@
 // Lazy half of the L7a filesystems (spec/lots/L7a.md §1): the asynchronous `InMemoryFs` methods, lazy
-// file materialization and the read encodings. Imported only by `ext.js`.
+// file materialization, the read encodings and the `MountableFs` router. Imported only by `ext.js`.
 import { concat, decodeUtf8, latin1FromBytes, utf8 } from "./bytes.js";
 import { encodeContent, encodingOf, fsState, pathBytes, toMs, volumeOp, writeChunks } from "./fs.js";
+import { mountableState, route } from "./mountable-fs.js";
 import { resolvePath } from "./paths.js";
 
 const MIB = 1 << 20;
@@ -107,3 +108,127 @@ export const memfs = {
   chmod: (fs, path, mode) => call(fs, path, "chmod", (p) => ({ path: p, mode })),
   utimes: (fs, path, atime, mtime) => call(fs, path, "utimes", (p) => ({ path: p, atimeMs: toMs(atime) ?? 0n, mtimeMs: toMs(mtime) ?? 0n })),
 };
+
+// ------------------------------------------------------------------------------------ MountableFs router
+
+/** Immediate child names of the mount points strictly beneath `norm`. */
+function childMounts(st, norm) {
+  const prefix = norm === "/" ? "/" : norm + "/";
+  const out = [];
+  for (const mp of st.mounts.keys()) if (mp.startsWith(prefix)) out.push(mp.slice(prefix.length).split("/")[0]);
+  return out;
+}
+
+const coded = (errno, message) => Object.assign(new Error(`${errno}: ${message}`), { code: errno });
+const join = (dir, name) => (dir === "/" ? "/" : dir + "/") + name;
+
+/** Routes `path` and returns `[state, route, child mount names, is a mount point]`. */
+function at(fs, path) {
+  const st = mountableState(fs);
+  const r = route(st, path);
+  return [st, r, childMounts(st, r.norm), st.mounts.has(r.norm)];
+}
+
+/** Delegates to the owning filesystem with the path argument at `index` rewritten. */
+const delegate = (name, index = 0) => (fs, ...args) => {
+  const r = at(fs, args[index])[1];
+  args[index] = r.rel;
+  return r.fs[name](...args);
+};
+
+const statAt = (name) => async (fs, path) => {
+  const [, r, kids, mount] = at(fs, path);
+  try {
+    return await r.fs[name](r.rel);
+  } catch (e) {
+    if (!mount && !kids.length) throw e;
+    return { ...kinds("directory"), mode: 0o755, size: 0, mtime: new Date() };
+  }
+};
+
+/** Copies one entry across filesystems with the cross-mount rules of spec 5.1 and 5.5. */
+async function copyAcross(a, b, recursive, src) {
+  const info = await a.fs.lstat(a.rel);
+  if (info.isSymbolicLink) return b.fs.symlink(await a.fs.readlink(a.rel), b.rel);
+  if (info.isDirectory) {
+    if (!recursive) throw new Error(`cp: ${src} is a directory (not copied)`);
+    await b.fs.mkdir(b.rel, { recursive: true });
+    for (const name of await a.fs.readdir(a.rel)) {
+      await copyAcross({ fs: a.fs, rel: join(a.rel, name) }, { fs: b.fs, rel: join(b.rel, name) }, true, src);
+    }
+    return;
+  }
+  const data = await a.fs.readFileBuffer(a.rel);
+  // Entry replacement is literal: an existing link is replaced, never followed (strict case 020).
+  if ((await b.fs.lstat(b.rel).catch(() => 0)).isSymbolicLink) await b.fs.rm(b.rel);
+  await b.fs.writeFile(b.rel, data);
+  await b.fs.chmod?.(b.rel, info.mode);
+}
+
+/** Routed `cp` and `mv`: the following source preflight, then same-volume delegation or a cross copy. */
+const transfer = (move) => async (fs, src, dst, o) => {
+  const s = await fs.stat(src);
+  const [st, a] = at(fs, src);
+  const b = route(st, dst);
+  if (s.isDirectory && (b.norm + "/").startsWith(a.norm + "/")) throw coded("EINVAL", `invalid argument, ${move ? "rename" : "cp"} '${src}'`);
+  if (move && st.mounts.has(a.norm)) throw coded("EBUSY", `mount point, cannot move '${src}'`);
+  if (a.fs === b.fs) return move ? a.fs.mv(a.rel, b.rel) : a.fs.cp(a.rel, b.rel, o);
+  if (!move) return copyAcross(a, b, !!o?.recursive, src);
+  await fs.cp(src, dst, { recursive: true });
+  await fs.rm(src, { recursive: true });
+};
+
+/** Bodies of the asynchronous `MountableFs` methods. */
+export const router = {
+  symlink: delegate("symlink", 1),
+  exists(fs, path) {
+    const [, r, kids, mount] = at(fs, path);
+    return mount || kids.length > 0 || r.fs.exists(r.rel);
+  },
+  stat: statAt("stat"),
+  lstat: statAt("lstat"),
+  async readdir(fs, path) {
+    const [, r, kids, mount] = at(fs, path);
+    let names = [];
+    try {
+      names = await r.fs.readdir(r.rel);
+    } catch (e) {
+      if (e?.code !== "ENOENT" || !(kids.length || mount)) throw e;
+    }
+    return [...new Set([...names, ...kids])].sort();
+  },
+  async mkdir(fs, path, o) {
+    const [, r, kids, mount] = at(fs, path);
+    if (mount && !o?.recursive) throw coded("EEXIST", `directory already exists, mkdir '${path}'`);
+    if (!mount && !(o?.recursive && kids.length)) return r.fs.mkdir(r.rel, o);
+  },
+  async createExclusive(fs, path, o) {
+    const [st, r, , mount] = at(fs, path);
+    const syscall = o?.directory ? "mkdir" : "open";
+    if (mount) throw coded("EEXIST", `file already exists, ${syscall} '${path}'`);
+    // A virtual mount parent missing on the owning filesystem is created first.
+    const up = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
+    if (childMounts(st, up(r.norm)).length && !(await r.fs.exists(up(r.rel)))) await r.fs.mkdir(up(r.rel), { recursive: true });
+    return r.fs.createExclusive(r.rel, o);
+  },
+  async rm(fs, path, o) {
+    const [, r, kids, mount] = at(fs, path);
+    if (mount || kids.length) throw coded("EBUSY", `${mount ? "mount point" : "contains mount points"}, cannot remove '${path}'`);
+    return r.fs.rm(r.rel, o);
+  },
+  cp: transfer(false),
+  mv: transfer(true),
+  async link(fs, existing, path) {
+    const [st, a] = at(fs, existing);
+    const b = route(st, path);
+    if (a.fs !== b.fs) throw coded("EXDEV", `cross-device link not permitted, link '${existing}' -> '${path}'`);
+    return a.fs.link(a.rel, b.rel);
+  },
+  async realpath(fs, path) {
+    const [, r, , mount] = at(fs, path);
+    if (mount) return r.norm;
+    const p = await r.fs.realpath(r.rel);
+    return r.mp === undefined ? p : p === "/" ? r.mp : r.mp + p;
+  },
+};
+for (const name of "readFile readFileBytes readFileBuffer writeFile appendFile readlink chmod utimes".split(" ")) router[name] = delegate(name);
