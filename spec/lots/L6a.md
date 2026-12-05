@@ -664,3 +664,86 @@ Every slice PR must pass `make check` and gates 1, 2, 3, 4, 6, and 8 on its land
 
 ---
 
+## 8. Size, `M1` cold-start plan (`<= 25.0 ms`) & deferral triage
+
+### 8.1 Baseline after `wasm-opt` and projected L5 entry point
+| Metric | Budget | `main` with `wasm-opt` (`GATE_L2.md` `d437ac9`) | Projected after L4-3 + L5 (`<= +78 KB`) | Headroom entering L6a |
+|---|---:|---:|---:|---:|
+| `B_cold` / `B_total` / `T` (B) | `58 000` / `83 000` / `113 000` | `57 958` / `82 117` / `111 223` | unchanged | **L6a adds `0 B`** |
+| `M6-wasm` loader core raw / gzip (B) | `1 500 000` / `700 000` | `768 596` / `299 426` | ~`880 000` / ~`340 000` | ~`620 KB` raw / ~`360 KB` gzip |
+| `M1` cold start median (ms) | **`25.0`** | `23.555` (`23.48–23.95` quiet; `24.19–24.41` loaded) | ~`24.1–24.9` (at ~`0.86 ms / 100 KB`) | **`0.1–0.9 ms`** (~`12–105 KB` core) |
+| `M2` / `M3a` (ms) | `0.20` / `0.070` | `0.14306` / `0.04954` | ~`0.145` / ~`0.050` | `0.055` / `0.020` |
+
+`tools/build.mjs` already runs Binaryen `wasm-opt --no-inline=* -Oz` before snapshot capture (`GATE_L2.md` §"Binaryen wasm-opt on the shipped kernel core"). That report established two critical physical facts for L6a:
+1. V8 Liftoff compiles hot functions lazily on the first `exec("echo hi")`: letting cold builtin code inline into `Fiber::run_vm` added **`+3.3 ms`** to `M1`, whereas keeping cold arms `#[inline(never)]` kept first-exec time at `7.77 ms`.
+2. With `#[inline(never)]` intact, new builtin code never runs on `echo hi` and pays **only** streaming Wasm validation/decode cost (~`0.3–0.86 ms` per `100 KB` raw; L6a's `+27.5 KB` expected delta projects to **`+0.10 to +0.24 ms`** of `M1`).
+
+### 8.2 Per-slice size budget & code-size rules
+- **Slice caps (`dist/kernel.core.wasm` delta after `wasm-opt`):** `L6a-1 <= +11 000 B` raw (`+4 000 B` gzip), `L6a-2 <= +10 000 B` raw (`+3 500 B` gzip), `L6a-3 <= +10 000 B` raw (`+3 500 B` gzip); **lot cap `<= +31 000 B` raw / `<= +11 000 B` gzip**.
+- **Mandatory size & Liftoff discipline (checked in Carbon review):**
+  1. Every L6a builtin entry point and listing formatter carries `#[inline(never)]` outside `Fiber::run_vm` (`run_vm` bytecode size must not grow by more than `256 B` across L6a, verified via `CARGO_PROFILE_RELEASE_STRIP=false` function-size diff in each PR).
+  2. One shared quoting helper in `xform.rs` serves `@Q`/`@A`/`@K` (L4), `set` variable listing (L5-4), `declare`, `declare -p`, `export -p`, and `readonly -p` (L6a-1).
+  3. One shared `decl.rs` engine replaces the ~200 lines of L4-1 `DeclareFlags` / `exec_assign_builtin` / `apply_declare_item` in `vm.rs` (recovering ~2–3 KB of existing core bytes).
+  4. One shared `FdTable` slice/advance helper serves both `read` and `mapfile`.
+  5. Zero `core::fmt` (`write!`, `format_args!`, `Display`) and zero generic closure monomorphization in new L6a modules; assemble diagnostics through static byte slices (`&[&[u8]]`).
+
+### 8.3 Triage ranking if `M1` headroom is small (`M1 > 24.7 ms` at entry or `> 25.0 ms` on a slice)
+Room 2 never drops scope silently. If paired Gate 10 runs approach or cross `25.0 ms`, apply the levers below strictly in rank order, stopping as soon as `M1 <= 25.0 ms` holds; Ranks 2–6 require conductor/owner sign-off before exclusion:
+
+| Rank | Action | Est. core Wasm saved | Est. `M1` saved | Impact |
+|---:|---|---:|---:|---|
+| **1** | **Liftoff & deduplication audit (mandatory first step, zero feature loss):** inspect top-20 symbol deltas (`CARGO_PROFILE_RELEASE_STRIP=false`); outline any accidentally inlined path from `run_vm` / `SimpleCmd`; merge L5-4 `set` variable printer into `decl.rs` shared printer; outline `Fail` diagnostic formatting arms. | `3–6 KB` | `0.05–0.35 ms` | **0** cases deferred |
+| **2** | **Defer optional §9.2 divergences (`Q-L6a-3` `exec -c/-l/-a` and `Q-L6a-1` `unset -n`):** keep `--`-only `exec` and `-v`/`-f`-only `unset`. | `0.8 KB` | `~0.01 ms` | Only optional divergence cases `42`/`44` |
+| **3** | **Defer `read -N` exact-count mode and `-t` float parser (`pending-slim`):** keep `read` core (`-r`, `-d`, `-n`, `-a`, `-u`, `-p`, `-s`, `IFS` split, `REPLY`, `-t 0` integer check). | `1.8 KB` | `~0.02 ms` | 2 sub-steps of Case `31`/`33` |
+| **4** | **Defer `mapfile` / `readarray` (`L6a-3` second half) behind an owner go/no-go:** land `L6a-3a` (`read` only, unblocking L5 Case `37`) and hold `mapfile`/`readarray` (`Cases 35–38, 41`) for the v1 `slim`-profile decision. | `3.5 KB` | `~0.03 ms` | 5 cases (`mapfile`/`readarray` only) |
+| **5** | **Defer `declare -f`/`-F` and multi-flag `declare -p` filter combinations (`-pa/-pA/-pr/-px/-pn`), keeping `declare -p <var>`, `export -p`, `readonly -p`:** preserves all runtime variable/array assignment semantics while deferring introspection listings. | `2.5 KB` | `~0.02 ms` | Cases `2` (filter steps) & `4` (`-f`/`-F`) |
+| **6** | **Escalate EVOL D13 / `GATE_L2.md` Cargo `slim` feature split or Wasm code-section ordering to owner:** if `M1 > 25.0 ms` is module-decode-bound despite flat `run_vm` Liftoff size, pause slice merge and present the 3-pair `Import / new / first exec` breakdown to the owner (`M1 <= 25.0 ms` is never relaxed by builder or conductor). | structural | `0.5–2.0 ms` | Owner architectural decision |
+
+---
+
+## 9. Owner decisions, open questions & confirm-only sandbox table
+
+### 9.1 Provisional owner answers — re-examined on evidence and KEPT
+
+Each provisional answer from the earlier draft was re-audited directly against `just-bash 3.6.0` source and tests. **All four hold on evidence and are kept as decided:**
+
+| # | Topic | `just-bash 3.6.0` evidence | GNU bash behaviour | Re-examination verdict & rationale | `DIVERGENCES.md` |
+|---|---|---|---|---|---|
+| **D-L6a-1** | `exec cmd` script termination | `exec cmd` is implemented as a pass-through stub: runs `cmd` and continues the script; `exec -- cmd` silently drops `cmd` and exits `0`. | `exec [--] cmd [args...]` replaces the current shell/subshell execution; later statements in that scope never run, and that scope's `EXIT` trap does not fire (parent shell continues if inside `(...)`, `$(...)`, pipeline stage, or child script). | **Keep (`upstream-defect`, Case `39`, `L6a-2`).** Continuing after `exec cmd` breaks standard guard/wrapper scripts; reuses `unwind_exit(skip_exit_trap = true)` in ~25 lines (~350 B). | Next free `V#` at registration (`upstream-defect`) |
+| **D-L6a-2** | `unset X` target precedence | Without `-v` or `-f`, `unset X` deletes variable `X` **and** unconditionally deletes any defined function `X` at the same time. | `unset X` (without `-v`/`-f`) unsets variable/array/declared-unset `X` first, leaving function `X` intact; unsets function `X` **only** if no variable `X` exists. | **Keep (`upstream-defect`, Case `40`, `L6a-1`).** Unsetting a scratch variable must never destroy a same-named function; zero `3.6.0` unit tests break; costs ~3 lines (~40 B). | Next free `V#` at registration (`upstream-defect`) |
+| **D-L6a-3** | `mapfile` options (`-u` vs `-C`/`-c`) | `-u`, `-C`, `-c` are all skipped along with their option-argument word, so `mapfile -u 3 arr` silently reads fd `0` (stdin) instead of fd `3`! | `-u <fd>` reads from descriptor `<fd>`; `-C <cb>` / `-c <q>` eval `<cb> <idx> <line>` every `<q>` lines. | **Keep (`upstream-defect` for `-u` only, Case `41`, `L6a-3`; parity skip for `-C`/`-c`).** `-u` shares `FdTable` read/advance with `read -u` (~300 B) and fixes silent data corruption on redirected descriptors, whereas `-C`/`-c` would cost ~3 KB of mid-builtin VM callback suspension. | Next free `V#` at registration (`upstream-defect`) |
+| **D-L6a-4** | `declare -f` function bodies | `declare -f` prints `<name> ()\n{\n    # function body\n}\n`; `declare -f <name>` prints nothing and exits `0`/`1` on existence. | Pretty-prints reconstructed AST body of all or named functions. | **Keep (strict parity, Case `4`, `L6a-1`).** Full AST pretty-printing across 12 command kinds + expansions would add ~8–12 KB of core Wasm under tight `M1` headroom (`23.6–24.4 ms`); parity costs ~150 B and needs no divergence row. | None (strict parity) |
+
+### 9.2 Genuine open owner questions (upstream-feature decisions)
+
+Only three genuine upstream-feature decisions emerged from Room-1 code inspection:
+
+| ID | Question | `just-bash 3.6.0` behaviour (`ref-code`) | GNU bash behaviour | Cost | **ONE Recommendation** | Strongest counter-argument |
+|---|---|---|---|---:|---|---|
+| **`Q-L6a-1`** | Implement `unset -n <nameref>` (deferred here by `spec/lots/L5.md` §5.5 item 5)? | `unset` recognises only `-v` and `-f`. `unset -n ref` rejects `-n` as `not a valid identifier` (`exit 1`) and then dereferences `ref` and unsets `ref`'s **target** variable! | `unset -n ref` clears `NAMEREF` and unsets `ref` itself (or pops/clears its local cell) without dereferencing or modifying the target variable. | ~`250 B` raw (~20 lines in `decl.rs`) | **Diverge (`upstream-defect`, Case `42`):** implement `unset -n`. L5 §5.5 promised `unset -n` in L6a, and `3.6.0`'s fallback actively destroys the caller's target variable when a script writes `unset -n ref`. | EVOL D1 defaults to `3.6.0` parity; scripts can write `declare +n ref; unset ref` as a two-step workaround without adding a `DIVERGENCES.md` row. |
+| **`Q-L6a-2`** | Let `command -v` / `-V` resolve unslashed executable VFS scripts on `$PATH` and honour `-p`? | When `<name>` has no `/`, `command -v` / `-V` checks only the registered command table and **ignores executable VFS user scripts on `$PATH`** (`exit 1`), even though `command <name>` executes them and `type -p <name>` prints them; `-pv` also ignores `-p` (`/usr/bin:/bin`). | `command -v` / `-V` searches `$PATH` (or `/usr/bin:/bin` under `-p`) for any executable non-directory VFS file as well as registered `/usr/bin`/`/bin` stubs, printing the resolved path (`exit 0`). | **`~0 B`** (reuses `find_command` already in `vm.rs`) | **Diverge (`upstream-defect`, Case `43`):** resolve `$PATH` VFS scripts and honour `-p` in `command -v`/`-V`. Directly fulfills §4.3 Sandbox Rule 2 ("`command -v` resolves kernel builtins, functions and VFS scripts"), makes `if command -v myscript` agree with `command myscript`, and costs ~0 B. | Strict EVOL D1 parity with `3.6.0` avoids adding an `upstream-defect` row for unslashed `PATH` scripts under `command -v`. |
+| **`Q-L6a-3`** | Support `exec` flags `-c` (empty env), `-l` (`-` prefix on `$0`), and `-a <name>` (custom `$0`) alongside decided `exec cmd`? | `exec` parses no flags besides `--`; `exec -c cmd` treats `-c` as the command name and fails with `-c: command not found` (`exit 127`). | `exec [-cl] [-a name] [--] [cmd [args...]]`: `-c` clears exported env (keeping prefix assignments on `exec`), `-a name` sets child script `$0`, `-l` prepends `-` to `$0`, unknown `-X` exits `2`. | ~`550 B` raw (~35 lines in `dispatch_builtins.rs`) | **Keep `3.6.0` parity on flags (support `--` only; defer `-c`/`-l`/`-a`).** In an in-kernel sandbox with no host processes or login shells, `-l`/`-a` only affect VFS script `$0` and `env -i` (L9a-2) covers clean-env execution, saving `~550 B` of `M1`-sensitive core Wasm. | Since `D-L6a-1` already adopts GNU `exec cmd`, wrapper scripts using `exec -c` or `exec -a` hit a surprising `-c: command not found` (`127`) unless included in the same divergence for `~550 B`. |
+
+### 9.3 Sandbox-limit rows (`sandbox`, confirm-only)
+
+Per `S3` ("limits are results, exit 126") and `S4` ("check before mutating"), the rows below differ from `just-bash 3.6.0` solely on limit enforcement and are registered as `sandbox` rows in `DIVERGENCES.md` (next free `V` numbers at registration):
+
+| # | Surface | `just-bash 3.6.0` behaviour | `@sentropic/bash` behaviour (`S3` / `S4`) | Slice & Case |
+|---|---|---|---|---|
+| **S-L6a-1** | `export NAME+=value` (and declaration `+=`) over `maxStringLength` | `export +=` concatenates `existing + value` without checking `maxStringLength`, and `declare`/`local`/`readonly` `+=` mis-tags `maxStringLength` overflow as `"output_size"` (`output size limit exceeded`). | Checks `existing.len() + value.len() <= maxStringLength` **before** allocation across `export`, `declare`/`typeset`, `local`, and `readonly`; returns `Status::LimitExceeded` (`exit 126`, `limit_name = "maxStringLength"`), variable unchanged. | `L6a-1`, Case `45` |
+| **S-L6a-2** | `mapfile` / `readarray` over `maxArrayElements` | Returns ordinary command failure (`Status::Completed`, `exit 1`, `mapfile: array element limit exceeded (<cap>)\n`). | Checks retained line count and `-O` merged sparse key count `<= maxArrayElements` **before** mutating `<array>`; returns `Status::LimitExceeded` (`exit 126`, `limit_name = "maxArrayElements"`), `<array>` unchanged (EVOL Annex D.2). | `L6a-3`, Case `48` |
+| **S-L6a-3** | Recursive VFS user script (`Dispatch::Script`) depth | No depth limit on user-script calls; self-invoking scripts on `PATH` overflow the JS stack (`Maximum call stack size exceeded`, `exit 1`) or hit `maxCommandCount`. | Counts `ProgKind::Script` frames on `Vm.frames` against `maxSourceDepth` (`100`, shared with `source`/`eval`/traps) **before** file read; returns `Status::LimitExceeded` (`exit 126`, `limit_name = "maxSourceDepth"`). | `L6a-2`, Case `47` |
+| **S-L6a-4** | `eval`, `source`/`.`, and VFS user-script source text over `maxStringLength` / `maxSourceBytes` | `eval` joins args before checking `maxStringLength`/`maxSourceBytes`; `source` and user scripts read the whole file into V8 memory before only the parser's 1M UTF-16 cap (`exit 2`) runs. | Checks prospective `eval` joined byte length and `source` / VFS script file byte size **before** `live` allocation against `maxStringLength` (`exit 126`) and `maxSourceBytes` (`exit 126`), then 1M UTF-16 units (`exit 2`). | `L6a-2`, Cases `46`, `47` |
+
+### 9.4 Observed `3.6.0` quirks reproduced as strict parity (EVOL D1)
+Each quirk below is observed in `just-bash 3.6.0` (`ref-code`, to confirm by snapshot) and reproduced without divergence:
+- `declare` invalid option and invalid scalar identifier diagnostics print `bash: typeset: ...` while `-p`, `-n`, and array conversions print `bash: declare: ...` (§5.1);
+- `declare +i` is accepted without clearing `INTEGER`; `declare -p` on arrays emits `-a`/`-A` without merging `-r`/`-x`; `declare -p` with no args omits declared-but-unset scalars (§5.1);
+- `local` / `local -p` with no args outputs raw unquoted `name=value` lines; `local` ignores unknown `-<flag>` characters (§5.2);
+- `readonly` ignores unknown `-<flag>` options before `--`; `export` treats `-<flag>` other than `-n`/`-p`/`--` as an invalid identifier (`exit 1`), and `export -n` stops on the first invalid identifier while `export` without `-n` continues (§5.3, §5.4);
+- `unset` on a `readonly` variable is **recoverable** (`exit 1`), whereas `declare`/`local`/`readonly`/`export`/`read`/`mapfile` assignment to a `readonly` variable is **fatal** (`exit 1`);
+- `source` treats leading `-<opt>` other than `--` as a literal filename and always prefixes missing-filename errors with `bash: source:` even for `.` (§5.7);
+- `command -v`/`-V` checks the 59 `bash:builtin:*` names before shell functions, ignores unknown flag characters, and omits `bash: ` on `-V` `<name>: not found` (§5.9);
+- `builtin` rejects `-<opt>` other than `--` as `not a shell builtin` (`exit 1`), while unimplemented members of the 59-builtin set (`caller`, `ulimit`, ...) emit `bash:builtin:<name>` and return `127` (§5.10);
+- `read` silently ignores unknown option letters, returns `1` with empty stderr on invalid `-n`/`-N`/`-u` numbers and `-t < -1` (`-t -1` collides with the default sentinel), and compares multi-char `-d` against a single char (§5.11);
+- `mapfile` / `readarray` omits `bash: ` on `mapfile: <name>: not a valid identifier`, `mapfile: invalid array origin`, and fatal `mapfile: <name>: readonly variable` (§5.12).
