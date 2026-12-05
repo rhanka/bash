@@ -32,7 +32,9 @@ impl Fiber {
     }
 
     /// Runs a substitution body in a subshell whose stdout goes to a fresh pipe.
-    pub(super) fn start_subst(&mut self, ast: &Ast, part: WordPart) -> Result<(), Fail> {
+    /// `cont` counts the frames, from the top, down to the continuation of the waiting word.
+    pub(super) fn start_subst(&mut self, ast: &Ast, part: WordPart, cont: usize) -> Result<(), Fail> {
+        let _ = cont;
         let WordPart::CommandSubst { body, .. } = part else {
             return Err(Fail::Unsupported("process substitution: not supported"));
         };

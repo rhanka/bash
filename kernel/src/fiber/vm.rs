@@ -20,6 +20,10 @@ use crate::util::OrderedNames;
 
 #[path = "subst.rs"]
 mod subst;
+#[path = "redir.rs"]
+mod redir;
+use redir::RedirSetup;
+pub(super) use redir::{ERR_SLOT, OUT_SLOT};
 
 pub(super) struct Vm {
     frames: KVec<Frame>,
@@ -37,6 +41,9 @@ pub(super) struct Vm {
     subst_depth: u64,
     last_subst_exit: Option<i32>,
     pub(super) glob_ops: u64,
+    /// A host call a redirection waits on, and the redirections of a simple command to apply.
+    pub(super) host_req: Option<HostReq>,
+    redir_req: Option<Span>,
 }
 
 impl Vm {
@@ -56,6 +63,8 @@ impl Vm {
             subst_depth: 0,
             last_subst_exit: None,
             glob_ops: 0,
+            host_req: None,
+            redir_req: None,
         }
     }
 }
@@ -94,10 +103,9 @@ enum Frame {
         cmd: CmdId,
         in_cond: bool,
     },
-    RedirectOpen { cmd: CmdId, in_cond: bool, word: KBox<io::RedirectWord> },
-    RedirectStart { cmd: CmdId, in_cond: bool, path: KBytes, operand: KBytes },
-    RedirectWrite { path: KBytes, prior: Option<usize>, written: usize },
-    PrepStdin(KBox<PrepStdin>),
+    RedirSetup(KBox<RedirSetup>),
+    RedirectWrite { path: KBytes, prior: [Option<usize>; 2], written: usize },
+    Targets([Option<usize>; 2]),
     RestoreStdin(KChunks),
     Define {
         name: Span,
@@ -141,14 +149,6 @@ enum LoopPhase {
     CondStart,
     AfterCond,
     AfterBody,
-}
-
-struct PrepStdin {
-    cmd: CmdId,
-    in_cond: bool,
-    word: WordId,
-    append_nl: bool,
-    scalar: Option<Scalar>,
 }
 
 struct ForInit {
@@ -519,9 +519,8 @@ impl Fiber {
                     }
                 }
                 Frame::SetLastArg(arg) => self.last_arg = arg,
-                frame @ (Frame::StageEnd(_) | Frame::RedirectOpen { .. } | Frame::RedirectStart { .. }
-                | Frame::RedirectWrite { .. } | Frame::PrepStdin(_) | Frame::RestoreStdin(_)
-                | Frame::Define { .. }) => {
+                frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::Targets(_)
+                | Frame::RedirectWrite { .. } | Frame::RestoreStdin(_) | Frame::Define { .. }) => {
                     if let Some(step) = self.step_cold_io(program, frame)? { return Ok(Some(step)); }
                 }
                 frame => {
@@ -578,50 +577,12 @@ impl Fiber {
                         })?;
                     }
                 }
-                Frame::RedirectOpen { cmd, in_cond, mut word } => {
-                    let Some(static_word) = word.poll(self, ast)? else {
-                        self.vm.frames.try_push(Frame::RedirectOpen { cmd, in_cond, word })?;
-                        return Ok(Some(Step::OutOfFuel));
-                    };
-                    if static_word {
-                        let operand = &word.operand;
-                        let cwd = if operand.starts_with(b"/") { b"/".as_slice() } else { &self.cwd };
-                        self.charge_work((cwd.len() as u64 + operand.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
-                        let result = if operand.contains(&0) { Err(Code::Invalid) }
-                            else { self.shell.root.resolve(cwd, operand) };
-                        match result {
-                            Ok(path) => self.vm.frames.try_push(Frame::RedirectStart {
-                                cmd, in_cond, path, operand: KBox::into_inner(word).operand,
-                            })?,
-                            Err(code) => self.redirect_error(operand, code)?,
-                        }
-                    } else {
-                        self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
-                    }
-                }
-                Frame::RedirectStart { cmd, in_cond, path, operand } => {
-                    let opened = match self.vm.redirect_reply.take() {
-                        Some(result) => result.map(|()| None),
-                        None => io::write_redirect(self, &path, b"", true),
-                    };
-                    match opened {
-                        Ok(Some(req)) => {
-                            self.vm.frames.try_push(Frame::RedirectStart { cmd, in_cond, path, operand })?;
-                            return Ok(Some(self.host(Pending::Redirect, req)));
-                        }
-                        Ok(None) => {
-                            let prior = self.vm.targets[0].replace(self.vm.pipes.len());
-                            self.vm.pipes.try_push(KChunks::new_in(&self.live))?;
-                            self.vm.frames.try_push(Frame::RedirectWrite { path, prior, written: 0 })?;
-                            self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
-                        }
-                        Err(code) => self.redirect_error(&operand, code)?,
-                    }
-                }
+                Frame::RedirSetup(setup) => return self.step_redirs(ast, setup),
+                Frame::Targets(prior) => self.vm.targets = prior,
                 Frame::RedirectWrite { path, prior, mut written } => {
                     let sink = self.vm.pipes.len() - 1;
                     let mut result = self.vm.redirect_reply.take().unwrap_or(Ok(()));
-                    while result.is_ok() && (written as u64) < self.vm.pipes[sink].len() {
+                    while result.is_ok() && !path.is_empty() && (written as u64) < self.vm.pipes[sink].len() {
                         if !self.tick() {
                             self.vm.frames.try_push(Frame::RedirectWrite { path, prior, written })?;
                             return Ok(Some(Step::OutOfFuel));
@@ -643,34 +604,11 @@ impl Fiber {
                             other => other.map(|_| ()),
                         };
                     }
-                    self.vm.targets[0] = prior;
+                    self.vm.targets = prior;
                     self.vm.pipes.pop();
                     if let Err(code) = result {
                         self.redirect_error(&path, code)?;
                     }
-                }
-                Frame::PrepStdin(mut ps) => {
-                    let ex = self.expander(program);
-                    let word = ps.word;
-                    let sc = ps.scalar.get_or_insert_with(|| Scalar::new(&ex));
-                    let Some(mut data) = sc.run(&ex, word, b"")? else {
-                        self.vm.frames.try_push(Frame::PrepStdin(ps))?;
-                        return Ok(Some(Step::OutOfFuel));
-                    };
-                    let PrepStdin {
-                        cmd,
-                        in_cond,
-                        append_nl,
-                        ..
-                    } = KBox::into_inner(ps);
-                    if append_nl {
-                        data.try_push(b'\n')?;
-                    }
-                    let mut new_stdin = KChunks::new_in(&self.live);
-                    new_stdin.try_append(&data)?;
-                    let prior = core::mem::replace(&mut self.stdin, new_stdin);
-                    self.vm.frames.try_push(Frame::RestoreStdin(prior))?;
-                    self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
                 }
                 Frame::RestoreStdin(prior) => {
                     self.stdin = prior;

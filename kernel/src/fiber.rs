@@ -487,6 +487,11 @@ impl Fiber {
 
     fn target(&mut self, channel: Chan) -> (&mut KChunks, bool) {
         let index = usize::from(channel == Chan::Stderr);
+        match self.vm.targets[index] {
+            Some(vm::OUT_SLOT) => return (&mut self.stdout, false),
+            Some(vm::ERR_SLOT) => return (&mut self.stderr, false),
+            _ => {}
+        }
         if let Some(pipe) = self.vm.targets[index] {
             (&mut self.vm.pipes.as_mut_slice()[pipe], true)
         } else if index == 1 {
