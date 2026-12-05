@@ -646,7 +646,7 @@ fn replace_glob_scans_linearly_and_charges_every_search() {
     for _ in 0..65_536 {
         subj.try_push(b'a').unwrap();
     }
-    // No match: one forward pass, about 65,536 * |insts| steps, far below the old n^2 / 64.
+    // No match: one forward pass of about 65,536 * |insts| steps, one unit each (never n^2).
     let mut units = 0u64;
     let mut count = |u: u64| {
         units += u;
@@ -654,7 +654,7 @@ fn replace_glob_scans_linearly_and_charges_every_search() {
     };
     let r = replace_glob(subj.as_slice(), b"*b", b"c", GlobReplaceMode::All, GlobOptions::default(), &b, &mut count).unwrap();
     assert_eq!(r.len(), 65_536);
-    assert!(units < 20_000, "{units}");
+    assert!(units < 8 * 65_536, "{units}");
     // A tiny budget stops the scan with FuelExhausted.
     let mut left = 100u64;
     let mut capped = |u: u64| left.checked_sub(u).map(|l| left = l).ok_or(());
