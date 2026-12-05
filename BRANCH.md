@@ -59,7 +59,7 @@ Land Slice L4-3 of `spec/lots/L4.md`: resumable command and process substitution
 - `> ""` keeps "Is a directory": `test/la1-workspace.test.mjs` on `main` asserts it; bash prints "No such file or directory". Needs a just-bash check before changing.
 - `> x{1..1}` reports an ambiguous redirect (bash writes `x1`).
 - Custom commands and `/dev/fd/<n>`: the host API carries no per-call fiber identity, so `ctx.fs` resolves `/dev/fd/<n>` in a fiber's namespace only while exactly one fiber of the volume waits in a custom command. While two or more wait (e.g. two `isolation: "shared"` shells), every host-API `/dev/fd/...` read or write is `ENOENT` for all of them (fail closed; tests in `test/l4-security.test.mjs`). During a single wait, any other host-API call on that volume (e.g. `bash.fs`) sees the same view. A per-call `ctx.fs` binding needs `host/**` and is left to a later slice.
-- Under `isolation: "separate"` with a user `InMemoryFs`, `ctx.fs` is the user's fs, not the kernel volume: it reads script files but `/dev/fd/<n>` is `ENOENT` (pre-PR there was no `/dev/fd` at all).
+- Under `isolation: "separate"` with a user `InMemoryFs`, `ctx.fs` is the user's fs, not the kernel volume: it reads script files but `/dev/fd/<n>` is `ENOENT` (pre-PR `main` staged nothing under `/dev/fd`: process substitution did not exist).
 - `test -d` / `[ -d ]` return 1 on existing directories (`[[ -d ]]` works); pre-existing, outside L4-3.
 
 ## Plan / Todo (lot-based)
