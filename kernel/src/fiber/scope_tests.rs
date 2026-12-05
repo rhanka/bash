@@ -248,3 +248,8 @@ fn functions_share_the_program_handle_and_redefinition_releases_it() {
     assert_eq!(KRc::strong_count(cur), 1 + f.vm.functions.len());
     assert!(f.vm.functions.values().all(|b| KRc::ptr_eq(&b.prog, cur)));
 }
+
+#[test]
+fn locals_declared_in_subshells_stages_and_substitutions_restore_nothing_twice() {
+    ok("x=g; f(){ ( x=s; local x=1 ); echo $x; x=t | local x=2; y=$(x=u; local x=3); echo $x; }; f; echo $x", "g\ng\ng\n");
+}

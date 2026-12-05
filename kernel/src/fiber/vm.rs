@@ -255,6 +255,8 @@ struct ShellState {
     cwd: KBytes,
     functions: KMap<KBytes, FuncBody>,
     last_arg: Option<KRc<KBytes>>,
+    /// Locals of the innermost function frame at entry (§4.2).
+    cells: usize,
 }
 
 struct SubstEnd {
@@ -1523,6 +1525,7 @@ impl Fiber {
             cwd: bytes_in(&self.cwd, &self.live)?,
             functions,
             last_arg: self.last_arg.clone(),
+            cells: self.frame_cells(),
         };
         self.bash_pid = self.next_virtual_pid;
         self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
@@ -1556,6 +1559,7 @@ impl Fiber {
         self.cwd = s.cwd;
         self.vm.functions = s.functions;
         self.last_arg = s.last_arg;
+        self.truncate_cells(s.cells);
     }
 
     fn hit(&mut self, feature: &str) -> Result<(), Fail> {

@@ -64,6 +64,23 @@ impl Fiber {
         Ok(())
     }
 
+    /// Locals of the innermost function frame. A subshell, pipeline stage or substitution restores
+    /// this count on exit, so a local it declared never restores the caller's value twice (§4.2).
+    pub(super) fn frame_cells(&self) -> usize {
+        match self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))) {
+            Some(Frame::Func(f)) if self.vm.call_depth > 0 => f.cells.len(),
+            _ => 0,
+        }
+    }
+
+    pub(super) fn truncate_cells(&mut self, len: usize) {
+        if self.vm.call_depth > 0 {
+            if let Some(Frame::Func(f)) = self.vm.frames.iter_mut().rev().find(|f| matches!(f, Frame::Func(_))) {
+                f.cells.truncate(len);
+            }
+        }
+    }
+
     /// Pops every frame, leaving each function scope, so a fatal end keeps no local.
     pub(in super::super) fn unwind_scopes(&mut self) {
         while let Some(frame) = self.vm.frames.pop() {
