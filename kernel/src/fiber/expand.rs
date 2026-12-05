@@ -1236,39 +1236,6 @@ impl Fiber {
                 let res = self.eval_arith_expand(ast, expr, raw)?;
                 out.try_extend_from_slice(&res)?;
             }
-            WordPart::ParamExpand(idx) => {
-                *at_tilde = false;
-                let pe = ast.param_expands[idx as usize];
-                let name = ast.bytes(pe.parameter);
-                match pe.op {
-                    Some(ParamOp::BadSubstitution { text }) => {
-                        return Err(Fail::BadSubstitution(bytes_in(ast.bytes(text), &self.live)?));
-                    }
-                    Some(ParamOp::LengthSliceError) => {
-                        return Err(Fail::BadSubstitution(bytes_in(name, &self.live)?));
-                    }
-                    Some(ParamOp::Length) => {
-                        let val = self.read_param_l4(name)?;
-                        let len = val.utf8_chunks().map(|c| c.valid().chars().count() + c.invalid().len()).sum::<usize>();
-                        let d = number(len as i64);
-                        out.try_extend_from_slice(d.bytes())?;
-                    }
-                    Some(ParamOp::DefaultValue { word: dw, check_empty }) => {
-                        let val = self.read_param_l4(name)?;
-                        let is_set = self.is_param_set_l4(name);
-                        if !is_set || (check_empty && val.is_empty()) {
-                            let def = self.expand_word_l4(ast, dw, !in_dq, false)?;
-                            out.try_extend_from_slice(&def)?;
-                        } else {
-                            out.try_extend_from_slice(&val)?;
-                        }
-                    }
-                    _ => {
-                        let val = self.read_param_l4(name)?;
-                        out.try_extend_from_slice(&val)?;
-                    }
-                }
-            }
             WordPart::BraceExpand(span) => {
                 *at_tilde = false;
                 if brace_literal {
@@ -1526,69 +1493,14 @@ impl Fiber {
         Ok(())
     }
 
-    /// Expands a single non-brace argument word that requires mutating L4 expansion
-    /// (`TildeExpand`, `ArithExpand`, `${a[idx]}`), with IFS splitting on unquoted expansions.
+    /// Expands a single non-brace argument word through the mutating L4 path: parameter
+    /// operators, arrays, arithmetic and tilde, then `IFS` splitting and quote removal.
     pub(crate) fn expand_arg_l4(
         &mut self,
         ast: &Ast,
         word: WordId,
         out_args: &mut KVec<KBytes>,
     ) -> Result<(), Fail> {
-        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
-        let keep_empty = ast.parts[ast.words[word.0 as usize].parts.range()]
-            .iter()
-            .any(|p| {
-                matches!(
-                    p,
-                    WordPart::SingleQuoted(_)
-                        | WordPart::AnsiCQuoted(_)
-                        | WordPart::DoubleQuoted(_)
-                        | WordPart::Escaped(_)
-                        | WordPart::TildeExpand { .. }
-                )
-            });
-        let val = self.expand_word_l4(ast, word, false, false)?;
-        let ifs = self.env.get(b"IFS").map_or(b" \t\n".as_slice(), |e| &e.value);
-        let has_unquoted_exp = ast.parts[ast.words[word.0 as usize].parts.range()]
-            .iter()
-            .any(|p| matches!(p, WordPart::ParamExpand(_) | WordPart::ArithExpand { .. }));
-        if !keep_empty && has_unquoted_exp && !ifs.is_empty() {
-            let ifs_copy = bytes_in(ifs, &self.scratch)?;
-            let mut cur = KBytes::new_in(&self.live);
-            let mut in_word = false;
-            for &b in val.iter() {
-                if ifs_copy.as_slice().contains(&b) {
-                    if in_word {
-                        if out_args.len() as u64 >= cap {
-                            return Err(Fail::Arguments);
-                        }
-                        out_args.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
-                        in_word = false;
-                    } else if !matches!(b, b' ' | b'\t' | b'\n') {
-                        if out_args.len() as u64 >= cap {
-                            return Err(Fail::Arguments);
-                        }
-                        out_args.try_push(KBytes::new_in(&self.live))?;
-                    }
-                } else {
-                    cur.try_push(b)?;
-                    in_word = true;
-                }
-            }
-            if in_word {
-                if out_args.len() as u64 >= cap {
-                    return Err(Fail::Arguments);
-                }
-                out_args.try_push(cur)?;
-            }
-            return Ok(());
-        }
-        if !val.is_empty() || keep_empty {
-            if out_args.len() as u64 >= cap {
-                return Err(Fail::Arguments);
-            }
-            out_args.try_push(val)?;
-        }
-        Ok(())
+        self.expand_fields(ast, Src::Word(word), out_args)
     }
 }
