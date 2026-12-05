@@ -11,7 +11,19 @@
       "crate": "sentropic-bash-kernel",
       "witDir": "wit",
       "world": "kernel",
-      "wasmOpt": false,
+      "wasmOpt": {
+        "args": [
+          "--mvp-features",
+          "--enable-mutable-globals",
+          "--enable-sign-ext",
+          "--enable-bulk-memory",
+          "--enable-nontrapping-float-to-int",
+          "--enable-reference-types",
+          "--no-inline=*",
+          "-Oz"
+        ],
+        "features": "mvp,floats,mutable-global,sign-extension,bulk-memory,saturating-float-to-int,reference-types"
+      },
       "snapshot": true,
       "bindings": {
         "dir": "kernel/src/bindings",

@@ -48,7 +48,13 @@ async function fetchNative(pin) {
   writeFileSync(archive, buf);
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
-  const r = tryRun("tar", ["-xzf", archive, "-C", out, "--strip-components=1", "--no-same-owner", "--no-same-permissions"]);
+  // An optional `extract` list names the archive members to keep (paths before the first component is
+  // stripped); a large release then contributes only the executables the build runs.
+  const members = pin.extract ?? [];
+  if (!Array.isArray(members) || members.some((m) => typeof m !== "string" || m.startsWith("-") || m.split("/").includes(".."))) {
+    return fail(`tool ${pin.name} ${pin.version} ERROR invalid extract list`);
+  }
+  const r = tryRun("tar", ["-xzf", archive, "-C", out, "--strip-components=1", "--no-same-owner", "--no-same-permissions", "--", ...members]);
   if (r.status !== 0) return fail(`tool ${pin.name} ${pin.version} ERROR extraction failed: ${r.stderr.trim()}`);
   const odd = nonRegularEntries(out);
   if (odd.length) {

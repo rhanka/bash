@@ -9,7 +9,7 @@ import { sha256File } from "../tools/lib.mjs";
 
 const script = join(repoRoot, "tools", "fetch-tools.mjs");
 
-function fixture(hashOverride, { symlink = false, url } = {}) {
+function fixture(hashOverride, { symlink = false, url, extract } = {}) {
   const dir = scratch("fetch");
   const src = join(dir, "src", "toolpkg");
   mkdirSync(src, { recursive: true });
@@ -18,7 +18,7 @@ function fixture(hashOverride, { symlink = false, url } = {}) {
   const archive = join(dir, "toolpkg.tar.gz");
   const t = spawnSync("tar", ["-czf", archive, "-C", join(dir, "src"), "toolpkg"]);
   assert.equal(t.status, 0);
-  const pin = { name: "faketool", version: "1.0.0", url: url ?? pathToFileURL(archive).href, sha256: hashOverride ?? sha256File(archive), bin: "tool" };
+  const pin = { name: "faketool", version: "1.0.0", url: url ?? pathToFileURL(archive).href, sha256: hashOverride ?? sha256File(archive), bin: "tool", ...(extract && { extract }) };
   const pinsFile = join(dir, "pins.json");
   writeFileSync(pinsFile, JSON.stringify({ tools: [pin] }));
   const tools = join(dir, "tools");
@@ -77,4 +77,21 @@ test("a committed pin that is not https is refused outside the test hook", () =>
   const r = run(f);
   assert.notEqual(r.status, 0);
   assert.match(r.stdout, /url is not https/);
+});
+
+test("an extract list keeps only the named members of the archive", () => {
+  // The symbolic link is outside the extract list, so it is never written and the pin verifies.
+  const f = fixture(undefined, { symlink: true, extract: ["toolpkg/tool"] });
+  const r = run(f);
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(existsSync(join(f.tools, "faketool-1.0.0", "link")), false);
+  assert.equal(run(f, "--offline").status, 0);
+});
+
+test("an extract list with an option-like or parent member is refused", () => {
+  for (const member of ["--to-command=sh", "toolpkg/../x"]) {
+    const r = run(fixture(undefined, { extract: [member] }));
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /invalid extract list/);
+  }
 });

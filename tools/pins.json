@@ -13,6 +13,16 @@
       "url": "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.63.0/wit-bindgen-0.63.0-x86_64-linux.tar.gz",
       "sha256": "bf4efe883ab70d34a4740253911dda20caf895d58a003af58369506b04684cbe",
       "bin": "wit-bindgen"
+    },
+    {
+      "name": "binaryen",
+      "version": "132",
+      "url": "https://github.com/WebAssembly/binaryen/releases/download/version_132/binaryen-version_132-x86_64-linux.tar.gz",
+      "sha256": "195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572",
+      "bin": "bin/wasm-opt",
+      "extract": [
+        "binaryen-version_132/bin/wasm-opt"
+      ]
     }
   ]
 }
