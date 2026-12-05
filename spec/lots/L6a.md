@@ -95,3 +95,85 @@ L6a is 3 points, under the 8-point single-PR threshold, but the option surfaces 
 ---
 ---
 
+## 4. Exact interfaces
+
+Struct and field names are normative for the semantics they carry; a builder may rename a private field if the review note says so. Constructing a `Fiber` or a `Shell` allocates nothing new (`M1`, `M2`).
+
+### 4.1 Consumed APIs (on `main` after L5)
+```rust
+// L5 (spec/lots/L5.md §4.2–§4.4, §8.4 item 4)
+fn declare_local(&mut self, name: &[u8]) -> Result<(), Fail>;   // shadow in the innermost FuncFrame
+fn restore_frame(&mut self, frame: &mut FuncFrame);              // pop path, never fails on budget
+fn resolve_nameref(&self, name: &[u8]) -> Resolved;              // explicit loop, NAMEREF_MAX_CHAIN = 100
+fn fd_dup(&mut self, to: u32, from: u32) -> Result<(), Fail>;
+fn fd_close(&mut self, fd: u32);
+fn fd_read(&mut self, fd: u32, want: ReadWant) -> Result<ReadPoll, Fail>; // L6a-3 consumer
+fn fd_write(&mut self, fd: u32, bytes: &[u8]) -> Result<(), Fail>;
+// L5 program stack: push ProgEnd(Eval | Source), runtime parse, maxSourceDepth (§4.3, §5.9).
+// L5 builtin id table: one u8 per builtin name, group, owning lot (§5.13 item 3, §8.2 rule 3).
+// L4: ArrayStore { arrays, attrs }, VarAttrs (6 of 8 bits used), apply_var_attrs, syntax::identifier,
+//     split.rs (IFS), expand::number. L1d: hit_coverage. limits: I_ARRAY_ELEMENTS, I_STRING_LENGTH,
+//     I_INPUT_BYTES, I_OUTPUT_SIZE, I_COMMAND_COUNT, I_WORK_UNITS, I_LIVE_BYTES.
+```
+The exact L5 signatures are the ones L5 reports in its lane report (§8.4 item 4); the names above are the L5 spec names. `ReadWant` and `ReadPoll` are defined by L6a-3 (§4.5) if L5 exposes only a byte-level `fd_read`.
+
+### 4.2 Table-driven option parsing (`declare.rs`, shared by every L6a builtin)
+The twelve builtins parse options in six different ways in the reference (§5). One parser driven by static tables keeps that code emitted once:
+```rust
+#[derive(Clone, Copy)] enum OptArg { None, Value }            // `-d D`, `-n N`, `-u FD`, ...
+#[derive(Clone, Copy)] struct OptSpec { letter: u8, arg: OptArg, bit: u16 }
+#[derive(Clone, Copy)] enum Scan  { Leading, Anywhere, ExactWords, Modal }  // where options are recognised
+#[derive(Clone, Copy)] enum Unknown { Invalid2, Skip, Operand, NotIdentifier } // policy for an unknown letter
+struct OptPolicy { specs: &'static [OptSpec], plus: &'static [OptSpec], scan: Scan, bundle: bool,
+                   dashdash: bool /* `--` ends options */, unknown: Unknown, err_name: &'static [u8] }
+struct Parsed { set: u16, clear: u16, values: [Option<KBytes>; 4], operands: KVec<usize> /* arg indices */ }
+fn parse_opts(&mut self, policy: &OptPolicy, args: &[KBytes]) -> Result<Result<Parsed, i32>, Fail>;
+```
+- `Scan::Leading`: options until the first operand or `--` (`command`, `builtin`, `eval`, `source`). `Scan::Anywhere`: every argument that looks like an option is one, wherever it stands (`declare`/`typeset`, `read`). `Scan::ExactWords`: only whole words from the table, at any position (`export`, `mapfile`, `readonly`). `Scan::Modal`: whole words switch a mode for the following operands (`unset -v`/`-f`).
+- A `Value` letter takes the rest of its word when anything follows it, else the next word (`-n3`, `-n 3`, `-d ''`); with `bundle: false` only the exact word form is accepted.
+- `Err(status)` means the builtin has already printed its diagnostic and must stop with that status before any state change.
+- The tables are `static` data; per-builtin code only interprets `Parsed`.
+
+### 4.3 Attributes and the value formatter (`declare.rs`)
+```rust
+impl VarAttrs { pub const DECLARED: u8 = 1 << 6; }  // declared without a value (`declare x`, `local x`)
+fn attr_letters(attrs: VarAttrs, out: &mut KBytes) -> Result<(), Fail>; // `--` or `-` + letters in order i l n r u x
+fn quote_double(v: &[u8], out: &mut KBytes) -> Result<(), Fail>;     // "..." escaping \ " $ ` ; $'...' on control bytes
+fn quote_safe(v: &[u8], out: &mut KBytes) -> Result<(), Fail>;       // bare | '' | '...' | $'...' (§5.1.3 item 7)
+fn quote_key(k: &[u8], out: &mut KBytes) -> Result<(), Fail>;        // '...' with '\'' for an embedded quote
+fn quote_min(v: &[u8], out: &mut KBytes) -> Result<(), Fail>;        // "..." escaping \ and " only (readonly listing)
+```
+- `DECLARED` takes one of the two free `VarAttrs` bits; the other stays free. A name with `DECLARED` and no binding reads as unset everywhere (expansion, `-v`, `${x-...}`), prints as `declare -- x` under `declare -p x`, and is skipped by every listing.
+- Listings build into one `KBytes` charged to `scratch`, check `maxOutputSize` before each write (existing `out_len_ok`), and are written once; a listing over the cap ends with the `maxOutputSize` limit result, and whether the bytes before the cap are written follows the snapshot of case 23 (§5.12).
+- Sorting is by byte order of the name (the reference sorts by UTF-16 code unit, equal to byte order for ASCII names; names are identifiers, so always ASCII). Associative keys sort by byte order too; a non-ASCII key order is a Group A case to record.
+- All formatters are `#[inline(never)]`, take `&mut KBytes`, and use no `core::fmt`.
+
+### 4.4 Describer and dispatch wrappers (`describe.rs`, `vm.rs`)
+```rust
+enum Desc { Alias(KBytes), Keyword, Builtin, Function, Path(KBytes), Command(KBytes), NotFound }
+fn describe(&mut self, name: &[u8], std_path: bool, search: &mut PathSearch) -> Result<DescPoll, Fail>;
+enum DescPoll { Ready(Desc), Suspend(KBytes) }   // host-mount stat of a PATH candidate, resumed like find_command
+enum Bypass { None, Functions, FunctionsStdPath } // `command` = Functions, `command -p` = FunctionsStdPath
+```
+- `describe` follows the reference order of §5.7 item 3; it reuses `find_command`'s `PathSearch` so a PATH walk over a host mount suspends and resumes. The alias arm returns nothing until L6b-1 lands its alias table.
+- `exec cmd`, `command cmd` and `builtin cmd` re-enter the L5 simple-command dispatch at the builtin step with the remaining words, a `Bypass` value, and the current redirection scope; no new frame kind is needed (the arguments are already expanded, so the re-dispatch is a loop iteration, never Rust recursion).
+
+### 4.5 Line reader (`readin.rs`)
+```rust
+enum Delim { Byte(u8), Seq(KBytes), Never }  // `read -d`: first byte (Never for a multi-byte D); `mapfile -d`: whole string
+struct ReadSpec { delim: Delim, max: Option<u64>, exact: bool, raw: bool, fd: u32 } // Byte(0) for `-d ''`
+enum LinePoll { Line { bytes: KBytes, hit_delim: bool }, Eof(KBytes), Suspend }
+fn read_line(&mut self, spec: &ReadSpec) -> Result<LinePoll, Fail>;
+```
+- Reads through the L5 fd table (`fd_read`) from fd `spec.fd` (0 unless `-u`), consumes exactly through the delimiter (or `max` units), and advances the shared offset of that entry, so the next `read` or command continues after it (`spec/lots/L5.md` §4.4, §5.10.5). Units are bytes (§5.10.4).
+- Backslash handling without `-r` happens while scanning, so a continuation consumes the next line (§5.10.3).
+- The accumulated line is checked against `maxStringLength` before each growth step, and charged to `live`; the input itself is already bounded by `maxInputBytes` where it entered the shell.
+- `mapfile` calls `read_line` in a loop with work charging per line (§5.11).
+
+### 4.6 `Fail` variants and result mapping (`kernel/src/fiber.rs`)
+1. **Limit results (exit 126):** `StringLengthIn(&'static [u8])` for `read`/`mapfile` lines (§5.12 texts, `limit_name "maxStringLength"`); the existing `Elements` (`bash: array element limit exceeded (N)`), `Output`, `Work`, `CommandCount`, `Mem`.
+2. **Script-fatal (`Status::Completed`, exit 1):** the existing `Readonly(name)` (`bash: NAME: readonly variable`) plus `ReadonlyIn { cmd: &'static [u8], name: KBytes }` for the `mapfile: NAME: readonly variable` form (§5.11).
+3. Recoverable errors are plain `command_error` calls (status set, message written, execution continues); they are never `Fail`s.
+
+---
+
