@@ -401,29 +401,31 @@ pub(crate) fn replace_glob(
             let mut prev_nonempty_reached_end = false;
 
             if !g.parsed.has_not {
+                // One forward scan per match (never one per start position), one step
+                // counter for the whole subject, and at least 1 unit per search.
+                let mut steps = 0u64;
                 while pos <= subject.len() {
+                    work(1).map_err(|()| GlobError::FuelExhausted)?;
+                    let Some((start, end)) = nfa_find(g, subject, pos, b, &mut steps, work)? else {
+                        out.try_extend_from_slice(&subject[pos..])?;
+                        break;
+                    };
+                    if start > pos {
+                        out.try_extend_from_slice(&subject[pos..start])?;
+                        prev_nonempty_reached_end = false;
+                        pos = start;
+                    }
                     if pos == subject.len() && prev_nonempty_reached_end {
                         break;
                     }
-                    let matched_end = nfa_strip_prefix(g, subject, pos, true, b, work)?;
-                    if let Some(end) = matched_end {
-                        out.try_extend_from_slice(replacement)?;
-                        if !global {
-                            out.try_extend_from_slice(&subject[end..])?;
-                            return Ok(out);
-                        }
-                        if end > pos {
-                            prev_nonempty_reached_end = end == subject.len();
-                            pos = end;
-                        } else {
-                            prev_nonempty_reached_end = false;
-                            if pos >= subject.len() {
-                                break;
-                            }
-                            let (_, step) = decode_scalar(subject, pos);
-                            out.try_extend_from_slice(&subject[pos..pos + step])?;
-                            pos += step;
-                        }
+                    out.try_extend_from_slice(replacement)?;
+                    if !global {
+                        out.try_extend_from_slice(&subject[end..])?;
+                        return Ok(out);
+                    }
+                    if end > pos {
+                        prev_nonempty_reached_end = end == subject.len();
+                        pos = end;
                     } else {
                         prev_nonempty_reached_end = false;
                         if pos >= subject.len() {
@@ -589,6 +591,91 @@ fn nfa_is_match(
         }
         core::mem::swap(&mut curr, &mut next);
         pos += step_len;
+    }
+}
+
+/// The leftmost-longest match at or after `from` in one forward pass: threads carry their
+/// start, the earliest start claims each state, and no thread starts after the first match.
+fn nfa_find(
+    g: &CompiledGlob,
+    subject: &[u8],
+    from: usize,
+    b: &Budget,
+    steps: &mut u64,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+) -> Result<Option<(usize, usize)>, GlobError> {
+    let insts = g.fwd.as_slice();
+    let mut seen = KVec::with_capacity_in(insts.len(), b)?;
+    for _ in 0..insts.len() {
+        seen.try_push(0u32)?;
+    }
+    let mut gen_tag = 0u32;
+    let mut stack: KVec<u32> = KVec::new_in(b);
+    let mut curr: KVec<(u32, usize)> = KVec::new_in(b);
+    let mut next: KVec<(u32, usize)> = KVec::new_in(b);
+    let mut best: Option<(usize, usize)> = None;
+    let mut pos = from;
+    loop {
+        if best.is_none() {
+            curr.try_push((0, pos))?;
+        }
+        gen_tag = gen_tag.wrapping_add(1);
+        if gen_tag == 0 {
+            seen.as_mut_slice().fill(0);
+            gen_tag = 1;
+        }
+        next.clear();
+        for &(pc0, start) in curr.as_slice() {
+            stack.clear();
+            stack.try_push(pc0)?;
+            while let Some(pc) = stack.pop() {
+                *steps += 1;
+                if (*steps & 63) == 0 {
+                    work(1).map_err(|()| GlobError::FuelExhausted)?;
+                }
+                let idx = pc as usize;
+                if seen[idx] == gen_tag {
+                    continue;
+                }
+                seen[idx] = gen_tag;
+                match insts[idx] {
+                    GlobInst::Match => match best {
+                        Some((s, _)) if s < start => {}
+                        _ => best = Some((start, pos)),
+                    },
+                    GlobInst::Jump(t) => stack.try_push(t)?,
+                    GlobInst::Split(a, b_pc) => {
+                        stack.try_push(b_pc)?;
+                        stack.try_push(a)?;
+                    }
+                    _ => next.try_push((pc, start))?,
+                }
+            }
+        }
+        if pos >= subject.len() {
+            return Ok(best);
+        }
+        let leading_dot = is_leading_dot(subject, pos);
+        let (ch, step_len) = decode_scalar(subject, pos);
+        curr.clear();
+        for &(pc, start) in next.as_slice() {
+            if best.is_some_and(|(s, _)| start > s) {
+                continue;
+            }
+            let ok = match insts[pc as usize] {
+                GlobInst::Lit(pat_ch) => lit_matches(pat_ch, ch, g.opts.nocase),
+                GlobInst::Any => any_matches(ch, g.opts, leading_dot),
+                GlobInst::Class(cid) => class_matches(&g.parsed.classes.as_slice()[cid as usize], ch, g.opts, leading_dot),
+                _ => false,
+            };
+            if ok {
+                curr.try_push((pc + 1, start))?;
+            }
+        }
+        pos += step_len;
+        if best.is_some() && curr.is_empty() {
+            return Ok(best);
+        }
     }
 }
 

@@ -4,7 +4,7 @@
 use super::array::{ArrayStore, ShellArray, ShellOpts, ShoptOpts, VarAttrs, I_LOOP_ITER};
 use super::brace::word_has_brace;
 use super::expand::{
-    strip_key_quotes, word_has_colon_tilde, word_needs_mut_expand, Argument, Delimiters, Expander, Fields, Scalar,
+    strip_key_quotes, word_has_colon_tilde, Argument, Delimiters, Expander, Fields, Scalar,
     BYTE_CHUNK,
 };
 use super::syntax::{
@@ -177,6 +177,11 @@ struct CStyleForState {
 
 struct SubshellEnd {
     env: Env,
+    state: ShellState,
+}
+
+/// Shell state a subshell or pipeline stage changes without affecting its parent.
+struct ShellState {
     arrays: ArrayStore,
     opts: ShellOpts,
     shopt: ShoptOpts,
@@ -194,7 +199,7 @@ struct StageEnd {
     pipeline_idx: usize,
     next_stage: Option<usize>,
     previous_exit: i32,
-    last_arg: Option<KRc<KBytes>>,
+    state: ShellState,
     remaining: Option<usize>,
     in_cond: bool,
 }
@@ -526,12 +531,12 @@ impl Fiber {
                         pipeline_idx,
                         next_stage,
                         previous_exit,
-                        last_arg,
+                        state,
                         remaining: _,
                         in_cond,
                     } = KBox::into_inner(end);
                     self.env = env;
-                    self.last_arg = last_arg;
+                    self.restore_state(state);
                     self.vm.targets = targets;
                     if let Some(input) = input {
                         self.stdin = input;
@@ -713,6 +718,12 @@ impl Fiber {
                             self.command_error(&raw, b"invalid sequence", 1)?;
                             Flow::Next
                         }
+                        Err(Fail::Nounset(name)) => {
+                            self.restore_after_command(&mut simple)?;
+                            self.write_error(&name, b"unbound variable")?;
+                            self.last_exit = 1;
+                            self.unwind_exit()?
+                        }
                         Err(fail) => return Err(fail),
                     };
                     match flow {
@@ -800,7 +811,7 @@ impl Fiber {
                         let mut yielded = false;
                         while fi.word_idx < list.len() {
                             let w = list[fi.word_idx];
-                            if word_has_brace(ast, w) || word_needs_mut_expand(ast, w) {
+                            if word_has_brace(ast, w) || self.needs_mut(ast, w) {
                                 self.hit("bash:expansion:word_glob")?;
                                 self.expand_mut_arg(ast, w, &mut fi.items)?;
                                 fi.word_idx += 1;
@@ -1056,26 +1067,9 @@ impl Fiber {
                     }
                 },
                 Frame::SubshellEnd(saved) => {
-                    let SubshellEnd {
-                        env,
-                        arrays,
-                        opts,
-                        shopt,
-                        bash_pid,
-                        params,
-                        cwd,
-                        functions,
-                        last_arg,
-                    } = KBox::into_inner(saved);
+                    let SubshellEnd { env, state } = KBox::into_inner(saved);
                     self.env = env;
-                    self.arrays = arrays;
-                    self.opts = opts;
-                    self.shopt = shopt;
-                    self.bash_pid = bash_pid;
-                    self.params = params;
-                    self.cwd = cwd;
-                    self.vm.functions = functions;
-                    self.last_arg = last_arg;
+                    self.restore_state(state);
                 }
                 Frame::Restore {
                     mut undo,
@@ -1332,34 +1326,9 @@ impl Fiber {
                     self.last_exit = 0;
                     return Ok(());
                 }
-                let saved_env = self.env.try_clone()?;
-                let saved_arrays = self.arrays.try_clone_in(&self.live)?;
-                let mut saved_params = KVec::with_capacity_in(self.params.len(), &self.live)?;
-                for p in self.params.iter() {
-                    saved_params.try_push(bytes_in(p, &self.live)?)?;
-                }
-                let saved_cwd = bytes_in(&self.cwd, &self.live)?;
-                let mut saved_fns = KMap::new_in(&self.live);
-                for (k, &v) in self.vm.functions.iter() {
-                    saved_fns.try_insert(bytes_in(k, &self.live)?, v)?;
-                }
-                let saved = KBox::try_new_in(
-                    SubshellEnd {
-                        env: saved_env,
-                        arrays: saved_arrays,
-                        opts: self.opts,
-                        shopt: self.shopt,
-                        bash_pid: self.bash_pid,
-                        params: saved_params,
-                        cwd: saved_cwd,
-                        functions: saved_fns,
-                        last_arg: self.last_arg.clone(),
-                    },
-                    &self.live,
-                )
-                .map_err(|(_, e)| e)?;
-                self.bash_pid = self.next_virtual_pid;
-                self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
+                let env = self.env.try_clone()?;
+                let state = self.save_state()?;
+                let saved = KBox::try_new_in(SubshellEnd { env, state }, &self.live).map_err(|(_, e)| e)?;
                 self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
                 self.vm.frames.try_push(Frame::StmtList {
                     list: body,
@@ -1469,7 +1438,7 @@ impl Fiber {
             pipeline_idx,
             next_stage,
             previous_exit: self.last_exit,
-            last_arg: self.last_arg.clone(),
+            state: self.save_state()?,
             remaining: None,
             in_cond,
         };
@@ -1484,6 +1453,62 @@ impl Fiber {
         let end = KBox::try_new_in(end, &self.live).map_err(|(_, e)| e)?;
         self.vm.frames.try_push(Frame::StageEnd(end))?;
         Ok(())
+    }
+
+    /// Copies the state a subshell or pipeline stage may change, and gives the child its own
+    /// `BASHPID`.
+    fn save_state(&mut self) -> Result<ShellState, Fail> {
+        self.charge_work(self.state_cost())?;
+        let mut params = KVec::with_capacity_in(self.params.len(), &self.live)?;
+        for p in self.params.iter() {
+            params.try_push(bytes_in(p, &self.live)?)?;
+        }
+        let mut functions = KMap::new_in(&self.live);
+        for (k, &v) in self.vm.functions.iter() {
+            functions.try_insert(bytes_in(k, &self.live)?, v)?;
+        }
+        let state = ShellState {
+            arrays: self.arrays.try_clone_in(&self.live)?,
+            opts: self.opts,
+            shopt: self.shopt,
+            bash_pid: self.bash_pid,
+            params,
+            cwd: bytes_in(&self.cwd, &self.live)?,
+            functions,
+            last_arg: self.last_arg.clone(),
+        };
+        self.bash_pid = self.next_virtual_pid;
+        self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
+        Ok(state)
+    }
+
+    /// Work units of copying the saved state: one per element, key, name or variable, plus one per
+    /// `BYTE_CHUNK` bytes, so a large array cannot make every stage or subshell free to copy.
+    fn state_cost(&self) -> u64 {
+        let bytes = |b: &[u8]| 1 + (b.len() / BYTE_CHUNK) as u64;
+        let mut cost = 1 + bytes(&self.cwd);
+        cost += self.params.iter().map(|p| bytes(p)).sum::<u64>();
+        cost += (self.vm.functions.len() + self.arrays.attrs.len()) as u64;
+        cost += self.env.iter().map(|(n, e)| bytes(n.bytes()) + (e.value.len() / BYTE_CHUNK) as u64).sum::<u64>();
+        for (name, arr) in self.arrays.arrays.iter() {
+            cost += bytes(name);
+            cost += match arr {
+                ShellArray::Indexed(v) => v.iter().map(|(_, x)| bytes(x)).sum::<u64>(),
+                ShellArray::Assoc(v) => v.iter().map(|(k, x)| bytes(k) + bytes(x)).sum::<u64>(),
+            };
+        }
+        cost
+    }
+
+    fn restore_state(&mut self, s: ShellState) {
+        self.arrays = s.arrays;
+        self.opts = s.opts;
+        self.shopt = s.shopt;
+        self.bash_pid = s.bash_pid;
+        self.params = s.params;
+        self.cwd = s.cwd;
+        self.vm.functions = s.functions;
+        self.last_arg = s.last_arg;
     }
 
     fn hit(&mut self, feature: &str) -> Result<(), Fail> {
@@ -1563,7 +1588,7 @@ impl Fiber {
                 s.assign_idx += 1;
                 continue;
             };
-            let value = if word_needs_mut_expand(ast, val_word)
+            let value = if self.needs_mut(ast, val_word)
                 || word_has_colon_tilde(ast, val_word)
             {
                 // Expansion may add or remove variables (`$((a[1]=5))` promotes `a` to an
@@ -1667,7 +1692,7 @@ impl Fiber {
         }
 
         if !s.name_done {
-            let name = if word_needs_mut_expand(ast, cmd_word) {
+            let name = if self.needs_mut(ast, cmd_word) {
                 self.expand_word_l4(ast, cmd_word, false, false)?
             } else {
                 let ex = self.expander(program);
@@ -1685,7 +1710,7 @@ impl Fiber {
         let arg_words = &ast.word_lists[scmd.args.range()];
         while s.arg_idx < arg_words.len() {
             let word = arg_words[s.arg_idx];
-            if word_has_brace(ast, word) || word_needs_mut_expand(ast, word) {
+            if word_has_brace(ast, word) || self.needs_mut(ast, word) {
                 self.hit("bash:expansion:word_glob")?;
                 self.expand_mut_arg(ast, word, &mut s.args)?;
                 s.arg_idx += 1;
@@ -1860,7 +1885,7 @@ impl Fiber {
     }
 
     /// Evaluates an indexed-array subscript, counting negative values back from the end.
-    fn array_index(&mut self, name: &[u8], raw: &[u8]) -> Result<u64, Fail> {
+    pub(super) fn array_index(&mut self, name: &[u8], raw: &[u8]) -> Result<u64, Fail> {
         let i = crate::num::f64_trunc(self.eval_arith_str(raw)?) as i64;
         if i >= 0 {
             return Ok(i as u64);
@@ -1890,22 +1915,27 @@ impl Fiber {
         }
         let val = self.expand_word_l4(ast, val_word, true, false)?;
         let val = self.apply_var_attrs(name, val)?;
+        self.assign_subscript(name, sub_raw, &val, append)
+    }
+
+    /// Stores `name[sub_raw]=val` (or `+=`), promoting a scalar `name` to an indexed array.
+    pub(super) fn assign_subscript(&mut self, name: &[u8], sub_raw: &[u8], val: &[u8], append: bool) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         if self.arrays.is_assoc(name) {
             let key = strip_key_quotes(sub_raw);
-            self.append_fits(name, Err(key), &val, append)?;
+            self.append_fits(name, Err(key), val, append)?;
             let arr = self.arrays.ensure_assoc(name, &self.live)?;
-            return arr.set_assoc(key, &val, append, cap, &self.live);
+            return arr.set_assoc(key, val, append, cap, &self.live);
         }
         let idx = self.array_index(name, sub_raw)?;
-        self.append_fits(name, Ok(idx), &val, append)?;
+        self.append_fits(name, Ok(idx), val, append)?;
         if let Some(pos) = self.env.position(name) {
             let (_, prev) = self.env.remove_at(pos);
             let arr = self.arrays.ensure_indexed(name, &self.live)?;
             arr.set_indexed(0, &prev.value, false, cap, &self.live)?;
         }
         let arr = self.arrays.ensure_indexed(name, &self.live)?;
-        arr.set_indexed(idx, &val, append, cap, &self.live)
+        arr.set_indexed(idx, val, append, cap, &self.live)
     }
 
     /// Assigns `name=(...)` / `name+=(...)`. A prefix assignment before a command exports the
@@ -2028,7 +2058,7 @@ impl Fiber {
             }
             match words {
                 Some(words) => self.expand_mut_arg(ast, words[gi], &mut vals)?,
-                None => vals.try_push(self.expand_part_slice_l4(ast, groups[gi], false, false)?)?,
+                None => self.expand_fields(ast, super::param::Src::Parts(groups[gi]), &mut vals)?,
             }
             for val in vals.as_mut_slice() {
                 let val = core::mem::replace(val, KBytes::new_in(&self.live));
@@ -2126,7 +2156,8 @@ impl Fiber {
             for arg in &args[i..] {
                 next.try_push(bytes_in(arg, &self.live)?)?;
             }
-            self.params = next;
+            let old = core::mem::replace(&mut self.params, next).len();
+            self.sync_positional_env(old)?;
         }
         if changed {
             self.sync_shellopts()?;
@@ -2214,10 +2245,35 @@ impl Fiber {
             }
             (Some(val), _) => bytes_in(val, &self.live)?,
             (None, Some((prev, _))) if flags.set & VarAttrs::EXPORTED != 0 => prev?,
+            (None, None) if flags.set & VarAttrs::EXPORTED != 0 && !self.arrays.arrays.contains_key(lhs) => {
+                KBytes::new_in(&self.live)
+            }
             (None, _) => return Ok(()),
         };
         let value = if rhs.is_some() { self.apply_var_attrs(lhs, value)? } else { value };
         Ok(self.env.set(lhs, &value, exported)?)
+    }
+
+    /// Mirrors `set --` into the `1..N`, `#`, `*` and `@` variables of the result environment.
+    fn sync_positional_env(&mut self, old: usize) -> Result<(), Fail> {
+        let n = self.params.len();
+        for i in n + 1..=old {
+            if let Some(pos) = self.env.position(super::expand::number(i as i64).bytes()) {
+                drop(self.env.remove_at(pos));
+            }
+        }
+        let mut all = KBytes::new_in(&self.live);
+        for (i, p) in self.params.iter().enumerate() {
+            self.charge_work(1 + p.len() as u64 / BYTE_CHUNK as u64)?;
+            self.env.set(super::expand::number(i as i64 + 1).bytes(), p, false)?;
+            if i > 0 {
+                all.try_push(b' ')?;
+            }
+            all.try_extend_from_slice(p)?;
+        }
+        self.env.set(b"#", super::expand::number(n as i64).bytes(), false)?;
+        self.env.set(b"*", &all, false)?;
+        Ok(self.env.set(b"@", &all, false)?)
     }
 
     fn exec_cd_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
@@ -2379,6 +2435,12 @@ impl Fiber {
                 2
             }
         };
+        self.unwind_exit()
+    }
+
+    /// Unwinds to the enclosing subshell or pipeline stage (else the script ends), keeping undo
+    /// frames: `exit`, and fatal `set -u` errors.
+    fn unwind_exit(&mut self) -> Result<Flow, Fail> {
         let mut undo = KVec::new_in(&self.live);
         let mut flow = Flow::Exit;
         while let Some(frame) = self.vm.frames.pop() {
@@ -2405,7 +2467,7 @@ impl Fiber {
         Ok(flow)
     }
 
-    fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
+    pub(super) fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
         let flags = self.arrays.attrs.get(name).map_or(0, |a| a.0);
         if flags & VarAttrs::INTEGER != 0 {
             // Arithmetic, work and memory failures propagate (the caller reports `Fail::Arith`).

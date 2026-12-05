@@ -1,6 +1,6 @@
 //! Expansion over L3 flat-arena `WordId` / `WordPart`, keeping literal bytes sticky,
 //! fuel-sliced, and offering IFS splitting only to unquoted parameter/arithmetic values.
-use super::array::{ShellArray, I_BRACE_RESULTS};
+use super::array::I_BRACE_RESULTS;
 use super::brace::{
     apply_post_brace_tilde, expand_brace_word, expand_tilde_user, reconstruct_brace_literal,
     BracePiece,
@@ -8,6 +8,7 @@ use super::brace::{
 use super::syntax::{
     identifier, utf16_len, Ast, ParamOp, Span, WordId, WordPart,
 };
+use super::param::Src;
 use super::{Diagnostic, Fail, Fiber};
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
 use crate::mem::{KBytes, KVec};
@@ -304,7 +305,7 @@ impl<'a> Expander<'a> {
     }
 }
 
-fn number(n: i64) -> Diagnostic {
+pub(super) fn number(n: i64) -> Diagnostic {
     let mut text = Diagnostic::new();
     let _ = write!(text, "{n}");
     text
@@ -327,11 +328,13 @@ fn chunk_end(bytes: &[u8]) -> usize {
     }
 }
 
-struct Piece<'a> {
-    bytes: &'a [u8],
-    quoted: bool,
-    split: bool,
-    separate: bool,
+pub(super) struct Piece<'a> {
+    pub bytes: &'a [u8],
+    pub quoted: bool,
+    pub split: bool,
+    pub separate: bool,
+    /// The first chunk of an expansion value (its leading `IFS` whitespace is pending).
+    pub start: bool,
 }
 
 #[derive(Default)]
@@ -597,6 +600,7 @@ impl Cursor {
             quoted,
             split,
             separate: separate && self.offset == 0,
+            start: self.offset == 0,
         })?;
         let done = self.offset == bytes.len();
         if done {
@@ -627,6 +631,7 @@ impl Cursor {
             quoted,
             split,
             separate: separate && self.offset == 0,
+            start: self.offset == 0,
         })?;
         let done = self.offset == bytes.len();
         if done {
@@ -732,10 +737,22 @@ impl Delimiters {
     }
 
     pub fn prepare(&mut self, ex: &Expander<'_>) -> Result<bool, Fail> {
+        self.load(ex, true)
+    }
+
+    /// Loads every `IFS` character at once, charging work instead of yielding.
+    pub(super) fn fill(&mut self, ex: &Expander<'_>) -> Result<(), Fail> {
+        self.load(ex, false).map(drop)
+    }
+
+    fn load(&mut self, ex: &Expander<'_>, ticking: bool) -> Result<bool, Fail> {
         let ifs = ex.ifs();
         while self.offset < ifs.len() {
-            if !ex.fiber.tick() {
+            if ticking && !ex.fiber.tick() {
                 return Ok(false);
+            }
+            if !ticking {
+                ex.fiber.charge_work(1)?;
             }
             let rest = &ifs[self.offset..];
             let chunk = &rest[..chunk_end(rest)];
@@ -811,16 +828,7 @@ impl Argument {
             _ => false,
         });
         if split || separate {
-            Self::Fields(Fields {
-                cursor: Cursor::default(),
-                value: KBytes::new_in(&ex.fiber.live),
-                present: false,
-                pending: false,
-                non_ws: false,
-                start: None,
-                split,
-                units: 0,
-            })
+            Self::Fields(Fields::new(ex, split))
         } else {
             Self::Scalar(Scalar::new(ex))
         }
@@ -893,6 +901,8 @@ pub(super) struct Fields {
     start: Option<usize>,
     split: bool,
     units: u64,
+    lead: bool,
+    lead_ws: bool,
 }
 
 impl Fields {
@@ -906,7 +916,20 @@ impl Fields {
             start: None,
             split,
             units: 0,
+            lead: false,
+            lead_ws: false,
         }
+    }
+
+    pub(super) fn begin(&mut self, args: &KVec<KBytes>) {
+        self.start.get_or_insert(args.len());
+    }
+
+    pub(super) fn finish(&mut self, ex: &Expander<'_>, args: &mut KVec<KBytes>) -> Result<(), Fail> {
+        if self.present {
+            self.flush(ex, args)?;
+        }
+        Ok(())
     }
 
     /// Expands positional parameters (`$@`) with IFS splitting (matching `just-bash@3.6.0`
@@ -945,6 +968,7 @@ impl Fields {
                     quoted: false,
                     split: do_split,
                     separate,
+                    start: self.cursor.offset == 0,
                 },
             )?;
             self.cursor.offset += consumed;
@@ -998,13 +1022,22 @@ impl Fields {
         Ok(())
     }
 
-    fn add(
+    /// Adds a piece. Leading `IFS` whitespace of an expansion does not end the word before it
+    /// unless the whole value is whitespace (`-$x-` with `x='  a  b  '` gives `-a b -`).
+    pub(super) fn add(
         &mut self,
         ex: &Expander<'_>,
         args: &mut KVec<KBytes>,
         delims: &Delimiters,
         piece: Piece<'_>,
     ) -> Result<usize, Fail> {
+        if self.lead && (!piece.split || piece.start || piece.separate) {
+            if self.lead_ws {
+                self.pending = self.present && !self.non_ws;
+            }
+            self.lead = false;
+            self.lead_ws = false;
+        }
         if piece.separate {
             if self.present {
                 self.flush(ex, args)?;
@@ -1017,6 +1050,9 @@ impl Fields {
             self.sticky(ex, args, bytes, piece.quoted)?;
             return Ok(bytes.len());
         }
+        if piece.start {
+            self.lead = true;
+        }
         let mut offset = 0;
         for chunk in bytes.utf8_chunks() {
             if let Some((i, c)) = chunk
@@ -1024,17 +1060,22 @@ impl Fields {
                 .char_indices()
                 .find(|&(_, c)| delims.contains(c))
             {
+                self.lead &= offset + i == 0;
                 self.sticky(ex, args, &bytes[..offset + i], false)?;
-                if matches!(c, ' ' | '\t' | '\n') {
-                    self.pending = self.present && !self.non_ws;
-                } else {
+                if !matches!(c, ' ' | '\t' | '\n') {
+                    self.lead = false;
                     self.flush(ex, args)?;
                     self.non_ws = true;
+                } else if self.lead {
+                    self.lead_ws = true;
+                } else {
+                    self.pending = self.present && !self.non_ws;
                 }
                 return Ok(offset + i + c.len_utf8());
             }
             offset += chunk.valid().len() + chunk.invalid().len();
         }
+        self.lead &= bytes.is_empty();
         self.sticky(ex, args, bytes, false)?;
         Ok(bytes.len())
     }
@@ -1042,24 +1083,24 @@ impl Fields {
 
 pub(super) fn word_needs_mut_expand(ast: &Ast, word: WordId) -> bool {
     let parts = &ast.parts[ast.words[word.0 as usize].parts.range()];
-    parts_need_mut(ast, parts)
+    parts_need_mut(ast, parts, true)
 }
 
-fn parts_need_mut(ast: &Ast, parts: &[WordPart]) -> bool {
+fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
     for &p in parts {
         match p {
             WordPart::ArithExpand { .. }
             | WordPart::TildeExpand { .. }
             | WordPart::BraceExpand(_) => return true,
             WordPart::DoubleQuoted(inner) => {
-                if parts_need_mut(ast, &ast.parts[inner.range()]) {
+                if parts_need_mut(ast, &ast.parts[inner.range()], false) {
                     return true;
                 }
             }
             WordPart::ParamExpand(idx) => {
                 let pe = ast.param_expands[idx as usize];
                 let name = ast.bytes(pe.parameter);
-                if name.contains(&b'[') || matches!(pe.op, Some(ParamOp::DefaultValue { .. })) {
+                if name.contains(&b'[') || pe.op.is_some() || (top && matches!(name, b"@" | b"*")) {
                     return true;
                 }
             }
@@ -1093,8 +1134,29 @@ pub(super) fn strip_key_quotes(raw: &[u8]) -> &[u8] {
 }
 
 impl Fiber {
-    /// Expands a word into a single scalar `KBytes` (handling tilde, colon-tilde, arithmetic,
-    /// array subscripts, and optional literal brace reconstruction for keyed array values).
+    /// Words whose parameters read arrays or namerefs, or run under `set -u`, take the
+    /// mutating L4 path as well.
+    pub(super) fn needs_mut(&self, ast: &Ast, word: WordId) -> bool {
+        if word_needs_mut_expand(ast, word) {
+            return true;
+        }
+        let dynamic = |p: &WordPart| match *p {
+            WordPart::ParamExpand(idx) => {
+                let name = ast.bytes(ast.param_expands[idx as usize].parameter);
+                self.opts.nounset
+                    || self.arrays.arrays.contains_key(name)
+                    || self.arrays.has_attr(name, super::array::VarAttrs::NAMEREF)
+            }
+            _ => false,
+        };
+        ast.parts[ast.words[word.0 as usize].parts.range()].iter().any(|p| match *p {
+            WordPart::DoubleQuoted(inner) => ast.parts[inner.range()].iter().any(dynamic),
+            _ => dynamic(p),
+        })
+    }
+
+    /// Expands a word into a single scalar `KBytes` (no field splitting), with optional
+    /// colon-tilde and literal brace reconstruction for keyed array values.
     pub(crate) fn expand_word_l4(
         &mut self,
         ast: &Ast,
@@ -1102,11 +1164,7 @@ impl Fiber {
         colon_tilde: bool,
         brace_literal: bool,
     ) -> Result<KBytes, Fail> {
-        let span = ast.words[word.0 as usize].parts;
-        let mut out = KBytes::new_in(&self.live);
-        let mut at_tilde = true;
-        self.expand_part_span_l4(ast, span, false, colon_tilde, brace_literal, &mut at_tilde, &mut out)?;
-        Ok(out)
+        self.eval_scalar(ast, Src::Word(word), colon_tilde, brace_literal)
     }
 
     pub(crate) fn expand_part_slice_l4(
@@ -1116,34 +1174,11 @@ impl Fiber {
         colon_tilde: bool,
         brace_literal: bool,
     ) -> Result<KBytes, Fail> {
-        let mut out = KBytes::new_in(&self.live);
-        let mut at_tilde = true;
-        for &p in parts {
-            self.expand_one_part_l4(ast, p, false, colon_tilde, brace_literal, &mut at_tilde, &mut out)?;
-        }
-        Ok(out)
+        self.eval_scalar(ast, Src::Parts(parts), colon_tilde, brace_literal)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn expand_part_span_l4(
-        &mut self,
-        ast: &Ast,
-        span: Span,
-        in_dq: bool,
-        colon_tilde: bool,
-        brace_literal: bool,
-        at_tilde: &mut bool,
-        out: &mut KBytes,
-    ) -> Result<(), Fail> {
-        for idx in span.range() {
-            let p = ast.parts[idx];
-            self.expand_one_part_l4(ast, p, in_dq, colon_tilde, brace_literal, at_tilde, out)?;
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn expand_one_part_l4(
+    pub(super) fn expand_one_part_l4(
         &mut self,
         ast: &Ast,
         part: WordPart,
@@ -1171,9 +1206,10 @@ impl Fiber {
                 out.try_extend_from_slice(ast.bytes(s))?;
                 *at_tilde = false;
             }
-            WordPart::DoubleQuoted(inner) => {
+            WordPart::DoubleQuoted(_) | WordPart::ParamExpand(_) => {
                 *at_tilde = false;
-                self.expand_part_span_l4(ast, inner, true, false, brace_literal, at_tilde, out)?;
+                let val = self.eval_scalar(ast, Src::One(part, in_dq), false, brace_literal)?;
+                out.try_extend_from_slice(&val)?;
             }
             WordPart::TildeExpand { user } => {
                 *at_tilde = true;
@@ -1199,39 +1235,6 @@ impl Fiber {
                 *at_tilde = false;
                 let res = self.eval_arith_expand(ast, expr, raw)?;
                 out.try_extend_from_slice(&res)?;
-            }
-            WordPart::ParamExpand(idx) => {
-                *at_tilde = false;
-                let pe = ast.param_expands[idx as usize];
-                let name = ast.bytes(pe.parameter);
-                match pe.op {
-                    Some(ParamOp::BadSubstitution { text }) => {
-                        return Err(Fail::BadSubstitution(bytes_in(ast.bytes(text), &self.live)?));
-                    }
-                    Some(ParamOp::LengthSliceError) => {
-                        return Err(Fail::BadSubstitution(bytes_in(name, &self.live)?));
-                    }
-                    Some(ParamOp::Length) => {
-                        let val = self.read_param_l4(name)?;
-                        let len = val.utf8_chunks().map(|c| c.valid().chars().count() + c.invalid().len()).sum::<usize>();
-                        let d = number(len as i64);
-                        out.try_extend_from_slice(d.bytes())?;
-                    }
-                    Some(ParamOp::DefaultValue { word: dw, check_empty }) => {
-                        let val = self.read_param_l4(name)?;
-                        let is_set = self.is_param_set_l4(name);
-                        if !is_set || (check_empty && val.is_empty()) {
-                            let def = self.expand_word_l4(ast, dw, !in_dq, false)?;
-                            out.try_extend_from_slice(&def)?;
-                        } else {
-                            out.try_extend_from_slice(&val)?;
-                        }
-                    }
-                    _ => {
-                        let val = self.read_param_l4(name)?;
-                        out.try_extend_from_slice(&val)?;
-                    }
-                }
             }
             WordPart::BraceExpand(span) => {
                 *at_tilde = false;
@@ -1266,145 +1269,6 @@ impl Fiber {
             }
         }
         Ok(())
-    }
-
-    fn is_param_set_l4(&self, name: &[u8]) -> bool {
-        if let Some(br) = name.iter().position(|&b| b == b'[') {
-            if name.ends_with(b"]") {
-                let base = &name[..br];
-                let sub = &name[br + 1..name.len() - 1];
-                if let Some(arr) = self.arrays.arrays.get(base) {
-                    return match arr {
-                        ShellArray::Assoc(_) => arr.get_assoc(strip_key_quotes(sub)).is_some(),
-                        ShellArray::Indexed(_) => {
-                            parse_u64(sub).is_some_and(|i| arr.get_indexed(i).is_some())
-                        }
-                    };
-                }
-                return false;
-            }
-        }
-        match name {
-            b"?" | b"#" | b"$" | b"BASHPID" | b"PPID" | b"UID" | b"EUID" | b"!" | b"-"
-            | b"BASH_VERSION" => true,
-            b"_" => self.last_arg.is_some(),
-            b"@" | b"*" => !self.params.is_empty(),
-            b"" => false,
-            _ if identifier(name) => {
-                if let Some(arr) = self.arrays.arrays.get(name) {
-                    match arr {
-                        ShellArray::Indexed(_) => arr.get_indexed(0).is_some(),
-                        ShellArray::Assoc(_) => arr.get_assoc(b"0").is_some(),
-                    }
-                } else {
-                    self.env.get(name).is_some()
-                }
-            }
-            _ => match parse_u64(name) {
-                Some(0) => true,
-                Some(n) => n <= self.params.len() as u64,
-                None => false,
-            },
-        }
-    }
-
-    pub(crate) fn read_param_l4(&mut self, name: &[u8]) -> Result<KBytes, Fail> {
-        if let Some(br) = name.iter().position(|&b| b == b'[') {
-            if name.ends_with(b"]") {
-                let base = &name[..br];
-                let sub = &name[br + 1..name.len() - 1];
-                if self.arrays.is_assoc(base) {
-                    let key = strip_key_quotes(sub);
-                    let val = self
-                        .arrays
-                        .arrays
-                        .get(base)
-                        .and_then(|a| a.get_assoc(key))
-                        .unwrap_or(b"");
-                    return Ok(bytes_in(val, &self.live)?);
-                }
-                let raw_idx = self.eval_arith_str(sub)?;
-                let i = crate::num::f64_trunc(raw_idx) as i64;
-                let idx = if i >= 0 {
-                    Some(i as u64)
-                } else {
-                    self.arrays
-                        .arrays
-                        .get(base)
-                        .and_then(ShellArray::max_index)
-                        .or_else(|| self.env.get(base).map(|_| 0))
-                        .and_then(|m| super::array::index_from_end(Some(m), i))
-                };
-                if let Some(u) = idx {
-                    if let Some(arr) = self.arrays.arrays.get(base) {
-                        return Ok(bytes_in(arr.get_indexed(u).unwrap_or(b""), &self.live)?);
-                    }
-                    if u == 0 {
-                        if let Some(e) = self.env.get(base) {
-                            return Ok(bytes_in(&e.value, &self.live)?);
-                        }
-                    }
-                }
-                return Ok(KBytes::new_in(&self.live));
-            }
-        }
-        let info = self.shell.process_info;
-        match name {
-            b"?" => Ok(bytes_in(number(self.last_exit as i64).bytes(), &self.live)?),
-            b"#" => Ok(bytes_in(number(self.params.len() as i64).bytes(), &self.live)?),
-            b"$" => Ok(bytes_in(number(info.pid as i64).bytes(), &self.live)?),
-            b"BASHPID" => Ok(bytes_in(number(self.bash_pid as i64).bytes(), &self.live)?),
-            b"PPID" => Ok(bytes_in(number(info.ppid as i64).bytes(), &self.live)?),
-            b"UID" | b"EUID" => Ok(bytes_in(number(info.uid as i64).bytes(), &self.live)?),
-            b"!" => Ok(bytes_in(b"0", &self.live)?),
-            b"-" => {
-                let mut buf = KBytes::new_in(&self.live);
-                self.opts.format_dash(&mut buf)?;
-                Ok(buf)
-            }
-            b"_" => Ok(bytes_in(
-                self.last_arg.as_deref().map_or(b"".as_slice(), KBytes::as_slice),
-                &self.live,
-            )?),
-            b"BASH_VERSION" => Ok(bytes_in(b"5.1.0(1)-release", &self.live)?),
-            b"@" | b"*" => {
-                let mut buf = KBytes::new_in(&self.live);
-                for (i, p) in self.params.iter().enumerate() {
-                    if i > 0 {
-                        buf.try_push(b' ')?;
-                    }
-                    buf.try_extend_from_slice(p)?;
-                }
-                Ok(buf)
-            }
-            b"" => Ok(KBytes::new_in(&self.live)),
-            _ if identifier(name) => {
-                if let Some(arr) = self.arrays.arrays.get(name) {
-                    let v = match arr {
-                        ShellArray::Indexed(_) => arr.get_indexed(0),
-                        ShellArray::Assoc(_) => arr.get_assoc(b"0"),
-                    };
-                    return Ok(bytes_in(v.unwrap_or(b""), &self.live)?);
-                }
-                let val = self.env.get(name).map_or(b"".as_slice(), |e| &e.value);
-                Ok(bytes_in(val, &self.live)?)
-            }
-            _ => {
-                if !name[0].is_ascii_alphanumeric() && !b"_?$!#@*-".contains(&name[0]) {
-                    return Err(Fail::BadSubstitution(bytes_in(name, &self.live)?));
-                }
-                match parse_u64(name) {
-                    Some(0) => Ok(bytes_in(
-                        self.env.get(b"0").map_or(b"bash".as_slice(), |e| &e.value),
-                        &self.live,
-                    )?),
-                    Some(n) if n <= self.params.len() as u64 => {
-                        Ok(bytes_in(&self.params[n as usize - 1], &self.live)?)
-                    }
-                    _ => Ok(KBytes::new_in(&self.live)),
-                }
-            }
-        }
     }
 
     /// Expands a word containing `BraceExpand` into `out_args`, evaluating each branch
@@ -1490,69 +1354,14 @@ impl Fiber {
         Ok(())
     }
 
-    /// Expands a single non-brace argument word that requires mutating L4 expansion
-    /// (`TildeExpand`, `ArithExpand`, `${a[idx]}`), with IFS splitting on unquoted expansions.
+    /// Expands a single non-brace argument word through the mutating L4 path: parameter
+    /// operators, arrays, arithmetic and tilde, then `IFS` splitting and quote removal.
     pub(crate) fn expand_arg_l4(
         &mut self,
         ast: &Ast,
         word: WordId,
         out_args: &mut KVec<KBytes>,
     ) -> Result<(), Fail> {
-        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
-        let keep_empty = ast.parts[ast.words[word.0 as usize].parts.range()]
-            .iter()
-            .any(|p| {
-                matches!(
-                    p,
-                    WordPart::SingleQuoted(_)
-                        | WordPart::AnsiCQuoted(_)
-                        | WordPart::DoubleQuoted(_)
-                        | WordPart::Escaped(_)
-                        | WordPart::TildeExpand { .. }
-                )
-            });
-        let val = self.expand_word_l4(ast, word, false, false)?;
-        let ifs = self.env.get(b"IFS").map_or(b" \t\n".as_slice(), |e| &e.value);
-        let has_unquoted_exp = ast.parts[ast.words[word.0 as usize].parts.range()]
-            .iter()
-            .any(|p| matches!(p, WordPart::ParamExpand(_) | WordPart::ArithExpand { .. }));
-        if !keep_empty && has_unquoted_exp && !ifs.is_empty() {
-            let ifs_copy = bytes_in(ifs, &self.scratch)?;
-            let mut cur = KBytes::new_in(&self.live);
-            let mut in_word = false;
-            for &b in val.iter() {
-                if ifs_copy.as_slice().contains(&b) {
-                    if in_word {
-                        if out_args.len() as u64 >= cap {
-                            return Err(Fail::Arguments);
-                        }
-                        out_args.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
-                        in_word = false;
-                    } else if !matches!(b, b' ' | b'\t' | b'\n') {
-                        if out_args.len() as u64 >= cap {
-                            return Err(Fail::Arguments);
-                        }
-                        out_args.try_push(KBytes::new_in(&self.live))?;
-                    }
-                } else {
-                    cur.try_push(b)?;
-                    in_word = true;
-                }
-            }
-            if in_word {
-                if out_args.len() as u64 >= cap {
-                    return Err(Fail::Arguments);
-                }
-                out_args.try_push(cur)?;
-            }
-            return Ok(());
-        }
-        if !val.is_empty() || keep_empty {
-            if out_args.len() as u64 >= cap {
-                return Err(Fail::Arguments);
-            }
-            out_args.try_push(val)?;
-        }
-        Ok(())
+        self.expand_fields(ast, Src::Word(word), out_args)
     }
 }
