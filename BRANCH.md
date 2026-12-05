@@ -52,9 +52,9 @@ Land Slice L4-3 of `spec/lots/L4.md`: resumable command and process substitution
   - **Rollback:** revert the `resolve_host_mount` hunk; `open_proc` then needs its fail-closed check back.
 
 ## Open points (not covered in this branch)
-- Substitutions in array literals, `declare`/`local` operands and `case` words, and `$(...)` inside arithmetic, fail closed (`a=( $(cmd) )` is a parse error on `main` too).
-- `<(...)` / `>(...)` and `$(<file)` fail closed when the path is on a host mount: a `/dev/fd` write allowance needs `kernel/src/fs.rs` or `host/` (owner decision).
-- `$RANDOM` and `$SECONDS` expand empty (outside L4-3).
+- Still fail closed ("substitution: not supported in this context"): substitutions inside a `${...}` operand of an array-literal element, keyed elements `[k]=$(...)`, associative and `declare -a/-A` array literals and `for ((...))` clauses.
+- The `case` command itself is not executed by the kernel yet (outside L4-3); `expand_pattern_word` is ready for it.
+- `$(<file)` on a missing file is silent with status 1 (unchanged from the VFS path).
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
