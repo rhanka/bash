@@ -1,0 +1,41 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/52-shopt-errors-and-listing",
+  "steps": [
+    {
+      "script": "shopt -s bogus; echo s:$?"
+    },
+    {
+      "script": "shopt -Z; echo s:$?"
+    },
+    {
+      "script": "shopt -o bogus; echo s:$?"
+    },
+    {
+      "script": "shopt -s -u extglob; echo s:$?"
+    },
+    {
+      "script": "shopt"
+    },
+    {
+      "script": "shopt -p"
+    },
+    {
+      "script": "shopt -q extglob; echo q:$?"
+    },
+    {
+      "script": "shopt -o -p errexit"
+    },
+    {
+      "script": "shopt -o history nolog"
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "shopt",
+    "options"
+  ],
+  "title": "shopt error codes, listings, -p/-q queries, and -o bridge including history and nolog"
+}
