@@ -16,7 +16,7 @@ pub(super) struct RedirSetup {
     opening: Option<(KBytes, [bool; 2])>,
     /// An input file whose host-mount read is in flight.
     reading: Option<KBytes>,
-    /// A `noclobber` existence probe (a 0-byte host read) in flight: path and redirected fds.
+    /// A `noclobber` host stat in flight: path and redirected fds.
     checking: Option<(KBytes, [bool; 2])>,
     /// The expanded target word, as diagnostics print it.
     operand: Option<KBytes>,
@@ -96,7 +96,9 @@ impl Fiber {
             return Ok(Some(true));
         }
         if let Some((path, fds)) = st.checking.take() {
-            if matches!(self.vm.read_reply.take(), Some(Ok(_))) {
+            // Only a missing target or a directory may be opened; any other failure counts as
+            // existing, so the check fails closed.
+            if !matches!(self.vm.read_reply.take(), Some(Err(Code::NotFound | Code::IsDirectory))) {
                 return Err(Fail2::Message(clobber_error(st.operand.as_deref().unwrap_or(&path), &self.live)?));
             }
             return self.open_out(st, path, fds, true);
@@ -180,10 +182,10 @@ impl Fiber {
                     return Ok(Some(true));
                 }
                 if self.opts.noclobber && matches!(r.op, RedirOp::Out | RedirOp::AndOut) {
-                    // Any existing non-directory counts; a host-mount target is probed by a 0-byte read.
+                    // Any existing non-directory counts; a host-mount target is probed by a stat.
                     if let Some((mount, rest)) = self.shell.root.resolve_host_mount(&path) {
                         let mut ops = KVec::new_in(&self.live);
-                        ops.try_push(BatchOp::ReadFile { path: bytes_in(rest, &self.live)?, offset: 0, len: 0 })?;
+                        ops.try_push(BatchOp::Stat(bytes_in(rest, &self.live)?))?;
                         if let Ok(req) = self.host_fs_batch(mount, ops) {
                             self.vm.host_req = Some(req);
                             st.checking = Some((path, fds));
@@ -220,6 +222,8 @@ impl Fiber {
         let reply = match o {
             Outcome::Fs(batch) => match batch.at(0) {
                 Some(Ok(BatchOk::Data(d))) => bytes_in(d, &self.live).map_err(|_| Code::Io),
+                Some(Ok(BatchOk::Info(st))) if matches!(st.kind, HostKind::Directory) => Err(Code::IsDirectory),
+                Some(Ok(BatchOk::Info(_))) => Ok(KBytes::new_in(&self.live)),
                 Some(Err((code, _))) => Err(code),
                 _ => Err(Code::Io),
             },
