@@ -1347,3 +1347,150 @@ impl Fiber {
 
     /// Expands a word containing `BraceExpand` into `out_args`, evaluating each branch
     /// independently (deferred side effects + post-brace tilde expansion).
+    pub(crate) fn expand_brace_word_args(
+        &mut self,
+        ast: &Ast,
+        word: WordId,
+        out_args: &mut KVec<KBytes>,
+    ) -> Result<(), Fail> {
+        let max_brace = self.shell.lim.vals[I_BRACE_RESULTS];
+        let max_str = self.shell.lim.vals[I_STRING_LENGTH];
+        let max_elems = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let work_cell = self.work.clone();
+        let work_cap = self.shell.lim.vals[crate::limits::I_WORK_UNITS];
+        let mut charge = |u: u64| -> Result<(), Fail> {
+            let next = work_cell.get().checked_add(u).ok_or(Fail::Work)?;
+            if next > work_cap {
+                return Err(Fail::Work);
+            }
+            work_cell.set(next);
+            Ok(())
+        };
+        let branches = expand_brace_word(ast, word, max_brace, max_str, &self.scratch, &mut charge)?;
+        for branch in branches.iter() {
+            let mut buf = KBytes::new_in(&self.live);
+            let mut has_quoted = false;
+            let mut had_tilde_part = false;
+            let mut unquoted_prefix_len = 0usize;
+            let mut in_unquoted_prefix = true;
+            let mut at_tilde = false;
+            for (pi, piece) in branch.iter().enumerate() {
+                match piece {
+                    BracePiece::RangeText(bytes) => {
+                        buf.try_extend_from_slice(bytes)?;
+                        if in_unquoted_prefix {
+                            unquoted_prefix_len = buf.len();
+                        }
+                    }
+                    BracePiece::Part(part) => {
+                        match *part {
+                            WordPart::SingleQuoted(_)
+                            | WordPart::AnsiCQuoted(_)
+                            | WordPart::DoubleQuoted(_)
+                            | WordPart::Escaped(_) => {
+                                has_quoted = true;
+                                in_unquoted_prefix = false;
+                            }
+                            WordPart::TildeExpand { .. } => {
+                                if pi == 0 {
+                                    had_tilde_part = true;
+                                }
+                                in_unquoted_prefix = false;
+                            }
+                            WordPart::Literal(_) | WordPart::Glob { .. } => {}
+                            _ => {
+                                in_unquoted_prefix = false;
+                            }
+                        }
+                        self.expand_one_part_l4(ast, *part, false, false, false, &mut at_tilde, &mut buf)?;
+                        if in_unquoted_prefix {
+                            unquoted_prefix_len = buf.len();
+                        }
+                    }
+                }
+                if utf16_len(&buf) > max_str {
+                    return Err(Fail::StringLength);
+                }
+            }
+            if !had_tilde_part && unquoted_prefix_len > 0 && buf.first() == Some(&b'~') {
+                apply_post_brace_tilde(self, &mut buf, unquoted_prefix_len)?;
+                if utf16_len(&buf) > max_str {
+                    return Err(Fail::StringLength);
+                }
+            }
+            if !buf.is_empty() || has_quoted {
+                if out_args.len() as u64 >= max_elems {
+                    return Err(Fail::Arguments);
+                }
+                out_args.try_push(buf)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Expands a single non-brace argument word that requires mutating L4 expansion
+    /// (`TildeExpand`, `ArithExpand`, `${a[idx]}`), with IFS splitting on unquoted expansions.
+    pub(crate) fn expand_arg_l4(
+        &mut self,
+        ast: &Ast,
+        word: WordId,
+        out_args: &mut KVec<KBytes>,
+    ) -> Result<(), Fail> {
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let keep_empty = ast.parts[ast.words[word.0 as usize].parts.range()]
+            .iter()
+            .any(|p| {
+                matches!(
+                    p,
+                    WordPart::SingleQuoted(_)
+                        | WordPart::AnsiCQuoted(_)
+                        | WordPart::DoubleQuoted(_)
+                        | WordPart::Escaped(_)
+                        | WordPart::TildeExpand { .. }
+                )
+            });
+        let val = self.expand_word_l4(ast, word, false, false)?;
+        let ifs = self.env.get(b"IFS").map_or(b" \t\n".as_slice(), |e| &e.value);
+        let has_unquoted_exp = ast.parts[ast.words[word.0 as usize].parts.range()]
+            .iter()
+            .any(|p| matches!(p, WordPart::ParamExpand(_) | WordPart::ArithExpand { .. }));
+        if !keep_empty && has_unquoted_exp && !ifs.is_empty() {
+            let ifs_copy = bytes_in(ifs, &self.scratch)?;
+            let mut cur = KBytes::new_in(&self.live);
+            let mut in_word = false;
+            for &b in val.iter() {
+                if ifs_copy.as_slice().contains(&b) {
+                    if in_word {
+                        if out_args.len() as u64 >= cap {
+                            return Err(Fail::Arguments);
+                        }
+                        out_args.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
+                        in_word = false;
+                    } else if !matches!(b, b' ' | b'\t' | b'\n') {
+                        if out_args.len() as u64 >= cap {
+                            return Err(Fail::Arguments);
+                        }
+                        out_args.try_push(KBytes::new_in(&self.live))?;
+                    }
+                } else {
+                    cur.try_push(b)?;
+                    in_word = true;
+                }
+            }
+            if in_word {
+                if out_args.len() as u64 >= cap {
+                    return Err(Fail::Arguments);
+                }
+                out_args.try_push(cur)?;
+            }
+            return Ok(());
+        }
+        if !val.is_empty() || keep_empty {
+            if out_args.len() as u64 >= cap {
+                return Err(Fail::Arguments);
+            }
+            out_args.try_push(val)?;
+        }
+        Ok(())
+    }
+}
