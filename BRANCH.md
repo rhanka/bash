@@ -47,17 +47,24 @@ namerefs on assignment with the fixed 100-link chain cap.
 - attention: the Room-1 snapshots of §6 Group A (`test/cases/l5/*`) are not on `main`; Room 2 may not
   record them (§1). Gate 2 for cases 1-14 and 65 waits for Room 1; the slice asserts the spec text in
   `test/l5-*.test.mjs` and native tests meanwhile.
+- attention (review note, private renames allowed by §4): `FuncFrame` carries no `loop_base` (the loop
+  depth is counted dynamically over the frame stack) and `SavedCell` no `attrs` (attributes are global,
+  §5.2 item 6). `break`/`continue` bad arguments end the script through `Flow::Exit` after a `diag`
+  line instead of a `Fail::LoopArg` variant: the formatted failure cost about 9 KB of core Wasm.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
-  - [ ] Worktree `tmp/l5-1`, hooks on, scope declared.
-- [ ] **Lot 1 — Program handle (behaviour-neutral)**
-  - [ ] `Vm.cur: Option<KRc<Program>>`, `FuncBody { prog, body, redirs }`, explicit frame-popping `Drop`.
-- [ ] **Lot 2 — Function frames and scopes**
-  - [ ] `FuncFrame`, `FUNCNAME` / `BASH_LINENO` / `BASH_SOURCE` views.
-  - [ ] `local` cell stack, `declare`/`typeset` local inside functions.
-  - [ ] `return`, `break`/`continue` across frames, bad-argument fatals.
-  - [ ] Namerefs on assignment, 100-link cap, invalid targets.
-- [ ] **Lot 3 — Tests and gates**
-  - [ ] ≥ 25 native tests, `maxCallDepth` caps test, 10 000-deep drop test.
-  - [ ] `make check`, size delta, M1 back to back against `main`.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Worktree `tmp/l5-1`, hooks on, scope declared.
+- [x] **Lot 1 — Program handle (behaviour-neutral)**
+  - [x] `Vm.cur: Option<KRc<Program>>`, `FuncBody { prog, body, redirs }`, explicit frame-popping `Drop`.
+- [x] **Lot 2 — Function frames and scopes**
+  - [x] `FuncFrame`, `FUNCNAME` / `BASH_LINENO` / `BASH_SOURCE` views.
+  - [x] `local` cell stack, `declare`/`typeset` local inside functions.
+  - [x] `return`, `break`/`continue` across frames, bad-argument fatals.
+  - [x] Namerefs on assignment, 100-link cap, invalid targets.
+- [x] **Lot 3 — Tests and gates**
+  - [x] ≥ 25 native tests, `maxCallDepth` caps test, 10 000-deep drop test.
+  - [x] `make check`, size delta, M1 back to back against `main`.
+- Results: 1 073 changed lines (BRANCH.md excepted), 19 commits ≤ 150 lines; core Wasm 851 047 B against
+  838 704 B on `main` (+12 343 B raw, +5 232 B gzip, cap 15 KB); `M1` pair medians main/slice 26.13/24.96,
+  26.00/26.26, 26.49/24.16 ms (load average 18-54, see the lane report); JS budgets equal to `main`.
