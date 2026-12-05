@@ -1,0 +1,64 @@
+# Feat: L4-3 command and process substitution, pathname globbing, redirect targets and L4 exit gates
+
+## Objective
+Land Slice L4-3 of `spec/lots/L4.md`: resumable command and process substitution, pathname globbing over the VFS and host mounts, the redirect-target / case-pattern / regex-word expansion helpers, and the full L4 exit gates. Group C (16 parity cases) passes and its `pending-l4-3` exclusions are removed.
+
+## Scope / Guardrails
+- Scope limited to Slice L4-3 (`kernel/src/fiber*`, the L4 gate suites under `test/`, `test/parity/exclusions.json`, and `BRANCH.md`).
+- Make-only workflow; branch work in worktree `tmp/l4-3` (`feat/l4-3`), from `main` 27da574.
+- Commits via `make commit`; no AI/agent attribution (hook + CI); each commit at most 150 changed lines (`BRANCH.md` excepted).
+- Zero Python, zero third-party dependencies/crates, no writes to `/tmp`, all new text in English.
+- Zero Rust recursion in kernel evaluators; every limit enforced without panic or unbounded allocation; zero `unsafe`.
+- Kernel-only change: `+0 B` of host JS on the cold path (`B_cold <= 58,000`, `M1 <= 25 ms`); a budget is never relaxed in this branch.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `kernel/src/fiber.rs`
+  - `kernel/src/fiber/**`
+  - `test/parity/l4.test.mjs`
+  - `test/l4-coverage.test.mjs`
+  - `test/l4-caps.test.mjs`
+  - `test/l4-perf.test.mjs`
+  - `test/l4-security.test.mjs`
+  - `test/l4-expansion-fuzz.test.mjs`
+  - `BRANCH.md`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `package.json`
+  - `.github/workflows/**`
+  - `.githooks/**`
+  - `LICENSE`
+  - `test/cases/**`
+  - `host/**`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `test/parity/exclusions.json`
+  - `kernel/src/glob/**`
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+
+## Feedback Loop
+- **BR06-EX1** (conditional path `test/parity/exclusions.json`):
+  - **Reason:** the 16 `pending-l4-3` case exclusions must be removed once Group C passes.
+  - **Impact:** removes only `pending-l4-3` entries; the `divergences` map is unchanged.
+  - **Rollback:** revert the file to `main`.
+- **BR06-EX2** (conditional path `kernel/src/glob/engine.rs` and `kernel/src/glob/tests.rs`, follow-up (b) of L4-2):
+  - **Reason:** `${x//@(ab|a*([^q])Z)/Q}` on a 64 KiB subject runs about 95 s inside one expansion under the work cap; the NFA must stay bounded.
+  - **Impact:** the engine charges work per thread step (or prunes threads that cannot beat the current match); results are unchanged.
+  - **Rollback:** revert both files to `main`.
+
+## Plan / Todo (lot-based)
+- [ ] **Lot 0 — Baseline & constraints**
+  - [x] Worktree `tmp/l4-3`, branch `feat/l4-3` from `main` 27da574; hooks installed.
+  - [x] Scope boundaries, `BR06-EX1` and `BR06-EX2` declared.
+- [ ] **Lot 1 — Command and process substitution (`subst.rs`, `vm.rs`)**
+  - [ ] Resumable `$(...)` / `` `...` `` frames in words, assignments, operands; `$(<file)`; depth cap; exit status.
+  - [ ] `<(...)` / `>(...)` over `/dev/fd/63..10`, concurrency cap, drain and cleanup.
+- [ ] **Lot 2 — Pathname expansion (`glob_walk.rs`)**
+  - [ ] Explicit-frontier walker over the VFS and host mounts; shopt options; `GLOBIGNORE`; caps.
+- [ ] **Lot 3 — Redirect targets and helpers**
+  - [ ] `expand_redirect_target`, `expand_pattern_word`, `expand_regex_word`; unsupported redirections fail closed; `set -u` outside command words.
+- [ ] **Lot 4 — Gates and final validation**
+  - [ ] Group C parity, `l4-coverage`, `l4-caps`, `l4-perf`, `l4-security`, `l4-expansion-fuzz`, native unit tests.
+  - [ ] `make check` green; WASM size delta and `M1` reported.
+  - [ ] PR body = this `BRANCH.md`; remove `BRANCH.md` in the last commit before merge.
