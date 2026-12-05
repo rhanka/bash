@@ -17,17 +17,21 @@ mod arith;
 mod array;
 mod brace;
 mod expand;
+mod glob_walk;
 pub(crate) mod io;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) mod sites;
 mod param;
 #[cfg(test)]
 mod param_tests;
+#[cfg(test)]
+mod subst_tests;
 mod prompt;
 mod split;
 mod syntax;
 mod vars;
 mod vm;
+mod words;
 mod xform;
 use array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs};
 pub(crate) use expand::BYTE_CHUNK;
@@ -174,6 +178,8 @@ pub enum Fail {
     Output,
     Input,
     StringLength,
+    /// A redirection target over the 1,024-byte pilot word cap.
+    TargetLength,
     Elements,
     Arguments,
     CommandCount,
@@ -184,6 +190,8 @@ pub enum Fail {
     BraceLimit(u64),
     GlobLimit(u64),
     GlobStarsCap,
+    /// A glob walk waits on a host-mount listing (`vm.host_req`); never fatal on a resumable path.
+    GlobHost,
     SubstDepth { proc: bool, cap: u64 },
     ProcSubstCap(u64),
     DeferredSyntax(KBytes),
@@ -196,6 +204,8 @@ pub enum Fail {
     AmbiguousRedirect(KBytes),
     IndirectUnset(KBytes),
     Readonly(KBytes),
+    /// A construct this sandbox does not run (fails closed, status 1).
+    Unsupported(&'static str),
     Mem(MemError),
 }
 
@@ -212,6 +222,10 @@ pub(crate) enum Pending {
     Redirect,
     /// A command-path stat issued by VM dispatch against a host mount.
     ResolveStat,
+    /// A host-mount directory listing for a glob walk.
+    Glob,
+    /// The content of a host-mount file for a `<` redirection.
+    RedirRead,
     #[allow(dead_code)]
     Test(u8, u64),
 }
@@ -299,6 +313,13 @@ pub struct Fiber {
     pub(crate) arrays: ArrayStore,
     pub(crate) current_line: u32,
     pub(crate) bash_pid: u32,
+    /// `RANDOM=seed` / `SECONDS=n` state: the assigned value (held, so a new assignment is a
+    /// new allocation) and the generator state or the virtual time of the assignment.
+    /// This fiber's private `/dev/fd` namespace on the volume (`Vfs::set_fd_ns`).
+    pub(crate) fd_ns: u32,
+    /// Counted by the volume as waiting on a custom command (`Vfs::host_wait`).
+    host_wait: core::cell::Cell<bool>,
+    pub(crate) dyn_vars: core::cell::RefCell<[Option<(KRc<KBytes>, u64)>; 2]>,
     pub(crate) next_virtual_pid: u32,
     pub(crate) cwd: KBytes,
     pub(crate) last_exit: i32,
@@ -340,6 +361,12 @@ pub struct Opts<'a> {
     pub cwd: Option<&'a [u8]>,
     pub raw_script: bool,
     pub bypass_custom: Option<&'a str>,
+}
+
+impl Drop for Fiber {
+    fn drop(&mut self) {
+        self.host_unwait();
+    }
 }
 
 impl Fiber {
@@ -422,6 +449,9 @@ impl Fiber {
             arrays: ArrayStore::new_in(&live),
             current_line: 1,
             bash_pid: shell.process_info.pid,
+            dyn_vars: core::cell::RefCell::new([None, None]),
+            fd_ns: NEXT_FD_NS.fetch_add(1, core::sync::atomic::Ordering::Relaxed).max(1),
+            host_wait: core::cell::Cell::new(false),
             next_virtual_pid: shell.process_info.pid.saturating_add(1),
             shell,
             live,
@@ -484,6 +514,11 @@ impl Fiber {
 
     fn target(&mut self, channel: Chan) -> (&mut KChunks, bool) {
         let index = usize::from(channel == Chan::Stderr);
+        match self.vm.targets[index] {
+            Some(vm::OUT_SLOT) => return (&mut self.stdout, false),
+            Some(vm::ERR_SLOT) => return (&mut self.stderr, false),
+            _ => {}
+        }
         if let Some(pipe) = self.vm.targets[index] {
             (&mut self.vm.pipes.as_mut_slice()[pipe], true)
         } else if index == 1 {
@@ -875,7 +910,51 @@ impl Fiber {
     pub fn run(&mut self, fuel: u64) -> Step {
         self.fuel.set(fuel);
         self.fuel_credit.set(0);
-        self.advance()
+        self.fd_enter();
+        let step = self.advance();
+        self.fd_leave();
+        step
+    }
+
+    /// The volume shows this fiber's `/dev/fd` while it runs, and none between slices.
+    pub(crate) fn fd_enter(&self) {
+        self.shell.root.set_fd_ns(self.fd_ns, self.vm.proc_fds);
+    }
+
+    /// Between slices the volume shows no fiber's `/dev/fd`, except to a custom command this
+    /// fiber waits on (`rd <(...)` reads through the host API).
+    fn fd_leave(&self) {
+        let root = &self.shell.root;
+        root.set_fd_ns(0, 0);
+        if matches!(self.state, State::Pending(Pending::Custom)) {
+            root.host_wait(self.fd_ns, self.vm.proc_fds, !self.host_wait.replace(true));
+        } else {
+            self.host_unwait();
+        }
+    }
+
+    fn host_unwait(&self) {
+        if self.host_wait.replace(false) {
+            self.shell.root.host_release(self.fd_ns);
+        }
+    }
+
+    /// Unlinks the live `/dev/fd/<n>` entries and the namespace (normal end, limit, abort, fatal).
+    fn fd_sweep(&mut self) {
+        self.fd_enter();
+        for fd in 10..64u32 {
+            if self.vm.proc_fds & (1u64 << fd) != 0 {
+                let mut path = *b"/dev/fd/00";
+                path[8] += (fd / 10) as u8;
+                path[9] += (fd % 10) as u8;
+                let _ = self.shell.root.op(crate::fs::Op::Remove { path: &path, recursive: false, force: true });
+            }
+        }
+        if self.vm.proc_fds != 0 {
+            let _ = self.shell.root.op(crate::fs::Op::Remove { path: b"/dev/fd", recursive: true, force: true });
+        }
+        self.vm.proc_fds = 0;
+        self.fd_leave();
     }
 
     fn take_fuel(&self) -> bool {
@@ -920,6 +999,13 @@ impl Fiber {
     }
 
     pub(crate) fn resume_charged(&mut self, epoch: u64, outcome: Outcome<'_>, work: u64) -> Result<Step, CallError> {
+        self.fd_enter();
+        let step = self.resume_inner(epoch, outcome, work);
+        self.fd_leave();
+        step
+    }
+
+    fn resume_inner(&mut self, epoch: u64, outcome: Outcome<'_>, work: u64) -> Result<Step, CallError> {
         let pending = self.check_call(epoch)?;
         self.state = State::Ready;
         if let Some(fail) = self.take_failure() {
@@ -1255,6 +1341,8 @@ impl Fiber {
                 _ => return Err(CompleteError::BadOutcome),
             },
             Pending::ResolveStat => return self.complete_resolve(o),
+            Pending::Glob => return self.complete_glob(o).map_err(CompleteError::Fail),
+            Pending::RedirRead => self.complete_read(o),
             Pending::Kernel | Pending::Redirect => return Err(CompleteError::BadOutcome),
             Pending::Test(code, aux) => return self.complete_test(code, aux, o),
         }
@@ -1309,6 +1397,10 @@ impl Fiber {
                     "bash: word expansion: string length limit exceeded ({} bytes)",
                     lim[I_STRING_LENGTH]
                 );
+                "maxStringLength"
+            }
+            Fail::TargetLength => {
+                let _ = writeln!(text, "bash: redirection target: length limit exceeded (1024 bytes)");
                 "maxStringLength"
             }
             Fail::Elements | Fail::Arguments => {
@@ -1456,6 +1548,15 @@ impl Fiber {
                 );
                 return self.done_step();
             }
+            Fail::Unsupported(msg) => {
+                self.finish_early(1, Status::Completed, None, Some(format_args!("bash: {msg}\n")));
+                return self.done_step();
+            }
+            Fail::GlobHost => {
+                let msg = "glob: host mount not supported in this context";
+                self.finish_early(1, Status::Completed, None, Some(format_args!("bash: {msg}\n")));
+                return self.done_step();
+            }
             Fail::Mem(MemError::Limit(id)) => limits::name_of(id),
             _ => "memory-ceiling",
         };
@@ -1491,6 +1592,10 @@ impl Fiber {
         early: bool,
         diagnostic: Option<core::fmt::Arguments<'_>>,
     ) {
+        if self.vm.proc_fds != 0 {
+            self.fd_sweep();
+        }
+        self.host_unwait();
         self.vm = Vm::new(&self.live);
         self.arrays = ArrayStore::new_in(&self.live);
         self.opts = ShellOpts::default();
@@ -1592,6 +1697,8 @@ impl Fiber {
         result
     }
 }
+
+static NEXT_FD_NS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
 fn first_chunk(buf: &KChunks, max: usize) -> &[u8] {
     let first = buf.chunks().next().unwrap_or_default();

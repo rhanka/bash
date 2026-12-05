@@ -443,7 +443,7 @@ impl Walker<'_, '_> {
                 }
             }
             ArithExpr::Unary { operand, .. } | ArithExpr::Group(operand)
-            | ArithExpr::Nested(operand) => {
+            | ArithExpr::Nested(operand) | ArithExpr::TextWord { expr: operand, .. } => {
                 self.push(Edge::Arith(operand, source))?;
             }
             ArithExpr::DoubleSubscript { index, .. } => {

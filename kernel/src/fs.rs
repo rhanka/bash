@@ -371,6 +371,12 @@ pub struct Vfs {
     next_lazy: Cell<u64>,
     /// Token of the last lazy stub an operation reached (read by `op_detailed`).
     lazy_hit: RefCell<Option<KBytes>>,
+    /// The running fiber's private `/dev/fd` namespace and its live fd bits (`0`: host view).
+    fd_ns: Cell<(u32, u64)>,
+    /// Fibers suspended in a custom command: their count, and the ones recorded with their live
+    /// fd bits (a failed record still counts, so it can only hide a view). See `host_view`.
+    host_waits: Cell<u32>,
+    host_fd: RefCell<KVec<(u32, u64)>>,
     /// Changed paths since the last drain: `true` when removed.
     dirty: RefCell<KMap<KBytes, bool>>,
     /// Link hops taken since `limit_link_hops`, each one work unit, and their cap.
@@ -393,6 +399,16 @@ fn map_mem(e: MemError) -> Code {
     Code::NoSpace
 }
 
+/// The `/dev/fd` namespace host-API calls see. The host API carries no fiber identity, so it is
+/// the waiter's only when exactly one fiber of the volume waits on a custom command and that
+/// fiber has live entries; otherwise none (`ENOENT`).
+fn host_view(waits: u32, recorded: &[(u32, u64)]) -> (u32, u64) {
+    match (waits, recorded) {
+        (1, [(ns, live)]) if *live != 0 => (*ns, *live),
+        _ => (0, 0),
+    }
+}
+
 impl Vfs {
     /// An empty volume holding only `/`. `fs_limit` is the id reported when the budget refuses.
     pub fn create(max_bytes: u64, fs_limit: LimitId) -> MemResult<Vfs> {
@@ -405,9 +421,10 @@ impl Vfs {
         let vmounts = RefCell::new(KVec::new_in(&budget));
         let dev = NEXT_DEV.fetch_add(1, Relaxed);
         let dirty = RefCell::new(KMap::new_in(&scratch));
+        let host_fd = RefCell::new(KVec::new_in(&scratch));
         Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, vmounts, content_cap: Cell::new(u64::MAX),
             write_total: Cell::new(u64::MAX), next_lazy: Cell::new(1), lazy_hit: RefCell::new(None), dirty,
-            link_hops: Cell::new(0), link_budget: Cell::new(u64::MAX), link_exhausted: Cell::new(false) })
+            link_hops: Cell::new(0), link_budget: Cell::new(u64::MAX), link_exhausted: Cell::new(false), fd_ns: Cell::new((0, 0)), host_waits: Cell::new(0), host_fd })
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -496,7 +513,66 @@ impl Vfs {
         if out.is_empty() {
             out.try_push(b'/').map_err(map_mem)?;
         }
+        self.fd_private(&mut out)?;
         Ok(out)
+    }
+
+    /// Process substitutions (L4-3, BR06-EX3): a fiber's `/dev/fd` is the key `/dev/fd\0<ns>`. No
+    /// path holding a NUL reaches the volume from a script, so other fibers cannot name it.
+    pub fn set_fd_ns(&self, ns: u32, live: u64) {
+        self.fd_ns.set((ns, live));
+    }
+
+    /// A fiber starts (`fresh`) or keeps waiting on a custom command, whatever its live fds.
+    pub fn host_wait(&self, ns: u32, live: u64, fresh: bool) {
+        let mut waiting = self.host_fd.borrow_mut();
+        if fresh {
+            self.host_waits.set(self.host_waits.get().saturating_add(1));
+            // A failed record leaves the count above the records: `host_view` shows nothing.
+            let _ = waiting.try_push((ns, live));
+        } else if let Some(e) = waiting.iter_mut().find(|e| e.0 == ns) {
+            e.1 = live;
+        }
+    }
+
+    /// A fiber that `host_wait` counted stops waiting (resumed, finished or dropped).
+    pub fn host_release(&self, ns: u32) {
+        self.host_waits.set(self.host_waits.get().saturating_sub(1));
+        let mut waiting = self.host_fd.borrow_mut();
+        if let Some(i) = waiting.iter().position(|e| e.0 == ns) {
+            waiting.remove(i);
+        }
+    }
+
+    fn fd_view(&self) -> (u32, u64) {
+        let run = self.fd_ns.get();
+        if run.0 != 0 { run } else { host_view(self.host_waits.get(), &self.host_fd.borrow()) }
+    }
+
+    fn fd_private(&self, key: &mut KBytes) -> Result<(), Code> {
+        // With no live entry the shared, empty `/dev/fd` directory shows (`local_path` refuses
+        // anything below it).
+        let (ns, live) = self.fd_view();
+        if ns == 0 || live == 0 || !(key.as_slice() == b"/dev/fd" || key.starts_with(b"/dev/fd/")) {
+            return Ok(());
+        }
+        let mut out = bytes_in(b"/dev/fd\0", &self.scratch).map_err(map_mem)?;
+        push_dec(&mut out, u64::from(ns))?;
+        out.try_extend_from_slice(&key[7..]).map_err(map_mem)?;
+        *key = out;
+        Ok(())
+    }
+
+    /// The part of `key` below the running fiber's `/dev/fd` namespace.
+    fn own_fd<'a>(&self, key: &'a [u8]) -> Option<&'a [u8]> {
+        let ns = self.fd_view().0;
+        let mut rest = key.strip_prefix(b"/dev/fd\0").filter(|_| ns != 0)?;
+        let mut n = 0u64;
+        while let Some((&d, tail)) = rest.split_first().filter(|(d, _)| d.is_ascii_digit()) {
+            n = n.saturating_mul(10).saturating_add(u64::from(d - b'0'));
+            rest = tail;
+        }
+        (n == u64::from(ns) && (rest.is_empty() || rest.starts_with(b"/")) && !rest.contains(&0)).then_some(rest)
     }
 
     fn mount_path(&self, path: &[u8]) -> Result<KBytes, Code> {
@@ -604,6 +680,10 @@ impl Vfs {
     }
 
     pub fn resolve_host_mount<'a>(&self, normalized_path: &'a [u8]) -> Option<(u32, &'a [u8])> {
+        // A fiber's `/dev/fd` stays in the kernel volume, even under a read-only host mount.
+        if self.own_fd(normalized_path).is_some() || normalized_path.starts_with(b"/dev/fd/") {
+            return None;
+        }
         self.mounts.borrow().iter().filter_map(|(mount, id)| {
             let rest = normalized_path.strip_prefix(mount.as_slice())?;
             if mount.as_slice() == b"/" {
@@ -617,10 +697,23 @@ impl Vfs {
     }
 
     fn local_path(&self, path: &[u8]) -> Result<KBytes, Code> {
-        if path.contains(&0) {
+        if path.contains(&0) && self.own_fd(path).is_none() {
             return Err(Code::NotFound);
         }
         let p = self.norm(path)?;
+        if let Some(rest) = self.own_fd(&p) {
+            // Only the namespace directory and its live `/dev/fd/<n>` entries exist.
+            let live = rest.strip_prefix(b"/").and_then(|n| core::str::from_utf8(n).ok()?.parse::<u32>().ok());
+            if rest.is_empty() || live.is_some_and(|n| n < 64 && self.fd_view().1 & (1u64 << n) != 0) {
+                return Ok(p);
+            }
+            return Err(Code::NotFound);
+        }
+        // Nothing exists below the shared `/dev/fd`: no script and no host call can stage data
+        // there for another shell.
+        if p.starts_with(b"/dev/fd/") {
+            return Err(Code::NotFound);
+        }
         if self.resolve_host_mount(&p).is_some() {
             return Err(Code::Unsupported);
         }
@@ -763,7 +856,7 @@ impl Vfs {
         let mut out = KVec::new_in(&self.scratch);
         for (k, n) in inner.map.iter_from(Some(prefix.as_slice())) {
             let Some(rest) = k.strip_prefix(prefix.as_slice()) else { break };
-            if rest.is_empty() || rest.iter().filter(|&&c| c == b'/').count() as u64 >= u64::from(max_depth) {
+            if rest.is_empty() || rest.contains(&0) || rest.iter().filter(|&&c| c == b'/').count() as u64 >= u64::from(max_depth) {
                 continue;
             }
             if out.len() >= max_entries as usize {
@@ -1066,7 +1159,7 @@ impl Vfs {
         for (key, node) in inner.map.iter_from(start) {
             let entry = key.strip_prefix(path)
                 .and_then(|rest| if path == b"/" { Some(rest) } else { rest.strip_prefix(b"/") })
-                .filter(|rest| !rest.is_empty() && !rest.contains(&b'/'))
+                .filter(|rest| !rest.is_empty() && !rest.contains(&b'/') && !rest.contains(&0))
                 .map(|name| (name, node.kind()));
             if visit(key, entry)?.is_break() {
                 break;
@@ -1405,6 +1498,51 @@ mod tests {
 
     fn write(v: &Vfs, p: &[u8], d: &[u8]) -> Result<Ok_, Code> {
         v.op(Op::WriteFile { path: p, data: d, offset: Some(0), truncate: true, mode: None, mtime_ms: None })
+    }
+
+    #[test]
+    fn host_view_needs_exactly_one_waiter_with_live_fds() {
+        let (a, b, c) = ((3, 1u64 << 63), (4, 1u64 << 62), (5, 0u64));
+        assert_eq!(host_view(0, &[]), (0, 0));
+        assert_eq!(host_view(1, &[a]), a);
+        assert_eq!(host_view(1, &[c]), (0, 0));
+        assert_eq!(host_view(1, &[]), (0, 0), "unrecorded waiter");
+        for two in [[a, b], [a, c], [c, a], [c, c]] {
+            assert_eq!(host_view(2, &two), (0, 0));
+        }
+        assert_eq!(host_view(2, &[a]), (0, 0), "one waiter unrecorded");
+        assert_eq!(host_view(3, &[a, b, c]), (0, 0));
+    }
+
+    #[test]
+    fn dev_fd_is_private_to_its_namespace() {
+        let v = vol(1 << 20);
+        v.set_fd_ns(3, 1 << 63);
+        v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).unwrap();
+        write(&v, b"/dev/fd/63", b"A").unwrap();
+        assert!(matches!(write(&v, b"/dev/fd/a", b"x"), Err(Code::NotFound)));
+        assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
+        v.set_fd_ns(4, 1 << 63);
+        assert_eq!(read(&v, b"/dev/fd/63"), Err(Code::NotFound));
+        assert_eq!(read(&v, b"/dev/fd\x003/63"), Err(Code::NotFound));
+        let Ok(Ok_::Entries(list)) = v.op(Op::ReadDir(b"/dev")) else { panic!("list") };
+        assert!(list.iter().all(|(n, _)| !n.contains(&0)));
+        // Between slices only a fiber waiting on a custom command lends its view to host calls.
+        v.set_fd_ns(0, 0);
+        v.host_wait(3, 1 << 63, true);
+        assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
+        // A second waiter, even one without live fds, hides it from every host call.
+        v.host_wait(4, 0, true);
+        assert_eq!(read(&v, b"/dev/fd/63"), Err(Code::NotFound));
+        v.host_release(4);
+        assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
+        v.host_release(3);
+        assert_eq!(read(&v, b"/dev/fd/63"), Err(Code::NotFound));
+        v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).unwrap();
+        // With no live entry a fiber sees the shared, empty `/dev/fd` and nothing below it.
+        v.set_fd_ns(4, 0);
+        assert!(matches!(v.op(Op::ReadDir(b"/dev/fd")), Ok(Ok_::Entries(l)) if l.is_empty()));
+        assert!(matches!(write(&v, b"/dev/fd/x", b"x"), Err(Code::NotFound)));
     }
 
     fn read(v: &Vfs, p: &[u8]) -> Result<std::vec::Vec<u8>, Code> {

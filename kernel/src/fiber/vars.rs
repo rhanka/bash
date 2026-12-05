@@ -6,8 +6,12 @@ use super::param::{split_sub, target, PVal, Target};
 use super::syntax::{identifier, ArithId, Ast};
 use super::xform::{char_count, char_slice};
 use super::{Fail, Fiber};
+
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)) | 1
+}
 use crate::limits::I_ARRAY_ELEMENTS;
-use crate::mem::{KBytes, KVec};
+use crate::mem::{KBytes, KRc, KVec};
 use crate::util::{bytes_in, parse_u64};
 
 impl Fiber {
@@ -26,6 +30,33 @@ impl Fiber {
             }
         }
         Ok(cur)
+    }
+
+    /// `$RANDOM` (`0..=32767`, the shell's fixed-seed generator, or a fiber-local xorshift64
+    /// re-seeded by `RANDOM=seed`) and `$SECONDS` (virtual-clock seconds, offset by `SECONDS=n`).
+    pub(super) fn dynamic_special(&self, name: &[u8]) -> Option<i64> {
+        let slot = usize::from(name == b"SECONDS");
+        let now = self.shell.virt_ms.get();
+        let Some(e) = self.env.get(name) else {
+            return Some(if slot == 0 { (self.shell.next_random() & 0x7fff) as i64 } else { (now / 1000) as i64 });
+        };
+        let mut st = self.dyn_vars.borrow_mut();
+        let state = match &st[slot] {
+            Some((v, s)) if KRc::ptr_eq(v, &e.value) => *s,
+            _ if slot == 0 => fnv(&e.value),
+            _ => now,
+        };
+        if slot == 1 {
+            st[1] = Some((e.value.clone(), state));
+            let n = core::str::from_utf8(&e.value).ok().and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0);
+            return Some(n.saturating_add(((now - state.min(now)) / 1000) as i64));
+        }
+        let mut x = state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        st[0] = Some((e.value.clone(), x));
+        Some((x & 0x7fff) as i64)
     }
 
     /// The value of a scalar, special or positional parameter or array element (`None`: unset).
@@ -54,6 +85,7 @@ impl Fiber {
             b"#" => Some(self.params.len() as i64),
             b"$" => Some(info.pid as i64),
             b"BASHPID" => Some(self.bash_pid as i64),
+            b"RANDOM" | b"SECONDS" => self.dynamic_special(name),
             b"PPID" => Some(info.ppid as i64),
             b"UID" | b"EUID" => Some(info.uid as i64),
             _ => None,

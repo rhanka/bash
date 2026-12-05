@@ -2,8 +2,9 @@
 //! for `$((...))`, `$[...]`, `((...))`, `for ((;;))`, and array subscripts.
 //! Zero Rust recursion on expression depth or variable indirection.
 use super::array::{ShellArray, VarAttrs};
+use super::param::PVal;
 use super::syntax::{
-    ident_byte, ident_start, ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Ast,
+    identifier, ident_byte, ident_start, ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Ast,
     Span,
 };
 use super::{Fail, Fiber};
@@ -145,6 +146,10 @@ impl Fiber {
         raw: Span,
     ) -> Result<KBytes, Fail> {
         let raw_bytes = ast.bytes(raw);
+        if let ArithExpr::TextWord { word, .. } = ast.arith_nodes[expr.0 as usize] {
+            let text = self.eval_scalar(ast, super::param::Src::Word(word), false, false)?;
+            return self.eval_arith_text(&text);
+        }
         let val = if needs_text_pre_expand(raw_bytes) {
             let expanded = self.pre_expand_arith_text(raw_bytes)?;
             let (sub_ast, sub_id) = self.parse_arith_scratch(&expanded)?;
@@ -156,8 +161,25 @@ impl Fiber {
         Ok(s.into_bytes())
     }
 
+    /// Evaluates the expanded text of a `TextWord` arithmetic expansion.
+    pub(crate) fn eval_arith_text(&mut self, text: &[u8]) -> Result<KBytes, Fail> {
+        let (sub_ast, sub_id) = self.parse_arith_scratch(text)?;
+        let val = self.eval_arith_core(&sub_ast, sub_id, true)?;
+        Ok(f64_to_js_string(val, &self.live)?.into_bytes())
+    }
+
+    /// Evaluates the expanded text of a `(( ... ))` command.
+    pub(crate) fn eval_arith_cmd_text(&mut self, text: &[u8]) -> Result<f64, Fail> {
+        let (sub_ast, sub_id) = self.parse_arith_scratch(text)?;
+        self.eval_arith_core(&sub_ast, sub_id, false)
+    }
+
     /// Evaluates `(( ... ))` or `for ((;;))` expression (command context).
     pub(crate) fn eval_arith_cmd(&mut self, ast: &Ast, expr: ArithId) -> Result<f64, Fail> {
+        if let ArithExpr::TextWord { word, .. } = ast.arith_nodes[expr.0 as usize] {
+            let text = self.eval_scalar(ast, super::param::Src::Word(word), false, false)?;
+            return self.eval_arith_cmd_text(&text);
+        }
         self.eval_arith_core(ast, expr, false)
     }
 
@@ -325,6 +347,10 @@ impl Fiber {
             b"BASHPID" => {
                 let s = fmt_in(&self.scratch, |w| write!(w, "{}", self.bash_pid))?;
                 return Ok(s.into_bytes());
+            }
+            b"RANDOM" | b"SECONDS" => {
+                let n = self.dynamic_special(name).unwrap_or(0);
+                return Ok(fmt_in(&self.scratch, |w| write!(w, "{n}"))?.into_bytes());
             }
             b"-" => {
                 self.opts.format_dash(&mut buf)?;
@@ -721,9 +747,42 @@ impl Fiber {
                             };
                             return Err(Fail::Arith(out.into_bytes()));
                         }
-                        ArithExpr::CommandSubst { .. } | ArithExpr::BracedExp(_) => {
-                            // CommandSubst and BracedExp inside arithmetic are wired in L4-2/L4-3.
-                            vals.try_push(0.0)?;
+                        ArithExpr::TextWord { .. } => {
+                            return Err(Fail::Unsupported("arithmetic: expansion not supported in this context"));
+                        }
+                        ArithExpr::CommandSubst { .. } => {
+                            return Err(Fail::Unsupported("arithmetic: command substitution is not supported"));
+                        }
+                        ArithExpr::BracedExp(span) => {
+                            // `${name}` and `${name[i]}` read like the bare operand, and `${#name}` /
+                            // `${#name[@]}` push the length; other operators fail closed.
+                            let text = bytes_in(ast_at(root_ast, &indirs, ai).bytes(span), &self.scratch)?;
+                            let (base, sub) = match text.iter().position(|&c| c == b'[') {
+                                Some(i) if text.ends_with(b"]") => (&text[..i], Some(&text[i + 1..text.len() - 1])),
+                                _ => (&text[..], None),
+                            };
+                            let special = |n: &[u8]| n.len() == 1 && b"@*#?$!-".contains(&n[0]) || (!n.is_empty() && n.iter().all(u8::is_ascii_digit));
+                            if let Some(name) = base.strip_prefix(b"#").filter(|n| identifier(n) || special(n) && sub.is_none()) {
+                                if sub.is_some_and(|s| s != b"@" && s != b"*") {
+                                    return Err(Fail::Unsupported("arithmetic: ${#name[index]} is not supported"));
+                                }
+                                let len = match self.param_length(if sub.is_some() { &text[1..] } else { name })? {
+                                    PVal::Str(len) => try_parse_signed_literal(&len).unwrap_or(0.0),
+                                    PVal::List(..) => 0.0,
+                                };
+                                vals.try_push(len)?;
+                            } else if sub.is_none() && (identifier(base) || special(base)) {
+                                let raw_val = self.read_arith_var_bytes(base, true)?;
+                                match try_parse_signed_literal(&raw_val) {
+                                    Some(v) => vals.try_push(v)?,
+                                    None if special(base) => vals.try_push(0.0)?,
+                                    None => self.push_arith_indir(&mut tasks, &mut indirs, bytes_in(base, &self.scratch)?, &raw_val)?,
+                                }
+                            } else if identifier(base) {
+                                self.push_arith_indir(&mut tasks, &mut indirs, bytes_in(&text, &self.scratch)?, &text)?;
+                            } else {
+                                return Err(Fail::Unsupported("arithmetic: ${...} with an operator is not supported"));
+                            }
                         }
                     }
                 }

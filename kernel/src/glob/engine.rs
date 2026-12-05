@@ -309,6 +309,89 @@ pub(crate) fn is_match(
     }
 }
 
+/// A pattern `[*]lit[*]` with a short ASCII literal: its strips and replaces are substring
+/// searches instead of NFA runs (same results, `pathname` and `nocase` off).
+struct Literal {
+    lead: bool,
+    trail: bool,
+    lit: [u8; 16],
+    len: usize,
+}
+
+impl Literal {
+    fn of(g: &CompiledGlob, subject: &[u8], work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<Self>, GlobError> {
+        let insts = g.fwd.as_slice();
+        if g.opts.pathname || g.opts.nocase || g.parsed.has_not {
+            return Ok(None);
+        }
+        let star = |at: usize| matches!(insts.get(at..at + 3), Some([GlobInst::Split(b, a), GlobInst::Any, GlobInst::Jump(j)]) if *b as usize == at + 1 && *a as usize == at + 3 && *j as usize == at);
+        let mut s = Self { lead: star(0), trail: false, lit: [0; 16], len: 0 };
+        let mut at = if s.lead { 3 } else { 0 };
+        while let Some(GlobInst::Lit(c)) = insts.get(at) {
+            if *c >= 0x80 || s.len == 16 {
+                return Ok(None);
+            }
+            s.lit[s.len] = *c as u8;
+            s.len += 1;
+            at += 1;
+        }
+        if star(at) && (s.len > 0 || !s.lead) {
+            s.trail = true;
+            at += 3;
+        }
+        if !matches!(insts.get(at..), Some([GlobInst::Match])) {
+            return Ok(None);
+        }
+        work(1 + (subject.len() * s.len.max(1) / 64) as u64).map_err(|()| GlobError::FuelExhausted)?;
+        Ok(Some(s))
+    }
+
+    fn lit(&self) -> &[u8] {
+        &self.lit[..self.len]
+    }
+
+    fn first(&self, subject: &[u8], from: usize) -> Option<usize> {
+        let lit = self.lit();
+        if lit.is_empty() {
+            return Some(from);
+        }
+        subject.get(from..)?.windows(lit.len()).position(|w| w == lit).map(|i| i + from)
+    }
+
+    fn last(&self, subject: &[u8]) -> Option<usize> {
+        let lit = self.lit();
+        if lit.is_empty() {
+            return Some(subject.len());
+        }
+        subject.windows(lit.len()).rposition(|w| w == lit)
+    }
+
+    /// End of the removed prefix (`#` / `##`).
+    fn prefix(&self, subject: &[u8], greedy: bool) -> Option<usize> {
+        let n = self.len;
+        match (self.lead, self.trail) {
+            (false, false) => subject.starts_with(self.lit()).then_some(n),
+            (false, true) => subject.starts_with(self.lit()).then_some(if greedy { subject.len() } else { n }),
+            (true, _) if greedy && self.trail => self.first(subject, 0).map(|_| subject.len()),
+            (true, _) if greedy => self.last(subject).map(|i| (i + n).min(subject.len())),
+            (true, _) => self.first(subject, 0).map(|i| i + n),
+        }
+    }
+
+    /// Start of the removed suffix (`%` / `%%`).
+    fn suffix(&self, subject: &[u8], greedy: bool) -> Option<usize> {
+        let n = self.len;
+        let tail = subject.ends_with(self.lit()).then(|| subject.len() - n);
+        match (self.lead, self.trail) {
+            (false, false) => tail,
+            (true, false) => tail.map(|i| if greedy { 0 } else { i }),
+            (_, true) if greedy && self.lead => self.first(subject, 0).map(|_| 0),
+            (_, true) if greedy => self.first(subject, 0),
+            (_, true) => self.last(subject).map(|i| if self.len == 0 { subject.len() } else { i }),
+        }
+    }
+}
+
 pub(crate) fn strip_prefix(
     g: &CompiledGlob,
     subject: &[u8],
@@ -317,6 +400,9 @@ pub(crate) fn strip_prefix(
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<Option<usize>, GlobError> {
     work(1).map_err(|()| GlobError::FuelExhausted)?;
+    if let Some(l) = Literal::of(g, subject, work)? {
+        return Ok(l.prefix(subject, greedy));
+    }
     if !g.parsed.has_not {
         nfa_strip_prefix(g, subject, 0, greedy, b, work)
     } else {
@@ -340,6 +426,9 @@ pub(crate) fn strip_suffix(
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<Option<usize>, GlobError> {
     work(1).map_err(|()| GlobError::FuelExhausted)?;
+    if let Some(l) = Literal::of(g, subject, work)? {
+        return Ok(l.suffix(subject, greedy));
+    }
     if !g.parsed.has_not {
         nfa_strip_suffix(g, subject, greedy, b, work)
     } else {
@@ -400,13 +489,26 @@ pub(crate) fn replace_glob(
             let mut pos = 0usize;
             let mut prev_nonempty_reached_end = false;
 
-            if !g.parsed.has_not {
+            if let Some(l) = Literal::of(g, subject, work)?.filter(|l| !l.lead && !l.trail && l.len > 0) {
+                let mut from = 0;
+                while let Some(at) = l.first(subject, from) {
+                    work(1).map_err(|()| GlobError::FuelExhausted)?;
+                    out.try_extend_from_slice(&subject[from..at])?;
+                    out.try_extend_from_slice(replacement)?;
+                    from = at + l.len;
+                    if !global {
+                        break;
+                    }
+                }
+                out.try_extend_from_slice(&subject[from..])?;
+            } else if !g.parsed.has_not {
                 // One forward scan per match (never one per start position), one step
                 // counter for the whole subject, and at least 1 unit per search.
                 let mut steps = 0u64;
+                let mut sc = FindScratch::new(g.fwd.len(), b)?;
                 while pos <= subject.len() {
                     work(1).map_err(|()| GlobError::FuelExhausted)?;
-                    let Some((start, end)) = nfa_find(g, subject, pos, b, &mut steps, work)? else {
+                    let Some((start, end)) = nfa_find(g, subject, pos, &mut sc, &mut steps, work)? else {
                         out.try_extend_from_slice(&subject[pos..])?;
                         break;
                     };
@@ -596,48 +698,61 @@ fn nfa_is_match(
 
 /// The leftmost-longest match at or after `from` in one forward pass: threads carry their
 /// start, the earliest start claims each state, and no thread starts after the first match.
+/// The buffers of `nfa_find`, allocated once per replace instead of once per match.
+struct FindScratch {
+    seen: KVec<u32>,
+    gen_tag: u32,
+    stack: KVec<u32>,
+    curr: KVec<(u32, usize)>,
+    next: KVec<(u32, usize)>,
+}
+
+impl FindScratch {
+    fn new(n: usize, b: &Budget) -> Result<Self, GlobError> {
+        let mut seen = KVec::with_capacity_in(n, b)?;
+        for _ in 0..n {
+            seen.try_push(0u32)?;
+        }
+        Ok(Self { seen, gen_tag: 0, stack: KVec::new_in(b), curr: KVec::new_in(b), next: KVec::new_in(b) })
+    }
+}
+
 fn nfa_find(
     g: &CompiledGlob,
     subject: &[u8],
     from: usize,
-    b: &Budget,
+    sc: &mut FindScratch,
     steps: &mut u64,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<Option<(usize, usize)>, GlobError> {
     let insts = g.fwd.as_slice();
-    let mut seen = KVec::with_capacity_in(insts.len(), b)?;
-    for _ in 0..insts.len() {
-        seen.try_push(0u32)?;
-    }
-    let mut gen_tag = 0u32;
-    let mut stack: KVec<u32> = KVec::new_in(b);
-    let mut curr: KVec<(u32, usize)> = KVec::new_in(b);
-    let mut next: KVec<(u32, usize)> = KVec::new_in(b);
+    let FindScratch { seen, gen_tag, stack, curr, next } = sc;
+    curr.clear();
     let mut best: Option<(usize, usize)> = None;
     let mut pos = from;
     loop {
         if best.is_none() {
             curr.try_push((0, pos))?;
         }
-        gen_tag = gen_tag.wrapping_add(1);
-        if gen_tag == 0 {
+        *gen_tag = gen_tag.wrapping_add(1);
+        if *gen_tag == 0 {
             seen.as_mut_slice().fill(0);
-            gen_tag = 1;
+            *gen_tag = 1;
         }
         next.clear();
         for &(pc0, start) in curr.as_slice() {
             stack.clear();
             stack.try_push(pc0)?;
             while let Some(pc) = stack.pop() {
+                // One unit per thread step: successive searches of a global replace may rescan
+                // the same suffix, so their total is bounded by the work limit, not by 1/64 of it.
                 *steps += 1;
-                if (*steps & 63) == 0 {
-                    work(1).map_err(|()| GlobError::FuelExhausted)?;
-                }
+                work(1).map_err(|()| GlobError::FuelExhausted)?;
                 let idx = pc as usize;
-                if seen[idx] == gen_tag {
+                if seen[idx] == *gen_tag {
                     continue;
                 }
-                seen[idx] = gen_tag;
+                seen[idx] = *gen_tag;
                 match insts[idx] {
                     GlobInst::Match => match best {
                         Some((s, _)) if s < start => {}

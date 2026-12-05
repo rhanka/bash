@@ -43,6 +43,7 @@ impl<'a> Expander<'a> {
             b"BASHPID" => Value::Number(f.bash_pid as i64),
             b"PPID" => Value::Number(info.ppid as i64),
             b"UID" | b"EUID" => Value::Number(info.uid as i64),
+            b"RANDOM" | b"SECONDS" => Value::Number(f.dynamic_special(name).unwrap_or(0)),
             b"!" => Value::Text(b"0"),
             b"-" => Value::DashFlags,
             b"_" => Value::LastArg,
@@ -72,7 +73,7 @@ impl<'a> Expander<'a> {
         let f = self.fiber;
         match name {
             b"?" | b"#" | b"$" | b"BASHPID" | b"PPID" | b"UID" | b"EUID" | b"!" | b"-"
-            | b"BASH_VERSION" => true,
+            | b"BASH_VERSION" | b"RANDOM" | b"SECONDS" => true,
             b"_" => f.last_arg.as_deref().is_some_and(|v| !check_empty || !v.is_empty()),
             b"@" | b"*" => !f.params.is_empty(),
             b"" => false,
@@ -301,7 +302,8 @@ impl<'a> Expander<'a> {
 
     pub fn is_all_unquoted_param(&self, word: WordId) -> bool {
         let parts = &self.ast.parts[self.ast.words[word.0 as usize].parts.range()];
-        !parts.is_empty() && parts.iter().all(|p| matches!(p, WordPart::ParamExpand(_)))
+        !parts.is_empty()
+            && parts.iter().all(|p| matches!(p, WordPart::ParamExpand(_) | WordPart::CommandSubst { .. } | WordPart::ArithExpand { .. }))
     }
 }
 
@@ -1081,16 +1083,13 @@ impl Fields {
     }
 }
 
-pub(super) fn word_needs_mut_expand(ast: &Ast, word: WordId) -> bool {
-    let parts = &ast.parts[ast.words[word.0 as usize].parts.range()];
-    parts_need_mut(ast, parts, true)
-}
-
 fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
     for &p in parts {
         match p {
             WordPart::ArithExpand { .. }
             | WordPart::TildeExpand { .. }
+            | WordPart::CommandSubst { .. }
+            | WordPart::ProcessSubst { .. }
             | WordPart::BraceExpand(_) => return true,
             WordPart::DoubleQuoted(inner) => {
                 if parts_need_mut(ast, &ast.parts[inner.range()], false) {
@@ -1137,7 +1136,11 @@ impl Fiber {
     /// Words whose parameters read arrays or namerefs, or run under `set -u`, take the
     /// mutating L4 path as well.
     pub(super) fn needs_mut(&self, ast: &Ast, word: WordId) -> bool {
-        if word_needs_mut_expand(ast, word) {
+        self.parts_need_mut(ast, &ast.parts[ast.words[word.0 as usize].parts.range()])
+    }
+
+    pub(super) fn parts_need_mut(&self, ast: &Ast, parts: &[WordPart]) -> bool {
+        if parts_need_mut(ast, parts, true) {
             return true;
         }
         let dynamic = |p: &WordPart| match *p {
@@ -1149,9 +1152,29 @@ impl Fiber {
             }
             _ => false,
         };
-        ast.parts[ast.words[word.0 as usize].parts.range()].iter().any(|p| match *p {
+        // An unquoted value holding a glob character takes the globbing path.
+        let globs = |p: &WordPart| match *p {
+            WordPart::ParamExpand(idx) if !self.opts.noglob => {
+                let name = ast.bytes(ast.param_expands[idx as usize].parameter);
+                let value = match parse_u64(name) {
+                    Some(n) if n >= 1 => self.params.get(n as usize - 1).map(KBytes::as_slice),
+                    _ => self.env.get(name).map(|e| e.value.as_slice()),
+                };
+                value.is_some_and(|v| v.iter().any(|c| b"*?[".contains(c)))
+            }
+            _ => false,
+        };
+        // An unquoted glob pattern needs pathname expansion (`@(` only under `extglob`).
+        let pattern = |p: &WordPart| match *p {
+            WordPart::Glob { pattern } if !self.opts.noglob => {
+                let meta: &[u8] = if self.shopt.extglob { b"*?[(" } else { b"*?[" };
+                ast.bytes(pattern).iter().any(|c| meta.contains(c))
+            }
+            _ => false,
+        };
+        parts.iter().any(|p| match *p {
             WordPart::DoubleQuoted(inner) => ast.parts[inner.range()].iter().any(dynamic),
-            _ => dynamic(p),
+            _ => dynamic(p) || globs(p) || pattern(p),
         })
     }
 
@@ -1243,7 +1266,7 @@ impl Fiber {
                 }
             }
             WordPart::CommandSubst { .. } | WordPart::ProcessSubst { .. } => {
-                *at_tilde = false;
+                return Err(Fail::Unsupported("substitution: not supported in this context"));
             }
         }
         if utf16_len(out) > cap {

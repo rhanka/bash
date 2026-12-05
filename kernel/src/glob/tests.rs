@@ -646,7 +646,7 @@ fn replace_glob_scans_linearly_and_charges_every_search() {
     for _ in 0..65_536 {
         subj.try_push(b'a').unwrap();
     }
-    // No match: one forward pass, about 65,536 * |insts| steps, far below the old n^2 / 64.
+    // No match: one forward pass of about 65,536 * |insts| steps, one unit each (never n^2).
     let mut units = 0u64;
     let mut count = |u: u64| {
         units += u;
@@ -654,7 +654,7 @@ fn replace_glob_scans_linearly_and_charges_every_search() {
     };
     let r = replace_glob(subj.as_slice(), b"*b", b"c", GlobReplaceMode::All, GlobOptions::default(), &b, &mut count).unwrap();
     assert_eq!(r.len(), 65_536);
-    assert!(units < 20_000, "{units}");
+    assert!(units < 8 * 65_536, "{units}");
     // A tiny budget stops the scan with FuelExhausted.
     let mut left = 100u64;
     let mut capped = |u: u64| left.checked_sub(u).map(|l| left = l).ok_or(());
@@ -678,5 +678,32 @@ fn replace_glob_scans_linearly_and_charges_every_search() {
         let mode = if all { GlobReplaceMode::All } else { GlobReplaceMode::First };
         let r = replace_glob(subj, pat, b"X", mode, GlobOptions::default(), &b, &mut no_limit).unwrap();
         assert_eq!(r.as_slice(), want);
+    }
+}
+
+#[test]
+fn literal_fast_path_matches_the_nfa_definitions() {
+    let b = test_budget();
+    let o = GlobOptions::default();
+    let pats: [&[u8]; 12] = [b"", b"a", b"ab", b"*", b"*a", b"a*", b"*ab*", b"*b", b"ab*", b"*a*", b"ba", b"*aba"];
+    for n in 0..7usize {
+        for bits in 0..(1u32 << n) {
+            let subj: std::vec::Vec<u8> = (0..n).map(|i| if bits >> i & 1 == 1 { b'b' } else { b'a' }).collect();
+            for pat in pats {
+                let m = |s: &[u8]| glob_match(pat, s, o);
+                let pre: std::vec::Vec<usize> = (0..=n).filter(|&i| m(&subj[..i])).collect();
+                let suf: std::vec::Vec<usize> = (0..=n).filter(|&i| m(&subj[i..])).collect();
+                for greedy in [false, true] {
+                    let p = strip_prefix(&subj, pat, greedy, o, &b, &mut no_limit).unwrap();
+                    let s = strip_suffix(&subj, pat, greedy, o, &b, &mut no_limit).unwrap();
+                    let (pg, sg) = if greedy { (pre.last(), suf.first()) } else { (pre.first(), suf.last()) };
+                    assert_eq!(p, pg.copied(), "#{greedy} {:?} {:?}", subj, pat);
+                    assert_eq!(s, sg.copied(), "%{greedy} {:?} {:?}", subj, pat);
+                }
+            }
+            let r = replace_glob(&subj, b"ab", b"X", GlobReplaceMode::All, o, &b, &mut no_limit).unwrap();
+            let want = std::string::String::from_utf8(subj.clone()).unwrap().replace("ab", "X");
+            assert_eq!(r.as_slice(), want.as_bytes());
+        }
     }
 }
