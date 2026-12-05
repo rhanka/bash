@@ -165,6 +165,7 @@ struct ForInit {
     items: KVec<KBytes>,
     delims: Delimiters,
     in_cond: bool,
+    ev: Option<KBox<WordEval>>,
 }
 
 struct ForLoop {
@@ -808,9 +809,20 @@ impl Fiber {
                         let mut yielded = false;
                         while fi.word_idx < list.len() {
                             let w = list[fi.word_idx];
-                            if word_has_brace(ast, w) || self.needs_mut(ast, w) {
+                            if word_has_brace(ast, w) {
                                 self.hit("bash:expansion:word_glob")?;
                                 self.expand_mut_arg(ast, w, &mut fi.items)?;
+                                fi.word_idx += 1;
+                                continue;
+                            }
+                            if self.needs_mut(ast, w) {
+                                let fi_ref = &mut *fi;
+                                if !self.fields_job(ast, w, &mut fi_ref.ev, &mut fi_ref.items)? {
+                                    let part = self.vm.subst_req.take().expect("substitution request");
+                                    self.vm.frames.try_push(Frame::ForInit(fi))?;
+                                    self.start_subst(ast, part, 1)?;
+                                    return Ok(None);
+                                }
                                 fi.word_idx += 1;
                                 continue;
                             }
@@ -1231,6 +1243,7 @@ impl Fiber {
                         items: KVec::new_in(&self.live),
                         delims: Delimiters::new(),
                         in_cond,
+                        ev: None,
                     },
                     &self.live,
                 )
@@ -1669,15 +1682,9 @@ impl Fiber {
                 continue;
             }
             if self.needs_mut(ast, word) {
-                if s.ev.is_none() {
-                    self.hit("bash:expansion:word_glob")?;
+                if !self.fields_job(ast, word, &mut s.ev, &mut s.args)? {
+                    return Ok(None);
                 }
-                if s.ev.is_none() && self.splits_at_entry(ast, word) {
-                    self.hit("bash:expansion:word_split")?;
-                }
-                let job = self.word_job(ast, &mut s.ev, |f| f.start_fields(ast, Src::Word(word)))?;
-                let Some(ev) = job else { return Ok(None) };
-                self.finish_fields(ast, &ev.segs, &mut s.args, false)?;
                 s.arg_idx += 1;
                 continue;
             }

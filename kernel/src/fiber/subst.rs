@@ -42,6 +42,21 @@ impl Fiber {
         Ok(Some(ev))
     }
 
+    /// Expands an argument word into fields (with globbing); `false` means it waits on a
+    /// substitution, parked in `slot`.
+    pub(super) fn fields_job(&mut self, ast: &Ast, word: WordId, slot: &mut Option<KBox<WordEval>>, out: &mut KVec<KBytes>) -> Result<bool, Fail> {
+        if slot.is_none() {
+            self.hit("bash:expansion:word_glob")?;
+            if self.splits_at_entry(ast, word) {
+                self.hit("bash:expansion:word_split")?;
+            }
+        }
+        let job = self.word_job(ast, slot, |f| f.start_fields(ast, Src::Word(word)))?;
+        let Some(ev) = job else { return Ok(false) };
+        self.finish_fields(ast, &ev.segs, out, false)?;
+        Ok(true)
+    }
+
     /// Runs a substitution body in a subshell whose stdout goes to a fresh pipe.
     /// `cont` counts the frames, from the top, down to the continuation of the waiting word.
     pub(super) fn start_subst(&mut self, ast: &Ast, part: WordPart, cont: usize) -> Result<(), Fail> {
