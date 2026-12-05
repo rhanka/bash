@@ -15,6 +15,7 @@ use core::{cell::Cell, fmt::Write};
 
 mod arith;
 mod array;
+mod brace;
 mod expand;
 pub(crate) mod io;
 #[cfg(any(test, target_arch = "wasm32"))]
