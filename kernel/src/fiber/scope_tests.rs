@@ -253,3 +253,77 @@ fn functions_share_the_program_handle_and_redefinition_releases_it() {
 fn locals_declared_in_subshells_stages_and_substitutions_restore_nothing_twice() {
     ok("x=g; f(){ ( x=s; local x=1 ); echo $x; x=t | local x=2; y=$(x=u; local x=3); echo $x; }; f; echo $x", "g\ng\ng\n");
 }
+
+fn env_val(res: &ExecResult, name: &[u8]) -> Option<String> {
+    res.env.get(name).map(|e| String::from_utf8_lossy(&e.value).into_owned())
+}
+
+#[test]
+fn fatal_exits_unwind_subshells_stages_substitutions_and_prefix_restores() {
+    let cases: &[(&str, i32, Option<&str>)] = &[
+        ("g=global; f(){ local x=1; ( g=sub; local g=2; for i in 1; do break 0; done ); }; f", 128, Some("global")),
+        ("( g=sub; break 0 )", 128, None),
+        ("g=global; ( g=sub; break 0 )", 128, Some("global")),
+        ("f(){ for i in 1; do break 0; done; }; g=tmp f", 128, None),
+        ("g=global; f(){ for i in 1; do break 0; done; }; g=tmp f", 128, Some("global")),
+        ("g=global; echo hi | { g=stage; break 0; }", 128, Some("global")),
+        ("g=global; x=$(g=subst; break 0)", 128, Some("global")),
+        ("set -o posix; g=global; ( g=sub; return() { :; } )", 2, Some("global")),
+        ("set -o posix; g=global; f(){ return() { :; }; }; g=tmp f", 2, Some("global")),
+    ];
+    for &(script, code, expected_g) in cases {
+        let sh = shell(&[]);
+        let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).unwrap();
+        let (res, _, _) = drive(&mut f);
+        assert_eq!(res.exit, code, "{script}");
+        assert_eq!(env_val(&res, b"g").as_deref(), expected_g, "{script}");
+        assert_eq!(env_val(&res, b"x"), None, "{script}");
+        assert_eq!(env_val(&res, b"?").as_deref(), Some(std::format!("{code}").as_str()), "{script}");
+    }
+}
+
+#[test]
+fn local_sees_prefix_assignment_across_redirections() {
+    ok("f(){ local a; echo \"[${a-unset}]\"; }; a=outer f >/out; cat /out; a=outer f 2>&1; a=outer f <<< hi; echo \"[${a-unset}]\"", "[outer]\n[outer]\n[outer]\n[unset]\n");
+}
+
+#[test]
+fn unwind_restores_all_unset_locals_even_when_live_budget_is_exhausted() {
+    let sh = shell(&[]);
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"a=1; b=2; c=3; f(){ local a; local b; local c; while :; do :; done; }; f", ..Opts::default() }).unwrap();
+    while f.frame_cells() < 3 {
+        assert!(matches!(f.run(1), Step::OutOfFuel));
+    }
+    assert!(f.env.get(b"a").is_none() && f.env.get(b"b").is_none() && f.env.get(b"c").is_none());
+    f.live.set_cap(f.live.used());
+    f.unwind_scopes(0);
+    assert_eq!(
+        (f.env.get(b"a").map(|e| e.value.as_slice()), f.env.get(b"b").map(|e| e.value.as_slice()), f.env.get(b"c").map(|e| e.value.as_slice())),
+        (Some(b"1".as_slice()), Some(b"2".as_slice()), Some(b"3".as_slice())),
+    );
+}
+
+#[test]
+fn nameref_append_prepends_target_value_and_ref_chain_charges_work() {
+    ok("declare -n r=t; t=a; r+=b; echo $t; r+=$(echo c); echo $t; declare -n s=r; s+=d; echo $t; arr=(x y); declare -n e='arr[1]'; e+=z; echo \"${arr[*]}\"", "ab\nabc\nabcd\nx yz\n");
+    let mut script = String::from("v0=end; ");
+    for i in 1..=50 {
+        script.push_str(&std::format!("declare -n v{i}=v{}; ", i - 1));
+    }
+    script.push_str("while :; do :; done");
+    let sh = shell(&[]);
+    let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).unwrap();
+    while f.env.get(b"v50").is_none() {
+        assert!(matches!(f.run(10), Step::OutOfFuel));
+    }
+    let before = f.work.get();
+    assert_eq!(f.ref_chain(b"v50").unwrap().unwrap().as_slice(), b"v0");
+    assert!(f.work.get() >= before + 50, "work before={before} after={}", f.work.get());
+}
+
+#[test]
+fn loop_jump_counts_above_i64_max_act_as_large_counts() {
+    ok("for i in 1 2; do for j in 1 2; do echo $i$j; break 9223372036854775808; done; echo outer$i; done", "11\n");
+    ok("for i in 1 2; do for j in 1 2; do echo $i$j; break 18446744073709551616; done; echo outer$i; done", "11\n");
+    ok("for i in 1 2; do for j in 1 2; do echo $i$j; continue 9223372036854775808; done; echo outer$i; done", "11\n21\n");
+}
