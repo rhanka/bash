@@ -418,3 +418,127 @@ L5-3 (`spec/lots/L5.md` §5.10.5) owns persistent redirections when `exec` has n
 
 ---
 
+### 5.9 `command` (Slice `L6a-2`)
+
+`command` bypasses shell functions (`skip_functions = true`) while keeping all pre-function and post-function builtins, registered kernel/custom commands, and executable VFS scripts reachable (`L5` §5.13). Leading arguments starting with `-` are scanned until `--` or the first non-`-` word; `-` alone is a no-op option word; bundled flags (`-pv`, `-vV`) are supported.
+
+#### 5.9.1 Option table (`command`)
+
+| Option | Behaviour in `just-bash 3.6.0` (plus §9.2 `Q-L6a-2`) | Basis | Case(s) |
+|---|---|---|---|
+| *(no args)*, `command --`, or `command -p` / `-v` / `-V` with 0 command operands | No-op; exit `0`, empty stdout/stderr. Observed in reference, to confirm by snapshot. | `ref-code` | `22` |
+| `command [--] <cmd> [arg...]` | Dispatches `<cmd> [arg...]` with `skip_functions = true` (emitting `bash:builtin:<cmd>` if `<cmd>` is in the 59 builtin names). Observed in reference, to confirm by snapshot. | `ref-code` | `22`, L5 `77` |
+| `-p` | Overrides `$PATH` with `/usr/bin:/bin` and bypasses `Shell.paths` hash lookup/insertion when executing `<cmd>`. (Under `Q-L6a-2`, `-p` also applies to `-v`/`-V` PATH resolution.) Observed in reference, to confirm by snapshot. | `ref-code` | `22`, `24` / `43` |
+| `-v <name...>` | Prints one concise line per found `<name>` without executing (checked in exact `3.6.0` order: alias `alias <n>='<v>'\n` -> 21 shell keywords `<n>\n` -> 59 shell builtins `<n>\n` *(before functions!)* -> defined functions `<n>\n` -> slashed VFS executable `<n>\n` -> registered command `/usr/bin/<n>\n` or `$PATH` match; plus unslashed `$PATH` executable VFS scripts if `Q-L6a-2` §9.2 is approved). Empty `""` or missing `<name>` prints nothing on stdout/stderr and sets sticky exit `1`. Observed in reference, to confirm by snapshot. | `ref-code` | `23`, `24`, `43`, L5 `77` |
+| `-V <name...>` | Verbose description (wins if combined as `-vV` / `-Vv`): alias `<n> is an alias for "<v>"\n`; keyword `<n> is a shell keyword\n`; builtin `<n> is a shell builtin\n`; function `<n> is a function\n` (no body); slashed VFS executable `<n> is <n>\n`; registered/PATH file `<n> is <path>\n`. Missing `<name>` prints `<n>: not found\n` to stderr (no `bash: ` prefix!) and sets sticky exit `1`. Observed in reference, to confirm by snapshot. | `ref-code` | `23`, `24`, `43` |
+| Unknown flag character in `-<chars>` (e.g. `command -z echo hi`) | Silently ignored in `3.6.0`; remaining options/command still run. Observed in reference, to confirm by snapshot. | `ref-code` | `22` |
+
+#### 5.9.2 Error table (`command`)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| `command -v <missing>` or `command -v ""` | *(empty)* | `1` | Recoverable (continues remaining `<name...>` operands) | `ref-code` (observed in reference, to confirm by snapshot) | `24` |
+| `command -V <missing>` (including non-executable or directory `/path`) | `<missing>: not found\n` *(no `bash: ` prefix)* | `1` | Recoverable (continues remaining `<name...>` operands; `command -V ""` sets exit `1` with empty stderr) | `ref-code` (observed in reference, to confirm by snapshot) | `24` |
+| `command <missing>` (execution mode) | `bash: <missing>: command not found\n` (or `No such file or directory` / `Permission denied` `126` if slashed) | `127` / `126` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `22` |
+
+---
+
+### 5.10 `builtin` (Slice `L6a-2`)
+
+#### 5.10.1 Option table (`builtin`)
+
+| Option / Form | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+|---|---|---|---|
+| *(no args)* or `builtin --` *(no post-`--` args)* | No-op; exit `0`, empty stdout/stderr. Observed in reference, to confirm by snapshot. | `ref-code` | `25` |
+| `--` *(as first arg)* | Strips `--` and dispatches `args[1]` as the builtin name with `args[2..]`. Observed in reference, to confirm by snapshot. | `ref-code` | `25` |
+| `builtin [--] <name> [arg...]` | Verifies `<name>` is in the static 59-entry `bash:builtin:*` set (§4.3 item 2); if so, dispatches `<name>` with `skip_functions = true` (emitting `bash:builtin:<name>`). Note: `echo`, `printf`, `pwd`, `test`, `[`, `true`, `false` are in the 59 set and succeed even when shadowed by functions; `cat`, `ls`, `grep`, and VFS scripts are NOT in the 59 set and fail with exit `1`. Observed in reference, to confirm by snapshot. | `ref-code` | `25`, `26`, L5 `77` |
+
+#### 5.10.2 Error table (`builtin`)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| `<name>` is not in the 59 shell builtins (`builtin ls`, `builtin myfunc`, `./script.sh`), OR leading `-<opt>` other than `--` (`builtin -n`) | `bash: builtin: <name>: not a shell builtin\n` | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `26` |
+| `<name>` is one of the 12 unimplemented names in the 59-builtin set (e.g. `builtin caller`, `builtin ulimit`) | Emits `bash:builtin:<name>`, falls through to external lookup, and prints `bash: <name>: command not found\n` (`L5` §5.8.4) | `127` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `26` |
+
+---
+
+### 5.11 `read` (Slice `L6a-3`)
+
+`read` consumes from stdin (pipe, `<`, `<<<`, `<<`, or enclosing compound/eval shared stdin) or from an explicit descriptor (`-u <fd>`), advancing the source `FdEntry`'s shared byte offset by the **exact** number of bytes consumed so subsequent `read` / `cat` calls continue seamlessly (`L5` §4.4, Case `37`). Smooshed option clusters (`-rn3`, `-rd ''`, `-u3`, `-pPrompt`) are scanned left-to-right; options taking an argument (`-d`, `-n`, `-N`, `-a`, `-p`, `-u`, `-t`) consume the remainder of the current word if non-empty, else the next argument word (if missing at end of `args`, the option is a silent no-op).
+
+#### 5.11.1 Backslash, delimiter & `IFS` splitting rules
+1. **Validation before read:** Collect all destination names: the target array name if `-a` is active, and the destination variable operands (defaulting to `["REPLY"]` when neither variable operands nor `-a` are given, plus `"REPLY"` whenever `-N` is set with no variable operands). Validate each as a legal shell identifier (recoverable exit `1` on failure) and check `VarAttrs::READONLY` (**fatal** exit `1` on failure) **before** reading or advancing any fd (`ref-test`).
+2. **Line/record read modes:**
+   - **`-N <nchars>` (`nchars >= 0`):** Read `min(nchars, remaining)` UTF-8 characters/bytes verbatim (ignoring `-d` delimiters and `\` escapes), checking `maxStringLength` before copying (§4.2 item 1), advance fd, assign the whole chunk to the first destination variable (or `"REPLY"` if no variable operand was given, leaving any `-a` array untouched), set any remaining destination variables to `""`, and exit `0` iff `read_count >= nchars`, else `1`.
+   - **`-n <nchars>` (`nchars >= 0`):** Read until `<delim>`, EOF, or `char_count == nchars`. In non-`raw` mode, `\<newline>` (when `<delim>` is `\n`) consumes both bytes and counts as `0` chars; any other `\X` consumes both bytes, appends `X`, and counts as `1` char. Exit status at end is `0` iff `char_count >= nchars || hit_delim`, else `1`; then proceed to step 3 (`REPLY` or `IFS` split).
+   - **Default delimiter scan:** Active delimiter is `\0` when `-d ""`, else `<delim>` (default `\n`; note `3.6.0` compares single characters against the active delimiter, so multi-character `-d ab` never matches and reads to EOF). In non-`raw` mode, `\<newline>` is always skipped as line continuation (even under non-`\n` `-d`), `\<delim>` appends literal `<delim>`, and other `\X` remain `\X` until field splitting unescapes `\(.) -> $1`. If EOF is reached with `0` bytes remaining on the input stream and `line` empty, clear all destination variables to `""` (and clear any `-a` array) and exit `1`; if EOF is reached after reading `>= 1` bytes without hitting `<delim>`, populate variables normally and exit `1`.
+3. **Assignment & `IFS` field splitting (`REPLY` vs `-a` vs `v1 ... vk`):**
+   - **Implicit `REPLY` (no variable operands and `-a` unset):** Do **not** split on `IFS` (leading and trailing whitespace preserved); unescape `\(.) -> $1` if `!raw`; store in `REPLY`.
+   - **`-a <arr>`:** Split `line` with `IFS` (`IFS=""` -> `[]` if `line == ""`, `[line]` otherwise, `ref-test`; non-empty `IFS` collapses leading/inter-word `IFS` whitespace `' '`/`'\t'`/`'\n'`, emits empty fields for leading or consecutive non-whitespace `IFS` delimiters, ignores a single trailing non-whitespace delimiter, and treats `\X` as non-delimiter when `!raw`), checking `maxArrayElements` per word (§4.2 item 1); clear `<arr>` and assign unescaped words to `0..words.len()`.
+   - **Explicit `v1 ... vk`:** Split into at most `k` fields. Assign unescaped fields `0 .. k-2` (or `""` when fewer fields exist) to `v_0 .. v_{k-2}`. For `v_{k-1}`: if fewer than `k` fields were started, assign `""`; else slice `line` from the `k`-th field's start offset to the end of `line`, strip trailing **unescaped** `IFS` whitespace (counting preceding `\` parity when `!raw`), then strip a single trailing **unescaped** non-whitespace `IFS` delimiter **iff** no other non-whitespace `IFS` char occurs earlier in that remaining slice, then unescape `\(.) -> $1` if `!raw`.
+
+#### 5.11.2 Option table (`read`)
+
+| Option | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+|---|---|---|---|
+| *(no options, no vars)* | Reads one `\n`-delimited line from stdin into `REPLY` without `IFS` splitting, processing `\` escapes. | `ref-test` | `29` |
+| `-r` | Raw mode: disables `\<newline>` continuation, `\` protection of `<delim>` and `IFS`, and `\` stripping. | `ref-test` | `29`, `30` |
+| `-d <delim>` | Terminates record at `<delim>` (`-d ''` terminates at NUL `\0`). | `ref-test` | `30` |
+| `-n <nchars>` | Reads at most `<nchars>` characters (or up to `<delim>`/EOF), then applies normal `REPLY` / `IFS` assignment (`-n 0` succeeds with `0` immediately). Observed in reference, to confirm by snapshot. | `ref-code` | `31` |
+| `-N <nchars>` | Reads exact `<nchars>` characters ignoring delimiters and `IFS`, assigning the first destination variable (or `REPLY` if none) and `""` to any remaining destination variables. (`-a` + `-N` readonly check `ref-test`; exact read `ref-code`, observed in reference, to confirm by snapshot.) | `ref-test` / `ref-code` | `31`, `34` |
+| `-a <array>` | Splits record on `IFS` into indexed array `<array>` at `0..N-1` (clears prior elements). | `ref-test` | `29`, `30`, `32` |
+| `-u <fd>` | Reads from descriptor `<fd>` in `FdTable` (`-u 0` or `<fd>` duped from `0` reads stdin), advancing `<fd>`'s shared offset (`L5` §4.4). Observed in reference, to confirm by snapshot. | `ref-code` | `32`, `34` |
+| `-t <sec>` | Timeout (`f64` parse; non-numeric `NaN` coerced to `0`): `-t 0` clears target array / sets target vars to `""` without consuming input and returns `0`; `-t > 0` reads available buffered input normally without host clock/sleep (`S11`). (Note `3.6.0` sentinel quirk: `-t < 0` other than `-1`, e.g. `-t -2`, returns `1` with empty stderr while `-t -1` acts as unset.) Observed in reference, to confirm by snapshot. | `ref-code` | `33`, `34` |
+| `-p <prompt>` | Consumes prompt argument; ignored in non-interactive mode (no output). | `ref-test` | `33` |
+| `-s`, `-e`, `-P`, `-i <init>` | Accepted and ignored in non-interactive mode (`-i` consumes next arg when standalone). Observed in reference, to confirm by snapshot. | `ref-code` | `33` |
+| `--` | Ends option scanning; remaining arguments are destination variable names. Observed in reference, to confirm by snapshot. | `ref-code` | `33` |
+| Unknown flag char in `-<chars>` (e.g. `read -z x`) | Silently skipped in `3.6.0`; read proceeds normally. Observed in reference, to confirm by snapshot. | `ref-code` | `33` |
+
+#### 5.11.3 Error table (`read`)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| EOF (`0` bytes available, or delimiter not reached before EOF) | *(empty)* | `1` | Recoverable (variables cleared on 0-byte EOF, populated on partial-line EOF) | `ref-test` / `ref-code` | `29`, `30` |
+| Invalid destination identifier (`read 1bad`, `read 'a[0]'`, `read -a 1bad`) | ``bash: read: `<name>': not a valid identifier\n`` | `1` | Recoverable (no input consumed) | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
+| Readonly destination variable/array (`readonly R=1; read R`, `read -a R`, `read -a a -N 1 R`) | `bash: <name>: readonly variable\n` | `1` | **Fatal** (aborts current script/subshell/pipeline-stage; no input consumed) | `ref-test` | `34` |
+| Invalid `-n <arg>` or `-N <arg>` (non-numeric or `< 0`, e.g. `read -n -1`, `read -n abc`, `read -N -2`) | *(empty)* | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
+| Invalid `-u <arg>` (non-numeric or `< 0`, e.g. `read -u -1`, `read -u abc`) | *(empty)* | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
+| `-u <fd>` where `<fd>` is `1`, `2`, or an open write-only user fd (`exec 3>f; read -u 3`) | `bash: read: read error: <fd>: Bad file descriptor\n` | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
+| `-u <fd>` where `<fd> >= 3` is unopened or closed (`read -u 9`) | `bash: read: <fd>: invalid file descriptor: Bad file descriptor\n` | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
+| Negative timeout `-t <neg>` (`< 0` and `!= -1` in `3.6.0`, e.g. `read -t -2`) | *(empty)* | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
+| Record bytes exceed `maxStringLength` (§4.2 item 1) | `bash: read: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, before mutation) | `ref-code` (observed in reference, to confirm by snapshot) | `48` |
+| Split fields exceed `maxArrayElements` (§4.2 item 1) | `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`, before mutation) | `ref-code` (observed in reference, to confirm by snapshot) | `48` |
+
+---
+
+### 5.12 `mapfile` and `readarray` (Slice `L6a-3`)
+
+`mapfile` and `readarray` are aliases sharing identical behaviour and diagnostics (error messages always begin with `mapfile:` — without a `bash: ` prefix on identifier/origin errors, matching `3.6.0`, and with `bash: mapfile:` on `LimitExceeded` errors). Default target array is `MAPFILE`. Each record is truncated at its first `\0` NUL byte (when `<delim> != "\0"`); trailing `<delim>` is kept on each line unless `-t` is set (or `<delim> == "\0"`). When `origin == 0` (default or `-O 0`), the target array is cleared before inserting `0..lines.len()`; when `origin > 0`, existing elements outside `origin .. origin + lines.len()` are preserved (`ShellArray::Indexed` sparse storage, §4.2 item 2).
+
+#### 5.12.1 Option table (`mapfile` / `readarray`)
+
+| Option | Behaviour in `just-bash 3.6.0` (plus §9.1 `mapfile -u`) | Basis | Case(s) |
+|---|---|---|---|
+| *(no options, optional `<array>`)* | Clears `<array>` (default `MAPFILE`) and reads all `\n`-delimited lines from stdin (retaining trailing `\n` on delimited lines, truncating each line at `\0`); exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `35` |
+| `-t` | Strips the trailing `<delim>` from every read line. Observed in reference, to confirm by snapshot. | `ref-code` | `35`, `36` |
+| `-d <delim>` | Uses `<delim>` as record delimiter (`-d ''` uses `\0`, never appending `\0` to stored elements; empty fallback `\n`). Observed in reference, to confirm by snapshot. | `ref-code` | `36` |
+| `-n <count>` | Reads at most `<count>` lines after skipping (`0` or non-numeric = unlimited); advances the input stream only through the `<count>`-th delimiter when reading from an fd (`-u`) or shared stdin! Observed in reference, to confirm by snapshot. | `ref-code` | `36`, `41` |
+| `-O <origin>` | Starts storing lines at sparse `u64` index `<origin>` (`0 ..= MAX_SAFE_INT`, e.g. `-O 4000000000` allocates only `lines.len()` sparse entries, §4.2 item 2); preserves existing elements when `<origin> > 0`. Observed in reference, to confirm by snapshot. | `ref-code` | `36`, `37` |
+| `-s <count>` | Discards the first `<count>` records before retaining lines (charging `1` work unit per skipped record). Observed in reference, to confirm by snapshot. | `ref-code` | `36` |
+| `-u <fd>` | **Owner decision (§9.1 `upstream-defect`, Case `41`):** reads from descriptor `<fd>` in `FdTable` (`-u 0` reads stdin), advancing `<fd>`'s shared offset by the bytes consumed (`3.6.0` skipped `-u <fd>` and read stdin). | `ref-code` + §9.1 `upstream-defect` | `41` |
+| `-C <cb>`, `-c <q>` | Accepted along with their following option-argument word and ignored (owner decision §9.1: implement `-u` only). Observed in reference, to confirm by snapshot. | `ref-code` | `37` |
+| `--` or unknown `-<opt>` | Skipped, and the next non-`-` word sets `<array>`. Observed in reference, to confirm by snapshot. | `ref-code` | `37` |
+
+#### 5.12.2 Error table (`mapfile` / `readarray`)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| Invalid array identifier (`mapfile 1bad`, `readarray 'a[0]'`) | `mapfile: <name>: not a valid identifier\n` *(no `bash: ` prefix)* | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `38` |
+| Negative or `> MAX_SAFE_INT` origin (`mapfile -O -1`, `mapfile -O 99999999999999999`) | `mapfile: invalid array origin\n` *(no `bash: ` prefix)* | `1` | Recoverable (checked before reading/mutating) | `ref-code` (observed in reference, to confirm by snapshot) | `38` |
+| Readonly target array (`readonly -a A=(1); mapfile A`, `readonly MAPFILE=1; mapfile`) | `mapfile: <name>: readonly variable\n` *(script-fatal readonly error with `"mapfile"` prefix, no `bash: `)* | `1` | **Fatal** (checked before reading) | `ref-code` (observed in reference, to confirm by snapshot) | `38` |
+| Invalid / closed / write-only `<fd>` under `-u <fd>` (§9.1 `upstream-defect`) | Invalid `<fd>` (`< 0` or non-decimal): `bash: mapfile: <arg>: invalid file descriptor specification\n`; write-only `<fd>` (`1`, `2`, `N>f`): `bash: mapfile: read error: <fd>: Bad file descriptor\n`; closed/unopened `<fd> >= 3`: `bash: mapfile: <fd>: invalid file descriptor: Bad file descriptor\n` | `1` | Recoverable | §9.1 `upstream-defect` (GNU bash / `read -u` aligned) | `41` |
+| Single line exceeds `maxStringLength` (§4.2 item 1) | `bash: mapfile: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, before mutating `<array>`) | `ref-code` (observed in reference, to confirm by snapshot) | `48` |
+| Retained lines or merged sparse keys (`-O`) exceed `maxArrayElements` (§4.2 item 1, §9.3 `sandbox`) | `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`, checked before mutating `<array>`; `3.6.0` returned exit `1`) | `ref-code` (diverges as `sandbox`, §9.3) | `48` |
+
+---
+
