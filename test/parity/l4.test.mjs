@@ -109,6 +109,7 @@ test("l4-1 review witnesses run on the WASM kernel without trapping", async () =
     ["a=1; c=3; c=$((a[1]=5)); a=1; b=2; c=3; b=$((a[1]=5)); echo \"b=$b c=$c\"", "b=5 c=3\n"],
     ["echo a; break; echo b; for i in 1 2; do echo $i; break 5; done; echo e", "a\nb\n1\ne\n"],
     ["exit 3 | echo hi; echo after $?", "hi\nafter 0\n"],
+    ["set -- 1; f() { exit 2; }; f a b c | cat; echo \"$# $1\"; f x y | f z; echo \"$# $1\"", "1 1\n1 1\n"],
   ];
   for (const [script, stdout] of cases) {
     const r = await new Bash({ executionLimitProfile: "normal" }).exec(script);

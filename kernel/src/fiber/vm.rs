@@ -2367,7 +2367,7 @@ impl Fiber {
     }
 
     /// `exit [n]`: ends the enclosing subshell or pipeline stage, else the script. Undo frames
-    /// (prefix assignments, stdin, redirected output, `$_`) still run, innermost first.
+    /// (prefix assignments, stdin, redirected output, `$_`, function scopes) still run, innermost first.
     fn exec_exit(&mut self, args: &[KBytes]) -> Result<Flow, Fail> {
         self.last_exit = match args.first() {
             None => self.last_exit,
@@ -2383,7 +2383,8 @@ impl Fiber {
         let mut flow = Flow::Exit;
         while let Some(frame) = self.vm.frames.pop() {
             match frame {
-                Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::SetLastArg(_) => {
+                Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::SetLastArg(_)
+                | Frame::FuncCall(_) => {
                     undo.try_push(frame)?;
                 }
                 Frame::SubshellEnd(_) | Frame::StageEnd(_) => {
@@ -3088,6 +3089,15 @@ mod l3_vm_tests {
         let (res, out, err) = run_script("exit abc; echo no");
         assert_eq!((res.exit, out.as_str()), (2, ""));
         assert_eq!(err, "bash: exit: abc: numeric argument required\n");
+    }
+
+    #[test]
+    fn exit_in_a_function_pipeline_stage_restores_the_caller_parameters() {
+        let (res, out, err) = run_script(
+            "set -- 1; f() { exit 2; }; f a b c | :; echo \"$# $1\"; f x y | f z; echo \"$# $1 $?\"",
+        );
+        assert_eq!((res.exit, err.as_str()), (0, ""));
+        assert_eq!(out, "1 1\n1 1 2\n");
     }
 
     #[test]
