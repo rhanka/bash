@@ -924,13 +924,15 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     fn parse_c_style_for(&mut self, line: u32) -> Result<CmdId, Error> {
         self.advance(); // consume `((`
         let init = self.collect_c_for_clause()?;
+        // `for ((init;;update))` lexes `;;` as one token that ends both init and cond.
+        let empty_cond = self.kind() == TokenKind::DSemi;
         let cond = if self.kind() == TokenKind::Semicolon {
             self.advance();
             self.collect_c_for_clause()?
         } else {
             None
         };
-        let update = if self.kind() == TokenKind::Semicolon {
+        let update = if empty_cond || self.kind() == TokenKind::Semicolon {
             self.advance();
             let u = self.collect_c_for_clause()?;
             if self.kind() == TokenKind::Semicolon {
@@ -981,7 +983,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         let mut prev_end: Option<u32> = None;
         while !matches!(
             self.kind(),
-            TokenKind::Semicolon | TokenKind::DParenEnd | TokenKind::Eof
+            TokenKind::Semicolon | TokenKind::DSemi | TokenKind::DParenEnd | TokenKind::Eof
         ) {
             if self.ctx.analyzing() {
                 self.step()?;

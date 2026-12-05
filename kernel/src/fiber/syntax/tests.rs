@@ -1529,3 +1529,11 @@ fn analysis_coproc_name_precedes_each_compound_keyword() {
         assert!(names.contains(&Some(b"pwd".as_slice())), "{source}");
     }
 }
+
+#[test]
+fn parses_c_style_for_with_double_semicolon_clauses() {
+    let ast = parse_ok("for ((;;)); do :; done");
+    assert!(matches!(first_cmd(&ast), Command::CStyleFor { init: None, cond: None, update: None, .. }));
+    let ast = parse_ok("for ((i=0;;i++)); do :; done");
+    assert!(matches!(first_cmd(&ast), Command::CStyleFor { init: Some(_), cond: None, update: Some(_), .. }));
+}
