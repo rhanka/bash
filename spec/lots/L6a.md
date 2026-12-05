@@ -4,20 +4,20 @@
 **Builder.** Sonnet 5.5; fallback Gemini 4 Argon.
 **Review.** Carbon, full review of every slice PR, dispatched only on a green `make check`.
 **Branch.** `feat/l6a-builtins-state`, worktree `tmp/l6a-builtins-state` (landed as four sequential PR slices `L6a-1`, `L6a-2`, `L6a-3`, `L6a-4`, each targeting `<= 1 300` changed lines with a `1 500`-line hard cap, every commit `<= 150` changed lines).
-**Outcome.** All 12 state-coupled shell builtins (`declare`/`typeset`, `local`, `readonly`, `export`, `unset`, `eval`, `source`/`.`, `exec`, `command`, `builtin`, `read`, `mapfile`/`readarray` — 15 `bash:builtin:*` coverage names) and in-kernel execution of executable VFS/host-mount user scripts (`Dispatch::Script`) run inside the `no_std` Rust/Wasm kernel with `just-bash@3.6.0` parity (plus owner-approved `upstream-defect` and `sandbox` divergences), transactional pre-allocation limit checks (`S3`, `S4`), zero host-process spawning (`S1`, `S2`), **0 B** of host JavaScript, and `M1 <= 25.0 ms` within the cumulative post-L5 startup budget.
+**Outcome.** All 12 state-coupled shell builtins (`declare`/`typeset`, `local`, `readonly`, `export`, `unset`, `eval`, `source`/`.`, `exec`, `command`, `builtin`, `read`, `mapfile`/`readarray` — 15 `bash:builtin:*` coverage names) and in-kernel execution of executable VFS/host-mount user scripts (`Dispatch::Script`) run inside the `no_std` Rust/Wasm kernel with `just-bash@3.6.0` parity (plus decided `upstream-defect` and `sandbox` divergences, §9), transactional pre-allocation limit checks (`S3`, `S4`), zero host-process spawning (`S1`, `S2`), **0 B** of host JavaScript, and `M1 <= 25.0 ms` within the cumulative post-L5 startup budget.
 
 ---
 
 ## 1. Lane rules
 
 - **Clean-room Room 2.** Room 2 builders and test writers MUST NOT read, import, execute, or cite `just-bash`, `tmp/refs/just-bash`, or `tmp/bench-engines/just-bash` (EVOL D20, Annex F). All oracle snapshot recording (`test/cases/l6a/*.snap.json`) and all `just-bash@3.6.0` benchmark baselines (§7 Gate 5) are Room 1 artifacts produced before Room 2 branches. Every behavioural rule, option table, diagnostic string, exit code, trap interaction, fd contract, limit check, and coverage trigger needed by Room 2 is specified in this document, `spec/SPEC_EVOL_BASH_SANDBOX.md`, `spec/lots/L4.md`, `spec/lots/L5.md`, and the committed Room-1 snapshots under `test/cases/`. On strict-parity cases (`divergence: null`), if a committed snapshot and prose in this document ever disagree, the snapshot wins and Room 2 reports the discrepancy to the conductor.
-- **Oracle snapshots and divergence registration are Room 1 / conductor prerequisites.** Before each slice branches, Room 1 records and commits that slice's `test/cases/l6a/*.case.json` + `*.snap.json` against `just-bash@3.6.0`, registers only **owner-approved** rows from §9 in `DIVERGENCES.md` using the next free `V` number at registration, and updates `test/parity/exclusions.json`. Pending rows in §9.3 are **not** registered or excluded until the owner approves them. Room 2 never hand-crafts, edits, or regenerates `.snap.json` files.
+- **Oracle snapshots and divergence registration are Room 1 / conductor prerequisites.** Before each slice branches, Room 1 records and commits that slice's `test/cases/l6a/*.case.json` + `*.snap.json` against `just-bash@3.6.0`, registers that slice's decided rows from §9 in `DIVERGENCES.md` using the next free `V` number at registration, and updates `test/parity/exclusions.json`. Room 2 never hand-crafts, edits, or regenerates `.snap.json` files.
 - **`no_std` Wasm target, zero external crates.** `kernel/` compiles to `wasm32-wasip2` with zero Wasm imports (EVOL D2, `S1`) and natively for `cargo test --lib`. `Cargo.lock` lists only `sentropic-bash-kernel`. `dependencies` stays empty across every `package.json`.
 - **Transactional budgeted pre-allocation everywhere (`S3`, `S4`).** All heap allocations go through `kernel::mem::{Budget, KBox, KBytes, KChunks, KMap, KRc, KString, KVec, TryClone}` against `&Fiber.live` or `&Fiber.scratch`. Every prospective string growth, array merge, table sort/clone, Unicode case transformation, and file/stream read charges work and memory **before** mutating persistent shell bindings or advancing shared `FdTable` offsets (§4.2). Any `Status::LimitExceeded` (`exit 126`) rolls back uncommitted mutations of the failing builtin on the same fiber and leaves the `Bash` instance clean and reusable.
 - **Zero Rust stack recursion per shell execution or wrapper-redispatch level.** `eval`, `source`/`.`, `exec`, trap handlers, and executable VFS/host-mount user scripts (`Dispatch::Script`) run as explicit frames on `Vm.frames` in the flat `Fiber::run_vm` loop; nested `command`, `builtin`, and `exec` wrappers peel iteratively in `O(1)` Rust stack space (§4.3 item 4). L3's recursive-descent parser remains bounded at AST nesting depth `200` as hardened by L5 §5.12 (`200 * max_bytes_per_level < 0.5 * wasm_stack`), is invoked only from the flat `run_vm` loop, and returns a completed `Program` before any statement executes, so Rust stack depth is `O(1)` in `maxCallDepth`, `maxSourceDepth`, and wrapper count. A Wasm `unreachable` trap on any input is an automatic `S3` gate failure.
 - **Kernel-only lot, frozen WIT, zero JS bytes.** `host/**`, `wit/**`, `tools/**`, `Makefile`, and `kernel/src/limits.rs` are read-only. L6a adds **0 B** to `B_cold`, `Z_cold`, `B_total`, `Z_total`, and `T`.
 - **Owner decisions honoured:** EVOL D1 (`just-bash@3.6.0` is the behavioural authority), D4 (fibers and in-kernel nesting), D6/D7 (budgeted memory and limit profiles), D9 (default-deny capabilities), D23 (closed divergence list), existing rows `V1`–`V16` of `DIVERGENCES.md`, L5's 05/12 owner bindings (`EXIT`/`ERR` trap subset and GNU independent file offsets on `>f 2>f`), and the §9 decisions of this spec.
-- **Language & hygiene.** Code, comments, commits, PRs, and specs are in English. Express uncertainty solely with factual status terms (`unknown`, `unverified`, `partial`, `pending owner approval`). Never write to host `/tmp`, never add `.py` files, and never add AI attribution trailers.
+- **Language & hygiene.** Code, comments, commits, PRs, and specs are in English. Express uncertainty solely with factual status terms (`unknown`, `unverified`, `partial`). Never write to host `/tmp`, never add `.py` files, and never add AI attribution trailers.
 
 ---
 
@@ -28,8 +28,8 @@
 - **Entry:**
   1. Lot L5 (`L5-1` through `L5-6`, including the `EXIT`/`ERR` trap subset and GNU independent file offsets on separate opens `>f 2>f`) merged on `main`;
   2. Post-L5 `main` cold-start baseline (`M1_entry`, `M6_entry`) measured via 5 Annex H pairs and confirmed `<= 24.65 ms` (§8.1);
-  3. Owner sign-off recorded on the pending §9.3 rows (`P-L6a-1`..`P-L6a-11`, `S-L6a-1`..`S-L6a-5`), approved rows registered in `DIVERGENCES.md` and `test/parity/exclusions.json`, and Room-1 `.case.json` + `.snap.json` + oracle perf baselines committed.
-- **Exit:** Every strict-parity case in `test/cases/l6a/` passes `defineParityTests` (`failed === 0`, `notCovered === 0`); every owner-approved divergence/sandbox case in Group D passes its direct assertion in `test/parity/l6a.test.mjs` (any declined §9.3 row runs as strict parity with `divergence: null`); both `pending-l6a` cases from L5 (`l5/redir-loop-stdin-ownership` #37 and `l5/dispatch-command-builtin` #77) are unexcluded and passing (`pending-l6a === 0`); every option row and every error row in §5 is covered by its mapped step in §6.5; all eight gates of §7 (`make check`, parity/coverage, caps/rollback, security, perf, native unit, fuzz, and Gate 8 `M1 <= 25.0 ms`) are green. Any feature deferral requires prior owner approval, a `DIVERGENCES.md` entry, and an explicit amendment to this exit contract (§8.3).
+  3. Decided §9 divergence and sandbox rows (`D-L6a-1`..`D-L6a-3`, `P-L6a-1`..`P-L6a-11`, `S-L6a-1`..`S-L6a-5`) registered in `DIVERGENCES.md` and `test/parity/exclusions.json`, and Room-1 `.case.json` + `.snap.json` + oracle perf baselines committed.
+- **Exit:** Every strict-parity case in `test/cases/l6a/` passes `defineParityTests` (`failed === 0`, `notCovered === 0`); every decided divergence/sandbox case in Group D passes its direct assertion in `test/parity/l6a.test.mjs`; both `pending-l6a` cases from L5 (`l5/redir-loop-stdin-ownership` #37 and `l5/dispatch-command-builtin` #77) are unexcluded and passing (`pending-l6a === 0`); every option row and every error row in §5 is covered by its mapped step in §6.5; all eight gates of §7 (`make check`, parity/coverage, caps/rollback, security, perf, native unit, fuzz, and Gate 8 `M1 <= 25.0 ms`) are green. Any feature deferral requires an explicit owner decision, a `DIVERGENCES.md` entry, and an explicit amendment to this exit contract (§8.3).
 
 ### 2.2 Exact boundary with L4 (on `main`) and L5 (`spec/lots/L5.md`)
 
@@ -93,11 +93,11 @@ Extracting ~185 lines from `vm.rs` counts both deletions and insertions, and L6a
 
 ### 3.4 Divergences
 - Existing rows `V1`–`V16` on `main` and L5's 05/12 rows (including `EXIT`/`ERR` traps and GNU independent file offsets on `>f 2>f`) remain in force.
-- **Binding owner-approved L6a divergences (05/12, §9.1 — Room 1 / conductor registers in `DIVERGENCES.md` using the next free `V` number before the consuming slice branches):**
+- **Binding owner-decided L6a divergences (05/12, §9.1 — Room 1 / conductor registers in `DIVERGENCES.md` using the next free `V` number before the consuming slice branches):**
   1. `D-L6a-1` (`upstream-defect`, `L6a-3`, Case `39`) — `exec [--] cmd [args...]` replaces the current shell/subshell on successful dispatch (later statements skipped, `EXIT`/`ERR` traps of that scope suppressed) and follows GNU Bash on resolution failure (`EXIT` trap fires and scope exits unless `shopt -s execfail` is set at top-level), superseding `just-bash@3.6.0`'s pass-through stub and `exec -- cmd` argument-drop bug.
   2. `D-L6a-2` (`upstream-defect`, `L6a-2`, Case `40`) — `unset X` (without `-v` or `-f`) targets variable/array/declared-unset `X` first and unsets function `X` only when no variable `X` exists, instead of deleting both simultaneously.
   3. `D-L6a-3` (`upstream-defect`, `L6a-4`, Case `41`) — `mapfile -u <fd>` / `readarray -u <fd>` reads and advances descriptor `<fd>` in `FdTable` instead of ignoring `-u <fd>` and reading fd `0` (`-C` and `-c` remain accepted with their argument and ignored).
-- **Divergence & sandbox rows requiring owner approval before registration (§9.3 — NOT yet approved):**
+- **Conductor-decided L6a divergence & sandbox rows (05/12 decide-and-trace under the owner's standing 05/12 policy, §9.3 — Room 1 / conductor registers in `DIVERGENCES.md` using the next free `V` number before the consuming slice branches):**
   - `P-L6a-1` (`exec` virtual builtin execution), `P-L6a-2` (`unset -n`, conductor `Q-L6a-1`), `P-L6a-3` (`command -v/-V` `$PATH` scripts, conductor `Q-L6a-2a`), `P-L6a-4` (`command -pv/-pV`, conductor `Q-L6a-2b`), `P-L6a-5` (`declare -g` under shadowing local), `P-L6a-6` (nameref resolution & `readonly` enforcement across builtins), `P-L6a-7` (`builtin` prohibiting external fallback), `P-L6a-8` (child-script process isolation, unwind barrier & `#!` `$LINENO`), `P-L6a-9` (`FdEntry`-derived read permissions & closed-fd diagnostics), `P-L6a-10` (unified UTF-8 character counting in `read -n`/`-N`), `P-L6a-11` (sparse negative subscript `max_index + 1 + idx` in `unset`), and sandbox-limit rows `S-L6a-1` through `S-L6a-5`.
 - Any observable difference from a recorded `just-bash@3.6.0` snapshot not covered by a registered `DIVERGENCES.md` row is a defect (EVOL D23).
 
@@ -265,7 +265,7 @@ L5-4 implements `EXIT` and `ERR` traps (`spec/lots/L5.md` §4.5, §5.8.5). Every
 - `ref-test`: covered by a dedicated unit test in `just-bash@3.6.0` and verified in Room 1; pinned by snapshot in §6.
 - `ref-oracle`: executed directly against the `just-bash@3.6.0` oracle in Room 1 and cross-checked with `3.6.0` source; pinned by snapshot in §6.
 - `div-approved`: 05/12 binding owner decision (§9.1).
-- `div-pending`: divergence or sandbox row listed in §9.3 (`Pending owner approval`; fallback if declined is stated in §9.3).
+- `div-conductor`: 05/12 conductor decide-and-trace divergence or sandbox row (§9.3, under the owner's standing 05/12 policy).
 
 **Unified nameref & destination resolution contract (applies across `declare`/`typeset`, `local`, `readonly`, `export`, `unset`, `read`, `mapfile`/`readarray`, `P-L6a-6`):**
 1. **Rebinding vs dereferencing:** `declare -n r=t`, `local -n r=t`, `declare +n r`, and `unset -n r` operate on the nameref variable `r` itself (checking `READONLY` on `r`). Every other write or `unset` on a variable `r` carrying `VarAttrs::NAMEREF` (and not `INERT_NAMEREF`) resolves `r` through `resolve_nameref_for_assign` (`NAMEREF_MAX_CHAIN = 100`):
@@ -305,7 +305,7 @@ L5-4 implements `EXIT` and `ERR` traps (`spec/lots/L5.md` §4.5, §5.8.5). Every
 | `-r` / `+r` | `-r` marks target `READONLY` after applying any assignment; filters `-p` when 0 operands. `+r` is accepted and ignored (never clears `READONLY`). | `ref-oracle` | `2#4`, `3#5`, `5#6` |
 | `-x` / `+x` | `-x` marks target `EXPORTED` (tracked on `SavedCell` if local and not previously exported); filters `-p` when 0 operands. `+x` clears `EXPORTED` while preserving value and suppresses `set -a` auto-export on that command (`+x -x` in one command leaves `EXPORTED` set). | `ref-oracle` | `2#3`, `3#3` |
 | `-n` / `+n` | `-n` sets `NAMEREF`: `declare -n r=target` validates `target` (`""` or `ident([sub])?`) and stores `target` without dereferencing; bare `declare -n r` marks `r` (setting `INERT_NAMEREF` if existing non-empty value is not `ident([sub])?`). `+n` clears `NAMEREF` and `INERT_NAMEREF`, keeping the target string as `r`'s scalar value. | `ref-oracle` | `3#4`, `5#2` |
-| `-g` | Inside a function, targets global scope — updating the hidden global slot on the outermost shadowing `SavedCell` when a `local` shadows `<name>` (§4.1 item 3, `P-L6a-5`). Outside a function, no-op. | `div-pending` (`P-L6a-5`) / `ref-oracle` | `4#0`, `43#0` |
+| `-g` | Inside a function, targets global scope — updating the hidden global slot on the outermost shadowing `SavedCell` when a `local` shadows `<name>` (§4.1 item 3, `P-L6a-5`). Outside a function, no-op. | `div-conductor` (`P-L6a-5`) / `ref-oracle` | `4#0`, `43#0` |
 | `-f` / `+f` | `-f` with 0 operands lists all defined functions sorted by name as `<name> ()\n{\n    # function body\n}\n` (`D-L6a-4` owner parity decision), exit `0`. `-f <fn...>` outputs nothing and exits `0` iff all named functions exist, else `1`. `+f` is ignored. | `div-approved` (`D-L6a-4`, parity) | `4#1`, `4#2` |
 | `-F` / `+F` | Checked before `-f` if both `-F` and `-f` are set. `-F` with 0 operands prints `declare -f <name>\n` sorted by name, exit `0`. `-F <fn...>` prints `<name>\n` for each existing function, nothing on stderr for missing ones, and exits `0` iff all exist, else `1`. `+F` is ignored. | `ref-oracle` | `4#3`, `4#4` |
 | `--` | Ends option scanning; all subsequent arguments are variable/function operands. | `ref-oracle` | `3#6`, `5#1` |
@@ -318,14 +318,14 @@ L5-4 implements `EXIT` and `ERR` traps (`spec/lots/L5.md` §4.5, §5.8.5). Every
 | Unknown `+<X>` option (outside `a n x r i f F`, e.g. `+A`, `+l`, `+u`, `+g`, `+z`) | `bash: typeset: +<X>: invalid option\n` | `2` | Recoverable | `ref-oracle` | `5#0` |
 | Invalid variable identifier (`declare 1bad=1`, `declare a-b`, `declare -- -x=1`) | ``bash: typeset: `<name>': not a valid identifier\n`` | `1` | Recoverable (continues operands) | `ref-oracle` | `3#6`, `5#1` |
 | Invalid nameref target (`declare -n r=@`, `declare -n r=1`) | ``bash: declare: `<target>': invalid variable name for name reference\n`` | `1` | Recoverable (continues operands) | `ref-oracle` | `5#2` |
-| Cyclic nameref assignment (`declare -n a=b b=a; declare a=1`) | `bash: <name>: circular name reference\n` | `1` | Recoverable (continues operands) | `div-pending` (`P-L6a-6`) | `44#1` |
+| Cyclic nameref assignment (`declare -n a=b b=a; declare a=1`) | `bash: <name>: circular name reference\n` | `1` | Recoverable (continues operands) | `div-conductor` (`P-L6a-6`) | `44#1` |
 | `declare -p <name>` when `<name>` is neither set, array, nor declared-unset | `bash: declare: <name>: not found\n` | `1` | Recoverable (continues operands) | `ref-oracle` | `5#3` |
 | `declare -f <fn>` or `declare -F <fn>` when `<fn>` is undefined | *(empty)* | `1` | Recoverable | `ref-oracle` | `4#2`, `4#4` |
 | Converting non-empty indexed array to associative (`declare -A idx` or `declare -A idx=(...)`) | `bash: declare: <name>: cannot convert indexed to associative array\n` | `1` | Recoverable (continues operands) | `ref-oracle` | `5#4` |
 | Assigning array literal to existing associative array without `-A` (`declare assoc=(...)` or `declare -a assoc=(...)`; note bare `declare -a assoc` without `=` is a no-op on existing assoc in `3.6.0`) | `bash: declare: <name>: cannot convert associative to indexed array\n` | `1` | Recoverable (continues operands) | `ref-oracle` | `5#5` |
-| Assigning (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) directly or via nameref to a `readonly` variable | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap) | `ref-oracle` / `div-pending` (`P-L6a-6`) | `5#6`, `44#0` |
-| Indexed subscript `> MAX_SAFE_INT` or negative out-of-bounds (`declare a[-9]=1`) | `bash: line <L>: <name>[<sub>]: bad array subscript\n` | `1` | Recoverable | `ref-oracle` / `div-pending` (`S-L6a-5`) | `16#1` |
-| `+=` or array element exceeds `maxStringLength` | `bash: declare: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, transactional rollback) | `div-pending` (`S-L6a-1`) | `48#1` |
+| Assigning (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) directly or via nameref to a `readonly` variable | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap) | `ref-oracle` / `div-conductor` (`P-L6a-6`) | `5#6`, `44#0` |
+| Indexed subscript `> MAX_SAFE_INT` or negative out-of-bounds (`declare a[-9]=1`) | `bash: line <L>: <name>[<sub>]: bad array subscript\n` | `1` | Recoverable | `ref-oracle` / `div-conductor` (`S-L6a-5`) | `16#1` |
+| `+=` or array element exceeds `maxStringLength` | `bash: declare: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, transactional rollback) | `div-conductor` (`S-L6a-1`) | `48#1` |
 | Array literal / append exceeds `maxArrayElements` | `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`, transactional rollback) | `ref-oracle` | `48#2` |
 
 ---
@@ -352,7 +352,7 @@ L5-1 (`spec/lots/L5.md` §5.2) owns `FuncFrame.cells`, the outside-function guar
 | Invalid identifier (`local 1x=3`, `local 1x`, `local +x`) | ``bash: local: `<arg>': not a valid identifier\n`` | `1` | Recoverable (continues operands) | `ref-oracle` | `7#2` |
 | Invalid nameref target (`local -n r=@`) | ``bash: local: `<target>': invalid variable name for name reference\n`` | `1` | Recoverable (continues operands) | `ref-oracle` | `7#3` |
 | Shadowing or assigning (`local R`, `local R=2`, `local R+=2`, `local R=(...)`) when `R` is `readonly` | `bash: <name>: readonly variable\n` *(note: bare `local R` without `=` succeeds in `3.6.0` keeping `R`'s readonly value; `local R=...` with assignment is **fatal**!)* | `1` | **Fatal** (unwinds scope, runs `EXIT` trap) | `ref-oracle` | `7#4` |
-| `local x+=val` or `local a=(...)` exceeds `maxStringLength` / `maxArrayElements` | `bash: local: string length limit exceeded (<cap> bytes)\n` / `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (transactional rollback) | `div-pending` (`S-L6a-1`) | `48#1`, `48#2` |
+| `local x+=val` or `local a=(...)` exceeds `maxStringLength` / `maxArrayElements` | `bash: local: string length limit exceeded (<cap> bytes)\n` / `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (transactional rollback) | `div-conductor` (`S-L6a-1`) | `48#1`, `48#2` |
 
 ---
 
@@ -367,15 +367,15 @@ L5-1 (`spec/lots/L5.md` §5.2) owns `FuncFrame.cells`, the outside-function guar
 | `-a` / `-A` | With 0 operands falls through to readonly listing; with operands marks assigned scalar/array `READONLY` (`readonly a=(1 2)`, `readonly -A m=([k]=v)`). | `ref-oracle` | `8#0` |
 | `--` | Ends option scanning; all subsequent words are operands. | `ref-oracle` | `8#0` |
 | Other `-<opt>` before `--` (`-f`, `-z`) | Silently skipped during option scan; with 0 remaining operands prints readonly listing, exit `0`. | `ref-oracle` | `8#0` |
-| Operands `NAME`, `NAME=v`, `NAME+=v`, `NAME=(...)`, `NAME+=(...)`, `NAME[i]=v` | Bare `NAME` marks `NAME` (or resolved nameref referent) `READONLY` even if unset or already readonly. Value forms resolve namerefs, check `READONLY` first, assign/append transactionally, then set `READONLY`. | `ref-oracle` / `div-pending` (`P-L6a-6`) | `8#0`, `9#0`–`9#4`, `44#0` |
+| Operands `NAME`, `NAME=v`, `NAME+=v`, `NAME=(...)`, `NAME+=(...)`, `NAME[i]=v` | Bare `NAME` marks `NAME` (or resolved nameref referent) `READONLY` even if unset or already readonly. Value forms resolve namerefs, check `READONLY` first, assign/append transactionally, then set `READONLY`. | `ref-oracle` / `div-conductor` (`P-L6a-6`) | `8#0`, `9#0`–`9#4`, `44#0` |
 
 #### 5.3.2 Error table (`readonly`)
 
 | Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| Reassigning or appending (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) directly or via nameref to an already-`readonly` variable | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap) | `ref-oracle` / `div-pending` (`P-L6a-6`) | `9#0`–`9#4`, `44#0` |
+| Reassigning or appending (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) directly or via nameref to an already-`readonly` variable | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap) | `ref-oracle` / `div-conductor` (`P-L6a-6`) | `9#0`–`9#4`, `44#0` |
 | Non-identifier operand (`readonly 1bad=x`, `readonly +r`) | Verified in `just-bash@3.6.0` (`readonly-invalid`): `readonly` performs no identifier regex check and records the key with `READONLY` (`exit 0`, empty stderr; reproduced as strict `3.6.0` parity). | `0` | — | `ref-oracle` | `9#5` |
-| `readonly x+=val` / array literal exceeds `maxStringLength` or `maxArrayElements` | `bash: readonly: string length limit exceeded (<cap> bytes)\n` / `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (transactional rollback) | `div-pending` (`S-L6a-1`) | `48#1`, `48#2` |
+| `readonly x+=val` / array literal exceeds `maxStringLength` or `maxArrayElements` | `bash: readonly: string length limit exceeded (<cap> bytes)\n` / `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (transactional rollback) | `div-conductor` (`S-L6a-1`) | `48#1`, `48#2` |
 
 ---
 
@@ -397,8 +397,8 @@ L5-1 (`spec/lots/L5.md` §5.2) owns `FuncFrame.cells`, the outside-function guar
 |---|---|---:|---|---|---|
 | Invalid identifier (`export 1a=b`, `export a-b`, `export -z`, `export 'a[0]=1'`) without `-n` | ``bash: export: `<arg>': not a valid identifier\n`` | `1` | Recoverable in default mode (continues operands); **fatal in `set -o posix`** (unwinds scope, runs `EXIT` trap) | `ref-oracle` | `11#0`, `11#1`, `11#5` |
 | Invalid identifier under `export -n` (`export -n 1bad B`) | ``bash: export: `<arg>': not a valid identifier\n`` | `1` | Recoverable in default mode (**stops immediately**: `B` stays exported, `ref-oracle`); **fatal in `set -o posix`** | `ref-oracle` | `11#2` |
-| Assigning/appending (`=`, `+=`) directly or via nameref to a `readonly` variable | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap) | `ref-oracle` / `div-pending` (`P-L6a-6`) | `11#3`, `44#0` |
-| `export NAME+=value` exceeds `maxStringLength` | `bash: export: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, transactional rollback) | `div-pending` (`S-L6a-1`) | `48#0` |
+| Assigning/appending (`=`, `+=`) directly or via nameref to a `readonly` variable | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap) | `ref-oracle` / `div-conductor` (`P-L6a-6`) | `11#3`, `44#0` |
+| `export NAME+=value` exceeds `maxStringLength` | `bash: export: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, transactional rollback) | `div-conductor` (`S-L6a-1`) | `48#0` |
 
 ---
 
@@ -429,7 +429,7 @@ L5-1 (`spec/lots/L5.md` §5.2) owns `FuncFrame.cells`, the outside-function guar
 | *(no flags)* | Variable-first mode (`D-L6a-2`): unsets variable/array/declared-unset `<name>` if present, else function `<name>`. Zero args: no-op, exit `0`. | `div-approved` (`D-L6a-2`) | `12#0`, `13#0`–`13#3`, `14#0`, `40#0` |
 | `-v` | Variable-only mode for subsequent operands (dereferences namerefs unless `-n` was also given). | `ref-test` | `12#1`, `14#1`, `40#0` |
 | `-f` | Function-only mode for subsequent operands: removes `Vm.functions[arg]`; never errors on missing or non-identifier names. | `ref-test` | `12#1`, `15#0` |
-| `-n` *(and `-nv` / `-vn`)* | Nameref-self mode (`Q-L6a-1` / `P-L6a-2`): clears `NAMEREF` and unsets `<name>` itself without dereferencing its target. | `div-pending` (`P-L6a-2`) | `42#0`, `42#1` |
+| `-n` *(and `-nv` / `-vn`)* | Nameref-self mode (`Q-L6a-1` / `P-L6a-2`): clears `NAMEREF` and unsets `<name>` itself without dereferencing its target. | `div-conductor` (`P-L6a-2`) | `42#0`, `42#1` |
 | `--` | Treated in `3.6.0` as an operand, not an option terminator: emits ``bash: unset: `--': not a valid identifier\n`` (`exit 1`) and continues processing remaining operands (`ref-oracle`). | `ref-oracle` | `15#0` |
 
 #### 5.5.3 Error table (`unset`)
@@ -437,11 +437,11 @@ L5-1 (`spec/lots/L5.md` §5.2) owns `FuncFrame.cells`, the outside-function guar
 | Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
 | Invalid identifier in default/`-v`/`-n` mode (`unset 1bad`, `unset a-b`, `unset --`, `unset -z`) | ``bash: unset: `<arg>': not a valid identifier\n`` | `1` | Recoverable (continues operands; stays recoverable in `set -o posix`) | `ref-oracle` | `15#0` |
-| Simultaneous `-v`/`-n` and `-f` in one flag word (`unset -vf x`, `unset -nf x`) | `bash: unset: cannot simultaneously unset a function and a variable\n` | `1` | Recoverable (stops immediately) | `div-pending` (`P-L6a-2`) | `42#2` |
-| Readonly variable, readonly array, nameref to readonly (without `-n`), or readonly nameref (with `-n`) | `bash: unset: <target>: cannot unset: readonly variable\n` | `1` | **Recoverable** (continues operands; never aborts script!) | `ref-oracle` / `div-pending` (`P-L6a-2`) | `15#1`, `42#1` |
+| Simultaneous `-v`/`-n` and `-f` in one flag word (`unset -vf x`, `unset -nf x`) | `bash: unset: cannot simultaneously unset a function and a variable\n` | `1` | Recoverable (stops immediately) | `div-conductor` (`P-L6a-2`) | `42#2` |
+| Readonly variable, readonly array, nameref to readonly (without `-n`), or readonly nameref (with `-n`) | `bash: unset: <target>: cannot unset: readonly variable\n` | `1` | **Recoverable** (continues operands; never aborts script!) | `ref-oracle` / `div-conductor` (`P-L6a-2`) | `15#1`, `42#1` |
 | Subscript on scalar variable (`s=1; unset 's[0]'`, `declare u; unset -v 'u[0]'`) | `bash: unset: <name>: not an array variable\n` | `1` | Recoverable (continues operands) | `ref-oracle` | `15#2` |
 | Quoted string subscript on indexed array (`a=(1); unset "a['k']"`) | `bash: unset: <quoted_sub>: not a valid identifier\n` | `1` | Recoverable (continues operands) | `ref-oracle` | `15#3` |
-| Out-of-bounds negative or `> MAX_SAFE_INT` subscript (`a=(1); unset 'a[-2]'`, `e=(); unset 'e[-1]'`) | `bash: line <N>: unset: [<evaluated_idx>]: bad array subscript\n` | `1` | Recoverable (continues operands) | `ref-oracle` / `div-pending` (`P-L6a-11`) | `15#4`, `47#0` |
+| Out-of-bounds negative or `> MAX_SAFE_INT` subscript (`a=(1); unset 'a[-2]'`, `e=(); unset 'e[-1]'`) | `bash: line <N>: unset: [<evaluated_idx>]: bad array subscript\n` | `1` | Recoverable (continues operands) | `ref-oracle` / `div-conductor` (`P-L6a-11`) | `15#4`, `47#0` |
 
 ---
 
@@ -466,7 +466,7 @@ L5-5 (`spec/lots/L5.md` §5.9.1, §5.9.3) owns `ProgEnd(Eval)`, `maxSourceDepth`
 | Parser syntax error in evaluated text (`eval 'for do done'`) | `bash: eval: Parse error at <L>:<C>: <msg>\n` | `1` | Recoverable | `ref-test` | `18#0` |
 | Lexer error in evaluated text (`eval "echo 'open"`) | `bash: line <N>: <msg>\n` | `2` | **Fatal** (verified in `3.6.0` `eval-lexer`; runs `EXIT` trap) | `ref-oracle` | `18#1` |
 | `source_depth >= maxSourceDepth` (shared across `eval`, `source`, `Dispatch::Script`, traps) | `bash: eval: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`) | L5 row 7 (`sandbox`) | `50#0`, L5 `73` |
-| Joined `eval` text exceeds `maxStringLength` or `maxSourceBytes` (§4.2 item 4) | `bash: eval: string length limit exceeded (<cap> bytes)\n` / `bash: eval: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength` / `maxSourceBytes`, before join allocation) | `div-pending` (`S-L6a-4`) | `49#0`, `49#1` |
+| Joined `eval` text exceeds `maxStringLength` or `maxSourceBytes` (§4.2 item 4) | `bash: eval: string length limit exceeded (<cap> bytes)\n` / `bash: eval: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength` / `maxSourceBytes`, before join allocation) | `div-conductor` (`S-L6a-4`) | `49#0`, `49#1` |
 
 ---
 
@@ -492,7 +492,7 @@ L5-5 (`spec/lots/L5.md` §5.9.2) owns `ProgEnd(Source)`, `$PATH` + `cwd` lookup,
 | Host-mount read denied (`Code::Permission` / `EACCES`) or symlink loop (`Code::LinkLoop`) | `bash: <filename>: Permission denied\n` / `bash: <filename>: Too many levels of symbolic links\n` | `1` | Recoverable | `ref-oracle` | `20#3` |
 | Parse error in sourced file | `bash: <filename>: Parse error at <L>:<C>: <msg>\n` | `1` | Recoverable | `ref-oracle` | `20#4` |
 | `source_depth >= maxSourceDepth` | `bash: source: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`, checked before read) | `ref-oracle` | `50#0` |
-| Sourced file exceeds `maxStringLength` / `maxSourceBytes` / `maxLiveBytes` during read (§4.3 item 1) | `bash: source: string length limit exceeded (<cap> bytes)\n` / `bash: source: script input size limit exceeded (<cap> bytes)\n` / `bash: memory limit exceeded\n` | `126` | `LimitExceeded` (enforced during streaming read) | `div-pending` (`S-L6a-4`) | `49#2`, `49#3`, `51#5` |
+| Sourced file exceeds `maxStringLength` / `maxSourceBytes` / `maxLiveBytes` during read (§4.3 item 1) | `bash: source: string length limit exceeded (<cap> bytes)\n` / `bash: source: script input size limit exceeded (<cap> bytes)\n` / `bash: memory limit exceeded\n` | `126` | `LimitExceeded` (enforced during streaming read) | `div-conductor` (`S-L6a-4`) | `49#2`, `49#3`, `51#5` |
 
 ---
 
@@ -517,7 +517,7 @@ When `exec` has a command operand (superseding L5 §5.10.5 per §2.2.1), its red
 | Option / Form | Behaviour | Basis | Case#Step |
 |---|---|---|---|
 | *(redirections only, or `exec --` with 0 post-`--` args)* | Applies redirections persistently to `FdTable`, undoes prefix assignments, returns `0` (`L5` §5.10.5). | `ref-oracle` | `21#0`, `21#1` |
-| `exec [--] <cmd> [arg...]` | `--` ends option scanning; applies persistent redirections and executes Case A, B, or C of §5.8.1. | `div-approved` (`D-L6a-1`) + `div-pending` (`P-L6a-1`) | `39#0`–`39#6` |
+| `exec [--] <cmd> [arg...]` | `--` ends option scanning; applies persistent redirections and executes Case A, B, or C of §5.8.1. | `div-approved` (`D-L6a-1`) + `div-conductor` (`P-L6a-1`) | `39#0`–`39#6` |
 | `-c`, `-l`, `-a <name>` | Deferred by conductor decision `Q-L6a-3` (§9.2, strict `3.6.0` parity): treated as command names -> Case B resolution failure (`bash: -c: command not found\n`, `exit 127`). | `ref-oracle` | `21#3` |
 
 #### 5.8.3 Error table (`exec` & `Dispatch::Script`)
@@ -529,8 +529,8 @@ When `exec` has a command operand (superseding L5 §5.10.5 per §2.2.1), its red
 | Slashed path missing or `NotDirectory` (`./missing.sh`, `/f/sub`) | `bash: <path>: No such file or directory\n` *(verified in `3.6.0` `exec-notdir`)* | `127` | Normal call: recoverable; under `exec`: Case B (§5.8.1) | `ref-oracle` + `D-L6a-1` | `27#4`, `39#4` |
 | Slashed path is a directory, lacks `0o111`, or host-mount `Permission` | `bash: <path>: Permission denied\n` | `126` | `Status::Completed` (recoverable for normal call; Case B under `exec`) | `ref-oracle` + `D-L6a-1` | `27#3`, `39#6` |
 | Child script parser syntax error (`bad.sh`) | `bash: <resolved_path>: Parse error at <L>:<C>: <msg>\n` | `1` | Ends child script (`ScriptEnd`) only; caller continues with `$? = 1` | `ref-oracle` | `28#0` |
-| Child script recursion `source_depth >= maxSourceDepth` (§4.3 item 5) | `bash: <invoked_path>: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`, checked before read) | `div-pending` (`S-L6a-3`) | `50#0`, `50#1` |
-| Child script exceeds `maxStringLength` or `maxSourceBytes` during read (§4.3 item 1) | `bash: <invoked_path>: string length limit exceeded (<cap> bytes)\n` / `bash: <invoked_path>: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength` / `maxSourceBytes`) | `div-pending` (`S-L6a-4`) | `50#2`, `50#3` |
+| Child script recursion `source_depth >= maxSourceDepth` (§4.3 item 5) | `bash: <invoked_path>: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`, checked before read) | `div-conductor` (`S-L6a-3`) | `50#0`, `50#1` |
+| Child script exceeds `maxStringLength` or `maxSourceBytes` during read (§4.3 item 1) | `bash: <invoked_path>: string length limit exceeded (<cap> bytes)\n` / `bash: <invoked_path>: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength` / `maxSourceBytes`) | `div-conductor` (`S-L6a-4`) | `50#2`, `50#3` |
 
 ---
 
@@ -544,9 +544,9 @@ When `exec` has a command operand (superseding L5 §5.10.5 per §2.2.1), its red
 |---|---|---|---|
 | *(0 args)*, `command --`, or `-p`/`-v`/`-V` with 0 operands | No-op; exit `0`, empty stdout/stderr. | `ref-oracle` | `22#0` |
 | `command [--] <cmd> [arg...]` | Dispatches `<cmd> [arg...]` with `skip_functions = true` in `O(1)` stack space (hitting `bash:builtin:<cmd>` when in the 59-set). | `ref-oracle` | `22#1`, L5 `77` |
-| `-p` | Uses default path `/usr/bin:/bin` (bypassing `$PATH` and `Shell.paths` hash cache) both when executing `<cmd>` (`ref-oracle`) and when searching external paths under `-v`/`-V` (`Q-L6a-2b` / `P-L6a-4`). | `ref-oracle` + `div-pending` (`P-L6a-4`) | `22#2`, `45#1` |
-| `-v <name...>` | Prints one concise line per found `<name>` without executing, checked in exact `3.6.0` order: alias `alias <n>='<v>'\n` -> 21 shell keywords `<n>\n` -> 59 shell builtins `<n>\n` *(before functions, `3.6.0` quirk!)* -> defined functions `<n>\n` -> slashed VFS/host-mount executable `<n>\n` -> first executable file or `/usr/bin`/`/bin` registered stub on effective `PATH` (`$PATH`, or `/usr/bin:/bin` under `-p`, `Q-L6a-2a`/`2b`, `P-L6a-3`/`4`), falling back to `/usr/bin/<n>` for registered commands when `/usr/bin` is absent. Empty `""` or missing `<name>` prints nothing and sets sticky exit `1`. | `ref-oracle` + `div-pending` (`P-L6a-3`, `P-L6a-4`) | `23#0`, `24#0`, `45#0`, `45#1`, L5 `77` |
-| `-V <name...>` | Verbose description (wins over `-v` in `-vV`/`-Vv`): alias `<n> is an alias for "<v>"\n`; keyword `<n> is a shell keyword\n`; builtin `<n> is a shell builtin\n`; function `<n> is a function\n` (no body); slashed executable `<n> is <n>\n`; `PATH`/registered match `<n> is <path>\n`. Missing non-empty `<name>` prints `<name>: not found\n` (no `bash: ` prefix!) and sets sticky exit `1`. | `ref-oracle` + `div-pending` (`P-L6a-3`, `P-L6a-4`) | `23#1`, `23#2`, `24#1`, `45#0` |
+| `-p` | Uses default path `/usr/bin:/bin` (bypassing `$PATH` and `Shell.paths` hash cache) both when executing `<cmd>` (`ref-oracle`) and when searching external paths under `-v`/`-V` (`Q-L6a-2b` / `P-L6a-4`). | `ref-oracle` + `div-conductor` (`P-L6a-4`) | `22#2`, `45#1` |
+| `-v <name...>` | Prints one concise line per found `<name>` without executing, checked in exact `3.6.0` order: alias `alias <n>='<v>'\n` -> 21 shell keywords `<n>\n` -> 59 shell builtins `<n>\n` *(before functions, `3.6.0` quirk!)* -> defined functions `<n>\n` -> slashed VFS/host-mount executable `<n>\n` -> first executable file or `/usr/bin`/`/bin` registered stub on effective `PATH` (`$PATH`, or `/usr/bin:/bin` under `-p`, `Q-L6a-2a`/`2b`, `P-L6a-3`/`4`), falling back to `/usr/bin/<n>` for registered commands when `/usr/bin` is absent. Empty `""` or missing `<name>` prints nothing and sets sticky exit `1`. | `ref-oracle` + `div-conductor` (`P-L6a-3`, `P-L6a-4`) | `23#0`, `24#0`, `45#0`, `45#1`, L5 `77` |
+| `-V <name...>` | Verbose description (wins over `-v` in `-vV`/`-Vv`): alias `<n> is an alias for "<v>"\n`; keyword `<n> is a shell keyword\n`; builtin `<n> is a shell builtin\n`; function `<n> is a function\n` (no body); slashed executable `<n> is <n>\n`; `PATH`/registered match `<n> is <path>\n`. Missing non-empty `<name>` prints `<name>: not found\n` (no `bash: ` prefix!) and sets sticky exit `1`. | `ref-oracle` + `div-conductor` (`P-L6a-3`, `P-L6a-4`) | `23#1`, `23#2`, `24#1`, `45#0` |
 | Unknown flag character in `-<chars>` (`command -z echo hi`) | Silently ignored in `3.6.0`; remaining options/command run normally. | `ref-oracle` | `22#1` |
 
 #### 5.9.2 Error table (`command`)
@@ -567,14 +567,14 @@ When `exec` has a command operand (superseding L5 §5.10.5 per §2.2.1), its red
 |---|---|---|---|
 | *(0 args)* or `builtin --` *(0 post-`--` args)* | No-op; exit `0`, empty stdout/stderr. | `ref-oracle` | `25#0` |
 | `--` *(as first arg)* | Strips `--` and treats `args[1]` as the builtin `<name>`. | `ref-oracle` | `25#1` |
-| `builtin [--] <name> [arg...]` | Checks `<name>` against the 59-entry `bash:builtin:*` table. If present, emits `bash:builtin:<name>` and dispatches **exclusively** to the kernel's shell builtin or kernel `echo`/`printf`/`pwd` handler (`skip_functions = true`, `builtin_only = true` — **never** consulting `$PATH`, VFS scripts, or custom commands, `P-L6a-7`!). | `ref-oracle` + `div-pending` (`P-L6a-7`) | `25#1`, `45#2`, L5 `77` |
+| `builtin [--] <name> [arg...]` | Checks `<name>` against the 59-entry `bash:builtin:*` table. If present, emits `bash:builtin:<name>` and dispatches **exclusively** to the kernel's shell builtin or kernel `echo`/`printf`/`pwd` handler (`skip_functions = true`, `builtin_only = true` — **never** consulting `$PATH`, VFS scripts, or custom commands, `P-L6a-7`!). | `ref-oracle` + `div-conductor` (`P-L6a-7`) | `25#1`, `45#2`, L5 `77` |
 
 #### 5.10.2 Error table (`builtin`)
 
 | Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
 | `<name>` is not in the 59 shell builtins (`builtin ls`, `builtin fn`, `builtin ./s.sh`), OR leading `-<opt>` other than `--` (`builtin -n`) | `bash: builtin: <name>: not a shell builtin\n` | `1` | Recoverable | `ref-oracle` | `26#0` |
-| `<name>` is one of the **12 unimplemented builtins** in the 59-set (`caller`, `ulimit`, `umask`, `times`, `kill`, `jobs`, `fg`, `bg`, `disown`, `suspend`, `fc`, `enable`) — **even if a VFS script `/usr/bin/<name>` or custom command `<name>` exists!** | Emits `bash:builtin:<name>` and returns `bash: <name>: command not found\n` directly **without** external fallback (`P-L6a-7`) | `127` | Recoverable | `div-pending` (`P-L6a-7`) | `26#1`, `45#2` |
+| `<name>` is one of the **12 unimplemented builtins** in the 59-set (`caller`, `ulimit`, `umask`, `times`, `kill`, `jobs`, `fg`, `bg`, `disown`, `suspend`, `fc`, `enable`) — **even if a VFS script `/usr/bin/<name>` or custom command `<name>` exists!** | Emits `bash:builtin:<name>` and returns `bash: <name>: command not found\n` directly **without** external fallback (`P-L6a-7`) | `127` | Recoverable | `div-conductor` (`P-L6a-7`) | `26#1`, `45#2` |
 
 ---
 
@@ -617,10 +617,10 @@ When `exec` has a command operand (superseding L5 §5.10.5 per §2.2.1), its red
 | *(no options, no vars)* | Reads one `\n`-delimited line from fd `0` into `REPLY` without `IFS` splitting, unescaping `\`. | `ref-test` | `29#0` |
 | `-r` | Raw mode: disables `\<newline>` continuation, `\` delimiter/IFS protection, and `\` stripping. | `ref-test` | `29#1`, `30#0` |
 | `-d <delim>` | Terminates record at `<delim>` (`-d ''` terminates at `\0`; trailing `-d` with no arg is no-op). | `ref-test` / `ref-oracle` | `30#0`, `30#1`, `31#3` |
-| `-n <nchars>` | Reads at most `<nchars>` UTF-8 characters (or until `<delim>`/EOF), then splits on `IFS` (`-n 0` succeeds immediately). | `ref-oracle` + `div-pending` (`P-L6a-10`) | `31#0`, `31#1`, `31#2`, `47#1` |
-| `-N <nchars>` | Reads exact `<nchars>` UTF-8 characters ignoring `-d`, `\`, and `IFS` (`-N` overrides `-n`). | `ref-test` / `div-pending` (`P-L6a-10`) | `31#2`, `31#3`, `47#1` |
+| `-n <nchars>` | Reads at most `<nchars>` UTF-8 characters (or until `<delim>`/EOF), then splits on `IFS` (`-n 0` succeeds immediately). | `ref-oracle` + `div-conductor` (`P-L6a-10`) | `31#0`, `31#1`, `31#2`, `47#1` |
+| `-N <nchars>` | Reads exact `<nchars>` UTF-8 characters ignoring `-d`, `\`, and `IFS` (`-N` overrides `-n`). | `ref-test` / `div-conductor` (`P-L6a-10`) | `31#2`, `31#3`, `47#1` |
 | `-a <array>` | Splits record on `IFS` into `<array>` at `0..N-1` (clears prior elements). | `ref-test` | `29#4`, `29#5`, `33#1` |
-| `-u <fd>` | Reads from `<fd>` in `FdTable` (`FdEntry`-derived permissions, shared/independent `pos`, §5.11.1 item 4). | `ref-oracle` + `div-pending` (`P-L6a-9`) | `32#0`, `34#3`, `46#1` |
+| `-u <fd>` | Reads from `<fd>` in `FdTable` (`FdEntry`-derived permissions, shared/independent `pos`, §5.11.1 item 4). | `ref-oracle` + `div-conductor` (`P-L6a-9`) | `32#0`, `34#3`, `46#1` |
 | `-t <sec>` | Float timeout (`0` clears targets & returns `0` without reading; `> 0` / `Infinity` reads buffered input with 0 host calls; `-1` no-op; other `< 0` returns `1`). | `ref-oracle` | `33#0`, `33#1`, `34#5` |
 | `-p <prompt>` | Consumes prompt arg; no-op in non-interactive mode. | `ref-test` | `33#0` |
 | `-s`, `-e`, `-P`, `-i <init>` | Accepted and ignored (`-i` consumes next arg when standalone). | `ref-oracle` | `33#0` |
@@ -631,12 +631,12 @@ When `exec` has a command operand (superseding L5 §5.10.5 per §2.2.1), its red
 | Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
 | EOF (`0` bytes available, or delimiter/`-n`/`-N` count not reached before EOF) | *(empty)* | `1` | Recoverable (cleared on 0-byte EOF, populated on partial EOF) | `ref-test` | `29#6`, `30#3`, `31#2` |
-| Invalid destination identifier (`read 1bad`, `read 'a[0]'`, `read -a 1bad`, or empty nameref target) | ``bash: read: `<name>': not a valid identifier\n`` | `1` | Recoverable (0 bytes consumed) | `ref-oracle` / `div-pending` (`P-L6a-6`) | `34#0`, `44#2` |
-| Cyclic nameref destination (`declare -n c1=c2 c2=c1; read c1`) | `bash: <name>: circular name reference\n` | `1` | Recoverable (0 bytes consumed) | `div-pending` (`P-L6a-6`) | `44#1` |
-| Readonly destination variable/array or nameref to readonly (`readonly R=1; read R`, `declare -n nr=R; read nr`) | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap; 0 bytes consumed) | `ref-test` / `div-pending` (`P-L6a-6`) | `34#1`, `34#6`, `44#0` |
+| Invalid destination identifier (`read 1bad`, `read 'a[0]'`, `read -a 1bad`, or empty nameref target) | ``bash: read: `<name>': not a valid identifier\n`` | `1` | Recoverable (0 bytes consumed) | `ref-oracle` / `div-conductor` (`P-L6a-6`) | `34#0`, `44#2` |
+| Cyclic nameref destination (`declare -n c1=c2 c2=c1; read c1`) | `bash: <name>: circular name reference\n` | `1` | Recoverable (0 bytes consumed) | `div-conductor` (`P-L6a-6`) | `44#1` |
+| Readonly destination variable/array or nameref to readonly (`readonly R=1; read R`, `declare -n nr=R; read nr`) | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap; 0 bytes consumed) | `ref-test` / `div-conductor` (`P-L6a-6`) | `34#1`, `34#6`, `44#0` |
 | Invalid `-n <arg>`, `-N <arg>`, or `-u <arg>` (non-numeric or `< 0`) | *(empty)* | `1` | Recoverable | `ref-oracle` | `34#2` |
-| Write-only `<fd>` (`Stdout`, `Stderr`, `Output`, `>(cmd)`) or implicit closed fd `0` | `bash: read: read error: <fd>: Bad file descriptor\n` | `1` | Recoverable | `ref-oracle` / `div-pending` (`P-L6a-9`) | `34#3`, `46#1` |
-| Closed or unopened `<fd>` under explicit `-u <fd>` (including `read -u 0` when `0<&-`, or `<fd> >= u32::MAX`) | `bash: read: <fd>: invalid file descriptor: Bad file descriptor\n` | `1` | Recoverable | `ref-oracle` / `div-pending` (`P-L6a-9`) | `34#4`, `46#1` |
+| Write-only `<fd>` (`Stdout`, `Stderr`, `Output`, `>(cmd)`) or implicit closed fd `0` | `bash: read: read error: <fd>: Bad file descriptor\n` | `1` | Recoverable | `ref-oracle` / `div-conductor` (`P-L6a-9`) | `34#3`, `46#1` |
+| Closed or unopened `<fd>` under explicit `-u <fd>` (including `read -u 0` when `0<&-`, or `<fd> >= u32::MAX`) | `bash: read: <fd>: invalid file descriptor: Bad file descriptor\n` | `1` | Recoverable | `ref-oracle` / `div-conductor` (`P-L6a-9`) | `34#4`, `46#1` |
 | Negative timeout `-t <neg>` (`< 0.0` and `!= -1.0`, e.g. `-t -0.5`, `-t -2`) | *(empty)* | `1` | Recoverable | `ref-oracle` | `34#5` |
 | Record bytes exceed `maxStringLength` (§4.2 item 2) | `bash: read: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, transactional rollback) | `ref-oracle` | `51#0` |
 | Split fields exceed `maxArrayElements` (§4.2 item 2) | `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`, transactional rollback) | `ref-oracle` | `51#1` |
@@ -657,7 +657,7 @@ When `exec` has a command operand (superseding L5 §5.10.5 per §2.2.1), its red
 | `-n <count>` | Reads at most `<count>` retained lines after skipping (`parseInt` `<= 0` or non-numeric = `0` = unlimited); advances `fd_pos` **only** through the end of the `<count>`-th retained record! | `ref-oracle` + `D-L6a-3` | `36#2`, `41#0` |
 | `-O <origin>` | Starts storing at sparse `u64` index `<origin>` (`0 ..= MAX_SAFE_INT`, non-numeric -> `0`); clears existing elements iff `<origin> == 0`, preserves outside `<origin> .. <origin> + lines.len()` when `<origin> > 0`. | `ref-oracle` | `36#3`, `37#0` |
 | `-s <count>` | Discards the first `<count>` records before retaining lines (`<= 0` or non-numeric -> `0`; charges `1` work unit per skipped record). | `ref-oracle` | `36#2` |
-| `-u <fd>` | **05/12 owner decision (`D-L6a-3`, Case `41`):** reads from `<fd>` in `FdTable` using the §5.11.1 item 4 `FdEntry` contract, advancing `<fd>`'s `pos` on commit. | `div-approved` (`D-L6a-3`) + `div-pending` (`P-L6a-9`) | `41#0`–`41#2`, `46#1` |
+| `-u <fd>` | **05/12 owner decision (`D-L6a-3`, Case `41`):** reads from `<fd>` in `FdTable` using the §5.11.1 item 4 `FdEntry` contract, advancing `<fd>`'s `pos` on commit. | `div-approved` (`D-L6a-3`) + `div-conductor` (`P-L6a-9`) | `41#0`–`41#2`, `46#1` |
 | `-C <cb>`, `-c <q>` | Accepted along with their following option-argument word and ignored (`D-L6a-3`: implement `-u` only). | `div-approved` (`D-L6a-3`, parity) | `37#0` |
 | `--` or unknown `-<opt>` | Skipped in `3.6.0`; the last non-`-` word sets `<array>`. | `ref-oracle` | `37#0` |
 
@@ -665,22 +665,22 @@ When `exec` has a command operand (superseding L5 §5.10.5 per §2.2.1), its red
 
 | Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| Invalid array identifier (`mapfile 1bad`, `readarray 'a[0]'`, or empty nameref) | `mapfile: <name>: not a valid identifier\n` *(no `bash: ` prefix)* | `1` | Recoverable | `ref-oracle` / `div-pending` (`P-L6a-6`) | `38#0`, `44#2` |
-| Cyclic nameref destination (`declare -n c1=c2 c2=c1; mapfile c1`) | `bash: <name>: circular name reference\n` | `1` | Recoverable | `div-pending` (`P-L6a-6`) | `44#1` |
+| Invalid array identifier (`mapfile 1bad`, `readarray 'a[0]'`, or empty nameref) | `mapfile: <name>: not a valid identifier\n` *(no `bash: ` prefix)* | `1` | Recoverable | `ref-oracle` / `div-conductor` (`P-L6a-6`) | `38#0`, `44#2` |
+| Cyclic nameref destination (`declare -n c1=c2 c2=c1; mapfile c1`) | `bash: <name>: circular name reference\n` | `1` | Recoverable | `div-conductor` (`P-L6a-6`) | `44#1` |
 | Negative or `> MAX_SAFE_INT` origin (`mapfile -O -1`, `mapfile -O 99999999999999999`, or `origin + lines - 1 > MAX_SAFE_INT`) | `mapfile: invalid array origin\n` *(no `bash: ` prefix)* | `1` | Recoverable (0 bytes consumed) | `ref-oracle` | `38#1` |
-| Readonly target array or nameref to readonly (`readonly -a RO=(1); mapfile RO`, `declare -n nr=RO; mapfile nr`) | `mapfile: <target>: readonly variable\n` *(no `bash: ` prefix)* | `1` | **Fatal** (unwinds scope, runs `EXIT` trap; 0 bytes consumed) | `ref-oracle` / `div-pending` (`P-L6a-6`) | `38#2`, `44#0` |
+| Readonly target array or nameref to readonly (`readonly -a RO=(1); mapfile RO`, `declare -n nr=RO; mapfile nr`) | `mapfile: <target>: readonly variable\n` *(no `bash: ` prefix)* | `1` | **Fatal** (unwinds scope, runs `EXIT` trap; 0 bytes consumed) | `ref-oracle` / `div-conductor` (`P-L6a-6`) | `38#2`, `44#0` |
 | Missing `-u` option argument (`mapfile -u` at end of args) | `bash: mapfile: -u: option requires an argument\n` | `2` | Recoverable | `div-approved` (`D-L6a-3`) | `41#2` |
 | Non-decimal, negative, or `>= u32::MAX` `<fd>` under `-u <fd>` | `bash: mapfile: <arg>: invalid file descriptor specification\n` | `1` | Recoverable | `div-approved` (`D-L6a-3`) | `41#2` |
-| Write-only `<fd>` under `-u <fd>` (`1`, `2`, `3>f`) or implicit closed fd `0` | `bash: mapfile: read error: <fd>: Bad file descriptor\n` | `1` | Recoverable | `div-approved` (`D-L6a-3`) + `div-pending` (`P-L6a-9`) | `41#2`, `46#1` |
-| Closed or unopened `<fd>` under explicit `-u <fd>` (`mapfile -u 9`, or `mapfile -u 0` when `0<&-`) | `bash: mapfile: <fd>: invalid file descriptor: Bad file descriptor\n` | `1` | Recoverable | `div-approved` (`D-L6a-3`) + `div-pending` (`P-L6a-9`) | `41#2`, `46#1` |
+| Write-only `<fd>` under `-u <fd>` (`1`, `2`, `3>f`) or implicit closed fd `0` | `bash: mapfile: read error: <fd>: Bad file descriptor\n` | `1` | Recoverable | `div-approved` (`D-L6a-3`) + `div-conductor` (`P-L6a-9`) | `41#2`, `46#1` |
+| Closed or unopened `<fd>` under explicit `-u <fd>` (`mapfile -u 9`, or `mapfile -u 0` when `0<&-`) | `bash: mapfile: <fd>: invalid file descriptor: Bad file descriptor\n` | `1` | Recoverable | `div-approved` (`D-L6a-3`) + `div-conductor` (`P-L6a-9`) | `41#2`, `46#1` |
 | Single record exceeds `maxStringLength` (§4.2 item 2) | `bash: mapfile: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, transactional rollback) | `ref-oracle` | `51#2` |
-| Retained lines or `-O` merged sparse keys exceed `maxArrayElements` (§4.2 item 2) | `bash: mapfile: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`, transactional rollback) | `div-pending` (`S-L6a-2`) | `51#3`, `51#4` |
+| Retained lines or `-O` merged sparse keys exceed `maxArrayElements` (§4.2 item 2) | `bash: mapfile: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`, transactional rollback) | `div-conductor` (`S-L6a-2`) | `51#3`, `51#4` |
 
 ---
 
 ## 6. Room-1 oracle cases (`test/cases/l6a/`) & row-to-step coverage matrix
 
-Room 1 records all `51` cases (`1`–`38` strict `just-bash@3.6.0` parity with `divergence: null`; `39`–`51` Group D expected divergences carrying `divergence: "<V#>"` once approved in §9) using `capture: { coverage: true }`. If any pending row in §9.3 is declined by the owner before recording, its Group D case drops its `divergence` field and runs as strict parity (§7 Gate 2).
+Room 1 records all `51` cases (`1`–`38` strict `just-bash@3.6.0` parity with `divergence: null`; `39`–`51` Group D expected divergences carrying `divergence: "<V#>"` per the 05/12 §9 decisions) using `capture: { coverage: true }`.
 
 ### 6.0 Case → slice → status table
 
@@ -781,8 +781,8 @@ Every slice PR must pass `make check` and Gates 1, 2, 3, 4, 6, and 8 on its land
    - `wasm32-wasip2` release build produces zero warnings and zero imports (`S1`); `Cargo.lock` lists only `sentropic-bash-kernel`; zero `.py` files; zero attribution trailers; `git diff --stat main -- host wit tools Makefile package.json kernel/src/limits.rs` is empty (`+0 B` on all five JS budgets). **Blocks merge** on any violation.
 2. **Gate 2 — Parity, divergence & coverage gate (`test/parity/l6a.test.mjs`, `test/l6a-coverage.test.mjs`).**
    - **Strict parity (`defineParityTests`):** replays `test/cases/l6a/*.case.json`: `failed === 0`, `notCovered === 0`, `passed + totalExcluded === recorded`. Before `L6a-4`, `cases` exclusions hold only `pending-l6a-N` for later L6a slices; at `L6a-4` exit, `pending-l6a* === 0` (including unexcluding L5 Case `77` in `L6a-3` and L5 Case `37` in `L6a-4`).
-   - **Divergence & conditional accounting:** `divergences` exclusions in `exclusions.json` reference **only** registered `DIVERGENCES.md` `V` numbers (owner-approved rows from §9). Every excluded Group D case is executed and asserted directly in `test/parity/l6a.test.mjs` (`statusProbe`, stdout, stderr, exitCode, env, fs, coverage). Any §9.3 row declined by the owner carries `divergence: null` and must pass `defineParityTests` with `0` exclusions.
-   - **Coverage:** all 15 L6a `bash:builtin:<name>` identifiers are hit and match snapshot sequences 1-for-1 on strict-parity cases; all prior lot parity suites (`l1d`, `l2`, `l3`, `l4`, `l5`, `l7a`, `l8a`, `l8b`, `l10a`, `la1`) remain 100% green. **Blocks merge** on any failure or unapproved exclusion.
+   - **Divergence accounting:** `divergences` exclusions in `exclusions.json` reference **only** registered `DIVERGENCES.md` `V` numbers (decided rows from §9). Every excluded Group D case is executed and asserted directly in `test/parity/l6a.test.mjs` (`statusProbe`, stdout, stderr, exitCode, env, fs, coverage).
+   - **Coverage:** all 15 L6a `bash:builtin:<name>` identifiers are hit and match snapshot sequences 1-for-1 on strict-parity cases; all prior lot parity suites (`l1d`, `l2`, `l3`, `l4`, `l5`, `l7a`, `l8a`, `l8b`, `l10a`, `la1`) remain 100% green. **Blocks merge** on any failure or unregistered exclusion.
 3. **Gate 3 — Caps, failure-site & same-fiber rollback gate (`test/l6a-caps.test.mjs` + native `*_tests.rs`).**
    - Exercises Cases `48`–`51` using **preloaded `files`/`env` and split arguments** so outer script parsing/word expansion never hits the limit first, asserting:
      1. `exitCode === 126`, `status === "limit-exceeded"`, exact `limitName`, and the **builtin-specific stderr prefix** (`bash: export:`, `bash: declare:`, `bash: eval:`, `bash: source:`, `bash: /mybin/...:`, `bash: read:`, `bash: mapfile:`), never `"bash: word expansion:"`;
@@ -841,14 +841,16 @@ Every slice PR must pass `make check` and Gates 1, 2, 3, 4, 6, and 8 on its land
 ### 8.3 Triage & strict deferral governance
 Micro-deferrals of individual builtin flags save `< 0.07 ms` combined (`~1–6 KB` of cold outlined Wasm) and **cannot** cure a structural `M1` overrun. Therefore:
 1. **Rank 1 — Zero-feature-loss Liftoff & deduplication audit (autonomous in Room 2):** inspect top-20 unstripped function deltas; outline any cold path inlined into `run_vm`, `step_simple_cmd`, or `advance_slice`; unify L5-4 `set` variable listing with `decl.rs` (`3–6 KB` / `0.05–0.35 ms` when Liftoff-bound; `0` cases deferred).
-2. **Rank 2 — Feature deferral (FORBIDDEN without prior owner approval & spec amendment):** Room 2 and the conductor MUST NOT defer any parity feature (`read -N`, `mapfile`/`readarray`, `declare -f`/`-F`, `declare -p` filters) unilaterally. Deferring any mandatory surface requires: (a) an explicit **owner decision**, (b) a registered **`DIVERGENCES.md` row**, (c) matching `test/parity/exclusions.json` entries, and (d) an **amendment to §2.1 and §6** of this spec.
+2. **Rank 2 — Feature deferral (FORBIDDEN without an explicit owner decision & spec amendment):** Room 2 and the conductor MUST NOT defer any parity feature (`read -N`, `mapfile`/`readarray`, `declare -f`/`-F`, `declare -p` filters) unilaterally. Deferring any mandatory surface requires: (a) an explicit **owner decision**, (b) a registered **`DIVERGENCES.md` row**, (c) matching `test/parity/exclusions.json` entries, and (d) an **amendment to §2.1 and §6** of this spec.
 3. **Rank 3 — Architectural escalation to owner (EVOL D13 Cargo `slim` split / Wasm code-section ordering):** if `M1 > 25.0 ms` persists with `run_vm` flat (`<= +256 B`), pause slice merge and present the 5-pair `Import / new / first exec` breakdown to the owner (`M1 <= 25.0 ms` is never relaxed).
 
 ---
 
-## 9. Decisions, conductor resolutions & pending owner-approval register
+## 9. Decisions & divergence register (05/12)
 
-### 9.1 Binding owner decisions (05/12 — approved)
+All architectural choices, `upstream-defect` divergences, and `sandbox` limit rows for Lot L6a are decided as of 05/12: final owner decisions cover `D-L6a-1`..`D-L6a-4` and cross-lot L5 bindings (§9.1), and conductor decide-and-trace resolutions under the owner's standing 05/12 policy (`just-bash` defects follow GNU Bash; sandbox limits are mandatory security requirements; features keep `just-bash` parity) cover `Q-L6a-1`..`Q-L6a-3` (§9.2) and `P-L6a-1`..`P-L6a-11` + `S-L6a-1`..`S-L6a-5` (§9.3).
+
+### 9.1 Binding owner decisions (05/12 — final)
 
 | ID | Topic | `just-bash@3.6.0` behaviour (verified in Room 1) | Decided `@sentropic/bash` behaviour | `DIVERGENCES.md` |
 |---|---|---|---|---|
@@ -856,21 +858,22 @@ Micro-deferrals of individual builtin flags save `< 0.07 ms` combined (`~1–6 K
 | **`D-L6a-2`** | `unset X` target precedence | Without `-v`/`-f`, deletes variable `X` **and** function `X` simultaneously. | Unsets variable/array/declared-unset `X` first, leaving function `X` intact; unsets function `X` only when no variable `X` exists (§5.5.1). | Register next free `V#` (`upstream-defect`, Case `40`, `L6a-2`) |
 | **`D-L6a-3`** | `mapfile` / `readarray` `-u <fd>` vs `-C`/`-c` | Skips `-u`, `-C`, `-c` with their argument, silently reading fd `0` instead of `<fd>`. | Implements `-u <fd>` on `FdTable` (matching `read -u <fd>`); keeps `-C <cb>` and `-c <q>` accepted and ignored (§5.12). | Register next free `V#` (`upstream-defect`, Case `41`, `L6a-4`) |
 | **`D-L6a-4`** | `declare -f` function bodies | Prints `<name> ()\n{\n    # function body\n}\n` (0 args) and checks existence silently (`<fn...>`). | Keep strict `3.6.0` parity (no AST pretty-printer, §5.1.1). | None (strict parity, Case `4`) |
-| **Cross-lot (05/12)** | `EXIT`/`ERR` traps & `>f 2>f` independent offsets | `trap` unimplemented (`127`); `>f 2>f` end-of-command flush overwrote `stdout` with `stderr`. | L5-4 lands `EXIT`/`ERR` traps; L5-3 lands GNU independent file offsets on separate opens (`>f 2>f`, `3<f 4<f`). L6a aligns trap & fd rules in §4.4 & §5.11.1. | Registered by L5 |
+| **Cross-lot (05/12)** | `EXIT`/`ERR` traps & `>f 2>f` independent offsets | `trap` unimplemented (`127`); `>f 2>f` end-of-command flush overwrote `stdout` with `stderr`. | L5-7 lands `EXIT`/`ERR` traps; L5-3a lands GNU independent file offsets on separate opens (`>f 2>f`, `3<f 4<f`). L6a aligns trap & fd rules in §4.4 & §5.11.1. | Registered by L5 |
 
 ### 9.2 Conductor decisions on former open questions (`Q-L6a-1`..`Q-L6a-3`, 05/12)
 
-| ID | Topic & corrected GNU comparison | Conductor decision | Divergence status |
+| ID | Topic & corrected GNU comparison | Decided `@sentropic/bash` behaviour | Status |
 |---|---|---|---|
-| **`Q-L6a-1`** | `unset -n <nameref>`: `3.6.0` rejects `-n` (`exit 1`) and unsets the referent; GNU Bash unsets the nameref itself (failing with exit `1` if the nameref itself is `readonly`, succeeding if only the referent is `readonly`, and rejecting `-nf`/`-vf`). | **Adopt:** implement `unset -n` (plus `-nv`/`-vn`, rejecting `-nf`/`-vf`, §5.5.1 item 2). | Listed as **`P-L6a-2`** in §9.3 (**Pending owner approval**) |
-| **`Q-L6a-2`** | Two separable `command` lookup decisions: **(a)** unslashed `$PATH` executable script lookup in `command -v`/`-V` (`3.6.0` checks only registered commands when unslashed, while preserving function introspection before `$PATH`); **(b)** honouring `-p` (`/usr/bin:/bin`) in `command -pv`/`-pV` (`3.6.0` ignores `-p` under `-v`/`-V`). | **Adopt both (a) and (b):** unify external file lookup in `command -v`/`-V` with `find_command` and `-p`, while preserving function introspection during `-v`/`-V` and function bypass during execution (§5.9.1). | Listed as **`P-L6a-3`** and **`P-L6a-4`** in §9.3 (**Pending owner approval**) |
-| **`Q-L6a-3`** | `exec -c`, `-l`, `-a <name>`: `3.6.0` treats `-c`/`-l`/`-a` as command names (`exit 127`). **Corrected GNU Bash comparison:** in GNU Bash, `exec -c` clears the environment **including prefix assignments** (`FOO=1 exec -c env` passes an empty env), and `-a name` / `-l` modify OS `argv[0]` passed to `execve`, which sets `$0` for binary shells invoked without a script file, **not** a `#!` script's `$0` (which receives the script path). | **Adopt parity:** support `--` only on `exec`; defer `-c`, `-l`, `-a` (Case `21#3`). | None (strict `3.6.0` parity) |
+| **`Q-L6a-1`** | `unset -n <nameref>`: `3.6.0` rejects `-n` (`exit 1`) and unsets the referent; GNU Bash unsets the nameref itself (failing with exit `1` if the nameref itself is `readonly`, succeeding if only the referent is `readonly`, and rejecting `-nf`/`-vf`). | Implement `unset -n` (plus `-nv`/`-vn`, rejecting `-nf`/`-vf`, §5.5.1 item 2; registered via **`P-L6a-2`** in §9.3). | decided (conductor, 05/12), rationale: just-bash 3.6.0 defect rejects `-n` and destroys the caller's referent instead of unsetting the nameref per GNU Bash |
+| **`Q-L6a-2a`** | `command -v`/`-V` unslashed `$PATH` script lookup: `3.6.0` checks only registered commands when unslashed (missing executable VFS/host-mount scripts on `$PATH`), while preserving function introspection before `$PATH`. | Search `$PATH` for unslashed executable VFS/host-mount scripts in `command -v`/`-V`, preserving function introspection before `$PATH` and function bypass during execution (§5.9.1; registered via **`P-L6a-3`** in §9.3). | decided (conductor, 05/12), rationale: just-bash 3.6.0 defect omits `$PATH` scripts in `command -v`/`-V` while `command <name>` executes them; follows GNU Bash |
+| **`Q-L6a-2b`** | `command -pv`/`-pV` default-path introspection: `3.6.0` honours `-p` (`/usr/bin:/bin`) during execution but ignores `-p` under `-v`/`-V`. | Honour `-p` (`/usr/bin:/bin`) during `command -pv`/`-pV` (§5.9.1; registered via **`P-L6a-4`** in §9.3). | decided (conductor, 05/12), rationale: just-bash 3.6.0 defect ignores `-p` during `-v`/`-V` introspection; follows GNU Bash so `command -pv`/`-pV` matches `command -p` |
+| **`Q-L6a-3`** | `exec -c`, `-l`, `-a <name>`: `3.6.0` treats `-c`/`-l`/`-a` as command names (`exit 127`). **Corrected GNU Bash comparison:** in GNU Bash, `exec -c` clears the environment **including prefix assignments** (`FOO=1 exec -c env` passes an empty env), and `-a name` / `-l` modify OS `argv[0]` passed to `execve`, which sets `$0` for binary shells invoked without a script file, **not** a `#!` script's `$0` (which receives the script path). | Deferred at strict `3.6.0` parity: support `--` only on `exec`; defer `-c`, `-l`, `-a` (Case `21#3`; no divergence). | decided (conductor, 05/12), rationale: OS `execve` `argv[0]`/clean-env feature absent in `just-bash@3.6.0`; deferred at parity with `just-bash` under the 05/12 feature-parity rule |
 
-### 9.3 Divergences and sandbox rows requiring owner approval (**NONE approved yet**)
+### 9.3 Conductor-decided divergence & sandbox rows (05/12 decide-and-trace)
 
-Every observable difference below between `@sentropic/bash` and `just-bash@3.6.0` (beyond the three 05/12 owner-approved rows `D-L6a-1..3` in §9.1) has status **`Pending owner approval`**. None may be registered in `DIVERGENCES.md` or excluded in `test/parity/exclusions.json` until approved by the owner; if the owner declines a `P-L6a-*` row, Room 1 records strict `3.6.0` parity on that surface.
+Every observable difference below between `@sentropic/bash` and `just-bash@3.6.0` (beyond the three 05/12 owner-decided rows `D-L6a-1..3` in §9.1) is decided under the owner's standing 05/12 policy (`just-bash` defects follow GNU Bash; sandbox limits are mandatory security requirements; features keep `just-bash` parity) and registered in `DIVERGENCES.md` + `test/parity/exclusions.json` using the next free `V` number before its consuming slice branches.
 
-| ID | Kind | Slice & Case | Status | One-line rationale |
+| ID | Kind | Slice & Case | Decided `@sentropic/bash` behaviour | Status |
 |---|---|---|---|---|
 | **`P-L6a-1`** | `sandbox` | `L6a-3`, Case `39` | Pending owner approval | Execute implemented shell/kernel builtins in-kernel under `exec [--] <builtin>` (unwinding without `EXIT`) because host `/bin` binaries (`echo`, `true`, `pwd`) do not exist in the zero-import sandbox (`S1`, `S2`). |
 | **`P-L6a-2`** | `upstream-defect` | `L6a-2`, Case `42` | Pending owner approval | Implement `unset -n` (`Q-L6a-1`) so unsetting a nameref removes the reference itself instead of rejecting `-n` and destroying the caller's target variable. |
