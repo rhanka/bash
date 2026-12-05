@@ -130,4 +130,124 @@ impl Fiber {
         Ok(())
     }
 
+    fn walk(&mut self, pat: &[u8], segs: &[&[u8]], found: &mut KVec<KBytes>) -> Result<(), Fail> {
+        let ignore = self.env.get(b"GLOBIGNORE").is_some_and(|e| !e.value.is_empty());
+        let dotglob = self.shopt.dotglob || ignore;
+        let dots = !self.shopt.globskipdots && !ignore;
+        let dir_only = pat.ends_with(b"/");
+        let root = bytes_in(if pat.starts_with(b"/") { b"/" } else { b"" }, &self.live)?;
+        let mut frontier = KVec::new_in(&self.live);
+        frontier.try_push((root, 0usize))?;
+        while let Some((prefix, i)) = frontier.pop() {
+            let Some(&seg) = segs.get(i) else { continue };
+            let last = i + 1 == segs.len();
+            let star = self.shopt.globstar && seg == b"**";
+            if star && !last {
+                frontier.try_push((bytes_in(&prefix, &self.live)?, i + 1))?;
+            }
+            if !star && !has_glob(seg, self.shopt.extglob) {
+                let mut path = KBytes::new_in(&self.live);
+                let mut lit = KBytes::new_in(&self.scratch);
+                unescape(seg, &mut lit)?;
+                join(&prefix, &lit, &mut path)?;
+                self.glob_tick()?;
+                match self.glob_kind(&path, last) {
+                    Some(k) if last && (!dir_only || k == Kind::Dir) => found.try_push(self.with_slash(path, dir_only)?)?,
+                    Some(Kind::Dir) if !last => frontier.try_push((path, i + 1))?,
+                    _ => {}
+                }
+                continue;
+            }
+            let g = if star { None } else {
+                match CompiledGlob::compile(seg, self.path_opts(dotglob, self.shopt.nocaseglob), &self.scratch) {
+                    Ok(g) => Some(g),
+                    Err(GlobError::Mem(e)) => return Err(e.into()),
+                    Err(_) => continue,
+                }
+            };
+            let Some(entries) = self.glob_readdir(&prefix)? else { continue };
+            let synth: &[&[u8]] = if dots && seg.starts_with(b".") { &[b".", b".."] } else { &[] };
+            let names = synth.iter().map(|n| (*n, Kind::Dir)).chain(entries.iter().map(|(n, k)| (n.as_slice(), *k)));
+            for (name, kind) in names {
+                self.glob_tick()?;
+                let hit = match &g {
+                    Some(g) => self.glob_match(g, name)?,
+                    None => dotglob || !name.starts_with(b"."),
+                };
+                if !hit {
+                    continue;
+                }
+                let mut path = KBytes::new_in(&self.live);
+                join(&prefix, name, &mut path)?;
+                let is_dir = kind == Kind::Dir || (kind == Kind::Symlink && !star && self.glob_kind(&path, false) == Some(Kind::Dir));
+                if star && is_dir && name != b"." && name != b".." {
+                    frontier.try_push((bytes_in(&path, &self.live)?, i))?;
+                }
+                if last && (!dir_only || is_dir) {
+                    found.try_push(self.with_slash(path, dir_only)?)?;
+                } else if !last && !star && is_dir {
+                    frontier.try_push((path, i + 1))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn with_slash(&self, mut path: KBytes, dir_only: bool) -> Result<KBytes, Fail> {
+        if dir_only {
+            path.try_push(b'/')?;
+        }
+        Ok(path)
+    }
+
+    fn glob_path(&self, display: &[u8]) -> Option<KBytes> {
+        let rel = if display.is_empty() { b".".as_slice() } else { display };
+        let path = self.shell.root.resolve(&self.cwd, rel).ok()?;
+        self.shell.root.resolve_host_mount(&path).is_none().then_some(path)
+    }
+
+    /// The kind of a path (`lstat` for a terminal segment, else `stat`), `None` when missing.
+    fn glob_kind(&self, display: &[u8], lstat: bool) -> Option<Kind> {
+        let path = self.glob_path(display)?;
+        match self.shell.root.op(if lstat { Op::Lstat(&path) } else { Op::Stat(&path) }) {
+            Ok(Ok_::Info(st)) => Some(st.kind),
+            _ => None,
+        }
+    }
+
+    fn glob_readdir(&mut self, display: &[u8]) -> Result<Option<KVec<(KBytes, Kind)>>, Fail> {
+        let Some(path) = self.glob_path(display) else { return Ok(None) };
+        self.charge_work(1 + (path.len() / super::BYTE_CHUNK) as u64)?;
+        Ok(match self.shell.root.op(Op::ReadDir(&path)) {
+            Ok(Ok_::Entries(list)) => Some(list),
+            _ => None,
+        })
+    }
+
+    /// Drops the matches of a `GLOBIGNORE` pattern (`*` never crosses `/`).
+    fn glob_ignore(&mut self, found: &mut KVec<KBytes>) -> Result<(), Fail> {
+        let Some(raw) = self.env.get(b"GLOBIGNORE").filter(|e| !e.value.is_empty()) else { return Ok(()) };
+        let raw = bytes_in(&raw.value, &self.scratch)?;
+        let mut globs = KVec::new_in(&self.scratch);
+        for item in split_globignore(&raw, &self.scratch)?.iter() {
+            match CompiledGlob::compile(item, self.path_opts(true, false), &self.scratch) {
+                Ok(g) => globs.try_push(g)?,
+                Err(GlobError::Mem(e)) => return Err(e.into()),
+                Err(_) => {}
+            }
+        }
+        let mut kept = 0;
+        for i in 0..found.len() {
+            let mut drop = false;
+            for g in globs.iter() {
+                drop = drop || self.glob_match(g, &found[i])?;
+            }
+            if !drop {
+                found.as_mut_slice().swap(kept, i);
+                kept += 1;
+            }
+        }
+        found.truncate(kept);
+        Ok(())
+    }
 }
