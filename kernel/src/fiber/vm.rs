@@ -1718,6 +1718,7 @@ impl Fiber {
         if !s.entered {
             self.hit("bash:cmd:SimpleCommand")?;
             s.entered = true;
+            self.vm.last_subst_exit = None;
         }
         let assigns = &ast.assigns[scmd.assigns.range()];
         if s.assign_idx < assigns.len() && !self.run_assigns(program, assigns, has_command, s)? {
@@ -1725,7 +1726,7 @@ impl Fiber {
         }
         let Some(cmd_word) = scmd.name else {
             self.last_arg = None;
-            self.last_exit = 0;
+            self.last_exit = self.vm.last_subst_exit.unwrap_or(0);
             return Ok(Some(Flow::Next));
         };
 
@@ -1808,7 +1809,7 @@ impl Fiber {
             if elide {
                 if s.args.is_empty() {
                     self.last_arg = None;
-                    self.last_exit = 0;
+                    self.last_exit = self.vm.last_subst_exit.unwrap_or(0);
                     return Ok(Some(Flow::Next));
                 }
                 s.name = Some(s.args.remove(0));
@@ -2425,7 +2426,7 @@ impl Fiber {
             .frames
             .iter()
             .rev()
-            .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::FuncCall(_) | Frame::StageEnd(_)))
+            .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::FuncCall(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)))
             .filter(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }))
             .count() as i64;
         if depth == 0 {
@@ -2458,7 +2459,7 @@ impl Fiber {
                     undo.try_push(frame)?;
                     continue;
                 }
-                Frame::SubshellEnd(_) | Frame::FuncCall(_) | Frame::StageEnd(_) => {
+                Frame::SubshellEnd(_) | Frame::FuncCall(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {
                     self.vm.frames.try_push(frame)?;
                     break;
                 }
@@ -2505,7 +2506,7 @@ impl Fiber {
                 | Frame::FuncCall(_) => {
                     undo.try_push(frame)?;
                 }
-                Frame::SubshellEnd(_) | Frame::StageEnd(_) => {
+                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {
                     self.vm.frames.try_push(frame)?;
                     flow = Flow::Next;
                     break;

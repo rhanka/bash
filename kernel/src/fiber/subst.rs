@@ -2,6 +2,7 @@
 //! body runs on the VM frame stack in a subshell whose stdout is captured, and the word resumes
 //! with the output. Nesting lives on the frame stack, never on the Rust stack.
 use super::*;
+use crate::fs::{Ok_, Op};
 
 impl Fiber {
     /// Starts or resumes a word evaluation. `None` means it waits on a substitution: the request
@@ -38,6 +39,9 @@ impl Fiber {
         let cap = self.shell.lim.vals[I_SUBST_DEPTH];
         if self.vm.subst_depth >= cap {
             return Err(Fail::SubstDepth { proc: false, cap });
+        }
+        if let Some(word) = file_shorthand(ast, body) {
+            return self.read_shorthand(ast, word);
         }
         let env = self.env.try_clone()?;
         let state = self.save_state()?;
@@ -82,4 +86,46 @@ impl Fiber {
         Ok(())
     }
 
+    /// `$(<file)`: reads the file directly; a missing or unreadable file is silent, status 1.
+    fn read_shorthand(&mut self, ast: &Ast, word: WordId) -> Result<(), Fail> {
+        let name = self.eval_scalar(ast, Src::Word(word), false, false)?;
+        self.charge_work(1 + ((self.cwd.len() + name.len()) / BYTE_CHUNK) as u64)?;
+        let root = &self.shell.root;
+        let path = if name.contains(&0) { Err(Code::NotFound) } else { root.resolve(&self.cwd, &name) };
+        let path = path.ok().filter(|p| root.resolve_host_mount(p).is_none());
+        let size = path.as_deref().and_then(|p| match root.op(Op::Stat(p)) {
+            Ok(Ok_::Info(st)) if st.kind == Kind::File => Some(st.size),
+            _ => None,
+        });
+        let (Some(path), Some(size)) = (path, size) else {
+            return self.subst_done(KBytes::new_in(&self.live), 1);
+        };
+        if size > self.shell.lim.vals[I_STRING_LENGTH].saturating_mul(4) {
+            return Err(Fail::StringLength);
+        }
+        self.charge_work(1 + size / BYTE_CHUNK as u64)?;
+        match root.op(Op::ReadFile { path: &path, offset: 0, len: size as u32 }) {
+            Ok(Ok_::Data(data)) => {
+                let out = bytes_in(&data, &self.live)?;
+                self.subst_done(out, 0)
+            }
+            _ => self.subst_done(KBytes::new_in(&self.live), 1),
+        }
+    }
+}
+
+/// The target of `$(<file)`: one statement, one pipeline, one bare `<` redirection.
+fn file_shorthand(ast: &Ast, body: Span) -> Option<WordId> {
+    let [stmt] = &ast.stmt_lists[body.range()] else { return None };
+    let stmt = ast.stmts[stmt.0 as usize];
+    let pipe = (stmt.pipelines.len() == 1 && !stmt.background).then(|| ast.pipelines[stmt.pipelines.start as usize])?;
+    let [cmd] = &ast.cmd_lists[pipe.commands.range()] else { return None };
+    let Command::Simple(s) = ast.commands[cmd.0 as usize] else { return None };
+    if pipe.negated || pipe.timed || s.name.is_some() || !s.args.is_empty() || !s.assigns.is_empty() {
+        return None;
+    }
+    match ast.redirs[s.redirs.range()] {
+        [Redir { fd: None | Some(0), fd_var: None, op: RedirOp::In, target: RedirTarget::Word(w) }] => Some(w),
+        _ => None,
+    }
 }
