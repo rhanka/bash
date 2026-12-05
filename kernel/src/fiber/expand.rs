@@ -1147,6 +1147,7 @@ impl Fiber {
             WordPart::ParamExpand(idx) => {
                 let name = ast.bytes(ast.param_expands[idx as usize].parameter);
                 self.opts.nounset
+                    || super::vm::is_call_var(name)
                     || self.arrays.arrays.contains_key(name)
                     || self.arrays.has_attr(name, super::array::VarAttrs::NAMEREF)
             }
