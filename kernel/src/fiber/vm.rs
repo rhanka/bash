@@ -129,6 +129,8 @@ enum Frame {
     /// A simple command suspended on a substitution, resumed once its output is captured.
     SimpleResume(CmdId, KBox<Simple>),
     SubstEnd(KBox<SubstEnd>),
+    /// `(( ... ))` whose text holds `${...}` or a substitution, expanded resumably first.
+    ArithText { word: WordId, ev: Option<KBox<WordEval>> },
     If {
         clauses: Span,
         else_body: Option<Span>,
@@ -1101,6 +1103,21 @@ impl Fiber {
                     return self.step_simple_cmd(program, cmd_id);
                 }
                 Frame::SubstEnd(end) => self.end_subst(end)?,
+                Frame::ArithText { word, mut ev } => {
+                    let Some(mut done) = self.word_job(ast, &mut ev, |f| f.start_scalar(ast, Src::Word(word), false, false))? else {
+                        let req = self.vm.subst_req.take();
+                        self.vm.frames.try_push(Frame::ArithText { word, ev })?;
+                        let Some(part) = req else { return Ok(Some(Step::OutOfFuel)) };
+                        self.start_subst(ast, part, 1)?;
+                        return Ok(None);
+                    };
+                    let text = done.take_scalar(self);
+                    match self.eval_arith_cmd_text(&text) {
+                        Ok(v) => self.last_exit = if v != 0.0 && !v.is_nan() { 0 } else { 1 },
+                        Err(Fail::Arith(m)) => self.write_arith_error(&m, true)?,
+                        Err(other) => return Err(other),
+                    }
+                }
                 Frame::SubshellEnd(saved) => {
                     let SubshellEnd { env, state } = KBox::into_inner(saved);
                     self.env = env;
@@ -1367,6 +1384,9 @@ impl Fiber {
             Command::Arithmetic { expr, line, .. } => {
                 self.hit("bash:cmd:ArithmeticCommand")?;
                 self.current_line = line;
+                if let super::syntax::ArithExpr::TextWord { word, .. } = ast.arith_nodes[expr.0 as usize] {
+                    return Ok(self.vm.frames.try_push(Frame::ArithText { word, ev: None })?);
+                }
                 match self.eval_arith_cmd(ast, expr) {
                     Ok(v) => self.last_exit = if v != 0.0 && !v.is_nan() { 0 } else { 1 },
                     Err(Fail::Arith(m)) => self.write_arith_error(&m, true)?,

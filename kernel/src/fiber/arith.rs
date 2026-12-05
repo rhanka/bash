@@ -168,12 +168,17 @@ impl Fiber {
         Ok(f64_to_js_string(val, &self.live)?.into_bytes())
     }
 
+    /// Evaluates the expanded text of a `(( ... ))` command.
+    pub(crate) fn eval_arith_cmd_text(&mut self, text: &[u8]) -> Result<f64, Fail> {
+        let (sub_ast, sub_id) = self.parse_arith_scratch(text)?;
+        self.eval_arith_core(&sub_ast, sub_id, false)
+    }
+
     /// Evaluates `(( ... ))` or `for ((;;))` expression (command context).
     pub(crate) fn eval_arith_cmd(&mut self, ast: &Ast, expr: ArithId) -> Result<f64, Fail> {
         if let ArithExpr::TextWord { word, .. } = ast.arith_nodes[expr.0 as usize] {
             let text = self.eval_scalar(ast, super::param::Src::Word(word), false, false)?;
-            let (sub_ast, sub_id) = self.parse_arith_scratch(&text)?;
-            return self.eval_arith_core(&sub_ast, sub_id, false);
+            return self.eval_arith_cmd_text(&text);
         }
         self.eval_arith_core(ast, expr, false)
     }
