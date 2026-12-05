@@ -170,3 +170,30 @@ test("l4-1 review witnesses run on the WASM kernel without trapping", async () =
     assert.equal(r.exitCode, 0, script);
   }
 });
+
+test("l4-2 review: @P, ${x//pat/} and stage or subshell state copies stay bounded by the work limit", async () => {
+  const timed = async (script, executionLimits = {}) => {
+    const t = performance.now();
+    const r = await new Bash({ executionLimitProfile: "normal", executionLimits }).exec(script);
+    return { ...r, ms: performance.now() - t };
+  };
+  // An unclosed \D{ repeated 131,072 times: one pass over the string, not one per escape.
+  const prompt = await timed('x="\\\\D{"; for ((i=0;i<17;i++)); do x="$x$x"; done; y=${x@P}; echo ${#y}');
+  assert.equal(prompt.stdout, "393216\n");
+  assert.ok(prompt.ms < 5000, `${prompt.ms} ms`);
+  const capped = await timed('x="\\\\D{"; for ((i=0;i<17;i++)); do x="$x$x"; done; y=${x@P}', { maxWorkUnits: 20000 });
+  assert.equal(capped.exitCode, 126);
+  assert.match(capped.stderr, /aggregate work limit exceeded \(20000\)/);
+  // A pattern that never matches is one forward scan, not one scan per start position.
+  const replace = await timed("x=a; for ((i=0;i<16;i++)); do x=\"$x$x\"; done; y=${x//*b/c}; echo ${#y}");
+  assert.equal(replace.stdout, "65536\n");
+  assert.ok(replace.ms < 5000, `${replace.ms} ms`);
+  // Each pipeline stage and subshell pays for copying a 20,000-element array.
+  const fill = "a=(); for ((i=0;i<20000;i++)); do a[i]=$i; done; for ((j=0;j<20;j++)); do ";
+  assert.equal((await timed(`${fill}:; done; echo done`, { maxWorkUnits: 300000 })).stdout, "done\n");
+  for (const body of [": | :", "( : )"]) {
+    const r = await timed(`${fill}${body}; done; echo done`, { maxWorkUnits: 300000 });
+    assert.equal(r.exitCode, 126, body);
+    assert.match(r.stderr, /aggregate work limit exceeded \(300000\)/, body);
+  }
+});
