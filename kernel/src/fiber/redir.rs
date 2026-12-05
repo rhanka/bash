@@ -160,4 +160,89 @@ impl Fiber {
         }
     }
 
+    /// Expands a target to one absolute path; several words or matches are ambiguous.
+    fn redirect_path(&mut self, ast: &Ast, word: WordId, slot: &mut Option<KBox<WordEval>>) -> Result<Option<KBytes>, Fail2> {
+        let target = match self.redirect_target_job(ast, word, slot) {
+            Ok(Some(t)) => t,
+            Ok(None) => return Ok(None),
+            Err(Fail::Failglob(val)) => {
+                let mut msg = bytes_in(b"bash: no match: ", &self.live)?;
+                msg.try_extend_from_slice(&val)?;
+                msg.try_push(b'\n')?;
+                return Err(Fail2::Message(msg));
+            }
+            Err(Fail::AmbiguousRedirect(raw)) => {
+                let mut msg = bytes_in(b"bash: ", &self.live)?;
+                msg.try_extend_from_slice(&raw)?;
+                msg.try_extend_from_slice(b": ambiguous redirect\n")?;
+                return Err(Fail2::Message(msg));
+            }
+            Err(f) => return Err(f.into()),
+        };
+        let cwd = if target.starts_with(b"/") { b"/".as_slice() } else { &self.cwd };
+        self.charge_work((cwd.len() + target.len()) as u64 / BYTE_CHUNK as u64 + 1)?;
+        match self.shell.root.resolve(cwd, &target) {
+            Ok(path) if !target.contains(&0) => Ok(Some(path)),
+            Ok(_) | Err(_) => Err(Fail2::Message(open_error(&target, Code::NotFound, &self.live)?)),
+        }
+    }
+
+    /// The single word a redirect target expands to (`Fail::AmbiguousRedirect` otherwise).
+    pub(super) fn redirect_target_job(&mut self, ast: &Ast, word: WordId, slot: &mut Option<KBox<WordEval>>) -> Result<Option<KBytes>, Fail> {
+        let job = self.word_job(ast, slot, |f| f.start_fields(ast, Src::Word(word)))?;
+        let Some(ev) = job else { return Ok(None) };
+        let mut vals = KVec::new_in(&self.live);
+        self.finish_fields(ast, &ev.segs, &mut vals, false)?;
+        if vals.len() != 1 {
+            return Err(Fail::AmbiguousRedirect(raw_word(ast, word, &self.live)?));
+        }
+        Ok(vals.pop())
+    }
+
+    fn redirect_stdin(&mut self, data: &[u8], newline: bool) -> Result<(), Fail> {
+        let mut input = KChunks::new_in(&self.live);
+        input.try_append(data)?;
+        if newline {
+            input.try_append(b"\n")?;
+        }
+        let prior = core::mem::replace(&mut self.stdin, input);
+        self.push_undo(Frame::RestoreStdin(prior))
+    }
+
+    /// Captures fds into a pipe flushed to `path` once the command ends (`""`: discarded).
+    fn redirect_out(&mut self, path: KBytes, fds: [bool; 2]) -> Result<(), Fail> {
+        let prior = self.vm.targets;
+        let pipe = self.vm.pipes.len();
+        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+        for (slot, on) in self.vm.targets.iter_mut().zip(fds) {
+            if on {
+                *slot = Some(pipe);
+            }
+        }
+        self.push_undo(Frame::RedirectWrite { path, prior, written: 0 })
+    }
+
+    fn read_redirect(&mut self, path: &[u8]) -> Result<KBytes, Fail2> {
+        if path == b"/dev/null" {
+            return Ok(KBytes::new_in(&self.live));
+        }
+        let root = &self.shell.root;
+        if root.resolve_host_mount(path).is_some() {
+            return Err(Fail2::Message(bytes_in(b"bash: redirection: not supported\n", &self.live)?));
+        }
+        let size = match root.op(crate::fs::Op::Stat(path)) {
+            Ok(crate::fs::Ok_::Info(st)) if st.kind == Kind::File => st.size,
+            Ok(_) => return Err(Fail2::Message(open_error(path, Code::IsDirectory, &self.live)?)),
+            Err(code) => return Err(Fail2::Message(open_error(path, code, &self.live)?)),
+        };
+        if size > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] {
+            return Err(Fail::Input.into());
+        }
+        self.charge_work(1 + size / BYTE_CHUNK as u64)?;
+        match root.op(crate::fs::Op::ReadFile { path, offset: 0, len: size as u32 }) {
+            Ok(crate::fs::Ok_::Data(d)) => Ok(bytes_in(&d, &self.live)?),
+            _ => Err(Fail2::Message(open_error(path, Code::Io, &self.live)?)),
+        }
+    }
 }
+
