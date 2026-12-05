@@ -325,7 +325,7 @@ fn release_content(content: &mut u64, gone: Content) {
     }
 }
 
-fn push_dec(out: &mut KBytes, mut n: u64) -> Result<(), Code> {
+pub(crate) fn push_dec(out: &mut KBytes, mut n: u64) -> Result<(), Code> {
     let mut digits = [0u8; 20];
     let mut i = digits.len();
     loop {

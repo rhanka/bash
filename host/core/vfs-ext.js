@@ -2,8 +2,10 @@
 // file materialization, the read encodings and the `MountableFs` router. Imported only by `ext.js`.
 import { concat, decodeUtf8, latin1FromBytes, utf8 } from "./bytes.js";
 import { encodeContent, encodingOf, fsError, fsState, pathBytes, toMs, volumeOp, writeChunks } from "./fs.js";
+import { kernelVolumeOf } from "./driver.js";
 import { mountableState, route } from "./mountable-fs.js";
 import { resolvePath } from "./paths.js";
+import { serveExtension } from "./serve-custom.js";
 
 const MIB = 1 << 20;
 
@@ -36,6 +38,43 @@ async function withLazy(st, fn) {
       writeChunks(st, inst, utf8(f[4]), encodeContent(data), { mode: entry.mode, mtime: Number(entry.mtimeMs) }, false, f[4]);
     }
   }
+}
+
+const FAILED = { tag: "failed", val: utf8("lazy file failed") };
+const NO_SPACE = { tag: "failed", val: utf8("ENOSPC") };
+
+/**
+ * Serves the kernel's `lazy-file` request (spec 5.4.4). The token names the provider in the responding
+ * Holder's registry: the shell's own store, or (with a leading mount id) a kernel volume behind a host
+ * mount. The provider runs in an extension scope; its bytes stream to the fiber's body in chunks of at most
+ * 1 MiB, or are published on that volume at the captured path. A value without a byte length fails the
+ * quota check (`failed("ENOSPC")`, the kernel's `NoSpace`); null, undefined, a rejection or a missing
+ * provider give `failed`.
+ */
+export function* serveLazyFile(x, epoch, token) {
+  const f = decodeUtf8(token).split("\0");
+  const vol = f.length > 5 ? kernelVolumeOf(x.B.mounts.get(Number(f.shift()))) : null;
+  const st = vol && fsState(vol);
+  const entry = (st ? st.holder : x.B.holder).lazy?.get(f[0] + "\0" + f[1]);
+  if (!entry) return { outcome: FAILED };
+  const r = yield* serveExtension(x, () => entry.load(), FAILED);
+  const data = r.outcome;
+  if (r.cancel || data == null || data === FAILED) return r.cancel ? r : { outcome: FAILED };
+  if (typeof data !== "string" && !(data instanceof Uint8Array)) return { outcome: NO_SPACE };
+  const bytes = encodeContent(data);
+  if (!st) {
+    for (let pos = 0; pos < bytes.length; pos += MIB) {
+      const chunk = bytes.subarray(pos, pos + MIB);
+      x.inst.call(() => x.fiber.pushCallData(epoch, "body", chunk));
+    }
+    return { outcome: { tag: "completed" } };
+  }
+  try {
+    writeChunks(st, st.holder.instance, utf8(f[4]), bytes, { mode: entry.mode, mtime: Number(entry.mtimeMs) }, false, f[4]);
+  } catch (e) {
+    return { outcome: e.code === "ENOSPC" ? NO_SPACE : FAILED };
+  }
+  return { outcome: { tag: "completed" } };
 }
 
 /** One operation on a guest path; `make(bytes)` builds the request value. */

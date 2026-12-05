@@ -423,6 +423,7 @@ function* serve(x, pc) {
   }
   B.hooks?.onHostCall?.(req);
   switch (req.tag) {
+    case "lazy-file":
     case "custom-command": {
       if (B.authorizeAgentRead && !B.authorizeAgentRead(x.authorizedReads, req.val)) {
         return { outcome: { tag: "denied" } };
