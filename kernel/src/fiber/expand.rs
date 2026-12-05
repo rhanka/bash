@@ -1095,7 +1095,6 @@ fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
             | WordPart::CommandSubst { .. }
             | WordPart::ProcessSubst { .. }
             | WordPart::BraceExpand(_) => return true,
-            WordPart::Glob { .. } if top => return true,
             WordPart::DoubleQuoted(inner) => {
                 if parts_need_mut(ast, &ast.parts[inner.range()], false) {
                     return true;
@@ -1165,9 +1164,17 @@ impl Fiber {
             }
             _ => false,
         };
+        // An unquoted glob pattern needs pathname expansion (`@(` only under `extglob`).
+        let pattern = |p: &WordPart| match *p {
+            WordPart::Glob { pattern } if !self.opts.noglob => {
+                let meta: &[u8] = if self.shopt.extglob { b"*?[(" } else { b"*?[" };
+                ast.bytes(pattern).iter().any(|c| meta.contains(c))
+            }
+            _ => false,
+        };
         ast.parts[ast.words[word.0 as usize].parts.range()].iter().any(|p| match *p {
             WordPart::DoubleQuoted(inner) => ast.parts[inner.range()].iter().any(dynamic),
-            _ => dynamic(p) || globs(p),
+            _ => dynamic(p) || globs(p) || pattern(p),
         })
     }
 
