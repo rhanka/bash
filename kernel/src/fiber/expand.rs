@@ -1083,3 +1083,123 @@ impl Fiber {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn expand_one_part_l4(
+        &mut self,
+        ast: &Ast,
+        part: WordPart,
+        in_dq: bool,
+        colon_tilde: bool,
+        brace_literal: bool,
+        at_tilde: &mut bool,
+        out: &mut KBytes,
+    ) -> Result<(), Fail> {
+        let cap = self.shell.lim.vals[I_STRING_LENGTH];
+        match part {
+            WordPart::Literal(s) => {
+                let bytes = ast.bytes(s);
+                if colon_tilde && !in_dq {
+                    let mut i = 0;
+                    while i < bytes.len() {
+                        if *at_tilde && bytes[i] == b'~' {
+                            let mut end = i + 1;
+                            while end < bytes.len() && bytes[end] != b'/' && bytes[end] != b':' {
+                                end += 1;
+                            }
+                            self.hit_coverage("bash:expansion:tilde")?;
+                            let u = if end > i + 1 { Some(&bytes[i + 1..end]) } else { None };
+                            expand_tilde_user(&self.env, u, out)?;
+                            *at_tilde = false;
+                            i = end;
+                        } else if bytes[i] == b':' {
+                            out.try_push(b':')?;
+                            *at_tilde = true;
+                            i += 1;
+                        } else {
+                            out.try_push(bytes[i])?;
+                            *at_tilde = false;
+                            i += 1;
+                        }
+                    }
+                } else {
+                    out.try_extend_from_slice(bytes)?;
+                    *at_tilde = false;
+                }
+            }
+            WordPart::SingleQuoted(s)
+            | WordPart::AnsiCQuoted(s)
+            | WordPart::Escaped(s)
+            | WordPart::Glob { pattern: s } => {
+                out.try_extend_from_slice(ast.bytes(s))?;
+                *at_tilde = false;
+            }
+            WordPart::DoubleQuoted(inner) => {
+                *at_tilde = false;
+                self.expand_part_span_l4(ast, inner, true, false, brace_literal, at_tilde, out)?;
+            }
+            WordPart::TildeExpand { user } => {
+                *at_tilde = false;
+                let u = user.map(|s| ast.bytes(s));
+                if !in_dq {
+                    self.hit_coverage("bash:expansion:tilde")?;
+                    expand_tilde_user(&self.env, u, out)?;
+                } else {
+                    out.try_push(b'~')?;
+                    if let Some(ub) = u {
+                        out.try_extend_from_slice(ub)?;
+                    }
+                }
+            }
+            WordPart::ArithExpand { expr, raw } => {
+                *at_tilde = false;
+                let res = self.eval_arith_expand(ast, expr, raw)?;
+                out.try_extend_from_slice(&res)?;
+            }
+            WordPart::ParamExpand(idx) => {
+                *at_tilde = false;
+                let pe = ast.param_expands[idx as usize];
+                let name = ast.bytes(pe.parameter);
+                match pe.op {
+                    Some(ParamOp::BadSubstitution { text }) => {
+                        return Err(Fail::BadSubstitution(bytes_in(ast.bytes(text), &self.live)?));
+                    }
+                    Some(ParamOp::LengthSliceError) => {
+                        return Err(Fail::BadSubstitution(bytes_in(name, &self.live)?));
+                    }
+                    Some(ParamOp::Length) => {
+                        let val = self.read_param_l4(name)?;
+                        let len = val.utf8_chunks().map(|c| c.valid().chars().count() + c.invalid().len()).sum::<usize>();
+                        let d = number(len as i64);
+                        out.try_extend_from_slice(d.bytes())?;
+                    }
+                    Some(ParamOp::DefaultValue { word: dw, check_empty }) => {
+                        let val = self.read_param_l4(name)?;
+                        let is_set = self.is_param_set_l4(name);
+                        if !is_set || (check_empty && val.is_empty()) {
+                            let def = self.expand_word_l4(ast, dw, !in_dq, false)?;
+                            out.try_extend_from_slice(&def)?;
+                        } else {
+                            out.try_extend_from_slice(&val)?;
+                        }
+                    }
+                    _ => {
+                        let val = self.read_param_l4(name)?;
+                        out.try_extend_from_slice(&val)?;
+                    }
+                }
+            }
+            WordPart::BraceExpand(span) => {
+                *at_tilde = false;
+                if brace_literal {
+                    reconstruct_brace_literal(ast, span, &self.scratch, out)?;
+                }
+            }
+            WordPart::CommandSubst { .. } | WordPart::ProcessSubst { .. } => {
+                *at_tilde = false;
+            }
+        }
+        if utf16_len(out) > cap {
+            return Err(Fail::StringLength);
+        }
+        Ok(())
+    }
+
