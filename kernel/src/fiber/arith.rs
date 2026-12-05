@@ -1217,4 +1217,12 @@ mod tests {
         assert_eq!(out, "4 5\n7\n20\n");
     }
 
+    #[test]
+    fn integer_attribute_reports_arithmetic_errors_instead_of_zero() {
+        let (r, out, err) = run("declare -i n=4; n=1+; echo st:$? n=$n; a=(1); declare -ai a; a[0]=2+; echo st:$? ${a[0]}");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "st:1 n=4\nst:1 1\n");
+        assert_eq!(err, "bash: syntax error: operand expected (error token is \"+\")\n".repeat(2));
+    }
+
 }

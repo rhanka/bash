@@ -2389,7 +2389,8 @@ impl Fiber {
     fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
         let flags = self.arrays.attrs.get(name).map_or(0, |a| a.0);
         if flags & VarAttrs::INTEGER != 0 {
-            let n = self.eval_arith_str(&val).unwrap_or(0.0);
+            // Arithmetic, work and memory failures propagate (the caller reports `Fail::Arith`).
+            let n = self.eval_arith_str(&val)?;
             return Ok(crate::num::f64_to_js_string(n, &self.live)?.into_bytes());
         }
         if flags & VarAttrs::LOWER != 0 {
