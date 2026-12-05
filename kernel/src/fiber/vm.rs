@@ -1,9 +1,11 @@
 //! Non-recursive explicit-stack VM for L3: pipelines, lists, control flow (`If`, `For`,
 //! `While`, `Until`, `Subshell`, `Group`, `FunctionDef`), `time [-p]`, fd-0 heredocs/herestrings,
 //! and deferred statement syntax errors.
+use super::array::I_LOOP_ITER;
 use super::expand::{Argument, Delimiters, Expander, Fields, Scalar, BYTE_CHUNK};
 use super::syntax::{
-    identifier, CmdId, Command, ListOp, Redir, RedirOp, RedirTarget, SimpleCmd, Span, StmtId, WordId,
+    identifier, ArithId, CmdId, Command, ListOp, Redir, RedirOp, RedirTarget, SimpleCmd, Span,
+    StmtId, WordId,
 };
 use super::*;
 use crate::cmd::{CommandSpec, COVERAGE_FEATURES};
@@ -91,6 +93,7 @@ enum Frame {
     },
     ForInit(KBox<ForInit>),
     ForLoop(KBox<ForLoop>),
+    CStyleFor(KBox<CStyleForState>),
     Loop {
         until: bool,
         cond: Span,
@@ -144,6 +147,25 @@ struct ForLoop {
     iter: u64,
     last_body_exit: i32,
     ran_body: bool,
+    in_cond: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CForPhase {
+    Init,
+    Cond,
+    AfterBody,
+}
+
+struct CStyleForState {
+    init: Option<ArithId>,
+    cond: Option<ArithId>,
+    update: Option<ArithId>,
+    body: Span,
+    line: u32,
+    phase: CForPhase,
+    iter: u64,
+    last_body_exit: i32,
     in_cond: bool,
 }
 
@@ -812,6 +834,78 @@ impl Fiber {
                         in_cond,
                     })?;
                 }
+                Frame::CStyleFor(mut cf) => {
+                    self.current_line = cf.line;
+                    match cf.phase {
+                        CForPhase::Init => {
+                            if let Some(init) = cf.init {
+                                if let Err(err) = self.eval_arith_cmd(ast, init) {
+                                    match err {
+                                        Fail::Arith(m) => {
+                                            self.write_arith_error(&m, true)?;
+                                            continue;
+                                        }
+                                        other => return Err(other),
+                                    }
+                                }
+                            }
+                            cf.phase = CForPhase::Cond;
+                            self.vm.frames.try_push(Frame::CStyleFor(cf))?;
+                        }
+                        CForPhase::Cond => {
+                            if !self.tick() {
+                                self.vm.frames.try_push(Frame::CStyleFor(cf))?;
+                                return Ok(Some(Step::OutOfFuel));
+                            }
+                            cf.iter += 1;
+                            let max_iter = limits::index_of("maxLoopIterations")
+                                .map_or(u64::MAX, |i| self.shell.lim.vals[i]);
+                            if cf.iter > max_iter {
+                                return Err(Fail::LoopLimit("for"));
+                            }
+                            if let Some(cond) = cf.cond {
+                                match self.eval_arith_cmd(ast, cond) {
+                                    Ok(v) if v == 0.0 || v.is_nan() => {
+                                        self.last_exit = cf.last_body_exit;
+                                        continue;
+                                    }
+                                    Ok(_) => {}
+                                    Err(Fail::Arith(m)) => {
+                                        self.write_arith_error(&m, true)?;
+                                        continue;
+                                    }
+                                    Err(other) => return Err(other),
+                                }
+                            }
+                            let body = cf.body;
+                            let in_cond = cf.in_cond;
+                            cf.phase = CForPhase::AfterBody;
+                            self.vm.frames.try_push(Frame::CStyleFor(cf))?;
+                            self.vm.frames.try_push(Frame::StmtList {
+                                list: body,
+                                index: 0,
+                                top: false,
+                                in_cond,
+                            })?;
+                        }
+                        CForPhase::AfterBody => {
+                            cf.last_body_exit = self.last_exit;
+                            if let Some(upd) = cf.update {
+                                if let Err(err) = self.eval_arith_cmd(ast, upd) {
+                                    match err {
+                                        Fail::Arith(m) => {
+                                            self.write_arith_error(&m, true)?;
+                                            continue;
+                                        }
+                                        other => return Err(other),
+                                    }
+                                }
+                            }
+                            cf.phase = CForPhase::Cond;
+                            self.vm.frames.try_push(Frame::CStyleFor(cf))?;
+                        }
+                    }
+                }
                 Frame::Loop {
                     until,
                     cond,
@@ -1186,9 +1280,31 @@ impl Fiber {
                     remaining,
                 })?;
             }
-            Command::CStyleFor { .. } => {
+            Command::CStyleFor {
+                init,
+                cond,
+                update,
+                body,
+                line,
+                ..
+            } => {
                 self.hit("bash:cmd:CStyleFor")?;
-                self.last_exit = 0;
+                let cf = KBox::try_new_in(
+                    CStyleForState {
+                        init,
+                        cond,
+                        update,
+                        body,
+                        line,
+                        phase: CForPhase::Init,
+                        iter: 0,
+                        last_body_exit: 0,
+                        in_cond,
+                    },
+                    &self.live,
+                )
+                .map_err(|(_, e)| e)?;
+                self.vm.frames.try_push(Frame::CStyleFor(cf))?;
             }
             Command::Case { .. } => {
                 self.hit("bash:cmd:Case")?;
