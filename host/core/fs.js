@@ -7,23 +7,10 @@ import { resolvePath as resolve, dirname } from "./paths.js";
 
 const CHUNK = 1 << 20;
 
-const ERRNO = {
-  "not-found": ["ENOENT", "no such file or directory"],
-  exists: ["EEXIST", "file already exists"],
-  "not-directory": ["ENOTDIR", "not a directory"],
-  "is-directory": ["EISDIR", "illegal operation on a directory"],
-  "not-empty": ["ENOTEMPTY", "directory not empty"],
-  permission: ["EACCES", "permission denied"],
-  invalid: ["EINVAL", "invalid argument"],
-  "link-loop": ["ELOOP", "too many symbolic links encountered"],
-  "too-large": ["EFBIG", "file too large"],
-  "no-space": ["ENOSPC", "no space left on device"],
-  busy: ["EBUSY", "resource busy or locked"],
-  "cross-device": ["EXDEV", "cross-device link not permitted"],
-  "read-only": ["EROFS", "read-only file system"],
-  unsupported: ["ENOSYS", "function not implemented"],
-  io: ["EIO", "i/o error"],
-};
+const ERRNO = Object.fromEntries(
+  "not-found:ENOENT:no such file or directory|exists:EEXIST:file already exists|not-directory:ENOTDIR:not a directory|is-directory:EISDIR:illegal operation on a directory|not-empty:ENOTEMPTY:directory not empty|permission:EACCES:permission denied|invalid:EINVAL:invalid argument|link-loop:ELOOP:too many symbolic links encountered|too-large:EFBIG:file too large|no-space:ENOSPC:no space left on device|busy:EBUSY:resource busy or locked|cross-device:EXDEV:cross-device link not permitted|read-only:EROFS:read-only file system|unsupported:ENOSYS:function not implemented|io:EIO:i/o error"
+    .split("|").map((s) => { const [k, c, m] = s.split(":"); return [k, [c, m]]; }),
+);
 
 /** An Error whose message starts with the POSIX code (Annex D.3). */
 export function fsError(code, syscall, path) {
@@ -276,10 +263,15 @@ export function createInMemoryFs(loader) {
       return chunks.length === 1 ? chunks[0] : concat(chunks);
     }
 
+    async #at(path, syscall, req) {
+      const inst = await this.#ready();
+      const p = resolve("/", path);
+      return this.#unwrap(inst, req(this.#encodePath(p, syscall)), syscall, p);
+    }
+
     async writeFile(path, content, encoding) {
       const p = resolve("/", path);
-      const inst = await this.#ready();
-      void inst;
+      await this.#ready();
       this.#writeSync(p, encodeContent(content, encodingOf(encoding)));
     }
 
@@ -289,39 +281,28 @@ export function createInMemoryFs(loader) {
       this.#writeSync(p, encodeContent(content, encodingOf(encoding)), {}, true);
     }
 
-    async exists(path) {
-      const inst = await this.#ready();
-      return this.#unwrap(inst, { tag: "exists", val: this.#encodePath(resolve("/", path), "access") }, "access", path);
+    exists(path) {
+      return this.#at(path, "access", (val) => ({ tag: "exists", val }));
     }
 
     async stat(path) {
-      const inst = await this.#ready();
-      const p = resolve("/", path);
-      return statOut(this.#unwrap(inst, { tag: "stat", val: this.#encodePath(p, "stat") }, "stat", p));
+      return statOut(await this.#at(path, "stat", (val) => ({ tag: "stat", val })));
     }
 
     async lstat(path) {
-      const inst = await this.#ready();
-      const p = resolve("/", path);
-      return statOut(this.#unwrap(inst, { tag: "lstat", val: this.#encodePath(p, "lstat") }, "lstat", p));
+      return statOut(await this.#at(path, "lstat", (val) => ({ tag: "lstat", val })));
     }
 
     async mkdir(path, options) {
-      const inst = await this.#ready();
-      const p = resolve("/", path);
-      this.#unwrap(inst, { tag: "mkdir", val: { path: this.#encodePath(p, "mkdir"), recursive: !!options?.recursive, mode: undefined } }, "mkdir", p);
+      await this.#at(path, "mkdir", (val) => ({ tag: "mkdir", val: { path: val, recursive: !!options?.recursive, mode: undefined } }));
     }
 
     async readdir(path) {
-      const inst = await this.#ready();
-      const p = resolve("/", path);
-      return this.#unwrap(inst, { tag: "read-dir", val: this.#encodePath(p, "scandir") }, "scandir", p).map((e) => decodeUtf8(e.name));
+      return (await this.#at(path, "scandir", (val) => ({ tag: "read-dir", val }))).map((e) => decodeUtf8(e.name));
     }
 
     async readdirWithFileTypes(path) {
-      const inst = await this.#ready();
-      const p = resolve("/", path);
-      return this.#unwrap(inst, { tag: "read-dir", val: this.#encodePath(p, "scandir") }, "scandir", p).map((e) => ({
+      return (await this.#at(path, "scandir", (val) => ({ tag: "read-dir", val }))).map((e) => ({
         name: decodeUtf8(e.name),
         isFile: e.kind === "file",
         isDirectory: e.kind === "directory",
@@ -330,9 +311,7 @@ export function createInMemoryFs(loader) {
     }
 
     async rm(path, options) {
-      const inst = await this.#ready();
-      const p = resolve("/", path);
-      this.#unwrap(inst, { tag: "remove", val: { path: this.#encodePath(p, "rm"), recursive: !!options?.recursive, force: !!options?.force } }, "rm", p);
+      await this.#at(path, "rm", (val) => ({ tag: "remove", val: { path: val, recursive: !!options?.recursive, force: !!options?.force } }));
     }
 
     resolvePath(base, path) {
@@ -344,35 +323,16 @@ export function createInMemoryFs(loader) {
       return this.#unwrap(inst, { tag: "all-paths" }, "readdir", "/").map((p) => decodeUtf8(p));
     }
 
-    // ---- not backed yet: later lots (EVOL L7a) ----
-
-    async createExclusive(path) {
-      throw enosys("open", path);
-    }
-    async cp(src) {
-      throw enosys("cp", src);
-    }
-    async mv(src) {
-      throw enosys("rename", src);
-    }
-    async chmod(path) {
-      throw enosys("chmod", path);
-    }
-    async symlink(_target, path) {
-      throw enosys("symlink", path);
-    }
-    async link(_existing, path) {
-      throw enosys("link", path);
-    }
-    async readlink(path) {
-      throw enosys("readlink", path);
-    }
-    async realpath(path) {
-      throw enosys("realpath", path);
-    }
-    async utimes(path) {
-      throw enosys("utimes", path);
-    }
+    // Not backed yet: later lots (EVOL L7a).
+    async createExclusive(path) { throw enosys("open", path); }
+    async cp(src) { throw enosys("cp", src); }
+    async mv(src) { throw enosys("rename", src); }
+    async chmod(path) { throw enosys("chmod", path); }
+    async symlink(_target, path) { throw enosys("symlink", path); }
+    async link(_existing, path) { throw enosys("link", path); }
+    async readlink(path) { throw enosys("readlink", path); }
+    async realpath(path) { throw enosys("realpath", path); }
+    async utimes(path) { throw enosys("utimes", path); }
   }
   return InMemoryFs;
 }

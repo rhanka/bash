@@ -20,6 +20,7 @@ pub(super) struct Vm {
     pub targets: [Option<usize>; 2],
     pub pipes: KVec<KChunks>,
     pub(super) redirect_reply: Option<Result<(), Code>>,
+    exit_script: bool,
 }
 
 impl Vm {
@@ -33,6 +34,7 @@ impl Vm {
             targets: [None; 2],
             pipes: KVec::new_in(live),
             redirect_reply: None,
+            exit_script: false,
         }
     }
 }
@@ -246,6 +248,9 @@ impl Fiber {
     pub(super) fn run_vm(&mut self, program: &Program) -> Result<Option<Step>, Fail> {
         let ast = &program.ast;
         while let Some(frame) = self.vm.frames.pop() {
+            if self.vm.exit_script {
+                break;
+            }
             match frame {
                 Frame::StmtList {
                     list,
@@ -445,6 +450,32 @@ impl Fiber {
                     let cmd = ast.cmd_lists[pipe.commands.start as usize + stage_idx];
                     self.schedule_command_with_redirs(program, cmd, in_cond)?;
                 }
+                Frame::ExecCmd { cmd, in_cond } => {
+                    self.exec_command(program, cmd, in_cond)?;
+                }
+                Frame::SimpleCmd(cmd_id) => {
+                    if let Some(step) = self.step_simple_cmd(program, cmd_id)? {
+                        return Ok(Some(step));
+                    }
+                }
+                Frame::SetLastArg(arg) => self.last_arg = arg,
+                frame @ (Frame::StageEnd(_) | Frame::RedirectOpen { .. } | Frame::RedirectStart { .. }
+                | Frame::RedirectWrite { .. } | Frame::PrepStdin(_) | Frame::RestoreStdin(_)
+                | Frame::Define { .. }) => {
+                    if let Some(step) = self.step_cold_io(program, frame)? { return Ok(Some(step)); }
+                }
+                frame => {
+                    if let Some(step) = self.step_cold_ctrl(program, frame)? { return Ok(Some(step)); }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn step_cold_io(&mut self, program: &Program, frame: Frame) -> Result<Option<Step>, Fail> {
+        let ast = &program.ast;
+        match frame {
                 Frame::StageEnd(mut end) => {
                     while let Some(pos) = self.env.len().checked_sub(1) {
                         let (name, _) = self.env.entry(pos).expect("nonempty environment");
@@ -584,9 +615,6 @@ impl Fiber {
                 Frame::RestoreStdin(prior) => {
                     self.stdin = prior;
                 }
-                Frame::ExecCmd { cmd, in_cond } => {
-                    self.exec_command(program, cmd, in_cond)?;
-                }
                 Frame::Define {
                     name,
                     body,
@@ -606,7 +634,14 @@ impl Fiber {
                         .try_insert(bytes_in(ast.bytes(name), &self.live)?, body)?;
                     self.last_exit = 0;
                 }
-                Frame::SimpleCmd(cmd_id) => {
+                _ => unreachable!(),
+        }
+        Ok(None)
+    }
+
+    fn step_simple_cmd(&mut self, program: &Program, cmd_id: CmdId) -> Result<Option<Step>, Fail> {
+        let ast = &program.ast;
+        {
                     let Command::Simple(scmd) = ast.commands[cmd_id.0 as usize] else {
                         unreachable!();
                     };
@@ -649,6 +684,7 @@ impl Fiber {
                         }
                         Flow::Exit => {
                             self.update_status()?;
+                            self.vm.exit_script = true;
                             return Ok(None);
                         }
                         Flow::Host(pending, req) => {
@@ -660,7 +696,14 @@ impl Fiber {
                         }
                         Flow::Fail(fail) => return Err(fail),
                     }
-                }
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn step_cold_ctrl(&mut self, program: &Program, frame: Frame) -> Result<Option<Step>, Fail> {
+        let ast = &program.ast;
+        match frame {
                 Frame::If {
                     clauses,
                     else_body,
@@ -781,7 +824,7 @@ impl Fiber {
                     }
                     if fl.index >= fl.items.len() {
                         self.last_exit = fl.last_body_exit;
-                        continue;
+                        return Ok(None);
                     }
                     if !self.tick() {
                         self.vm.frames.try_push(Frame::ForLoop(fl))?;
@@ -948,12 +991,11 @@ impl Fiber {
                         remaining = None;
                     }
                 }
-                Frame::SetLastArg(arg) => self.last_arg = arg,
                 Frame::FuncCall(previous) => {
                     self.params = previous;
                     self.vm.call_depth -= 1;
                 }
-            }
+                _ => unreachable!(),
         }
         Ok(None)
     }
@@ -977,6 +1019,22 @@ impl Fiber {
     }
 
     fn schedule_command_with_redirs(
+        &mut self,
+        program: &Program,
+        cmd: CmdId,
+        in_cond: bool,
+    ) -> Result<(), Fail> {
+        let ast = &program.ast;
+        let redirs = &ast.redirs[Self::command_redirs(ast, cmd).range()];
+        if redirs.is_empty() {
+            self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
+            return Ok(());
+        }
+        self.schedule_command_redirs_slow(program, cmd, in_cond)
+    }
+
+    #[inline(never)]
+    fn schedule_command_redirs_slow(
         &mut self,
         program: &Program,
         cmd: CmdId,
@@ -1037,6 +1095,7 @@ impl Fiber {
         Ok(())
     }
 
+    #[inline(never)]
     fn redirect_error(&mut self, operand: &[u8], code: Code) -> Result<(), Fail> {
         let message: &[u8] = match code {
             Code::IsDirectory => b": Is a directory\n",
@@ -1058,10 +1117,23 @@ impl Fiber {
         in_cond: bool,
     ) -> Result<(), Fail> {
         let ast = &program.ast;
+        if matches!(ast.commands[cmd.0 as usize], Command::Simple(_)) {
+            self.vm.frames.try_push(Frame::SimpleCmd(cmd))?;
+            return Ok(());
+        }
+        self.exec_compound_command(program, cmd, in_cond)
+    }
+
+    #[inline(never)]
+    fn exec_compound_command(
+        &mut self,
+        program: &Program,
+        cmd: CmdId,
+        in_cond: bool,
+    ) -> Result<(), Fail> {
+        let ast = &program.ast;
         match ast.commands[cmd.0 as usize] {
-            Command::Simple(_) => {
-                self.vm.frames.try_push(Frame::SimpleCmd(cmd))?;
-            }
+            Command::Simple(_) => unreachable!(),
             Command::If {
                 clauses, else_body, ..
             } => {
@@ -1208,12 +1280,18 @@ impl Fiber {
     }
 
     fn update_status(&mut self) -> Result<(), Fail> {
+        if self.last_exit == 0 { return Ok(self.env.set(b"?", b"0", false)?); }
+        self.update_status_nonzero()
+    }
+    #[inline(never)]
+    fn update_status_nonzero(&mut self) -> Result<(), Fail> {
         let mut status = Diagnostic::new();
         let _ = write!(status, "{}", self.last_exit);
         self.env.set(b"?", status.bytes(), false)?;
         Ok(())
     }
 
+    #[inline(never)]
     fn begin_stage(
         &mut self,
         pipeline_idx: usize,
@@ -1271,19 +1349,15 @@ impl Fiber {
         Ok(())
     }
 
-    fn simple(
+    #[inline(never)]
+    fn run_assigns(
         &mut self,
         program: &Program,
-        scmd: SimpleCmd,
+        assigns: &[super::syntax::Assign],
+        has_command: bool,
         s: &mut Simple,
-    ) -> Result<Option<Flow>, Fail> {
+    ) -> Result<bool, Fail> {
         let ast = &program.ast;
-        let has_command = scmd.name.is_some();
-        if !s.entered {
-            self.hit("bash:cmd:SimpleCommand")?;
-            s.entered = true;
-        }
-        let assigns = &ast.assigns[scmd.assigns.range()];
         while s.assign_idx < assigns.len() {
             let assign = assigns[s.assign_idx];
             let a = s.assignment.get_or_insert_with(|| {
@@ -1302,7 +1376,7 @@ impl Fiber {
             });
             let name = ast.bytes(a.name);
             if !self.pay_bytes(&mut a.remaining) {
-                return Ok(None);
+                return Ok(false);
             }
             if readonly(name) {
                 if !has_command {
@@ -1338,7 +1412,7 @@ impl Fiber {
                 },
             )?;
             let Some(value) = value else {
-                return Ok(None);
+                return Ok(false);
             };
             s.scalar = None;
             let exported = has_command || previous.is_some_and(|e| e.exported);
@@ -1354,6 +1428,25 @@ impl Fiber {
             }
             s.assignment = None;
             s.assign_idx += 1;
+        }
+        Ok(true)
+    }
+
+    fn simple(
+        &mut self,
+        program: &Program,
+        scmd: SimpleCmd,
+        s: &mut Simple,
+    ) -> Result<Option<Flow>, Fail> {
+        let ast = &program.ast;
+        let has_command = scmd.name.is_some();
+        if !s.entered {
+            self.hit("bash:cmd:SimpleCommand")?;
+            s.entered = true;
+        }
+        let assigns = &ast.assigns[scmd.assigns.range()];
+        if s.assign_idx < assigns.len() && !self.run_assigns(program, assigns, has_command, s)? {
+            return Ok(None);
         }
         let Some(cmd_word) = scmd.name else {
             self.last_arg = None;
@@ -1482,11 +1575,12 @@ impl Fiber {
                 })?;
                 return Ok(Some(Flow::Next));
             }
-            // Minimal shell builtins needed for L3 control-flow parity (`true`, `false`, `:`, `[`, `test`).
-            if let Some(code) = self.try_shell_builtin(name, args) {
-                let _ = self.finish_dispatch(args, last_arg)?;
-                self.last_exit = code;
-                return Ok(Some(Flow::Next));
+            if matches!(name, b"true" | b":" | b"false" | b"[" | b"test") {
+                if let Some(code) = self.try_shell_builtin(name, args) {
+                    let _ = self.finish_dispatch(args, last_arg)?;
+                    self.last_exit = code;
+                    return Ok(Some(Flow::Next));
+                }
             }
         }
         let Some(found) = self.find_command(name, search)? else {
@@ -1514,6 +1608,7 @@ impl Fiber {
         Ok(Some(Flow::Next))
     }
 
+    #[inline(never)]
     fn try_shell_builtin(&mut self, name: &[u8], args: &[KBytes]) -> Option<i32> {
         match name {
             b"true" | b":" => Some(0),
@@ -1642,6 +1737,7 @@ impl Fiber {
             .map_err(|_| Fail::Mem(MemError::Ceiling))
     }
 
+    #[inline(never)]
     fn emit_resolve(&mut self, path: KBytes) -> Result<Option<Flow>, Fail> {
         if !self.tick() {
             return Ok(None);
@@ -1658,6 +1754,7 @@ impl Fiber {
         }
     }
 
+    #[inline(never)]
     fn explicit_path(
         &mut self,
         original: &[u8],
@@ -1802,6 +1899,7 @@ impl Fiber {
         }
     }
 
+    #[inline(never)]
     fn write_error(&mut self, name: &[u8], message: &[u8]) -> Result<(), Fail> {
         let len = name.len() + message.len() + b"bash: : \n".len();
         if !self.out_len_ok(len as u64) {
@@ -1813,12 +1911,14 @@ impl Fiber {
         Ok(())
     }
 
+    #[inline(never)]
     fn command_error(&mut self, name: &[u8], message: &[u8], code: i32) -> Result<(), Fail> {
         self.last_exit = code;
         self.write_error(name, message)
     }
 }
 
+#[inline(never)]
 fn eval_test_args(args: &[KBytes]) -> i32 {
     if args.is_empty() {
         return 1;

@@ -119,6 +119,7 @@ impl CmdFrame for Echo {
     }
 }
 
+#[inline(never)]
 fn escape(ctx: &mut CmdCtx<'_>, text: &[u8]) -> Result<Option<usize>, Fail> {
     let Some(&code) = text.get(1) else {
         ctx.stdout(text)?;

@@ -35,6 +35,14 @@ pub(super) fn identifier(s: &[u8]) -> bool {
 }
 
 pub(super) fn utf16_len(bytes: &[u8]) -> u64 {
+    if bytes.is_ascii() {
+        return bytes.len() as u64;
+    }
+    utf16_len_slow(bytes)
+}
+
+#[inline(never)]
+fn utf16_len_slow(bytes: &[u8]) -> u64 {
     bytes
         .utf8_chunks()
         .map(|c| c.valid().encode_utf16().count() as u64 + c.invalid().len() as u64)
@@ -74,6 +82,7 @@ fn preceding_space(line: &[u8], at: usize) -> bool {
 
 /// Remove leading whitespace only on lines that start outside a continued quote or queued heredoc.
 /// Extends L2 to a FIFO queue so multiple heredocs on one line (`cat <<A <<B`) protect all bodies.
+#[inline(never)]
 pub(super) fn normalize(source: &[u8], budget: &Budget) -> Result<KBytes, MemError> {
     let mut out = KBytes::with_capacity_in(source.len(), budget)?;
     let mut quote: u8 = 0;

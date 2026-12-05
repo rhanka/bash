@@ -317,6 +317,19 @@ mod commands {
     }
 
     #[test]
+    fn exit_ends_the_script() {
+        let sh = shell(1, &[], 0, &[]);
+        let mut f = fib(&sh, "__exit 7; echo after");
+        let r = run_done(&mut f);
+        assert_eq!((r.exit, r.status), (7, Status::Completed));
+        assert_eq!(drain(&mut f, false), "");
+        let mut f = fib(&sh, "if true; then __exit 5; fi; __out 1");
+        let r = run_done(&mut f);
+        assert_eq!((r.exit, r.status), (5, Status::Completed));
+        assert_eq!(drain(&mut f, false), "");
+    }
+
+    #[test]
     fn default_deny_and_virtual_behaviour() {
         let sh = shell(1, &[], 0, &[]);
         for cmd in ["__hostfs 1 /x", "__lazy /x", "__fetch http://x"] {

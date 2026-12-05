@@ -1,8 +1,8 @@
 import { COMMAND_NAMES } from "../../dist/js/kernel/commands.js";
 // The facade: `Bash`, `defineCommand` and the name helpers (spec 7.1-7.3), bound to a loader.
 import { decodeUtf8, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
-import { anySignal, cancelReason, cancelledResult, envToObject, execLoop, markKernelVolume, now,
-  nullObject, raceExec, runAsync, runSync } from "./driver.js";
+import { cancelReason, cancelledResult, envToObject, execLoop, loadExt, markKernelVolume, now,
+  nullObject, runAsync, runSync } from "./driver.js";
 import { AsyncCapabilityError, NotSupportedError } from "./errors.js";
 import { addFiles, createInMemoryFs, fsError, fsState } from "./fs.js";
 import { Holder } from "./holder.js";
@@ -12,8 +12,7 @@ import { INTERNAL } from "./instance.js";
 import { PREDICATE_OPTIONS, isDefaultSnapshotConfig } from "./snapshot.js";
 
 const OPTION_NAMES = new Set([
-  "files", "env", "cwd", "fs", "isolation", "executionLimits", "executionLimitProfile", "maxCallDepth", "maxCommandCount", "maxLoopIterations",
-  "fetch", "network", "python", "javascript", "commands", "sleep", "customCommands", "logger", "trace", "coverage", "defenseInDepth", "processInfo",
+  ...PREDICATE_OPTIONS, "executionLimits", "executionLimitProfile", "maxCallDepth", "maxCommandCount", "maxLoopIterations", "logger",
 ]);
 
 function fail(message) {
@@ -34,13 +33,17 @@ export function deadlineFor(B, timeoutMs, start) {
 
 export async function setupReason(B, control, ready) {
   if (ready || B.seeded || !B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
+    const early = cancelReason(control);
+    if (early) return early;
     const setup = (async () => {
       if (ready) await ready;
       if (B.seeded) await B.seeded;
       if (B.volumeHolder) await B.volumeHolder.ensure();
       await B.holder.ensure();
     })();
-    const result = await raceExec(control, setup);
+    setup.catch(() => {});
+    const { ext } = await loadExt();
+    const result = await ext.raceExec(control, setup);
     if (result.kind === "err") throw result.error;
     if (result.kind === "abort") return "aborted";
     if (result.kind === "deadline") return "deadline";
@@ -82,7 +85,7 @@ function initialEnvEntries(cwd, home, userEnv) {
 }
 
 /** Validates a command (Command or LazyCommand). */
-function checkCommand(c) {
+export function checkCommand(c) {
   if (!isObject(c)) throw fail("a custom command must be an object");
   if (typeof c.name !== "string" || c.name === "" || /[\s/]/.test(c.name)) throw fail("a custom command needs a name without spaces or slashes");
   if (typeof c.execute !== "function" && typeof c.load !== "function") throw fail(`custom command ${c.name} needs an execute or a load function`);
@@ -101,21 +104,31 @@ export const getNetworkCommandNames = () => ["curl"];
 export const getPythonCommandNames = () => ["python3", "python"];
 export const getJavaScriptCommandNames = () => ["js-exec", "node"];
 
-const SYS_DIRS = ["/bin", "/usr", "/usr/bin", "/dev", "/dev/fd", "/proc", "/proc/self", "/proc/self/fd"];
-const DEV_NAMES = ["null", "zero", "stdin", "stdout", "stderr"];
+const SYS_DIRS = "/bin /usr /usr/bin /dev /dev/fd /proc /proc/self /proc/self/fd".split(" ");
+const DEV_NAMES = "null zero stdin stdout stderr".split(" ");
 const isValidStub = (name) => name !== "" && !name.includes("/") && name !== "." && name !== "..";
 const stubText = (name) => `#!/bin/bash\n# Built-in command: ${name}\n`;
 
-function procEntries(processInfo) {
+function seedCoreEntries(mkdir, write, defaultLayout, processInfo, host) {
+  if (defaultLayout) {
+    mkdir("/home/user");
+    mkdir("/tmp");
+  }
+  if (host) {
+    mkdir("/dev");
+    mkdir("/dev/fd");
+  }
+  for (const name of DEV_NAMES) write(`/dev/${name}`, "");
+  if (host) mkdir("/proc/self/fd");
   const { pid = 1, ppid = 0, uid = 1000, gid = 1000 } = processInfo ?? {};
-  return [
+  for (const [path, contents] of [
     ["/proc/version", "Linux version 5.15.0-generic (just-bash) #1 SMP PREEMPT\n"],
     ["/proc/self/exe", "/bin/bash"],
     ["/proc/self/cmdline", "bash\0"],
     ["/proc/self/comm", "bash\n"],
     ["/proc/self/status", `Name:\tbash\nState:\tR (running)\nPid:\t${pid}\nPPid:\t${ppid}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${gid}\t${gid}\t${gid}\t${gid}\n`],
     ...["stdin", "stdout", "stderr"].map((name, fd) => [`/proc/self/fd/${fd}`, `/dev/${name}`]),
-  ];
+  ]) write(path, contents);
 }
 
 function ignoreUnimplemented(operation) {
@@ -132,15 +145,7 @@ function seedHostLayout(fs, defaultLayout, cwd, processInfo, commands) {
   const write = (path, contents) => ignoreUnimplemented(() => fs.writeFileSync(path, contents));
   mkdir("/bin");
   mkdir("/usr/bin");
-  if (defaultLayout) {
-    mkdir("/home/user");
-    mkdir("/tmp");
-  }
-  mkdir("/dev");
-  mkdir("/dev/fd");
-  for (const name of DEV_NAMES) write(`/dev/${name}`, "");
-  mkdir("/proc/self/fd");
-  for (const [path, contents] of procEntries(processInfo)) write(path, contents);
+  seedCoreEntries(mkdir, write, defaultLayout, processInfo, true);
   if (cwd !== "/" && (!defaultLayout || cwd !== "/home/user")) mkdir(cwd);
   for (const name of commands) seedHostCommand(fs, name);
 }
@@ -153,14 +158,13 @@ function seedHostLayout(fs, defaultLayout, cwd, processInfo, commands) {
  * wait for the returned promise.
  */
 function seedUserFiles(fs, files, base) {
-  if (!isObject(files)) throw new TypeError("initial files must be an object");
-  const entries = [];
-  for (const [path, value] of Object.entries(files)) {
-    if (typeof value === "function") throw new TypeError("files: lazy content is not supported on a host fs");
-    const content = value !== null && typeof value === "object" && !(value instanceof Uint8Array) ? value.content : value;
-    if (typeof content !== "string" && !(content instanceof Uint8Array)) throw new TypeError(`files: the content of ${path} must be a string or bytes`);
-    entries.push([resolvePath(base, path), content]);
-  }
+  if (!isObject(files)) throw fail("initial files must be an object");
+  const entries = Object.entries(files).map(([path, value]) => {
+    if (typeof value === "function") throw fail("files: lazy content is not supported on a host fs");
+    const content = isObject(value) && !(value instanceof Uint8Array) ? value.content : value;
+    if (typeof content !== "string" && !(content instanceof Uint8Array)) throw fail(`files: the content of ${path} must be a string or bytes`);
+    return [resolvePath(base, path), content];
+  });
   if (typeof fs?.mkdirSync === "function" && typeof fs?.writeFileSync === "function") {
     for (const [p, content] of entries) {
       const dir = dirname(p);
@@ -217,12 +221,7 @@ export function seedVolumeLayout(vfs, inst, { defaultLayout, cwd, processInfo, c
     if (s.tag === "ok" && s.val.val.kind === "file") throw fsError("exists", "mkdir", dir);
   }
   for (const dir of SYS_DIRS) mkdir(dir);
-  if (defaultLayout) {
-    mkdir("/home/user");
-    mkdir("/tmp");
-  }
-  for (const name of DEV_NAMES) write(`/dev/${name}`, "");
-  for (const [path, contents] of procEntries(processInfo)) write(path, contents);
+  seedCoreEntries(mkdir, write, defaultLayout, processInfo);
   try {
     mkdir(cwd);
   } catch {
@@ -253,8 +252,9 @@ export function createFacade(loader, { browser = false } = {}) {
 
   class Bash {
     constructor(options = {}) {
-      if (!isObject(options)) throw fail("options must be an object");
-      for (const k of Object.keys(options)) if (!OPTION_NAMES.has(k)) throw fail(`unknown option ${k}`);
+      const must = (ok, msg) => { if (!ok) throw fail(msg); };
+      must(isObject(options), "options must be an object");
+      for (const k of Object.keys(options)) must(OPTION_NAMES.has(k), `unknown option ${k}`);
       const hooks = options[INTERNAL];
       // Single-read snapshot of every classified option: a hostile getter observes one read
       // per property. Every later use reads `v`, never `options`, so the predicate classifies
@@ -262,26 +262,22 @@ export function createFacade(loader, { browser = false } = {}) {
       const v = Object.create(null);
       for (const k of OPTION_NAMES) v[k] = options[k];
       const profile = v.executionLimitProfile ?? DEFAULT_PROFILE;
-      if (!PROFILE_NAMES.includes(profile)) throw fail(`executionLimitProfile: unknown profile ${String(profile)}`);
-      if (v.cwd !== undefined && typeof v.cwd !== "string") throw fail("cwd must be a string");
+      must(PROFILE_NAMES.includes(profile), `executionLimitProfile: unknown profile ${String(profile)}`);
+      must(v.cwd === undefined || typeof v.cwd === "string", "cwd must be a string");
       const userEnv = v.env === undefined ? [] : stringRecord(v.env, "env");
-      for (const k of ["files", "executionLimits", "network", "processInfo", "fs"]) {
-        if (v[k] !== undefined && !isObject(v[k])) throw fail(`${k} must be an object`);
-      }
+      for (const k of "files executionLimits network processInfo fs".split(" ")) must(v[k] === undefined || isObject(v[k]), `${k} must be an object`);
       const overrides = Object.assign(nullObject(), v.executionLimits ?? {});
-      for (const alias of ["maxCallDepth", "maxCommandCount", "maxLoopIterations"]) {
-        if (v[alias] !== undefined) {
-          if (typeof v[alias] !== "number") throw fail(`${alias} must be a number`);
-          overrides[alias] = v[alias];
+      for (const a of "maxCallDepth maxCommandCount maxLoopIterations".split(" ")) {
+        if (v[a] !== undefined) {
+          must(typeof v[a] === "number", `${a} must be a number`);
+          overrides[a] = v[a];
         }
       }
-      for (const name of ["fetch", "sleep", "trace"]) {
-        if (v[name] !== undefined && typeof v[name] !== "function") throw fail(`${name} must be a function`);
-      }
-      if (v.commands !== undefined && (!Array.isArray(v.commands) || v.commands.some((c) => typeof c !== "string"))) throw fail("commands must be an array of strings");
-      if (v.logger !== undefined && (!isObject(v.logger) || typeof v.logger.info !== "function" || typeof v.logger.debug !== "function")) throw fail("logger needs info and debug functions");
-      if (v.coverage !== undefined && (!isObject(v.coverage) || typeof v.coverage.hit !== "function")) throw fail("coverage needs a hit function");
-      if (v.customCommands !== undefined && !Array.isArray(v.customCommands)) throw fail("customCommands must be an array");
+      for (const n of ["fetch", "sleep", "trace"]) must(v[n] === undefined || typeof v[n] === "function", `${n} must be a function`);
+      must(v.commands === undefined || (Array.isArray(v.commands) && !v.commands.some((c) => typeof c !== "string")), "commands must be an array of strings");
+      must(v.logger === undefined || (isObject(v.logger) && typeof v.logger.info === "function" && typeof v.logger.debug === "function"), "logger needs info and debug functions");
+      must(v.coverage === undefined || (isObject(v.coverage) && typeof v.coverage.hit === "function"), "coverage needs a hit function");
+      must(v.customCommands === undefined || Array.isArray(v.customCommands), "customCommands must be an array");
       const customs = v.customCommands ?? [];
       customs.forEach(checkCommand);
 
@@ -382,19 +378,8 @@ export function createFacade(loader, { browser = false } = {}) {
         shell: null,
         initialEnv: nullObject(envEntries),
         initialCwd,
-        resolveCommand: async (entry) => {
-          if (entry.cmd) return entry.cmd;
-          if (typeof entry.src.execute === "function") entry.cmd = entry.src;
-          else {
-            const loaded = await entry.src.load();
-            checkCommand(loaded);
-            entry.cmd = loaded;
-          }
-          return entry.cmd;
-        },
-        runChild: null,
+        runChild: (command, o, combine, scope, parent) => this.#runChild(B, command, o, combine, scope, parent),
       };
-      B.runChild = (command, o, scope, parent) => this.#runChild(B, command, o, scope, parent);
       STATE.set(this, B);
       if (hasFiles && !branded && userFs === null) addFiles(rootFs, v.files, B.initialCwd);
       seedHostLayout(userFs, defaultLayout, B.initialCwd, v.processInfo, [...B.commandNames, ...customs.map((c) => c.name)]);
@@ -586,11 +571,11 @@ export function createFacade(loader, { browser = false } = {}) {
       return this.#runLogged(B, commandLine, o, true);
     }
 
-    async #runChild(B, command, options, scope, parent) {
+    async #runChild(B, command, options, combine, scope, parent) {
       const start = now();
       if (typeof command !== "string") throw fail("the command line must be a string");
       const o = this.#normalize(B, options ?? {}, false);
-      o.signal = anySignal(scope.signal, o.signal);
+      o.signal = combine(scope.signal, o.signal);
       o.parent = parent;
       o.deadline = Math.min(parent.deadline, deadlineFor(B, options?.timeoutMs, start));
       const { stdout, stderr, exitCode, stdoutKind } = await this.#runLogged(B, command, o, false);

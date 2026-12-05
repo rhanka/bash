@@ -244,3 +244,52 @@ test("bundlePackage ships an extra entry's private chunk outside the shared chun
   const mod = await import(pathToFileURL(join(outJs, "extra.js")).href);
   assert.equal(mod.run(), "base+base+extra-only");
 });
+
+test("bundlePackage deferNodeAdapters loads node adapters only on first use", async (t) => {
+  if (!existsSync(join(toolsDir(), "npm", "node_modules", "oxc-minify", "index.js"))) {
+    t.skip("oxc-minify not staged");
+    return;
+  }
+  const root = scratch("bundle-defer-adapters");
+  for (const dir of ["host/core", "host/node", "dist/js"]) mkdirSync(join(root, dir), { recursive: true });
+  writeFileSync(join(root, "host/core/main.js"), `export const base = () => "base";\n`);
+  writeFileSync(join(root, "host/browser.js"), `import { base } from "./core/main.js";\nexport { base };\n`);
+  writeFileSync(join(root, "host/node/load.js"), [
+    `export const load = () => 1;`,
+    `let cache = null;`,
+    `export function lazyAdapter(name) {`,
+    `  let real = null;`,
+    `  const get = () => (real ??= (cache ??= globalThis.process.getBuiltinModule("node:module").createRequire(import.meta.url)("./adapters.js"))[name]);`,
+    `  const p = new Proxy((function(){}).bind(), {`,
+    `    construct(_, a, nt) { const C = get(); return Reflect.construct(C, a, nt === p ? C : nt); },`,
+    `    get(_, k, r) { if (k === Symbol.hasInstance) return (x) => real !== null && x instanceof real; return Reflect.get(get(), k, r === p ? get() : r); },`,
+    `  });`,
+    `  return p;`,
+    `}`,
+  ].join("\n"));
+  writeFileSync(join(root, "host/node/a.js"), `globalThis.__deferLoaded = true;\nexport class AdapterA { constructor(x) { this.x = x; } }\n`);
+  writeFileSync(join(root, "host/index.js"), `import { base } from "./core/main.js";\nexport { base };\nexport { AdapterA } from "./node/a.js";\n`);
+  const outJs = join(root, "dist", "js");
+  await bundlePackage({
+    root,
+    indexEntry: join(root, "host/index.js"),
+    browserEntry: join(root, "host/browser.js"),
+    loadEntry: join(root, "host/node/load.js"),
+    outShared: join(outJs, "shared.js"),
+    outIndex: join(outJs, "index.js"),
+    outBrowser: join(outJs, "browser.js"),
+    outLoad: join(outJs, "node/load.js"),
+    deferNodeAdapters: true,
+  });
+  delete globalThis.__deferLoaded;
+  const mod = await import(pathToFileURL(join(outJs, "index.js")).href);
+  assert.equal(globalThis.__deferLoaded, undefined);
+  assert.equal(typeof mod.AdapterA, "function");
+  assert.equal({} instanceof mod.AdapterA, false);
+  assert.equal(globalThis.__deferLoaded, undefined);
+  const inst = new mod.AdapterA(42);
+  assert.equal(globalThis.__deferLoaded, true);
+  assert.equal(inst.x, 42);
+  assert.equal(inst instanceof mod.AdapterA, true);
+  delete globalThis.__deferLoaded;
+});

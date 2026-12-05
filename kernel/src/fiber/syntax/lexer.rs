@@ -545,7 +545,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
             }
 
             // Operators
-            if self.try_operator(src_start, pos)? {
+            if matches!(b, b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>' | b'!')
+                && self.try_operator(src_start, pos)?
+            {
                 continue;
             }
 
@@ -555,6 +557,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
+    #[inline(never)]
     fn try_operator(&mut self, src_start: usize, pos: Pos) -> Result<bool, Error> {
         let rest = &self.src[self.at..];
         match rest {
@@ -1093,7 +1096,16 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return Ok(());
             }
         }
+        self.scan_word_complex(src_start, pos, in_dparen)
+    }
 
+    #[inline(never)]
+    fn scan_word_complex(
+        &mut self,
+        src_start: usize,
+        pos: Pos,
+        in_dparen: bool,
+    ) -> Result<(), Error> {
         let mut buf = KBytes::new_in(self.budget);
         let mut quoted = false;
 
@@ -1266,7 +1278,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return TokenKind::Name;
             }
         }
-        if is_assignment_word(buf) {
+        if buf.contains(&b'=') && is_assignment_word(buf) {
             return TokenKind::AssignmentWord;
         }
         TokenKind::Word
@@ -2220,6 +2232,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
+    #[inline(never)]
     fn read_heredocs(&mut self) -> Result<(), Error> {
         let pending = core::mem::replace(&mut self.pending_heredocs, KVec::new_in(self.budget));
         for hd in pending.iter() {
@@ -2316,6 +2329,7 @@ fn is_assign_lhs(lhs: &[u8]) -> bool {
 }
 
 /// Checks if raw token bytes start with an unquoted assignment LHS followed by `=` or `+=`.
+#[inline(never)]
 pub fn is_assignment_word(buf: &[u8]) -> bool {
     let mut i = 0;
     if !buf.first().is_some_and(|&b| ident_start(b)) {

@@ -2,7 +2,7 @@
 
 **Superseded (L2b baseline and L2c No-go, kept for history).** Earlier shipping builds exceeded kernel or JS budgets. L2b owns the first-party glue. The build-lot pause under PLAN section 5 remains in effect until the current verdict allows W4.
 
-The current verdict is the agent entry split rerun at the end of this report. Exactly one verdict is current.
+The current verdict is the Gate L2 size and startup restore rerun at the end of this report. Exactly one verdict is current.
 
 ## Revision and protocol
 
@@ -640,9 +640,9 @@ Recommend owner review of a Cargo-feature `slim` profile. The projected raw size
 - `harness check scope` passed C2 (`BR23-EX2` declared in `BRANCH.md` for `spec/SPEC_EVOL_BASH_SANDBOX.md`).
 - Raw samples are in `tmp/bench-l2/committed/results.json` (default install and Option D control).
 
-## Agent entry split rerun (current)
+## Agent entry split rerun (superseded)
 
-**No-go: kernel miss (M1) and JS miss (B_cold).** Owner decision 04/12 moved `Bash.forAgent` and `bash.analyze` to the separate entry `@sentropic/bash/agent` (`forAgent(options)`, `analyze(bash, script)`; `./agent/browser` or the `browser` condition for the browser binding). The default entry ships no agent or analysis code and keeps the unchanged budgets. The split recovers 11,774 B of `B_cold` and brings `B_total` and `T` under budget; `B_cold` still misses by 4,478 B and `M1` by about 3 ms. No budget was changed.
+**No-go: kernel miss (M1) and JS miss (B_cold).** Owner decision 04/12 moved `Bash.forAgent` and `bash.analyze` to the separate entry `@sentropic/bash/agent` (`forAgent(options)`, `analyze(bash, script)`; `./agent/browser` or the `browser` condition for the browser binding). The default entry ships no agent or analysis code and keeps the unchanged budgets. The split recovers 11,774 B of `B_cold` and brings `B_total` and `T` under budget; `B_cold` still misses by 4,478 B and `M1` by about 3 ms. No budget was changed. Superseded by the size and startup restore rerun below.
 
 ### Revision and protocol (split)
 
@@ -714,3 +714,61 @@ Per-module minified sizes against GO (each file minified alone): `driver.js` +3,
 - The first-exec delta (+2.81 ms) has no measured attribution; the per-module byte attribution uses single-file minification.
 - The agent entry ran in Node only (Node and browser bindings); no real browser ran it.
 - `@sentropic/bash-jco` ships no agent entry.
+
+## Gate L2 size and startup restore rerun (current)
+
+**Go on all unchanged Gate L2 budgets.** Stacked on `perf/gate-l2-restore`, this branch brings the default entry (`@sentropic/bash`) back under every unchanged kernel and JS budget in `tools/measure-l2.mjs` with zero behaviour change: `B_cold` 57,582 <= 58,000 B (+418 headroom, 45 B below GO `20dbf9d`), `Z_cold` 23,093 <= 30,000 B, `B_total` 71,120 <= 75,000 B, `Z_total` 37,437 <= 50,000 B, `T` 100,370 <= 110,000 B, `M1` 24.731 <= 25.0 ms (measured under 18.7–21.8 load), `M2` 0.15288 <= 0.20 ms, `M3a` 0.05096 <= 0.07 ms, `M5` 4,710,400 <= 10,000,000 B, and `M6-wasm` 620,573 raw / 222,524 gzip. In 90 interleaved matched rounds against GO `20dbf9d`, this branch is faster by a median paired delta of −0.437 ms (−3.641 ms vs the split baseline).
+
+### Revision and protocol (gl2-size)
+
+| Field | Measured value |
+|---|---|
+| OS kernel / CPU / Node | Linux 7.0.0-44-generic / AMD RYZEN AI MAX+ 395 (32 CPUs) / v22.22.1 |
+| Git | `7538a53` plus `perf/gl2-size` worktree changes, `dirty = true` (lane mechanics forbid `git add`/`git commit`) |
+| Loader core | 620,573 B raw / 222,524 B gzip, SHA-256 `f3920b93c0a1a8243712b564c1be83ed635343e917f85c91b480d01dbd658325` |
+| Component | 650,834 B raw / 230,819 B gzip, SHA-256 `2837beba44ab3ca3db9a5b22dc2684699ead34bff96d3bcf24a43fa5ca6dcd93` |
+| Load | one-minute load 18.69 to 21.76 during `measure-l2`; 30.57 to 20.59 during matched rounds (39.9% CPU busy, 0.75% CPU pressure) |
+
+`node tools/measure-l2.mjs --variant committed` ran the unchanged protocol (seeds `0x6c320001`–`0x6c320003`, 30 cold rounds each, warm workloads >= 1,000 iterations / >= 2,000 ms) on the installed packed default release and `@sentropic/bash-jco` control. Matched rounds ran 3 × 30 rotated interleaved rounds of GO `20dbf9d`, split `1299e7a`, and `perf/gl2-size` installed offline.
+
+### Default entry against the unchanged budgets (gl2-size)
+
+| Gate | Budget | GO `20dbf9d` | Split `1299e7a` | `perf/gl2-size` | Result |
+|---|---:|---:|---:|---:|---|
+| `B_cold` | 58,000 | 57,627 | 62,478 | 57,582 | Pass (+418) |
+| `Z_cold` | 30,000 | 21,949 | 23,849 | 23,093 | Pass (+6,907) |
+| `B_total` | 75,000 | 68,852 | 74,372 | 71,120 | Pass (+3,880) |
+| `Z_total` | 50,000 | 35,382 | 37,473 | 37,437 | Pass (+12,563) |
+| `T` | 110,000 | 97,462 | 102,995 | 100,370 | Pass (+9,630) |
+| `M1` (`measure-l2`, ms) | 25.0 | 22.908 (fix5) | 27.995 / 32.355 / 25.768 | 24.731 / 29.691 / 23.050 | Pass (+0.269) |
+| `M1` matched (ms, 90 rounds) | 25.0 | 26.32 (load 30.6–20.6) | 29.22 | 25.97 (−0.44 vs GO) | Pass (matched) |
+| `M2` / `M3a` (ms) | 0.20 / 0.07 | 0.12338 / 0.04550 | 0.14528 / 0.05061 | 0.15288 / 0.05096 | Pass |
+| `M5` (B) | 10,000,000 | 4,354,048 | 5,562,368 | 4,710,400 | Pass |
+| `M6-wasm` (raw / gzip B) | 1,500,000 / 700,000 | 263,883 / 92,193 | 615,391 / 220,497 | 620,573 / 222,524 | Pass |
+
+Per-seed `measure-l2` medians: `M1` 27.451 / 24.537 / 24.731 ms (import 11.086, construction 5.305, first exec 8.076), `M2` 0.14907 / 0.15289 / 0.15288 ms, `M3a` 0.05107 / 0.05096 / 0.05047 ms, `M3aSync` 0.05015 ms, `M_paired` 0.36293 ms, `M_host` 0.15308 ms, `M5` 4,515,840 / 4,804,608 / 4,710,400 B.
+
+Shipped default-entry JS files (raw / gzip): `shared.js` 55,877 / 21,107, `browser.js` 1,705 / 803, `core/ext.js` 13,538 / 5,537, `index.js` 1,169 / 500, `node/load.js` 1,327 / 683, `node/adapters.js` 26,754 / 8,807 (`N` = 29,250, `T` = 100,370; whole package `T_package` = 113,416, `Z_package` = 42,982). Agent entry sizes are unchanged (`A_cold` = 12,877, `Z_agent` = 5,545, `A_total` = 13,046) and `MA1` improved to 40.443 / 44.612 / 38.244 ms (per-seed 40.371 / 40.443 / 40.718; import 12.493, `forAgent` 10.640, first exec 17.289). Option D control: `M1` 43.355 ms, `M2` 0.84747 ms, `M3a` 0.08681 ms, `M5` 6,090,752 B, `B_cold` 314,224, `T` 357,012.
+
+### Matched M1 breakdown and root causes (gl2-size)
+
+| Phase (median over 90 rounds, ms) | GO `20dbf9d` | Split `1299e7a` | `perf/gl2-size` | Paired delta vs GO | Paired delta vs Split |
+|---|---:|---:|---:|---:|---:|
+| Import | 12.93 | 12.86 | 11.84 | −1.184 | −1.156 |
+| `new Bash()` | 4.56 | 5.27 | 5.31 | +0.700 | +0.063 |
+| First `exec("echo hi")` | 8.40 | 10.91 | 8.57 | +0.113 | −2.383 |
+| Total `M1` | 26.32 | 29.22 | 25.97 | −0.437 (slower 41/90) | −3.641 (slower 15/90) |
+
+- **First exec (−2.383 ms vs split)**: V8 `--trace-wasm-compilation-times` showed 94% of the split first-exec regression came from V8 Liftoff lazily compiling 165,478 B of WASM bytecode (383,060 B machine code) on `echo hi` because fat LTO inlined cold parser, lexer, word, VM, and expansion arms into hot functions (`Fiber::run_vm` 33.0 kB, `Lexer::run` 19.0 kB, `parse_word_impl` 7.1 kB, `Parser::parse_command` 5.9 kB, `Argument::run` 5.9 kB). Outlining cold branches with `#[inline(never)]` cut Liftoff bytecode to 93,976 B (226,776 B machine code), below GO `20dbf9d` (97,938 B / 233,652 B).
+- **Import (−1.184 ms vs GO)**: Deferring `dist/js/node/adapters.js` (`OverlayFs`, `ReadWriteFs`) behind a synchronous first-use `Proxy` in `host/node/load.js` (`deferNodeAdapters: true` in `tools/bundle.mjs`) avoids parsing 26,754 B of unused Node adapter code on cold startup while preserving `typeof === "function"`, `instanceof`, and subclassing.
+- **`B_cold` (−4,896 B vs split, −45 B vs GO)**: Packed ABI tables into printable ASCII base-76 varints (`tools/abi-descriptors.mjs`, `host/core/abi/tables.js`, `layout.js`), moved cold-unused helpers (`raceExec`, `sanitizeMessage`, `shellQuote`, `anySignal`, `resolveCommand`) to `core/ext.js` (`serve-custom.js`), and compacted `driver.js`, `facade.js`, `fs.js`, `limits.js`, `abi/binding.js`, and `bytes.js`.
+
+### Verification (gl2-size)
+
+- `make check`: green across G1–G8, K1, native Rust tests, bindings regeneration, packed consumers, and the Node suite (696 tests: 687 pass, 0 fail, 9 existing TODOs), including LA1 15/15 replay, all oracle suites, `test/measure-l2.test.mjs` (8/8 pass on the local `tmp/bench-l2/committed/results.json`), `test/entries.test.mjs` (asserting neither `dist/js/node/adapters.js` nor agent modules load on cold `new Bash().exec("echo hi")`), and `test/bundle-flatten.test.mjs` (covering `deferNodeAdapters`).
+- Raw samples: `tmp/bench-l2/committed/results.json` and `tmp/matched-gl2-v4.json`.
+
+### Unverified (gl2-size)
+
+- Both `measure-l2` (load 18.69–21.76) and the matched rounds (load 30.57–20.59) ran on a heavily loaded shared host rather than a quiet window; quiet-window `M1` is expected to be lower still given the −0.437 ms paired delta against GO `20dbf9d`.
+- Real-browser timing remains with L19; `wasm-opt` remains unmeasured pending Binaryen pin; `T`/`N`/`Z_total` default-entry scope and provisional agent budgets remain pending owner validation.

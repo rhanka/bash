@@ -366,6 +366,25 @@ test("gate 18: InMemoryFs methods, and ENOSYS for the ones not backed yet", asyn
   assert.equal(await fs.exists("/lazy"), true);
 });
 
+test("gate 18: the ENOSYS stubs are named, non-enumerable class methods (source and built entry)", async () => {
+  const built = await import("../dist/js/index.js").catch(() => null);
+  for (const Fs of [InMemoryFs, built?.InMemoryFs].filter(Boolean)) {
+    const fs = new Fs({ "/a": "x" });
+    const listed = [];
+    for (const k in fs) listed.push(k);
+    assert.deepEqual(listed, []);
+    for (const [m, sc, args, path] of [
+      ["createExclusive", "open", ["/n", { mode: 1 }], "/n"], ["cp", "cp", ["/a", "/b"], "/a"], ["mv", "rename", ["/a", "/b"], "/a"],
+      ["chmod", "chmod", ["/a", 1], "/a"], ["symlink", "symlink", ["/a", "/l"], "/l"], ["link", "link", ["/a", "/l"], "/l"],
+      ["readlink", "readlink", ["/a"], "/a"], ["realpath", "realpath", ["/a"], "/a"], ["utimes", "utimes", ["/a", new Date(), new Date()], "/a"],
+    ]) {
+      const d = Object.getOwnPropertyDescriptor(Fs.prototype, m);
+      assert.deepEqual([d.enumerable, d.writable, d.configurable, d.value.name, d.value.length], [false, true, true, m, path === args[1] ? 2 : 1], m);
+      await assert.rejects(fs[m](...args), { code: "ENOSYS", message: `ENOSYS: function not implemented, ${sc} '${path}'` }, m);
+    }
+  }
+});
+
 test("gate 16: the release kernel runs none of the test-only commands", async () => {
   const r = await new Bash().exec("__out 3");
   assert.equal(r.exitCode, 127);
