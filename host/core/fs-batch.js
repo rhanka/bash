@@ -1,6 +1,6 @@
 // Filesystem operations are performed in a single revocable extension turn.
 import { decodeUtf8, utf8 } from "./bytes.js";
-import { FsLimit } from "./driver.js";
+import { FsLimit, cancelReason } from "./driver.js";
 import { ERRNO as VOLUME_ERRNO } from "./fs.js";
 import { FS_METHODS } from "./membrane.js";
 import { dirname, resolvePath } from "./paths.js";
@@ -238,7 +238,7 @@ export function* serveFsBatch(x, batch, serveExtension) {
     read.val.offset === 0n && decodeUtf8(paths[0]) === decodeUtf8(paths[1]);
   const continued = prior && readIndex === 0 && read.tag === "read-file" &&
     prior.mountId === batch.mountId && prior.offset === read.val.offset && prior.path === decodeUtf8(paths[0]) ? prior : null;
-  return yield* serveExtension(x, async (scope) => {
+  const served = yield* serveExtension(x, async (scope) => {
     const g = scope.wrap(fs, FS_METHODS);
     const results = [];
     for (let i = 0; i < batch.ops.length; i++) {
@@ -273,4 +273,12 @@ export function* serveFsBatch(x, batch, serveExtension) {
     }
     return { tag: "fs", val: results };
   }, { tag: "failed", val: utf8("fs-batch failed") });
+  // Only a host adapter reports read-only (a kernel volume never does). An uncancelled empty truncating
+  // redirect onto a read-only file throws EROFS, after the driver's own cancellation check.
+  const op = batch.ops.length === 1 && served.outcome?.tag === "fs" && !cancelReason(x) ? batch.ops[0] : null;
+  const res = op && served.outcome.val[0];
+  if (op?.tag === "write-file" && op.val.truncate && op.val.offset === undefined && !op.val.data.length && res?.tag === "err" && res.val.code === "read-only") {
+    throw new Error("EROFS: read-only file system, write '" + decodeUtf8(op.val.path) + "'");
+  }
+  return served;
 }

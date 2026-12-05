@@ -1,7 +1,7 @@
 //! Registered kernel commands and their resumable execution contract.
 use crate::fiber::{Chan, Fail, Fiber, HostReq, Outcome};
 pub use crate::fiber::{FindTraceStats, TraceDetail, TraceEvent, TraceValue};
-use crate::fs::{BatchOk, BatchOp, Code, HostKind, HostStat, Kind, Ok_, Op, Stat, Vfs};
+use crate::fs::{push_dec, BatchOk, BatchOp, Code, HostKind, HostStat, Kind, Ok_, Op, Stat, Vfs};
 use crate::limits::Resolved;
 use crate::mem::{Budget, KBox, KBytes, KChunks, KVec, MemError, MemResult};
 use crate::util::bytes_in;
@@ -128,7 +128,10 @@ enum Req {
 enum Wait {
     Idle,
     Host,
+    /// A stub on this shell's volume or a kernel mount: the host streams the body back.
     Lazy(KBytes),
+    /// A stub on a kernel volume behind a host mount: published there by the host, then requested again.
+    HostLazy,
 }
 
 pub enum VfsPoll<T> {
@@ -160,6 +163,15 @@ pub struct VfsAccess {
     /// End of the write chunk in flight.
     next: u64,
     wait: Wait,
+}
+
+/// The error of a lazy file the host did not publish: refused, over the cap (`failed("ENOSPC")`), failed.
+fn lazy_error(outcome: Option<Outcome<'_>>) -> Code {
+    match outcome {
+        Some(Outcome::Denied) => Code::Permission,
+        Some(Outcome::Failed(b"ENOSPC")) => Code::NoSpace,
+        _ => Code::Io,
+    }
 }
 
 /// Chunk size of local reads, and the bound of one encoded host batch.
@@ -232,8 +244,7 @@ impl VfsAccess {
                 let fiber = &mut *ctx.fiber;
                 let r = match outcome {
                     Some(Outcome::Completed) => fiber.shell.root.materialize_routed(&token, &mut fiber.body),
-                    Some(Outcome::Denied) => Err(Code::Permission),
-                    _ => Err(Code::Io),
+                    o => Err(lazy_error(o)),
                 };
                 fiber.body.clear();
                 if let Err(c) = r {
@@ -241,6 +252,11 @@ impl VfsAccess {
                 }
             }
             Wait::Host => return self.host_reply(ctx, outcome),
+            Wait::HostLazy => {
+                if !matches!(outcome, Some(Outcome::Completed)) {
+                    return Ok(VfsPoll::Ready(Err(lazy_error(outcome))));
+                }
+            }
             Wait::Idle => {}
         }
         match self.host_request(ctx)? {
@@ -350,6 +366,17 @@ impl VfsAccess {
         };
         let ok = match first {
             Some(Ok(ok)) => ok,
+            // A kernel volume behind a host mount reports a lazy stub by its token (spec 5.4.1): ask the
+            // host to publish it, prefixing the mount id that names the responding volume.
+            Some(Err((Code::Unsupported, token))) if token.contains(&0) => {
+                let mut req = KBytes::new_in(ctx.live_budget());
+                let id = ctx.vfs().resolve_host_mount(&self.a).map_or(0, |(id, _)| id);
+                push_dec(&mut req, u64::from(id)).map_err(|_| Fail::Mem(MemError::Ceiling))?;
+                req.try_push(0)?;
+                req.try_extend_from_slice(token)?;
+                self.wait = Wait::HostLazy;
+                return Ok(VfsPoll::Pending(CmdPoll::Host(HostReq::LazyFile(req))));
+            }
             Some(Err((code, _))) => return Ok(VfsPoll::Ready(Err(code))),
             None => return Ok(VfsPoll::Ready(Err(Code::Io))),
         };

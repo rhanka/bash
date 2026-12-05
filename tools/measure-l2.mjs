@@ -263,10 +263,18 @@ export function decideAgentL2({ aCold, zAgent, aTotal, ma1 }) {
 }
 
 /**
+ * The default-entry JS byte budgets (raw and gzip bytes), keyed by their `packageSplit` names.
+ * Owner decision 04/12: B_total 75,000 -> 82,000 for L7a lazy MountableFs/memfs; startup budgets unchanged.
+ * Owner decision 05/12: T 110,000 -> 113,000 for L7a part 3 journal/compact; startup budgets unchanged.
+ * Owner decision 05/12: B_total 82,000 -> 83,000 for the L7a part 3 compact lock; startup budgets unchanged.
+ */
+export const JS_BUDGETS = Object.freeze({ B_cold: 58000, Z_cold: 30000, B_total: 83000, Z_total: 50000, T: 113000 });
+
+/**
  * The Gate L2 verdict function (spec Annex H, 22/11 owner decision). Compares unrounded
  * median-of-run medians against the inclusive kernel thresholds and the five JS gates
- * (cold path: B_cold <= 58,000 B, Z_cold <= 30,000 B; total shipped: B_total <= 82,000 B,
- * Z_total <= 50,000 B, T <= 110,000 B). Returns `{ verdict, kernel, js, reason }` where
+ * (cold path: B_cold <= 58,000 B, Z_cold <= 30,000 B; total shipped: B_total <= 83,000 B,
+ * Z_total <= 50,000 B, T <= 113,000 B). Returns `{ verdict, kernel, js, reason }` where
  * verdict is one of "go", "go-kernel-only" or "no-go". A red correctness suite forces "no-go".
  */
 export function decideGateL2({
@@ -282,12 +290,11 @@ export function decideGateL2({
     wasm: wasmRaw <= 1500000 && wasmGzip <= 700000,
   };
   const js = {
-    bCold: bCold <= 58000,
-    zCold: zCold <= 30000,
-    // Owner decision 04/12: B_total 75,000 -> 82,000 for L7a lazy MountableFs/memfs; startup budgets unchanged.
-    bTotal: bTotal <= 82000,
-    zTotal: zTotal <= 50000,
-    t: t <= 110000,
+    bCold: bCold <= JS_BUDGETS.B_cold,
+    zCold: zCold <= JS_BUDGETS.Z_cold,
+    bTotal: bTotal <= JS_BUDGETS.B_total,
+    zTotal: zTotal <= JS_BUDGETS.Z_total,
+    t: t <= JS_BUDGETS.T,
   };
   if (!suitesPass) return { verdict: "no-go", kernel, js, reason: "correctness suite is red" };
   if (!Object.values(kernel).every(Boolean)) return { verdict: "no-go", kernel, js, reason: "kernel miss" };

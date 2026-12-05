@@ -637,9 +637,9 @@ Every gate below must execute offline under `make check` (`node tools/check.mjs`
      - `wasmRaw <= 1_500_000` B and `wasmGzip <= 700_000` B
      - `B_cold <= 58_000` B
      - `Z_cold <= 30_000` B
-     - `B_total <= 82_000` B (owner decision 04/12: B_total 75,000 -> 82,000 for L7a lazy MountableFs/memfs; startup budgets unchanged)
+     - `B_total <= 83_000` B (owner decision 04/12: B_total 75,000 -> 82,000 for L7a lazy MountableFs/memfs; owner decision 05/12: B_total 82,000 -> 83,000 for the L7a part 3 compact lock; startup budgets unchanged)
      - `Z_total <= 50_000` B
-     - `T <= 110_000` B
+     - `T <= 113_000` B (owner decision 05/12: T 110,000 -> 113,000 for L7a part 3 journal/compact; startup budgets unchanged)
    - All gates `G1`–`G8`, `K1`, `cargo test` (default + `test-commands`), bindings check, and the full `node:test` suite pass.
 
 ---

@@ -105,6 +105,9 @@ export function addFiles(fs, files, base = "/") {
 const STATE = new WeakMap();
 
 /** Returns the internal state of an InMemoryFs, or undefined for any other object. */
+/** The registry key of a lazy token: its origin volume and registration fields. */
+export const lazyKey = (token) => decodeUtf8(token).split("\0", 2).join("\0");
+
 export function fsState(fs) {
   return STATE.get(fs);
 }
@@ -167,13 +170,11 @@ export function createInMemoryFs(loader) {
         headroom: PROFILES[profile].headroom,
       };
       STATE.set(this, st);
+      // `create` also rebuilds the volume on a fresh store (`bash.compact()`, spec 5.6.3).
+      st.create = (inst) => inst.call(() => inst.engine.Vfs.create(BigInt(maxBytes), internal ? undefined : BigInt(cap)));
       // A restorable shell defers volume creation to the restore-first staged function, which
       // populates `st.vfs` from the restored handles (or from ordinary setup on refusal).
-      if (!internal?.deferVfs) {
-        holder.stage((inst) => {
-          st.vfs = inst.call(() => inst.engine.Vfs.create(BigInt(maxBytes), internal ? undefined : BigInt(cap)));
-        });
-      }
+      if (!internal?.deferVfs) holder.stage((inst) => { st.vfs = st.create(inst); });
       if (initialFiles !== undefined) addFiles(this, initialFiles);
     }
 
@@ -207,9 +208,8 @@ export function createInMemoryFs(loader) {
       const p = resolve("/", path);
       const val = { path: pathBytes(st, p, "open"), mode: options?.mode ?? 0o644, mtimeMs: toMs(options?.mtime) ?? BigInt(Date.now()) };
       this.#sync((inst) => {
-        const f = decodeUtf8(volumeOp(st, inst, { tag: "write-lazy", val }, "open", p)).split("\0");
         // The origin (volume, registration) names the provider for its whole lifetime.
-        (st.holder.lazy ??= new Map()).set(f[0] + "\0" + f[1], { ...val, load });
+        (st.holder.lazy ??= new Map()).set(lazyKey(volumeOp(st, inst, { tag: "write-lazy", val }, "open", p)), { ...val, load });
       });
     }
 

@@ -1807,6 +1807,10 @@ impl Fiber {
             (b"ln", [e, n]) => Some(VfsAccess::hard_link(c, e, n).map(|a| (a, Show::Nothing))),
             (b"chmod", [m, p]) => oct(m).map(|m| VfsAccess::chmod(c, p, m).map(|a| (a, Show::Nothing))),
             (b"utimes", [t, p]) => parse_u64(t).map(|t| VfsAccess::utimes(c, p, 0, t as i64).map(|a| (a, Show::Nothing))),
+            (b"refuse-dirty", []) => {
+                crate::fs::REFUSE_DIRTY_LOWERING.store(true, core::sync::atomic::Ordering::Relaxed);
+                Some(VfsAccess::exists(c, b"/").map(|a| (a, Show::Nothing)))
+            }
             _ => None,
         };
         drop(ctx);

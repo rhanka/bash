@@ -2,6 +2,10 @@
 import { FS_METHODS } from "./membrane.js";
 import { raceExec, serveExtension, serveCustom } from "./serve-custom.js";
 import { serveFsBatch } from "./fs-batch.js";
-import { memfs, router } from "./vfs-ext.js";
+import { compact, journal } from "./journal.js";
+import { memfs, router, serveLazyFile } from "./vfs-ext.js";
 
-export const ext = { FS_METHODS, raceExec, serveExtension, serveCustom, serveFsBatch, memfs, router };
+// The driver forwards `lazy-file` (a token) and `custom-command` (a call record) here.
+const serveCall = (x, epoch, val) => (val instanceof Uint8Array ? serveLazyFile : serveCustom)(x, epoch, val);
+
+export const ext = { FS_METHODS, raceExec, serveExtension, serveCustom: serveCall, serveFsBatch, memfs, router, journal, compact };

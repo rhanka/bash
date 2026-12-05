@@ -1,9 +1,11 @@
 // Lazy half of the L7a filesystems (spec/lots/L7a.md §1): the asynchronous `InMemoryFs` methods, lazy
 // file materialization, the read encodings and the `MountableFs` router. Imported only by `ext.js`.
 import { concat, decodeUtf8, latin1FromBytes, utf8 } from "./bytes.js";
-import { encodeContent, encodingOf, fsError, fsState, pathBytes, toMs, volumeOp, writeChunks } from "./fs.js";
+import { encodeContent, encodingOf, fsError, fsState, lazyKey, pathBytes, toMs, volumeOp, writeChunks } from "./fs.js";
+import { kernelVolumeOf } from "./driver.js";
 import { mountableState, route } from "./mountable-fs.js";
 import { resolvePath } from "./paths.js";
+import { serveExtension } from "./serve-custom.js";
 
 const MIB = 1 << 20;
 
@@ -13,6 +15,20 @@ function decodeContent(bytes, encoding) {
   if (encoding === "hex") return Array.from(bytes, (b) => (b | 256).toString(16).slice(1)).join("");
   return encoding === "base64" ? btoa(latin1FromBytes(bytes)) : decodeUtf8(bytes);
 }
+
+/**
+ * Runs the provider of a lazy stub and returns its bytes: null or undefined throw TypeError (no byte length),
+ * another non-byte value fails the quota check (spec 5.4.3).
+ */
+async function provide(entry, syscall, path) {
+  const data = await entry.load();
+  if (data != null && typeof data !== "string" && !(data instanceof Uint8Array)) throw fsError("no-space", syscall, path);
+  return encodeContent(data);
+}
+
+/** Publishes provider bytes at the path captured by the token fields `f`, with the stub's metadata. */
+const publish = (st, f, entry, bytes) =>
+  writeChunks(st, st.holder.instance, utf8(f[4]), bytes, { mode: entry.mode, mtime: Number(entry.mtimeMs) }, false, f[4]);
 
 /**
  * Runs `fn(instance)`. A lazy stub on the way reports its token (origin volume and registration,
@@ -28,14 +44,39 @@ async function withLazy(st, fn) {
     } catch (e) {
       if (e.raw?.code !== "unsupported" || !e.raw.path.includes(0)) throw e;
       const f = decodeUtf8(e.raw.path).split("\0");
-      const entry = st.holder.lazy?.get(f[0] + "\0" + f[1]);
+      const entry = st.holder.lazy?.get(lazyKey(e.raw.path));
       if (!entry) throw fsError("io", e.syscall, e.path);
-      const data = await entry.load();
-      // null or undefined has no byte length (TypeError); another non-byte value fails the quota check.
-      if (data != null && typeof data !== "string" && !(data instanceof Uint8Array)) throw fsError("no-space", e.syscall, e.path);
-      writeChunks(st, inst, utf8(f[4]), encodeContent(data), { mode: entry.mode, mtime: Number(entry.mtimeMs) }, false, f[4]);
+      publish(st, f, entry, await provide(entry, e.syscall, e.path));
     }
   }
+}
+
+const FAILED = { tag: "failed", val: utf8("lazy file failed") };
+const NO_SPACE = { tag: "failed", val: utf8("ENOSPC") };
+
+/**
+ * Serves the kernel's `lazy-file` request (spec 5.4.4). The token names the provider in the responding
+ * Holder's registry: the shell's own store, or (with a leading mount id) a kernel volume behind a host
+ * mount. The provider runs in an extension scope; its bytes stream to the fiber's body in chunks of at most
+ * 1 MiB, or are published on that volume at the captured path. A value without a byte length fails the
+ * quota check (`failed("ENOSPC")`, the kernel's `NoSpace`); null, undefined, a rejection or a missing
+ * provider give `failed`.
+ */
+export function* serveLazyFile(x, epoch, token) {
+  const f = decodeUtf8(token).split("\0");
+  const vol = f.length > 5 ? kernelVolumeOf(x.B.mounts.get(Number(f.shift()))) : null;
+  const st = vol && fsState(vol);
+  const entry = (st ? st.holder : x.B.holder).lazy?.get(f[0] + "\0" + f[1]);
+  const r = yield* serveExtension(x, () => provide(entry, "open", f[4])
+    .then((bytes) => (st ? publish(st, f, entry, bytes) : bytes))
+    .catch((e) => (e.code === "ENOSPC" ? NO_SPACE : FAILED)));
+  const out = r.outcome;
+  if (r.cancel || out?.tag) return r;
+  for (let pos = 0; out && pos < out.length; pos += MIB) {
+    const chunk = out.subarray(pos, pos + MIB);
+    x.inst.call(() => x.fiber.pushCallData(epoch, "body", chunk));
+  }
+  return { outcome: { tag: "completed" } };
 }
 
 /** One operation on a guest path; `make(bytes)` builds the request value. */
