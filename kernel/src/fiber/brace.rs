@@ -1,6 +1,5 @@
 //! Explicit-stack brace expansion (`{a,b}`, nested braces, numeric/char ranges with zero-padding)
 //! and tilde expansion (`~`, `~root`, post-brace tilde, and `:`-separated assignment RHS tilde).
-#![allow(dead_code)]
 use super::syntax::{Ast, BraceItem, Span, WordId, WordPart};
 use super::{Fail, Fiber};
 use crate::mem::{Budget, KBytes, KVec, MemResult};

@@ -1,7 +1,6 @@
 //! Explicit-stack IEEE-754 `f64` / ECMA-262 `ToInt32` arithmetic evaluator
 //! for `$((...))`, `$[...]`, `((...))`, `for ((;;))`, and array subscripts.
 //! Zero Rust recursion on expression depth or variable indirection.
-#![allow(dead_code)]
 use super::array::{ShellArray, VarAttrs};
 use super::syntax::{
     ident_byte, ident_start, ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Ast,

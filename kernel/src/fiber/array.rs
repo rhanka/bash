@@ -1,15 +1,18 @@
 //! Shell option state (`ShellOpts`, `ShoptOpts`), variable attributes (`VarAttrs`),
 //! sparse indexed / associative array storage (`ArrayStore`), and limit index table.
-#![allow(dead_code)]
 use super::syntax::Span;
 use super::Fail;
 use crate::mem::{Budget, KBytes, KMap, KVec, MemResult, TryClone};
 use crate::util::bytes_in;
 
+// Reserved for the L4-3 substitution, glob and descriptor caps.
+#[allow(dead_code)]
 pub(crate) const I_SUBST_DEPTH: usize = 3;
 pub(crate) const I_LOOP_ITER: usize = 6;
+#[allow(dead_code)]
 pub(crate) const I_GLOB_OPS: usize = 22;
 pub(crate) const I_BRACE_RESULTS: usize = 24;
+#[allow(dead_code)]
 pub(crate) const I_FILE_DESC: usize = 25;
 
 #[derive(Clone, Copy, Default)]
