@@ -61,6 +61,12 @@ impl Fiber {
 
     /// The value of a scalar, special or positional parameter or array element (`None`: unset).
     pub(super) fn scalar(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
+        let (base, sub) = split_sub(name).unwrap_or((name, b"0"));
+        if let Some(list) = self.call_stack(base)? {
+            let i = crate::num::f64_trunc(self.eval_arith_str(sub)?) as i64;
+            let i = if i < 0 { i.saturating_add(list.len() as i64) } else { i };
+            return Ok(usize::try_from(i).ok().and_then(|i| list.get(i)).map(|v| bytes_in(v, &self.live)).transpose()?);
+        }
         if let Some((base, sub)) = split_sub(name) {
             if self.arrays.is_assoc(base) {
                 let v = self.arrays.arrays.get(base).and_then(|a| a.get_assoc(strip_key_quotes(sub)));
@@ -143,6 +149,9 @@ impl Fiber {
 
     /// Element values of `base` in index/key order (a set scalar is a one-element array).
     pub(super) fn array_values(&self, base: &[u8]) -> Result<KVec<KBytes>, Fail> {
+        if let Some(list) = self.call_stack(base)? {
+            return Ok(list);
+        }
         let mut out = KVec::new_in(&self.live);
         match self.arrays.arrays.get(base) {
             Some(ShellArray::Indexed(v)) => {
@@ -236,10 +245,11 @@ impl Fiber {
                 let chars: usize = self.params.iter().map(|p| char_count(p)).sum();
                 chars + self.params.len().saturating_sub(1) * sep
             }
-            Target::Arr(base, _) => match self.arrays.arrays.get(base) {
-                Some(ShellArray::Indexed(v)) => v.len(),
-                Some(ShellArray::Assoc(v)) => v.len(),
-                None => usize::from(self.env.get(base).is_some()),
+            Target::Arr(base, _) => match (self.call_stack(base)?, self.arrays.arrays.get(base)) {
+                (Some(list), _) => list.len(),
+                (None, Some(ShellArray::Indexed(v))) => v.len(),
+                (None, Some(ShellArray::Assoc(v))) => v.len(),
+                (None, None) => usize::from(self.env.get(base).is_some()),
             },
             Target::Other => match self.pval(&name, true)? {
                 PVal::Str(s) => char_count(&s),

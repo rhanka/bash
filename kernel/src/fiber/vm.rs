@@ -22,13 +22,15 @@ use crate::util::OrderedNames;
 mod subst;
 #[path = "redir.rs"]
 mod redir;
+#[path = "scope.rs"]
+mod scope;
 use redir::RedirSetup;
 pub(super) use redir::{ERR_SLOT, OUT_SLOT};
+pub(super) use scope::is_call_var;
 
 /// A defined function: its body and definition redirections, read against `prog` (§4.3).
 #[derive(Clone)]
 pub(super) struct FuncBody {
-    #[allow(dead_code)]
     prog: KRc<Program>,
     body: CmdId,
     #[allow(dead_code)]
@@ -45,6 +47,8 @@ pub(super) struct Vm {
     functions: KMap<KBytes, FuncBody>,
     command_count: u64,
     call_depth: u64,
+    /// Line of the simple command being dispatched (`BASH_LINENO`).
+    call_line: u32,
     pub targets: [Option<usize>; 2],
     pub pipes: KVec<KChunks>,
     pub(super) redirect_reply: Option<Result<(), Code>>,
@@ -76,6 +80,7 @@ impl Vm {
             functions: KMap::new_in(live),
             command_count: 0,
             call_depth: 0,
+            call_line: 0,
             targets: [None; 2],
             pipes: KVec::new_in(live),
             redirect_reply: None,
@@ -178,7 +183,7 @@ enum Frame {
         remaining: Option<usize>,
     },
     SetLastArg(Option<KRc<KBytes>>),
-    FuncCall(KVec<KBytes>),
+    Func(KBox<scope::FuncFrame>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1201,10 +1206,7 @@ impl Fiber {
                         remaining = None;
                     }
                 }
-                Frame::FuncCall(previous) => {
-                    self.params = previous;
-                    self.vm.call_depth -= 1;
-                }
+                Frame::Func(frame) => self.return_function(frame),
                 _ => unreachable!(),
         }
         Ok(None)
@@ -1843,6 +1845,7 @@ impl Fiber {
                 &last_arg[start..(start + BYTE_CHUNK).min(last_arg.len())],
             )?;
         }
+        self.vm.call_line = scmd.line;
         self.dispatch(name, &mut s.args, &mut s.last_arg, &mut s.path)
     }
 
@@ -1877,20 +1880,14 @@ impl Fiber {
                     self.hit_coverage_id(id as u16)?;
                 }
             }
-            if let Some(body) = self.vm.functions.get(name).map(|f| f.body) {
+            if let Some(func) = self.vm.functions.get(name).cloned() {
                 if self.vm.call_depth >= self.shell.lim.vals[I_CALL_DEPTH] {
                     let func = core::str::from_utf8(name).unwrap_or("?");
                     let func = &func[..func.floor_char_boundary(func.len().min(128))];
                     return Err(Fail::CallDepth(bytes_in(func.as_bytes(), &self.live)?));
                 }
                 let args = self.finish_dispatch(args, last_arg)?;
-                self.vm.call_depth += 1;
-                let previous = core::mem::replace(&mut self.params, args);
-                self.vm.frames.try_push(Frame::FuncCall(previous))?;
-                self.vm.frames.try_push(Frame::ExecCmd {
-                    cmd: body,
-                    in_cond: false,
-                })?;
+                self.call_function(name, args, func)?;
                 return Ok(Some(Flow::Next));
             }
             if matches!(
@@ -2473,7 +2470,7 @@ impl Fiber {
             .frames
             .iter()
             .rev()
-            .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::FuncCall(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)))
+            .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::Func(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)))
             .filter(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }))
             .count() as i64;
         if depth == 0 {
@@ -2508,7 +2505,7 @@ impl Fiber {
                     undo.try_push(frame)?;
                     continue;
                 }
-                Frame::SubshellEnd(_) | Frame::FuncCall(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {
+                Frame::SubshellEnd(_) | Frame::Func(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {
                     self.vm.frames.try_push(frame)?;
                     break;
                 }
@@ -2552,7 +2549,7 @@ impl Fiber {
         while let Some(frame) = self.vm.frames.pop() {
             match frame {
                 Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::SetLastArg(_) | Frame::Targets(_) | Frame::ProcCleanup { .. }
-                | Frame::FuncCall(_) => {
+                | Frame::Func(_) => {
                     undo.try_push(frame)?;
                 }
                 Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {
