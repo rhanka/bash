@@ -339,6 +339,11 @@ impl E::GuestVfs for VfsRes {
     fn op(&self, req: T::FsOp) -> T::FsResult {
         let work = READ_DIR_WORK.swap(u64::MAX, Relaxed);
         let entries = READ_DIR_ENTRIES.swap(u64::MAX, Relaxed);
+        // On a write, the scan bound carries the final size of a chunked write (`reserve_write`).
+        let reserve = work != u64::MAX && matches!(req, T::FsOp::WriteFile(_));
+        if reserve {
+            self.0.reserve_write(work);
+        }
         let result: Result<Ok_, (Code, Option<KBytes>)> = match to_op(&req) {
             Op::ReadDir(path) if work != u64::MAX => {
                 let (result, visited, entries_exceeded) = self.0.read_dir_bounded(path, work, entries);
@@ -348,6 +353,9 @@ impl E::GuestVfs for VfsRes {
             }
             op => self.0.op_detailed(op).map_err(|(c, token)| (c, Some(token))),
         };
+        if reserve {
+            self.0.reserve_write(u64::MAX);
+        }
         // A lazy hit reports its token as the error path (spec 4.2); other errors keep the operation path.
         result.and_then(|o| fs_ok(o).map_err(|_| (Code::NoSpace, None))).map_err(|(c, token)| match token.filter(|t| !t.is_empty()) {
             Some(t) => match copy(&t) {

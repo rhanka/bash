@@ -41,10 +41,12 @@ export const encodingOf = (o) => typeof o === "string" ? o : o?.encoding;
 
 /**
  * One `vfs.op` on a volume. A failure throws the POSIX-coded error carrying the raw `fs-error`
- * (a lazy stub reports its token there, spec 5.4).
+ * (a lazy stub reports its token there, spec 5.4). `reserve` announces the final size of a chunked
+ * write on its first chunk; the binding then reports `{ result, visited }`.
  */
-export function volumeOp(st, inst, req, syscall, path) {
-  const r = inst.call(() => st.vfs.op(req));
+export function volumeOp(st, inst, req, syscall, path, reserve) {
+  let r = inst.call(() => st.vfs.op(req, reserve, reserve));
+  r = r.result ?? r;
   if (r.tag === "ok") return r.val.val;
   throw Object.assign(fsError(r.val.code, syscall, path), { raw: r.val });
 }
@@ -56,15 +58,18 @@ export function pathBytes(st, path, syscall) {
   return utf8(path);
 }
 
-/** Writes `bytes` in chunks of at most 1 MiB, as one whole write or one append. */
-export function writeChunks(st, inst, path8, bytes, meta, append, p) {
+/**
+ * Writes `bytes` in chunks of at most 1 MiB, as one whole write or one append. The first chunk reserves
+ * `reserve` bytes in all, so a write that cannot fit the cap leaves the prior bytes (spec 5.2.2).
+ */
+export function writeChunks(st, inst, path8, bytes, meta, append, p, reserve = bytes.length) {
   let pos = 0;
   do {
     const data = bytes.subarray(pos, pos + MIB);
     volumeOp(st, inst, {
       tag: "write-file",
       val: { path: path8, data, offset: append ? undefined : BigInt(pos), truncate: !pos && !append, mode: meta?.mode, mtimeMs: toMs(meta?.mtime) ?? BigInt(Date.now()) },
-    }, "open", p);
+    }, "open", p, pos ? undefined : BigInt(reserve));
     pos += data.length;
   } while (pos < bytes.length);
 }
