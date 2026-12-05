@@ -338,7 +338,7 @@ test("shell cwd copies are bounded only when the full ordinary copy is refused",
   assert.deepEqual(shell.cwd(), c.cwd.subarray(0, 4096));
 });
 
-test("gate 18: InMemoryFs methods, and ENOSYS for the ones not backed yet", async () => {
+test("gate 18: InMemoryFs methods, all backed since L7a", async () => {
   const fs = new InMemoryFs({ "/a/b.txt": "hi", "/bin": new Uint8Array([1, 2, 3]), "/m": { content: "x", mode: 0o700 } }, { hooks: internal(), profile: "contain", maxFileSystemBytes: 1 << 20 });
   assert.equal(await fs.readFile("/a/b.txt"), "hi");
   assert.deepEqual([...(await fs.readFileBuffer("/bin"))], [1, 2, 3]);
@@ -358,15 +358,18 @@ test("gate 18: InMemoryFs methods, and ENOSYS for the ones not backed yet", asyn
   await fs.rm("/x", { force: true });
   assert.ok(fs.getAllPaths().includes("/a/b.txt"));
   assert.equal(fs.resolvePath("/a/b", "../c/./d"), "/a/c/d");
-  for (const [m, args] of [["cp", ["/a", "/b"]], ["mv", ["/a", "/b"]], ["chmod", ["/a", 1]], ["symlink", ["/a", "/l"]], ["link", ["/a", "/l"]], ["readlink", ["/a"]], ["realpath", ["/a"]], ["utimes", ["/a", new Date(), new Date()]], ["createExclusive", ["/a", { mode: 1 }]]]) {
-    await assert.rejects(fs[m](...args), (e) => e.message.startsWith("ENOSYS"), m);
-  }
+  await fs.cp("/a", "/b", { recursive: true });
+  await fs.mv("/b", "/c");
+  await fs.symlink("/c/b.txt", "/l");
+  assert.equal(await fs.readlink("/l"), "/c/b.txt");
+  assert.equal(await fs.realpath("/l"), "/c/b.txt");
+  await assert.rejects(fs.createExclusive("/l", { mode: 0o600 }), { code: "EEXIST" });
   fs.writeFileLazy("/lazy", async () => "later");
-  await assert.rejects(fs.readFile("/lazy"), { name: "NotSupportedError" });
   assert.equal(await fs.exists("/lazy"), true);
+  assert.equal(await fs.readFile("/lazy"), "later");
 });
 
-test("gate 18: the ENOSYS stubs are named, non-enumerable class methods (source and built entry)", async () => {
+test("gate 18: the asynchronous methods are named, non-enumerable class methods (source and built entry)", async () => {
   const built = await import("../dist/js/index.js").catch(() => null);
   for (const Fs of [InMemoryFs, built?.InMemoryFs].filter(Boolean)) {
     const fs = new Fs({ "/a": "x" });
@@ -379,8 +382,8 @@ test("gate 18: the ENOSYS stubs are named, non-enumerable class methods (source 
       ["readlink", "readlink", ["/a"], "/a"], ["realpath", "realpath", ["/a"], "/a"], ["utimes", "utimes", ["/a", new Date(), new Date()], "/a"],
     ]) {
       const d = Object.getOwnPropertyDescriptor(Fs.prototype, m);
-      assert.deepEqual([d.enumerable, d.writable, d.configurable, d.value.name, d.value.length], [false, true, true, m, path === args[1] ? 2 : 1], m);
-      await assert.rejects(fs[m](...args), { code: "ENOSYS", message: `ENOSYS: function not implemented, ${sc} '${path}'` }, m);
+      assert.deepEqual([d.enumerable, d.writable, d.configurable, d.value.name], [false, true, true, m], m);
+      await fs[m](...args).catch((e) => assert.notEqual(e.code, "ENOSYS", `${m} ${sc} ${path}`));
     }
   }
 });

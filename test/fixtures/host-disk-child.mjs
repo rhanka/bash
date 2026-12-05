@@ -7,16 +7,23 @@ writeFileSync(sentinel, "secret");
 const calls = [];
 let recording = false;
 let depth = 0;
+// The ESM loader reading the package's own lazy JS chunk is code loading, not guest disk access.
+const ownCode = new Set();
+const isOwnCode = (name, arg) => name === "openSync" ? /\/dist\/js\/[\w/-]+\.js$/.test(String(arg)) : ownCode.has(arg);
 for (const name of Object.keys(fs)) {
   const f = fs[name];
   if (typeof f !== "function" || /^[A-Z]/.test(name)) continue;
   fs[name] = function (...args) {
     // Calls that node makes on its own behalf inside one public call (readFileSync opens, reads, closes) do not count.
-    if (recording && depth === 0) calls.push([name, String(args[0])]);
+    const own = recording && depth === 0 && isOwnCode(name, args[0]);
+    if (recording && depth === 0 && !own) calls.push([name, String(args[0])]);
     depth++;
     try {
-      return f.apply(this, args);
+      const out = f.apply(this, args);
+      if (own && name === "openSync") ownCode.add(out);
+      return out;
     } finally {
+      if (own && name === "closeSync") ownCode.delete(args[0]);
       depth--;
     }
   };
