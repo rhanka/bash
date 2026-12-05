@@ -20,6 +20,7 @@ pub(super) struct Vm {
     pub targets: [Option<usize>; 2],
     pub pipes: KVec<KChunks>,
     pub(super) redirect_reply: Option<Result<(), Code>>,
+    exit_script: bool,
 }
 
 impl Vm {
@@ -33,6 +34,7 @@ impl Vm {
             targets: [None; 2],
             pipes: KVec::new_in(live),
             redirect_reply: None,
+            exit_script: false,
         }
     }
 }
@@ -246,6 +248,9 @@ impl Fiber {
     pub(super) fn run_vm(&mut self, program: &Program) -> Result<Option<Step>, Fail> {
         let ast = &program.ast;
         while let Some(frame) = self.vm.frames.pop() {
+            if self.vm.exit_script {
+                break;
+            }
             match frame {
                 Frame::StmtList {
                     list,
@@ -679,6 +684,7 @@ impl Fiber {
                         }
                         Flow::Exit => {
                             self.update_status()?;
+                            self.vm.exit_script = true;
                             return Ok(None);
                         }
                         Flow::Host(pending, req) => {
