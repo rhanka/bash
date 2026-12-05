@@ -2,6 +2,7 @@
 //! substitutions), then each redirection applies in order. Undo frames go below the command's
 //! continuation frame so they run once it ends. Any form not listed here fails closed.
 use super::*;
+use crate::fs::BatchOk;
 
 /// `targets` slots naming the shell's own stdout and stderr (for `2>&1` without a pipe).
 pub(crate) const OUT_SLOT: usize = usize::MAX;
@@ -13,11 +14,13 @@ pub(super) struct RedirSetup {
     ev: Option<KBox<WordEval>>,
     /// An output file whose host-mount open is in flight: path and redirected fds.
     opening: Option<(KBytes, [bool; 2])>,
+    /// An input file whose host-mount read is in flight.
+    reading: Option<KBytes>,
 }
 
 impl RedirSetup {
     pub(super) fn new(redirs: Span) -> Self {
-        Self { redirs, idx: 0, ev: None, opening: None }
+        Self { redirs, idx: 0, ev: None, opening: None, reading: None }
     }
 }
 
@@ -53,13 +56,18 @@ impl Fiber {
                 Ok(None) => {
                     let req = self.vm.subst_req.take();
                     let host = self.vm.host_req.take();
+                    let reading = st.reading.is_some();
                     self.vm.frames.try_push(Frame::RedirSetup(st))?;
                     if let Some(part) = req {
                         self.start_subst(ast, part, 2)?;
                         return Ok(None);
                     }
                     let req = host.expect("redirection waits on a host call");
-                    return Ok(Some(self.host(Pending::Redirect, req)));
+                    let pending = match () {
+                        _ if reading => Pending::RedirRead,
+                        _ => Pending::Redirect,
+                    };
+                    return Ok(Some(self.host(pending, req)));
                 }
                 Err(Fail2::Fatal(f)) => return Err(f),
                 Err(Fail2::Message(msg)) => {
@@ -74,6 +82,14 @@ impl Fiber {
 
     /// Applies redirection `st.idx`: `Some(true)` done, `Some(false)` no more, `None` suspended.
     fn redir_one(&mut self, ast: &Ast, st: &mut RedirSetup) -> Result<Option<bool>, Fail2> {
+        if let Some(path) = st.reading.take() {
+            match self.vm.read_reply.take().unwrap_or(Err(Code::Io)) {
+                Ok(data) if data.len() as u64 > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] => return Err(Fail::Input.into()),
+                Ok(data) => self.redirect_stdin(&data, false)?,
+                Err(code) => return Err(Fail2::Message(open_error(&path, code, &self.live)?)),
+            }
+            return Ok(Some(true));
+        }
         if let Some((path, fds)) = st.opening.take() {
             match self.vm.redirect_reply.take().unwrap_or(Ok(())) {
                 Ok(()) => self.redirect_out(path, fds)?,
@@ -126,6 +142,17 @@ impl Fiber {
             }
             RedirOp::In if fd == 0 => {
                 let Some(path) = self.redirect_path(ast, word, &mut st.ev)? else { return Ok(None) };
+                if let Some((mount, rest)) = self.shell.root.resolve_host_mount(&path) {
+                    let len = self.shell.lim.vals[crate::limits::I_INPUT_BYTES].saturating_add(1).min(u32::MAX as u64) as u32;
+                    let mut ops = KVec::new_in(&self.live);
+                    ops.try_push(BatchOp::ReadFile { path: bytes_in(rest, &self.live)?, offset: 0, len })?;
+                    match self.host_fs_batch(mount, ops) {
+                        Ok(req) => self.vm.host_req = Some(req),
+                        Err(code) => return Err(Fail2::Message(open_error(&path, code, &self.live)?)),
+                    }
+                    st.reading = Some(path);
+                    return Ok(None);
+                }
                 let data = self.read_redirect(&path)?;
                 self.redirect_stdin(&data, false)?;
             }
@@ -151,6 +178,19 @@ impl Fiber {
             _ => return Err(self.unsupported()),
         }
         Ok(Some(true))
+    }
+
+    /// Stores the data (or error) of a host-mount input redirection.
+    pub(crate) fn complete_read(&mut self, o: Outcome<'_>) {
+        let reply = match o {
+            Outcome::Fs(batch) => match batch.at(0) {
+                Some(Ok(BatchOk::Data(d))) => bytes_in(d, &self.live).map_err(|_| Code::Io),
+                Some(Err((code, _))) => Err(code),
+                _ => Err(Code::Io),
+            },
+            _ => Err(Code::Permission),
+        };
+        self.vm.read_reply = Some(reply);
     }
 
     fn unsupported(&self) -> Fail2 {
@@ -249,9 +289,6 @@ impl Fiber {
             return Ok(KBytes::new_in(&self.live));
         }
         let root = &self.shell.root;
-        if root.resolve_host_mount(path).is_some() {
-            return Err(Fail2::Message(bytes_in(b"bash: redirection: not supported\n", &self.live)?));
-        }
         let size = match root.op(crate::fs::Op::Stat(path)) {
             Ok(crate::fs::Ok_::Info(st)) if st.kind == Kind::File => st.size,
             Ok(_) => return Err(Fail2::Message(open_error(path, Code::IsDirectory, &self.live)?)),

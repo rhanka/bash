@@ -45,6 +45,7 @@ pub(super) struct Vm {
     proc_fds: u64,
     /// A host call a redirection waits on, and the redirections of a simple command to apply.
     pub(super) host_req: Option<HostReq>,
+    pub(super) read_reply: Option<Result<KBytes, Code>>,
     redir_req: Option<Span>,
 }
 
@@ -67,6 +68,7 @@ impl Vm {
             glob_ops: 0,
             proc_fds: 0,
             host_req: None,
+            read_reply: None,
             redir_req: None,
         }
     }

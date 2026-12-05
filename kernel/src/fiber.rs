@@ -218,6 +218,8 @@ pub(crate) enum Pending {
     Redirect,
     /// A command-path stat issued by VM dispatch against a host mount.
     ResolveStat,
+    /// The content of a host-mount file for a `<` redirection.
+    RedirRead,
     #[allow(dead_code)]
     Test(u8, u64),
 }
@@ -1266,6 +1268,7 @@ impl Fiber {
                 _ => return Err(CompleteError::BadOutcome),
             },
             Pending::ResolveStat => return self.complete_resolve(o),
+            Pending::RedirRead => self.complete_read(o),
             Pending::Kernel | Pending::Redirect => return Err(CompleteError::BadOutcome),
             Pending::Test(code, aux) => return self.complete_test(code, aux, o),
         }

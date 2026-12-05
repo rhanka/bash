@@ -107,6 +107,10 @@ impl Fiber {
         };
         let path = fmt_in(&self.live, |s| write!(s, "/dev/fd/{fd}"))?;
         let path = bytes_in(path.as_str().as_bytes(), &self.live)?;
+        if self.shell.root.resolve_host_mount(&path).is_some() {
+            // The kernel cannot stage the data on a host mount: fail closed.
+            return Err(Fail::Unsupported("process substitution: /dev/fd is on a host mount"));
+        }
         let _ = self.shell.root.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None });
         let _ = self.shell.root.op(Op::WriteFile { path: &path, data: b"", offset: None, truncate: true, mode: None, mtime_ms: None });
         self.vm.proc_fds |= 1u64 << fd;
