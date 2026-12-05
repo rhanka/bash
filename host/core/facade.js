@@ -385,6 +385,8 @@ export function createFacade(loader, { browser = false } = {}) {
         runChild: (command, o, combine, scope, parent) => this.#runChild(B, command, o, combine, scope, parent),
       };
       STATE.set(this, B);
+      // Shells sharing a volume's store are rebound together when it is compacted (spec 5.6.3).
+      if (branded && !separate) (fsState(branded).shells ??= new Set()).add(new WeakRef(B));
       if (hasFiles && !branded && userFs === null) addFiles(rootFs, v.files, B.initialCwd);
       seedHostLayout(userFs, defaultLayout, B.initialCwd, v.processInfo, [...B.commandNames, ...customs.map((c) => c.name)]);
       // A host mount at `/` shadows the kernel volume: `v.files` belong
@@ -411,6 +413,7 @@ export function createFacade(loader, { browser = false } = {}) {
         trace: typeof v.trace === "function",
         coverage: !!v.coverage,
       });
+      B.config = buildShellConfig;
       if (branded) {
         const st = fsState(branded);
         const layout = {
@@ -592,6 +595,11 @@ export function createFacade(loader, { browser = false } = {}) {
       o.deadline = Math.min(parent.deadline, deadlineFor(B, options?.timeoutMs, start));
       const { stdout, stderr, exitCode, stdoutKind } = await this.#runLogged(B, command, o, false);
       return stdoutKind === "bytes" ? { stdout, stderr, exitCode, stdoutKind } : { stdout, stderr, exitCode };
+    }
+
+    /** Rebuilds the instance from its live state, or from the journal after a trap (spec 5.6.3). */
+    async compact() {
+      return (await loadExt()).ext.compact(this);
     }
 
     transform() {

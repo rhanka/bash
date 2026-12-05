@@ -1,6 +1,8 @@
 // The host journal and `bash.compact()` (spec/lots/L7a.md §5.6): one checkpoint per journaled kernel volume,
 // one per journaled shell, and the rebuild of a shell on a fresh store. Imported only by `ext.js`.
 import { concat, decodeUtf8, utf8 } from "./bytes.js";
+import { KernelPoisonedError } from "./errors.js";
+import { bashState } from "./facade.js";
 import { fsState, volumeOp, writeChunks } from "./fs.js";
 import { Holder } from "./holder.js";
 import { dirname } from "./paths.js";
@@ -173,3 +175,64 @@ function rebind(S, holder, vfs, saved) {
   S.shell = inst.call(() => inst.engine.Shell.create(vfs, { ...S.config(), cwd: saved.cwd, env: saved.env }));
 }
 
+/** Rebuilds a volume on a fresh store from `tree`, creating the given shells on it before the replay. */
+async function restore(vol, tree, shells) {
+  const st = fsState(vol);
+  const holder = await freshStore(st.holder);
+  const inst = holder.instance;
+  st.holder = holder;
+  st.vfs = st.create(inst);
+  for (const [S, saved] of shells) rebind(S, holder, st.vfs, saved);
+  replay(st, inst, tree);
+  // The replay dirt is consumed through the checkpoint, whose identities now follow the fresh volume.
+  if (VOLUMES.has(vol)) checkpointVolume(vol, true);
+  else inst.call(() => st.vfs.takeDirty());
+}
+
+/** Rebuilds the execution store of a shell whose volume is a host mount at `/` (separate or host fs). */
+async function rebuildExec(B, saved) {
+  const st = fsState(B.rootFs);
+  const holder = await freshStore(B.holder);
+  st.holder = holder;
+  st.vfs = st.create(holder.instance);
+  holder.instance.call(() => st.vfs.mountHost(utf8("/"), 1));
+  rebind(B, holder, st.vfs, saved);
+}
+
+const live = (S) => {
+  const inst = S.holder.instance;
+  return { cwd: inst.call(() => S.shell.cwd()), env: inst.call(() => S.shell.env()) };
+};
+
+/**
+ * `bash.compact()` (spec 5.6.3). A healthy shell is rebuilt on a fresh store from its live state, with every
+ * shell sharing that store. After a trap, a journaled shell is rebuilt from the checkpoints with zero calls
+ * into the poisoned instance; a volume already restored by another shell, or a healthy separate volume, is
+ * reused.
+ */
+export async function compact(bash) {
+  const B = bashState(bash);
+  if (B.seeded) await B.seeded;
+  if (!B.holder.instance && !B.volumeHolder?.instance) return;
+  const vol = volumeOf(B);
+  const vst = vol && fsState(vol);
+  // The volume lives on the shell's own store (default and shared isolation).
+  const onStore = vol && !B.volumeHolder;
+  const sick = (h) => h?.instance?.poisoned === true;
+  if (sick(B.holder) || sick(vst?.holder)) {
+    const cp = vol && VOLUMES.get(vol);
+    if (!B.journal || !B.saved || (vol && !cp?.published)) throw new KernelPoisonedError();
+    if (sick(vst?.holder)) await restore(vol, cp.map, onStore ? [[B, B.saved]] : []);
+    else if (onStore) rebind(B, vst.holder, vst.vfs, B.saved);
+    if (!onStore && sick(B.holder)) await rebuildExec(B, B.saved);
+  } else if (onStore) {
+    if (B.journal) checkpoint(B);
+    const shells = [...(vst.shells ?? [])].map((w) => w.deref()).filter((S) => S && S !== B && S.holder === B.holder);
+    const states = [B, ...shells].map((S) => [S, live(S)]);
+    await restore(vol, B.journal ? VOLUMES.get(vol).map : snapshot(vol), states);
+  } else {
+    if (B.journal) checkpoint(B);
+    await rebuildExec(B, live(B));
+  }
+  if (vol && B.volumeHolder) B.volumeHolder = vst.holder;
+}
