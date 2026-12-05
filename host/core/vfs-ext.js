@@ -1,7 +1,7 @@
 // Lazy half of the L7a filesystems (spec/lots/L7a.md §1): the asynchronous `InMemoryFs` methods, lazy
 // file materialization, the read encodings and the `MountableFs` router. Imported only by `ext.js`.
 import { concat, decodeUtf8, latin1FromBytes, utf8 } from "./bytes.js";
-import { encodeContent, encodingOf, fsState, pathBytes, toMs, volumeOp, writeChunks } from "./fs.js";
+import { encodeContent, encodingOf, fsError, fsState, pathBytes, toMs, volumeOp, writeChunks } from "./fs.js";
 import { mountableState, route } from "./mountable-fs.js";
 import { resolvePath } from "./paths.js";
 
@@ -28,8 +28,12 @@ async function withLazy(st, fn) {
     } catch (e) {
       if (e.raw?.code !== "unsupported" || !e.raw.path.includes(0)) throw e;
       const f = decodeUtf8(e.raw.path).split("\0");
-      const entry = st.holder.lazy.get(f[0] + "\0" + f[1]);
-      writeChunks(st, inst, utf8(f[4]), encodeContent(await entry.load()), { mode: entry.mode, mtime: Number(entry.mtimeMs) }, false, f[4]);
+      const entry = st.holder.lazy?.get(f[0] + "\0" + f[1]);
+      if (!entry) throw fsError("io", e.syscall, e.path);
+      const data = await entry.load();
+      // null or undefined has no byte length (TypeError); another non-byte value fails the quota check.
+      if (data != null && typeof data !== "string" && !(data instanceof Uint8Array)) throw fsError("no-space", e.syscall, e.path);
+      writeChunks(st, inst, utf8(f[4]), encodeContent(data), { mode: entry.mode, mtime: Number(entry.mtimeMs) }, false, f[4]);
     }
   }
 }
@@ -72,12 +76,26 @@ async function readBytes(fs, path) {
   }
 }
 
+/**
+ * Bytes the quota preflight charges for a write (spec 5.3): latin1 and binary count UTF-16 code units,
+ * base64 three quarters of the original length less up to two trailing padding characters.
+ */
+function preflight(content, encoding, bytes) {
+  if (typeof content !== "string") return bytes.length;
+  if (encoding === "latin1" || encoding === "binary") return Math.max(content.length, bytes.length);
+  if (encoding !== "base64") return bytes.length;
+  const pad = Math.min(2, (/[=\s]*$/.exec(content)[0].match(/=/g) ?? []).length);
+  return Math.max(bytes.length, Math.floor(content.length * 3 / 4) - pad);
+}
+
 const write = (append) => (fs, path, content, options) => {
   const st = fsState(fs);
   const p = resolvePath("/", path);
   const path8 = pathBytes(st, p, "open");
-  const bytes = encodeContent(content, encodingOf(options));
-  return withLazy(st, (inst) => writeChunks(st, inst, path8, bytes, undefined, append, p));
+  const encoding = encodingOf(options);
+  const bytes = encodeContent(content, encoding);
+  const reserve = preflight(content, encoding, bytes);
+  return withLazy(st, (inst) => writeChunks(st, inst, path8, bytes, undefined, append, p, reserve));
 };
 
 const text = (tag, syscall) => async (fs, path) => decodeUtf8(await call(fs, path, tag, undefined, syscall));
