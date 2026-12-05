@@ -2294,9 +2294,11 @@ impl Fiber {
     }
 
     /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n`, stopping at a
-    /// subshell or function boundary.
+    /// subshell, function or pipeline-stage boundary. Frames that undo state (prefix assignments,
+    /// stdin, redirected output, `$_`) are kept and pushed back so they still run, innermost first.
     fn exec_loop_jump(&mut self, args: &[KBytes], is_continue: bool) -> Result<(), Fail> {
         let mut n = args.first().map_or(1i64, |a| parse_int(a)).max(1);
+        let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
             let resume = match frame {
                 Frame::CStyleFor(mut cf) => {
@@ -2311,11 +2313,14 @@ impl Fiber {
                     let phase = LoopPhase::CondStart;
                     Frame::Loop { until, cond, body, phase, iter, last_body_exit, in_cond }
                 }
-                Frame::RestoreStdin(prior) => {
-                    self.stdin = prior;
+                Frame::Restore { .. }
+                | Frame::RestoreStdin(_)
+                | Frame::RedirectWrite { .. }
+                | Frame::SetLastArg(_) => {
+                    undo.try_push(frame)?;
                     continue;
                 }
-                Frame::SubshellEnd(_) | Frame::FuncCall(_) => {
+                Frame::SubshellEnd(_) | Frame::FuncCall(_) | Frame::StageEnd(_) => {
                     self.vm.frames.try_push(frame)?;
                     break;
                 }
@@ -2328,6 +2333,9 @@ impl Fiber {
                 }
                 break;
             }
+        }
+        while let Some(frame) = undo.pop() {
+            self.vm.frames.try_push(frame)?;
         }
         Ok(())
     }
@@ -2964,6 +2972,17 @@ mod l3_vm_tests {
         assert_eq!(res3.exit, 0);
         assert_eq!(out3, "");
         assert_eq!(err3, "");
+    }
+
+    #[test]
+    fn break_and_continue_keep_prefix_assignment_restores() {
+        let (res, out, err) = run_script(
+            "for i in 1; do X=1 break; done; echo \"[$X]\"; for i in 1 2; do Y=$i continue; done; echo \"[$Y]\"; \
+             for i in 1; do for j in 1; do Z=1 break 2; done; done; echo \"[$Z]\"",
+        );
+        assert_eq!((res.exit, err.as_str()), (0, ""));
+        assert_eq!(out, "[]\n[]\n[]\n");
+        assert!(res.env.get(b"X").is_none());
     }
 
     #[test]
