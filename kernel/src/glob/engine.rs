@@ -404,9 +404,10 @@ pub(crate) fn replace_glob(
                 // One forward scan per match (never one per start position), one step
                 // counter for the whole subject, and at least 1 unit per search.
                 let mut steps = 0u64;
+                let mut sc = FindScratch::new(g.fwd.len(), b)?;
                 while pos <= subject.len() {
                     work(1).map_err(|()| GlobError::FuelExhausted)?;
-                    let Some((start, end)) = nfa_find(g, subject, pos, b, &mut steps, work)? else {
+                    let Some((start, end)) = nfa_find(g, subject, pos, &mut sc, &mut steps, work)? else {
                         out.try_extend_from_slice(&subject[pos..])?;
                         break;
                     };
@@ -596,33 +597,46 @@ fn nfa_is_match(
 
 /// The leftmost-longest match at or after `from` in one forward pass: threads carry their
 /// start, the earliest start claims each state, and no thread starts after the first match.
+/// The buffers of `nfa_find`, allocated once per replace instead of once per match.
+struct FindScratch {
+    seen: KVec<u32>,
+    gen_tag: u32,
+    stack: KVec<u32>,
+    curr: KVec<(u32, usize)>,
+    next: KVec<(u32, usize)>,
+}
+
+impl FindScratch {
+    fn new(n: usize, b: &Budget) -> Result<Self, GlobError> {
+        let mut seen = KVec::with_capacity_in(n, b)?;
+        for _ in 0..n {
+            seen.try_push(0u32)?;
+        }
+        Ok(Self { seen, gen_tag: 0, stack: KVec::new_in(b), curr: KVec::new_in(b), next: KVec::new_in(b) })
+    }
+}
+
 fn nfa_find(
     g: &CompiledGlob,
     subject: &[u8],
     from: usize,
-    b: &Budget,
+    sc: &mut FindScratch,
     steps: &mut u64,
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<Option<(usize, usize)>, GlobError> {
     let insts = g.fwd.as_slice();
-    let mut seen = KVec::with_capacity_in(insts.len(), b)?;
-    for _ in 0..insts.len() {
-        seen.try_push(0u32)?;
-    }
-    let mut gen_tag = 0u32;
-    let mut stack: KVec<u32> = KVec::new_in(b);
-    let mut curr: KVec<(u32, usize)> = KVec::new_in(b);
-    let mut next: KVec<(u32, usize)> = KVec::new_in(b);
+    let FindScratch { seen, gen_tag, stack, curr, next } = sc;
+    curr.clear();
     let mut best: Option<(usize, usize)> = None;
     let mut pos = from;
     loop {
         if best.is_none() {
             curr.try_push((0, pos))?;
         }
-        gen_tag = gen_tag.wrapping_add(1);
-        if gen_tag == 0 {
+        *gen_tag = gen_tag.wrapping_add(1);
+        if *gen_tag == 0 {
             seen.as_mut_slice().fill(0);
-            gen_tag = 1;
+            *gen_tag = 1;
         }
         next.clear();
         for &(pc0, start) in curr.as_slice() {
@@ -634,10 +648,10 @@ fn nfa_find(
                 *steps += 1;
                 work(1).map_err(|()| GlobError::FuelExhausted)?;
                 let idx = pc as usize;
-                if seen[idx] == gen_tag {
+                if seen[idx] == *gen_tag {
                     continue;
                 }
-                seen[idx] = gen_tag;
+                seen[idx] = *gen_tag;
                 match insts[idx] {
                     GlobInst::Match => match best {
                         Some((s, _)) if s < start => {}
