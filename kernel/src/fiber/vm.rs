@@ -2299,7 +2299,22 @@ impl Fiber {
     /// subshell, function or pipeline-stage boundary. Frames that undo state (prefix assignments,
     /// stdin, redirected output, `$_`) are kept and pushed back so they still run, innermost first.
     fn exec_loop_jump(&mut self, args: &[KBytes], is_continue: bool) -> Result<(), Fail> {
-        let mut n = args.first().map_or(1i64, |a| parse_int(a)).max(1);
+        let depth = self
+            .vm
+            .frames
+            .iter()
+            .rev()
+            .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::FuncCall(_) | Frame::StageEnd(_)))
+            .filter(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }))
+            .count() as i64;
+        if depth == 0 {
+            let name: &[u8] = if is_continue { b"continue" } else { b"break" };
+            self.write_error(name, b"only meaningful in a `for', `while', or `until' loop")?;
+            self.last_exit = 0;
+            return Ok(());
+        }
+        // `break n` past the outermost loop leaves that loop.
+        let mut n = args.first().map_or(1i64, |a| parse_int(a)).clamp(1, depth);
         let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
             let resume = match frame {
@@ -2995,6 +3010,17 @@ mod l3_vm_tests {
         );
         assert_eq!((res.exit, err.as_str()), (0, ""));
         assert_eq!(out, "c=5\nb=5 c=3\nb=x7 1 7\n");
+    }
+
+    #[test]
+    fn break_and_continue_outside_loops_and_past_the_outermost_loop() {
+        let (res, out, err) = run_script(
+            "echo a; break; echo b; for i in 1 2; do echo $i; break 5; done; echo e; \
+             for i in 1 2; do for j in a b; do echo $i$j; continue 9; done; done; echo f",
+        );
+        assert_eq!(res.exit, 0);
+        assert_eq!(out, "a\nb\n1\ne\n1a\n2a\nf\n");
+        assert_eq!(err, "bash: break: only meaningful in a `for', `while', or `until' loop\n");
     }
 
     #[test]
