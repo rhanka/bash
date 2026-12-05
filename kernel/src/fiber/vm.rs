@@ -45,6 +45,9 @@ pub(super) struct Vm {
     proc_fds: u64,
     /// A host call a redirection waits on, and the redirections of a simple command to apply.
     pub(super) host_req: Option<HostReq>,
+    /// Host-mount directory listings read by glob walks during this run, and the one awaited.
+    pub(super) glob_cache: KVec<(KBytes, Option<KVec<(KBytes, Kind)>>)>,
+    pub(super) glob_miss: Option<KBytes>,
     pub(super) read_reply: Option<Result<KBytes, Code>>,
     redir_req: Option<Span>,
 }
@@ -68,6 +71,8 @@ impl Vm {
             glob_ops: 0,
             proc_fds: 0,
             host_req: None,
+            glob_cache: KVec::new_in(live),
+            glob_miss: None,
             read_reply: None,
             redir_req: None,
         }
@@ -686,6 +691,12 @@ impl Fiber {
                             self.start_subst(ast, part, 1)?;
                             return Ok(None);
                         }
+                        Ok(None) if self.vm.host_req.is_some() => {
+                            let req = self.vm.host_req.take().expect("host request");
+                            let simple = KBox::try_new_in(simple, &self.live).map_err(|(_, e)| e)?;
+                            self.vm.frames.try_push(Frame::SimpleResume(cmd_id, simple))?;
+                            return Ok(Some(self.host(Pending::Glob, req)));
+                        }
                         Ok(None) => {
                             self.vm.simple = Some(simple);
                             self.vm.frames.try_push(Frame::SimpleCmd(cmd_id))?;
@@ -820,8 +831,12 @@ impl Fiber {
                             if self.needs_mut(ast, w) {
                                 let fi_ref = &mut *fi;
                                 if !self.fields_job(ast, w, &mut fi_ref.ev, &mut fi_ref.items)? {
-                                    let part = self.vm.subst_req.take().expect("substitution request");
+                                    let part = self.vm.subst_req.take();
                                     self.vm.frames.try_push(Frame::ForInit(fi))?;
+                                    let Some(part) = part else {
+                                        let req = self.vm.host_req.take().expect("host request");
+                                        return Ok(Some(self.host(Pending::Glob, req)));
+                                    };
                                     self.start_subst(ast, part, 1)?;
                                     return Ok(None);
                                 }

@@ -64,6 +64,7 @@ impl Fiber {
                     }
                     let req = host.expect("redirection waits on a host call");
                     let pending = match () {
+                        _ if self.vm.glob_miss.is_some() => Pending::Glob,
                         _ if reading => Pending::RedirRead,
                         _ => Pending::Redirect,
                     };
@@ -248,7 +249,15 @@ impl Fiber {
             return Ok(Some(val));
         }
         let mut found = KVec::new_in(&self.live);
-        self.glob_walk(&val, &mut found)?;
+        let mark = self.vm.glob_ops;
+        if let Err(f) = self.glob_walk(&val, &mut found) {
+            if matches!(f, Fail::GlobHost) {
+                self.vm.glob_ops = mark;
+                *slot = Some(KBox::try_new_in(ev, &self.live).map_err(|(_, e)| e)?);
+                return Ok(None);
+            }
+            return Err(f);
+        }
         match found.len() {
             1 => Ok(found.pop()),
             0 if self.shopt.failglob => Err(Fail::Failglob(val)),

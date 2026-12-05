@@ -188,6 +188,8 @@ pub enum Fail {
     BraceLimit(u64),
     GlobLimit(u64),
     GlobStarsCap,
+    /// A glob walk waits on a host-mount listing (`vm.host_req`); never fatal on a resumable path.
+    GlobHost,
     SubstDepth { proc: bool, cap: u64 },
     ProcSubstCap(u64),
     DeferredSyntax(KBytes),
@@ -218,6 +220,8 @@ pub(crate) enum Pending {
     Redirect,
     /// A command-path stat issued by VM dispatch against a host mount.
     ResolveStat,
+    /// A host-mount directory listing for a glob walk.
+    Glob,
     /// The content of a host-mount file for a `<` redirection.
     RedirRead,
     #[allow(dead_code)]
@@ -1268,6 +1272,7 @@ impl Fiber {
                 _ => return Err(CompleteError::BadOutcome),
             },
             Pending::ResolveStat => return self.complete_resolve(o),
+            Pending::Glob => return self.complete_glob(o).map_err(CompleteError::Fail),
             Pending::RedirRead => self.complete_read(o),
             Pending::Kernel | Pending::Redirect => return Err(CompleteError::BadOutcome),
             Pending::Test(code, aux) => return self.complete_test(code, aux, o),
@@ -1471,6 +1476,11 @@ impl Fiber {
                 return self.done_step();
             }
             Fail::Unsupported(msg) => {
+                self.finish_early(1, Status::Completed, None, Some(format_args!("bash: {msg}\n")));
+                return self.done_step();
+            }
+            Fail::GlobHost => {
+                let msg = "glob: host mount not supported in this context";
                 self.finish_early(1, Status::Completed, None, Some(format_args!("bash: {msg}\n")));
                 return self.done_step();
             }

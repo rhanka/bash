@@ -53,8 +53,17 @@ impl Fiber {
         }
         let job = self.word_job(ast, slot, |f| f.start_fields(ast, Src::Word(word)))?;
         let Some(ev) = job else { return Ok(false) };
-        self.finish_fields(ast, &ev.segs, out, false)?;
-        Ok(true)
+        let (mark, len) = (self.vm.glob_ops, out.len());
+        match self.finish_fields(ast, &ev.segs, out, false) {
+            // The walk restarts once the listing is cached: undo this attempt.
+            Err(Fail::GlobHost) => {
+                self.vm.glob_ops = mark;
+                out.truncate(len);
+                *slot = Some(KBox::try_new_in(ev, &self.live).map_err(|(_, e)| e)?);
+                Ok(false)
+            }
+            r => r.map(|()| true),
+        }
     }
 
     /// Runs a substitution body in a subshell whose stdout goes to a fresh pipe.

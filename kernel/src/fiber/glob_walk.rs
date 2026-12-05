@@ -2,7 +2,8 @@
 //! frontier (no recursion), with the `shopt` glob options, `GLOBIGNORE` and `maxGlobOperations`.
 use super::array::I_GLOB_OPS;
 use super::{Fail, Fiber};
-use crate::fs::{Kind, Ok_, Op};
+use crate::fs::{BatchOk, BatchOp, HostKind, Kind, Ok_, Op};
+use crate::fiber::Outcome;
 use crate::glob::{check_globstar_segments, split_globignore, CompiledGlob, GlobError, GlobOptions};
 use crate::limits::{I_ARRAY_ELEMENTS, I_CALL_DEPTH};
 use crate::mem::{KBytes, KVec};
@@ -151,7 +152,7 @@ impl Fiber {
                 unescape(seg, &mut lit)?;
                 join(&prefix, &lit, &mut path)?;
                 self.glob_tick()?;
-                match self.glob_kind(&path, last) {
+                match self.glob_kind(&path, last)? {
                     Some(k) if last && (!dir_only || k == Kind::Dir) => found.try_push(self.with_slash(path, dir_only)?)?,
                     Some(Kind::Dir) if !last => frontier.try_push((path, i + 1))?,
                     _ => {}
@@ -179,7 +180,7 @@ impl Fiber {
                 }
                 let mut path = KBytes::new_in(&self.live);
                 join(&prefix, name, &mut path)?;
-                let is_dir = kind == Kind::Dir || (kind == Kind::Symlink && !star && self.glob_kind(&path, false) == Some(Kind::Dir));
+                let is_dir = kind == Kind::Dir || (kind == Kind::Symlink && !star && self.glob_kind(&path, false)? == Some(Kind::Dir));
                 if star && is_dir && name != b"." && name != b".." {
                     frontier.try_push((bytes_in(&path, &self.live)?, i))?;
                 }
@@ -202,26 +203,80 @@ impl Fiber {
 
     fn glob_path(&self, display: &[u8]) -> Option<KBytes> {
         let rel = if display.is_empty() { b".".as_slice() } else { display };
-        let path = self.shell.root.resolve(&self.cwd, rel).ok()?;
-        self.shell.root.resolve_host_mount(&path).is_none().then_some(path)
+        self.shell.root.resolve(&self.cwd, rel).ok()
     }
 
     /// The kind of a path (`lstat` for a terminal segment, else `stat`), `None` when missing.
-    fn glob_kind(&self, display: &[u8], lstat: bool) -> Option<Kind> {
-        let path = self.glob_path(display)?;
-        match self.shell.root.op(if lstat { Op::Lstat(&path) } else { Op::Stat(&path) }) {
+    /// On a host mount it comes from the parent listing, a symlink counting as a directory.
+    fn glob_kind(&mut self, display: &[u8], lstat: bool) -> Result<Option<Kind>, Fail> {
+        let Some(path) = self.glob_path(display) else { return Ok(None) };
+        if self.shell.root.resolve_host_mount(&path).is_some() {
+            let cut = display.iter().rposition(|&c| c == b'/');
+            let (parent, name) = match cut {
+                Some(0) => (b"/".as_slice(), &display[1..]),
+                Some(i) => (&display[..i], &display[i + 1..]),
+                None => (b"".as_slice(), display),
+            };
+            let Some(list) = self.glob_readdir(parent)? else { return Ok(None) };
+            let kind = list.iter().find(|(n, _)| n.as_slice() == name).map(|(_, k)| *k);
+            return Ok(kind.map(|k| if k == Kind::Symlink && !lstat { Kind::Dir } else { k }));
+        }
+        Ok(match self.shell.root.op(if lstat { Op::Lstat(&path) } else { Op::Stat(&path) }) {
             Ok(Ok_::Info(st)) => Some(st.kind),
             _ => None,
-        }
+        })
     }
 
+    /// A directory listing; on a host mount it comes from `vm.glob_cache`, and a missing entry
+    /// is `Fail::GlobHost` with the `FsBatch` request in `vm.host_req`.
     fn glob_readdir(&mut self, display: &[u8]) -> Result<Option<KVec<(KBytes, Kind)>>, Fail> {
         let Some(path) = self.glob_path(display) else { return Ok(None) };
         self.charge_work(1 + (path.len() / super::BYTE_CHUNK) as u64)?;
+        if let Some((mount, rest)) = self.shell.root.resolve_host_mount(&path) {
+            let Some((_, cached)) = self.vm.glob_cache.iter().find(|(p, _)| p.as_slice() == path.as_slice()) else {
+                let mut ops = KVec::new_in(&self.live);
+                ops.try_push(BatchOp::ReadDir(bytes_in(rest, &self.live)?))?;
+                let Ok(req) = self.host_fs_batch(mount, ops) else { return Ok(None) };
+                self.vm.host_req = Some(req);
+                self.vm.glob_miss = Some(path);
+                return Err(Fail::GlobHost);
+            };
+            let Some(list) = cached else { return Ok(None) };
+            let mut out = KVec::new_in(&self.live);
+            for (name, kind) in list.iter() {
+                self.charge_work(1)?;
+                out.try_push((bytes_in(name, &self.live)?, *kind))?;
+            }
+            return Ok(Some(out));
+        }
         Ok(match self.shell.root.op(Op::ReadDir(&path)) {
             Ok(Ok_::Entries(list)) => Some(list),
             _ => None,
         })
+    }
+
+    /// Caches the listing a glob walk waits on; an unreadable directory lists as missing.
+    pub(super) fn complete_glob(&mut self, o: Outcome<'_>) -> Result<Option<(super::Pending, crate::fiber::HostReq)>, Fail> {
+        let path = self.vm.glob_miss.take().ok_or(Fail::Unsupported("glob: unexpected host reply"))?;
+        let mut list = None;
+        if let Outcome::Fs(batch) = o {
+            if let Some(Ok(BatchOk::Entries(es))) = batch.at(0) {
+                let mut out = KVec::new_in(&self.live);
+                for i in 0..es.len() {
+                    let Some((name, kind)) = es.at(i) else { continue };
+                    self.charge_work(1)?;
+                    let kind = match kind {
+                        HostKind::File => Kind::File,
+                        HostKind::Directory => Kind::Dir,
+                        HostKind::Symlink => Kind::Symlink,
+                    };
+                    out.try_push((bytes_in(name, &self.live)?, kind))?;
+                }
+                list = Some(out);
+            }
+        }
+        self.vm.glob_cache.try_push((path, list))?;
+        Ok(None)
     }
 
     /// Drops the matches of a `GLOBIGNORE` pattern (`*` never crosses `/`).
