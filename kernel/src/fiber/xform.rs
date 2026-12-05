@@ -236,3 +236,93 @@ fn quote_kv(s: &[u8], key: bool, out: &mut KBytes) -> Result<(), Fail> {
     Ok(out.try_push(b'"')?)
 }
 
+/// `@E`: backslash escapes of `$'...'` strings (unknown escapes stay as written).
+fn unescape(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    let mut i = 0;
+    while i < s.len() {
+        let rep = match (s[i], s.get(i + 1)) {
+            (b'\\', Some(&c)) => match c {
+                b'a' => Some(7),
+                b'b' => Some(8),
+                b'e' => Some(0x1b),
+                b'f' => Some(0x0c),
+                b'n' => Some(b'\n'),
+                b'r' => Some(b'\r'),
+                b't' => Some(b'\t'),
+                b'v' => Some(0x0b),
+                b'\\' | b'\'' | b'"' | b'?' => Some(c),
+                _ => None,
+            },
+            _ => None,
+        };
+        match rep {
+            Some(b) => {
+                out.try_push(b)?;
+                i += 2;
+            }
+            None => {
+                out.try_push(s[i])?;
+                i += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Fiber {
+    /// `@Q`, `@E`, `@P`, `@A`, `@K`, `@k`, `@a`, `@u`, `@U` and `@L`.
+    pub(super) fn transform(&mut self, name: &[u8], op: u8) -> Result<PVal, Fail> {
+        let name = self.deref_name(name)?;
+        let list = target(&name);
+        let base = match list {
+            Target::Arr(b, _) => b,
+            _ => split_sub(&name).map_or(&name[..], |(b, _)| b),
+        };
+        if let (b'K' | b'k', Target::Arr(_, star), true) = (op, &list, self.arrays.arrays.contains_key(base)) {
+            return self.kv_transform(base, op == b'k', *star);
+        }
+        let is_list = !matches!(list, Target::Other);
+        let unset = !is_list && self.scalar(&name)?.is_none();
+        if op == b'a' {
+            let letters = self.attr_letters(base)?;
+            return Ok(match list {
+                Target::Other if unset => PVal::Str(KBytes::new_in(&self.live)),
+                Target::Other => PVal::Str(letters),
+                _ => {
+                    let PVal::List(mut items, star) = self.pval(&name, false)? else { unreachable!("list target") };
+                    for item in items.as_mut_slice() {
+                        *item = bytes_in(&letters, &self.live)?;
+                    }
+                    PVal::List(items, star)
+                }
+            });
+        }
+        let v = self.pval(&name, true)?;
+        if unset && matches!(op, b'Q' | b'K' | b'k' | b'A') {
+            return Ok(PVal::Str(KBytes::new_in(&self.live)));
+        }
+        match op {
+            b'E' | b'A' if is_list => Ok(v),
+            b'Q' | b'K' | b'k' => self.map_val(v, |f, s| {
+                let mut out = KBytes::new_in(&f.live);
+                quote_value(s, &mut out)?;
+                f.checked(out)
+            }),
+            b'E' => self.map_val(v, |f, s| {
+                let mut out = KBytes::new_in(&f.live);
+                unescape(s, &mut out)?;
+                Ok(out)
+            }),
+            b'A' => self.map_val(v, |f, s| {
+                let mut out = f.joined(&[&name, b"="])?;
+                quote_value(s, &mut out)?;
+                f.checked(out)
+            }),
+            b'P' => self.map_val(v, |f, s| f.prompt(s)),
+            b'u' => self.map_val(v, |f, s| f.case_mod(s, CaseDir::Upper, false, None)),
+            b'U' => self.map_val(v, |f, s| f.case_mod(s, CaseDir::Upper, true, None)),
+            b'L' => self.map_val(v, |f, s| f.case_mod(s, CaseDir::Lower, true, None)),
+            _ => Ok(v),
+        }
+    }
+
