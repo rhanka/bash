@@ -217,3 +217,10 @@ fn unquoted_default_operands_split_like_words() {
     );
     assert_eq!(out("f() { printf '<%s>' \"$@\"; echo; }; f \"${u:-}\" ${u:-} \"${u:-a b}\" ${u:-''} x"), "<><a b><><x>\n");
 }
+
+#[test]
+fn review_follow_ups_bang_nounset_and_array_attributes() {
+    assert_eq!(out("echo \"[$!]\""), "[0]\n");
+    assert_eq!(run_env("set -u; echo $!; echo no", &[]), (1, String::new(), "bash: !: unbound variable\n".into()));
+    assert_eq!(out("declare -A m=([k]=v); a=([3]=x); echo \"${m@a}|${a@a}|${m[k]@a}\""), "A|a|A\n");
+}

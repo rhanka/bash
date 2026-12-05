@@ -63,6 +63,8 @@ impl Fiber {
         }
         let v: Option<&[u8]> = match name {
             b"" => None,
+            // No background job runs: "0" (l2/vars-special), unset under `set -u` (spec l.371).
+            b"!" if self.opts.nounset => None,
             b"!" => Some(b"0"),
             b"-" => {
                 let mut buf = KBytes::new_in(&self.live);

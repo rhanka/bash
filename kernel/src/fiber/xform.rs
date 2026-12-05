@@ -286,7 +286,10 @@ impl Fiber {
         if op == b'a' {
             let letters = self.attr_letters(base)?;
             return Ok(match list {
-                Target::Other if unset => PVal::Str(KBytes::new_in(&self.live)),
+                // An array named without a subscript has attributes even without element 0.
+                Target::Other if unset && !(name.as_slice() == base && self.arrays.arrays.contains_key(base)) => {
+                    PVal::Str(KBytes::new_in(&self.live))
+                }
                 Target::Other => PVal::Str(letters),
                 _ => {
                     let PVal::List(mut items, star) = self.pval(&name, false)? else { unreachable!("list target") };
