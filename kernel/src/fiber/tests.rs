@@ -683,4 +683,84 @@ fn host_mount_predicates_suspend_and_resume_across_all_three_forms() {
     assert_eq!(run_host("[[ -d /d && -f /f ]]"), (0, 2));
     assert_eq!(run_host("[ -d /missing -a -f /f ]"), (1, 1));
     assert_eq!(run_host("[[ -d /missing && -f /f ]]"), (1, 1));
+    // NUL bytes in paths fail closed without calling the host.
+    assert_eq!(run_host("test -d $'/d\\x00x'"), (1, 0));
+    assert_eq!(run_host("[ -d $'/d\\x00x' ]"), (1, 0));
+    assert_eq!(run_host("[[ -d $'/d\\x00x' ]]"), (1, 0));
+}
+
+#[test]
+fn conditional_globs_regex_escapes_arith_and_test_operands() {
+    let sh = seeded_vfs_shell();
+    // NUL paths fail closed on VFS too.
+    let (exit, out, err) = run_vfs(&sh,
+        "test -d $'/d\\x00x'; echo $?; [ -e $'/f\\x00x' ]; echo $?; [[ -f $'/f\\x00x' ]]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "1\n1\n1\n"));
+
+    // [[ == ]], [[ = ]], [[ != ]]: pattern matching, quote escaping, and extglob.
+    let (exit, out, err) = run_vfs(&sh,
+        "[[ hello == h* ]]; echo $?; [[ hello = h* ]]; echo $?; \
+         [[ hello != h* ]]; echo $?; [[ world != h* ]]; echo $?; \
+         [[ hello == 'h*' ]]; echo $?; [[ 'h*' == 'h*' ]]; echo $?; \
+         [[ hello == \"h*\" ]]; echo $?; [[ hello == h\\* ]]; echo $?; \
+         [[ a == !(b) ]]; echo $?; [[ b == !(b) ]]; echo $?; \
+         [[ a == '!(b)' ]]; echo $?; [[ aaab == +(a)b ]]; echo $?; \
+         p='h*'; [[ hello == $p ]]; echo $?; [[ hello == \"$p\" ]]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n0\n1\n0\n1\n0\n1\n1\n0\n1\n1\n0\n0\n1\n"));
+
+    // [[ =~ ]]: backslash escapes preserved, invalid regex exits 2.
+    let (exit, out, err) = run_vfs(&sh,
+        "[[ axb =~ a\\.b ]]; echo $?; [[ a.b =~ a\\.b ]]; echo $?; \
+         [[ 'a(b' =~ a\\(b ]]; echo $?; [[ 'a b' =~ a\\ b ]]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "1\n0\n0\n0\n"));
+    let (exit, _, err) = run_vfs(&sh, "[[ abc =~ \"(\" ]]");
+    assert_eq!(exit, 2);
+    assert!(!err.is_empty());
+
+    // [[ ]] integer ops evaluate arithmetic expressions; [ keeps plain integers.
+    let (exit, out, err) = run_vfs(&sh,
+        "x=5; [[ x -eq 5 ]]; echo $?; [[ 1+1 -eq 2 ]]; echo $?; \
+         [[ x*2 -ne 9 && x-1 -lt 5 && x -le 5 && x+1 -gt 5 && x -ge 5 ]]; echo $?; \
+         [[ 1+1 -gt 5 ]]; echo $?; [ 1+1 -eq 2 ]; echo $?; [ x -eq 5 ]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n0\n0\n1\n1\n1\n"));
+
+    // [ / test: POSIX 1..4 arg rules, precedence (! > -a > -o), and -a/-o as operands.
+    let (exit, out, err) = run_vfs(&sh,
+        "[ -z -a -o -n x ]; echo $?; [ a = -a -a b = b ]; echo $?; \
+         [ -n x -a -z -o -a -n y ]; echo $?; [ -a = -a -a b = b ]; echo $?; \
+         [ -a /d -a -f /f ]; echo $?; [ -n -a -a -n -o ]; echo $?; \
+         [ ! a = b ]; echo $?; [ ! '' -o x ]; echo $?; [ \\( -z -a \\) ]; echo $?; \
+         [ -n x -o -z y -a '' ]; echo $?; [ ! -n x -o -n y ]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n1\n1\n0\n0\n0\n0\n1\n1\n0\n0\n"));
+}
+
+#[test]
+fn conditional_regex_charges_work_budget() {
+    let hay = "a".repeat(64_000);
+    // Cheap mismatch fits in 200 units, proving expansion alone does not trip the cap.
+    let sh_cheap = shell(1, &[("maxWorkUnits", 200)], 0, &[]);
+    let mut f = Fiber::spawn(
+        sh_cheap,
+        None,
+        &Opts { script: b"[[ $HAY =~ ^b ]]", env: &[(b"HAY", hay.as_bytes(), false)], ..Opts::default() },
+    ).unwrap();
+    let r = run_done(&mut f);
+    assert_eq!((r.exit, r.status), (1, Status::Completed));
+
+    // Full scan over 64 KiB charges >250 units in `re.is_match` and trips `maxWorkUnits`.
+    let sh_tight = shell(1, &[("maxWorkUnits", 200)], 0, &[]);
+    let mut f = Fiber::spawn(
+        sh_tight,
+        None,
+        &Opts { script: b"[[ $HAY =~ (a+)+b ]]", env: &[(b"HAY", hay.as_bytes(), false)], ..Opts::default() },
+    ).unwrap();
+    let r = run_done(&mut f);
+    assert_eq!(r.exit, 126);
+    assert_eq!(r.status, Status::LimitExceeded);
+    assert_eq!(r.limit_name.as_deref(), Some("maxWorkUnits"));
 }
