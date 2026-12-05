@@ -348,11 +348,11 @@ L5-1 (`spec/lots/L5.md` §5.2) owns `FuncFrame.cells`, the outside-function guar
 
 | Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| Invoked outside any function (including top-level `(local x)` or top-level of a child VFS script) | `bash: local: can only be used in a function\n` | `1` | Recoverable | `ref-test` | `7` |
-| Invalid identifier (`local 1x=3`, `local 1x`, `local +x`) | ``bash: local: `<arg>': not a valid identifier\n`` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `7` |
-| Invalid nameref target (`local -n r=@`) | ``bash: local: `<target>': invalid variable name for name reference\n`` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `7` |
-| Assigning (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) to a `readonly` variable | `bash: <name>: readonly variable\n` | `1` | **Fatal** | `ref-code` (observed in reference, to confirm by snapshot) | `7` |
-| `local x+=val` or `local a=(...)` exceeds `maxStringLength` / `maxArrayElements` | `bash: <ctx>: string length limit exceeded (<cap> bytes)\n` / `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` | `ref-code` (observed in reference, to confirm by snapshot) | `45` |
+| Invoked outside any function (including top-level `(local x)` or top-level of a child script `ScriptEnd`) | `bash: local: can only be used in a function\n` | `1` | Recoverable | `ref-test` | `7#0`, `7#1`, `46#0` |
+| Invalid identifier (`local 1x=3`, `local 1x`, `local +x`) | ``bash: local: `<arg>': not a valid identifier\n`` | `1` | Recoverable (continues operands) | `ref-oracle` | `7#2` |
+| Invalid nameref target (`local -n r=@`) | ``bash: local: `<target>': invalid variable name for name reference\n`` | `1` | Recoverable (continues operands) | `ref-oracle` | `7#3` |
+| Shadowing or assigning (`local R`, `local R=2`, `local R+=2`, `local R=(...)`) when `R` is `readonly` | `bash: <name>: readonly variable\n` *(note: bare `local R` without `=` succeeds in `3.6.0` keeping `R`'s readonly value; `local R=...` with assignment is **fatal**!)* | `1` | **Fatal** (unwinds scope, runs `EXIT` trap) | `ref-oracle` | `7#4` |
+| `local x+=val` or `local a=(...)` exceeds `maxStringLength` / `maxArrayElements` | `bash: local: string length limit exceeded (<cap> bytes)\n` / `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (transactional rollback) | `div-pending` (`S-L6a-1`) | `48#1`, `48#2` |
 
 ---
 
@@ -360,21 +360,22 @@ L5-1 (`spec/lots/L5.md` §5.2) owns `FuncFrame.cells`, the outside-function guar
 
 #### 5.3.1 Option table (`readonly`)
 
-| Option | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+| Option | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| *(no operands)* or `-p` *(no operands)* | Lists all set scalar variables carrying `VarAttrs::READONLY` sorted by name as `declare -r <name>="<escaped>"\n` (where `\` -> `\\` and `"` -> `\"`); exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `8` |
-| `-a` / `-A` | Accepted; with no operands falls through to the readonly listing; with operands marks assigned scalar/array `READONLY` (`readonly a=(1 2)` or `readonly -A m=([k]=v)`). Observed in reference, to confirm by snapshot. | `ref-code` | `8` |
-| `--` | Ends option scanning; all subsequent words are operands. Observed in reference, to confirm by snapshot. | `ref-code` | `8` |
-| Other `-<opt>` before `--` (e.g. `-f`, `-z`) | Silently skipped during option scan (words starting with `-` before `--` are ignored); with no remaining operands prints the readonly listing, exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `8` |
-| Operands `NAME`, `NAME=v`, `NAME+=v`, `NAME=(...)`, `NAME+=(...)`, `NAME[i]=v` | `NAME` alone marks `NAME` readonly (even if unset or already readonly). Forms with values check `READONLY` first, assign/append (enforcing `maxStringLength` and `maxArrayElements` before mutation), then set `READONLY`. Observed in reference, to confirm by snapshot. | `ref-code` | `8`, `9` |
+| *(no operands)* or `-p` *(no operands)* | Lists all set scalar variables carrying `VarAttrs::READONLY` sorted by name as `declare -r <name>="<escaped>"\n` (`\` -> `\\`, `"` -> `\"`); exit `0`. | `ref-oracle` | `8#0` |
+| `-p <operand...>` *(operands present)* | `-p` is ignored when operands are present (`readonly -p R` marks `R` readonly and prints nothing, `ref-oracle`, exit `0`). | `ref-oracle` | `8#1` |
+| `-a` / `-A` | With 0 operands falls through to readonly listing; with operands marks assigned scalar/array `READONLY` (`readonly a=(1 2)`, `readonly -A m=([k]=v)`). | `ref-oracle` | `8#0` |
+| `--` | Ends option scanning; all subsequent words are operands. | `ref-oracle` | `8#0` |
+| Other `-<opt>` before `--` (`-f`, `-z`) | Silently skipped during option scan; with 0 remaining operands prints readonly listing, exit `0`. | `ref-oracle` | `8#0` |
+| Operands `NAME`, `NAME=v`, `NAME+=v`, `NAME=(...)`, `NAME+=(...)`, `NAME[i]=v` | Bare `NAME` marks `NAME` (or resolved nameref referent) `READONLY` even if unset or already readonly. Value forms resolve namerefs, check `READONLY` first, assign/append transactionally, then set `READONLY`. | `ref-oracle` / `div-pending` (`P-L6a-6`) | `8#0`, `9#0`–`9#4`, `44#0` |
 
 #### 5.3.2 Error table (`readonly`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| Reassigning or appending (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) to an already-`readonly` variable | `bash: <name>: readonly variable\n` | `1` | **Fatal** (in POSIX and default mode alike) | `ref-code` (observed in reference, to confirm by snapshot) | `9` |
-| Invalid identifier operand (e.g. `readonly 1bad=x`, `readonly +r`) | Reference `3.6.0` lacks an identifier check in `readonly` and inserts into the shell environment while setting `VarAttrs::READONLY` (`unverified`: observed in reference, to confirm by snapshot `l6a/readonly-errors`; Room 2 matches the recorded snapshot). | `0` (`unverified`) | — | `unverified` (observed in reference, to confirm by snapshot) | `9` |
-| `readonly x+=val` / array literal exceeds `maxStringLength` or `maxArrayElements` | `bash: <ctx>: string length limit exceeded (<cap> bytes)\n` / `bash: array element limit exceeded (<cap>)\n` (`sandbox` `S-L6a-1` unifies `maxStringLength` tag across `+=`) | `126` | `LimitExceeded` | `ref-code` (`sandbox`, §9.3) | `45` |
+| Reassigning or appending (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) directly or via nameref to an already-`readonly` variable | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap) | `ref-oracle` / `div-pending` (`P-L6a-6`) | `9#0`–`9#4`, `44#0` |
+| Non-identifier operand (`readonly 1bad=x`, `readonly +r`) | Verified in `just-bash@3.6.0` (`readonly-invalid`): `readonly` performs no identifier regex check and records the key with `READONLY` (`exit 0`, empty stderr; reproduced as strict `3.6.0` parity). | `0` | — | `ref-oracle` | `9#5` |
+| `readonly x+=val` / array literal exceeds `maxStringLength` or `maxArrayElements` | `bash: readonly: string length limit exceeded (<cap> bytes)\n` / `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (transactional rollback) | `div-pending` (`S-L6a-1`) | `48#1`, `48#2` |
 
 ---
 
@@ -382,93 +383,100 @@ L5-1 (`spec/lots/L5.md` §5.2) owns `FuncFrame.cells`, the outside-function guar
 
 #### 5.4.1 Option table (`export`)
 
-| Option | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+| Option | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| *(no operands)* or `-p` *(no operands, without `-n`)* | Lists all exported scalar variables that currently hold a set value (`BASH_ALIAS_*` names excluded) sorted by name as `declare -x <name>=<dq_val>\n`; exit `0`. | `ref-test` | `10` |
-| `-n` | Un-exports each operand while keeping its value (`export -n FOO`); `export -n FOO=bar` checks readonly, sets `FOO=bar`, and removes `EXPORTED`. `export -n` with zero operands does nothing and exits `0`. (`ref-test` for `export -n FOO`; `=bar` and 0-arg behaviour `ref-code`, observed in reference, to confirm by snapshot.) | `ref-test` / `ref-code` | `10`, `11` |
-| `--` | Ignored as an option marker (`export -- FOO=bar` exports `FOO`). Note: in `3.6.0` `--` does not stop a later `-n`/`-p` from being recognised, and any other `-<X>` word (e.g. `export -z`) is treated as an operand and rejected as `not a valid identifier`. Observed in reference, to confirm by snapshot. | `ref-code` | `11` |
-| Operands `NAME`, `NAME=v`, `NAME+=v` | `NAME` without `=` creates `NAME=""` if unset (`ref-test`) and sets `EXPORTED`. `NAME=v` and `NAME+=v` check `READONLY`, check `maxStringLength` **before** allocation (§4.2 item 3), set/append `NAME`, and set `EXPORTED`. | `ref-test` / `ref-code` | `10`, `11`, `45` |
+| *(no operands)* or `-p` *(no operands, without `-n`)* | Lists all exported scalar entries in `Fiber.env` (`BASH_ALIAS_*` excluded) sorted by name as `declare -x <name>=<dq_val>\n`; exit `0`. | `ref-test` | `10#0` |
+| `-p <operand...>` *(without `-n`)* | `-p` is ignored when operands are present; exports operands normally (`export -p FOO=1` sets and exports `FOO`, printing nothing, `ref-oracle`). | `ref-oracle` | `10#1` |
+| `-n` | Un-exports each operand while keeping its value (`export -n FOO`); `export -n FOO=bar` checks `READONLY`, sets `FOO=bar`, and clears `EXPORTED`. `export -n` with 0 operands is a no-op, exit `0`. | `ref-test` / `ref-oracle` | `10#0`, `11#2` |
+| `--` | Ignored as an option word (`export -- FOO=bar` exports `FOO`; in `3.6.0` a subsequent `-n`/`-p` is still recognised, and any other `-<X>` word such as `-z` is treated as an operand and rejected as `not a valid identifier`). | `ref-oracle` | `11#1` |
+| Operands `NAME`, `NAME=v`, `NAME+=v` (including when `NAME` is an array!) | Resolves namerefs (`P-L6a-6`). Bare `NAME` creates `env[NAME] = ""` if not in `env` (**even if `NAME` is an existing array**, leaving `ArrayStore.arrays[NAME]` intact while setting `env[NAME] = ""` and `EXPORTED`, verified on `3.6.0` `export-array`!). `NAME=v` and `NAME+=v` check `READONLY`, check `maxStringLength` before allocating, write scalar/element `0`, and set `EXPORTED`. | `ref-test` / `ref-oracle` | `10#0`, `10#2`, `48#0` |
 
 #### 5.4.2 Error table (`export`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| Invalid identifier (`export 1a=b`, `export a-b`, `export -z`) without `-n` | ``bash: export: `<arg>': not a valid identifier\n`` | `1` | Recoverable (continues remaining operands; fatal in `set -o posix`) | `ref-code` (observed in reference, to confirm by snapshot) | `11` |
-| Invalid identifier under `export -n` (`export -n 1a FOO`) | ``bash: export: `<arg>': not a valid identifier\n`` | `1` | Recoverable, **stops immediately** (later operands on the same `export -n` command are not unexported) | `ref-code` (observed in reference, to confirm by snapshot) | `11` |
-| Assigning/appending (`=`, `+=`) to a `readonly` variable | `bash: <name>: readonly variable\n` | `1` | **Fatal** | `ref-code` (observed in reference, to confirm by snapshot) | `11` |
-| `export NAME+=value` exceeds `maxStringLength` (**sandbox limit, §9.3**) | `bash: export: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, checked before allocation) | `ref-code` (diverges as `sandbox`, §9.3) | `45` |
+| Invalid identifier (`export 1a=b`, `export a-b`, `export -z`, `export 'a[0]=1'`) without `-n` | ``bash: export: `<arg>': not a valid identifier\n`` | `1` | Recoverable in default mode (continues operands); **fatal in `set -o posix`** (unwinds scope, runs `EXIT` trap) | `ref-oracle` | `11#0`, `11#1`, `11#5` |
+| Invalid identifier under `export -n` (`export -n 1bad B`) | ``bash: export: `<arg>': not a valid identifier\n`` | `1` | Recoverable in default mode (**stops immediately**: `B` stays exported, `ref-oracle`); **fatal in `set -o posix`** | `ref-oracle` | `11#2` |
+| Assigning/appending (`=`, `+=`) directly or via nameref to a `readonly` variable | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap) | `ref-oracle` / `div-pending` (`P-L6a-6`) | `11#3`, `44#0` |
+| `export NAME+=value` exceeds `maxStringLength` | `bash: export: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, transactional rollback) | `div-pending` (`S-L6a-1`) | `48#0` |
 
 ---
 
-### 5.5 `unset` (Slice `L6a-1`)
+### 5.5 `unset` (Slice `L6a-2`)
 
-#### 5.5.1 Variable-first rule, scoping & subscript rules
-1. **Default target order (owner decision, §9.1 `upstream-defect`, Case `40`):** When neither `-v` nor `-f` is active, `unset <name>` checks whether `<name>` is a nameref or an existing variable (set in `env`, present in `ArrayStore.arrays`, or marked declared-unset in local/global scope). If so, it unsets **only** that variable (leaving any function `<name>` intact!). Only when no such variable exists does `unset <name>` remove `Vm.functions[<name>]`. (`just-bash 3.6.0` deleted both the variable and any same-named function simultaneously.)
-2. **Nameref interplay:** Without `-n`, if `<name>` has `VarAttrs::NAMEREF` and resolves to a non-empty target `T != <name>`, `unset` operates on `T` (keeping `<name>` as a nameref). If `Q-L6a-1` (`unset -n`, §9.2) is approved, `unset -n <name>` clears `NAMEREF` and unsets `<name>` itself without dereferencing.
-3. **Local cell-stack & temp-env interplay (`ref-code`, observed in reference, to confirm by snapshot):**
-   - **Same-frame `unset` (value-unset):** When `<target>` was declared `local` in the **current** `FuncFrame` (`declaring_depth == call_depth`), `unset` deletes its scalar/array value and `EXPORTED` attribute while keeping its `SavedCell` in `FuncFrame` (`ref-test` for basic local unset; outer global stays hidden until `FuncFrame` returns, then restores — unless a prefix temp-env binding on the function was read/mutated prior to `local`, in which case popping reveals that temp-env value).
-   - **Cross-frame `unset` (dynamic cell-unset):** When `unset <target>` runs inside a deeper callee (`declaring_depth < call_depth`), it pops the innermost `SavedCell` for `<target>`, immediately restoring and exposing the next outer scope's value (caller's local or global; if all local cells are popped, any prefix temp-env binding is also peeled to reveal the global).
-   - **Prefix temp-env `unset`:** Outside local cells, `v=temp cmd` where `cmd` runs `unset v` peels the `Restore` temp-env entry and reveals the pre-command global value of `v`.
+#### 5.5.1 Precedence, flag combinations, scoping & subscript rules
+1. **Default variable-first target order (`D-L6a-2`, 05/12 owner decision, Case `40`):** In default mode (neither `-v` nor `-f` set), `unset <name>` checks whether `<name>` is a nameref or an existing variable (present in `Fiber.env`, present in `ArrayStore.arrays`, carrying `VarAttrs::DECLARED`, or holding an active `SavedCell` with `local_declared`). If so, it unsets **only** that variable, leaving any function `<name>` intact; otherwise it removes `Vm.functions[<name>]`.
+2. **Option parsing & flag combinations (`-v`, `-f`, `-n`, `--`, `ref-oracle` + `Q-L6a-1`):**
+   - Verified in `just-bash@3.6.0` (`unset-dd-and-mixed`): `unset` scans arguments left-to-right; `--` is **not** an option terminator in `3.6.0` (`unset -- x` emits ``bash: unset: `--': not a valid identifier\n``, sets sticky exit `1`, and still unsets `x`!), and standalone `-v` / `-f` switch the active mode for subsequent operands on the same command (`unset -f fn -v v` unsets function `fn` then variable `v`).
+   - Under conductor decision `Q-L6a-1` (`P-L6a-2`), standalone `-n` and bundled combinations of `[vfn]+` (`-nv`, `-vn`) are recognised: `-n` sets `nameref_self = true` (variable mode, no dereference), `-v` sets `nameref_self = false` (variable mode, dereferences namerefs; last of `-n`/`-v` wins in `-nv` vs `-vn`? Note in GNU bash `-n` wins in both `-nv` and `-vn` — verified `nv:0:keep:[u]` and `vn:0:keep:[u]` in GNU Bash 5.3.9! So once `-n` is given, `nameref_self = true`!), while combining `-n` with `-f` on the same flag word (`-nf`) or switching `-f` after `-n` follows mode: `-nf` / `-vf` in one bundled word emits `bash: unset: cannot simultaneously unset a function and a variable\n` (`exit 1`, stops), whereas sequential `unset -f fn -v v` keeps `3.6.0`'s positional switch!
+   - When `nameref_self` is active (`unset -n r`): if `r` has `VarAttrs::READONLY`, fail recoverably (`exit 1`) with `bash: unset: r: cannot unset: readonly variable\n` (leaving `r` and its referent untouched); otherwise clear `NAMEREF`/`INERT_NAMEREF` on `r` and unset `r` itself without dereferencing (even if `r`'s referent `R` is `readonly`, verified in GNU Bash 5.3.9!).
+3. **Local `SavedCell` & prefix temp-env interplay (§4.1):**
+   - **Same-frame `unset` (value-unset):** When `<target>`'s innermost active `SavedCell` belongs to the **current** `FuncFrame`, delete `env[<target>]`, `arrays[<target>]`, `EXPORTED`, and `cell.local_declared` while keeping the `SavedCell` in `FuncFrame` so the shadowed outer binding remains hidden until function return (unless `cell.temp_env_revealed` is true, in which case popping reveals the temp-env value).
+   - **Cross-frame `unset` (dynamic cell-unset):** When `<target>`'s innermost active `SavedCell` belongs to an **outer** caller `FuncFrame`, pop that `SavedCell` immediately, restoring the next outer scope's binding; if no active `SavedCell` for `<target>` remains, set `fully_unset` for that call depth and peel any active `Frame::Restore` prefix temp-env entry to reveal the pre-call global value.
+   - **Prefix temp-env `unset`:** Outside local cells, `v=temp cmd` where `cmd` runs `unset v` peels the innermost `Frame::Restore` entry for `v` and reveals `v`'s underlying value.
 4. **Array element subscripts `name[sub]`:**
-   - `sub` is `@` or `*`: deletes the entire array `name` and scalar `env[name]`.
-   - `name` is associative (`ShellArray::Assoc`): `'lit'` strips single quotes; `"..."` expands inner `$` / `` ` ``; unquoted containing `$` expands word parts; plain literal is used verbatim; deletes that key.
-   - `name` is an explicit scalar (set in `env`, or under `-v` also declared-unset, and neither indexed nor associative array): fails with `not an array variable` (exit `1`).
-   - `name` is an indexed array and `sub` is single- or double-quoted (`'k'` or `"k"`): fails with `not a valid identifier` (exit `1`); if `name` does not exist at all, quoted `sub` is a silent no-op (exit `0`).
-   - Otherwise `sub` is evaluated as arithmetic (`f64_trunc` -> `i64`, parse failure fallback base-10 prefix or `0`). `idx >= 0` removes key `idx as u64`. `idx < 0` indexes `elements.len() as i64 + idx` into the sorted sparse elements of `name`; if `elements` is empty or `pos < 0`, fails with `bash: line <L>: unset: [<idx>]: bad array subscript\n` (exit `1`).
+   - Check `READONLY` on `name` (after nameref resolution of `name`): if readonly, fail recoverably (`exit 1`).
+   - Unquoted `sub` equal to `@` or `*`: deletes the entire array `ArrayStore.arrays[name]` and scalar `env[name]`.
+   - `name` is `ShellArray::Assoc`: `'lit'` strips single quotes (so `unset "m['@']"` deletes literal key `@` without deleting the whole array, `ref-oracle`!); `"..."` expands inner parameter/command/arith parts resumably; unquoted containing `$` expands word parts; plain literal is used verbatim; removes that key.
+   - `name` is an explicit scalar (in `env`, or under `-v` also `DECLARED`/`local_declared`, and neither `Indexed` nor `Assoc`): fails with `bash: unset: <name>: not an array variable\n` (`exit 1`).
+   - `name` is `ShellArray::Indexed` and `sub` is `'...'` or `"..."`: fails with `bash: unset: <sub>: not a valid identifier\n` (`exit 1`); if `name` does not exist at all, quoted `sub` is a silent no-op (`exit 0`).
+   - Otherwise evaluate `sub` as arithmetic (`f64_trunc -> i64`; parse failure falls back to leading base-10 integer or `0`). `idx >= 0` (up to `MAX_SAFE_INT`) removes sparse key `idx as u64`. `idx < 0` resolves via `array::index_from_end(arr.max_index(), idx)` (`max_index + 1 + idx`, `P-L6a-11`, matching `${a[idx]}` and GNU bash!); if `arr` is empty or `max_index + 1 + idx < 0` (or `idx > MAX_SAFE_INT`), fails with `bash: line <L>: unset: [<idx>]: bad array subscript\n` (`exit 1`).
 
 #### 5.5.2 Option table (`unset`)
 
-| Option | Behaviour in `just-bash 3.6.0` (plus §9.1 / §9.2) | Basis | Case(s) |
+| Option | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| *(no flags)* | Variable-first mode (§9.1 owner decision): unsets variable/array/cell `<name>` if present, otherwise unsets function `<name>`. Zero args: no-op, exit `0`. | `ref-test` + §9.1 `upstream-defect` | `12`, `13`, `14`, `40` |
-| `-v` | Variable-only mode for all subsequent operands (never touches `Vm.functions`). | `ref-test` | `12`, `14`, `40` |
-| `-f` | Function-only mode for all subsequent operands: removes `Vm.functions[arg]`; never errors on missing functions or non-identifier names. | `ref-test` | `12` |
-| `-n` | In `3.6.0`: not recognised (treated as invalid identifier `-n`, exit `1`, then dereferences following nameref). Subject to owner question `Q-L6a-1` (§9.2, recommended `upstream-defect`: unset nameref itself). Observed in reference, to confirm by snapshot. | `ref-code` | `15` / `42` |
+| *(no flags)* | Variable-first mode (`D-L6a-2`): unsets variable/array/declared-unset `<name>` if present, else function `<name>`. Zero args: no-op, exit `0`. | `div-approved` (`D-L6a-2`) | `12#0`, `13#0`–`13#3`, `14#0`, `40#0` |
+| `-v` | Variable-only mode for subsequent operands (dereferences namerefs unless `-n` was also given). | `ref-test` | `12#1`, `14#1`, `40#0` |
+| `-f` | Function-only mode for subsequent operands: removes `Vm.functions[arg]`; never errors on missing or non-identifier names. | `ref-test` | `12#1`, `15#0` |
+| `-n` *(and `-nv` / `-vn`)* | Nameref-self mode (`Q-L6a-1` / `P-L6a-2`): clears `NAMEREF` and unsets `<name>` itself without dereferencing its target. | `div-pending` (`P-L6a-2`) | `42#0`, `42#1` |
+| `--` | Treated in `3.6.0` as an operand, not an option terminator: emits ``bash: unset: `--': not a valid identifier\n`` (`exit 1`) and continues processing remaining operands (`ref-oracle`). | `ref-oracle` | `15#0` |
 
 #### 5.5.3 Error table (`unset`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| Invalid identifier in default or `-v` mode (`unset 1bad`, `unset a-b`, `unset -z`) | ``bash: unset: `<arg>': not a valid identifier\n`` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `15` |
-| Readonly variable or readonly array (`unset R`, `unset 'RO_ARR[0]'`, or nameref pointing to readonly `R`) | `bash: unset: <target>: cannot unset: readonly variable\n` | `1` | **Recoverable** (continues operands; unlike assignment, `unset` on readonly is non-fatal!) | `ref-code` (observed in reference, to confirm by snapshot) | `15` |
-| Subscript on scalar variable (`s=1; unset 's[0]'`) | `bash: unset: <name>: not an array variable\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `14`, `15` |
-| Quoted string subscript on indexed array (`a=(1); unset "a['k']"`) | `bash: unset: <quoted_sub>: not a valid identifier\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `15` |
-| Out-of-bounds negative subscript on empty or indexed array (`a=(1); unset 'a[-2]'`) | `bash: line <N>: unset: [<evaluated_idx>]: bad array subscript\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `15` |
+| Invalid identifier in default/`-v`/`-n` mode (`unset 1bad`, `unset a-b`, `unset --`, `unset -z`) | ``bash: unset: `<arg>': not a valid identifier\n`` | `1` | Recoverable (continues operands; stays recoverable in `set -o posix`) | `ref-oracle` | `15#0` |
+| Simultaneous `-v`/`-n` and `-f` in one flag word (`unset -vf x`, `unset -nf x`) | `bash: unset: cannot simultaneously unset a function and a variable\n` | `1` | Recoverable (stops immediately) | `div-pending` (`P-L6a-2`) | `42#2` |
+| Readonly variable, readonly array, nameref to readonly (without `-n`), or readonly nameref (with `-n`) | `bash: unset: <target>: cannot unset: readonly variable\n` | `1` | **Recoverable** (continues operands; never aborts script!) | `ref-oracle` / `div-pending` (`P-L6a-2`) | `15#1`, `42#1` |
+| Subscript on scalar variable (`s=1; unset 's[0]'`, `declare u; unset -v 'u[0]'`) | `bash: unset: <name>: not an array variable\n` | `1` | Recoverable (continues operands) | `ref-oracle` | `15#2` |
+| Quoted string subscript on indexed array (`a=(1); unset "a['k']"`) | `bash: unset: <quoted_sub>: not a valid identifier\n` | `1` | Recoverable (continues operands) | `ref-oracle` | `15#3` |
+| Out-of-bounds negative or `> MAX_SAFE_INT` subscript (`a=(1); unset 'a[-2]'`, `e=(); unset 'e[-1]'`) | `bash: line <N>: unset: [<evaluated_idx>]: bad array subscript\n` | `1` | Recoverable (continues operands) | `ref-oracle` / `div-pending` (`P-L6a-11`) | `15#4`, `47#0` |
 
 ---
 
-### 5.6 `eval` (Slice `L6a-2`)
+### 5.6 `eval` (Slice `L6a-3`)
 
-L5-5 (`spec/lots/L5.md` §4.3, §5.9.1, §5.9.3) owns `ProgEnd(Eval)`, `maxSourceDepth` recursion enforcement (`exit 126`), control-flow pass-through (`break`, `continue`, `return`, `exit`), and error containment. L6a owns the complete option/error surface, shared fd-0 read-offset semantics with `read`, and the pre-allocation byte-length checks of §4.2 item 3.
+L5-5 (`spec/lots/L5.md` §5.9.1, §5.9.3) owns `ProgEnd(Eval)`, `maxSourceDepth` enforcement, control-flow pass-through, and error containment. L6a owns the complete option/error surface, shared fd-0 offset preservation with `read`/`mapfile`, and pre-allocation `maxStringLength`/`maxSourceBytes` checks (§4.2 item 4).
 
 #### 5.6.1 Option table (`eval`)
 
-| Option / Form | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+| Option / Form | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| *(no args)* or whitespace-only joined args (`eval`, `eval ""`, `eval "  \t "`) | No-op; preserves stdin offset; exit `0`. | `ref-test` | `17` |
-| `--` *(as first arg)* | Consumes `--` and joins `args[1..]` with `" "` for evaluation (`eval -- -x` runs command `-x`). Observed in reference, to confirm by snapshot. | `ref-code` | `17` |
-| `-` *(single dash as first arg)* | Treated as an ordinary command operand, NOT an option terminator (`eval -` attempts to run command `-` -> `127`). Observed in reference, to confirm by snapshot. | `ref-code` | `17` |
-| Unredirected vs redirected stdin | Unredirected `eval 'read a'` shares the enclosing scope's fd `0` so a subsequent `read b` reads the next line; `printf ... \| eval 'read a'` or `eval 'read a' < f` scopes fd `0` to `eval` and restores the outer fd `0` afterward. Observed in reference, to confirm by snapshot. | `ref-code` | `32` (`L6a-3`) |
+| *(no args)* or whitespace-only joined args (`eval`, `eval ""`, `eval " \t "`) | No-op; preserves stdin offset; exit `0`. | `ref-test` | `17#0` |
+| `--` *(as first arg)* | Consumes `--` and space-joins `args[1..]` for evaluation. | `ref-oracle` | `17#1` |
+| `-` *(single dash as first arg)* | Treated as a command operand, NOT an option terminator (`eval -` dispatches `-` -> `127`). | `ref-oracle` | `17#1` |
+| Unredirected vs redirected stdin | Unredirected `eval 'read a'` shares the enclosing scope's fd `0` (`pos` advances in place); `printf ... \| eval 'read a'` or `eval 'read a' < f` scopes fd `0` via `FdRestore` and restores outer fd `0` afterward. | `ref-oracle` | `32#1`, `32#2` |
 
 #### 5.6.2 Error table (`eval`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| Leading invalid option (`eval -x`, `eval -z`, `args[0]` matching `^-.+` and `!= "--"`) | `bash: eval: <opt>: invalid option\neval: usage: eval [arg ...]\n` | `2` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `17` |
-| Parser syntax error in evaluated text (`eval 'for do done'`) | `bash: eval: Parse error at <L>:<C>: <msg>\n` | `1` | Recoverable (script continues) | `ref-test` | `18` |
-| Lexer error in evaluated text (`eval "echo 'unterminated"`) | `bash: line <N>: <msg>\n` | `2` (`unverified`: pinned by snapshot) | **Fatal** (not caught by `eval`'s parser-error recovery path in `3.6.0`) | `ref-code` (observed in reference, to confirm by snapshot) | `18` (and L5 `56`) |
-| `eval` nesting depth `>= maxSourceDepth` (L5 §5.9.3 `sandbox` row) | `bash: eval: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`) | `ref-code` (`sandbox`, L5 `73`) | `46`, L5 `73` |
-| Joined `eval` text exceeds `maxStringLength` or `maxSourceBytes` (§4.2 item 3, §9.3) | `bash: eval: string length limit exceeded (<cap> bytes)\n` / `bash: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength` / `maxSourceBytes`, before join allocation) | `ref-code` (`sandbox`, §9.3) | `46` |
+| Leading invalid option (`eval -x`, `args[0]` matching `^-.+` and `!= "--"`) | `bash: eval: <opt>: invalid option\neval: usage: eval [arg ...]\n` | `2` | Recoverable | `ref-oracle` | `17#2` |
+| Parser syntax error in evaluated text (`eval 'for do done'`) | `bash: eval: Parse error at <L>:<C>: <msg>\n` | `1` | Recoverable | `ref-test` | `18#0` |
+| Lexer error in evaluated text (`eval "echo 'open"`) | `bash: line <N>: <msg>\n` | `2` | **Fatal** (verified in `3.6.0` `eval-lexer`; runs `EXIT` trap) | `ref-oracle` | `18#1` |
+| `source_depth >= maxSourceDepth` (shared across `eval`, `source`, `Dispatch::Script`, traps) | `bash: eval: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`) | L5 row 7 (`sandbox`) | `50#0`, L5 `73` |
+| Joined `eval` text exceeds `maxStringLength` or `maxSourceBytes` (§4.2 item 4) | `bash: eval: string length limit exceeded (<cap> bytes)\n` / `bash: eval: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength` / `maxSourceBytes`, before join allocation) | `div-pending` (`S-L6a-4`) | `49#0`, `49#1` |
 
 ---
 
-### 5.7 `source` and `.` (Slice `L6a-2`)
+### 5.7 `source` and `.` (Slice `L6a-3`)
 
-L5-5 (`spec/lots/L5.md` §4.3, §5.9.2) owns `ProgEnd(Source)`, `$PATH` + `cwd` file lookup, `return` unwinding out of sourced files, `BASH_SOURCE` function-definition tagging, and `maxSourceDepth`. L6a owns the complete option/error surface (`--`, non-option `-x` filename behaviour, directory targets, caller-positional inheritance when no extra args are passed) and pre-allocation file-size limits (§4.2 item 3). Note: `.` is a POSIX special builtin (`set -o posix` persists prefix assignments on `.` per L5 §5.13 item 4), while `source` is not.
+L5-5 (`spec/lots/L5.md` §5.9.2) owns `ProgEnd(Source)`, `$PATH` + `cwd` lookup, `return` unwinding, and `$1..$9` restoration. L6a owns the complete option/error surface (including host-mount errors) and streaming byte-cap enforcement (§4.3 item 1). `.` is a POSIX special builtin (`set -o posix` persists prefix assignments on `.`), while `source` is not.
 
 #### 5.7.1 Option table (`source` / `.`)
 
-| Option / Form | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+| Option / Form | Behaviour | Basis | Case#Step |
 |---|---|---|---|
 | `--` *(as first arg)* | Ends option scanning (`source -- -file.sh` sources `-file.sh`; `source --` with no second arg fails with `filename argument required`, exit `2`). Observed in reference, to confirm by snapshot. | `ref-code` | `19`, `20` |
 | Leading `-<opt>` other than `--` (e.g. `source -x`) | Not treated as an option: `-x` is used literally as the `<filename>` operand and searched in `$PATH` then `cwd`. Observed in reference, to confirm by snapshot. | `ref-code` | `20` |
