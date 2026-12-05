@@ -90,6 +90,10 @@ enum ArithTask {
     },
     ArrayRead { ast: usize, array: Span },
     IncDecSub { ast: usize, array: Span, inc: bool, prefix: bool },
+    /// Finishes `name++`/`--name` once the current value is on the value stack.
+    IncDecVar { ast: usize, name: Span, inc: bool, prefix: bool },
+    /// Finishes a compound assignment once the current value is on the value stack.
+    AssignFinish { ast: usize, op: ArithAssignOp, var: Span, string_key: Option<Span>, keyed: bool, rhs: f64, sub: f64 },
     PopIndir,
 }
 
@@ -484,6 +488,30 @@ impl Fiber {
         arr.set_indexed(idx, text.as_str().as_bytes(), false, cap, &self.live)?;
         Ok(())
     }
+    /// Schedules the arithmetic text of variable `name` on the task stack (no Rust recursion),
+    /// rejecting a cycle back to `name` and indirection deeper than `MAX_INDIRECTION_DEPTH`.
+    fn push_arith_indir(
+        &mut self,
+        tasks: &mut KVec<ArithTask>,
+        indirs: &mut KVec<(KBytes, Ast)>,
+        name: KBytes,
+        raw: &[u8],
+    ) -> Result<(), Fail> {
+        if indirs.iter().any(|(n, _)| n.as_slice() == name.as_slice()) {
+            let ns = core::str::from_utf8(&name).unwrap_or("?");
+            let msg = fmt_in(&self.live, |w| write!(w, "arithmetic variable cycle detected at {ns}"))?;
+            return Err(Fail::Arith(msg.into_bytes()));
+        }
+        if indirs.len() >= MAX_INDIRECTION_DEPTH {
+            return Err(arith_msg(self, b"maximum variable indirection depth exceeded")?);
+        }
+        let (sub_ast, sub_id) = self.parse_arith_scratch(raw)?;
+        indirs.try_push((name, sub_ast))?;
+        tasks.try_push(ArithTask::PopIndir)?;
+        tasks.try_push(ArithTask::Eval { ast: indirs.len(), id: sub_id })?;
+        Ok(())
+    }
+
     fn eval_arith_core(
         &mut self,
         root_ast: &Ast,
@@ -526,21 +554,7 @@ impl Fiber {
                             if let Some(v) = try_parse_signed_literal(&raw_val) {
                                 vals.try_push(v)?;
                             } else {
-                                if indirs.iter().any(|(n, _)| n.as_slice() == name_copy.as_slice()) {
-                                    let ns = core::str::from_utf8(&name_copy).unwrap_or("?");
-                                    let msg = fmt_in(&self.live, |w| {
-                                        write!(w, "arithmetic variable cycle detected at {ns}")
-                                    })?;
-                                    return Err(Fail::Arith(msg.into_bytes()));
-                                }
-                                if indirs.len() >= MAX_INDIRECTION_DEPTH {
-                                    return Err(arith_msg(self, b"maximum variable indirection depth exceeded")?);
-                                }
-                                let (sub_ast, sub_id) = self.parse_arith_scratch(&raw_val)?;
-                                indirs.try_push((name_copy, sub_ast))?;
-                                let new_ai = indirs.len();
-                                tasks.try_push(ArithTask::PopIndir)?;
-                                tasks.try_push(ArithTask::Eval { ast: new_ai, id: sub_id })?;
+                                self.push_arith_indir(&mut tasks, &mut indirs, name_copy, &raw_val)?;
                             }
                         }
                         ArithExpr::SpecialVar { name } => {
@@ -576,13 +590,11 @@ impl Fiber {
                                     ArithExpr::Var { name, has_dollar: false } => {
                                         let name_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(name), &self.scratch)?;
                                         let raw_val = self.read_arith_var_bytes(&name_b, false)?;
-                                        let cur = match try_parse_signed_literal(&raw_val) {
-                                            Some(v) => v,
-                                            None => self.eval_arith_str(&raw_val)?,
-                                        };
-                                        let next = if inc { cur + 1.0 } else { cur - 1.0 };
-                                        self.write_arith_scalar(&name_b, next)?;
-                                        vals.try_push(if prefix { next } else { cur })?;
+                                        tasks.try_push(ArithTask::IncDecVar { ast: ai, name, inc, prefix })?;
+                                        match try_parse_signed_literal(&raw_val) {
+                                            Some(v) => vals.try_push(v)?,
+                                            None => self.push_arith_indir(&mut tasks, &mut indirs, name_b, &raw_val)?,
+                                        }
                                     }
                                     ArithExpr::ArrayElement { array, index: Some(idx_id), string_key: None } => {
                                         tasks.try_push(ArithTask::IncDecSub { ast: ai, array, inc, prefix })?;
@@ -826,18 +838,36 @@ impl Fiber {
                         Some(sk) => Some(bytes_in(ast_at(root_ast, &indirs, ai).bytes(sk), &self.scratch)?),
                         None => None,
                     };
-                    let new_val = if op == ArithAssignOp::Assign {
-                        norm_zero(rhs)
-                    } else {
-                        let cur_raw = if has_sub || key_b.is_some() {
+                    let keyed = has_sub || key_b.is_some();
+                    if op != ArithAssignOp::Assign {
+                        let cur_raw = if keyed {
                             self.read_array_elem_bytes(&var_b, sub, key_b.as_deref())?
                         } else {
                             self.read_arith_var_bytes(&var_b, false)?
                         };
-                        let cur = match try_parse_signed_literal(&cur_raw) {
-                            Some(v) => v,
-                            None => self.eval_arith_str(&cur_raw)?,
-                        };
+                        tasks.try_push(ArithTask::AssignFinish { ast: ai, op, var, string_key, keyed, rhs, sub })?;
+                        match try_parse_signed_literal(&cur_raw) {
+                            Some(v) => vals.try_push(v)?,
+                            None => self.push_arith_indir(&mut tasks, &mut indirs, var_b, &cur_raw)?,
+                        }
+                        continue;
+                    }
+                    let new_val = norm_zero(rhs);
+                    if keyed {
+                        self.write_array_elem_num(&var_b, sub, key_b.as_deref(), new_val)?;
+                    } else {
+                        self.write_arith_scalar(&var_b, new_val)?;
+                    }
+                    vals.try_push(new_val)?;
+                }
+                ArithTask::AssignFinish { ast: ai, op, var, string_key, keyed, rhs, sub } => {
+                    let cur = vals.pop().unwrap_or(0.0);
+                    let var_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(var), &self.scratch)?;
+                    let key_b = match string_key {
+                        Some(sk) => Some(bytes_in(ast_at(root_ast, &indirs, ai).bytes(sk), &self.scratch)?),
+                        None => None,
+                    };
+                    let new_val = {
                         match op {
                             ArithAssignOp::Add => norm_zero(cur + rhs),
                             ArithAssignOp::Sub => norm_zero(cur - rhs),
@@ -852,12 +882,19 @@ impl Fiber {
                             ArithAssignOp::Assign => unreachable!(),
                         }
                     };
-                    if has_sub || key_b.is_some() {
+                    if keyed {
                         self.write_array_elem_num(&var_b, sub, key_b.as_deref(), new_val)?;
                     } else {
                         self.write_arith_scalar(&var_b, new_val)?;
                     }
                     vals.try_push(new_val)?;
+                }
+                ArithTask::IncDecVar { ast: ai, name, inc, prefix } => {
+                    let cur = vals.pop().unwrap_or(0.0);
+                    let name_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(name), &self.scratch)?;
+                    let next = if inc { cur + 1.0 } else { cur - 1.0 };
+                    self.write_arith_scalar(&name_b, next)?;
+                    vals.try_push(if prefix { next } else { cur })?;
                 }
                 ArithTask::ArrayRead { ast: ai, array } => {
                     let sub = vals.pop().unwrap_or(0.0);
@@ -1167,4 +1204,17 @@ mod tests {
         assert_eq!(r.exit, 0);
         assert_eq!(out, "mut|hfBs \none|hBs \n");
     }
+    #[test]
+    fn arith_self_referential_incdec_and_compound_values_error_cleanly() {
+        let (r, out, err) = run("x='x++'; echo $((x++)); echo s1:$?; x='x+=1'; ((x+=1)); echo s2:$?");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "s1:1\ns2:1\n");
+        assert_eq!(
+            err,
+            "bash: arithmetic variable cycle detected at x\nbash: arithmetic expression: arithmetic variable cycle detected at x\n"
+        );
+        let (_, out, _) = run("y=3; x='y+1'; echo $((x++)) $x; x='y*2'; ((x+=1)); echo $x; a=(5); a[0]='y-1'; ((a[0]*=10)); echo ${a[0]}");
+        assert_eq!(out, "4 5\n7\n20\n");
+    }
+
 }
