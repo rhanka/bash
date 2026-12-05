@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { KernelPoisonedError } from "../host/index.js";
-import { Bash, bash } from "./kt.mjs";
+import { Bash, InMemoryFs, INTERNAL, bash, internal } from "./kt.mjs";
 
 /** Hooks that count every call into each engine, and the trap-free spawns (fiber starts and fast paths). */
 function observe() {
@@ -88,3 +88,65 @@ test("without journaling a poisoned shell cannot be compacted", async () => {
   await new Bash().compact();
 });
 
+test("compaction keeps the live state and gives the freed linear memory back", async () => {
+  const memories = [];
+  const { engines, hooks } = observe();
+  const b = bash({ journal: true, customCommands: [{ name: "hi", execute: () => ({ stdout: "hi\n", stderr: "", exitCode: 0 }) }] },
+    { ...hooks, inspect: (s) => memories.push(s.exports.memory) });
+  await b.exec("mkdir -p /tmp/scratch /keep; echo data > /keep/f; __vfs ln -s /keep/f /keep/s; __vfs ln /keep/f /keep/h");
+  const chunk = "z".repeat(1 << 20);
+  for (let i = 0; i < 8; i++) await b.fs.writeFile(`/tmp/scratch/${i}`, chunk);
+  await b.exec("__vfs rm -r /tmp/scratch");
+  await b.exec("v=$(printf '%4194304s' x); unset v");
+  const pre = memories.at(-1).buffer.byteLength;
+  await b.compact();
+  const post = memories.at(-1).buffer.byteLength;
+  assert.ok(pre - post >= 4_194_304, `${pre} -> ${post}`);
+  assert.ok(engines.at(-1).engine.usage().used <= 524_288n);
+  assert.equal(await b.readFile("/keep/s"), "data\n");
+  assert.equal((await b.exec("__vfs readlink /keep/s")).stdout, "/keep/f\n");
+  const [f, h] = [await b.exec("__vfs stat /keep/f"), await b.exec("__vfs stat /keep/h")];
+  assert.equal(f.stdout, h.stdout, "the hard-link group shares one identity");
+  assert.equal(b.getCwd(), "/home/user");
+  assert.equal((await b.exec("hi")).stdout, "hi\n");
+});
+
+for (const entry of ["exec", "execSync"]) {
+  test(`shells sharing a journaled volume recover it once (${entry} trap)`, async () => {
+    const { engines, hooks } = observe();
+    const fs = new InMemoryFs({ "/keep.txt": "initial" }, { [INTERNAL]: { hooks: internal(hooks) } });
+    const a = bash({ fs, isolation: "shared", journal: true, cwd: "/a", env: { K: "A" } }, hooks);
+    const b = bash({ fs, isolation: "shared", journal: true, cwd: "/b", env: { K: "B" } }, hooks);
+    assert.equal((await a.exec("echo ready")).exitCode, 0);
+    assert.equal((await b.exec("echo ready")).exitCode, 0);
+    await fs.writeFile("/keep.txt", "shared update");
+    assert.equal((await a.exec("echo drained")).exitCode, 0);
+    const r = entry === "exec" ? await b.exec("__trap") : b.execSync("__trap");
+    assert.equal(r.fatal, true);
+    const dead = engines.at(-1);
+    const before = dead.calls;
+    await b.compact();
+    assert.equal(dead.calls, before);
+    assert.equal(await b.readFile("/keep.txt"), "shared update");
+    assert.equal(await fs.readFile("/keep.txt"), "shared update");
+    assert.deepEqual([b.getCwd(), b.getEnv().K], ["/b", "B"]);
+    await a.compact();
+    assert.deepEqual([a.getCwd(), a.getEnv().K], ["/a", "A"]);
+    await a.writeFile("/new.txt", "via a");
+    assert.equal(await b.readFile("/new.txt"), "via a");
+  });
+}
+
+test("journaling takes the ordinary setup while the default keeps the passive snapshot", async () => {
+  const { createFacade } = await import("../host/core/facade.js");
+  const { nodeLoader } = await import("../host/node/load.js");
+  const { readFileSync } = await import("node:fs");
+  const mod = new WebAssembly.Module(readFileSync(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url)));
+  const { Bash: B } = createFacade({ ...nodeLoader, syncModule: () => mod, asyncModule: async () => mod, precompile: async () => {} });
+  for (const [options, restored] of [[{}, true], [{ journal: true }, false], [{ journal: false }, false]]) {
+    let seen;
+    const b = new B({ ...options, [INTERNAL]: { inspect: (s) => { seen = s; } } });
+    assert.equal(seen.calls.includes("__restore_default"), restored, JSON.stringify(options));
+    assert.equal((await b.exec("echo hi")).stdout, "hi\n");
+  }
+});
