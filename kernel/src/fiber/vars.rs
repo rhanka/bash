@@ -1,6 +1,6 @@
 //! Variable access for parameter expansion: scalars, elements, lists, `nounset`, `${p:=w}`,
 //! length, substring slicing, array keys and name prefixes (L4-2).
-use super::array::{index_from_end, ShellArray, VarAttrs};
+use super::array::{index_from_end, ShellArray};
 use super::expand::{number, strip_key_quotes, BYTE_CHUNK};
 use super::param::{split_sub, target, PVal, Target};
 use super::syntax::{identifier, ArithId, Ast};
@@ -15,21 +15,9 @@ use crate::mem::{KBytes, KRc, KVec};
 use crate::util::{bytes_in, parse_u64};
 
 impl Fiber {
-    /// Follows `declare -n` references (at most 100 hops).
+    /// Follows `declare -n` references; a circular chain reads as the empty name (§5.5 item 3).
     pub(super) fn deref_name(&self, name: &[u8]) -> Result<KBytes, Fail> {
-        let mut cur = bytes_in(name, &self.live)?;
-        for _ in 0..100 {
-            if !identifier(&cur) || !self.arrays.has_attr(&cur, VarAttrs::NAMEREF) {
-                break;
-            }
-            match self.env.get(&cur) {
-                Some(e) if !e.value.is_empty() && e.value.as_slice() != cur.as_slice() => {
-                    cur = bytes_in(&e.value, &self.live)?;
-                }
-                _ => break,
-            }
-        }
-        Ok(cur)
+        Ok(self.ref_chain(name)?.unwrap_or_else(|| KBytes::new_in(&self.live)))
     }
 
     /// `$RANDOM` (`0..=32767`, the shell's fixed-seed generator, or a fiber-local xorshift64

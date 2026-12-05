@@ -1686,6 +1686,12 @@ impl Fiber {
                 s.scalar = None;
                 value
             };
+            if !has_command && self.arrays.has_attr(name, VarAttrs::NAMEREF) {
+                self.assign_ref(name, value)?;
+                s.assignment = None;
+                s.assign_idx += 1;
+                continue;
+            }
             let previous_exp = a
                 .position
                 .and_then(|pos| self.env.entry(pos))

@@ -196,3 +196,43 @@ impl Fiber {
         Ok(operands)
     }
 }
+
+/// Links followed through `declare -n` references before a chain counts as circular (§5.5).
+const NAMEREF_MAX_CHAIN: usize = 100;
+
+impl Fiber {
+    /// The end of the nameref chain from `name`: the first name that is not a reference or whose
+    /// target is empty; `None` when the chain is circular or longer than `NAMEREF_MAX_CHAIN`.
+    pub(in super::super) fn ref_chain(&self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
+        let mut cur = bytes_in(name, &self.live)?;
+        for _ in 0..=NAMEREF_MAX_CHAIN {
+            if !identifier(&cur) || !self.arrays.has_attr(&cur, VarAttrs::NAMEREF) {
+                return Ok(Some(cur));
+            }
+            match self.env.get(&cur) {
+                Some(e) if !e.value.is_empty() => cur = bytes_in(&e.value, &self.live)?,
+                _ => return Ok(Some(cur)),
+            }
+        }
+        Ok(None)
+    }
+
+    /// `name=value` through the nameref `name` (§5.5): the chain's end receives the value (an
+    /// element for an `a[i]` target); a circular chain fails with status 1; an empty target is
+    /// re-targeted only to the name of an existing variable, otherwise nothing happens.
+    pub(super) fn assign_ref(&mut self, name: &[u8], value: KBytes) -> Result<(), Fail> {
+        let Some(end) = self.ref_chain(name)? else {
+            self.diag(&[name, b": circular name reference"], 1)?;
+            self.vm.last_subst_exit = Some(1);
+            return Ok(());
+        };
+        if !self.arrays.has_attr(&end, VarAttrs::NAMEREF) {
+            return self.assign_param(&end, value).map(drop);
+        }
+        if identifier(&value) && (self.env.get(&value).is_some() || self.arrays.arrays.contains_key(value.as_slice())) {
+            let exported = self.env.get(&end).is_some_and(|e| e.exported);
+            self.env.set(&end, &value, exported)?;
+        }
+        Ok(())
+    }
+}
