@@ -304,46 +304,6 @@ impl<'a> Expander<'a> {
     }
 }
 
-fn parse_i64_trimmed(bytes: &[u8]) -> i64 {
-    let mut s = bytes;
-    while let Some(&b) = s.first() {
-        if b.is_ascii_whitespace() {
-            s = &s[1..];
-        } else {
-            break;
-        }
-    }
-    while let Some(&b) = s.last() {
-        if b.is_ascii_whitespace() {
-            s = &s[..s.len() - 1];
-        } else {
-            break;
-        }
-    }
-    if s.is_empty() {
-        return 0;
-    }
-    let (neg, digits) = if let Some(r) = s.strip_prefix(b"-") {
-        (true, r)
-    } else if let Some(r) = s.strip_prefix(b"+") {
-        (false, r)
-    } else {
-        (false, s)
-    };
-    let mut acc: i64 = 0;
-    for &b in digits {
-        if !b.is_ascii_digit() {
-            return 0;
-        }
-        acc = acc.wrapping_mul(10).wrapping_add((b - b'0') as i64);
-    }
-    if neg {
-        acc.wrapping_neg()
-    } else {
-        acc
-    }
-}
-
 fn number(n: i64) -> Diagnostic {
     let mut text = Diagnostic::new();
     let _ = write!(text, "{n}");
@@ -455,10 +415,7 @@ impl Cursor {
                     }
                     ok
                 }
-                WordPart::ArithExpand { expr: id, .. } => {
-                    let n = ex.eval_arith(id);
-                    self.visit(number(n).bytes(), quoted, eligible, false, &mut visit)?
-                }
+                WordPart::ArithExpand { .. } => true,
                 WordPart::ParamExpand(idx) => {
                     let pe = ex.ast.param_expands[idx as usize];
                     let name = ex.ast.bytes(pe.parameter);
@@ -503,6 +460,19 @@ impl Cursor {
                     match resolved {
                         Value::Text(bytes) => {
                             self.visit(bytes, quoted, eligible, false, &mut visit)?
+                        }
+                        Value::DashFlags => {
+                            if self.temp.is_none() {
+                                let mut buf = KBytes::new_in(&ex.fiber.live);
+                                ex.fiber.opts.format_dash(&mut buf)?;
+                                self.temp = Some(buf);
+                            }
+                            let temp = self.temp.take().unwrap();
+                            let ok = self.visit(&temp, quoted, eligible, false, &mut visit)?;
+                            if !ok {
+                                self.temp = Some(temp);
+                            }
+                            ok
                         }
                         Value::Temp => {
                             let temp = self.temp.take().unwrap();
@@ -1009,3 +979,56 @@ impl Fields {
         Ok(bytes.len())
     }
 }
+
+pub(super) fn word_needs_mut_expand(ast: &Ast, word: WordId) -> bool {
+    let parts = &ast.parts[ast.words[word.0 as usize].parts.range()];
+    parts_need_mut(ast, parts)
+}
+
+fn parts_need_mut(ast: &Ast, parts: &[WordPart]) -> bool {
+    for &p in parts {
+        match p {
+            WordPart::ArithExpand { .. }
+            | WordPart::TildeExpand { .. }
+            | WordPart::BraceExpand(_) => return true,
+            WordPart::DoubleQuoted(inner) => {
+                if parts_need_mut(ast, &ast.parts[inner.range()]) {
+                    return true;
+                }
+            }
+            WordPart::ParamExpand(idx) => {
+                let pe = ast.param_expands[idx as usize];
+                let name = ast.bytes(pe.parameter);
+                if name.contains(&b'[') || matches!(pe.op, Some(ParamOp::DefaultValue { .. })) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub(super) fn word_has_colon_tilde(ast: &Ast, word: WordId) -> bool {
+    for &p in &ast.parts[ast.words[word.0 as usize].parts.range()] {
+        if let WordPart::Literal(s) = p {
+            let b = ast.bytes(s);
+            if b.windows(2).any(|w| w == b":~") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn strip_key_quotes(raw: &[u8]) -> &[u8] {
+    if raw.len() >= 2
+        && ((raw[0] == b'\'' && raw[raw.len() - 1] == b'\'')
+            || (raw[0] == b'"' && raw[raw.len() - 1] == b'"'))
+    {
+        &raw[1..raw.len() - 1]
+    } else {
+        raw
+    }
+}
+
