@@ -48,7 +48,7 @@ Land Slice L4-3 of `spec/lots/L4.md`: resumable command and process substitution
   - **Rollback:** revert both files to `main`.
 - **BR06-EX3** (path `kernel/src/fs.rs`, granted by the conductor; spec L4-3 item 1, "temporary /dev/fd/<fd> write allowance on read-only mounts", and §5.7.2.4 cleanup):
   - **Reason:** `<(...)`, `>(...)` stage their data in `/dev/fd/<n>`; under a host mount at `/` that path resolved to the host, and under `isolation: "shared"` every shell saw the same `/dev/fd`.
-  - **Impact:** while a fiber runs, the volume maps its `/dev/fd[/...]` to the private key `/dev/fd\0<ns>[/...]` (no script path holds a NUL; listings and walks skip such names). Only the namespace directory and the fiber's live `/dev/fd/<n>` entries exist there, never on a host mount; any other `/dev/fd/...` path is `ENOENT`. Between slices and from the host API the volume shows the raw tree. The fiber sweeps its entries on every end (normal, limit, abort, fatal). `$(<file)` on a host mount reads through FsBatch (no `fs.rs` change).
+  - **Impact:** while a fiber runs, the volume maps its `/dev/fd[/...]` to the private key `/dev/fd\0<ns>[/...]` (no script path holds a NUL; listings and walks skip such names). Only the namespace directory and the fiber's live `/dev/fd/<n>` entries exist there, never on a host mount; any other `/dev/fd/...` path is `ENOENT`. Between slices and from the host API the volume shows the raw tree, where `/dev/fd` is an empty directory and every `/dev/fd/...` path is `ENOENT` (so nothing can be staged there for another shell). The fiber sweeps its entries on every end (normal, limit, abort, fatal). `$(<file)` on a host mount reads through FsBatch (no `fs.rs` change).
   - **Rollback:** revert the `fs.rs` hunks (`fd_ns`, `fd_private`, `own_fd`, `local_path`, `resolve_host_mount`, the listing filters); `open_proc` then needs its fail-closed check back.
 
 ## Open points (not covered in this branch)
@@ -58,7 +58,8 @@ Land Slice L4-3 of `spec/lots/L4.md`: resumable command and process substitution
 - Host-mount glob contexts: every script-reachable glob (arguments, `for` lists, redirect targets, array literals, `declare`/`local` array operands) resumes on a listing. `Fail::GlobHost` stays a clear fatal diagnostic ("glob: host mount not supported in this context") for any context found later. Brace words (`/f{1,2}*`) do not glob at all (pre-existing).
 - `> ""` keeps "Is a directory": `test/la1-workspace.test.mjs` on `main` asserts it; bash prints "No such file or directory". Needs a just-bash check before changing.
 - `> x{1..1}` reports an ambiguous redirect (bash writes `x1`).
-- Host-API reads of `/dev/fd/<n>` follow the one fiber that last suspended in a custom command; two shells waiting in custom commands at the same time cannot both read theirs (the earlier one gets `ENOENT`).
+- Custom commands and `/dev/fd/<n>`: the host API carries no per-call fiber identity, so `ctx.fs` resolves `/dev/fd/<n>` in a fiber's namespace only while exactly one fiber of the volume waits in a custom command. While two or more wait (e.g. two `isolation: "shared"` shells), every host-API `/dev/fd/...` read or write is `ENOENT` for all of them (fail closed; tests in `test/l4-security.test.mjs`). During a single wait, any other host-API call on that volume (e.g. `bash.fs`) sees the same view. A per-call `ctx.fs` binding needs `host/**` and is left to a later slice.
+- Under `isolation: "separate"` with a user `InMemoryFs`, `ctx.fs` is the user's fs, not the kernel volume: it reads script files but `/dev/fd/<n>` is `ENOENT` (pre-PR there was no `/dev/fd` at all).
 - `test -d` / `[ -d ]` return 1 on existing directories (`[[ -d ]]` works); pre-existing, outside L4-3.
 
 ## Plan / Todo (lot-based)
