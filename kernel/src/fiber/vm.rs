@@ -660,6 +660,16 @@ impl Fiber {
                             self.command_error(&inner, b"bad substitution", 1)?;
                             Flow::Next
                         }
+                        Err(Fail::Arith(msg)) => {
+                            self.restore_after_command(&mut simple)?;
+                            self.write_arith_error(&msg, false)?;
+                            Flow::Next
+                        }
+                        Err(Fail::BraceSeq(raw)) => {
+                            self.restore_after_command(&mut simple)?;
+                            self.command_error(&raw, b"invalid sequence", 1)?;
+                            Flow::Next
+                        }
                         Err(fail) => return Err(fail),
                     };
                     match flow {
