@@ -46,10 +46,10 @@ Land Slice L4-3 of `spec/lots/L4.md`: resumable command and process substitution
   - **Reason:** `${x//@(ab|a*([^q])Z)/Q}` on a 64 KiB subject runs about 95 s inside one expansion under the work cap; the NFA must stay bounded.
   - **Impact:** the engine charges one work unit per thread step, and a global replace allocates its NFA buffers once instead of once per match (the `l4-perf` 50 KiB replace gate), and `[*]lit[*]` patterns with a short ASCII literal strip and replace by substring search (differential test against the NFA definitions); results are unchanged.
   - **Rollback:** revert both files to `main`.
-- **BR06-EX3** (path `kernel/src/fs.rs`, granted by the conductor; spec L4-3 item 1, "temporary /dev/fd/<fd> write allowance on read-only mounts"):
-  - **Reason:** `<(...)`, `>(...)` stage their data in `/dev/fd/<n>`; under a host mount at `/` (read-only or not) that path resolved to the host and process substitution failed closed.
-  - **Impact:** `resolve_host_mount` never maps `/dev/fd` or `/dev/fd/*`: those paths stay in the kernel volume. No other path changes; host writes (`echo x > /ro_file`) are still denied. `$(<file)` on a host mount reads through an FsBatch request (no `fs.rs` change).
-  - **Rollback:** revert the `resolve_host_mount` hunk; `open_proc` then needs its fail-closed check back.
+- **BR06-EX3** (path `kernel/src/fs.rs`, granted by the conductor; spec L4-3 item 1, "temporary /dev/fd/<fd> write allowance on read-only mounts", and §5.7.2.4 cleanup):
+  - **Reason:** `<(...)`, `>(...)` stage their data in `/dev/fd/<n>`; under a host mount at `/` that path resolved to the host, and under `isolation: "shared"` every shell saw the same `/dev/fd`.
+  - **Impact:** while a fiber runs, the volume maps its `/dev/fd[/...]` to the private key `/dev/fd\0<ns>[/...]` (no script path holds a NUL; listings and walks skip such names). Only the namespace directory and the fiber's live `/dev/fd/<n>` entries exist there, never on a host mount; any other `/dev/fd/...` path is `ENOENT`. Between slices and from the host API the volume shows the raw tree. The fiber sweeps its entries on every end (normal, limit, abort, fatal). `$(<file)` on a host mount reads through FsBatch (no `fs.rs` change).
+  - **Rollback:** revert the `fs.rs` hunks (`fd_ns`, `fd_private`, `own_fd`, `local_path`, `resolve_host_mount`, the listing filters); `open_proc` then needs its fail-closed check back.
 
 ## Open points (not covered in this branch)
 - Still fail closed ("substitution: not supported in this context"): substitutions inside a `${...}` operand of an array-literal element, keyed elements `[k]=$(...)`, associative and `declare -a/-A` array literals and `for ((...))` clauses.
