@@ -16,13 +16,15 @@ pub(super) struct RedirSetup {
     opening: Option<(KBytes, [bool; 2])>,
     /// An input file whose host-mount read is in flight.
     reading: Option<KBytes>,
+    /// A `noclobber` existence probe (a 0-byte host read) in flight: path and redirected fds.
+    checking: Option<(KBytes, [bool; 2])>,
     /// The expanded target word, as diagnostics print it.
     operand: Option<KBytes>,
 }
 
 impl RedirSetup {
     pub(super) fn new(redirs: Span) -> Self {
-        Self { redirs, idx: 0, ev: None, opening: None, reading: None, operand: None }
+        Self { redirs, idx: 0, ev: None, opening: None, reading: None, checking: None, operand: None }
     }
 }
 
@@ -58,7 +60,7 @@ impl Fiber {
                 Ok(None) => {
                     let req = self.vm.subst_req.take();
                     let host = self.vm.host_req.take();
-                    let reading = st.reading.is_some();
+                    let reading = st.reading.is_some() || st.checking.is_some();
                     self.vm.frames.try_push(Frame::RedirSetup(st))?;
                     if let Some(part) = req {
                         self.start_subst(ast, part, 2)?;
@@ -92,6 +94,12 @@ impl Fiber {
                 Err(code) => return Err(Fail2::Message(open_error(st.operand.as_deref().unwrap_or(&path), code, &self.live)?)),
             }
             return Ok(Some(true));
+        }
+        if let Some((path, fds)) = st.checking.take() {
+            if matches!(self.vm.read_reply.take(), Some(Ok(_))) {
+                return Err(Fail2::Message(clobber_error(st.operand.as_deref().unwrap_or(&path), &self.live)?));
+            }
+            return self.open_out(st, path, fds, true);
         }
         if let Some((path, fds)) = st.opening.take() {
             match self.vm.redirect_reply.take().unwrap_or(Ok(())) {
@@ -172,28 +180,37 @@ impl Fiber {
                     return Ok(Some(true));
                 }
                 if self.opts.noclobber && matches!(r.op, RedirOp::Out | RedirOp::AndOut) {
-                    if self.shell.root.resolve_host_mount(&path).is_some() {
-                        return Err(Fail::Unsupported("noclobber: host mount not supported").into());
-                    }
-                    if matches!(self.shell.root.op(Op::Stat(&path)), Ok(Ok_::Info(st)) if st.kind == Kind::File) {
-                        let mut msg = bytes_in(b"bash: ", &self.live)?;
-                        msg.try_extend_from_slice(operand)?;
-                        msg.try_extend_from_slice(b": cannot overwrite existing file\n")?;
-                        return Err(Fail2::Message(msg));
+                    // Any existing non-directory counts; a host-mount target is probed by a 0-byte read.
+                    if let Some((mount, rest)) = self.shell.root.resolve_host_mount(&path) {
+                        let mut ops = KVec::new_in(&self.live);
+                        ops.try_push(BatchOp::ReadFile { path: bytes_in(rest, &self.live)?, offset: 0, len: 0 })?;
+                        if let Ok(req) = self.host_fs_batch(mount, ops) {
+                            self.vm.host_req = Some(req);
+                            st.checking = Some((path, fds));
+                            return Ok(None);
+                        }
+                    } else if matches!(self.shell.root.op(Op::Stat(&path)), Ok(Ok_::Info(i)) if i.kind != Kind::Dir) {
+                        return Err(Fail2::Message(clobber_error(operand, &self.live)?));
                     }
                 }
                 let truncate = !matches!(r.op, RedirOp::Append | RedirOp::AndAppend);
-                match io::write_redirect(self, &path, b"", truncate) {
-                    Ok(None) => self.redirect_out(path, fds)?,
-                    Ok(Some(req)) => {
-                        st.opening = Some((path, fds));
-                        self.vm.host_req = Some(req);
-                        return Ok(None);
-                    }
-                    Err(code) => return Err(Fail2::Message(open_error(operand, code, &self.live)?)),
-                }
+                return self.open_out(st, path, fds, truncate);
             }
             _ => return Err(self.unsupported()),
+        }
+        Ok(Some(true))
+    }
+
+    /// Opens an output target (VFS now, or a host-mount open in flight).
+    fn open_out(&mut self, st: &mut RedirSetup, path: KBytes, fds: [bool; 2], truncate: bool) -> Result<Option<bool>, Fail2> {
+        match io::write_redirect(self, &path, b"", truncate) {
+            Ok(None) => self.redirect_out(path, fds)?,
+            Ok(Some(req)) => {
+                st.opening = Some((path, fds));
+                self.vm.host_req = Some(req);
+                return Ok(None);
+            }
+            Err(code) => return Err(Fail2::Message(open_error(st.operand.as_deref().unwrap_or(&path), code, &self.live)?)),
         }
         Ok(Some(true))
     }
@@ -339,6 +356,13 @@ impl Fiber {
             _ => Err(Fail2::Message(open_error(operand, Code::Io, &self.live)?)),
         }
     }
+}
+
+fn clobber_error(path: &[u8], b: &Budget) -> Result<KBytes, Fail> {
+    let mut msg = bytes_in(b"bash: ", b)?;
+    msg.try_extend_from_slice(path)?;
+    msg.try_extend_from_slice(b": cannot overwrite existing file\n")?;
+    Ok(msg)
 }
 
 fn open_error(path: &[u8], code: Code, b: &Budget) -> Result<KBytes, Fail> {

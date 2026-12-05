@@ -135,3 +135,33 @@ test("redirect targets: braces are ambiguous and noclobber holds", async () => {
   assert.equal(r.stdout, "c\n");
   assert.equal(r.stderr, "bash: {a,b}: ambiguous redirect\nbash: /nc: cannot overwrite existing file\n");
 });
+
+test("S11: a custom command reads its /dev/fd entries; a concurrent shell still cannot", async () => {
+  const { InMemoryFs, defineCommand } = await import("../host/index.js");
+  let release;
+  const gate = new Promise((done) => (release = done));
+  const rd = (wait) => defineCommand("rd", async (args, ctx) => {
+    if (wait) await gate;
+    let out = "";
+    for (const a of args) out += await ctx.fs.readFile(a);
+    return { stdout: out, stderr: "", exitCode: 0 };
+  });
+  const solo = await new Bash({ customCommands: [rd(false)] }).exec("rd <(echo viaJS) <(echo two)");
+  assert.deepEqual([solo.stdout, solo.stderr], ["viaJS\ntwo\n", ""]);
+  const fs = new InMemoryFs();
+  const a = new Bash({ fs, isolation: "shared", customCommands: [rd(true)] });
+  const b = new Bash({ fs, isolation: "shared" });
+  const pa = a.exec("rd <(echo SECRET_A) <(echo two)");
+  await new Promise((done) => setTimeout(done, 50));
+  const rb = await b.exec("shopt -s nullglob; echo /dev/fd/*; cat /dev/fd/63 /dev/fd/62; [[ -d /dev/fd ]] && echo dir");
+  assert.equal(rb.stdout, "\ndir\n");
+  assert.doesNotMatch(rb.stdout + rb.stderr, /SECRET_A/);
+  release();
+  assert.equal((await pa).stdout, "SECRET_A\ntwo\n");
+});
+
+test("noclobber on a host mount: a new file is written, an existing one is refused", async () => {
+  const { InMemoryFs } = await import("../host/index.js");
+  const r = await new Bash({ fs: new InMemoryFs() }).exec("set -C; echo a > /new; echo s:$?; echo b > /new; echo s:$?; echo c >| /new; cat /new");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["s:0\ns:1\nc\n", "bash: /new: cannot overwrite existing file\n", 0]);
+});
