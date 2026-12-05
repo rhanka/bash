@@ -1,0 +1,56 @@
+// L5-1 behaviour on the release kernel: the §6 Group A scripts with the results spec/lots/L5.md
+// states, until the Room-1 snapshots of `test/cases/l5/` replace them in the parity gate.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Bash } from "@sentropic/bash";
+
+const CASES = [
+  ["fn-scope-dynamic", 'x=g; f(){ local x=f; g; echo "f:$x"; }; g(){ echo "g:$x"; x=changed; }; f; echo "top:$x"', "g:f\nf:changed\ntop:g\n"],
+  ["fn-local-unset-and-tempenv", 'f(){ local a; echo "[${a-unset}]"; local b=1 b=2; echo $b; }; a=outer f; f', "[outer]\n2\n[unset]\n2\n"],
+  ["fn-local-flags-quirk", 'f(){ local -r r=1; r=2; echo $r; local -A m; m[k]=v; m[1]=w; echo "${m[0]-none}|${!m[*]}"; local -i n=1+1; echo $n; }; f', "2\nv|0 1\n1+1\n"],
+  ["fn-declare-is-local", 'f(){ declare d=in; declare -g g=glob; typeset t=t; }; d=out; f; echo "$d|$g|${t-unset}"', "out|glob|unset\n"],
+  ["fn-attrs-global-quirk", 'f(){ local -n r=x; }; f; r=5; echo "[$r][${x-unset}]"', "[][unset]\n"],
+  ["fn-positional-restore", 'set -- a b c; f(){ echo "$#:$*"; set -- z; echo "$1"; }; f 1 2; echo "$#:$*"', "2:1 2\nz\n3:a b c\n"],
+  ["fn-callstack-vars", 'g(){ echo "${FUNCNAME[*]}|${BASH_LINENO[0]}|${BASH_SOURCE[0]}"; }\nf(){ g; }; f; echo "[${FUNCNAME[*]}]"', "g f|2|main\n[]\n"],
+  ["break-through-function", "f(){ break; }; for i in 1 2 3; do echo $i; f; done; echo done; g(){ continue; }; for i in a b; do g; echo no; done; echo end", "1\ndone\nend\n"],
+  ["break-pipeline-subshell", "for i in 1 2; do echo $i; echo | break; done; for i in 1 2; do (break); echo s$i; done; echo end", "1\ns1\ns2\nend\n"],
+  ["subshell-exit-return-break", "(exit 5); echo e:$?; f() ( return 3 ); f; echo r:$?; for i in 1 2; do (break); echo b$i; done", "e:5\nr:3\nb1\nb2\n"],
+];
+
+for (const [name, script, stdout] of CASES) {
+  test(`l5/${name}`, async () => {
+    const r = await new Bash().exec(script);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], [stdout, "", 0]);
+  });
+}
+
+const run = (script) => new Bash().exec(script).then((r) => [r.stdout, r.stderr, r.exitCode]);
+
+test("l5/fn-local-errors", async () => {
+  assert.deepEqual(await run("local x=1; echo s:$?"), ["s:1\n", "bash: local: can only be used in a function\n", 0]);
+  assert.deepEqual(await run("f(){ local 1x=3; echo s:$?; }; f"), ["s:1\n", "bash: local: `1x=3': not a valid identifier\n", 0]);
+  assert.deepEqual(await run("readonly R=1; f(){ local R=2; echo no; }; f; echo after"), ["", "bash: R: readonly variable\n", 1]);
+});
+
+test("l5/fn-return-forms", async () => {
+  const err = "bash: return: abc: numeric argument required\nbash: return: can only `return' from a function or sourced script\n";
+  assert.deepEqual(await run("f(){ return 257; }; f; echo $?; g(){ false; return; }; g; echo $?; h(){ return abc; echo still; }; h; echo $?; return 3; echo top:$?"), ["1\n1\nstill\n0\ntop:1\n", err, 0]);
+});
+
+test("l5/break-args-fatal", async () => {
+  assert.deepEqual(await run("for i in 1; do break 0; done; echo after"), ["", "bash: break: 0: numeric argument required\n", 128]);
+  assert.deepEqual(await run("for i in 1; do continue abc; done; echo after"), ["", "bash: continue: abc: numeric argument required\n", 1]);
+  assert.deepEqual(await run("for i in 1; do break 1 2; done; echo after"), ["", "bash: break: too many arguments\n", 1]);
+  assert.deepEqual(await run("break; continue; echo outside:$?"), ["outside:0\n", "", 0]);
+});
+
+test("l5/nameref-chain-and-cycle", async () => {
+  const script = "a=1; declare -n r=a s=r; s=2; echo \"$a\"; arr=(x y z); declare -n e='arr[1]'; e=Y; echo \"${arr[*]}\"; declare -n c1=c2 c2=c1; echo \"[$c1]\"; c1=v; echo s:$?; declare -n bad=@; echo b:$?";
+  const err = "bash: c1: circular name reference\nbash: declare: `@': invalid variable name for name reference\n";
+  assert.deepEqual(await run(script), ["2\nx Y z\n[]\ns:1\nb:1\n", err, 0]);
+});
+
+test("l5/fn-call-depth-cap", async () => {
+  const r = await new Bash({ executionLimits: { maxCallDepth: 20 } }).exec("f(){ echo -n .; f; }; f; echo unreachable");
+  assert.deepEqual([r.stdout, r.exitCode], [".".repeat(20), 126]);
+});
