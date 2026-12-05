@@ -3,8 +3,11 @@
 //! Zero Rust recursion on expression depth or variable indirection.
 #![allow(dead_code)]
 use super::array::ShellArray;
-use super::syntax::{ArithAssignOp, ArithBinOp, ArithId, ArithUnaryOp, Span};
+use super::syntax::{
+    ident_byte, ident_start, ArithAssignOp, ArithBinOp, ArithId, ArithUnaryOp, Span,
+};
 use super::{Fail, Fiber};
+use crate::limits::I_STRING_LENGTH;
 use crate::mem::KBytes;
 use crate::num::{f64_trunc, parse_arith_literal};
 use crate::util::{bytes_in, fmt_in};
@@ -129,6 +132,122 @@ fn try_parse_signed_literal(s: &[u8]) -> Option<f64> {
 }
 
 impl Fiber {
+    /// Text-level `$var` pre-expansion for `$(( $x * 3 ))`.
+    fn pre_expand_arith_text(&mut self, raw: &[u8]) -> Result<KBytes, Fail> {
+        let cap = self.shell.lim.vals[I_STRING_LENGTH];
+        let mut out = KBytes::with_capacity_in(raw.len(), &self.scratch)?;
+        let mut i = 0;
+        let mut in_sq = false;
+        while i < raw.len() {
+            let b = raw[i];
+            if in_sq {
+                if b == b'\'' {
+                    in_sq = false;
+                }
+                out.try_push(b)?;
+                i += 1;
+                continue;
+            }
+            match b {
+                b'\'' => {
+                    in_sq = true;
+                    out.try_push(b)?;
+                    i += 1;
+                }
+                b'\\' if i + 1 < raw.len() => {
+                    out.try_push(b)?;
+                    out.try_push(raw[i + 1])?;
+                    i += 2;
+                }
+                b'"' => {
+                    // Strip unescaped double-quote wrappers while keeping escaped inner chars.
+                    i += 1;
+                }
+                b'$' => match raw.get(i + 1).copied() {
+                    Some(b'\'') => {
+                        let start = i;
+                        i += 2;
+                        while i < raw.len() && raw[i] != b'\'' {
+                            i += if raw[i] == b'\\' && i + 1 < raw.len() { 2 } else { 1 };
+                        }
+                        if i < raw.len() {
+                            i += 1;
+                        }
+                        out.try_extend_from_slice(&raw[start..i])?;
+                    }
+                    Some(b'"') => {
+                        let start = i;
+                        i += 2;
+                        while i < raw.len() && raw[i] != b'"' {
+                            i += if raw[i] == b'\\' && i + 1 < raw.len() { 2 } else { 1 };
+                        }
+                        if i < raw.len() {
+                            i += 1;
+                        }
+                        out.try_extend_from_slice(&raw[start..i])?;
+                    }
+                    Some(b'{') => {
+                        let start = i;
+                        i += 2;
+                        let mut depth = 1u32;
+                        while i < raw.len() && depth > 0 {
+                            match raw[i] {
+                                b'\\' if i + 1 < raw.len() => i += 2,
+                                b'{' => { depth += 1; i += 1; }
+                                b'}' => { depth -= 1; i += 1; }
+                                _ => i += 1,
+                            }
+                        }
+                        out.try_extend_from_slice(&raw[start..i])?;
+                    }
+                    Some(b'(') => {
+                        let start = i;
+                        i += 2;
+                        let mut depth = 1u32;
+                        while i < raw.len() && depth > 0 {
+                            match raw[i] {
+                                b'\\' if i + 1 < raw.len() => i += 2,
+                                b'(' => { depth += 1; i += 1; }
+                                b')' => { depth -= 1; i += 1; }
+                                _ => i += 1,
+                            }
+                        }
+                        out.try_extend_from_slice(&raw[start..i])?;
+                    }
+                    Some(c) if ident_start(c) => {
+                        let start = i + 1;
+                        let mut end = start + 1;
+                        while raw.get(end).is_some_and(|&x| ident_byte(x)) {
+                            end += 1;
+                        }
+                        let name = &raw[start..end];
+                        let val = self.read_arith_var_bytes(name, true)?;
+                        out.try_extend_from_slice(&val)?;
+                        i = end;
+                    }
+                    Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => {
+                        let name = &raw[i + 1..i + 2];
+                        let val = self.read_arith_var_bytes(name, true)?;
+                        out.try_extend_from_slice(&val)?;
+                        i += 2;
+                    }
+                    _ => {
+                        out.try_push(b'$')?;
+                        i += 1;
+                    }
+                },
+                _ => {
+                    out.try_push(b)?;
+                    i += 1;
+                }
+            }
+            if out.len() as u64 > cap {
+                return Err(Fail::StringLength);
+            }
+        }
+        Ok(out)
+    }
+
     fn read_arith_var_bytes(&self, name: &[u8], check_nounset: bool) -> Result<KBytes, Fail> {
         let mut buf = KBytes::new_in(&self.scratch);
         match name {
