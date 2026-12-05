@@ -1,4 +1,44 @@
 {
-  "cases": {},
-  "divergences": {}
+  "cases": {
+    "l4/assign-builtin-and-empty-cmd": "pending-l4-2",
+    "l4/cap-brace-and-glob": "pending-l4-3",
+    "l4/cap-string-and-array": "pending-l4-3",
+    "l4/cap-subst-depth": "pending-l4-3",
+    "l4/cmd-subst-basics": "pending-l4-3",
+    "l4/cmd-subst-file-shorthand": "pending-l4-3",
+    "l4/cmd-subst-isolation-and-pid": "pending-l4-3",
+    "l4/coverage-all-16": "pending-l4-3",
+    "l4/div-case-toggle": "pending-l4-2",
+    "l4/div-prompt-clock": "pending-l4-2",
+    "l4/div-transform-kv": "pending-l4-2",
+    "l4/glob-basic-and-quoting": "pending-l4-3",
+    "l4/glob-dotglob-globskipdots": "pending-l4-3",
+    "l4/glob-extglob-nocaseglob": "pending-l4-3",
+    "l4/glob-globignore": "pending-l4-3",
+    "l4/glob-globstar": "pending-l4-3",
+    "l4/glob-nullglob-failglob": "pending-l4-3",
+    "l4/globstar-cap-6": "pending-l4-3",
+    "l4/ifs-splitting-matrix": "pending-l4-2",
+    "l4/nounset-rules": "pending-l4-2",
+    "l4/param-assign-default": "pending-l4-2",
+    "l4/param-assign-pos-fatal": "pending-l4-2",
+    "l4/param-case-modification": "pending-l4-2",
+    "l4/param-default-alt": "pending-l4-2",
+    "l4/param-error-if-unset": "pending-l4-2",
+    "l4/param-indirection-nameref": "pending-l4-2",
+    "l4/param-keys-and-prefix": "pending-l4-2",
+    "l4/param-length-unicode-arrays": "pending-l4-2",
+    "l4/param-pattern-removal": "pending-l4-2",
+    "l4/param-pattern-replacement": "pending-l4-2",
+    "l4/param-substring-arrays": "pending-l4-2",
+    "l4/param-substring-assoc-fatal": "pending-l4-2",
+    "l4/param-substring-scalar-pos": "pending-l4-2",
+    "l4/param-transforms": "pending-l4-2",
+    "l4/positional-array-word-matrix": "pending-l4-2",
+    "l4/proc-subst-in-and-out": "pending-l4-3",
+    "l4/redir-ambiguous-and-failglob": "pending-l4-3"
+  },
+  "divergences": {
+    "V13": "upstream-defect"
+  }
 }

@@ -69,6 +69,21 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
         )
     }
 
+    fn patch_err_tok(&mut self, id: ArithId, tok: &[u8]) -> Result<(), Error> {
+        if let ArithExpr::SyntaxError { message, error_token } =
+            self.ctx.ast.arith_nodes[id.0 as usize]
+        {
+            if error_token.is_empty() && self.ctx.ast.bytes(message) == b"operand expected" {
+                let sp = self.ctx.ast.push_bytes(tok)?;
+                self.ctx.ast.arith_nodes[id.0 as usize] = ArithExpr::SyntaxError {
+                    message,
+                    error_token: sp,
+                };
+            }
+        }
+        Ok(())
+    }
+
     fn step(&mut self) -> Result<(), Error> {
         self.ctx.step(self.err_pos)
     }
@@ -92,6 +107,7 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
             self.at += 1;
             let right = self.parse_assign()?;
             if self.is_syntax_error(right) {
+                self.patch_err_tok(right, b",")?;
                 return Ok(right);
             }
             left = self.ctx.ast.push_arith(ArithExpr::Binary {
@@ -142,10 +158,12 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
                 }
             };
             self.step()?;
+            let op_slice = &self.src[self.at..self.at + cur_len];
             self.at += cur_len;
             chain.try_push((cur_op, var, subscript, string_key))?;
             let next = self.parse_ternary()?;
             if self.is_syntax_error(next) {
+                self.patch_err_tok(next, op_slice)?;
                 return Ok(next);
             }
             self.skip_ws();
@@ -301,11 +319,13 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
         let mut ops: KVec<(ArithBinOp, u8)> = KVec::new_in(self.ctx.budget);
         vals.try_push(first)?;
         self.step()?;
+        let mut last_op = &self.src[self.at..self.at + first_len];
         self.at += first_len;
         ops.try_push((first_op, first_prec))?;
         loop {
             let rhs = self.parse_unary()?;
             if self.is_syntax_error(rhs) {
+                self.patch_err_tok(rhs, last_op)?;
                 return Ok(rhs);
             }
             vals.try_push(rhs)?;
@@ -329,6 +349,7 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
                 }
             }
             self.step()?;
+            last_op = &self.src[self.at..self.at + len];
             self.at += len;
             ops.try_push((op, prec))?;
         }
@@ -368,14 +389,17 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
     #[inline(never)]
     fn parse_unary_chain(&mut self) -> Result<ArithId, Error> {
         let mut ops = KVec::new_in(self.ctx.budget);
+        let mut last_op: &[u8] = b"";
         while let Some((op, len)) = self.peek_unary_op() {
             self.step()?;
+            last_op = &self.src[self.at..self.at + len];
             self.at += len;
             ops.try_push(op)?;
             self.skip_ws();
         }
         let mut expr = self.parse_postfix()?;
         if self.is_syntax_error(expr) {
+            self.patch_err_tok(expr, last_op)?;
             return Ok(expr);
         }
         for &op in ops.iter().rev() {
@@ -452,7 +476,7 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
         let start = self.at + 1;
         if let Some(rel_end) = self.src[start..].iter().position(|&c| c == b'\'') {
             let content_slice = &self.src[start..start + rel_end];
-            let val = content_slice.first().copied().unwrap_or(0) as i64;
+            let val = parse_signed_base10_prefix(content_slice);
             let content = self.ctx.ast.push_bytes(content_slice)?;
             self.at = start + rel_end + 1;
             return Ok(self
@@ -643,6 +667,44 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
                 let name = self.ctx.ast.push_bytes(&self.src[start..self.at])?;
                 Ok(self.ctx.ast.push_arith(ArithExpr::SpecialVar { name })?)
             }
+            Some(b'\'') => {
+                self.at += 1;
+                let mut decoded = KVec::new_in(self.ctx.budget);
+                while self.at < self.src.len() && self.src[self.at] != b'\'' {
+                    if self.src[self.at] == b'\\' && self.at + 1 < self.src.len() {
+                        let esc = match self.src[self.at + 1] {
+                            b'n' => b'\n',
+                            b't' => b'\t',
+                            b'r' => b'\r',
+                            other => other,
+                        };
+                        decoded.try_push(esc)?;
+                        self.at += 2;
+                    } else {
+                        decoded.try_push(self.src[self.at])?;
+                        self.at += 1;
+                    }
+                }
+                if self.at < self.src.len() {
+                    self.at += 1;
+                }
+                let val = parse_signed_base10_prefix(&decoded);
+                Ok(self.ctx.ast.push_arith(ArithExpr::Number(val))?)
+            }
+            Some(b'"') => {
+                self.at += 1;
+                while self.at < self.src.len() && self.src[self.at] != b'"' {
+                    if self.src[self.at] == b'\\' && self.at + 1 < self.src.len() {
+                        self.at += 2;
+                    } else {
+                        self.at += 1;
+                    }
+                }
+                if self.at < self.src.len() {
+                    self.at += 1;
+                }
+                Ok(self.ctx.ast.push_arith(ArithExpr::Number(0))?)
+            }
             _ => self.syntax_error(b"operand expected", b"$"),
         }
     }
@@ -765,9 +827,6 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
                 if (2..=64).contains(&base) && !digits.is_empty() {
                     return match parse_base_digits(base, digits) {
                         BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
-                        BaseResult::Overflow => {
-                            Ok(self.ctx.ast.push_arith(ArithExpr::NumberOverflow)?)
-                        }
                         BaseResult::InvalidDigit => {
                             self.syntax_error(b"value too great for base", &self.src[start..self.at])
                         }
@@ -818,7 +877,6 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
             }
             return match parse_base_digits(16, digits) {
                 BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
-                BaseResult::Overflow => Ok(self.ctx.ast.push_arith(ArithExpr::NumberOverflow)?),
                 BaseResult::InvalidDigit => self.syntax_error(b"invalid hex constant", token),
             };
         }
@@ -827,7 +885,6 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
         if token.len() >= 2 && token[0] == b'0' {
             return match parse_base_digits(8, &token[1..]) {
                 BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
-                BaseResult::Overflow => Ok(self.ctx.ast.push_arith(ArithExpr::NumberOverflow)?),
                 BaseResult::InvalidDigit => {
                     self.syntax_error(b"value too great for base", token)
                 }
@@ -837,7 +894,6 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
         // Decimal
         match parse_base_digits(10, token) {
             BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
-            BaseResult::Overflow => Ok(self.ctx.ast.push_arith(ArithExpr::NumberOverflow)?),
             BaseResult::InvalidDigit => self.syntax_error(b"invalid number", token),
         }
     }
@@ -845,7 +901,6 @@ impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
 
 enum BaseResult {
     Ok(i64),
-    Overflow,
     InvalidDigit,
 }
 
@@ -881,23 +936,52 @@ fn digit_value(base: u32, b: u8) -> Option<u32> {
     (v < base).then_some(v)
 }
 
+fn parse_signed_base10_prefix(mut s: &[u8]) -> i64 {
+    while let Some(&b) = s.first() {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c) {
+            s = &s[1..];
+        } else {
+            break;
+        }
+    }
+    let neg = match s.first() {
+        Some(b'-') => {
+            s = &s[1..];
+            true
+        }
+        Some(b'+') => {
+            s = &s[1..];
+            false
+        }
+        _ => false,
+    };
+    let max = crate::num::MAX_SAFE_INT;
+    let mut acc: u64 = 0;
+    let mut any = false;
+    for &b in s {
+        if !b.is_ascii_digit() {
+            break;
+        }
+        any = true;
+        acc = acc.saturating_mul(10).saturating_add((b - b'0') as u64).min(max);
+    }
+    if !any {
+        return 0;
+    }
+    if neg { -(acc as i64) } else { acc as i64 }
+}
+
 fn parse_base_digits(base: u32, digits: &[u8]) -> BaseResult {
+    let max = crate::num::MAX_SAFE_INT;
     let mut acc: u64 = 0;
     let base64 = base as u64;
     for &b in digits {
         let Some(d) = digit_value(base, b) else {
             return BaseResult::InvalidDigit;
         };
-        let Some(next) = acc.checked_mul(base64).and_then(|v| v.checked_add(d as u64)) else {
-            return BaseResult::Overflow;
-        };
-        acc = next;
+        acc = acc.saturating_mul(base64).saturating_add(d as u64).min(max);
     }
-    if acc > i64::MAX as u64 {
-        BaseResult::Overflow
-    } else {
-        BaseResult::Ok(acc as i64)
-    }
+    BaseResult::Ok(acc as i64)
 }
 
 fn trim_ascii(mut s: &[u8]) -> &[u8] {

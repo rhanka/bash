@@ -1,9 +1,15 @@
 //! Non-recursive explicit-stack VM for L3: pipelines, lists, control flow (`If`, `For`,
 //! `While`, `Until`, `Subshell`, `Group`, `FunctionDef`), `time [-p]`, fd-0 heredocs/herestrings,
 //! and deferred statement syntax errors.
-use super::expand::{Argument, Delimiters, Expander, Fields, Scalar, BYTE_CHUNK};
+use super::array::{ArrayStore, ShellArray, ShellOpts, ShoptOpts, VarAttrs, I_LOOP_ITER};
+use super::brace::word_has_brace;
+use super::expand::{
+    strip_key_quotes, word_has_colon_tilde, word_needs_mut_expand, Argument, Delimiters, Expander, Fields, Scalar,
+    BYTE_CHUNK,
+};
 use super::syntax::{
-    identifier, CmdId, Command, ListOp, Redir, RedirOp, RedirTarget, SimpleCmd, Span, StmtId, WordId,
+    identifier, ArithId, CmdId, Command, ListOp, Redir, RedirOp, RedirTarget, SimpleCmd, Span,
+    StmtId, WordId, WordPart,
 };
 use super::*;
 use crate::cmd::{CommandSpec, COVERAGE_FEATURES};
@@ -93,6 +99,7 @@ enum Frame {
     },
     ForInit(KBox<ForInit>),
     ForLoop(KBox<ForLoop>),
+    CStyleFor(KBox<CStyleForState>),
     Loop {
         until: bool,
         cond: Span,
@@ -149,8 +156,31 @@ struct ForLoop {
     in_cond: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CForPhase {
+    Init,
+    Cond,
+    AfterBody,
+}
+
+struct CStyleForState {
+    init: Option<ArithId>,
+    cond: Option<ArithId>,
+    update: Option<ArithId>,
+    body: Span,
+    line: u32,
+    phase: CForPhase,
+    iter: u64,
+    last_body_exit: i32,
+    in_cond: bool,
+}
+
 struct SubshellEnd {
     env: Env,
+    arrays: ArrayStore,
+    opts: ShellOpts,
+    shopt: ShoptOpts,
+    bash_pid: u32,
     params: KVec<KBytes>,
     cwd: KBytes,
     functions: KMap<KBytes, CmdId>,
@@ -673,6 +703,16 @@ impl Fiber {
                             self.command_error(&inner, b"bad substitution", 1)?;
                             Flow::Next
                         }
+                        Err(Fail::Arith(msg)) => {
+                            self.restore_after_command(&mut simple)?;
+                            self.write_arith_error(&msg, false)?;
+                            Flow::Next
+                        }
+                        Err(Fail::BraceSeq(raw)) => {
+                            self.restore_after_command(&mut simple)?;
+                            self.command_error(&raw, b"invalid sequence", 1)?;
+                            Flow::Next
+                        }
                         Err(fail) => return Err(fail),
                     };
                     match flow {
@@ -760,6 +800,12 @@ impl Fiber {
                         let mut yielded = false;
                         while fi.word_idx < list.len() {
                             let w = list[fi.word_idx];
+                            if word_has_brace(ast, w) || word_needs_mut_expand(ast, w) {
+                                self.hit("bash:expansion:word_glob")?;
+                                self.expand_mut_arg(ast, w, &mut fi.items)?;
+                                fi.word_idx += 1;
+                                continue;
+                            }
                             if fi.arg.is_none() {
                                 let (split, _) = self.expander(program).splitting(w);
                                 fi.arg = Some(Argument::new(&self.expander(program), w, split));
@@ -837,7 +883,7 @@ impl Fiber {
                         return Err(Fail::LoopLimit("for"));
                     }
                     let var_name = ast.bytes(fl.var);
-                    if readonly(var_name) {
+                    if self.is_readonly(var_name) {
                         return Err(Fail::Readonly(bytes_in(var_name, &self.live)?));
                     }
                     let item = &fl.items[fl.index];
@@ -854,6 +900,77 @@ impl Fiber {
                         top: false,
                         in_cond,
                     })?;
+                }
+                Frame::CStyleFor(mut cf) => {
+                    self.current_line = cf.line;
+                    match cf.phase {
+                        CForPhase::Init => {
+                            if let Some(init) = cf.init {
+                                if let Err(err) = self.eval_arith_cmd(ast, init) {
+                                    match err {
+                                        Fail::Arith(m) => {
+                                            self.write_arith_error(&m, true)?;
+                                            return Ok(None);
+                                        }
+                                        other => return Err(other),
+                                    }
+                                }
+                            }
+                            cf.phase = CForPhase::Cond;
+                            self.vm.frames.try_push(Frame::CStyleFor(cf))?;
+                        }
+                        CForPhase::Cond => {
+                            if !self.tick() {
+                                self.vm.frames.try_push(Frame::CStyleFor(cf))?;
+                                return Ok(Some(Step::OutOfFuel));
+                            }
+                            cf.iter += 1;
+                            let max_iter = self.shell.lim.vals[I_LOOP_ITER];
+                            if cf.iter > max_iter {
+                                return Err(Fail::LoopLimit("for"));
+                            }
+                            if let Some(cond) = cf.cond {
+                                match self.eval_arith_cmd(ast, cond) {
+                                    Ok(v) if v == 0.0 || v.is_nan() => {
+                                        self.last_exit = cf.last_body_exit;
+                                        return Ok(None);
+                                    }
+                                    Ok(_) => {}
+                                    Err(Fail::Arith(m)) => {
+                                        self.write_arith_error(&m, true)?;
+                                        return Ok(None);
+                                    }
+                                    Err(other) => return Err(other),
+                                }
+                            }
+                            let body = cf.body;
+                            let in_cond = cf.in_cond;
+                            cf.phase = CForPhase::AfterBody;
+                            self.vm.frames.try_push(Frame::CStyleFor(cf))?;
+                            self.vm.frames.try_push(Frame::StmtList {
+                                list: body,
+                                index: 0,
+                                top: false,
+                                in_cond,
+                            })?;
+                        }
+                        CForPhase::AfterBody => {
+                            cf.last_body_exit = self.last_exit;
+                            if let Some(upd) = cf.update {
+                                if let Err(err) = self.eval_arith_cmd(ast, upd) {
+                                    match err {
+                                        Fail::Arith(m) => {
+                                            self.write_arith_error(&m, true)?;
+                                            return Ok(None);
+                                        }
+                                        other => return Err(other),
+                                    }
+                                }
+                            }
+                            cf.phase = CForPhase::Cond;
+                            self.vm.frames.try_push(Frame::CStyleFor(cf))?;
+                        }
+                    }
                 }
                 Frame::Loop {
                     until,
@@ -941,12 +1058,20 @@ impl Fiber {
                 Frame::SubshellEnd(saved) => {
                     let SubshellEnd {
                         env,
+                        arrays,
+                        opts,
+                        shopt,
+                        bash_pid,
                         params,
                         cwd,
                         functions,
                         last_arg,
                     } = KBox::into_inner(saved);
                     self.env = env;
+                    self.arrays = arrays;
+                    self.opts = opts;
+                    self.shopt = shopt;
+                    self.bash_pid = bash_pid;
                     self.params = params;
                     self.cwd = cwd;
                     self.vm.functions = functions;
@@ -1208,6 +1333,7 @@ impl Fiber {
                     return Ok(());
                 }
                 let saved_env = self.env.try_clone()?;
+                let saved_arrays = self.arrays.try_clone_in(&self.live)?;
                 let mut saved_params = KVec::with_capacity_in(self.params.len(), &self.live)?;
                 for p in self.params.iter() {
                     saved_params.try_push(bytes_in(p, &self.live)?)?;
@@ -1220,6 +1346,10 @@ impl Fiber {
                 let saved = KBox::try_new_in(
                     SubshellEnd {
                         env: saved_env,
+                        arrays: saved_arrays,
+                        opts: self.opts,
+                        shopt: self.shopt,
+                        bash_pid: self.bash_pid,
                         params: saved_params,
                         cwd: saved_cwd,
                         functions: saved_fns,
@@ -1228,6 +1358,8 @@ impl Fiber {
                     &self.live,
                 )
                 .map_err(|(_, e)| e)?;
+                self.bash_pid = self.next_virtual_pid;
+                self.next_virtual_pid = self.next_virtual_pid.saturating_add(1);
                 self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
                 self.vm.frames.try_push(Frame::StmtList {
                     list: body,
@@ -1258,17 +1390,44 @@ impl Fiber {
                     remaining,
                 })?;
             }
-            Command::CStyleFor { .. } => {
+            Command::CStyleFor {
+                init,
+                cond,
+                update,
+                body,
+                line,
+                ..
+            } => {
                 self.hit("bash:cmd:CStyleFor")?;
-                self.last_exit = 0;
+                let cf = KBox::try_new_in(
+                    CStyleForState {
+                        init,
+                        cond,
+                        update,
+                        body,
+                        line,
+                        phase: CForPhase::Init,
+                        iter: 0,
+                        last_body_exit: 0,
+                        in_cond,
+                    },
+                    &self.live,
+                )
+                .map_err(|(_, e)| e)?;
+                self.vm.frames.try_push(Frame::CStyleFor(cf))?;
             }
             Command::Case { .. } => {
                 self.hit("bash:cmd:Case")?;
                 self.last_exit = 0;
             }
-            Command::Arithmetic { .. } => {
+            Command::Arithmetic { expr, line, .. } => {
                 self.hit("bash:cmd:ArithmeticCommand")?;
-                self.last_exit = 0;
+                self.current_line = line;
+                match self.eval_arith_cmd(ast, expr) {
+                    Ok(v) => self.last_exit = if v != 0.0 && !v.is_nan() { 0 } else { 1 },
+                    Err(Fail::Arith(m)) => self.write_arith_error(&m, true)?,
+                    Err(other) => return Err(other),
+                }
             }
             Command::Conditional { .. } => {
                 self.hit("bash:cmd:ConditionalCommand")?;
@@ -1378,7 +1537,7 @@ impl Fiber {
             if !self.pay_bytes(&mut a.remaining) {
                 return Ok(false);
             }
-            if readonly(name) {
+            if self.is_readonly(name) {
                 if !has_command {
                     return Err(Fail::Readonly(bytes_in(name, &self.live)?));
                 }
@@ -1387,35 +1546,82 @@ impl Fiber {
                 s.assign_idx += 1;
                 continue;
             }
+            if let (Some(sub), Some(val_word)) = (assign.subscript, a.value_word) {
+                self.exec_subscript_assign(ast, name, ast.bytes(sub), val_word, assign.append)?;
+                s.assignment = None;
+                s.assign_idx += 1;
+                continue;
+            }
+            if let Some(elems) = assign.array {
+                self.exec_array_literal_assign(ast, name, elems, assign.append, has_command, &mut s.undo)?;
+                s.assignment = None;
+                s.assign_idx += 1;
+                continue;
+            }
             let Some(val_word) = a.value_word else {
-                // Array literal assignments (`a=(...)`) are executed in L5.
                 s.assignment = None;
                 s.assign_idx += 1;
                 continue;
             };
-            let ex = self.expander(program);
-            let scalar = s.scalar.get_or_insert_with(|| {
+            let value = if word_needs_mut_expand(ast, val_word)
+                || word_has_colon_tilde(ast, val_word)
+            {
+                // Expansion may add or remove variables (`$((a[1]=5))` promotes `a` to an
+                // array), so the slot is resolved by name only afterwards.
+                let mut v = self.expand_word_l4(ast, val_word, true, false)?;
                 a.position = self.env.position(name);
-                Scalar::new(&ex)
-            });
-            let previous = a
+                if let Some((_, prev)) = a.position.filter(|_| a.append).and_then(|p| self.env.entry(p)) {
+                    let mut joined = bytes_in(&prev.value, &self.live)?;
+                    joined.try_extend_from_slice(&v)?;
+                    v = joined;
+                }
+                v
+            } else {
+                let ex = self.expander(program);
+                let scalar = s.scalar.get_or_insert_with(|| {
+                    a.position = self.env.position(name);
+                    Scalar::new(&ex)
+                });
+                let previous = a
+                    .position
+                    .and_then(|pos| self.env.entry(pos))
+                    .map(|(_, value)| value);
+                let Some(value) = scalar.run(
+                    &ex,
+                    val_word,
+                    if a.append {
+                        previous.map_or(b"".as_slice(), |e| &e.value)
+                    } else {
+                        b""
+                    },
+                )?
+                else {
+                    return Ok(false);
+                };
+                s.scalar = None;
+                value
+            };
+            let previous_exp = a
                 .position
                 .and_then(|pos| self.env.entry(pos))
-                .map(|(_, value)| value);
-            let value = scalar.run(
-                &ex,
-                val_word,
-                if a.append {
-                    previous.map_or(b"".as_slice(), |e| &e.value)
-                } else {
-                    b""
-                },
-            )?;
-            let Some(value) = value else {
-                return Ok(false);
-            };
-            s.scalar = None;
-            let exported = has_command || previous.is_some_and(|e| e.exported);
+                .is_some_and(|(_, e)| e.exported);
+            let value = self.apply_var_attrs(name, value)?;
+            let exported = has_command
+                || self.opts.allexport
+                || self.arrays.has_attr(name, VarAttrs::EXPORTED)
+                || previous_exp;
+            if !has_command {
+                if let Some(arr) = self.arrays.arrays.get_mut(name) {
+                    let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+                    match arr {
+                        ShellArray::Indexed(_) => arr.set_indexed(0, &value, false, cap, &self.live)?,
+                        ShellArray::Assoc(_) => arr.set_assoc(b"0", &value, false, cap, &self.live)?,
+                    }
+                    s.assignment = None;
+                    s.assign_idx += 1;
+                    continue;
+                }
+            }
             let value = self.env.own_value(value, exported)?;
             let (key, previous) = if let Some(pos) = a.position {
                 let previous = self.env.replace_at(pos, value);
@@ -1454,13 +1660,24 @@ impl Fiber {
             return Ok(Some(Flow::Next));
         };
 
+        if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
+            self.restore_after_command(s)?;
+            self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()])?;
+            return Ok(Some(Flow::Next));
+        }
+
         if !s.name_done {
-            let ex = self.expander(program);
-            let scalar = s.scalar.get_or_insert_with(|| Scalar::new(&ex));
-            let Some(name) = scalar.run(&ex, cmd_word, b"")? else {
-                return Ok(None);
+            let name = if word_needs_mut_expand(ast, cmd_word) {
+                self.expand_word_l4(ast, cmd_word, false, false)?
+            } else {
+                let ex = self.expander(program);
+                let scalar = s.scalar.get_or_insert_with(|| Scalar::new(&ex));
+                let Some(name) = scalar.run(&ex, cmd_word, b"")? else {
+                    return Ok(None);
+                };
+                s.scalar = None;
+                name
             };
-            s.scalar = None;
             s.name = Some(name);
             s.name_done = true;
         }
@@ -1468,6 +1685,12 @@ impl Fiber {
         let arg_words = &ast.word_lists[scmd.args.range()];
         while s.arg_idx < arg_words.len() {
             let word = arg_words[s.arg_idx];
+            if word_has_brace(ast, word) || word_needs_mut_expand(ast, word) {
+                self.hit("bash:expansion:word_glob")?;
+                self.expand_mut_arg(ast, word, &mut s.args)?;
+                s.arg_idx += 1;
+                continue;
+            }
             if s.arg.is_none() {
                 self.hit("bash:expansion:word_glob")?;
                 let (split, positional) = self.expander(program).splitting(word);
@@ -1575,11 +1798,15 @@ impl Fiber {
                 })?;
                 return Ok(Some(Flow::Next));
             }
-            if matches!(name, b"true" | b":" | b"false" | b"[" | b"test") {
-                if let Some(code) = self.try_shell_builtin(name, args) {
+            if matches!(
+                name,
+                b"true" | b":" | b"false" | b"[" | b"test" | b"set" | b"shopt" | b"cd" | b"break"
+                    | b"continue" | b"exit" | b"export" | b"readonly" | b"declare" | b"typeset"
+                    | b"local"
+            ) {
+                if let Some(flow) = self.try_shell_builtin(name, args)? {
                     let _ = self.finish_dispatch(args, last_arg)?;
-                    self.last_exit = code;
-                    return Ok(Some(Flow::Next));
+                    return Ok(Some(flow));
                 }
             }
         }
@@ -1608,21 +1835,610 @@ impl Fiber {
         Ok(Some(Flow::Next))
     }
 
+    /// Expands one argument word through the mutating L4 path: brace words branch first,
+    /// other words (tilde, arithmetic, subscripts) expand and split in place.
+    fn expand_mut_arg(&mut self, ast: &Ast, word: WordId, out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        if word_has_brace(ast, word) {
+            self.expand_brace_word_args(ast, word, out)
+        } else {
+            self.expand_arg_l4(ast, word, out)
+        }
+    }
+
+    /// Rejects `name[key]+=val` when the joined element would exceed `maxStringLength`.
+    fn append_fits(&self, name: &[u8], key: Result<u64, &[u8]>, val: &[u8], append: bool) -> Result<(), Fail> {
+        let arr = self.arrays.arrays.get(name).filter(|_| append);
+        let cur = arr.and_then(|a| match key {
+            Ok(idx) => a.get_indexed(idx),
+            Err(k) => a.get_assoc(k),
+        });
+        let joined = cur.map_or(0, super::syntax::utf16_len) + super::syntax::utf16_len(val);
+        if append && joined > self.shell.lim.vals[I_STRING_LENGTH] {
+            return Err(Fail::StringLength);
+        }
+        Ok(())
+    }
+
+    /// Evaluates an indexed-array subscript, counting negative values back from the end.
+    fn array_index(&mut self, name: &[u8], raw: &[u8]) -> Result<u64, Fail> {
+        let i = crate::num::f64_trunc(self.eval_arith_str(raw)?) as i64;
+        if i >= 0 {
+            return Ok(i as u64);
+        }
+        let max = self.arrays.arrays.get(name).and_then(ShellArray::max_index);
+        if let Some(idx) = super::array::index_from_end(max.or_else(|| self.env.get(name).map(|_| 0)), i) {
+            return Ok(idx);
+        }
+        let (ns, ss) = (core::str::from_utf8(name).unwrap_or("?"), core::str::from_utf8(raw).unwrap_or("?"));
+        let msg = fmt_in(&self.live, |w| write!(w, "{ns}[{ss}]: bad array subscript"))?;
+        Err(Fail::Arith(msg.into_bytes()))
+    }
+
+    /// Executes `name[sub]=value` / `name[sub]+=value`, promoting a scalar to element 0.
+    fn exec_subscript_assign(
+        &mut self,
+        ast: &Ast,
+        name: &[u8],
+        sub_raw: &[u8],
+        val_word: WordId,
+        append: bool,
+    ) -> Result<(), Fail> {
+        if sub_raw.is_empty() {
+            let ns = core::str::from_utf8(name).unwrap_or("?");
+            let msg = fmt_in(&self.live, |w| write!(w, "{ns}[]: bad array subscript"))?;
+            return Err(Fail::Arith(msg.into_bytes()));
+        }
+        let val = self.expand_word_l4(ast, val_word, true, false)?;
+        let val = self.apply_var_attrs(name, val)?;
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        if self.arrays.is_assoc(name) {
+            let key = strip_key_quotes(sub_raw);
+            self.append_fits(name, Err(key), &val, append)?;
+            let arr = self.arrays.ensure_assoc(name, &self.live)?;
+            return arr.set_assoc(key, &val, append, cap, &self.live);
+        }
+        let idx = self.array_index(name, sub_raw)?;
+        self.append_fits(name, Ok(idx), &val, append)?;
+        if let Some(pos) = self.env.position(name) {
+            let (_, prev) = self.env.remove_at(pos);
+            let arr = self.arrays.ensure_indexed(name, &self.live)?;
+            arr.set_indexed(0, &prev.value, false, cap, &self.live)?;
+        }
+        let arr = self.arrays.ensure_indexed(name, &self.live)?;
+        arr.set_indexed(idx, &val, append, cap, &self.live)
+    }
+
+    /// Assigns `name=(...)` / `name+=(...)`. A prefix assignment before a command exports the
+    /// joined text; otherwise the array is rebuilt and rolled back if an element fails.
+    fn exec_array_literal_assign(
+        &mut self,
+        ast: &Ast,
+        name: &[u8],
+        elems: Span,
+        append: bool,
+        has_command: bool,
+        undo: &mut OrderedNames<Option<EnvValue>>,
+    ) -> Result<(), Fail> {
+        let words = &ast.word_lists[elems.range()];
+        if has_command {
+            let mut text = bytes_in(b"(", &self.live)?;
+            for (i, &w) in words.iter().enumerate() {
+                if i > 0 {
+                    text.try_push(b' ')?;
+                }
+                text.try_extend_from_slice(&self.expand_word_l4(ast, w, false, false)?)?;
+            }
+            text.try_push(b')')?;
+            let val = self.env.own_value(text, true)?;
+            let (key, prev) = if let Some(pos) = self.env.position(name) {
+                let prev = self.env.replace_at(pos, val);
+                (self.env.entry(pos).expect("just replaced").0, Some(prev))
+            } else {
+                (self.env.insert(name, val)?, None)
+            };
+            if undo.position(name).is_none() {
+                undo.insert_shared(key, prev)?;
+            }
+            return Ok(());
+        }
+        let is_assoc = self.arrays.is_assoc(name);
+        let prev_arr = self.arrays.arrays.get(name).map(|a| a.try_clone_in(&self.live)).transpose()?;
+        let prev_scalar = self.env.position(name).map(|p| self.env.remove_at(p).1);
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let mut groups = KVec::with_capacity_in(words.len(), &self.scratch)?;
+        for w in words {
+            groups.try_push(&ast.parts[ast.words[w.0 as usize].parts.range()])?;
+        }
+        let res = self.prepare_array(name, is_assoc, !append, prev_scalar.as_ref().map(|e| e.value.as_slice()), cap);
+        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some(words)));
+        if let Err(e) = res {
+            match prev_arr {
+                Some(old) => drop(self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, old)),
+                None => drop(self.arrays.arrays.remove(name)),
+            }
+            if let Some(ps) = prev_scalar {
+                let _ = self.env.replace_shared(name, ps);
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Creates (or, with `fresh`, resets) the array `name`, seeding element 0 from a prior scalar.
+    fn prepare_array(&mut self, name: &[u8], assoc: bool, fresh: bool, scalar: Option<&[u8]>, cap: u64) -> Result<(), Fail> {
+        if fresh {
+            let arr = if assoc { ShellArray::Assoc(KVec::new_in(&self.live)) } else { ShellArray::Indexed(KVec::new_in(&self.live)) };
+            self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, arr)?;
+            return Ok(());
+        }
+        let exists = self.arrays.arrays.contains_key(name);
+        let arr = if assoc { self.arrays.ensure_assoc(name, &self.live)? } else { self.arrays.ensure_indexed(name, &self.live)? };
+        match (exists, scalar, &*arr) {
+            (false, Some(v), ShellArray::Indexed(_)) => arr.set_indexed(0, v, false, cap, &self.live),
+            (false, Some(v), ShellArray::Assoc(_)) => arr.set_assoc(b"0", v, false, cap, &self.live),
+            _ => Ok(()),
+        }
+    }
+
+    /// Stores array elements: `[key]=value` groups, alternating key/value groups for an
+    /// associative array, and positional values that continue after the highest index. With
+    /// `words`, positional elements of an indexed array get full brace/split expansion.
+    fn fill_array(
+        &mut self,
+        ast: &Ast,
+        name: &[u8],
+        assoc: bool,
+        groups: &[&[WordPart]],
+        words: Option<&[WordId]>,
+    ) -> Result<(), Fail> {
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let max = self.arrays.arrays.get(name).and_then(ShellArray::max_index);
+        let mut next = if assoc { 0 } else { max.map_or(0, |m| m.saturating_add(1)) };
+        let mut gi = 0;
+        while gi < groups.len() {
+            let mut vals = KVec::new_in(&self.live);
+            if let Some((key, parts, elem_append)) = split_keyed_array_parts(ast, groups[gi], &self.scratch)? {
+                let val = self.expand_part_slice_l4(ast, &parts, true, true)?;
+                let val = self.apply_var_attrs(name, val)?;
+                if assoc {
+                    self.append_fits(name, Err(strip_key_quotes(&key)), &val, elem_append)?;
+                    let arr = self.arrays.ensure_assoc(name, &self.live)?;
+                    arr.set_assoc(strip_key_quotes(&key), &val, elem_append, cap, &self.live)?;
+                } else {
+                    let idx = self.array_index(name, &key)?;
+                    self.append_fits(name, Ok(idx), &val, elem_append)?;
+                    let arr = self.arrays.ensure_indexed(name, &self.live)?;
+                    arr.set_indexed(idx, &val, elem_append, cap, &self.live)?;
+                    next = idx.saturating_add(1);
+                }
+                gi += 1;
+                continue;
+            }
+            if assoc {
+                let key = self.expand_part_slice_l4(ast, groups[gi], false, false)?;
+                let val = match groups.get(gi + 1) {
+                    Some(parts) => self.expand_part_slice_l4(ast, parts, true, false)?,
+                    None => KBytes::new_in(&self.live),
+                };
+                let val = self.apply_var_attrs(name, val)?;
+                let arr = self.arrays.ensure_assoc(name, &self.live)?;
+                arr.set_assoc(&key, &val, false, cap, &self.live)?;
+                gi += 2;
+                continue;
+            }
+            match words {
+                Some(words) => self.expand_mut_arg(ast, words[gi], &mut vals)?,
+                None => vals.try_push(self.expand_part_slice_l4(ast, groups[gi], false, false)?)?,
+            }
+            for val in vals.as_mut_slice() {
+                let val = core::mem::replace(val, KBytes::new_in(&self.live));
+                let val = self.apply_var_attrs(name, val)?;
+                let arr = self.arrays.ensure_indexed(name, &self.live)?;
+                arr.set_indexed(next, &val, false, cap, &self.live)?;
+                next = next.saturating_add(1);
+            }
+            gi += 1;
+        }
+        Ok(())
+    }
+
     #[inline(never)]
-    fn try_shell_builtin(&mut self, name: &[u8], args: &[KBytes]) -> Option<i32> {
-        match name {
-            b"true" | b":" => Some(0),
-            b"false" => Some(1),
+    fn write_arith_error(&mut self, msg: &[u8], is_cmd: bool) -> Result<(), Fail> {
+        let prefix: &[u8] = if is_cmd { b"bash: arithmetic expression: " } else { b"bash: " };
+        let len = prefix.len() + msg.len() + 1;
+        if !self.out_len_ok(len as u64) {
+            return Err(Fail::Output);
+        }
+        self.write_out(Chan::Stderr, prefix)?;
+        self.write_out(Chan::Stderr, msg)?;
+        self.write_out(Chan::Stderr, b"\n")?;
+        self.last_exit = 1;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn try_shell_builtin(&mut self, name: &[u8], args: &[KBytes]) -> Result<Option<Flow>, Fail> {
+        self.last_exit = match name {
+            b"true" | b":" => 0,
+            b"false" => 1,
             b"[" => {
                 if args.last().map(KBytes::as_slice) != Some(b"]") {
-                    let _ = self.write_out(Chan::Stderr, b"bash: [: missing `]'\n");
-                    return Some(2);
+                    self.write_out(Chan::Stderr, b"bash: [: missing `]'\n")?;
+                    2
+                } else {
+                    eval_test_args(&args[..args.len() - 1])
                 }
-                Some(eval_test_args(&args[..args.len() - 1]))
             }
-            b"test" => Some(eval_test_args(args)),
-            _ => None,
+            b"test" => eval_test_args(args),
+            b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
+            b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
+            b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
+            b"export" | b"readonly" | b"declare" | b"typeset" | b"local" => {
+                let mut flags = DeclareFlags::new(name);
+                let start = args.iter().take_while(|a| flags.parse(a)).count();
+                let start = start + usize::from(args.get(start).is_some_and(|a| a.as_slice() == b"--"));
+                for arg in &args[start..] {
+                    self.apply_declare_item(arg, &flags)?;
+                }
+                0
+            }
+            b"break" | b"continue" => {
+                self.exec_loop_jump(args, name == b"continue")?;
+                0
+            }
+            b"exit" => return self.exec_exit(args).map(Some),
+            _ => return Ok(None),
+        };
+        Ok(Some(Flow::Next))
+    }
+
+    fn exec_set_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        let mut i = 0;
+        let mut changed = false;
+        while i < args.len() {
+            let a = args[i].as_slice();
+            if a.len() < 2 || !matches!(a[0], b'-' | b'+') {
+                break;
+            }
+            i += 1;
+            if a == b"--" {
+                break;
+            }
+            let enable = a[0] == b'-';
+            if &a[1..] == b"o" {
+                let Some(opt) = args.get(i) else { continue };
+                if !self.opts.set_named(opt, enable) {
+                    return self.command_error(b"set", b"invalid option name", 2);
+                }
+                changed = true;
+                i += 1;
+                continue;
+            }
+            for &flag in &a[1..] {
+                if !self.opts.set_short(flag, enable) {
+                    return self.command_error(b"set", b"invalid option", 2);
+                }
+                changed = true;
+            }
         }
+        if i < args.len() || args.get(i.wrapping_sub(1)).is_some_and(|a| a.as_slice() == b"--") {
+            let mut next = KVec::with_capacity_in(args.len() - i, &self.live)?;
+            for arg in &args[i..] {
+                next.try_push(bytes_in(arg, &self.live)?)?;
+            }
+            self.params = next;
+        }
+        if changed {
+            self.sync_shellopts()?;
+        }
+        self.last_exit = 0;
+        Ok(())
+    }
+
+    /// Runs a literal assignment builtin: `name=(...)` operands assign arrays, other operands
+    /// expand as single unsplit words.
+    fn exec_assign_builtin(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId]) -> Result<(), Fail> {
+        let mut flags = DeclareFlags::new(builtin);
+        let mut i = 0;
+        while let Some(&[WordPart::Literal(lit)]) = words.get(i).map(|w| &ast.parts[ast.words[w.0 as usize].parts.range()]) {
+            if !flags.parse(ast.bytes(lit)) {
+                i += usize::from(ast.bytes(lit) == b"--");
+                break;
+            }
+            i += 1;
+        }
+        self.last_exit = 0;
+        for &w in &words[i..] {
+            let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
+            let Some((name, append, groups)) = split_builtin_array_arg(ast, parts, &self.scratch)? else {
+                let item = self.expand_word_l4(ast, w, true, false)?;
+                self.apply_declare_item(&item, &flags)?;
+                continue;
+            };
+            if self.is_readonly(&name) {
+                return self.command_error(&name, b"readonly variable", 1);
+            }
+            if flags.set != 0 {
+                self.arrays.set_attr(&name, flags.set, &self.live)?;
+            }
+            self.arrays.clear_attr(&name, flags.clear);
+            let assoc = flags.assoc || self.arrays.is_assoc(&name);
+            let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+            self.prepare_array(&name, assoc, !append, None, cap)?;
+            if let Some(pos) = self.env.position(&name) {
+                self.env.remove_at(pos);
+            }
+            let mut slices = KVec::with_capacity_in(groups.len(), &self.scratch)?;
+            for g in groups.iter() {
+                slices.try_push(g.as_slice())?;
+            }
+            self.fill_array(ast, &name, assoc, &slices, None)?;
+        }
+        Ok(())
+    }
+
+    /// Applies one `name`, `name=value` or `name+=value` operand of an assignment builtin.
+    fn apply_declare_item(&mut self, item: &[u8], flags: &DeclareFlags) -> Result<(), Fail> {
+        let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
+            Some(p) if p > 0 && item[p - 1] == b'+' => (&item[..p - 1], Some(&item[p + 1..]), true),
+            Some(p) => (&item[..p], Some(&item[p + 1..]), false),
+            None => (item, None, false),
+        };
+        if !identifier(lhs) {
+            return Ok(());
+        }
+        if rhs.is_some() && self.is_readonly(lhs) {
+            return self.command_error(lhs, b"readonly variable", 1);
+        }
+        if flags.set != 0 {
+            self.arrays.set_attr(lhs, flags.set, &self.live)?;
+        }
+        self.arrays.clear_attr(lhs, flags.clear);
+        if flags.assoc {
+            if let Some(pos) = self.env.position(lhs) {
+                self.env.remove_at(pos);
+            }
+            self.arrays.ensure_assoc(lhs, &self.live)?;
+        } else if flags.indexed {
+            self.arrays.ensure_indexed(lhs, &self.live)?;
+        }
+        let previous = self.env.get(lhs).map(|e| (bytes_in(&e.value, &self.live), e.exported));
+        let exported = self.opts.allexport
+            || self.arrays.has_attr(lhs, VarAttrs::EXPORTED)
+            || previous.as_ref().is_some_and(|p| p.1);
+        let value = match (rhs, previous) {
+            (Some(val), Some((prev, _))) if append => {
+                let mut buf = prev?;
+                buf.try_extend_from_slice(val)?;
+                buf
+            }
+            (Some(val), _) => bytes_in(val, &self.live)?,
+            (None, Some((prev, _))) if flags.set & VarAttrs::EXPORTED != 0 => prev?,
+            (None, _) => return Ok(()),
+        };
+        let value = if rhs.is_some() { self.apply_var_attrs(lhs, value)? } else { value };
+        Ok(self.env.set(lhs, &value, exported)?)
+    }
+
+    fn exec_cd_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        let arg = args.first().map(KBytes::as_slice);
+        let target = match arg {
+            None => self.env.get(b"HOME").map_or(b"/home/user".as_slice(), |e| &e.value),
+            Some(b"-") => self.env.get(b"OLDPWD").map_or(self.cwd.as_slice(), |e| &e.value),
+            Some(p) => p,
+        };
+        let target = bytes_in(target, &self.scratch)?;
+        let resolved = self.resolve_path(&self.cwd, &target)?;
+        if !self.shell.root.stat_normalized(&resolved).is_ok_and(|st| st.kind == Kind::Dir) {
+            return self.command_error(b"cd", b"No such file or directory", 1);
+        }
+        let old = core::mem::replace(&mut self.cwd, bytes_in(&resolved, &self.live)?);
+        self.env.set(b"OLDPWD", &old, true)?;
+        self.env.set(b"PWD", &self.cwd, true)?;
+        if arg == Some(b"-") {
+            let out = bytes_in(&self.cwd, &self.scratch)?;
+            self.write_out(Chan::Stdout, &out)?;
+            self.write_out(Chan::Stdout, b"\n")?;
+        }
+        self.last_exit = 0;
+        Ok(())
+    }
+
+    fn exec_shopt_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        let (mut set_f, mut unset_f, mut quiet, mut use_o) = (false, false, false, false);
+        let mut i = 0;
+        while let Some(a) = args.get(i).map(KBytes::as_slice).filter(|a| a.len() >= 2 && a[0] == b'-') {
+            i += 1;
+            if a == b"--" {
+                break;
+            }
+            for &f in &a[1..] {
+                match f {
+                    b's' => set_f = true,
+                    b'u' => unset_f = true,
+                    b'q' => quiet = true,
+                    b'o' => use_o = true,
+                    b'p' => {}
+                    _ => return self.command_error(b"shopt", b"invalid option", 2),
+                }
+            }
+        }
+        let mut code = 0;
+        for arg in &args[i..] {
+            let opt = arg.as_slice();
+            let state = if set_f || unset_f {
+                let ok = if use_o {
+                    self.opts.set_named(opt, set_f)
+                } else {
+                    self.shopt.set_opt(opt, set_f)
+                };
+                ok.then_some(true)
+            } else if use_o {
+                self.opts.get_named(opt)
+            } else {
+                self.shopt.get_opt(opt)
+            };
+            match state {
+                None => {
+                    self.write_error(b"shopt", b"invalid shell option name")?;
+                    code = 1;
+                }
+                Some(_) if set_f || unset_f => {}
+                Some(on) => {
+                    code = if on { code } else { 1 };
+                    if !quiet {
+                        self.write_out(Chan::Stdout, opt)?;
+                        self.write_out(Chan::Stdout, if on { b"\ton\n" } else { b"\toff\n" })?;
+                    }
+                }
+            }
+        }
+        if set_f || unset_f {
+            if use_o {
+                self.sync_shellopts()?;
+            } else {
+                self.sync_bashopts()?;
+            }
+        }
+        self.last_exit = code;
+        Ok(())
+    }
+
+    /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n`, stopping at a
+    /// subshell, function or pipeline-stage boundary. Frames that undo state (prefix assignments,
+    /// stdin, redirected output, `$_`) are kept and pushed back so they still run, innermost first.
+    fn exec_loop_jump(&mut self, args: &[KBytes], is_continue: bool) -> Result<(), Fail> {
+        let depth = self
+            .vm
+            .frames
+            .iter()
+            .rev()
+            .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::FuncCall(_) | Frame::StageEnd(_)))
+            .filter(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }))
+            .count() as i64;
+        if depth == 0 {
+            let name: &[u8] = if is_continue { b"continue" } else { b"break" };
+            self.write_error(name, b"only meaningful in a `for', `while', or `until' loop")?;
+            self.last_exit = 0;
+            return Ok(());
+        }
+        // `break n` past the outermost loop leaves that loop.
+        let mut n = args.first().map_or(1i64, |a| parse_int(a)).clamp(1, depth);
+        let mut undo = KVec::new_in(&self.live);
+        while let Some(frame) = self.vm.frames.pop() {
+            let resume = match frame {
+                Frame::CStyleFor(mut cf) => {
+                    cf.phase = CForPhase::AfterBody;
+                    Frame::CStyleFor(cf)
+                }
+                Frame::ForLoop(mut fl) => {
+                    fl.ran_body = false;
+                    Frame::ForLoop(fl)
+                }
+                Frame::Loop { until, cond, body, iter, last_body_exit, in_cond, .. } => {
+                    let phase = LoopPhase::CondStart;
+                    Frame::Loop { until, cond, body, phase, iter, last_body_exit, in_cond }
+                }
+                Frame::Restore { .. }
+                | Frame::RestoreStdin(_)
+                | Frame::RedirectWrite { .. }
+                | Frame::SetLastArg(_) => {
+                    undo.try_push(frame)?;
+                    continue;
+                }
+                Frame::SubshellEnd(_) | Frame::FuncCall(_) | Frame::StageEnd(_) => {
+                    self.vm.frames.try_push(frame)?;
+                    break;
+                }
+                _ => continue,
+            };
+            n -= 1;
+            if n == 0 {
+                if is_continue {
+                    self.vm.frames.try_push(resume)?;
+                }
+                break;
+            }
+        }
+        while let Some(frame) = undo.pop() {
+            self.vm.frames.try_push(frame)?;
+        }
+        Ok(())
+    }
+
+    /// `exit [n]`: ends the enclosing subshell or pipeline stage, else the script. Undo frames
+    /// (prefix assignments, stdin, redirected output, `$_`, function scopes) still run, innermost first.
+    fn exec_exit(&mut self, args: &[KBytes]) -> Result<Flow, Fail> {
+        self.last_exit = match args.first() {
+            None => self.last_exit,
+            Some(a) if is_decimal(a) => parse_int(a) as i32 & 0xff,
+            Some(a) => {
+                let mut msg = bytes_in(a, &self.scratch)?;
+                msg.try_extend_from_slice(b": numeric argument required")?;
+                self.write_error(b"exit", &msg)?;
+                2
+            }
+        };
+        let mut undo = KVec::new_in(&self.live);
+        let mut flow = Flow::Exit;
+        while let Some(frame) = self.vm.frames.pop() {
+            match frame {
+                Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::SetLastArg(_)
+                | Frame::FuncCall(_) => {
+                    undo.try_push(frame)?;
+                }
+                Frame::SubshellEnd(_) | Frame::StageEnd(_) => {
+                    self.vm.frames.try_push(frame)?;
+                    flow = Flow::Next;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        // At script level the stack now holds only undo frames: let them run, then the script ends.
+        if !undo.is_empty() {
+            flow = Flow::Next;
+        }
+        while let Some(frame) = undo.pop() {
+            self.vm.frames.try_push(frame)?;
+        }
+        Ok(flow)
+    }
+
+    fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
+        let flags = self.arrays.attrs.get(name).map_or(0, |a| a.0);
+        if flags & VarAttrs::INTEGER != 0 {
+            // Arithmetic, work and memory failures propagate (the caller reports `Fail::Arith`).
+            let n = self.eval_arith_str(&val)?;
+            return Ok(crate::num::f64_to_js_string(n, &self.live)?.into_bytes());
+        }
+        if flags & VarAttrs::LOWER != 0 {
+            let mut out = KBytes::with_capacity_in(val.len(), &self.live)?;
+            for c in val.utf8_chunks() {
+                for ch in c.valid().chars() {
+                    for lc in ch.to_lowercase() {
+                        let mut b = [0u8; 4];
+                        out.try_extend_from_slice(lc.encode_utf8(&mut b).as_bytes())?;
+                    }
+                }
+                out.try_extend_from_slice(c.invalid())?;
+            }
+            return Ok(out);
+        }
+        if flags & VarAttrs::UPPER != 0 {
+            let mut out = KBytes::with_capacity_in(val.len(), &self.live)?;
+            for c in val.utf8_chunks() {
+                for ch in c.valid().chars() {
+                    for uc in ch.to_uppercase() {
+                        let mut b = [0u8; 4];
+                        out.try_extend_from_slice(uc.encode_utf8(&mut b).as_bytes())?;
+                    }
+                }
+                out.try_extend_from_slice(c.invalid())?;
+            }
+            return Ok(out);
+        }
+        Ok(val)
     }
 
     fn finish_dispatch(
@@ -1918,6 +2734,168 @@ impl Fiber {
     }
 }
 
+/// Returns the builtin name when a command word is a literal assignment builtin.
+fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
+    match ast.parts[ast.words[word.0 as usize].parts.range()] {
+        [WordPart::Literal(s)] => Some(ast.bytes(s))
+            .filter(|b| matches!(*b, b"declare" | b"typeset" | b"export" | b"readonly" | b"local")),
+        _ => None,
+    }
+}
+
+/// Splits a builtin operand `name=(...)` / `name+=(...)` into its name, the append flag, and
+/// the element part groups (literal text splits on blanks).
+#[allow(clippy::type_complexity)]
+fn split_builtin_array_arg(
+    ast: &Ast,
+    parts: &[WordPart],
+    budget: &Budget,
+) -> Result<Option<(KBytes, bool, KVec<KVec<WordPart>>)>, Fail> {
+    let (Some(&WordPart::Literal(first)), Some(&WordPart::Literal(last))) = (parts.first(), parts.last()) else {
+        return Ok(None);
+    };
+    let fb = ast.bytes(first);
+    let Some(eq) = fb.iter().position(|&c| c == b'=').filter(|&p| fb.get(p + 1) == Some(&b'(')) else {
+        return Ok(None);
+    };
+    let append = eq > 0 && fb[eq - 1] == b'+';
+    let name = &fb[..eq - usize::from(append)];
+    if !identifier(name) || !ast.bytes(last).ends_with(b")") || (parts.len() == 1 && fb.len() < eq + 3) {
+        return Ok(None);
+    }
+    let blank = |c: u8| matches!(c, b' ' | b'\t' | b'\r' | b'\n');
+    let mut groups: KVec<KVec<WordPart>> = KVec::new_in(budget);
+    let mut cur: KVec<WordPart> = KVec::new_in(budget);
+    for (idx, &p) in parts.iter().enumerate() {
+        let WordPart::Literal(sp) = p else {
+            cur.try_push(p)?;
+            continue;
+        };
+        let start = sp.start as usize + if idx == 0 { eq + 2 } else { 0 };
+        let end = sp.end as usize - usize::from(idx + 1 == parts.len());
+        let bytes = ast.bytes(Span::new(start, end.max(start)));
+        let mut i = 0;
+        while i < bytes.len() {
+            let run = bytes[i..].iter().take_while(|&&c| blank(c) == blank(bytes[i])).count();
+            if blank(bytes[i]) {
+                if !cur.is_empty() {
+                    groups.try_push(core::mem::replace(&mut cur, KVec::new_in(budget)))?;
+                }
+            } else {
+                cur.try_push(WordPart::Literal(Span::new(start + i, start + i + run)))?;
+            }
+            i += run;
+        }
+    }
+    if !cur.is_empty() {
+        groups.try_push(cur)?;
+    }
+    Ok(Some((bytes_in(name, budget)?, append, groups)))
+}
+
+/// Attribute options of `declare`/`typeset`/`local`/`export`/`readonly`.
+struct DeclareFlags {
+    set: u8,
+    clear: u8,
+    indexed: bool,
+    assoc: bool,
+}
+
+impl DeclareFlags {
+    fn new(builtin: &[u8]) -> Self {
+        let set = match builtin {
+            b"export" => VarAttrs::EXPORTED,
+            b"readonly" => VarAttrs::READONLY,
+            _ => 0,
+        };
+        Self { set, clear: 0, indexed: false, assoc: false }
+    }
+
+    /// Records an option word such as `-aix` or `+x`; false for operands and `--`.
+    fn parse(&mut self, arg: &[u8]) -> bool {
+        if arg.len() < 2 || !matches!(arg[0], b'-' | b'+') || arg.contains(&b'=') || arg == b"--" {
+            return false;
+        }
+        let add = arg[0] == b'-';
+        for &f in &arg[1..] {
+            let bit = match f {
+                b'a' => {
+                    self.indexed |= add;
+                    continue;
+                }
+                b'A' => {
+                    self.assoc |= add;
+                    continue;
+                }
+                b'i' => VarAttrs::INTEGER,
+                b'l' => VarAttrs::LOWER,
+                b'u' => VarAttrs::UPPER,
+                b'r' if add => VarAttrs::READONLY,
+                b'x' => VarAttrs::EXPORTED,
+                b'n' => VarAttrs::NAMEREF,
+                _ => continue,
+            };
+            if add {
+                self.set |= bit;
+            } else {
+                self.clear |= bit;
+            }
+        }
+        true
+    }
+}
+
+/// Splits an array element `[key]=value` / `[key]+=value` into its key bytes, the value parts,
+/// and the append flag; `None` when the element is not keyed.
+fn split_keyed_array_parts(
+    ast: &Ast,
+    parts: &[WordPart],
+    budget: &Budget,
+) -> Result<Option<(KBytes, KVec<WordPart>, bool)>, Fail> {
+    let (key, tail) = match parts.first() {
+        Some(&WordPart::Glob { pattern }) => {
+            let b = ast.bytes(pattern);
+            if b.len() < 2 || b[0] != b'[' || b[b.len() - 1] != b']' {
+                return Ok(None);
+            }
+            (&b[1..b.len() - 1], Span::empty())
+        }
+        Some(&WordPart::Literal(s)) => {
+            let b = ast.bytes(s);
+            let Some(close) = b.iter().position(|&c| c == b']').filter(|_| b[0] == b'[') else {
+                return Ok(None);
+            };
+            (&b[1..close], Span::new(s.start as usize + close + 1, s.end as usize))
+        }
+        _ => return Ok(None),
+    };
+    // The operator follows the key inside the same literal, or opens the next literal part.
+    let mut rest = 1;
+    let op = if tail.is_empty() {
+        let Some(&WordPart::Literal(s)) = parts.get(1) else {
+            return Ok(None);
+        };
+        rest = 2;
+        s
+    } else {
+        tail
+    };
+    let ob = ast.bytes(op);
+    let (append, skip) = match ob {
+        [b'+', b'=', ..] => (true, 2),
+        [b'=', ..] => (false, 1),
+        _ => return Ok(None),
+    };
+    let mut vals = KVec::with_capacity_in(parts.len() - rest + 1, budget)?;
+    if ob.len() > skip {
+        vals.try_push(WordPart::Literal(Span::new(op.start as usize + skip, op.end as usize)))?;
+    }
+    for &p in &parts[rest..] {
+        vals.try_push(p)?;
+    }
+    Ok(Some((bytes_in(key, budget)?, vals, append)))
+}
+
 #[inline(never)]
 fn eval_test_args(args: &[KBytes]) -> i32 {
     if args.is_empty() {
@@ -1952,6 +2930,12 @@ fn eval_test_args(args: &[KBytes]) -> i32 {
         }
         _ => 2,
     }
+}
+
+/// True for an optionally signed run of ASCII digits (the operand form `exit` accepts).
+fn is_decimal(bytes: &[u8]) -> bool {
+    let digits = bytes.strip_prefix(b"-").or_else(|| bytes.strip_prefix(b"+")).unwrap_or(bytes);
+    !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
 }
 
 fn parse_int(bytes: &[u8]) -> i64 {
@@ -2060,6 +3044,60 @@ mod l3_vm_tests {
         assert_eq!(res3.exit, 0);
         assert_eq!(out3, "");
         assert_eq!(err3, "");
+    }
+
+    #[test]
+    fn break_and_continue_keep_prefix_assignment_restores() {
+        let (res, out, err) = run_script(
+            "for i in 1; do X=1 break; done; echo \"[$X]\"; for i in 1 2; do Y=$i continue; done; echo \"[$Y]\"; \
+             for i in 1; do for j in 1; do Z=1 break 2; done; done; echo \"[$Z]\"",
+        );
+        assert_eq!((res.exit, err.as_str()), (0, ""));
+        assert_eq!(out, "[]\n[]\n[]\n");
+        assert!(res.env.get(b"X").is_none());
+    }
+
+    #[test]
+    fn assignment_resolves_its_slot_after_arithmetic_promotes_an_array() {
+        let (res, out, err) = run_script(
+            "a=1; c=3; c=$((a[1]=5)); echo \"c=$c\"; a=1; b=2; c=3; b=$((a[1]=5)); echo \"b=$b c=$c\"; \
+             a=1; b=x; b+=$((a[2]=7)); echo \"b=$b ${a[0]} ${a[2]}\"",
+        );
+        assert_eq!((res.exit, err.as_str()), (0, ""));
+        assert_eq!(out, "c=5\nb=5 c=3\nb=x7 1 7\n");
+    }
+
+    #[test]
+    fn break_and_continue_outside_loops_and_past_the_outermost_loop() {
+        let (res, out, err) = run_script(
+            "echo a; break; echo b; for i in 1 2; do echo $i; break 5; done; echo e; \
+             for i in 1 2; do for j in a b; do echo $i$j; continue 9; done; done; echo f",
+        );
+        assert_eq!(res.exit, 0);
+        assert_eq!(out, "a\nb\n1\ne\n1a\n2a\nf\n");
+        assert_eq!(err, "bash: break: only meaningful in a `for', `while', or `until' loop\n");
+    }
+
+    #[test]
+    fn exit_ends_only_its_pipeline_stage_and_keeps_undo_frames() {
+        let (res, out, err) = run_script("exit 3 | echo hi; echo after $?; (X=1 exit 4); echo sub $? \"[$X]\"");
+        assert_eq!((res.exit, err.as_str()), (0, ""));
+        assert_eq!(out, "hi\nafter 0\nsub 4 []\n");
+        let (res, out, _) = run_script("X=1 exit 6; echo no");
+        assert_eq!((res.exit, out.as_str()), (6, ""));
+        assert!(res.env.get(b"X").is_none());
+        let (res, out, err) = run_script("exit abc; echo no");
+        assert_eq!((res.exit, out.as_str()), (2, ""));
+        assert_eq!(err, "bash: exit: abc: numeric argument required\n");
+    }
+
+    #[test]
+    fn exit_in_a_function_pipeline_stage_restores_the_caller_parameters() {
+        let (res, out, err) = run_script(
+            "set -- 1; f() { exit 2; }; f a b c | :; echo \"$# $1\"; f x y | f z; echo \"$# $1 $?\"",
+        );
+        assert_eq!((res.exit, err.as_str()), (0, ""));
+        assert_eq!(out, "1 1\n1 1 2\n");
     }
 
     #[test]

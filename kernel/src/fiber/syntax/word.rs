@@ -633,8 +633,9 @@ fn parse_dollar(
                         format_args!("unexpected EOF while looking for matching `)'"),
                     ));
                 };
+                let raw = ctx.ast.push_bytes(inner)?;
                 let arith = parse_arith(inner, err_pos, ctx)?;
-                Ok((WordPart::ArithExpand(arith), end_after))
+                Ok((WordPart::ArithExpand { expr: arith, raw }, end_after))
             } else {
                 let Some((inner, end_after)) = scan_cmd_subst_inner(raw, next) else {
                     return Err(parser_err(
@@ -661,8 +662,9 @@ fn parse_dollar(
                     format_args!("unexpected EOF while looking for matching `]'"),
                 ));
             };
+            let raw = ctx.ast.push_bytes(inner)?;
             let arith = parse_arith(inner, err_pos, ctx)?;
-            Ok((WordPart::ArithExpand(arith), end_after))
+            Ok((WordPart::ArithExpand { expr: arith, raw }, end_after))
         }
         Some(b) if ident_start(b) => {
             let mut end = next + 1;

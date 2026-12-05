@@ -367,7 +367,7 @@ impl Walker<'_, '_> {
                 WordPart::Glob { pattern } => {
                     self.raw_operand(pattern, source)?;
                 }
-                WordPart::ArithExpand(id) => self.push(Edge::Arith(id, source))?,
+                WordPart::ArithExpand { expr, .. } => self.push(Edge::Arith(expr, source))?,
                 WordPart::ParamExpand(index) => self.push(Edge::Param(index, source))?,
                 _ => {}
             }
