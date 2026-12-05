@@ -246,3 +246,72 @@ impl Fiber {
     }
 }
 
+fn open_error(path: &[u8], code: Code, b: &Budget) -> Result<KBytes, Fail> {
+    let message: &[u8] = match code {
+        Code::IsDirectory => b": Is a directory\n",
+        Code::NotDirectory => b": Not a directory\n",
+        Code::NotFound => b": No such file or directory\n",
+        _ => b": cannot write file\n",
+    };
+    let mut out = bytes_in(b"bash: ", b)?;
+    out.try_extend_from_slice(path)?;
+    out.try_extend_from_slice(message)?;
+    Ok(out)
+}
+
+/// Source-like text of a word for diagnostics (`$x`, `/r/f*`, `"a b"`).
+fn raw_word(ast: &Ast, word: WordId, b: &Budget) -> Result<KBytes, Fail> {
+    let mut out = KBytes::new_in(b);
+    let mut stack = KVec::new_in(b);
+    stack.try_push((ast.words[word.0 as usize].parts, 0usize, false))?;
+    while let Some((span, i, dq)) = stack.pop() {
+        let Some(&part) = ast.parts[span.range()].get(i) else {
+            if dq {
+                out.try_push(b'"')?;
+            }
+            continue;
+        };
+        stack.try_push((span, i + 1, dq))?;
+        match part {
+            WordPart::Literal(s) | WordPart::Glob { pattern: s } => out.try_extend_from_slice(ast.bytes(s))?,
+            WordPart::SingleQuoted(s) | WordPart::AnsiCQuoted(s) => {
+                out.try_push(b'\'')?;
+                out.try_extend_from_slice(ast.bytes(s))?;
+                out.try_push(b'\'')?;
+            }
+            WordPart::Escaped(s) => {
+                out.try_push(b'\\')?;
+                out.try_extend_from_slice(ast.bytes(s))?;
+            }
+            WordPart::DoubleQuoted(inner) => {
+                out.try_push(b'"')?;
+                stack.try_push((inner, 0, true))?;
+            }
+            WordPart::ParamExpand(i) => {
+                let pe = ast.param_expands[i as usize];
+                let name = ast.bytes(pe.parameter);
+                let plain = pe.op.is_none() && (identifier(name) || name.len() == 1);
+                out.try_extend_from_slice(if plain { b"$" } else { b"${" })?;
+                out.try_extend_from_slice(name)?;
+                if !plain {
+                    out.try_push(b'}')?;
+                }
+            }
+            WordPart::TildeExpand { user } => {
+                out.try_push(b'~')?;
+                if let Some(u) = user {
+                    out.try_extend_from_slice(ast.bytes(u))?;
+                }
+            }
+            WordPart::CommandSubst { .. } => out.try_extend_from_slice(b"$(...)")?,
+            WordPart::ProcessSubst { output, .. } => out.try_extend_from_slice(if output { b">(...)" } else { b"<(...)" })?,
+            WordPart::ArithExpand { raw, .. } => {
+                out.try_extend_from_slice(b"$((")?;
+                out.try_extend_from_slice(ast.bytes(raw))?;
+                out.try_extend_from_slice(b"))")?;
+            }
+            WordPart::BraceExpand(_) => out.try_extend_from_slice(b"{...}")?,
+        }
+    }
+    Ok(out)
+}
