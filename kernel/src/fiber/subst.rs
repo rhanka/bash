@@ -54,7 +54,16 @@ impl Fiber {
                 self.hit("bash:expansion:word_split")?;
             }
         }
-        let job = self.word_job(ast, slot, |f| f.start_fields(ast, Src::Word(word)))?;
+        self.fields_src_job(ast, Src::Word(word), slot, out)
+    }
+
+    /// `fields_job` over any source (array-literal element parts). Host listings are cached for
+    /// one word only: a later word sees the writes made in between.
+    pub(super) fn fields_src_job(&mut self, ast: &Ast, src: Src<'_>, slot: &mut Option<KBox<WordEval>>, out: &mut KVec<KBytes>) -> Result<bool, Fail> {
+        if slot.is_none() {
+            self.vm.glob_cache.clear();
+        }
+        let job = self.word_job(ast, slot, |f| f.start_fields(ast, src))?;
         let Some(ev) = job else { return Ok(false) };
         let (mark, len) = (self.vm.glob_ops, out.len());
         match self.finish_fields(ast, &ev.segs, out, false) {

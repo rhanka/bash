@@ -242,6 +242,9 @@ impl Fiber {
     /// (`Fail::AmbiguousRedirect` with the source text) or several glob matches (with the value)
     /// are ambiguous; no match is `Fail::Failglob` under `failglob`, else the unescaped value.
     pub(super) fn expand_redirect_target(&mut self, ast: &Ast, word: WordId, slot: &mut Option<KBox<WordEval>>) -> Result<Option<KBytes>, Fail> {
+        if slot.is_none() {
+            self.vm.glob_cache.clear();
+        }
         let job = self.word_job(ast, slot, |f| f.start_fields(ast, Src::Word(word)))?;
         let Some(ev) = job else { return Ok(None) };
         let mut vals = KVec::new_in(&self.live);
