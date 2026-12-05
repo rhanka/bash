@@ -301,7 +301,8 @@ impl<'a> Expander<'a> {
 
     pub fn is_all_unquoted_param(&self, word: WordId) -> bool {
         let parts = &self.ast.parts[self.ast.words[word.0 as usize].parts.range()];
-        !parts.is_empty() && parts.iter().all(|p| matches!(p, WordPart::ParamExpand(_)))
+        !parts.is_empty()
+            && parts.iter().all(|p| matches!(p, WordPart::ParamExpand(_) | WordPart::CommandSubst { .. } | WordPart::ArithExpand { .. }))
     }
 }
 
@@ -1091,6 +1092,8 @@ fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
         match p {
             WordPart::ArithExpand { .. }
             | WordPart::TildeExpand { .. }
+            | WordPart::CommandSubst { .. }
+            | WordPart::ProcessSubst { .. }
             | WordPart::BraceExpand(_) => return true,
             WordPart::DoubleQuoted(inner) => {
                 if parts_need_mut(ast, &ast.parts[inner.range()], false) {
@@ -1243,7 +1246,7 @@ impl Fiber {
                 }
             }
             WordPart::CommandSubst { .. } | WordPart::ProcessSubst { .. } => {
-                *at_tilde = false;
+                return Err(Fail::Unsupported("substitution: not supported in this context"));
             }
         }
         if utf16_len(out) > cap {

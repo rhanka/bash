@@ -81,10 +81,15 @@ impl Fiber {
     /// Expands a word (or element parts) into fields: quote removal plus `IFS` splitting.
     pub(super) fn expand_fields(&mut self, ast: &Ast, src: Src<'_>, out: &mut KVec<KBytes>) -> Result<(), Fail> {
         let segs = self.eval_fields(ast, src)?;
+        self.finish_fields(ast, &segs, out)
+    }
+
+    /// Splits and assembles the segments of an expanded word into fields.
+    pub(super) fn finish_fields(&mut self, ast: &Ast, segs: &[Seg], out: &mut KVec<KBytes>) -> Result<(), Fail> {
         if !self.ifs_bytes().is_empty() && segs.iter().any(|s| matches!(s.kind, Kind::Split | Kind::Field)) {
             self.hit_coverage("bash:expansion:word_split")?;
         }
-        self.assemble(ast, &segs, out)
+        self.assemble(ast, segs, out)
     }
 
     fn assemble(&mut self, ast: &Ast, segs: &[Seg], out: &mut KVec<KBytes>) -> Result<(), Fail> {

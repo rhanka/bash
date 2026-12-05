@@ -58,6 +58,8 @@ pub(super) struct WordEval {
     colon_tilde: bool,
     brace_literal: bool,
     standalone: Option<u32>,
+    /// A command or process substitution the evaluation waits on (`true` inside `"..."`).
+    pub pending: Option<(WordPart, bool)>,
 }
 
 /// `@`, `*`, `name[@]` and `name[*]` expand to element lists.
@@ -105,6 +107,7 @@ impl WordEval {
             colon_tilde,
             brace_literal,
             standalone: None,
+            pending: None,
         }
     }
 
@@ -129,6 +132,22 @@ impl WordEval {
 
     /// Appends to the innermost operand, escaping quoted text in a pattern operand; at the
     /// top level the piece becomes a field-splitting segment.
+    pub(super) fn take_scalar(&mut self, fiber: &Fiber) -> KBytes {
+        self.levels.pop().map_or_else(|| KBytes::new_in(&fiber.live), |l| l.buf)
+    }
+
+    /// Feeds the output of the pending substitution: command output splits when unquoted at
+    /// the top of a word; a process substitution path never splits.
+    pub(super) fn feed(&mut self, fiber: &Fiber, out: &[u8]) -> Result<(), Fail> {
+        let Some((part, dq)) = self.pending.take() else { return Ok(()) };
+        let kind = match part {
+            _ if dq => Kind::Quoted,
+            WordPart::CommandSubst { .. } if self.levels.is_empty() => Kind::Split,
+            _ => Kind::Text,
+        };
+        self.emit(fiber, out, kind)
+    }
+
     pub(super) fn emit(&mut self, fiber: &Fiber, bytes: &[u8], kind: Kind) -> Result<(), Fail> {
         let Some(l) = self.levels.last_mut() else {
             let bytes = bytes_in(bytes, &fiber.live)?;
@@ -159,15 +178,35 @@ impl WordEval {
 impl Fiber {
     /// Expands without field splitting (assignment values, operands, single parts).
     pub(super) fn eval_scalar(&mut self, ast: &Ast, src: Src<'_>, colon_tilde: bool, brace_literal: bool) -> Result<KBytes, Fail> {
+        let mut ev = self.start_scalar(ast, src, colon_tilde, brace_literal)?;
+        self.run_sync(ast, &mut ev)?;
+        Ok(ev.take_scalar(self))
+    }
+
+    pub(super) fn start_scalar(&mut self, ast: &Ast, src: Src<'_>, colon_tilde: bool, brace_literal: bool) -> Result<WordEval, Fail> {
         let mut ev = WordEval::new(self, colon_tilde, brace_literal);
         ev.push_level(self, false)?;
         ev.push_src(ast, src, false)?;
-        self.run_tasks(ast, &mut ev)?;
-        Ok(ev.levels.pop().map_or_else(|| KBytes::new_in(&self.live), |l| l.buf))
+        Ok(ev)
+    }
+
+    /// Runs an evaluation that cannot suspend: a substitution here fails closed.
+    fn run_sync(&mut self, ast: &Ast, ev: &mut WordEval) -> Result<(), Fail> {
+        self.run_tasks(ast, ev)?;
+        if ev.pending.is_some() {
+            return Err(Fail::Unsupported("substitution: not supported in this context"));
+        }
+        Ok(())
     }
 
     /// Expands a word (or an array element's parts) into field-splitting segments.
     pub(super) fn eval_fields(&mut self, ast: &Ast, src: Src<'_>) -> Result<KVec<Seg>, Fail> {
+        let mut ev = self.start_fields(ast, src)?;
+        self.run_sync(ast, &mut ev)?;
+        Ok(ev.segs)
+    }
+
+    pub(super) fn start_fields(&mut self, ast: &Ast, src: Src<'_>) -> Result<WordEval, Fail> {
         let mut ev = WordEval::new(self, false, false);
         ev.at_tilde = false;
         ev.standalone = match src {
@@ -176,12 +215,13 @@ impl Fiber {
             Src::One(..) => None,
         };
         ev.push_src(ast, src, false)?;
-        self.run_tasks(ast, &mut ev)?;
-        Ok(ev.segs)
+        Ok(ev)
     }
 
-    fn run_tasks(&mut self, ast: &Ast, ev: &mut WordEval) -> Result<(), Fail> {
-        while let Some(task) = ev.tasks.pop() {
+    /// Runs tasks until the word is done or waits on a substitution (`ev.pending`).
+    pub(super) fn run_tasks(&mut self, ast: &Ast, ev: &mut WordEval) -> Result<(), Fail> {
+        while ev.pending.is_none() {
+            let Some(task) = ev.tasks.pop() else { break };
             self.charge_work(1)?;
             match task {
                 Task::Parts { span, idx, dq, split } => {
@@ -200,6 +240,11 @@ impl Fiber {
 
     fn eval_part(&mut self, ast: &Ast, ev: &mut WordEval, part: WordPart, dq: bool, split: bool) -> Result<(), Fail> {
         match part {
+            WordPart::CommandSubst { .. } | WordPart::ProcessSubst { .. } => {
+                ev.at_tilde = false;
+                ev.pending = Some((part, dq));
+                Ok(())
+            }
             WordPart::DoubleQuoted(inner) => {
                 ev.at_tilde = false;
                 if inner.is_empty() {

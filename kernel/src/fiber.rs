@@ -196,6 +196,8 @@ pub enum Fail {
     AmbiguousRedirect(KBytes),
     IndirectUnset(KBytes),
     Readonly(KBytes),
+    /// A construct this sandbox does not run (fails closed, status 1).
+    Unsupported(&'static str),
     Mem(MemError),
 }
 
@@ -1454,6 +1456,10 @@ impl Fiber {
                     None,
                     Some(format_args!("bash: {var}: readonly variable\n")),
                 );
+                return self.done_step();
+            }
+            Fail::Unsupported(msg) => {
+                self.finish_early(1, Status::Completed, None, Some(format_args!("bash: {msg}\n")));
                 return self.done_step();
             }
             Fail::Mem(MemError::Limit(id)) => limits::name_of(id),
