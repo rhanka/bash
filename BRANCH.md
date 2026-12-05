@@ -47,9 +47,11 @@ Port the parked lot L4-1 onto current `main`: option/array state foundations and
 - [x] **Lot 2 — Explicit-stack arithmetic engine (`arith.rs`) and `(( ))` / `for ((;;))`**
   - [x] `f64`/`ToInt32` evaluator, short circuit, inc/dec, V13 `/= 0`/`%= 0`, text `$var` pre-expansion, cycle/depth-capped indirection.
   - [x] `Command::Arithmetic`, `Command::CStyleFor`, `break`/`continue`.
+  - [x] Parse `for ((init;;update))`, whose `;;` lexes as one token (`syntax/parser.rs`).
 - [x] **Lot 3 — Brace and tilde expansion (`brace.rs`), array/option builtins (`expand.rs`, `vm.rs`)**
   - [x] Explicit-stack comma/range brace expansion, zero padding, `{z..A}` error, caps, tilde and colon-tilde expansion.
   - [x] Wire `set`, `shopt`, `declare`/`typeset`/`export`/`readonly`, `cd`, `exit`, and indexed/assoc array assignment (main keeps `printf` and `pwd`).
+  - [x] Subshells save and restore option, array and `BASHPID` state; `break n`/`continue n` unwind loop frames.
 - [x] **Lot 4 — Unit tests, `test/parity/l4.test.mjs`, divergences and final validation**
   - [x] Add the native Rust unit tests and `test/parity/l4.test.mjs`.
   - [x] Record `V13` in `DIVERGENCES.md`, configure `test/parity/exclusions.json`, run `make check` until green.
