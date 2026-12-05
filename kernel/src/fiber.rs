@@ -24,11 +24,14 @@ pub(crate) mod sites;
 mod param;
 #[cfg(test)]
 mod param_tests;
+#[cfg(test)]
+mod subst_tests;
 mod prompt;
 mod split;
 mod syntax;
 mod vars;
 mod vm;
+mod words;
 mod xform;
 use array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs};
 pub(crate) use expand::BYTE_CHUNK;
