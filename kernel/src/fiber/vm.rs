@@ -826,7 +826,7 @@ impl Fiber {
                         return Err(Fail::LoopLimit("for"));
                     }
                     let var_name = ast.bytes(fl.var);
-                    if readonly(var_name) {
+                    if self.is_readonly(var_name) {
                         return Err(Fail::Readonly(bytes_in(var_name, &self.live)?));
                     }
                     let item = &fl.items[fl.index];
@@ -1435,7 +1435,7 @@ impl Fiber {
             if !self.pay_bytes(&mut a.remaining) {
                 return Ok(None);
             }
-            if readonly(name) {
+            if self.is_readonly(name) {
                 if !has_command {
                     return Err(Fail::Readonly(bytes_in(name, &self.live)?));
                 }
