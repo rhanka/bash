@@ -142,10 +142,11 @@ impl Fiber {
     pub(super) fn proc_cleanup(&mut self, fd: u8, path: KBytes, body: Option<Span>) -> Result<(), Fail> {
         let Some(body) = body else {
             let _ = self.shell.root.op(Op::Remove { path: &path, recursive: false, force: true });
-            self.vm.proc_fds &= !(1u64 << fd);
-            if self.vm.proc_fds == 0 {
+            if self.vm.proc_fds == 1u64 << fd {
+                // The namespace directory goes while it is still mapped.
                 let _ = self.shell.root.op(Op::Remove { path: b"/dev/fd", recursive: false, force: true });
             }
+            self.vm.proc_fds &= !(1u64 << fd);
             self.fd_enter();
             return Ok(());
         };

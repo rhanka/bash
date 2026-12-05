@@ -903,13 +903,22 @@ impl Fiber {
         self.fuel_credit.set(0);
         self.fd_enter();
         let step = self.advance();
-        self.shell.root.set_fd_ns(0, 0);
+        self.fd_leave();
         step
     }
 
     /// The volume shows this fiber's `/dev/fd` while it runs, and none between slices.
     pub(crate) fn fd_enter(&self) {
         self.shell.root.set_fd_ns(self.fd_ns, self.vm.proc_fds);
+    }
+
+    /// Between slices the volume shows no fiber's `/dev/fd`, except to a custom command this
+    /// fiber waits on (`rd <(...)` reads through the host API).
+    fn fd_leave(&self) {
+        let root = &self.shell.root;
+        root.set_fd_ns(0, 0);
+        let custom = matches!(self.state, State::Pending(Pending::Custom));
+        root.set_host_fd(self.fd_ns, if custom { self.vm.proc_fds } else { 0 });
     }
 
     /// Unlinks the live `/dev/fd/<n>` entries and the namespace (normal end, limit, abort, fatal).
@@ -927,7 +936,7 @@ impl Fiber {
             let _ = self.shell.root.op(crate::fs::Op::Remove { path: b"/dev/fd", recursive: true, force: true });
         }
         self.vm.proc_fds = 0;
-        self.shell.root.set_fd_ns(0, 0);
+        self.fd_leave();
     }
 
     fn take_fuel(&self) -> bool {
@@ -974,7 +983,7 @@ impl Fiber {
     pub(crate) fn resume_charged(&mut self, epoch: u64, outcome: Outcome<'_>, work: u64) -> Result<Step, CallError> {
         self.fd_enter();
         let step = self.resume_inner(epoch, outcome, work);
-        self.shell.root.set_fd_ns(0, 0);
+        self.fd_leave();
         step
     }
 
