@@ -1,7 +1,7 @@
 //! Variable access for parameter expansion: scalars, elements, lists, `nounset`, `${p:=w}`,
 //! length, substring slicing, array keys and name prefixes (L4-2).
 use super::array::{index_from_end, ShellArray, VarAttrs};
-use super::expand::{number, strip_key_quotes};
+use super::expand::{number, strip_key_quotes, BYTE_CHUNK};
 use super::param::{split_sub, target, PVal, Target};
 use super::syntax::{identifier, ArithId, Ast};
 use super::xform::{char_count, char_slice};
@@ -95,10 +95,16 @@ impl Fiber {
         Ok(v.map(|v| bytes_in(v, &self.live)).transpose()?)
     }
 
+    /// Copies one value, charging 1 work unit plus 1 per `BYTE_CHUNK` bytes.
+    pub(super) fn copy_charged(&self, x: &[u8]) -> Result<KBytes, Fail> {
+        self.charge_work(1 + (x.len() / BYTE_CHUNK) as u64)?;
+        Ok(bytes_in(x, &self.live)?)
+    }
+
     fn positional(&self) -> Result<KVec<KBytes>, Fail> {
         let mut items = KVec::with_capacity_in(self.params.len(), &self.live)?;
         for p in self.params.iter() {
-            items.try_push(bytes_in(p, &self.live)?)?;
+            items.try_push(self.copy_charged(p)?)?;
         }
         Ok(items)
     }
@@ -109,12 +115,12 @@ impl Fiber {
         match self.arrays.arrays.get(base) {
             Some(ShellArray::Indexed(v)) => {
                 for (_, x) in v.iter() {
-                    out.try_push(bytes_in(x, &self.live)?)?;
+                    out.try_push(self.copy_charged(x)?)?;
                 }
             }
             Some(ShellArray::Assoc(v)) => {
                 for (_, x) in v.iter() {
-                    out.try_push(bytes_in(x, &self.live)?)?;
+                    out.try_push(self.copy_charged(x)?)?;
                 }
             }
             None => {
@@ -304,12 +310,12 @@ impl Fiber {
             match self.arrays.arrays.get(raw) {
                 Some(ShellArray::Indexed(v)) => {
                     for (i, _) in v.iter() {
-                        out.try_push(bytes_in(number(*i as i64).bytes(), &self.live)?)?;
+                        out.try_push(self.copy_charged(number(*i as i64).bytes())?)?;
                     }
                 }
                 Some(ShellArray::Assoc(v)) => {
                     for (k, _) in v.iter() {
-                        out.try_push(bytes_in(k, &self.live)?)?;
+                        out.try_push(self.copy_charged(k)?)?;
                     }
                 }
                 None => {}
@@ -318,6 +324,7 @@ impl Fiber {
         }
         let env_names = self.env.iter().map(|(n, _)| n.bytes());
         for n in env_names.chain(self.arrays.arrays.keys().map(KBytes::as_slice)) {
+            self.charge_work(1)?;
             if identifier(n) && n.starts_with(raw) {
                 out.try_push(bytes_in(n, &self.live)?)?;
             }

@@ -1,6 +1,7 @@
 //! String operators of parameter expansion: pattern removal and replacement, case
 //! modification, and the `@` transformations including `@P` prompt escapes (L4-2).
 use super::array::{ShellArray, VarAttrs};
+use super::expand::BYTE_CHUNK;
 use super::param::{split_sub, target, PVal, Target};
 use super::syntax::{identifier, utf16_len, CaseDir, RemovalSide, ReplaceAnchor};
 use super::{Fail, Fiber};
@@ -307,11 +308,13 @@ impl Fiber {
         match op {
             b'E' | b'A' if is_list => Ok(v),
             b'Q' | b'K' | b'k' => self.map_val(v, |f, s| {
+                f.charge_work(1 + (s.len() / BYTE_CHUNK) as u64)?;
                 let mut out = KBytes::new_in(&f.live);
                 quote_value(s, &mut out)?;
                 f.checked(out)
             }),
             b'E' => self.map_val(v, |f, s| {
+                f.charge_work(1 + (s.len() / BYTE_CHUNK) as u64)?;
                 let mut out = KBytes::new_in(&f.live);
                 unescape(s, &mut out)?;
                 Ok(out)
