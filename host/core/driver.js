@@ -171,23 +171,16 @@ export function* execLoop(B, script, o) {
         const path = resolved.outcome;
         if (typeof path === "string" && path.startsWith("/") &&
             !stringLimit([path], L.maxStringLength, B.headroom)) cwd = path;
-      } else if (o.env.length === 0 && candidate !== cwd &&
-          !stringLimit([candidate], L.maxStringLength, B.headroom)) {
+      } else {
+        // A kernel volume resolves the working directory physically, like a host `realpath`
+        // (spec L7a 7.23). A missing directory or a lost separate volume keeps the request.
         const st = fsState(B.volumeFs ?? B.rootFs);
-        if (st.holder === B.holder) {
-          const result = inst.call(() => st.vfs.op({ tag: "exists", val: utf8(candidate) }));
-          if (result.tag === "ok" && result.val.val) cwd = candidate;
-        } else {
-          // A separate volume: a lost volume keeps the requested cwd; guest I/O reports `io`.
-          const target = st.holder.instance;
-          if (target) {
-            try {
-              const result = target.call(() => st.vfs.op({ tag: "exists", val: utf8(candidate) }));
-              if (result.tag === "ok" && result.val.val) cwd = candidate;
-            } catch {
-              /* keep the requested cwd */
-            }
-          }
+        try {
+          const r = st.holder.instance.call(() => st.vfs.op({ tag: "real-path", val: utf8(candidate) }));
+          const path = r.tag === "ok" && decodeUtf8(r.val.val);
+          if (path && !stringLimit([path], L.maxStringLength, B.headroom)) cwd = path;
+        } catch {
+          /* keep the requested cwd */
         }
       }
     }
