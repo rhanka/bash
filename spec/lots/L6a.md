@@ -230,87 +230,123 @@ Every limit breach returns `Status::LimitExceeded` (`exit 126`) with `limit_name
      1. **Depth check before read:** Check `source_depth < maxSourceDepth`; if exceeded, return `Fail::ScriptDepth(invoked_path)` (`exit 126`, `limit_name = "maxSourceDepth"`, `stderr = "bash: <invoked_path>: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n"`, `S-L6a-3`).
      2. **Streaming bounded read & `#!` comment rule:** Read file via rule 1 above. **Never slice, parse, stat, or invoke a `#!` shebang line**: L3 lexes line 1 `#!...` as a standard `#` comment, keeping line 2 at `$LINENO == 2` (`P-L6a-8`; zero lookup of the interpreter path in VFS or on the host).
      3. **Isolated child-process state (`Frame::ScriptEnd`):** Save parent `Fiber` state (charging clone work/memory up front per §4.2 item 1) and install a fresh child-script environment:
+        - **Variables:** Copy **only** `e.exported == true` entries from `Fiber.env` (which already includes prefix assignments `FOO=1 myscript`), set `PWD` to `cwd`, and increment `SHLVL` by `1` (default `"1"`). Unexported scalars, `ArrayStore.arrays`, `ArrayStore.attrs` (`READONLY`, `NAMEREF`, `INTEGER`, `LOWER`, `UPPER`, `DECLARED`), and `FuncFrame` local cells are **not** inherited (imported env entries start as plain writable exported scalars).
+        - **Functions, traps, options:** `Vm.functions` = empty; `Traps` = empty (`exit: None, err: None, other: empty, running: 0`); `ShellOpts` = `ShellOpts::default()` (with `posix = true` iff `POSIXLY_CORRECT` is in exported env); `ShoptOpts` = `ShoptOpts::default()`.
+        - **Positionals, `$0`, PID, fds:** `$0` = `invoked_path`, `current_source` = `invoked_path`, `params` = full `args` (`$1..$N` including `${10}+`, synced to `1..N`, `#`, `@`, `*`), `call_depth = 0`, `loop_depth = 0`, `bash_pid = shell.next_virtual_pid()`, `FdTable` = cloned with shared `KRc<Cell<u64>>` offsets on open descriptors (`fd_enter` sees inherited open fds; child fd mutations stay local to child).
+     4. **Hard unwind barrier at `Frame::ScriptEnd`:**
+        - `local` at top level of the child script sees `0` `FuncFrame`s above `ScriptEnd` and fails with `bash: local: can only be used in a function\n` (`exit 1`, recoverable).
+        - `return [n]` at top level of the child script stops at `ScriptEnd` (never seeing caller `FuncFrame`s or `ProgEnd(Source)`) and fails with ``bash: return: can only `return' from a function or sourced script\n`` (`exit 1`, recoverable).
+        - `break` / `continue` at top level of the child script stops its loop scan at `ScriptEnd`, sees `0` active loops (with `parent_has_loop = false`), and returns `0` without affecting any caller loop!
+        - `exit [n]`, `exec cmd`, `errexit`, and script-fatal shell errors unwind **only** to `Frame::ScriptEnd`: they run the child script's own `EXIT` trap (unless suppressed by successful `exec` replacement), restore the parent's `env`, `arrays`, `attrs`, `functions`, `traps`, `opts`, `shopt`, `cwd`, `params`, `FdTable` (preserving shared `pos` advances on inherited fds!), and `Vm.cur`, and deliver the child's exit status as `self.last_exit` in the parent.
+
+### 4.4 Trap (`EXIT` / `ERR`) interaction matrix across L6a constructs
+
+L5-4 implements `EXIT` and `ERR` traps (`spec/lots/L5.md` §4.5, §5.8.5). Every L6a construct interacts with `Traps` as follows:
+
+| L6a Construct & Outcome | Current Scope `ERR` Trap | Current Scope `EXIT` Trap | Parent Scope `ERR` / `errexit` (when construct ran in `(...)`, `$(...)`, stage, or child script) |
+|---|---|---|---|
+| **Redirection-only `exec`** (`exec 3>f`, `exec --`) succeeding (`0`) | Does not fire | Does not fire | — |
+| **Redirection failure on `exec`** (`exec </nosuch` or `exec </nosuch cmd`, `exit 1`) | Fires iff unexempt (non-POSIX); does not fire if POSIX-fatal | Fires iff POSIX-mode fatal unwinds scope | Normal status `1` propagation if inside subshell |
+| **`exec [--] cmd` — successful replacement** (script, kernel/custom cmd, or virtual builtin runs and returns `rc`) | **Never fires** (even if `rc != 0`; shell was replaced) | **Never fires** (`unwind_exit(run_exit_trap = false)`) | Receives `rc`; parent `ERR` / `errexit` evaluates `rc` normally! (If `cmd` is a `Dispatch::Script`, the child script starts with empty traps and may install/fire its own traps.) |
+| **`exec [--] cmd` — resolution failure** (`127` / `126`) with `execfail` **off** (or inside any subshell) | **Does not fire** (scope terminates on `exec` failure) | **Fires once** with `$? = 127` or `126` (`unwind_exit(run_exit_trap = true)`) | Receives `127` / `126`; parent `ERR` / `errexit` evaluates normally |
+| **`exec [--] cmd` — resolution failure** (`127` / `126`) at top-level with `shopt -s execfail` | **Fires** iff unexempt (`$? = 127`/`126`); script continues | Does not fire at `exec` (fires normally when script later ends) | — |
+| **Child VFS/host-mount script (`Dispatch::Script`)** | Starts with **empty** `Traps`; child `ERR` fires only if child runs `trap ... ERR` | Starts with **empty** `Traps`; child `EXIT` fires at `ScriptEnd` iff child ran `trap ... EXIT` and did not `exec`-replace | Parent `Traps` untouched during child; when child returns `rc != 0`, parent `ERR` / `errexit` fires iff unexempt |
+| **`eval` and `source` / `.`** | Shares current scope's `Traps`; `trap` inside mutates current scope; non-zero statement/`return` fires `ERR` iff unexempt | Does **not** fire when `eval` or `source` returns to caller; fires iff `exit` or uncontained fatal error ends the enclosing shell/subshell | — |
+| **L6a builtins (`declare`, `local`, `readonly`, `export`, `unset`, `command`, `builtin`, `read`, `mapfile`)** | Recoverable `exit 1` / `2` fires `ERR` iff unexempt | Fatal `readonly` assignment error (`exit 1`) or POSIX-fatal error unwinds scope and **fires `EXIT`** with `$? = 1` (no `ERR`) | Normal subshell exit propagation |
+| **Any `Status::LimitExceeded` (`exit 126`), `Aborted`, or `Deadline`** | **Never fires** (`S3`, `S4`, `S6`) | **Never fires** (`S3`, `S4`, `S6`) | Terminates fiber immediately (`Step::Done`) |
 
 ---
 
-## 5. Per-builtin behavioural specification (options & errors)
+## 5. Per-builtin behavioural specification (options, assignments, fds & errors)
 
-### 5.0 Evidence basis & quoting conventions
+### 5.0 Evidence basis, unified destination resolution & quoting conventions
 
 **Basis tags (required on every option and error row):**
-- `ref-test`: directly exercised and asserted in the reference's `3.6.0` test suite; still subject to Room-1 snapshot recording under `test/cases/l6a/` before `L6a-1` branches.
-- `ref-code`: read directly from the reference `3.6.0` implementation without a dedicated reference unit test on that exact branch — **observed in reference, to confirm by snapshot**.
-- `unverified`: inferred across interacting reference subsystems without an isolated test — **observed in reference, to confirm by snapshot**.
+- `ref-test`: covered by a dedicated unit test in `just-bash@3.6.0` and verified in Room 1; pinned by snapshot in §6.
+- `ref-oracle`: executed directly against the `just-bash@3.6.0` oracle in Room 1 and cross-checked with `3.6.0` source; pinned by snapshot in §6.
+- `div-approved`: 05/12 binding owner decision (§9.1).
+- `div-pending`: divergence or sandbox row listed in §9.3 (`Pending owner approval`; fallback if declined is stated in §9.3).
 
-Every option row and every error row below names the §6 oracle case(s) (`l6a/<slug>`, numbered `1`–`48`, or an L5 case) that pin it.
+**Unified nameref & destination resolution contract (applies across `declare`/`typeset`, `local`, `readonly`, `export`, `unset`, `read`, `mapfile`/`readarray`, `P-L6a-6`):**
+1. **Rebinding vs dereferencing:** `declare -n r=t`, `local -n r=t`, `declare +n r`, and `unset -n r` operate on the nameref variable `r` itself (checking `READONLY` on `r`). Every other write or `unset` on a variable `r` carrying `VarAttrs::NAMEREF` (and not `INERT_NAMEREF`) resolves `r` through `resolve_nameref_for_assign` (`NAMEREF_MAX_CHAIN = 100`):
+   - **Cycle or chain `> 100` links:** fails recoverably (`exit 1`) with `bash: <r>: circular name reference\n` (no state mutated, no fd bytes consumed; on `unset r` without `-n`, `unset` unsets `r` itself if cyclic, matching `3.6.0`).
+   - **Empty target (`r=""`):** in scalar assignment (`r=v`, `declare r=v`, `export r=v`), if `v` is a valid identifier naming an existing scalar/array, sets `r`'s target to `v`, else is a no-op (`exit 0`); in `read r`, `read -a r`, or `mapfile r`, fails recoverably (`exit 1`) with ``bash: read: `': not a valid identifier\n`` / `mapfile: : not a valid identifier\n` before consuming input.
+   - **Dangling valid target (`r=missing` or `r='arr[2]'`):** resolves to `missing` (or `arr` + subscript `2`); scalar write creates `missing`, `read -a` / `mapfile` creates indexed array `missing` (rejecting `r='arr[2]'` on `-a` / `mapfile` as `not a valid identifier`, `exit 1`).
+   - **Readonly check on BOTH link and referent:** if `r` itself is `READONLY` when rebinding, or if the resolved base variable `T` has `VarAttrs::READONLY`, assignment builtins, `read`, and `mapfile` fail **fatally** (`exit 1`) with `bash: <T>: readonly variable\n` (`mapfile: <T>: readonly variable\n` for `mapfile`) before reading or mutating (`P-L6a-6`), while `unset` fails **recoverably** (`exit 1`) with `bash: unset: <T>: cannot unset: readonly variable\n`.
+2. **Attribute transformations on scalar/element writes (`declare`/`typeset`, `local`, `readonly`, `export`):**
+   - Look up `T`'s effective `VarAttrs` (after applying any `-i`/`-l`/`-u` flags on the current `declare` command):
+     1. If `INTEGER` (`-i`): on `=`, evaluate RHS with L4 arithmetic (parse/syntax error -> `"0"` in `declare`/`typeset`, `L4` behavior); on `+=` in `declare`/`typeset`, parse existing value and evaluated RHS in base 10 (`i64` / `f64`) and format sum. (`local`, `export`, `readonly`, and `read` do not enable `-i`, and `read` stores raw split strings without evaluating arithmetic.)
+     2. If `LOWER` (`-l`) or `UPPER` (`-u`): fold UTF-8 case (`xform.rs`) on assigned/appended text in `declare`/`typeset` and simple assignments (checking `maxStringLength` before committing).
 
-**Shared output-quoting formats (`xform.rs` / `decl.rs`, `ref-code`, observed in reference, to confirm by snapshot):**
-1. **ANSI-C control-byte quoting (`$'\a\b\t\n\v\f\r\e\'\\\NNN'`):** triggered iff a value contains any ASCII control byte (`0x00..=0x1f` or `0x7f`). Escapes `0x07 -> \a`, `0x08 -> \b`, `0x09 -> \t`, `0x0a -> \n`, `0x0b -> \v`, `0x0c -> \f`, `0x0d -> \r`, `0x1b -> \e`, `0x27 -> \'`, `0x5c -> \\`, and any other byte `< 0x20` or `0x7f` as 3-digit octal `\NNN`; printable ASCII and UTF-8 bytes `>= 0x80` are emitted raw.
-2. **Double-quoted declaration value** (used by `declare -p` scalars, `export`/`export -p`, and indexed-array elements in `declare -p` / `declare -a`): ANSI-C `$'...'` if any control byte is present; otherwise `"..."` escaping `\`, `"`, `$`, and `` ` `` with `\`.
-3. **Shell-word value** (used by bare `declare`/`typeset` with no args and associative-array values in `declare -p` / `declare -A`): ANSI-C `$'...'` if any control byte is present; `''` if empty; unquoted if every byte is in `[a-zA-Z0-9_/.:\-@%+,=]`; otherwise single-quoted `'...'` with `'` escaped as `'\''`.
-4. **Associative-array key in `declare -p` / `declare -A`:** always single-quoted `'...'` with `'` escaped as `'\''`.
+**Shared output-quoting formats (`xform.rs` / `decl.rs`, `ref-oracle`):**
+1. **ANSI-C control-byte quoting (`$'\a\b\t\n\v\f\r\e\'\\\NNN'`):** used iff the value contains any byte in `0x00..=0x1f` or `0x7f`; printable ASCII and UTF-8 bytes `>= 0x80` emit raw.
+2. **Double-quoted declaration value** (`declare -p` scalars, `export`/`export -p`, indexed array elements): ANSI-C `$'...'` if any control byte is present; else `"..."` escaping `\`, `"`, `$`, and `` ` `` with `\`.
+3. **Shell-word value** (bare `declare`/`typeset` and associative-array values in `declare -p`/`declare -A`): ANSI-C `$'...'` if any control byte is present; `''` if empty; unquoted if all bytes match `[a-zA-Z0-9_/.:\-@%+,=]`; else `'...'` with `'` escaped as `'\''`.
+4. **Associative-array key in `declare -p` / `declare -A`:** always `'...'` with `'` escaped as `'\''`.
 
 ---
 
 ### 5.1 `declare` and `typeset` (Slice `L6a-1`)
 
-`declare` and `typeset` share identical semantics and diagnostics (including the reference quirk where invalid options and invalid scalar identifiers report `bash: typeset: ...` even when invoked as `declare`, while `-p`, `-n`, and array-conversion diagnostics report `bash: declare: ...`). Inside a function (`call_depth > 0` and not cleared by a child script), `declare`/`typeset` without `-g` binds in the innermost `FuncFrame` cell stack (`L5` §5.2). Option scanning inspects every argument before `--` (options may follow operands unless `--` appeared); `-` and `+` of length `1` are no-op flag words; bundled flags (`-arx`, `+nx`) are scanned left-to-right.
+`declare` and `typeset` share one implementation and identical diagnostics (invalid options and invalid scalar identifiers emit `bash: typeset: ...` even when invoked as `declare`, while `-p`, `-n`, and array-conversion errors emit `bash: declare: ...`, `ref-oracle`). Inside a function (above `ScriptEnd`/`SubshellEnd`), `declare`/`typeset` without `-g` binds in the innermost `FuncFrame` (§4.1). Option scanning inspects all arguments before `--`; bare `-` and `+` are no-op flag words; bundled flags (`-arx`, `+nx`) scan left-to-right.
 
 #### 5.1.1 Option table (`declare` / `typeset`)
 
-| Option | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+| Option | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| *(no options, no operands)* | Lists all set scalar variables (excluding `BASH_*` names and excluding indexed/associative arrays) sorted in UTF-8 byte order as `<name>=<shell_word_val>\n`; exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `1` |
-| `-p` *(no operands)* | Prints all set scalars (excluding `BASH_*`; declared-but-unset scalars omitted) and all arrays (empty or non-empty) sorted by name: scalars as `declare <flags> <name>=<dq_val>\n` (`<flags>` is `--` or `-` + subset of `ilnrux` in exact order `i l n r u x`), indexed arrays as `declare -a <name>=()` or `declare -a <name>=([idx]=<dq_val> ...)`, assoc arrays as `declare -A <name>=()` or `declare -A <name>=(['key']=<shell_word_val> ...)`. When combined with `-a`, `-A`, `-r`, `-x`, or `-n`, intersects all active filters (logical AND). Exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `1`, `2` |
-| `-p <name...>` | Prints each named variable in `-p` format; a scalar declared via `declare x` or `local x` with no value prints `declare <flags> <name>\n` (no `=`). Missing names emit `bash: declare: <name>: not found\n` on stderr and set final exit status to `1` while continuing remaining names. Observed in reference, to confirm by snapshot. | `ref-code` | `1`, `5` |
-| `-a` | With no operands and no `-p`: lists all indexed arrays sorted by name in `declare -a` format, exit `0`. With operands: declares/converts to indexed array (`a=()`, `a=(...)`, `a+=(...)`, `a[i]=v`, bare `a`). Observed in reference, to confirm by snapshot. | `ref-code` | `2` |
-| `+a` | Suppresses array-literal parsing on `name=(...)` and `name+=(...)` operands of that command, storing `(...)` as a literal scalar string; bare `declare +a arr` without `=` leaves existing array elements intact. Observed in reference, to confirm by snapshot. | `ref-code` | `3` |
-| `-A` | With no operands and no `-p`: lists all associative arrays sorted by name in `declare -A` format, exit `0`. With operands: declares associative array (`['k']=v` keyed form or alternating `(k1 v1 k2 v2)` form). Observed in reference, to confirm by snapshot. | `ref-code` | `2` |
-| `-i` / `+i` | `-i` sets `INTEGER` (`VarAttrs::INTEGER`): scalar `=` evaluates RHS as arithmetic (parse error -> `"0"`); scalar `+=` parses existing and evaluated RHS in base 10 and stores their integer sum. `+i` is accepted and silently ignored (does not clear `INTEGER` in `3.6.0`). Observed in reference, to confirm by snapshot. | `ref-code` | `3` |
-| `-l` / `-u` | `-l` sets `LOWER` and clears `UPPER`; `-u` sets `UPPER` and clears `LOWER`; transforms assigned/appended values (scalar or `arr+=str` element `0`). (`+l` and `+u` are invalid options, exit `2`.) Observed in reference, to confirm by snapshot. | `ref-code` | `3`, `5` |
-| `-r` / `+r` | `-r` marks target variable `READONLY` after applying any assignment; filters `-p` when no operands. `+r` is accepted and silently ignored (never clears `READONLY`). Observed in reference, to confirm by snapshot. | `ref-code` | `2`, `3`, `5` |
-| `-x` / `+x` | `-x` marks target `EXPORTED` (scoped to `FuncFrame` if variable is local and was not already exported); filters `-p` when no operands. `+x` removes `EXPORTED` while preserving value (and prevents `set -a` auto-export on that command; `declare +x k=v` assigns `v` and unexports `k`). Observed in reference, to confirm by snapshot. | `ref-code` | `2`, `3` |
-| `-n` / `+n` | `-n` sets `NAMEREF` (`L5` §5.5): `declare -n r=target` stores `target` without dereferencing; `declare -n r` marks `r` (marking `r` inert if its existing non-empty value is not `ident` or `ident[sub]`). `+n` clears `NAMEREF`, keeping the target name string as `r`'s scalar value. Observed in reference, to confirm by snapshot. | `ref-code` | `3`, `5` |
-| `-g` | Inside a function, declares/mutates in global shell scope rather than pushing a `SavedCell` onto `FuncFrame`. Outside a function, no-op. (`+g` is an invalid option, exit `2`.) Observed in reference, to confirm by snapshot. | `ref-code` | `4`, `5` |
-| `-f` / `+f` | `-f` with no operands lists all defined functions sorted by name as `<name> ()\n{\n    # function body\n}\n` (parity decision, §9.1), exit `0`. `-f <fn...>` outputs nothing to stdout and exits `0` iff every named function exists, else `1`. `+f` is accepted and ignored. Observed in reference, to confirm by snapshot. | `ref-code` | `4` |
-| `-F` / `+F` | Checked before `-f` if both given. `-F` with no operands prints `declare -f <name>\n` for each defined function sorted by name, exit `0`. `-F <fn...>` prints `<name>\n` (no `declare -f ` prefix) for each existing function, nothing on stderr for missing ones, and exits `0` iff all exist, else `1`. `+F` is accepted and ignored. Observed in reference, to confirm by snapshot. | `ref-code` | `4` |
-| `--` | Ends option scanning; all subsequent arguments are treated as variable/function operands. Observed in reference, to confirm by snapshot. | `ref-code` | `3`, `5` |
+| *(no options, no operands)* | Lists all set scalar variables (excluding `BASH_*` names and excluding indexed/associative arrays) sorted in UTF-8 byte order as `<name>=<shell_word_val>\n`; exit `0`. | `ref-oracle` | `1#0` |
+| `-p` *(no operands)* | Lists all set scalars (excluding `BASH_*`; declared-but-unset scalars omitted) and all arrays (empty or non-empty) sorted by name: scalars as `declare <flags> <name>=<dq_val>\n` (`--` or `-` + subset of `ilnrux` in exact order `i l n r u x`), indexed arrays as `declare -a <name>=()` or `declare -a <name>=([idx]=<dq_val> ...)`, assoc arrays as `declare -A <name>=()` or `declare -A <name>=(['key']=<shell_word_val> ...)`. Combining `-a`, `-A`, `-r`, `-x`, `-n` intersects all active filters (logical AND; `-paA` outputs nothing). Exit `0`. | `ref-oracle` | `1#1`, `2#1`–`2#6` |
+| `-p <name...>` *(with or without `-a/-A/-r/-x/-n`)* | Ignores filter flags (`declare -px x y` prints both `x` and unexported `y` if defined, `ref-oracle`!). Prints each named variable in `-p` format; a declared-unset scalar (`DECLARED` or active local `SavedCell` with `local_declared`) prints `declare <flags> <name>\n` (no `=`). Missing names emit `bash: declare: <name>: not found\n` and set sticky exit `1` while continuing remaining operands. | `ref-oracle` | `1#2`, `2#7`, `5#3` |
+| `-a` | With 0 operands and no `-p`: lists all indexed arrays sorted by name in `declare -a` format, exit `0`. With operands: declares/initializes indexed array (`a=()`, `a=(...)`, `a+=(...)`, `a[i]=v`, bare `a`). If combined as `-aA`, `-A` wins on operand creation. | `ref-oracle` | `2#0`, `16#0` |
+| `+a` | Suppresses array-literal parsing on `name=(...)` and `name+=(...)` operands of that command, storing `(...)` as a literal scalar string; bare `declare +a arr` without `=` leaves existing array elements intact. | `ref-oracle` | `3#0` |
+| `-A` | With 0 operands and no `-p`: lists all associative arrays sorted by name in `declare -A` format, exit `0`. With operands: declares associative array (`(['k']=v ...)` keyed form or alternating `(k1 v1 k2 v2)` form; converts empty indexed array `()` to empty associative array). | `ref-oracle` | `2#0`, `5#4` |
+| `-i` / `+i` | `-i` sets `VarAttrs::INTEGER`. `+i` is accepted and ignored (does not clear `INTEGER` in `3.6.0`). | `ref-oracle` | `3#1` |
+| `-l` / `-u` | Mutually exclusive: `-l` sets `LOWER` and clears `UPPER`; `-u` sets `UPPER` and clears `LOWER` (last flag wins in `-lu` / `-ul`); transforms assigned/appended values (including `arr+=str` element `0`). | `ref-oracle` | `3#2` |
+| `-r` / `+r` | `-r` marks target `READONLY` after applying any assignment; filters `-p` when 0 operands. `+r` is accepted and ignored (never clears `READONLY`). | `ref-oracle` | `2#4`, `3#5`, `5#6` |
+| `-x` / `+x` | `-x` marks target `EXPORTED` (tracked on `SavedCell` if local and not previously exported); filters `-p` when 0 operands. `+x` clears `EXPORTED` while preserving value and suppresses `set -a` auto-export on that command (`+x -x` in one command leaves `EXPORTED` set). | `ref-oracle` | `2#3`, `3#3` |
+| `-n` / `+n` | `-n` sets `NAMEREF`: `declare -n r=target` validates `target` (`""` or `ident([sub])?`) and stores `target` without dereferencing; bare `declare -n r` marks `r` (setting `INERT_NAMEREF` if existing non-empty value is not `ident([sub])?`). `+n` clears `NAMEREF` and `INERT_NAMEREF`, keeping the target string as `r`'s scalar value. | `ref-oracle` | `3#4`, `5#2` |
+| `-g` | Inside a function, targets global scope — updating the hidden global slot on the outermost shadowing `SavedCell` when a `local` shadows `<name>` (§4.1 item 3, `P-L6a-5`). Outside a function, no-op. | `div-pending` (`P-L6a-5`) / `ref-oracle` | `4#0`, `43#0` |
+| `-f` / `+f` | `-f` with 0 operands lists all defined functions sorted by name as `<name> ()\n{\n    # function body\n}\n` (`D-L6a-4` owner parity decision), exit `0`. `-f <fn...>` outputs nothing and exits `0` iff all named functions exist, else `1`. `+f` is ignored. | `div-approved` (`D-L6a-4`, parity) | `4#1`, `4#2` |
+| `-F` / `+F` | Checked before `-f` if both `-F` and `-f` are set. `-F` with 0 operands prints `declare -f <name>\n` sorted by name, exit `0`. `-F <fn...>` prints `<name>\n` for each existing function, nothing on stderr for missing ones, and exits `0` iff all exist, else `1`. `+F` is ignored. | `ref-oracle` | `4#3`, `4#4` |
+| `--` | Ends option scanning; all subsequent arguments are variable/function operands. | `ref-oracle` | `3#6`, `5#1` |
 
 #### 5.1.2 Error table (`declare` / `typeset`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| Unknown `-<X>` option (outside `a A i l u r x n p f F g`) | `bash: typeset: -<X>: invalid option\n` | `2` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
-| Unknown `+<X>` option (outside `a n x r i f F`, e.g. `+A`, `+l`, `+u`, `+g`, `+z`) | `bash: typeset: +<X>: invalid option\n` | `2` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
-| Invalid variable identifier (`declare 1a`, `declare a-b=1`) | ``bash: typeset: `<name>': not a valid identifier\n`` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
-| Invalid nameref target (`declare -n r=@`, `declare -n r=1`) | ``bash: declare: `<target>': invalid variable name for name reference\n`` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
-| `declare -p <name>` when `<name>` is neither set, array, nor declared-unset | `bash: declare: <name>: not found\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
-| `declare -f <fn>` or `declare -F <fn>` when `<fn>` is undefined | *(empty)* | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `4` |
-| Converting non-empty indexed array to associative (`declare -A idx_arr` or `declare -A idx_arr=(...)`) | `bash: declare: <name>: cannot convert indexed to associative array\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
-| Assigning array literal to existing associative array without `-A` (`declare assoc=(...)` or `declare -a assoc=(...)`) | `bash: declare: <name>: cannot convert associative to indexed array\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
-| Assigning (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) to a `readonly` variable | `bash: <name>: readonly variable\n` | `1` | **Fatal** (aborts script/subshell) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
-| `+=` or array literal exceeds `maxStringLength` | `bash: <ctx>: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`) | `ref-code` (observed in reference, to confirm by snapshot) | `45` |
-| Array literal / append exceeds `maxArrayElements` | `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`) | `ref-code` (observed in reference, to confirm by snapshot) | `45` |
+| Unknown `-<X>` option (outside `a A i l u r x n p f F g`) | `bash: typeset: -<X>: invalid option\n` | `2` | Recoverable | `ref-oracle` | `5#0` |
+| Unknown `+<X>` option (outside `a n x r i f F`, e.g. `+A`, `+l`, `+u`, `+g`, `+z`) | `bash: typeset: +<X>: invalid option\n` | `2` | Recoverable | `ref-oracle` | `5#0` |
+| Invalid variable identifier (`declare 1bad=1`, `declare a-b`, `declare -- -x=1`) | ``bash: typeset: `<name>': not a valid identifier\n`` | `1` | Recoverable (continues operands) | `ref-oracle` | `3#6`, `5#1` |
+| Invalid nameref target (`declare -n r=@`, `declare -n r=1`) | ``bash: declare: `<target>': invalid variable name for name reference\n`` | `1` | Recoverable (continues operands) | `ref-oracle` | `5#2` |
+| Cyclic nameref assignment (`declare -n a=b b=a; declare a=1`) | `bash: <name>: circular name reference\n` | `1` | Recoverable (continues operands) | `div-pending` (`P-L6a-6`) | `44#1` |
+| `declare -p <name>` when `<name>` is neither set, array, nor declared-unset | `bash: declare: <name>: not found\n` | `1` | Recoverable (continues operands) | `ref-oracle` | `5#3` |
+| `declare -f <fn>` or `declare -F <fn>` when `<fn>` is undefined | *(empty)* | `1` | Recoverable | `ref-oracle` | `4#2`, `4#4` |
+| Converting non-empty indexed array to associative (`declare -A idx` or `declare -A idx=(...)`) | `bash: declare: <name>: cannot convert indexed to associative array\n` | `1` | Recoverable (continues operands) | `ref-oracle` | `5#4` |
+| Assigning array literal to existing associative array without `-A` (`declare assoc=(...)` or `declare -a assoc=(...)`; note bare `declare -a assoc` without `=` is a no-op on existing assoc in `3.6.0`) | `bash: declare: <name>: cannot convert associative to indexed array\n` | `1` | Recoverable (continues operands) | `ref-oracle` | `5#5` |
+| Assigning (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) directly or via nameref to a `readonly` variable | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap) | `ref-oracle` / `div-pending` (`P-L6a-6`) | `5#6`, `44#0` |
+| Indexed subscript `> MAX_SAFE_INT` or negative out-of-bounds (`declare a[-9]=1`) | `bash: line <L>: <name>[<sub>]: bad array subscript\n` | `1` | Recoverable | `ref-oracle` / `div-pending` (`S-L6a-5`) | `16#1` |
+| `+=` or array element exceeds `maxStringLength` | `bash: declare: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, transactional rollback) | `div-pending` (`S-L6a-1`) | `48#1` |
+| Array literal / append exceeds `maxArrayElements` | `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`, transactional rollback) | `ref-oracle` | `48#2` |
 
 ---
 
 ### 5.2 `local` (Slice `L6a-1`)
 
-L5-1 (`spec/lots/L5.md` §5.2) provides `FuncFrame.cells`, the outside-function guard, `local -a`/`-n`, and the ignored-flag quirk (`-r -i -x -A -l -u` accepted without effect). L6a completes `-p` / no-argument listing, `+=` / `+=(...)` / `[idx]=` pre-allocation checks, and local declared-unset tracking for `declare -p` and `unset`.
+L5-1 (`spec/lots/L5.md` §5.2) owns `FuncFrame.cells`, the outside-function guard, and ignored flags (`-r -i -x -A -l -u`). L6a completes `-p`/no-arg listing, `SavedCell` declared-unset & export tracking, nameref target/readonly checks, and transactional `+=`/`=(...)` limit checks.
 
 #### 5.2.1 Option table (`local`)
 
-| Option | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+| Option | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| *(no operands, with or without `-p`)* | Lists variables declared local in the **innermost** `FuncFrame` that currently hold a set scalar value, sorted by name, as `<name>=<raw_value>\n` (unquoted raw value, no `declare` prefix); exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `6` |
-| `-p` *(with operands, e.g. `local -p x=1`)* | Flag is accepted and ignored; operands are processed as ordinary `local` declarations. Observed in reference, to confirm by snapshot. | `ref-code` | `6` |
-| `-a` | Declares indexed array(s) in the innermost `FuncFrame` (`local -a arr` clears/initializes empty indexed array in local cell; `local -a arr=(...)`). Observed in reference, to confirm by snapshot. | `ref-code` | `6` |
-| `-n` | Declares nameref (`VarAttrs::NAMEREF`); validates non-empty target syntax on `local -n r=target`. Observed in reference, to confirm by snapshot. | `ref-code` | `6`, `7` |
-| Any other `-<chars>` word without `=` (including `--`, `-r`, `-i`, `-x`, `-A`, `-l`, `-u`, `-g`, `-z`) | Accepted: `n`, `a`, `p` are extracted and all other flag characters (including `-` in `--`, so `--` does not terminate option scanning for a following `-flag` word) are silently ignored (`L5` §5.2 item 3). Observed in reference, to confirm by snapshot. | `ref-code` | `6` |
+| *(no operands, with or without `-p`)* | Lists variables declared local in the **innermost** `FuncFrame` that currently hold a set scalar value, sorted by name, as `<name>=<raw_value>\n` (raw unquoted value, no `declare` prefix); exit `0`. | `ref-oracle` | `6#0` |
+| `-p` *(with operands, e.g. `local -p x=1`)* | `-p` is ignored when operands are present; operands are processed as ordinary `local` declarations. | `ref-oracle` | `6#0` |
+| `-a` | Declares indexed array(s) in the innermost `FuncFrame` (`local -a arr` clears/initializes empty local indexed array; `local -a arr=(...)`). | `ref-oracle` | `6#1` |
+| `-n` | Declares nameref (`VarAttrs::NAMEREF`); validates non-empty target syntax on `local -n r=target`. | `ref-oracle` | `6#1`, `7#3` |
+| Any other `-<chars>` word without `=` (`--`, `-r`, `-i`, `-x`, `-A`, `-l`, `-u`, `-g`, `-z`) | `n`, `a`, `p` are extracted and all other flag characters (including `-` in `--`) are silently ignored (`L5` §5.2 item 3). | `ref-test` | `6#1` |
 
 #### 5.2.2 Error table (`local`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
 | Invoked outside any function (including top-level `(local x)` or top-level of a child VFS script) | `bash: local: can only be used in a function\n` | `1` | Recoverable | `ref-test` | `7` |
 | Invalid identifier (`local 1x=3`, `local 1x`, `local +x`) | ``bash: local: `<arg>': not a valid identifier\n`` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `7` |
