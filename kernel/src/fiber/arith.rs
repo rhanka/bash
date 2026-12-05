@@ -408,13 +408,9 @@ impl Fiber {
             .arrays
             .get(name)
             .and_then(ShellArray::max_index)
-            .map(|m| m as i64)
             .or_else(|| self.env.get(name).map(|_| 0));
-        if let Some(m) = max_i {
-            let resolved = m + 1 + i;
-            if resolved >= 0 {
-                return Ok(resolved as u64);
-            }
+        if let Some(resolved) = max_i.and_then(|m| super::array::index_from_end(Some(m), i)) {
+            return Ok(resolved);
         }
         let name_s = core::str::from_utf8(name).unwrap_or("?");
         let msg = fmt_in(&self.live, |w| write!(w, "{name_s}[{i}]: bad array subscript"))?;

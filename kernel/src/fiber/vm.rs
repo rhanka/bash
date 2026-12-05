@@ -1851,10 +1851,9 @@ impl Fiber {
         if i >= 0 {
             return Ok(i as u64);
         }
-        let max = self.arrays.arrays.get(name).and_then(ShellArray::max_index).map(|m| m as i64);
-        let max = max.or_else(|| self.env.get(name).map(|_| 0)).unwrap_or(-1);
-        if max + 1 + i >= 0 {
-            return Ok((max + 1 + i) as u64);
+        let max = self.arrays.arrays.get(name).and_then(ShellArray::max_index);
+        if let Some(idx) = super::array::index_from_end(max.or_else(|| self.env.get(name).map(|_| 0)), i) {
+            return Ok(idx);
         }
         let (ns, ss) = (core::str::from_utf8(name).unwrap_or("?"), core::str::from_utf8(raw).unwrap_or("?"));
         let msg = fmt_in(&self.live, |w| write!(w, "{ns}[{ss}]: bad array subscript"))?;

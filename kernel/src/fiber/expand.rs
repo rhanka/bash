@@ -1333,10 +1333,7 @@ impl Fiber {
                         .get(base)
                         .and_then(ShellArray::max_index)
                         .or_else(|| self.env.get(base).map(|_| 0))
-                        .and_then(|m| {
-                            let r = m as i64 + 1 + i;
-                            (r >= 0).then_some(r as u64)
-                        })
+                        .and_then(|m| super::array::index_from_end(Some(m), i))
                 };
                 if let Some(u) = idx {
                     if let Some(arr) = self.arrays.arrays.get(base) {

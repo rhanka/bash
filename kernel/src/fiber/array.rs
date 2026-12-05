@@ -15,6 +15,13 @@ pub(crate) const I_BRACE_RESULTS: usize = 24;
 #[allow(dead_code)]
 pub(crate) const I_FILE_DESC: usize = 25;
 
+/// Resolves a negative subscript `i` against the highest index `max` (`max + 1 + i`) without
+/// overflow; `None` when the result falls before index 0.
+pub(crate) fn index_from_end(max: Option<u64>, i: i64) -> Option<u64> {
+    let r = max.map_or(-1, i128::from) + 1 + i128::from(i);
+    u64::try_from(r).ok()
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ShellOpts {
     pub errexit: bool,
@@ -509,5 +516,17 @@ mod tests {
         map.set_assoc(b"k1", b"v1", false, 10, &b).unwrap();
         assert_eq!(map.get_assoc(b"k1"), Some(b"v1".as_slice()));
         assert_eq!(map.get_assoc(b"k2"), Some(b"v2".as_slice()));
+    }
+
+    #[test]
+    fn index_from_end_never_overflows() {
+        use super::index_from_end;
+        assert_eq!(index_from_end(Some(4), -1), Some(4));
+        assert_eq!(index_from_end(Some(4), -5), Some(0));
+        assert_eq!(index_from_end(Some(4), -6), None);
+        assert_eq!(index_from_end(None, -1), None);
+        assert_eq!(index_from_end(Some(u64::MAX), -1), Some(u64::MAX));
+        assert_eq!(index_from_end(Some(i64::MAX as u64), i64::MIN), Some(0));
+        assert_eq!(index_from_end(Some(0), i64::MIN), None);
     }
 }
