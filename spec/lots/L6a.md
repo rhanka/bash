@@ -298,3 +298,123 @@ L5-1 (`spec/lots/L5.md` §5.2) provides `FuncFrame.cells`, the outside-function 
 
 ---
 
+### 5.5 `unset` (Slice `L6a-1`)
+
+#### 5.5.1 Variable-first rule, scoping & subscript rules
+1. **Default target order (owner decision, §9.1 `upstream-defect`, Case `40`):** When neither `-v` nor `-f` is active, `unset <name>` checks whether `<name>` is a nameref or an existing variable (set in `env`, present in `ArrayStore.arrays`, or marked declared-unset in local/global scope). If so, it unsets **only** that variable (leaving any function `<name>` intact!). Only when no such variable exists does `unset <name>` remove `Vm.functions[<name>]`. (`just-bash 3.6.0` deleted both the variable and any same-named function simultaneously.)
+2. **Nameref interplay:** Without `-n`, if `<name>` has `VarAttrs::NAMEREF` and resolves to a non-empty target `T != <name>`, `unset` operates on `T` (keeping `<name>` as a nameref). If `Q-L6a-1` (`unset -n`, §9.2) is approved, `unset -n <name>` clears `NAMEREF` and unsets `<name>` itself without dereferencing.
+3. **Local cell-stack & temp-env interplay (`ref-code`, observed in reference, to confirm by snapshot):**
+   - **Same-frame `unset` (value-unset):** When `<target>` was declared `local` in the **current** `FuncFrame` (`declaring_depth == call_depth`), `unset` deletes its scalar/array value and `EXPORTED` attribute while keeping its `SavedCell` in `FuncFrame` (`ref-test` for basic local unset; outer global stays hidden until `FuncFrame` returns, then restores — unless a prefix temp-env binding on the function was read/mutated prior to `local`, in which case popping reveals that temp-env value).
+   - **Cross-frame `unset` (dynamic cell-unset):** When `unset <target>` runs inside a deeper callee (`declaring_depth < call_depth`), it pops the innermost `SavedCell` for `<target>`, immediately restoring and exposing the next outer scope's value (caller's local or global; if all local cells are popped, any prefix temp-env binding is also peeled to reveal the global).
+   - **Prefix temp-env `unset`:** Outside local cells, `v=temp cmd` where `cmd` runs `unset v` peels the `Restore` temp-env entry and reveals the pre-command global value of `v`.
+4. **Array element subscripts `name[sub]`:**
+   - `sub` is `@` or `*`: deletes the entire array `name` and scalar `env[name]`.
+   - `name` is associative (`ShellArray::Assoc`): `'lit'` strips single quotes; `"..."` expands inner `$` / `` ` ``; unquoted containing `$` expands word parts; plain literal is used verbatim; deletes that key.
+   - `name` is an explicit scalar (set in `env`, or under `-v` also declared-unset, and neither indexed nor associative array): fails with `not an array variable` (exit `1`).
+   - `name` is an indexed array and `sub` is single- or double-quoted (`'k'` or `"k"`): fails with `not a valid identifier` (exit `1`); if `name` does not exist at all, quoted `sub` is a silent no-op (exit `0`).
+   - Otherwise `sub` is evaluated as arithmetic (`f64_trunc` -> `i64`, parse failure fallback base-10 prefix or `0`). `idx >= 0` removes key `idx as u64`. `idx < 0` indexes `elements.len() as i64 + idx` into the sorted sparse elements of `name`; if `elements` is empty or `pos < 0`, fails with `bash: line <L>: unset: [<idx>]: bad array subscript\n` (exit `1`).
+
+#### 5.5.2 Option table (`unset`)
+
+| Option | Behaviour in `just-bash 3.6.0` (plus §9.1 / §9.2) | Basis | Case(s) |
+|---|---|---|---|
+| *(no flags)* | Variable-first mode (§9.1 owner decision): unsets variable/array/cell `<name>` if present, otherwise unsets function `<name>`. Zero args: no-op, exit `0`. | `ref-test` + §9.1 `upstream-defect` | `12`, `13`, `14`, `40` |
+| `-v` | Variable-only mode for all subsequent operands (never touches `Vm.functions`). | `ref-test` | `12`, `14`, `40` |
+| `-f` | Function-only mode for all subsequent operands: removes `Vm.functions[arg]`; never errors on missing functions or non-identifier names. | `ref-test` | `12` |
+| `-n` | In `3.6.0`: not recognised (treated as invalid identifier `-n`, exit `1`, then dereferences following nameref). Subject to owner question `Q-L6a-1` (§9.2, recommended `upstream-defect`: unset nameref itself). Observed in reference, to confirm by snapshot. | `ref-code` | `15` / `42` |
+
+#### 5.5.3 Error table (`unset`)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| Invalid identifier in default or `-v` mode (`unset 1bad`, `unset a-b`, `unset -z`) | ``bash: unset: `<arg>': not a valid identifier\n`` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `15` |
+| Readonly variable or readonly array (`unset R`, `unset 'RO_ARR[0]'`, or nameref pointing to readonly `R`) | `bash: unset: <target>: cannot unset: readonly variable\n` | `1` | **Recoverable** (continues operands; unlike assignment, `unset` on readonly is non-fatal!) | `ref-code` (observed in reference, to confirm by snapshot) | `15` |
+| Subscript on scalar variable (`s=1; unset 's[0]'`) | `bash: unset: <name>: not an array variable\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `14`, `15` |
+| Quoted string subscript on indexed array (`a=(1); unset "a['k']"`) | `bash: unset: <quoted_sub>: not a valid identifier\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `15` |
+| Out-of-bounds negative subscript on empty or indexed array (`a=(1); unset 'a[-2]'`) | `bash: line <N>: unset: [<evaluated_idx>]: bad array subscript\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `15` |
+
+---
+
+### 5.6 `eval` (Slice `L6a-2`)
+
+L5-5 (`spec/lots/L5.md` §4.3, §5.9.1, §5.9.3) owns `ProgEnd(Eval)`, `maxSourceDepth` recursion enforcement (`exit 126`), control-flow pass-through (`break`, `continue`, `return`, `exit`), and error containment. L6a owns the complete option/error surface, shared fd-0 read-offset semantics with `read`, and the pre-allocation byte-length checks of §4.2 item 3.
+
+#### 5.6.1 Option table (`eval`)
+
+| Option / Form | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+|---|---|---|---|
+| *(no args)* or whitespace-only joined args (`eval`, `eval ""`, `eval "  \t "`) | No-op; preserves stdin offset; exit `0`. | `ref-test` | `17` |
+| `--` *(as first arg)* | Consumes `--` and joins `args[1..]` with `" "` for evaluation (`eval -- -x` runs command `-x`). Observed in reference, to confirm by snapshot. | `ref-code` | `17` |
+| `-` *(single dash as first arg)* | Treated as an ordinary command operand, NOT an option terminator (`eval -` attempts to run command `-` -> `127`). Observed in reference, to confirm by snapshot. | `ref-code` | `17` |
+| Unredirected vs redirected stdin | Unredirected `eval 'read a'` shares the enclosing scope's fd `0` so a subsequent `read b` reads the next line; `printf ... \| eval 'read a'` or `eval 'read a' < f` scopes fd `0` to `eval` and restores the outer fd `0` afterward. Observed in reference, to confirm by snapshot. | `ref-code` | `32` (`L6a-3`) |
+
+#### 5.6.2 Error table (`eval`)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| Leading invalid option (`eval -x`, `eval -z`, `args[0]` matching `^-.+` and `!= "--"`) | `bash: eval: <opt>: invalid option\neval: usage: eval [arg ...]\n` | `2` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `17` |
+| Parser syntax error in evaluated text (`eval 'for do done'`) | `bash: eval: Parse error at <L>:<C>: <msg>\n` | `1` | Recoverable (script continues) | `ref-test` | `18` |
+| Lexer error in evaluated text (`eval "echo 'unterminated"`) | `bash: line <N>: <msg>\n` | `2` (`unverified`: pinned by snapshot) | **Fatal** (not caught by `eval`'s parser-error recovery path in `3.6.0`) | `ref-code` (observed in reference, to confirm by snapshot) | `18` (and L5 `56`) |
+| `eval` nesting depth `>= maxSourceDepth` (L5 §5.9.3 `sandbox` row) | `bash: eval: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`) | `ref-code` (`sandbox`, L5 `73`) | `46`, L5 `73` |
+| Joined `eval` text exceeds `maxStringLength` or `maxSourceBytes` (§4.2 item 3, §9.3) | `bash: eval: string length limit exceeded (<cap> bytes)\n` / `bash: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength` / `maxSourceBytes`, before join allocation) | `ref-code` (`sandbox`, §9.3) | `46` |
+
+---
+
+### 5.7 `source` and `.` (Slice `L6a-2`)
+
+L5-5 (`spec/lots/L5.md` §4.3, §5.9.2) owns `ProgEnd(Source)`, `$PATH` + `cwd` file lookup, `return` unwinding out of sourced files, `BASH_SOURCE` function-definition tagging, and `maxSourceDepth`. L6a owns the complete option/error surface (`--`, non-option `-x` filename behaviour, directory targets, caller-positional inheritance when no extra args are passed) and pre-allocation file-size limits (§4.2 item 3). Note: `.` is a POSIX special builtin (`set -o posix` persists prefix assignments on `.` per L5 §5.13 item 4), while `source` is not.
+
+#### 5.7.1 Option table (`source` / `.`)
+
+| Option / Form | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+|---|---|---|---|
+| `--` *(as first arg)* | Ends option scanning (`source -- -file.sh` sources `-file.sh`; `source --` with no second arg fails with `filename argument required`, exit `2`). Observed in reference, to confirm by snapshot. | `ref-code` | `19`, `20` |
+| Leading `-<opt>` other than `--` (e.g. `source -x`) | Not treated as an option: `-x` is used literally as the `<filename>` operand and searched in `$PATH` then `cwd`. Observed in reference, to confirm by snapshot. | `ref-code` | `20` |
+| `<file>` *(no extra args)* | Runs `<file>` in the current shell environment; caller's `$1..$N`, `$#`, `$@` remain visible (and mutable by `set --` / `shift` inside `<file>`). | `ref-test` / `ref-code` (observed in reference, to confirm by snapshot) | `19` |
+| `<file> <arg1...>` | Temporarily replaces positional parameters for `<file>` and restores caller positionals on exit (`$1..$9` restore quirk of L5 §5.9.2 / L5 Case `59`). | `ref-test` | `19`, L5 `58`–`59` |
+
+#### 5.7.2 Error table (`source` / `.`)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| Missing filename (`source`, `.`, `source --`, `. --`) | `bash: source: filename argument required\n` *(always `source:`, even when invoked as `.`)* | `2` | Recoverable | `ref-test` | `20` |
+| File not found (or target with `/` or `cwd` fallback is a directory) | `bash: <filename>: No such file or directory\n` | `1` | Recoverable | `ref-test` / `ref-code` (directory case observed in reference, to confirm by snapshot) | `20` |
+| Parse error in sourced file | `bash: <filename>: Parse error at <L>:<C>: <msg>\n` | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `20` |
+| `source_depth >= maxSourceDepth` | `bash: source: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`, checked before read) | `ref-code` (observed in reference, to confirm by snapshot) | `46`, L5 `60` |
+| Sourced file byte size exceeds `maxStringLength` / `maxSourceBytes` / `maxLiveBytes` (§4.2 item 3, §9.3) | `bash: source: string length limit exceeded (<cap> bytes)\n` / `bash: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (checked before `live` copy) | `ref-code` (`sandbox`, §9.3) | `46` |
+
+---
+
+### 5.8 `exec` and VFS user-script execution (Slice `L6a-2`)
+
+L5-3 (`spec/lots/L5.md` §5.10.5) owns persistent redirections when `exec` has no command operand (`exec 3>f`, `exec >out`, `exec --` with zero post-`--` arguments; prefix assignments undone, exit `0`). L6a owns `exec` with a command operand and VFS user-script execution (`Dispatch::Script`, §4.3 item 3).
+
+#### 5.8.1 Script-replacement semantics (owner decision, §9.1 `upstream-defect`, Case `39`)
+- In `just-bash 3.6.0`, `exec cmd args...` was a stub that ran `cmd` and continued executing subsequent statements in the script (and `exec -- cmd` silently dropped `cmd`).
+- **Decided behaviour (§9.1):** `exec [--] cmd [args...]` applies its redirections persistently to the fiber's `FdTable`, keeps prefix assignments (`FOO=1 exec cmd`) exported to `cmd`, dispatches `cmd` inside the kernel with `skip_functions = true` (emitting `bash:builtin:<cmd>` when `<cmd>` is in the 59 builtin names per L5 §5.13, never calling shell functions, and **never spawning a host process**, §4.3 item 1), and then **unwinds the current execution scope via `unwind_exit(skip_exit_trap = true)`** with `cmd`'s exit status (including `127` / `126` when `cmd` is missing or non-executable):
+  - At top-level script scope (including inside a function, `eval`, or `source` called from top level): ends the script immediately; subsequent statements do **not** run, and the script's `EXIT` trap does **not** run.
+  - Inside `( ... )`, `$(...)`, `<(...)`/`>(...)`, a multi-stage pipeline stage, or a child VFS script (`SubshellEnd` / `StageEnd` / `SubstEnd`): terminates **only** that subshell/stage/substitution/child-script without running that subshell's `EXIT` trap, returning `cmd`'s exit status to the parent shell, which continues normally.
+
+#### 5.8.2 Option table (`exec`)
+
+| Option / Form | Behaviour in `just-bash 3.6.0` (plus §9.1 / §9.2) | Basis | Case(s) |
+|---|---|---|---|
+| *(redirections only, or `exec --` with 0 operands)* | Applies redirections persistently to `FdTable`, restores prefix assignments, returns `0` (`L5` §5.10.5). | `ref-code` (L5 `40`) | `21`, L5 `40` |
+| `exec cmd [arg...]` | Runs `cmd [arg...]` in-kernel with persistent redirections; under §9.1 owner decision (`upstream-defect`), ends the current script/subshell with `cmd`'s exit code without firing `EXIT` (`3.6.0` stub continued the script). | `ref-code` + §9.1 `upstream-defect` | `21` (parity snapshot), `39` (decided) |
+| `--` *(followed by `cmd [arg...]`)* | Under §9.1 owner decision (`upstream-defect`), ends option parsing and executes `cmd [arg...]` (`3.6.0` swallowed `cmd` and returned `0`). | `ref-code` + §9.1 `upstream-defect` | `39` |
+| `-c`, `-l`, `-a <name>` | Not implemented in `3.6.0` (`-c` / `-l` / `-a` treated as command name -> `127`). Subject to owner question `Q-L6a-3` (§9.2; recommendation: keep `--` only). Observed in reference, to confirm by snapshot. | `ref-code` | `21` / `44` |
+
+#### 5.8.3 Error table (`exec` & `Dispatch::Script` VFS user scripts)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| Redirection failure on `exec` (`exec </nosuch`) | `bash: <target>: No such file or directory\n` (or §5.10.9 L5 diagnostic) | `1` | Recoverable in `3.6.0` (`L5` §5.10.7; fatal in `set -o posix`) | `ref-code` (L5 `39`–`41`) | `21` |
+| `exec <unknown>` (command not in builtins / `$PATH`) | `<unknown>: command not found\n` *(note: `3.6.0` omits the `bash: ` prefix when `exec` dispatches a missing command — or `bash: <unknown>: command not found\n`; Room 2 matches the recorded snapshot)* | `127` | Ends current script/subshell under §9.1 (no `EXIT` trap) | `ref-code` (observed in reference, to confirm by snapshot) | `21`, `39` |
+| Explicit path (`./s.sh` or `exec ./s.sh`) does not exist | `bash: <path>: No such file or directory\n` | `127` | Recoverable for normal call; ends scope under `exec` (§9.1) | `ref-code` (observed in reference, to confirm by snapshot) | `27`, `39` |
+| Explicit path is a directory or lacks execute mode (`mode & 0o111 == 0`) | `bash: <path>: Permission denied\n` | `126` | Recoverable for normal call (`status: Completed`, NOT `LimitExceeded`); ends scope under `exec` (§9.1) | `ref-code` (observed in reference, to confirm by snapshot) | `27` |
+| Child VFS script has a parser syntax error | `bash: <resolved_path>: Parse error at <L>:<C>: <msg>\n` | `1` | Ends child script only; caller continues with `$? = 1` | `ref-code` (observed in reference, to confirm by snapshot) | `28` |
+| Child VFS script recursion reaches `maxSourceDepth` (§4.3 item 3, §9.3) | `bash: <resolved_path>: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n` | `126` | `LimitExceeded` (`maxSourceDepth`, checked before read) | `ref-code` (`sandbox`, §9.3) | `47` |
+| Child VFS script size exceeds `maxStringLength` / `maxSourceBytes` (§4.2 item 3, §9.3) | `bash: <ctx>: string length limit exceeded (<cap> bytes)\n` / `bash: script input size limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (checked before `live` copy) | `ref-code` (`sandbox`, §9.3) | `47` |
+
+---
+
