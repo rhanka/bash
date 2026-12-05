@@ -24,6 +24,8 @@ targets of the parity adapter, so the L7a oracle replays 29/29 with no pending c
   - `harness/parity/l7a-adapter.mjs`, `test/l7a-*.test.mjs`, `test/pack.test.mjs`
   - `test/l1b-kernel.test.mjs` (gate 18: the former ENOSYS stubs now work), `test/fixtures/host-disk-child.mjs`
     (gate 17: the ESM loader reading the package's own lazy chunk is not guest disk access)
+  - `test/l1b-exec.test.mjs`, `test/l1b-membrane.test.mjs`, `test/l7c-shared-fs.test.mjs` (internal InMemoryFs
+    options move under `[INTERNAL]`; a public options object never takes the internal path)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `packages/bash-jco/package.json`
@@ -66,6 +68,8 @@ targets of the parity adapter, so the L7a oracle replays 29/29 with no pending c
 ## Partial items (recorded for part 3)
 - ENOSPC keeps the generic "no space left on device" text, not "in-memory filesystem byte limit exceeded
   (<cap> bytes)"; a shell redirect over the cap prints the kernel's "bash: <path>: cannot write file".
-- NUL paths report the kernel not-found; a lazy provider returning a non-byte value throws TypeError; no
-  base64/latin1 quota preflight before encoding.
+- NUL paths report the kernel not-found. The base64/latin1 quota preflight covers the asynchronous writes;
+  `writeFileSync` charges the encoded bytes.
+- Review fix: a write above 1 MiB reserves its final size on its first chunk (`Vfs::reserve_write`, carried by
+  the existing `vfs.op` bound argument), so ENOSPC leaves the prior bytes and a lazy stub stays retryable.
 - Found, out of scope: the kernel does not honour `>>` (`echo x >> /f` prints to stdout).
