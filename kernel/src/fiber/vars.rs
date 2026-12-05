@@ -213,3 +213,120 @@ impl Fiber {
         Ok(crate::num::f64_trunc(self.eval_arith_cmd(ast, id)?) as i64)
     }
 
+    /// `${p:off[:len]}` over a string (scalar clamping), positional parameters (with `$0`
+    /// at offset 0) or a sparse indexed array.
+    pub(super) fn substring(&mut self, ast: &Ast, name: &[u8], offset: ArithId, length: Option<ArithId>) -> Result<PVal, Fail> {
+        let name = self.deref_name(name)?;
+        let off = self.arith_i64(ast, offset)?;
+        let len = length.map(|l| self.arith_i64(ast, l)).transpose()?;
+        let end_of = |start: i64, total: i64| match len {
+            None => total,
+            Some(l) if l < 0 => total.saturating_add(l).max(start),
+            Some(l) => start.saturating_add(l).min(total),
+        };
+        match target(&name) {
+            Target::Pos(star) => {
+                let mut list = KVec::new_in(&self.live);
+                if off <= 0 {
+                    list.try_push(bytes_in(self.env.get(b"0").map_or(b"bash".as_slice(), |e| &e.value), &self.live)?)?;
+                }
+                for p in self.params.iter() {
+                    list.try_push(bytes_in(p, &self.live)?)?;
+                }
+                let total = list.len() as i64;
+                let start = if off > 0 { off - 1 } else { total.saturating_add(off) };
+                let start = if off == 0 { 0 } else { start };
+                let mut out = KVec::new_in(&self.live);
+                if start >= 0 && start < total {
+                    let end = end_of(start, total);
+                    for item in list.as_mut_slice()[start as usize..end.max(start) as usize].iter_mut() {
+                        out.try_push(core::mem::replace(item, KBytes::new_in(&self.live)))?;
+                    }
+                }
+                Ok(PVal::List(out, star))
+            }
+            Target::Arr(base, star) => {
+                if self.arrays.is_assoc(base) {
+                    return Err(Fail::ParamExit(self.joined(&[b"${", base, b"[@]: 0: 3}: bad substitution"])?));
+                }
+                if len.is_some_and(|l| l < 0) {
+                    return Err(Fail::Arith(self.joined(&[base, b"[@]: substring expression < 0"])?));
+                }
+                let mut tmp = KVec::new_in(&self.live);
+                if let (None, Some(e)) = (self.arrays.arrays.get(base), self.env.get(base)) {
+                    tmp.try_push((0u64, bytes_in(&e.value, &self.live)?))?;
+                }
+                let pairs = match self.arrays.arrays.get(base) {
+                    Some(ShellArray::Indexed(v)) => v.as_slice(),
+                    _ => tmp.as_slice(),
+                };
+                let first = |t: i64| pairs.iter().position(|(i, _)| i64::try_from(*i).unwrap_or(i64::MAX) >= t);
+                let start = match pairs.last() {
+                    _ if off >= 0 => first(off).unwrap_or(pairs.len()),
+                    None => 0,
+                    Some((max, _)) => {
+                        let t = i64::try_from(*max).unwrap_or(i64::MAX).saturating_add(1).saturating_add(off);
+                        if t < 0 { pairs.len() } else { first(t).unwrap_or(pairs.len()) }
+                    }
+                };
+                let end = match len {
+                    None => pairs.len(),
+                    Some(l) => start.saturating_add(usize::try_from(l).unwrap_or(usize::MAX)).min(pairs.len()),
+                };
+                let mut out = KVec::new_in(&self.live);
+                for (_, v) in &pairs[start..end.max(start)] {
+                    out.try_push(bytes_in(v, &self.live)?)?;
+                }
+                Ok(PVal::List(out, star))
+            }
+            Target::Other => {
+                let PVal::Str(s) = self.pval(&name, true)? else { unreachable!("scalar target") };
+                let total = char_count(&s) as i64;
+                let start = if off < 0 { total.saturating_add(off).max(0) } else { off.min(total) };
+                let end = end_of(start, total);
+                Ok(PVal::Str(bytes_in(char_slice(&s, start as usize, end as usize), &self.live)?))
+            }
+        }
+    }
+
+    /// `${!a[@]}` keys or `${!prefix@}` variable names, sorted.
+    pub(super) fn names_list(&mut self, raw: &[u8], star: bool, alone: bool, keys: bool) -> Result<PVal, Fail> {
+        if !alone {
+            self.hit_coverage(if keys { "bash:expansion:array_keys" } else { "bash:expansion:var_name_prefix" })?;
+            if self.opts.nounset {
+                return Err(Fail::Nounset(KBytes::new_in(&self.live)));
+            }
+        }
+        let mut out = KVec::new_in(&self.live);
+        if keys {
+            match self.arrays.arrays.get(raw) {
+                Some(ShellArray::Indexed(v)) => {
+                    for (i, _) in v.iter() {
+                        out.try_push(bytes_in(number(*i as i64).bytes(), &self.live)?)?;
+                    }
+                }
+                Some(ShellArray::Assoc(v)) => {
+                    for (k, _) in v.iter() {
+                        out.try_push(bytes_in(k, &self.live)?)?;
+                    }
+                }
+                None => {}
+            }
+            return Ok(PVal::List(out, star));
+        }
+        let env_names = self.env.iter().map(|(n, _)| n.bytes());
+        for n in env_names.chain(self.arrays.arrays.keys().map(KBytes::as_slice)) {
+            if identifier(n) && n.starts_with(raw) {
+                out.try_push(bytes_in(n, &self.live)?)?;
+            }
+        }
+        out.as_mut_slice().sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
+        let mut uniq: KVec<KBytes> = KVec::with_capacity_in(out.len(), &self.live)?;
+        for n in out.as_mut_slice() {
+            if uniq.last().is_none_or(|u| u.as_slice() != n.as_slice()) {
+                uniq.try_push(core::mem::replace(n, KBytes::new_in(&self.live)))?;
+            }
+        }
+        Ok(PVal::List(uniq, star))
+    }
+}
