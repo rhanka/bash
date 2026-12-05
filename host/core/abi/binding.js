@@ -199,6 +199,7 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
           const hostWork = fn.name === "[static]fiber.spawn" ? args[3] :
             fn.name === "[method]fiber.resume" ? args[2] : undefined;
           if (hostWork) core.__fiber_fs_work(hostWork);
+          if (fn.name === "[static]vfs.create" && args[1] !== undefined) core.__vfs_content_cap(args[1]);
           const raw = core[fn.exportName](...slots);
           result = fn.indirectResult ? codec.read(fn.result, unsigned32(raw), streamLimit) : codec.liftFlat(fn.result, [raw]);
           if (fn.postName) core[fn.postName](raw);

@@ -2,7 +2,7 @@
 
 **Superseded (L2b baseline and L2c No-go, kept for history).** Earlier shipping builds exceeded kernel or JS budgets. L2b owns the first-party glue. The build-lot pause under PLAN section 5 remains in effect until the current verdict allows W4.
 
-The current verdict is the Gate L2 size and startup restore rerun at the end of this report. Exactly one verdict is current.
+The current verdict is the L7a part 2 rerun at the end of this report. Exactly one verdict is current.
 
 ## Revision and protocol
 
@@ -715,7 +715,7 @@ Per-module minified sizes against GO (each file minified alone): `driver.js` +3,
 - The agent entry ran in Node only (Node and browser bindings); no real browser ran it.
 - `@sentropic/bash-jco` ships no agent entry.
 
-## Gate L2 size and startup restore rerun (current)
+## Gate L2 size and startup restore rerun (superseded)
 
 **Go on all unchanged Gate L2 budgets.** Stacked on `perf/gate-l2-restore`, this branch brings the default entry (`@sentropic/bash`) back under every unchanged kernel and JS budget in `tools/measure-l2.mjs` with zero behaviour change: `B_cold` 57,582 <= 58,000 B (+418 headroom, 45 B below GO `20dbf9d`), `Z_cold` 23,093 <= 30,000 B, `B_total` 71,120 <= 75,000 B, `Z_total` 37,437 <= 50,000 B, `T` 100,370 <= 110,000 B, `M1` 24.731 <= 25.0 ms (measured under 18.7–21.8 load), `M2` 0.15288 <= 0.20 ms, `M3a` 0.05096 <= 0.07 ms, `M5` 4,710,400 <= 10,000,000 B, and `M6-wasm` 620,573 raw / 222,524 gzip. In 90 interleaved matched rounds against GO `20dbf9d`, this branch is faster by a median paired delta of −0.437 ms (−3.641 ms vs the split baseline).
 
@@ -772,3 +772,30 @@ Shipped default-entry JS files (raw / gzip): `shared.js` 55,877 / 21,107, `brows
 
 - Both `measure-l2` (load 18.69–21.76) and the matched rounds (load 30.57–20.59) ran on a heavily loaded shared host rather than a quiet window; quiet-window `M1` is expected to be lower still given the −0.437 ms paired delta against GO `20dbf9d`.
 - Real-browser timing remains with L19; `wasm-opt` remains unmeasured pending Binaryen pin; `T`/`N`/`Z_total` default-entry scope and provisional agent budgets remain pending owner validation.
+
+## L7a part 2 rerun under the 04/12 B_total budget (current)
+
+**Go.** Owner decision 04/12: B_total 75,000 -> 82,000 for L7a lazy MountableFs/memfs; startup budgets
+unchanged. Branch `feat/l7a-vfs-host` at `359d0bd` (review fixes included) adds the L7a host side: `BufferEncoding`,
+`maxTotalBytes`, the full `InMemoryFs`, lazy providers and `MountableFs`. The asynchronous `InMemoryFs`
+bodies and the `MountableFs` router live in the lazy chunk `core/ext.js`; the cold path keeps the
+synchronous surface. `node tools/measure-l2.mjs` (unchanged protocol, one-minute load 41 to 48).
+
+| Gate | Budget | Before (`d897ef0`) | L7a part 2 | Result |
+|---|---:|---:|---:|---|
+| `B_cold` | 58,000 | 57,646 | 57,943 | Pass (+57) |
+| `Z_cold` | 30,000 | 23,093 (gl2-size) | 23,407 | Pass |
+| `B_total` | 82,000 (was 75,000) | 71,184 | 76,993 | Pass (+5,007) |
+| `Z_total` | 50,000 | 37,437 (gl2-size) | 39,852 | Pass |
+| `T` | 110,000 | 100,370 (gl2-size) | 106,099 | Pass |
+| `M1` (ms) | 25.0 | 24.731 (gl2-size) | 24.194 (p95 27.373) | Pass |
+| `M2` / `M3a` (ms) | 0.20 / 0.07 | 0.15288 / 0.05096 | 0.14416 / 0.04990 | Pass |
+| `M5` (B) | 10,000,000 | 4,710,400 | 5,011,456 | Pass |
+| `M6-wasm` (raw / gzip B) | 1,500,000 / 700,000 | 620,573 / 222,524 | 661,514 / 235,414 | Pass |
+
+Shipped default-entry JS (raw / gzip): `shared.js` 56,207 / 21,438, `browser.js` 1,736 / 818, `core/ext.js`
+19,022 / 7,625, `index.js` 1,200 / 513, `node/load.js` 1,152 / 638 (`N` = 29,106). Agent entry:
+`A_cold` 12,899, `Z_agent` 5,564, `A_total` 13,068, `MA1` 41.665 ms. `test/measure-l2.test.mjs` passes 9/9 on
+this run. Before the review fixes (`edab699`, load 5 to 6): `B_cold` 57,981, `B_total` 76,556, `M1` 23.528 ms.
+
+Unverified: real-browser timing (L19) and `wasm-opt` (no Binaryen pin) are unchanged from the previous run.

@@ -252,7 +252,7 @@ async function stageJcoPackage(bundlePackage) {
     "export function instantiate(getCoreModule, imports, instantiateCore, options) {\n" +
     "  const wasm = options?.shim?.globals?.WebAssembly ?? WebAssembly;\n" +
     "  const instantiate = instantiateCore ?? ((module, imports) => new wasm.Instance(module, imports));\n" +
-    "  let scanWork, fiberWork;\n" +
+    "  let scanWork, fiberWork, contentCap;\n" +
     "  const result = jcoInstantiate((path) => {\n" +
     "    if (path in shims) return new wasm.Module(shims[path]);\n" +
     "    return getCoreModule(path);\n" +
@@ -260,9 +260,16 @@ async function stageJcoPackage(bundlePackage) {
     "    const instance = instantiate(module, imports);\n" +
     "    scanWork ??= instance.exports.__vfs_read_dir_work;\n" +
     "    fiberWork ??= instance.exports.__fiber_fs_work;\n" +
+    "    contentCap ??= instance.exports.__vfs_content_cap;\n" +
     "    return instance;\n" +
     "  }, options);\n" +
-    "  const proto = result.engine.Vfs.prototype;\n" +
+    "  const Vfs = result.engine.Vfs;\n" +
+    "  const { create } = Vfs;\n" +
+    "  Vfs.create = function (bytes, cap) {\n" +
+    "    if (cap !== undefined) contentCap(cap);\n" +
+    "    return create.call(this, bytes);\n" +
+    "  };\n" +
+    "  const proto = Vfs.prototype;\n" +
     "  const op = proto.op;\n" +
     "  proto.op = function (req, work, entries) {\n" +
     "    if (work === undefined) return op.call(this, req);\n" +

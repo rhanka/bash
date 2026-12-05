@@ -37,7 +37,7 @@ function volume(fsExtra = {}, hookExtra = {}) {
       hookExtra.onEngine?.(engine);
     },
   });
-  const fs = new InMemoryFs(undefined, { hooks, ...fsExtra });
+  const fs = new InMemoryFs(undefined, { [INTERNAL]: { hooks, ...fsExtra } });
   return { fs, engines, ops: () => volOps };
 }
 
@@ -675,7 +675,7 @@ test("gate 6: after precompile, ready built-in mounts support immediate sync use
   const core = readFileSync(new URL("../dist/test/js/kernel-test/kernel-test.core.wasm", import.meta.url));
   await browser.Bash.precompile(core);
   const hooks = internal();
-  const fs = new browser.InMemoryFs(undefined, { hooks });
+  const fs = new browser.InMemoryFs(undefined, { [INTERNAL]: hooks });
   const a = new browser.Bash({ fs, [INTERNAL]: hooks });
   assert.equal(a.execSync("echo hi").stdout, "hi\n");
   assert.equal(a.fs, fs);
@@ -688,7 +688,7 @@ test("gate 6: after precompile, ready built-in mounts support immediate sync use
 test("gate 6: browser attachments stage in order and sync calls fail closed before compile", async () => {
   const browser = await import("../host/browser.js?l7c-staged");
   const hooks = { kernel: { instantiate: testInstantiate }, moduleProvider: () => Promise.resolve(testModule) };
-  const fs = new browser.InMemoryFs({ "/early": "E" }, { hooks });
+  const fs = new browser.InMemoryFs({ "/early": "E" }, { [INTERNAL]: { hooks } });
   fs.writeFileSync("/staged-sync", "S");
   const stagedWrite = fs.writeFile("/staged-async", "A");
   const a = new browser.Bash({ fs, [INTERNAL]: hooks });

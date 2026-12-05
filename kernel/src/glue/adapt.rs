@@ -189,6 +189,16 @@ extern "C" fn __fiber_fs_work(spent: u64) -> u64 {
     FS_WORK_REMAINING.swap(u64::MAX, Relaxed)
 }
 
+// `maxTotalBytes` of the next `vfs.create` (spec L7a 5.2.2): the host sets it immediately before the
+// call; `create` consumes it and resets it, so a volume has no cap setter after creation.
+static CONTENT_CAP: AtomicU64 = AtomicU64::new(u64::MAX);
+
+// SAFETY: this symbol is private to the core and uniquely named.
+#[unsafe(no_mangle)]
+extern "C" fn __vfs_content_cap(cap: u64) {
+    CONTENT_CAP.store(cap, Relaxed);
+}
+
 impl rt::Resource for VfsRes {
     type Rep = VfsRes;
 }
@@ -316,8 +326,10 @@ fn fs_ok(o: Ok_) -> Result<T::FsOk, MemError> {
 
 impl E::GuestVfs for VfsRes {
     fn create(max_bytes: u64) -> Result<E::Vfs, T::KernelError> {
+        let cap = CONTENT_CAP.swap(u64::MAX, Relaxed);
         configured()?;
         let v = Vfs::create(max_bytes, limits::id_of_index(limits::I_FS_BYTES)).map_err(mem_err)?;
+        v.set_content_cap(cap);
         rt::new_resource(VfsRes(rc(v)?), |ptr| {
             // SAFETY: `ptr` is an owned VfsRes with the layout expected by the generated destructor.
             unsafe { E::Vfs::from_handle(Self::_resource_new(ptr)) }
@@ -327,6 +339,11 @@ impl E::GuestVfs for VfsRes {
     fn op(&self, req: T::FsOp) -> T::FsResult {
         let work = READ_DIR_WORK.swap(u64::MAX, Relaxed);
         let entries = READ_DIR_ENTRIES.swap(u64::MAX, Relaxed);
+        // On a write, the scan bound carries the final size of a chunked write (`reserve_write`).
+        let reserve = work != u64::MAX && matches!(req, T::FsOp::WriteFile(_));
+        if reserve {
+            self.0.reserve_write(work);
+        }
         let result: Result<Ok_, (Code, Option<KBytes>)> = match to_op(&req) {
             Op::ReadDir(path) if work != u64::MAX => {
                 let (result, visited, entries_exceeded) = self.0.read_dir_bounded(path, work, entries);
@@ -336,6 +353,9 @@ impl E::GuestVfs for VfsRes {
             }
             op => self.0.op_detailed(op).map_err(|(c, token)| (c, Some(token))),
         };
+        if reserve {
+            self.0.reserve_write(u64::MAX);
+        }
         // A lazy hit reports its token as the error path (spec 4.2); other errors keep the operation path.
         result.and_then(|o| fs_ok(o).map_err(|_| (Code::NoSpace, None))).map_err(|(c, token)| match token.filter(|t| !t.is_empty()) {
             Some(t) => match copy(&t) {

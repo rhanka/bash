@@ -147,3 +147,71 @@ export async function runCase(c, fs) {
 export function expectedOf(c) {
   return c.divergence ? c.modelB : c.expected;
 }
+
+/** `init.files` as the public `files` value: lazy specs become counted providers. */
+function filesOf(files = {}, calls) {
+  const out = {};
+  for (const [path, v] of Object.entries(files)) out[path] = fileValue(v, calls, path);
+  return out;
+}
+
+function fileValue(v, calls, path) {
+  if (!v || typeof v !== "object") return v;
+  if ("lazy" in v) {
+    return () => {
+      calls.set(path, (calls.get(path) ?? 0) + 1);
+      return v.async ? Promise.resolve(v.lazy) : v.lazy;
+    };
+  }
+  if ("base64" in v) return unb64(v.base64);
+  return { content: v.content, mode: v.mode, mtime: v.mtimeMs === undefined ? undefined : new Date(v.mtimeMs) };
+}
+
+/**
+ * A case target on the public API `{ InMemoryFs, MountableFs, Bash, defineCommand }`: the in-memory,
+ * mountable and bash fixtures of spec 6.2. Byte arguments use `{ base64 }`; `utimes` takes milliseconds.
+ */
+export function publicTarget(api, c) {
+  const { InMemoryFs, MountableFs, Bash, defineCommand } = api;
+  const init = c.init ?? {};
+  const calls = new Map();
+  const mem = (files) => new InMemoryFs(filesOf(files, calls), init.maxTotalBytes === undefined ? undefined : { maxTotalBytes: init.maxTotalBytes });
+  const mounted = new Map();
+  const mounts = (init.mounts ?? []).map((m) => {
+    const filesystem = new InMemoryFs(filesOf(m.files, calls));
+    mounted.set(m.mountPoint, filesystem);
+    return { mountPoint: m.mountPoint, filesystem };
+  });
+  const base = mem(init.files);
+  const fs = c.kind === "in-memory" ? base : c.kind === "mountable" || mounts.length ? new MountableFs({ base, mounts }) : base;
+  let bash;
+  if (c.kind === "bash") {
+    const probe = defineCommand("probe", async (_args, ctx) => {
+      const text = await ctx.fs.readFile("/lazy.txt");
+      const s = await ctx.fs.stat("/lazy.txt");
+      return { stdout: `${text}${s.size}\n`, stderr: "", exitCode: 0 };
+    });
+    bash = new Bash({ cwd: "/", commands: ["echo"], fs, customCommands: init.probe ? [probe] : undefined });
+  }
+  const arg = (a) => (a && typeof a === "object" && "base64" in a ? unb64(a.base64) : a);
+  const target = {
+    calls: (path) => calls.get(path) ?? 0,
+    sameIdentity: async (a, b) => (await fs.stat(a)).identity === (await fs.stat(b)).identity,
+    mtimeMs: async (path) => (await fs.stat(path)).mtime.getTime(),
+    tryQuota: (v) => void new InMemoryFs(undefined, { maxTotalBytes: v === "NaN" ? NaN : v }),
+    writeFileLazy: (path, spec) => fs.writeFileLazy(path, fileValue(spec, calls, path)),
+    utimes: (path, a, m) => fs.utimes(path, new Date(a), new Date(m)),
+    mount: (path, files = {}) => fs.mount(path, new InMemoryFs(filesOf(files, calls))),
+    "bash.readFile": (path) => bash.readFile(path),
+    "bash.writeFile": (path, content) => bash.writeFile(path, content),
+    exec: async (script, o) => {
+      const { exitCode, stdout, stderr } = await bash.exec(script, o);
+      return { exitCode, stdout, stderr };
+    },
+    "mounted.readFile": (mp, path) => mounted.get(mp).readFile(path),
+    getAllPaths: () => fs.getAllPaths(),
+  };
+  return new Proxy(target, {
+    get: (t, op) => op in t ? t[op] : typeof fs[op] === "function" ? (...args) => fs[op](...args.map(arg)) : undefined,
+  });
+}
