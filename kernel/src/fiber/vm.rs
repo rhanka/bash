@@ -1482,13 +1482,14 @@ impl Fiber {
         Ok(state)
     }
 
-    /// Work units of copying the saved state: one per element, key or name, plus one per
+    /// Work units of copying the saved state: one per element, key, name or variable, plus one per
     /// `BYTE_CHUNK` bytes, so a large array cannot make every stage or subshell free to copy.
     fn state_cost(&self) -> u64 {
         let bytes = |b: &[u8]| 1 + (b.len() / BYTE_CHUNK) as u64;
         let mut cost = 1 + bytes(&self.cwd);
         cost += self.params.iter().map(|p| bytes(p)).sum::<u64>();
         cost += (self.vm.functions.len() + self.arrays.attrs.len()) as u64;
+        cost += self.env.iter().map(|(n, e)| bytes(n.bytes()) + (e.value.len() / BYTE_CHUNK) as u64).sum::<u64>();
         for (name, arr) in self.arrays.arrays.iter() {
             cost += bytes(name);
             cost += match arr {

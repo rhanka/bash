@@ -197,3 +197,17 @@ test("l4-2 review: @P, ${x//pat/} and stage or subshell state copies stay bounde
     assert.match(r.stderr, /aggregate work limit exceeded \(300000\)/, body);
   }
 });
+
+test("l4-2 review: stages and subshells pay for copying the environment", async () => {
+  const env = Object.fromEntries(Array.from({ length: 30000 }, (_, i) => [`v${i}`, "1"]));
+  const run = (body) =>
+    new Bash({ executionLimitProfile: "normal", executionLimits: { maxWorkUnits: 300000 }, env }).exec(
+      `for ((j=0;j<20;j++)); do ${body}; done; echo done`,
+    );
+  assert.equal((await run(":")).stdout, "done\n");
+  for (const body of [": | :", "( : )"]) {
+    const r = await run(body);
+    assert.equal(r.exitCode, 126, body);
+    assert.match(r.stderr, /aggregate work limit exceeded \(300000\)/, body);
+  }
+});
