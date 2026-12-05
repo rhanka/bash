@@ -776,7 +776,7 @@ Shipped default-entry JS files (raw / gzip): `shared.js` 55,877 / 21,107, `brows
 ## L7a part 2 rerun under the 04/12 B_total budget (current)
 
 **Go.** Owner decision 04/12: B_total 75,000 -> 82,000 for L7a lazy MountableFs/memfs; startup budgets
-unchanged. Branch `feat/l7a-vfs-host` at `a42f282` (review fixes included) adds the L7a host side: `BufferEncoding`,
+unchanged. Branch `feat/l7a-vfs-host` at `359d0bd` (review fixes included) adds the L7a host side: `BufferEncoding`,
 `maxTotalBytes`, the full `InMemoryFs`, lazy providers and `MountableFs`. The asynchronous `InMemoryFs`
 bodies and the `MountableFs` router live in the lazy chunk `core/ext.js`; the cold path keeps the
 synchronous surface. `node tools/measure-l2.mjs` (unchanged protocol, one-minute load 41 to 48).
@@ -785,10 +785,10 @@ synchronous surface. `node tools/measure-l2.mjs` (unchanged protocol, one-minute
 |---|---:|---:|---:|---|
 | `B_cold` | 58,000 | 57,646 | 57,943 | Pass (+57) |
 | `Z_cold` | 30,000 | 23,093 (gl2-size) | 23,407 | Pass |
-| `B_total` | 82,000 (was 75,000) | 71,184 | 76,965 | Pass (+5,035) |
-| `Z_total` | 50,000 | 37,437 (gl2-size) | 39,839 | Pass |
-| `T` | 110,000 | 100,370 (gl2-size) | 106,071 | Pass |
-| `M1` (ms) | 25.0 | 24.731 (gl2-size) | 24.053 (p95 27.488) | Pass |
+| `B_total` | 82,000 (was 75,000) | 71,184 | 76,993 | Pass (+5,007) |
+| `Z_total` | 50,000 | 37,437 (gl2-size) | 39,852 | Pass |
+| `T` | 110,000 | 100,370 (gl2-size) | 106,099 | Pass |
+| `M1` (ms) | 25.0 | 24.731 (gl2-size) | 24.194 (p95 27.373) | Pass |
 | `M2` / `M3a` (ms) | 0.20 / 0.07 | 0.15288 / 0.05096 | 0.14416 / 0.04990 | Pass |
 | `M5` (B) | 10,000,000 | 4,710,400 | 5,011,456 | Pass |
 | `M6-wasm` (raw / gzip B) | 1,500,000 / 700,000 | 620,573 / 222,524 | 661,514 / 235,414 | Pass |
