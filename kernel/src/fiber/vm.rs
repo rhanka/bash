@@ -2210,10 +2210,7 @@ impl Fiber {
                 }
                 i32::from(failed)
             }
-            b"break" | b"continue" => {
-                self.exec_loop_jump(args, name == b"continue")?;
-                0
-            }
+            b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
             b"exit" => return self.exec_exit(args).map(Some),
             b"return" => return self.exec_return(args).map(Some),
             _ => return Ok(None),
@@ -2516,16 +2513,21 @@ impl Fiber {
     /// loop depth is dynamic: the jump crosses function frames and pipeline stages and stops at a
     /// subshell or substitution. Undo frames (prefix assignments, stdin, redirected output, `$_`,
     /// function scopes, stage state) are pushed back so they still run, innermost first.
-    fn exec_loop_jump(&mut self, args: &[KBytes], is_continue: bool) -> Result<(), Fail> {
-        let name = if is_continue { "continue" } else { "break" };
+    /// A bad argument is script-fatal (`Flow::Exit`): status 128 for `break`, 1 for `continue`,
+    /// 1 for too many arguments.
+    fn exec_loop_jump(&mut self, args: &[KBytes], is_continue: bool) -> Result<Flow, Fail> {
+        let name: &[u8] = if is_continue { b"continue: " } else { b"break: " };
         let n = match args {
             [] => 1,
             [a] if a.iter().all(u8::is_ascii_digit) && a.iter().any(|&c| c != b'0') => parse_int(a),
             [a] => {
-                let arg = Some(bytes_in(a, &self.live)?);
-                return Err(Fail::LoopArg { name, arg, status: if is_continue { 1 } else { 128 } });
+                self.diag(&[name, a, b": numeric argument required"], if is_continue { 1 } else { 128 })?;
+                return Ok(Flow::Exit);
             }
-            _ => return Err(Fail::LoopArg { name, arg: None, status: 1 }),
+            _ => {
+                self.diag(&[name, b"too many arguments"], 1)?;
+                return Ok(Flow::Exit);
+            }
         };
         let depth = self
             .vm
@@ -2537,7 +2539,7 @@ impl Fiber {
             .count() as i64;
         self.last_exit = 0;
         // Outside a loop the jump does nothing; past the outermost loop it leaves that loop.
-        let mut n = if depth == 0 { return Ok(()) } else { n.clamp(1, depth) };
+        let mut n = if depth == 0 { return Ok(Flow::Next) } else { n.clamp(1, depth) };
         let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
             let resume = match frame {
@@ -2569,7 +2571,7 @@ impl Fiber {
         while let Some(frame) = undo.pop() {
             self.vm.frames.try_push(frame)?;
         }
-        Ok(())
+        Ok(Flow::Next)
     }
 
     /// Keeps a frame that undoes state while `return`, `break` or `continue` unwinds; a crossed
