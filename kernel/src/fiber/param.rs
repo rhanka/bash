@@ -341,3 +341,123 @@ impl Fiber {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn default_family(&mut self, ast: &Ast, ev: &mut WordEval, op: ParamOp, name: KBytes, word: Option<WordId>, check_empty: bool, dq: bool, alone: bool) -> Result<(), Fail> {
+        self.hit_coverage(match op {
+            ParamOp::DefaultValue { .. } => "bash:expansion:default_value",
+            ParamOp::AssignDefault { .. } => "bash:expansion:assign_default",
+            ParamOp::ErrorIfUnset { .. } => "bash:expansion:error_if_unset",
+            _ => "bash:expansion:use_alternative",
+        })?;
+        let (unset, empty) = self.unset_empty(&name, dq)?;
+        let hit = unset || (check_empty && empty);
+        let use_word = if matches!(op, ParamOp::UseAlternative { .. }) { !hit } else { hit };
+        if hit && matches!(op, ParamOp::AssignDefault { .. }) {
+            if !matches!(target(&name), Target::Other) {
+                return Err(Fail::ParamExit(self.joined(&[&name, b": bad array subscript"])?));
+            }
+            if !identifier(split_sub(&name).map_or(&name[..], |(b, _)| b)) {
+                return Err(Fail::ParamExit(self.joined(&[b"$", &name, b": cannot assign in this way"])?));
+            }
+        }
+        if hit && matches!(op, ParamOp::ErrorIfUnset { .. }) && word.is_none() {
+            return Err(Fail::ParamExit(self.joined(&[&name, b": parameter null or not set"])?));
+        }
+        match word {
+            Some(w) if use_word => {
+                ev.tasks.try_push(Task::Op { op, name, dq, stage: 1, pat: None, vector: false })?;
+                self.push_operand(ast, ev, w, dq, false)
+            }
+            _ if matches!(op, ParamOp::UseAlternative { .. }) => {
+                self.emit_val(ev, PVal::Str(KBytes::new_in(&self.live)), dq, alone)
+            }
+            _ => {
+                let v = self.pval(&name, false)?;
+                self.emit_val(ev, v, dq, alone)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resume_op(&mut self, ast: &Ast, ev: &mut WordEval, op: ParamOp, name: KBytes, dq: bool, stage: u8, pat: Option<KBytes>, vector: bool) -> Result<(), Fail> {
+        let level = ev.levels.pop().expect("operand level");
+        let alone = ev.levels.is_empty() && vector;
+        let v = match op {
+            ParamOp::DefaultValue { .. } | ParamOp::UseAlternative { .. } => {
+                return self.emit_val(ev, PVal::Str(level.buf), dq || level.quoted, ev.levels.is_empty() && ev.standalone.is_some());
+            }
+            ParamOp::AssignDefault { .. } => PVal::Str(self.assign_param(&name, level.buf)?),
+            ParamOp::ErrorIfUnset { .. } => return Err(Fail::ParamExit(level.buf)),
+            ParamOp::PatternRemoval { side, greedy, .. } => {
+                if !vector {
+                    self.hit_coverage("bash:expansion:pattern_removal")?;
+                }
+                let v = self.pval(&name, true)?;
+                let pat = level.buf;
+                self.map_val(v, |f, s| f.strip(s, &pat, side, greedy))?
+            }
+            ParamOp::PatternReplacement { replacement, all, anchor, .. } => {
+                if stage == 1 {
+                    if let Some(rep) = replacement {
+                        ev.tasks.try_push(Task::Op { op, name, dq, stage: 2, pat: Some(level.buf), vector })?;
+                        return self.push_operand(ast, ev, rep, false, false);
+                    }
+                }
+                let (pat, rep) = match pat {
+                    Some(p) => (p, level.buf),
+                    None => (level.buf, KBytes::new_in(&self.live)),
+                };
+                if !vector {
+                    self.hit_coverage("bash:expansion:pattern_replacement")?;
+                }
+                let v = self.pval(&name, true)?;
+                self.map_val(v, |f, s| f.replace(s, &pat, &rep, all, anchor))?
+            }
+            ParamOp::CaseModification { direction, all, .. } => {
+                if !vector {
+                    self.hit_coverage("bash:expansion:case_modification")?;
+                }
+                let v = self.pval(&name, true)?;
+                let pat = level.buf;
+                let glob = self.compile_glob(&pat)?;
+                self.map_val(v, |f, s| f.case_mod(s, direction, all, Some(glob.as_ref())))?
+            }
+            _ => unreachable!("operand-free operator"),
+        };
+        self.emit_val(ev, v, dq, alone)
+    }
+
+    pub(super) fn joined(&self, pieces: &[&[u8]]) -> Result<KBytes, Fail> {
+        let mut out = KBytes::new_in(&self.live);
+        for p in pieces {
+            out.try_extend_from_slice(p)?;
+        }
+        Ok(out)
+    }
+
+    pub(super) fn map_val(&mut self, v: PVal, mut f: impl FnMut(&mut Self, &[u8]) -> Result<KBytes, Fail>) -> Result<PVal, Fail> {
+        Ok(match v {
+            PVal::Str(s) => PVal::Str(f(self, &s)?),
+            PVal::List(mut items, star) => {
+                for item in items.as_mut_slice() {
+                    *item = f(self, item)?;
+                }
+                PVal::List(items, star)
+            }
+        })
+    }
+
+    fn emit_val(&mut self, ev: &mut WordEval, v: PVal, quoted: bool, alone: bool) -> Result<(), Fail> {
+        match v {
+            PVal::Str(s) if ev.levels.is_empty() => {
+                ev.emit(self, &s, if quoted { Kind::Quoted } else { Kind::Split })
+            }
+            PVal::Str(s) => ev.emit(self, &s, if quoted { Kind::Quoted } else { Kind::Text }),
+            PVal::List(items, star) if ev.levels.is_empty() => self.emit_list(ev, &items, star, quoted, alone),
+            PVal::List(items, star) => {
+                let s = self.join_items(&items, star)?;
+                ev.emit(self, &s, if quoted { Kind::Quoted } else { Kind::Text })
+            }
+        }
+    }
+}
