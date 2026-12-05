@@ -42,11 +42,11 @@ mechanisms, with slices, option and error tables, limits, oracle cases, gates an
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree `tmp/l6a-spec` and the hooks path.
   - [x] Confirm scope boundaries; no `BR06a-EXn` exception needed.
-- [ ] **Lot 1 — L6a spec**
-  - [ ] Lane rules, scope, slices, allowed paths, divergences.
-  - [ ] Interfaces consumed from L5 and added by L6a.
-  - [ ] Per-builtin option and error tables, limits and sandbox rules.
-  - [ ] Oracle cases with the case to slice to feature table; gates; size and `M1` plan; owner questions.
+- [x] **Lot 1 — L6a spec**
+  - [x] Lane rules, scope, slices, allowed paths, divergences.
+  - [x] Interfaces consumed from L5 and added by L6a.
+  - [x] Per-builtin option and error tables, limits and sandbox rules.
+  - [x] Oracle cases with the case to slice to feature table; gates; size and `M1` plan; owner questions.
 - [ ] **Lot N — Final validation**
   - [ ] Attribution check on the branch range; no forbidden path touched.
   - [ ] PR body = this `BRANCH.md`; owner sign-off; remove `BRANCH.md` before merge.
