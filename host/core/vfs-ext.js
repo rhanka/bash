@@ -17,6 +17,20 @@ function decodeContent(bytes, encoding) {
 }
 
 /**
+ * Runs the provider of a lazy stub and returns its bytes: null or undefined throw TypeError (no byte length),
+ * another non-byte value fails the quota check (spec 5.4.3).
+ */
+async function provide(entry, syscall, path) {
+  const data = await entry.load();
+  if (data != null && typeof data !== "string" && !(data instanceof Uint8Array)) throw fsError("no-space", syscall, path);
+  return encodeContent(data);
+}
+
+/** Publishes provider bytes at the path captured by the token fields `f`, with the stub's metadata. */
+const publish = (st, f, entry, bytes) =>
+  writeChunks(st, st.holder.instance, utf8(f[4]), bytes, { mode: entry.mode, mtime: Number(entry.mtimeMs) }, false, f[4]);
+
+/**
  * Runs `fn(instance)`. A lazy stub on the way reports its token (origin volume and registration,
  * destination, local path); its provider runs and the bytes are published at the captured path with
  * the stub's metadata, then `fn` runs again (spec 5.4.3).
@@ -32,10 +46,7 @@ async function withLazy(st, fn) {
       const f = decodeUtf8(e.raw.path).split("\0");
       const entry = st.holder.lazy?.get(f[0] + "\0" + f[1]);
       if (!entry) throw fsError("io", e.syscall, e.path);
-      const data = await entry.load();
-      // null or undefined has no byte length (TypeError); another non-byte value fails the quota check.
-      if (data != null && typeof data !== "string" && !(data instanceof Uint8Array)) throw fsError("no-space", e.syscall, e.path);
-      writeChunks(st, inst, utf8(f[4]), encodeContent(data), { mode: entry.mode, mtime: Number(entry.mtimeMs) }, false, f[4]);
+      publish(st, f, entry, await provide(entry, e.syscall, e.path));
     }
   }
 }
@@ -56,23 +67,14 @@ export function* serveLazyFile(x, epoch, token) {
   const vol = f.length > 5 ? kernelVolumeOf(x.B.mounts.get(Number(f.shift()))) : null;
   const st = vol && fsState(vol);
   const entry = (st ? st.holder : x.B.holder).lazy?.get(f[0] + "\0" + f[1]);
-  if (!entry) return { outcome: FAILED };
-  const r = yield* serveExtension(x, () => entry.load(), FAILED);
-  const data = r.outcome;
-  if (r.cancel || data == null || data === FAILED) return r.cancel ? r : { outcome: FAILED };
-  if (typeof data !== "string" && !(data instanceof Uint8Array)) return { outcome: NO_SPACE };
-  const bytes = encodeContent(data);
-  if (!st) {
-    for (let pos = 0; pos < bytes.length; pos += MIB) {
-      const chunk = bytes.subarray(pos, pos + MIB);
-      x.inst.call(() => x.fiber.pushCallData(epoch, "body", chunk));
-    }
-    return { outcome: { tag: "completed" } };
-  }
-  try {
-    writeChunks(st, st.holder.instance, utf8(f[4]), bytes, { mode: entry.mode, mtime: Number(entry.mtimeMs) }, false, f[4]);
-  } catch (e) {
-    return { outcome: e.code === "ENOSPC" ? NO_SPACE : FAILED };
+  const r = yield* serveExtension(x, () => provide(entry, "open", f[4])
+    .then((bytes) => (st ? publish(st, f, entry, bytes) : bytes))
+    .catch((e) => (e.code === "ENOSPC" ? NO_SPACE : FAILED)));
+  const out = r.outcome;
+  if (r.cancel || out?.tag) return r;
+  for (let pos = 0; out && pos < out.length; pos += MIB) {
+    const chunk = out.subarray(pos, pos + MIB);
+    x.inst.call(() => x.fiber.pushCallData(epoch, "body", chunk));
   }
   return { outcome: { tag: "completed" } };
 }
