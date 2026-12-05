@@ -189,6 +189,16 @@ extern "C" fn __fiber_fs_work(spent: u64) -> u64 {
     FS_WORK_REMAINING.swap(u64::MAX, Relaxed)
 }
 
+// `maxTotalBytes` of the next `vfs.create` (spec L7a 5.2.2): the host sets it immediately before the
+// call; `create` consumes it and resets it, so a volume has no cap setter after creation.
+static CONTENT_CAP: AtomicU64 = AtomicU64::new(u64::MAX);
+
+// SAFETY: this symbol is private to the core and uniquely named.
+#[unsafe(no_mangle)]
+extern "C" fn __vfs_content_cap(cap: u64) {
+    CONTENT_CAP.store(cap, Relaxed);
+}
+
 impl rt::Resource for VfsRes {
     type Rep = VfsRes;
 }
@@ -316,8 +326,10 @@ fn fs_ok(o: Ok_) -> Result<T::FsOk, MemError> {
 
 impl E::GuestVfs for VfsRes {
     fn create(max_bytes: u64) -> Result<E::Vfs, T::KernelError> {
+        let cap = CONTENT_CAP.swap(u64::MAX, Relaxed);
         configured()?;
         let v = Vfs::create(max_bytes, limits::id_of_index(limits::I_FS_BYTES)).map_err(mem_err)?;
+        v.set_content_cap(cap);
         rt::new_resource(VfsRes(rc(v)?), |ptr| {
             // SAFETY: `ptr` is an owned VfsRes with the layout expected by the generated destructor.
             unsafe { E::Vfs::from_handle(Self::_resource_new(ptr)) }
