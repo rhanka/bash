@@ -37,15 +37,20 @@ Land Slice L4-2 of `spec/lots/L4.md`: all `ParamOp` operators over scalars, posi
   - **Rollback:** Revert both files to `main`.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
+- [x] **Lot 0 — Baseline & constraints**
   - [x] Worktree `tmp/l4-2`, branch `feat/l4-2` from `main` 522d43d; hooks installed.
   - [x] Scope boundaries and `BR05-EX1` declared.
-- [ ] **Lot 1 — Parameter operators (`param.rs`)**
-  - [ ] Explicit-stack word evaluator for operand words (no Rust recursion on nesting).
-  - [ ] Default/assign/error/alternative, length, substring, pattern removal/replacement, case modification, transforms, indirection, keys, prefix names, `nounset`.
-- [ ] **Lot 2 — Word-producing matrix and `IFS` splitting (`split.rs`)**
-  - [ ] Quoted and unquoted `$@`, `$*`, `${a[@]}`, `${a[*]}` with prefix/suffix, `smartWordSplit`, quote removal.
-  - [ ] Literal `declare -a z=(1 $v)` splits `$v`; pipeline stages keep their own shell state.
-- [ ] **Lot 3 — Tests, divergences and final validation**
-  - [ ] Native unit tests, Group B parity, `V11`/`V12`/`V14` witnesses in `test/parity/l4.test.mjs`.
-  - [ ] `make check` green; WASM size delta and `measure-l2` reported.
+- [x] **Lot 1 — Parameter operators (`param.rs`)**
+  - [x] Explicit-stack word evaluator for operand words (no Rust recursion on nesting).
+  - [x] Default/assign/error/alternative, length, substring, pattern removal/replacement, case modification, transforms, indirection, keys, prefix names, `nounset`.
+- [x] **Lot 2 — Word-producing matrix and `IFS` splitting (`split.rs`)**
+  - [x] Quoted and unquoted `$@`, `$*`, `${a[@]}`, `${a[*]}` with prefix/suffix, `smartWordSplit`, quote removal.
+  - [x] Literal `declare -a z=(1 $v)` splits `$v`; pipeline stages keep their own shell state.
+- [x] **Lot 3 — Tests, divergences and final validation**
+  - [x] Native unit tests, Group B parity, `V11`/`V12`/`V14` witnesses in `test/parity/l4.test.mjs`.
+  - [x] `make check` green; WASM size delta and `measure-l2` reported.
+
+## Validation
+- Group B: 18/18 parity cases pass; cases 50-52 match their `V11`/`V12`/`V14` witnesses (21/21).
+- `make check` green (762 pass, 0 fail); `B_cold` 57,646 (+0 B JS); `M1` median 24.5 ms.
+- WASM `kernel.core.wasm` 793,657 → 892,068 B (+98,411 B).
