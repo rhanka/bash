@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildFingerprint, decideAgentL2, decideGateL2, measureWarm, packageSplit, packedJsFiles, stagePackage } from "../tools/measure-l2.mjs";
+import { JS_BUDGETS, buildFingerprint, decideAgentL2, decideGateL2, measureWarm, packageSplit, packedJsFiles, stagePackage } from "../tools/measure-l2.mjs";
 import { repoRoot, scratch } from "./helpers.mjs";
 
 test("each warm process collects discarded warmup objects before sampling its workload", () => {
@@ -147,9 +147,11 @@ test("packageSplit measures the agent entry apart from the default-entry gates",
 test("the verdict function decides each bound at equality and just over", () => {
   // Owner decision of 22/11: cold path (B_cold, Z_cold) split from total shipped (B_total, Z_total, T).
   // Owner decision 04/12: B_total 75,000 -> 82,000 for L7a lazy MountableFs/memfs; startup budgets unchanged.
+  // Owner decision 05/12: T 110,000 -> 113,000 for L7a part 3 journal/compact; startup budgets unchanged.
+  // Owner decision 05/12: B_total 82,000 -> 83,000 for the L7a part 3 compact lock; startup budgets unchanged.
   const passing = {
     m1: 25.0, m2: 0.20, m3a: 0.07, m5: 10000000, wasmRaw: 1500000, wasmGzip: 700000,
-    bCold: 58000, zCold: 30000, bTotal: 82000, zTotal: 50000, t: 110000, suitesPass: true,
+    bCold: 58000, zCold: 30000, bTotal: 83000, zTotal: 50000, t: 113000, suitesPass: true,
   };
   assert.equal(decideGateL2(passing).verdict, "go");
   // Just over each kernel bound is a kernel miss; just over is measured unrounded.
@@ -160,7 +162,7 @@ test("the verdict function decides each bound at equality and just over", () => 
     assert.equal(miss.reason, "kernel miss");
   }
   // Just over each of the five JS bounds is a JS-only miss while the kernel passes.
-  for (const [key, over] of [["bCold", 58001], ["zCold", 30001], ["bTotal", 82001], ["zTotal", 50001], ["t", 110001]]) {
+  for (const [key, over] of [["bCold", 58001], ["zCold", 30001], ["bTotal", 83001], ["zTotal", 50001], ["t", 113001]]) {
     const miss = decideGateL2({ ...passing, [key]: over });
     assert.equal(miss.verdict, "go-kernel-only", key);
     assert.equal(miss.reason, "JS-only miss");
@@ -170,6 +172,19 @@ test("the verdict function decides each bound at equality and just over", () => 
   assert.equal(decideGateL2({ ...passing, m1: 30, bCold: 60000 }).verdict, "no-go");
   // A red correctness suite blocks the verdict whatever the numbers say.
   assert.equal(decideGateL2({ ...passing, suitesPass: false }).verdict, "no-go");
+});
+
+test("the built default entry stays within every JS byte budget", (t) => {
+  // make check builds dist/js before the suite, so the byte gates (T included) fail the check
+  // directly instead of waiting for a committed benchmark run.
+  if (!existsSync(join(repoRoot, "dist", "js", "browser.js"))) {
+    t.skip("dist/js is not built; run node tools/build.mjs");
+    return;
+  }
+  const split = packageSplit(repoRoot, { ...process.env, npm_config_cache: join(repoRoot, "tmp", "npmcache") });
+  for (const [name, budget] of Object.entries(JS_BUDGETS)) {
+    assert.ok(split[name] <= budget, `${name} is ${split[name]} B, over its ${budget} B budget`);
+  }
 });
 
 test("the verdict function passes all kernel and JS bounds on the measured numbers", (t) => {

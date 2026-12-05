@@ -32,6 +32,9 @@ export function deadlineFor(B, timeoutMs, start) {
   return start + Math.min(timeoutMs ?? ceiling, ceiling);
 }
 
+/** Runs `f(ext)` once the shell's setup and the lazy chunk are ready; execs and file calls wait on it. */
+const later = (B, f) => (B.seeded = Promise.all([B.seeded, loadExt()]).then(([, { ext }]) => f(ext)));
+
 export async function setupReason(B, control, ready) {
   if (ready || B.seeded || !B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
     const early = cancelReason(control);
@@ -274,7 +277,10 @@ export function createFacade(loader, { browser = false } = {}) {
           overrides[a] = v[a];
         }
       }
-      for (const n of ["fetch", "sleep", "trace"]) must(v[n] === undefined || typeof v[n] === "function", `${n} must be a function`);
+      for (const n of ["fetch", "sleep", "trace", "journal"]) {
+        const t = n === "journal" ? "boolean" : "function";
+        must(v[n] === undefined || typeof v[n] === t, `${n} must be a ${t}`);
+      }
       must(v.commands === undefined || (Array.isArray(v.commands) && !v.commands.some((c) => typeof c !== "string")), "commands must be an array of strings");
       must(v.logger === undefined || (isObject(v.logger) && typeof v.logger.info === "function" && typeof v.logger.debug === "function"), "logger needs info and debug functions");
       must(v.coverage === undefined || (isObject(v.coverage) && typeof v.coverage.hit === "function"), "coverage needs a hit function");
@@ -382,11 +388,15 @@ export function createFacade(loader, { browser = false } = {}) {
         runChild: (command, o, combine, scope, parent) => this.#runChild(B, command, o, combine, scope, parent),
       };
       STATE.set(this, B);
+      // Shells on a volume are locked, waited for and rebound together when it is compacted (spec 5.6.3).
+      if (branded) (fsState(branded).shells ??= new Set()).add(new WeakRef(B));
       if (hasFiles && !branded && userFs === null) addFiles(rootFs, v.files, B.initialCwd);
       seedHostLayout(userFs, defaultLayout, B.initialCwd, v.processInfo, [...B.commandNames, ...customs.map((c) => c.name)]);
       // A host mount at `/` shadows the kernel volume: `v.files` belong
       // in the host `fs`, never in the shadowed `rootFs`.
       B.seeded = hasFiles && userFs !== null ? seedUserFiles(userFs, v.files, B.initialCwd) : null;
+      // A journaled shell checkpoints from the lazy chunk (spec 5.6.2); until it loads, `execSync` is refused.
+      if (v.journal) later(B, (ext) => ext.journal(B));
       for (const c of customs) this.#register(B, c, false);
       // The encoded shell configuration, built lazily from the single-read values: only the
       // `0n` fallback of a restorable shell and the ordinary path pay this cost; the restore
@@ -403,6 +413,7 @@ export function createFacade(loader, { browser = false } = {}) {
         trace: typeof v.trace === "function",
         coverage: !!v.coverage,
       });
+      B.config = buildShellConfig;
       if (branded) {
         const st = fsState(branded);
         const layout = {
@@ -489,20 +500,20 @@ export function createFacade(loader, { browser = false } = {}) {
       return envToObject(inst.call(() => B.shell.env()));
     }
 
-    async readFile(path) {
-      const B = STATE.get(this);
-      B.holder.instance?.check();
-      if (B.agentExec) return B.userFs.readFile(path);
-      if (B.seeded) await B.seeded;
-      return this.fs.readFile(resolvePath(B.initialCwd, path));
+    readFile(path) {
+      return this.#file("readFile", path);
     }
 
-    async writeFile(path, content) {
+    writeFile(path, content) {
+      return this.#file("writeFile", path, content);
+    }
+
+    async #file(method, path, ...rest) {
       const B = STATE.get(this);
       B.holder.instance?.check();
-      if (B.agentExec) return B.userFs.writeFile(path, content);
+      if (B.agentExec) return B.userFs[method](path, ...rest);
       if (B.seeded) await B.seeded;
-      return this.fs.writeFile(resolvePath(B.initialCwd, path), content);
+      return this.fs[method](resolvePath(B.initialCwd, path), ...rest);
     }
 
     #normalize(B, options, forSync) {
@@ -533,8 +544,11 @@ export function createFacade(loader, { browser = false } = {}) {
 
     #runLogged(B, command, o, sync, earlyReason) {
       const lg = Boolean(B.logger) && !o.bypass && command.trim() !== "";
+      // A journaled shell checkpoints before the fiber starts and after each non-fatal return (spec 5.6.2).
+      B.jc?.(B);
       if (lg) B.logger.info("exec", { command });
       const end = (r) => {
+        B.jc?.(B, r);
         if (lg) {
           if (r.stdout !== "") B.logger.debug("stdout", { output: r.stdout });
           if (r.stderr !== "") B.logger.info("stderr", { output: r.stderr });
@@ -544,7 +558,10 @@ export function createFacade(loader, { browser = false } = {}) {
       };
       if (earlyReason) return end(cancelledResult(B, earlyReason, o));
       const gen = execLoop(B, command, o);
-      return sync ? end(runSync(gen)) : runAsync(gen).then(end);
+      if (sync) return end(runSync(gen));
+      // `compact()` waits until no async exec of the shell is in flight (`B.w` wakes it).
+      B.n = -~B.n;
+      return runAsync(gen).then(end).finally(() => --B.n || B.w?.());
     }
 
     async exec(commandLine, options) {
@@ -563,7 +580,7 @@ export function createFacade(loader, { browser = false } = {}) {
       const B = STATE.get(this);
       if (typeof commandLine !== "string") throw fail("the command line must be a string");
       B.holder.instance?.check();
-      if (B.userFs || B.fetch || B.sleep || B.commands.size > 0 || B.network !== undefined) throw new AsyncCapabilityError();
+      if (B.seeded || B.userFs || B.fetch || B.sleep || B.commands.size > 0 || B.network !== undefined) throw new AsyncCapabilityError();
       if (!B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
         throw new AsyncCapabilityError("execSync needs the kernel module: call `await Bash.precompile()` first");
       }
@@ -581,6 +598,11 @@ export function createFacade(loader, { browser = false } = {}) {
       o.deadline = Math.min(parent.deadline, deadlineFor(B, options?.timeoutMs, start));
       const { stdout, stderr, exitCode, stdoutKind } = await this.#runLogged(B, command, o, false);
       return stdoutKind === "bytes" ? { stdout, stderr, exitCode, stdoutKind } : { stdout, stderr, exitCode };
+    }
+
+    /** Rebuilds the instance from its live state, or from the journal after a trap (spec 5.6.3). */
+    compact() {
+      return later(STATE.get(this), (ext) => ext.compact(this));
     }
 
     transform() {
