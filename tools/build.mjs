@@ -160,7 +160,9 @@ export function scanCommandFiles(dir) {
 }
 
 async function main() {
-  const f = tryRun("node", [join(repoRoot, "tools", "fetch-tools.mjs"), "--offline"], { cwd: repoRoot });
+  // The preflight checks the tools the build will run. With `--no-wasm-opt` no core is optimized, so
+  // Binaryen is not needed and its absence must not stop an unoptimized baseline build.
+  const f = tryRun("node", [join(repoRoot, "tools", "fetch-tools.mjs"), "--offline", ...(wasmOpt ? [] : ["--skip-binaryen"])], { cwd: repoRoot });
   if (f.status !== 0) {
     process.stderr.write(f.stdout + f.stderr);
     throw new Error("tools are not verified; run node tools/fetch-tools.mjs");

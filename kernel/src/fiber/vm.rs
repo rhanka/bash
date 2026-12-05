@@ -12,9 +12,10 @@ use super::syntax::{
     identifier, ArithId, CmdId, Command, ListOp, Redir, RedirOp, RedirTarget, SimpleCmd, Span,
     StmtId, WordId, WordPart,
 };
+use super::predicate::parse_int;
 use super::*;
 use crate::cmd::{CommandSpec, COVERAGE_FEATURES};
-use crate::fs::{BatchOp, Code, HostKind, HostStat, Kind};
+use crate::fs::{BatchOp, Code, HostKind, HostStat, Kind, Stat};
 use crate::mem::KMap;
 use crate::util::OrderedNames;
 
@@ -24,6 +25,8 @@ mod subst;
 mod redir;
 #[path = "scope.rs"]
 mod scope;
+#[path = "cond.rs"]
+mod cond;
 use redir::RedirSetup;
 pub(super) use redir::{ERR_SLOT, OUT_SLOT};
 pub(super) use scope::is_call_var;
@@ -71,6 +74,7 @@ pub(super) struct Vm {
     pub(super) glob_cache: KVec<(KBytes, Option<KVec<(KBytes, Kind)>>)>,
     pub(super) glob_miss: Option<KBytes>,
     pub(super) read_reply: Option<Result<KBytes, Code>>,
+    pub(super) stat_reply: Option<Option<Stat>>,
     redir_req: Option<Span>,
 }
 
@@ -99,6 +103,7 @@ impl Vm {
             glob_cache: KVec::new_in(live),
             glob_miss: None,
             read_reply: None,
+            stat_reply: None,
             redir_req: None,
         }
     }
@@ -162,6 +167,7 @@ enum Frame {
     SubstEnd(KBox<SubstEnd>),
     /// `(( ... ))` whose text holds `${...}` or a substitution, expanded resumably first.
     ArithText { word: WordId, ev: Option<KBox<WordEval>> },
+    Conditional(KBox<cond::CondState>),
     If {
         clauses: Span,
         else_body: Option<Span>,
@@ -1178,6 +1184,7 @@ impl Fiber {
                         Err(other) => return Err(other),
                     }
                 }
+                Frame::Conditional(st) => return self.step_conditional(program, st),
                 Frame::SubshellEnd(saved) => {
                     let SubshellEnd { env, state } = KBox::into_inner(saved);
                     self.env = env;
@@ -1446,9 +1453,9 @@ impl Fiber {
                     Err(other) => return Err(other),
                 }
             }
-            Command::Conditional { .. } => {
+            Command::Conditional { expr, .. } => {
                 self.hit("bash:cmd:ConditionalCommand")?;
-                self.last_exit = 0;
+                self.start_conditional(expr)?;
             }
             Command::AnalysisCoprocess { .. } => unreachable!("analysis-only command"),
         }
@@ -2193,10 +2200,10 @@ impl Fiber {
                     self.write_out(Chan::Stderr, b"bash: [: missing `]'\n")?;
                     2
                 } else {
-                    eval_test_args(&args[..args.len() - 1])
+                    return self.exec_test_builtin(&args[..args.len() - 1]).map(Some);
                 }
             }
-            b"test" => eval_test_args(args),
+            b"test" => return self.exec_test_builtin(args).map(Some),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
@@ -3180,68 +3187,10 @@ fn split_keyed_array_parts(
     Ok(Some((bytes_in(key, budget)?, vals, append)))
 }
 
-#[inline(never)]
-fn eval_test_args(args: &[KBytes]) -> i32 {
-    if args.is_empty() {
-        return 1;
-    }
-    if args[0].as_slice() == b"!" && args.len() > 1 {
-        return i32::from(eval_test_args(&args[1..]) == 0);
-    }
-    match args.len() {
-        1 => i32::from(args[0].is_empty()),
-        2 => match args[0].as_slice() {
-            b"-z" => i32::from(!args[1].is_empty()),
-            b"-n" => i32::from(args[1].is_empty()),
-            _ => 1,
-        },
-        3 => {
-            let l = args[0].as_slice();
-            let op = args[1].as_slice();
-            let r = args[2].as_slice();
-            let ok = match op {
-                b"=" | b"==" => l == r,
-                b"!=" => l != r,
-                b"-eq" => parse_int(l) == parse_int(r),
-                b"-ne" => parse_int(l) != parse_int(r),
-                b"-lt" => parse_int(l) < parse_int(r),
-                b"-le" => parse_int(l) <= parse_int(r),
-                b"-gt" => parse_int(l) > parse_int(r),
-                b"-ge" => parse_int(l) >= parse_int(r),
-                _ => false,
-            };
-            i32::from(!ok)
-        }
-        _ => 2,
-    }
-}
-
 /// True for an optionally signed run of ASCII digits (the operand form `exit` accepts).
 fn is_decimal(bytes: &[u8]) -> bool {
     let digits = bytes.strip_prefix(b"-").or_else(|| bytes.strip_prefix(b"+")).unwrap_or(bytes);
     !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
-}
-
-fn parse_int(bytes: &[u8]) -> i64 {
-    let (neg, digits) = if let Some(r) = bytes.strip_prefix(b"-") {
-        (true, r)
-    } else if let Some(r) = bytes.strip_prefix(b"+") {
-        (false, r)
-    } else {
-        (false, bytes)
-    };
-    let mut acc: i64 = 0;
-    for &b in digits {
-        if !b.is_ascii_digit() {
-            return 0;
-        }
-        acc = acc.wrapping_mul(10).wrapping_add((b - b'0') as i64);
-    }
-    if neg {
-        acc.wrapping_neg()
-    } else {
-        acc
-    }
 }
 
 #[derive(Clone, Copy)]

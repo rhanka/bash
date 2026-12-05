@@ -558,3 +558,129 @@ fn host_fs_batch_charges_fuel_per_op() {
     f.host_fs_batch(1, ops).unwrap();
     assert!(f.fuel.get() < 1000, "ten ops must spend fuel");
 }
+
+struct StatReply(Option<HostStat>);
+impl<'a> BatchList<'a, BatchResult<'a>> for StatReply {
+    fn len(&self) -> usize { 1 }
+    fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
+        if i != 0 { return None; }
+        Some(match &self.0 {
+            Some(s) => Ok(BatchOk::Info(HostStat { kind: match s.kind { HostKind::File => HostKind::File, HostKind::Directory => HostKind::Directory, HostKind::Symlink => HostKind::Symlink }, ..*s })),
+            None => Err((Code::NotFound, b"/probe")),
+        })
+    }
+}
+
+fn seeded_vfs_shell() -> KRc<Shell> {
+    use crate::fs::Op;
+    crate::mem::testing::reset(CEIL);
+    let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+    let v = Vfs::create(1 << 20, LimitId(30)).unwrap();
+    v.op(Op::Mkdir { path: b"/d", recursive: true, mode: None }).unwrap();
+    v.op(Op::WriteFile { path: b"/f", data: b"hi", offset: None, truncate: true, mode: None, mtime_ms: None }).unwrap();
+    v.op(Op::WriteFile { path: b"/e", data: b"", offset: None, truncate: true, mode: None, mtime_ms: None }).unwrap();
+    v.op(Op::WriteFile { path: b"/x", data: b"#!", offset: None, truncate: true, mode: Some(0o755), mtime_ms: None }).unwrap();
+    v.op(Op::WriteFile { path: b"/z", data: b"no", offset: None, truncate: true, mode: Some(0o000), mtime_ms: None }).unwrap();
+    v.op(Op::Symlink { source: b"/f", target: b"/l" }).unwrap();
+    v.op(Op::Symlink { source: b"/missing", target: b"/b" }).unwrap();
+    let vfs = KRc::try_new_in(v, &meta).ok().unwrap();
+    let cfg = Config { profile: 0, cwd: Some(b"/"), ..Config::default() };
+    KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).unwrap(), &meta).ok().unwrap()
+}
+
+fn run_vfs(sh: &KRc<Shell>, script: &str) -> (i32, std::string::String, std::string::String) {
+    let mut f = fib(sh, script);
+    let r = run_done(&mut f);
+    (r.exit, drain(&mut f, false), drain(&mut f, true))
+}
+
+#[test]
+fn vfs_file_predicates_agree_across_test_bracket_and_conditional() {
+    let sh = seeded_vfs_shell();
+    // Order: /d (dir 755), /f (file 644 len 2), /e (empty 644), /x (exec 755), /z (000), /l (->/f), /b (dangling), /missing.
+    let cases = [
+        ("-d", [0, 1, 1, 1, 1, 1, 1, 1]),
+        ("-e", [0, 0, 0, 0, 0, 0, 1, 1]),
+        ("-a", [0, 0, 0, 0, 0, 0, 1, 1]),
+        ("-f", [1, 0, 0, 0, 0, 0, 1, 1]),
+        ("-r", [0, 0, 0, 0, 1, 0, 1, 1]),
+        ("-w", [0, 0, 0, 0, 1, 0, 1, 1]),
+        ("-x", [0, 1, 1, 0, 1, 1, 1, 1]),
+        ("-s", [1, 0, 1, 0, 0, 0, 1, 1]),
+        ("-L", [1, 1, 1, 1, 1, 0, 0, 1]),
+        ("-h", [1, 1, 1, 1, 1, 0, 0, 1]),
+    ];
+    for (op, want) in cases {
+        let script = std::format!(
+            "for p in /d /f /e /x /z /l /b /missing; do test {op} $p; echo -n \"$? \"; \
+             [ {op} $p ]; echo -n \"$? \"; [[ {op} $p ]]; echo $?; done"
+        );
+        let (exit, out, err) = run_vfs(&sh, &script);
+        assert_eq!((exit, err.as_str()), (0, ""), "{op}");
+        let expected: std::string::String = want.iter().map(|w| std::format!("{w} {w} {w}\n")).collect();
+        assert_eq!(out, expected, "{op}");
+    }
+    // Empty path is always false; compound logic, parens, regex, and unknown flags work.
+    let (exit, out, err) = run_vfs(&sh,
+        "[ -d \"\" ]; echo $?; [[ -d \"\" ]]; echo $?; \
+         [ ! -d /missing -a -f /f ]; echo $?; [ \\( -d /missing -o -f /f \\) -a -x /x ]; echo $?; \
+         [[ -d \"$(echo /d)\" && abc =~ ^a.c$ ]]; echo $?; \
+         test -Q /; echo $?; [ -z a -a ]; echo $?; [[ 2 -lt 10 ]]; echo $?"
+    );
+    assert_eq!((exit, err.as_str()), (0, ""));
+    assert_eq!(out, "1\n1\n0\n0\n0\n2\n2\n0\n");
+}
+
+#[test]
+fn host_mount_predicates_suspend_and_resume_across_all_three_forms() {
+    let sh = mounted(b"/");
+    let entries = |path: &[u8], lstat: bool| -> Option<HostStat> {
+        match (path, lstat) {
+            (b"/d", _) => Some(HostStat { kind: HostKind::Directory, size: 0, mode: 0o755, mtime_ms: 0, dev: 0, ino: 1 }),
+            (b"/f", _) => Some(HostStat { kind: HostKind::File, size: 5, mode: 0o644, mtime_ms: 0, dev: 0, ino: 2 }),
+            (b"/x", _) => Some(HostStat { kind: HostKind::File, size: 2, mode: 0o755, mtime_ms: 0, dev: 0, ino: 3 }),
+            (b"/l", true) => Some(HostStat { kind: HostKind::Symlink, size: 2, mode: 0o777, mtime_ms: 0, dev: 0, ino: 4 }),
+            (b"/l", false) => Some(HostStat { kind: HostKind::File, size: 5, mode: 0o644, mtime_ms: 0, dev: 0, ino: 2 }),
+            _ => None,
+        }
+    };
+    let run_host = |script: &str| -> (i32, usize) {
+        let mut f = fib(&sh, script);
+        let mut calls = 0usize;
+        let mut step = f.run(100_000);
+        loop {
+            match step {
+                Step::Done(r) => return (r.exit, calls),
+                Step::OutOfFuel => step = f.run(100_000),
+                Step::Host { epoch, req } => {
+                    calls += 1;
+                    let (path, lstat) = match &req {
+                        HostReq::FsBatch { ops, .. } => match &ops[..] {
+                            [BatchOp::Stat(p)] => (p.as_slice(), false),
+                            [BatchOp::Lstat(p)] => (p.as_slice(), true),
+                            _ => panic!("expected stat/lstat"),
+                        },
+                        _ => panic!("expected fs-batch"),
+                    };
+                    step = f.resume(epoch, Outcome::Fs(&StatReply(entries(path, lstat)))).unwrap();
+                }
+            }
+        }
+    };
+    for (op, path, want) in [
+        ("-d", "/d", 0), ("-d", "/f", 1), ("-d", "/missing", 1),
+        ("-e", "/d", 0), ("-e", "/missing", 1), ("-f", "/f", 0), ("-f", "/d", 1),
+        ("-r", "/f", 0), ("-w", "/f", 0), ("-x", "/f", 1), ("-x", "/x", 0),
+        ("-s", "/f", 0), ("-s", "/d", 1), ("-L", "/l", 0), ("-h", "/l", 0), ("-L", "/f", 1),
+    ] {
+        for form in [std::format!("test {op} {path}"), std::format!("[ {op} {path} ]"), std::format!("[[ {op} {path} ]]")] {
+            let (code, calls) = run_host(&form);
+            assert_eq!((code, calls), (want, 1), "{form}");
+        }
+    }
+    // Multi-probe and short-circuiting over a host mount.
+    assert_eq!(run_host("[ -d /d -a -f /f ]"), (0, 2));
+    assert_eq!(run_host("[[ -d /d && -f /f ]]"), (0, 2));
+    assert_eq!(run_host("[ -d /missing -a -f /f ]"), (1, 1));
+    assert_eq!(run_host("[[ -d /missing && -f /f ]]"), (1, 1));
+}
