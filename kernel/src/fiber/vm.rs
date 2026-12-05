@@ -27,6 +27,7 @@ mod scope;
 use redir::RedirSetup;
 pub(super) use redir::{ERR_SLOT, OUT_SLOT};
 pub(super) use scope::is_call_var;
+use scope::is_special_builtin;
 #[cfg(test)]
 #[path = "scope_tests.rs"]
 mod scope_tests;
@@ -393,6 +394,7 @@ impl Fiber {
                     }
                     let stmt_id = stmts[index];
                     let stmt = ast.stmts[stmt_id.0 as usize];
+                    self.current_line = stmt.line;
                     if let Some(msg) = stmt.deferred_error {
                         return Err(Fail::DeferredSyntax(bytes_in(
                             ast.bytes(msg),
@@ -697,6 +699,9 @@ impl Fiber {
                     let Command::FunctionDef { name, body, redirs } = ast.commands[def.0 as usize] else {
                         unreachable!()
                     };
+                    if self.opts.posix && is_special_builtin(ast.bytes(name)) {
+                        return self.special_name_def(ast, name);
+                    }
                     let prog = self.vm.cur.clone().expect("running program");
                     let key = bytes_in(ast.bytes(name), &self.live)?;
                     self.vm.functions.try_insert(key, FuncBody { prog, body, redirs })?;

@@ -181,3 +181,9 @@ fn a_101_link_nameref_chain_is_circular_with_status_1() {
     script.push_str("echo \"[$v100][$v101]\"; v100=a; echo $? $v0; v101=b; echo $? $v0");
     assert_eq!(run(&script), (0, "[end][]\n0 a\n1 a\n".into(), "bash: v101: circular name reference\n".into()));
 }
+
+#[test]
+fn posix_mode_rejects_functions_named_after_special_builtins() {
+    assert_eq!(run("set -o posix\necho a\nreturn() { :; }; echo no"), (2, "a\n".into(), "bash: line 3: `return': is a special builtin\n".into()));
+    ok("return() { echo r; }; set -o posix; f() { :; }; echo ok", "ok\n");
+}

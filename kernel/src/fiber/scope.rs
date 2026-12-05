@@ -236,3 +236,24 @@ impl Fiber {
         Ok(())
     }
 }
+
+/// POSIX special builtins: a function of that name is fatal in posix mode (§5.1 item 1).
+pub(super) fn is_special_builtin(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b":" | b"." | b"break" | b"continue" | b"eval" | b"exec" | b"exit" | b"export" | b"readonly" | b"return"
+            | b"set" | b"shift" | b"trap" | b"unset"
+    )
+}
+
+impl Fiber {
+    /// Ends the script: ``bash: line N: `NAME': is a special builtin``, status 2.
+    #[inline(never)]
+    pub(super) fn special_name_def(&mut self, ast: &Ast, name: Span) -> Result<Option<Step>, Fail> {
+        let line = super::super::expand::number(i64::from(self.current_line.max(1)));
+        self.diag(&[b"line ", line.bytes(), b": `", ast.bytes(name), b"': is a special builtin"], 2)?;
+        self.update_status()?;
+        self.vm.exit_script = true;
+        Ok(None)
+    }
+}
