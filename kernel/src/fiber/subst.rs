@@ -2,7 +2,18 @@
 //! body runs on the VM frame stack in a subshell whose stdout is captured, and the word resumes
 //! with the output. Nesting lives on the frame stack, never on the Rust stack.
 use super::*;
+use super::array::I_FILE_DESC;
 use crate::fs::{Ok_, Op};
+use crate::util::fmt_in;
+
+pub(super) enum SubstKind {
+    /// `$(...)`: the output feeds the waiting word.
+    Command,
+    /// `<(...)`: the output goes to `/dev/fd/<n>`; `$?` is restored.
+    Input(KBytes, i32),
+    /// A `>(...)` consumer: stdin and `$?` are restored.
+    Consumer(KChunks, i32),
+}
 
 impl Fiber {
     /// Starts or resumes a word evaluation. `None` means it waits on a substitution: the request
@@ -34,38 +45,110 @@ impl Fiber {
     /// Runs a substitution body in a subshell whose stdout goes to a fresh pipe.
     /// `cont` counts the frames, from the top, down to the continuation of the waiting word.
     pub(super) fn start_subst(&mut self, ast: &Ast, part: WordPart, cont: usize) -> Result<(), Fail> {
-        let _ = cont;
-        let WordPart::CommandSubst { body, .. } = part else {
-            return Err(Fail::Unsupported("process substitution: not supported"));
-        };
         let cap = self.shell.lim.vals[I_SUBST_DEPTH];
         if self.vm.subst_depth >= cap {
-            return Err(Fail::SubstDepth { proc: false, cap });
+            return Err(Fail::SubstDepth { proc: matches!(part, WordPart::ProcessSubst { .. }), cap });
         }
-        if let Some(word) = file_shorthand(ast, body) {
+        let (body, kind) = match part {
+            WordPart::CommandSubst { body, .. } => (body, SubstKind::Command),
+            WordPart::ProcessSubst { body, output } => (body, SubstKind::Input(self.open_proc(body, output, cont)?, self.last_exit)),
+            _ => unreachable!("not a substitution"),
+        };
+        if let SubstKind::Input(path, _) = &kind {
+            if matches!(part, WordPart::ProcessSubst { output: true, .. }) {
+                self.vm.subst_out = Some(bytes_in(path, &self.live)?);
+                return Ok(());
+            }
+        } else if let Some(word) = file_shorthand(ast, body) {
             return self.read_shorthand(ast, word);
         }
+        self.run_captured(body, kind)
+    }
+
+    /// Runs `body` in a subshell; its stdout goes to a fresh pipe unless it is a consumer.
+    pub(super) fn run_captured(&mut self, body: Span, kind: SubstKind) -> Result<(), Fail> {
         let env = self.env.try_clone()?;
         let state = self.save_state()?;
-        let end = SubstEnd { env, state, targets: self.vm.targets };
+        let capture = !matches!(kind, SubstKind::Consumer(..));
+        let end = SubstEnd { env, state, targets: self.vm.targets, kind };
         let end = KBox::try_new_in(end, &self.live).map_err(|(_, e)| e)?;
-        self.vm.targets[0] = Some(self.vm.pipes.len());
-        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-        self.vm.subst_depth += 1;
+        if capture {
+            self.vm.targets[0] = Some(self.vm.pipes.len());
+            self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+            self.vm.subst_depth += 1;
+        }
         self.vm.frames.try_push(Frame::SubstEnd(end))?;
         self.vm.frames.try_push(Frame::StmtList { list: body, index: 0, top: false, in_cond: false })?;
         Ok(())
     }
 
+    /// Reserves the highest free `/dev/fd/<n>` (`63` down to `10`) and registers its cleanup,
+    /// below the continuation, so it runs (and drains a `>(...)` consumer) once the command ends.
+    fn open_proc(&mut self, body: Span, output: bool, cont: usize) -> Result<KBytes, Fail> {
+        let cap = 54u64.min(self.shell.lim.vals[I_FILE_DESC].saturating_sub(10));
+        let free = (10..=63u32).rev().find(|fd| self.vm.proc_fds & (1u64 << fd) == 0);
+        let Some(fd) = free.filter(|_| u64::from(self.vm.proc_fds.count_ones()) < cap) else {
+            return Err(Fail::ProcSubstCap(cap));
+        };
+        let path = fmt_in(&self.live, |s| write!(s, "/dev/fd/{fd}"))?;
+        let path = bytes_in(path.as_str().as_bytes(), &self.live)?;
+        let _ = self.shell.root.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None });
+        let _ = self.shell.root.op(Op::WriteFile { path: &path, data: b"", offset: None, truncate: true, mode: None, mtime_ms: None });
+        self.vm.proc_fds |= 1u64 << fd;
+        let at = self.vm.frames.len().saturating_sub(cont);
+        let cleanup = Frame::ProcCleanup { fd: fd as u8, path: bytes_in(&path, &self.live)?, body: output.then_some(body) };
+        self.vm.frames.try_insert(at, cleanup)?;
+        Ok(path)
+    }
+
+    /// After the command: runs a `>(...)` consumer on what was written, then unlinks the file.
+    pub(super) fn proc_cleanup(&mut self, fd: u8, path: KBytes, body: Option<Span>) -> Result<(), Fail> {
+        let Some(body) = body else {
+            let _ = self.shell.root.op(Op::Remove { path: &path, recursive: false, force: true });
+            self.vm.proc_fds &= !(1u64 << fd);
+            return Ok(());
+        };
+        let data = match self.shell.root.op(Op::Stat(&path)) {
+            Ok(Ok_::Info(st)) => match self.shell.root.op(Op::ReadFile { path: &path, offset: 0, len: st.size.min(u32::MAX as u64) as u32 }) {
+                Ok(Ok_::Data(d)) => d,
+                _ => KBytes::new_in(&self.live),
+            },
+            _ => KBytes::new_in(&self.live),
+        };
+        self.charge_work(1 + (data.len() / BYTE_CHUNK) as u64)?;
+        let mut input = KChunks::new_in(&self.live);
+        input.try_append(&data)?;
+        let prior = core::mem::replace(&mut self.stdin, input);
+        self.vm.frames.try_push(Frame::ProcCleanup { fd, path, body: None })?;
+        self.run_captured(body, SubstKind::Consumer(prior, self.last_exit))
+    }
+
     /// Restores the parent shell and hands the captured output, without trailing newlines, to
     /// the suspended word. `$?` keeps the body's status.
     pub(super) fn end_subst(&mut self, end: KBox<SubstEnd>) -> Result<(), Fail> {
-        let SubstEnd { env, state, targets } = KBox::into_inner(end);
-        let pipe = self.vm.pipes.pop().expect("substitution pipe");
+        let SubstEnd { env, state, targets, kind } = KBox::into_inner(end);
         self.env = env;
         self.restore_state(state);
         self.vm.targets = targets;
+        if let SubstKind::Consumer(stdin, status) = kind {
+            self.stdin = stdin;
+            self.last_exit = status;
+            return Ok(());
+        }
+        let pipe = self.vm.pipes.pop().expect("substitution pipe");
         self.vm.subst_depth -= 1;
+        if let SubstKind::Input(path, status) = kind {
+            let mut written = 0u64;
+            for chunk in pipe.chunks() {
+                self.charge_work(1 + (chunk.len() / BYTE_CHUNK) as u64)?;
+                let op = Op::WriteFile { path: &path, data: chunk, offset: Some(written), truncate: false, mode: None, mtime_ms: None };
+                let _ = self.shell.root.op(op);
+                written += chunk.len() as u64;
+            }
+            self.last_exit = status;
+            self.vm.subst_out = Some(path);
+            return Ok(());
+        }
         let mut out = KBytes::new_in(&self.live);
         out.try_reserve_exact(pipe.len() as usize)?;
         for chunk in pipe.chunks() {

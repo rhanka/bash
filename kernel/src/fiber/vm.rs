@@ -41,6 +41,8 @@ pub(super) struct Vm {
     subst_depth: u64,
     last_subst_exit: Option<i32>,
     pub(super) glob_ops: u64,
+    /// `/dev/fd/<n>` slots (bits `10..=63`) held by process substitutions.
+    proc_fds: u64,
     /// A host call a redirection waits on, and the redirections of a simple command to apply.
     pub(super) host_req: Option<HostReq>,
     redir_req: Option<Span>,
@@ -63,6 +65,7 @@ impl Vm {
             subst_depth: 0,
             last_subst_exit: None,
             glob_ops: 0,
+            proc_fds: 0,
             host_req: None,
             redir_req: None,
         }
@@ -106,6 +109,7 @@ enum Frame {
     RedirSetup(KBox<RedirSetup>),
     RedirectWrite { path: KBytes, prior: [Option<usize>; 2], written: usize },
     Targets([Option<usize>; 2]),
+    ProcCleanup { fd: u8, path: KBytes, body: Option<Span> },
     RestoreStdin(KChunks),
     Define {
         name: Span,
@@ -214,6 +218,7 @@ struct SubstEnd {
     env: Env,
     state: ShellState,
     targets: [Option<usize>; 2],
+    kind: subst::SubstKind,
 }
 
 struct StageEnd {
@@ -519,7 +524,7 @@ impl Fiber {
                     }
                 }
                 Frame::SetLastArg(arg) => self.last_arg = arg,
-                frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::Targets(_)
+                frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::Targets(_) | Frame::ProcCleanup { .. }
                 | Frame::RedirectWrite { .. } | Frame::RestoreStdin(_) | Frame::Define { .. }) => {
                     if let Some(step) = self.step_cold_io(program, frame)? { return Ok(Some(step)); }
                 }
@@ -579,6 +584,7 @@ impl Fiber {
                 }
                 Frame::RedirSetup(setup) => return self.step_redirs(ast, setup),
                 Frame::Targets(prior) => self.vm.targets = prior,
+                Frame::ProcCleanup { fd, path, body } => self.proc_cleanup(fd, path, body)?,
                 Frame::RedirectWrite { path, prior, mut written } => {
                     let sink = self.vm.pipes.len() - 1;
                     let mut result = self.vm.redirect_reply.take().unwrap_or(Ok(()));
@@ -2363,6 +2369,7 @@ impl Fiber {
                 | Frame::RestoreStdin(_)
                 | Frame::RedirectWrite { .. }
                 | Frame::Targets(_)
+                | Frame::ProcCleanup { .. }
                 | Frame::SetLastArg(_) => {
                     undo.try_push(frame)?;
                     continue;
@@ -2410,7 +2417,7 @@ impl Fiber {
         let mut flow = Flow::Exit;
         while let Some(frame) = self.vm.frames.pop() {
             match frame {
-                Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::SetLastArg(_) | Frame::Targets(_)
+                Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::SetLastArg(_) | Frame::Targets(_) | Frame::ProcCleanup { .. }
                 | Frame::FuncCall(_) => {
                     undo.try_push(frame)?;
                 }
