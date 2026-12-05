@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Builds the components: core module, component, validation, JavaScript bindings.
-// Usage: node tools/build.mjs [--component <name>|all] [--out dist] [--check-bindings]
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, readdirSync, statSync, writeFileSync } from "node:fs";
+// Usage: node tools/build.mjs [--component <name>|all] [--out dist] [--check-bindings] [--no-wasm-opt]
+// `--no-wasm-opt` skips Binaryen on the cores (an unoptimized baseline for measurement only).
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { join, relative, resolve, sep } from "node:path";
 import { repoRoot, components, coreImports, foreignImports, run, tryRun, sha256File, toolBin, walk } from "./lib.mjs";
@@ -17,6 +18,7 @@ const opt = (name, dflt) => {
 const only = opt("--component", "all");
 const out = resolve(repoRoot, opt("--out", "dist"));
 const checkBindings = argv.includes("--check-bindings");
+const wasmOpt = !argv.includes("--no-wasm-opt");
 const all = components();
 const names = only === "all" ? Object.keys(all) : [only];
 for (const n of names) if (!all[n]) throw new Error(`unknown component ${n}`);
@@ -56,8 +58,26 @@ function buildCore(c, def) {
   return core;
 }
 
+/** Runs the pinned wasm-opt on a core module in place, before the snapshot is captured, so the image
+ * matches the shipped code. The result must validate within the declared feature set: the optimizer
+ * never introduces a proposal the input did not use. The flags come from tools/components.json:
+ * `--no-inline=*` runs first because Binaryen inlining folds the cold arms outlined with
+ * `#[inline(never)]` back into hot functions, which V8 then compiles lazily on the first exec (+3 ms M1
+ * measured with plain `-Oz`, see plan/reports/GATE_L2.md). */
+function optimizeCore(c, def, core) {
+  const opt = core + ".opt";
+  try {
+    run(toolBin("binaryen"), [...def.wasmOpt.args, core, "-o", opt], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+    run(wasmTools, ["validate", "--features", def.wasmOpt.features, opt]);
+    const before = statSync(core).size;
+    renameSync(opt, core);
+    console.log(`wasm-opt ${c}: ${before} -> ${statSync(core).size} bytes (${def.wasmOpt.args.filter((a) => !a.includes("features") && !a.startsWith("--enable-")).join(" ")})`);
+  } finally {
+    rmSync(opt, { force: true });
+  }
+}
+
 function buildComponent(c, def, core) {
-  if (def.wasmOpt) throw new Error("wasm-opt is not pinned yet (decided at L2)");
   const tmp = mkdtempSync(join(outDirOf(def), "embed-"));
   try {
     const embedded = join(tmp, "embedded.wasm");
@@ -153,6 +173,7 @@ async function main() {
   const cores = {};
   for (const c of names) {
     cores[c] = buildCore(c, all[c]);
+    if (all[c].wasmOpt && wasmOpt) optimizeCore(c, all[c], cores[c]);
   }
   // The snapshot image is captured from the exact linked layout and registered as an internal
   // export before final component embed/new (spec L2c section 4.7).
