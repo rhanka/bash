@@ -1,5 +1,6 @@
 // The capability membrane (EVOL D9, S6): revocable scopes tied to one host call of one fiber.
 import { ExecutionAbortedError } from "./errors.js";
+import { ASYNC_FS } from "./fs.js";
 
 /** A scope hands extensions wrapper objects; after `revoke` every wrapper method throws or rejects. */
 export class Scope {
@@ -62,31 +63,7 @@ export class Scope {
 const SYNC_FS = new Set(["resolvePath", "getAllPaths"]);
 
 /** The methods of IFileSystem (Annex D.3) that a wrapper exposes. */
-export const FS_METHODS = [
-  "readFile",
-  "readFileBytes",
-  "readFileBuffer",
-  "writeFile",
-  "appendFile",
-  "exists",
-  "stat",
-  "lstat",
-  "mkdir",
-  "createExclusive",
-  "readdir",
-  "readdirWithFileTypes",
-  "rm",
-  "cp",
-  "mv",
-  "resolvePath",
-  "getAllPaths",
-  "chmod",
-  "symlink",
-  "link",
-  "readlink",
-  "realpath",
-  "utimes",
-];
+export const FS_METHODS = [...ASYNC_FS, ...SYNC_FS];
 
 /** Waits for `promise`, or until `ms` have passed, whichever is first; never rejects. */
 export function settleWithin(promise, ms) {

@@ -1,14 +1,14 @@
 // `InMemoryFs`: the IFileSystem of EVOL Annex D.3 over the kernel's `vfs.op` (EVOL D5).
-import { decodeUtf8, concat, latin1FromBytes, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
-import { NotSupportedError } from "./errors.js";
+import { decodeUtf8, unsafeBytesFromLatin1, utf8 } from "./bytes.js";
 import { Holder } from "./holder.js";
+import { INTERNAL } from "./instance.js";
 import { DEFAULT_PROFILE, PROFILES, profileLimits, stringLimit } from "./limits.js";
 import { resolvePath as resolve, dirname } from "./paths.js";
 
-const CHUNK = 1 << 20;
+const MIB = 1 << 20;
 
-const ERRNO = Object.fromEntries(
-  "not-found:ENOENT:no such file or directory|exists:EEXIST:file already exists|not-directory:ENOTDIR:not a directory|is-directory:EISDIR:illegal operation on a directory|not-empty:ENOTEMPTY:directory not empty|permission:EACCES:permission denied|invalid:EINVAL:invalid argument|link-loop:ELOOP:too many symbolic links encountered|too-large:EFBIG:file too large|no-space:ENOSPC:no space left on device|busy:EBUSY:resource busy or locked|cross-device:EXDEV:cross-device link not permitted|read-only:EROFS:read-only file system|unsupported:ENOSYS:function not implemented|io:EIO:i/o error"
+export const ERRNO = Object.fromEntries(
+  "not-found:ENOENT:no such file or directory|exists:EEXIST:file already exists|not-directory:ENOTDIR:not a directory|is-directory:EISDIR:illegal operation on a directory|not-empty:ENOTEMPTY:directory not empty|permission:EPERM:operation not permitted|invalid:EINVAL:invalid argument|link-loop:ELOOP:too many symbolic links encountered|too-large:EFBIG:file too large|no-space:ENOSPC:no space left on device|busy:EBUSY:resource busy or locked|cross-device:EXDEV:cross-device link not permitted|read-only:EROFS:read-only file system|unsupported:ENOSYS:function not implemented|io:EIO:i/o error"
     .split("|").map((s) => { const [k, c, m] = s.split(":"); return [k, [c, m]]; }),
 );
 
@@ -22,35 +22,54 @@ export function fsError(code, syscall, path) {
   return e;
 }
 
-export function enosys(syscall, path) {
-  return fsError("unsupported", syscall, path);
-}
-
-function encodeContent(content, encoding) {
-  if (typeof content === "string") return encoding === "latin1" || encoding === "binary" ? unsafeBytesFromLatin1(content) : utf8(content);
+/** Bytes of written content in one of the `BufferEncoding` names, matched case-sensitively (spec 5.3). */
+export function encodeContent(content, encoding) {
   if (content instanceof Uint8Array) return content;
-  throw new TypeError("file content must be a string or a Uint8Array");
+  if (typeof content !== "string") throw new TypeError("file content must be a string or a Uint8Array");
+  if (encoding === "latin1" || encoding === "binary") {
+    return content.length > 65536 ? unsafeBytesFromLatin1(content) : Uint8Array.from(Array.from(content), (c) => c.charCodeAt(0));
+  }
+  if (encoding === "base64") {
+    const s = content.replace(/[^A-Za-z0-9+/]/g, "");
+    return unsafeBytesFromLatin1(atob(s.slice(0, s.length - (s.length % 4 === 1))));
+  }
+  if (encoding === "hex") return Uint8Array.from({ length: content.length >> 1 }, (_, i) => parseInt(content.substr(2 * i, 2), 16));
+  return utf8(content);
 }
 
-function encodingOf(o) {
-  const e = typeof o === "string" ? o : o?.encoding;
-  return e === undefined || e === null ? "utf8" : String(e).toLowerCase().replace("-", "");
+export const encodingOf = (o) => typeof o === "string" ? o : o?.encoding;
+
+/**
+ * One `vfs.op` on a volume. A failure throws the POSIX-coded error carrying the raw `fs-error`
+ * (a lazy stub reports its token there, spec 5.4).
+ */
+export function volumeOp(st, inst, req, syscall, path) {
+  const r = inst.call(() => st.vfs.op(req));
+  if (r.tag === "ok") return r.val.val;
+  throw Object.assign(fsError(r.val.code, syscall, path), { raw: r.val });
 }
 
-function statOut(s) {
-  return {
-    isFile: s.kind === "file",
-    isDirectory: s.kind === "directory",
-    isSymbolicLink: s.kind === "symlink",
-    mode: s.mode,
-    size: Number(s.size),
-    mtime: new Date(Number(s.mtimeMs)),
-    dev: Number(s.dev),
-    ino: Number(s.ino),
-  };
+/** The UTF-8 bytes of a guest path within the string limits of its volume. */
+export function pathBytes(st, path, syscall) {
+  st.holder.instance?.check();
+  if (stringLimit([path], st.maxStringLength, st.headroom)) throw fsError("too-large", syscall, path);
+  return utf8(path);
 }
 
-function toMs(v) {
+/** Writes `bytes` in chunks of at most 1 MiB, as one whole write or one append. */
+export function writeChunks(st, inst, path8, bytes, meta, append, p) {
+  let pos = 0;
+  do {
+    const data = bytes.subarray(pos, pos + MIB);
+    volumeOp(st, inst, {
+      tag: "write-file",
+      val: { path: path8, data, offset: append ? undefined : BigInt(pos), truncate: !pos && !append, mode: meta?.mode, mtimeMs: toMs(meta?.mtime) ?? BigInt(Date.now()) },
+    }, "open", p);
+    pos += data.length;
+  } while (pos < bytes.length);
+}
+
+export function toMs(v) {
   if (v === undefined) return undefined;
   if (v instanceof Date) return BigInt(v.getTime());
   if (typeof v === "number") return BigInt(Math.trunc(v));
@@ -92,6 +111,26 @@ const STATE = new WeakMap();
 /** Returns the internal state of an InMemoryFs, or undefined for any other object. */
 export function fsState(fs) {
   return STATE.get(fs);
+}
+
+/** The asynchronous IFileSystem methods (Annex D.3). */
+export const ASYNC_FS = "readFile readFileBytes readFileBuffer writeFile appendFile exists stat lstat mkdir createExclusive readdir readdirWithFileTypes rm cp mv chmod symlink link readlink realpath utimes".split(" ");
+
+/**
+ * Defines the asynchronous IFileSystem methods of `cls` (all but `skip`); their bodies live in the
+ * lazy chunk under `ext[key]` (`vfs-ext.js`, spec L7a §1) and receive `(this, ...args)`.
+ */
+export function forward(cls, key, skip) {
+  for (const name of ASYNC_FS) {
+    if (name !== skip) {
+      // Named, non-enumerable methods, like class methods.
+      const value = { async [name](...args) {
+        return (await import("./ext.js")).ext[key][name](this, ...args);
+      } }[name];
+      Object.defineProperty(cls.prototype, name, { value, writable: true, configurable: true });
+    }
+  }
+  return cls;
 }
 
 /**
