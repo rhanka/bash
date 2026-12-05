@@ -1566,10 +1566,12 @@ impl Fiber {
             let value = if word_needs_mut_expand(ast, val_word)
                 || word_has_colon_tilde(ast, val_word)
             {
-                a.position = self.env.position(name);
+                // Expansion may add or remove variables (`$((a[1]=5))` promotes `a` to an
+                // array), so the slot is resolved by name only afterwards.
                 let mut v = self.expand_word_l4(ast, val_word, true, false)?;
-                if let Some(prev) = a.position.filter(|_| a.append) {
-                    let mut joined = bytes_in(&self.env.entry(prev).expect("env").1.value, &self.live)?;
+                a.position = self.env.position(name);
+                if let Some((_, prev)) = a.position.filter(|_| a.append).and_then(|p| self.env.entry(p)) {
+                    let mut joined = bytes_in(&prev.value, &self.live)?;
                     joined.try_extend_from_slice(&v)?;
                     v = joined;
                 }
@@ -2983,6 +2985,16 @@ mod l3_vm_tests {
         assert_eq!((res.exit, err.as_str()), (0, ""));
         assert_eq!(out, "[]\n[]\n[]\n");
         assert!(res.env.get(b"X").is_none());
+    }
+
+    #[test]
+    fn assignment_resolves_its_slot_after_arithmetic_promotes_an_array() {
+        let (res, out, err) = run_script(
+            "a=1; c=3; c=$((a[1]=5)); echo \"c=$c\"; a=1; b=2; c=3; b=$((a[1]=5)); echo \"b=$b c=$c\"; \
+             a=1; b=x; b+=$((a[2]=7)); echo \"b=$b ${a[0]} ${a[2]}\"",
+        );
+        assert_eq!((res.exit, err.as_str()), (0, ""));
+        assert_eq!(out, "c=5\nb=5 c=3\nb=x7 1 7\n");
     }
 
     #[test]
