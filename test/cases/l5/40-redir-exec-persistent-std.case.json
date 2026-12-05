@@ -1,0 +1,27 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/40-redir-exec-persistent-std",
+  "steps": [
+    {
+      "script": "exec >/all; echo one; echo two; exec >&2; cat /all"
+    },
+    {
+      "script": "printf 'p\\nq\\n' >/pi; exec </pi; echo mid; cat"
+    },
+    {
+      "script": "exec 1>&-; echo gone; : 3>&1; echo $? >&2"
+    },
+    {
+      "script": "exec() { echo FN_EXEC; }; runner=exec; $runner >/r; echo via; exec -- echo ignored; exec >/dev/stderr; cat /r"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "exec",
+    "coverage"
+  ],
+  "title": "Persistent standard-fd exec redirections, Step-6 precedence before exec() function, -- handling, and zero builtin:exec hit"
+}

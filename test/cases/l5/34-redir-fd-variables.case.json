@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/34-redir-fd-variables",
+  "steps": [
+    {
+      "script": "{v}>/fv; echo \"v=$v\"; echo hi >&$v; {w}>/fw; echo \"w=$w\"; {v}>&-; echo z >&$v; echo s:$?; {b}>/bare; printf '[%s]' \"$b\"; echo; exec {p}>/pfv; echo \"p=$p\"; echo persist >&$p; exec {p}>&-; echo gone >&$p; echo ps:$?; cat /fv /pfv; readonly ro=1; {ro}>/ro_out; echo unreachable"
+    }
+  ],
+  "tags": [
+    "l5-3b",
+    "redirection",
+    "exec"
+  ],
+  "title": "Scoped, bare, and persistent exec {var} fd allocation, {var}>&- close, and fatal readonly {ro}>"
+}
