@@ -6,7 +6,7 @@ import { cpus, release, type } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { repoRoot, sha256File, toolBin, toolsDir } from "./lib.mjs";
+import { components, pins, repoRoot, sha256File, toolBin } from "./lib.mjs";
 import { scanImports } from "./gates.mjs";
 import { transpileComponent } from "./transpile.mjs";
 
@@ -418,12 +418,15 @@ async function main(args) {
     ...process.env, LC_ALL: "C", TZ: "UTC", TMPDIR: scratch,
     npm_config_cache: join(repoRoot, "tmp", "npmcache"), npm_config_offline: "true",
   };
+  // The release build runs the pinned wasm-opt on the kernel core (tools/components.json). The
+  // unoptimized baseline of a before/after pair is built with `node tools/build.mjs --no-wasm-opt`.
   const wasmOpt = {
-    status: "not measured",
-    reason: "Binaryen is not pinned for offline core optimization",
+    status: "applied by the release build",
+    tool: "binaryen " + pins().find((pin) => pin.name === "binaryen").version,
+    args: components().kernel.wasmOpt?.args ?? [],
   };
   if (variant === "wasm-opt") {
-    const result = { variant, ...wasmOpt };
+    const result = { variant, ...wasmOpt, reason: "measure the committed variant; build the baseline with --no-wasm-opt" };
     writeFileSync(join(dest, "results.json"), JSON.stringify(result) + "\n");
     console.log(JSON.stringify(result, null, 2));
     return;
@@ -434,12 +437,10 @@ async function main(args) {
   const run = (bin, args) => execFileSync(bin, args, { cwd: repoRoot, env, encoding: "utf8", maxBuffer: 64 << 20 }).trim();
   const node = (source, flags = []) => run(process.execPath, [...flags, "--input-type=module", "--eval", source]);
   const version = (bin) => run(bin, ["--version"]);
-  const binaryenManifest = join(toolsDir(), "npm", "node_modules", "binaryen", "package.json");
-  const toolVersion = existsSync(binaryenManifest) && JSON.parse(readFileSync(binaryenManifest, "utf8")).version;
   const environment = {
     os: type(), kernel: release(), cpu: cpus()[0]?.model, node: process.version, rustc: version("rustc"),
     wasmTools: version(toolBin("wasm-tools")),
-    binaryen: { installed: toolVersion || null, pinned: false },
+    binaryen: version(toolBin("binaryen")),
     commit: run("git", ["rev-parse", "HEAD"]),
     dirty: run("git", ["--no-optional-locks", "status", "--porcelain"]).length !== 0,
   };

@@ -242,13 +242,15 @@ test("the owner-validated agent budgets decide each bound at equality and just o
   }
 });
 
-test("the wasm-opt request records that Binaryen optimization was not measured", () => {
+test("the wasm-opt request records the pinned Binaryen flags applied by the release build", () => {
   const script = new URL("../tools/measure-l2.mjs", import.meta.url);
   const result = execFileSync(process.execPath, [script.pathname, "--variant", "wasm-opt"], { encoding: "utf8" });
   const expected = {
     variant: "wasm-opt",
-    status: "not measured",
-    reason: "Binaryen is not pinned for offline core optimization",
+    status: "applied by the release build",
+    tool: "binaryen 132",
+    args: JSON.parse(readFileSync(new URL("../tools/components.json", import.meta.url))).components.kernel.wasmOpt.args,
+    reason: "measure the committed variant; build the baseline with --no-wasm-opt",
   };
   assert.deepEqual(JSON.parse(result), expected);
   assert.deepEqual(JSON.parse(readFileSync(new URL("../tmp/bench-l2/wasm-opt/results.json", import.meta.url))), expected);
