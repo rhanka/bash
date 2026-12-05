@@ -81,7 +81,7 @@ impl Fiber {
     /// Expands a word (or element parts) into fields: quote removal plus `IFS` splitting.
     pub(super) fn expand_fields(&mut self, ast: &Ast, src: Src<'_>, out: &mut KVec<KBytes>) -> Result<(), Fail> {
         let segs = self.eval_fields(ast, src)?;
-        if !self.ifs_bytes().is_empty() && segs.iter().any(|s| s.kind == Kind::Split) {
+        if !self.ifs_bytes().is_empty() && segs.iter().any(|s| matches!(s.kind, Kind::Split | Kind::Field)) {
             self.hit_coverage("bash:expansion:word_split")?;
         }
         self.assemble(ast, &segs, out)
@@ -101,9 +101,9 @@ impl Fiber {
                 let piece = Piece {
                     bytes,
                     quoted: seg.kind == Kind::Quoted,
-                    split: split && seg.kind == Kind::Split,
+                    split: split && matches!(seg.kind, Kind::Split | Kind::Field),
                     separate: seg.kind == Kind::Break,
-                    start: offset == 0,
+                    start: offset == 0 && seg.kind != Kind::Field,
                 };
                 offset += fields.add(&ex, out, &delims, piece)?;
                 self.charge_work(1)?;

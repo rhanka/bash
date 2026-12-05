@@ -208,3 +208,12 @@ fn literal_declare_array_splits_unquoted_values() {
 fn pipeline_stages_keep_their_own_state() {
     assert_eq!(out("set -- x; set -- a b | echo; a[0]=1 | echo; echo $# ${#a[@]}"), "\n\n1 0\n");
 }
+
+#[test]
+fn unquoted_default_operands_split_like_words() {
+    assert_eq!(
+        out("set -- a b; arr=(x y); f() { printf '<%s>' \"$@\"; echo; }; f ${u:-\"a b\" c}; f ${u:-\"$@\"}; f \"${u:-$@}\"; f ${u:-\"${arr[@]}\"}; f ${v+$@ z}"),
+        "<a b><c>\n<a><b>\n<a><b>\n<x><y>\n<>\n"
+    );
+    assert_eq!(out("f() { printf '<%s>' \"$@\"; echo; }; f \"${u:-}\" ${u:-} \"${u:-a b}\" ${u:-''} x"), "<><a b><><x>\n");
+}

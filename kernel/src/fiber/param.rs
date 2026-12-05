@@ -13,6 +13,8 @@ pub(super) enum Kind {
     Text,
     Quoted,
     Split,
+    /// Unquoted literal text of an operand: split, and its leading blanks end the word.
+    Field,
     Break,
 }
 
@@ -35,7 +37,8 @@ pub(super) enum Src<'p> {
 }
 
 enum Task {
-    Parts { span: Span, idx: u32, dq: bool },
+    /// `split`: unquoted literal text of an operand word takes part in field splitting.
+    Parts { span: Span, idx: u32, dq: bool, split: bool },
     One { part: WordPart, dq: bool },
     Op { op: ParamOp, name: KBytes, dq: bool, stage: u8, pat: Option<KBytes>, vector: bool },
 }
@@ -107,7 +110,7 @@ impl WordEval {
 
     fn push_src(&mut self, ast: &Ast, src: Src<'_>, dq: bool) -> Result<(), Fail> {
         match src {
-            Src::Word(w) => self.tasks.try_push(Task::Parts { span: ast.words[w.0 as usize].parts, idx: 0, dq })?,
+            Src::Word(w) => self.tasks.try_push(Task::Parts { span: ast.words[w.0 as usize].parts, idx: 0, dq, split: false })?,
             Src::Parts(parts) => {
                 for &part in parts.iter().rev() {
                     self.tasks.try_push(Task::One { part, dq })?;
@@ -181,12 +184,12 @@ impl Fiber {
         while let Some(task) = ev.tasks.pop() {
             self.charge_work(1)?;
             match task {
-                Task::Parts { span, idx, dq } => {
+                Task::Parts { span, idx, dq, split } => {
                     let Some(&part) = ast.parts[span.range()].get(idx as usize) else { continue };
-                    ev.tasks.try_push(Task::Parts { span, idx: idx + 1, dq })?;
-                    self.eval_part(ast, ev, part, dq)?;
+                    ev.tasks.try_push(Task::Parts { span, idx: idx + 1, dq, split })?;
+                    self.eval_part(ast, ev, part, dq, split)?;
                 }
-                Task::One { part, dq } => self.eval_part(ast, ev, part, dq)?,
+                Task::One { part, dq } => self.eval_part(ast, ev, part, dq, false)?,
                 Task::Op { op, name, dq, stage, pat, vector } => {
                     self.resume_op(ast, ev, op, name, dq, stage, pat, vector)?;
                 }
@@ -195,14 +198,14 @@ impl Fiber {
         Ok(())
     }
 
-    fn eval_part(&mut self, ast: &Ast, ev: &mut WordEval, part: WordPart, dq: bool) -> Result<(), Fail> {
+    fn eval_part(&mut self, ast: &Ast, ev: &mut WordEval, part: WordPart, dq: bool, split: bool) -> Result<(), Fail> {
         match part {
             WordPart::DoubleQuoted(inner) => {
                 ev.at_tilde = false;
                 if inner.is_empty() {
                     return ev.emit(self, b"", Kind::Quoted);
                 }
-                ev.tasks.try_push(Task::Parts { span: inner, idx: 0, dq: true })?;
+                ev.tasks.try_push(Task::Parts { span: inner, idx: 0, dq: true, split: false })?;
                 Ok(())
             }
             WordPart::ParamExpand(i) => {
@@ -217,6 +220,7 @@ impl Fiber {
                     // A tilde result is not split and keeps an empty word (`HOME=''; echo ~`).
                     WordPart::TildeExpand { .. } => Kind::Quoted,
                     _ if dq => Kind::Quoted,
+                    WordPart::Literal(_) if split => Kind::Field,
                     WordPart::ArithExpand { .. } | WordPart::CommandSubst { .. } => Kind::Split,
                     _ => Kind::Text,
                 };
@@ -337,7 +341,7 @@ impl Fiber {
 
     fn push_operand(&mut self, ast: &Ast, ev: &mut WordEval, word: WordId, dq: bool, pat: bool) -> Result<(), Fail> {
         ev.push_level(self, pat)?;
-        ev.tasks.try_push(Task::Parts { span: ast.words[word.0 as usize].parts, idx: 0, dq })?;
+        ev.tasks.try_push(Task::Parts { span: ast.words[word.0 as usize].parts, idx: 0, dq, split: false })?;
         Ok(())
     }
 
@@ -364,6 +368,15 @@ impl Fiber {
             return Err(Fail::ParamExit(self.joined(&[&name, b": parameter null or not set"])?));
         }
         match word {
+            // At the top of a word, a `:-` / `:+` operand expands in place: its unquoted text
+            // splits and its `"$@"` keeps one word per element (spec 5.4.3).
+            Some(w) if use_word && ev.levels.is_empty() && !matches!(op, ParamOp::AssignDefault { .. } | ParamOp::ErrorIfUnset { .. }) => {
+                let span = ast.words[w.0 as usize].parts;
+                if span.is_empty() && dq {
+                    ev.emit(self, b"", Kind::Quoted)?;
+                }
+                Ok(ev.tasks.try_push(Task::Parts { span, idx: 0, dq, split: !dq })?)
+            }
             Some(w) if use_word => {
                 ev.tasks.try_push(Task::Op { op, name, dq, stage: 1, pat: None, vector: false })?;
                 self.push_operand(ast, ev, w, dq, false)
