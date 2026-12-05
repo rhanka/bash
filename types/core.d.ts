@@ -247,6 +247,11 @@ export interface BashOptions {
   fs?: IFileSystem;
   /** Execution isolation for a shared kernel-backed volume: a private execution store (default) or one common store. */
   isolation?: "separate" | "shared";
+  /**
+   * Keeps a host checkpoint of the kernel volume and of the shell's cwd and environment, published before
+   * and after each exec, so `compact()` can rebuild the shell after a kernel trap.
+   */
+  journal?: boolean;
   executionLimits?: ExecutionLimits;
   executionLimitProfile?: ExecutionLimitProfile;
   maxCallDepth?: number;
@@ -340,6 +345,12 @@ export declare class Bash {
   getCwd(): string;
   getEnv(): Record<string, string>;
   registerCommand(command: Command): void;
+  /**
+   * Rebuilds the kernel instance from the live state so linear memory shrinks to the working set, or, after a
+   * trap, from the journal (`journal: true`); a poisoned shell without a journal rejects with
+   * `KernelPoisonedError`.
+   */
+  compact(): Promise<void>;
   transform(...args: unknown[]): never;
   registerTransformPlugin(...args: unknown[]): never;
   static precompile(source?: unknown): Promise<void>;
@@ -397,7 +408,7 @@ export interface CommandContext {
 export declare class KernelPoisonedError extends Error {}
 /** `execSync` with an asynchronous capability configured. */
 export declare class AsyncCapabilityError extends Error {}
-/** `transform()` and `registerTransformPlugin()`. */
+/** Thrown by `transform()` and `registerTransformPlugin()`, the only unsupported features. */
 export declare class NotSupportedError extends Error {}
 /** Raised by the capability wrappers of a revoked scope. */
 export declare class ExecutionAbortedError extends Error {}

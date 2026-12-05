@@ -16,7 +16,7 @@ export class AsyncCapabilityError extends Error {
   }
 }
 
-/** The feature is not part of this package (`transform()`, `registerTransformPlugin()`, lazy files for now). */
+/** The feature is not part of this package: only `transform()` and `registerTransformPlugin()`. */
 export class NotSupportedError extends Error {
   constructor(message = "not supported") {
     super(message);
