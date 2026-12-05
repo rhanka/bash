@@ -304,7 +304,7 @@ impl<'a> Expander<'a> {
     }
 }
 
-fn number(n: i64) -> Diagnostic {
+pub(super) fn number(n: i64) -> Diagnostic {
     let mut text = Diagnostic::new();
     let _ = write!(text, "{n}");
     text
@@ -327,11 +327,13 @@ fn chunk_end(bytes: &[u8]) -> usize {
     }
 }
 
-struct Piece<'a> {
-    bytes: &'a [u8],
-    quoted: bool,
-    split: bool,
-    separate: bool,
+pub(super) struct Piece<'a> {
+    pub bytes: &'a [u8],
+    pub quoted: bool,
+    pub split: bool,
+    pub separate: bool,
+    /// The first chunk of an expansion value (its leading `IFS` whitespace is pending).
+    pub start: bool,
 }
 
 #[derive(Default)]
@@ -597,6 +599,7 @@ impl Cursor {
             quoted,
             split,
             separate: separate && self.offset == 0,
+            start: self.offset == 0,
         })?;
         let done = self.offset == bytes.len();
         if done {
@@ -627,6 +630,7 @@ impl Cursor {
             quoted,
             split,
             separate: separate && self.offset == 0,
+            start: self.offset == 0,
         })?;
         let done = self.offset == bytes.len();
         if done {
@@ -732,10 +736,22 @@ impl Delimiters {
     }
 
     pub fn prepare(&mut self, ex: &Expander<'_>) -> Result<bool, Fail> {
+        self.load(ex, true)
+    }
+
+    /// Loads every `IFS` character at once, charging work instead of yielding.
+    pub(super) fn fill(&mut self, ex: &Expander<'_>) -> Result<(), Fail> {
+        self.load(ex, false).map(drop)
+    }
+
+    fn load(&mut self, ex: &Expander<'_>, ticking: bool) -> Result<bool, Fail> {
         let ifs = ex.ifs();
         while self.offset < ifs.len() {
-            if !ex.fiber.tick() {
+            if ticking && !ex.fiber.tick() {
                 return Ok(false);
+            }
+            if !ticking {
+                ex.fiber.charge_work(1)?;
             }
             let rest = &ifs[self.offset..];
             let chunk = &rest[..chunk_end(rest)];
@@ -811,16 +827,7 @@ impl Argument {
             _ => false,
         });
         if split || separate {
-            Self::Fields(Fields {
-                cursor: Cursor::default(),
-                value: KBytes::new_in(&ex.fiber.live),
-                present: false,
-                pending: false,
-                non_ws: false,
-                start: None,
-                split,
-                units: 0,
-            })
+            Self::Fields(Fields::new(ex, split))
         } else {
             Self::Scalar(Scalar::new(ex))
         }
@@ -893,6 +900,8 @@ pub(super) struct Fields {
     start: Option<usize>,
     split: bool,
     units: u64,
+    lead: bool,
+    lead_ws: bool,
 }
 
 impl Fields {
@@ -906,7 +915,20 @@ impl Fields {
             start: None,
             split,
             units: 0,
+            lead: false,
+            lead_ws: false,
         }
+    }
+
+    pub(super) fn begin(&mut self, args: &KVec<KBytes>) {
+        self.start.get_or_insert(args.len());
+    }
+
+    pub(super) fn finish(&mut self, ex: &Expander<'_>, args: &mut KVec<KBytes>) -> Result<(), Fail> {
+        if self.present {
+            self.flush(ex, args)?;
+        }
+        Ok(())
     }
 
     /// Expands positional parameters (`$@`) with IFS splitting (matching `just-bash@3.6.0`
@@ -945,6 +967,7 @@ impl Fields {
                     quoted: false,
                     split: do_split,
                     separate,
+                    start: self.cursor.offset == 0,
                 },
             )?;
             self.cursor.offset += consumed;
@@ -998,13 +1021,22 @@ impl Fields {
         Ok(())
     }
 
-    fn add(
+    /// Adds a piece. Leading `IFS` whitespace of an expansion does not end the word before it
+    /// unless the whole value is whitespace (`-$x-` with `x='  a  b  '` gives `-a b -`).
+    pub(super) fn add(
         &mut self,
         ex: &Expander<'_>,
         args: &mut KVec<KBytes>,
         delims: &Delimiters,
         piece: Piece<'_>,
     ) -> Result<usize, Fail> {
+        if self.lead && (!piece.split || piece.start || piece.separate) {
+            if self.lead_ws {
+                self.pending = self.present && !self.non_ws;
+            }
+            self.lead = false;
+            self.lead_ws = false;
+        }
         if piece.separate {
             if self.present {
                 self.flush(ex, args)?;
@@ -1017,6 +1049,9 @@ impl Fields {
             self.sticky(ex, args, bytes, piece.quoted)?;
             return Ok(bytes.len());
         }
+        if piece.start {
+            self.lead = true;
+        }
         let mut offset = 0;
         for chunk in bytes.utf8_chunks() {
             if let Some((i, c)) = chunk
@@ -1024,17 +1059,22 @@ impl Fields {
                 .char_indices()
                 .find(|&(_, c)| delims.contains(c))
             {
+                self.lead &= offset + i == 0;
                 self.sticky(ex, args, &bytes[..offset + i], false)?;
-                if matches!(c, ' ' | '\t' | '\n') {
-                    self.pending = self.present && !self.non_ws;
-                } else {
+                if !matches!(c, ' ' | '\t' | '\n') {
+                    self.lead = false;
                     self.flush(ex, args)?;
                     self.non_ws = true;
+                } else if self.lead {
+                    self.lead_ws = true;
+                } else {
+                    self.pending = self.present && !self.non_ws;
                 }
                 return Ok(offset + i + c.len_utf8());
             }
             offset += chunk.valid().len() + chunk.invalid().len();
         }
+        self.lead &= bytes.is_empty();
         self.sticky(ex, args, bytes, false)?;
         Ok(bytes.len())
     }
@@ -1042,24 +1082,24 @@ impl Fields {
 
 pub(super) fn word_needs_mut_expand(ast: &Ast, word: WordId) -> bool {
     let parts = &ast.parts[ast.words[word.0 as usize].parts.range()];
-    parts_need_mut(ast, parts)
+    parts_need_mut(ast, parts, true)
 }
 
-fn parts_need_mut(ast: &Ast, parts: &[WordPart]) -> bool {
+fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
     for &p in parts {
         match p {
             WordPart::ArithExpand { .. }
             | WordPart::TildeExpand { .. }
             | WordPart::BraceExpand(_) => return true,
             WordPart::DoubleQuoted(inner) => {
-                if parts_need_mut(ast, &ast.parts[inner.range()]) {
+                if parts_need_mut(ast, &ast.parts[inner.range()], false) {
                     return true;
                 }
             }
             WordPart::ParamExpand(idx) => {
                 let pe = ast.param_expands[idx as usize];
                 let name = ast.bytes(pe.parameter);
-                if name.contains(&b'[') || matches!(pe.op, Some(ParamOp::DefaultValue { .. })) {
+                if name.contains(&b'[') || pe.op.is_some() || (top && matches!(name, b"@" | b"*")) {
                     return true;
                 }
             }
