@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/78-redir-dual-open-same-file",
+  "steps": [
+    {
+      "script": "{ printf E >&2; printf O; } >/h1 2>/h1; cat /h1; echo --; { printf OOOOO; printf E >&2; } >/h2 2>/h2; cat /h2; echo --; { printf OOOOO; } >/h3 2>/h3; cat /h3"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "divergence"
+  ],
+  "title": "Expected divergence (row 12): independent per-open write offsets from 0 on >f 2>f"
+}

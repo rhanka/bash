@@ -1,0 +1,21 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "engine": {
+    "readOnlyRoot": true
+  },
+  "id": "l5/70-div-readonly-root",
+  "steps": [
+    {
+      "script": "echo nope >out.txt; echo s:$?; echo num 3>out2.txt; echo s3:$?"
+    }
+  ],
+  "tags": [
+    "l5-3b",
+    "redirection",
+    "divergence",
+    "sandbox"
+  ],
+  "title": "Expected divergence (row 8): standard-fd and numeric-fd output redirects on read-only root mount"
+}

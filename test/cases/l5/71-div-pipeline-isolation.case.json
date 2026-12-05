@@ -1,0 +1,19 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "divergence": "V16",
+  "id": "l5/71-div-pipeline-isolation",
+  "steps": [
+    {
+      "script": "cd /tmp | true; pwd; f(){ :; } | true; f 2>/dev/null; echo f:$?; x=$(g(){ :; }; set -e); g 2>/dev/null; echo g:$?; echo $-; echo $BASHPID | cat"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "pipeline",
+    "subshell",
+    "divergence"
+  ],
+  "title": "Expected divergence (V16): full ShellState isolation of pipeline stages and command substitutions"
+}

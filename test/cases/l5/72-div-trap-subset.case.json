@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/72-div-trap-subset",
+  "steps": [
+    {
+      "script": "trap 'echo bye:$?' EXIT; trap 'echo err:$?' ERR; false; ( trap 'echo sub' EXIT; exit 2 ); trap -p EXIT; exit 3"
+    }
+  ],
+  "tags": [
+    "l5-7",
+    "trap",
+    "divergence"
+  ],
+  "title": "Expected divergence (row 1): EXIT and ERR trap subset across commands, subshells, and exit"
+}
