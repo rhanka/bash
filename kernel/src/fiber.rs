@@ -1592,7 +1592,9 @@ impl Fiber {
             self.fd_sweep();
         }
         self.host_unwait();
-        self.unwind_scopes();
+        if !early {
+            self.unwind_scopes(exit);
+        }
         self.vm = Vm::new(&self.live);
         self.arrays = ArrayStore::new_in(&self.live);
         self.opts = ShellOpts::default();

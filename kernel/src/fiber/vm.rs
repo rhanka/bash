@@ -1655,6 +1655,7 @@ impl Fiber {
                 s.assign_idx += 1;
                 continue;
             };
+            let is_ref = !has_command && self.arrays.has_attr(name, VarAttrs::NAMEREF);
             let value = if self.needs_mut(ast, val_word)
                 || word_has_colon_tilde(ast, val_word)
             {
@@ -1664,7 +1665,7 @@ impl Fiber {
                 let Some(mut ev) = job else { return Ok(false) };
                 let mut v = ev.take_scalar(self);
                 a.position = self.env.position(name);
-                if let Some((_, prev)) = a.position.filter(|_| a.append).and_then(|p| self.env.entry(p)) {
+                if let Some((_, prev)) = a.position.filter(|_| a.append && !is_ref).and_then(|p| self.env.entry(p)) {
                     let mut joined = bytes_in(&prev.value, &self.live)?;
                     joined.try_extend_from_slice(&v)?;
                     v = joined;
@@ -1683,7 +1684,7 @@ impl Fiber {
                 let Some(value) = scalar.run(
                     &ex,
                     val_word,
-                    if a.append {
+                    if a.append && !is_ref {
                         previous.map_or(b"".as_slice(), |e| &e.value)
                     } else {
                         b""
@@ -1695,8 +1696,8 @@ impl Fiber {
                 s.scalar = None;
                 value
             };
-            if !has_command && self.arrays.has_attr(name, VarAttrs::NAMEREF) {
-                self.assign_ref(name, value)?;
+            if is_ref {
+                self.assign_ref(name, value, a.append)?;
                 s.assignment = None;
                 s.assign_idx += 1;
                 continue;
@@ -2521,9 +2522,11 @@ impl Fiber {
     /// 1 for too many arguments.
     fn exec_loop_jump(&mut self, args: &[KBytes], is_continue: bool) -> Result<Flow, Fail> {
         let name: &[u8] = if is_continue { b"continue: " } else { b"break: " };
-        let n = match args {
+        let n: usize = match args {
             [] => 1,
-            [a] if a.iter().all(u8::is_ascii_digit) && a.iter().any(|&c| c != b'0') => parse_int(a),
+            [a] if a.iter().all(u8::is_ascii_digit) && a.iter().any(|&c| c != b'0') => a
+                .iter()
+                .fold(0usize, |acc, &b| acc.saturating_mul(10).saturating_add(usize::from(b - b'0'))),
             [a] => {
                 self.diag(&[name, a, b": numeric argument required"], if is_continue { 1 } else { 128 })?;
                 return Ok(Flow::Exit);
@@ -2540,10 +2543,10 @@ impl Fiber {
             .rev()
             .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
             .filter(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }))
-            .count() as i64;
+            .count();
         self.last_exit = 0;
         // Outside a loop the jump does nothing; past the outermost loop it leaves that loop.
-        let mut n = if depth == 0 { return Ok(Flow::Next) } else { n.clamp(1, depth) };
+        let mut n = if depth == 0 { return Ok(Flow::Next) } else { n.min(depth) };
         let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
             let resume = match frame {

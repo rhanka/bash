@@ -19,7 +19,7 @@ pub(super) struct FuncFrame {
 /// global (§5.2 item 6), so only the values are saved.
 pub(super) struct SavedCell {
     name: KBytes,
-    scalar: Option<EnvValue>,
+    scalar: Option<(crate::util::Name, EnvValue)>,
     array: Option<ShellArray>,
 }
 
@@ -41,27 +41,53 @@ impl Fiber {
     }
 
     /// Leaves a function frame: locals (in reverse declaration order), positionals, program and
-    /// call depth return to the caller's. Restoring allocates no new value.
+    /// call depth return to the caller's. Restores every cell before reporting any budget excess.
     pub(super) fn return_function(&mut self, frame: KBox<FuncFrame>) -> Result<(), Fail> {
-        let mut frame = KBox::into_inner(frame);
-        self.params = core::mem::replace(&mut frame.prior_params, KVec::new_in(&self.live));
-        self.switch_program(frame.prior_prog);
+        self.restore_frame(frame, true).map_or(Ok(()), |e| Err(Fail::Mem(e)))
+    }
+
+    fn restore_env_slot(&mut self, name: &crate::util::Name, prev: Option<EnvValue>, err: &mut Option<MemError>) {
+        match (self.env.position(name.bytes()), prev) {
+            (Some(pos), Some(v)) => { self.env.replace_at(pos, v); }
+            (Some(pos), None) => { self.env.remove_at(pos); }
+            (None, Some(v)) => if let Err(e) = self.env.insert_shared(name, v) { err.get_or_insert(e); },
+            (None, None) => {}
+        }
+    }
+
+    #[inline(never)]
+    fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Option<MemError> {
+        let FuncFrame { prior_params, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
+        self.params = prior_params;
+        self.switch_program(prior_prog);
         self.vm.call_depth -= 1;
-        while let Some(cell) = frame.cells.pop() {
-            match cell.scalar {
-                Some(value) => self.env.replace_shared(&cell.name, value)?,
-                None => {
-                    if let Some(pos) = self.env.position(&cell.name) {
-                        drop(self.env.remove_at(pos));
+        drop(name);
+        let (live_cap, shell_cap) = (self.live.cap(), self.shell.live.cap());
+        self.live.set_cap(u64::MAX);
+        self.shell.live.set_cap(u64::MAX);
+        let mut err = None;
+        reserve_scope(|| {
+            while let Some(cell) = cells.pop() {
+                match cell.scalar {
+                    Some((n, v)) => self.restore_env_slot(&n, Some(v), &mut err),
+                    None => if let Some(pos) = self.env.position(&cell.name) { drop(self.env.remove_at(pos)); },
+                }
+                if check_budget {
+                    match cell.array {
+                        Some(a) => if let Some(s) = self.arrays.arrays.get_mut(cell.name.as_slice()) { *s = a; }
+                            else if let Err(e) = self.arrays.arrays.try_insert(cell.name, a) { err.get_or_insert(e); },
+                        None => drop(self.arrays.arrays.remove(cell.name.as_slice())),
                     }
                 }
             }
-            match cell.array {
-                Some(array) => drop(self.arrays.arrays.try_insert(cell.name, array)?),
-                None => drop(self.arrays.arrays.remove(cell.name.as_slice())),
-            }
+        });
+        drop(cells);
+        self.live.set_cap(live_cap);
+        self.shell.live.set_cap(shell_cap);
+        if check_budget && err.is_none() && (self.live.used() > live_cap || self.shell.live.used() > shell_cap) {
+            err = Some(MemError::Limit(self.live.limit()));
         }
-        Ok(())
+        err
     }
 
     /// Locals of the innermost function frame. A subshell, pipeline stage or substitution restores
@@ -81,13 +107,40 @@ impl Fiber {
         }
     }
 
-    /// Pops every frame, leaving each function scope, so a fatal end keeps no local.
-    pub(in super::super) fn unwind_scopes(&mut self) {
-        while let Some(frame) = self.vm.frames.pop() {
-            if let Frame::Func(f) = frame {
-                let _ = self.return_function(f);
-            }
+    fn restore_undo(&mut self, mut undo: OrderedNames<Option<EnvValue>>) {
+        while let Some((name, prev)) = undo.pop() {
+            self.restore_env_slot(&name, prev, &mut None);
         }
+    }
+
+    /// Pops every frame innermost first, restoring function scopes, subshells, stages,
+    /// substitutions and prefix assignments so a fatal end leaves no leaked variable.
+    #[inline(never)]
+    pub(in super::super) fn unwind_scopes(&mut self, exit: i32) {
+        let (live_cap, shell_cap) = (self.live.cap(), self.shell.live.cap());
+        self.live.set_cap(u64::MAX);
+        self.shell.live.set_cap(u64::MAX);
+        let mut swapped = false;
+        reserve_scope(|| {
+            if let Some(simple) = self.vm.simple.take() { self.restore_undo(simple.undo); }
+            while let Some(frame) = self.vm.frames.pop() {
+                let saved = match frame {
+                    Frame::Func(f) => { self.restore_frame(f, false); continue; }
+                    Frame::Restore { undo, .. } => { self.restore_undo(undo); continue; }
+                    Frame::SimpleResume(_, s) => { self.restore_undo(KBox::into_inner(s).undo); continue; }
+                    Frame::SubshellEnd(e) => { let SubshellEnd { env, state } = KBox::into_inner(e); (env, state) }
+                    Frame::StageEnd(e) => { let StageEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
+                    Frame::SubstEnd(e) => { let SubstEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
+                    _ => continue,
+                };
+                self.env = saved.0;
+                self.restore_state(saved.1);
+                swapped = true;
+            }
+            if swapped { self.last_exit = exit; let _ = self.update_status(); }
+        });
+        self.live.set_cap(live_cap);
+        self.shell.live.set_cap(shell_cap);
     }
 
     /// `local name` in the innermost frame (§4.2): the first declaration of `name` there saves
@@ -99,7 +152,11 @@ impl Fiber {
         let prefixed = self.vm.frames[..at]
             .iter()
             .rev()
-            .take_while(|f| matches!(f, Frame::SetLastArg(_) | Frame::Restore { .. }))
+            .take_while(|f| matches!(
+                f,
+                Frame::SetLastArg(_) | Frame::Restore { .. } | Frame::Targets(_)
+                    | Frame::RedirectWrite { .. } | Frame::RestoreStdin(_) | Frame::ProcCleanup { .. }
+            ))
             .any(|f| matches!(f, Frame::Restore { undo, .. } if undo.position(name).is_some()));
         let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
         if frame.cells.iter().any(|c| c.name.as_slice() == name) {
@@ -110,8 +167,8 @@ impl Fiber {
         self.charge_work((1 + cells / 64 + 2 * Self::name_work(name.len(), self.env.len(), 3)) as u64)?;
         let key = bytes_in(name, &self.live)?;
         let scalar = match self.env.position(name) {
-            Some(pos) if prefixed => self.env.entry(pos).map(|(_, v)| v.clone()),
-            Some(pos) => Some(self.env.remove_at(pos).1),
+            Some(pos) if prefixed => self.env.entry(pos).map(|(n, v)| (n.clone(), v.clone())),
+            Some(pos) => Some(self.env.remove_at(pos)),
             None => None,
         };
         let cell = SavedCell { name: key, scalar, array: self.arrays.arrays.remove(name) };
@@ -227,7 +284,7 @@ impl Fiber {
                 return Ok(Some(cur));
             }
             match self.env.get(&cur) {
-                Some(e) if !e.value.is_empty() => cur = bytes_in(&e.value, &self.live)?,
+                Some(e) if !e.value.is_empty() => cur = self.copy_charged(&e.value)?,
                 _ => return Ok(Some(cur)),
             }
         }
@@ -237,13 +294,20 @@ impl Fiber {
     /// `name=value` through the nameref `name` (§5.5): the chain's end receives the value (an
     /// element for an `a[i]` target); a circular chain fails with status 1; an empty target is
     /// re-targeted only to the name of an existing variable, otherwise nothing happens.
-    pub(super) fn assign_ref(&mut self, name: &[u8], value: KBytes) -> Result<(), Fail> {
+    pub(super) fn assign_ref(&mut self, name: &[u8], mut value: KBytes, append: bool) -> Result<(), Fail> {
         let Some(end) = self.ref_chain(name)? else {
             self.diag(&[name, b": circular name reference"], 1)?;
             self.vm.last_subst_exit = Some(1);
             return Ok(());
         };
         if !self.arrays.has_attr(&end, VarAttrs::NAMEREF) {
+            if append {
+                if let Some(mut prev) = self.scalar(&end)? {
+                    self.charge_work(1 + ((prev.len() + value.len()) / BYTE_CHUNK) as u64)?;
+                    prev.try_extend_from_slice(&value)?;
+                    value = prev;
+                }
+            }
             return self.assign_param(&end, value).map(drop);
         }
         if identifier(&value) && (self.env.get(&value).is_some() || self.arrays.arrays.contains_key(value.as_slice())) {
