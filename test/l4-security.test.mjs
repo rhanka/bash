@@ -195,3 +195,23 @@ test("S11: two shells waiting in custom commands never reach each other's /dev/f
   assert.doesNotMatch(c, /OVERWRITTEN_BY_B|B_SECRET/);
   assert.doesNotMatch(d, /OVERWRITTEN_BY_A|A_SECRET/);
 });
+
+test("S11: a waiting custom command without process substitution cannot reach another shell's /dev/fd", async () => {
+  const { InMemoryFs, defineCommand } = await import("../host/index.js");
+  let release;
+  const gate = new Promise((done) => (release = done));
+  const rd = defineCommand("rd", async ([label, path, mode], ctx) => {
+    if (mode !== "w") await gate;
+    const seen = await ctx.fs.readFile(path).catch((e) => e.code ?? "error");
+    if (mode === "w") await ctx.fs.writeFile(path, "OVER_B").catch(() => {});
+    return { stdout: `${label}:${seen}`, stderr: "", exitCode: 0 };
+  });
+  const fs = new InMemoryFs();
+  const [a, b] = ["A", "B"].map(() => new Bash({ fs, isolation: "shared", customCommands: [rd] }));
+  const waiting = a.exec("rd A <(echo A_SECRET)");
+  await new Promise((done) => setTimeout(done, 30));
+  const intruder = await b.exec("rd B /dev/fd/63 w");
+  release();
+  assert.equal(intruder.stdout, "B:ENOENT");
+  assert.equal((await waiting).stdout, "A:A_SECRET\n");
+});

@@ -317,6 +317,8 @@ pub struct Fiber {
     /// new allocation) and the generator state or the virtual time of the assignment.
     /// This fiber's private `/dev/fd` namespace on the volume (`Vfs::set_fd_ns`).
     pub(crate) fd_ns: u32,
+    /// Counted by the volume as waiting on a custom command (`Vfs::host_wait`).
+    host_wait: core::cell::Cell<bool>,
     pub(crate) dyn_vars: core::cell::RefCell<[Option<(KRc<KBytes>, u64)>; 2]>,
     pub(crate) next_virtual_pid: u32,
     pub(crate) cwd: KBytes,
@@ -359,6 +361,12 @@ pub struct Opts<'a> {
     pub cwd: Option<&'a [u8]>,
     pub raw_script: bool,
     pub bypass_custom: Option<&'a str>,
+}
+
+impl Drop for Fiber {
+    fn drop(&mut self) {
+        self.host_unwait();
+    }
 }
 
 impl Fiber {
@@ -443,6 +451,7 @@ impl Fiber {
             bash_pid: shell.process_info.pid,
             dyn_vars: core::cell::RefCell::new([None, None]),
             fd_ns: NEXT_FD_NS.fetch_add(1, core::sync::atomic::Ordering::Relaxed).max(1),
+            host_wait: core::cell::Cell::new(false),
             next_virtual_pid: shell.process_info.pid.saturating_add(1),
             shell,
             live,
@@ -917,8 +926,17 @@ impl Fiber {
     fn fd_leave(&self) {
         let root = &self.shell.root;
         root.set_fd_ns(0, 0);
-        let custom = matches!(self.state, State::Pending(Pending::Custom));
-        root.set_host_fd(self.fd_ns, if custom { self.vm.proc_fds } else { 0 });
+        if matches!(self.state, State::Pending(Pending::Custom)) {
+            root.host_wait(self.fd_ns, self.vm.proc_fds, !self.host_wait.replace(true));
+        } else {
+            self.host_unwait();
+        }
+    }
+
+    fn host_unwait(&self) {
+        if self.host_wait.replace(false) {
+            self.shell.root.host_release(self.fd_ns);
+        }
     }
 
     /// Unlinks the live `/dev/fd/<n>` entries and the namespace (normal end, limit, abort, fatal).
@@ -1577,6 +1595,7 @@ impl Fiber {
         if self.vm.proc_fds != 0 {
             self.fd_sweep();
         }
+        self.host_unwait();
         self.vm = Vm::new(&self.live);
         self.arrays = ArrayStore::new_in(&self.live);
         self.opts = ShellOpts::default();

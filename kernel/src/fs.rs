@@ -373,8 +373,9 @@ pub struct Vfs {
     lazy_hit: RefCell<Option<KBytes>>,
     /// The running fiber's private `/dev/fd` namespace and its live fd bits (`0`: host view).
     fd_ns: Cell<(u32, u64)>,
-    /// Fibers suspended in a custom command, with their live fd bits. Host-API calls see the
-    /// namespace only while exactly one waits; with two or more they see none (fail closed).
+    /// Fibers suspended in a custom command: their count, and the ones recorded with their live
+    /// fd bits (a failed record still counts, so it can only hide a view). See `host_view`.
+    host_waits: Cell<u32>,
     host_fd: RefCell<KVec<(u32, u64)>>,
     /// Changed paths since the last drain: `true` when removed.
     dirty: RefCell<KMap<KBytes, bool>>,
@@ -398,6 +399,16 @@ fn map_mem(e: MemError) -> Code {
     Code::NoSpace
 }
 
+/// The `/dev/fd` namespace host-API calls see. The host API carries no fiber identity, so it is
+/// the waiter's only when exactly one fiber of the volume waits on a custom command and that
+/// fiber has live entries; otherwise none (`ENOENT`).
+fn host_view(waits: u32, recorded: &[(u32, u64)]) -> (u32, u64) {
+    match (waits, recorded) {
+        (1, [(ns, live)]) if *live != 0 => (*ns, *live),
+        _ => (0, 0),
+    }
+}
+
 impl Vfs {
     /// An empty volume holding only `/`. `fs_limit` is the id reported when the budget refuses.
     pub fn create(max_bytes: u64, fs_limit: LimitId) -> MemResult<Vfs> {
@@ -413,7 +424,7 @@ impl Vfs {
         let host_fd = RefCell::new(KVec::new_in(&scratch));
         Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, vmounts, content_cap: Cell::new(u64::MAX),
             write_total: Cell::new(u64::MAX), next_lazy: Cell::new(1), lazy_hit: RefCell::new(None), dirty,
-            link_hops: Cell::new(0), link_budget: Cell::new(u64::MAX), link_exhausted: Cell::new(false), fd_ns: Cell::new((0, 0)), host_fd })
+            link_hops: Cell::new(0), link_budget: Cell::new(u64::MAX), link_exhausted: Cell::new(false), fd_ns: Cell::new((0, 0)), host_waits: Cell::new(0), host_fd })
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -512,28 +523,30 @@ impl Vfs {
         self.fd_ns.set((ns, live));
     }
 
-    /// Registers (`live != 0`) or releases a fiber waiting on a custom command. The host API has
-    /// no per-call fiber identity, so `/dev/fd/<n>` resolves for it only while one fiber waits.
-    pub fn set_host_fd(&self, ns: u32, live: u64) {
+    /// A fiber starts (`fresh`) or keeps waiting on a custom command, whatever its live fds.
+    pub fn host_wait(&self, ns: u32, live: u64, fresh: bool) {
         let mut waiting = self.host_fd.borrow_mut();
-        let at = waiting.iter().position(|e| e.0 == ns);
-        match (at, live) {
-            (Some(i), 0) => drop(waiting.remove(i)),
-            (Some(i), _) => waiting[i].1 = live,
-            // A failed registration leaves the namespace unreachable: fail closed.
-            (None, 0) => {}
-            (None, _) => drop(waiting.try_push((ns, live))),
+        if fresh {
+            self.host_waits.set(self.host_waits.get().saturating_add(1));
+            // A failed record leaves the count above the records: `host_view` shows nothing.
+            let _ = waiting.try_push((ns, live));
+        } else if let Some(e) = waiting.iter_mut().find(|e| e.0 == ns) {
+            e.1 = live;
+        }
+    }
+
+    /// A fiber that `host_wait` counted stops waiting (resumed, finished or dropped).
+    pub fn host_release(&self, ns: u32) {
+        self.host_waits.set(self.host_waits.get().saturating_sub(1));
+        let mut waiting = self.host_fd.borrow_mut();
+        if let Some(i) = waiting.iter().position(|e| e.0 == ns) {
+            waiting.remove(i);
         }
     }
 
     fn fd_view(&self) -> (u32, u64) {
         let run = self.fd_ns.get();
-        let waiting = self.host_fd.borrow();
-        match waiting.as_slice() {
-            _ if run.0 != 0 => run,
-            [one] => *one,
-            _ => (0, 0),
-        }
+        if run.0 != 0 { run } else { host_view(self.host_waits.get(), &self.host_fd.borrow()) }
     }
 
     fn fd_private(&self, key: &mut KBytes) -> Result<(), Code> {
@@ -1488,6 +1501,20 @@ mod tests {
     }
 
     #[test]
+    fn host_view_needs_exactly_one_waiter_with_live_fds() {
+        let (a, b, c) = ((3, 1u64 << 63), (4, 1u64 << 62), (5, 0u64));
+        assert_eq!(host_view(0, &[]), (0, 0));
+        assert_eq!(host_view(1, &[a]), a);
+        assert_eq!(host_view(1, &[c]), (0, 0));
+        assert_eq!(host_view(1, &[]), (0, 0), "unrecorded waiter");
+        for two in [[a, b], [a, c], [c, a], [c, c]] {
+            assert_eq!(host_view(2, &two), (0, 0));
+        }
+        assert_eq!(host_view(2, &[a]), (0, 0), "one waiter unrecorded");
+        assert_eq!(host_view(3, &[a, b, c]), (0, 0));
+    }
+
+    #[test]
     fn dev_fd_is_private_to_its_namespace() {
         let v = vol(1 << 20);
         v.set_fd_ns(3, 1 << 63);
@@ -1502,14 +1529,15 @@ mod tests {
         assert!(list.iter().all(|(n, _)| !n.contains(&0)));
         // Between slices only a fiber waiting on a custom command lends its view to host calls.
         v.set_fd_ns(0, 0);
-        v.set_host_fd(3, 1 << 63);
+        v.host_wait(3, 1 << 63, true);
         assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
-        v.set_host_fd(4, 0);
+        // A second waiter, even one without live fds, hides it from every host call.
+        v.host_wait(4, 0, true);
+        assert_eq!(read(&v, b"/dev/fd/63"), Err(Code::NotFound));
+        v.host_release(4);
         assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
-        v.set_host_fd(4, 1 << 63);
-        assert!(read(&v, b"/dev/fd/63").is_err(), "two waiting fibers: no host view");
-        v.set_host_fd(4, 0);
-        v.set_host_fd(3, 0);
+        v.host_release(3);
+        assert_eq!(read(&v, b"/dev/fd/63"), Err(Code::NotFound));
         v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).unwrap();
         // With no live entry a fiber sees the shared, empty `/dev/fd` and nothing below it.
         v.set_fd_ns(4, 0);
