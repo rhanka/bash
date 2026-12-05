@@ -684,7 +684,7 @@ Room 1 records all `51` cases (`1`–`38` strict `just-bash@3.6.0` parity with `
 
 ### 6.0 Case → slice → status table
 
-| Cases | Exit slice | Required features (all must have landed) | Status at slice exit |
+| Cases | Exit slice | Required features | Mode |
 |---|---|---|---|
 | `1`–`5`, `16` | `L6a-1` | `declare` / `typeset` options, listings, filters, `-f`/`-F`, `-g`, `+` flags, conversion errors, sparse `u64` array storage | Parity |
 | `6`–`7` | `L6a-1` | `local` `-p`/no-arg listing, `-a`/`-n`/`+=` completion, error diagnostics (on L5-1 `FuncFrame`) | Parity |
