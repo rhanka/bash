@@ -246,3 +246,98 @@ impl Fiber {
         self.apply_op(ast, ev, name, op, dq, alone)
     }
 
+    /// `${!ref}`: the target name, or (as `Err`) the final value for a nameref or an empty target.
+    fn indirect_target(&mut self, r: &[u8], op: Option<ParamOp>, alone: bool) -> Result<Result<KBytes, KBytes>, Fail> {
+        let value = self.scalar(r)?;
+        let list = value.as_deref().is_some_and(|v| !matches!(target(v), Target::Other));
+        if !(alone && list) {
+            self.hit_coverage("bash:expansion:indirection")?;
+        }
+        if identifier(r) && self.arrays.has_attr(r, VarAttrs::NAMEREF) {
+            return Ok(Err(value.unwrap_or_else(|| KBytes::new_in(&self.live))));
+        }
+        let Some(value) = value else {
+            if matches!(op, Some(ParamOp::UseAlternative { .. })) {
+                return Ok(Err(KBytes::new_in(&self.live)));
+            }
+            return Err(Fail::BadSubstitution(self.braced(b"${!", r)?));
+        };
+        if value.is_empty() {
+            return Ok(Err(value));
+        }
+        if split_sub(&value).is_some_and(|(_, sub)| sub.contains(&b'~')) {
+            return Err(Fail::BadSubstitution(self.braced(b"${!", r)?));
+        }
+        Ok(Ok(value))
+    }
+
+    pub(super) fn braced(&self, open: &[u8], r: &[u8]) -> Result<KBytes, Fail> {
+        let mut out = bytes_in(open, &self.live)?;
+        out.try_extend_from_slice(r)?;
+        out.try_push(b'}')?;
+        Ok(out)
+    }
+}
+
+impl Fiber {
+    fn apply_op(&mut self, ast: &Ast, ev: &mut WordEval, name: KBytes, op: Option<ParamOp>, dq: bool, alone: bool) -> Result<(), Fail> {
+        let vector = alone && !matches!(target(&name), Target::Other);
+        let Some(op) = op else {
+            let v = self.pval(&name, true)?;
+            return self.emit_val(ev, v, dq, alone);
+        };
+        let v = match op {
+            ParamOp::DefaultValue { word, check_empty }
+            | ParamOp::AssignDefault { word, check_empty }
+            | ParamOp::UseAlternative { word, check_empty } => {
+                return self.default_family(ast, ev, op, name, Some(word), check_empty, dq, alone);
+            }
+            ParamOp::ErrorIfUnset { word, check_empty } => {
+                return self.default_family(ast, ev, op, name, word, check_empty, dq, alone);
+            }
+            ParamOp::Length => {
+                self.hit_coverage("bash:expansion:length")?;
+                self.param_length(&name)?
+            }
+            ParamOp::Substring { offset, length } => {
+                if !vector {
+                    self.hit_coverage("bash:expansion:substring")?;
+                }
+                self.substring(ast, &name, offset, length)?
+            }
+            ParamOp::PatternRemoval { pattern: w, .. }
+            | ParamOp::PatternReplacement { pattern: w, .. }
+            | ParamOp::CaseModification { pattern: Some(w), .. } => {
+                ev.tasks.try_push(Task::Op { op, name, dq, stage: 1, pat: None, vector })?;
+                return self.push_operand(ast, ev, w, false, true);
+            }
+            ParamOp::CaseModification { direction, all, pattern: None } => {
+                if !vector {
+                    self.hit_coverage("bash:expansion:case_modification")?;
+                }
+                let v = self.pval(&name, true)?;
+                self.map_val(v, |f, s| f.case_mod(s, direction, all, None))?
+            }
+            ParamOp::Transform { operator } => {
+                if !vector {
+                    self.hit_coverage("bash:expansion:transform")?;
+                }
+                self.transform(&name, operator)?
+            }
+            ParamOp::ArrayKeys { array, star } => {
+                self.names_list(ast.bytes(array), star, alone, true)?
+            }
+            ParamOp::VarNamePrefix { prefix, star } => {
+                self.names_list(ast.bytes(prefix), star, alone, false)?
+            }
+            _ => self.pval(&name, true)?,
+        };
+        self.emit_val(ev, v, dq, alone)
+    }
+
+    fn push_operand(&mut self, ast: &Ast, ev: &mut WordEval, word: WordId, dq: bool, pat: bool) -> Result<(), Fail> {
+        ev.push_level(self, pat)?;
+        ev.tasks.try_push(Task::Parts { span: ast.words[word.0 as usize].parts, idx: 0, dq })?;
+        Ok(())
+    }
+
