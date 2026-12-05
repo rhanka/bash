@@ -1032,3 +1032,54 @@ pub(super) fn strip_key_quotes(raw: &[u8]) -> &[u8] {
     }
 }
 
+impl Fiber {
+    /// Expands a word into a single scalar `KBytes` (handling tilde, colon-tilde, arithmetic,
+    /// array subscripts, and optional literal brace reconstruction for keyed array values).
+    pub(crate) fn expand_word_l4(
+        &mut self,
+        ast: &Ast,
+        word: WordId,
+        colon_tilde: bool,
+        brace_literal: bool,
+    ) -> Result<KBytes, Fail> {
+        let span = ast.words[word.0 as usize].parts;
+        let mut out = KBytes::new_in(&self.live);
+        let mut at_tilde = true;
+        self.expand_part_span_l4(ast, span, false, colon_tilde, brace_literal, &mut at_tilde, &mut out)?;
+        Ok(out)
+    }
+
+    pub(crate) fn expand_part_slice_l4(
+        &mut self,
+        ast: &Ast,
+        parts: &[WordPart],
+        colon_tilde: bool,
+        brace_literal: bool,
+    ) -> Result<KBytes, Fail> {
+        let mut out = KBytes::new_in(&self.live);
+        let mut at_tilde = true;
+        for &p in parts {
+            self.expand_one_part_l4(ast, p, false, colon_tilde, brace_literal, &mut at_tilde, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn expand_part_span_l4(
+        &mut self,
+        ast: &Ast,
+        span: Span,
+        in_dq: bool,
+        colon_tilde: bool,
+        brace_literal: bool,
+        at_tilde: &mut bool,
+        out: &mut KBytes,
+    ) -> Result<(), Fail> {
+        for idx in span.range() {
+            let p = ast.parts[idx];
+            self.expand_one_part_l4(ast, p, in_dq, colon_tilde, brace_literal, at_tilde, out)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
