@@ -1,13 +1,18 @@
 // The host journal and `bash.compact()` (spec/lots/L7a.md §5.6): one checkpoint per journaled kernel volume,
 // one per journaled shell, and the rebuild of a shell on a fresh store. Imported only by `ext.js`.
 import { concat, decodeUtf8, utf8 } from "./bytes.js";
-import { fsState, volumeOp } from "./fs.js";
+import { fsState, volumeOp, writeChunks } from "./fs.js";
+import { Holder } from "./holder.js";
+import { dirname } from "./paths.js";
 
 const MIB = 1 << 20;
 /** The published checkpoint of each journaled volume, keyed by its stable `InMemoryFs` object. */
 const VOLUMES = new WeakMap();
+/** Staging name of an entry whose parent is a link (a following write would land at the link target). */
+const STAGE = "/\u0001journal-stage";
 
 const run = (st, inst, tag, val, path) => volumeOp(st, inst, val === undefined ? { tag } : { tag, val }, tag, path);
+const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function readAll(st, inst, path8, path) {
   const parts = [];
@@ -97,3 +102,74 @@ export function journal(B) {
     /* the first exec retries */
   }
 }
+
+// ------------------------------------------------------------------------------------------- compaction
+
+/** Records a lazy stub's provider under the origin its fresh volume assigned. */
+function register(st, token, val, load) {
+  const f = decodeUtf8(token).split("\0");
+  (st.holder.lazy ??= new Map()).set(f[0] + "\0" + f[1], { ...val, load });
+}
+
+/**
+ * Installs `tree` on a volume over its seeded layout: layout entries absent from the tree or of another
+ * kind go first, then entries in path order (hard links by equal ino, lazy stubs uncalled, an entry under a
+ * link staged and renamed so it keeps its literal path), then directory times children first.
+ */
+function replay(st, inst, tree) {
+  for (const p of run(st, inst, "all-paths", undefined, "/").map((p) => decodeUtf8(p)).sort(order).reverse()) {
+    const want = tree.get(p)?.kind;
+    const is = p === "/" ? "directory" : run(st, inst, "lstat", utf8(p), p).kind;
+    if (want !== is && !(want === "lazy" && is === "file")) run(st, inst, "remove", { path: utf8(p), recursive: true, force: true }, p);
+  }
+  const links = new Map();
+  const dirs = [];
+  for (const [p, d] of [...tree].sort(([a], [b]) => order(a, b))) {
+    const path8 = utf8(p);
+    if (d.kind === "directory") {
+      if (p !== "/") run(st, inst, "mkdir", { path: path8, recursive: true }, p);
+      run(st, inst, "chmod", { path: path8, mode: d.mode }, p);
+      dirs.push([path8, d.mtimeMs, p]);
+    } else if (d.kind === "symlink") {
+      run(st, inst, "symlink", { source: d.target, target: path8, recursive: false }, p);
+    } else if (links.has(d.ino)) {
+      run(st, inst, "hard-link", { source: links.get(d.ino), target: path8, recursive: false }, p);
+    } else {
+      const at = tree.get(dirname(p))?.kind === "symlink" ? STAGE : p;
+      const at8 = utf8(at);
+      if (d.kind === "lazy") {
+        const val = { path: at8, mode: d.mode, mtimeMs: d.mtimeMs };
+        register(st, run(st, inst, "write-lazy", val, at), val, d.lazyLoad);
+      } else {
+        writeChunks(st, inst, at8, d.data, { mode: d.mode, mtime: Number(d.mtimeMs) }, false, at);
+        links.set(d.ino, path8);
+      }
+      if (at !== p) run(st, inst, "rename", { source: at8, target: path8, recursive: false }, p);
+    }
+  }
+  for (const [path8, mtimeMs, p] of dirs.reverse()) run(st, inst, "utimes", { path: path8, atimeMs: mtimeMs, mtimeMs }, p);
+}
+
+/** The whole tree of a healthy volume, as the journal would publish it. */
+function snapshot(vol) {
+  const st = fsState(vol);
+  const inst = st.holder.instance;
+  const tree = new Map();
+  for (const p of run(st, inst, "all-paths", undefined, "/").map((p) => decodeUtf8(p))) tree.set(p, describe(st, inst, p));
+  return tree;
+}
+
+/** A fresh store with the same module, hooks and ceiling. */
+async function freshStore(old) {
+  const h = new Holder(old.loader, old.hooks, old.ceiling);
+  await h.ensure();
+  return h;
+}
+
+/** Creates the shell of `S` on `vfs`, with its saved working directory and environment. */
+function rebind(S, holder, vfs, saved) {
+  const inst = holder.instance;
+  S.holder = holder;
+  S.shell = inst.call(() => inst.engine.Shell.create(vfs, { ...S.config(), cwd: saved.cwd, env: saved.env }));
+}
+

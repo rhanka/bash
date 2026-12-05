@@ -167,13 +167,11 @@ export function createInMemoryFs(loader) {
         headroom: PROFILES[profile].headroom,
       };
       STATE.set(this, st);
+      // `create` also rebuilds the volume on a fresh store (`bash.compact()`, spec 5.6.3).
+      st.create = (inst) => inst.call(() => inst.engine.Vfs.create(BigInt(maxBytes), internal ? undefined : BigInt(cap)));
       // A restorable shell defers volume creation to the restore-first staged function, which
       // populates `st.vfs` from the restored handles (or from ordinary setup on refusal).
-      if (!internal?.deferVfs) {
-        holder.stage((inst) => {
-          st.vfs = inst.call(() => inst.engine.Vfs.create(BigInt(maxBytes), internal ? undefined : BigInt(cap)));
-        });
-      }
+      if (!internal?.deferVfs) holder.stage((inst) => { st.vfs = st.create(inst); });
       if (initialFiles !== undefined) addFiles(this, initialFiles);
     }
 
