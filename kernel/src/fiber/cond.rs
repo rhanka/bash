@@ -5,6 +5,8 @@ use super::super::syntax::{CondBinOp, CondExpr, CondId, CondUnaryOp, WordId};
 use super::super::*;
 use super::Frame;
 use crate::cmd::{VfsAccess, VfsPoll, VfsReply};
+use crate::glob::{CompiledGlob, GlobError, GlobOptions};
+use crate::limits::I_CALL_DEPTH;
 use crate::regex::{CompileLimits, CompiledRegex, MatchError, RegexError, RegexFlags, RegexMode};
 
 enum CondTask { Eval(CondId), Not, Logic { and: bool, rhs: CondId }, WaitStat(TestOp), BinaryRhs { op: CondBinOp, lhs: KBytes, rhs: WordId } }
@@ -50,10 +52,24 @@ impl Fiber {
                 }
                 CondTask::WaitStat(op) => st.vals.try_push(test_predicate(op, self.vm.stat_reply.take().flatten()))?,
                 CondTask::BinaryRhs { op, lhs, rhs } => {
-                    let Some(mut done) = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::Word(rhs), false, false))? else {
-                        return self.suspend_cond(ast, st, CondTask::BinaryRhs { op, lhs, rhs });
+                    let r = match op {
+                        CondBinOp::StrEq | CondBinOp::StrNe => match self.expand_pattern_word(ast, rhs) {
+                            Ok(v) => v,
+                            Err(Fail::Arith(m)) => { self.write_arith_error(&m, false)?; return Ok(None); }
+                            Err(e) => return Err(e),
+                        },
+                        CondBinOp::RegexMatch => match self.expand_regex_word(ast, rhs) {
+                            Ok(v) => v,
+                            Err(Fail::Arith(m)) => { self.write_arith_error(&m, false)?; return Ok(None); }
+                            Err(e) => return Err(e),
+                        },
+                        _ => {
+                            let Some(mut done) = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::Word(rhs), false, false))? else {
+                                return self.suspend_cond(ast, st, CondTask::BinaryRhs { op, lhs, rhs });
+                            };
+                            done.take_scalar(self)
+                        }
                     };
-                    let r = done.take_scalar(self);
                     let Some(ok) = self.eval_cond_binary(op, &lhs, &r)? else { return Ok(None); };
                     st.vals.try_push(ok)?;
                 }
@@ -129,16 +145,70 @@ impl Fiber {
     }
 
     fn eval_cond_binary(&mut self, op: CondBinOp, l: &[u8], r: &[u8]) -> Result<Option<bool>, Fail> {
-        if op != CondBinOp::RegexMatch { return Ok(Some(eval_binary_simple(op, l, r))); }
-        let mut re = match CompiledRegex::compile(r, RegexMode::Extended, RegexFlags::default(), CompileLimits::default(), &self.live) {
-            Ok(re) => re,
-            Err(RegexError::Mem(m)) => return Err(Fail::Mem(m)),
-            Err(_) => { self.write_out(Chan::Stderr, b"bash: conditional binary operator expected\n")?; self.last_exit = 2; return Ok(None); }
-        };
-        match re.is_match(l, &self.live, &mut |_| Ok(())) {
-            Ok(v) => Ok(Some(v)),
-            Err(MatchError::Mem(e)) => Err(Fail::Mem(e)),
-            Err(_) => Err(Fail::Work),
+        match op {
+            CondBinOp::StrEq | CondBinOp::StrNe => {
+                let depth = self.shell.lim.vals[I_CALL_DEPTH].min(u32::MAX as u64) as u32;
+                let opts = GlobOptions {
+                    extglob: true,
+                    nocase: self.shopt.nocasematch,
+                    pathname: false,
+                    dotglob: true,
+                    max_extglob_depth: depth,
+                };
+                let g = match CompiledGlob::compile(r, opts, &self.scratch) {
+                    Ok(g) => g,
+                    Err(GlobError::Mem(e)) => return Err(e.into()),
+                    Err(_) => return Ok(Some(op == CondBinOp::StrNe)),
+                };
+                let mut work = |u: u64| self.charge_work(u).map_err(|_| ());
+                let matched = match g.is_match(l, &self.scratch, &mut work) {
+                    Ok(m) => m,
+                    Err(GlobError::Mem(e)) => return Err(e.into()),
+                    Err(GlobError::FuelExhausted) => return Err(Fail::Work),
+                    Err(_) => false,
+                };
+                Ok(Some(if op == CondBinOp::StrEq { matched } else { !matched }))
+            }
+            CondBinOp::RegexMatch => {
+                let flags = RegexFlags { ignore_case: self.shopt.nocasematch, ..RegexFlags::default() };
+                let mut re = match CompiledRegex::compile(r, RegexMode::Extended, flags, CompileLimits::default(), &self.live) {
+                    Ok(re) => re,
+                    Err(RegexError::Mem(m)) => return Err(Fail::Mem(m)),
+                    Err(_) => {
+                        self.write_out(Chan::Stderr, b"bash: conditional binary operator expected\n")?;
+                        self.last_exit = 2;
+                        return Ok(None);
+                    }
+                };
+                let mut work = |u: u64| self.charge_work(u).map_err(|_| ());
+                match re.is_match(l, &self.live, &mut work) {
+                    Ok(v) => Ok(Some(v)),
+                    Err(MatchError::Mem(e)) => Err(Fail::Mem(e)),
+                    Err(_) => Err(Fail::Work),
+                }
+            }
+            CondBinOp::Eq | CondBinOp::Ne | CondBinOp::Lt | CondBinOp::Le | CondBinOp::Gt | CondBinOp::Ge => {
+                let a = match self.eval_arith_str(l) {
+                    Ok(v) => crate::num::f64_trunc(v) as i64,
+                    Err(Fail::Arith(m)) => { self.write_arith_error(&m, false)?; return Ok(None); }
+                    Err(e) => return Err(e),
+                };
+                let b = match self.eval_arith_str(r) {
+                    Ok(v) => crate::num::f64_trunc(v) as i64,
+                    Err(Fail::Arith(m)) => { self.write_arith_error(&m, false)?; return Ok(None); }
+                    Err(e) => return Err(e),
+                };
+                Ok(Some(match op {
+                    CondBinOp::Eq => a == b,
+                    CondBinOp::Ne => a != b,
+                    CondBinOp::Lt => a < b,
+                    CondBinOp::Le => a <= b,
+                    CondBinOp::Gt => a > b,
+                    CondBinOp::Ge => a >= b,
+                    _ => unreachable!(),
+                }))
+            }
+            _ => Ok(Some(eval_binary_simple(op, l, r))),
         }
     }
 }
