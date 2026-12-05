@@ -1,10 +1,10 @@
 //! Non-recursive explicit-stack VM for L3: pipelines, lists, control flow (`If`, `For`,
 //! `While`, `Until`, `Subshell`, `Group`, `FunctionDef`), `time [-p]`, fd-0 heredocs/herestrings,
 //! and deferred statement syntax errors.
-use super::array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs, I_LOOP_ITER};
+use super::array::{ArrayStore, ShellArray, ShellOpts, ShoptOpts, VarAttrs, I_LOOP_ITER};
 use super::brace::word_has_brace;
 use super::expand::{
-    word_has_colon_tilde, word_needs_mut_expand, Argument, Delimiters, Expander, Fields, Scalar,
+    strip_key_quotes, word_has_colon_tilde, word_needs_mut_expand, Argument, Delimiters, Expander, Fields, Scalar,
     BYTE_CHUNK,
 };
 use super::syntax::{
@@ -1472,8 +1472,13 @@ impl Fiber {
                 s.assign_idx += 1;
                 continue;
             }
+            if let (Some(sub), Some(val_word)) = (assign.subscript, a.value_word) {
+                self.exec_subscript_assign(ast, name, ast.bytes(sub), val_word, assign.append)?;
+                s.assignment = None;
+                s.assign_idx += 1;
+                continue;
+            }
             let Some(val_word) = a.value_word else {
-                // Array literal assignments (`a=(...)`) are executed in L5.
                 s.assignment = None;
                 s.assign_idx += 1;
                 continue;
@@ -1519,7 +1524,22 @@ impl Fiber {
                 .and_then(|pos| self.env.entry(pos))
                 .is_some_and(|(_, e)| e.exported);
             let value = self.apply_var_attrs(name, value)?;
-            let exported = has_command || self.opts.allexport || previous_exp;
+            let exported = has_command
+                || self.opts.allexport
+                || self.arrays.has_attr(name, VarAttrs::EXPORTED)
+                || previous_exp;
+            if !has_command {
+                if let Some(arr) = self.arrays.arrays.get_mut(name) {
+                    let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+                    match arr {
+                        ShellArray::Indexed(_) => arr.set_indexed(0, &value, false, cap, &self.live)?,
+                        ShellArray::Assoc(_) => arr.set_assoc(b"0", &value, false, cap, &self.live)?,
+                    }
+                    s.assignment = None;
+                    s.assign_idx += 1;
+                    continue;
+                }
+            }
             let value = self.env.own_value(value, exported)?;
             let (key, previous) = if let Some(pos) = a.position {
                 let previous = self.env.replace_at(pos, value);
@@ -1710,6 +1730,53 @@ impl Fiber {
         } else {
             self.expand_arg_l4(ast, word, out)
         }
+    }
+
+    /// Evaluates an indexed-array subscript, counting negative values back from the end.
+    fn array_index(&mut self, name: &[u8], raw: &[u8]) -> Result<u64, Fail> {
+        let i = crate::num::f64_trunc(self.eval_arith_str(raw)?) as i64;
+        if i >= 0 {
+            return Ok(i as u64);
+        }
+        let max = self.arrays.arrays.get(name).and_then(ShellArray::max_index).map(|m| m as i64);
+        let max = max.or_else(|| self.env.get(name).map(|_| 0)).unwrap_or(-1);
+        if max + 1 + i >= 0 {
+            return Ok((max + 1 + i) as u64);
+        }
+        let (ns, ss) = (core::str::from_utf8(name).unwrap_or("?"), core::str::from_utf8(raw).unwrap_or("?"));
+        let msg = fmt_in(&self.live, |w| write!(w, "{ns}[{ss}]: bad array subscript"))?;
+        Err(Fail::Arith(msg.into_bytes()))
+    }
+
+    /// Executes `name[sub]=value` / `name[sub]+=value`, promoting a scalar to element 0.
+    fn exec_subscript_assign(
+        &mut self,
+        ast: &Ast,
+        name: &[u8],
+        sub_raw: &[u8],
+        val_word: WordId,
+        append: bool,
+    ) -> Result<(), Fail> {
+        if sub_raw.is_empty() {
+            let ns = core::str::from_utf8(name).unwrap_or("?");
+            let msg = fmt_in(&self.live, |w| write!(w, "{ns}[]: bad array subscript"))?;
+            return Err(Fail::Arith(msg.into_bytes()));
+        }
+        let val = self.expand_word_l4(ast, val_word, true, false)?;
+        let val = self.apply_var_attrs(name, val)?;
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        if self.arrays.is_assoc(name) {
+            let arr = self.arrays.ensure_assoc(name, &self.live)?;
+            return arr.set_assoc(strip_key_quotes(sub_raw), &val, append, cap, &self.live);
+        }
+        let idx = self.array_index(name, sub_raw)?;
+        if let Some(pos) = self.env.position(name) {
+            let (_, prev) = self.env.remove_at(pos);
+            let arr = self.arrays.ensure_indexed(name, &self.live)?;
+            arr.set_indexed(0, &prev.value, false, cap, &self.live)?;
+        }
+        let arr = self.arrays.ensure_indexed(name, &self.live)?;
+        arr.set_indexed(idx, &val, append, cap, &self.live)
     }
 
     fn write_arith_error(&mut self, msg: &[u8], is_cmd: bool) -> Result<(), Fail> {
