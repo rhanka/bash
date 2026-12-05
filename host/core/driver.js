@@ -234,7 +234,6 @@ export function* execLoop(B, script, o) {
       const served = yield* serve(x, step.val);
       reason = served.cancel ?? (o.deadline === undefined ? undefined : cancelReason(x));
       if (reason) return finish(x, cancel(x, reason));
-      rejectReadOnlyRedirect(step.val.req, served.outcome);
       step = inst.call(() => x.fiber.resume(step.val.epoch, served.outcome, served.work));
     }
   } catch (e) {
@@ -412,14 +411,6 @@ function resultSize(r) {
 
 function batchOpPath({ tag, val }) {
   return tag === "symlink" ? val.target : val instanceof Uint8Array ? val : val?.path ?? val?.root ?? val?.source ?? utf8("/");
-}
-
-function rejectReadOnlyRedirect(req, outcome) {
-  const op = req.tag === "fs-batch" && req.val.ops.length === 1 && outcome.tag === "fs" ? req.val.ops[0] : null;
-  const res = op && outcome.val[0];
-  if (op?.tag === "write-file" && op.val.truncate && op.val.offset === undefined && !op.val.data.length && res?.tag === "err" && res.val.code === "read-only") {
-    throw new Error("EROFS: read-only file system, write '" + decodeUtf8(op.val.path) + "'");
-  }
 }
 
 function* serve(x, pc) {
