@@ -288,3 +288,147 @@ One handler serves both names. Parsing is `Scan::Anywhere` with bundling (`-ix`)
 | quoted subscript on an indexed array (`unset "a['k']"`) | `bash: unset: 'k': not a valid identifier` (subscript text as written, no backquote) | 1 | recoverable | unverified |
 | negative index beyond the first element | `bash: line N: unset: [-K]: bad array subscript` | 1 | recoverable | unverified |
 
+### 5.6 `exec` with a command word (L6a-2; without one: `spec/lots/L5.md` §5.10.5)
+1. `exec` with no word, or with `--` as its **first** word, keeps the L5 persistent-redirection behaviour, including `exec -- echo hi` printing nothing *(quirk, L5)*.
+2. `exec cmd args`: `cmd` is dispatched again from the builtin step of `spec/lots/L5.md` §5.13 item 2 with `Bypass::None`, so `exec f` calls function `f` and builtins run as builtins. Prefix assignments are visible to `cmd` (ref-test). The redirections written on the `exec` command use the **persistent** policy and stay in effect afterwards (unverified, L5 §5.10.5 last sentence). A write error inside `cmd` is reported without the `bash: ` prefix (`printf: write error: Bad file descriptor`, ref-test).
+3. **The shell is not replaced and does not end**: once `cmd` returns, `$?` is its status and the next command runs *(quirk, unverified; GNU bash ends the shell; Q-X1)*.
+4. `exec -a name cmd`, `exec -c cmd`, `exec -l cmd`: the reference has no `exec` options, so the option word is the command: `bash: -a: command not found`, status 127, recoverable *(quirk, unverified)*.
+5. `exec nosuch`: `bash: nosuch: command not found`, status 127, recoverable *(quirk, unverified; GNU bash exits a non-interactive shell)*.
+6. **Sandbox rule.** `exec` never asks the host for a process and never replaces the kernel instance; resolution stops at kernel builtins, functions, kernel commands, custom commands and their path stubs, or a sandbox script run by the kernel.
+
+### 5.7 `command` (L6a-2)
+1. Options (`Scan::Leading`, bundled): letters `p`, `v`, `V`; **unknown letters are ignored silently** (unverified); `--` ends parsing. With no operand left (`command`, `command --`, `command -v`) the status is 0 (ref-test for `command`).
+2. `command name args`: dispatches `name` with functions skipped (`Bypass::Functions`), builtins kept (ref-test).
+3. `-p`: the external lookup uses `PATH=/usr/bin:/bin` for this call and bypasses the hash table (ref-test).
+4. `-v` / `-V` (`-V` wins when both are given) describe each operand in the order alias, keyword, builtin, function, path containing `/`, registered command (ref-test):
+
+| Kind | `-v` (stdout) | `-V` (stdout) | Basis |
+|---|---|---|---|
+| alias (L6b-1 table) | `alias ll='ls -l'` | `ll is an alias for "ls -l"` *(quirk: GNU says `aliased to`)* | ref-test, case pending L6b-1 |
+| keyword (`for`, `if`, `[[`, ...) | `for` | `for is a shell keyword` | ref-test |
+| builtin (the 59 names of L5 §5.13) | `cd` | `cd is a shell builtin` | ref-test |
+| function | `f` | `f is a function` (no body, *quirk*) | ref-test |
+| name with `/`, an executable non-directory | the name as given | `p is p` | ref-test (`-v`) |
+| registered command | the first `PATH` directory holding its executable stub, joined as `dir/name`, else `/usr/bin/name` | `name is dir/name` | ref-test |
+| not found, or empty name | nothing | stderr `name: not found` (no `bash: ` prefix) | ref-test |
+
+5. Status of `-v`/`-V`: 0 when every operand was found, else 1 *(quirk: GNU bash returns the status of the last operand)*; ref-test.
+6. An executable user script on `PATH` that is not a registered command is reported as not found by `command -v` *(quirk, unverified)*.
+
+### 5.8 `builtin` (L6a-2)
+1. `builtin` and `builtin --` give status 0 (ref-test).
+2. `builtin name args`: `name` must be one of the 59 builtin names of the L5 id table; otherwise `bash: builtin: NAME: not a shell builtin`, status 1 (ref-test). `builtin -x` gives the same message with `-x` (no option diagnostic, unverified).
+3. A listed name runs with functions skipped (`Bypass::Functions`) (ref-test). A listed name without a shell handler (`echo`, `printf`, `pwd`, `kill`, `jobs`, ...) continues to the registered-command lookup, and `bash: NAME: command not found`, status 127, when no command is registered (unverified). `builtin trap` follows the L5 trap subset (L5 §3.4 row 1).
+
+### 5.9 `eval` and `source` rows not owned by L5 (L6a-4)
+L5 owns `eval` joining, `--`, `-x` (invalid option and usage), parse errors and flow (`spec/lots/L5.md` §5.9.1), and `source` lookup, missing file, no argument, parse error, positionals, `return` and depth (§5.9.2–§5.9.3). L6a adds the remaining rows:
+1. `eval -` runs a command named `-`: `bash: -: command not found`, status 127 (ref-test). Only the first word is checked for an option: `eval echo -x` prints `-x`.
+2. `source` strips only a leading `--` (ref-test); any other word starting with `-` is a file name: `source -x` gives `bash: -x: No such file or directory`, status 1 (unverified).
+3. `source DIR` on a directory: `bash: DIR: No such file or directory`, status 1 *(quirk: GNU says `is a directory`; ref-test)*. `. ` with no argument uses the word `source` in its message (L5) (unverified for `.`).
+4. `shopt sourcepath` is not consulted (always on) (unverified).
+5. `eval`, `source` and `.` are pre-function builtins (`source(){ ...; }; source f` runs the file), and `eval` is pre-function only in posix mode (L5 §5.13 item 2).
+
+### 5.10 `read` (L6a-3)
+
+#### 5.10.1 Options
+`Scan::Anywhere` with bundling: options are recognised anywhere in the argument list; a value letter takes the rest of its word when anything follows, else the next word (`-rn1`, `-n 3`, `-rd ''`, ref-test); `--` makes every later word a name. A value letter that is the last word is ignored and `read` runs with defaults (unverified).
+
+| Option | Effect | Basis |
+|---|---|---|
+| `-r` | raw: backslash is not special | ref-test |
+| `-a A` | split into indexed array `A`, cleared first | ref-test |
+| `-d D` | delimiter is the first byte of `D`; `-d ''` is NUL. A multi-byte `D` never matches, so `read` runs to end of input *(quirk, unverified)* | ref-test (`''`) |
+| `-n N` | at most `N` units, stops at the delimiter; `IFS` splitting and backslash processing apply | ref-test |
+| `-N N` | exactly `N` units; ignores the delimiter; no splitting, no backslash processing; the value goes to the first name, or to `REPLY` when no name is given, even with `-a` | ref-test |
+| `-p P` | accepted; the prompt is **never printed** (stdout and stderr stay empty) | ref-test |
+| `-t T` | §5.10.5 | ref-test |
+| `-u FD` | read from fd `FD` of the L5 fd table | ref-test |
+| `-s`, `-e`, `-P` | accepted, no effect (`-P` is not a bash option) | ref-test (`-s`) |
+| `-i X` | ignored; it always consumes the next word when one exists, even inside a bundle (`-itext` consumes the next word) *(quirk, unverified)* | unverified |
+| any other letter | skipped silently; there is **no** invalid-option diagnostic *(quirk: GNU prints `invalid option` and usage, status 2)* | unverified |
+
+Numbers: `-n`/`-N`/`-u` take the leading decimal digits (`3abc` is 3); `-t` takes a leading decimal number with an optional fraction (non-numeric is 0).
+
+#### 5.10.2 Errors and statuses
+| Condition | stderr | Status | Fatality | Basis |
+|---|---|---|---|---|
+| `-n`/`-N` value not a non-negative number (`-n -1`, `-n abc`) | none | 1 | recoverable, nothing read | ref-test |
+| `-t` negative other than exactly `-1` | none | 1 | recoverable | ref-test (`-0.5`) |
+| `-u` value non-numeric or negative | none | 1 | recoverable | ref-test (`-3`) |
+| `-u FD` not open | `bash: read: FD: invalid file descriptor: Bad file descriptor` | 1 | recoverable | ref-test |
+| `-u 1`, `-u 2`, or a write-only fd | `bash: read: read error: FD: Bad file descriptor` | 1 | recoverable | unverified |
+| invalid name (`1x`, `a[1]`, `-`) | ``bash: read: `NAME': not a valid identifier`` | 1 | recoverable | unverified |
+| readonly target | `bash: NAME: readonly variable` | 1 | **fatal** | ref-test |
+| end of input before any byte | none; every name (and `REPLY`) is set to `""`, the `-a` array is cleared | 1 | — | ref-test |
+| partial last line without delimiter | none; values are assigned | 1 | — | ref-test |
+| stdin redirected from a directory | none | 1 | — | ref-test |
+| line over `maxStringLength`; fields over `maxArrayElements` | §5.12 | 126 | limit | ref-test / unverified |
+
+#### 5.10.3 Splitting and backslashes
+1. **Default `REPLY`.** When the only name is `REPLY` (implicit, or written `read REPLY`), the whole line is assigned without `IFS` trimming; backslashes are processed unless `-r` *(quirk for the explicit form: GNU bash trims `read REPLY`; ref-test for the implicit form)*.
+2. **Names.** Fields are split with the current `IFS` (default when unset): leading `IFS` whitespace is skipped; a leading non-whitespace `IFS` byte yields an empty first field; two adjacent non-whitespace `IFS` bytes yield an empty field; a trailing one does not. The last name receives the rest of the line **as written** (inner separators kept), minus trailing `IFS` whitespace and minus one trailing non-whitespace `IFS` byte when no other non-whitespace `IFS` byte occurs in that rest. Names beyond the fields are set to `""` (ref-test). Empty `IFS`: one field (none for empty input) (ref-test).
+3. **`-a`.** The fields become elements `0..n-1` of the cleared array (ref-test). An associative target raises no error (unverified; the snapshot records the resulting state).
+4. **Backslashes without `-r`.** Backslash-newline is a line continuation whatever the delimiter; backslash before the delimiter yields a literal delimiter; any other `\X` protects `X` from splitting and becomes `X` (ref-test). With `-n`, `\X` counts as one unit and continuation applies only when the delimiter is newline (ref-test).
+5. `read` splitting is its own mode of `split.rs` (it differs from word splitting in the last-name rule); word splitting is unchanged.
+
+#### 5.10.4 Counts and statuses of `-n`/`-N`
+`-n N` returns 0 when `N` units were read or the delimiter was hit, 1 at end of input before that; `-n 0` assigns `""` with status 0 (ref-test). Units are **bytes** of the input (the reference counts code units of a byte-packed string, so a UTF-8 character of 3 bytes counts 3) *(quirk: GNU counts characters; unverified)*.
+
+#### 5.10.5 `-t` (never waits)
+1. `-t 0` (or a non-numeric value): returns 0 **without reading**, after clearing the `-a` array or setting every name and `REPLY` to `""` *(quirk: GNU leaves them untouched; ref-test for status and empty `REPLY`)*. It is evaluated before `-u`, so `read -t 0 -u 9` returns 0 (unverified).
+2. `-t T` with `T > 0`, and `-t -1`: an ordinary read of the available input; 1 on empty input (ref-test).
+3. **Sandbox rule (S11).** `read -t` never sleeps, never reads the host clock and never yields on a timer; the kernel's input is complete when `read` runs (a pipe from an earlier stage, a file snapshot, here-document or the exec stdin), so the timeout can never fire.
+
+#### 5.10.6 Input source and offsets
+1. With `-u FD` (FD > 0 and not a dup of fd 0): the fd entry (readable kinds `Input`, `ReadWrite`, `Stdin` of `spec/lots/L5.md` §4.4). Otherwise fd 0 of the command (pipe, here-string, here-document, redirection, or the stdin owned by the enclosing loop or group, L5 §5.10.6).
+2. `read` consumes exactly through the delimiter (or the unit count) and advances the shared offset of the entry it read, so the next `read` or command continues there (ref-test, L5 `l5/redir-loop-stdin-ownership`).
+3. When `read` runs under `command`, `builtin` or `exec`, a `<&N` redirection on that command is **not** advanced *(quirk, unverified; the snapshot of `l6a/read-wrapped-offset` decides)*.
+4. An empty redirection inside a redirected loop (`read x </dev/null` inside `while ...; done <f`) reads the loop's input in the reference *(quirk, unverified)*: recorded by case `l6a/read-empty-redirect`; if the L5 fd table cannot express it, the conductor takes it to §9.
+
+### 5.11 `mapfile` / `readarray` (L6a-3)
+1. **Options** (`Scan::ExactWords`, no bundling): `-d D`, `-n N`, `-O N`, `-s N`, `-t`, each a separate word with its value in the next word; `-n3` or `-tn3` are unknown words and are skipped silently *(quirk, unverified)*. Every other word starting with `-` is skipped, `--` included. The **last** non-option word is the array name (default `MAPFILE`). A value option that is the last word is skipped.
+
+| Option | Effect | Basis |
+|---|---|---|
+| `-d D` | splits on the whole string `D` (multi-byte works, unlike `read`); `-d ''` splits on NUL | ref-test (`''`) / unverified |
+| `-n N` | at most `N` lines; 0 means all; a negative `N` reads every delimited line and drops a final unterminated one *(quirk, unverified)* | ref-test |
+| `-O N` | origin: elements are stored from index `N`; a non-zero origin keeps the existing elements, `-O 0` clears the array *(quirk: GNU keeps them; unverified)* | ref-test |
+| `-s N` | skip the first `N` lines | ref-test |
+| `-t` | strip the delimiter; a CR before it is kept | ref-test |
+| `-u FD` | the option and its value are swallowed and stdin is still read *(quirk, unverified; Q-M1)* | unverified |
+| `-C cb`, `-c q` | swallowed; the callback **never runs** *(quirk, unverified)* | unverified |
+
+2. Non-numeric `-n`/`-s`/`-O` values are 0. Without `-t` the delimiter stays in each element, except NUL, which is never kept. Each line is cut at its first NUL byte; a trailing unterminated line is kept (ref-test).
+3. **Consumption** *(quirk, unverified)*: `mapfile` consumes **all** of its stdin even with `-n`, so `{ mapfile -n1 a; read b; } <f` leaves `b` empty. Each line charges one work unit.
+4. With Q-M1 answered "diverge", `-u FD` reads fd `FD` through `read_line` and advances its offset like `read -u` (§3.4 row 3).
+5. An associative or scalar target raises no error (unverified; the snapshot records the state). Directory input: status 0, empty array (ref-test).
+
+| Condition | stderr (no `bash: ` prefix unless shown) | Status | Fatality | Basis |
+|---|---|---|---|---|
+| invalid array name | `mapfile: NAME: not a valid identifier` | 1 | recoverable | unverified |
+| negative origin | `mapfile: invalid array origin` | 1 | recoverable | ref-test |
+| readonly array (checked before reading any input) | `mapfile: NAME: readonly variable` | 1 | **fatal** | unverified |
+| more elements than `maxArrayElements` | `mapfile: array element limit exceeded (N)` | 1 | **recoverable** *(quirk: not a limit result)* | unverified |
+| a line over `maxStringLength` | `bash: mapfile: string length limit exceeded (N bytes)` | 126 | limit | ref-test |
+
+### 5.12 Limits and sandbox rules (all slices)
+| Surface | Bound | Result when exceeded | Owner |
+|---|---|---|---|
+| `read` line length (bytes accumulated before the delimiter, continuations included) | `maxStringLength`, checked before each growth | `bash: read: string length limit exceeded (N bytes)`, 126, `limitName "maxStringLength"` (ref-test) | L6a-3 |
+| `read -a` / `read` fields | `maxArrayElements` | `bash: array element limit exceeded (N)`, 126, `"maxArrayElements"` (unverified) | L6a-3 |
+| `read`/`mapfile` total input | `maxInputBytes` where the input entered the shell (exec stdin, file snapshot, here-document: L1b, L5 §4.4); nothing new | L1b/L5 texts | — |
+| `mapfile` line count | `maxArrayElements` | status 1 message of §5.11 (recoverable) | L6a-3 |
+| `mapfile` line length | `maxStringLength` | `bash: mapfile: string length limit exceeded (N bytes)`, 126 | L6a-3 |
+| `mapfile` work | one `maxWorkUnits` unit per line plus one per `BYTE_CHUNK` of copied bytes | L2 work text, 126 | L6a-3 |
+| array literals of `declare`/`local`/`readonly` | `maxArrayElements` and `maxStringLength` of the literal bytes | `bash: array element limit exceeded (N)` / `array assignment string limit exceeded (N bytes)` (prefix to confirm by snapshot), 126 (ref-test) | L4, unchanged |
+| arguments after expansion | `maxArrayElements` | `bash: expanded argument element limit exceeded (N)`, 126 (L4) | L4 |
+| scalar `+=` in `declare`, `typeset`, `local`, `readonly`, `export` | `maxStringLength`, checked before growth (`export` included: §3.4 row 4) | L4 `maxStringLength` text, 126 | L6a-1 |
+| listings (`declare -p`, `export -p`, `readonly`, `local`, `declare -F`) | `maxOutputSize` | L2 output text, 126; partial output as recorded by case 23 | L6a-1 |
+| `eval`/`source` nesting and text | `maxSourceDepth`, `maxStringLength` | `spec/lots/L5.md` §5.9.3, §4.3 | L5 |
+| `exec` without a command word | `maxFileDescriptors` | L5 §5.10.7 | L5 |
+| `exec cmd`, `command cmd`, `builtin cmd` | `maxCommandCount` is charged once per simple-command node, so the re-dispatched command is not charged again (unverified, caps test of §7 gate 4); `maxCallDepth` for a wrapped function call | L2/L5 texts | L6a-2 |
+
+Sandbox rules: no L6a builtin issues a host request other than the existing `FsBatch` (host-mount `source` and PATH stats, `read -u` on a host-mount file snapshot) (S2); `exec`, `command`, `builtin` never spawn (§5.6 item 6); `read -t` never touches a clock (§5.10.5 item 3); names such as `__proto__` stay ordinary in every listing and in `ExecResult.env` (S10).
+
+---
+
