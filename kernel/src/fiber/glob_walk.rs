@@ -29,7 +29,7 @@ pub(super) fn has_glob(pat: &[u8], extglob: bool) -> bool {
     false
 }
 
-fn unescape(pat: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+pub(super) fn unescape(pat: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     let mut i = 0;
     while i < pat.len() {
         if pat[i] == b'\\' && i + 1 < pat.len() {

@@ -162,7 +162,7 @@ impl Fiber {
 
     /// Expands a target to one absolute path; several words or matches are ambiguous.
     fn redirect_path(&mut self, ast: &Ast, word: WordId, slot: &mut Option<KBox<WordEval>>) -> Result<Option<KBytes>, Fail2> {
-        let target = match self.redirect_target_job(ast, word, slot) {
+        let target = match self.expand_redirect_target(ast, word, slot) {
             Ok(Some(t)) => t,
             Ok(None) => return Ok(None),
             Err(Fail::Failglob(val)) => {
@@ -187,16 +187,38 @@ impl Fiber {
         }
     }
 
-    /// The single word a redirect target expands to (`Fail::AmbiguousRedirect` otherwise).
-    pub(super) fn redirect_target_job(&mut self, ast: &Ast, word: WordId, slot: &mut Option<KBox<WordEval>>) -> Result<Option<KBytes>, Fail> {
+    /// `expand_redirect_target`: the single word a redirect target expands to. Several words
+    /// (`Fail::AmbiguousRedirect` with the source text) or several glob matches (with the value)
+    /// are ambiguous; no match is `Fail::Failglob` under `failglob`, else the unescaped value.
+    pub(super) fn expand_redirect_target(&mut self, ast: &Ast, word: WordId, slot: &mut Option<KBox<WordEval>>) -> Result<Option<KBytes>, Fail> {
         let job = self.word_job(ast, slot, |f| f.start_fields(ast, Src::Word(word)))?;
         let Some(ev) = job else { return Ok(None) };
         let mut vals = KVec::new_in(&self.live);
-        self.finish_fields(ast, &ev.segs, &mut vals, false)?;
-        if vals.len() != 1 {
+        let noglob = core::mem::replace(&mut self.opts.noglob, true);
+        let r = self.finish_fields(ast, &ev.segs, &mut vals, false);
+        self.opts.noglob = noglob;
+        r?;
+        let (Some(val), 1) = (vals.pop(), vals.len() + 1) else {
             return Err(Fail::AmbiguousRedirect(raw_word(ast, word, &self.live)?));
+        };
+        let parts = &ast.parts[ast.words[word.0 as usize].parts.range()];
+        let quoted = ev.segs.iter().any(|s| s.kind == crate::fiber::param::Kind::Quoted)
+            || parts.iter().any(|p| matches!(p, WordPart::ProcessSubst { .. }));
+        if noglob || quoted || !crate::fiber::glob_walk::has_glob(&val, self.shopt.extglob) {
+            return Ok(Some(val));
         }
-        Ok(vals.pop())
+        let mut found = KVec::new_in(&self.live);
+        self.glob_walk(&val, &mut found)?;
+        match found.len() {
+            1 => Ok(found.pop()),
+            0 if self.shopt.failglob => Err(Fail::Failglob(val)),
+            0 => {
+                let mut out = KBytes::new_in(&self.live);
+                crate::fiber::glob_walk::unescape(&val, &mut out)?;
+                Ok(Some(out))
+            }
+            _ => Err(Fail::AmbiguousRedirect(val)),
+        }
     }
 
     fn redirect_stdin(&mut self, data: &[u8], newline: bool) -> Result<(), Fail> {
