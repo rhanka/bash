@@ -167,3 +167,134 @@ Every limit below is a deterministic `ExecResult` with `status: Status::LimitExc
 
 ---
 
+## 5. Per-builtin behavioural specification (options & errors)
+
+### 5.0 Evidence basis & quoting conventions
+
+**Basis tags (required on every option and error row):**
+- `ref-test`: directly exercised and asserted in the reference's `3.6.0` test suite; still subject to Room-1 snapshot recording under `test/cases/l6a/` before `L6a-1` branches.
+- `ref-code`: read directly from the reference `3.6.0` implementation without a dedicated reference unit test on that exact branch — **observed in reference, to confirm by snapshot**.
+- `unverified`: inferred across interacting reference subsystems without an isolated test — **observed in reference, to confirm by snapshot**.
+
+Every option row and every error row below names the §6 oracle case(s) (`l6a/<slug>`, numbered `1`–`48`, or an L5 case) that pin it.
+
+**Shared output-quoting formats (`xform.rs` / `decl.rs`, `ref-code`, observed in reference, to confirm by snapshot):**
+1. **ANSI-C control-byte quoting (`$'\a\b\t\n\v\f\r\e\'\\\NNN'`):** triggered iff a value contains any ASCII control byte (`0x00..=0x1f` or `0x7f`). Escapes `0x07 -> \a`, `0x08 -> \b`, `0x09 -> \t`, `0x0a -> \n`, `0x0b -> \v`, `0x0c -> \f`, `0x0d -> \r`, `0x1b -> \e`, `0x27 -> \'`, `0x5c -> \\`, and any other byte `< 0x20` or `0x7f` as 3-digit octal `\NNN`; printable ASCII and UTF-8 bytes `>= 0x80` are emitted raw.
+2. **Double-quoted declaration value** (used by `declare -p` scalars, `export`/`export -p`, and indexed-array elements in `declare -p` / `declare -a`): ANSI-C `$'...'` if any control byte is present; otherwise `"..."` escaping `\`, `"`, `$`, and `` ` `` with `\`.
+3. **Shell-word value** (used by bare `declare`/`typeset` with no args and associative-array values in `declare -p` / `declare -A`): ANSI-C `$'...'` if any control byte is present; `''` if empty; unquoted if every byte is in `[a-zA-Z0-9_/.:\-@%+,=]`; otherwise single-quoted `'...'` with `'` escaped as `'\''`.
+4. **Associative-array key in `declare -p` / `declare -A`:** always single-quoted `'...'` with `'` escaped as `'\''`.
+
+---
+
+### 5.1 `declare` and `typeset` (Slice `L6a-1`)
+
+`declare` and `typeset` share identical semantics and diagnostics (including the reference quirk where invalid options and invalid scalar identifiers report `bash: typeset: ...` even when invoked as `declare`, while `-p`, `-n`, and array-conversion diagnostics report `bash: declare: ...`). Inside a function (`call_depth > 0` and not cleared by a child script), `declare`/`typeset` without `-g` binds in the innermost `FuncFrame` cell stack (`L5` §5.2). Option scanning inspects every argument before `--` (options may follow operands unless `--` appeared); `-` and `+` of length `1` are no-op flag words; bundled flags (`-arx`, `+nx`) are scanned left-to-right.
+
+#### 5.1.1 Option table (`declare` / `typeset`)
+
+| Option | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+|---|---|---|---|
+| *(no options, no operands)* | Lists all set scalar variables (excluding `BASH_*` names and excluding indexed/associative arrays) sorted in UTF-8 byte order as `<name>=<shell_word_val>\n`; exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `1` |
+| `-p` *(no operands)* | Prints all set scalars (excluding `BASH_*`; declared-but-unset scalars omitted) and all arrays (empty or non-empty) sorted by name: scalars as `declare <flags> <name>=<dq_val>\n` (`<flags>` is `--` or `-` + subset of `ilnrux` in exact order `i l n r u x`), indexed arrays as `declare -a <name>=()` or `declare -a <name>=([idx]=<dq_val> ...)`, assoc arrays as `declare -A <name>=()` or `declare -A <name>=(['key']=<shell_word_val> ...)`. When combined with `-a`, `-A`, `-r`, `-x`, or `-n`, intersects all active filters (logical AND). Exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `1`, `2` |
+| `-p <name...>` | Prints each named variable in `-p` format; a scalar declared via `declare x` or `local x` with no value prints `declare <flags> <name>\n` (no `=`). Missing names emit `bash: declare: <name>: not found\n` on stderr and set final exit status to `1` while continuing remaining names. Observed in reference, to confirm by snapshot. | `ref-code` | `1`, `5` |
+| `-a` | With no operands and no `-p`: lists all indexed arrays sorted by name in `declare -a` format, exit `0`. With operands: declares/converts to indexed array (`a=()`, `a=(...)`, `a+=(...)`, `a[i]=v`, bare `a`). Observed in reference, to confirm by snapshot. | `ref-code` | `2` |
+| `+a` | Suppresses array-literal parsing on `name=(...)` and `name+=(...)` operands of that command, storing `(...)` as a literal scalar string; bare `declare +a arr` without `=` leaves existing array elements intact. Observed in reference, to confirm by snapshot. | `ref-code` | `3` |
+| `-A` | With no operands and no `-p`: lists all associative arrays sorted by name in `declare -A` format, exit `0`. With operands: declares associative array (`['k']=v` keyed form or alternating `(k1 v1 k2 v2)` form). Observed in reference, to confirm by snapshot. | `ref-code` | `2` |
+| `-i` / `+i` | `-i` sets `INTEGER` (`VarAttrs::INTEGER`): scalar `=` evaluates RHS as arithmetic (parse error -> `"0"`); scalar `+=` parses existing and evaluated RHS in base 10 and stores their integer sum. `+i` is accepted and silently ignored (does not clear `INTEGER` in `3.6.0`). Observed in reference, to confirm by snapshot. | `ref-code` | `3` |
+| `-l` / `-u` | `-l` sets `LOWER` and clears `UPPER`; `-u` sets `UPPER` and clears `LOWER`; transforms assigned/appended values (scalar or `arr+=str` element `0`). (`+l` and `+u` are invalid options, exit `2`.) Observed in reference, to confirm by snapshot. | `ref-code` | `3`, `5` |
+| `-r` / `+r` | `-r` marks target variable `READONLY` after applying any assignment; filters `-p` when no operands. `+r` is accepted and silently ignored (never clears `READONLY`). Observed in reference, to confirm by snapshot. | `ref-code` | `2`, `3`, `5` |
+| `-x` / `+x` | `-x` marks target `EXPORTED` (scoped to `FuncFrame` if variable is local and was not already exported); filters `-p` when no operands. `+x` removes `EXPORTED` while preserving value (and prevents `set -a` auto-export on that command; `declare +x k=v` assigns `v` and unexports `k`). Observed in reference, to confirm by snapshot. | `ref-code` | `2`, `3` |
+| `-n` / `+n` | `-n` sets `NAMEREF` (`L5` §5.5): `declare -n r=target` stores `target` without dereferencing; `declare -n r` marks `r` (marking `r` inert if its existing non-empty value is not `ident` or `ident[sub]`). `+n` clears `NAMEREF`, keeping the target name string as `r`'s scalar value. Observed in reference, to confirm by snapshot. | `ref-code` | `3`, `5` |
+| `-g` | Inside a function, declares/mutates in global shell scope rather than pushing a `SavedCell` onto `FuncFrame`. Outside a function, no-op. (`+g` is an invalid option, exit `2`.) Observed in reference, to confirm by snapshot. | `ref-code` | `4`, `5` |
+| `-f` / `+f` | `-f` with no operands lists all defined functions sorted by name as `<name> ()\n{\n    # function body\n}\n` (parity decision, §9.1), exit `0`. `-f <fn...>` outputs nothing to stdout and exits `0` iff every named function exists, else `1`. `+f` is accepted and ignored. Observed in reference, to confirm by snapshot. | `ref-code` | `4` |
+| `-F` / `+F` | Checked before `-f` if both given. `-F` with no operands prints `declare -f <name>\n` for each defined function sorted by name, exit `0`. `-F <fn...>` prints `<name>\n` (no `declare -f ` prefix) for each existing function, nothing on stderr for missing ones, and exits `0` iff all exist, else `1`. `+F` is accepted and ignored. Observed in reference, to confirm by snapshot. | `ref-code` | `4` |
+| `--` | Ends option scanning; all subsequent arguments are treated as variable/function operands. Observed in reference, to confirm by snapshot. | `ref-code` | `3`, `5` |
+
+#### 5.1.2 Error table (`declare` / `typeset`)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| Unknown `-<X>` option (outside `a A i l u r x n p f F g`) | `bash: typeset: -<X>: invalid option\n` | `2` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
+| Unknown `+<X>` option (outside `a n x r i f F`, e.g. `+A`, `+l`, `+u`, `+g`, `+z`) | `bash: typeset: +<X>: invalid option\n` | `2` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
+| Invalid variable identifier (`declare 1a`, `declare a-b=1`) | ``bash: typeset: `<name>': not a valid identifier\n`` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
+| Invalid nameref target (`declare -n r=@`, `declare -n r=1`) | ``bash: declare: `<target>': invalid variable name for name reference\n`` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
+| `declare -p <name>` when `<name>` is neither set, array, nor declared-unset | `bash: declare: <name>: not found\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
+| `declare -f <fn>` or `declare -F <fn>` when `<fn>` is undefined | *(empty)* | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `4` |
+| Converting non-empty indexed array to associative (`declare -A idx_arr` or `declare -A idx_arr=(...)`) | `bash: declare: <name>: cannot convert indexed to associative array\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
+| Assigning array literal to existing associative array without `-A` (`declare assoc=(...)` or `declare -a assoc=(...)`) | `bash: declare: <name>: cannot convert associative to indexed array\n` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
+| Assigning (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) to a `readonly` variable | `bash: <name>: readonly variable\n` | `1` | **Fatal** (aborts script/subshell) | `ref-code` (observed in reference, to confirm by snapshot) | `5` |
+| `+=` or array literal exceeds `maxStringLength` | `bash: <ctx>: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`) | `ref-code` (observed in reference, to confirm by snapshot) | `45` |
+| Array literal / append exceeds `maxArrayElements` | `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`) | `ref-code` (observed in reference, to confirm by snapshot) | `45` |
+
+---
+
+### 5.2 `local` (Slice `L6a-1`)
+
+L5-1 (`spec/lots/L5.md` §5.2) provides `FuncFrame.cells`, the outside-function guard, `local -a`/`-n`, and the ignored-flag quirk (`-r -i -x -A -l -u` accepted without effect). L6a completes `-p` / no-argument listing, `+=` / `+=(...)` / `[idx]=` pre-allocation checks, and local declared-unset tracking for `declare -p` and `unset`.
+
+#### 5.2.1 Option table (`local`)
+
+| Option | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+|---|---|---|---|
+| *(no operands, with or without `-p`)* | Lists variables declared local in the **innermost** `FuncFrame` that currently hold a set scalar value, sorted by name, as `<name>=<raw_value>\n` (unquoted raw value, no `declare` prefix); exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `6` |
+| `-p` *(with operands, e.g. `local -p x=1`)* | Flag is accepted and ignored; operands are processed as ordinary `local` declarations. Observed in reference, to confirm by snapshot. | `ref-code` | `6` |
+| `-a` | Declares indexed array(s) in the innermost `FuncFrame` (`local -a arr` clears/initializes empty indexed array in local cell; `local -a arr=(...)`). Observed in reference, to confirm by snapshot. | `ref-code` | `6` |
+| `-n` | Declares nameref (`VarAttrs::NAMEREF`); validates non-empty target syntax on `local -n r=target`. Observed in reference, to confirm by snapshot. | `ref-code` | `6`, `7` |
+| Any other `-<chars>` word without `=` (including `--`, `-r`, `-i`, `-x`, `-A`, `-l`, `-u`, `-g`, `-z`) | Accepted: `n`, `a`, `p` are extracted and all other flag characters (including `-` in `--`, so `--` does not terminate option scanning for a following `-flag` word) are silently ignored (`L5` §5.2 item 3). Observed in reference, to confirm by snapshot. | `ref-code` | `6` |
+
+#### 5.2.2 Error table (`local`)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| Invoked outside any function (including top-level `(local x)` or top-level of a child VFS script) | `bash: local: can only be used in a function\n` | `1` | Recoverable | `ref-test` | `7` |
+| Invalid identifier (`local 1x=3`, `local 1x`, `local +x`) | ``bash: local: `<arg>': not a valid identifier\n`` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `7` |
+| Invalid nameref target (`local -n r=@`) | ``bash: local: `<target>': invalid variable name for name reference\n`` | `1` | Recoverable (continues operands) | `ref-code` (observed in reference, to confirm by snapshot) | `7` |
+| Assigning (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) to a `readonly` variable | `bash: <name>: readonly variable\n` | `1` | **Fatal** | `ref-code` (observed in reference, to confirm by snapshot) | `7` |
+| `local x+=val` or `local a=(...)` exceeds `maxStringLength` / `maxArrayElements` | `bash: <ctx>: string length limit exceeded (<cap> bytes)\n` / `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` | `ref-code` (observed in reference, to confirm by snapshot) | `45` |
+
+---
+
+### 5.3 `readonly` (Slice `L6a-1`)
+
+#### 5.3.1 Option table (`readonly`)
+
+| Option | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+|---|---|---|---|
+| *(no operands)* or `-p` *(no operands)* | Lists all set scalar variables carrying `VarAttrs::READONLY` sorted by name as `declare -r <name>="<escaped>"\n` (where `\` -> `\\` and `"` -> `\"`); exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `8` |
+| `-a` / `-A` | Accepted; with no operands falls through to the readonly listing; with operands marks assigned scalar/array `READONLY` (`readonly a=(1 2)` or `readonly -A m=([k]=v)`). Observed in reference, to confirm by snapshot. | `ref-code` | `8` |
+| `--` | Ends option scanning; all subsequent words are operands. Observed in reference, to confirm by snapshot. | `ref-code` | `8` |
+| Other `-<opt>` before `--` (e.g. `-f`, `-z`) | Silently skipped during option scan (words starting with `-` before `--` are ignored); with no remaining operands prints the readonly listing, exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `8` |
+| Operands `NAME`, `NAME=v`, `NAME+=v`, `NAME=(...)`, `NAME+=(...)`, `NAME[i]=v` | `NAME` alone marks `NAME` readonly (even if unset or already readonly). Forms with values check `READONLY` first, assign/append (enforcing `maxStringLength` and `maxArrayElements` before mutation), then set `READONLY`. Observed in reference, to confirm by snapshot. | `ref-code` | `8`, `9` |
+
+#### 5.3.2 Error table (`readonly`)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| Reassigning or appending (`=`, `+=`, `=(...)`, `+=(...)`, `[i]=`) to an already-`readonly` variable | `bash: <name>: readonly variable\n` | `1` | **Fatal** (in POSIX and default mode alike) | `ref-code` (observed in reference, to confirm by snapshot) | `9` |
+| Invalid identifier operand (e.g. `readonly 1bad=x`, `readonly +r`) | Reference `3.6.0` lacks an identifier check in `readonly` and inserts into the shell environment while setting `VarAttrs::READONLY` (`unverified`: observed in reference, to confirm by snapshot `l6a/readonly-errors`; Room 2 matches the recorded snapshot). | `0` (`unverified`) | — | `unverified` (observed in reference, to confirm by snapshot) | `9` |
+| `readonly x+=val` / array literal exceeds `maxStringLength` or `maxArrayElements` | `bash: <ctx>: string length limit exceeded (<cap> bytes)\n` / `bash: array element limit exceeded (<cap>)\n` (`sandbox` `S-L6a-1` unifies `maxStringLength` tag across `+=`) | `126` | `LimitExceeded` | `ref-code` (`sandbox`, §9.3) | `45` |
+
+---
+
+### 5.4 `export` (Slice `L6a-1`)
+
+#### 5.4.1 Option table (`export`)
+
+| Option | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+|---|---|---|---|
+| *(no operands)* or `-p` *(no operands, without `-n`)* | Lists all exported scalar variables that currently hold a set value (`BASH_ALIAS_*` names excluded) sorted by name as `declare -x <name>=<dq_val>\n`; exit `0`. | `ref-test` | `10` |
+| `-n` | Un-exports each operand while keeping its value (`export -n FOO`); `export -n FOO=bar` checks readonly, sets `FOO=bar`, and removes `EXPORTED`. `export -n` with zero operands does nothing and exits `0`. (`ref-test` for `export -n FOO`; `=bar` and 0-arg behaviour `ref-code`, observed in reference, to confirm by snapshot.) | `ref-test` / `ref-code` | `10`, `11` |
+| `--` | Ignored as an option marker (`export -- FOO=bar` exports `FOO`). Note: in `3.6.0` `--` does not stop a later `-n`/`-p` from being recognised, and any other `-<X>` word (e.g. `export -z`) is treated as an operand and rejected as `not a valid identifier`. Observed in reference, to confirm by snapshot. | `ref-code` | `11` |
+| Operands `NAME`, `NAME=v`, `NAME+=v` | `NAME` without `=` creates `NAME=""` if unset (`ref-test`) and sets `EXPORTED`. `NAME=v` and `NAME+=v` check `READONLY`, check `maxStringLength` **before** allocation (§4.2 item 3), set/append `NAME`, and set `EXPORTED`. | `ref-test` / `ref-code` | `10`, `11`, `45` |
+
+#### 5.4.2 Error table (`export`)
+
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+|---|---|---:|---|---|---|
+| Invalid identifier (`export 1a=b`, `export a-b`, `export -z`) without `-n` | ``bash: export: `<arg>': not a valid identifier\n`` | `1` | Recoverable (continues remaining operands; fatal in `set -o posix`) | `ref-code` (observed in reference, to confirm by snapshot) | `11` |
+| Invalid identifier under `export -n` (`export -n 1a FOO`) | ``bash: export: `<arg>': not a valid identifier\n`` | `1` | Recoverable, **stops immediately** (later operands on the same `export -n` command are not unexported) | `ref-code` (observed in reference, to confirm by snapshot) | `11` |
+| Assigning/appending (`=`, `+=`) to a `readonly` variable | `bash: <name>: readonly variable\n` | `1` | **Fatal** | `ref-code` (observed in reference, to confirm by snapshot) | `11` |
+| `export NAME+=value` exceeds `maxStringLength` (**sandbox limit, §9.3**) | `bash: export: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, checked before allocation) | `ref-code` (diverges as `sandbox`, §9.3) | `45` |
+
+---
+
