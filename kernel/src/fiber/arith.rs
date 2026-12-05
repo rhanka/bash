@@ -485,4 +485,117 @@ impl Fiber {
         arr.set_indexed(idx, text.as_str().as_bytes(), false, cap, &self.live)?;
         Ok(())
     }
+    fn eval_arith_core(
+        &mut self,
+        root_ast: &Ast,
+        root_id: ArithId,
+        is_expansion_ctx: bool,
+    ) -> Result<f64, Fail> {
+        let mut tasks: KVec<ArithTask> = KVec::new_in(&self.scratch);
+        let mut vals: KVec<f64> = KVec::new_in(&self.scratch);
+        let mut indirs: KVec<(KBytes, Ast)> = KVec::new_in(&self.scratch);
+        tasks.try_push(ArithTask::Eval { ast: 0, id: root_id })?;
+
+        while let Some(task) = tasks.pop() {
+            self.charge_work(1)?;
+            match task {
+                ArithTask::PopIndir => {
+                    indirs.pop();
+                }
+                ArithTask::Eval { ast: ai, id } => {
+                    let node = ast_at(root_ast, &indirs, ai).arith_nodes[id.0 as usize];
+                    match node {
+                        ArithExpr::Number(n) => vals.try_push(n as f64)?,
+                        ArithExpr::NumberOverflow => vals.try_push(crate::num::MAX_SAFE_INT_F64)?,
+                        ArithExpr::SingleQuote { content, value } => {
+                            if is_expansion_ctx {
+                                let c = ast_at(root_ast, &indirs, ai).bytes(content);
+                                let cs = core::str::from_utf8(c).unwrap_or("?");
+                                let msg = fmt_in(&self.live, |w| {
+                                    write!(w, "syntax error: operand expected (error token is \"'{cs}'\")")
+                                })?;
+                                return Err(Fail::Arith(msg.into_bytes()));
+                            }
+                            vals.try_push(value as f64)?;
+                        }
+                        ArithExpr::Group(inner) | ArithExpr::Nested(inner) => {
+                            tasks.try_push(ArithTask::Eval { ast: ai, id: inner })?;
+                        }
+                        ArithExpr::Var { name, .. } => {
+                            let name_copy = bytes_in(ast_at(root_ast, &indirs, ai).bytes(name), &self.scratch)?;
+                            let raw_val = self.read_arith_var_bytes(&name_copy, true)?;
+                            if let Some(v) = try_parse_signed_literal(&raw_val) {
+                                vals.try_push(v)?;
+                            } else {
+                                if indirs.iter().any(|(n, _)| n.as_slice() == name_copy.as_slice()) {
+                                    let ns = core::str::from_utf8(&name_copy).unwrap_or("?");
+                                    let msg = fmt_in(&self.live, |w| {
+                                        write!(w, "arithmetic variable cycle detected at {ns}")
+                                    })?;
+                                    return Err(Fail::Arith(msg.into_bytes()));
+                                }
+                                if indirs.len() >= MAX_INDIRECTION_DEPTH {
+                                    return Err(arith_msg(self, b"maximum variable indirection depth exceeded")?);
+                                }
+                                let (sub_ast, sub_id) = self.parse_arith_scratch(&raw_val)?;
+                                indirs.try_push((name_copy, sub_ast))?;
+                                let new_ai = indirs.len();
+                                tasks.try_push(ArithTask::PopIndir)?;
+                                tasks.try_push(ArithTask::Eval { ast: new_ai, id: sub_id })?;
+                            }
+                        }
+                        ArithExpr::SpecialVar { name } => {
+                            let name_copy = bytes_in(ast_at(root_ast, &indirs, ai).bytes(name), &self.scratch)?;
+                            let raw_val = self.read_arith_var_bytes(&name_copy, true)?;
+                            vals.try_push(try_parse_signed_literal(&raw_val).unwrap_or(0.0))?;
+                        }
+                        ArithExpr::ArrayElement { array, index, string_key } => {
+                            if let Some(sk) = string_key {
+                                let arr_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(array), &self.scratch)?;
+                                let key_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(sk), &self.scratch)?;
+                                let raw_val = self.read_array_elem_bytes(&arr_b, 0.0, Some(&key_b))?;
+                                vals.try_push(try_parse_signed_literal(&raw_val).unwrap_or(0.0))?;
+                            } else if let Some(idx_id) = index {
+                                tasks.try_push(ArithTask::ArrayRead { ast: ai, array })?;
+                                tasks.try_push(ArithTask::Eval { ast: ai, id: idx_id })?;
+                            } else {
+                                let arr_s = core::str::from_utf8(ast_at(root_ast, &indirs, ai).bytes(array)).unwrap_or("?");
+                                let msg = fmt_in(&self.live, |w| write!(w, "{arr_s}[]: bad array subscript"))?;
+                                return Err(Fail::Arith(msg.into_bytes()));
+                            }
+                        }
+                        ArithExpr::Unary { op, operand, prefix } => {
+                            if matches!(op, ArithUnaryOp::Inc | ArithUnaryOp::Dec) {
+                                let inc = op == ArithUnaryOp::Inc;
+                                let mut target_id = operand;
+                                while let ArithExpr::Group(inner) =
+                                    ast_at(root_ast, &indirs, ai).arith_nodes[target_id.0 as usize]
+                                {
+                                    target_id = inner;
+                                }
+                                match ast_at(root_ast, &indirs, ai).arith_nodes[target_id.0 as usize] {
+                                    ArithExpr::Var { name, has_dollar: false } => {
+                                        let name_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(name), &self.scratch)?;
+                                        let raw_val = self.read_arith_var_bytes(&name_b, false)?;
+                                        let cur = match try_parse_signed_literal(&raw_val) {
+                                            Some(v) => v,
+                                            None => self.eval_arith_str(&raw_val)?,
+                                        };
+                                        let next = if inc { cur + 1.0 } else { cur - 1.0 };
+                                        self.write_arith_scalar(&name_b, next)?;
+                                        vals.try_push(if prefix { next } else { cur })?;
+                                    }
+                                    ArithExpr::ArrayElement { array, index: Some(idx_id), string_key: None } => {
+                                        tasks.try_push(ArithTask::IncDecSub { ast: ai, array, inc, prefix })?;
+                                        tasks.try_push(ArithTask::Eval { ast: ai, id: idx_id })?;
+                                    }
+                                    _ => {
+                                        return Err(arith_msg(self, b"attempted assignment to non-variable")?);
+                                    }
+                                }
+                            } else {
+                                tasks.try_push(ArithTask::Unary { op })?;
+                                tasks.try_push(ArithTask::Eval { ast: ai, id: operand })?;
+                            }
+                        }
 }
