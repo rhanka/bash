@@ -1740,6 +1740,7 @@ impl Fiber {
             b"test" => eval_test_args(args),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
+            b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
             b"break" | b"continue" => {
                 self.exec_loop_jump(args, name == b"continue")?;
                 0
@@ -1797,6 +1798,30 @@ impl Fiber {
         }
         if changed {
             self.sync_shellopts()?;
+        }
+        self.last_exit = 0;
+        Ok(())
+    }
+
+    fn exec_cd_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        let arg = args.first().map(KBytes::as_slice);
+        let target = match arg {
+            None => self.env.get(b"HOME").map_or(b"/home/user".as_slice(), |e| &e.value),
+            Some(b"-") => self.env.get(b"OLDPWD").map_or(self.cwd.as_slice(), |e| &e.value),
+            Some(p) => p,
+        };
+        let target = bytes_in(target, &self.scratch)?;
+        let resolved = self.resolve_path(&self.cwd, &target)?;
+        if !self.shell.root.stat_normalized(&resolved).is_ok_and(|st| st.kind == Kind::Dir) {
+            return self.command_error(b"cd", b"No such file or directory", 1);
+        }
+        let old = core::mem::replace(&mut self.cwd, bytes_in(&resolved, &self.live)?);
+        self.env.set(b"OLDPWD", &old, true)?;
+        self.env.set(b"PWD", &self.cwd, true)?;
+        if arg == Some(b"-") {
+            let out = bytes_in(&self.cwd, &self.scratch)?;
+            self.write_out(Chan::Stdout, &out)?;
+            self.write_out(Chan::Stdout, b"\n")?;
         }
         self.last_exit = 0;
         Ok(())
