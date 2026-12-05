@@ -90,3 +90,80 @@ Byte estimates below are grounded in measured `wasm32-wasip2` core sizes after `
 
 ---
 
+## 4. Exact interfaces, pre-allocation limits & sandbox rules
+
+### 4.1 Consumed & extended kernel interfaces
+```rust
+// Existing on main (kernel/src/limits.rs, kernel/src/fiber/array.rs):
+// I_SOURCE_BYTES = 0, I_CALL_DEPTH = 2, I_COMMAND_COUNT = 5, I_WORK_UNITS = 10,
+// I_ARRAY_ELEMENTS = 23, I_FILE_DESC = 25, I_LIVE_BYTES = 26, I_INPUT_BYTES = 27,
+// I_OUTPUT_SIZE = 29, I_STRING_LENGTH = 30; plus L5 I_SOURCE_DEPTH = 4 ("maxSourceDepth").
+
+// Extended VarAttrs / ArrayStore (kernel/src/fiber/array.rs):
+// Add `declared: KMap<KBytes, ()>` (or `VarAttrs::DECLARED = 1 << 6` + `INERT_NAMEREF = 1 << 7`)
+// so `declare x` / `local x` (unset) is distinguished from never-declared `x` in `declare -p x`
+// and `unset X` (variable-first check), with zero allocation at Fiber construction.
+
+// Extended L5 ProgKind (kernel/src/fiber/program.rs):
+enum ProgKind {
+    Eval,
+    Source { prior_params: Option<KVec<KBytes>> },
+    Trap,
+    Script, // L6a-2: child VFS user script inside SubshellEnd; counts against maxSourceDepth
+}
+```
+- **Zero-allocation construction invariant:** `ArrayStore`, `FdTable`, and `Vm` allocate nothing new in `Shell::create` or `Fiber::spawn` (`M1` / `M2` invariant, L5 §4).
+
+### 4.2 Limits — charged BEFORE allocation (`S3`, `S4`)
+Every limit below is a deterministic `ExecResult` with `status: Status::LimitExceeded`, `exit: 126`, and `limit_name: Some(...)` (EVOL Annex B & D.2). Every check runs **before** allocating the target buffer or mutating persistent variable, array, or fd state, so a limit failure leaves prior shell bindings intact and the `Bash` instance reusable (`S4`):
+
+1. **`read` and `mapfile` / `readarray` input size, line count, and work:**
+   - **Per-line / record byte size (`maxStringLength`, `I_STRING_LENGTH`):**
+     - In `read`: before appending `chunk` bytes to the current record buffer (across normal delimiter scan, `\<newline>` continuations, `-n <nchars>`, or `-N <nchars>`), check `line.len().saturating_add(chunk.len()) <= max_string_len`. Exceeding it returns `Fail::StringLength` (`exit 126`, `limit_name = "maxStringLength"`, `stderr = "bash: read: string length limit exceeded (<cap> bytes)\n"`) **before** advancing the fd offset or mutating any destination variable/array.
+     - In `mapfile` / `readarray`: before allocating/pushing each retained record (after NUL truncation and optional `-t` delimiter retention), check `record_bytes <= max_string_len`. Exceeding it returns `Fail::StringLength` (`exit 126`, `limit_name = "maxStringLength"`, `stderr = "bash: mapfile: string length limit exceeded (<cap> bytes)\n"`) **before** mutating the destination array.
+   - **Field / line element count (`maxArrayElements`, `I_ARRAY_ELEMENTS`):**
+     - In `read` (both `read -a arr` and multi-variable `read v1 v2 ...`): each field produced by the `IFS` splitter checks `fields.len() < max_array_elems` before pushing (`Fail::Elements`, `exit 126`, `limit_name = "maxArrayElements"`, `stderr = "bash: array element limit exceeded (<cap>)\n"`).
+     - In `mapfile` / `readarray`: each retained line checks `lines.len() < max_array_elems` while scanning, and when `origin > 0` (`-O`), the prospective distinct index count `|existing_indices(arr) ∪ {origin .. origin + lines.len()}|` (computed in `O(existing.len())` via binary search on sorted `ShellArray::Indexed` without building a hash set!) is checked `<= max_array_elems` **before** clearing or inserting into `arr`. Exceeding it returns `Fail::Elements` (`exit 126`, `limit_name = "maxArrayElements"`, `stderr = "bash: array element limit exceeded (<cap>)\n"`, §9.3 `sandbox` row).
+   - **Total stream input & CPU work (`maxInputBytes`, `maxLiveBytes`, `maxWorkUnits`):**
+     - Stdin and `<` / `<>` snapshots are already capped by `maxInputBytes` and `live` at fiber/redirection entry (L2 / L5 §4.4). Scanning input in `read` and `mapfile` (including skipped lines under `mapfile -s <count>`) charges `1` work unit per line/record plus `1` per `BYTE_CHUNK` scanned via `Fiber::charge_work` (`maxWorkUnits`, `exit 126`).
+
+2. **Array growth & sparse huge indices (`a[999999999]` and `mapfile -O 4000000000`):**
+   - Reuse the L4 sparse-array representation (`ShellArray::Indexed(KVec<(u64, KBytes)>)`, `kernel/src/fiber/array.rs` lines 262–343, `spec/lots/L4.md` §4.3 & §5.5):
+     - Indexed arrays store **only populated `(u64, KBytes)` pairs** in strictly ascending `u64` order, NEVER dense `0..=max_index` slots.
+     - `a[999999999]=val` (via `declare`, `typeset`, `local`, `readonly`, or subscript assignment) and `mapfile -O 4000000000 arr` store `(999_999_999, val)` and `(4_000_000_000 + j, line_j)` in `O(populated_len)` memory and `O(log populated_len)` lookup.
+     - `maxArrayElements` (`1_000_000` in `normal`/`contain`, `100_000` in `hardened`/`micro`) bounds **`v.len()` (the number of populated elements in that array)**, NOT `max_index`! Overwriting an existing index (`Ok(pos)` in binary search) checks `maxStringLength` on the new/appended value and charges `live` delta without incrementing element count; inserting a new index (`Err(pos)`) checks `v.len() as u64 < max_elems` **before** `try_reserve(1)`.
+     - Index domain bound: indexed subscripts and `mapfile -O <origin>` accept `0 ..= crate::num::MAX_SAFE_INT as u64` (`9_007_199_254_740_991`). For `mapfile -O`, if `origin` is negative, exceeds `MAX_SAFE_INT`, or `origin.saturating_add(lines.len().saturating_sub(1) as u64) > MAX_SAFE_INT as u64`, `mapfile` fails before mutating `arr` with `mapfile: invalid array origin\n` (`exit 1`, recoverable; `0` lines read at `origin == MAX_SAFE_INT` still succeeds).
+     - Transactional batch assignment: `declare`/`local`/`readonly` `a=(...)` and `a+=(...)` check prospective distinct element count `<= maxArrayElements`, each element `<= maxStringLength`, and snapshot/rollback on mid-expansion failure exactly as `vm.rs:2017–2035` does today (`S4`).
+
+3. **String length on `export +=` (and `declare`/`local`/`readonly` `+=`) and on `eval` / `source` / VFS script text:**
+   - **Scalar/element `+=` across all four declaration builtins (`export`, `declare`/`typeset`, `local`, `readonly`):**
+     - Before allocating the concatenated `KBytes`, compute `prospective = existing.len().saturating_add(rhs.len())` (after case modification; for `-i` integer variables in `declare +=`, arithmetic addition produces a bounded JS number string `<= 32` B). If `prospective > maxStringLength`, fail immediately with `Fail::StringLength` (`exit 126`, `limit_name = "maxStringLength"`, `stderr = "bash: <builtin_ctx>: string length limit exceeded (<cap> bytes)\n"`, leaving the variable's prior value and export/readonly flags untouched; §9.3 `sandbox` row for `export +=`).
+   - **`eval`, `source`/`.`, and child VFS script source text:**
+     - **`eval`:** sum `total_utf8 = eval_args.iter().map(|a| a.len() as u64).sum::<u64>() + eval_args.len().saturating_sub(1) as u64` **before** allocating the space-joined buffer. Check in order:
+       1. `total_utf8 <= maxStringLength` -> else `Fail::StringLength` (`exit 126`, `limit_name = "maxStringLength"`);
+       2. `total_utf8 <= maxSourceBytes` (`I_SOURCE_BYTES`) -> else source-bytes limit (`exit 126`, `limit_name = "maxSourceBytes"`, `stderr = "bash: script input size limit exceeded (<cap> bytes)\n"`, EVOL D1);
+       3. UTF-16 code-unit length `<= 1_000_000` -> else syntax error (`exit 2`, EVOL D1).
+     - **`source` / `.` and child VFS user scripts (`Dispatch::Script`):** inspect VFS `stat.size` (or enforce `max_bytes = maxStringLength.min(maxSourceBytes)` during chunked `VfsAccess::read_all` on host mounts) **before** allocating the `Program.source` buffer in `live`:
+       1. If `size > maxStringLength`, return `Fail::StringLength` (`exit 126`, `limit_name = "maxStringLength"`);
+       2. If `size > maxSourceBytes`, return source-bytes limit (`exit 126`, `limit_name = "maxSourceBytes"`);
+       3. Reserve `size` against `&self.live` (`maxLiveBytes`, `exit 126`, `limit_name = "maxLiveBytes"`);
+       4. UTF-16 code-unit length `<= 1_000_000` -> else syntax error (`exit 2`).
+
+4. **Introspection output (`declare`, `declare -p`, `declare -f`, `declare -F`, `local -p`, `export -p`, `readonly -p`):**
+   - Format line-by-line directly through `Fiber::write_out(Chan::Stdout, ...)` (checking `out_len_ok` / `Fail::Output` -> `exit 126`, `limit_name = "maxOutputSize"` on each line and charging `1` work unit per variable visited), never concatenating the entire environment into one heap string first.
+
+### 4.3 Sandbox rules (`S1`, `S2`, `S7`, `S10`, `S11`)
+1. **`exec` never spawns a host process.** The Wasm component has zero imports (`S1`) and no host request exists for process execution (`HostReq` in `fiber.rs:73–93` has no spawn variant). `exec` with redirections only mutates the fiber's `FdTable`; `exec [--] cmd [args...]` dispatches `cmd` strictly inside the kernel (builtin, registered kernel command, granted custom command via `HostReq::Custom`, or executable VFS/host-mount script) and then unwinds the current shell/subshell execution (§5.8).
+2. **`command -v` / `command -V` and `builtin` resolve only sandbox entities.**
+   - `builtin [--] name` checks membership exclusively against the kernel's static 59-entry shell-builtin table (`COVERAGE_FEATURES` `bash:builtin:*`), never consulting functions, `$PATH`, VFS files, custom commands, or the host.
+   - `command -v` and `command -V` consult only shell aliases (once L6b lands), the 21 shell keywords, the 59 shell builtins, defined shell functions in `Vm.functions`, registered kernel/custom commands in `Shell`, and executable files (`mode & 0o111 != 0`, non-directory) inside the fiber's `Vfs` (or a host mount only when `G_HOST_FS` is explicitly granted). Neither host `$PATH` nor host OS binaries are ever visible or probed (`S2`, `S7`).
+3. **Executable VFS user scripts run in-kernel on `Vm.frames` under `maxSourceDepth`, never consulting a shebang.**
+   - When `explicit_path` (`/` in command name) or `find_command` (`$PATH` or `command -p` `/usr/bin:/bin`, plus `Shell.paths` hash cache) resolves `Dispatch::Script` (regular file, `mode & 0o111 != 0`, not a `/bin/<n>` or `/usr/bin/<n>` stub of an active registered/custom command):
+     1. Check `source_depth < maxSourceDepth` **before** reading the file; if exceeded, return `Status::LimitExceeded` (`exit 126`, `limit_name = "maxSourceDepth"`, `stderr = "bash: <script_path>: maximum nesting depth (<cap>) exceeded, increase executionLimits.maxSourceDepth\n"`, §9.3 `sandbox` row).
+     2. Read the file from `Vfs` (or resumably via `HostReq::FsBatch` when under a granted host mount), enforcing the pre-allocation byte caps of §4.2 item 3.
+     3. **Never inspect, parse, stat, or invoke a `#!` shebang interpreter line.** A leading `#!...` line (whether `#!/bin/bash`, `#!/usr/bin/env python3`, `#!/nonexistent/interp -x`, or `#!` without a newline) is lexed by L3 as an ordinary `#` comment, preserving exact 1-based `$LINENO` values on subsequent lines and never attempting to resolve the interpreter path in the VFS or on the host.
+     4. Push `Frame::SubshellEnd` (isolating `env`, `arrays`, `opts`, `shopt`, `cwd`, `functions`, `FdTable` with shared input offsets, `loop_depth = 0`, and a fresh `bash_pid` from `next_virtual_pid`, while clearing inherited `FuncFrame` scope visibility so top-level `local` and `return` inside the child script behave as top-level script statements) and `Frame::ProgEnd { prior: cur_prog, kind: ProgKind::Script }` (incrementing `source_depth`, setting `$0` to `resolved_path`, `BASH_SOURCE` context to `resolved_path`, and `Fiber.params` `$1..$N`, `$#`, `$@`, `$*` to `args`).
+     5. Parse with L3 and run statements on the flat `Vm.frames` loop. `exit [n]` (or `exec cmd` inside the child script) unwinds to `SubshellEnd` and returns that status to the parent script; a parse error prints `bash: <resolved_path>: Parse error at <L>:<C>: <msg>\n` (or lexer message) with exit `1` (`2` on >1M UTF-16 code units) and returns to the parent script.
+
+---
+
