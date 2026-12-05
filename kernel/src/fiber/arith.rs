@@ -598,4 +598,126 @@ impl Fiber {
                                 tasks.try_push(ArithTask::Eval { ast: ai, id: operand })?;
                             }
                         }
+                        ArithExpr::Binary { op, left, right } => {
+                            tasks.try_push(ArithTask::BinaryRhs { ast: ai, op, right })?;
+                            tasks.try_push(ArithTask::Eval { ast: ai, id: left })?;
+                        }
+                        ArithExpr::Ternary { cond, consequent, alternate } => {
+                            tasks.try_push(ArithTask::Ternary { ast: ai, consequent, alternate })?;
+                            tasks.try_push(ArithTask::Eval { ast: ai, id: cond })?;
+                        }
+                        ArithExpr::Assign { op, var, subscript, string_key, value } => {
+                            if let Some(sub_id) = subscript {
+                                tasks.try_push(ArithTask::AssignRhs {
+                                    ast: ai,
+                                    op,
+                                    var,
+                                    has_sub: true,
+                                    string_key,
+                                    value,
+                                })?;
+                                tasks.try_push(ArithTask::Eval { ast: ai, id: sub_id })?;
+                            } else {
+                                tasks.try_push(ArithTask::AssignApply {
+                                    ast: ai,
+                                    op,
+                                    var,
+                                    has_sub: false,
+                                    string_key,
+                                })?;
+                                tasks.try_push(ArithTask::Eval { ast: ai, id: value })?;
+                            }
+                        }
+                        ArithExpr::DynamicBase { base_expr, value } => {
+                            let be = bytes_in(ast_at(root_ast, &indirs, ai).bytes(base_expr), &self.scratch)?;
+                            let v_slice = bytes_in(ast_at(root_ast, &indirs, ai).bytes(value), &self.scratch)?;
+                            let base_val = self.read_arith_var_bytes(&be, false)?;
+                            let mut combined = KBytes::new_in(&self.scratch);
+                            combined.try_extend_from_slice(trim_ascii(&base_val))?;
+                            combined.try_push(b'#')?;
+                            combined.try_extend_from_slice(&v_slice)?;
+                            let n = parse_arith_literal(&combined)
+                                .map_err(|_| Fail::Arith(bytes_in(b"value too great for base", &self.live).unwrap_or_else(|_| KBytes::new_in(&self.live))))?;
+                            vals.try_push(n)?;
+                        }
+                        ArithExpr::DynamicNumber { prefix, suffix } => {
+                            let p = bytes_in(ast_at(root_ast, &indirs, ai).bytes(prefix), &self.scratch)?;
+                            let s = bytes_in(ast_at(root_ast, &indirs, ai).bytes(suffix), &self.scratch)?;
+                            let exp_s = self.pre_expand_arith_text(&s)?;
+                            let mut combined = KBytes::with_capacity_in(p.len() + exp_s.len(), &self.scratch)?;
+                            combined.try_extend_from_slice(&p)?;
+                            combined.try_extend_from_slice(&exp_s)?;
+                            let n = parse_arith_literal(&combined)
+                                .map_err(|_| Fail::Arith(bytes_in(b"value too great for base", &self.live).unwrap_or_else(|_| KBytes::new_in(&self.live))))?;
+                            vals.try_push(n)?;
+                        }
+                        ArithExpr::Concat(span) => {
+                            let mut combined = KBytes::new_in(&self.scratch);
+                            let count = span.len();
+                            for idx in 0..count {
+                                let item_id = ast_at(root_ast, &indirs, ai).arith_lists[span.start as usize + idx];
+                                match ast_at(root_ast, &indirs, ai).arith_nodes[item_id.0 as usize] {
+                                    ArithExpr::Var { name, has_dollar: true }
+                                    | ArithExpr::SpecialVar { name } => {
+                                        let nb = bytes_in(ast_at(root_ast, &indirs, ai).bytes(name), &self.scratch)?;
+                                        let v = self.read_arith_var_bytes(&nb, false)?;
+                                        combined.try_extend_from_slice(&v)?;
+                                    }
+                                    ArithExpr::Var { name, has_dollar: false } => {
+                                        combined.try_extend_from_slice(ast_at(root_ast, &indirs, ai).bytes(name))?;
+                                    }
+                                    ArithExpr::Number(n) => {
+                                        let ns = fmt_in(&self.scratch, |w| write!(w, "{n}"))?;
+                                        combined.try_extend_from_slice(ns.as_str().as_bytes())?;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            let n = try_parse_signed_literal(&combined)
+                                .unwrap_or_else(|| {
+                                    let v = self.read_arith_var_bytes(&combined, false).ok();
+                                    v.and_then(|b| try_parse_signed_literal(&b)).unwrap_or(0.0)
+                                });
+                            vals.try_push(n)?;
+                        }
+                        ArithExpr::NumberSubscript { number, error_token } => {
+                            let cur_ast = ast_at(root_ast, &indirs, ai);
+                            let n = core::str::from_utf8(cur_ast.bytes(number)).unwrap_or("?");
+                            let tok = core::str::from_utf8(cur_ast.bytes(error_token)).unwrap_or("?");
+                            let msg = fmt_in(&self.live, |w| {
+                                write!(w, "{n}{tok}: syntax error: invalid arithmetic operator (error token is \"{tok}\")")
+                            })?;
+                            return Err(Fail::Arith(msg.into_bytes()));
+                        }
+                        ArithExpr::DoubleSubscript { array, .. } => {
+                            let a = core::str::from_utf8(ast_at(root_ast, &indirs, ai).bytes(array)).unwrap_or("?");
+                            let msg = fmt_in(&self.live, |w| write!(w, "{a}: double subscript"))?;
+                            return Err(Fail::Arith(msg.into_bytes()));
+                        }
+                        ArithExpr::SyntaxError { message, error_token } => {
+                            let cur_ast = ast_at(root_ast, &indirs, ai);
+                            let msg_b = cur_ast.bytes(message);
+                            let tok_b = cur_ast.bytes(error_token);
+                            if msg_b == b"value too great for base" {
+                                return Err(arith_msg(self, msg_b)?);
+                            }
+                            let ms = core::str::from_utf8(msg_b).unwrap_or("syntax error");
+                            let ts = core::str::from_utf8(tok_b).unwrap_or("");
+                            let out = if !ts.is_empty() && !msg_b.starts_with(b"syntax error") {
+                                fmt_in(&self.live, |w| {
+                                    write!(w, "syntax error: {ms} (error token is \"{ts}\")")
+                                })?
+                            } else if !ts.is_empty() {
+                                fmt_in(&self.live, |w| write!(w, "{ms} (error token is \"{ts}\")"))?
+                            } else {
+                                fmt_in(&self.live, |w| write!(w, "{ms}"))?
+                            };
+                            return Err(Fail::Arith(out.into_bytes()));
+                        }
+                        ArithExpr::CommandSubst { .. } | ArithExpr::BracedExp(_) => {
+                            // CommandSubst and BracedExp inside arithmetic are wired in L4-2/L4-3.
+                            vals.try_push(0.0)?;
+                        }
+                    }
+                }
 }
