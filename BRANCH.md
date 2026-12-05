@@ -42,13 +42,17 @@ materialization behind `serveKernelVolume` (spec 5.4), dirty tracking on the hos
   wherever T is defined, report the numbers, and make `test/measure-l2` assert the JS byte budgets on the
   built tree so a T overrun fails `make check`. Impact: T only; B_cold, Z_cold, B_total, Z_total, M1 and
   the agent budgets are unchanged. Rollback: revert these commits (T back to 110,000).
-- agent: `resolved` by BR7a-EX6 (was `blocked`) — Gate L2 T. After all trims T is 110,775 against 110,000 (+775 B); B_cold 57,981
-  (19 B left), B_total 81,669 (331 B left). The journal and compaction code adds about 3.3 KB to the lazy
-  chunk and the lazy-file driver about 0.6 KB; T had 3,901 B of room at the branch base. Options for the
-  conductor or owner: (a) rebudget T (for example 111,000); (b) drop the `AbortSignal.any` fallback in
-  `serve-custom.js` (about 350 B, not enough alone); (c) cut spec features (directory times, staging of
-  entries under a link, healthy shared-store rebind: about 400 B together); (d) ship the journal as a
-  separately measured entry (package exports change). No budget was relaxed.
+- agent: `resolved` by BR7a-EX6 (was `blocked`) — Gate L2 T. After all trims T is 110,775: over the old
+  110,000 bound (+775 B), within the 05/12 bound of 113,000 (+2,225 B left). B_cold 57,981 (19 B left),
+  B_total 81,669 (331 B left). No budget other than T moved.
+- Partial items (`partial` / `not covered`, no new divergence claimed):
+  - `bash.compact()` does not preserve symlink mtimes (no utimes op on a link), the mode set by chmod on a
+    lazy stub, or identity numbering: inode numbers are reassigned by the rebuild.
+  - The kernel io readers (`cat`, `<` redirection) do not materialize lazy stubs; only the `VfsAccess`
+    path emits `lazy-file`.
+  - Part 2 leftovers not done: the base64/latin1 quota preflight in `writeFileSync`, the ENOSPC message
+    text ("byte limit exceeded (<cap> bytes)") and the NUL-path message text. A lazy provider returning an
+    `ArrayBuffer` keeps ENOSPC: spec 5.4.3 lists strings and `Uint8Array` only.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline**: worktree from `main` `a68bfd3`; B_cold 57,943, B_total 76,993, T 106,099.
@@ -58,7 +62,9 @@ materialization behind `serveKernelVolume` (spec 5.4), dirty tracking on the hos
 - [x] **Lot 3 — H11-H13 journal (spec 5.6.1-5.6.2)**: `journal` option, host checkpoint per volume, shell
   checkpoint, ENOSPC refusal record.
 - [x] **Lot 4 — H14 `bash.compact()` (spec 5.6.3)**: healthy rebuild and journal recovery after a trap.
-- [ ] **Lot 5 — Part 2 leftovers**: not done, no byte room (see Blocked). A lazy provider returning an
-  ArrayBuffer keeps ENOSPC: spec 5.4.3 lists strings and `Uint8Array` only.
-- [ ] **Lot N — Final validation**: `make check` green (798 pass, 0 fail, 39 skip, 9 todo); `measure-l2`:
-  B_cold 57,981, B_total 81,669, T 110,775 (over 110,000), M1 24.0 ms. Blocked on T.
+- [ ] **Lot 5 — Part 2 leftovers**: not done (see Partial items).
+- [x] **Lot 6 — BR7a-EX6**: T budget raised to 113,000 in tools, tests and specs; `test/measure-l2` asserts
+  the five JS byte budgets on the built tree; `plan/reports/GATE_L2.md` carries the part 3 numbers.
+- [x] **Lot N — Final validation**: `measure-l2` Go: B_cold 57,981, Z_cold 23,470, B_total 81,669,
+  Z_total 41,626, T 110,775 (<= 113,000), M1 24.34 ms (p95 26.31); `test/measure-l2` 10/10, 0 skipped;
+  `make check` green: 800 pass, 0 fail, 38 skip, 9 todo.
