@@ -190,113 +190,31 @@ export function createInMemoryFs(loader) {
     }
 
     mkdirSync(path, options) {
+      const st = STATE.get(this);
       const p = resolve("/", path);
-      const recursive = !!options?.recursive;
-      const encoded = this.#encodePath(p, "mkdir");
-      const run = (inst) => this.#unwrap(inst, { tag: "mkdir", val: { path: encoded, recursive, mode: options?.mode } }, "mkdir", p);
-      const holder = this.#state().holder;
-      if (holder.instance) {
-        holder.instance.check();
-        run(holder.instance);
-      } else holder.stage(run);
+      const val = { path: pathBytes(st, p, "mkdir"), recursive: !!options?.recursive, mode: options?.mode };
+      this.#sync((inst) => volumeOp(st, inst, { tag: "mkdir", val }, "mkdir", p));
     }
 
-    writeFileSync(path, content, options) {
-      let encoding;
-      let extra;
-      if (options === undefined || options === null || typeof options === "string") encoding = options ?? undefined;
-      else if (typeof options === "object") ({ encoding, ...extra } = options);
-      else throw new TypeError("write options must be an encoding string or an object");
-      this.#writeSync(resolve("/", path), encodeContent(content, encodingOf(encoding)), extra);
+    /** `options` is an encoding or `{ encoding, mode?, mtime? }`; `meta` gives `{ mode?, mtime? }`. */
+    writeFileSync(path, content, options, meta) {
+      const st = STATE.get(this);
+      const p = resolve("/", path);
+      const bytes = encodeContent(content, encodingOf(options));
+      const path8 = pathBytes(st, p, "open");
+      this.#sync((inst) => writeChunks(st, inst, path8, bytes, meta ?? options, false, p));
     }
 
-    /** Stores a lazy file; reading it rejects with NotSupportedError in this version. */
+    /** Installs a lazy file: `load` runs at the first read (spec 5.4). */
     writeFileLazy(path, load, options) {
-      if (typeof load !== "function") throw new TypeError("a lazy file needs a function");
+      const st = STATE.get(this);
       const p = resolve("/", path);
-      this.#writeSync(p, new Uint8Array(0), { mode: options?.mode, mtime: options?.mtime });
-      this.#state().lazy.add(p);
-    }
-
-    // ---- IFileSystem ----
-
-    async readFile(path, options) {
-      const bytes = await this.#readBytes(resolve("/", path));
-      return encodingOf(options) === "latin1" || encodingOf(options) === "binary" ? latin1FromBytes(bytes) : decodeUtf8(bytes);
-    }
-
-    async readFileBytes(path) {
-      return latin1FromBytes(await this.#readBytes(resolve("/", path)));
-    }
-
-    async readFileBuffer(path) {
-      return this.#readBytes(resolve("/", path));
-    }
-
-    async #readBytes(p) {
-      const encoded = this.#encodePath(p, "open");
-      const inst = await this.#ready();
-      if (this.#state().lazy.has(p)) throw new NotSupportedError(`lazy file ${p}: lazy files are not supported yet`);
-      const chunks = [];
-      let offset = 0n;
-      for (;;) {
-        const d = this.#unwrap(inst, { tag: "read-file", val: { path: encoded, offset, len: CHUNK } }, "open", p);
-        chunks.push(d);
-        offset += BigInt(d.length);
-        if (d.length < CHUNK) break;
-      }
-      return chunks.length === 1 ? chunks[0] : concat(chunks);
-    }
-
-    async #at(path, syscall, req) {
-      const inst = await this.#ready();
-      const p = resolve("/", path);
-      return this.#unwrap(inst, req(this.#encodePath(p, syscall)), syscall, p);
-    }
-
-    async writeFile(path, content, encoding) {
-      const p = resolve("/", path);
-      await this.#ready();
-      this.#writeSync(p, encodeContent(content, encodingOf(encoding)));
-    }
-
-    async appendFile(path, content, encoding) {
-      const p = resolve("/", path);
-      await this.#ready();
-      this.#writeSync(p, encodeContent(content, encodingOf(encoding)), {}, true);
-    }
-
-    exists(path) {
-      return this.#at(path, "access", (val) => ({ tag: "exists", val }));
-    }
-
-    async stat(path) {
-      return statOut(await this.#at(path, "stat", (val) => ({ tag: "stat", val })));
-    }
-
-    async lstat(path) {
-      return statOut(await this.#at(path, "lstat", (val) => ({ tag: "lstat", val })));
-    }
-
-    async mkdir(path, options) {
-      await this.#at(path, "mkdir", (val) => ({ tag: "mkdir", val: { path: val, recursive: !!options?.recursive, mode: undefined } }));
-    }
-
-    async readdir(path) {
-      return (await this.#at(path, "scandir", (val) => ({ tag: "read-dir", val }))).map((e) => decodeUtf8(e.name));
-    }
-
-    async readdirWithFileTypes(path) {
-      return (await this.#at(path, "scandir", (val) => ({ tag: "read-dir", val }))).map((e) => ({
-        name: decodeUtf8(e.name),
-        isFile: e.kind === "file",
-        isDirectory: e.kind === "directory",
-        isSymbolicLink: e.kind === "symlink",
-      }));
-    }
-
-    async rm(path, options) {
-      await this.#at(path, "rm", (val) => ({ tag: "remove", val: { path: val, recursive: !!options?.recursive, force: !!options?.force } }));
+      const val = { path: pathBytes(st, p, "open"), mode: options?.mode ?? 0o644, mtimeMs: toMs(options?.mtime) ?? BigInt(Date.now()) };
+      this.#sync((inst) => {
+        const f = decodeUtf8(volumeOp(st, inst, { tag: "write-lazy", val }, "open", p)).split("\0");
+        // The origin (volume, registration) names the provider for its whole lifetime.
+        (st.holder.lazy ??= new Map()).set(f[0] + "\0" + f[1], { ...val, load });
+      });
     }
 
     resolvePath(base, path) {
@@ -304,20 +222,12 @@ export function createInMemoryFs(loader) {
     }
 
     getAllPaths() {
-      const inst = this.#instance();
-      return this.#unwrap(inst, { tag: "all-paths" }, "readdir", "/").map((p) => decodeUtf8(p));
+      const st = STATE.get(this);
+      const inst = st.holder.instance;
+      if (!inst) throw new TypeError("the kernel module is not compiled yet: call `await Bash.precompile()` before synchronous reads");
+      inst.check();
+      return volumeOp(st, inst, { tag: "all-paths" }, "readdir", "/").map((p) => decodeUtf8(p));
     }
-
-    // Not backed yet: later lots (EVOL L7a).
-    async createExclusive(path) { throw enosys("open", path); }
-    async cp(src) { throw enosys("cp", src); }
-    async mv(src) { throw enosys("rename", src); }
-    async chmod(path) { throw enosys("chmod", path); }
-    async symlink(_target, path) { throw enosys("symlink", path); }
-    async link(_existing, path) { throw enosys("link", path); }
-    async readlink(path) { throw enosys("readlink", path); }
-    async realpath(path) { throw enosys("realpath", path); }
-    async utimes(path) { throw enosys("utimes", path); }
   }
-  return InMemoryFs;
+  return forward(InMemoryFs, "memfs");
 }
