@@ -47,18 +47,23 @@ Land Slice L4-3 of `spec/lots/L4.md`: resumable command and process substitution
   - **Impact:** the engine charges one work unit per thread step, and a global replace allocates its NFA buffers once instead of once per match (the `l4-perf` 50 KiB replace gate), and `[*]lit[*]` patterns with a short ASCII literal strip and replace by substring search (differential test against the NFA definitions); results are unchanged.
   - **Rollback:** revert both files to `main`.
 
+## Open points (not covered in this branch)
+- Substitutions in array literals, `declare`/`local` operands and `case` words, and `$(...)` inside arithmetic, fail closed (`a=( $(cmd) )` is a parse error on `main` too).
+- `<(...)` / `>(...)` and `$(<file)` fail closed when the path is on a host mount: a `/dev/fd` write allowance needs `kernel/src/fs.rs` or `host/` (owner decision).
+- `$RANDOM` and `$SECONDS` expand empty (outside L4-3).
+
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
+- [x] **Lot 0 — Baseline & constraints**
   - [x] Worktree `tmp/l4-3`, branch `feat/l4-3` from `main` 27da574; hooks installed.
   - [x] Scope boundaries, `BR06-EX1` and `BR06-EX2` declared.
-- [ ] **Lot 1 — Command and process substitution (`subst.rs`, `vm.rs`)**
-  - [ ] Resumable `$(...)` / `` `...` `` frames in words, assignments, operands; `$(<file)`; depth cap; exit status.
-  - [ ] `<(...)` / `>(...)` over `/dev/fd/63..10`, concurrency cap, drain and cleanup.
-- [ ] **Lot 2 — Pathname expansion (`glob_walk.rs`)**
-  - [ ] Explicit-frontier walker over the VFS and host mounts; shopt options; `GLOBIGNORE`; caps.
-- [ ] **Lot 3 — Redirect targets and helpers**
-  - [ ] `expand_redirect_target`, `expand_pattern_word`, `expand_regex_word`; unsupported redirections fail closed; `set -u` outside command words.
+- [x] **Lot 1 — Command and process substitution (`subst.rs`, `vm.rs`)**
+  - [x] Resumable `$(...)` / `` `...` `` frames in words, assignments, operands; `$(<file)`; depth cap; exit status.
+  - [x] `<(...)` / `>(...)` over `/dev/fd/63..10`, concurrency cap, drain and cleanup (fails closed when `/dev/fd` is on a host mount).
+- [x] **Lot 2 — Pathname expansion (`glob_walk.rs`)**
+  - [x] Explicit-frontier walker over the VFS and host mounts; shopt options; `GLOBIGNORE`; caps.
+- [x] **Lot 3 — Redirect targets and helpers**
+  - [x] `expand_redirect_target`, `expand_pattern_word`, `expand_regex_word`; unsupported redirections fail closed; `set -u` outside command words.
 - [ ] **Lot 4 — Gates and final validation**
-  - [ ] Group C parity, `l4-coverage`, `l4-caps`, `l4-perf`, `l4-security`, `l4-expansion-fuzz`, native unit tests.
+  - [x] Group C parity, `l4-coverage`, `l4-caps`, `l4-perf`, `l4-security`, `l4-expansion-fuzz`, native unit tests.
   - [ ] `make check` green; WASM size delta and `M1` reported.
   - [ ] PR body = this `BRANCH.md`; remove `BRANCH.md` in the last commit before merge.
