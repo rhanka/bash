@@ -1,30 +1,35 @@
-# Feature: L5-1 program handle, function frames, `local` cell stack, `return`, loop control, namerefs
+# Feature: L5-2 `case` dispatch, `[[ ]]` evaluation, UTF-16 ordering, resumable pattern/regex expansion, `predicate.rs`
 
 ## Objective
-Slice L5-1 of `spec/lots/L5.md` (§2): share the parsed program through `Vm.cur: KRc<Program>` and
-`FuncBody` (behaviour-neutral), replace `Frame::FuncCall` with `FuncFrame`, run `local` as a dynamic-scope
-cell stack, add `return`, carry `break`/`continue` across function frames and pipeline stages, and resolve
-namerefs on assignment with the fixed 100-link chain cap.
+Slice L5-2 of `spec/lots/L5.md` (§2, §4.6, §5.6, §5.7): implement `Command::Case` with GNU-style per-part pattern quoting and `[!a]`/`[]a]` brackets, complete iterative host-suspendable `Command::Conditional` (`[[ ]]`) with UTF-16 `<`/`>` ordering, resumable pattern and regex `WordEval` expansion, `=~` populating `BASH_REMATCH` under `maxArrayElements` (exit 126 over cap), limit-preserving `-eq..-ge` arithmetic fallback, `-R`, `-o`, `-v` with array subscripts, and shared unary/binary file predicates in `predicate.rs`.
 
 ## Scope / Guardrails
-- Scope limited to the kernel interpreter (`kernel/src/fiber.rs`, `kernel/src/fiber/**` as §3.1 lists)
-  and the L5 test files.
-- Branch work in worktree `tmp/l5-1`, branch `feat/l5-1`, from `main` `149f45a`.
-- Commits ≤ 150 changed lines each (BRANCH.md excepted); no AI/agent attribution (hook + CI).
-- Zero Python. All new text in English. Clean room (Room 2): no reference source is read or run.
-- Slice size: target ≤ 1 300 changed lines, cap 1 500, tests included. Core Wasm share ≤ +15 KB (§8.2).
+- Scope limited to the kernel interpreter (`kernel/src/fiber.rs`, `kernel/src/fiber/**` listed for L5-2 in §3.1), `syntax/ast.rs` + `syntax/cond.rs` (`-R` only), and `test/**`.
+- Branch work in worktree `tmp/l5-2`, branch `feat/l5-2`, created from `feat/l5-1` with PR #62 merged.
+- Commits <= 150 changed lines each (BRANCH.md first); no AI/agent attribution (hook + CI).
+- Zero recursion; no `unsafe`; no new crate; no Python; no Docker; no network. Clean room (Room 2).
+- Slice size: target <= 1 200 changed lines, cap 1 500, tests included. Core Wasm delta <= +17 KB raw / +6.4 KB gzip (§8.2).
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `kernel/src/fiber.rs`
   - `kernel/src/fiber/vm.rs`
-  - `kernel/src/fiber/scope.rs`, `kernel/src/fiber/scope_tests.rs`
-  - `kernel/src/fiber/program.rs`
-  - `kernel/src/fiber/vars.rs`, `kernel/src/fiber/param.rs`, `kernel/src/fiber/expand.rs`,
-    `kernel/src/fiber/array.rs`, `kernel/src/fiber/subst.rs`, `kernel/src/fiber/redir.rs`
-    (only where scopes and namerefs reach them)
-  - `test/l5-*.test.mjs`, `test/parity/l5.test.mjs`
+  - `kernel/src/fiber/case.rs`
+  - `kernel/src/fiber/pattern.rs`
+  - `kernel/src/fiber/cond.rs`
+  - `kernel/src/fiber/cond_ops.rs`
+  - `kernel/src/fiber/predicate.rs`
+  - `kernel/src/fiber/file_pred.rs`
+  - `kernel/src/fiber/words.rs`
+  - `kernel/src/fiber/param.rs`
+  - `kernel/src/fiber/vars.rs`
+  - `kernel/src/fiber/array.rs`
+  - `kernel/src/fiber/expand.rs`
+  - `kernel/src/fiber/*_tests.rs`
+  - `kernel/src/fiber/syntax/ast.rs`
+  - `kernel/src/fiber/syntax/cond.rs`
+  - `test/**`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -32,39 +37,28 @@ namerefs on assignment with the fixed 100-link chain cap.
   - `.githooks/**`
   - `LICENSE`
   - `host/**`, `wit/**`, `harness/**`, `tools/**`
-  - `kernel/src/glob/**`, `kernel/src/regex/**`, `kernel/src/num/**`, `kernel/src/format/**`,
-    `kernel/src/mem/**`, `kernel/src/fs.rs`, `kernel/src/limits.rs`, `kernel/src/shell.rs`,
-    `kernel/src/cmd/**`, `kernel/src/glue/**`, `kernel/src/fiber/sites.rs`
+  - `kernel/src/glob/**`, `kernel/src/regex/**`, `kernel/src/num/**`, `kernel/src/format/**`, `kernel/src/mem/**`, `kernel/src/fs.rs`, `kernel/src/limits.rs`, `kernel/src/shell.rs`, `kernel/src/cmd/**`, `kernel/src/glue/**`, `kernel/src/fiber/sites.rs`
   - `DIVERGENCES.md`, `test/cases/**`, `test/parity/exclusions.json`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `kernel/src/fiber/syntax/**` (L5-1 needs no grammar change)
   - `kernel/Cargo.toml`, `Cargo.lock`
 - **Exception process**:
-  - Declare exception ID `BR07-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Declare exception ID `BR05-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- attention: the Room-1 snapshots of §6 Group A (`test/cases/l5/*`) are not on `main`; Room 2 may not
-  record them (§1). Gate 2 for cases 1-14 and 65 waits for Room 1; the slice asserts the spec text in
-  `test/l5-*.test.mjs` and native tests meanwhile.
-- attention (review note, private renames allowed by §4): `FuncFrame` carries no `loop_base` (the loop
-  depth is counted dynamically over the frame stack) and `SavedCell` no `attrs` (attributes are global,
-  §5.2 item 6). `break`/`continue` bad arguments end the script through `Flow::Exit` after a `diag`
-  line instead of a `Fail::LoopArg` variant: the formatted failure cost about 9 KB of core Wasm.
+- attention: Room-1 snapshots for §6 Group B (`test/cases/l5/*`) are not on this branch; Room 2 validates all L5-2 cases and Group F divergences (rows 2, 3, 10, V10) through native Rust tests and JS end-to-end tests under `test/`.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Worktree `tmp/l5-1`, hooks on, scope declared.
-- [x] **Lot 1 — Program handle (behaviour-neutral)**
-  - [x] `Vm.cur: Option<KRc<Program>>`, `FuncBody { prog, body, redirs }`, explicit frame-popping `Drop`.
-- [x] **Lot 2 — Function frames and scopes**
-  - [x] `FuncFrame`, `FUNCNAME` / `BASH_LINENO` / `BASH_SOURCE` views.
-  - [x] `local` cell stack, `declare`/`typeset` local inside functions.
-  - [x] `return`, `break`/`continue` across frames, bad-argument fatals.
-  - [x] Namerefs on assignment, 100-link cap, invalid targets.
-- [x] **Lot 3 — Tests and gates**
-  - [x] ≥ 25 native tests, `maxCallDepth` caps test, 10 000-deep drop test.
-  - [x] `make check`, size delta, M1 back to back against `main`.
-- Results: 1 073 changed lines (BRANCH.md excepted), 19 commits ≤ 150 lines; core Wasm 851 047 B against
-  838 704 B on `main` (+12 343 B raw, +5 232 B gzip, cap 15 KB); `M1` pair medians main/slice 26.13/24.96,
-  26.00/26.26, 26.49/24.16 ms (load average 18-54, see the lane report); JS budgets equal to `main`.
+  - [x] Confirm worktree `tmp/l5-2` and scope boundaries.
+- [x] **Lot 1 — Word expansion, `-R`, and `Fail::is_limit`**
+  - [x] Add `Fail::is_limit()` in `kernel/src/fiber.rs`.
+  - [x] Add `CondUnaryOp::NamerefR` (`-R`) in `syntax/ast.rs` and `syntax/cond.rs`.
+  - [x] Replace synchronous pattern/regex helpers in `words.rs` with resumable `WordEval` modes in `param.rs` + `words.rs`.
+- [x] **Lot 2 — Shared `predicate.rs`, `case.rs`, and `cond.rs`**
+  - [x] Extend `predicate.rs` with UTF-16 `cmp_utf16_bytes`, `-c`/`-O`/`-G`/`-N`/owner permissions, host-suspendable `-nt`/`-ot`/`-ef`, and arithmetic fallback parser.
+  - [x] Implement `case.rs` (`Frame::Case`, `;;`/`;&`/`;;&`, GNU quoting + `[!a]`/`[]a]`, `V10` extglob cap).
+  - [x] Upgrade `cond.rs` (`[[ ]]` error boundary, `extglob` `!(w)`, `==`/`!=`, `<`/`>` UTF-16, `-eq..-ge` arithmetic + fallback, `=~` + `BASH_REMATCH` under `maxArrayElements`, `-v`, `-o`, `-R`, `-nt`/`-ot`/`-ef`).
+- [x] **Lot 3 — Targeted verification**
+  - [x] Add >= 25 native Rust tests and JS end-to-end tests (`test/l5-case-cond.test.mjs`, `test/l5-caps.test.mjs`).
+  - [x] Run targeted `cargo test` and `node --test`, clean `target/`, write commit plan and lane report.
