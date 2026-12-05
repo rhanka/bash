@@ -267,6 +267,10 @@ pub(super) struct Simple {
     delims: Delimiters,
     last_arg: KBytes,
     dispatch_ready: bool,
+    /// A `declare`-family operand failed: the status stays 1 across later substitutions.
+    decl_failed: bool,
+    /// Fields of the array-literal elements expanded so far (`Some`: holds a substitution).
+    arr_vals: KVec<Option<KVec<KBytes>>>,
     pub(super) path: PathSearch,
     ev: Option<KBox<WordEval>>,
 }
@@ -676,6 +680,8 @@ impl Fiber {
                         delims: Delimiters::new(),
                         last_arg: KBytes::new_in(&self.live),
                         dispatch_ready: false,
+                        decl_failed: false,
+                        arr_vals: KVec::new_in(&self.live),
                         path: PathSearch::default(),
                         ev: None,
                     });
@@ -1573,7 +1579,23 @@ impl Fiber {
                 continue;
             }
             if let Some(elems) = assign.array {
-                self.exec_array_literal_assign(ast, name, elems, assign.append, has_command, &mut s.undo)?;
+                // Elements holding a substitution expand first, resumably (bash expands them all
+                // before the assignment).
+                let words = &ast.word_lists[elems.range()];
+                let plain = has_command || self.arrays.is_assoc(name);
+                while let Some(&w) = words.get(s.arr_vals.len()).filter(|_| !plain) {
+                    let mut vals = None;
+                    if word_has_subst(ast, w) {
+                        let mut out = KVec::new_in(&self.live);
+                        if !self.fields_job(ast, w, &mut s.ev, &mut out)? {
+                            return Ok(false);
+                        }
+                        vals = Some(out);
+                    }
+                    s.arr_vals.try_push(vals)?;
+                }
+                let mut pre = core::mem::replace(&mut s.arr_vals, KVec::new_in(&self.live));
+                self.exec_array_literal_assign(ast, name, elems, assign.append, has_command, &mut s.undo, &mut pre)?;
                 s.assignment = None;
                 s.assign_idx += 1;
                 continue;
@@ -1691,7 +1713,9 @@ impl Fiber {
 
         if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
             self.restore_after_command(s)?;
-            self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()])?;
+            if !self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()], s)? {
+                return Ok(None);
+            }
             return Ok(Some(Flow::Next));
         }
 
@@ -1965,6 +1989,7 @@ impl Fiber {
         append: bool,
         has_command: bool,
         undo: &mut OrderedNames<Option<EnvValue>>,
+        pre: &mut [Option<KVec<KBytes>>],
     ) -> Result<(), Fail> {
         let words = &ast.word_lists[elems.range()];
         if has_command {
@@ -1997,7 +2022,7 @@ impl Fiber {
             groups.try_push(&ast.parts[ast.words[w.0 as usize].parts.range()])?;
         }
         let res = self.prepare_array(name, is_assoc, !append, prev_scalar.as_ref().map(|e| e.value.as_slice()), cap);
-        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some(words)));
+        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some((words, pre))));
         if let Err(e) = res {
             match prev_arr {
                 Some(old) => drop(self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, old)),
@@ -2036,7 +2061,7 @@ impl Fiber {
         name: &[u8],
         assoc: bool,
         groups: &[&[WordPart]],
-        words: Option<&[WordId]>,
+        mut words: Option<(&[WordId], &mut [Option<KVec<KBytes>>])>,
     ) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         let max = self.arrays.arrays.get(name).and_then(ShellArray::max_index);
@@ -2074,8 +2099,11 @@ impl Fiber {
                 continue;
             }
             self.hit("bash:expansion:word_glob")?;
-            match words {
-                Some(words) => self.expand_mut_arg(ast, words[gi], &mut vals)?,
+            match words.as_mut() {
+                Some((words, pre)) => match pre.get_mut(gi).and_then(Option::take) {
+                    Some(done) => vals = done,
+                    None => self.expand_mut_arg(ast, words[gi], &mut vals)?,
+                },
                 None => self.expand_fields(ast, super::param::Src::Parts(groups[gi]), &mut vals)?,
             }
             for val in vals.as_mut_slice() {
@@ -2186,7 +2214,9 @@ impl Fiber {
 
     /// Runs a literal assignment builtin: `name=(...)` operands assign arrays, other operands
     /// expand as single unsplit words.
-    fn exec_assign_builtin(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId]) -> Result<(), Fail> {
+    /// `declare`-family operands, expanded one at a time; `false` means an operand waits on a
+    /// substitution (resumed at `s.arg_idx`).
+    fn exec_assign_builtin(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
         let mut flags = DeclareFlags::new(builtin);
         let mut i = 0;
         while let Some(&[WordPart::Literal(lit)]) = words.get(i).map(|w| &ast.parts[ast.words[w.0 as usize].parts.range()]) {
@@ -2196,16 +2226,23 @@ impl Fiber {
             }
             i += 1;
         }
-        self.last_exit = 0;
-        for &w in &words[i..] {
+        s.arg_idx = s.arg_idx.max(i);
+        while let Some(&w) = words.get(s.arg_idx) {
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
             let Some((name, append, groups)) = split_builtin_array_arg(ast, parts, &self.scratch)? else {
-                let item = self.expand_word_l4(ast, w, true, false)?;
+                let job = self.word_job(ast, &mut s.ev, |f| f.start_scalar(ast, Src::Word(w), true, false))?;
+                let Some(mut ev) = job else { return Ok(false) };
+                let item = ev.take_scalar(self);
+                s.arg_idx += 1;
+                self.last_exit = 0;
                 self.apply_declare_item(&item, &flags)?;
+                s.decl_failed |= self.last_exit != 0;
                 continue;
             };
+            s.arg_idx += 1;
+            self.last_exit = 0;
             if self.is_readonly(&name) {
-                return self.command_error(&name, b"readonly variable", 1);
+                return self.command_error(&name, b"readonly variable", 1).map(|()| true);
             }
             if flags.set != 0 {
                 self.arrays.set_attr(&name, flags.set, &self.live)?;
@@ -2222,8 +2259,10 @@ impl Fiber {
                 slices.try_push(g.as_slice())?;
             }
             self.fill_array(ast, &name, assoc, &slices, None)?;
+            s.decl_failed |= self.last_exit != 0;
         }
-        Ok(())
+        self.last_exit = i32::from(s.decl_failed);
+        Ok(true)
     }
 
     /// Applies one `name`, `name=value` or `name+=value` operand of an assignment builtin.
@@ -2814,6 +2853,16 @@ impl Fiber {
         self.last_exit = code;
         self.write_error(name, message)
     }
+}
+
+/// An unkeyed array-literal element with a top-level or double-quoted substitution.
+fn word_has_subst(ast: &Ast, word: WordId) -> bool {
+    let parts = &ast.parts[ast.words[word.0 as usize].parts.range()];
+    if matches!(parts.first(), Some(WordPart::Literal(l)) if ast.bytes(*l).starts_with(b"[")) || word_has_brace(ast, word) {
+        return false;
+    }
+    let is_subst = |p: &WordPart| matches!(p, WordPart::CommandSubst { .. } | WordPart::ProcessSubst { .. });
+    parts.iter().any(|p| is_subst(p) || matches!(p, WordPart::DoubleQuoted(inner) if ast.parts[inner.range()].iter().any(is_subst)))
 }
 
 /// Returns the builtin name when a command word is a literal assignment builtin.

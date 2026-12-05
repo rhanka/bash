@@ -188,6 +188,22 @@ pub fn parse_array_elements(
                         i += 1;
                     }
                 }
+                // A substitution or `${...}` is one unit: its blanks do not end the element.
+                b'$' | b'<' | b'>' if matches!(inner.get(i + 1), Some(b'(' | b'{')) => {
+                    let end = match inner[i + 1] {
+                        b'(' => scan_cmd_subst_inner(inner, i + 1),
+                        _ if inner[i] == b'$' => scan_braced_inner(inner, i + 1),
+                        _ => None,
+                    };
+                    i = end.map_or(i + 1, |(_, after)| after);
+                }
+                b'`' => {
+                    i += 1;
+                    while i < inner.len() && inner[i] != b'`' {
+                        i += if inner[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i = (i + 1).min(inner.len());
+                }
                 _ => i += 1,
             }
         }

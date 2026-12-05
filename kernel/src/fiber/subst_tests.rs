@@ -188,3 +188,13 @@ fn random_is_seeded_and_seconds_follow_the_virtual_clock() {
     assert!(first.ends_with(" 0\n"));
     assert_eq!(out("RANDOM=7; a=$RANDOM$RANDOM; RANDOM=7; b=$RANDOM$RANDOM; echo $((a==b)); SECONDS=9; echo $SECONDS $((SECONDS+1))"), "1\n9 10\n");
 }
+
+#[test]
+fn declare_operands_and_array_elements_substitute() {
+    assert_eq!(out("declare x=$(echo hi) y=\"$(echo a b)\"; f() { local v=$(echo in) w=$(false); echo $v $?; }; f; echo \"$x|$y\""), "in 0\nhi|a b\n");
+    assert_eq!(out("readonly r=1; declare r=$(echo q) s=$(echo 2); echo $? $r $s"), "1 1 2\n");
+    assert_eq!(out("a=( $(echo 1 2) x \"$(echo y z)\" `echo q` ); echo ${#a[@]} \"${a[3]}\""), "5 y z\n");
+    assert_eq!(out("(( $(echo 2) > 1 )) && echo big; (( $(echo 0) )); echo $?"), "big\n1\n");
+    let (_, _, err) = run_lim("declare -A m=( [k]=$(echo v) )", &[]);
+    assert_eq!(err, "bash: substitution: not supported in this context\n");
+}
