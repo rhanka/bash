@@ -266,13 +266,14 @@ export function decideAgentL2({ aCold, zAgent, aTotal, ma1 }) {
  * The default-entry JS byte budgets (raw and gzip bytes), keyed by their `packageSplit` names.
  * Owner decision 04/12: B_total 75,000 -> 82,000 for L7a lazy MountableFs/memfs; startup budgets unchanged.
  * Owner decision 05/12: T 110,000 -> 113,000 for L7a part 3 journal/compact; startup budgets unchanged.
+ * Owner decision 05/12: B_total 82,000 -> 83,000 for the L7a part 3 compact lock; startup budgets unchanged.
  */
-export const JS_BUDGETS = Object.freeze({ B_cold: 58000, Z_cold: 30000, B_total: 82000, Z_total: 50000, T: 113000 });
+export const JS_BUDGETS = Object.freeze({ B_cold: 58000, Z_cold: 30000, B_total: 83000, Z_total: 50000, T: 113000 });
 
 /**
  * The Gate L2 verdict function (spec Annex H, 22/11 owner decision). Compares unrounded
  * median-of-run medians against the inclusive kernel thresholds and the five JS gates
- * (cold path: B_cold <= 58,000 B, Z_cold <= 30,000 B; total shipped: B_total <= 82,000 B,
+ * (cold path: B_cold <= 58,000 B, Z_cold <= 30,000 B; total shipped: B_total <= 83,000 B,
  * Z_total <= 50,000 B, T <= 113,000 B). Returns `{ verdict, kernel, js, reason }` where
  * verdict is one of "go", "go-kernel-only" or "no-go". A red correctness suite forces "no-go".
  */
