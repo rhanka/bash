@@ -110,3 +110,50 @@ fn exported_locals_leave_the_result_environment() {
     assert!(res.env.get(b"L").is_none());
     assert_eq!(res.env.get(b"E").unwrap().value.as_slice(), b"2");
 }
+
+#[test]
+fn return_forms_and_the_non_numeric_quirk() {
+    assert_eq!(
+        run("f(){ return 257; }; f; echo $?; g(){ false; return; }; g; echo $?; h(){ return abc; echo still; }; h; echo $?; i(){ return -1 x; }; i; echo $?; return 3; echo top:$?"),
+        (0, "1\n1\nstill\n0\n255\ntop:1\n".into(), "bash: return: abc: numeric argument required\nbash: return: can only `return' from a function or sourced script\n".into()),
+    );
+    assert_eq!(run("f(){ return +5; }; f; echo $?").1, "2\n");
+}
+
+#[test]
+fn return_ends_subshells_and_pipelines_and_keeps_prefix_restores() {
+    ok("f() ( return 3 ); f; echo r:$?; g(){ echo a | return 4; echo no; }; g; echo g:$?", "r:3\ng:4\n");
+    ok("set -- p; f(){ X=1 return 2; }; f a; echo \"$? [${X-unset}] $1\"; h(){ (return 5); echo in:$?; }; h", "2 [unset] p\nin:5\n");
+}
+
+#[test]
+fn break_and_continue_act_on_the_caller_loop_through_functions() {
+    ok(
+        "f(){ break; }; for i in 1 2 3; do echo $i; f; done; echo done; g(){ continue; }; for i in a b; do g; echo no; done; echo end",
+        "1\ndone\nend\n",
+    );
+    ok("f(){ local i=x; break 2; }; for a in 1 2; do for b in 3 4; do f; done; echo no; done; echo \"[${i-unset}]\"", "[unset]\n");
+}
+
+#[test]
+fn break_crosses_pipeline_stages_but_not_subshells() {
+    ok("for i in 1 2; do echo $i; echo | break; done; for i in 1 2; do (break); echo s$i; done; echo end", "1\ns1\ns2\nend\n");
+}
+
+#[test]
+fn break_and_continue_outside_loops_are_silent() {
+    ok("break; continue; echo outside:$?", "outside:0\n");
+}
+
+#[test]
+fn bad_loop_arguments_are_fatal() {
+    let cases = [
+        ("for i in 1; do break 0; done; echo after", 128, "bash: break: 0: numeric argument required\n"),
+        ("for i in 1; do break -1; done; echo after", 128, "bash: break: -1: numeric argument required\n"),
+        ("for i in 1; do continue abc; done; echo after", 1, "bash: continue: abc: numeric argument required\n"),
+        ("for i in 1; do break 1 2; done; echo after", 1, "bash: break: too many arguments\n"),
+    ];
+    for (script, code, err) in cases {
+        assert_eq!(run(script), (code, String::new(), err.into()), "{script}");
+    }
+}
