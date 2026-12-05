@@ -382,6 +382,10 @@ impl E::GuestVfs for VfsRes {
     fn take_dirty(&self) -> Vec<T::ChangedFile> {
         let encode = || {
             let list = self.0.peek_dirty()?;
+            #[cfg(feature = "test-commands")]
+            if !list.is_empty() && crate::fs::REFUSE_DIRTY_LOWERING.swap(false, Relaxed) {
+                return Err(MemError::Ceiling);
+            }
             let out = collect(list.iter(), |e| Ok(T::ChangedFile { path: copy(&e.path)?, removed: e.removed }))?;
             rt::prepare_lowering(&[(out.len(), 12, 4)])?;
             Ok::<_, MemError>(out)

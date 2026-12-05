@@ -49,4 +49,5 @@ export const PREDICATE_OPTIONS = Object.freeze([
   "trace",
   "coverage",
   "defenseInDepth",
+  "journal",
 ]);

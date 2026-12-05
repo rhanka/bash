@@ -325,6 +325,10 @@ fn release_content(content: &mut u64, gone: Content) {
     }
 }
 
+/// Test kernels only: the next nonempty `take-dirty` lowering is refused once (spec L7a §8 gate 5).
+#[cfg(feature = "test-commands")]
+pub static REFUSE_DIRTY_LOWERING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 pub(crate) fn push_dec(out: &mut KBytes, mut n: u64) -> Result<(), Code> {
     let mut digits = [0u8; 20];
     let mut i = digits.len();
