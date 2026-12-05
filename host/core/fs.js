@@ -322,13 +322,17 @@ export function createInMemoryFs(loader) {
       const inst = this.#instance();
       return this.#unwrap(inst, { tag: "all-paths" }, "readdir", "/").map((p) => decodeUtf8(p));
     }
-  }
-  // Not backed yet: later lots (EVOL L7a).
-  for (const [m, sc, argIdx] of [
-    ["createExclusive", "open", 0], ["cp", "cp", 0], ["mv", "rename", 0], ["chmod", "chmod", 0],
-    ["symlink", "symlink", 1], ["link", "link", 1], ["readlink", "readlink", 0], ["realpath", "realpath", 0], ["utimes", "utimes", 0],
-  ]) {
-    InMemoryFs.prototype[m] = async function (...args) { throw enosys(sc, args[argIdx]); };
+
+    // Not backed yet: later lots (EVOL L7a).
+    async createExclusive(path) { throw enosys("open", path); }
+    async cp(src) { throw enosys("cp", src); }
+    async mv(src) { throw enosys("rename", src); }
+    async chmod(path) { throw enosys("chmod", path); }
+    async symlink(_target, path) { throw enosys("symlink", path); }
+    async link(_existing, path) { throw enosys("link", path); }
+    async readlink(path) { throw enosys("readlink", path); }
+    async realpath(path) { throw enosys("realpath", path); }
+    async utimes(path) { throw enosys("utimes", path); }
   }
   return InMemoryFs;
 }
