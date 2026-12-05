@@ -2068,16 +2068,7 @@ impl Fiber {
                 self.exec_loop_jump(args, name == b"continue")?;
                 0
             }
-            b"exit" => {
-                self.last_exit = args.first().map_or(self.last_exit, |a| parse_int(a) as i32) & 0xff;
-                while let Some(frame) = self.vm.frames.pop() {
-                    if let Frame::SubshellEnd(_) = frame {
-                        self.vm.frames.try_push(frame)?;
-                        return Ok(Some(Flow::Next));
-                    }
-                }
-                return Ok(Some(Flow::Exit));
-            }
+            b"exit" => return self.exec_exit(args).map(Some),
             _ => return Ok(None),
         };
         Ok(Some(Flow::Next))
@@ -2355,6 +2346,44 @@ impl Fiber {
             self.vm.frames.try_push(frame)?;
         }
         Ok(())
+    }
+
+    /// `exit [n]`: ends the enclosing subshell or pipeline stage, else the script. Undo frames
+    /// (prefix assignments, stdin, redirected output, `$_`) still run, innermost first.
+    fn exec_exit(&mut self, args: &[KBytes]) -> Result<Flow, Fail> {
+        self.last_exit = match args.first() {
+            None => self.last_exit,
+            Some(a) if is_decimal(a) => parse_int(a) as i32 & 0xff,
+            Some(a) => {
+                let mut msg = bytes_in(a, &self.scratch)?;
+                msg.try_extend_from_slice(b": numeric argument required")?;
+                self.write_error(b"exit", &msg)?;
+                2
+            }
+        };
+        let mut undo = KVec::new_in(&self.live);
+        let mut flow = Flow::Exit;
+        while let Some(frame) = self.vm.frames.pop() {
+            match frame {
+                Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::SetLastArg(_) => {
+                    undo.try_push(frame)?;
+                }
+                Frame::SubshellEnd(_) | Frame::StageEnd(_) => {
+                    self.vm.frames.try_push(frame)?;
+                    flow = Flow::Next;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        // At script level the stack now holds only undo frames: let them run, then the script ends.
+        if !undo.is_empty() {
+            flow = Flow::Next;
+        }
+        while let Some(frame) = undo.pop() {
+            self.vm.frames.try_push(frame)?;
+        }
+        Ok(flow)
     }
 
     fn apply_var_attrs(&mut self, name: &[u8], val: KBytes) -> Result<KBytes, Fail> {
@@ -2883,6 +2912,12 @@ fn eval_test_args(args: &[KBytes]) -> i32 {
     }
 }
 
+/// True for an optionally signed run of ASCII digits (the operand form `exit` accepts).
+fn is_decimal(bytes: &[u8]) -> bool {
+    let digits = bytes.strip_prefix(b"-").or_else(|| bytes.strip_prefix(b"+")).unwrap_or(bytes);
+    !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
+}
+
 fn parse_int(bytes: &[u8]) -> i64 {
     let (neg, digits) = if let Some(r) = bytes.strip_prefix(b"-") {
         (true, r)
@@ -3021,6 +3056,19 @@ mod l3_vm_tests {
         assert_eq!(res.exit, 0);
         assert_eq!(out, "a\nb\n1\ne\n1a\n2a\nf\n");
         assert_eq!(err, "bash: break: only meaningful in a `for', `while', or `until' loop\n");
+    }
+
+    #[test]
+    fn exit_ends_only_its_pipeline_stage_and_keeps_undo_frames() {
+        let (res, out, err) = run_script("exit 3 | echo hi; echo after $?; (X=1 exit 4); echo sub $? \"[$X]\"");
+        assert_eq!((res.exit, err.as_str()), (0, ""));
+        assert_eq!(out, "hi\nafter 0\nsub 4 []\n");
+        let (res, out, _) = run_script("X=1 exit 6; echo no");
+        assert_eq!((res.exit, out.as_str()), (6, ""));
+        assert!(res.env.get(b"X").is_none());
+        let (res, out, err) = run_script("exit abc; echo no");
+        assert_eq!((res.exit, out.as_str()), (2, ""));
+        assert_eq!(err, "bash: exit: abc: numeric argument required\n");
     }
 
     #[test]
