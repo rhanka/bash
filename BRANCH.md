@@ -55,6 +55,9 @@ Land Slice L4-3 of `spec/lots/L4.md`: resumable command and process substitution
 - Still fail closed ("substitution: not supported in this context"): substitutions inside a `${...}` operand of an array-literal element, keyed elements `[k]=$(...)`, associative and `declare -a/-A` array literals and `for ((...))` clauses.
 - The `case` command itself is not executed by the kernel yet (outside L4-3); `expand_pattern_word` is ready for it.
 - `$(<file)` on a missing file is silent with status 1 (unchanged from the VFS path).
+- Host-mount glob contexts: every script-reachable glob (arguments, `for` lists, redirect targets, array literals, `declare`/`local` array operands) resumes on a listing. `Fail::GlobHost` stays a clear fatal diagnostic ("glob: host mount not supported in this context") for any context found later. Brace words (`/f{1,2}*`) do not glob at all (pre-existing).
+- `> ""` keeps "Is a directory": `test/la1-workspace.test.mjs` on `main` asserts it; bash prints "No such file or directory". Needs a just-bash check before changing.
+- `> x{1..1}` reports an ambiguous redirect (bash writes `x1`); `noclobber` on a host mount fails closed ("noclobber: host mount not supported").
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
