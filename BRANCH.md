@@ -82,6 +82,7 @@ materialization behind `serveKernelVolume` (spec 5.4), dirty tracking on the hos
 - [ ] **Lot 5 — Part 2 leftovers**: not done (see Partial items).
 - [x] **Lot 6 — BR7a-EX6**: T budget raised to 113,000 in tools, tests and specs; `test/measure-l2` asserts
   the five JS byte budgets on the built tree; `plan/reports/GATE_L2.md` carries the part 3 numbers.
-- [x] **Lot N — Final validation**: `measure-l2` Go: B_cold 57,981, Z_cold 23,470, B_total 81,669,
-  Z_total 41,626, T 110,775 (<= 113,000), M1 24.34 ms (p95 26.31); `test/measure-l2` 10/10, 0 skipped;
-  `make check` green: 800 pass, 0 fail, 38 skip, 9 todo.
+- [x] **Lot 7 — Review fix (PR #50)**: `compact()` under the volume lock, repro test, types, pack test.
+- [x] **Lot N — Final validation** (after merging `main` `27da574`): `measure-l2` Go: B_cold 57,958,
+  Z_cold 23,511, B_total 82,117 (<= 83,000), Z_total 41,864, T 111,223 (<= 113,000), M1 23.66 ms
+  (p95 25.31); `test/measure-l2` 10/10, 0 skipped.

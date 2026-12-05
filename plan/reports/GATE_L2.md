@@ -800,7 +800,7 @@ this run. Before the review fixes (`edab699`, load 5 to 6): `B_cold` 57,981, `B_
 
 Unverified: real-browser timing (L19) and `wasm-opt` (no Binaryen pin) are unchanged from the previous run.
 
-## L7a part 3 under the 05/12 T budget (current)
+## L7a part 3 under the 05/12 T budget
 
 **Go.** Owner decision 05/12: T 110,000 -> 113,000 for L7a part 3 journal/compact; startup budgets
 unchanged. Branch `feat/l7a-journal` at `0de8dcd` adds the `lazy-file` driver, dirty tracking,
@@ -827,3 +827,30 @@ unchanged): `A_cold` 12,899, `Z_agent` 5,564, `A_total` 13,068, `MA1` 41.779 ms.
 passes 10/10 on this run, 0 skipped; its new built-tree test asserts the five JS byte budgets, so a `T`
 overrun now fails `make check`. The `M6-wasm` growth is `unverified` by source: the part 2 column was
 measured on its branch before the merge into `main`, and this run does not attribute the delta.
+
+## L7a part 3 review fix under the 05/12 B_total budget (current)
+
+**Go.** Owner decision 05/12: B_total 82,000 -> 83,000 for the L7a part 3 compact lock; startup budgets
+unchanged. Branch `feat/l7a-journal` after merging `main` `27da574` (L4-2). The review fix runs
+`bash.compact()` under the volume lock: the cold facade counts in-flight async execs per shell and chains
+`compact()` behind the shell setup; the lock, the per-volume serialization and the idle wait live in the lazy
+chunk. The `AbortSignal.any` fallback stays. `node tools/measure-l2.mjs` (unchanged protocol, one-minute
+load about 3).
+
+| Gate | Budget | Before (part 3) | Review fix | Result |
+|---|---:|---:|---:|---|
+| `B_cold` | 58,000 | 57,981 | 57,958 | Pass (+42) |
+| `Z_cold` | 30,000 | 23,470 | 23,511 | Pass |
+| `B_total` | 83,000 (was 82,000) | 81,669 | 82,117 | Pass (+883) |
+| `Z_total` | 50,000 | 41,626 | 41,864 | Pass |
+| `T` | 113,000 | 110,775 | 111,223 | Pass (+1,777) |
+| `M1` (ms) | 25.0 | 24.340 (p95 26.311) | 23.663 (p95 25.314) | Pass |
+| `M2` / `M3a` (ms) | 0.20 / 0.07 | 0.14392 / 0.04992 | 0.14240 / 0.04962 | Pass |
+| `M5` (B) | 10,000,000 | 5,201,920 | 5,480,448 | Pass |
+| `M6-wasm` (raw / gzip B) | 1,500,000 / 700,000 | 788,222 / 276,255 | 891,316 / 312,834 | Pass |
+
+Shipped default-entry JS (raw / gzip): `shared.js` 56,222 / 21,542, `browser.js` 1,736 / 818, `core/ext.js`
+24,159 / 9,546, `index.js` 1,200 / 513, `node/load.js` 1,152 / 638 (`N` = 29,106). Agent entry (budgets
+unchanged): `A_cold` 12,899, `Z_agent` 5,564, `A_total` 13,068, `MA1` 40.248 ms. `test/measure-l2.test.mjs`
+passes 10/10, 0 skipped. The `M6-wasm` and `M5` growth includes the L4-2 kernel merged from `main`; the
+split between the two is `unverified` by source.
