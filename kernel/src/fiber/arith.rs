@@ -806,4 +806,147 @@ impl Fiber {
                     };
                     vals.try_push(res)?;
                 }
+                ArithTask::Ternary { ast: ai, consequent, alternate } => {
+                    let c = vals.pop().unwrap_or(0.0);
+                    let branch = if c != 0.0 && !c.is_nan() { consequent } else { alternate };
+                    tasks.try_push(ArithTask::Eval { ast: ai, id: branch })?;
+                }
+                ArithTask::AssignRhs { ast: ai, op, var, has_sub, string_key, value } => {
+                    tasks.try_push(ArithTask::AssignApply { ast: ai, op, var, has_sub, string_key })?;
+                    tasks.try_push(ArithTask::Eval { ast: ai, id: value })?;
+                }
+                ArithTask::AssignApply { ast: ai, op, var, has_sub, string_key } => {
+                    let rhs = vals.pop().unwrap_or(0.0);
+                    let sub = if has_sub { vals.pop().unwrap_or(0.0) } else { 0.0 };
+                    // V13 (Owner Q3): /= 0 and %= 0 raise "division by 0" without mutating target.
+                    if matches!(op, ArithAssignOp::Div | ArithAssignOp::Mod) && rhs == 0.0 {
+                        return Err(arith_msg(self, b"division by 0")?);
+                    }
+                    let var_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(var), &self.scratch)?;
+                    let key_b = match string_key {
+                        Some(sk) => Some(bytes_in(ast_at(root_ast, &indirs, ai).bytes(sk), &self.scratch)?),
+                        None => None,
+                    };
+                    let new_val = if op == ArithAssignOp::Assign {
+                        norm_zero(rhs)
+                    } else {
+                        let cur_raw = if has_sub || key_b.is_some() {
+                            self.read_array_elem_bytes(&var_b, sub, key_b.as_deref())?
+                        } else {
+                            self.read_arith_var_bytes(&var_b, false)?
+                        };
+                        let cur = match try_parse_signed_literal(&cur_raw) {
+                            Some(v) => v,
+                            None => self.eval_arith_str(&cur_raw)?,
+                        };
+                        match op {
+                            ArithAssignOp::Add => norm_zero(cur + rhs),
+                            ArithAssignOp::Sub => norm_zero(cur - rhs),
+                            ArithAssignOp::Mul => norm_zero(cur * rhs),
+                            ArithAssignOp::Div => norm_zero(f64_trunc(cur / rhs)),
+                            ArithAssignOp::Mod => norm_zero(cur % rhs),
+                            ArithAssignOp::Shl => to_i32_js(cur).wrapping_shl((to_i32_js(rhs) as u32) & 0x1f) as f64,
+                            ArithAssignOp::Shr => (to_i32_js(cur) >> ((to_i32_js(rhs) as u32) & 0x1f)) as f64,
+                            ArithAssignOp::BitAnd => (to_i32_js(cur) & to_i32_js(rhs)) as f64,
+                            ArithAssignOp::BitOr => (to_i32_js(cur) | to_i32_js(rhs)) as f64,
+                            ArithAssignOp::BitXor => (to_i32_js(cur) ^ to_i32_js(rhs)) as f64,
+                            ArithAssignOp::Assign => unreachable!(),
+                        }
+                    };
+                    if has_sub || key_b.is_some() {
+                        self.write_array_elem_num(&var_b, sub, key_b.as_deref(), new_val)?;
+                    } else {
+                        self.write_arith_scalar(&var_b, new_val)?;
+                    }
+                    vals.try_push(new_val)?;
+                }
+                ArithTask::ArrayRead { ast: ai, array } => {
+                    let sub = vals.pop().unwrap_or(0.0);
+                    let arr_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(array), &self.scratch)?;
+                    let raw_val = self.read_array_elem_bytes(&arr_b, sub, None)?;
+                    vals.try_push(try_parse_signed_literal(&raw_val).unwrap_or(0.0))?;
+                }
+                ArithTask::IncDecSub { ast: ai, array, inc, prefix } => {
+                    let sub = vals.pop().unwrap_or(0.0);
+                    let arr_b = bytes_in(ast_at(root_ast, &indirs, ai).bytes(array), &self.scratch)?;
+                    let raw_val = self.read_array_elem_bytes(&arr_b, sub, None)?;
+                    let cur = try_parse_signed_literal(&raw_val).unwrap_or(0.0);
+                    let next = if inc { cur + 1.0 } else { cur - 1.0 };
+                    self.write_array_elem_num(&arr_b, sub, None, next)?;
+                    vals.try_push(if prefix { next } else { cur })?;
+                }
+            }
+        }
+        Ok(norm_zero(vals.pop().unwrap_or(0.0)))
+    }
+}
+
+fn ast_at<'a>(root: &'a Ast, indirs: &'a KVec<(KBytes, Ast)>, idx: usize) -> &'a Ast {
+    if idx == 0 { root } else { &indirs[idx - 1].1 }
+}
+
+/// True when `raw` contains an unbraced `$ident`, `$0..$9`, or special `$` parameter
+/// outside `'...'`, `$'...'`, `$"..."`, `${...}`, and `$(...)`.
+fn needs_text_pre_expand(raw: &[u8]) -> bool {
+    let mut i = 0;
+    let mut in_sq = false;
+    while i < raw.len() {
+        let b = raw[i];
+        if in_sq {
+            if b == b'\'' {
+                in_sq = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' => { in_sq = true; i += 1; }
+            b'\\' if i + 1 < raw.len() => i += 2,
+            b'$' => match raw.get(i + 1).copied() {
+                Some(b'\'') => {
+                    i += 2;
+                    while i < raw.len() && raw[i] != b'\'' {
+                        i += if raw[i] == b'\\' && i + 1 < raw.len() { 2 } else { 1 };
+                    }
+                    if i < raw.len() { i += 1; }
+                }
+                Some(b'"') => {
+                    i += 2;
+                    while i < raw.len() && raw[i] != b'"' {
+                        i += if raw[i] == b'\\' && i + 1 < raw.len() { 2 } else { 1 };
+                    }
+                    if i < raw.len() { i += 1; }
+                }
+                Some(b'{') => {
+                    i += 2;
+                    let mut d = 1u32;
+                    while i < raw.len() && d > 0 {
+                        match raw[i] {
+                            b'\\' if i + 1 < raw.len() => i += 2,
+                            b'{' => { d += 1; i += 1; }
+                            b'}' => { d -= 1; i += 1; }
+                            _ => i += 1,
+                        }
+                    }
+                }
+                Some(b'(') => {
+                    i += 2;
+                    let mut d = 1u32;
+                    while i < raw.len() && d > 0 {
+                        match raw[i] {
+                            b'\\' if i + 1 < raw.len() => i += 2,
+                            b'(' => { d += 1; i += 1; }
+                            b')' => { d -= 1; i += 1; }
+                            _ => i += 1,
+                        }
+                    }
+                }
+                Some(c) if ident_start(c) => return true,
+                Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => return true,
+                _ => i += 1,
+            },
+            _ => i += 1,
+        }
+    }
+    false
 }
