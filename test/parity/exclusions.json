@@ -1,22 +1,5 @@
 {
-  "cases": {
-    "l4/cap-brace-and-glob": "pending-l4-3",
-    "l4/cap-string-and-array": "pending-l4-3",
-    "l4/cap-subst-depth": "pending-l4-3",
-    "l4/cmd-subst-basics": "pending-l4-3",
-    "l4/cmd-subst-file-shorthand": "pending-l4-3",
-    "l4/cmd-subst-isolation-and-pid": "pending-l4-3",
-    "l4/coverage-all-16": "pending-l4-3",
-    "l4/glob-basic-and-quoting": "pending-l4-3",
-    "l4/glob-dotglob-globskipdots": "pending-l4-3",
-    "l4/glob-extglob-nocaseglob": "pending-l4-3",
-    "l4/glob-globignore": "pending-l4-3",
-    "l4/glob-globstar": "pending-l4-3",
-    "l4/glob-nullglob-failglob": "pending-l4-3",
-    "l4/globstar-cap-6": "pending-l4-3",
-    "l4/proc-subst-in-and-out": "pending-l4-3",
-    "l4/redir-ambiguous-and-failglob": "pending-l4-3"
-  },
+  "cases": {},
   "divergences": {
     "V11": "sandbox",
     "V12": "upstream-defect",

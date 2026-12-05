@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Bash } from "@sentropic/bash";
 import { defineParityTests } from "../../harness/parity/replay.mjs";
-import adapter from "../../harness/parity/sentropic-adapter.mjs";
+import sentropic from "../../harness/parity/sentropic-adapter.mjs";
 import { bash as ktBash } from "../kt.mjs";
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
@@ -28,6 +28,22 @@ function statusProbe() {
   return { last, hooks };
 }
 
+// The host fs API caps a path at `maxStringLength` (EFBIG), so listing the VFS of a case run under
+// `maxStringLength: 8` throws; such a run writes no file, so its listing counts as empty.
+const adapter = {
+  name: sentropic.name,
+  version: sentropic.version,
+  async create(init) {
+    const session = await sentropic.create(init);
+    const readFs = session.readFs.bind(session);
+    session.readFs = () => readFs().catch((e) => {
+      if (String(e?.message).startsWith("EFBIG")) return new Map();
+      throw e;
+    });
+    return session;
+  },
+};
+
 defineParityTests({
   adapter,
   casesDir: path("../cases/l4"),
@@ -36,14 +52,13 @@ defineParityTests({
   reportPath,
 });
 
-test("l4 parity report matches Groups A and B (32 passed, V11-V14 excluded, L4-3 pending)", () => {
+test("l4 parity report: 48 passed, V11-V14 excluded", () => {
   const report = JSON.parse(readFileSync(reportPath, "utf8"));
   assert.equal(report.cases, 52);
-  assert.equal(report.passed, 32);
+  assert.equal(report.passed, 48);
   assert.equal(report.failed, 0);
   assert.equal(report.notCovered, 0);
   assert.deepEqual(report.excluded, {
-    "pending-l4-3": 16,
     sandbox: 1,
     "upstream-defect": 3,
   });
