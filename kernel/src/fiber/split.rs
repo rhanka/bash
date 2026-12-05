@@ -1,7 +1,7 @@
 //! `IFS` word splitting of expanded segments and the `"$@"` / `${a[@]}` word matrix (L4-2).
 use super::expand::{Delimiters, Expander, Fields, Piece, BYTE_CHUNK};
 use super::param::{Kind, Seg, Src, WordEval};
-use super::syntax::{utf16_len, Ast};
+use super::syntax::{utf16_len, Ast, WordId, WordPart};
 use super::{Fail, Fiber};
 use crate::limits::I_STRING_LENGTH;
 use crate::mem::{KBytes, KVec};
@@ -81,15 +81,51 @@ impl Fiber {
     /// Expands a word (or element parts) into fields: quote removal plus `IFS` splitting.
     pub(super) fn expand_fields(&mut self, ast: &Ast, src: Src<'_>, out: &mut KVec<KBytes>) -> Result<(), Fail> {
         let segs = self.eval_fields(ast, src)?;
-        self.finish_fields(ast, &segs, out)
+        self.finish_fields(ast, &segs, out, true)
     }
 
-    /// Splits and assembles the segments of an expanded word into fields.
-    pub(super) fn finish_fields(&mut self, ast: &Ast, segs: &[Seg], out: &mut KVec<KBytes>) -> Result<(), Fail> {
-        if !self.ifs_bytes().is_empty() && segs.iter().any(|s| matches!(s.kind, Kind::Split | Kind::Field)) {
+    /// Splits and assembles the segments of an expanded word into fields, then expands the
+    /// fields whose unquoted text holds a glob (quoted characters are escaped in the pattern).
+    pub(super) fn finish_fields(&mut self, ast: &Ast, segs: &[Seg], out: &mut KVec<KBytes>, hit: bool) -> Result<(), Fail> {
+        if hit && !self.ifs_bytes().is_empty() && segs.iter().any(|s| matches!(s.kind, Kind::Split | Kind::Field)) {
             self.hit_coverage("bash:expansion:word_split")?;
         }
-        self.assemble(ast, segs, out)
+        let start = out.len();
+        self.assemble(ast, segs, out)?;
+        let meta = |s: &Seg| s.kind != Kind::Quoted && s.bytes.iter().any(|c| b"*?[(".contains(c));
+        if self.opts.noglob || !segs.iter().any(meta) {
+            return Ok(());
+        }
+        let mut escaped = KVec::new_in(&self.live);
+        for s in segs {
+            let mut bytes = KBytes::new_in(&self.live);
+            for &c in s.bytes.iter() {
+                if s.kind == Kind::Quoted && b"*?[]\\()|".contains(&c) {
+                    bytes.try_push(b'\\')?;
+                }
+                bytes.try_push(c)?;
+            }
+            escaped.try_push(Seg { kind: s.kind, bytes })?;
+        }
+        let mut pats = KVec::new_in(&self.live);
+        self.assemble(ast, &escaped, &mut pats)?;
+        self.glob_fields(out, start, &pats)
+    }
+
+    /// `bash:expansion:word_split` fires on entry for a word with an unquoted expansion, unless
+    /// it is a lone list expansion (`$@`, `${a[*]}`).
+    pub(super) fn splits_at_entry(&self, ast: &Ast, word: WordId) -> bool {
+        let parts = &ast.parts[ast.words[word.0 as usize].parts.range()];
+        if self.ifs_bytes().is_empty() {
+            return false;
+        }
+        if let [WordPart::ParamExpand(i)] = parts {
+            let name = ast.bytes(ast.param_expands[*i as usize].parameter);
+            if !matches!(super::param::target(name), super::param::Target::Other) {
+                return false;
+            }
+        }
+        parts.iter().any(|p| matches!(p, WordPart::ParamExpand(_) | WordPart::CommandSubst { .. } | WordPart::ArithExpand { .. }))
     }
 
     fn assemble(&mut self, ast: &Ast, segs: &[Seg], out: &mut KVec<KBytes>) -> Result<(), Fail> {

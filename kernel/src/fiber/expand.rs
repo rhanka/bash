@@ -1095,6 +1095,7 @@ fn parts_need_mut(ast: &Ast, parts: &[WordPart], top: bool) -> bool {
             | WordPart::CommandSubst { .. }
             | WordPart::ProcessSubst { .. }
             | WordPart::BraceExpand(_) => return true,
+            WordPart::Glob { .. } if top => return true,
             WordPart::DoubleQuoted(inner) => {
                 if parts_need_mut(ast, &ast.parts[inner.range()], false) {
                     return true;
@@ -1152,9 +1153,21 @@ impl Fiber {
             }
             _ => false,
         };
+        // An unquoted value holding a glob character takes the globbing path.
+        let globs = |p: &WordPart| match *p {
+            WordPart::ParamExpand(idx) if !self.opts.noglob => {
+                let name = ast.bytes(ast.param_expands[idx as usize].parameter);
+                let value = match parse_u64(name) {
+                    Some(n) if n >= 1 => self.params.get(n as usize - 1).map(KBytes::as_slice),
+                    _ => self.env.get(name).map(|e| e.value.as_slice()),
+                };
+                value.is_some_and(|v| v.iter().any(|c| b"*?[".contains(c)))
+            }
+            _ => false,
+        };
         ast.parts[ast.words[word.0 as usize].parts.range()].iter().any(|p| match *p {
             WordPart::DoubleQuoted(inner) => ast.parts[inner.range()].iter().any(dynamic),
-            _ => dynamic(p),
+            _ => dynamic(p) || globs(p),
         })
     }
 

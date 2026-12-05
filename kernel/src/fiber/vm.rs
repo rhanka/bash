@@ -36,6 +36,7 @@ pub(super) struct Vm {
     pub(super) subst_out: Option<KBytes>,
     subst_depth: u64,
     last_subst_exit: Option<i32>,
+    pub(super) glob_ops: u64,
 }
 
 impl Vm {
@@ -54,6 +55,7 @@ impl Vm {
             subst_out: None,
             subst_depth: 0,
             last_subst_exit: None,
+            glob_ops: 0,
         }
     }
 }
@@ -748,6 +750,12 @@ impl Fiber {
                         Err(Fail::Arith(msg)) => {
                             self.restore_after_command(&mut simple)?;
                             self.write_arith_error(&msg, false)?;
+                            Flow::Next
+                        }
+                        Err(Fail::Failglob(pat)) => {
+                            self.restore_after_command(&mut simple)?;
+                            self.write_error(b"no match", &pat)?;
+                            self.last_exit = 1;
                             Flow::Next
                         }
                         Err(Fail::BraceSeq(raw)) => {
@@ -1767,9 +1775,12 @@ impl Fiber {
                 if s.ev.is_none() {
                     self.hit("bash:expansion:word_glob")?;
                 }
+                if s.ev.is_none() && self.splits_at_entry(ast, word) {
+                    self.hit("bash:expansion:word_split")?;
+                }
                 let job = self.word_job(ast, &mut s.ev, |f| f.start_fields(ast, Src::Word(word)))?;
                 let Some(ev) = job else { return Ok(None) };
-                self.finish_fields(ast, &ev.segs, &mut s.args)?;
+                self.finish_fields(ast, &ev.segs, &mut s.args, false)?;
                 s.arg_idx += 1;
                 continue;
             }
@@ -2113,6 +2124,7 @@ impl Fiber {
                 gi += 2;
                 continue;
             }
+            self.hit("bash:expansion:word_glob")?;
             match words {
                 Some(words) => self.expand_mut_arg(ast, words[gi], &mut vals)?,
                 None => self.expand_fields(ast, super::param::Src::Parts(groups[gi]), &mut vals)?,
