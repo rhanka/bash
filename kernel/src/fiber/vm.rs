@@ -1478,6 +1478,12 @@ impl Fiber {
                 s.assign_idx += 1;
                 continue;
             }
+            if let Some(elems) = assign.array {
+                self.exec_array_literal_assign(ast, name, elems, assign.append, has_command, &mut s.undo)?;
+                s.assignment = None;
+                s.assign_idx += 1;
+                continue;
+            }
             let Some(val_word) = a.value_word else {
                 s.assignment = None;
                 s.assign_idx += 1;
@@ -1777,6 +1783,78 @@ impl Fiber {
         }
         let arr = self.arrays.ensure_indexed(name, &self.live)?;
         arr.set_indexed(idx, &val, append, cap, &self.live)
+    }
+
+    /// Assigns `name=(...)` / `name+=(...)`. A prefix assignment before a command exports the
+    /// joined text; otherwise the array is rebuilt and rolled back if an element fails.
+    fn exec_array_literal_assign(
+        &mut self,
+        ast: &Ast,
+        name: &[u8],
+        elems: Span,
+        append: bool,
+        has_command: bool,
+        undo: &mut OrderedNames<Option<EnvValue>>,
+    ) -> Result<(), Fail> {
+        let words = &ast.word_lists[elems.range()];
+        if has_command {
+            let mut text = bytes_in(b"(", &self.live)?;
+            for (i, &w) in words.iter().enumerate() {
+                if i > 0 {
+                    text.try_push(b' ')?;
+                }
+                text.try_extend_from_slice(&self.expand_word_l4(ast, w, false, false)?)?;
+            }
+            text.try_push(b')')?;
+            let val = self.env.own_value(text, true)?;
+            let (key, prev) = if let Some(pos) = self.env.position(name) {
+                let prev = self.env.replace_at(pos, val);
+                (self.env.entry(pos).expect("just replaced").0, Some(prev))
+            } else {
+                (self.env.insert(name, val)?, None)
+            };
+            if undo.position(name).is_none() {
+                undo.insert_shared(key, prev)?;
+            }
+            return Ok(());
+        }
+        let is_assoc = self.arrays.is_assoc(name);
+        let prev_arr = self.arrays.arrays.get(name).map(|a| a.try_clone_in(&self.live)).transpose()?;
+        let prev_scalar = self.env.position(name).map(|p| self.env.remove_at(p).1);
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let mut groups = KVec::with_capacity_in(words.len(), &self.scratch)?;
+        for w in words {
+            groups.try_push(&ast.parts[ast.words[w.0 as usize].parts.range()])?;
+        }
+        let res = self.prepare_array(name, is_assoc, !append, prev_scalar.as_ref().map(|e| e.value.as_slice()), cap);
+        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some(words)));
+        if let Err(e) = res {
+            match prev_arr {
+                Some(old) => drop(self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, old)),
+                None => drop(self.arrays.arrays.remove(name)),
+            }
+            if let Some(ps) = prev_scalar {
+                let _ = self.env.replace_shared(name, ps);
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Creates (or, with `fresh`, resets) the array `name`, seeding element 0 from a prior scalar.
+    fn prepare_array(&mut self, name: &[u8], assoc: bool, fresh: bool, scalar: Option<&[u8]>, cap: u64) -> Result<(), Fail> {
+        if fresh {
+            let arr = if assoc { ShellArray::Assoc(KVec::new_in(&self.live)) } else { ShellArray::Indexed(KVec::new_in(&self.live)) };
+            self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, arr)?;
+            return Ok(());
+        }
+        let exists = self.arrays.arrays.contains_key(name);
+        let arr = if assoc { self.arrays.ensure_assoc(name, &self.live)? } else { self.arrays.ensure_indexed(name, &self.live)? };
+        match (exists, scalar, &*arr) {
+            (false, Some(v), ShellArray::Indexed(_)) => arr.set_indexed(0, v, false, cap, &self.live),
+            (false, Some(v), ShellArray::Assoc(_)) => arr.set_assoc(b"0", v, false, cap, &self.live),
+            _ => Ok(()),
+        }
     }
 
     /// Stores array elements: `[key]=value` groups, alternating key/value groups for an
