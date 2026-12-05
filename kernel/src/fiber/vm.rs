@@ -704,7 +704,8 @@ impl Fiber {
                         }
                         Err(Fail::Unsupported(msg)) => {
                             self.restore_after_command(&mut simple)?;
-                            self.write_error(b"", msg.as_bytes())?;
+                            let (what, why) = msg.split_once(": ").unwrap_or(("bash", msg));
+                            self.write_error(what.as_bytes(), why.as_bytes())?;
                             self.last_exit = 1;
                             Flow::Next
                         }
@@ -834,7 +835,7 @@ impl Fiber {
                                     let part = self.vm.subst_req.take();
                                     self.vm.frames.try_push(Frame::ForInit(fi))?;
                                     let Some(part) = part else {
-                                        let req = self.vm.host_req.take().expect("host request");
+                                        let Some(req) = self.vm.host_req.take() else { return Ok(Some(Step::OutOfFuel)) };
                                         return Ok(Some(self.host(Pending::Glob, req)));
                                     };
                                     self.start_subst(ast, part, 1)?;

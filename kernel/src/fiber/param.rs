@@ -60,6 +60,9 @@ pub(super) struct WordEval {
     standalone: Option<u32>,
     /// A command or process substitution the evaluation waits on (`true` inside `"..."`).
     pub pending: Option<(WordPart, bool)>,
+    /// Set by a resumable caller: the evaluation stops (`yielded`) when the fuel slice is spent.
+    pub resumable: bool,
+    pub yielded: bool,
 }
 
 /// `@`, `*`, `name[@]` and `name[*]` expand to element lists.
@@ -108,6 +111,8 @@ impl WordEval {
             brace_literal,
             standalone: None,
             pending: None,
+            resumable: false,
+            yielded: false,
         }
     }
 
@@ -221,6 +226,10 @@ impl Fiber {
     /// Runs tasks until the word is done or waits on a substitution (`ev.pending`).
     pub(super) fn run_tasks(&mut self, ast: &Ast, ev: &mut WordEval) -> Result<(), Fail> {
         while ev.pending.is_none() {
+            if ev.resumable && !self.tick() {
+                ev.yielded = true;
+                break;
+            }
             let Some(task) = ev.tasks.pop() else { break };
             self.charge_work(1)?;
             match task {

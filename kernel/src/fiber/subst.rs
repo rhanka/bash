@@ -33,9 +33,12 @@ impl Fiber {
             }
             None => start(self)?,
         };
+        ev.resumable = true;
+        ev.yielded = false;
         self.run_tasks(ast, &mut ev)?;
-        if let Some((part, _)) = ev.pending {
-            self.vm.subst_req = Some(part);
+        if ev.pending.is_some() || ev.yielded {
+            // Out of fuel: no request is set, so the caller yields and resumes the word.
+            self.vm.subst_req = ev.pending.map(|(part, _)| part);
             *slot = Some(KBox::try_new_in(ev, &self.live).map_err(|(_, e)| e)?);
             return Ok(None);
         }

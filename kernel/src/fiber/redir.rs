@@ -16,11 +16,13 @@ pub(super) struct RedirSetup {
     opening: Option<(KBytes, [bool; 2])>,
     /// An input file whose host-mount read is in flight.
     reading: Option<KBytes>,
+    /// The expanded target word, as diagnostics print it.
+    operand: Option<KBytes>,
 }
 
 impl RedirSetup {
     pub(super) fn new(redirs: Span) -> Self {
-        Self { redirs, idx: 0, ev: None, opening: None, reading: None }
+        Self { redirs, idx: 0, ev: None, opening: None, reading: None, operand: None }
     }
 }
 
@@ -62,7 +64,7 @@ impl Fiber {
                         self.start_subst(ast, part, 2)?;
                         return Ok(None);
                     }
-                    let req = host.expect("redirection waits on a host call");
+                    let Some(req) = host else { return Ok(Some(Step::OutOfFuel)) };
                     let pending = match () {
                         _ if self.vm.glob_miss.is_some() => Pending::Glob,
                         _ if reading => Pending::RedirRead,
@@ -87,14 +89,14 @@ impl Fiber {
             match self.vm.read_reply.take().unwrap_or(Err(Code::Io)) {
                 Ok(data) if data.len() as u64 > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] => return Err(Fail::Input.into()),
                 Ok(data) => self.redirect_stdin(&data, false)?,
-                Err(code) => return Err(Fail2::Message(open_error(&path, code, &self.live)?)),
+                Err(code) => return Err(Fail2::Message(open_error(st.operand.as_deref().unwrap_or(&path), code, &self.live)?)),
             }
             return Ok(Some(true));
         }
         if let Some((path, fds)) = st.opening.take() {
             match self.vm.redirect_reply.take().unwrap_or(Ok(())) {
                 Ok(()) => self.redirect_out(path, fds)?,
-                Err(code) => return Err(Fail2::Message(open_error(&path, code, &self.live)?)),
+                Err(code) => return Err(Fail2::Message(open_error(st.operand.as_deref().unwrap_or(&path), code, &self.live)?)),
             }
             return Ok(Some(true));
         }
@@ -142,23 +144,27 @@ impl Fiber {
                 self.vm.targets[fd as usize - 1] = Some(to);
             }
             RedirOp::In if fd == 0 => {
-                let Some(path) = self.redirect_path(ast, word, &mut st.ev)? else { return Ok(None) };
+                let Some((path, operand)) = self.redirect_path(ast, word, &mut st.ev)? else { return Ok(None) };
+                st.operand = Some(operand);
+                let operand = st.operand.as_deref().unwrap_or_default();
                 if let Some((mount, rest)) = self.shell.root.resolve_host_mount(&path) {
                     let len = self.shell.lim.vals[crate::limits::I_INPUT_BYTES].saturating_add(1).min(u32::MAX as u64) as u32;
                     let mut ops = KVec::new_in(&self.live);
                     ops.try_push(BatchOp::ReadFile { path: bytes_in(rest, &self.live)?, offset: 0, len })?;
                     match self.host_fs_batch(mount, ops) {
                         Ok(req) => self.vm.host_req = Some(req),
-                        Err(code) => return Err(Fail2::Message(open_error(&path, code, &self.live)?)),
+                        Err(code) => return Err(Fail2::Message(open_error(operand, code, &self.live)?)),
                     }
                     st.reading = Some(path);
                     return Ok(None);
                 }
-                let data = self.read_redirect(&path)?;
+                let data = self.read_redirect(&path, operand)?;
                 self.redirect_stdin(&data, false)?;
             }
             RedirOp::Out | RedirOp::Clobber | RedirOp::Append | RedirOp::AndOut | RedirOp::AndAppend if fd > 0 => {
-                let Some(path) = self.redirect_path(ast, word, &mut st.ev)? else { return Ok(None) };
+                let Some((path, operand)) = self.redirect_path(ast, word, &mut st.ev)? else { return Ok(None) };
+                st.operand = Some(operand);
+                let operand = st.operand.as_deref().unwrap_or_default();
                 let both = matches!(r.op, RedirOp::AndOut | RedirOp::AndAppend);
                 let fds = [both || fd == 1, both || fd == 2];
                 if path.as_slice() == b"/dev/null" {
@@ -173,7 +179,7 @@ impl Fiber {
                         self.vm.host_req = Some(req);
                         return Ok(None);
                     }
-                    Err(code) => return Err(Fail2::Message(open_error(&path, code, &self.live)?)),
+                    Err(code) => return Err(Fail2::Message(open_error(operand, code, &self.live)?)),
                 }
             }
             _ => return Err(self.unsupported()),
@@ -202,7 +208,7 @@ impl Fiber {
     }
 
     /// Expands a target to one absolute path; several words or matches are ambiguous.
-    fn redirect_path(&mut self, ast: &Ast, word: WordId, slot: &mut Option<KBox<WordEval>>) -> Result<Option<KBytes>, Fail2> {
+    fn redirect_path(&mut self, ast: &Ast, word: WordId, slot: &mut Option<KBox<WordEval>>) -> Result<Option<(KBytes, KBytes)>, Fail2> {
         let target = match self.expand_redirect_target(ast, word, slot) {
             Ok(Some(t)) => t,
             Ok(None) => return Ok(None),
@@ -220,10 +226,14 @@ impl Fiber {
             }
             Err(f) => return Err(f.into()),
         };
+        // A target fits the pilot word cap.
+        if target.len() > 1024 {
+            return Err(Fail::StringLength.into());
+        }
         let cwd = if target.starts_with(b"/") { b"/".as_slice() } else { &self.cwd };
         self.charge_work((cwd.len() + target.len()) as u64 / BYTE_CHUNK as u64 + 1)?;
         match self.shell.root.resolve(cwd, &target) {
-            Ok(path) if !target.contains(&0) => Ok(Some(path)),
+            Ok(path) if !target.contains(&0) => Ok(Some((path, target))),
             Ok(_) | Err(_) => Err(Fail2::Message(open_error(&target, Code::NotFound, &self.live)?)),
         }
     }
@@ -293,15 +303,15 @@ impl Fiber {
         self.push_undo(Frame::RedirectWrite { path, prior, written: 0 })
     }
 
-    fn read_redirect(&mut self, path: &[u8]) -> Result<KBytes, Fail2> {
+    fn read_redirect(&mut self, path: &[u8], operand: &[u8]) -> Result<KBytes, Fail2> {
         if path == b"/dev/null" {
             return Ok(KBytes::new_in(&self.live));
         }
         let root = &self.shell.root;
         let size = match root.op(crate::fs::Op::Stat(path)) {
             Ok(crate::fs::Ok_::Info(st)) if st.kind == Kind::File => st.size,
-            Ok(_) => return Err(Fail2::Message(open_error(path, Code::IsDirectory, &self.live)?)),
-            Err(code) => return Err(Fail2::Message(open_error(path, code, &self.live)?)),
+            Ok(_) => return Err(Fail2::Message(open_error(operand, Code::IsDirectory, &self.live)?)),
+            Err(code) => return Err(Fail2::Message(open_error(operand, code, &self.live)?)),
         };
         if size > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] {
             return Err(Fail::Input.into());
@@ -309,7 +319,7 @@ impl Fiber {
         self.charge_work(1 + size / BYTE_CHUNK as u64)?;
         match root.op(crate::fs::Op::ReadFile { path, offset: 0, len: size as u32 }) {
             Ok(crate::fs::Ok_::Data(d)) => Ok(bytes_in(&d, &self.live)?),
-            _ => Err(Fail2::Message(open_error(path, Code::Io, &self.live)?)),
+            _ => Err(Fail2::Message(open_error(operand, Code::Io, &self.live)?)),
         }
     }
 }
