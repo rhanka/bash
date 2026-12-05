@@ -1,5 +1,6 @@
 //! `${p@P}` prompt escapes. Clock escapes read the fiber virtual clock with `$TZ` (`V11`):
 //! the host clock and time zone never leak into the sandbox.
+use super::expand::BYTE_CHUNK;
 use super::{Fail, Fiber};
 use crate::format::{format_strftime, FormatLimitKind};
 use crate::limits::{I_STRING_LENGTH, I_WORK_UNITS};
@@ -33,8 +34,11 @@ impl Fiber {
 
     /// Expands `\u`, `\h`, `\w`, `\$`, octal and clock escapes of a prompt string.
     pub(super) fn prompt(&self, s: &[u8]) -> Result<KBytes, Fail> {
+        self.charge_work(1 + (s.len() / BYTE_CHUNK) as u64)?;
         let mut out = KBytes::new_in(&self.live);
         let mut i = 0;
+        // Once a `\D{` finds no `}`, no later one can: the scan for `}` stays single-pass.
+        let mut no_close = false;
         while i < s.len() {
             if s[i] != b'\\' {
                 out.try_push(s[i])?;
@@ -46,6 +50,7 @@ impl Fiber {
                 break;
             };
             i += 2;
+            self.charge_work(1)?;
             let text: &[u8] = match c {
                 b'a' => b"\x07",
                 b'e' => b"\x1b",
@@ -101,14 +106,17 @@ impl Fiber {
                     self.clock(fmt, &mut out)?;
                     b""
                 }
-                b'D' => match s.get(i).filter(|&&b| b == b'{').and_then(|_| s[i..].iter().position(|&b| b == b'}')) {
+                b'D' => match s.get(i).filter(|&&b| b == b'{' && !no_close).and_then(|_| s[i..].iter().position(|&b| b == b'}')) {
                     Some(j) => {
                         let fmt = &s[i + 1..i + j];
                         self.clock(if fmt.is_empty() { b"%H:%M:%S" } else { fmt }, &mut out)?;
                         i += j + 1;
                         b""
                     }
-                    None => b"\\D",
+                    None => {
+                        no_close |= s.get(i) == Some(&b'{');
+                        b"\\D"
+                    }
                 },
                 _ => {
                     out.try_extend_from_slice(&[b'\\', c])?;
