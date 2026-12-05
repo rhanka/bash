@@ -79,6 +79,9 @@ test("S11: process substitution and $(<f) work on a read-only host / and leave n
     const p = await ro.exec("cat <(echo hi); echo x > >(cat); echo \"$(</f.txt)\"; shopt -s nullglob; echo /dev/fd/*");
     assert.deepEqual([p.stdout, p.stderr, p.exitCode], ["hi\nx\ndata\n\n", "", 0]);
     await assert.rejects(ro.exec("echo x > /ro_file"), /EROFS/);
+    const fd = await ro.exec("echo x > /dev/fd/a/b; echo x > /dev/fd/12");
+    assert.equal(fd.stderr, "bash: /dev/fd/a/b: No such file or directory\nbash: /dev/fd/12: No such file or directory\n");
+    assert.deepEqual(ro.fs.getAllPaths().filter((p) => p.startsWith("/dev/fd/")), []);
     // Globbing and `<` reach the host mount through FsBatch.
     const g = await ro.exec("echo /f*; cat < /f.txt; for f in /*.txt; do echo $f; done");
     assert.equal(g.stdout, "/f.txt\ndata\n/f.txt\n");
@@ -98,4 +101,31 @@ test("host-mount globs see earlier writes and resume in array literals and decla
     assert.deepEqual([a.stdout, a.stderr, a.exitCode], ["2\n2 /f1 /f2 q\n", "", 0]);
   }
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("S11: /dev/fd is swept on every abort path and private to its shell", async () => {
+  const { InMemoryFs, defineCommand } = await import("../host/index.js");
+  const leftovers = (b) => b.fs.getAllPaths().filter((p) => p.startsWith("/dev/fd") && p !== "/dev/fd");
+  const lim = new Bash({ executionLimits: { maxLoopIterations: 100 } });
+  assert.equal((await lim.exec("cat <(echo LEFT1) <(while :; do :; done)")).exitCode, 126);
+  const after = await lim.exec("shopt -s nullglob; echo /dev/fd/*; cat /dev/fd/63");
+  assert.deepEqual([after.stdout, leftovers(lim)], ["\n", []]);
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 30);
+  const ab = new Bash();
+  assert.equal((await ab.exec("cat <(echo LEFT2) <(while :; do :; done)", { signal: ac.signal })).exitCode, 124);
+  assert.deepEqual(leftovers(ab), []);
+  const fs = new InMemoryFs();
+  let release;
+  const gate = new Promise((done) => (release = done));
+  const hold = defineCommand("hold", async () => { await gate; return { stdout: "", stderr: "", exitCode: 0 }; });
+  const a = new Bash({ fs, isolation: "shared", customCommands: [hold] });
+  const b = new Bash({ fs, isolation: "shared" });
+  const pa = a.exec("cat <(echo SECRET_A) <(hold)");
+  await new Promise((done) => setTimeout(done, 50));
+  const rb = await b.exec("shopt -s nullglob; echo /dev/fd/*; cat /dev/fd/63; echo evil > /dev/fd/63; ls /dev/fd");
+  assert.equal(rb.stdout, "\n");
+  assert.doesNotMatch(rb.stdout + rb.stderr, /SECRET_A/);
+  release();
+  assert.deepEqual([(await pa).stdout, leftovers(a)], ["SECRET_A\n", []]);
 });

@@ -42,7 +42,7 @@ pub(super) struct Vm {
     last_subst_exit: Option<i32>,
     pub(super) glob_ops: u64,
     /// `/dev/fd/<n>` slots (bits `10..=63`) held by process substitutions.
-    proc_fds: u64,
+    pub(super) proc_fds: u64,
     /// A host call a redirection waits on, and the redirections of a simple command to apply.
     pub(super) host_req: Option<HostReq>,
     /// Host-mount directory listings read by glob walks during this run, and the one awaited.

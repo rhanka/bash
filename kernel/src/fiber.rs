@@ -313,6 +313,8 @@ pub struct Fiber {
     pub(crate) bash_pid: u32,
     /// `RANDOM=seed` / `SECONDS=n` state: the assigned value (held, so a new assignment is a
     /// new allocation) and the generator state or the virtual time of the assignment.
+    /// This fiber's private `/dev/fd` namespace on the volume (`Vfs::set_fd_ns`).
+    pub(crate) fd_ns: u32,
     pub(crate) dyn_vars: core::cell::RefCell<[Option<(KRc<KBytes>, u64)>; 2]>,
     pub(crate) next_virtual_pid: u32,
     pub(crate) cwd: KBytes,
@@ -438,6 +440,7 @@ impl Fiber {
             current_line: 1,
             bash_pid: shell.process_info.pid,
             dyn_vars: core::cell::RefCell::new([None, None]),
+            fd_ns: NEXT_FD_NS.fetch_add(1, core::sync::atomic::Ordering::Relaxed).max(1),
             next_virtual_pid: shell.process_info.pid.saturating_add(1),
             shell,
             live,
@@ -896,7 +899,33 @@ impl Fiber {
     pub fn run(&mut self, fuel: u64) -> Step {
         self.fuel.set(fuel);
         self.fuel_credit.set(0);
-        self.advance()
+        self.fd_enter();
+        let step = self.advance();
+        self.shell.root.set_fd_ns(0, 0);
+        step
+    }
+
+    /// The volume shows this fiber's `/dev/fd` while it runs, and none between slices.
+    pub(crate) fn fd_enter(&self) {
+        self.shell.root.set_fd_ns(self.fd_ns, self.vm.proc_fds);
+    }
+
+    /// Unlinks the live `/dev/fd/<n>` entries and the namespace (normal end, limit, abort, fatal).
+    fn fd_sweep(&mut self) {
+        self.fd_enter();
+        for fd in 10..64u32 {
+            if self.vm.proc_fds & (1u64 << fd) != 0 {
+                let mut path = *b"/dev/fd/00";
+                path[8] += (fd / 10) as u8;
+                path[9] += (fd % 10) as u8;
+                let _ = self.shell.root.op(crate::fs::Op::Remove { path: &path, recursive: false, force: true });
+            }
+        }
+        if self.vm.proc_fds != 0 {
+            let _ = self.shell.root.op(crate::fs::Op::Remove { path: b"/dev/fd", recursive: true, force: true });
+        }
+        self.vm.proc_fds = 0;
+        self.shell.root.set_fd_ns(0, 0);
     }
 
     fn take_fuel(&self) -> bool {
@@ -941,6 +970,13 @@ impl Fiber {
     }
 
     pub(crate) fn resume_charged(&mut self, epoch: u64, outcome: Outcome<'_>, work: u64) -> Result<Step, CallError> {
+        self.fd_enter();
+        let step = self.resume_inner(epoch, outcome, work);
+        self.shell.root.set_fd_ns(0, 0);
+        step
+    }
+
+    fn resume_inner(&mut self, epoch: u64, outcome: Outcome<'_>, work: u64) -> Result<Step, CallError> {
         let pending = self.check_call(epoch)?;
         self.state = State::Ready;
         if let Some(fail) = self.take_failure() {
@@ -1523,6 +1559,9 @@ impl Fiber {
         early: bool,
         diagnostic: Option<core::fmt::Arguments<'_>>,
     ) {
+        if self.vm.proc_fds != 0 {
+            self.fd_sweep();
+        }
         self.vm = Vm::new(&self.live);
         self.arrays = ArrayStore::new_in(&self.live);
         self.opts = ShellOpts::default();
@@ -1624,6 +1663,8 @@ impl Fiber {
         result
     }
 }
+
+static NEXT_FD_NS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
 fn first_chunk(buf: &KChunks, max: usize) -> &[u8] {
     let first = buf.chunks().next().unwrap_or_default();

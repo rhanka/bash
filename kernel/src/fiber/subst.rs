@@ -128,9 +128,10 @@ impl Fiber {
         };
         let path = fmt_in(&self.live, |s| write!(s, "/dev/fd/{fd}"))?;
         let path = bytes_in(path.as_str().as_bytes(), &self.live)?;
+        self.vm.proc_fds |= 1u64 << fd;
+        self.fd_enter();
         let _ = self.shell.root.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None });
         let _ = self.shell.root.op(Op::WriteFile { path: &path, data: b"", offset: None, truncate: true, mode: None, mtime_ms: None });
-        self.vm.proc_fds |= 1u64 << fd;
         let at = self.vm.frames.len().saturating_sub(cont);
         let cleanup = Frame::ProcCleanup { fd: fd as u8, path: bytes_in(&path, &self.live)?, body: output.then_some(body) };
         self.vm.frames.try_insert(at, cleanup)?;
@@ -142,6 +143,10 @@ impl Fiber {
         let Some(body) = body else {
             let _ = self.shell.root.op(Op::Remove { path: &path, recursive: false, force: true });
             self.vm.proc_fds &= !(1u64 << fd);
+            if self.vm.proc_fds == 0 {
+                let _ = self.shell.root.op(Op::Remove { path: b"/dev/fd", recursive: false, force: true });
+            }
+            self.fd_enter();
             return Ok(());
         };
         let data = match self.shell.root.op(Op::Stat(&path)) {
