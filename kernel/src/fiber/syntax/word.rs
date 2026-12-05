@@ -178,7 +178,18 @@ fn parse_word_impl(
     if plain {
         return Ok(ctx.ast.push_literal_word(raw)?);
     }
+    parse_word_complex(raw, err_pos, ctx, allow_brace, allow_tilde, allow_glob)
+}
 
+#[inline(never)]
+fn parse_word_complex(
+    raw: &[u8],
+    err_pos: Pos,
+    ctx: &mut ParseCtx<'_, '_>,
+    allow_brace: bool,
+    allow_tilde: bool,
+    allow_glob: bool,
+) -> Result<WordId, Error> {
     let mut parts = KVec::new_in(ctx.budget);
     let mut i = if allow_tilde && raw.first() == Some(&b'~') {
         parse_leading_tilde(raw, &mut parts, ctx)?

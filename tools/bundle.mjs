@@ -861,6 +861,7 @@ export async function bundlePackage({
   indexEntry, browserEntry, loadEntry,
   outShared, outIndex, outBrowser, outLoad,
   alias = {}, externals = new Map(), urls = {}, extraEntries = [],
+  deferNodeAdapters = false,
 }) {
   const modules = loadGraph(browserEntry, { alias, externals: new Set(externals.keys()), root });
   loadGraph(indexEntry, { alias, externals: new Set(externals.keys()), root, modules });
@@ -1044,14 +1045,38 @@ export async function bundlePackage({
     flatOuts.push([outAdapters, out]);
     const indexRec = rewritten.get(indexEntry);
     const adaptersSpec = relativeTo(outAdapters, outIndex);
-    indexRec.code = joinStatements(indexRec.code).map((line) => {
-      const m = line.match(REEXPORT) ?? line.match(IMPORT);
-      if (!m) return line;
-      const spec = m[2];
-      if (!spec.startsWith(".")) return line;
-      const target = resolveSpec(indexEntry, spec);
-      return nodeSet.has(target) ? line.split(JSON.stringify(spec)).join(JSON.stringify(adaptersSpec)) : line;
-    }).join("\n");
+    if (deferNodeAdapters) {
+      const deferred = [];
+      const kept = [];
+      for (const line of joinStatements(indexRec.code)) {
+        const m = line.match(REEXPORT);
+        if (m && m[2].startsWith(".") && nodeSet.has(resolveSpec(indexEntry, m[2]))) {
+          for (const part of m[1].split(",").map((s) => s.trim()).filter(Boolean)) {
+            const alias = part.match(/^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/);
+            deferred.push(alias ? [alias[1], alias[2]] : [part, part]);
+          }
+          continue;
+        }
+        kept.push(line);
+      }
+      if (deferred.length) {
+        const loadSpec = JSON.stringify(relativeTo(outLoad, outIndex));
+        kept.unshift(`import { lazyAdapter as __lazyAdapter } from ${loadSpec};`);
+        for (const [impName, expName] of deferred) {
+          kept.push(`export const ${expName} = __lazyAdapter(${JSON.stringify(impName)});`);
+        }
+      }
+      indexRec.code = kept.join("\n");
+    } else {
+      indexRec.code = joinStatements(indexRec.code).map((line) => {
+        const m = line.match(REEXPORT) ?? line.match(IMPORT);
+        if (!m) return line;
+        const spec = m[2];
+        if (!spec.startsWith(".")) return line;
+        const target = resolveSpec(indexEntry, spec);
+        return nodeSet.has(target) ? line.split(JSON.stringify(spec)).join(JSON.stringify(adaptersSpec)) : line;
+      }).join("\n");
+    }
   }
   // Emit lazy chunks (static relative `import()` targets outside the shared set)
   // as flattened minified modules under `dist/js/`, with shared imports pointed at

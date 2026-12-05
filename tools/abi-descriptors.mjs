@@ -156,7 +156,7 @@ export function tableSource(graph) {
       if (idx === undefined) {
         idx = 10 + T.length;
         wrapMemo.set(key, idx);
-        T.push([15, 2, intern("none"), 9, intern("some"), elem]);
+        T.push([15, elem]);
       }
       return idx;
     }
@@ -168,7 +168,7 @@ export function tableSource(graph) {
       if (idx === undefined) {
         idx = 10 + T.length;
         wrapMemo.set(key, idx);
-        T.push([16, 2, intern("ok"), ok, intern("err"), err]);
+        T.push([16, ok, err]);
       }
       return idx;
     }
@@ -187,12 +187,11 @@ export function tableSource(graph) {
     throw new Error("unsupported anonymous ABI descriptor " + JSON.stringify(ref));
   }
 
-  // Flat numeric layout: records/variants/enums/flags store counts followed by flat
-  // pairs (no nested arrays) to cut JSON brackets. Record transfer caps (only 4 fields)
-  // live in the side table M as [typeIdx, fieldPos, maxBytes] so most fields stay pairs.
+  // Records/variants/enums/flags omit explicit counts: space-delimited rows already carry length.
+  // Record transfer caps (only 4 fields) live in side table M as [typeIdx, fieldPos, maxBytes].
   const M = [];
   function recordEntry(recordName, fields, typeIdx) {
-    const out = [11, fields.length];
+    const out = [11];
     let pos = 0;
     for (const [name, ref] of fields) {
       out.push(intern(camel(name)), refToIdx(ref));
@@ -212,15 +211,15 @@ export function tableSource(graph) {
     switch (kind) {
       case "list": return [10, refToIdx(first)];
       case "record": return recordEntry(witName, first, typeIdx);
-      case "enum": return [12, first.length, ...first.map((l) => intern(l))];
-      case "flags": return [13, first.length, ...first.map((l) => intern(camel(l)))];
+      case "enum": return [12, ...first.map((l) => intern(l))];
+      case "flags": return [13, ...first.map((l) => intern(camel(l)))];
       case "variant": {
-        const out = [14, first.length];
+        const out = [14];
         for (const [tag, ref] of first) out.push(intern(tag), refToIdx(ref));
         return out;
       }
-      case "option": return [15, 2, intern("none"), 9, intern("some"), refToIdx(first)];
-      case "result": return [16, 2, intern("ok"), refToIdx(first), intern("err"), refToIdx(second)];
+      case "option": return [15, refToIdx(first)];
+      case "result": return [16, refToIdx(first), refToIdx(second)];
       default: throw new Error("unsupported ABI type body " + kind);
     }
   }
@@ -237,23 +236,21 @@ export function tableSource(graph) {
   };
   const F = graph.functions.map(([name, params, result]) => {
     // Build the params record first: its field wrappers append to T before the record.
-    // Caps need the final paramsIdx, so build fields first, then assign caps.
+    // Caps need the final paramsIdx, so build fields first, then deduplicate uncapped param tuples.
     const fieldRefs = params.map(([fname, ref]) => [intern(camel(fname)), refToIdx(ref), maxBytesFor(name, fname)]);
-    const paramsIdx = 10 + T.length;
-    const entry = [11, params.length];
-    let pos = 0;
-    for (const [k, t, cap] of fieldRefs) {
-      entry.push(k, t);
-      if (cap !== undefined) M.push([paramsIdx, pos, cap]);
-      pos++;
+    const hasCap = fieldRefs.some(([, , cap]) => cap !== undefined);
+    const entry = [11];
+    for (const [k, t] of fieldRefs) entry.push(k, t);
+    const key = hasCap ? null : "params:" + entry.join(",");
+    let paramsIdx = key ? wrapMemo.get(key) : undefined;
+    if (paramsIdx === undefined) {
+      paramsIdx = 10 + T.length;
+      if (key) wrapMemo.set(key, paramsIdx);
+      fieldRefs.forEach(([, , cap], pos) => { if (cap !== undefined) M.push([paramsIdx, pos, cap]); });
+      T.push(entry);
     }
-    T.push(entry);
     const resultIdx = refToIdx(result);
-    // Unwrap only anonymous `result<_,_>` returns (not named result types like "fs-result").
     const unwrap = Array.isArray(result) && result[0] === "result" ? 1 : 0;
-    // Compress WIT function names: methods/statics share "[method]/[static]" + resource
-    // prefixes (24/29 names). Store kind+resource+suffix; decoder rebuilds the full name
-    // for exportName/error paths. Freestanding keeps the full name in S.
     const m = /^\[(method|static)\]([^.]+)\.(.+)$/.exec(name);
     let out;
     if (!m) {
@@ -268,15 +265,43 @@ export function tableSource(graph) {
     return out;
   });
 
+  // Sort S by reference frequency (tie-break by first-seen) so frequent string indices fit in 1 char.
+  const freq = new Array(S.length).fill(0);
+  const bumpT = (row, fn) => {
+    const k = row[0];
+    if (k === 11 || k === 14) for (let i = 1; i < row.length; i += 2) row[i] = fn(row[i]);
+    else if (k === 12 || k === 13) for (let i = 1; i < row.length; i++) row[i] = fn(row[i]);
+  };
+  for (const row of T) bumpT(row, (idx) => { freq[idx]++; return idx; });
+  for (const row of F) freq[row[0] === 0 ? row[1] : row[2]]++;
+  const order = S.map((_, i) => i).sort((a, b) => freq[b] - freq[a] || a - b);
+  const remap = new Array(S.length);
+  const S2 = order.map((oldIdx, newIdx) => { remap[oldIdx] = newIdx; return S[oldIdx]; });
+  for (const row of T) bumpT(row, (idx) => remap[idx]);
+  for (const row of F) {
+    const pos = row[0] === 0 ? 1 : 2;
+    row[pos] = remap[row[pos]];
+  }
+
+  if (S2.some((s) => s.includes(" "))) throw new Error("ABI string table entry contains a space");
+  // Printable ASCII varint in 40..91 and 97..126 (82 safe chars, no quotes/backslash/backtick):
+  // 0..75 -> 1 char, 76..455 -> 2 chars. Entries are space-separated (G5-clean, no long runs).
+  const encChar = (v) => String.fromCharCode(v + (v > 51 ? 45 : 40));
+  const encInt = (n) => {
+    if (!Number.isInteger(n) || n < 0 || n >= 456) throw new Error("ABI table integer out of range: " + n);
+    return n < 76 ? encChar(n) : encChar(76 + Math.floor(n / 76)) + encChar(n % 76);
+  };
+  const encRows = (rows) => rows.map((r) => r.map(encInt).join("")).join(" ");
+
   const N = graph.types.map(([name]) => [internTN(name), namedIdx.get(name)]);
   const limitsIdx = namedIdx.get("limits");
   return "// Generated from wit/sentropic-bash.wit by tools/abi-descriptors.mjs --emit.\n" +
-    "// Flat numeric/op tables: the shipped JS decodes these instead of the WIT AST.\n" +
+    "// Packed numeric/op tables: the shipped JS decodes these instead of the WIT AST.\n" +
     "export const tableNamespace = " + JSON.stringify(graph.namespace) + ";\n" +
     "export const tableResourceKinds = " + JSON.stringify(resourceKinds) + ";\n" +
-    "export const S = " + JSON.stringify(S) + ";\n" +
-    "export const T = " + JSON.stringify(T) + ";\n" +
-    "export const F = " + JSON.stringify(F) + ";\n" +
+    "export const S = " + JSON.stringify(S2.join(" ")) + ";\n" +
+    "export const T = " + JSON.stringify(encRows(T)) + ";\n" +
+    "export const F = " + JSON.stringify(encRows(F)) + ";\n" +
     "export const TN = " + JSON.stringify(TN) + ";\n" +
     "export const N = " + JSON.stringify(N) + ";\n" +
     "export const limitsIdx = " + limitsIdx + ";\n" +

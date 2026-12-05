@@ -205,6 +205,7 @@ async function bundleDefault(bundlePackage) {
     outBrowser: join(jsDir, "browser.js"),
     outLoad: join(jsDir, "node", "load.js"),
     urls: { browser: CORE_URLS.browser, load: CORE_URLS.load },
+    deferNodeAdapters: true,
     // The agent entry (owner decision 04/12) ships outside the default closure.
     extraEntries: [
       [join(repoRoot, "host", "agent.js"), join(jsDir, "agent.js")],
@@ -303,6 +304,7 @@ async function stageJcoPackage(bundlePackage) {
     alias: { from: adapterFrom, to: adapterTo },
     externals: new Map([[adapterTo, "./jco/jco-adapter.js"]]),
     urls: { browser: CORE_URLS.browser, load: CORE_URLS.load },
+    deferNodeAdapters: true,
   });
   // The Option D loader never restores: drop the default-binding claim so the predicate
   // cannot select the snapshot path even if the adapter ever exposed a restore entry.

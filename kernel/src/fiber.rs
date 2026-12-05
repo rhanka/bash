@@ -364,9 +364,6 @@ impl Fiber {
             env: KRc::try_new_in(Env::new_in(&scratch), &scratch).map_err(|(_, e)| e)?,
         };
         let mut overlay = Env::new_in(&live);
-        for &(name, value, _) in o.env {
-            overlay.set(name, value, syntax::identifier(name))?;
-        }
         let exec_depth = parent.map_or(0, |p| p.exec_depth.saturating_add(1));
         let work = match parent {
             Some(p) => p.work.clone(),
@@ -377,52 +374,21 @@ impl Fiber {
         let mut cwd = KBytes::new_in(&live);
         let mut args = KVec::new_in(&live);
         let mut script = KBytes::new_in(&live);
-        if failed.is_none() {
-            let prepare = (|| -> MemResult<()> {
-                if !o.replace_env {
-                    env.copy_from(&shell.env)?;
-                }
-                env.merge_shared(&overlay)?;
-                let opt_cwd = o.cwd.filter(|p| !p.is_empty());
-                let resolved = opt_cwd
-                    .filter(|_| !shell.granted(G_HOST_FS) && !o.env.is_empty() && overlay.get(b"PWD").is_none())
-                    .and_then(|path| shell.root.resolve(&shell.cwd, path).ok())
-                    .filter(|path| shell.root.stat_normalized(path).is_ok());
-                let path = resolved.as_deref().or(opt_cwd).unwrap_or(&shell.cwd);
-                if path.starts_with(b"/") {
-                    cwd = bytes_in(path, &live)?;
-                } else {
-                    cwd.try_reserve_exact(shell.cwd.len() + 1 + path.len())?;
-                    cwd.try_extend_from_slice(shell.cwd.strip_suffix(b"/").unwrap_or(&shell.cwd))?;
-                    cwd.try_push(b'/')?;
-                    cwd.try_extend_from_slice(path)?;
-                }
-                if opt_cwd.is_some() {
-                    if let Some(pwd) = overlay.get(b"PWD") {
-                        let mut pwd = pwd.clone();
-                        pwd.exported = true;
-                        env.replace_shared(b"PWD", pwd)?;
-                    } else {
-                        env.set(b"PWD", &cwd, true)?;
-                    }
-                }
-                args.try_reserve_exact(o.args.len())?;
-                for arg in o.args {
-                    args.try_push(bytes_in(arg, &live)?)?;
-                }
-                if o.overflow.is_none() && o.script.len() as u64 <= shell.lim.vals[I_SOURCE_BYTES] {
-                    script = bytes_in(o.script, &live)?;
-                }
+        let simple_opts = failed.is_none() && !o.replace_env && o.env.is_empty() && o.cwd.is_none()
+            && o.args.is_empty() && o.overflow.is_none() && o.script.len() as u64 <= shell.lim.vals[I_SOURCE_BYTES];
+        if simple_opts {
+            if let Err(e) = (|| -> MemResult<()> {
+                env.copy_from(&shell.env)?;
+                cwd = bytes_in(&shell.cwd, &live)?;
+                script = bytes_in(o.script, &live)?;
                 Ok(())
-            })();
-            if let Err(e) = prepare {
-                failed = Some(Fail::Mem(e));
-            }
+            })() { failed = Some(Fail::Mem(e)); }
+        } else {
+            Self::spawn_prepare_slow(&shell, o, &live, &mut overlay, &mut env, &mut cwd, &mut args, &mut script, &mut failed)?;
         }
-        let overflow = o.overflow.or_else(|| {
-            (o.script.len() as u64 > shell.lim.vals[I_SOURCE_BYTES])
-                .then(|| (utf16_len(o.script), o.script.len() as u64))
-        });
+        let overflow = if simple_opts { None } else {
+            o.overflow.or_else(|| (o.script.len() as u64 > shell.lim.vals[I_SOURCE_BYTES]).then(|| (utf16_len(o.script), o.script.len() as u64)))
+        };
         let bypass = o.bypass_custom.map(|b| str_in(b, &scratch)).transpose()?;
         Ok(Self {
             in_cap: shell.lim.vals[I_INPUT_BYTES].min(shell.lim.vals[I_STRING_LENGTH]),
@@ -1087,30 +1053,21 @@ impl Fiber {
             .unwrap_or_else(|| (utf16_len(&source), source.len() as u64));
         if units > cap || bytes > cap {
             drop(source);
-            self.finish_early(
-                126,
-                Status::LimitExceeded,
-                Some("maxSourceBytes"),
-                Some(format_args!(
-                    "bash: script input size limit exceeded ({cap} bytes)\n"
-                )),
-            );
-            return Some(self.done_step());
+            return Some(self.finish_prepare_err(0, cap, None));
         }
         if let Some(fail) = self.take_failure() {
             drop(source);
             return Some(self.end_fail(fail));
         }
-        if self.overflow.is_none()
-            && !source
-                .utf8_chunks()
-                .any(|c| !c.invalid().is_empty() || c.valid().chars().any(|c| !syntax::space(c)))
-        {
+        let is_blank = self.overflow.is_none() && if source.is_ascii() {
+            source.iter().all(|&b| matches!(b, b'\t'..=b'\r' | b' '))
+        } else { Self::is_blank_unicode(&source) };
+        if is_blank {
             drop(source);
             self.finish_early(0, Status::Completed, None, None);
             return Some(self.done_step());
         }
-        let units = if self.overflow.is_none() && !self.raw_script {
+        let units = if self.overflow.is_none() && !self.raw_script && !(source.is_ascii() && !source.contains(&b'\n') && source.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' '))) {
             match syntax::normalize(&source, &self.live) {
                 Ok(normalized) => source = normalized,
                 Err(e) => {
@@ -1124,9 +1081,7 @@ impl Fiber {
         };
         if self.overflow.is_some() || units > 1_000_000 {
             drop(source);
-            self.finish_early(2, Status::Completed, None,
-                Some(format_args!("bash: syntax error: Parse error at 1:1: Input too large: {units} bytes exceeds limit of 1000000\n")));
-            return Some(self.done_step());
+            return Some(self.finish_prepare_err(1, units, None));
         }
         let max_heredoc = limits::index_of("maxHeredocSize")
             .map_or(u64::MAX, |i| self.shell.lim.vals[i]);
@@ -1152,8 +1107,7 @@ impl Fiber {
             }
             Err(error) => {
                 drop(source);
-                self.finish_early(2, Status::Completed, None, Some(format_args!("{error}")));
-                return Some(self.done_step());
+                return Some(self.finish_prepare_err(2, 0, Some(error)));
             }
         };
         if let Err(e) = self.start_vm(ast.root) {
@@ -1187,6 +1141,62 @@ impl Fiber {
         }
     }
 
+    #[inline(never)]
+    fn finish_prepare_err(&mut self, kind: u8, n: u64, err: Option<syntax::Error>) -> Step {
+        if kind == 0 { self.finish_early(126, Status::LimitExceeded, Some("maxSourceBytes"), Some(format_args!("bash: script input size limit exceeded ({n} bytes)\n"))); }
+        else if kind == 1 { self.finish_early(2, Status::Completed, None, Some(format_args!("bash: syntax error: Parse error at 1:1: Input too large: {n} bytes exceeds limit of 1000000\n"))); }
+        else { self.finish_early(2, Status::Completed, None, Some(format_args!("{}", err.unwrap()))); }
+        self.done_step()
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_prepare_slow(
+        shell: &Shell, o: &Opts<'_>, live: &Budget, overlay: &mut Env, env: &mut Env,
+        cwd: &mut KBytes, args: &mut KVec<KBytes>, script: &mut KBytes, failed: &mut Option<Fail>,
+    ) -> MemResult<()> {
+        for &(name, value, _) in o.env { overlay.set(name, value, syntax::identifier(name))?; }
+        if failed.is_some() { return Ok(()); }
+        let prepare = (|| -> MemResult<()> {
+            if !o.replace_env { env.copy_from(&shell.env)?; }
+            env.merge_shared(overlay)?;
+            let opt_cwd = o.cwd.filter(|p| !p.is_empty());
+            let resolved = opt_cwd
+                .filter(|_| !shell.granted(G_HOST_FS) && !o.env.is_empty() && overlay.get(b"PWD").is_none())
+                .and_then(|p| shell.root.resolve(&shell.cwd, p).ok())
+                .filter(|p| shell.root.stat_normalized(p).is_ok());
+            let path = resolved.as_deref().or(opt_cwd).unwrap_or(&shell.cwd);
+            if path.starts_with(b"/") { *cwd = bytes_in(path, live)?; } else {
+                cwd.try_reserve_exact(shell.cwd.len() + 1 + path.len())?;
+                cwd.try_extend_from_slice(shell.cwd.strip_suffix(b"/").unwrap_or(&shell.cwd))?;
+                cwd.try_push(b'/')?;
+                cwd.try_extend_from_slice(path)?;
+            }
+            if opt_cwd.is_some() {
+                if let Some(pwd) = overlay.get(b"PWD") {
+                    let mut pwd = pwd.clone(); pwd.exported = true;
+                    env.replace_shared(b"PWD", pwd)?;
+                } else { env.set(b"PWD", cwd, true)?; }
+            }
+            args.try_reserve_exact(o.args.len())?;
+            for arg in o.args { args.try_push(bytes_in(arg, live)?)?; }
+            if o.overflow.is_none() && o.script.len() as u64 <= shell.lim.vals[I_SOURCE_BYTES] {
+                *script = bytes_in(o.script, live)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = prepare { *failed = Some(Fail::Mem(e)); }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn is_blank_unicode(source: &[u8]) -> bool {
+        !source
+            .utf8_chunks()
+            .any(|c| !c.invalid().is_empty() || c.valid().chars().any(|c| !syntax::space(c)))
+    }
+
+    #[inline(never)]
     fn resume_command(&mut self, outcome: Option<Outcome<'_>>) -> Result<Option<Step>, Fail> {
         let mut frame = self.active.take().expect("resumable command has a frame");
         let poll = frame.resume(
@@ -1202,6 +1212,7 @@ impl Fiber {
         Ok(self.command_poll(poll))
     }
 
+    #[inline(never)]
     fn custom_call(&mut self, name: &[u8], args: KVec<KBytes>) -> Result<Flow, Fail> {
         if !self.shell.granted(G_CUSTOM) {
             self.last_exit = 126;
@@ -1264,6 +1275,7 @@ impl Fiber {
         Ok(None)
     }
 
+    #[inline(never)]
     fn end_fail(&mut self, fail: Fail) -> Step {
         let lim = self.shell.lim.vals;
         let mut text = Diagnostic::new();
@@ -1441,6 +1453,7 @@ impl Fiber {
         self.done_step()
     }
 
+    #[inline(never)]
     fn finish_early(
         &mut self,
         exit: i32,

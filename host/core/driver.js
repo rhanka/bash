@@ -13,7 +13,7 @@ import { stringLimit } from "./limits.js";
 // its promise preserves the sync/async contract (`execSync` with host I/O or
 // custom commands already rejects with `AsyncCapabilityError`).
 
-const loadExt = () => import("./ext.js");
+export const loadExt = () => import("./ext.js");
 
 export const CHUNK = 1 << 20;
 const FUEL = 2_048n;
@@ -102,24 +102,6 @@ export function runSync(gen) {
     r = gen.next();
   }
   return r.value;
-}
-
-export function anySignal(a, b) {
-  if (!a) return b;
-  if (!b) return a;
-  if (typeof AbortSignal.any === "function") return AbortSignal.any([a, b]);
-  const c = new AbortController();
-  const abort = (event) => {
-    a.removeEventListener("abort", abort);
-    b.removeEventListener("abort", abort);
-    c.abort(event.target.reason);
-  };
-  if (a.aborted || b.aborted) c.abort((a.aborted ? a : b).reason);
-  else {
-    a.addEventListener("abort", abort, { once: true });
-    b.addEventListener("abort", abort, { once: true });
-  }
-  return c.signal;
 }
 
 /**
@@ -284,44 +266,6 @@ export function cancelReason(x) {
   if (x.deadline !== undefined && now() >= x.deadline) return "deadline";
 }
 
-// Setup and extensions share the absolute clock. Observe late rejections after detaching the wait.
-export function raceExec(x, promise) {
-  return new Promise((resolve) => {
-    let control = x;
-    let timer;
-    let offPoison;
-    const finish = (result) => {
-      if (!control) return;
-      control.signal?.removeEventListener("abort", abort);
-      control = null;
-      clearTimeout(timer);
-      offPoison?.();
-      offPoison = undefined;
-      resolve(result);
-    };
-    const abort = () => finish({ kind: "abort" });
-    const poison = () => finish({ kind: "poison" });
-    const interrupted = () => {
-      const reason = cancelReason(control);
-      if (reason) return { kind: reason === "aborted" ? "abort" : "deadline" };
-      if (control.inst?.poisoned) return { kind: "poison" };
-    };
-    const schedule = () => {
-      const result = interrupted();
-      if (result) return finish(result);
-      const delay = Math.ceil(control.deadline - now());
-      timer = setTimeout(schedule, Math.min(2 ** 31 - 1, Math.max(1, delay)));
-    };
-    const deliver = (result) => { if (control) finish(interrupted() ?? result); };
-    promise.then((value) => deliver({ kind: "ok", value }), (error) => deliver({ kind: "err", error }));
-    const already = interrupted();
-    if (already) return finish(already);
-    control.signal?.addEventListener("abort", abort, { once: true });
-    offPoison = control.inst?.onPoison(poison);
-    schedule();
-  });
-}
-
 function cancel(x, reason) {
   for (const s of x.scopes) s.revoke();
   return x.inst.call(() => x.fiber.cancel(reason));
@@ -453,60 +397,35 @@ export function serveKernelVolume(x, pc, volFs) {
 const REQ_FIXED = 72;
 const RES_FIXED = 16;
 
-/** Sums the variable-length payloads (`Uint8Array`) of a lifted ABI value. */
-function payloadBytes(value) {
-  if (value instanceof Uint8Array) return value.length;
-  if (Array.isArray(value)) return value.reduce((n, e) => n + payloadBytes(e), 0);
-  if (value !== null && typeof value === "object") {
-    let n = 0;
-    for (const e of Object.values(value)) {
-      if (typeof e !== "bigint" && typeof e !== "number" && typeof e !== "string" && typeof e !== "boolean") n += payloadBytes(e);
-    }
-    return n;
+function payloadBytes(v) {
+  if (v instanceof Uint8Array) return v.length;
+  if (!v || typeof v !== "object") return 0;
+  let n = 0;
+  for (const e of Array.isArray(v) ? v : Object.values(v)) {
+    if (e && typeof e === "object") n += payloadBytes(e);
   }
-  return 0;
+  return n;
 }
 
-/**
- * Encoded size of one batch result: the record plus its variable-length
- * payloads. Listings count one fixed record per entry (12 for `read-dir`,
- * 56 for `read-dir-plus`/`walk`, 8 for `all-paths`), mirroring the ABI
- * lowering, so an oversized listing overflows instead of truncating.
- */
 function resultSize(r) {
   if (r.tag === "err") return RES_FIXED + r.val.path.length;
-  const v = r.val;
-  switch (v.tag) {
-    case "path":
-    case "data":
-      return RES_FIXED + v.val.length;
-    case "paths":
-      return RES_FIXED + v.val.reduce((n, p) => n + 8 + p.length, 0);
-    case "entries":
-      return RES_FIXED + v.val.reduce((n, e) => n + 12 + e.name.length, 0);
-    case "entries-plus":
-      return RES_FIXED + v.val.reduce((n, e) => n + 56 + e.path.length, 0);
-    default:
-      return RES_FIXED + 32;
-  }
+  const { tag, val } = r.val;
+  if (tag === "path" || tag === "data") return RES_FIXED + val.length;
+  if (tag === "paths") return RES_FIXED + val.reduce((n, p) => n + 8 + p.length, 0);
+  if (tag === "entries") return RES_FIXED + val.reduce((n, e) => n + 12 + e.name.length, 0);
+  if (tag === "entries-plus") return RES_FIXED + val.reduce((n, e) => n + 56 + e.path.length, 0);
+  return RES_FIXED + 32;
 }
 
-/** The virtual path carried by a batch op (mirrors the async `fs-batch` mapping). */
-function batchOpPath(op) {
-  const val = op.val;
-  if (op.tag === "symlink") return val.target;
-  if (val instanceof Uint8Array) return val;
-  return val?.path ?? val?.root ?? val?.source ?? utf8("/");
+function batchOpPath({ tag, val }) {
+  return tag === "symlink" ? val.target : val instanceof Uint8Array ? val : val?.path ?? val?.root ?? val?.source ?? utf8("/");
 }
 
 function rejectReadOnlyRedirect(req, outcome) {
-  // The VM opens redirects with an empty truncate and no explicit offset.
-  if (req.tag !== "fs-batch" || req.val.ops.length !== 1 || outcome.tag !== "fs") return;
-  const [open] = req.val.ops;
-  const [result] = outcome.val;
-  if (open.tag === "write-file" && open.val.truncate && open.val.offset === undefined &&
-      open.val.data.length === 0 && result?.tag === "err" && result.val.code === "read-only") {
-    throw new Error("EROFS: read-only file system, write '" + decodeUtf8(open.val.path) + "'");
+  const op = req.tag === "fs-batch" && req.val.ops.length === 1 && outcome.tag === "fs" ? req.val.ops[0] : null;
+  const res = op && outcome.val[0];
+  if (op?.tag === "write-file" && op.val.truncate && op.val.offset === undefined && !op.val.data.length && res?.tag === "err" && res.val.code === "read-only") {
+    throw new Error("EROFS: read-only file system, write '" + decodeUtf8(op.val.path) + "'");
   }
 }
 
@@ -545,27 +464,12 @@ function* serve(x, pc) {
   }
 }
 
-const HOST_PATH_HINTS = new Set();
-const PATH_TAIL = String.raw`[^\s'":<>|]*`;
-const GENERIC_HOST_PREFIX = String.raw`file:\/\/(?:(?:[^\s/'":<>|]*\/)?[A-Za-z]:)?|[A-Za-z]:[\\/]|\/(?:Users|root|var|tmp|private|opt|mnt|usr|srv|etc|workspace|app|nix|proc|run)\/|\/home\/(?!user(?:\/|\b))`;
-let hostPath = new RegExp(`(?:${GENERIC_HOST_PREFIX})${PATH_TAIL}`, "g");
+export const hostPathHints = new Set();
 
 /** Registers host path prefixes that must never appear in the stderr of a failed command (node loader). */
 export function addHostPathHints(...paths) {
   for (const p of paths) {
-    if (p && p !== "/") HOST_PATH_HINTS.add(p);
+    if (p && p !== "/") hostPathHints.add(p);
   }
-  const hints = [...HOST_PATH_HINTS].sort((a, b) => b.length - a.length).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  hostPath = new RegExp(`(?:${[...hints, GENERIC_HOST_PREFIX].join("|")})${PATH_TAIL}`, "g");
-}
-
-/** Replaces host paths in an error message by `<path>`. */
-export function sanitizeMessage(text) {
-  return String(text).replace(hostPath, "<path>");
-}
-
-/** Quotes an argument for the shell language (single quotes), leaving plain words untouched. */
-export function shellQuote(s) {
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`;
 }
 

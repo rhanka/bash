@@ -96,17 +96,14 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
     return wrapper;
   }
 
+  function runGuest(run) {
+    checkEntry();
+    busy = inGuest = true;
+    try { return run(); } catch (error) { throw fail(error); } finally { inGuest = busy = false; }
+  }
+
   function destroyOwner(entry) {
-    busy = true;
-    inGuest = true;
-    try {
-      destroy(entry);
-    } catch (error) {
-      throw fail(error);
-    } finally {
-      inGuest = false;
-      busy = false;
-    }
+    runGuest(() => destroy(entry));
   }
 
   function finalize(entry) {
@@ -169,16 +166,11 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
 
       try {
         const oneshotBytes = fn.name === "exec-oneshot" ? fn.params.size : undefined;
-        if (codec === null) {
-          codec = new Codec({ core, borrow, own: liftOwner, liftBudget: ceiling, oneshotBytes });
-        } else {
-          codec.core = core;
-          codec.borrow = borrow;
-          codec.own = liftOwner;
-          codec.oneshotBytes = oneshotBytes;
-          codec.lowerBudget = oneshotBytes === undefined ? LOWER_BUDGET : MAX_ONESHOT_BYTES - oneshotBytes;
-          codec.liftBudget = ceiling;
-        }
+        if (codec === null) codec = new Codec({ core, borrow, own: liftOwner, liftBudget: ceiling, oneshotBytes });
+        else Object.assign(codec, {
+          core, borrow, own: liftOwner, oneshotBytes, liftBudget: ceiling,
+          lowerBudget: oneshotBytes === undefined ? LOWER_BUDGET : MAX_ONESHOT_BYTES - oneshotBytes,
+        });
         const receiverArg = method ? { value: this } : undefined;
         let staged;
         try {
@@ -237,46 +229,22 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
   core = link({ ["[export]" + namespace]: intrinsics });
   const restoreExport = typeof core["__restore_default"] === "function" ? core["__restore_default"] : null;
 
-  /** Restores the build-matched default shell inside this fresh store, or returns `0n` on refusal. */
   function restoreDefault() {
-    checkEntry();
-    if (calls) calls.push("__restore_default");
-    busy = true;
-    inGuest = true;
-    try {
+    return runGuest(() => {
+      if (calls) calls.push("__restore_default");
       const packed = restoreExport();
       if (packed === 0n) return 0n;
       if (typeof packed !== "bigint") throw trap("restore returned a non-i64 value");
-      const vfsId = Number(packed & 0xffffffffn);
-      const shellId = Number((packed >> 32n) & 0xffffffffn);
+      const vfsId = Number(packed & 0xffffffffn), shellId = Number((packed >> 32n) & 0xffffffffn);
       if (!vfsId || !shellId || vfsId === shellId) throw trap("restore returned invalid handles");
-      const vfs = liftOwner("vfs", vfsId);
-      const shell = liftOwner("shell", shellId);
-      // The restored store carries the default cap: later codecs cap aggregate copies there.
+      const vfs = liftOwner("vfs", vfsId), shell = liftOwner("shell", shellId);
       ceiling = SNAPSHOT_CEILING;
       return { vfs, shell };
-    } catch (error) {
-      throw fail(error);
-    } finally {
-      inGuest = false;
-      busy = false;
-    }
+    });
   }
 
   /** Private guarded entry for the agent entry's command-site analysis (owner decision 04/12). */
-  function guest(run) {
-    checkEntry();
-    busy = true;
-    inGuest = true;
-    try {
-      return run(core, calls);
-    } catch (error) {
-      throw fail(error);
-    } finally {
-      inGuest = false;
-      busy = false;
-    }
-  }
+  const guest = (run) => runGuest(() => run(core, calls));
 
   // Passive observation for the offline snapshot capture tool (and ABI fixtures). Production
   // passes no `inspect`, so this changes nothing observable there.
