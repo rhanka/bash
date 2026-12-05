@@ -87,7 +87,8 @@ export function journal(B) {
     if (!r) return checkpoint(S);
     if (!r.fatal) try { checkpoint(S); } catch { /* retried */ }
   };
-  B.seeded = null;
+  // A compaction that already holds the shell's lock releases it.
+  if (!B.lock) B.seeded = null;
   try { checkpoint(B); } catch { /* the first exec retries */ }
 }
 
@@ -135,13 +136,17 @@ function replay(st, tree) {
   for (const val of dirs) run(st, "utimes", val);
 }
 
-/** Moves a volume onto a fresh store with the same module, hooks and ceiling, with an empty Vfs. */
-async function renew(st) {
+/** A fresh store with the module, hooks and ceiling of `st`, not yet bound to it. */
+async function fresh(st) {
   const holder = new Holder(st.holder.loader, st.holder.hooks, st.holder.ceiling);
   await holder.ensure();
+  return holder;
+}
+
+/** Moves a volume onto `holder` with an empty Vfs. */
+function swap(st, holder) {
   st.holder = holder;
   st.vfs = st.create(holder.instance);
-  return holder;
 }
 
 /** Creates the shell of `S` on the volume of `st`, with a saved working directory and environment. */
@@ -150,10 +155,10 @@ function rebind(S, st, saved) {
   S.shell = inst.call(() => inst.engine.Shell.create(st.vfs, { ...S.config(), ...saved }));
 }
 
-/** Rebuilds a volume on a fresh store from `tree`, creating the given shells on it before the replay. */
-async function restore(vol, tree, shells) {
+/** Rebuilds a volume on `holder` from `tree`, creating the given shells on it before the replay. */
+function restore(vol, tree, shells, holder) {
   const st = fsState(vol);
-  await renew(st);
+  swap(st, holder);
   for (const [S, saved] of shells) rebind(S, st, saved);
   replay(st, tree);
   // The replay dirt is consumed through the checkpoint, whose identities now follow the fresh volume.
@@ -161,40 +166,89 @@ async function restore(vol, tree, shells) {
   else st.holder.instance.call(() => st.vfs.takeDirty());
 }
 
+/** The live shells registered on the volume of `B` (dead references are purged), `B` first. */
+function peers(B, vs) {
+  const set = vs.shells ?? new Set();
+  const out = [B];
+  for (const w of set) {
+    const S = w.deref();
+    if (!S) set.delete(w);
+    else if (S !== B) out.push(S);
+  }
+  return out;
+}
+
+/** Resolves once none of `shells` has an async exec in flight; their new execs wait on the lock. */
+async function idle(shells) {
+  for (let S; (S = shells.find((s) => s.n));) await new Promise((wake) => { S.w = wake; });
+}
+
 /**
- * `bash.compact()` (spec 5.6.3). A healthy shell is rebuilt on a fresh store from its live state, with every
- * shell sharing that store. After a trap, a journaled shell is rebuilt from the checkpoints with zero calls
- * into the poisoned instance; a volume already restored by another shell, or a healthy separate volume, is
- * reused. A shell whose volume is a host mount at `/` (separate or host fs) rebuilds its execution store.
+ * `bash.compact()` (spec 5.6.3), under the volume lock. The facade runs it after the shell's own setup. It
+ * locks every shell on the volume at once, so their new `exec`, `readFile` and `writeFile` wait and
+ * `execSync` is refused until it ends; compactions on one volume run one after the other.
  */
 export async function compact(bash) {
   const B = bashState(bash);
-  if (B.seeded) await B.seeded;
+  const vs = fsState(B.volumeFs ?? B.rootFs);
+  const shells = peers(B, vs);
+  let open;
+  const lock = new Promise((resolve) => { open = resolve; });
+  // The volume keeps its last lock; compactions on it run one after the other.
+  const prev = vs.compacting;
+  vs.compacting = lock;
+  for (const S of shells) {
+    S.seeded = S === B ? lock : Promise.all([S.seeded, lock]).catch(() => {});
+    S.lock = lock;
+  }
+  try {
+    await prev;
+    await rebuild(B, shells);
+  } finally {
+    for (const S of shells) if (S.lock === lock) S.seeded = S.lock = null;
+    open();
+  }
+}
+
+/**
+ * A healthy shell is rebuilt on a fresh store from its live state, with every shell sharing that store, once
+ * their in-flight execs return: nothing awaits between that point and the swap. After a trap, a journaled
+ * shell is rebuilt from the checkpoints with zero calls into the poisoned instance; a volume already restored
+ * by another shell, or a healthy separate volume, is reused. A shell whose volume is a host mount at `/`
+ * (separate or host fs) rebuilds its execution store.
+ */
+async function rebuild(B, shells) {
   if (!B.holder.instance && !B.volumeHolder?.instance) return;
   const vol = volumeOf(B);
   const vst = vol && fsState(vol);
   // The volume lives on the shell's own store (default and shared isolation).
   const onStore = vol && !B.volumeHolder;
   const sick = (h) => h?.instance?.poisoned;
+  const st = onStore ? vst : fsState(B.rootFs);
   let saved = B.saved;
+  let holder;
   if (sick(B.holder) || sick(vst?.holder)) {
     const cp = vol && VOLUMES.get(vol);
     if (!B.journal || !saved || (vol && !cp?.published)) throw new KernelPoisonedError();
-    if (sick(vst?.holder)) await restore(vol, cp.map, onStore ? [[B, saved]] : []);
-    else if (onStore) rebind(B, vst, saved);
-    if (B.volumeHolder) B.volumeHolder = vst.holder;
+    if (sick(vst?.holder)) {
+      const old = vst.holder;
+      restore(vol, cp.map, onStore ? [[B, saved]] : [], await fresh(vst));
+      for (const S of shells) if (S.volumeHolder === old) S.volumeHolder = vst.holder;
+    } else if (onStore) rebind(B, vst, saved);
     if (onStore || !sick(B.holder)) return;
+    holder = await fresh(st);
   } else {
+    holder = await fresh(st);
+    const same = onStore ? shells.filter((S) => S.holder === B.holder) : [B];
+    await idle(same);
     if (B.journal) checkpoint(B);
-    saved = state(B);
     if (onStore) {
-      const shells = [...(vst.shells ?? [])].map((w) => w.deref()).filter((S) => S && S !== B && S.holder === B.holder);
-      return restore(vol, B.journal ? VOLUMES.get(vol).map : new Map(paths(vst).map((p) => [p, describe(vst, p)])),
-        [[B, saved], ...shells.map((S) => [S, state(S)])]);
+      const tree = B.journal ? VOLUMES.get(vol).map : new Map(paths(vst).map((p) => [p, describe(vst, p)]));
+      return restore(vol, tree, same.map((S) => [S, state(S)]), holder);
     }
+    saved = state(B);
   }
-  const st = fsState(B.rootFs);
-  await renew(st);
+  swap(st, holder);
   st.holder.instance.call(() => st.vfs.mountHost(utf8("/"), 1));
   rebind(B, st, saved);
 }
