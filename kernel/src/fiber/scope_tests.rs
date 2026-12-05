@@ -56,3 +56,57 @@ fn call_stack_variables_are_innermost_first_without_main() {
         "g f|2|main|2|g\n[]\n",
     );
 }
+
+#[test]
+fn callee_sees_and_writes_the_caller_local_and_the_global_returns() {
+    ok(
+        "x=g; f(){ local x=f; g; echo \"f:$x\"; }; g(){ echo \"g:$x\"; x=changed; }; f; echo \"top:$x\"",
+        "g:f\nf:changed\ntop:g\n",
+    );
+}
+
+#[test]
+fn local_without_value_is_unset_unless_a_prefix_assignment_binds_it() {
+    ok("f(){ local a; echo \"[${a-unset}]\"; local b=1 b=2; echo $b; }; a=outer f; f; echo \"[${a-unset}|${b-unset}]\"", "[outer]\n2\n[unset]\n2\n[unset|unset]\n");
+}
+
+#[test]
+fn local_ignores_flags_other_than_n_and_a() {
+    ok(
+        "f(){ local -r r=1; r=2; echo $r; local -A m; m[k]=v; m[1]=w; echo \"${m[0]-none}|${!m[*]}\"; local -i n=1+1; echo $n; }; f",
+        "2\nv|0 1\n1+1\n",
+    );
+}
+
+#[test]
+fn local_errors_outside_functions_bad_names_and_readonly() {
+    assert_eq!(run("local x=1; echo s:$?"), (0, "s:1\n".into(), "bash: local: can only be used in a function\n".into()));
+    assert_eq!(run("(local x=1); echo s:$?"), (0, "s:1\n".into(), "bash: local: can only be used in a function\n".into()));
+    assert_eq!(run("f(){ local 1x=3; echo s:$?; }; f"), (0, "s:1\n".into(), "bash: local: `1x=3': not a valid identifier\n".into()));
+    assert_eq!(run("readonly R=1; f(){ local R=2; echo no; }; f; echo after"), (1, String::new(), "bash: R: readonly variable\n".into()));
+}
+
+#[test]
+fn declare_and_typeset_are_local_in_functions_unless_global() {
+    ok("f(){ declare d=in; declare -g g=glob; typeset t=t; }; d=out; f; echo \"$d|$g|${t-unset}\"", "out|glob|unset\n");
+}
+
+#[test]
+fn local_arrays_shadow_and_restore_the_global_array() {
+    ok("a=(1 2); f(){ local -a a=(x); a[3]=y; echo \"${a[*]}\"; g; }; g(){ echo \"g:${a[*]}\"; }; f; echo \"${a[*]}\"", "x y\ng:x y\n1 2\n");
+}
+
+#[test]
+fn local_without_operands_lists_the_frame_locals_sorted() {
+    ok("f(){ local b=2 a=1 c; local; }; f", "a=1\nb=2\n");
+}
+
+#[test]
+fn exported_locals_leave_the_result_environment() {
+    let sh = shell(&[]);
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"f(){ local -x L=1; export E=2; }; f", ..Opts::default() }).unwrap();
+    let (res, _, err) = drive(&mut f);
+    assert_eq!((res.exit, err.as_str()), (0, ""));
+    assert!(res.env.get(b"L").is_none());
+    assert_eq!(res.env.get(b"E").unwrap().value.as_slice(), b"2");
+}
