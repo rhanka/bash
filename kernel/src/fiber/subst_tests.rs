@@ -198,3 +198,12 @@ fn declare_operands_and_array_elements_substitute() {
     let (_, _, err) = run_lim("declare -A m=( [k]=$(echo v) )", &[]);
     assert_eq!(err, "bash: substitution: not supported in this context\n");
 }
+
+#[test]
+fn redirect_targets_report_braces_noclobber_and_length() {
+    let (_, o, err) = run_lim("echo hi > {a,b}; echo $?; set -C; echo a > /nc; echo b > /nc; echo $?; echo c >| /nc; echo d >> /nc", &[]);
+    assert_eq!(o, "1\n1\n");
+    assert_eq!(err, "bash: {a,b}: ambiguous redirect\nbash: /nc: cannot overwrite existing file\n");
+    let long = std::format!("echo hi > /{}", "a".repeat(1024));
+    assert_eq!(run_lim(&long, &[]).2, "bash: redirection target: length limit exceeded (1024 bytes)\n");
+}

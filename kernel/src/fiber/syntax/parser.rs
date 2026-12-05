@@ -1551,7 +1551,8 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         if !self.is_word_like_in_list() {
             return Err(self.error_here(format_args!("Expected redirection target")));
         }
-        let target_word = self.consume_word(false)?;
+        // A file target keeps its braces so that `> {a,b}` reports an ambiguous redirect.
+        let target_word = self.consume_word(!matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut))?;
         redirs.try_push((
             Redir {
                 fd,

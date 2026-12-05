@@ -178,6 +178,8 @@ pub enum Fail {
     Output,
     Input,
     StringLength,
+    /// A redirection target over the 1,024-byte pilot word cap.
+    TargetLength,
     Elements,
     Arguments,
     CommandCount,
@@ -1368,6 +1370,10 @@ impl Fiber {
                     "bash: word expansion: string length limit exceeded ({} bytes)",
                     lim[I_STRING_LENGTH]
                 );
+                "maxStringLength"
+            }
+            Fail::TargetLength => {
+                let _ = writeln!(text, "bash: redirection target: length limit exceeded (1024 bytes)");
                 "maxStringLength"
             }
             Fail::Elements | Fail::Arguments => {

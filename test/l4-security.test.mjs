@@ -129,3 +129,9 @@ test("S11: /dev/fd is swept on every abort path and private to its shell", async
   release();
   assert.deepEqual([(await pa).stdout, leftovers(a)], ["SECRET_A\n", []]);
 });
+
+test("redirect targets: braces are ambiguous and noclobber holds", async () => {
+  const r = await new Bash().exec("echo hi > {a,b}; set -C; echo a > /nc; echo b > /nc; echo c >| /nc; cat /nc");
+  assert.equal(r.stdout, "c\n");
+  assert.equal(r.stderr, "bash: {a,b}: ambiguous redirect\nbash: /nc: cannot overwrite existing file\n");
+});

@@ -2,7 +2,7 @@
 //! substitutions), then each redirection applies in order. Undo frames go below the command's
 //! continuation frame so they run once it ends. Any form not listed here fails closed.
 use super::*;
-use crate::fs::BatchOk;
+use crate::fs::{BatchOk, Ok_, Op};
 
 /// `targets` slots naming the shell's own stdout and stderr (for `2>&1` without a pipe).
 pub(crate) const OUT_SLOT: usize = usize::MAX;
@@ -171,6 +171,17 @@ impl Fiber {
                     self.redirect_out(KBytes::new_in(&self.live), fds)?;
                     return Ok(Some(true));
                 }
+                if self.opts.noclobber && matches!(r.op, RedirOp::Out | RedirOp::AndOut) {
+                    if self.shell.root.resolve_host_mount(&path).is_some() {
+                        return Err(Fail::Unsupported("noclobber: host mount not supported").into());
+                    }
+                    if matches!(self.shell.root.op(Op::Stat(&path)), Ok(Ok_::Info(st)) if st.kind == Kind::File) {
+                        let mut msg = bytes_in(b"bash: ", &self.live)?;
+                        msg.try_extend_from_slice(operand)?;
+                        msg.try_extend_from_slice(b": cannot overwrite existing file\n")?;
+                        return Err(Fail2::Message(msg));
+                    }
+                }
                 let truncate = !matches!(r.op, RedirOp::Append | RedirOp::AndAppend);
                 match io::write_redirect(self, &path, b"", truncate) {
                     Ok(None) => self.redirect_out(path, fds)?,
@@ -228,7 +239,7 @@ impl Fiber {
         };
         // A target fits the pilot word cap.
         if target.len() > 1024 {
-            return Err(Fail::StringLength.into());
+            return Err(Fail::TargetLength.into());
         }
         let cwd = if target.starts_with(b"/") { b"/".as_slice() } else { &self.cwd };
         self.charge_work((cwd.len() + target.len()) as u64 / BYTE_CHUNK as u64 + 1)?;
@@ -244,6 +255,9 @@ impl Fiber {
     pub(super) fn expand_redirect_target(&mut self, ast: &Ast, word: WordId, slot: &mut Option<KBox<WordEval>>) -> Result<Option<KBytes>, Fail> {
         if slot.is_none() {
             self.vm.glob_cache.clear();
+            if crate::fiber::brace::word_has_brace(ast, word) {
+                return Err(Fail::AmbiguousRedirect(raw_word(ast, word, &self.live)?));
+            }
         }
         let job = self.word_job(ast, slot, |f| f.start_fields(ast, Src::Word(word)))?;
         let Some(ev) = job else { return Ok(None) };
@@ -384,6 +398,7 @@ fn raw_word(ast: &Ast, word: WordId, b: &Budget) -> Result<KBytes, Fail> {
                     out.try_extend_from_slice(ast.bytes(u))?;
                 }
             }
+            WordPart::BraceExpand(span) => crate::fiber::brace::reconstruct_brace_literal(ast, span, b, &mut out)?,
             WordPart::CommandSubst { .. } => out.try_extend_from_slice(b"$(...)")?,
             WordPart::ProcessSubst { output, .. } => out.try_extend_from_slice(if output { b">(...)" } else { b"<(...)" })?,
             WordPart::ArithExpand { raw, .. } => {
@@ -391,7 +406,6 @@ fn raw_word(ast: &Ast, word: WordId, b: &Budget) -> Result<KBytes, Fail> {
                 out.try_extend_from_slice(ast.bytes(raw))?;
                 out.try_extend_from_slice(b"))")?;
             }
-            WordPart::BraceExpand(_) => out.try_extend_from_slice(b"{...}")?,
         }
     }
     Ok(out)
