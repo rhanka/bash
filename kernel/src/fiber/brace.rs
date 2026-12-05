@@ -340,3 +340,119 @@ pub(crate) fn reconstruct_brace_literal(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::fiber::{Fiber, Opts, Status, Step};
+    use crate::fs::Vfs;
+    use crate::mem::{Budget, KRc, LimitId};
+    use crate::shell::{Config, Shell};
+
+    const CEIL: u64 = 1 << 30;
+
+    fn run_cfg(
+        script: &str,
+        env: &[(&[u8], &[u8], bool)],
+        overrides: &[(&str, u64)],
+    ) -> (crate::fiber::ExecResult, std::string::String, std::string::String) {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).unwrap(), &meta).ok().unwrap();
+        let cfg = Config { profile: 0, overrides, env, ..Config::default() };
+        let sh = KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).unwrap(), &meta).ok().unwrap();
+        let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).unwrap();
+        let res = loop {
+            match f.run(200_000) {
+                Step::Done(r) => break r,
+                Step::OutOfFuel => {}
+                Step::Host { .. } => panic!("unexpected host call"),
+            }
+        };
+        let mut out = std::vec::Vec::new();
+        f.drain_output(false, 65536, |c| out.extend_from_slice(c));
+        let mut err = std::vec::Vec::new();
+        f.drain_output(true, 65536, |c| err.extend_from_slice(c));
+        (res, std::string::String::from_utf8_lossy(&out).into_owned(), std::string::String::from_utf8_lossy(&err).into_owned())
+    }
+
+    fn run(script: &str) -> (crate::fiber::ExecResult, std::string::String, std::string::String) {
+        run_cfg(script, &[(b"HOME", b"/home/u", true)], &[])
+    }
+
+    #[test]
+    fn brace_comma_lists_and_cartesian() {
+        let (r, out, _) = run("echo {a,b}{1,2}");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "a1 a2 b1 b2\n");
+    }
+
+    #[test]
+    fn brace_nested_and_deferred_side_effects() {
+        let (r, out, _) = run("i=0; echo pre{a,{b,c}}post {x,y}$((++i))");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "preapost prebpost precpost x1 y2\n");
+        assert_eq!(r.env.get(b"i").unwrap().value.as_slice(), b"2");
+    }
+
+    #[test]
+    fn brace_numeric_ascending_descending_step() {
+        let (r, out, _) = run("echo {1..5} {5..1..2} {5..1..-2} {1..4..0}");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "1 2 3 4 5 5 3 1 5 3 1 1 2 3 4\n");
+    }
+
+    #[test]
+    fn brace_zero_padding_positive_negative_and_mixed_sign() {
+        let (r, out, _) = run("echo {01..04} {-01..-03} {-01..03}");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "01 02 03 04 -01 -02 -03 -01 00 01 02 03\n");
+    }
+
+    #[test]
+    fn brace_char_sequences_and_cross_case_error() {
+        let (r, out, err) = run("echo {a..e} {e..a..2}; echo {z..A}; echo after:$?");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "a b c d e e c a\nafter:1\n");
+        assert_eq!(err, "bash: {z..A}: invalid sequence\n");
+    }
+
+    #[test]
+    fn brace_max_results_cap_exits_126() {
+        let (r, _, err) = run_cfg("echo {1..20}", &[], &[("maxBraceExpansionResults", 5)]);
+        assert_eq!(r.exit, 126);
+        assert_eq!(r.status, Status::LimitExceeded);
+        assert_eq!(r.limit_name.as_deref(), Some("maxBraceExpansionResults"));
+        assert!(err.contains("brace_operations work limit exceeded (5)"));
+    }
+
+    #[test]
+    fn tilde_home_root_unknown_and_quotes() {
+        let (r, out, _) = run("echo ~ ~/dir ~root ~root/x ~unknown \"~\"");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "/home/u /home/u/dir /root /root/x ~unknown ~\n");
+    }
+
+    #[test]
+    fn tilde_unset_and_empty_home() {
+        let (_, out1, _) = run_cfg("echo ~", &[], &[]);
+        assert_eq!(out1, "/home/user\n");
+        let (_, out2, _) = run_cfg("HOME=''; echo [~] [~/a]", &[(b"HOME", b"/h", true)], &[]);
+        assert_eq!(out2, "[~] [~/a]\n");
+        let (_, out3, _) = run_cfg("HOME=''; echo ~ ~/a", &[(b"HOME", b"/h", true)], &[]);
+        assert_eq!(out3, " /a\n");
+    }
+
+    #[test]
+    fn tilde_colon_assign_rhs_and_post_brace() {
+        let (r, out, _) = run("p=~/a:~/b:~root/c; echo \"$p\" {~,~/sub} ~{/src,root}");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "/home/u/a:/home/u/b:/root/c /home/u /home/u/sub /home/u/src /root\n");
+    }
+
+    #[test]
+    fn array_literal_indexed_sparse_append_assoc_and_brace_suppression() {
+        let (r, out, _) = run("a=(one two [5]=five); a+=(six); declare -A m=([k1]=v1 ['k 2']={a,b}); m[k3]=v3; echo \"${a[0]}|${a[1]}|${a[5]}|${a[6]}|${m[k1]}|${m['k 2']}|${m[k3]}\"");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "one|two|five|six|v1|{a,b}|v3\n");
+    }
+}
