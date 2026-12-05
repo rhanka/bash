@@ -17,6 +17,7 @@ mod arith;
 mod array;
 mod brace;
 mod expand;
+mod glob_walk;
 pub(crate) mod io;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) mod sites;
