@@ -26,41 +26,33 @@ function nodeBuiltins() {
   return { fs: fsMod, url: urlMod };
 }
 
-/** Loads the bundled Node FS adapters synchronously on first use (keeps them off cold import). */
+/**
+ * Loads the bundled Node FS adapters synchronously on first use (keeps them off cold import).
+ * The export is a Proxy over a bound function (no non-configurable own key). On first use the
+ * real class's own properties are copied onto that target, every trap then operates on the
+ * target, so reflection, freezing and statics behave like a plain class. `apply` and
+ * `construct` go to the real class, and its `prototype.constructor` points back to the export.
+ * Residue: Function.prototype.toString shows native code for a Proxy, not the class source.
+ */
 export function lazyAdapter(name) {
   let real = null;
-  const resolve = () => {
-    if (!real) {
-      if (!adapters) {
-        loadCjs ??= getBuiltin("node:module").createRequire(import.meta.url);
-        adapters = loadCjs("./adapters.js");
+  const target = (function () {}).bind();
+  const handler = {};
+  const proxy = new Proxy(target, handler);
+  for (const trap of Reflect.ownKeys(Reflect)) {
+    handler[trap] = (_, ...args) => {
+      if (!real) {
+        if (!adapters) {
+          loadCjs ??= getBuiltin("node:module").createRequire(import.meta.url);
+          adapters = loadCjs("./adapters.js");
+        }
+        real = adapters[name];
+        Object.defineProperties(target, Object.getOwnPropertyDescriptors(real));
+        real.prototype.constructor = proxy;
       }
-      real = adapters[name];
-    }
-    return real;
-  };
-  const stub = (function () {}).bind();
-  const proxy = new Proxy(stub, {
-    construct(_, args, newTarget) {
-      const C = resolve();
-      return Reflect.construct(C, args, newTarget === proxy ? C : newTarget);
-    },
-    get(_, prop, receiver) {
-      if (prop === Symbol.hasInstance) return (inst) => real !== null && inst instanceof real;
-      if (prop === "name" && !real) return name;
-      const C = resolve();
-      return Reflect.get(C, prop, receiver === proxy ? C : receiver);
-    },
-    getOwnPropertyDescriptor(_, prop) {
-      return Reflect.getOwnPropertyDescriptor(resolve(), prop);
-    },
-    ownKeys() {
-      return Reflect.ownKeys(resolve());
-    },
-    has(_, prop) {
-      return Reflect.has(resolve(), prop);
-    },
-  });
+      return Reflect[trap](trap === "apply" || trap === "construct" ? real : target, ...args);
+    };
+  }
   return proxy;
 }
 
