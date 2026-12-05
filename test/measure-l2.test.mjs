@@ -147,9 +147,10 @@ test("packageSplit measures the agent entry apart from the default-entry gates",
 test("the verdict function decides each bound at equality and just over", () => {
   // Owner decision of 22/11: cold path (B_cold, Z_cold) split from total shipped (B_total, Z_total, T).
   // Owner decision 04/12: B_total 75,000 -> 82,000 for L7a lazy MountableFs/memfs; startup budgets unchanged.
+  // Owner decision 05/12: T 110,000 -> 113,000 for L7a part 3 journal/compact; startup budgets unchanged.
   const passing = {
     m1: 25.0, m2: 0.20, m3a: 0.07, m5: 10000000, wasmRaw: 1500000, wasmGzip: 700000,
-    bCold: 58000, zCold: 30000, bTotal: 82000, zTotal: 50000, t: 110000, suitesPass: true,
+    bCold: 58000, zCold: 30000, bTotal: 82000, zTotal: 50000, t: 113000, suitesPass: true,
   };
   assert.equal(decideGateL2(passing).verdict, "go");
   // Just over each kernel bound is a kernel miss; just over is measured unrounded.
@@ -160,7 +161,7 @@ test("the verdict function decides each bound at equality and just over", () => 
     assert.equal(miss.reason, "kernel miss");
   }
   // Just over each of the five JS bounds is a JS-only miss while the kernel passes.
-  for (const [key, over] of [["bCold", 58001], ["zCold", 30001], ["bTotal", 82001], ["zTotal", 50001], ["t", 110001]]) {
+  for (const [key, over] of [["bCold", 58001], ["zCold", 30001], ["bTotal", 82001], ["zTotal", 50001], ["t", 113001]]) {
     const miss = decideGateL2({ ...passing, [key]: over });
     assert.equal(miss.verdict, "go-kernel-only", key);
     assert.equal(miss.reason, "JS-only miss");
