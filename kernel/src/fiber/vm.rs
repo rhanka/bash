@@ -25,10 +25,24 @@ mod redir;
 use redir::RedirSetup;
 pub(super) use redir::{ERR_SLOT, OUT_SLOT};
 
+/// A defined function: its body and definition redirections, read against `prog` (§4.3).
+#[derive(Clone)]
+pub(super) struct FuncBody {
+    #[allow(dead_code)]
+    prog: KRc<Program>,
+    body: CmdId,
+    #[allow(dead_code)]
+    redirs: Span,
+}
+
 pub(super) struct Vm {
     frames: KVec<Frame>,
+    /// The program whose AST ids the running frames hold.
+    pub(super) cur: Option<KRc<Program>>,
+    /// Set when a frame switched `cur`: `run_vm` re-enters with the new program.
+    switched: bool,
     pub(super) simple: Option<Simple>,
-    functions: KMap<KBytes, CmdId>,
+    functions: KMap<KBytes, FuncBody>,
     command_count: u64,
     call_depth: u64,
     pub targets: [Option<usize>; 2],
@@ -56,6 +70,8 @@ impl Vm {
     pub fn new(live: &Budget) -> Self {
         Self {
             frames: KVec::new_in(live),
+            cur: None,
+            switched: false,
             simple: None,
             functions: KMap::new_in(live),
             command_count: 0,
@@ -76,6 +92,13 @@ impl Vm {
             read_reply: None,
             redir_req: None,
         }
+    }
+}
+
+/// Frames drop one at a time, so no drop recurses with shell nesting (§4.3).
+impl Drop for Vm {
+    fn drop(&mut self) {
+        while self.frames.pop().is_some() {}
     }
 }
 
@@ -121,8 +144,7 @@ enum Frame {
     ShorthandRead(KBytes),
     RestoreStdin(KChunks),
     Define {
-        name: Span,
-        body: CmdId,
+        def: CmdId,
         remaining: usize,
     },
     SimpleCmd(CmdId),
@@ -222,7 +244,7 @@ struct ShellState {
     bash_pid: u32,
     params: KVec<KBytes>,
     cwd: KBytes,
-    functions: KMap<KBytes, CmdId>,
+    functions: KMap<KBytes, FuncBody>,
     last_arg: Option<KRc<KBytes>>,
 }
 
@@ -326,10 +348,26 @@ impl Fiber {
         Ok(())
     }
 
-    pub(super) fn run_vm(&mut self, program: &Program) -> Result<Option<Step>, Fail> {
+    /// Runs frames against `Vm.cur`, re-entering whenever a frame switches the program, so no
+    /// borrowed `&Program` outlives a frame boundary (§4.3).
+    pub(super) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
+        loop {
+            let program = self.vm.cur.clone().expect("ready fiber has a program");
+            match self.run_frames(&program)? {
+                None if core::mem::take(&mut self.vm.switched) && !self.vm.exit_script => {}
+                done => return Ok(done),
+            }
+        }
+    }
+
+    fn run_frames(&mut self, program: &Program) -> Result<Option<Step>, Fail> {
         let ast = &program.ast;
         while let Some(frame) = self.vm.frames.pop() {
             if self.vm.exit_script {
+                break;
+            }
+            if self.vm.switched {
+                self.vm.frames.try_push(frame)?;
                 break;
             }
             match frame {
@@ -636,23 +674,18 @@ impl Fiber {
                 Frame::RestoreStdin(prior) => {
                     self.stdin = prior;
                 }
-                Frame::Define {
-                    name,
-                    body,
-                    mut remaining,
-                } => {
+                Frame::Define { def, mut remaining } => {
                     if !self.pay_bytes(&mut remaining) {
-                        self.vm.frames.try_push(Frame::Define {
-                            name,
-                            body,
-                            remaining,
-                        })?;
+                        self.vm.frames.try_push(Frame::Define { def, remaining })?;
                         return Ok(Some(Step::OutOfFuel));
                     }
                     self.hit("bash:cmd:FunctionDef")?;
-                    self.vm
-                        .functions
-                        .try_insert(bytes_in(ast.bytes(name), &self.live)?, body)?;
+                    let Command::FunctionDef { name, body, redirs } = ast.commands[def.0 as usize] else {
+                        unreachable!()
+                    };
+                    let prog = self.vm.cur.clone().expect("running program");
+                    let key = bytes_in(ast.bytes(name), &self.live)?;
+                    self.vm.functions.try_insert(key, FuncBody { prog, body, redirs })?;
                     self.last_exit = 0;
                 }
                 _ => unreachable!(),
@@ -1348,14 +1381,10 @@ impl Fiber {
                     })?;
                 }
             }
-            Command::FunctionDef { name, body, .. } => {
+            Command::FunctionDef { name, .. } => {
                 let remaining =
                     Self::name_work(ast.bytes(name).len(), self.vm.functions.len(), 2);
-                self.vm.frames.try_push(Frame::Define {
-                    name,
-                    body,
-                    remaining,
-                })?;
+                self.vm.frames.try_push(Frame::Define { def: cmd, remaining })?;
             }
             Command::CStyleFor {
                 init,
@@ -1465,8 +1494,8 @@ impl Fiber {
             params.try_push(bytes_in(p, &self.live)?)?;
         }
         let mut functions = KMap::new_in(&self.live);
-        for (k, &v) in self.vm.functions.iter() {
-            functions.try_insert(bytes_in(k, &self.live)?, v)?;
+        for (k, v) in self.vm.functions.iter() {
+            functions.try_insert(bytes_in(k, &self.live)?, v.clone())?;
         }
         let state = ShellState {
             arrays: self.arrays.try_clone_in(&self.live)?,
@@ -1848,7 +1877,7 @@ impl Fiber {
                     self.hit_coverage_id(id as u16)?;
                 }
             }
-            if let Some(body) = self.vm.functions.get(name).copied() {
+            if let Some(body) = self.vm.functions.get(name).map(|f| f.body) {
                 if self.vm.call_depth >= self.shell.lim.vals[I_CALL_DEPTH] {
                     let func = core::str::from_utf8(name).unwrap_or("?");
                     let func = &func[..func.floor_char_boundary(func.len().min(128))];

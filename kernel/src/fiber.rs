@@ -296,7 +296,6 @@ pub struct Fiber {
     stderr: KChunks,
     stderr_tail: KBytes,
     script: Option<KBytes>,
-    program: Option<Program>,
     vm: Vm,
     pub(crate) active: Option<KBox<dyn CmdFrame>>,
     overflow: Option<(u64, u64)>,
@@ -466,7 +465,6 @@ impl Fiber {
             args,
             raw_script: o.raw_script,
             script: Some(script),
-            program: None,
             active: None,
             failed,
             stdout_bytes: false,
@@ -1121,21 +1119,13 @@ impl Fiber {
                 Err(fail) => return self.end_fail(fail),
             }
         }
-        let program = self.program.take().expect("ready fiber has a program");
-        match self.run_vm(&program) {
-            Ok(Some(step)) => {
-                self.program = Some(program);
-                step
-            }
+        match self.run_vm() {
+            Ok(Some(step)) => step,
             Ok(None) => {
-                drop(program);
                 self.finish(self.last_exit, Status::Completed, None, false, None);
                 self.done_step()
             }
-            Err(fail) => {
-                drop(program);
-                self.end_fail(fail)
-            }
+            Err(fail) => self.end_fail(fail),
         }
     }
 
@@ -1208,7 +1198,13 @@ impl Fiber {
             drop(source);
             return Some(self.end_fail(e));
         }
-        self.program = Some(Program { source, ast });
+        match KRc::try_new_in(Program { source, ast }, &self.live) {
+            Ok(program) => self.vm.cur = Some(program),
+            Err((program, e)) => {
+                drop(program);
+                return Some(self.end_fail(Fail::Mem(e)));
+            }
+        }
         None
     }
 
@@ -1601,7 +1597,6 @@ impl Fiber {
         self.opts = ShellOpts::default();
         self.shopt = ShoptOpts::default();
         self.script = None;
-        self.program = None;
         self.active = None;
         self.stdin.clear();
         self.body.clear();
