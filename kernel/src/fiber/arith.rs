@@ -146,6 +146,10 @@ impl Fiber {
         raw: Span,
     ) -> Result<KBytes, Fail> {
         let raw_bytes = ast.bytes(raw);
+        if let ArithExpr::TextWord { word, .. } = ast.arith_nodes[expr.0 as usize] {
+            let text = self.eval_scalar(ast, super::param::Src::Word(word), false, false)?;
+            return self.eval_arith_text(&text);
+        }
         let val = if needs_text_pre_expand(raw_bytes) {
             let expanded = self.pre_expand_arith_text(raw_bytes)?;
             let (sub_ast, sub_id) = self.parse_arith_scratch(&expanded)?;
@@ -157,8 +161,20 @@ impl Fiber {
         Ok(s.into_bytes())
     }
 
+    /// Evaluates the expanded text of a `TextWord` arithmetic expansion.
+    pub(crate) fn eval_arith_text(&mut self, text: &[u8]) -> Result<KBytes, Fail> {
+        let (sub_ast, sub_id) = self.parse_arith_scratch(text)?;
+        let val = self.eval_arith_core(&sub_ast, sub_id, true)?;
+        Ok(f64_to_js_string(val, &self.live)?.into_bytes())
+    }
+
     /// Evaluates `(( ... ))` or `for ((;;))` expression (command context).
     pub(crate) fn eval_arith_cmd(&mut self, ast: &Ast, expr: ArithId) -> Result<f64, Fail> {
+        if let ArithExpr::TextWord { word, .. } = ast.arith_nodes[expr.0 as usize] {
+            let text = self.eval_scalar(ast, super::param::Src::Word(word), false, false)?;
+            let (sub_ast, sub_id) = self.parse_arith_scratch(&text)?;
+            return self.eval_arith_core(&sub_ast, sub_id, false);
+        }
         self.eval_arith_core(ast, expr, false)
     }
 
@@ -725,6 +741,9 @@ impl Fiber {
                                 fmt_in(&self.live, |w| write!(w, "{ms}"))?
                             };
                             return Err(Fail::Arith(out.into_bytes()));
+                        }
+                        ArithExpr::TextWord { .. } => {
+                            return Err(Fail::Unsupported("arithmetic: expansion not supported in this context"));
                         }
                         ArithExpr::CommandSubst { .. } => {
                             return Err(Fail::Unsupported("arithmetic: command substitution is not supported"));

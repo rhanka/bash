@@ -391,6 +391,9 @@ pub enum ArithExpr {
     Nested(ArithId), // `$((...))` or `$[...]` inside arithmetic
     CommandSubst { body: Span, backtick: bool },
     BracedExp(Span), // raw `${...}` content inside arithmetic for L4
+    /// The root of an arithmetic text holding `${...}`, `$(...)` or backticks: the word is
+    /// expanded first (resumable), then the resulting text is evaluated, as bash splices it.
+    TextWord { word: WordId, expr: ArithId },
     DynamicBase { base_expr: Span, value: Span },
     DynamicNumber { prefix: Span, suffix: Span },
     ArrayElement { array: Span, index: Option<ArithId>, string_key: Option<Span> },

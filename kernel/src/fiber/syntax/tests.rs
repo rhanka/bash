@@ -40,7 +40,10 @@ fn first_arg_param(ast: &Ast) -> ParamExpand {
 
 fn first_arith(ast: &Ast) -> ArithExpr {
     let Command::Arithmetic { expr, .. } = first_cmd(ast) else { panic!("expected Arithmetic") };
-    ast.arith_nodes[expr.0 as usize]
+    match ast.arith_nodes[expr.0 as usize] {
+        ArithExpr::TextWord { expr, .. } => ast.arith_nodes[expr.0 as usize],
+        node => node,
+    }
 }
 
 fn first_cond(ast: &Ast) -> CondExpr {

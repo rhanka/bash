@@ -173,10 +173,18 @@ fn regex_words_escape_only_backslash_and_tilde() {
 }
 
 #[test]
-fn braced_operands_in_arithmetic_read_values_or_fail_closed() {
+fn arithmetic_splices_expansions_as_text() {
     assert_eq!(out("a=(1 2 3); x=4; echo $(( ${#a[@]} - 1 + ${a[1]} * ${x} ))"), "10\n");
     assert_eq!(out("set -- a b; s=abc; echo $(( ${#} + ${#s} ))"), "5\n");
-    let (_, o, err) = run_lim("echo $(( ${x:-3} )); echo $(( $(echo 1) )); echo after", &[]);
-    assert_eq!(o, "after\n");
-    assert_eq!(err, "bash: arithmetic: ${...} with an operator is not supported\nbash: arithmetic: command substitution is not supported\n");
+    assert_eq!(out("y=x+1; x=2; echo $(( ${y}*3 )) \"$[${y}*2]\"; (( z = ${y}*3 )); echo $z"), "5 4\n5\n");
+    assert_eq!(out("x=5; echo $(( \"${x}\" + ${u:-1} )) $(( $(echo 2)*`echo 3` ))"), "6 6\n");
+    assert_eq!(run_lim("echo $(( ${u?boom} )); echo after", &[]).2, run_lim("echo ${u?boom}; echo after", &[]).2);
+}
+
+#[test]
+fn random_is_seeded_and_seconds_follow_the_virtual_clock() {
+    let first = out("echo $RANDOM $RANDOM $SECONDS");
+    assert_eq!(first, out("echo $RANDOM $RANDOM $SECONDS"));
+    assert!(first.ends_with(" 0\n"));
+    assert_eq!(out("RANDOM=7; a=$RANDOM$RANDOM; RANDOM=7; b=$RANDOM$RANDOM; echo $((a==b)); SECONDS=9; echo $SECONDS $((SECONDS+1))"), "1\n9 10\n");
 }

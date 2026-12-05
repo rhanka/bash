@@ -1,7 +1,7 @@
 //! Parameter expansion (L4-2): word parts and every `ParamOp` evaluate on an explicit task
 //! stack, so nested operand words (`${a:-${b:-$c}}`) never recurse on the Rust stack.
 use super::array::VarAttrs;
-use super::syntax::{identifier, utf16_len, Ast, ParamOp, Span, WordId, WordPart};
+use super::syntax::{identifier, utf16_len, ArithExpr, Ast, ParamOp, Span, WordId, WordPart};
 use super::{Fail, Fiber};
 use crate::limits::I_STRING_LENGTH;
 use crate::mem::{KBytes, KVec};
@@ -41,6 +41,8 @@ enum Task {
     Parts { span: Span, idx: u32, dq: bool, split: bool },
     One { part: WordPart, dq: bool },
     Op { op: ParamOp, name: KBytes, dq: bool, stage: u8, pat: Option<KBytes>, vector: bool },
+    /// Evaluates the expanded text of a `TextWord` arithmetic expansion (its own level).
+    Arith { dq: bool },
 }
 
 struct Level {
@@ -242,6 +244,11 @@ impl Fiber {
                 Task::Op { op, name, dq, stage, pat, vector } => {
                     self.resume_op(ast, ev, op, name, dq, stage, pat, vector)?;
                 }
+                Task::Arith { dq } => {
+                    let text = ev.take_scalar(self);
+                    let val = self.eval_arith_text(&text)?;
+                    ev.emit(self, &val, if dq { Kind::Quoted } else { Kind::Split })?;
+                }
             }
         }
         Ok(())
@@ -265,6 +272,14 @@ impl Fiber {
             WordPart::ParamExpand(i) => {
                 ev.at_tilde = false;
                 self.start_param(ast, ev, i, dq)
+            }
+            WordPart::ArithExpand { expr, .. } if matches!(ast.arith_nodes[expr.0 as usize], ArithExpr::TextWord { .. }) => {
+                let ArithExpr::TextWord { word, .. } = ast.arith_nodes[expr.0 as usize] else { return Ok(()) };
+                ev.at_tilde = false;
+                ev.tasks.try_push(Task::Arith { dq })?;
+                ev.push_level(self, false)?;
+                ev.tasks.try_push(Task::Parts { span: ast.words[word.0 as usize].parts, idx: 0, dq: true, split: false })?;
+                Ok(())
             }
             _ => {
                 let mut tmp = KBytes::new_in(&self.live);

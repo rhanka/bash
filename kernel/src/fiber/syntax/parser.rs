@@ -1,6 +1,5 @@
 //! Explicit-budget recursive-descent bash parser covering all 12 command kinds,
 //! all 12 redirection operators, deferred root `}`/`)` errors, and shared sub-parser caps.
-use super::arith::parse_arith;
 use super::ast::{
     Assign, Ast, CaseItem, CaseTerm, CmdId, Command, IfClause, ListOp, Pipeline, Pos, Redir,
     RedirOp, RedirTarget, SimpleCmd, Span, Stmt, StmtId, WordId,
@@ -1013,7 +1012,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         } else {
             let err_pos = self.pos();
             self.set_buffer_origin(&buf, start)?;
-            Ok(Some(parse_arith(&buf, err_pos, self.ctx)?))
+            Ok(Some(super::word::arith_root(&buf, err_pos, self.ctx)?))
         }
     }
 
@@ -1230,7 +1229,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         self.set_buffer_origin(&buf, start)?;
         self.expect(TokenKind::DParenEnd)?;
         let err_pos = self.pos();
-        let expr = parse_arith(&buf, err_pos, self.ctx)?;
+        let expr = super::word::arith_root(&buf, err_pos, self.ctx)?;
         let redirs = self.parse_trailing_redirs()?;
         Ok(self
             .ctx
