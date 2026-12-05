@@ -1194,9 +1194,14 @@ impl Fiber {
                 self.hit("bash:cmd:Case")?;
                 self.last_exit = 0;
             }
-            Command::Arithmetic { .. } => {
+            Command::Arithmetic { expr, line, .. } => {
                 self.hit("bash:cmd:ArithmeticCommand")?;
-                self.last_exit = 0;
+                self.current_line = line;
+                match self.eval_arith_cmd(ast, expr) {
+                    Ok(v) => self.last_exit = if v != 0.0 && !v.is_nan() { 0 } else { 1 },
+                    Err(Fail::Arith(m)) => self.write_arith_error(&m, true)?,
+                    Err(other) => return Err(other),
+                }
             }
             Command::Conditional { .. } => {
                 self.hit("bash:cmd:ConditionalCommand")?;
@@ -1512,6 +1517,19 @@ impl Fiber {
         }
         self.command_error(name, b"command not found", 127)?;
         Ok(Some(Flow::Next))
+    }
+
+    fn write_arith_error(&mut self, msg: &[u8], is_cmd: bool) -> Result<(), Fail> {
+        let prefix: &[u8] = if is_cmd { b"bash: arithmetic expression: " } else { b"bash: " };
+        let len = prefix.len() + msg.len() + 1;
+        if !self.out_len_ok(len as u64) {
+            return Err(Fail::Output);
+        }
+        self.write_out(Chan::Stderr, prefix)?;
+        self.write_out(Chan::Stderr, msg)?;
+        self.write_out(Chan::Stderr, b"\n")?;
+        self.last_exit = 1;
+        Ok(())
     }
 
     fn try_shell_builtin(&mut self, name: &[u8], args: &[KBytes]) -> Option<i32> {
