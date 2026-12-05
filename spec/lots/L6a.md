@@ -578,91 +578,111 @@ When `exec` has a command operand (superseding L5 §5.10.5 per §2.2.1), its red
 
 ---
 
-### 5.11 `read` (Slice `L6a-3`)
+### 5.11 `read` (Slice `L6a-4`)
 
-`read` consumes from stdin (pipe, `<`, `<<<`, `<<`, or enclosing compound/eval shared stdin) or from an explicit descriptor (`-u <fd>`), advancing the source `FdEntry`'s shared byte offset by the **exact** number of bytes consumed so subsequent `read` / `cat` calls continue seamlessly (`L5` §4.4, Case `37`). Smooshed option clusters (`-rn3`, `-rd ''`, `-u3`, `-pPrompt`) are scanned left-to-right; options taking an argument (`-d`, `-n`, `-N`, `-a`, `-p`, `-u`, `-t`) consume the remainder of the current word if non-empty, else the next argument word (if missing at end of `args`, the option is a silent no-op).
-
-#### 5.11.1 Backslash, delimiter & `IFS` splitting rules
-1. **Validation before read:** Collect all destination names: the target array name if `-a` is active, and the destination variable operands (defaulting to `["REPLY"]` when neither variable operands nor `-a` are given, plus `"REPLY"` whenever `-N` is set with no variable operands). Validate each as a legal shell identifier (recoverable exit `1` on failure) and check `VarAttrs::READONLY` (**fatal** exit `1` on failure) **before** reading or advancing any fd (`ref-test`).
-2. **Line/record read modes:**
-   - **`-N <nchars>` (`nchars >= 0`):** Read `min(nchars, remaining)` UTF-8 characters/bytes verbatim (ignoring `-d` delimiters and `\` escapes), checking `maxStringLength` before copying (§4.2 item 1), advance fd, assign the whole chunk to the first destination variable (or `"REPLY"` if no variable operand was given, leaving any `-a` array untouched), set any remaining destination variables to `""`, and exit `0` iff `read_count >= nchars`, else `1`.
-   - **`-n <nchars>` (`nchars >= 0`):** Read until `<delim>`, EOF, or `char_count == nchars`. In non-`raw` mode, `\<newline>` (when `<delim>` is `\n`) consumes both bytes and counts as `0` chars; any other `\X` consumes both bytes, appends `X`, and counts as `1` char. Exit status at end is `0` iff `char_count >= nchars || hit_delim`, else `1`; then proceed to step 3 (`REPLY` or `IFS` split).
-   - **Default delimiter scan:** Active delimiter is `\0` when `-d ""`, else `<delim>` (default `\n`; note `3.6.0` compares single characters against the active delimiter, so multi-character `-d ab` never matches and reads to EOF). In non-`raw` mode, `\<newline>` is always skipped as line continuation (even under non-`\n` `-d`), `\<delim>` appends literal `<delim>`, and other `\X` remain `\X` until field splitting unescapes `\(.) -> $1`. If EOF is reached with `0` bytes remaining on the input stream and `line` empty, clear all destination variables to `""` (and clear any `-a` array) and exit `1`; if EOF is reached after reading `>= 1` bytes without hitting `<delim>`, populate variables normally and exit `1`.
-3. **Assignment & `IFS` field splitting (`REPLY` vs `-a` vs `v1 ... vk`):**
-   - **Implicit `REPLY` (no variable operands and `-a` unset):** Do **not** split on `IFS` (leading and trailing whitespace preserved); unescape `\(.) -> $1` if `!raw`; store in `REPLY`.
-   - **`-a <arr>`:** Split `line` with `IFS` (`IFS=""` -> `[]` if `line == ""`, `[line]` otherwise, `ref-test`; non-empty `IFS` collapses leading/inter-word `IFS` whitespace `' '`/`'\t'`/`'\n'`, emits empty fields for leading or consecutive non-whitespace `IFS` delimiters, ignores a single trailing non-whitespace delimiter, and treats `\X` as non-delimiter when `!raw`), checking `maxArrayElements` per word (§4.2 item 1); clear `<arr>` and assign unescaped words to `0..words.len()`.
-   - **Explicit `v1 ... vk`:** Split into at most `k` fields. Assign unescaped fields `0 .. k-2` (or `""` when fewer fields exist) to `v_0 .. v_{k-2}`. For `v_{k-1}`: if fewer than `k` fields were started, assign `""`; else slice `line` from the `k`-th field's start offset to the end of `line`, strip trailing **unescaped** `IFS` whitespace (counting preceding `\` parity when `!raw`), then strip a single trailing **unescaped** non-whitespace `IFS` delimiter **iff** no other non-whitespace `IFS` char occurs earlier in that remaining slice, then unescape `\(.) -> $1` if `!raw`.
+#### 5.11.1 Option parsing, numeric rules, UTF-8 character rules, `FdEntry` contract & `IFS` splitting
+1. **Option scanning & missing/conflicting option arguments (`ref-oracle`):**
+   - Options before `--` starting with `-` (`len >= 2`) scan left-to-right; `-d`, `-n`, `-N`, `-a`, `-p`, `-u`, `-t` consume the rest of the current word if non-empty, else `args[i + 1]`; `-i` consumes `args[i + 1]` when standalone (`j + 1 == opt.len()`).
+   - **Missing trailing option argument:** if `-d`, `-n`, `-N`, `-a`, `-p`, `-u`, `-t`, or `-i` is at the end of the last word in `args` (`i + 1 == args.len()`), the option is a silent no-op (`ref-oracle`, verified `d:0:[hi]`, `n:0:[hi]`, `u:0:[hi]`).
+   - **Conflicting flags:** repeated `-d`/`-n`/`-N`/`-a`/`-u`/`-t` overwrite the prior value; if both `-N` and `-n` were set, `-N` wins and ignores `-d`; if both `-N` and `-a <arr>` were set, `<arr>` is validated (identifier + `READONLY`) and left untouched while `-N` writes `var_names[0]` (or `REPLY`); if `-a <arr>` and `v1 v2` are given without `-N`, `v1 v2` are validated and left untouched while `-a <arr>` receives the split words.
+2. **Exact numeric parsing (`ref-oracle`):**
+   - `-n <s>` and `-N <s>`: JS `parseInt(s, 10)` rule — skip leading ASCII whitespace, optional `+`/`-`, require `>= 1` ASCII digit `[0-9]` (stopping at the first non-digit, so `"1.5"` parses as `1` in `3.6.0`!), saturate values `> u64::MAX` to `u64::MAX`. Non-numeric (`""`, `"abc"`, `"NaN"`, `"Infinity"`) or `< 0` (`"-1"`) sets `invalid_n = true` -> recoverable `exit 1`, empty stderr, before fd check or read.
+   - `-u <s>`: same `parseInt(s, 10)` rule: non-numeric or `< 0` returns recoverable `exit 1` (empty stderr) during option scan; `>= u32::MAX` (`4_294_967_295`) fails at fd lookup with `bash: read: <s>: invalid file descriptor: Bad file descriptor\n` (`exit 1`).
+   - `-t <s>`: JS `parseFloat(s)` rule — skip leading ASCII whitespace, parse finite decimal/scientific float or `[+-]?Infinity` (overflow -> `+/-Infinity`; unparseable `""`, `"abc"`, `"NaN"` -> `0.0`). `timeout == 0.0` (including `-0.0`): after destination & fd validation, clears `-a` array (or sets target vars / `REPLY` to `""`) without consuming input and exits `0`. `timeout > 0.0` (including `+Infinity`): reads buffered input immediately with zero `HostReq::Clock`/`Sleep` (`S11`). `timeout < 0.0`: `-1.0` acts as no timeout (`3.6.0` sentinel quirk); every other negative value (`-0.5`, `-2`, `-Infinity`) returns `exit 1` with empty stderr.
+3. **Destination validation (before fd read):**
+   - Collect `-a <arr>` (if set) and variable operands (defaulting to `["REPLY"]` when both are empty, plus `"REPLY"` when `-N` is set with no variable operands). Validate each syntax as `identifier(name)` (else recoverable `exit 1`: ``bash: read: `<name>': not a valid identifier\n``), then resolve namerefs and enforce `READONLY` (§5.0 `P-L6a-6`: cycle -> recoverable `exit 1`; empty nameref -> invalid identifier `exit 1`; `READONLY` -> **fatal** `exit 1`).
+   - **Associative-array destination (`3.6.0` parity, verified `read-assoc-dest`):** if `<dest>` is `ShellArray::Assoc`, `read -a <dest>` clears `<dest>` and stores split words under decimal string keys `"0"`, `"1"`, ...; scalar `read <dest>` writes `env[<dest>]` (or `"0"` key if no `env` separation).
+4. **Complete `FdEntry` readability & shared-offset contract (applies identically to `read` and `mapfile`, `P-L6a-9`):**
+   - Look up slot `fd` (`0` when `-u` omitted, else `<fd>`):
+     - `FdEntry::Stdin`: reads `Fiber.stdin` from `Fiber.stdin_pos` (`KRc<Cell<u64>>`, shared with any `3<&0` dup).
+     - `FdEntry::Input { data, pos }` (including `< f`, `1< f`, `2< f`, `3< f`, `<<EOF`, `<<<word`, and active `<(cmd)` process-substitution slots `10..63`): reads `data` from `pos.get()`; commits `pos.set(pos.get() + consumed)` on success (**even when `fd` is `1` or `2`**, deriving access strictly from `FdEntry`!).
+     - `FdEntry::ReadWrite { path, pos }` (`0<>f`, `3<>f`): reads current file bytes of `path` (from `Vfs` or bounded host-mount read) from byte offset `pos.get()`; commits `pos.set(pos.get() + consumed)` on success. Separate `3<>f` and `4<>f` have independent `pos` cells; duped `4<&3` shares one `pos` cell (05/12 owner decision).
+     - `FdEntry::Null` (`</dev/null`): readable 0-byte EOF stream.
+     - `FdEntry::Stdout` | `FdEntry::Stderr` | `FdEntry::Output { .. }` (including `>(cmd)` write-only procsub fds): fails with `bash: <builtin>: read error: <fd>: Bad file descriptor\n` (`exit 1`, recoverable).
+     - `FdEntry::Closed` or missing `user` slot (`fd >= 3`): if `-u <fd>` was explicit (including `-u 0` on closed `0<&-`), fails with `bash: <builtin>: <fd>: invalid file descriptor: Bad file descriptor\n` (`exit 1`); if `-u` was omitted on closed fd `0`, fails with `bash: <builtin>: read error: 0: Bad file descriptor\n` (`exit 1`, `P-L6a-9`).
+5. **UTF-8 character & delimiter scanning (`P-L6a-10`):**
+   - One character is **one valid UTF-8 Unicode scalar (`char`) or one malformed byte (`chunk.invalid()`, preserved raw without U+FFFD replacement)** across all fd kinds (`xform.rs:14`).
+   - **`-N <nchars>`:** Reads `min(nchars, remaining_chars)` characters verbatim (`\` and `-d` ignored), checks UTF-8 byte length `<= maxStringLength`, assigns to `var_names[0]` (or `REPLY`) and `""` to `var_names[1..]`, commits `consumed` bytes, exits `0` iff `chars_read >= nchars`, else `1`.
+   - **`-n <nchars>`:** Reads until `<delim>`, EOF, or `char_count == nchars` (`-n 0` consumes `0` bytes and exits `0`). When `!raw`, `\<newline>` (if `<delim>` is `\n`) consumes both bytes and counts `0` chars; any other `\X` consumes `\` + next char `X`, appends `X`, and counts `1` char. Exits `0` iff `char_count >= nchars || hit_delim`, else `1`, then runs step 6.
+   - **Delimiter scan (default):** Active `<delim>` is `\0` when `-d ""`, else `<delim>` (default `\n`; multi-char `<delim>` in `3.6.0` never matches a single char and reads to EOF). When `!raw`, `\<newline>` is always skipped as line continuation; `\<delim>` appends literal `<delim>`; other `\X` keep `\` + `X` for step 6. On 0-byte EOF (`consumed == 0`), clears target vars (and `-a` array) and exits `1`; on partial-record EOF (`consumed > 0`, `!hit_delim`), populates targets via step 6 and exits `1`.
+6. **Assignment & `IFS` field splitting (`REPLY` vs `-a` vs `v1 ... vk`):**
+   - Implicit `REPLY` (no var operands, no `-a`): no `IFS` split; unescape `\(.) -> $1` if `!raw`; commit `REPLY`.
+   - `-a <arr>`: split on `IFS` (`IFS=""` -> `[]` if empty else `[line]`; non-empty `IFS` strips leading/inter-word `IFS` whitespace `' '`/`'\t'`/`'\n'`, creates empty fields on leading or consecutive non-whitespace `IFS` chars, ignores a single trailing non-whitespace `IFS` char, and protects `\X` when `!raw`), checking `maxArrayElements` per field; unescape each word if `!raw`; commit `<arr>` + `fd_pos`.
+   - Explicit `v1 ... vk`: split into at most `k` fields; assign unescaped `0..k-2` (or `""`) to `v_0..v_{k-2}`; for `v_{k-1}`, take `line[word_starts[k-1]..]`, strip trailing unescaped `IFS` whitespace (odd preceding `\` parity stops stripping when `!raw`), strip a single trailing unescaped non-whitespace `IFS` char iff no other non-whitespace `IFS` char appears earlier in that slice, unescape if `!raw`, and commit all `v_j` + `fd_pos`.
 
 #### 5.11.2 Option table (`read`)
 
-| Option | Behaviour in `just-bash 3.6.0` | Basis | Case(s) |
+| Option | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| *(no options, no vars)* | Reads one `\n`-delimited line from stdin into `REPLY` without `IFS` splitting, processing `\` escapes. | `ref-test` | `29` |
-| `-r` | Raw mode: disables `\<newline>` continuation, `\` protection of `<delim>` and `IFS`, and `\` stripping. | `ref-test` | `29`, `30` |
-| `-d <delim>` | Terminates record at `<delim>` (`-d ''` terminates at NUL `\0`). | `ref-test` | `30` |
-| `-n <nchars>` | Reads at most `<nchars>` characters (or up to `<delim>`/EOF), then applies normal `REPLY` / `IFS` assignment (`-n 0` succeeds with `0` immediately). Observed in reference, to confirm by snapshot. | `ref-code` | `31` |
-| `-N <nchars>` | Reads exact `<nchars>` characters ignoring delimiters and `IFS`, assigning the first destination variable (or `REPLY` if none) and `""` to any remaining destination variables. (`-a` + `-N` readonly check `ref-test`; exact read `ref-code`, observed in reference, to confirm by snapshot.) | `ref-test` / `ref-code` | `31`, `34` |
-| `-a <array>` | Splits record on `IFS` into indexed array `<array>` at `0..N-1` (clears prior elements). | `ref-test` | `29`, `30`, `32` |
-| `-u <fd>` | Reads from descriptor `<fd>` in `FdTable` (`-u 0` or `<fd>` duped from `0` reads stdin), advancing `<fd>`'s shared offset (`L5` §4.4). Observed in reference, to confirm by snapshot. | `ref-code` | `32`, `34` |
-| `-t <sec>` | Timeout (`f64` parse; non-numeric `NaN` coerced to `0`): `-t 0` clears target array / sets target vars to `""` without consuming input and returns `0`; `-t > 0` reads available buffered input normally without host clock/sleep (`S11`). (Note `3.6.0` sentinel quirk: `-t < 0` other than `-1`, e.g. `-t -2`, returns `1` with empty stderr while `-t -1` acts as unset.) Observed in reference, to confirm by snapshot. | `ref-code` | `33`, `34` |
-| `-p <prompt>` | Consumes prompt argument; ignored in non-interactive mode (no output). | `ref-test` | `33` |
-| `-s`, `-e`, `-P`, `-i <init>` | Accepted and ignored in non-interactive mode (`-i` consumes next arg when standalone). Observed in reference, to confirm by snapshot. | `ref-code` | `33` |
-| `--` | Ends option scanning; remaining arguments are destination variable names. Observed in reference, to confirm by snapshot. | `ref-code` | `33` |
-| Unknown flag char in `-<chars>` (e.g. `read -z x`) | Silently skipped in `3.6.0`; read proceeds normally. Observed in reference, to confirm by snapshot. | `ref-code` | `33` |
+| *(no options, no vars)* | Reads one `\n`-delimited line from fd `0` into `REPLY` without `IFS` splitting, unescaping `\`. | `ref-test` | `29#0` |
+| `-r` | Raw mode: disables `\<newline>` continuation, `\` delimiter/IFS protection, and `\` stripping. | `ref-test` | `29#1`, `30#0` |
+| `-d <delim>` | Terminates record at `<delim>` (`-d ''` terminates at `\0`; trailing `-d` with no arg is no-op). | `ref-test` / `ref-oracle` | `30#0`, `30#1`, `31#3` |
+| `-n <nchars>` | Reads at most `<nchars>` UTF-8 characters (or until `<delim>`/EOF), then splits on `IFS` (`-n 0` succeeds immediately). | `ref-oracle` + `div-pending` (`P-L6a-10`) | `31#0`, `31#1`, `31#2`, `47#1` |
+| `-N <nchars>` | Reads exact `<nchars>` UTF-8 characters ignoring `-d`, `\`, and `IFS` (`-N` overrides `-n`). | `ref-test` / `div-pending` (`P-L6a-10`) | `31#2`, `31#3`, `47#1` |
+| `-a <array>` | Splits record on `IFS` into `<array>` at `0..N-1` (clears prior elements). | `ref-test` | `29#4`, `29#5`, `33#1` |
+| `-u <fd>` | Reads from `<fd>` in `FdTable` (`FdEntry`-derived permissions, shared/independent `pos`, §5.11.1 item 4). | `ref-oracle` + `div-pending` (`P-L6a-9`) | `32#0`, `34#3`, `46#1` |
+| `-t <sec>` | Float timeout (`0` clears targets & returns `0` without reading; `> 0` / `Infinity` reads buffered input with 0 host calls; `-1` no-op; other `< 0` returns `1`). | `ref-oracle` | `33#0`, `33#1`, `34#5` |
+| `-p <prompt>` | Consumes prompt arg; no-op in non-interactive mode. | `ref-test` | `33#0` |
+| `-s`, `-e`, `-P`, `-i <init>` | Accepted and ignored (`-i` consumes next arg when standalone). | `ref-oracle` | `33#0` |
+| `--` / unknown `-<ch>` | `--` ends option scanning; unknown flag chars (`-z`) are silently skipped. | `ref-oracle` | `33#0` |
 
 #### 5.11.3 Error table (`read`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| EOF (`0` bytes available, or delimiter not reached before EOF) | *(empty)* | `1` | Recoverable (variables cleared on 0-byte EOF, populated on partial-line EOF) | `ref-test` / `ref-code` | `29`, `30` |
-| Invalid destination identifier (`read 1bad`, `read 'a[0]'`, `read -a 1bad`) | ``bash: read: `<name>': not a valid identifier\n`` | `1` | Recoverable (no input consumed) | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
-| Readonly destination variable/array (`readonly R=1; read R`, `read -a R`, `read -a a -N 1 R`) | `bash: <name>: readonly variable\n` | `1` | **Fatal** (aborts current script/subshell/pipeline-stage; no input consumed) | `ref-test` | `34` |
-| Invalid `-n <arg>` or `-N <arg>` (non-numeric or `< 0`, e.g. `read -n -1`, `read -n abc`, `read -N -2`) | *(empty)* | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
-| Invalid `-u <arg>` (non-numeric or `< 0`, e.g. `read -u -1`, `read -u abc`) | *(empty)* | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
-| `-u <fd>` where `<fd>` is `1`, `2`, or an open write-only user fd (`exec 3>f; read -u 3`) | `bash: read: read error: <fd>: Bad file descriptor\n` | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
-| `-u <fd>` where `<fd> >= 3` is unopened or closed (`read -u 9`) | `bash: read: <fd>: invalid file descriptor: Bad file descriptor\n` | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
-| Negative timeout `-t <neg>` (`< 0` and `!= -1` in `3.6.0`, e.g. `read -t -2`) | *(empty)* | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `34` |
-| Record bytes exceed `maxStringLength` (§4.2 item 1) | `bash: read: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, before mutation) | `ref-code` (observed in reference, to confirm by snapshot) | `48` |
-| Split fields exceed `maxArrayElements` (§4.2 item 1) | `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`, before mutation) | `ref-code` (observed in reference, to confirm by snapshot) | `48` |
+| EOF (`0` bytes available, or delimiter/`-n`/`-N` count not reached before EOF) | *(empty)* | `1` | Recoverable (cleared on 0-byte EOF, populated on partial EOF) | `ref-test` | `29#6`, `30#3`, `31#2` |
+| Invalid destination identifier (`read 1bad`, `read 'a[0]'`, `read -a 1bad`, or empty nameref target) | ``bash: read: `<name>': not a valid identifier\n`` | `1` | Recoverable (0 bytes consumed) | `ref-oracle` / `div-pending` (`P-L6a-6`) | `34#0`, `44#2` |
+| Cyclic nameref destination (`declare -n c1=c2 c2=c1; read c1`) | `bash: <name>: circular name reference\n` | `1` | Recoverable (0 bytes consumed) | `div-pending` (`P-L6a-6`) | `44#1` |
+| Readonly destination variable/array or nameref to readonly (`readonly R=1; read R`, `declare -n nr=R; read nr`) | `bash: <target>: readonly variable\n` | `1` | **Fatal** (unwinds scope, runs `EXIT` trap; 0 bytes consumed) | `ref-test` / `div-pending` (`P-L6a-6`) | `34#1`, `34#6`, `44#0` |
+| Invalid `-n <arg>`, `-N <arg>`, or `-u <arg>` (non-numeric or `< 0`) | *(empty)* | `1` | Recoverable | `ref-oracle` | `34#2` |
+| Write-only `<fd>` (`Stdout`, `Stderr`, `Output`, `>(cmd)`) or implicit closed fd `0` | `bash: read: read error: <fd>: Bad file descriptor\n` | `1` | Recoverable | `ref-oracle` / `div-pending` (`P-L6a-9`) | `34#3`, `46#1` |
+| Closed or unopened `<fd>` under explicit `-u <fd>` (including `read -u 0` when `0<&-`, or `<fd> >= u32::MAX`) | `bash: read: <fd>: invalid file descriptor: Bad file descriptor\n` | `1` | Recoverable | `ref-oracle` / `div-pending` (`P-L6a-9`) | `34#4`, `46#1` |
+| Negative timeout `-t <neg>` (`< 0.0` and `!= -1.0`, e.g. `-t -0.5`, `-t -2`) | *(empty)* | `1` | Recoverable | `ref-oracle` | `34#5` |
+| Record bytes exceed `maxStringLength` (§4.2 item 2) | `bash: read: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, transactional rollback) | `ref-oracle` | `51#0` |
+| Split fields exceed `maxArrayElements` (§4.2 item 2) | `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`, transactional rollback) | `ref-oracle` | `51#1` |
 
 ---
 
-### 5.12 `mapfile` and `readarray` (Slice `L6a-3`)
+### 5.12 `mapfile` and `readarray` (Slice `L6a-4`)
 
-`mapfile` and `readarray` are aliases sharing identical behaviour and diagnostics (error messages always begin with `mapfile:` — without a `bash: ` prefix on identifier/origin errors, matching `3.6.0`, and with `bash: mapfile:` on `LimitExceeded` errors). Default target array is `MAPFILE`. Each record is truncated at its first `\0` NUL byte (when `<delim> != "\0"`); trailing `<delim>` is kept on each line unless `-t` is set (or `<delim> == "\0"`). When `origin == 0` (default or `-O 0`), the target array is cleared before inserting `0..lines.len()`; when `origin > 0`, existing elements outside `origin .. origin + lines.len()` are preserved (`ShellArray::Indexed` sparse storage, §4.2 item 2).
+`mapfile` and `readarray` are aliases with identical behaviour and diagnostics (`mapfile:` without `bash: ` on identifier/origin/readonly errors, `bash: mapfile:` on `-u` fd errors and `LimitExceeded`). Default target array is `MAPFILE`. Each record is truncated at its first `\0` NUL byte when `<delim> != "\0"`; trailing `<delim>` is kept unless `-t` is set or `<delim> == "\0"`. When `origin == 0` (default or explicit `-O 0`, verified in `3.6.0` `mapfile-O0-keep`), `<array>` is cleared before inserting `0..lines.len()`; when `origin > 0`, existing elements outside `origin .. origin + lines.len()` are preserved via linear sparse merge (§4.2 item 1). Options are standalone words in `3.6.0` (unbundled).
 
 #### 5.12.1 Option table (`mapfile` / `readarray`)
 
-| Option | Behaviour in `just-bash 3.6.0` (plus §9.1 `mapfile -u`) | Basis | Case(s) |
+| Option | Behaviour | Basis | Case#Step |
 |---|---|---|---|
-| *(no options, optional `<array>`)* | Clears `<array>` (default `MAPFILE`) and reads all `\n`-delimited lines from stdin (retaining trailing `\n` on delimited lines, truncating each line at `\0`); exit `0`. Observed in reference, to confirm by snapshot. | `ref-code` | `35` |
-| `-t` | Strips the trailing `<delim>` from every read line. Observed in reference, to confirm by snapshot. | `ref-code` | `35`, `36` |
-| `-d <delim>` | Uses `<delim>` as record delimiter (`-d ''` uses `\0`, never appending `\0` to stored elements; empty fallback `\n`). Observed in reference, to confirm by snapshot. | `ref-code` | `36` |
-| `-n <count>` | Reads at most `<count>` lines after skipping (`0` or non-numeric = unlimited); advances the input stream only through the `<count>`-th delimiter when reading from an fd (`-u`) or shared stdin! Observed in reference, to confirm by snapshot. | `ref-code` | `36`, `41` |
-| `-O <origin>` | Starts storing lines at sparse `u64` index `<origin>` (`0 ..= MAX_SAFE_INT`, e.g. `-O 4000000000` allocates only `lines.len()` sparse entries, §4.2 item 2); preserves existing elements when `<origin> > 0`. Observed in reference, to confirm by snapshot. | `ref-code` | `36`, `37` |
-| `-s <count>` | Discards the first `<count>` records before retaining lines (charging `1` work unit per skipped record). Observed in reference, to confirm by snapshot. | `ref-code` | `36` |
-| `-u <fd>` | **Owner decision (§9.1 `upstream-defect`, Case `41`):** reads from descriptor `<fd>` in `FdTable` (`-u 0` reads stdin), advancing `<fd>`'s shared offset by the bytes consumed (`3.6.0` skipped `-u <fd>` and read stdin). | `ref-code` + §9.1 `upstream-defect` | `41` |
-| `-C <cb>`, `-c <q>` | Accepted along with their following option-argument word and ignored (owner decision §9.1: implement `-u` only). Observed in reference, to confirm by snapshot. | `ref-code` | `37` |
-| `--` or unknown `-<opt>` | Skipped, and the next non-`-` word sets `<array>`. Observed in reference, to confirm by snapshot. | `ref-code` | `37` |
+| *(no options, optional `<array>`)* | Clears `<array>` (default `MAPFILE`) and reads all `\n`-delimited lines from fd `0` (keeping trailing `\n`, truncating each line at `\0`); commits `fd_pos`; exit `0`. | `ref-oracle` | `35#0` |
+| `-t` | Strips trailing `<delim>` from every retained line. | `ref-oracle` | `35#1`, `35#2` |
+| `-d <delim>` | `-d ""` uses NUL byte `\0` (never appending `\0` to stored elements); any non-empty `<delim>` matches that exact byte sequence as the record delimiter (`mapfile.ts:42, 102`). | `ref-oracle` | `36#0`, `36#1` |
+| `-n <count>` | Reads at most `<count>` retained lines after skipping (`parseInt` `<= 0` or non-numeric = `0` = unlimited); advances `fd_pos` **only** through the end of the `<count>`-th retained record! | `ref-oracle` + `D-L6a-3` | `36#2`, `41#0` |
+| `-O <origin>` | Starts storing at sparse `u64` index `<origin>` (`0 ..= MAX_SAFE_INT`, non-numeric -> `0`); clears existing elements iff `<origin> == 0`, preserves outside `<origin> .. <origin> + lines.len()` when `<origin> > 0`. | `ref-oracle` | `36#3`, `37#0` |
+| `-s <count>` | Discards the first `<count>` records before retaining lines (`<= 0` or non-numeric -> `0`; charges `1` work unit per skipped record). | `ref-oracle` | `36#2` |
+| `-u <fd>` | **05/12 owner decision (`D-L6a-3`, Case `41`):** reads from `<fd>` in `FdTable` using the §5.11.1 item 4 `FdEntry` contract, advancing `<fd>`'s `pos` on commit. | `div-approved` (`D-L6a-3`) + `div-pending` (`P-L6a-9`) | `41#0`–`41#2`, `46#1` |
+| `-C <cb>`, `-c <q>` | Accepted along with their following option-argument word and ignored (`D-L6a-3`: implement `-u` only). | `div-approved` (`D-L6a-3`, parity) | `37#0` |
+| `--` or unknown `-<opt>` | Skipped in `3.6.0`; the last non-`-` word sets `<array>`. | `ref-oracle` | `37#0` |
 
 #### 5.12.2 Error table (`mapfile` / `readarray`)
 
-| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case(s) |
+| Condition | Exact `stderr` (`\n`-terminated) | Exit | Fatality | Basis | Case#Step |
 |---|---|---:|---|---|---|
-| Invalid array identifier (`mapfile 1bad`, `readarray 'a[0]'`) | `mapfile: <name>: not a valid identifier\n` *(no `bash: ` prefix)* | `1` | Recoverable | `ref-code` (observed in reference, to confirm by snapshot) | `38` |
-| Negative or `> MAX_SAFE_INT` origin (`mapfile -O -1`, `mapfile -O 99999999999999999`) | `mapfile: invalid array origin\n` *(no `bash: ` prefix)* | `1` | Recoverable (checked before reading/mutating) | `ref-code` (observed in reference, to confirm by snapshot) | `38` |
-| Readonly target array (`readonly -a A=(1); mapfile A`, `readonly MAPFILE=1; mapfile`) | `mapfile: <name>: readonly variable\n` *(script-fatal readonly error with `"mapfile"` prefix, no `bash: `)* | `1` | **Fatal** (checked before reading) | `ref-code` (observed in reference, to confirm by snapshot) | `38` |
-| Invalid / closed / write-only `<fd>` under `-u <fd>` (§9.1 `upstream-defect`) | Invalid `<fd>` (`< 0` or non-decimal): `bash: mapfile: <arg>: invalid file descriptor specification\n`; write-only `<fd>` (`1`, `2`, `N>f`): `bash: mapfile: read error: <fd>: Bad file descriptor\n`; closed/unopened `<fd> >= 3`: `bash: mapfile: <fd>: invalid file descriptor: Bad file descriptor\n` | `1` | Recoverable | §9.1 `upstream-defect` (GNU bash / `read -u` aligned) | `41` |
-| Single line exceeds `maxStringLength` (§4.2 item 1) | `bash: mapfile: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, before mutating `<array>`) | `ref-code` (observed in reference, to confirm by snapshot) | `48` |
-| Retained lines or merged sparse keys (`-O`) exceed `maxArrayElements` (§4.2 item 1, §9.3 `sandbox`) | `bash: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`, checked before mutating `<array>`; `3.6.0` returned exit `1`) | `ref-code` (diverges as `sandbox`, §9.3) | `48` |
+| Invalid array identifier (`mapfile 1bad`, `readarray 'a[0]'`, or empty nameref) | `mapfile: <name>: not a valid identifier\n` *(no `bash: ` prefix)* | `1` | Recoverable | `ref-oracle` / `div-pending` (`P-L6a-6`) | `38#0`, `44#2` |
+| Cyclic nameref destination (`declare -n c1=c2 c2=c1; mapfile c1`) | `bash: <name>: circular name reference\n` | `1` | Recoverable | `div-pending` (`P-L6a-6`) | `44#1` |
+| Negative or `> MAX_SAFE_INT` origin (`mapfile -O -1`, `mapfile -O 99999999999999999`, or `origin + lines - 1 > MAX_SAFE_INT`) | `mapfile: invalid array origin\n` *(no `bash: ` prefix)* | `1` | Recoverable (0 bytes consumed) | `ref-oracle` | `38#1` |
+| Readonly target array or nameref to readonly (`readonly -a RO=(1); mapfile RO`, `declare -n nr=RO; mapfile nr`) | `mapfile: <target>: readonly variable\n` *(no `bash: ` prefix)* | `1` | **Fatal** (unwinds scope, runs `EXIT` trap; 0 bytes consumed) | `ref-oracle` / `div-pending` (`P-L6a-6`) | `38#2`, `44#0` |
+| Missing `-u` option argument (`mapfile -u` at end of args) | `bash: mapfile: -u: option requires an argument\n` | `2` | Recoverable | `div-approved` (`D-L6a-3`) | `41#2` |
+| Non-decimal, negative, or `>= u32::MAX` `<fd>` under `-u <fd>` | `bash: mapfile: <arg>: invalid file descriptor specification\n` | `1` | Recoverable | `div-approved` (`D-L6a-3`) | `41#2` |
+| Write-only `<fd>` under `-u <fd>` (`1`, `2`, `3>f`) or implicit closed fd `0` | `bash: mapfile: read error: <fd>: Bad file descriptor\n` | `1` | Recoverable | `div-approved` (`D-L6a-3`) + `div-pending` (`P-L6a-9`) | `41#2`, `46#1` |
+| Closed or unopened `<fd>` under explicit `-u <fd>` (`mapfile -u 9`, or `mapfile -u 0` when `0<&-`) | `bash: mapfile: <fd>: invalid file descriptor: Bad file descriptor\n` | `1` | Recoverable | `div-approved` (`D-L6a-3`) + `div-pending` (`P-L6a-9`) | `41#2`, `46#1` |
+| Single record exceeds `maxStringLength` (§4.2 item 2) | `bash: mapfile: string length limit exceeded (<cap> bytes)\n` | `126` | `LimitExceeded` (`maxStringLength`, transactional rollback) | `ref-oracle` | `51#2` |
+| Retained lines or `-O` merged sparse keys exceed `maxArrayElements` (§4.2 item 2) | `bash: mapfile: array element limit exceeded (<cap>)\n` | `126` | `LimitExceeded` (`maxArrayElements`, transactional rollback) | `div-pending` (`S-L6a-2`) | `51#3`, `51#4` |
 
 ---
 
-## 6. Room-1 oracle cases (`test/cases/l6a/`, all "to record")
+## 6. Room-1 oracle cases (`test/cases/l6a/`) & row-to-step coverage matrix
 
-Before each slice branches, Room 1 records its cases against `just-bash@3.6.0` using the L10a schema (`id: "l6a/<slug>"`, `title`, `files?`, `env?`, `cwd?`, `engine?`, `capture: { coverage: true }`, `steps`, `divergence?`) and commits `*.case.json` + `*.snap.json`. Groups A–C (`1`–`38`) are strict `3.6.0` parity (`divergence: null`, except where an individual case or step carries a §3.4 divergence tag); Group D (`39`–`48`) holds the decided `upstream-defect` rows, conditional §9.2 rows, and `sandbox` confirm-only limit rows asserted directly in `test/parity/l6a.test.mjs`. No test shims are used.
+Room 1 records all `51` cases (`1`–`38` strict `just-bash@3.6.0` parity with `divergence: null`; `39`–`51` Group D expected divergences carrying `divergence: "<V#>"` once approved in §9) using `capture: { coverage: true }`. If any pending row in §9.3 is declined by the owner before recording, its Group D case drops its `divergence` field and runs as strict parity (§7 Gate 2).
 
-### 6.0 Case → slice → required-feature table
+### 6.0 Case → slice → status table
 
 | Cases | Exit slice | Required features (all must have landed) | Status at slice exit |
 |---|---|---|---|
