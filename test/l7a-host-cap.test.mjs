@@ -65,6 +65,17 @@ test("the base64 and latin1 quota preflight charges the encoded string length (s
   assert.equal(await fs.readFile("/ok"), "a");
 });
 
+test("the base64 preflight stays linear on long whitespace runs", async () => {
+  const fs = new InMemoryFs();
+  for (const text of ["A" + " ".repeat(200_000) + "A", "QQ==" + " \n".repeat(100_000)]) {
+    const started = performance.now();
+    await fs.writeFile("/w", text, "base64");
+    const ms = performance.now() - started;
+    assert.ok(ms < 1000, `${ms.toFixed(1)} ms for ${text.length} characters`);
+  }
+  assert.equal(await fs.readFile("/w"), "A");
+});
+
 test("options carrying hooks stay public: the cap holds", async () => {
   const fs = new InMemoryFs(undefined, { hooks: {}, maxTotalBytes: 3 });
   await assert.rejects(fs.writeFile("/f", "1234"), { code: "ENOSPC" });

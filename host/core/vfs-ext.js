@@ -84,7 +84,12 @@ function preflight(content, encoding, bytes) {
   if (typeof content !== "string") return bytes.length;
   if (encoding === "latin1" || encoding === "binary") return Math.max(content.length, bytes.length);
   if (encoding !== "base64") return bytes.length;
-  const pad = Math.min(2, (/[=\s]*$/.exec(content)[0].match(/=/g) ?? []).length);
+  // One backward pass over the trailing padding and whitespace (linear in the string length).
+  let pad = 0;
+  for (let i = content.length - 1; i >= 0 && pad < 2; i--) {
+    if (content[i] === "=") pad++;
+    else if (!/\s/.test(content[i])) break;
+  }
   return Math.max(bytes.length, Math.floor(content.length * 3 / 4) - pad);
 }
 
