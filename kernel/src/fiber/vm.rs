@@ -9,7 +9,7 @@ use super::expand::{
 };
 use super::syntax::{
     identifier, ArithId, CmdId, Command, ListOp, Redir, RedirOp, RedirTarget, SimpleCmd, Span,
-    StmtId, WordId,
+    StmtId, WordId, WordPart,
 };
 use super::*;
 use crate::cmd::{CommandSpec, COVERAGE_FEATURES};
@@ -1779,6 +1779,66 @@ impl Fiber {
         arr.set_indexed(idx, &val, append, cap, &self.live)
     }
 
+    /// Stores array elements: `[key]=value` groups, alternating key/value groups for an
+    /// associative array, and positional values that continue after the highest index. With
+    /// `words`, positional elements of an indexed array get full brace/split expansion.
+    fn fill_array(
+        &mut self,
+        ast: &Ast,
+        name: &[u8],
+        assoc: bool,
+        groups: &[&[WordPart]],
+        words: Option<&[WordId]>,
+    ) -> Result<(), Fail> {
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let max = self.arrays.arrays.get(name).and_then(ShellArray::max_index);
+        let mut next = if assoc { 0 } else { max.map_or(0, |m| m.saturating_add(1)) };
+        let mut gi = 0;
+        while gi < groups.len() {
+            let mut vals = KVec::new_in(&self.live);
+            if let Some((key, parts, elem_append)) = split_keyed_array_parts(ast, groups[gi], &self.scratch)? {
+                let val = self.expand_part_slice_l4(ast, &parts, true, true)?;
+                let val = self.apply_var_attrs(name, val)?;
+                if assoc {
+                    let arr = self.arrays.ensure_assoc(name, &self.live)?;
+                    arr.set_assoc(strip_key_quotes(&key), &val, elem_append, cap, &self.live)?;
+                } else {
+                    let idx = self.array_index(name, &key)?;
+                    let arr = self.arrays.ensure_indexed(name, &self.live)?;
+                    arr.set_indexed(idx, &val, elem_append, cap, &self.live)?;
+                    next = idx.saturating_add(1);
+                }
+                gi += 1;
+                continue;
+            }
+            if assoc {
+                let key = self.expand_part_slice_l4(ast, groups[gi], false, false)?;
+                let val = match groups.get(gi + 1) {
+                    Some(parts) => self.expand_part_slice_l4(ast, parts, true, false)?,
+                    None => KBytes::new_in(&self.live),
+                };
+                let val = self.apply_var_attrs(name, val)?;
+                let arr = self.arrays.ensure_assoc(name, &self.live)?;
+                arr.set_assoc(&key, &val, false, cap, &self.live)?;
+                gi += 2;
+                continue;
+            }
+            match words {
+                Some(words) => self.expand_mut_arg(ast, words[gi], &mut vals)?,
+                None => vals.try_push(self.expand_part_slice_l4(ast, groups[gi], false, false)?)?,
+            }
+            for val in vals.as_mut_slice() {
+                let val = core::mem::replace(val, KBytes::new_in(&self.live));
+                let val = self.apply_var_attrs(name, val)?;
+                let arr = self.arrays.ensure_indexed(name, &self.live)?;
+                arr.set_indexed(next, &val, false, cap, &self.live)?;
+                next = next.saturating_add(1);
+            }
+            gi += 1;
+        }
+        Ok(())
+    }
+
     fn write_arith_error(&mut self, msg: &[u8], is_cmd: bool) -> Result<(), Fail> {
         let prefix: &[u8] = if is_cmd { b"bash: arithmetic expression: " } else { b"bash: " };
         let len = prefix.len() + msg.len() + 1;
@@ -2315,6 +2375,57 @@ impl Fiber {
         self.last_exit = code;
         self.write_error(name, message)
     }
+}
+
+/// Splits an array element `[key]=value` / `[key]+=value` into its key bytes, the value parts,
+/// and the append flag; `None` when the element is not keyed.
+fn split_keyed_array_parts(
+    ast: &Ast,
+    parts: &[WordPart],
+    budget: &Budget,
+) -> Result<Option<(KBytes, KVec<WordPart>, bool)>, Fail> {
+    let (key, tail) = match parts.first() {
+        Some(&WordPart::Glob { pattern }) => {
+            let b = ast.bytes(pattern);
+            if b.len() < 2 || b[0] != b'[' || b[b.len() - 1] != b']' {
+                return Ok(None);
+            }
+            (&b[1..b.len() - 1], Span::empty())
+        }
+        Some(&WordPart::Literal(s)) => {
+            let b = ast.bytes(s);
+            let Some(close) = b.iter().position(|&c| c == b']').filter(|_| b[0] == b'[') else {
+                return Ok(None);
+            };
+            (&b[1..close], Span::new(s.start as usize + close + 1, s.end as usize))
+        }
+        _ => return Ok(None),
+    };
+    // The operator follows the key inside the same literal, or opens the next literal part.
+    let mut rest = 1;
+    let op = if tail.is_empty() {
+        let Some(&WordPart::Literal(s)) = parts.get(1) else {
+            return Ok(None);
+        };
+        rest = 2;
+        s
+    } else {
+        tail
+    };
+    let ob = ast.bytes(op);
+    let (append, skip) = match ob {
+        [b'+', b'=', ..] => (true, 2),
+        [b'=', ..] => (false, 1),
+        _ => return Ok(None),
+    };
+    let mut vals = KVec::with_capacity_in(parts.len() - rest + 1, budget)?;
+    if ob.len() > skip {
+        vals.try_push(WordPart::Literal(Span::new(op.start as usize + skip, op.end as usize)))?;
+    }
+    for &p in &parts[rest..] {
+        vals.try_push(p)?;
+    }
+    Ok(Some((bytes_in(key, budget)?, vals, append)))
 }
 
 fn eval_test_args(args: &[KBytes]) -> i32 {
