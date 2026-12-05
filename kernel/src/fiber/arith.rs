@@ -1086,4 +1086,85 @@ mod tests {
         assert_eq!(r2.exit, 1);
         assert_eq!(err2, "bash: maximum variable indirection depth exceeded\n");
     }
+
+    #[test]
+    fn arith_single_quote_in_expand_vs_cmd_and_dollar_quotes() {
+        let (r, out, err) = run("echo $(('a')); echo s1:$?; (( x = '42' )); echo s2:$?:$x; (( y = 'a' )); echo s3:$?:$y; echo $(($'15' + $\"27\"))");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "s1:1\ns2:0:42\ns3:1:0\n15\n");
+        assert_eq!(err, "bash: syntax error: operand expected (error token is \"'a'\")\n");
+    }
+
+    #[test]
+    fn arith_errors_recoverable_and_exact_messages() {
+        let (r, out, err) = run("$((08)); echo e1:$?; $((1/0)); echo e2:$?; $((2**-1)); echo e3:$?; $((1 + )); echo e4:$?; $((1[2])); echo e5:$?");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "e1:1\ne2:1\ne3:1\ne4:1\ne5:1\n");
+        assert_eq!(err, "bash: value too great for base\nbash: division by 0\nbash: exponent less than 0\nbash: syntax error: operand expected (error token is \"+\")\nbash: 1[2]: syntax error: invalid arithmetic operator (error token is \"[2]\")\n");
+    }
+
+    #[test]
+    fn arith_command_exit_codes() {
+        let (r, out, err) = run("(( 0 )); echo z:$?; (( 5 - 2 )); echo nz:$?; (( 1 + )); echo err:$?");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "z:1\nnz:0\nerr:1\n");
+        assert_eq!(err, "bash: arithmetic expression: syntax error: operand expected (error token is \"+\")\n");
+    }
+
+    #[test]
+    fn c_style_for_continue_and_break() {
+        let (r, out, _) = run("s=0; for ((i=1; i<=10; i++)); do if [ \"$i\" = 3 ]; then continue; fi; if [ \"$i\" = 6 ]; then break; fi; (( s += i )); done; echo sum:$s:i:$i");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "sum:12:i:6\n");
+    }
+
+    #[test]
+    fn c_style_for_max_loop_iterations() {
+        let (r, _, err) = run_with_overrides("for ((;;)); do :; done", &[("maxLoopIterations", 5)]);
+        assert_eq!(r.exit, 126);
+        assert_eq!(r.status, Status::LimitExceeded);
+        assert_eq!(r.limit_name.as_deref(), Some("maxLoopIterations"));
+        assert!(err.contains("too many iterations (5)"));
+    }
+
+    #[test]
+    fn arith_array_subscript_read_write_and_incdec() {
+        let (r, out, _) = run("a=(10 20 30); (( a[1] += 5, a[2]++ )); echo \"${a[0]}|${a[1]}|${a[2]}\"");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "10|25|31\n");
+    }
+
+    #[test]
+    fn arith_deep_parens_explicit_stack() {
+        let mut script = std::string::String::from("echo $(( ");
+        for _ in 0..150 { script.push('('); }
+        script.push_str("99");
+        for _ in 0..150 { script.push(')'); }
+        script.push_str(" ))");
+        let (r, out, err) = run(&script);
+        assert_eq!(r.exit, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, "99\n");
+    }
+
+    #[test]
+    fn arith_dynamic_base_and_concat() {
+        let (r, out, _) = run("b=16; x=5; echo $(($b#ff)) $((1$x))");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "255 15\n");
+    }
+
+    #[test]
+    fn arith_readonly_variable_rejected() {
+        let (r, _, err) = run("readonly R=10; (( R = 20 ))");
+        assert_eq!(r.exit, 1);
+        assert_eq!(err, "bash: R: readonly variable\n");
+    }
+
+    #[test]
+    fn arith_subshell_isolates_arrays_and_opts() {
+        let (r, out, _) = run("a=(one two); ( a[0]=mut; set -f; echo \"${a[0]}|$- \" ); echo \"${a[0]}|$- \"");
+        assert_eq!(r.exit, 0);
+        assert_eq!(out, "mut|hfBs \none|hBs \n");
+    }
 }
