@@ -758,94 +758,91 @@ Room 1 records all `51` cases (`1`–`38` strict `just-bash@3.6.0` parity with `
 
 | Section | Option rows → `Case#Step` | Error rows → `Case#Step` |
 |---|---|---|
+| **§5.1 `declare`/`typeset`** | 0-arg `1#0`; `-p` 0-arg `1#1`, `2#1`–`2#6`; `-p <names>` `1#2`, `2#7`, `5#3`; `-a` `2#0`, `16#0`; `+a` `3#0`; `-A` `2#0`, `5#4`; `-i`/`+i` `3#1`; `-l`/`-u` `3#2`; `-r`/`+r` `2#4`, `3#5`; `-x`/`+x` `2#3`, `3#3`; `-n`/`+n` `3#4`, `5#2`; `-g` `4#0`, `43#0`; `-f`/`+f` `4#1`, `4#2`; `-F`/`+F` `4#3`, `4#4`; `--` `3#6`, `5#1` | `-X` `5#0`; `+X` `5#0`; bad ident `3#6`, `5#1`; bad `-n` `5#2`; cyclic `-n` `44#1`; `-p` missing `5#3`; `-f`/`-F` missing `4#2`, `4#4`; idx->assoc `5#4`; assoc->idx `5#5`; readonly `5#6`, `44#0`; bad sub `16#1`; `maxStringLength` `48#1`; `maxArrayElements` `48#2` |
+| **§5.2 `local`** | 0-arg/`-p` `6#0`; `-p <ops>` `6#0`; `-a` `6#1`; `-n` `6#1`, `7#3`; ignored flags/`--` `6#1` | outside fn `7#0`, `7#1`, `46#0`; bad ident `7#2`; bad `-n` `7#3`; readonly `7#4`; `maxStringLength`/`maxArrayElements` `48#1`, `48#2` |
+| **§5.3 `readonly`** | 0-arg/`-p` `8#0`; `-p <ops>` `8#1`; `-a`/`-A` `8#0`; `--`/ignored `-X` `8#0`; operands `8#0`, `9#0`–`9#4` | readonly reassign `9#0`–`9#4`, `44#0`; non-ident parity `9#5`; `maxStringLength`/`maxArrayElements` `48#1`, `48#2` |
+| **§5.4 `export`** | 0-arg/`-p` `10#0`; `-p <ops>` `10#1`; `-n` `10#0`, `11#2`; `--` `11#1`; operands & array `10#0`, `10#2` | bad ident (normal & POSIX fatal) `11#0`, `11#1`, `11#5`; `-n` bad ident stop `11#2`; readonly `11#3`, `44#0`; `maxStringLength` `48#0` |
+| **§5.5 `unset`** | var-first `12#0`, `13#0`–`13#3`, `14#0`, `40#0`; `-v` `12#1`, `14#1`; `-f` `12#1`; `-n`/`-nv`/`-vn` `42#0`, `42#1`; `--` `15#0` | bad ident/`--` `15#0`; `-vf`/`-nf` `42#2`; readonly `15#1`, `42#1`; scalar sub `15#2`; quoted idx sub `15#3`; bad neg sub `15#4`, `47#0` |
+| **§5.6 `eval`** | blank `17#0`; `--` & `-` `17#1`; stdin sharing `32#1`, `32#2` | `-x` `17#2`; parse err `18#0`; lexer err `18#1`; `maxSourceDepth` `50#0`; `maxStringLength`/`maxSourceBytes` `49#0`, `49#1` |
+| **§5.7 `source`/`.`** | `--` `19#0`, `20#0`; `-x` filename `20#1`; caller positionals `19#1`; extra args `19#2` | missing arg `20#0`; missing/dir/`NotDir` `20#2`; loop/perm `20#3`; parse err `20#4`; `maxSourceDepth` `50#0`; `maxStringLength`/`maxSourceBytes`/`maxLiveBytes` `49#2`, `49#3`, `51#5` |
+| **§5.8 `exec` & scripts** | redir-only/`exec --` `21#0`, `21#1`; `exec [--] cmd` `39#0`–`39#6`; `-c/-l/-a` parity `21#3` | redir err `21#2`; `127` missing `21#4`, `39#4`, `39#5`; slashed missing `27#4`, `39#4`; `126` perm/dir `27#3`, `39#6`; script parse err `28#0`; `maxSourceDepth` `50#0`, `50#1`; `maxStringLength`/`maxSourceBytes` `50#2`, `50#3` |
+| **§5.9 `command`** | 0-arg `22#0`; exec `22#1`, L5 `77`; `-p` `22#2`, `45#1`; `-v` `23#0`, `45#0`, `45#1`; `-V` `23#1`, `23#2`, `45#0`; `-z` `22#1` | `-v`/empty `24#0`; `-V` not found `24#1`; exec missing `22#3` |
+| **§5.10 `builtin`** | 0-arg/`--` `25#0`, `25#1`; dispatch `25#1`, `45#2`, L5 `77` | not a builtin/`-n` `26#0`; 12 unimplemented (incl. collision) `26#1`, `45#2` |
+| **§5.11 `read`** | `REPLY` `29#0`; `-r` `29#1`, `30#0`; `-d` `30#0`, `30#1`, `31#3`; `-n` `31#0`–`31#2`, `47#1`; `-N` `31#2`, `31#3`, `47#1`; `-a` `29#4`, `29#5`, `33#1`; `-u` `32#0`, `46#1`; `-t` `33#0`, `33#1`; `-p/-s/-e/-P/-i/--/-z` `33#0` | EOF `29#6`, `30#3`, `31#2`; bad ident/empty nr `34#0`, `44#2`; cyclic nr `44#1`; readonly `34#1`, `34#6`, `44#0`; bad `-n/-N/-u` `34#2`; write-only/closed fd `0` `34#3`, `46#1`; unopened `-u` `34#4`, `46#1`; neg `-t` `34#5`; `maxStringLength`/`maxArrayElements` `51#0`, `51#1` |
+| **§5.12 `mapfile`** | basic `35#0`; `-t` `35#1`, `35#2`; `-d` `36#0`, `36#1`; `-n` `36#2`, `41#0`; `-O` `36#3`, `37#0`; `-s` `36#2`; `-u` `41#0`–`41#2`; `-C/-c/--/-z` `37#0` | bad ident/empty nr `38#0`, `44#2`; cyclic nr `44#1`; bad `-O` `38#1`; readonly `38#2`, `44#0`; missing `-u` arg `41#2`; bad `-u` spec `41#2`; write-only/closed `41#2`, `46#1`; unopened `-u` `41#2`, `46#1`; `maxStringLength`/`maxArrayElements` `51#2`–`51#4` |
 
 ---
 
-## 7. Objective exit gates & what blocks the merge
+## 7. Objective exit gates (`Gates 1–8`) & what blocks the merge
 
-Every slice PR must pass `make check` and gates 1, 2, 3, 4, 6, and 8 on its landed scope; Slice `L6a-3` must pass all eight gates across the full lot before merge. **Any failure on any gate below blocks merging the PR.**
+Every slice PR must pass `make check` and Gates 1, 2, 3, 4, 6, and 8 on its landed scope; Slice `L6a-4` must pass all **eight** gates over the entire lot before merge. **Any failure on any gate below blocks merging the PR.**
 
-1. **Repo, zero-import & scope gate (`make check`, `G1`–`G8`, `K1`, `harness check scope`).**
+1. **Gate 1 — Repo, zero-import & scope gate (`make check`, `G1`–`G8`, `K1`, `harness check scope`).**
    - `wasm32-wasip2` release build produces zero warnings and zero imports (`S1`); `Cargo.lock` lists only `sentropic-bash-kernel`; zero `.py` files; zero attribution trailers; `git diff --stat main -- host wit tools Makefile package.json kernel/src/limits.rs` is empty (`+0 B` on all five JS budgets). **Blocks merge** on any violation.
-2. **Parity & coverage gate (`test/parity/l6a.test.mjs`, `test/l6a-coverage.test.mjs`).**
-   - Replays `test/cases/l6a/*.case.json`: `failed === 0`, `notCovered === 0`, `passed === recorded - excluded`, where `excluded` holds only `pending-l6a-N` (before `L6a-3`) and registered `DIVERGENCES.md` rows (asserted directly in `l6a.test.mjs`).
-   - Unexcludes L5 Case `77` in `L6a-2` and L5 Case `37` in `L6a-3` (`pending-l6a === 0` at `L6a-3` exit).
-   - All 15 L6a `bash:builtin:<name>` identifiers (`declare`, `typeset`, `local`, `readonly`, `export`, `unset`, `eval`, `source`, `.`, `exec`, `command`, `builtin`, `read`, `mapfile`, `readarray`) are hit and match snapshot coverage sequences 1-for-1; all prior lot parity suites (`l1d`, `l2`, `l3`, `l4`, `l5`, `l7a`, `l8a`, `l8b`, `l10a`, `la1`) stay at 100%. **Blocks merge** on any failure, coverage drift, or remaining `pending-l6a` at `L6a-3`.
-3. **Caps & pre-allocation resilience gate (`test/l6a-caps.test.mjs`, grown per slice).**
-   - Triggers every limit of §4.2 (Cases `45`–`48`, plus sparse `a[999999999]=1` and `mapfile -O 4000000000` succeeding in `O(1)` memory under `micro`, `declare -p` hitting `maxOutputSize`, `mapfile -s` hitting `maxWorkUnits`, and 10 000-deep recursive VFS script / `eval` / `source` with `maxSourceDepth: 10000` returning cleanly with zero Wasm stack traps).
-   - Each assertion checks `exitCode === 126`, `status === "limit-exceeded"`, exact `limitName`, unchanged pre-existing variable/array state on the fiber/shell (`S4`), zero traps (`S3`), and a subsequent `await bash.exec("echo alive")` returning `alive\n` (`exit 0`) on the same `Bash` instance. **Blocks merge** on any trap, status `1` instead of `126`, or poisoned instance.
-4. **Security & sandbox gate (`test/l6a-security.test.mjs`, grown per slice).**
-   - `S1`/`S2`: recording driver with zero grants sees **zero** host requests across `exec cmd`, `exec ./script.sh`, `command -v/-V/-p`, `builtin`, `source`, `read`, `mapfile`, and VFS `PATH` user scripts; `command -v` never reveals host `$PATH` binaries.
-   - Shebang non-consultation (§4.3 item 3): executable VFS scripts starting with `#!/usr/bin/python3`, `#!/nonexistent/interp -x`, and `#!` without `\n` execute strictly as bash inside the kernel with zero host/VFS lookup of the shebang path.
-   - `S4`: under `micro`, exponential `export x+="$x"`, sparse index bombs, and large `read -d ''` / `mapfile` streams end with `limit-exceeded`, never a Wasm OOM trap.
-   - `S10`: identifier/function/array operations on `__proto__`, `constructor`, `prototype`, `toString`, `valueOf` across all 12 builtins preserve `Object.getPrototypeOf(res.env) === null`.
-   - `S11`: `read -t` never emits `HostReq::Clock` or `HostReq::Sleep`. **Blocks merge** on any invariant failure.
-5. **Performance gate (`test/l6a-perf.test.mjs`, `L6a-3`; per-slice benchmarks reported in PRs).**
-   - Release Wasm, 3 warm-up runs, median of 5 runs (each PR also reports `just-bash@3.6.0` median on the same workload):
+2. **Gate 2 — Parity, divergence & coverage gate (`test/parity/l6a.test.mjs`, `test/l6a-coverage.test.mjs`).**
+   - **Strict parity (`defineParityTests`):** replays `test/cases/l6a/*.case.json`: `failed === 0`, `notCovered === 0`, `passed + totalExcluded === recorded`. Before `L6a-4`, `cases` exclusions hold only `pending-l6a-N` for later L6a slices; at `L6a-4` exit, `pending-l6a* === 0` (including unexcluding L5 Case `77` in `L6a-3` and L5 Case `37` in `L6a-4`).
+   - **Divergence & conditional accounting:** `divergences` exclusions in `exclusions.json` reference **only** registered `DIVERGENCES.md` `V` numbers (owner-approved rows from §9). Every excluded Group D case is executed and asserted directly in `test/parity/l6a.test.mjs` (`statusProbe`, stdout, stderr, exitCode, env, fs, coverage). Any §9.3 row declined by the owner carries `divergence: null` and must pass `defineParityTests` with `0` exclusions.
+   - **Coverage:** all 15 L6a `bash:builtin:<name>` identifiers are hit and match snapshot sequences 1-for-1 on strict-parity cases; all prior lot parity suites (`l1d`, `l2`, `l3`, `l4`, `l5`, `l7a`, `l8a`, `l8b`, `l10a`, `la1`) remain 100% green. **Blocks merge** on any failure or unapproved exclusion.
+3. **Gate 3 — Caps, failure-site & same-fiber rollback gate (`test/l6a-caps.test.mjs` + native `*_tests.rs`).**
+   - Exercises Cases `48`–`51` using **preloaded `files`/`env` and split arguments** so outer script parsing/word expansion never hits the limit first, asserting:
+     1. `exitCode === 126`, `status === "limit-exceeded"`, exact `limitName`, and the **builtin-specific stderr prefix** (`bash: export:`, `bash: declare:`, `bash: eval:`, `bash: source:`, `bash: /mybin/...:`, `bash: read:`, `bash: mapfile:`), never `"bash: word expansion:"`;
+     2. **Same-fiber rollback on the failing `ExecResult` itself:** earlier completed statements in the same script remain in `res.env`, while earlier operands of the failing builtin invocation (`export y=changed x+=overflow`) and destination arrays (`mapfile -O 2 a`) are rolled back cleanly in `res.env`;
+     3. **FD-alias & `maxLiveBytes` rollback:** under `maxStringLength`, `maxArrayElements`, `maxWorkUnits`, and tight `memoryCeilingBytes` / `maxLiveBytes` exhaustion during `mapfile -O` and `declare a+=(...)`, both primary fd `3` and duped alias `4<&3` keep their exact pre-command byte offset and `a` keeps its pre-command elements (asserted via a `trap` / subshell probe or native `Fiber` inspection in `read_tests.rs` / `decl_tests.rs`, plus `Budget::high_water` assertions proving rejected strings were never allocated);
+     4. **Proven 10,000-depth execution:** with `maxSourceDepth: 10001, maxCommandCount: 50000, maxWorkUnits: 5000000`, a recursive VFS script (and `eval` / `source` chain) incrementing `((d++))` runs to `d == 10000` and prints `reached:10000\n` (`exit 0`), and under `maxSourceDepth: 10000` exits `126` (`limitName === "maxSourceDepth"`) with `res.env.d === "10000"` — proving all 10,000 frames actually executed without hitting `maxCommandCount`, `maxWorkUnits`, or a Wasm trap! **Blocks merge** on any wrong failure site, partial mutation, offset leak, or trap.
+4. **Gate 4 — Security & sandbox gate (`test/l6a-security.test.mjs`, grown per slice).**
+   - `S1`/`S2`: zero host calls with zero grants across all 12 builtins and VFS scripts; ungranted host mounts fail closed with 0 `HostReq`s; `builtin` with colliding VFS `/mybin/echo` or `/usr/bin/caller` or custom command `caller` never executes external/custom targets (`P-L6a-7`).
+   - Host-mount TOCTOU safety (§4.3 item 1): custom `userFs` mock whose `stat().size` reports `10` B while `readFileBuffer()` returns `100` KB under `maxStringLength: 64` fails with `exit 126` (`maxStringLength`), transferring `<= 65` B into `live`.
+   - Shebang non-consultation: `#!/usr/bin/python3`, `#!/nonexistent/interp -x`, and `#!` without `\n` execute in-kernel with zero VFS/host lookup of the interpreter path.
+   - `S10`: `__proto__`, `constructor`, `prototype`, `toString`, `valueOf` across all 12 builtins preserve `Object.getPrototypeOf(res.env) === null`. `S11`: `read -t` emits zero `Clock`/`Sleep` calls. **Blocks merge** on any failure.
+5. **Gate 5 — Performance gate (`test/l6a-perf.test.mjs`, `L6a-4`; Room 1 records oracle baselines).**
+   - Release Wasm, 3 warm-up runs, median of 5 runs (Room 2 never invokes `just-bash`, §1; Room 1 records `just-bash@3.6.0` reference medians on the same machine during snapshot handoff for PR comparison):
      - `1 000` iterations of `f(){ local x=1; unset x; }; f`: **`<= 20 ms`**;
      - `500` iterations of `export x=val; declare -p x >/dev/null`: **`<= 20 ms`**;
      - `1 000` iterations of `command -v echo >/dev/null; builtin true`: **`<= 20 ms`**;
      - `while IFS=: read -r a b c; do :; done` over `2 000` lines (~60 KB VFS file): **`<= 30 ms`**;
      - `mapfile -t arr` over `10 000` lines (~200 KB VFS file) + `echo ${#arr[@]}`: **`<= 25 ms`**;
      - `200` invocations of an executable VFS script on `$PATH`: **`<= 40 ms`**;
-     - EVOL `M3` (1 000-iteration `echo` loop): no regression against `main` exceeding both `max(10%, 0.5 ms)` and baseline p95 spread (Annex H).
-   - **What blocks the merge:** exceeding any ceiling above, or regressing `M3`, **blocks merge** (Room 2 may never raise a ceiling in `test/l6a-perf.test.mjs`; if host load caused proportional slowdown on both `main` and `just-bash@3.6.0`, the conductor adjudicates on paired same-machine medians).
-6. **Native Rust unit gate (`cargo test --lib`, with and without `test-commands`).**
-   - At least **90** new unit tests (`>= 35` in `L6a-1`, `>= 25` in `L6a-2`, `>= 30` in `L6a-3`), covering `O(1)` sparse high-index array memory, cell-unset vs value-unset invariants, shebang non-consultation, `read` `IFS` trailing-delimiter stripping, and `mapfile` NUL truncation. **Blocks merge** if below count or red.
-7. **Deterministic fuzz gate (`test/l6a-fuzz.test.mjs` + native, `L6a-3`).**
-   - Seed `0x5345_4E54_4C36_4146`; at least **2 500** grammar-generated and byte-mutated scripts combining `declare`/`typeset` flag matrices, nested `local` + cross-frame `unset` + namerefs, `export +=`, `eval`, `source`, `exec`, `command`, `builtin`, VFS `#!` scripts, `read` (`-r -d -n -N -a -u -t` with NUL/backslash/arbitrary `IFS`), and `mapfile` (`-d -n -O -s -t -u` with NULs and huge origins), run under `maxWorkUnits: 200_000`, `maxCommandCount: 2_000`, `maxCallDepth: 40`, `maxSourceDepth: 20`, `maxLoopIterations: 1_000`, `maxArrayElements: 256`, `maxStringLength: 16_384`.
-   - Pass criterion: every script ends in `completed` or `limit-exceeded` within budget, **0 traps, 0 panics, 0 hangs**, `Object.getPrototypeOf(res.env) === null`, `await bash.exec("echo ok")` succeeds afterward, and total wall time `< 60 000 ms`. **Any single trap, panic, or poisoned instance blocks merge.**
-8. **Cold-start (`M1 <= 25.0 ms`) and size gate (`node tools/measure-l2.mjs`).**
-   - At least **3 back-to-back alternated pairs** (`main` then slice, load-average delta `<= 0.5` per pair or discard and rerun), using the Annex H 30-process interleaved protocol:
-     - Median of pair medians: **`M1 <= 25.0 ms`**, **`M2 <= 0.20 ms`**, **`M3a <= 0.070 ms`**, **`M5 <= 10 000 000 B`**;
-     - Core Wasm delta within slice cap (§8.2) and cumulative L6a delta **`<= +31 000 B` raw / `<= +11 000 B` gzip** (`M6-wasm <= 1 500 000 B` raw / `<= 700 000 B` gzip);
-     - All five JS budgets (`B_cold`, `Z_cold`, `B_total`, `Z_total`, `T`) **equal `main` (`+0 B`)**.
-   - **What blocks the merge:** `M1 > 25.0 ms`, `M2 > 0.20 ms`, `M3a > 0.070 ms`, `M5 > 10 MB`, any JS byte delta, or exceeding `+31 000 B` raw core Wasm **blocks merge** (apply §8.3 triage first; escalate to conductor/owner if still over).
+     - EVOL `M3` (1 000-iteration `echo` loop): no regression vs `main` exceeding both `max(10%, 0.5 ms)` and baseline p95 spread (Annex H).
+   - **Blocks merge** if any ceiling is exceeded or `M3` regresses (Room 2 never raises a ceiling).
+6. **Gate 6 — Native Rust unit gate (`cargo test --lib`, with and without `test-commands`).**
+   - At least **95** new unit tests (`>= 25` in `L6a-1`, `>= 20` in `L6a-2`, `>= 25` in `L6a-3`, `>= 25` in `L6a-4`), including direct `Fiber` assertions on `Budget::high_water`, `SavedCell` `declare -g` shadowing, linear sparse merge (`O(M + N)`), `FdEntry` offset rollback on aliased fds, and 10,000-deep `Fiber` drop safety. **Blocks merge** if below count or red.
+7. **Gate 7 — Deterministic fuzz gate (`test/l6a-fuzz.test.mjs` + native, `L6a-4`).**
+   - Seed `0x5345_4E54_4C36_4146`; `>= 2 500` grammar-generated and byte-mutated scripts mixing all 12 L6a builtins, nested `command`/`builtin`/`exec`, `EXIT`/`ERR` traps, nameref chains, VFS `#!` scripts, `FdTable` aliases, NUL/invalid-UTF-8 streams, and sparse origins under `maxWorkUnits: 200_000, maxCommandCount: 2_000, maxCallDepth: 40, maxSourceDepth: 20, maxLoopIterations: 1_000, maxArrayElements: 256, maxStringLength: 16_384`. Zero traps, panics, or hangs, `Object.getPrototypeOf(res.env) === null`, `bash.exec("echo ok")` succeeds afterward, wall time `< 60 000 ms`. **Blocks merge** on any violation.
+8. **Gate 8 — Cold-start (`M1 <= 25.0 ms`), cumulative budget & size gate (`node tools/measure-l2.mjs`).**
+   - At least **3 back-to-back alternated Annex H pairs** (`main` then slice, load-average delta `<= 0.5` per pair or discard and rerun):
+     - Median of pair medians: **`M1 <= 25.0 ms`**, **`M1 <= M1_entry + cumulative_slice_share_ms`** (§8.1), **`M2 <= 0.20 ms`**, **`M3a <= 0.070 ms`**, **`M5 <= 10 000 000 B`**;
+     - Core Wasm delta within slice cap (§2.4) and cumulative L6a delta **`<= +33 000 B` raw / `<= +12 000 B` gzip** (`M6-wasm <= 1 500 000 B` raw / `<= 700 000 B` gzip);
+     - `run_vm` unstripped symbol size delta `<= +256 B` across L6a; all five JS budgets (`B_cold`, `Z_cold`, `B_total`, `Z_total`, `T`) **equal `main` (`+0 B`)**.
+   - **Blocks merge** on any budget breach (apply §8.3 Rank 1 first; escalate to conductor/owner if still over).
 
 ---
 
-## 8. Size, `M1` cold-start plan (`<= 25.0 ms`) & deferral triage
+## 8. Post-L5 `M1` cumulative budget, Liftoff isolation & deferral governance
 
-### 8.1 Baseline after `wasm-opt` and projected L5 entry point
-| Metric | Budget | `main` with `wasm-opt` (`GATE_L2.md` `d437ac9`) | Projected after L4-3 + L5 (`<= +78 KB`) | Headroom entering L6a |
-|---|---:|---:|---:|---:|
-| `B_cold` / `B_total` / `T` (B) | `58 000` / `83 000` / `113 000` | `57 958` / `82 117` / `111 223` | unchanged | **L6a adds `0 B`** |
-| `M6-wasm` loader core raw / gzip (B) | `1 500 000` / `700 000` | `768 596` / `299 426` | ~`880 000` / ~`340 000` | ~`620 KB` raw / ~`360 KB` gzip |
-| `M1` cold start median (ms) | **`25.0`** | `23.555` (`23.48–23.95` quiet; `24.19–24.41` loaded) | ~`24.1–24.9` (at ~`0.86 ms / 100 KB`) | **`0.1–0.9 ms`** (~`12–105 KB` core) |
-| `M2` / `M3a` (ms) | `0.20` / `0.070` | `0.14306` / `0.04954` | ~`0.145` / ~`0.050` | `0.055` / `0.020` |
+### 8.1 Measured baseline & mandatory post-L5 entry check
 
-`tools/build.mjs` already runs Binaryen `wasm-opt --no-inline=* -Oz` before snapshot capture (`GATE_L2.md` §"Binaryen wasm-opt on the shipped kernel core"). That report established two critical physical facts for L6a:
-1. V8 Liftoff compiles hot functions lazily on the first `exec("echo hi")`: letting cold builtin code inline into `Fiber::run_vm` added **`+3.3 ms`** to `M1`, whereas keeping cold arms `#[inline(never)]` kept first-exec time at `7.77 ms`.
-2. With `#[inline(never)]` intact, new builtin code never runs on `echo hi` and pays **only** streaming Wasm validation/decode cost (~`0.3–0.86 ms` per `100 KB` raw; L6a's `+27.5 KB` expected delta projects to **`+0.10 to +0.24 ms`** of `M1`).
+| Metric | Hard budget | Measured `main` `149f45a` (post-L4-3 + `wasm-opt`, `L5.md` §8.1) | L5 cap (`L5.md` §8.2: `<= +95 KB` raw) | Required post-L5 entry gate (`M1_entry`) | L6a cumulative cap (`<= +33 KB` raw) | Remaining headroom for L6b + L9 |
+|---|---:|---:|---:|---:|---:|---:|
+| `B_cold` / `B_total` / `T` (B) | `58 000` / `83 000` / `113 000` | `57 943` / `82 117` / `111 223` | `+0 B` | unchanged | **`+0 B`** | `57 B` (`+0 B` in kernel lots) |
+| `M6-wasm` core raw / gzip (B) | `1 500 000` / `700 000` | `838 704` / `329 487` | `<= 933 704` / `<= 364 487` | measured `M6_entry` | `<= M6_entry + 33 000` / `+ 12 000` | `> 530 KB` raw / `> 320 KB` gzip |
+| `M1` cold start median (ms) | **`25.00`** | `23.95–24.10` (quiet) | `+0.19–0.55` (outlined decode) | **`M1_entry <= 24.65 ms`** | **`<= +0.20 ms` (`<= 24.85 ms`)** | **`>= 0.15 ms`** for L6b + L9 |
+| `M2` / `M3a` (ms) | `0.20` / `0.070` | `~0.145` / `~0.051` | `~0.147` / `~0.051` | `<= 0.16` / `<= 0.055` | `<= 0.20` / `<= 0.070` | `>= 0.04` / `>= 0.015` |
 
-### 8.2 Per-slice size budget & code-size rules
-- **Slice caps (`dist/kernel.core.wasm` delta after `wasm-opt`):** `L6a-1 <= +11 000 B` raw (`+4 000 B` gzip), `L6a-2 <= +10 000 B` raw (`+3 500 B` gzip), `L6a-3 <= +10 000 B` raw (`+3 500 B` gzip); **lot cap `<= +31 000 B` raw / `<= +11 000 B` gzip**.
-- **Mandatory size & Liftoff discipline (checked in Carbon review):**
-  1. Every L6a builtin entry point and listing formatter carries `#[inline(never)]` outside `Fiber::run_vm` (`run_vm` bytecode size must not grow by more than `256 B` across L6a, verified via `CARGO_PROFILE_RELEASE_STRIP=false` function-size diff in each PR).
-  2. One shared quoting helper in `xform.rs` serves `@Q`/`@A`/`@K` (L4), `set` variable listing (L5-4), `declare`, `declare -p`, `export -p`, and `readonly -p` (L6a-1).
-  3. One shared `decl.rs` engine replaces the ~200 lines of L4-1 `DeclareFlags` / `exec_assign_builtin` / `apply_declare_item` in `vm.rs` (recovering ~2–3 KB of existing core bytes).
-  4. One shared `FdTable` slice/advance helper serves both `read` and `mapfile`.
-  5. Zero `core::fmt` (`write!`, `format_args!`, `Display`) and zero generic closure monomorphization in new L6a modules; assemble diagnostics through static byte slices (`&[&[u8]]`).
+- **Why naive `+0.86 ms / 100 KB` vs outlined `+0.20 ms / 100 KB` matters, and why we gate on measured `M1_entry`:** `GATE_L2.md` proved that un-outlined code merged into `run_vm` pays V8 Liftoff compilation on `echo hi` (`0.86+ ms / 100 KB`), whereas `#[inline(never)]` handlers preserved by `wasm-opt --no-inline=* -Oz` pay **only** V8 module validation/decode (`~0.20 ms / 100 KB`, i.e. `~0.066 ms` for `+33 KB`). However, if L5 exits near `24.9 ms`, even `+0.15–0.24 ms` would cross `25.0 ms` (`25.14 ms`) and starve L6b/L9.
+- **Pre-branch hard stop:** Before `L6a-1` branches from post-L5 `main`, run 5 Annex H pairs on post-L5 `main` to record `M1_entry`. **If `M1_entry > 24.65 ms`, `L6a-1` does NOT branch**: run Rank 1 Liftoff/symbol outlining on `main` first, or escalate to the owner for structural relief (Rank 3). Across L6a, cumulative `M1` shares are `L6a-1 <= +0.05 ms`, `L6a-2 <= +0.03 ms`, `L6a-3 <= +0.06 ms`, `L6a-4 <= +0.06 ms` (`total <= +0.20 ms`).
 
-### 8.3 Triage ranking if `M1` headroom is small (`M1 > 24.7 ms` at entry or `> 25.0 ms` on a slice)
-Room 2 never drops scope silently. If paired Gate 10 runs approach or cross `25.0 ms`, apply the levers below strictly in rank order, stopping as soon as `M1 <= 25.0 ms` holds; Ranks 2–6 require conductor/owner sign-off before exclusion:
+### 8.2 Mandatory code-size & Liftoff rules (enforced in Carbon review)
+1. Every L6a builtin entry point, option parser, and listing formatter carries `#[inline(never)]` outside `Fiber::run_vm` (`run_vm` unstripped symbol delta `<= +256 B`, checked via `CARGO_PROFILE_RELEASE_STRIP=false` in every PR).
+2. One shared quoting module in `xform.rs` serves `@Q`/`@A`/`@K` (L4), `set` listing (L5-4), `declare`, `declare -p`, `export -p`, and `readonly -p`.
+3. `decl.rs` replaces the ~185 lines of L4-1 `DeclareFlags` / `exec_assign_builtin` / `apply_declare_item` in `vm.rs`.
+4. One shared `FdTable` `fd_read_slice` / `fd_commit_advance` helper serves both `read` and `mapfile`.
+5. Zero `core::fmt` (`write!`, `format_args!`, `Display`) and zero generic closure monomorphization in L6a modules; assemble diagnostics via `&[&[u8]]` slices and decimal byte writers.
 
-| Rank | Action | Est. core Wasm saved | Est. `M1` saved | Impact |
-|---:|---|---:|---:|---|
-| **1** | **Liftoff & deduplication audit (mandatory first step, zero feature loss):** inspect top-20 symbol deltas (`CARGO_PROFILE_RELEASE_STRIP=false`); outline any accidentally inlined path from `run_vm` / `SimpleCmd`; merge L5-4 `set` variable printer into `decl.rs` shared printer; outline `Fail` diagnostic formatting arms. | `3–6 KB` | `0.05–0.35 ms` | **0** cases deferred |
-| **2** | **Defer optional §9.2 divergences (`Q-L6a-3` `exec -c/-l/-a` and `Q-L6a-1` `unset -n`):** keep `--`-only `exec` and `-v`/`-f`-only `unset`. | `0.8 KB` | `~0.01 ms` | Only optional divergence cases `42`/`44` |
-| **3** | **Defer `read -N` exact-count mode and `-t` float parser (`pending-slim`):** keep `read` core (`-r`, `-d`, `-n`, `-a`, `-u`, `-p`, `-s`, `IFS` split, `REPLY`, `-t 0` integer check). | `1.8 KB` | `~0.02 ms` | 2 sub-steps of Case `31`/`33` |
-| **4** | **Defer `mapfile` / `readarray` (`L6a-3` second half) behind an owner go/no-go:** land `L6a-3a` (`read` only, unblocking L5 Case `37`) and hold `mapfile`/`readarray` (`Cases 35–38, 41`) for the v1 `slim`-profile decision. | `3.5 KB` | `~0.03 ms` | 5 cases (`mapfile`/`readarray` only) |
-| **5** | **Defer `declare -f`/`-F` and multi-flag `declare -p` filter combinations (`-pa/-pA/-pr/-px/-pn`), keeping `declare -p <var>`, `export -p`, `readonly -p`:** preserves all runtime variable/array assignment semantics while deferring introspection listings. | `2.5 KB` | `~0.02 ms` | Cases `2` (filter steps) & `4` (`-f`/`-F`) |
-| **6** | **Escalate EVOL D13 / `GATE_L2.md` Cargo `slim` feature split or Wasm code-section ordering to owner:** if `M1 > 25.0 ms` is module-decode-bound despite flat `run_vm` Liftoff size, pause slice merge and present the 3-pair `Import / new / first exec` breakdown to the owner (`M1 <= 25.0 ms` is never relaxed by builder or conductor). | structural | `0.5–2.0 ms` | Owner architectural decision |
-
----
-
-## 9. Owner decisions, open questions & confirm-only sandbox table
-
-### 9.1 Provisional owner answers — re-examined on evidence and KEPT
-
-Each provisional answer from the earlier draft was re-audited directly against `just-bash 3.6.0` source and tests. **All four hold on evidence and are kept as decided:**
+### 8.3 Triage & strict deferral governance
+Micro-deferrals of individual builtin flags save `< 0.07 ms` combined (`~1–6 KB` of cold outlined Wasm) and **cannot** cure a structural `M1` overrun. Therefore:
+1. **Rank 1 — Zero-feature-loss Liftoff & deduplication audit (autonomous in Room 2):** inspect top-20 unstripped function deltas; outline any cold path inlined into `run_vm`, `step_simple_cmd`, or `advance_slice`; unify L5-4 `set` variable listing with `decl.rs` (`3–6 KB` / `0.05–0.35 ms` when Liftoff-bound; `0` cases deferred).
+2. **Rank 2 — Feature deferral (FORBIDDEN without prior owner approval & spec amendment):** Room 2 and the conductor MUST NOT defer any parity feature (`read -N`, `mapfile`/`readarray`, `declare -f`/`-F`, `declare -p` filters) unilaterally. Deferring any mandatory surface requires: (a) an explicit **owner decision**, (b) a registered **`DIVERGENCES.md` row**, (c) matching `test/parity/exclusions.json` entries, and (d) an **amendment to §2.1 and §6** of this spec.
+3. **Rank 3 — Architectural escalation to owner (EVOL D13 Cargo `slim` split / Wasm code-section ordering):** if `M1 > 25.0 ms` persists with `run_vm` flat (`<= +256 B`), pause slice merge and present the 5-pair `Import / new / first exec` breakdown to the owner (`M1 <= 25.0 ms` is never relaxed).
 
 | # | Topic | `just-bash 3.6.0` evidence | GNU bash behaviour | Re-examination verdict & rationale | `DIVERGENCES.md` |
 |---|---|---|---|---|---|
