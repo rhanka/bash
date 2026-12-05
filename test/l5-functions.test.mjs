@@ -54,3 +54,34 @@ test("l5/fn-call-depth-cap", async () => {
   const r = await new Bash({ executionLimits: { maxCallDepth: 20 } }).exec("f(){ echo -n .; f; }; f; echo unreachable");
   assert.deepEqual([r.stdout, r.exitCode], [".".repeat(20), 126]);
 });
+
+test("l5/fatal-exit-env-unwind", async () => {
+  const r1 = await new Bash().exec("g=global; f(){ local x=1; ( g=sub; local g=2; for i in 1; do break 0; done ); }; f");
+  assert.equal(r1.exitCode, 128);
+  assert.equal(r1.env.g, "global");
+  assert.equal(r1.env.x, undefined);
+
+  const r2 = await new Bash().exec("( g=sub; break 0 )");
+  assert.equal(r2.exitCode, 128);
+  assert.equal(r2.env.g, undefined);
+
+  const r3 = await new Bash().exec("g=global; f(){ for i in 1; do break 0; done; }; g=tmp f");
+  assert.equal(r3.exitCode, 128);
+  assert.equal(r3.env.g, "global");
+
+  const r4 = await new Bash().exec("f(){ for i in 1; do break 0; done; }; g=tmp f");
+  assert.equal(r4.exitCode, 128);
+  assert.equal(r4.env.g, undefined);
+});
+
+test("l5/local-redir-nameref-append-and-large-break", async () => {
+  assert.deepEqual(
+    await run('f(){ local a; echo "[${a-unset}]"; }; a=outer f >/out; cat /out; echo "[${a-unset}]"'),
+    ["[outer]\n[unset]\n", "", 0],
+  );
+  assert.deepEqual(await run("declare -n r=t; t=a; r+=b; echo $t"), ["ab\n", "", 0]);
+  assert.deepEqual(
+    await run("for i in 1 2; do for j in 1 2; do echo $i$j; break 9223372036854775808; done; echo outer$i; done"),
+    ["11\n", "", 0],
+  );
+});

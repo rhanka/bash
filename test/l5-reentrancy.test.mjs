@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Bash, defineCommand } from "@sentropic/bash";
+import { bash as ktBash, dec, enc } from "./kt.mjs";
 
 test("two overlapping execs suspended inside functions never share frames, locals or options", async () => {
   let release;
@@ -29,4 +30,43 @@ test("recursion 10 000 deep returns the maxCallDepth limit result", async () => 
   assert.equal(r.exitCode, 126, r.stderr);
   assert.equal(r.stderr, "bash: f: maximum recursion depth (10000) exceeded, increase executionLimits.maxCallDepth\n");
   assert.equal((await bash.exec("echo alive")).stdout, "alive\n");
+});
+
+test("S5: stale resume on a suspended function frame returns stale-epoch and leaves state unchanged", () => {
+  let engine;
+  ktBash({}, { onEngine: (e) => (engine = e) });
+  const vfs = engine.Vfs.create(1_000_000n);
+  const shell = engine.Shell.create(vfs, {
+    limits: { profile: "contain", overrides: [] },
+    grants: { customCommands: true },
+    customCommands: ["hold"],
+    env: [],
+    cwd: undefined,
+    defaultLayout: false,
+    trace: false,
+    coverage: false,
+  });
+  const script = 'x=outer; inner(){ local x=in; hold; echo "1:$x:$1:${FUNCNAME[*]}"; hold; echo "2:$x:$1"; }; outer(){ local x=mid; inner a1; echo "3:$x"; }; outer; echo "top:$x"';
+  const f = engine.Fiber.spawn(shell, undefined, { script: enc(script), args: [], env: [], replaceEnv: false, rawScript: false });
+  const stepTo = (fn) => { let s = fn(); while (s.tag === "out-of-fuel") s = f.run(10_000n); return s; };
+  const thrown = (fn) => { try { fn(); } catch (e) { return e; } assert.fail("did not throw"); };
+
+  const s1 = stepTo(() => f.run(10_000n));
+  assert.equal(s1.tag, "host-call");
+  assert.equal(s1.val.epoch, 1n);
+  assert.equal(thrown(() => f.resume(0n, { tag: "command-exit", val: 99 })).code, "stale-epoch");
+  assert.equal(thrown(() => f.resume(2n, { tag: "command-exit", val: 99 })).code, "stale-epoch");
+
+  const s2 = stepTo(() => f.resume(1n, { tag: "command-exit", val: 0 }));
+  assert.equal(s2.tag, "host-call");
+  assert.equal(s2.val.epoch, 2n);
+  assert.equal(thrown(() => f.resume(1n, { tag: "command-exit", val: 77 })).code, "stale-epoch");
+  assert.equal(thrown(() => f.resume(3n, { tag: "command-exit", val: 77 })).code, "stale-epoch");
+
+  const done = stepTo(() => f.resume(2n, { tag: "command-exit", val: 0 }));
+  assert.equal(done.tag, "done");
+  assert.equal(done.val.status, "completed");
+  assert.equal(done.val.exitCode, 0);
+  assert.equal(dec(f.takeStdout(4096)), "1:in:a1:inner outer\n2:in:a1\n3:mid\ntop:outer\n");
+  assert.equal(dec(done.val.env.find((e) => dec(e.name) === "x").value), "outer");
 });
