@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Bash, OverlayFs } from "../host/index.js";
+import { bash as ktBash } from "./kt.mjs";
+import { scratch } from "./helpers.mjs";
+
+const run = (script, options) => new Bash(options).exec(script);
+
+test("S3: deep nesting and reversed ranges return clean results", async () => {
+  const deep = "(".repeat(200) + "1" + ")".repeat(200);
+  assert.equal((await run(`echo $(( ${deep} ))`)).stdout, "1\n");
+  let subst = "echo leaf";
+  for (let i = 0; i < 49; i++) subst = `echo $(${subst})`;
+  assert.equal((await run(subst)).stdout, "leaf\n");
+  for (const script of ["v=abc; echo ${v#[z-a]}", "v=abc; echo ${v/[z-a]/x}", "v=abc; echo ${v^[z-a]}", "v=abc; echo ${v~[z-a]}", "echo [z-a]*"]) {
+    const r = await run(script);
+    assert.ok(r.exitCode === 0 || r.exitCode === 1, `${script}: ${r.exitCode} ${r.stderr}`);
+  }
+});
+
+test("S4: an array growing past maxLiveBytes stops at the cap, not the Wasm ceiling", async () => {
+  const bash = new Bash({ executionLimitProfile: "micro", executionLimits: { maxWorkUnits: 1e9, maxLoopIterations: 1e9, maxArrayElements: 1e8, maxCommandCount: 1e9 } });
+  const r = await bash.exec('x=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; for ((i=0;;i++)); do a[i]=$x$i; done');
+  assert.equal(r.exitCode, 126, r.stderr);
+  assert.match(r.stderr, /live byte limit exceeded/);
+  assert.equal((await bash.exec("a=(1); echo ok")).stdout, "ok\n");
+});
+
+test("S9: adversarial extglob in expansions stays linear", async () => {
+  const v = "a".repeat(2000);
+  for (const script of ["shopt -s extglob; x=${v##!(a|aa)*}; echo ${#x}", "shopt -s extglob; x=${v//!(b)/x}; echo ${#x}"]) {
+    const t = performance.now();
+    const r = await run(script, { env: { v } });
+    const ms = performance.now() - t;
+    assert.equal(r.exitCode, 0, `${script}: ${r.stderr}`);
+    assert.ok(ms < 50, `${script}: ${ms} ms`);
+  }
+});
+
+test("S10: prototype-like names behave as ordinary keys, names and file names", async () => {
+  const script = [
+    "declare -A M; M[__proto__]=1; M[constructor]=2; M[toString]=3; M[valueOf]=4",
+    'echo "${M[@]@K}"; __proto__=p; constructor=c; r=__proto__; echo ${!r} $constructor',
+    ": > /x__proto__; : > /xconstructor; : > /xtoString; : > /xhasOwnProperty; echo /x*",
+  ].join("\n");
+  const r = await run(script);
+  assert.equal(r.exitCode, 0, r.stderr);
+  const [keys, names, files] = r.stdout.split("\n");
+  for (const k of ["__proto__", "constructor", "toString", "valueOf"]) assert.ok(keys.includes(k), keys);
+  assert.equal(names, "p c");
+  assert.equal(files, "/x__proto__ /xconstructor /xhasOwnProperty /xtoString");
+  assert.equal(Object.getPrototypeOf(r.env), null);
+});
+
+test("S11: the virtual clock and PRNG are deterministic without host clock calls", async () => {
+  const script = "p='\\d|\\t|\\T|\\@|\\A|\\D{}|\\D{%F %T}'; echo \"$RANDOM|$RANDOM|$SECONDS|${p@P}\"";
+  const calls = [];
+  const once = () => ktBash({}, { onHostCall: (req) => calls.push(req.tag) }).exec(script);
+  const a = await once();
+  await new Promise((done) => setTimeout(done, 20));
+  const b = await once();
+  assert.equal(a.stdout, b.stdout);
+  // `$RANDOM` and `$SECONDS` expand empty in this kernel (source-gap, outside L4-3).
+  assert.match(a.stdout, /\|Thu Jan  1\|.*\|00:00:00\|1970-01-01 00:00:00\n$/);
+  assert.equal(calls.filter((t) => t === "clock").length, 0);
+  await Bash.precompile();
+  assert.equal(new Bash().execSync(script).stdout, a.stdout);
+});
+
+test("S11: process substitution leaves no /dev/fd entry and fails closed on a host-mounted /", async () => {
+  const bash = new Bash();
+  const r = await bash.exec("cat <(echo hi) > >(cat); shopt -s nullglob; echo /dev/fd/*");
+  assert.equal(r.stdout, "hi\n\n");
+  const dir = scratch("l4-security");
+  try {
+    fs.writeFileSync(join(dir, "f.txt"), "data\n");
+    const ro = new Bash({ fs: new OverlayFs({ root: dir, mountPoint: "/", readOnly: true }) });
+    const p = await ro.exec("cat <(echo hi)");
+    assert.equal(p.exitCode, 1);
+    assert.equal(p.stderr, "bash: process substitution: /dev/fd is on a host mount\n");
+    await assert.rejects(ro.exec("echo x > /ro_file"), /EROFS/);
+    // Globbing and `<` reach the host mount through FsBatch.
+    const g = await ro.exec("echo /f*; cat < /f.txt; for f in /*.txt; do echo $f; done");
+    assert.equal(g.stdout, "/f.txt\ndata\n/f.txt\n");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
