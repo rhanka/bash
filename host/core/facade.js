@@ -6,6 +6,7 @@ import { cancelReason, cancelledResult, envToObject, execLoop, loadExt, markKern
 import { AsyncCapabilityError, NotSupportedError } from "./errors.js";
 import { addFiles, createInMemoryFs, fsError, fsState } from "./fs.js";
 import { Holder } from "./holder.js";
+import { createMountableFs } from "./mountable-fs.js";
 import { DEFAULT_PROFILE, PROFILE_NAMES, PROFILES, resolveLimits, stringLimit } from "./limits.js";
 import { dirname, resolvePath } from "./paths.js";
 import { INTERNAL } from "./instance.js";
@@ -343,15 +344,15 @@ export function createFacade(loader, { browser = false } = {}) {
       if (separate) {
         volumeFs = branded;
         holder = new Holder(loader, hooks, hooks?.ceilingBytes ?? PROFILES[profile].ceiling);
-        rootFs = new InMemoryFs(undefined, {
+        rootFs = new InMemoryFs(undefined, { [INTERNAL]: {
           hooks, profile, maxFileSystemBytes: limits.maxFileSystemBytes, maxStringLength: limits.maxStringLength, holder, deferVfs: false,
-        });
+        } });
       } else if (branded) {
         volumeFs = branded;
         holder = volumeHolder;
         rootFs = branded;
       } else {
-        rootFs = new InMemoryFs(undefined, { hooks, profile, maxFileSystemBytes: limits.maxFileSystemBytes, maxStringLength: limits.maxStringLength, deferVfs: restorable });
+        rootFs = new InMemoryFs(undefined, { [INTERNAL]: { hooks, profile, maxFileSystemBytes: limits.maxFileSystemBytes, maxStringLength: limits.maxStringLength, deferVfs: restorable } });
         holder = fsState(rootFs).holder;
       }
       if (hooks?.ceilingBytes === undefined && isolation === "shared") volumeHolder?.raiseCeiling(effective);
@@ -595,6 +596,6 @@ export function createFacade(loader, { browser = false } = {}) {
     }
   }
 
-  return { Bash, InMemoryFs };
+  return { Bash, InMemoryFs, MountableFs: createMountableFs(InMemoryFs) };
 }
 

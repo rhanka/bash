@@ -87,6 +87,8 @@ export interface DirentEntry {
 }
 
 export type FileContent = string | Uint8Array;
+/** Encoding names matched case-sensitively; any other value reads and writes UTF-8. */
+export type BufferEncoding = "utf8" | "utf-8" | "ascii" | "binary" | "base64" | "hex" | "latin1";
 export type ReadOptions = string | { encoding?: string | null };
 export type WriteOptions = string | { encoding?: string | null };
 
@@ -127,9 +129,14 @@ export interface SyncWriteOptions {
   mtime?: Date | number;
 }
 
+export interface InMemoryFsOptions {
+  /** Aggregate materialized file bytes retained by this filesystem (default: 1073741824). */
+  maxTotalBytes?: number;
+}
+
 /** An in-memory filesystem over the kernel's volume. */
 export declare class InMemoryFs implements IFileSystem {
-  constructor(initialFiles?: InitialFiles);
+  constructor(initialFiles?: InitialFiles, options?: InMemoryFsOptions);
   readFile(path: string, options?: ReadOptions): Promise<string>;
   readFileBytes(path: string): Promise<ByteString>;
   readFileBuffer(path: string): Promise<Uint8Array>;
@@ -154,8 +161,53 @@ export declare class InMemoryFs implements IFileSystem {
   realpath(path: string): Promise<string>;
   utimes(path: string, atime: Date, mtime: Date): Promise<void>;
   mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): void;
-  writeFileSync(path: string, content: FileContent, options?: string | SyncWriteOptions): void;
+  /** `meta` installs the mode and mtime, for example `writeFileSync("/f", "x", undefined, { mode: 0o751 })`. */
+  writeFileSync(path: string, content: FileContent, options?: string | SyncWriteOptions, meta?: { mode?: number; mtime?: Date | number }): void;
+  /** Installs a lazy file: `load` runs at the first read. */
   writeFileLazy(path: string, load: () => FileContent | Promise<FileContent>, options?: { mode?: number; mtime?: Date | number }): void;
+}
+
+export interface MountConfig {
+  mountPoint: string;
+  filesystem: IFileSystem;
+}
+
+export interface MountableFsOptions {
+  base?: IFileSystem;
+  mounts?: MountConfig[];
+}
+
+/** Routes each path to the filesystem mounted at its longest mount point, or to `base`. */
+export declare class MountableFs implements IFileSystem {
+  constructor(options?: MountableFsOptions);
+  mount(mountPoint: string, filesystem: IFileSystem): void;
+  unmount(mountPoint: string): void;
+  getMounts(): ReadonlyArray<{ mountPoint: string; filesystem: IFileSystem }>;
+  isMountPoint(path: string): boolean;
+  mkdirSync(path: string, options?: { recursive?: boolean }): void;
+  writeFileSync(path: string, content: FileContent): void;
+  readFile(path: string, options?: ReadOptions): Promise<string>;
+  readFileBytes(path: string): Promise<ByteString>;
+  readFileBuffer(path: string): Promise<Uint8Array>;
+  writeFile(path: string, content: FileContent, options?: WriteOptions): Promise<void>;
+  appendFile(path: string, content: FileContent, options?: WriteOptions): Promise<void>;
+  exists(path: string): Promise<boolean>;
+  stat(path: string): Promise<FsStat>;
+  lstat(path: string): Promise<FsStat>;
+  mkdir(path: string, options?: { recursive?: boolean }): Promise<void>;
+  createExclusive(path: string, options: { mode: number; directory?: boolean }): Promise<void>;
+  readdir(path: string): Promise<string[]>;
+  rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>;
+  cp(source: string, destination: string, options?: { recursive?: boolean }): Promise<void>;
+  mv(source: string, destination: string): Promise<void>;
+  resolvePath(base: string, path: string): string;
+  getAllPaths(): string[];
+  chmod(path: string, mode: number): Promise<void>;
+  symlink(target: string, linkPath: string): Promise<void>;
+  link(existingPath: string, newPath: string): Promise<void>;
+  readlink(path: string): Promise<string>;
+  realpath(path: string): Promise<string>;
+  utimes(path: string, atime: Date, mtime: Date): Promise<void>;
 }
 
 export interface NetworkRule {
@@ -345,7 +397,7 @@ export interface CommandContext {
 export declare class KernelPoisonedError extends Error {}
 /** `execSync` with an asynchronous capability configured. */
 export declare class AsyncCapabilityError extends Error {}
-/** `transform()`, `registerTransformPlugin()` and the lazy files of this version. */
+/** `transform()` and `registerTransformPlugin()`. */
 export declare class NotSupportedError extends Error {}
 /** Raised by the capability wrappers of a revoked scope. */
 export declare class ExecutionAbortedError extends Error {}

@@ -1,7 +1,7 @@
 // Gates 9-14 and 16 of lot L1b: concurrency, re-entry, default deny, membrane, trust, pollution, sharing, trap.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Bash, InMemoryFs, T, bash, countKernelCalls, internal } from "./kt.mjs";
+import { Bash, INTERNAL, InMemoryFs, T, bash, countKernelCalls, internal } from "./kt.mjs";
 import { bytesOutput, defineCommand, stdoutAsBytes } from "../host/index.js";
 import { repoRoot } from "./helpers.mjs";
 import { assertUnderTime } from "./timing.mjs";
@@ -326,7 +326,7 @@ test("gate 13: prototype pollution names round-trip as data", async () => {
 });
 
 test("gate 14: Bash objects sharing one InMemoryFs share files only", async () => {
-  const fs = new InMemoryFs(undefined, { hooks: internal(), profile: "contain", maxFileSystemBytes: 1 << 20 });
+  const fs = new InMemoryFs(undefined, { [INTERNAL]: { hooks: internal(), profile: "contain", maxFileSystemBytes: 1 << 20 } });
   const mine = defineCommand("mine", async () => out("mine"));
   const a = new Bash(T({ fs, customCommands: [mine] }));
   const b = new Bash(T({ fs, executionLimitProfile: "micro", executionLimits: { maxLiveBytes: 100_000 } }));

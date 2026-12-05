@@ -361,6 +361,8 @@ pub struct Vfs {
     vmounts: RefCell<KVec<(KBytes, KRc<Vfs>)>>,
     /// Cap on retained file bytes (`maxTotalBytes`), beside the heap budget.
     content_cap: Cell<u64>,
+    /// Final size of a chunked write (`reserve_write`), checked against the cap before its first chunk.
+    write_total: Cell<u64>,
     /// Lazy registrations made by this volume (the second field of an origin).
     next_lazy: Cell<u64>,
     /// Token of the last lazy stub an operation reached (read by `op_detailed`).
@@ -400,7 +402,7 @@ impl Vfs {
         let dev = NEXT_DEV.fetch_add(1, Relaxed);
         let dirty = RefCell::new(KMap::new_in(&scratch));
         Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, vmounts, content_cap: Cell::new(u64::MAX),
-            next_lazy: Cell::new(1), lazy_hit: RefCell::new(None), dirty,
+            write_total: Cell::new(u64::MAX), next_lazy: Cell::new(1), lazy_hit: RefCell::new(None), dirty,
             link_hops: Cell::new(0), link_budget: Cell::new(u64::MAX), link_exhausted: Cell::new(false) })
     }
 
@@ -452,6 +454,13 @@ impl Vfs {
     /// Caps retained file bytes (`maxTotalBytes`); writes past it give `NoSpace`.
     pub fn set_content_cap(&self, cap: u64) {
         self.content_cap.set(cap);
+    }
+
+    /// Announces that the next whole write or append carries `total` bytes in all (`u64::MAX` clears it):
+    /// that write checks the final size against the cap first, so a chunked write that cannot fit
+    /// fails on its first chunk and leaves the prior bytes (spec 5.2.2, 5.4.3).
+    pub fn reserve_write(&self, total: u64) {
+        self.write_total.set(total);
     }
 
     /// Normalizes a path: absolute, `.` and `..` collapsed, never above `/`.
@@ -1088,6 +1097,14 @@ impl Vfs {
         let old_len = old.as_ref().map_or(0, |b| b.borrow().len());
         // `old` holds one extra handle while it is inspected.
         let shared = old.as_ref().is_some_and(|b| KRc::strong_count(b) > 2);
+        let total = self.write_total.replace(u64::MAX);
+        if total != u64::MAX && (whole || append) {
+            let fin = if whole { total } else { old_len.saturating_add(total) };
+            let base = if shared { inner.content } else { inner.content - old_len };
+            if base.saturating_add(fin) > self.content_cap.get() {
+                return Err(Code::NoSpace);
+            }
+        }
         let start = match offset { Some(o) => o, None if truncate => 0, None => old_len };
         let end = start.checked_add(bytes.len() as u64).ok_or(Code::NoSpace)?;
         let new_len = if truncate { end } else { end.max(old_len) };
@@ -1523,6 +1540,23 @@ mod tests {
         start(&w, u64::MAX);
         assert!(matches!(w.op(Op::Stat(b"/m/x")), Err(Code::LinkLoop)));
         assert_eq!(w.take_link_hops(), (3, false));
+    }
+
+    #[test]
+    fn a_reserved_write_checks_its_final_size_first() {
+        let v = vol(1 << 20);
+        v.set_content_cap(12);
+        // A reserved chunked write that cannot fit fails on its first chunk and keeps the prior bytes.
+        write(&v, b"/r", b"prior").unwrap();
+        v.reserve_write(13);
+        assert!(matches!(write(&v, b"/r", b"1234"), Err(Code::NoSpace)));
+        v.reserve_write(8);
+        let append = Op::WriteFile { path: b"/r", data: b"+", offset: None, truncate: false, mode: None, mtime_ms: None };
+        assert!(matches!(v.op(append), Err(Code::NoSpace)));
+        assert_eq!(read(&v, b"/r").unwrap(), b"prior");
+        v.reserve_write(12);
+        write(&v, b"/r", b"123").unwrap();
+        assert_eq!(v.retained_content_bytes(), 3);
     }
 
     #[test]

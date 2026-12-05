@@ -93,6 +93,7 @@ export function checkLoaderCore(wat) {
     __snapshot_probe: wasmSignature([], ["i64"]),
     __vfs_read_dir_work: wasmSignature(["i64", "i64"], ["i64"]),
     __fiber_fs_work: wasmSignature(["i64"], ["i64"]),
+    __vfs_content_cap: wasmSignature(["i64"]),
     __analysis_reserve: wasmSignature(["i32"], ["i32"]),
     __analyze_sites: wasmSignature(Array(7).fill("i32"), ["i32"]),
     __analysis_release: wasmSignature(),

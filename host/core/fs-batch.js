@@ -1,17 +1,16 @@
 // Filesystem operations are performed in a single revocable extension turn.
 import { decodeUtf8, utf8 } from "./bytes.js";
 import { FsLimit } from "./driver.js";
+import { ERRNO as VOLUME_ERRNO } from "./fs.js";
 import { FS_METHODS } from "./membrane.js";
 import { dirname, resolvePath } from "./paths.js";
 
 const CHUNK = 1 << 20;
 const YIELD_EVERY = 128;
+// Host errno -> fs-error code: the reverse of the volume table, plus host-only spellings.
 const ERRNO = new Map([
-  ["ENOENT", "not-found"], ["EEXIST", "exists"], ["ENOTDIR", "not-directory"],
-  ["EISDIR", "is-directory"], ["ERR_FS_EISDIR", "is-directory"], ["ENOTEMPTY", "not-empty"],
-  ["EACCES", "permission"], ["EPERM", "permission"], ["EINVAL", "invalid"], ["ENAMETOOLONG", "invalid"],
-  ["ELOOP", "link-loop"], ["EFBIG", "too-large"], ["ENOSPC", "no-space"], ["EBUSY", "busy"],
-  ["EXDEV", "cross-device"], ["EROFS", "read-only"], ["ENOSYS", "unsupported"], ["ENOTSUP", "unsupported"],
+  ...Object.entries(VOLUME_ERRNO).map(([code, [errno]]) => [errno, code]),
+  ["ERR_FS_EISDIR", "is-directory"], ["EACCES", "permission"], ["ENAMETOOLONG", "invalid"], ["ENOTSUP", "unsupported"],
 ]);
 
 const ROOT = utf8("/");
