@@ -36,6 +36,11 @@ Land Slice L4-2 of `spec/lots/L4.md`: all `ParamOp` operators over scalars, posi
   - **Impact:** Adds three rows to `DIVERGENCES.md`; adds `"V11": "sandbox"`, `"V12"` and `"V14": "upstream-defect"`, and removes the `pending-l4-2` entries from `test/parity/exclusions.json`. Only `l4/*` cases are affected.
   - **Rollback:** Revert both files to `main`.
 
+- **BR05-EX2** (conditional path `kernel/src/glob/engine.rs` and `kernel/src/glob/tests.rs`, review of PR #49):
+  - **Reason:** `${x//pat/rep}` restarted an NFA scan at every start position (quadratic CPU before the work limit); the fix belongs in the glob engine.
+  - **Impact:** `replace_glob` First/All modes use one leftmost-longest forward scan per match, carry the step counter, and charge at least 1 unit per search; results are unchanged.
+  - **Rollback:** Revert both files to `main`.
+
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Worktree `tmp/l4-2`, branch `feat/l4-2` from `main` 522d43d; hooks installed.
