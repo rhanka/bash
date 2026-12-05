@@ -306,6 +306,7 @@ fn match_unary_op(lexeme: &[u8]) -> Option<CondUnaryOp> {
         b"-O" => Some(CondUnaryOp::OwnUidO),
         b"-G" => Some(CondUnaryOp::OwnGidG),
         b"-S" => Some(CondUnaryOp::SocketS),
+        b"-R" => Some(CondUnaryOp::NamerefR),
         _ => None,
     }
 }
