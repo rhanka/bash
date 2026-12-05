@@ -61,6 +61,106 @@ fn word(env: &[(&[u8], &[u8], bool)], word: &str, regex: bool) -> String {
 }
 
 #[test]
+fn command_substitution_strips_newlines_and_keeps_status() {
+    assert_eq!(out("x=$(printf 'a\\n\\n'); echo \"[$x]\""), "[a]\n");
+    assert_eq!(out("x=$(exit 3); echo $?"), "3\n");
+    assert_eq!(out("$(exit 5); echo $?"), "5\n");
+    assert_eq!(out("echo `echo back`"), "back\n");
+}
+
+#[test]
+fn command_substitution_nests_on_the_frame_stack() {
+    assert_eq!(out("echo $(echo $(echo $(echo deep)))"), "deep\n");
+    assert_eq!(out("x=1; y=$(x=2; echo $x); echo $x $y"), "1 2\n");
+}
+
+#[test]
+fn command_substitution_splits_unquoted() {
+    assert_eq!(out("for w in $(echo a b); do echo $w; done"), "a\nb\n");
+    assert_eq!(out("set -- $(echo 'x  y'); echo $#"), "2\n");
+}
+
+#[test]
+fn substitution_depth_cap_is_fatal() {
+    let (code, _, err) = run_lim("echo $(echo $(echo $(echo x)))", &[("maxSubstitutionDepth", 2)]);
+    assert_eq!(code, 126);
+    assert!(!err.is_empty());
+}
+
+#[test]
+fn file_shorthand_reads_the_vfs() {
+    assert_eq!(out("echo hi > /f; echo \"$(</f)\""), "hi\n");
+    assert_eq!(out("x=$(</nope); echo \"[$x] $?\""), "[] 1\n");
+}
+
+#[test]
+fn process_substitution_reads_and_cleans_up() {
+    assert_eq!(out("cat <(echo a) <(echo b)"), "a\nb\n");
+    assert_eq!(out("echo <(true)"), "/dev/fd/63\n");
+    assert_eq!(out("cat <(echo a); shopt -s nullglob; echo /dev/fd/*"), "a\n\n");
+    assert_eq!(out("false; cat <(true); echo $?"), "0\n");
+}
+
+#[test]
+fn output_process_substitution_drains_after_the_command() {
+    assert_eq!(out("echo x > >(cat); echo st:$?"), "x\nst:0\n");
+}
+
+#[test]
+fn process_substitution_cap_uses_file_descriptors() {
+    let (code, _, _) = run_lim("cat <(echo a) <(echo b) <(echo c)", &[("maxFileDescriptors", 12)]);
+    assert_eq!(code, 126);
+}
+
+#[test]
+fn pathname_expansion_sorts_and_filters() {
+    let setup = ": > /b; : > /a; : > /.h; : > /a.x; ";
+    assert_eq!(out(&std::format!("{setup}echo /a*")), "/a /a.x\n");
+    assert_eq!(out(&std::format!("{setup}echo /?")), "/a /b\n");
+    assert_eq!(out(&std::format!("{setup}shopt -s dotglob; echo /.?")), "/.h\n");
+    assert_eq!(out(&std::format!("{setup}echo z*; shopt -s nullglob; echo z*")), "z*\n\n");
+    assert_eq!(out(&std::format!("{setup}GLOBIGNORE=/a; echo /?")), "/b\n");
+}
+
+#[test]
+fn failglob_and_noglob() {
+    let (code, o, err) = run_lim("shopt -s failglob; echo /nope*; echo after", &[]);
+    assert_eq!((code, o.as_str()), (0, "after\n"));
+    assert_eq!(err, "bash: no match: /nope*\n");
+    assert_eq!(out(": > /q1; set -f; echo /q*"), "/q*\n");
+}
+
+#[test]
+fn glob_operations_cap_is_fatal() {
+    let (code, _, _) = run_lim("mkdir /g; : > /g/a; : > /g/b; : > /g/c; echo /g/*", &[("maxGlobOperations", 2)]);
+    assert_eq!(code, 126);
+}
+
+#[test]
+fn redirections_write_append_and_read() {
+    assert_eq!(out("echo a > /f; echo b >> /f; cat < /f"), "a\nb\n");
+    assert_eq!(out("{ echo a; echo b >&2; } &> /f; cat /f"), "a\nb\n");
+    assert_eq!(out("echo gone > /dev/null; echo x 2>&1"), "x\n");
+}
+
+#[test]
+fn redirection_errors_fail_closed() {
+    let (_, o, err) = run_lim("x='a b'; echo hi > $x; echo s:$?", &[]);
+    assert_eq!((o.as_str(), err.as_str()), ("s:1\n", "bash: $x: ambiguous redirect\n"));
+    let (_, o, err) = run_lim("echo a 3>/x; echo s:$?", &[]);
+    assert_eq!((o.as_str(), err.as_str()), ("s:1\n", "bash: redirection: not supported\n"));
+    assert_eq!(out("cat < /nope; echo s:$?"), "s:1\n");
+}
+
+#[test]
+fn nounset_applies_to_redirect_targets_and_heredocs() {
+    let (code, _, err) = run_lim("set -u; echo hi > $u", &[]);
+    assert_eq!((code, err.as_str()), (1, "bash: u: unbound variable\n"));
+    let (code, _, _) = run_lim("set -u; cat <<E\n$u\nE\n", &[]);
+    assert_eq!(code, 1);
+}
+
+#[test]
 fn pattern_words_escape_quoted_parts() {
     assert_eq!(word(&[], "a*'b*'\"[c]\"", false), "a*b\\*\\[c\\]");
     assert_eq!(word(&[(b"v", b"x?", false)], "$v\"$v\"\\|", false), "x?x\\?\\|");
