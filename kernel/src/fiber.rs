@@ -13,12 +13,16 @@ use crate::shell::{Shell, G_CUSTOM, G_HOST_FS};
 use crate::util::{bytes_in, fmt_in, str_in, Env, EnvValue};
 use core::{cell::Cell, fmt::Write};
 
+mod arith;
+mod array;
+mod brace;
 mod expand;
 pub(crate) mod io;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) mod sites;
 mod syntax;
 mod vm;
+use array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs};
 pub(crate) use expand::BYTE_CHUNK;
 use syntax::{utf16_len, Ast};
 use vm::{ResolveOutcome, Vm};
@@ -157,6 +161,7 @@ pub enum CallError {
     Denied,
 }
 /// Terminal limits and recoverable expansion errors.
+#[allow(dead_code)]
 #[derive(Debug)]
 pub enum Fail {
     Output,
@@ -169,8 +174,20 @@ pub enum Fail {
     ExecDepth,
     Work,
     LoopLimit(&'static str),
+    BraceLimit(u64),
+    GlobLimit(u64),
+    GlobStarsCap,
+    SubstDepth { proc: bool, cap: u64 },
+    ProcSubstCap(u64),
     DeferredSyntax(KBytes),
     BadSubstitution(KBytes),
+    Nounset(KBytes),
+    ParamExit(KBytes),
+    Arith(KBytes),
+    BraceSeq(KBytes),
+    Failglob(KBytes),
+    AmbiguousRedirect(KBytes),
+    IndirectUnset(KBytes),
     Readonly(KBytes),
     Mem(MemError),
 }
@@ -270,6 +287,12 @@ pub struct Fiber {
     failed: Option<Fail>,
     pub(crate) env: Env,
     overlay: Env,
+    pub(crate) opts: ShellOpts,
+    pub(crate) shopt: ShoptOpts,
+    pub(crate) arrays: ArrayStore,
+    pub(crate) current_line: u32,
+    pub(crate) bash_pid: u32,
+    pub(crate) next_virtual_pid: u32,
     pub(crate) cwd: KBytes,
     pub(crate) last_exit: i32,
     last_arg: Option<KRc<KBytes>>,
@@ -387,6 +410,12 @@ impl Fiber {
             last_arg: None,
             coverage: KVec::new_in(&live),
             trace: KVec::new_in(&live),
+            opts: ShellOpts::default(),
+            shopt: ShoptOpts::default(),
+            arrays: ArrayStore::new_in(&live),
+            current_line: 1,
+            bash_pid: shell.process_info.pid,
+            next_virtual_pid: shell.process_info.pid.saturating_add(1),
             shell,
             live,
             scratch,
@@ -1323,6 +1352,53 @@ impl Fiber {
                 );
                 "maxLoopIterations"
             }
+            Fail::BraceLimit(cap) => {
+                let _ = writeln!(
+                    text,
+                    "bash: brace expansion: brace_operations work limit exceeded ({cap})"
+                );
+                "maxBraceExpansionResults"
+            }
+            Fail::GlobLimit(cap) => {
+                let _ = writeln!(text, "bash: Glob operation limit exceeded ({cap})");
+                "maxGlobOperations"
+            }
+            Fail::GlobStarsCap => {
+                let _ = writeln!(text, "bash: Glob pattern has too many ** segments (max 5)");
+                "maxGlobOperations"
+            }
+            Fail::SubstDepth { proc, cap } => {
+                let kind = if proc { "Process" } else { "Command" };
+                let _ = writeln!(text, "bash: {kind} substitution nesting limit exceeded ({cap})");
+                "maxSubstitutionDepth"
+            }
+            Fail::ProcSubstCap(cap) => {
+                let _ = writeln!(
+                    text,
+                    "bash: Process substitution limit exceeded ({cap} concurrent)"
+                );
+                "maxFileDescriptors"
+            }
+            Fail::Nounset(name) => {
+                let name = core::str::from_utf8(&name).unwrap_or("?");
+                self.finish_early(
+                    1,
+                    Status::Completed,
+                    None,
+                    Some(format_args!("bash: {name}: unbound variable\n")),
+                );
+                return self.done_step();
+            }
+            Fail::ParamExit(msg) => {
+                let msg = core::str::from_utf8(&msg).unwrap_or("error");
+                self.finish_early(
+                    1,
+                    Status::Completed,
+                    None,
+                    Some(format_args!("bash: {msg}\n")),
+                );
+                return self.done_step();
+            }
             Fail::DeferredSyntax(msg) => {
                 self.stdout.clear();
                 self.out_total = 0;
@@ -1397,6 +1473,9 @@ impl Fiber {
         diagnostic: Option<core::fmt::Arguments<'_>>,
     ) {
         self.vm = Vm::new(&self.live);
+        self.arrays = ArrayStore::new_in(&self.live);
+        self.opts = ShellOpts::default();
+        self.shopt = ShoptOpts::default();
         self.script = None;
         self.program = None;
         self.active = None;
@@ -1452,6 +1531,26 @@ impl Fiber {
         self.result.limit_name = limit_name;
         self.result.stdout_bytes = self.stdout_bytes;
         self.state = State::Done;
+    }
+
+    pub(crate) fn is_readonly(&self, name: &[u8]) -> bool {
+        readonly(name) || self.arrays.has_attr(name, VarAttrs::READONLY)
+    }
+
+    pub(crate) fn sync_shellopts(&mut self) -> Result<(), Fail> {
+        let mut buf = KBytes::new_in(&self.live);
+        self.opts.format_shellopts(&mut buf)?;
+        let exported = self.env.get(b"SHELLOPTS").is_some_and(|e| e.exported);
+        self.env.set(b"SHELLOPTS", &buf, exported)?;
+        Ok(())
+    }
+
+    pub(crate) fn sync_bashopts(&mut self) -> Result<(), Fail> {
+        let mut buf = KBytes::new_in(&self.live);
+        self.shopt.format_bashopts(&mut buf)?;
+        let exported = self.env.get(b"BASHOPTS").is_some_and(|e| e.exported);
+        self.env.set(b"BASHOPTS", &buf, exported)?;
+        Ok(())
     }
 
     pub fn cancel(&mut self, reason: CancelReason) -> ExecResult {

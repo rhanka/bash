@@ -363,7 +363,7 @@ fn arith_bases_2_8_16_36_64() {
 }
 #[test]
 fn arith_number_overflow() {
-    assert!(matches!(first_arith(&parse_ok("(( 99999999999999999999999999 ))")), ArithExpr::NumberOverflow));
+    assert!(matches!(first_arith(&parse_ok("(( 99999999999999999999999999 ))")), ArithExpr::Number(9_007_199_254_740_991)));
 }
 #[test]
 fn arith_precedence_and_ternary() {
@@ -401,7 +401,8 @@ fn arith_number_subscript_and_double_subscript() {
 }
 #[test]
 fn arith_single_quote_concat_and_syntax_error() {
-    assert!(matches!(first_arith(&parse_ok("(( 'A' ))")), ArithExpr::SingleQuote { value: 65, .. }));
+    assert!(matches!(first_arith(&parse_ok("(( 'A' ))")), ArithExpr::SingleQuote { value: 0, .. }));
+    assert!(matches!(first_arith(&parse_ok("(( '42' ))")), ArithExpr::SingleQuote { value: 42, .. }));
     assert!(matches!(first_arith(&parse_ok("(( $a$b ))")), ArithExpr::Concat(_)));
     assert!(matches!(first_arith(&parse_ok("(( 1 + ))")), ArithExpr::SyntaxError { .. }));
 }
@@ -409,7 +410,7 @@ fn arith_single_quote_concat_and_syntax_error() {
 fn arith_legacy_bracket_expand() {
     let ast = parse_ok("echo $[1 + 2]");
     let w = first_arg_word(&ast);
-    assert!(matches!(ast.parts[w.parts.start as usize], WordPart::ArithExpand(_)));
+    assert!(matches!(ast.parts[w.parts.start as usize], WordPart::ArithExpand { .. }));
 }
 
 // --- CondExpr unary, binary, =~, !(...) ---
@@ -1527,4 +1528,12 @@ fn analysis_coproc_name_precedes_each_compound_keyword() {
         assert!(!names.contains(&Some(b"JOB".as_slice())), "{source}");
         assert!(names.contains(&Some(b"pwd".as_slice())), "{source}");
     }
+}
+
+#[test]
+fn parses_c_style_for_with_double_semicolon_clauses() {
+    let ast = parse_ok("for ((;;)); do :; done");
+    assert!(matches!(first_cmd(&ast), Command::CStyleFor { init: None, cond: None, update: None, .. }));
+    let ast = parse_ok("for ((i=0;;i++)); do :; done");
+    assert!(matches!(first_cmd(&ast), Command::CStyleFor { init: Some(_), cond: None, update: Some(_), .. }));
 }
