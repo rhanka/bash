@@ -720,4 +720,90 @@ impl Fiber {
                         }
                     }
                 }
+                ArithTask::Unary { op } => {
+                    let v = vals.pop().unwrap_or(0.0);
+                    let res = match op {
+                        ArithUnaryOp::Pos => v,
+                        ArithUnaryOp::Neg => norm_zero(-v),
+                        ArithUnaryOp::LogNot => if v == 0.0 || v.is_nan() { 1.0 } else { 0.0 },
+                        ArithUnaryOp::BitNot => (!to_i32_js(v)) as f64,
+                        ArithUnaryOp::Inc | ArithUnaryOp::Dec => v,
+                    };
+                    vals.try_push(res)?;
+                }
+                ArithTask::BinaryRhs { ast: ai, op, right } => {
+                    let l = *vals.last().unwrap_or(&0.0);
+                    let truthy = l != 0.0 && !l.is_nan();
+                    match op {
+                        ArithBinOp::LogAnd => {
+                            if !truthy {
+                                *vals.last_mut().unwrap() = 0.0;
+                            } else {
+                                tasks.try_push(ArithTask::BinaryApply { op })?;
+                                tasks.try_push(ArithTask::Eval { ast: ai, id: right })?;
+                            }
+                        }
+                        ArithBinOp::LogOr => {
+                            if truthy {
+                                *vals.last_mut().unwrap() = 1.0;
+                            } else {
+                                tasks.try_push(ArithTask::BinaryApply { op })?;
+                                tasks.try_push(ArithTask::Eval { ast: ai, id: right })?;
+                            }
+                        }
+                        _ => {
+                            tasks.try_push(ArithTask::BinaryApply { op })?;
+                            tasks.try_push(ArithTask::Eval { ast: ai, id: right })?;
+                        }
+                    }
+                }
+                ArithTask::BinaryApply { op } => {
+                    let r = vals.pop().unwrap_or(0.0);
+                    let l = vals.pop().unwrap_or(0.0);
+                    let res = match op {
+                        ArithBinOp::Add => norm_zero(l + r),
+                        ArithBinOp::Sub => norm_zero(l - r),
+                        ArithBinOp::Mul => norm_zero(l * r),
+                        ArithBinOp::Div => {
+                            if r == 0.0 {
+                                return Err(arith_msg(self, b"division by 0")?);
+                            }
+                            norm_zero(f64_trunc(l / r))
+                        }
+                        ArithBinOp::Mod => {
+                            if r == 0.0 {
+                                return Err(arith_msg(self, b"division by 0")?);
+                            }
+                            norm_zero(l % r)
+                        }
+                        ArithBinOp::Pow => {
+                            if r < 0.0 {
+                                return Err(arith_msg(self, b"exponent less than 0")?);
+                            }
+                            f64_pow_js(l, r)
+                        }
+                        ArithBinOp::Shl => {
+                            let shift = (to_i32_js(r) as u32) & 0x1f;
+                            to_i32_js(l).wrapping_shl(shift) as f64
+                        }
+                        ArithBinOp::Shr => {
+                            let shift = (to_i32_js(r) as u32) & 0x1f;
+                            (to_i32_js(l) >> shift) as f64
+                        }
+                        ArithBinOp::BitAnd => (to_i32_js(l) & to_i32_js(r)) as f64,
+                        ArithBinOp::BitOr => (to_i32_js(l) | to_i32_js(r)) as f64,
+                        ArithBinOp::BitXor => (to_i32_js(l) ^ to_i32_js(r)) as f64,
+                        ArithBinOp::Lt => if l < r { 1.0 } else { 0.0 },
+                        ArithBinOp::Le => if l <= r { 1.0 } else { 0.0 },
+                        ArithBinOp::Gt => if l > r { 1.0 } else { 0.0 },
+                        ArithBinOp::Ge => if l >= r { 1.0 } else { 0.0 },
+                        ArithBinOp::Eq => if l == r { 1.0 } else { 0.0 },
+                        ArithBinOp::Ne => if l != r { 1.0 } else { 0.0 },
+                        ArithBinOp::LogAnd | ArithBinOp::LogOr => {
+                            if r != 0.0 && !r.is_nan() { 1.0 } else { 0.0 }
+                        }
+                        ArithBinOp::Comma => r,
+                    };
+                    vals.try_push(res)?;
+                }
 }
