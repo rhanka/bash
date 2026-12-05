@@ -28,13 +28,16 @@ function statusProbe() {
   return { last, hooks };
 }
 
-// The host fs API caps a path at `maxStringLength` (EFBIG), so listing the VFS of a case run under
-// `maxStringLength: 8` throws; such a run writes no file, so its listing counts as empty.
+// The host fs API caps a path at `maxStringLength` (EFBIG), so listing the VFS of
+// `l4/cap-string-and-array` (`maxStringLength: 8`) throws; that run writes no file, so its listing
+// counts as empty. Every other case keeps the error.
 const adapter = {
   name: sentropic.name,
   version: sentropic.version,
   async create(init) {
     const session = await sentropic.create(init);
+    const lim = init.engine?.executionLimits ?? {};
+    if (lim.maxStringLength !== 8 || lim.maxArrayElements !== 3) return session;
     const readFs = session.readFs.bind(session);
     session.readFs = () => readFs().catch((e) => {
       if (String(e?.message).startsWith("EFBIG")) return new Map();
