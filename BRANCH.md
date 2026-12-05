@@ -22,6 +22,8 @@ targets of the parity adapter, so the L7a oracle replays 29/29 with no pending c
   - `host/core/membrane.js`, `host/core/snapshot.js`, `host/core/abi/binding.js`
   - `host/index.js`, `host/browser.js`, `types/core.d.ts`
   - `harness/parity/l7a-adapter.mjs`, `test/l7a-*.test.mjs`, `test/pack.test.mjs`
+  - `test/l1b-kernel.test.mjs` (gate 18: the former ENOSYS stubs now work), `test/fixtures/host-disk-child.mjs`
+    (gate 17: the ESM loader reading the package's own lazy chunk is not guest disk access)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `packages/bash-jco/package.json`
