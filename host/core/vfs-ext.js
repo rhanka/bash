@@ -1,7 +1,7 @@
 // Lazy half of the L7a filesystems (spec/lots/L7a.md §1): the asynchronous `InMemoryFs` methods, lazy
 // file materialization, the read encodings and the `MountableFs` router. Imported only by `ext.js`.
 import { concat, decodeUtf8, latin1FromBytes, utf8 } from "./bytes.js";
-import { encodeContent, encodingOf, fsError, fsState, pathBytes, toMs, volumeOp, writeChunks } from "./fs.js";
+import { encodeContent, encodingOf, fsError, fsState, lazyKey, pathBytes, toMs, volumeOp, writeChunks } from "./fs.js";
 import { kernelVolumeOf } from "./driver.js";
 import { mountableState, route } from "./mountable-fs.js";
 import { resolvePath } from "./paths.js";
@@ -44,7 +44,7 @@ async function withLazy(st, fn) {
     } catch (e) {
       if (e.raw?.code !== "unsupported" || !e.raw.path.includes(0)) throw e;
       const f = decodeUtf8(e.raw.path).split("\0");
-      const entry = st.holder.lazy?.get(f[0] + "\0" + f[1]);
+      const entry = st.holder.lazy?.get(lazyKey(e.raw.path));
       if (!entry) throw fsError("io", e.syscall, e.path);
       publish(st, f, entry, await provide(entry, e.syscall, e.path));
     }

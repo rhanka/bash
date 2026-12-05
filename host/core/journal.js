@@ -3,7 +3,7 @@
 import { concat, decodeUtf8, utf8 } from "./bytes.js";
 import { KernelPoisonedError } from "./errors.js";
 import { bashState } from "./facade.js";
-import { fsError, fsState, volumeOp, writeChunks } from "./fs.js";
+import { fsError, fsState, lazyKey, volumeOp, writeChunks } from "./fs.js";
 import { Holder } from "./holder.js";
 import { dirname } from "./paths.js";
 
@@ -12,8 +12,8 @@ const VOLUMES = new WeakMap();
 
 /** One `vfs.op` on a volume, throwing the POSIX-coded error. */
 const run = (st, tag, val, path = "/") => volumeOp(st, st.holder.instance, val ? { tag, val } : { tag }, tag, path);
-const sorted = (list) => list.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-const paths = (st) => sorted(run(st, "all-paths").map((p) => decodeUtf8(p)));
+// The default sort orders strings by UTF-16 code units, like `<`.
+const paths = (st) => run(st, "all-paths").map((p) => decodeUtf8(p)).sort();
 
 /** The descriptor of one stored entry (bytes copied out of Wasm memory), or null when it is gone. A lazy
  * stub keeps its provider uncalled. */
@@ -23,8 +23,7 @@ function describe(st, path) {
   try {
     s = run(st, "lstat", path8, path);
   } catch (e) {
-    const f = e.raw?.code === "unsupported" && decodeUtf8(e.raw.path).split("\0");
-    const entry = f && st.holder.lazy?.get(f[0] + "\0" + f[1]);
+    const entry = e.raw?.code === "unsupported" && st.holder.lazy?.get(lazyKey(e.raw.path));
     if (entry) return { kind: "lazy", lazyLoad: entry.load, mode: entry.mode, mtimeMs: entry.mtimeMs };
     if (e.code === "ENOENT") return null;
     throw e;
@@ -108,7 +107,10 @@ function replay(st, tree) {
   }
   const links = new Map();
   const dirs = [];
-  for (const p of sorted([...tree.keys()])) {
+  // The staging name is outside the tree, so it never clobbers a guest entry.
+  let stage = "/\u0001journal-stage";
+  while (tree.has(stage)) stage += "\u0001";
+  for (const p of [...tree.keys()].sort()) {
     const d = tree.get(p);
     const path8 = utf8(p);
     const pair = (tag, source) => run(st, tag, { source, target: path8, recursive: false }, p);
@@ -119,14 +121,13 @@ function replay(st, tree) {
     } else if (d.kind === "symlink") pair("symlink", d.target);
     else if (links.has(d.ino)) pair("hard-link", links.get(d.ino));
     else {
-      const at = tree.get(dirname(p))?.kind === "symlink" ? "/\u0001journal-stage" : p;
+      const at = tree.get(dirname(p))?.kind === "symlink" ? stage : p;
       const val = { path: utf8(at), mode: d.mode, mtimeMs: d.mtimeMs };
       if (d.data) {
         writeChunks(st, st.holder.instance, val.path, d.data, { mode: d.mode, mtime: Number(d.mtimeMs) }, false, at);
         links.set(d.ino, path8);
       } else {
-        const f = decodeUtf8(run(st, "write-lazy", val, at)).split("\0");
-        (st.holder.lazy ??= new Map()).set(f[0] + "\0" + f[1], { ...val, load: d.lazyLoad });
+        (st.holder.lazy ??= new Map()).set(lazyKey(run(st, "write-lazy", val, at)), { ...val, load: d.lazyLoad });
       }
       if (at !== p) pair("rename", val.path);
     }
