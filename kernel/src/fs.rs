@@ -600,6 +600,13 @@ impl Vfs {
     }
 
     pub fn resolve_host_mount<'a>(&self, normalized_path: &'a [u8]) -> Option<(u32, &'a [u8])> {
+        // `/dev/fd` stays in the kernel volume: process substitutions stage their data there,
+        // even under a read-only host mount (L4-3, BR06-EX3).
+        if let Some(rest) = normalized_path.strip_prefix(b"/dev/fd") {
+            if rest.is_empty() || rest.starts_with(b"/") {
+                return None;
+            }
+        }
         self.mounts.borrow().iter().filter_map(|(mount, id)| {
             let rest = normalized_path.strip_prefix(mount.as_slice())?;
             if mount.as_slice() == b"/" {

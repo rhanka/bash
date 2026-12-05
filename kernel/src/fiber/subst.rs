@@ -119,10 +119,6 @@ impl Fiber {
         };
         let path = fmt_in(&self.live, |s| write!(s, "/dev/fd/{fd}"))?;
         let path = bytes_in(path.as_str().as_bytes(), &self.live)?;
-        if self.shell.root.resolve_host_mount(&path).is_some() {
-            // The kernel cannot stage the data on a host mount: fail closed.
-            return Err(Fail::Unsupported("process substitution: /dev/fd is on a host mount"));
-        }
         let _ = self.shell.root.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None });
         let _ = self.shell.root.op(Op::WriteFile { path: &path, data: b"", offset: None, truncate: true, mode: None, mtime_ms: None });
         self.vm.proc_fds |= 1u64 << fd;
@@ -208,8 +204,11 @@ impl Fiber {
         self.charge_work(1 + ((self.cwd.len() + name.len()) / BYTE_CHUNK) as u64)?;
         let root = &self.shell.root;
         let path = if name.contains(&0) { Err(Code::NotFound) } else { root.resolve(&self.cwd, &name) };
-        if path.as_deref().is_ok_and(|p| root.resolve_host_mount(p).is_some()) {
-            return Err(Fail::Unsupported("$(<file): host mount not supported"));
+        if let Ok(path) = path.as_deref() {
+            if root.resolve_host_mount(path).is_some() {
+                // Read through the host: `step_shorthand` suspends on an FsBatch read.
+                return Ok(self.vm.frames.try_push(Frame::ShorthandRead(bytes_in(path, &self.live)?))?);
+            }
         }
         let path = path.ok();
         let size = path.as_deref().and_then(|p| match root.op(Op::Stat(p)) {
@@ -229,6 +228,37 @@ impl Fiber {
                 self.subst_done(out, 0)
             }
             _ => self.subst_done(KBytes::new_in(&self.live), 1),
+        }
+    }
+}
+
+impl Fiber {
+    /// `$(<file)` on a host mount: requests the file, then completes the substitution.
+    pub(super) fn step_shorthand(&mut self, path: KBytes) -> Result<Option<Step>, Fail> {
+        let cap = self.shell.lim.vals[I_STRING_LENGTH].saturating_mul(4);
+        let reply = match self.vm.read_reply.take() {
+            Some(reply) => reply,
+            None => {
+                let (mount, rest) = self.shell.root.resolve_host_mount(&path).ok_or(Fail::Unsupported("$(<file): no host mount"))?;
+                let len = cap.saturating_add(1).min(u32::MAX as u64) as u32;
+                let mut ops = KVec::new_in(&self.live);
+                ops.try_push(BatchOp::ReadFile { path: bytes_in(rest, &self.live)?, offset: 0, len })?;
+                match self.host_fs_batch(mount, ops) {
+                    Ok(req) => {
+                        self.vm.frames.try_push(Frame::ShorthandRead(path))?;
+                        return Ok(Some(self.host(Pending::RedirRead, req)));
+                    }
+                    Err(code) => Err(code),
+                }
+            }
+        };
+        match reply {
+            Ok(data) if data.len() as u64 > cap => Err(Fail::StringLength),
+            Ok(data) => {
+                self.charge_work(1 + (data.len() / BYTE_CHUNK) as u64)?;
+                self.subst_done(data, 0).map(|()| None)
+            }
+            Err(_) => self.subst_done(KBytes::new_in(&self.live), 1).map(|()| None),
         }
     }
 }

@@ -117,6 +117,8 @@ enum Frame {
     RedirectWrite { path: KBytes, prior: [Option<usize>; 2], written: usize },
     Targets([Option<usize>; 2]),
     ProcCleanup { fd: u8, path: KBytes, body: Option<Span> },
+    /// `$(<file)` on a host mount, waiting on its read.
+    ShorthandRead(KBytes),
     RestoreStdin(KChunks),
     Define {
         name: Span,
@@ -532,7 +534,7 @@ impl Fiber {
                     }
                 }
                 Frame::SetLastArg(arg) => self.last_arg = arg,
-                frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::Targets(_) | Frame::ProcCleanup { .. }
+                frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::Targets(_) | Frame::ProcCleanup { .. } | Frame::ShorthandRead(_)
                 | Frame::RedirectWrite { .. } | Frame::RestoreStdin(_) | Frame::Define { .. }) => {
                     if let Some(step) = self.step_cold_io(program, frame)? { return Ok(Some(step)); }
                 }
@@ -593,6 +595,7 @@ impl Fiber {
                 Frame::RedirSetup(setup) => return self.step_redirs(ast, setup),
                 Frame::Targets(prior) => self.vm.targets = prior,
                 Frame::ProcCleanup { fd, path, body } => self.proc_cleanup(fd, path, body)?,
+                Frame::ShorthandRead(path) => return self.step_shorthand(path),
                 Frame::RedirectWrite { path, prior, mut written } => {
                     let sink = self.vm.pipes.len() - 1;
                     let mut result = self.vm.redirect_reply.take().unwrap_or(Ok(()));

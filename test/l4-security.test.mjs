@@ -62,14 +62,13 @@ test("S11: the virtual clock and PRNG are deterministic without host clock calls
   await new Promise((done) => setTimeout(done, 20));
   const b = await once();
   assert.equal(a.stdout, b.stdout);
-  // `$RANDOM` and `$SECONDS` expand empty in this kernel (source-gap, outside L4-3).
-  assert.match(a.stdout, /\|Thu Jan  1\|.*\|00:00:00\|1970-01-01 00:00:00\n$/);
+  assert.match(a.stdout, /^\d{1,5}\|\d{1,5}\|0\|Thu Jan  1\|.*\|00:00:00\|1970-01-01 00:00:00\n$/);
   assert.equal(calls.filter((t) => t === "clock").length, 0);
   await Bash.precompile();
   assert.equal(new Bash().execSync(script).stdout, a.stdout);
 });
 
-test("S11: process substitution leaves no /dev/fd entry and fails closed on a host-mounted /", async () => {
+test("S11: process substitution and $(<f) work on a read-only host / and leave no /dev/fd entry", async () => {
   const bash = new Bash();
   const r = await bash.exec("cat <(echo hi) > >(cat); shopt -s nullglob; echo /dev/fd/*");
   assert.equal(r.stdout, "hi\n\n");
@@ -77,9 +76,8 @@ test("S11: process substitution leaves no /dev/fd entry and fails closed on a ho
   try {
     fs.writeFileSync(join(dir, "f.txt"), "data\n");
     const ro = new Bash({ fs: new OverlayFs({ root: dir, mountPoint: "/", readOnly: true }) });
-    const p = await ro.exec("cat <(echo hi)");
-    assert.equal(p.exitCode, 1);
-    assert.equal(p.stderr, "bash: process substitution: /dev/fd is on a host mount\n");
+    const p = await ro.exec("cat <(echo hi); echo x > >(cat); echo \"$(</f.txt)\"; shopt -s nullglob; echo /dev/fd/*");
+    assert.deepEqual([p.stdout, p.stderr, p.exitCode], ["hi\nx\ndata\n\n", "", 0]);
     await assert.rejects(ro.exec("echo x > /ro_file"), /EROFS/);
     // Globbing and `<` reach the host mount through FsBatch.
     const g = await ro.exec("echo /f*; cat < /f.txt; for f in /*.txt; do echo $f; done");
