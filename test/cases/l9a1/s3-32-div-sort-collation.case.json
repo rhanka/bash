@@ -1,0 +1,36 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/mix.txt": "b\nA\na\nB\n_x\n-y\n10\n9\n Z\n~\n"
+  },
+  "id": "l9a1/s3-32-div-sort-collation",
+  "steps": [
+    {
+      "script": "sort mix.txt",
+      "stdin": "é\ne\nz\nÉ\na b\nab\na-b\naB\n"
+    },
+    {
+      "script": "sort -r mix.txt",
+      "stdin": "é\ne\nz\nÉ\na b\nab\na-b\naB\n"
+    },
+    {
+      "script": "sort -f mix.txt",
+      "stdin": "é\ne\nz\nÉ\na b\nab\na-b\naB\n"
+    },
+    {
+      "script": "sort",
+      "stdin": "é\ne\nz\nÉ\na b\nab\na-b\naB\n"
+    },
+    {
+      "script": "sort -d mix.txt",
+      "stdin": "é\ne\nz\nÉ\na b\nab\na-b\naB\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "divergence",
+    "S-L9a1-1"
+  ],
+  "title": "Expected divergence (S-L9a1-1): POSIX byte collation vs host ICU collation"
+}

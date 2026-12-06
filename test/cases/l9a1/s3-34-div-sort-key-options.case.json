@@ -1,0 +1,25 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/k.txt": "bob 30 nyc\namy 25 sfo\ncal 12 atl\ndan 9 nyc\neve 30 atl\n"
+  },
+  "id": "l9a1/s3-34-div-sort-key-options",
+  "steps": [
+    {
+      "script": "sort -k 2,2n -r k.txt"
+    },
+    {
+      "script": "sort -r -k 2,2n k.txt"
+    },
+    {
+      "script": "sort -n -k 2,2r k.txt"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "divergence",
+    "P-L9a1-3"
+  ],
+  "title": "Expected divergence (P-L9a1-3): per-key option isolation from global options"
+}

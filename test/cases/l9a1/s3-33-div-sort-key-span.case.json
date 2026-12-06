@@ -1,0 +1,33 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s3-33-div-sort-key-span",
+  "steps": [
+    {
+      "script": "sort -k 2",
+      "stdin": "x  b 10\ny a 9\nz a 10\n w c 9\n"
+    },
+    {
+      "script": "sort -k 2,2",
+      "stdin": "x  b 10\ny a 9\nz a 10\n w c 9\n"
+    },
+    {
+      "script": "sort -k 2,2b",
+      "stdin": "x  b 10\ny a 9\nz a 10\n w c 9\n"
+    },
+    {
+      "script": "sort -k 2.1,2.1",
+      "stdin": "x  b 10\ny a 9\nz a 10\n w c 9\n"
+    },
+    {
+      "script": "sort -k 2.2,2.2",
+      "stdin": "x  b 10\ny a 9\nz a 10\n w c 9\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "divergence",
+    "P-L9a1-3"
+  ],
+  "title": "Expected divergence (P-L9a1-3): sort -k open end, blank preservation, and character offsets"
+}
