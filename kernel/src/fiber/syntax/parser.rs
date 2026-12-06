@@ -2354,9 +2354,7 @@ impl ParseCtx<'_, '_> {
                     return self.start_case_pattern(root_source);
                 }
                 CasePhase::AfterPattern => {
-                    let ParseResult::Word(p) = self.take_ret() else {
-                        unreachable!();
-                    };
+                    let p = self.ret_word();
                     self.push_tmp_word(p)?;
                     if self.cur_kind() == TokenKind::Pipe {
                         self.cur_advance();
@@ -2375,9 +2373,7 @@ impl ParseCtx<'_, '_> {
                     return self.start_compound_list();
                 }
                 CasePhase::AfterBody => {
-                    let ParseResult::StmtList(body) = self.take_ret() else {
-                        unreachable!();
-                    };
+                    let body = self.ret_span();
                     let terminator = match self.cur_kind() {
                         TokenKind::DSemi => {
                             self.cur_advance();
@@ -2403,83 +2399,41 @@ impl ParseCtx<'_, '_> {
                         .map_err(|e| self.fail_mem(e))?;
                     f.phase = CasePhase::NextItem;
                 }
-                CasePhase::AfterRedirs => {
-                    let ParseResult::Redirs(redirs) = self.take_ret() else {
-                        unreachable!();
-                    };
-                    let ibase = f.items_base as usize;
-                    let i_start = self.ast.case_items.len();
-                    for i in ibase..self.tmp_case_items.len() {
-                        if let Err(e) = self.ast.case_items.try_push(self.tmp_case_items[i]) {
-                            return Err(self.fail_mem(e));
-                        }
-                    }
-                    self.tmp_case_items.truncate(ibase);
-                    return self.finish_cmd(Command::Case {
-                        word: f.word,
-                        items: Span::new(i_start, self.ast.case_items.len()),
-                        redirs,
-                    });
-                }
             }
         }
     }
 
-    #[inline(never)]
     fn start_case_pattern(&mut self, root_source: &[u8]) -> PRes {
-        if matches!(
-            self.cur_kind(),
-            TokenKind::Eof
-                | TokenKind::Newline
-                | TokenKind::RParen
-                | TokenKind::Pipe
-                | TokenKind::DSemi
-                | TokenKind::SemiAnd
-                | TokenKind::SemiSemiAnd
-        ) {
+        const STOP: u64 = TokenKind::Eof.bit()
+            | TokenKind::Newline.bit()
+            | TokenKind::RParen.bit()
+            | TokenKind::Pipe.bit()
+            | TokenKind::DSemi.bit()
+            | TokenKind::SemiAnd.bit()
+            | TokenKind::SemiSemiAnd.bit();
+        if self.cur_kind().in_mask(STOP) {
             return Err(self.fail_unexpected());
         }
         self.start_consume_word(false, root_source)
     }
 
-    #[inline(never)]
     fn start_wrap(&mut self, subshell: bool) -> PRes {
         self.cur_advance();
         self.enter_compound()?;
-        self.push_frame(ParseFrame::Wrap(WrapFrame {
-            subshell,
-            body: Span::empty(),
-            phase: WrapPhase::AfterBody,
-        }))?;
+        self.push_frame(ParseFrame::Wrap(subshell))?;
         self.start_compound_list()
     }
 
-    #[inline(never)]
-    fn step_wrap(&mut self, mut f: WrapFrame) -> PRes {
-        match f.phase {
-            WrapPhase::AfterBody => {
-                let ParseResult::StmtList(body) = self.take_ret() else {
-                    unreachable!();
-                };
-                self.cur_expect(if f.subshell { TokenKind::RParen } else { TokenKind::RBrace })?;
-                self.leave_depth();
-                f.body = body;
-                f.phase = WrapPhase::AfterRedirs;
-                self.push_frame(ParseFrame::Wrap(f))?;
-                self.start_trailing_redirs()
-            }
-            WrapPhase::AfterRedirs => {
-                let ParseResult::Redirs(redirs) = self.take_ret() else {
-                    unreachable!();
-                };
-                let cmd = if f.subshell {
-                    Command::Subshell { body: f.body, redirs }
-                } else {
-                    Command::Group { body: f.body, redirs }
-                };
-                self.finish_cmd(cmd)
-            }
-        }
+    fn step_wrap(&mut self, subshell: bool) -> PRes {
+        let body = self.ret_span();
+        self.cur_expect(if subshell { TokenKind::RParen } else { TokenKind::RBrace })?;
+        self.leave_depth();
+        let cmd = if subshell {
+            Command::Subshell { body, redirs: Span::empty() }
+        } else {
+            Command::Group { body, redirs: Span::empty() }
+        };
+        self.finish_compound_with_redirs(cmd)
     }
 
     fn start_function_keyword(&mut self) -> PRes {
@@ -2496,7 +2450,6 @@ impl ParseCtx<'_, '_> {
         }
         self.push_frame(ParseFrame::FuncDef(FuncDefFrame {
             name,
-            body: CmdId(0),
             phase: FuncPhase::BeforeBody,
         }))
     }
@@ -2508,12 +2461,10 @@ impl ParseCtx<'_, '_> {
         self.cur_advance(); // `)`
         self.push_frame(ParseFrame::FuncDef(FuncDefFrame {
             name,
-            body: CmdId(0),
             phase: FuncPhase::BeforeBody,
         }))
     }
 
-    #[inline(never)]
     fn step_func_def(&mut self, mut f: FuncDefFrame, root_source: &[u8]) -> PRes {
         match f.phase {
             FuncPhase::BeforeBody => {
@@ -2528,28 +2479,16 @@ impl ParseCtx<'_, '_> {
                 Ok(())
             }
             FuncPhase::AfterBody => {
-                let ParseResult::Cmd(body) = self.take_ret() else {
-                    unreachable!();
-                };
-                f.body = body;
-                f.phase = FuncPhase::AfterRedirs;
-                self.push_frame(ParseFrame::FuncDef(f))?;
-                self.start_trailing_redirs()
-            }
-            FuncPhase::AfterRedirs => {
-                let ParseResult::Redirs(redirs) = self.take_ret() else {
-                    unreachable!();
-                };
-                self.finish_cmd(Command::FunctionDef {
+                let body = self.ret_cmd();
+                self.finish_compound_with_redirs(Command::FunctionDef {
                     name: f.name,
-                    body: f.body,
-                    redirs,
+                    body,
+                    redirs: Span::empty(),
                 })
             }
         }
     }
 
-    #[inline(never)]
     fn start_arith_cmd(&mut self, root_source: &[u8]) -> PRes {
         let line = self.cur_pos().line;
         self.cur_advance(); // consume `((`
@@ -2566,11 +2505,7 @@ impl ParseCtx<'_, '_> {
         self.cur_expect(TokenKind::DParenEnd)?;
         let err_pos = self.cur_pos();
         let slice = self.push_temp_raw(buf)?;
-        self.push_frame(ParseFrame::ArithCmd(ArithCmdFrame {
-            line,
-            expr: ArithId(0),
-            waiting_redirs: false,
-        }))?;
+        self.push_frame(ParseFrame::ArithCmd(line))?;
         self.start_arith_root(slice, err_pos, origin, true)
     }
 
