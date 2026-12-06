@@ -550,14 +550,59 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(())
     }
 
-    #[inline(always)]
-    fn attach_pending_heredocs(&mut self) -> Result<(), Error> {
-        if self.pending_heredocs.is_empty() {
-            return Ok(());
-        }
-        self.attach_pending_heredocs_slow()
+    pub(super) fn start_sub_script_bytes(
+        &mut self,
+        bytes: KBytes,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        self.enter_depth(err_pos)?;
+        self.pending_sub = Some(PendingSubScript {
+            src: SubScriptSrc::Owned(bytes),
+            origin,
+        });
+        Ok(())
     }
 
+    #[inline(never)]
+    fn lex_pending_sub(&mut self, sub: PendingSubScript) -> Result<(), Error> {
+        let lex_out = match &sub.src {
+            SubScriptSrc::Slice(r) => {
+                let bytes = slice_of(&self.scripts, &self.bufs, *r);
+                lex(bytes, self.max_heredoc_size, self.budget, self.work, self.depth_cap)?
+            }
+            SubScriptSrc::Owned(bytes) => {
+                lex(bytes, self.max_heredoc_size, self.budget, self.work, self.depth_cap)?
+            }
+        };
+        self.finish_start_sub_script(lex_out, sub.origin)
+    }
+
+    fn finish_start_sub_script(
+        &mut self,
+        lex_out: LexOutput,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        self.cumulative_tokens = self.cumulative_tokens.saturating_add(lex_out.len() + 1);
+        if self.cumulative_tokens > TOKEN_CAP {
+            self.leave_depth();
+            if self.analyzing() {
+                return Err(Error::Work);
+            }
+            return Err(err_cumulative_tokens(self.budget));
+        }
+        self.scripts.try_push(ScriptState {
+            lex: lex_out,
+            at: 0,
+            origin: origin.origin,
+            enclosing: origin.enclosing,
+            pending_heredocs: KVec::new_in(self.budget),
+        })?;
+        self.push_frame(ParseFrame::Script(ScriptFrame::new(self.budget, true)))?;
+        Ok(())
+    }
+
+    /// Unified non-recursive trampoline driving all parser, conditional, word, and arithmetic frames.
     #[inline(never)]
     fn attach_pending_heredocs_slow(&mut self) -> Result<(), Error> {
         let pending = core::mem::replace(
