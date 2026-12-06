@@ -163,3 +163,53 @@ test("[ / test handles -a/-o operands, POSIX 1..4 arg rules, and precedence", as
     assert.equal(r.stdout, want, script);
   }
 });
+
+test("[[ ]] RHS command substitutions (including host-mount cat) and arithmetic errors", async () => {
+  const hostFs = new InMemoryFs();
+  await hostFs.writeFile("/pat", "h*\n");
+  await hostFs.writeFile("/re", "^h\n");
+  await hostFs.writeFile("/lit", "hello\n");
+  const mounted = bash({
+    fs: new MountableFs({ mounts: [{ mountPoint: "/m", filesystem: hostFs }] }),
+  });
+
+  const substCases = [
+    ['[[ hello == "$(echo hello)" ]]; echo $?', "0\n"],
+    ["[[ hello == $(echo 'h*') ]]; echo $?", "0\n"],
+    ['[[ hello == "$(echo \'h*\')" ]]; echo $?', "1\n"],
+    ['[[ \'h*\' == "$(echo \'h*\')" ]]; echo $?', "0\n"],
+    ["[[ hello != $(echo 'h*') ]]; echo $?", "1\n"],
+    ["[[ world != $(echo 'h*') ]]; echo $?", "0\n"],
+    ["[[ hello =~ $(echo '^h') ]]; echo $?", "0\n"],
+    ['[[ hello =~ "$(echo \'^h\')" ]]; echo $?', "0\n"],
+    ["[[ world =~ $(echo '^h') ]]; echo $?", "1\n"],
+    ["[[ hello == $(echo 'h*')$(echo 'o') ]]; echo $?", "0\n"],
+    ["[[ hello == $(cat /m/pat) ]]; echo $?", "0\n"],
+    ['[[ hello == "$(cat /m/pat)" ]]; echo $?', "1\n"],
+    ['[[ hello == "$(cat /m/lit)" ]]; echo $?', "0\n"],
+    ["[[ hello =~ $(cat /m/re) ]]; echo $?", "0\n"],
+    ["[[ world =~ $(cat /m/re) ]]; echo $?", "1\n"],
+  ];
+  for (const [script, want] of substCases) {
+    const r = await mounted.exec(script);
+    assert.equal(r.stderr, "", script);
+    assert.equal(r.stdout, want, script);
+  }
+
+  for (const script of [
+    "[[ $((1+)) -eq 1 ]]",
+    "[[ 1 -eq $((1+)) ]]",
+    "[[ -d $((1+)) ]]",
+    "[[ $((1+)) ]]",
+    "[[ hello == $((1+)) ]]",
+    "[[ hello =~ $((1+)) ]]",
+  ]) {
+    const r = await mounted.exec(script);
+    assert.equal(r.exitCode, 1, script);
+    assert.notEqual(r.stderr, "", script);
+  }
+  const cont = await mounted.exec("[[ $((1+)) -eq 1 ]]; echo $?");
+  assert.equal(cont.exitCode, 0);
+  assert.equal(cont.stdout, "1\n");
+  assert.notEqual(cont.stderr, "");
+});
