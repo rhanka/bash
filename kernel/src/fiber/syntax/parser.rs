@@ -438,38 +438,115 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         )
     }
 
-    pub(super) fn set_buffer_origin(&mut self, raw: &[u8], start: u32) -> Result<(), Error> {
-        if self.ctx.analyzing() {
-            for index in (0..self.at).rev() {
-                let token = self.lex.at(index);
+    pub(super) fn compute_buffer_origin(
+        &mut self,
+        buf: &[u8],
+        start: u32,
+        root_source: &[u8],
+    ) -> Result<OriginInfo, Error> {
+        if self.analyzing() {
+            let at = self.cur_script().at;
+            for index in (0..at).rev() {
+                let token = self.cur_script().lex.at(index);
                 if token.src_start < start {
                     break;
                 }
-                (self.ctx.work)(1).map_err(|()| Error::Work)?;
-                self.ctx.check_lexical_depth(token.lexical_depth)?;
+                (self.work)(1).map_err(|()| Error::Work)?;
+                self.check_lexical_depth(token.lexical_depth)?;
             }
         }
-        self.set_origin(raw, start, self.prev_src_end().max(start), false)
+        let end = self.cur_prev_src_end().max(start);
+        self.compute_origin_bytes(buf, start, end, false, root_source)
     }
 
-    fn set_origin(&mut self, raw: &[u8], start: u32, end: u32, prefix: bool) -> Result<(), Error> {
-        if !self.ctx.analyzing() {
-            return Ok(());
+    fn compute_origin(
+        &mut self,
+        raw: SliceRef,
+        start: u32,
+        end: u32,
+        prefix: bool,
+        root_source: &[u8],
+    ) -> Result<OriginInfo, Error> {
+        if !self.analyzing() {
+            return Ok(OriginInfo::NONE);
         }
+        let raw_len = raw.len();
+        let s = self.cur_script();
         let start = start as usize;
         let end = end as usize;
-        let enclosing = self.origin.map(|base| Span::new(base + start, base + end)).or(self.enclosing);
+        let enclosing = s.origin.map(|base| Span::new(base + start, base + end)).or(s.enclosing);
         let mut origin = None;
-        if let Some(base) = self.origin {
-            (self.ctx.work)((raw.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
-            // Here-doc content may end before its delimiter. Other tokens must match in full.
-            if (prefix || raw.len() == end - start)
-                && self.source[start..end].starts_with(raw)
+        if let Some(base) = s.origin {
+            (self.work)((raw_len as u64).div_ceil(32)).map_err(|()| Error::Work)?;
+            let raw_bytes = slice_of(&self.scripts, &self.bufs, raw);
+            if (prefix || raw_len == end - start)
+                && root_source[base + start..base + end].starts_with(raw_bytes)
             {
                 origin = Some(base + start);
             }
         }
-        self.ctx.word_origin = (raw.as_ptr() as usize, raw.len(), origin, enclosing);
+        Ok(OriginInfo { origin, enclosing })
+    }
+
+    fn compute_origin_bytes(
+        &mut self,
+        raw_bytes: &[u8],
+        start: u32,
+        end: u32,
+        prefix: bool,
+        root_source: &[u8],
+    ) -> Result<OriginInfo, Error> {
+        if !self.analyzing() {
+            return Ok(OriginInfo::NONE);
+        }
+        let s = self.cur_script();
+        let start = start as usize;
+        let end = end as usize;
+        let enclosing = s.origin.map(|base| Span::new(base + start, base + end)).or(s.enclosing);
+        let mut origin = None;
+        if let Some(base) = s.origin {
+            (self.work)((raw_bytes.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
+            if (prefix || raw_bytes.len() == end - start)
+                && root_source[base + start..base + end].starts_with(raw_bytes)
+            {
+                origin = Some(base + start);
+            }
+        }
+        Ok(OriginInfo { origin, enclosing })
+    }
+
+    pub(super) fn start_consume_word(
+        &mut self,
+        allow_brace: bool,
+        root_source: &[u8],
+    ) -> Result<(), Error> {
+        let script_idx = (self.scripts.len() - 1) as u32;
+        let token = {
+            let s = self.cur_script();
+            s.lex.at(s.at)
+        };
+        let slice = SliceRef {
+            buf: BufSrc::ScriptLex(script_idx),
+            start: token.text.start,
+            end: token.text.end,
+        };
+        let origin = self.compute_word_origin(slice, token, root_source)?;
+        self.cur_advance();
+        let err_pos = self.cur_pos();
+        self.start_word(slice, err_pos, origin, allow_brace, true, true, false)
+    }
+
+    pub(super) fn start_sub_script(
+        &mut self,
+        source_ref: SliceRef,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        self.enter_depth(err_pos)?;
+        self.pending_sub = Some(PendingSubScript {
+            src: SubScriptSrc::Slice(source_ref),
+            origin,
+        });
         Ok(())
     }
 
