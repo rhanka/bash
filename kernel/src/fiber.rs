@@ -17,6 +17,8 @@ mod arith;
 mod array;
 mod brace;
 mod expand;
+mod fdio;
+mod fdtab;
 mod glob_walk;
 pub(crate) mod io;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -34,6 +36,7 @@ mod vm;
 mod words;
 mod xform;
 use array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs};
+use fdtab::{FdEntry, FdTable};
 pub(crate) use expand::BYTE_CHUNK;
 use syntax::{utf16_len, Ast};
 use vm::{ResolveOutcome, Vm};
@@ -178,8 +181,8 @@ pub enum Fail {
     Output,
     Input,
     StringLength,
-    /// A redirection target over the 1,024-byte pilot word cap.
-    TargetLength,
+    /// Open descriptors exceeded `maxFileDescriptors` (L5-3a, §4.4).
+    FdLimit(u64),
     Elements,
     Arguments,
     CommandCount,
@@ -217,7 +220,7 @@ impl Fail {
             Self::Output
             | Self::Input
             | Self::StringLength
-            | Self::TargetLength
+            | Self::FdLimit(_)
             | Self::Elements
             | Self::Arguments
             | Self::CommandCount
@@ -348,6 +351,7 @@ pub struct Fiber {
     pub(crate) opts: ShellOpts,
     pub(crate) shopt: ShoptOpts,
     pub(crate) arrays: ArrayStore,
+    pub(crate) fds: FdTable,
     pub(crate) current_line: u32,
     pub(crate) bash_pid: u32,
     /// `RANDOM=seed` / `SECONDS=n` state: the assigned value (held, so a new assignment is a
@@ -484,6 +488,7 @@ impl Fiber {
             opts: ShellOpts::default(),
             shopt: ShoptOpts::default(),
             arrays: ArrayStore::new_in(&live),
+            fds: FdTable::new_in(&live),
             current_line: 1,
             bash_pid: shell.process_info.pid,
             dyn_vars: core::cell::RefCell::new([None, None]),
@@ -548,31 +553,28 @@ impl Fiber {
             .is_some_and(|total| total <= self.out_cap)
     }
 
-    fn target(&mut self, channel: Chan) -> (&mut KChunks, bool) {
-        let index = usize::from(channel == Chan::Stderr);
-        match self.vm.targets[index] {
-            Some(vm::OUT_SLOT) => return (&mut self.stdout, false),
-            Some(vm::ERR_SLOT) => return (&mut self.stderr, false),
-            _ => {}
-        }
-        if let Some(pipe) = self.vm.targets[index] {
-            (&mut self.vm.pipes.as_mut_slice()[pipe], true)
-        } else if index == 1 {
-            (&mut self.stderr, false)
-        } else {
-            (&mut self.stdout, false)
-        }
-    }
-
     pub(crate) fn write_out(&mut self, channel: Chan, data: &[u8]) -> Result<(), Fail> {
-        if !self.out_len_ok(data.len() as u64) {
-            return Err(Fail::Output);
+        let index = usize::from(channel == Chan::Stderr) + 1;
+        match &self.fds.std[index] {
+            FdEntry::Stdout => {
+                if !self.out_len_ok(data.len() as u64) {
+                    return Err(Fail::Output);
+                }
+                self.stdout.try_append(data)?;
+                self.out_total += data.len() as u64;
+                self.stdout_bytes |= channel == Chan::StdoutBytes;
+                Ok(())
+            }
+            FdEntry::Stderr => {
+                if !self.out_len_ok(data.len() as u64) {
+                    return Err(Fail::Output);
+                }
+                self.stderr.try_append(data)?;
+                self.out_total += data.len() as u64;
+                Ok(())
+            }
+            _ => self.write_fd_slow(channel, data),
         }
-        let (target, piped) = self.target(channel);
-        target.try_append(data)?;
-        self.out_total += data.len() as u64;
-        self.stdout_bytes |= !piped && channel == Chan::StdoutBytes;
-        Ok(())
     }
 
     #[cfg(feature = "test-commands")]
@@ -1326,16 +1328,20 @@ impl Fiber {
     #[inline(never)]
     fn resume_command(&mut self, outcome: Option<Outcome<'_>>) -> Result<Option<Step>, Fail> {
         let mut frame = self.active.take().expect("resumable command has a frame");
-        let poll = frame.resume(
-            &mut CmdCtx {
-                fiber: self,
-                xpg_echo: false,
-            },
-            outcome,
-        )?;
-        if !matches!(poll, CmdPoll::Done(_)) {
-            self.active = Some(frame);
+        let poll = match frame.resume(&mut CmdCtx { fiber: self, xpg_echo: false }, outcome) {
+            Ok(poll) => poll,
+            Err(fail) => {
+                self.unmount_stdin();
+                self.finish_cmd_io(1);
+                return Err(fail);
+            }
+        };
+        if let CmdPoll::Done(code) = poll {
+            self.unmount_stdin();
+            self.last_exit = self.finish_cmd_io(code);
+            return Ok(None);
         }
+        self.active = Some(frame);
         Ok(self.command_poll(poll))
     }
 
@@ -1346,6 +1352,8 @@ impl Fiber {
             self.write_out(Chan::Stderr, b"bash: permission denied\n")?;
             return Ok(Flow::Next);
         }
+        self.mount_stdin()?;
+        self.start_cmd_io(fdio::ActiveCmd::Owned(bytes_in(name, &self.live)?));
         Ok(Flow::Host(
             Pending::Custom,
             HostReq::Custom {
@@ -1360,20 +1368,25 @@ impl Fiber {
 
     fn complete(&mut self, p: Pending, o: Outcome<'_>) -> Result<Option<(Pending, HostReq)>, CompleteError> {
         match p {
-            Pending::Custom => match o {
-                Outcome::CommandExit(n) => self.last_exit = n,
-                Outcome::Denied => {
-                    self.last_exit = 126;
-                    self.write_out(Chan::Stderr, b"bash: permission denied\n")
-                        .map_err(CompleteError::Fail)?;
+            Pending::Custom => {
+                self.unmount_stdin();
+                match o {
+                    Outcome::CommandExit(n) => self.last_exit = self.finish_cmd_io(n),
+                    Outcome::Denied => {
+                        self.last_exit = 126;
+                        self.finish_cmd_io(126);
+                        self.write_out(Chan::Stderr, b"bash: permission denied\n")
+                            .map_err(CompleteError::Fail)?;
+                    }
+                    Outcome::Failed(msg) => {
+                        self.last_exit = 1;
+                        self.finish_cmd_io(1);
+                        self.write_out(Chan::Stderr, msg)
+                            .map_err(CompleteError::Fail)?;
+                    }
+                    _ => return Err(CompleteError::BadOutcome),
                 }
-                Outcome::Failed(msg) => {
-                    self.last_exit = 1;
-                    self.write_out(Chan::Stderr, msg)
-                        .map_err(CompleteError::Fail)?;
-                }
-                _ => return Err(CompleteError::BadOutcome),
-            },
+            }
             Pending::ResolveStat => return self.complete_resolve(o),
             Pending::Glob => return self.complete_glob(o).map_err(CompleteError::Fail),
             Pending::RedirRead => self.complete_read(o),
@@ -1433,9 +1446,9 @@ impl Fiber {
                 );
                 "maxStringLength"
             }
-            Fail::TargetLength => {
-                let _ = writeln!(text, "bash: redirection target: length limit exceeded (1024 bytes)");
-                "maxStringLength"
+            Fail::FdLimit(cap) => {
+                let _ = writeln!(text, "bash: too many open file descriptors (max {cap})");
+                "maxFileDescriptors"
             }
             Fail::Elements | Fail::Arguments => {
                 let kind = if matches!(fail, Fail::Elements) {
@@ -1634,6 +1647,7 @@ impl Fiber {
             self.unwind_scopes(exit);
         }
         self.vm = Vm::new(&self.live);
+        self.fds = FdTable::new_in(&self.live);
         self.arrays = ArrayStore::new_in(&self.live);
         self.opts = ShellOpts::default();
         self.shopt = ShoptOpts::default();
