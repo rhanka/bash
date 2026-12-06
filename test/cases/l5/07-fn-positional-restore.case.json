@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/07-fn-positional-restore",
+  "steps": [
+    {
+      "script": "set -- a b c; f(){ echo \"$#:$*\"; set -- z; echo \"$1\"; }; f 1 2; echo \"$#:$*\""
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "functions",
+    "positionals"
+  ],
+  "title": "Positional parameters replaced during function call and restored on return"
+}

@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/29-redir-append-clobber-noclobber",
+  "steps": [
+    {
+      "script": "echo 1 >f; echo 2 >>f; set -C; echo 3 >f; echo s:$?; echo 4 >|f; echo 5 >>f; echo 6 >/dev/null; echo 7 &>>f; cat f"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "noclobber"
+  ],
+  "title": "Output truncation, append >> and &>>, noclobber set -C, >| clobber override, and /dev/null exemption"
+}

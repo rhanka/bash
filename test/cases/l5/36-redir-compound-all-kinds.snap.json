@@ -1,0 +1,186 @@
+{
+  "case": "l5/36-redir-compound-all-kinds",
+  "caseHash": "d3d7fd921ae976c1caa1f0eaa1ab6e45a61d5b6d1e5ab0228049db1a99650f79",
+  "coverage": [
+    "bash:cmd:Group",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:echo",
+    "bash:cmd:If",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:true",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:echo",
+    "bash:cmd:For",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:CStyleFor",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:While",
+    "bash:cmd:ArithmeticCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:ArithmeticCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:ArithmeticCommand",
+    "bash:cmd:Until",
+    "bash:cmd:ArithmeticCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:ArithmeticCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_split",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:ArithmeticCommand",
+    "bash:cmd:Case",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:echo",
+    "bash:cmd:Subshell",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:echo",
+    "bash:cmd:ConditionalCommand",
+    "bash:cmd:ArithmeticCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {
+    "/k0": {
+      "content": {
+        "base64": "Z3JwCg=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/k1": {
+      "content": {
+        "base64": "aWYK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/k2": {
+      "content": {
+        "base64": "MQoyCg=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/k2b": {
+      "content": {
+        "base64": "Y2YwCmNmMQo="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/k3": {
+      "content": {
+        "base64": "dzAKdzEK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/k3b": {
+      "content": {
+        "base64": "dTIKdTEK"
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/k4": {
+      "content": {
+        "base64": "Ywo="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/k5": {
+      "content": {
+        "base64": "c3ViCg=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/k6": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/k7": {
+      "content": {
+        "base64": ""
+      },
+      "kind": "file",
+      "mode": 420
+    }
+  },
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "i": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "grp\nif\n1\n2\ncf0\ncf1\nw0\nw1\nu2\nu1\nc\nsub\n"
+    }
+  ]
+}

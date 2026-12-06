@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/01-fn-scope-dynamic",
+  "steps": [
+    {
+      "script": "x=g; f(){ local x=f; g; echo \"f:$x\"; }; g(){ echo \"g:$x\"; x=changed; }; f; echo \"top:$x\""
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "functions",
+    "local"
+  ],
+  "title": "Dynamic scoping of local variables across nested function calls"
+}

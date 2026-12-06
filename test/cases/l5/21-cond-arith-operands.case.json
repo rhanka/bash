@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/21-cond-arith-operands",
+  "steps": [
+    {
+      "script": "[[ 1+1 -eq 2 ]]; echo $?; [[ 010 -eq 8 && 0x10 -ne 10 && 2#101 -gt 4 && 3 -ge 3 && 2 -le 2 ]]; echo $?; [[ abc -eq 0 ]]; echo $?; [[ 1/0 -eq 1 ]]; echo $?; [[ 08 -eq 8 ]]; echo $?; set -u; [[ nope -lt 1 ]]; echo $?"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "cond",
+    "arith"
+  ],
+  "title": "[[ ]] integer comparison operators with arithmetic expressions and recoverable fallback"
+}

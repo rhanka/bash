@@ -1,0 +1,21 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/17-case-classes-extglob-nocase",
+  "steps": [
+    {
+      "script": "case b in [^a]) echo caret;; esac; case a in [^a]) echo no;; [ab]) echo set;; esac; case '😀' in ?) echo emoji1;; ??) echo emoji2;; esac"
+    },
+    {
+      "script": "shopt -s extglob nocasematch; case FOO.TXT in @(*.txt|*.md)) echo ext;; esac"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "case",
+    "glob",
+    "shopt"
+  ],
+  "title": "case [^a] bracket negation, Unicode scalar ?, extglob, and nocasematch"
+}

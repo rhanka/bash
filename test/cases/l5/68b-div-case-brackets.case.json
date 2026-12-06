@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/68b-div-case-brackets",
+  "steps": [
+    {
+      "script": "case b in [!a]) echo neg;; esac; case a in [!a]) echo bad;; *) echo ok;; esac; case ']' in []a]) echo br;; esac; case x in [!]]) echo notbr;; esac"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "case",
+    "divergence"
+  ],
+  "title": "Expected divergence (row 3): GNU bracket negation [!a] and leading ] in []a] / [!]]"
+}

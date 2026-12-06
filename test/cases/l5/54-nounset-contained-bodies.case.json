@@ -1,0 +1,30 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/54-nounset-contained-bodies",
+  "steps": [
+    {
+      "script": "set -u; { echo $u1; echo g; }; echo after:$?"
+    },
+    {
+      "script": "set -u; for i in 1; do echo $u2; done; echo after:$?"
+    },
+    {
+      "script": "set -u; (echo $u3); echo after:$?"
+    },
+    {
+      "script": "set -u; f(){ echo $u4; }; f; echo f:$?; f $u5; echo unreachable"
+    },
+    {
+      "script": "set -o posix; { set -o bogus; echo nope; }; echo posix_body:$?"
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "nounset",
+    "posix",
+    "errors"
+  ],
+  "title": "Compound-body containment of Nounset and PosixFatal vs uncontained subshell and call-arg Nounset"
+}

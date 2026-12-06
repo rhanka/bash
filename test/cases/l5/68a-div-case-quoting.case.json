@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/68a-div-case-quoting",
+  "steps": [
+    {
+      "script": "case axxb in a'*'b) echo mixed;; *) echo no-mixed;; esac; case 'a*b' in a'*'b) echo lit;; esac"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "case",
+    "divergence"
+  ],
+  "title": "Expected divergence (row 2): per-part quoting in mixed case pattern a'*'b"
+}

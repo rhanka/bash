@@ -1,0 +1,16 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/33-redir-readwrite",
+  "steps": [
+    {
+      "script": "printf abcdef >f; { echo X; echo Y >&2; } 1<>f 2>&1; cat f; : <>new; [[ -e new ]] && echo created; exec 3<>f; cat <&3; exec 3>&-"
+    }
+  ],
+  "tags": [
+    "l5-3b",
+    "redirection"
+  ],
+  "title": "Read-write <> redirection creating missing files, overwriting without truncating, and sharing offsets"
+}

@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/41-redir-dev-paths-and-errors",
+  "steps": [
+    {
+      "script": "echo a >/dev/stdout; echo b >/dev/stderr; echo c >/dev/null; echo d >/dev/full; echo s1:$?; echo e >/; echo s2:$?; echo e2 3>/; echo s2b:$?; cat </nosuch; echo s3:$?; mkdir -p /d; cat </d; echo s3b:$?; x='a b'; echo f >$x; echo s4:$?; echo f2 <&word; echo s4b:$?; echo g >>$empty; echo s5:$?; echo h >$'ab\\0cd'; echo s6:$?; shopt -s failglob; echo i >/nomatch_*; echo s7:$?; shopt -u failglob; echo j 2>&/only2; cat /only2"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "errors"
+  ],
+  "title": "Special /dev redirect paths and VFS redirection error diagnostics"
+}

@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/18-case-nounset-script-level",
+  "steps": [
+    {
+      "script": "set -u; case $u in *) echo no;; esac; echo after"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "case",
+    "nounset"
+  ],
+  "title": "Unset case word under set -u at top-level aborts script fatally"
+}

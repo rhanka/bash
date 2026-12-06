@@ -1,0 +1,22 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "engine": {
+    "customExecCommands": {
+      "nested": "echo \"$v|$lv|$-|$RO\"; shopt -q extglob; echo ext:$?; (RO=2); echo ro:$?; fn 2>/dev/null; echo fn:$?; echo fd3 >&3; echo s:$?"
+    }
+  },
+  "id": "l5/66-ctx-exec-state",
+  "steps": [
+    {
+      "script": "v=caller; readonly RO=1; set -e; shopt -s extglob; fn(){ local lv=local; nested; }; exec 3>/held; fn; echo \"back|$v\""
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "reentrancy",
+    "custom-command"
+  ],
+  "title": "Child fiber state in ctx.exec invoked from inside a function with local, set -e, shopt, readonly, and fd 3"
+}

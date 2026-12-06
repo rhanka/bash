@@ -1,0 +1,21 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/48-verbose-and-noexec",
+  "steps": [
+    {
+      "script": "set -v; for i in 1 2; do echo $i; done; x=$(echo sub)"
+    },
+    {
+      "script": "set -n; echo no; set +n; echo still-no"
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "verbose",
+    "noexec",
+    "options"
+  ],
+  "title": "set -v statement echo (suppressed in command substitution) and set -n noexec"
+}

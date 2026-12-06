@@ -268,6 +268,28 @@ test("G8 fails on a pin that is not an https URL", () => {
   assert.match(pinsProblem([{ name: "t", url: "file:///x.tar.gz", sha256: "0".repeat(64) }]), /https/);
 });
 
+test("G8 validates the extract list of a pin", () => {
+  const valid = { name: "t", url: "https://example.invalid/x.tar.gz", sha256: "0".repeat(64) };
+  assert.equal(pinsProblem([valid]), null);
+  assert.equal(pinsProblem([{ ...valid, extract: ["pkg/bin/tool"] }]), null);
+  for (const [extract, reason] of [
+    [["--to-command=sh"], /looks like an option/],
+    [["pkg/../x"], /parent component/],
+    [["/etc/passwd"], /absolute path/],
+    [[42], /not a path/],
+    [[""], /not a path/],
+    ["pkg/bin/tool", /not an array/],
+  ]) {
+    assert.match(pinsProblem([{ ...valid, extract }]), reason);
+  }
+  // The same rule reaches the gate, not only the helper.
+  const root = tree("g8-extract", {});
+  const pins = readJson(join(repoRoot, "tools", "pins.json"));
+  pins.tools[0].extract = ["../binaryen-version_132/bin/wasm-opt"];
+  writeFileSync(join(root, "tools", "pins.json"), JSON.stringify(pins));
+  assert.match(gates.g8ToolPins({ ...real(), root }), /parent component/);
+});
+
 test("a tampered cached binary is detected by toolProblem and by G8", () => {
   const tdir = scratch("tools-tamper");
   const pin = { name: "fake", version: "1.0.0", sha256: "a".repeat(64), bin: "tool" };

@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/16-case-patterns-quoting",
+  "steps": [
+    {
+      "script": "p='a*'; for w in abc 'a*' zzz; do case $w in \"$p\") echo lit;; $p) echo glob;; *) echo none;; esac; done"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "case",
+    "glob"
+  ],
+  "title": "case full-word quoted vs unquoted variable pattern expansion"
+}

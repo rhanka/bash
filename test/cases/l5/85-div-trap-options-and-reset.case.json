@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/85-div-trap-options-and-reset",
+  "steps": [
+    {
+      "script": "trap -l | grep -E 'SIGHUP|SIGTERM' >/dev/null; echo l:$?; trap 'echo err:$?' ERR; trap 'echo hup' HUP; trap; trap -p ERR HUP; ( trap -p ERR; false ); f(){ false; echo fn_ok; }; f; false | true; set -o pipefail; false | true; set +o pipefail; trap '' ERR; false; trap - ERR; false; trap 'echo bye' EXIT; trap 0; trap 'echo bye2' EXIT; trap EXIT; trap -Z; echo z:$?; trap 'x' NOSIG; echo ns:$?"
+    }
+  ],
+  "tags": [
+    "l5-7",
+    "trap",
+    "divergence"
+  ],
+  "title": "Expected divergence (row 1): trap options (-p, -l, -, 0, single-arg, '', HUP), scopes, pipefail, and errors"
+}
