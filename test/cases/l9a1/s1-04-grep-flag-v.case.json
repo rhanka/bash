@@ -1,0 +1,27 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-04-grep-flag-v",
+  "steps": [
+    {
+      "script": "grep -v foo a.txt"
+    },
+    {
+      "script": "grep -v -c o a.txt"
+    },
+    {
+      "script": "grep -v '' a.txt; echo $?"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -v invert match (coverage)"
+}
