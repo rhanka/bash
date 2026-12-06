@@ -264,63 +264,89 @@ impl ParseCtx<'_, '_> {
         Ok(())
     }
 
-    fn is_unmatched(&mut self, open: usize) -> bool {
-        while self.cursor < self.unmatched_opens.len()
-            && (self.unmatched_opens[self.cursor] as usize) < open
-        {
-            self.cursor += 1;
-        }
-        self.unmatched_opens.get(self.cursor) == Some(&(open as u32))
+    pub(super) fn start_array_elements(
+        &mut self,
+        raw: SliceRef,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        self.push_frame(ParseFrame::ArrayElems(ArrayElemsFrame {
+            raw,
+            i: 0,
+            err_pos,
+            origin,
+            words: KVec::new_in(self.budget),
+            waiting: false,
+        }))?;
+        Ok(())
     }
-}
 
-#[inline(never)]
-fn parse_word_glob(
-    raw: &[u8],
-    i: usize,
-    paren_scan: &mut ParenScan,
-    can_have_rbracket: &mut bool,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<Option<(WordPart, usize)>, Error> {
-    let b = raw[i];
-    if matches!(b, b'@' | b'*' | b'+' | b'?' | b'!') && raw.get(i + 1) == Some(&b'(') {
-        let open = i + 1;
-        let matched = if paren_scan.analyzed {
-            if paren_scan.is_unmatched(open) {
-                None
-            } else {
-                find_matching_paren(raw, open, ctx)?
+    #[inline(never)]
+    pub(super) fn step_arith_root(&mut self, mut f: ArithRootFrame) -> Result<(), Error> {
+        if let Some(expr) = f.expr {
+            let ParseResult::Word(word) = self.take_ret() else {
+                unreachable!();
+            };
+            let id = self.ast.push_arith(ArithExpr::TextWord { word, expr })?;
+            if f.pop_temp {
+                self.bufs.pop();
             }
-        } else {
-            let found = find_matching_paren(raw, open, ctx)?;
-            if found.is_none() {
-                analyze_unmatched_parens(raw, open, paren_scan, ctx)?;
-            }
-            found
+            self.ret = ParseResult::Arith(id);
+            return Ok(());
+        }
+        let ParseResult::Arith(expr) = self.take_ret() else {
+            unreachable!();
         };
-        if let Some(end) = matched {
-            let pattern = ctx.ast.push_bytes(&raw[i..=end])?;
-            return Ok(Some((WordPart::Glob { pattern }, end + 1)));
+        let bytes = self.slice(f.inner);
+        if !(bytes.windows(2).any(|w| w == b"${" || w == b"$(") || bytes.contains(&b'`')) {
+            if f.pop_temp {
+                self.bufs.pop();
+            }
+            self.ret = ParseResult::Arith(expr);
+            return Ok(());
         }
-        if matches!(b, b'*' | b'?') {
-            let pattern = ctx.ast.push_bytes(&raw[i..i + 1])?;
-            return Ok(Some((WordPart::Glob { pattern }, i + 1)));
+        let mut bare = KBytes::new_in(self.budget);
+        let (mut depth, mut i) = (0u32, 0);
+        while i < bytes.len() {
+            let c = bytes[i];
+            match c {
+                b'\\' if i + 1 < bytes.len() => {
+                    bare.try_extend_from_slice(&bytes[i..i + 2])?;
+                    i += 2;
+                    continue;
+                }
+                b'(' | b'{' if depth > 0 || (i > 0 && bytes[i - 1] == b'$') => depth += 1,
+                b')' | b'}' if depth > 0 => depth -= 1,
+                b'"' if depth == 0 => {
+                    i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            bare.try_push(c)?;
+            i += 1;
         }
-        return Ok(None);
+        let len = bare.len();
+        let idx = self.bufs.len() as u32;
+        self.bufs.try_push(bare)?;
+        let bare_ref = SliceRef { buf: BufSrc::Temp(idx), start: 0, end: len as u32 };
+        let err_pos = f.err_pos;
+        let bare_origin = OriginInfo { origin: None, enclosing: f.origin.enclosing };
+        f.expr = Some(expr);
+        self.push_frame(ParseFrame::ArithRoot(f))?;
+        self.start_heredoc_word(bare_ref, false, err_pos, bare_origin, true)?;
+        Ok(())
     }
-    if matches!(b, b'*' | b'?') {
-        let pattern = ctx.ast.push_bytes(&raw[i..i + 1])?;
-        return Ok(Some((WordPart::Glob { pattern }, i + 1)));
-    }
-    if b == b'[' && *can_have_rbracket {
-        if let Some(end) = find_glob_bracket(raw, i) {
-            let pattern = ctx.ast.push_bytes(&raw[i..=end])?;
-            return Ok(Some((WordPart::Glob { pattern }, end + 1)));
+
+    #[inline(never)]
+    pub(super) fn step_word(&mut self, mut f: KBox<WordFrame>) -> Result<(), Error> {
+        if !matches!(f.pending, PendingPart::None) {
+            let pending = core::mem::replace(&mut f.pending, PendingPart::None);
+            let (part, next_i) = self.finish_pending_part(pending);
+            f.parts.try_push(part)?;
+            f.i = next_i;
+            f.lit_start = next_i;
         }
-        *can_have_rbracket = false;
-    }
-    Ok(None)
-}
 
 fn analyze_unmatched_parens(
     raw: &[u8],
