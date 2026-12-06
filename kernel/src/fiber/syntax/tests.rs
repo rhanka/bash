@@ -1540,3 +1540,222 @@ fn parses_c_style_for_with_double_semicolon_clauses() {
     let ast = parse_ok("for ((i=0;;i++)); do :; done");
     assert!(matches!(first_cmd(&ast), Command::CStyleFor { init: Some(_), cond: None, update: Some(_), .. }));
 }
+
+// ============================================================================
+// L5-5: Zero-recursion 64 KiB-stack 10 000-deep tests (spec §5.12)
+// ============================================================================
+
+const STACK_64K: usize = 64 * 1024;
+const DEEP_N: usize = 10_000;
+
+fn parse_on_64k_stack(src: std::string::String, depth_cap: u32) {
+    let handle = std::thread::Builder::new()
+        .stack_size(STACK_64K)
+        .spawn(move || {
+            crate::mem::testing::reset(CEIL);
+            let b = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+            let mut charge = |_: u64| Ok(());
+            let ast = super::parser::parse_script(src.as_bytes(), 1 << 20, &b, &mut charge, depth_cap)
+                .unwrap_or_else(|e| panic!("64 KiB deep parse failed: {e}"));
+            assert!(!ast.root.is_empty());
+            drop(ast);
+        })
+        .expect("spawn 64 KiB thread");
+    handle.join().expect("64 KiB thread panicked or overflowed stack");
+}
+
+#[test]
+fn deep_10k_subshell_64k_stack() {
+    let src = std::format!("{}:{}", "( ".repeat(DEEP_N), " )".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_group_64k_stack() {
+    let src = std::format!("{}:;{}", "{ ".repeat(DEEP_N), " }".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_if_64k_stack() {
+    let src = std::format!("{}:{}", "if :; then ".repeat(DEEP_N), "; fi".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_for_64k_stack() {
+    let src = std::format!("{}:{}", "for x; do ".repeat(DEEP_N), "; done".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_while_64k_stack() {
+    let src = std::format!("{}:{}", "while :; do ".repeat(DEEP_N), "; done".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_case_64k_stack() {
+    let src = std::format!("{}:{}", "case x in a) ".repeat(DEEP_N), ";; esac".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_cond_group_64k_stack() {
+    let src = std::format!("[[ {} a {} ]]", "(".repeat(DEEP_N), ")".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_arith_group_64k_stack() {
+    let src = std::format!("echo $(( {}1{} ))", "(".repeat(DEEP_N), ")".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_arith_ternary_64k_stack() {
+    let src = std::format!("echo $(( {}1{} ))", "1?".repeat(DEEP_N), ":0".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_arith_double_quote_64k_stack() {
+    let src = std::format!(
+        "echo $(( {}1{} ))",
+        "\"1\"+$[".repeat(DEEP_N),
+        "]".repeat(DEEP_N)
+    );
+    parse_on_64k_stack(src, (DEEP_N as u32) * 2 + 16);
+}
+
+#[test]
+fn deep_10k_arith_subscript_64k_stack() {
+    let src = std::format!("(( {}0{} ))", "a[".repeat(DEEP_N), "]".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_param_default_64k_stack() {
+    let src = std::format!("echo {}x{}", "${a:-".repeat(DEEP_N), "}".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_double_quoted_param_64k_stack() {
+    let src = std::format!("echo {}x{}", "\"${a:-".repeat(DEEP_N), "}\"".repeat(DEEP_N));
+    parse_on_64k_stack(src, (DEEP_N as u32) * 2 + 16);
+}
+
+#[test]
+fn deep_10k_param_indirection_64k_stack() {
+    let src = std::format!("echo {}x{}", "${!a:-".repeat(DEEP_N), "}".repeat(DEEP_N));
+    parse_on_64k_stack(src, (DEEP_N as u32) * 2 + 16);
+}
+
+#[test]
+fn deep_10k_brace_comma_64k_stack() {
+    let src = std::format!("echo {}z{}", "{a,".repeat(DEEP_N), "}".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_array_literal_64k_stack() {
+    let src = std::format!("{}a=(1){}", "a=($(".repeat(DEEP_N), "))".repeat(DEEP_N));
+    parse_on_64k_stack(src, (DEEP_N as u32) * 2 + 16);
+}
+
+#[test]
+fn deep_10k_cmd_subst_64k_stack() {
+    let src = std::format!("echo {}:{}" , "$(".repeat(DEEP_N), ")".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_backtick_64k_stack() {
+    // Backtick outer wrapping 10 000-deep `$(...)` plus backtick leaf at depth 10 000.
+    let src = std::format!("echo `{}`", std::format!("{}:{}", "$(".repeat(DEEP_N), ")".repeat(DEEP_N)));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+    let inner_bt = std::format!("echo {}echo `:`;{}", "$(".repeat(DEEP_N), ")".repeat(DEEP_N));
+    parse_on_64k_stack(inner_bt, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_proc_subst_64k_stack() {
+    let src = std::format!("cat {}a{}", "<(cat ".repeat(DEEP_N), ")".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_alternating_mix_64k_stack() {
+    let mut open = std::string::String::new();
+    let mut close = std::vec::Vec::with_capacity(DEEP_N);
+    for i in 0..DEEP_N {
+        match i % 6 {
+            0 => { open.push_str("( "); close.push(" )"); }
+            1 => { open.push_str("{ "); close.push("; }"); }
+            2 => { open.push_str("if :; then "); close.push("; fi"); }
+            3 => { open.push_str("for x; do "); close.push("; done"); }
+            4 => { open.push_str("while :; do "); close.push("; done"); }
+            _ => { open.push_str("case x in a) "); close.push(";; esac"); }
+        }
+    }
+    open.push(':');
+    for c in close.into_iter().rev() {
+        open.push_str(c);
+    }
+    parse_on_64k_stack(open, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn depth_cap_200_boundary_all_productions() {
+    let cases: [(&str, &str, &str); 8] = [
+        ("( ", ":", " )"),
+        ("{ ", ":;", " }"),
+        ("if :; then ", ":", "; fi"),
+        ("[[ ", "a", " ]]"),
+        ("echo $(( ", "1", " ))"),
+        ("echo ", "x", ""),
+        ("echo ", "z", ""),
+        ("echo ", ":", ""),
+    ];
+    for (idx, (pfx, mid, sfx)) in cases.iter().enumerate() {
+        for (depth, ok) in [(200usize, true), (201usize, false)] {
+            let src = match idx {
+                0..=2 => std::format!("{}{mid}{}", pfx.repeat(depth), sfx.repeat(depth)),
+                3 => std::format!("[[ {} a {} ]]", "(".repeat(depth), ")".repeat(depth)),
+                4 => std::format!("echo $(( {}1{} ))", "(".repeat(depth), ")".repeat(depth)),
+                5 => std::format!("echo {}x{}", "${a:-".repeat(depth), "}".repeat(depth)),
+                6 => std::format!("echo {}z{}", "{a,".repeat(depth), "}".repeat(depth)),
+                _ => std::format!("echo {}:{}", "$(".repeat(depth), ")".repeat(depth)),
+            };
+            crate::mem::testing::reset(CEIL);
+            let b = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+            let res = Ast::parse(src.as_bytes(), 1 << 20, &b, &mut |_| Ok(()));
+            assert_eq!(res.is_ok(), ok, "case {idx} depth {depth}");
+            if !ok {
+                let msg = std::format!("{}", res.err().unwrap());
+                assert!(msg.contains("Maximum parser nesting depth exceeded (200)"), "{msg}");
+            }
+        }
+    }
+}
+
+#[test]
+fn plain_simple_fast_path_matches_slow_path() {
+    for src in ["echo hi", "echo a b c\n", "\n\n  echo 123 foo/bar  \n", "", "\n\n"] {
+        let ast = parse_ok(src);
+        if src.trim().is_empty() {
+            assert!(ast.root.is_empty(), "{src:?}");
+        } else {
+            assert_eq!(ast.root.len(), 1, "{src:?}");
+            assert!(matches!(first_cmd(&ast), Command::Simple(s) if s.name.is_some()));
+        }
+    }
+}
+
+#[test]
+fn nested_heredocs_inside_compounds_and_cmd_subst() {
+    let src = "if true; then\ncat <<EOF\n$(cat <<INNER\nhello\nINNER\n)\nEOF\nfi\n";
+    let ast = parse_ok(src);
+    assert!(matches!(first_cmd(&ast), Command::If { .. }));
+}

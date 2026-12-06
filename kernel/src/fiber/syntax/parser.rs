@@ -1,14 +1,137 @@
-//! Explicit-budget recursive-descent bash parser covering all 12 command kinds,
-//! all 12 redirection operators, deferred root `}`/`)` errors, and shared sub-parser caps.
+//! Zero-recursion explicit-stack bash parser covering all 12 command kinds,
+//! all 12 redirection operators, deferred root `}`/`)` errors, shared sub-parser caps,
+//! and a flat fast path for plain simple commands.
 use super::ast::{
     Assign, Ast, CaseItem, CaseTerm, CmdId, Command, IfClause, ListOp, Pipeline, Pos, Redir,
-    RedirOp, RedirTarget, SimpleCmd, Span, Stmt, StmtId, WordId,
+    RedirOp, RedirTarget, SimpleCmd, Span, Stmt, StmtId, WordId, WordPart,
 };
-use super::lexer::{lex, LexOutput, TokenKind};
-use super::word::{parse_array_elements, parse_heredoc_word, parse_word, parse_word_no_brace};
+use super::cond::CondFrame;
+use super::lexer::{lex, LexOutput, Token, TokenKind};
+use super::word::is_plain_word;
 use super::{parser_err, Error, ANALYSIS_ARGV, DEPTH_CAP, STEP_CAP, TOKEN_CAP, TOP_STMT_CAP};
-use crate::mem::{Budget, KBytes, KVec};
+use crate::mem::{Budget, KBox, KBytes, KVec};
 use crate::util::parse_u64;
+
+#[derive(Clone, Copy)]
+pub(super) enum BufSrc {
+    ScriptLex(u32),
+    Temp(u32),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SliceRef {
+    pub(super) buf: BufSrc,
+    pub(super) start: u32,
+    pub(super) end: u32,
+}
+
+impl SliceRef {
+    #[inline]
+    pub(super) const fn len(self) -> usize {
+        (self.end - self.start) as usize
+    }
+
+    #[inline]
+    pub(super) const fn sub(self, rel_start: usize, rel_end: usize) -> Self {
+        Self {
+            buf: self.buf,
+            start: self.start + rel_start as u32,
+            end: self.start + rel_end as u32,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct OriginInfo {
+    pub(super) origin: Option<usize>,
+    pub(super) enclosing: Option<Span>,
+}
+
+impl OriginInfo {
+    pub(super) const NONE: Self = Self { origin: None, enclosing: None };
+
+    #[inline]
+    pub(super) fn sub(self, start: usize, end: usize) -> Self {
+        let exact = self.origin.map(|b| b + start);
+        let enclosing = exact.map(|i| Span::new(i, i + (end - start))).or(self.enclosing);
+        Self { origin: exact, enclosing }
+    }
+
+    #[inline]
+    pub(super) fn span_or_enclosing(self, len: usize) -> Option<Span> {
+        self.origin.map(|i| Span::new(i, i + len)).or(self.enclosing)
+    }
+}
+
+pub(super) struct PendingHeredocRedir {
+    redir_idx: usize,
+    strip_tabs: bool,
+    quoted: bool,
+}
+
+pub(super) struct ScriptState {
+    pub(super) lex: LexOutput,
+    pub(super) at: usize,
+    pub(super) origin: Option<usize>,
+    pub(super) enclosing: Option<Span>,
+    pending_heredocs: KVec<PendingHeredocRedir>,
+}
+
+pub(super) enum ParseResult {
+    None,
+    StmtList(Span),
+    Stmt(StmtId),
+    Pipeline(Pipeline),
+    Cmd(CmdId),
+    Word(WordId),
+    WordPartAt(WordPart, usize),
+    WordList(Span),
+    Param(u32),
+    Cond(super::ast::CondId),
+    Arith(super::ast::ArithId),
+    ArithAt(super::ast::ArithId, usize),
+    Redirs(Span),
+}
+
+pub(super) enum ParseFrame {
+    Script(ScriptFrame),
+    CompoundList(CompoundListFrame),
+    Statement(StatementFrame),
+    Pipeline(PipelineFrame),
+    If(IfFrame),
+    For(ForFrame),
+    CStyleFor(CStyleForFrame),
+    WhileUntil(WhileUntilFrame),
+    Case(CaseFrame),
+    Subshell(SubshellFrame),
+    Group(GroupFrame),
+    FuncDef(FuncDefFrame),
+    Coproc(CoprocFrame),
+    ArithCmd(ArithCmdFrame),
+    CondCmd(CondCmdFrame),
+    SimpleCmd(KBox<SimpleCmdFrame>),
+    TrailingRedirs(TrailingRedirsFrame),
+    HeredocAttach(HeredocAttachFrame),
+    Cond(CondFrame),
+    Word(KBox<super::word::WordFrame>),
+    DoubleQuoted(super::word::DoubleQuotedFrame),
+    HeredocWord(super::word::HeredocWordFrame),
+    BraceComma(super::word::BraceCommaFrame),
+    ArrayElems(super::word::ArrayElemsFrame),
+    ParamExpand(super::word::ParamExpandFrame),
+    ArithRoot(super::word::ArithRootFrame),
+    ArithExpr(KBox<super::arith::ArithExprFrame>),
+}
+
+enum SubScriptSrc {
+    Slice(SliceRef),
+    Owned(KBytes),
+}
+
+struct PendingSubScript {
+    src: SubScriptSrc,
+    origin: OriginInfo,
+}
 
 /// Shared parser state across the root script and every nested sub-parser.
 pub struct ParseCtx<'a, 'w> {
@@ -20,31 +143,69 @@ pub struct ParseCtx<'a, 'w> {
     pub depth: u32,
     depth_cap: u32,
     pub iterations: usize,
-    word_origin: (usize, usize, Option<usize>, Option<Span>),
+    pub(super) scripts: KVec<ScriptState>,
+    pub(super) bufs: KVec<KBytes>,
+    pub(super) frames: KVec<ParseFrame>,
+    pub(super) ret: ParseResult,
+    pending_sub: Option<PendingSubScript>,
 }
 
 impl<'a, 'w> ParseCtx<'a, 'w> {
+    fn new(
+        budget: &'a Budget,
+        work: &'w mut dyn FnMut(u64) -> Result<(), ()>,
+        max_heredoc_size: u64,
+        cumulative_tokens: usize,
+        depth_cap: u32,
+    ) -> Self {
+        Self {
+            ast: Ast::new_in(budget),
+            budget,
+            work,
+            max_heredoc_size,
+            cumulative_tokens,
+            depth: 0,
+            depth_cap,
+            iterations: 0,
+            scripts: KVec::new_in(budget),
+            bufs: KVec::new_in(budget),
+            frames: KVec::new_in(budget),
+            ret: ParseResult::None,
+            pending_sub: None,
+        }
+    }
+
     pub(super) fn analyzing(&self) -> bool {
         self.depth_cap < DEPTH_CAP
     }
-    pub(super) fn source_span(&self, bytes: &[u8]) -> (Option<usize>, Option<Span>) {
-        let (addr, len, base, enclosing) = self.word_origin;
-        let offset = (bytes.as_ptr() as usize).checked_sub(addr);
-        let exact = offset.filter(|&i| i <= len && bytes.len() <= len - i)
-            .and_then(|i| base.map(|base| base + i));
-        (exact, exact.map(|i| Span::new(i, i + bytes.len())).or(enclosing))
+
+    pub(super) fn take_ret(&mut self) -> ParseResult {
+        core::mem::replace(&mut self.ret, ParseResult::None)
+    }
+
+    #[inline]
+    pub(super) fn slice(&self, r: SliceRef) -> &[u8] {
+        slice_of(&self.scripts, &self.bufs, r)
+    }
+
+    pub(super) fn push_slice_bytes(&mut self, r: SliceRef) -> Result<Span, Error> {
+        let data = slice_of(&self.scripts, &self.bufs, r);
+        Ok(self.ast.push_bytes(data)?)
+    }
+
+    pub(super) fn push_literal_slice(&mut self, r: SliceRef) -> Result<WordId, Error> {
+        let data = slice_of(&self.scripts, &self.bufs, r);
+        Ok(self.ast.push_literal_word(data)?)
     }
 
     pub fn step(&mut self, pos: Pos) -> Result<(), Error> {
         (self.work)(1).map_err(|()| Error::Work)?;
         self.iterations += 1;
         if self.iterations > STEP_CAP {
-            if self.analyzing() { return Err(Error::Work); }
-            return Err(parser_err(
-                pos,
-                self.budget,
-                format_args!("Maximum parse iterations exceeded (possible infinite loop)"),
-            ));
+            if self.analyzing() {
+                return Err(Error::Work);
+            }
+            return Err(err_max_iter(pos, self.budget));
         }
         Ok(())
     }
@@ -63,12 +224,10 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         self.depth += 1;
         if self.depth > self.depth_cap {
             self.depth -= 1;
-            if self.analyzing() { return Err(Error::Work); }
-            return Err(parser_err(
-                pos,
-                self.budget,
-                format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
-            ));
+            if self.analyzing() {
+                return Err(Error::Work);
+            }
+            return Err(err_depth_cap(pos, self.budget));
         }
         Ok(())
     }
@@ -83,6 +242,422 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         }
         Ok(())
     }
+
+    // --- Active script accessors ---
+
+    #[inline]
+    pub(super) fn cur_script(&self) -> &ScriptState {
+        self.scripts.last().unwrap()
+    }
+
+    #[inline]
+    fn cur_script_mut(&mut self) -> &mut ScriptState {
+        self.scripts.last_mut().unwrap()
+    }
+
+    #[inline]
+    pub(super) fn cur_kind(&self) -> TokenKind {
+        let s = self.cur_script();
+        s.lex.get(s.at).map_or(TokenKind::Eof, |t| t.kind)
+    }
+
+    #[inline]
+    pub(super) fn cur_peek_kind(&self, offset: usize) -> TokenKind {
+        let s = self.cur_script();
+        s.lex.get(s.at + offset).map_or(TokenKind::Eof, |t| t.kind)
+    }
+
+    #[inline]
+    pub(super) fn cur_is_quoted(&self) -> bool {
+        let s = self.cur_script();
+        s.lex.get(s.at).is_some_and(|t| t.quoted)
+    }
+
+    #[inline]
+    pub(super) fn cur_lexeme(&self) -> &[u8] {
+        self.cur_lexeme_at(0)
+    }
+
+    #[inline]
+    fn cur_lexeme_at(&self, offset: usize) -> &[u8] {
+        let s = self.cur_script();
+        s.lex
+            .get(s.at + offset)
+            .map_or(b"", |t| t.text.get(&s.lex.bytes))
+    }
+
+    #[inline]
+    pub(super) fn cur_pos(&self) -> Pos {
+        let s = self.cur_script();
+        s.lex.get(s.at).map_or(s.lex.eof_pos, |t| t.pos)
+    }
+
+    #[inline]
+    pub(super) fn cur_src_start(&self) -> u32 {
+        let s = self.cur_script();
+        s.lex.get(s.at).map_or(s.lex.src_len, |t| t.src_start)
+    }
+
+    fn cur_prev_src_end(&self) -> u32 {
+        let s = self.cur_script();
+        s.at.checked_sub(1)
+            .and_then(|i| s.lex.get(i))
+            .map_or(0, |t| t.src_end)
+    }
+
+    #[inline]
+    pub(super) fn cur_advance(&mut self) {
+        let s = self.cur_script_mut();
+        if s.at < s.lex.len() {
+            s.at += 1;
+        }
+    }
+
+    pub(super) fn cur_step(&mut self) -> Result<(), Error> {
+        let pos = self.cur_pos();
+        self.step(pos)
+    }
+
+    fn cur_root_span(&self, start: u32, end: u32) -> Option<Span> {
+        let s = self.cur_script();
+        s.origin
+            .map(|base| Span::new(base + start as usize, base + end as usize))
+            .or(s.enclosing)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn err_static_here(&self, msg: &'static str) -> Error {
+        parser_err(self.cur_pos(), self.budget, format_args!("{msg}"))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn err_unexpected_token(&self) -> Error {
+        let lex = self.cur_lexeme();
+        let display = if lex.is_empty() {
+            self.cur_kind().display_name()
+        } else {
+            core::str::from_utf8(lex).unwrap_or("?")
+        };
+        parser_err(
+            self.cur_pos(),
+            self.budget,
+            format_args!("syntax error near unexpected token `{display}'"),
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn err_unexpected_str(&self, tok: &'static str) -> Error {
+        parser_err(
+            self.cur_pos(),
+            self.budget,
+            format_args!("syntax error near unexpected token `{tok}'"),
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn err_expected_kind(&self, expected: &'static str) -> Error {
+        parser_err(
+            self.cur_pos(),
+            self.budget,
+            format_args!("Expected {expected}, got {}", self.cur_kind().display_name()),
+        )
+    }
+
+    pub(super) fn cur_expect(&mut self, expected: TokenKind) -> Result<(), Error> {
+        if self.cur_kind() == expected {
+            self.cur_advance();
+            Ok(())
+        } else {
+            Err(self.err_expected_kind(expected.display_name()))
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn push_frame(&mut self, frame: ParseFrame) -> Result<(), Error> {
+        Ok(self.frames.try_push(frame)?)
+    }
+
+    #[inline(never)]
+    pub(super) fn push_under_top(&mut self, parent: ParseFrame) -> Result<(), Error> {
+        let top = self.frames.pop().unwrap();
+        self.push_frame(parent)?;
+        self.push_frame(top)
+    }
+
+    /// Skips newlines; returns `Ok(true)` if a `HeredocAttach` frame was pushed on top of `self.frames`.
+    pub(super) fn skip_newlines_or_attach(&mut self) -> Result<bool, Error> {
+        while self.cur_kind() == TokenKind::Newline {
+            self.cur_advance();
+            if self.push_heredoc_attach_if_needed()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn push_heredoc_attach_if_needed(&mut self) -> Result<bool, Error> {
+        if self.cur_script().pending_heredocs.is_empty() {
+            return Ok(false);
+        }
+        self.push_heredoc_attach_slow()?;
+        Ok(true)
+    }
+
+    #[inline(never)]
+    fn push_heredoc_attach_slow(&mut self) -> Result<(), Error> {
+        let budget = self.budget;
+        let pending = core::mem::replace(
+            &mut self.cur_script_mut().pending_heredocs,
+            KVec::new_in(budget),
+        );
+        self.push_frame(ParseFrame::HeredocAttach(HeredocAttachFrame {
+            pending,
+            idx: 0,
+            waiting_word: false,
+        }))?;
+        Ok(())
+    }
+
+    fn compute_word_origin(
+        &mut self,
+        raw: SliceRef,
+        token: Token,
+        root_source: &[u8],
+    ) -> Result<OriginInfo, Error> {
+        self.check_lexical_depth(token.lexical_depth)?;
+        self.compute_origin(
+            raw,
+            token.src_start,
+            token.src_end,
+            token.kind == TokenKind::HeredocContent,
+            root_source,
+        )
+    }
+
+    pub(super) fn compute_buffer_origin(
+        &mut self,
+        buf: &[u8],
+        start: u32,
+        root_source: &[u8],
+    ) -> Result<OriginInfo, Error> {
+        if self.analyzing() {
+            let at = self.cur_script().at;
+            for index in (0..at).rev() {
+                let token = self.cur_script().lex.at(index);
+                if token.src_start < start {
+                    break;
+                }
+                (self.work)(1).map_err(|()| Error::Work)?;
+                self.check_lexical_depth(token.lexical_depth)?;
+            }
+        }
+        let end = self.cur_prev_src_end().max(start);
+        self.compute_origin_bytes(buf, start, end, false, root_source)
+    }
+
+    fn compute_origin(
+        &mut self,
+        raw: SliceRef,
+        start: u32,
+        end: u32,
+        prefix: bool,
+        root_source: &[u8],
+    ) -> Result<OriginInfo, Error> {
+        if !self.analyzing() {
+            return Ok(OriginInfo::NONE);
+        }
+        let raw_len = raw.len();
+        let s = self.cur_script();
+        let start = start as usize;
+        let end = end as usize;
+        let enclosing = s.origin.map(|base| Span::new(base + start, base + end)).or(s.enclosing);
+        let mut origin = None;
+        if let Some(base) = s.origin {
+            (self.work)((raw_len as u64).div_ceil(32)).map_err(|()| Error::Work)?;
+            let raw_bytes = slice_of(&self.scripts, &self.bufs, raw);
+            if (prefix || raw_len == end - start)
+                && root_source[base + start..base + end].starts_with(raw_bytes)
+            {
+                origin = Some(base + start);
+            }
+        }
+        Ok(OriginInfo { origin, enclosing })
+    }
+
+    fn compute_origin_bytes(
+        &mut self,
+        raw_bytes: &[u8],
+        start: u32,
+        end: u32,
+        prefix: bool,
+        root_source: &[u8],
+    ) -> Result<OriginInfo, Error> {
+        if !self.analyzing() {
+            return Ok(OriginInfo::NONE);
+        }
+        let s = self.cur_script();
+        let start = start as usize;
+        let end = end as usize;
+        let enclosing = s.origin.map(|base| Span::new(base + start, base + end)).or(s.enclosing);
+        let mut origin = None;
+        if let Some(base) = s.origin {
+            (self.work)((raw_bytes.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
+            if (prefix || raw_bytes.len() == end - start)
+                && root_source[base + start..base + end].starts_with(raw_bytes)
+            {
+                origin = Some(base + start);
+            }
+        }
+        Ok(OriginInfo { origin, enclosing })
+    }
+
+    pub(super) fn start_consume_word(
+        &mut self,
+        allow_brace: bool,
+        root_source: &[u8],
+    ) -> Result<(), Error> {
+        let script_idx = (self.scripts.len() - 1) as u32;
+        let token = {
+            let s = self.cur_script();
+            s.lex.at(s.at)
+        };
+        let slice = SliceRef {
+            buf: BufSrc::ScriptLex(script_idx),
+            start: token.text.start,
+            end: token.text.end,
+        };
+        let origin = self.compute_word_origin(slice, token, root_source)?;
+        self.cur_advance();
+        let err_pos = self.cur_pos();
+        self.start_word(slice, err_pos, origin, allow_brace, true, true, false)
+    }
+
+    pub(super) fn start_sub_script(
+        &mut self,
+        source_ref: SliceRef,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        self.enter_depth(err_pos)?;
+        self.pending_sub = Some(PendingSubScript {
+            src: SubScriptSrc::Slice(source_ref),
+            origin,
+        });
+        Ok(())
+    }
+
+    pub(super) fn start_sub_script_bytes(
+        &mut self,
+        bytes: KBytes,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        self.enter_depth(err_pos)?;
+        self.pending_sub = Some(PendingSubScript {
+            src: SubScriptSrc::Owned(bytes),
+            origin,
+        });
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn lex_pending_sub(&mut self, sub: PendingSubScript) -> Result<(), Error> {
+        let lex_out = match &sub.src {
+            SubScriptSrc::Slice(r) => {
+                let bytes = slice_of(&self.scripts, &self.bufs, *r);
+                lex(bytes, self.max_heredoc_size, self.budget, self.work, self.depth_cap)?
+            }
+            SubScriptSrc::Owned(bytes) => {
+                lex(bytes, self.max_heredoc_size, self.budget, self.work, self.depth_cap)?
+            }
+        };
+        self.finish_start_sub_script(lex_out, sub.origin)
+    }
+
+    fn finish_start_sub_script(
+        &mut self,
+        lex_out: LexOutput,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        self.cumulative_tokens = self.cumulative_tokens.saturating_add(lex_out.len() + 1);
+        if self.cumulative_tokens > TOKEN_CAP {
+            self.leave_depth();
+            if self.analyzing() {
+                return Err(Error::Work);
+            }
+            return Err(err_cumulative_tokens(self.budget));
+        }
+        self.scripts.try_push(ScriptState {
+            lex: lex_out,
+            at: 0,
+            origin: origin.origin,
+            enclosing: origin.enclosing,
+            pending_heredocs: KVec::new_in(self.budget),
+        })?;
+        self.push_frame(ParseFrame::Script(ScriptFrame::new(self.budget, true)))?;
+        Ok(())
+    }
+
+    /// Unified non-recursive trampoline driving all parser, conditional, word, and arithmetic frames.
+    #[inline(never)]
+    pub(super) fn run_parse_loop(&mut self, root_source: &[u8]) -> Result<ParseResult, Error> {
+        loop {
+            if let Some(sub) = self.pending_sub.take() {
+                self.lex_pending_sub(sub)?;
+            }
+            if self.frames.is_empty() {
+                return Ok(self.take_ret());
+            }
+            self.step_one_frame(root_source)?;
+        }
+    }
+
+    #[inline(never)]
+    fn step_one_frame(&mut self, root_source: &[u8]) -> Result<(), Error> {
+        let frame = self.frames.pop().unwrap();
+        match frame {
+            ParseFrame::Script(f) => self.step_script(f),
+            ParseFrame::CompoundList(f) => self.step_compound_list(f),
+            ParseFrame::Statement(f) => self.step_statement(f, root_source),
+            ParseFrame::Pipeline(f) => self.step_pipeline(f, root_source),
+            ParseFrame::If(f) => self.step_if(f),
+            ParseFrame::For(f) => self.step_for(f, root_source),
+            ParseFrame::CStyleFor(f) => self.step_c_style_for(f, root_source),
+            ParseFrame::WhileUntil(f) => self.step_while_until(f),
+            ParseFrame::Case(f) => self.step_case(f, root_source),
+            ParseFrame::Subshell(f) => self.step_subshell(f),
+            ParseFrame::Group(f) => self.step_group(f),
+            ParseFrame::FuncDef(f) => self.step_func_def(f, root_source),
+            ParseFrame::Coproc(f) => self.step_coproc(f, root_source),
+            ParseFrame::ArithCmd(f) => self.step_arith_cmd(f),
+            ParseFrame::CondCmd(f) => self.step_cond_cmd(f),
+            ParseFrame::SimpleCmd(f) => self.step_simple_cmd(f, root_source),
+            ParseFrame::TrailingRedirs(f) => self.step_trailing_redirs(f, root_source),
+            ParseFrame::HeredocAttach(f) => self.step_heredoc_attach(f, root_source),
+            ParseFrame::Cond(f) => self.step_cond(f, root_source),
+            ParseFrame::Word(f) => self.step_word(f),
+            ParseFrame::DoubleQuoted(f) => self.step_double_quoted(f),
+            ParseFrame::HeredocWord(f) => self.step_heredoc_word(f),
+            ParseFrame::BraceComma(f) => self.step_brace_comma(f),
+            ParseFrame::ArrayElems(f) => self.step_array_elems(f),
+            ParseFrame::ParamExpand(f) => self.step_param_expand(f),
+            ParseFrame::ArithRoot(f) => self.step_arith_root(f),
+            ParseFrame::ArithExpr(f) => self.step_arith_expr(f),
+        }
+    }
+}
+
+#[inline]
+fn slice_of<'a>(scripts: &'a [ScriptState], bufs: &'a [KBytes], r: SliceRef) -> &'a [u8] {
+    let bytes: &[u8] = match r.buf {
+        BufSrc::ScriptLex(i) => &scripts[i as usize].lex.bytes,
+        BufSrc::Temp(i) => &bufs[i as usize],
+    };
+    &bytes[r.start as usize..r.end as usize]
 }
 
 pub fn parse_script(
@@ -93,24 +668,113 @@ pub fn parse_script(
     depth_cap: u32,
 ) -> Result<Ast, Error> {
     let lex_out = lex(source, max_heredoc_size, budget, work, depth_cap)?;
-    let token_count = lex_out.len() + 1; // include synthetic EOF token per spec §6.1.2
-    let mut ctx = ParseCtx {
-        ast: Ast::new_in(budget),
-        budget,
-        work,
-        max_heredoc_size,
-        cumulative_tokens: token_count,
-        depth: 0,
-        depth_cap,
-        iterations: 0,
-        word_origin: (0, 0, None, None),
-    };
-    let root = {
-        let mut p = Parser::new(&lex_out, &mut ctx, source, Some(0), None);
-        p.parse_root_list()?
-    };
-    ctx.ast.root = root;
+    let token_count = lex_out.len() + 1;
+    let mut ctx = ParseCtx::new(budget, work, max_heredoc_size, token_count, depth_cap);
+    if depth_cap >= DEPTH_CAP {
+        if let Some(root) = try_parse_plain_simple(&lex_out, &mut ctx)? {
+            ctx.ast.root = root;
+            return Ok(ctx.ast);
+        }
+    }
+    parse_script_slow(source, lex_out, &mut ctx)?;
     Ok(ctx.ast)
+}
+
+/// Fast path for single-pipeline plain simple commands (e.g. `echo hi`) and empty scripts:
+/// avoids invoking/compiling `run_parse_loop` on V8 Liftoff.
+fn try_parse_plain_simple(
+    lex_out: &LexOutput,
+    ctx: &mut ParseCtx<'_, '_>,
+) -> Result<Option<Span>, Error> {
+    let len = lex_out.len();
+    let mut first = 0;
+    while first < len && lex_out.at(first).kind == TokenKind::Newline {
+        first += 1;
+    }
+    if first == len {
+        return Ok(Some(Span::empty()));
+    }
+    let mut last = len;
+    while last > first && lex_out.at(last - 1).kind == TokenKind::Newline {
+        last -= 1;
+    }
+    for idx in first..last {
+        let tok = lex_out.at(idx);
+        if tok.quoted
+            || !matches!(tok.kind, TokenKind::Name | TokenKind::Word | TokenKind::Number)
+            || !is_plain_word(tok.text.get(&lex_out.bytes), true)
+        {
+            return Ok(None);
+        }
+    }
+    let first_tok = lex_out.at(first);
+    let last_tok = lex_out.at(last - 1);
+    ctx.step(first_tok.pos)?;
+    ctx.step(first_tok.pos)?;
+    let name = ctx.ast.push_literal_word(first_tok.text.get(&lex_out.bytes))?;
+    let arg_start = ctx.ast.word_lists.len();
+    for idx in first + 1..last {
+        let tok = lex_out.at(idx);
+        let w = ctx.ast.push_literal_word(tok.text.get(&lex_out.bytes))?;
+        ctx.ast.word_lists.try_push(w)?;
+    }
+    let args = Span::new(arg_start, ctx.ast.word_lists.len());
+    let name_source = Some(Span::new(first_tok.src_start as usize, first_tok.src_end as usize));
+    let cmd = ctx.ast.push_cmd(Command::Simple(SimpleCmd {
+        assigns: Span::empty(),
+        name: Some(name),
+        name_source,
+        args,
+        redirs: Span::empty(),
+        line: first_tok.pos.line,
+    }))?;
+    let c_start = ctx.ast.cmd_lists.len();
+    ctx.ast.cmd_lists.try_push(cmd)?;
+    let p_start = ctx.ast.pipelines.len();
+    ctx.ast.pipelines.try_push(Pipeline {
+        commands: Span::new(c_start, ctx.ast.cmd_lists.len()),
+        pipe_stderr: Span::empty(),
+        negated: false,
+        has_negation: false,
+        timed: false,
+        time_posix: false,
+    })?;
+    let source_span = Span::new(first_tok.src_start as usize, last_tok.src_end as usize);
+    let stmt = ctx.ast.push_stmt(Stmt {
+        pipelines: Span::new(p_start, ctx.ast.pipelines.len()),
+        ops: Span::empty(),
+        background: false,
+        deferred_error: None,
+        root_source: Some(source_span),
+        origin_unknown: false,
+        source_span,
+        line: first_tok.pos.line,
+    })?;
+    let s_start = ctx.ast.stmt_lists.len();
+    ctx.ast.stmt_lists.try_push(stmt)?;
+    Ok(Some(Span::new(s_start, ctx.ast.stmt_lists.len())))
+}
+
+#[inline(never)]
+fn parse_script_slow(
+    source: &[u8],
+    lex_out: LexOutput,
+    ctx: &mut ParseCtx<'_, '_>,
+) -> Result<(), Error> {
+    ctx.scripts.try_push(ScriptState {
+        lex: lex_out,
+        at: 0,
+        origin: Some(0),
+        enclosing: None,
+        pending_heredocs: KVec::new_in(ctx.budget),
+    })?;
+    ctx.push_frame(ParseFrame::Script(ScriptFrame::new(ctx.budget, false)))?;
+    let ParseResult::StmtList(root) = ctx.run_parse_loop(source)? else {
+        unreachable!();
+    };
+    ctx.scripts.pop();
+    ctx.ast.root = root;
+    Ok(())
 }
 
 /// Builds a root-level context for a standalone parse that owns its own `Ast`
@@ -119,371 +783,479 @@ pub fn root_ctx<'a, 'w>(
     budget: &'a Budget,
     work: &'w mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> ParseCtx<'a, 'w> {
-    ParseCtx {
-        ast: Ast::new_in(budget),
-        budget,
-        work,
-        max_heredoc_size: 0,
-        cumulative_tokens: 0,
-        depth: 0,
-        depth_cap: DEPTH_CAP,
-        iterations: 0,
-        word_origin: (0, 0, None, None),
-    }
+    ParseCtx::new(budget, work, 0, 0, DEPTH_CAP)
 }
 
-/// Parses an embedded script (`$(...)`, `` `...` ``, `<(...)`, `>(...)`) into the shared `Ast`,
-/// enforcing the shared cumulative token cap (`100_000`) and nesting depth cap (`200`).
-pub fn parse_sub_script(
-    source: &[u8],
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<Span, Error> {
-    let (origin, enclosing) = ctx.source_span(source);
-    parse_sub_script_at(source, err_pos, ctx, origin, enclosing)
+// ============================================================================
+// Parser frame types
+// ============================================================================
+
+#[derive(Clone, Copy)]
+enum ScriptPhase {
+    Next,
+    AfterStmt,
 }
 
-pub(super) fn parse_sub_script_at(
-    source: &[u8], err_pos: Pos, ctx: &mut ParseCtx<'_, '_>,
-    origin: Option<usize>, enclosing: Option<Span>,
-) -> Result<Span, Error> {
-    ctx.enter_depth(err_pos)?;
-    let previous = ctx.word_origin;
-    let res = (|| {
-        let lex_out = lex(source, ctx.max_heredoc_size, ctx.budget, ctx.work, ctx.depth_cap)?;
-        ctx.cumulative_tokens = ctx.cumulative_tokens.saturating_add(lex_out.len() + 1);
-        if ctx.cumulative_tokens > TOKEN_CAP {
-            if ctx.analyzing() { return Err(Error::Work); }
-            return Err(parser_err(
-                Pos { line: 1, col: 1 },
-                ctx.budget,
-                format_args!("Too many tokens: cumulative count exceeds limit of {TOKEN_CAP}"),
-            ));
-        }
-        let mut p = Parser::new(&lex_out, ctx, source, origin, enclosing);
-        p.parse_root_list()
-    })();
-    ctx.word_origin = previous;
-    ctx.leave_depth();
-    res
+pub(super) struct ScriptFrame {
+    first_stmt: Option<StmtId>,
+    stmts: KVec<StmtId>,
+    top_count: usize,
+    is_sub_script: bool,
+    phase: ScriptPhase,
 }
 
-struct PendingHeredocRedir {
-    redir_idx: usize,
-    strip_tabs: bool,
-    quoted: bool,
-}
-
-pub(super) struct Parser<'a, 'b, 'w> {
-    pub(super) lex: &'a LexOutput,
-    pub(super) ctx: &'a mut ParseCtx<'b, 'w>,
-    pub(super) at: usize,
-    origin: Option<usize>,
-    source: &'a [u8],
-    enclosing: Option<Span>,
-    pending_heredocs: KVec<PendingHeredocRedir>,
-}
-
-impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
-    fn new(
-        lex: &'a LexOutput, ctx: &'a mut ParseCtx<'b, 'w>, source: &'a [u8],
-        origin: Option<usize>, enclosing: Option<Span>,
-    ) -> Self {
-        let budget = ctx.budget;
+impl ScriptFrame {
+    fn new(budget: &Budget, is_sub_script: bool) -> Self {
         Self {
-            lex,
-            ctx,
-            at: 0,
-            origin,
-            source,
-            enclosing,
-            pending_heredocs: KVec::new_in(budget),
+            first_stmt: None,
+            stmts: KVec::new_in(budget),
+            top_count: 0,
+            is_sub_script,
+            phase: ScriptPhase::Next,
         }
     }
+}
 
-    pub(super) fn kind(&self) -> TokenKind {
-        self.lex
-            .get(self.at)
-            .map_or(TokenKind::Eof, |t| t.kind)
-    }
+#[derive(Clone, Copy)]
+enum CListPhase {
+    Next,
+    AfterStmt,
+}
 
-    pub(super) fn peek_kind(&self, offset: usize) -> TokenKind {
-        self.lex
-            .get(self.at + offset)
-            .map_or(TokenKind::Eof, |t| t.kind)
-    }
+pub(super) struct CompoundListFrame {
+    stmts: KVec<StmtId>,
+    phase: CListPhase,
+}
 
-    pub(super) fn is_quoted(&self) -> bool {
-        self.lex.get(self.at).is_some_and(|t| t.quoted)
-    }
+#[derive(Clone, Copy)]
+enum StmtPhase {
+    AfterFirst,
+    AfterOpNewlines,
+    AfterNext,
+}
 
-    pub(super) fn lexeme(&self) -> &'a [u8] {
-        self.lexeme_at(0)
-    }
+pub(super) struct StatementFrame {
+    start_pos: Pos,
+    src_start: u32,
+    first_pipe: Option<Pipeline>,
+    pipes: KVec<Pipeline>,
+    ops: KVec<ListOp>,
+    phase: StmtPhase,
+}
 
-    pub(super) fn lexeme_at(&self, offset: usize) -> &'a [u8] {
-        self.lex
-            .get(self.at + offset)
-            .map_or(b"", |t| t.text.get(&self.lex.bytes))
-    }
+#[derive(Clone, Copy)]
+enum PipePhase {
+    AfterFirst,
+    AfterPipeNewlines,
+    AfterNext,
+}
 
-    pub(super) fn pos(&self) -> Pos {
-        self.lex
-            .get(self.at)
-            .map_or(self.lex.eof_pos, |t| t.pos)
-    }
+pub(super) struct PipelineFrame {
+    negated: bool,
+    has_negation: bool,
+    timed: bool,
+    time_posix: bool,
+    first_cmd: Option<CmdId>,
+    cmds: KVec<CmdId>,
+    stderr_flags: KVec<bool>,
+    phase: PipePhase,
+}
 
-    pub(super) fn src_start(&self) -> u32 {
-        self.lex
-            .get(self.at)
-            .map_or(self.lex.src_len, |t| t.src_start)
-    }
+#[derive(Clone, Copy)]
+enum IfPhase {
+    AfterCond,
+    AfterBody,
+    AfterElse,
+    AfterRedirs,
+}
 
-    fn prev_src_end(&self) -> u32 {
-        self.at
-            .checked_sub(1)
-            .and_then(|i| self.lex.get(i))
-            .map_or(0, |t| t.src_end)
-    }
+pub(super) struct IfFrame {
+    clauses: KVec<IfClause>,
+    cur_cond: Span,
+    else_body: Option<Span>,
+    phase: IfPhase,
+}
 
-    pub(super) fn advance(&mut self) {
-        if self.at < self.lex.len() {
-            self.at += 1;
-        }
-    }
+#[derive(Clone, Copy)]
+enum ForPhase {
+    BeforeIn,
+    InWords,
+    AfterInWord,
+    BeforeDo,
+    AfterBody,
+    AfterRedirs,
+}
 
-    pub(super) fn step(&mut self) -> Result<(), Error> {
-        let pos = self.pos();
-        self.ctx.step(pos)
-    }
+pub(super) struct ForFrame {
+    select: bool,
+    start: u32,
+    var: Span,
+    words: KVec<WordId>,
+    words_span: Option<Span>,
+    body: Span,
+    phase: ForPhase,
+}
 
-    pub(super) fn error_here(&self, args: core::fmt::Arguments<'_>) -> Error {
-        parser_err(self.pos(), self.ctx.budget, args)
-    }
+#[derive(Clone, Copy)]
+enum CForPhase {
+    Init,
+    AfterInit,
+    Cond,
+    AfterCond,
+    Update,
+    AfterUpdate,
+    AfterSep,
+    AfterBody,
+    AfterRedirs,
+}
 
+pub(super) struct CStyleForFrame {
+    line: u32,
+    init: Option<super::ast::ArithId>,
+    cond: Option<super::ast::ArithId>,
+    update: Option<super::ast::ArithId>,
+    empty_cond: bool,
+    brace_body: bool,
+    body: Span,
+    phase: CForPhase,
+}
+
+#[derive(Clone, Copy)]
+enum WhilePhase {
+    AfterCond,
+    AfterBody,
+    AfterRedirs,
+}
+
+pub(super) struct WhileUntilFrame {
+    until: bool,
+    cond: Span,
+    body: Span,
+    phase: WhilePhase,
+}
+
+#[derive(Clone, Copy)]
+enum CasePhase {
+    AfterWord,
+    BeforeIn,
+    NextItem,
+    AfterPattern,
+    AfterRParen,
+    AfterBody,
+    AfterRedirs,
+}
+
+pub(super) struct CaseFrame {
+    word: WordId,
+    items: KVec<CaseItem>,
+    patterns: KVec<WordId>,
+    phase: CasePhase,
+}
+
+#[derive(Clone, Copy)]
+enum WrapPhase {
+    AfterBody,
+    AfterRedirs,
+}
+
+pub(super) struct SubshellFrame {
+    body: Span,
+    phase: WrapPhase,
+}
+
+pub(super) struct GroupFrame {
+    body: Span,
+    phase: WrapPhase,
+}
+
+#[derive(Clone, Copy)]
+enum FuncPhase {
+    BeforeBody,
+    AfterBody,
+    AfterRedirs,
+}
+
+pub(super) struct FuncDefFrame {
+    name: Span,
+    body: CmdId,
+    phase: FuncPhase,
+}
+
+pub(super) struct CoprocFrame {
+    start: u32,
+    started: bool,
+}
+
+pub(super) struct ArithCmdFrame {
+    line: u32,
+    expr: super::ast::ArithId,
+    waiting_redirs: bool,
+}
+
+pub(super) struct CondCmdFrame {
+    line: u32,
+    expr: super::ast::CondId,
+    phase: CondCmdPhase,
+}
+
+#[derive(Clone, Copy)]
+enum CondCmdPhase {
+    AfterExpr,
+    AfterNewlines,
+    AfterRedirs,
+}
+
+enum SimplePhase {
+    Loop,
+    AfterWord { name_source: Option<Span> },
+    AfterRedirWord { fd: Option<u32>, fd_var: Option<Span>, op: RedirOp },
+    AfterAssignValue { name: Span, subscript: Option<Span>, append: bool },
+    AfterAssignArray { name: Span, append: bool },
+}
+
+pub(super) struct SimpleCmdFrame {
+    line: u32,
+    assigns: KVec<Assign>,
+    args: KVec<WordId>,
+    redirs: KVec<(Redir, Option<(bool, bool)>)>,
+    name: Option<WordId>,
+    name_source: Option<Span>,
+    phase: SimplePhase,
+}
+
+enum TrailingRedirPhase {
+    Loop,
+    AfterWord { fd: Option<u32>, fd_var: Option<Span>, op: RedirOp },
+}
+
+pub(super) struct TrailingRedirsFrame {
+    redirs: KVec<(Redir, Option<(bool, bool)>)>,
+    phase: TrailingRedirPhase,
+}
+
+pub(super) struct HeredocAttachFrame {
+    pending: KVec<PendingHeredocRedir>,
+    idx: usize,
+    waiting_word: bool,
+}
+
+// ============================================================================
+// Parser step handlers
+// ============================================================================
+
+impl ParseCtx<'_, '_> {
     #[inline(never)]
-    fn unexpected_token(&self) -> Error {
-        let lex = self.lexeme();
-        let display = if lex.is_empty() {
-            self.kind().display_name()
-        } else {
-            core::str::from_utf8(lex).unwrap_or("?")
-        };
-        self.error_here(format_args!("syntax error near unexpected token `{display}'"))
-    }
-
-    pub(super) fn expect(&mut self, expected: TokenKind) -> Result<(), Error> {
-        if self.kind() == expected {
-            self.advance();
-            Ok(())
-        } else {
-            Err(self.error_here(format_args!(
-                "Expected {}, got {}",
-                expected.display_name(),
-                self.kind().display_name()
-            )))
-        }
-    }
-
-    pub(super) fn skip_newlines(&mut self) -> Result<(), Error> {
-        while self.kind() == TokenKind::Newline {
-            self.advance();
-            self.attach_pending_heredocs()?;
-        }
-        Ok(())
-    }
-
-    fn set_word_origin(&mut self, raw: &[u8], token: super::lexer::Token) -> Result<(), Error> {
-        self.ctx.check_lexical_depth(token.lexical_depth)?;
-        self.set_origin(raw, token.src_start, token.src_end, token.kind == TokenKind::HeredocContent)
-    }
-
-    pub(super) fn set_buffer_origin(&mut self, raw: &[u8], start: u32) -> Result<(), Error> {
-        if self.ctx.analyzing() {
-            for index in (0..self.at).rev() {
-                let token = self.lex.at(index);
-                if token.src_start < start {
-                    break;
-                }
-                (self.ctx.work)(1).map_err(|()| Error::Work)?;
-                self.ctx.check_lexical_depth(token.lexical_depth)?;
-            }
-        }
-        self.set_origin(raw, start, self.prev_src_end().max(start), false)
-    }
-
-    fn set_origin(&mut self, raw: &[u8], start: u32, end: u32, prefix: bool) -> Result<(), Error> {
-        if !self.ctx.analyzing() {
-            return Ok(());
-        }
-        let start = start as usize;
-        let end = end as usize;
-        let enclosing = self.origin.map(|base| Span::new(base + start, base + end)).or(self.enclosing);
-        let mut origin = None;
-        if let Some(base) = self.origin {
-            (self.ctx.work)((raw.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
-            // Here-doc content may end before its delimiter. Other tokens must match in full.
-            if (prefix || raw.len() == end - start)
-                && self.source[start..end].starts_with(raw)
-            {
-                origin = Some(base + start);
-            }
-        }
-        self.ctx.word_origin = (raw.as_ptr() as usize, raw.len(), origin, enclosing);
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn attach_pending_heredocs(&mut self) -> Result<(), Error> {
-        if self.pending_heredocs.is_empty() {
-            return Ok(());
-        }
-        self.attach_pending_heredocs_slow()
-    }
-
-    #[inline(never)]
-    fn attach_pending_heredocs_slow(&mut self) -> Result<(), Error> {
-        let pending = core::mem::replace(
-            &mut self.pending_heredocs,
-            KVec::new_in(self.ctx.budget),
-        );
-        for item in pending.iter() {
-            let content = if self.kind() == TokenKind::HeredocContent {
-                let token = self.lex.at(self.at);
-                let raw = token.text.get(&self.lex.bytes);
-                self.set_word_origin(raw, token)?;
-                self.advance();
-                let err_pos = self.pos();
-                parse_heredoc_word(raw, item.quoted, err_pos, self.ctx)?
-            } else {
-                self.ctx.ast.push_literal_word(b"")?
+    fn step_heredoc_attach(
+        &mut self,
+        mut f: HeredocAttachFrame,
+        root_source: &[u8],
+    ) -> Result<(), Error> {
+        if f.waiting_word {
+            let ParseResult::Word(content) = self.take_ret() else {
+                unreachable!();
             };
-            self.ctx.ast.redirs.as_mut_slice()[item.redir_idx].target = RedirTarget::HereDoc {
+            let item = &f.pending[f.idx];
+            self.ast.redirs.as_mut_slice()[item.redir_idx].target = RedirTarget::HereDoc {
                 content,
                 strip_tabs: item.strip_tabs,
                 quoted: item.quoted,
             };
+            f.idx += 1;
+            f.waiting_word = false;
+        }
+        while f.idx < f.pending.len() {
+            let strip_tabs = f.pending[f.idx].strip_tabs;
+            let quoted = f.pending[f.idx].quoted;
+            let redir_idx = f.pending[f.idx].redir_idx;
+            if self.cur_kind() == TokenKind::HeredocContent {
+                let script_idx = (self.scripts.len() - 1) as u32;
+                let token = {
+                    let s = self.cur_script();
+                    s.lex.at(s.at)
+                };
+                let slice = SliceRef {
+                    buf: BufSrc::ScriptLex(script_idx),
+                    start: token.text.start,
+                    end: token.text.end,
+                };
+                let origin = self.compute_word_origin(slice, token, root_source)?;
+                self.cur_advance();
+                let err_pos = self.cur_pos();
+                f.waiting_word = true;
+                self.push_frame(ParseFrame::HeredocAttach(f))?;
+                self.start_heredoc_word(slice, quoted, err_pos, origin, false)?;
+                return Ok(());
+            }
+            let content = self.ast.push_literal_word(b"")?;
+            self.ast.redirs.as_mut_slice()[redir_idx].target = RedirTarget::HereDoc {
+                content,
+                strip_tabs,
+                quoted,
+            };
+            f.idx += 1;
         }
         Ok(())
     }
 
-    fn parse_root_list(&mut self) -> Result<Span, Error> {
-        let mut first_stmt: Option<StmtId> = None;
-        let mut stmts = KVec::new_in(self.ctx.budget);
-        let mut top_count: usize = 0;
-
+    #[inline(never)]
+    fn step_script(&mut self, mut f: ScriptFrame) -> Result<(), Error> {
         loop {
-            self.skip_newlines()?;
-            self.attach_pending_heredocs()?;
-            if self.kind() == TokenKind::Eof {
-                break;
-            }
-            self.step()?;
-            top_count += 1;
-            if top_count > TOP_STMT_CAP {
-                if self.ctx.analyzing() { return Err(Error::Work); }
-                return Err(self.error_here(format_args!(
-                    "Parser stuck: too many iterations (>{TOP_STMT_CAP})"
-                )));
-            }
-
-            // Deferred errors at root list for stray `}` or `)`.
-            let stmt_id = if matches!(self.kind(), TokenKind::RBrace | TokenKind::RParen) {
-                let tok_str = if self.kind() == TokenKind::RBrace {
-                    b"syntax error near unexpected token `}'".as_slice()
-                } else {
-                    b"syntax error near unexpected token `)'".as_slice()
-                };
-                let src_start = self.src_start();
-                self.advance();
-                let msg = self.ctx.ast.push_bytes(tok_str)?;
-                self.ctx.ast.push_stmt(Stmt {
-                    pipelines: Span::empty(),
-                    ops: Span::empty(),
-                    background: false,
-                    deferred_error: Some(msg),
-                    root_source: self.root_span(src_start, self.prev_src_end()),
-                    origin_unknown: self.origin.is_none(),
-                    source_span: Span::new(src_start as usize, self.prev_src_end() as usize),
-                    line: 1,
-                })?
-            } else {
-                let id = self.parse_statement()?;
-                match self.kind() {
-                    TokenKind::Semicolon => {
-                        self.advance();
+            match f.phase {
+                ScriptPhase::Next => {
+                    if self.skip_newlines_or_attach()? || self.push_heredoc_attach_if_needed()? {
+                        self.push_under_top(ParseFrame::Script(f))?;
+                        return Ok(());
                     }
-                    TokenKind::Newline => {
-                        self.advance();
-                        self.attach_pending_heredocs()?;
+                    if self.cur_kind() == TokenKind::Eof {
+                        let start = self.ast.stmt_lists.len();
+                        if let Some(first) = f.first_stmt {
+                            self.ast.stmt_lists.try_push(first)?;
+                        } else if !f.stmts.is_empty() {
+                            self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
+                        }
+                        let span = Span::new(start, self.ast.stmt_lists.len());
+                        if f.is_sub_script {
+                            self.scripts.pop();
+                            self.leave_depth();
+                        }
+                        self.ret = ParseResult::StmtList(span);
+                        return Ok(());
                     }
-                    TokenKind::Eof => {}
-                    TokenKind::DSemi | TokenKind::SemiAnd | TokenKind::SemiSemiAnd => {
-                        return Err(self.unexpected_token());
+                    self.cur_step()?;
+                    f.top_count += 1;
+                    if f.top_count > TOP_STMT_CAP {
+                        if self.analyzing() {
+                            return Err(Error::Work);
+                        }
+                        return Err(err_top_stmt_cap(self.cur_pos(), self.budget));
                     }
-                    _ => {}
+                    if matches!(self.cur_kind(), TokenKind::RBrace | TokenKind::RParen) {
+                        let tok_str = if self.cur_kind() == TokenKind::RBrace {
+                            b"syntax error near unexpected token `}'".as_slice()
+                        } else {
+                            b"syntax error near unexpected token `)'".as_slice()
+                        };
+                        let src_start = self.cur_src_start();
+                        self.cur_advance();
+                        let src_end = self.cur_prev_src_end();
+                        let msg = self.ast.push_bytes(tok_str)?;
+                        let root_source = self.cur_root_span(src_start, src_end);
+                        let origin_unknown = self.cur_script().origin.is_none();
+                        let stmt_id = self.ast.push_stmt(Stmt {
+                            pipelines: Span::empty(),
+                            ops: Span::empty(),
+                            background: false,
+                            deferred_error: Some(msg),
+                            root_source,
+                            origin_unknown,
+                            source_span: Span::new(src_start as usize, src_end as usize),
+                            line: 1,
+                        })?;
+                        push_script_stmt(&mut f, stmt_id)?;
+                        continue;
+                    }
+                    f.phase = ScriptPhase::AfterStmt;
+                    self.push_frame(ParseFrame::Script(f))?;
+                    self.start_statement()?;
+                    return Ok(());
                 }
-                id
-            };
-
-            if stmts.is_empty() {
-                if let Some(first) = first_stmt.take() {
-                    stmts.try_push(first)?;
-                    stmts.try_push(stmt_id)?;
-                } else {
-                    first_stmt = Some(stmt_id);
+                ScriptPhase::AfterStmt => {
+                    let ParseResult::Stmt(stmt_id) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    push_script_stmt(&mut f, stmt_id)?;
+                    f.phase = ScriptPhase::Next;
+                    match self.cur_kind() {
+                        TokenKind::Semicolon => self.cur_advance(),
+                        TokenKind::Newline => {
+                            self.cur_advance();
+                            if self.push_heredoc_attach_if_needed()? {
+                                self.push_under_top(ParseFrame::Script(f))?;
+                                return Ok(());
+                            }
+                        }
+                        TokenKind::Eof => {}
+                        TokenKind::DSemi | TokenKind::SemiAnd | TokenKind::SemiSemiAnd => {
+                            return Err(self.err_unexpected_token());
+                        }
+                        _ => {}
+                    }
                 }
-            } else {
-                stmts.try_push(stmt_id)?;
             }
         }
-
-        let start = self.ctx.ast.stmt_lists.len();
-        if let Some(first) = first_stmt {
-            self.ctx.ast.stmt_lists.try_push(first)?;
-        } else if !stmts.is_empty() {
-            self.ctx.ast.stmt_lists.try_extend_from_slice(&stmts)?;
-        }
-        Ok(Span::new(start, self.ctx.ast.stmt_lists.len()))
     }
 
-    fn parse_compound_list(&mut self) -> Result<Span, Error> {
-        let mut stmts = KVec::new_in(self.ctx.budget);
+    fn start_compound_list(&mut self) -> Result<(), Error> {
+        self.push_frame(ParseFrame::CompoundList(CompoundListFrame {
+            stmts: KVec::new_in(self.budget),
+            phase: CListPhase::Next,
+        }))?;
+        Ok(())
+    }
 
+    #[inline(never)]
+    fn step_compound_list(&mut self, mut f: CompoundListFrame) -> Result<(), Error> {
         loop {
-            self.skip_newlines()?;
-            self.attach_pending_heredocs()?;
-            if self.is_compound_list_end()
-                || (stmts.is_empty() && self.kind() == TokenKind::Semicolon)
-            {
-                break;
-            }
-            self.step()?;
-            let stmt_id = self.parse_statement()?;
-            stmts.try_push(stmt_id)?;
-
-            match self.kind() {
-                TokenKind::Semicolon => {
-                    self.advance();
+            match f.phase {
+                CListPhase::Next => {
+                    if self.skip_newlines_or_attach()? || self.push_heredoc_attach_if_needed()? {
+                        self.push_under_top(ParseFrame::CompoundList(f))?;
+                        return Ok(());
+                    }
+                    if self.is_compound_list_end()
+                        || (f.stmts.is_empty() && self.cur_kind() == TokenKind::Semicolon)
+                    {
+                        let start = self.ast.stmt_lists.len();
+                        self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
+                        self.ret = ParseResult::StmtList(Span::new(start, self.ast.stmt_lists.len()));
+                        return Ok(());
+                    }
+                    self.cur_step()?;
+                    f.phase = CListPhase::AfterStmt;
+                    self.push_frame(ParseFrame::CompoundList(f))?;
+                    self.start_statement()?;
+                    return Ok(());
                 }
-                TokenKind::Newline => {
-                    self.advance();
-                    self.attach_pending_heredocs()?;
+                CListPhase::AfterStmt => {
+                    let ParseResult::Stmt(stmt_id) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.stmts.try_push(stmt_id)?;
+                    match self.cur_kind() {
+                        TokenKind::Semicolon => {
+                            self.cur_advance();
+                            f.phase = CListPhase::Next;
+                        }
+                        TokenKind::Newline => {
+                            self.cur_advance();
+                            f.phase = CListPhase::Next;
+                            if self.push_heredoc_attach_if_needed()? {
+                                self.push_under_top(ParseFrame::CompoundList(f))?;
+                                return Ok(());
+                            }
+                        }
+                        _ if self.is_compound_list_end() => {
+                            let start = self.ast.stmt_lists.len();
+                            self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
+                            self.ret = ParseResult::StmtList(Span::new(start, self.ast.stmt_lists.len()));
+                            return Ok(());
+                        }
+                        TokenKind::DSemi | TokenKind::SemiAnd | TokenKind::SemiSemiAnd => {
+                            let start = self.ast.stmt_lists.len();
+                            self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
+                            self.ret = ParseResult::StmtList(Span::new(start, self.ast.stmt_lists.len()));
+                            return Ok(());
+                        }
+                        _ => f.phase = CListPhase::Next,
+                    }
                 }
-                _ if self.is_compound_list_end() => break,
-                TokenKind::DSemi | TokenKind::SemiAnd | TokenKind::SemiSemiAnd => break,
-                _ => {}
             }
         }
-
-        let start = self.ctx.ast.stmt_lists.len();
-        self.ctx.ast.stmt_lists.try_extend_from_slice(&stmts)?;
-        Ok(Span::new(start, self.ctx.ast.stmt_lists.len()))
     }
 
     fn is_compound_list_end(&self) -> bool {
         matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Eof
                 | TokenKind::Then
                 | TokenKind::Else
@@ -500,15 +1272,9 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         )
     }
 
-    fn root_span(&self, start: u32, end: u32) -> Option<Span> {
-        self.origin.map(|base| Span::new(base + start as usize, base + end as usize))
-            .or(self.enclosing)
-    }
-
-    fn parse_statement(&mut self) -> Result<StmtId, Error> {
-        // Reject unexpected statement-start tokens immediately.
+    fn start_statement(&mut self) -> Result<(), Error> {
         if matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Do
                 | TokenKind::Done
                 | TokenKind::Then
@@ -528,70 +1294,106 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
                 | TokenKind::RBrace
                 | TokenKind::RParen
         ) {
-            return Err(self.unexpected_token());
+            return Err(self.err_unexpected_token());
         }
+        let start_pos = self.cur_pos();
+        let src_start = self.cur_src_start();
+        self.push_frame(ParseFrame::Statement(StatementFrame {
+            start_pos,
+            src_start,
+            first_pipe: None,
+            pipes: KVec::new_in(self.budget),
+            ops: KVec::new_in(self.budget),
+            phase: StmtPhase::AfterFirst,
+        }))?;
+        self.start_pipeline()
+    }
 
-        let start_pos = self.pos();
-        let src_start = self.src_start();
-        let first_pipe = self.parse_pipeline()?;
-        let mut pipes = KVec::new_in(self.ctx.budget);
-        let mut ops = KVec::new_in(self.ctx.budget);
-
-        while matches!(self.kind(), TokenKind::AndAnd | TokenKind::OrOr) {
-            if pipes.is_empty() {
-                pipes.try_push(first_pipe)?;
+    #[inline(never)]
+    fn step_statement(&mut self, mut f: StatementFrame, _root_source: &[u8]) -> Result<(), Error> {
+        loop {
+            match f.phase {
+                StmtPhase::AfterFirst | StmtPhase::AfterNext => {
+                    let ParseResult::Pipeline(p) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    if matches!(f.phase, StmtPhase::AfterFirst) {
+                        f.first_pipe = Some(p);
+                    } else {
+                        f.pipes.try_push(p)?;
+                    }
+                    if matches!(self.cur_kind(), TokenKind::AndAnd | TokenKind::OrOr) {
+                        if f.pipes.is_empty() {
+                            f.pipes.try_push(f.first_pipe.take().unwrap())?;
+                        }
+                        let op = if self.cur_kind() == TokenKind::AndAnd {
+                            ListOp::And
+                        } else {
+                            ListOp::Or
+                        };
+                        self.cur_advance();
+                        f.ops.try_push(op)?;
+                        f.phase = StmtPhase::AfterOpNewlines;
+                        continue;
+                    }
+                    return self.finish_statement(f);
+                }
+                StmtPhase::AfterOpNewlines => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Statement(f))?;
+                        return Ok(());
+                    }
+                    if self.is_empty_rhs_end() {
+                        let empty = self.make_empty_pipeline(false, false, false)?;
+                        f.pipes.try_push(empty)?;
+                        return self.finish_statement(f);
+                    }
+                    f.phase = StmtPhase::AfterNext;
+                    self.push_frame(ParseFrame::Statement(f))?;
+                    self.start_pipeline()?;
+                    return Ok(());
+                }
             }
-            let op = if self.kind() == TokenKind::AndAnd {
-                ListOp::And
-            } else {
-                ListOp::Or
-            };
-            self.advance();
-            self.skip_newlines()?;
-            ops.try_push(op)?;
-            // Trailing `&&` / `||` followed by EOF or compound terminator -> empty no-op SimpleCmd.
-            if self.is_empty_rhs_end() {
-                pipes.try_push(self.make_empty_pipeline(false, false, false)?)?;
-                break;
-            }
-            pipes.try_push(self.parse_pipeline()?)?;
         }
+    }
 
-        let background = if self.kind() == TokenKind::Amp {
-            self.advance();
+    fn finish_statement(&mut self, f: StatementFrame) -> Result<(), Error> {
+        let background = if self.cur_kind() == TokenKind::Amp {
+            self.cur_advance();
             true
         } else {
             false
         };
-
-        let p_start = self.ctx.ast.pipelines.len();
-        if pipes.is_empty() {
-            self.ctx.ast.pipelines.try_push(first_pipe)?;
+        let p_start = self.ast.pipelines.len();
+        if f.pipes.is_empty() {
+            self.ast.pipelines.try_push(f.first_pipe.unwrap())?;
         } else {
-            self.ctx.ast.pipelines.try_extend_from_slice(&pipes)?;
+            self.ast.pipelines.try_extend_from_slice(&f.pipes)?;
         }
-        let pipelines = Span::new(p_start, self.ctx.ast.pipelines.len());
-
-        let o_start = self.ctx.ast.list_ops.len();
-        self.ctx.ast.list_ops.try_extend_from_slice(&ops)?;
-        let ops_span = Span::new(o_start, self.ctx.ast.list_ops.len());
-
-        let src_end = self.prev_src_end().max(src_start);
-        Ok(self.ctx.ast.push_stmt(Stmt {
+        let pipelines = Span::new(p_start, self.ast.pipelines.len());
+        let o_start = self.ast.list_ops.len();
+        self.ast.list_ops.try_extend_from_slice(&f.ops)?;
+        let ops_span = Span::new(o_start, self.ast.list_ops.len());
+        let src_end = self.cur_prev_src_end().max(f.src_start);
+        let root_source = self.cur_root_span(f.src_start, src_end);
+        let origin_unknown = self.cur_script().origin.is_none();
+        let id = self.ast.push_stmt(Stmt {
             pipelines,
             ops: ops_span,
             background,
             deferred_error: None,
-            root_source: self.root_span(src_start, src_end),
-            origin_unknown: self.origin.is_none(),
-            source_span: Span::new(src_start as usize, src_end as usize),
-            line: start_pos.line,
-        })?)
+            root_source,
+            origin_unknown,
+            source_span: Span::new(f.src_start as usize, src_end as usize),
+            line: f.start_pos.line,
+        })?;
+        self.ret = ParseResult::Stmt(id);
+        Ok(())
     }
 
     fn is_empty_rhs_end(&self) -> bool {
         matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Eof
                 | TokenKind::Newline
                 | TokenKind::Semicolon
@@ -621,18 +1423,19 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         timed: bool,
         time_posix: bool,
     ) -> Result<Pipeline, Error> {
-        let cmd = self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
+        let line = self.cur_pos().line;
+        let cmd = self.ast.push_cmd(Command::Simple(SimpleCmd {
             assigns: Span::empty(),
             name: None,
             name_source: None,
             args: Span::empty(),
             redirs: Span::empty(),
-            line: self.pos().line,
+            line,
         }))?;
-        let c_start = self.ctx.ast.cmd_lists.len();
-        self.ctx.ast.cmd_lists.try_push(cmd)?;
+        let c_start = self.ast.cmd_lists.len();
+        self.ast.cmd_lists.try_push(cmd)?;
         Ok(Pipeline {
-            commands: Span::new(c_start, self.ctx.ast.cmd_lists.len()),
+            commands: Span::new(c_start, self.ast.cmd_lists.len()),
             pipe_stderr: Span::empty(),
             negated,
             has_negation: negated,
@@ -641,236 +1444,336 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         })
     }
 
-    fn parse_pipeline(&mut self) -> Result<Pipeline, Error> {
+    fn start_pipeline(&mut self) -> Result<(), Error> {
         let mut negated = false;
         let mut leading_bangs = 0u32;
-        while self.kind() == TokenKind::Bang {
-            self.advance();
+        while self.cur_kind() == TokenKind::Bang {
+            self.cur_advance();
             negated = !negated;
             leading_bangs += 1;
         }
 
         let mut timed = false;
         let mut time_posix = false;
-        if leading_bangs == 0 && self.kind() == TokenKind::Time {
+        if leading_bangs == 0 && self.cur_kind() == TokenKind::Time {
             timed = true;
-            self.advance();
-            if matches!(self.kind(), TokenKind::Word | TokenKind::Name)
-                && !self.is_quoted()
-                && self.lexeme() == b"-p"
+            self.cur_advance();
+            if matches!(self.cur_kind(), TokenKind::Word | TokenKind::Name)
+                && !self.cur_is_quoted()
+                && self.cur_lexeme() == b"-p"
             {
                 time_posix = true;
-                self.advance();
+                self.cur_advance();
             }
-            while self.kind() == TokenKind::Bang {
-                self.advance();
+            while self.cur_kind() == TokenKind::Bang {
+                self.cur_advance();
                 negated = !negated;
             }
         }
 
-        // Bare `!` or `time` with no following command -> empty no-op SimpleCmd.
         if (leading_bangs > 0 || timed) && self.is_empty_rhs_end() {
-            return self.make_empty_pipeline(negated, timed, time_posix);
+            let p = self.make_empty_pipeline(negated, timed, time_posix)?;
+            self.ret = ParseResult::Pipeline(p);
+            return Ok(());
         }
 
-        let first_cmd = self.parse_command()?;
-        let mut cmds = KVec::new_in(self.ctx.budget);
-        let mut stderr_flags = KVec::new_in(self.ctx.budget);
-
-        while matches!(self.kind(), TokenKind::Pipe | TokenKind::PipeAmp) {
-            if cmds.is_empty() {
-                cmds.try_push(first_cmd)?;
-            }
-            let is_both = self.kind() == TokenKind::PipeAmp;
-            self.advance();
-            self.skip_newlines()?;
-            stderr_flags.try_push(is_both)?;
-            if self.is_empty_rhs_end() {
-                let empty = self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
-                    assigns: Span::empty(),
-                    name: None,
-                    name_source: None,
-                    args: Span::empty(),
-                    redirs: Span::empty(),
-                    line: self.pos().line,
-                }))?;
-                cmds.try_push(empty)?;
-                break;
-            }
-            cmds.try_push(self.parse_command()?)?;
-        }
-
-        let c_start = self.ctx.ast.cmd_lists.len();
-        if cmds.is_empty() {
-            self.ctx.ast.cmd_lists.try_push(first_cmd)?;
-        } else {
-            self.ctx.ast.cmd_lists.try_extend_from_slice(&cmds)?;
-        }
-        let p_start = self.ctx.ast.pipe_stderr.len();
-        if !stderr_flags.is_empty() {
-            self.ctx.ast.pipe_stderr.try_extend_from_slice(&stderr_flags)?;
-        }
-
-        Ok(Pipeline {
-            commands: Span::new(c_start, self.ctx.ast.cmd_lists.len()),
-            pipe_stderr: Span::new(p_start, self.ctx.ast.pipe_stderr.len()),
+        self.push_frame(ParseFrame::Pipeline(PipelineFrame {
             negated,
             has_negation: leading_bangs > 0,
             timed,
             time_posix,
-        })
+            first_cmd: None,
+            cmds: KVec::new_in(self.budget),
+            stderr_flags: KVec::new_in(self.budget),
+            phase: PipePhase::AfterFirst,
+        }))?;
+        Ok(())
     }
 
-    fn parse_command(&mut self) -> Result<CmdId, Error> {
-        self.step()?;
-        match self.kind() {
-            TokenKind::If => self.parse_if(),
-            TokenKind::For => self.parse_for(false),
-            TokenKind::While => self.parse_while_until(false),
-            TokenKind::Until => self.parse_while_until(true),
-            TokenKind::Case => self.parse_case(),
-            TokenKind::LParen => self.parse_subshell(),
-            TokenKind::LBrace => self.parse_group(),
-            TokenKind::DParenStart => self.parse_arith_cmd(),
-            TokenKind::DBrackStart => self.parse_cond_cmd(),
-            TokenKind::Function => self.parse_function_keyword(),
-            TokenKind::Name if self.ctx.analyzing() && !self.is_quoted() && self.lexeme() == b"select" => {
-                self.parse_for(true)
+    #[inline(never)]
+    fn step_pipeline(&mut self, mut f: PipelineFrame, root_source: &[u8]) -> Result<(), Error> {
+        // When first pushed by start_pipeline with ret == None, dispatch the first command.
+        if matches!(f.phase, PipePhase::AfterFirst) && matches!(self.ret, ParseResult::None) {
+            self.push_frame(ParseFrame::Pipeline(f))?;
+            self.start_command(root_source)?;
+            return Ok(());
+        }
+        loop {
+            match f.phase {
+                PipePhase::AfterFirst | PipePhase::AfterNext => {
+                    let ParseResult::Cmd(c) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    if matches!(f.phase, PipePhase::AfterFirst) {
+                        f.first_cmd = Some(c);
+                    } else {
+                        f.cmds.try_push(c)?;
+                    }
+                    if matches!(self.cur_kind(), TokenKind::Pipe | TokenKind::PipeAmp) {
+                        if f.cmds.is_empty() {
+                            f.cmds.try_push(f.first_cmd.take().unwrap())?;
+                        }
+                        let is_both = self.cur_kind() == TokenKind::PipeAmp;
+                        self.cur_advance();
+                        f.stderr_flags.try_push(is_both)?;
+                        f.phase = PipePhase::AfterPipeNewlines;
+                        continue;
+                    }
+                    return self.finish_pipeline(f);
+                }
+                PipePhase::AfterPipeNewlines => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Pipeline(f))?;
+                        return Ok(());
+                    }
+                    if self.is_empty_rhs_end() {
+                        let line = self.cur_pos().line;
+                        let empty = self.ast.push_cmd(Command::Simple(SimpleCmd {
+                            assigns: Span::empty(),
+                            name: None,
+                            name_source: None,
+                            args: Span::empty(),
+                            redirs: Span::empty(),
+                            line,
+                        }))?;
+                        f.cmds.try_push(empty)?;
+                        return self.finish_pipeline(f);
+                    }
+                    f.phase = PipePhase::AfterNext;
+                    self.push_frame(ParseFrame::Pipeline(f))?;
+                    self.start_command(root_source)?;
+                    return Ok(());
+                }
             }
-            TokenKind::Name if self.ctx.analyzing() && !self.is_quoted() && self.lexeme() == b"coproc" => {
-                self.parse_coproc()
+        }
+    }
+
+    fn finish_pipeline(&mut self, f: PipelineFrame) -> Result<(), Error> {
+        let c_start = self.ast.cmd_lists.len();
+        if f.cmds.is_empty() {
+            self.ast.cmd_lists.try_push(f.first_cmd.unwrap())?;
+        } else {
+            self.ast.cmd_lists.try_extend_from_slice(&f.cmds)?;
+        }
+        let p_start = self.ast.pipe_stderr.len();
+        if !f.stderr_flags.is_empty() {
+            self.ast.pipe_stderr.try_extend_from_slice(&f.stderr_flags)?;
+        }
+        self.ret = ParseResult::Pipeline(Pipeline {
+            commands: Span::new(c_start, self.ast.cmd_lists.len()),
+            pipe_stderr: Span::new(p_start, self.ast.pipe_stderr.len()),
+            negated: f.negated,
+            has_negation: f.has_negation,
+            timed: f.timed,
+            time_posix: f.time_posix,
+        });
+        Ok(())
+    }
+
+    fn start_command(&mut self, root_source: &[u8]) -> Result<(), Error> {
+        self.cur_step()?;
+        match self.cur_kind() {
+            TokenKind::If => self.start_if(),
+            TokenKind::For => self.start_for(false),
+            TokenKind::While => self.start_while_until(false),
+            TokenKind::Until => self.start_while_until(true),
+            TokenKind::Case => self.start_case(root_source),
+            TokenKind::LParen => self.start_subshell(),
+            TokenKind::LBrace => self.start_group(),
+            TokenKind::DParenStart => self.start_arith_cmd(root_source),
+            TokenKind::DBrackStart => self.start_cond_cmd(),
+            TokenKind::Function => self.start_function_keyword(),
+            TokenKind::Name
+                if self.analyzing() && !self.cur_is_quoted() && self.cur_lexeme() == b"select" =>
+            {
+                self.start_for(true)
+            }
+            TokenKind::Name
+                if self.analyzing() && !self.cur_is_quoted() && self.cur_lexeme() == b"coproc" =>
+            {
+                self.start_coproc()
             }
             TokenKind::Name | TokenKind::Word
-                if self.peek_kind(1) == TokenKind::LParen
-                    && self.peek_kind(2) == TokenKind::RParen
+                if self.cur_peek_kind(1) == TokenKind::LParen
+                    && self.cur_peek_kind(2) == TokenKind::RParen
                     && self.is_valid_fn_name() =>
             {
-                self.parse_function_parens()
+                self.start_function_parens()
             }
-            _ => self.parse_simple_command(),
+            _ => self.start_simple_command(),
         }
     }
 
     fn is_valid_fn_name(&self) -> bool {
-        if self.is_quoted() || self.kind() == TokenKind::Number {
+        if self.cur_is_quoted() || self.cur_kind() == TokenKind::Number {
             return false;
         }
-        let name = self.lexeme();
+        let name = self.cur_lexeme();
         !name.is_empty() && !name.contains(&b'=') && !name.iter().all(|b| b.is_ascii_digit())
     }
 
     fn enter_compound(&mut self) -> Result<(), Error> {
-        self.ctx.enter_depth(self.pos())
+        let pos = self.cur_pos();
+        self.enter_depth(pos)
+    }
+
+    fn start_coproc(&mut self) -> Result<(), Error> {
+        let start = self.cur_src_start();
+        self.cur_advance();
+        if self.cur_kind() == TokenKind::Name && !self.cur_is_quoted() && self.starts_coproc_body()
+        {
+            self.cur_advance();
+        }
+        self.enter_compound()?;
+        self.push_frame(ParseFrame::Coproc(CoprocFrame { start, started: false }))?;
+        Ok(())
     }
 
     #[inline(never)]
-    fn parse_coproc(&mut self) -> Result<CmdId, Error> {
-        let start = self.src_start();
-        self.advance(); // consume `coproc`
-        // An optional coprocess name precedes a compound command. `select` stays a Name token, so the
-        // lookahead compares its lexeme the same way parse_command does.
-        if self.kind() == TokenKind::Name && !self.is_quoted() && self.starts_coproc_body() {
-            self.advance();
+    fn step_coproc(&mut self, mut f: CoprocFrame, root_source: &[u8]) -> Result<(), Error> {
+        if !f.started {
+            f.started = true;
+            self.push_frame(ParseFrame::Coproc(f))?;
+            return self.start_command(root_source);
         }
-        self.enter_compound()?;
-        let body = self.parse_command();
-        self.ctx.leave_depth();
-        let source = self.root_span(start, self.prev_src_end());
-        Ok(self.ctx.ast.push_cmd(Command::AnalysisCoprocess { body: body?, source })?)
+        let ParseResult::Cmd(body) = self.take_ret() else {
+            unreachable!();
+        };
+        self.leave_depth();
+        let source = self.cur_root_span(f.start, self.cur_prev_src_end());
+        let id = self.ast.push_cmd(Command::AnalysisCoprocess { body, source })?;
+        self.ret = ParseResult::Cmd(id);
+        Ok(())
     }
 
     fn starts_coproc_body(&self) -> bool {
-        match self.peek_kind(1) {
-            TokenKind::LBrace | TokenKind::LParen | TokenKind::If | TokenKind::For
-            | TokenKind::While | TokenKind::Until | TokenKind::Case
-            | TokenKind::DParenStart | TokenKind::DBrackStart => true,
-            TokenKind::Name => self.lexeme_at(1) == b"select",
+        match self.cur_peek_kind(1) {
+            TokenKind::LBrace
+            | TokenKind::LParen
+            | TokenKind::If
+            | TokenKind::For
+            | TokenKind::While
+            | TokenKind::Until
+            | TokenKind::Case
+            | TokenKind::DParenStart
+            | TokenKind::DBrackStart => true,
+            TokenKind::Name => self.cur_lexeme_at(1) == b"select",
             _ => false,
         }
     }
 
-    #[inline(never)]
-    fn parse_if(&mut self) -> Result<CmdId, Error> {
-        self.advance(); // consume `if`
+    fn start_if(&mut self) -> Result<(), Error> {
+        self.cur_advance();
         self.enter_compound()?;
-
-        let mut clauses = KVec::new_in(self.ctx.budget);
-        let cond = self.parse_compound_list()?;
-        self.expect(TokenKind::Then)?;
-        let body = self.parse_compound_list()?;
-        if body.is_empty() {
-            let tok = match self.kind() {
-                TokenKind::Elif => "elif",
-                TokenKind::Else => "else",
-                _ => "fi",
-            };
-            self.ctx.depth -= 1;
-            return Err(
-                self.error_here(format_args!("syntax error near unexpected token `{tok}'"))
-            );
-        }
-        clauses.try_push(IfClause { cond, body })?;
-
-        while self.kind() == TokenKind::Elif {
-            self.advance();
-            let cond = self.parse_compound_list()?;
-            self.expect(TokenKind::Then)?;
-            let body = self.parse_compound_list()?;
-            if body.is_empty() {
-                let tok = match self.kind() {
-                    TokenKind::Elif => "elif",
-                    TokenKind::Else => "else",
-                    _ => "fi",
-                };
-                self.ctx.depth -= 1;
-                return Err(
-                    self.error_here(format_args!("syntax error near unexpected token `{tok}'"))
-                );
-            }
-            clauses.try_push(IfClause { cond, body })?;
-        }
-
-        let else_body = if self.kind() == TokenKind::Else {
-            self.advance();
-            let eb = self.parse_compound_list()?;
-            if eb.is_empty() {
-                self.ctx.depth -= 1;
-                return Err(self.error_here(format_args!("syntax error near unexpected token `fi'")));
-            }
-            Some(eb)
-        } else {
-            None
-        };
-
-        self.expect(TokenKind::Fi)?;
-        self.ctx.depth -= 1;
-
-        let redirs = self.parse_trailing_redirs()?;
-        let c_start = self.ctx.ast.if_clauses.len();
-        self.ctx.ast.if_clauses.try_extend_from_slice(&clauses)?;
-        Ok(self.ctx.ast.push_cmd(Command::If {
-            clauses: Span::new(c_start, self.ctx.ast.if_clauses.len()),
-            else_body,
-            redirs,
-        })?)
+        self.push_frame(ParseFrame::If(IfFrame {
+            clauses: KVec::new_in(self.budget),
+            cur_cond: Span::empty(),
+            else_body: None,
+            phase: IfPhase::AfterCond,
+        }))?;
+        self.start_compound_list()
     }
 
     #[inline(never)]
-    fn parse_for(&mut self, select: bool) -> Result<CmdId, Error> {
-        let start = self.src_start();
-        let start_line = self.pos().line;
-        self.advance(); // consume `for`
+    fn step_if(&mut self, mut f: IfFrame) -> Result<(), Error> {
+        match f.phase {
+            IfPhase::AfterCond => {
+                let ParseResult::StmtList(cond) = self.take_ret() else {
+                    unreachable!();
+                };
+                self.cur_expect(TokenKind::Then)?;
+                f.cur_cond = cond;
+                f.phase = IfPhase::AfterBody;
+                self.push_frame(ParseFrame::If(f))?;
+                self.start_compound_list()
+            }
+            IfPhase::AfterBody => {
+                let ParseResult::StmtList(body) = self.take_ret() else {
+                    unreachable!();
+                };
+                if body.is_empty() {
+                    let tok = match self.cur_kind() {
+                        TokenKind::Elif => "elif",
+                        TokenKind::Else => "else",
+                        _ => "fi",
+                    };
+                    self.leave_depth();
+                    return Err(self.err_unexpected_str(tok));
+                }
+                f.clauses.try_push(IfClause { cond: f.cur_cond, body })?;
+                if self.cur_kind() == TokenKind::Elif {
+                    self.cur_advance();
+                    f.phase = IfPhase::AfterCond;
+                    self.push_frame(ParseFrame::If(f))?;
+                    return self.start_compound_list();
+                }
+                if self.cur_kind() == TokenKind::Else {
+                    self.cur_advance();
+                    f.phase = IfPhase::AfterElse;
+                    self.push_frame(ParseFrame::If(f))?;
+                    return self.start_compound_list();
+                }
+                self.cur_expect(TokenKind::Fi)?;
+                self.leave_depth();
+                f.phase = IfPhase::AfterRedirs;
+                self.push_frame(ParseFrame::If(f))?;
+                self.start_trailing_redirs()
+            }
+            IfPhase::AfterElse => {
+                let ParseResult::StmtList(eb) = self.take_ret() else {
+                    unreachable!();
+                };
+                if eb.is_empty() {
+                    self.leave_depth();
+                    return Err(self.err_unexpected_str("fi"));
+                }
+                f.else_body = Some(eb);
+                self.cur_expect(TokenKind::Fi)?;
+                self.leave_depth();
+                f.phase = IfPhase::AfterRedirs;
+                self.push_frame(ParseFrame::If(f))?;
+                self.start_trailing_redirs()
+            }
+            IfPhase::AfterRedirs => {
+                let ParseResult::Redirs(redirs) = self.take_ret() else {
+                    unreachable!();
+                };
+                let c_start = self.ast.if_clauses.len();
+                self.ast.if_clauses.try_extend_from_slice(&f.clauses)?;
+                let id = self.ast.push_cmd(Command::If {
+                    clauses: Span::new(c_start, self.ast.if_clauses.len()),
+                    else_body: f.else_body,
+                    redirs,
+                })?;
+                self.ret = ParseResult::Cmd(id);
+                Ok(())
+            }
+        }
+    }
+
+    fn start_for(&mut self, select: bool) -> Result<(), Error> {
+        let start = self.cur_src_start();
+        let start_line = self.cur_pos().line;
+        self.cur_advance();
         self.enter_compound()?;
 
-        // C-style `for (( init; cond; update ))`
-        if !select && self.kind() == TokenKind::DParenStart {
-            let cmd = self.parse_c_style_for(start_line);
-            self.ctx.depth -= 1;
-            return cmd;
+        if !select && self.cur_kind() == TokenKind::DParenStart {
+            self.cur_advance(); // consume `((`
+            self.push_frame(ParseFrame::CStyleFor(CStyleForFrame {
+                line: start_line,
+                init: None,
+                cond: None,
+                update: None,
+                empty_cond: false,
+                brace_body: false,
+                body: Span::empty(),
+                phase: CForPhase::Init,
+            }))?;
+            return Ok(());
         }
 
         if !matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Name
                 | TokenKind::Word
                 | TokenKind::Number
@@ -878,247 +1781,484 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
                 | TokenKind::Do
                 | TokenKind::Done
         ) {
-            self.ctx.depth -= 1;
-            return Err(self.error_here(format_args!(
-                "Expected NAME, got {}",
-                self.kind().display_name()
-            )));
+            self.leave_depth();
+            return Err(self.err_expected_kind("NAME"));
         }
-        let var = self.ctx.ast.push_bytes(self.lexeme())?;
-        self.advance();
-
-        self.skip_newlines()?;
-        let words = if self.kind() == TokenKind::In {
-            self.advance();
-            let mut list = KVec::new_in(self.ctx.budget);
-            while self.is_word_like_in_list() {
-                let w = self.consume_word(true)?;
-                list.try_push(w)?;
-            }
-            if matches!(self.kind(), TokenKind::Semicolon | TokenKind::Newline) {
-                self.advance();
-                self.attach_pending_heredocs()?;
-            }
-            let start = self.ctx.ast.word_lists.len();
-            self.ctx.ast.word_lists.try_extend_from_slice(&list)?;
-            Some(Span::new(start, self.ctx.ast.word_lists.len()))
-        } else {
-            if self.kind() == TokenKind::Semicolon {
-                self.advance();
-            }
-            None
-        };
-
-        self.skip_newlines()?;
-        self.expect(TokenKind::Do)?;
-        let body = self.parse_compound_list()?;
-        if body.is_empty() {
-            self.ctx.depth -= 1;
-            return Err(self.error_here(format_args!("syntax error near unexpected token `done'")));
-        }
-        self.expect(TokenKind::Done)?;
-        self.ctx.depth -= 1;
-
-        let redirs = self.parse_trailing_redirs()?;
-        let select_source = select.then(|| self.root_span(start, self.prev_src_end())).flatten();
-        Ok(self.ctx.ast.push_cmd(Command::For {
+        let var = self.push_cur_lexeme()?;
+        self.cur_advance();
+        self.push_frame(ParseFrame::For(ForFrame {
+            select,
+            start,
             var,
-            words,
-            body,
-            redirs,
-            select_source,
-        })?)
+            words: KVec::new_in(self.budget),
+            words_span: None,
+            body: Span::empty(),
+            phase: ForPhase::BeforeIn,
+        }))?;
+        Ok(())
     }
 
-    fn parse_c_style_for(&mut self, line: u32) -> Result<CmdId, Error> {
-        self.advance(); // consume `((`
-        let init = self.collect_c_for_clause()?;
-        // `for ((init;;update))` lexes `;;` as one token that ends both init and cond.
-        let empty_cond = self.kind() == TokenKind::DSemi;
-        let cond = if self.kind() == TokenKind::Semicolon {
-            self.advance();
-            self.collect_c_for_clause()?
-        } else {
-            None
-        };
-        let update = if empty_cond || self.kind() == TokenKind::Semicolon {
-            self.advance();
-            let u = self.collect_c_for_clause()?;
-            if self.kind() == TokenKind::Semicolon {
-                self.advance();
+    #[inline(never)]
+    fn step_for(&mut self, mut f: ForFrame, root_source: &[u8]) -> Result<(), Error> {
+        loop {
+            match f.phase {
+                ForPhase::BeforeIn => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::For(f))?;
+                        return Ok(());
+                    }
+                    if self.cur_kind() == TokenKind::In {
+                        self.cur_advance();
+                        f.phase = ForPhase::InWords;
+                    } else {
+                        if self.cur_kind() == TokenKind::Semicolon {
+                            self.cur_advance();
+                        }
+                        f.phase = ForPhase::BeforeDo;
+                    }
+                }
+                ForPhase::InWords => {
+                    if self.is_word_like_in_list() {
+                        f.phase = ForPhase::AfterInWord;
+                        self.push_frame(ParseFrame::For(f))?;
+                        self.start_consume_word(true, root_source)?;
+                        return Ok(());
+                    }
+                    let start = self.ast.word_lists.len();
+                    self.ast.word_lists.try_extend_from_slice(&f.words)?;
+                    f.words_span = Some(Span::new(start, self.ast.word_lists.len()));
+                    f.phase = ForPhase::BeforeDo;
+                    if matches!(self.cur_kind(), TokenKind::Semicolon | TokenKind::Newline) {
+                        self.cur_advance();
+                        if self.push_heredoc_attach_if_needed()? {
+                            self.push_under_top(ParseFrame::For(f))?;
+                            return Ok(());
+                        }
+                    }
+                }
+                ForPhase::AfterInWord => {
+                    let ParseResult::Word(w) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.words.try_push(w)?;
+                    f.phase = ForPhase::InWords;
+                }
+                ForPhase::BeforeDo => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::For(f))?;
+                        return Ok(());
+                    }
+                    self.cur_expect(TokenKind::Do)?;
+                    f.phase = ForPhase::AfterBody;
+                    self.push_frame(ParseFrame::For(f))?;
+                    self.start_compound_list()?;
+                    return Ok(());
+                }
+                ForPhase::AfterBody => {
+                    let ParseResult::StmtList(body) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    if body.is_empty() {
+                        self.leave_depth();
+                        return Err(self.err_unexpected_str("done"));
+                    }
+                    self.cur_expect(TokenKind::Done)?;
+                    self.leave_depth();
+                    f.body = body;
+                    f.phase = ForPhase::AfterRedirs;
+                    self.push_frame(ParseFrame::For(f))?;
+                    self.start_trailing_redirs()?;
+                    return Ok(());
+                }
+                ForPhase::AfterRedirs => {
+                    let ParseResult::Redirs(redirs) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let select_source = f
+                        .select
+                        .then(|| self.cur_root_span(f.start, self.cur_prev_src_end()))
+                        .flatten();
+                    let id = self.ast.push_cmd(Command::For {
+                        var: f.var,
+                        words: f.words_span,
+                        body: f.body,
+                        redirs,
+                        select_source,
+                    })?;
+                    self.ret = ParseResult::Cmd(id);
+                    return Ok(());
+                }
             }
-            u
-        } else {
-            None
-        };
-        self.expect(TokenKind::DPAREN_END_ALIAS)?;
-
-        while matches!(self.kind(), TokenKind::Semicolon | TokenKind::Newline) {
-            self.advance();
-            self.attach_pending_heredocs()?;
         }
-
-        let body = if self.kind() == TokenKind::LBrace {
-            self.advance();
-            let b = self.parse_compound_list()?;
-            self.expect(TokenKind::RBrace)?;
-            b
-        } else {
-            self.expect(TokenKind::Do)?;
-            let b = self.parse_compound_list()?;
-            if b.is_empty() {
-                return Err(
-                    self.error_here(format_args!("syntax error near unexpected token `done'"))
-                );
-            }
-            self.expect(TokenKind::Done)?;
-            b
-        };
-
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self.ctx.ast.push_cmd(Command::CStyleFor {
-            init,
-            cond,
-            update,
-            body,
-            redirs,
-            line,
-        })?)
     }
 
-    fn collect_c_for_clause(&mut self) -> Result<Option<super::ast::ArithId>, Error> {
-        let start = self.src_start();
-        let mut buf = KBytes::new_in(self.ctx.budget);
+    #[inline(never)]
+    fn step_c_style_for(&mut self, mut f: CStyleForFrame, root_source: &[u8]) -> Result<(), Error> {
+        loop {
+            match f.phase {
+                CForPhase::Init => {
+                    if let Some((slice, origin, err_pos)) = self.collect_c_for_clause(root_source)? {
+                        f.phase = CForPhase::AfterInit;
+                        self.push_frame(ParseFrame::CStyleFor(f))?;
+                        self.start_arith_root(slice, err_pos, origin, true)?;
+                        return Ok(());
+                    }
+                    f.phase = CForPhase::Cond;
+                }
+                CForPhase::AfterInit => {
+                    let ParseResult::Arith(id) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.init = Some(id);
+                    f.phase = CForPhase::Cond;
+                }
+                CForPhase::Cond => {
+                    f.empty_cond = self.cur_kind() == TokenKind::DSemi;
+                    if self.cur_kind() == TokenKind::Semicolon {
+                        self.cur_advance();
+                        if let Some((slice, origin, err_pos)) =
+                            self.collect_c_for_clause(root_source)?
+                        {
+                            f.phase = CForPhase::AfterCond;
+                            self.push_frame(ParseFrame::CStyleFor(f))?;
+                            self.start_arith_root(slice, err_pos, origin, true)?;
+                            return Ok(());
+                        }
+                    }
+                    f.phase = CForPhase::Update;
+                }
+                CForPhase::AfterCond => {
+                    let ParseResult::Arith(id) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.cond = Some(id);
+                    f.phase = CForPhase::Update;
+                }
+                CForPhase::Update => {
+                    if f.empty_cond || self.cur_kind() == TokenKind::Semicolon {
+                        self.cur_advance();
+                        if let Some((slice, origin, err_pos)) =
+                            self.collect_c_for_clause(root_source)?
+                        {
+                            f.phase = CForPhase::AfterUpdate;
+                            self.push_frame(ParseFrame::CStyleFor(f))?;
+                            self.start_arith_root(slice, err_pos, origin, true)?;
+                            return Ok(());
+                        }
+                        if self.cur_kind() == TokenKind::Semicolon {
+                            self.cur_advance();
+                        }
+                    }
+                    self.cur_expect(TokenKind::DParenEnd)?;
+                    f.phase = CForPhase::AfterSep;
+                }
+                CForPhase::AfterUpdate => {
+                    let ParseResult::Arith(id) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.update = Some(id);
+                    if self.cur_kind() == TokenKind::Semicolon {
+                        self.cur_advance();
+                    }
+                    self.cur_expect(TokenKind::DParenEnd)?;
+                    f.phase = CForPhase::AfterSep;
+                }
+                CForPhase::AfterSep => {
+                    while matches!(self.cur_kind(), TokenKind::Semicolon | TokenKind::Newline) {
+                        self.cur_advance();
+                        if self.push_heredoc_attach_if_needed()? {
+                            self.push_under_top(ParseFrame::CStyleFor(f))?;
+                            return Ok(());
+                        }
+                    }
+                    if self.cur_kind() == TokenKind::LBrace {
+                        self.cur_advance();
+                        f.brace_body = true;
+                    } else {
+                        self.cur_expect(TokenKind::Do)?;
+                        f.brace_body = false;
+                    }
+                    f.phase = CForPhase::AfterBody;
+                    self.push_frame(ParseFrame::CStyleFor(f))?;
+                    self.start_compound_list()?;
+                    return Ok(());
+                }
+                CForPhase::AfterBody => {
+                    let ParseResult::StmtList(body) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    if f.brace_body {
+                        self.cur_expect(TokenKind::RBrace)?;
+                    } else {
+                        if body.is_empty() {
+                            return Err(self.err_unexpected_str("done"));
+                        }
+                        self.cur_expect(TokenKind::Done)?;
+                    }
+                    f.body = body;
+                    f.phase = CForPhase::AfterRedirs;
+                    self.push_frame(ParseFrame::CStyleFor(f))?;
+                    self.start_trailing_redirs()?;
+                    return Ok(());
+                }
+                CForPhase::AfterRedirs => {
+                    let ParseResult::Redirs(redirs) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let id = self.ast.push_cmd(Command::CStyleFor {
+                        init: f.init,
+                        cond: f.cond,
+                        update: f.update,
+                        body: f.body,
+                        redirs,
+                        line: f.line,
+                    })?;
+                    self.leave_depth();
+                    self.ret = ParseResult::Cmd(id);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn collect_c_for_clause(
+        &mut self,
+        root_source: &[u8],
+    ) -> Result<Option<(SliceRef, OriginInfo, Pos)>, Error> {
+        let start = self.cur_src_start();
+        let mut buf = KBytes::new_in(self.budget);
         let mut prev_end: Option<u32> = None;
         while !matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Semicolon | TokenKind::DSemi | TokenKind::DParenEnd | TokenKind::Eof
         ) {
-            if self.ctx.analyzing() {
-                self.step()?;
+            if self.analyzing() {
+                self.cur_step()?;
             }
-            let tok = self.lex.at(self.at);
+            let s = self.cur_script();
+            let tok = s.lex.at(s.at);
             if let Some(pe) = prev_end {
                 if tok.src_start > pe {
                     buf.try_push(b' ')?;
                 }
             }
-            buf.try_extend_from_slice(tok.text.get(&self.lex.bytes))?;
+            buf.try_extend_from_slice(tok.text.get(&s.lex.bytes))?;
             prev_end = Some(tok.src_end);
-            self.advance();
+            self.cur_advance();
         }
         if buf.is_empty() {
-            Ok(None)
-        } else {
-            let err_pos = self.pos();
-            self.set_buffer_origin(&buf, start)?;
-            Ok(Some(super::word::arith_root(&buf, err_pos, self.ctx)?))
+            return Ok(None);
         }
+        let err_pos = self.cur_pos();
+        let origin = self.compute_buffer_origin(&buf, start, root_source)?;
+        let len = buf.len();
+        let idx = self.bufs.len() as u32;
+        self.bufs.try_push(buf)?;
+        Ok(Some((
+            SliceRef { buf: BufSrc::Temp(idx), start: 0, end: len as u32 },
+            origin,
+            err_pos,
+        )))
+    }
+
+    fn start_while_until(&mut self, until: bool) -> Result<(), Error> {
+        self.cur_advance();
+        self.enter_compound()?;
+        self.push_frame(ParseFrame::WhileUntil(WhileUntilFrame {
+            until,
+            cond: Span::empty(),
+            body: Span::empty(),
+            phase: WhilePhase::AfterCond,
+        }))?;
+        self.start_compound_list()
     }
 
     #[inline(never)]
-    fn parse_while_until(&mut self, until: bool) -> Result<CmdId, Error> {
-        self.advance(); // consume `while` / `until`
-        self.enter_compound()?;
-
-        let cond = self.parse_compound_list()?;
-        self.expect(TokenKind::Do)?;
-        let body = self.parse_compound_list()?;
-        if body.is_empty() {
-            self.ctx.depth -= 1;
-            return Err(self.error_here(format_args!("syntax error near unexpected token `done'")));
+    fn step_while_until(&mut self, mut f: WhileUntilFrame) -> Result<(), Error> {
+        match f.phase {
+            WhilePhase::AfterCond => {
+                let ParseResult::StmtList(cond) = self.take_ret() else {
+                    unreachable!();
+                };
+                self.cur_expect(TokenKind::Do)?;
+                f.cond = cond;
+                f.phase = WhilePhase::AfterBody;
+                self.push_frame(ParseFrame::WhileUntil(f))?;
+                self.start_compound_list()
+            }
+            WhilePhase::AfterBody => {
+                let ParseResult::StmtList(body) = self.take_ret() else {
+                    unreachable!();
+                };
+                if body.is_empty() {
+                    self.leave_depth();
+                    return Err(self.err_unexpected_str("done"));
+                }
+                self.cur_expect(TokenKind::Done)?;
+                self.leave_depth();
+                f.body = body;
+                f.phase = WhilePhase::AfterRedirs;
+                self.push_frame(ParseFrame::WhileUntil(f))?;
+                self.start_trailing_redirs()
+            }
+            WhilePhase::AfterRedirs => {
+                let ParseResult::Redirs(redirs) = self.take_ret() else {
+                    unreachable!();
+                };
+                let cmd = if f.until {
+                    Command::Until { cond: f.cond, body: f.body, redirs }
+                } else {
+                    Command::While { cond: f.cond, body: f.body, redirs }
+                };
+                let id = self.ast.push_cmd(cmd)?;
+                self.ret = ParseResult::Cmd(id);
+                Ok(())
+            }
         }
-        self.expect(TokenKind::Done)?;
-        self.ctx.depth -= 1;
-
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self.ctx.ast.push_cmd(if until {
-            Command::Until { cond, body, redirs }
-        } else {
-            Command::While { cond, body, redirs }
-        })?)
     }
 
-    #[inline(never)]
-    fn parse_case(&mut self) -> Result<CmdId, Error> {
-        self.advance(); // consume `case`
+    fn start_case(&mut self, root_source: &[u8]) -> Result<(), Error> {
+        self.cur_advance();
         self.enter_compound()?;
-
         if !self.is_word_like_in_list() {
-            self.ctx.depth -= 1;
-            return Err(self.error_here(format_args!(
-                "Expected WORD, got {}",
-                self.kind().display_name()
-            )));
+            self.leave_depth();
+            return Err(self.err_expected_kind("WORD"));
         }
-        let word = self.consume_word(false)?;
-        self.skip_newlines()?;
-        self.expect(TokenKind::In)?;
-
-        let mut items = KVec::new_in(self.ctx.budget);
-        loop {
-            self.skip_newlines()?;
-            if self.kind() == TokenKind::Esac || self.kind() == TokenKind::Eof {
-                break;
-            }
-            self.step()?;
-            let had_lparen = if self.kind() == TokenKind::LParen {
-                self.advance();
-                true
-            } else {
-                false
-            };
-            let mut patterns = KVec::new_in(self.ctx.budget);
-            if !had_lparen && self.kind() == TokenKind::Esac {
-                break;
-            }
-            patterns.try_push(self.consume_case_pattern()?)?;
-            while self.kind() == TokenKind::Pipe {
-                self.advance();
-                patterns.try_push(self.consume_case_pattern()?)?;
-            }
-            self.expect(TokenKind::RParen)?;
-            self.skip_newlines()?;
-            let body = self.parse_compound_list()?;
-            let terminator = match self.kind() {
-                TokenKind::DSemi => {
-                    self.advance();
-                    CaseTerm::DoubleSemi
-                }
-                TokenKind::SemiAnd => {
-                    self.advance();
-                    CaseTerm::SemiAnd
-                }
-                TokenKind::SemiSemiAnd => {
-                    self.advance();
-                    CaseTerm::SemiSemiAnd
-                }
-                _ => CaseTerm::DoubleSemi,
-            };
-            let p_start = self.ctx.ast.word_lists.len();
-            self.ctx.ast.word_lists.try_extend_from_slice(&patterns)?;
-            items.try_push(CaseItem {
-                patterns: Span::new(p_start, self.ctx.ast.word_lists.len()),
-                body,
-                terminator,
-            })?;
-        }
-        self.expect(TokenKind::Esac)?;
-        self.ctx.depth -= 1;
-
-        let redirs = self.parse_trailing_redirs()?;
-        let i_start = self.ctx.ast.case_items.len();
-        self.ctx.ast.case_items.try_extend_from_slice(&items)?;
-        Ok(self.ctx.ast.push_cmd(Command::Case {
-            word,
-            items: Span::new(i_start, self.ctx.ast.case_items.len()),
-            redirs,
-        })?)
+        self.push_frame(ParseFrame::Case(CaseFrame {
+            word: WordId(0),
+            items: KVec::new_in(self.budget),
+            patterns: KVec::new_in(self.budget),
+            phase: CasePhase::AfterWord,
+        }))?;
+        self.start_consume_word(false, root_source)
     }
 
-    fn consume_case_pattern(&mut self) -> Result<WordId, Error> {
+    #[inline(never)]
+    fn step_case(&mut self, mut f: CaseFrame, root_source: &[u8]) -> Result<(), Error> {
+        loop {
+            match f.phase {
+                CasePhase::AfterWord => {
+                    let ParseResult::Word(w) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.word = w;
+                    f.phase = CasePhase::BeforeIn;
+                }
+                CasePhase::BeforeIn => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Case(f))?;
+                        return Ok(());
+                    }
+                    self.cur_expect(TokenKind::In)?;
+                    f.phase = CasePhase::NextItem;
+                }
+                CasePhase::NextItem => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Case(f))?;
+                        return Ok(());
+                    }
+                    if self.cur_kind() == TokenKind::Esac || self.cur_kind() == TokenKind::Eof {
+                        self.cur_expect(TokenKind::Esac)?;
+                        self.leave_depth();
+                        f.phase = CasePhase::AfterRedirs;
+                        self.push_frame(ParseFrame::Case(f))?;
+                        self.start_trailing_redirs()?;
+                        return Ok(());
+                    }
+                    self.cur_step()?;
+                    let had_lparen = if self.cur_kind() == TokenKind::LParen {
+                        self.cur_advance();
+                        true
+                    } else {
+                        false
+                    };
+                    if !had_lparen && self.cur_kind() == TokenKind::Esac {
+                        self.cur_expect(TokenKind::Esac)?;
+                        self.leave_depth();
+                        f.phase = CasePhase::AfterRedirs;
+                        self.push_frame(ParseFrame::Case(f))?;
+                        self.start_trailing_redirs()?;
+                        return Ok(());
+                    }
+                    f.patterns.clear();
+                    f.phase = CasePhase::AfterPattern;
+                    self.push_frame(ParseFrame::Case(f))?;
+                    self.start_case_pattern(root_source)?;
+                    return Ok(());
+                }
+                CasePhase::AfterPattern => {
+                    let ParseResult::Word(p) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.patterns.try_push(p)?;
+                    if self.cur_kind() == TokenKind::Pipe {
+                        self.cur_advance();
+                        self.push_frame(ParseFrame::Case(f))?;
+                        self.start_case_pattern(root_source)?;
+                        return Ok(());
+                    }
+                    self.cur_expect(TokenKind::RParen)?;
+                    f.phase = CasePhase::AfterRParen;
+                }
+                CasePhase::AfterRParen => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Case(f))?;
+                        return Ok(());
+                    }
+                    f.phase = CasePhase::AfterBody;
+                    self.push_frame(ParseFrame::Case(f))?;
+                    self.start_compound_list()?;
+                    return Ok(());
+                }
+                CasePhase::AfterBody => {
+                    let ParseResult::StmtList(body) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let terminator = match self.cur_kind() {
+                        TokenKind::DSemi => {
+                            self.cur_advance();
+                            CaseTerm::DoubleSemi
+                        }
+                        TokenKind::SemiAnd => {
+                            self.cur_advance();
+                            CaseTerm::SemiAnd
+                        }
+                        TokenKind::SemiSemiAnd => {
+                            self.cur_advance();
+                            CaseTerm::SemiSemiAnd
+                        }
+                        _ => CaseTerm::DoubleSemi,
+                    };
+                    let p_start = self.ast.word_lists.len();
+                    self.ast.word_lists.try_extend_from_slice(&f.patterns)?;
+                    f.items.try_push(CaseItem {
+                        patterns: Span::new(p_start, self.ast.word_lists.len()),
+                        body,
+                        terminator,
+                    })?;
+                    f.phase = CasePhase::NextItem;
+                }
+                CasePhase::AfterRedirs => {
+                    let ParseResult::Redirs(redirs) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let i_start = self.ast.case_items.len();
+                    self.ast.case_items.try_extend_from_slice(&f.items)?;
+                    let id = self.ast.push_cmd(Command::Case {
+                        word: f.word,
+                        items: Span::new(i_start, self.ast.case_items.len()),
+                        redirs,
+                    })?;
+                    self.ret = ParseResult::Cmd(id);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn start_case_pattern(&mut self, root_source: &[u8]) -> Result<(), Error> {
         if matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Eof
                 | TokenKind::Newline
                 | TokenKind::RParen
@@ -1127,204 +2267,566 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
                 | TokenKind::SemiAnd
                 | TokenKind::SemiSemiAnd
         ) {
-            return Err(self.unexpected_token());
+            return Err(self.err_unexpected_token());
         }
-        self.consume_word(false)
+        self.start_consume_word(false, root_source)
     }
 
-    #[inline(never)]
-    fn parse_subshell(&mut self) -> Result<CmdId, Error> {
-        self.advance(); // consume `(`
+    fn start_subshell(&mut self) -> Result<(), Error> {
+        self.cur_advance();
         self.enter_compound()?;
-        let body = self.parse_compound_list()?;
-        self.expect(TokenKind::RParen)?;
-        self.ctx.depth -= 1;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self.ctx.ast.push_cmd(Command::Subshell { body, redirs })?)
+        self.push_frame(ParseFrame::Subshell(SubshellFrame {
+            body: Span::empty(),
+            phase: WrapPhase::AfterBody,
+        }))?;
+        self.start_compound_list()
     }
 
     #[inline(never)]
-    fn parse_group(&mut self) -> Result<CmdId, Error> {
-        self.advance(); // consume `{`
-        self.enter_compound()?;
-        let body = self.parse_compound_list()?;
-        self.expect(TokenKind::RBrace)?;
-        self.ctx.depth -= 1;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self.ctx.ast.push_cmd(Command::Group { body, redirs })?)
-    }
-
-    #[inline(never)]
-    fn parse_function_keyword(&mut self) -> Result<CmdId, Error> {
-        self.advance(); // consume `function`
-        if !matches!(self.kind(), TokenKind::Name | TokenKind::Word) || !self.is_valid_fn_name() {
-            return Err(self.error_here(format_args!("Expected function name")));
-        }
-        let name = self.ctx.ast.push_bytes(self.lexeme())?;
-        self.advance();
-        if self.kind() == TokenKind::LParen {
-            self.advance();
-            self.expect(TokenKind::RParen)?;
-        }
-        self.skip_newlines()?;
-        let body = self.parse_function_body()?;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self
-            .ctx
-            .ast
-            .push_cmd(Command::FunctionDef { name, body, redirs })?)
-    }
-
-    #[inline(never)]
-    fn parse_function_parens(&mut self) -> Result<CmdId, Error> {
-        let name = self.ctx.ast.push_bytes(self.lexeme())?;
-        self.advance(); // name
-        self.advance(); // `(`
-        self.advance(); // `)`
-        self.skip_newlines()?;
-        let body = self.parse_function_body()?;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self
-            .ctx
-            .ast
-            .push_cmd(Command::FunctionDef { name, body, redirs })?)
-    }
-
-    fn parse_function_body(&mut self) -> Result<CmdId, Error> {
-        match self.kind() {
-            TokenKind::LBrace => self.parse_group(),
-            TokenKind::LParen => self.parse_subshell(),
-            TokenKind::If => self.parse_if(),
-            TokenKind::For => self.parse_for(false),
-            TokenKind::While => self.parse_while_until(false),
-            TokenKind::Until => self.parse_while_until(true),
-            TokenKind::Case => self.parse_case(),
-            TokenKind::DParenStart => self.parse_arith_cmd(),
-            TokenKind::DBrackStart => self.parse_cond_cmd(),
-            _ => Err(self.error_here(format_args!("Expected compound command for function body"))),
-        }
-    }
-
-    #[inline(never)]
-    fn parse_arith_cmd(&mut self) -> Result<CmdId, Error> {
-        let line = self.pos().line;
-        self.advance(); // consume `((`
-        let start = self.src_start();
-        let mut buf = KBytes::new_in(self.ctx.budget);
-        let mut prev_end: Option<u32> = None;
-        while !matches!(self.kind(), TokenKind::DParenEnd | TokenKind::Eof) {
-            if self.ctx.analyzing() {
-                self.step()?;
+    fn step_subshell(&mut self, mut f: SubshellFrame) -> Result<(), Error> {
+        match f.phase {
+            WrapPhase::AfterBody => {
+                let ParseResult::StmtList(body) = self.take_ret() else {
+                    unreachable!();
+                };
+                self.cur_expect(TokenKind::RParen)?;
+                self.leave_depth();
+                f.body = body;
+                f.phase = WrapPhase::AfterRedirs;
+                self.push_frame(ParseFrame::Subshell(f))?;
+                self.start_trailing_redirs()
             }
-            let tok = self.lex.at(self.at);
+            WrapPhase::AfterRedirs => {
+                let ParseResult::Redirs(redirs) = self.take_ret() else {
+                    unreachable!();
+                };
+                let id = self.ast.push_cmd(Command::Subshell { body: f.body, redirs })?;
+                self.ret = ParseResult::Cmd(id);
+                Ok(())
+            }
+        }
+    }
+
+    fn start_group(&mut self) -> Result<(), Error> {
+        self.cur_advance();
+        self.enter_compound()?;
+        self.push_frame(ParseFrame::Group(GroupFrame {
+            body: Span::empty(),
+            phase: WrapPhase::AfterBody,
+        }))?;
+        self.start_compound_list()
+    }
+
+    #[inline(never)]
+    fn step_group(&mut self, mut f: GroupFrame) -> Result<(), Error> {
+        match f.phase {
+            WrapPhase::AfterBody => {
+                let ParseResult::StmtList(body) = self.take_ret() else {
+                    unreachable!();
+                };
+                self.cur_expect(TokenKind::RBrace)?;
+                self.leave_depth();
+                f.body = body;
+                f.phase = WrapPhase::AfterRedirs;
+                self.push_frame(ParseFrame::Group(f))?;
+                self.start_trailing_redirs()
+            }
+            WrapPhase::AfterRedirs => {
+                let ParseResult::Redirs(redirs) = self.take_ret() else {
+                    unreachable!();
+                };
+                let id = self.ast.push_cmd(Command::Group { body: f.body, redirs })?;
+                self.ret = ParseResult::Cmd(id);
+                Ok(())
+            }
+        }
+    }
+
+    fn start_function_keyword(&mut self) -> Result<(), Error> {
+        self.cur_advance();
+        if !matches!(self.cur_kind(), TokenKind::Name | TokenKind::Word) || !self.is_valid_fn_name()
+        {
+            return Err(self.err_static_here("Expected function name"));
+        }
+        let name = self.push_cur_lexeme()?;
+        self.cur_advance();
+        if self.cur_kind() == TokenKind::LParen {
+            self.cur_advance();
+            self.cur_expect(TokenKind::RParen)?;
+        }
+        self.push_frame(ParseFrame::FuncDef(FuncDefFrame {
+            name,
+            body: CmdId(0),
+            phase: FuncPhase::BeforeBody,
+        }))?;
+        Ok(())
+    }
+
+    fn start_function_parens(&mut self) -> Result<(), Error> {
+        let name = self.push_cur_lexeme()?;
+        self.cur_advance(); // name
+        self.cur_advance(); // `(`
+        self.cur_advance(); // `)`
+        self.push_frame(ParseFrame::FuncDef(FuncDefFrame {
+            name,
+            body: CmdId(0),
+            phase: FuncPhase::BeforeBody,
+        }))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn step_func_def(&mut self, mut f: FuncDefFrame, root_source: &[u8]) -> Result<(), Error> {
+        match f.phase {
+            FuncPhase::BeforeBody => {
+                if self.skip_newlines_or_attach()? {
+                    self.push_under_top(ParseFrame::FuncDef(f))?;
+                    return Ok(());
+                }
+                f.phase = FuncPhase::AfterBody;
+                self.push_frame(ParseFrame::FuncDef(f))?;
+                match self.cur_kind() {
+                    TokenKind::LBrace => self.start_group(),
+                    TokenKind::LParen => self.start_subshell(),
+                    TokenKind::If => self.start_if(),
+                    TokenKind::For => self.start_for(false),
+                    TokenKind::While => self.start_while_until(false),
+                    TokenKind::Until => self.start_while_until(true),
+                    TokenKind::Case => self.start_case(root_source),
+                    TokenKind::DParenStart => self.start_arith_cmd(root_source),
+                    TokenKind::DBrackStart => self.start_cond_cmd(),
+                    _ => Err(self.err_static_here("Expected compound command for function body")),
+                }
+            }
+            FuncPhase::AfterBody => {
+                let ParseResult::Cmd(body) = self.take_ret() else {
+                    unreachable!();
+                };
+                f.body = body;
+                f.phase = FuncPhase::AfterRedirs;
+                self.push_frame(ParseFrame::FuncDef(f))?;
+                self.start_trailing_redirs()
+            }
+            FuncPhase::AfterRedirs => {
+                let ParseResult::Redirs(redirs) = self.take_ret() else {
+                    unreachable!();
+                };
+                let id = self.ast.push_cmd(Command::FunctionDef {
+                    name: f.name,
+                    body: f.body,
+                    redirs,
+                })?;
+                self.ret = ParseResult::Cmd(id);
+                Ok(())
+            }
+        }
+    }
+
+    fn start_arith_cmd(&mut self, root_source: &[u8]) -> Result<(), Error> {
+        let line = self.cur_pos().line;
+        self.cur_advance(); // consume `((`
+        let start = self.cur_src_start();
+        let mut buf = KBytes::new_in(self.budget);
+        let mut prev_end: Option<u32> = None;
+        while !matches!(self.cur_kind(), TokenKind::DParenEnd | TokenKind::Eof) {
+            if self.analyzing() {
+                self.cur_step()?;
+            }
+            let s = self.cur_script();
+            let tok = s.lex.at(s.at);
             if let Some(pe) = prev_end {
                 if tok.src_start > pe {
                     buf.try_push(b' ')?;
                 }
             }
-            buf.try_extend_from_slice(tok.text.get(&self.lex.bytes))?;
+            buf.try_extend_from_slice(tok.text.get(&s.lex.bytes))?;
             prev_end = Some(tok.src_end);
-            self.advance();
+            self.cur_advance();
         }
-        self.set_buffer_origin(&buf, start)?;
-        self.expect(TokenKind::DParenEnd)?;
-        let err_pos = self.pos();
-        let expr = super::word::arith_root(&buf, err_pos, self.ctx)?;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self
-            .ctx
-            .ast
-            .push_cmd(Command::Arithmetic { expr, redirs, line })?)
+        let origin = self.compute_buffer_origin(&buf, start, root_source)?;
+        self.cur_expect(TokenKind::DParenEnd)?;
+        let err_pos = self.cur_pos();
+        let len = buf.len();
+        let idx = self.bufs.len() as u32;
+        self.bufs.try_push(buf)?;
+        let slice = SliceRef { buf: BufSrc::Temp(idx), start: 0, end: len as u32 };
+        self.push_frame(ParseFrame::ArithCmd(ArithCmdFrame {
+            line,
+            expr: super::ast::ArithId(0),
+            waiting_redirs: false,
+        }))?;
+        self.start_arith_root(slice, err_pos, origin, true)
     }
 
     #[inline(never)]
-    fn parse_cond_cmd(&mut self) -> Result<CmdId, Error> {
-        let line = self.pos().line;
-        self.advance(); // consume `[[`
-        let expr = self.parse_cond_or()?;
-        self.skip_newlines()?;
-        self.expect(TokenKind::DBrackEnd)?;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self
-            .ctx
-            .ast
-            .push_cmd(Command::Conditional { expr, redirs, line })?)
+    fn step_arith_cmd(&mut self, mut f: ArithCmdFrame) -> Result<(), Error> {
+        if !f.waiting_redirs {
+            let ParseResult::Arith(expr) = self.take_ret() else {
+                unreachable!();
+            };
+            f.expr = expr;
+            f.waiting_redirs = true;
+            self.push_frame(ParseFrame::ArithCmd(f))?;
+            return self.start_trailing_redirs();
+        }
+        let ParseResult::Redirs(redirs) = self.take_ret() else {
+            unreachable!();
+        };
+        let id = self.ast.push_cmd(Command::Arithmetic {
+            expr: f.expr,
+            redirs,
+            line: f.line,
+        })?;
+        self.ret = ParseResult::Cmd(id);
+        Ok(())
     }
 
-    fn parse_simple_command(&mut self) -> Result<CmdId, Error> {
-        let line = self.pos().line;
-        let mut assigns = KVec::new_in(self.ctx.budget);
-        let mut args = KVec::new_in(self.ctx.budget);
-        let mut redirs = KVec::new_in(self.ctx.budget);
-        let mut name: Option<WordId> = None;
-        let mut name_source = None;
+    fn start_cond_cmd(&mut self) -> Result<(), Error> {
+        let line = self.cur_pos().line;
+        self.cur_advance(); // consume `[[`
+        self.push_frame(ParseFrame::CondCmd(CondCmdFrame {
+            line,
+            expr: super::ast::CondId(0),
+            phase: CondCmdPhase::AfterExpr,
+        }))?;
+        self.push_frame(ParseFrame::Cond(CondFrame::new()))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn step_cond_cmd(&mut self, mut f: CondCmdFrame) -> Result<(), Error> {
+        loop {
+            match f.phase {
+                CondCmdPhase::AfterExpr => {
+                    let ParseResult::Cond(expr) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.expr = expr;
+                    f.phase = CondCmdPhase::AfterNewlines;
+                }
+                CondCmdPhase::AfterNewlines => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::CondCmd(f))?;
+                        return Ok(());
+                    }
+                    self.cur_expect(TokenKind::DBrackEnd)?;
+                    f.phase = CondCmdPhase::AfterRedirs;
+                    self.push_frame(ParseFrame::CondCmd(f))?;
+                    self.start_trailing_redirs()?;
+                    return Ok(());
+                }
+                CondCmdPhase::AfterRedirs => {
+                    let ParseResult::Redirs(redirs) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let id = self.ast.push_cmd(Command::Conditional {
+                        expr: f.expr,
+                        redirs,
+                        line: f.line,
+                    })?;
+                    self.ret = ParseResult::Cmd(id);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn start_simple_command(&mut self) -> Result<(), Error> {
+        let line = self.cur_pos().line;
+        let frame = KBox::try_new_in(
+            SimpleCmdFrame {
+                line,
+                assigns: KVec::new_in(self.budget),
+                args: KVec::new_in(self.budget),
+                redirs: KVec::new_in(self.budget),
+                name: None,
+                name_source: None,
+                phase: SimplePhase::Loop,
+            },
+            self.budget,
+        )
+        .map_err(|(_, e)| Error::Memory(e))?;
+        self.push_frame(ParseFrame::SimpleCmd(frame))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn step_simple_cmd(
+        &mut self,
+        mut f: KBox<SimpleCmdFrame>,
+        root_source: &[u8],
+    ) -> Result<(), Error> {
+        match core::mem::replace(&mut f.phase, SimplePhase::Loop) {
+            SimplePhase::Loop => {}
+            SimplePhase::AfterWord { name_source } => {
+                let ParseResult::Word(w) = self.take_ret() else {
+                    unreachable!();
+                };
+                if f.name.is_none() {
+                    f.name = Some(w);
+                    f.name_source = name_source;
+                } else {
+                    f.args.try_push(w)?;
+                }
+            }
+            SimplePhase::AfterRedirWord { fd, fd_var, op } => {
+                let ParseResult::Word(target_word) = self.take_ret() else {
+                    unreachable!();
+                };
+                f.redirs.try_push((
+                    Redir { fd, fd_var, op, target: RedirTarget::Word(target_word) },
+                    None,
+                ))?;
+            }
+            SimplePhase::AfterAssignValue { name, subscript, append } => {
+                let ParseResult::Word(value) = self.take_ret() else {
+                    unreachable!();
+                };
+                f.assigns.try_push(Assign {
+                    name,
+                    subscript,
+                    value: Some(value),
+                    array: None,
+                    append,
+                })?;
+            }
+            SimplePhase::AfterAssignArray { name, append } => {
+                let ParseResult::WordList(arr) = self.take_ret() else {
+                    unreachable!();
+                };
+                f.assigns.try_push(Assign {
+                    name,
+                    subscript: None,
+                    value: None,
+                    array: Some(arr),
+                    append,
+                })?;
+            }
+        }
 
         loop {
-            // Check redirection prefix: `[NUMBER | FD_VARIABLE] redir_op` or bare `redir_op`
             if self.is_redir_start() {
-                let redir = self.parse_redirection_entry(&mut redirs)?;
-                let _ = redir;
+                if let Some((fd, fd_var, op)) = self.begin_redirection_entry(&mut f.redirs)? {
+                    let allow_brace =
+                        !matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut);
+                    f.phase = SimplePhase::AfterRedirWord { fd, fd_var, op };
+                    self.push_frame(ParseFrame::SimpleCmd(f))?;
+                    self.start_consume_word(allow_brace, root_source)?;
+                    return Ok(());
+                }
                 continue;
             }
 
-            // Before command name: accept `ASSIGNMENT_WORD`
-            if name.is_none() && self.kind() == TokenKind::AssignmentWord {
-                let assign = self.parse_assignment()?;
-                assigns.try_push(assign)?;
-                continue;
+            if f.name.is_none() && self.cur_kind() == TokenKind::AssignmentWord {
+                let script_idx = (self.scripts.len() - 1) as u32;
+                let token = {
+                    let s = self.cur_script();
+                    s.lex.at(s.at)
+                };
+                let raw_ref = SliceRef {
+                    buf: BufSrc::ScriptLex(script_idx),
+                    start: token.text.start,
+                    end: token.text.end,
+                };
+                let origin = self.compute_word_origin(raw_ref, token, root_source)?;
+                self.cur_advance();
+                let err_pos = self.cur_pos();
+
+                let (name_end, sub_bounds, append, rhs_start, raw_len) = {
+                    let raw = self.slice(raw_ref);
+                    let mut i = 0;
+                    while i < raw.len() && super::ident_byte(raw[i]) {
+                        i += 1;
+                    }
+                    let name_end = i;
+                    let sub_bounds = if raw.get(i) == Some(&b'[') {
+                        let sub_start = i + 1;
+                        let mut depth = 1u32;
+                        i += 1;
+                        while i < raw.len() && depth > 0 {
+                            match raw[i] {
+                                b'\\' if i + 1 < raw.len() => i += 2,
+                                b'[' => { depth += 1; i += 1; }
+                                b']' => { depth -= 1; i += 1; }
+                                _ => i += 1,
+                            }
+                        }
+                        Some((sub_start, i.saturating_sub(1)))
+                    } else {
+                        None
+                    };
+                    let append = if raw.get(i) == Some(&b'+') {
+                        i += 1;
+                        true
+                    } else {
+                        false
+                    };
+                    if raw.get(i) == Some(&b'=') {
+                        i += 1;
+                    }
+                    (name_end, sub_bounds, append, i, raw.len())
+                };
+                let name = self.push_slice_bytes(raw_ref.sub(0, name_end))?;
+                let subscript = match sub_bounds {
+                    Some((s, e)) => Some(self.push_slice_bytes(raw_ref.sub(s, e))?),
+                    None => None,
+                };
+                let rhs = &self.slice(raw_ref)[rhs_start..raw_len];
+                if subscript.is_none()
+                    && rhs.starts_with(b"(")
+                    && rhs.ends_with(b")")
+                    && rhs.len() >= 2
+                {
+                    let inner = raw_ref.sub(rhs_start + 1, raw_len - 1);
+                    let inner_origin = origin.sub(rhs_start + 1, raw_len - 1);
+                    f.phase = SimplePhase::AfterAssignArray { name, append };
+                    self.push_frame(ParseFrame::SimpleCmd(f))?;
+                    self.start_array_elements(inner, err_pos, inner_origin)?;
+                    return Ok(());
+                }
+                let rhs_ref = raw_ref.sub(rhs_start, raw_len);
+                let rhs_origin = origin.sub(rhs_start, raw_len);
+                f.phase = SimplePhase::AfterAssignValue { name, subscript, append };
+                self.push_frame(ParseFrame::SimpleCmd(f))?;
+                self.start_word(rhs_ref, err_pos, rhs_origin, false, true, true, false)?;
+                return Ok(());
             }
 
-            // Reject standalone unquoted `(` among arguments (e.g. `echo (a)` or `123() { ... }`).
-            if self.kind() == TokenKind::LParen {
-                return Err(self.unexpected_token());
+            if self.cur_kind() == TokenKind::LParen {
+                return Err(self.err_unexpected_token());
             }
 
-            // Accept words (and after command name, reserved words / `{` / `}` / `!` / `ASSIGNMENT_WORD`)
-            if self.is_simple_word(name.is_some()) {
-                if self.ctx.analyzing() && args.len() >= ANALYSIS_ARGV - 1 {
+            if self.is_simple_word(f.name.is_some()) {
+                if self.analyzing() && f.args.len() >= ANALYSIS_ARGV - 1 {
                     return Err(Error::Work);
                 }
-                let token = self.lex.at(self.at);
-                let w = self.consume_word(true)?;
-                if name.is_none() {
-                    name = Some(w);
-                    name_source = self.origin.map(|base| {
+                let (token, origin_base) = {
+                    let s = self.cur_script();
+                    (s.lex.at(s.at), s.origin)
+                };
+                let name_source = if f.name.is_none() {
+                    origin_base.map(|base| {
                         Span::new(base + token.src_start as usize, base + token.src_end as usize)
-                    });
+                    })
                 } else {
-                    args.try_push(w)?;
+                    None
+                };
+                // Inline fast path for plain literal words inside simple commands.
+                if !self.analyzing() && is_plain_word(self.cur_lexeme(), true) {
+                    let script_idx = (self.scripts.len() - 1) as u32;
+                    let slice = SliceRef {
+                        buf: BufSrc::ScriptLex(script_idx),
+                        start: token.text.start,
+                        end: token.text.end,
+                    };
+                    let w = self.push_literal_slice(slice)?;
+                    self.cur_advance();
+                    if f.name.is_none() {
+                        f.name = Some(w);
+                        f.name_source = name_source;
+                    } else {
+                        f.args.try_push(w)?;
+                    }
+                    continue;
                 }
-                continue;
+                f.phase = SimplePhase::AfterWord { name_source };
+                self.push_frame(ParseFrame::SimpleCmd(f))?;
+                self.start_consume_word(true, root_source)?;
+                return Ok(());
             }
 
             break;
         }
 
-        if name.is_none() && assigns.is_empty() && redirs.is_empty() {
-            return Err(self.unexpected_token());
+        if f.name.is_none() && f.assigns.is_empty() && f.redirs.is_empty() {
+            return Err(self.err_unexpected_token());
         }
 
-        let a_start = self.ctx.ast.assigns.len();
-        self.ctx.ast.assigns.try_extend_from_slice(&assigns)?;
-        let arg_start = self.ctx.ast.word_lists.len();
-        self.ctx.ast.word_lists.try_extend_from_slice(&args)?;
-        let r_start = self.ctx.ast.redirs.len();
-        if !redirs.is_empty() {
-            self.commit_redirs(&redirs, r_start)?;
+        let a_start = self.ast.assigns.len();
+        self.ast.assigns.try_extend_from_slice(&f.assigns)?;
+        let arg_start = self.ast.word_lists.len();
+        self.ast.word_lists.try_extend_from_slice(&f.args)?;
+        let r_start = self.ast.redirs.len();
+        if !f.redirs.is_empty() {
+            self.commit_redirs(&f.redirs, r_start)?;
         }
 
-        Ok(self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
-            assigns: Span::new(a_start, self.ctx.ast.assigns.len()),
-            name,
-            name_source,
-            args: Span::new(arg_start, self.ctx.ast.word_lists.len()),
-            redirs: Span::new(r_start, self.ctx.ast.redirs.len()),
-            line,
-        }))?)
+        let id = self.ast.push_cmd(Command::Simple(SimpleCmd {
+            assigns: Span::new(a_start, self.ast.assigns.len()),
+            name: f.name,
+            name_source: f.name_source,
+            args: Span::new(arg_start, self.ast.word_lists.len()),
+            redirs: Span::new(r_start, self.ast.redirs.len()),
+            line: f.line,
+        }))?;
+        self.ret = ParseResult::Cmd(id);
+        Ok(())
+    }
+
+    fn start_trailing_redirs(&mut self) -> Result<(), Error> {
+        if !self.is_redir_start() {
+            self.ret = ParseResult::Redirs(Span::empty());
+            return Ok(());
+        }
+        self.push_frame(ParseFrame::TrailingRedirs(TrailingRedirsFrame {
+            redirs: KVec::new_in(self.budget),
+            phase: TrailingRedirPhase::Loop,
+        }))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn step_trailing_redirs(
+        &mut self,
+        mut f: TrailingRedirsFrame,
+        root_source: &[u8],
+    ) -> Result<(), Error> {
+        if let TrailingRedirPhase::AfterWord { fd, fd_var, op } =
+            core::mem::replace(&mut f.phase, TrailingRedirPhase::Loop)
+        {
+            let ParseResult::Word(target_word) = self.take_ret() else {
+                unreachable!();
+            };
+            f.redirs.try_push((
+                Redir { fd, fd_var, op, target: RedirTarget::Word(target_word) },
+                None,
+            ))?;
+        }
+        while self.is_redir_start() {
+            if let Some((fd, fd_var, op)) = self.begin_redirection_entry(&mut f.redirs)? {
+                let allow_brace =
+                    !matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut);
+                f.phase = TrailingRedirPhase::AfterWord { fd, fd_var, op };
+                self.push_frame(ParseFrame::TrailingRedirs(f))?;
+                self.start_consume_word(allow_brace, root_source)?;
+                return Ok(());
+            }
+        }
+        if f.redirs.is_empty() {
+            self.ret = ParseResult::Redirs(Span::empty());
+            return Ok(());
+        }
+        let r_start = self.ast.redirs.len();
+        self.commit_redirs(&f.redirs, r_start)?;
+        self.ret = ParseResult::Redirs(Span::new(r_start, self.ast.redirs.len()));
+        Ok(())
+    }
+
+    fn push_cur_lexeme(&mut self) -> Result<Span, Error> {
+        let script_idx = (self.scripts.len() - 1) as u32;
+        let tok = {
+            let s = self.cur_script();
+            s.lex.at(s.at)
+        };
+        self.push_slice_bytes(SliceRef {
+            buf: BufSrc::ScriptLex(script_idx),
+            start: tok.text.start,
+            end: tok.text.end,
+        })
     }
 
     fn is_simple_word(&self, has_cmd: bool) -> bool {
-        match self.kind() {
+        match self.cur_kind() {
             TokenKind::Word
             | TokenKind::Name
             | TokenKind::Number
@@ -1359,7 +2861,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
 
     fn is_word_like_in_list(&self) -> bool {
         !matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Eof
                 | TokenKind::Newline
                 | TokenKind::Semicolon
@@ -1373,104 +2875,25 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
                 | TokenKind::DSemi
                 | TokenKind::SemiAnd
                 | TokenKind::SemiSemiAnd
-        ) && !self.kind().is_redir_op()
-    }
-
-    pub(super) fn consume_word(&mut self, allow_brace: bool) -> Result<WordId, Error> {
-        let raw = self.lexeme();
-        self.set_word_origin(raw, self.lex.at(self.at))?;
-        self.advance();
-        // Error position is `self.pos()` AFTER consuming the word token, matching `just-bash@3.6.0`!
-        let err_pos = self.pos();
-        if allow_brace {
-            parse_word(raw, err_pos, self.ctx)
-        } else {
-            parse_word_no_brace(raw, err_pos, self.ctx)
-        }
-    }
-
-    #[inline(never)]
-    fn parse_assignment(&mut self) -> Result<Assign, Error> {
-        let raw = self.lexeme();
-        self.set_word_origin(raw, self.lex.at(self.at))?;
-        self.advance();
-        let err_pos = self.pos();
-
-        // Parse `name`, optional `[subscript]`, optional `+`, `=`, RHS
-        let mut i = 0;
-        while i < raw.len() && super::ident_byte(raw[i]) {
-            i += 1;
-        }
-        let name = self.ctx.ast.push_bytes(&raw[..i])?;
-        let subscript = if raw.get(i) == Some(&b'[') {
-            let sub_start = i + 1;
-            let mut depth = 1u32;
-            i += 1;
-            while i < raw.len() && depth > 0 {
-                match raw[i] {
-                    b'\\' if i + 1 < raw.len() => i += 2,
-                    b'[' => {
-                        depth += 1;
-                        i += 1;
-                    }
-                    b']' => {
-                        depth -= 1;
-                        i += 1;
-                    }
-                    _ => i += 1,
-                }
-            }
-            let sub_end = i.saturating_sub(1);
-            Some(self.ctx.ast.push_bytes(&raw[sub_start..sub_end])?)
-        } else {
-            None
-        };
-        let append = if raw.get(i) == Some(&b'+') {
-            i += 1;
-            true
-        } else {
-            false
-        };
-        if raw.get(i) == Some(&b'=') {
-            i += 1;
-        }
-        let rhs = &raw[i..];
-
-        // Array literal `name=(...)` / `name+=(...)`
-        if subscript.is_none() && rhs.starts_with(b"(") && rhs.ends_with(b")") && rhs.len() >= 2 {
-            let arr = parse_array_elements(&rhs[1..rhs.len() - 1], err_pos, self.ctx)?;
-            return Ok(Assign {
-                name,
-                subscript: None,
-                value: None,
-                array: Some(arr),
-                append,
-            });
-        }
-
-        let value = parse_word_no_brace(rhs, err_pos, self.ctx)?;
-        Ok(Assign {
-            name,
-            subscript,
-            value: Some(value),
-            array: None,
-            append,
-        })
+        ) && !self.cur_kind().is_redir_op()
     }
 
     fn is_redir_start(&self) -> bool {
-        if self.kind().is_redir_op() {
+        if self.cur_kind().is_redir_op() {
             return true;
         }
-        if self.kind() == TokenKind::FdVariable && self.peek_kind(1).is_redir_op() {
+        if self.cur_kind() == TokenKind::FdVariable && self.cur_peek_kind(1).is_redir_op() {
             return true;
         }
-        if self.kind() == TokenKind::Number && !self.is_quoted() && self.peek_kind(1).is_redir_op()
+        if self.cur_kind() == TokenKind::Number
+            && !self.cur_is_quoted()
+            && self.cur_peek_kind(1).is_redir_op()
         {
-            let cur = self.lex.at(self.at);
-            let next = self.lex.at(self.at + 1);
+            let s = self.cur_script();
+            let cur = s.lex.at(s.at);
+            let next = s.lex.at(s.at + 1);
             if cur.src_end == next.src_start {
-                if let Some(n) = parse_u64(cur.text.get(&self.lex.bytes)) {
+                if let Some(n) = parse_u64(cur.text.get(&s.lex.bytes)) {
                     return n <= i32::MAX as u64;
                 }
             }
@@ -1478,60 +2901,43 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         false
     }
 
-    fn parse_trailing_redirs(&mut self) -> Result<Span, Error> {
-        let mut redirs = KVec::new_in(self.ctx.budget);
-        while self.is_redir_start() {
-            self.parse_redirection_entry(&mut redirs)?;
-        }
-        if redirs.is_empty() {
-            return Ok(Span::empty());
-        }
-        let r_start = self.ctx.ast.redirs.len();
-        if !redirs.is_empty() {
-            self.commit_redirs(&redirs, r_start)?;
-        }
-        Ok(Span::new(r_start, self.ctx.ast.redirs.len()))
-    }
-
+    /// Consumes a redirection prefix/op; pushes heredocs immediately (`Ok(None)`)
+    /// or returns `Ok(Some((fd, fd_var, op)))` when a target word must be parsed next.
     #[inline(never)]
-    fn parse_redirection_entry(
+    fn begin_redirection_entry(
         &mut self,
         redirs: &mut KVec<(Redir, Option<(bool, bool)>)>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<(Option<u32>, Option<Span>, RedirOp)>, Error> {
         let mut fd: Option<u32> = None;
         let mut fd_var: Option<Span> = None;
 
-        if self.kind() == TokenKind::Number {
-            fd = parse_u64(self.lexeme()).map(|v| v as u32);
-            self.advance();
-        } else if self.kind() == TokenKind::FdVariable {
-            fd_var = Some(self.ctx.ast.push_bytes(self.lexeme())?);
-            self.advance();
+        if self.cur_kind() == TokenKind::Number {
+            fd = parse_u64(self.cur_lexeme()).map(|v| v as u32);
+            self.cur_advance();
+        } else if self.cur_kind() == TokenKind::FdVariable {
+            fd_var = Some(self.push_cur_lexeme()?);
+            self.cur_advance();
         }
 
-        let op_kind = self.kind();
-        self.advance();
+        let op_kind = self.cur_kind();
+        self.cur_advance();
 
         if matches!(op_kind, TokenKind::DLess | TokenKind::DLessDash) {
             let strip_tabs = op_kind == TokenKind::DLessDash;
             if !self.is_word_like_in_list() {
-                return Err(self.error_here(format_args!("Expected here-document delimiter")));
+                return Err(self.err_static_here("Expected here-document delimiter"));
             }
-            let quoted = self.is_quoted();
-            self.advance(); // consume delimiter token
-            let placeholder = self.ctx.ast.push_literal_word(b"")?;
+            let quoted = self.cur_is_quoted();
+            self.cur_advance();
+            let placeholder = self.ast.push_literal_word(b"")?;
             let r = Redir {
                 fd,
                 fd_var,
                 op: RedirOp::In,
-                target: RedirTarget::HereDoc {
-                    content: placeholder,
-                    strip_tabs,
-                    quoted,
-                },
+                target: RedirTarget::HereDoc { content: placeholder, strip_tabs, quoted },
             };
             redirs.try_push((r, Some((strip_tabs, quoted))))?;
-            return Ok(());
+            return Ok(None);
         }
 
         let op = match op_kind {
@@ -1545,24 +2951,13 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             TokenKind::TLess => RedirOp::HereStr,
             TokenKind::AndGreat => RedirOp::AndOut,
             TokenKind::AndDGreat => RedirOp::AndAppend,
-            _ => return Err(self.unexpected_token()),
+            _ => return Err(self.err_unexpected_token()),
         };
 
         if !self.is_word_like_in_list() {
-            return Err(self.error_here(format_args!("Expected redirection target")));
+            return Err(self.err_static_here("Expected redirection target"));
         }
-        // A file target keeps its braces so that `> {a,b}` reports an ambiguous redirect.
-        let target_word = self.consume_word(!matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut))?;
-        redirs.try_push((
-            Redir {
-                fd,
-                fd_var,
-                op,
-                target: RedirTarget::Word(target_word),
-            },
-            None,
-        ))?;
-        Ok(())
+        Ok(Some((fd, fd_var, op)))
     }
 
     #[inline(never)]
@@ -1572,9 +2967,9 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         base_idx: usize,
     ) -> Result<(), Error> {
         for (i, &(redir, hd)) in redirs.iter().enumerate() {
-            self.ctx.ast.redirs.try_push(redir)?;
+            self.ast.redirs.try_push(redir)?;
             if let Some((strip_tabs, quoted)) = hd {
-                self.pending_heredocs.try_push(PendingHeredocRedir {
+                self.cur_script_mut().pending_heredocs.try_push(PendingHeredocRedir {
                     redir_idx: base_idx + i,
                     strip_tabs,
                     quoted,
@@ -1585,6 +2980,56 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
     }
 }
 
-impl TokenKind {
-    const DPAREN_END_ALIAS: TokenKind = TokenKind::DParenEnd;
+fn push_script_stmt(f: &mut ScriptFrame, stmt_id: StmtId) -> Result<(), Error> {
+    if f.stmts.is_empty() {
+        if let Some(first) = f.first_stmt.take() {
+            f.stmts.try_push(first)?;
+            f.stmts.try_push(stmt_id)?;
+        } else {
+            f.first_stmt = Some(stmt_id);
+        }
+    } else {
+        f.stmts.try_push(stmt_id)?;
+    }
+    Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn err_max_iter(pos: Pos, budget: &Budget) -> Error {
+    parser_err(
+        pos,
+        budget,
+        format_args!("Maximum parse iterations exceeded (possible infinite loop)"),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_depth_cap(pos: Pos, budget: &Budget) -> Error {
+    parser_err(
+        pos,
+        budget,
+        format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_cumulative_tokens(budget: &Budget) -> Error {
+    parser_err(
+        Pos { line: 1, col: 1 },
+        budget,
+        format_args!("Too many tokens: cumulative count exceeds limit of {TOKEN_CAP}"),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_top_stmt_cap(pos: Pos, budget: &Budget) -> Error {
+    parser_err(
+        pos,
+        budget,
+        format_args!("Parser stuck: too many iterations (>{TOP_STMT_CAP})"),
+    )
 }
