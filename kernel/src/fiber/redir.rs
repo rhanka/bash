@@ -1,7 +1,7 @@
 //! Redirections (L5-3a): targets expand left to right, then apply to `FdTable` with pre-reserved
 //! `FdUndo` transactions. `{var}` and `<>` remain deferred to L5-3b.
 use super::fdtab::{FdTable, FdUndo};
-use super::redir_ops::{ambiguous_error, bad_fd_error, strip_leading_tabs};
+use super::redir_ops::{ambiguous_error, bad_fd_error, diag_msg, strip_leading_tabs};
 use super::*;
 use crate::fs::{BatchOk, Ok_, Op};
 
@@ -154,9 +154,8 @@ impl Fiber {
                     }
                     text
                 } else {
-                    let job = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::Word(content), false, false))?;
-                    let Some(mut ev) = job else { return Ok(None) };
-                    ev.take_scalar(self)
+                    let Some(t) = self.scalar_word_job(ast, &mut st.ev, content, false)? else { return Ok(None) };
+                    t
                 };
                 if strip_tabs { text = strip_leading_tabs(&text, &self.live)?; }
                 if text.len() as u64 > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] { return Err(Fail::Input.into()); }
@@ -168,16 +167,12 @@ impl Fiber {
         match r.op {
             RedirOp::HereStr => {
                 self.fds.check_cap(fd, false, persistent, cap)?;
-                let job = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::Word(word), false, false))?;
-                let Some(mut ev) = job else { return Ok(None) };
-                let text = ev.take_scalar(self);
+                let Some(text) = self.scalar_word_job(ast, &mut st.ev, word, false)? else { return Ok(None) };
                 if text.len() as u64 + 1 > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] { return Err(Fail::Input.into()); }
                 self.install_input(fd, &text, true, false, persistent, st)?;
             }
             RedirOp::DupOut | RedirOp::DupIn => {
-                let job = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::Word(word), false, false))?;
-                let Some(mut ev) = job else { return Ok(None) };
-                let to = ev.take_scalar(self);
+                let Some(to) = self.scalar_word_job(ast, &mut st.ev, word, false)? else { return Ok(None) };
                 return self.apply_dup(st, r.op == RedirOp::DupIn, r.fd.is_none(), fd, to);
             }
             RedirOp::In => {
@@ -188,9 +183,8 @@ impl Fiber {
                 let operand = st.operand.as_deref().unwrap_or_default();
                 if let Some((mount, rest)) = self.shell.root.resolve_host_mount(&path) {
                     let len = self.shell.lim.vals[crate::limits::I_INPUT_BYTES].saturating_add(1).min(u32::MAX as u64) as u32;
-                    let mut ops = KVec::new_in(&self.live);
-                    ops.try_push(BatchOp::ReadFile { path: bytes_in(rest, &self.live)?, offset: 0, len })?;
-                    match self.host_fs_batch(mount, ops) {
+                    let op = BatchOp::ReadFile { path: bytes_in(rest, &self.live)?, offset: 0, len };
+                    match io::host_fs_one(self, mount, op) {
                         Ok(req) => self.vm.host_req = Some(req),
                         Err(code) => return Err(Fail2::Message(open_error(operand, code, fd, &self.live)?)),
                     }
@@ -224,9 +218,7 @@ impl Fiber {
         if noclobber {
             // Any existing non-directory counts; a host-mount target is probed by a stat.
             if let Some((mount, rest)) = self.shell.root.resolve_host_mount(&path) {
-                let mut ops = KVec::new_in(&self.live);
-                ops.try_push(BatchOp::Stat(bytes_in(rest, &self.live)?))?;
-                if let Ok(req) = self.host_fs_batch(mount, ops) {
+                if let Ok(req) = io::host_fs_one(self, mount, BatchOp::Stat(bytes_in(rest, &self.live)?)) {
                     self.vm.host_req = Some(req);
                     st.checking = Some((path, fd, both));
                     return Ok(None);
@@ -305,7 +297,7 @@ impl Fiber {
                 return Err(Fail::AmbiguousRedirect(raw_word(ast, word, &self.live)?));
             }
         }
-        let job = self.word_job(ast, slot, |f| f.start_fields(ast, Src::Word(word)))?;
+        let job = self.fields_word_job(ast, slot, Src::Word(word))?;
         let Some(ev) = job else { return Ok(None) };
         let mut vals = KVec::new_in(&self.live);
         let noglob = core::mem::replace(&mut self.opts.noglob, true);
@@ -345,6 +337,7 @@ impl Fiber {
         }
     }
 
+    #[inline(never)]
     fn read_redirect(&mut self, path: &[u8], operand: &[u8], fd: u32) -> Result<KBytes, Fail2> {
         let root = &self.shell.root;
         let size = match root.op(crate::fs::Op::Stat(path)) {
@@ -364,12 +357,10 @@ impl Fiber {
 }
 
 fn clobber_error(path: &[u8], b: &Budget) -> Result<KBytes, Fail> {
-    let mut msg = bytes_in(b"bash: ", b)?;
-    msg.try_extend_from_slice(path)?;
-    msg.try_extend_from_slice(b": cannot overwrite existing file\n")?;
-    Ok(msg)
+    diag_msg(path, b": cannot overwrite existing file\n", b)
 }
 
+#[inline(never)]
 pub(super) fn open_error(path: &[u8], code: Code, fd: u32, b: &Budget) -> Result<KBytes, Fail> {
     let message: &[u8] = match code {
         Code::IsDirectory => b": Is a directory\n",
@@ -378,13 +369,11 @@ pub(super) fn open_error(path: &[u8], code: Code, fd: u32, b: &Budget) -> Result
         _ if fd >= 3 => b": cannot open redirect target\n",
         _ => b": cannot write file\n",
     };
-    let mut out = bytes_in(b"bash: ", b)?;
-    out.try_extend_from_slice(path)?;
-    out.try_extend_from_slice(message)?;
-    Ok(out)
+    diag_msg(path, message, b)
 }
 
 /// Source-like text of a word for diagnostics (`$x`, `/r/f*`, `"a b"`).
+#[inline(never)]
 fn raw_word(ast: &Ast, word: WordId, b: &Budget) -> Result<KBytes, Fail> {
     let mut out = KBytes::new_in(b);
     let mut stack = KVec::new_in(b);

@@ -25,6 +25,7 @@ fn compound_cmd_feature(cmd: &Command) -> Option<&'static str> {
 
 impl Fiber {
     /// Schedules any command and its compound-level redirections (§5.10.6).
+    #[inline(never)]
     pub(super) fn schedule_cmd(&mut self, program: &Program, cmd: CmdId, in_cond: bool) -> Result<(), Fail> {
         let ast = &program.ast;
         match ast.commands[cmd.0 as usize] {
@@ -60,6 +61,7 @@ impl Fiber {
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn push_bare_redirs(&mut self, redirs: Span) -> Result<(), Fail> {
         if redirs.is_empty() {
             self.last_exit = self.vm.last_subst_exit.unwrap_or(0);
@@ -70,25 +72,35 @@ impl Fiber {
     }
 
     pub(super) fn invoke_kernel_cmd(&mut self, spec: &'static CommandSpec, args: KVec<KBytes>) -> Result<Flow, Fail> {
-        self.mount_stdin()?;
+        if !matches!(self.fds.std[0], FdEntry::Stdin) { self.mount_stdin()?; }
         self.start_cmd_io(ActiveCmd::Static(spec.name.as_bytes()));
         let poll = match (spec.start)(&mut CmdCtx { fiber: self, xpg_echo: false }, args) {
             Ok(p) => p,
-            Err(fail) => { self.unmount_stdin(); self.finish_cmd_io(1); return Err(fail); }
+            Err(fail) => {
+                if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
+                self.finish_cmd_io(1);
+                return Err(fail);
+            }
         };
         match poll {
-            CmdPoll::Done(code) => { self.unmount_stdin(); self.last_exit = self.finish_cmd_io(code); Ok(Flow::Next) }
+            CmdPoll::Done(code) => {
+                if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
+                self.last_exit = self.finish_cmd_io(code);
+                Ok(Flow::Next)
+            }
             CmdPoll::Yield => Ok(Flow::Yield),
             CmdPoll::Host(req) => Ok(Flow::Host(Pending::Kernel, req)),
         }
     }
 
+    #[inline(never)]
     pub(super) fn start_builtin_io(&mut self, name: &[u8]) -> Result<(), Fail> {
         let cmd = if matches!(self.fds.std[1], FdEntry::Stdout) { ActiveCmd::None } else { ActiveCmd::Owned(bytes_in(name, &self.live)?) };
         self.start_cmd_io(cmd);
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn run_builtin_io(&mut self, name: &[u8], args: &[KBytes]) -> Result<Option<Flow>, Fail> {
         self.start_builtin_io(name)?;
         match self.try_shell_builtin(name, args) {
@@ -98,6 +110,7 @@ impl Fiber {
         }
     }
 
+    #[inline(never)]
     pub(super) fn setup_stage_fds(&mut self, input: Option<KChunks>, next_stage: bool, pipe_both: bool) -> Result<(), Fail> {
         if let Some(chunks) = input {
             let data = KRc::try_new_in(chunks, &self.live).map_err(|(_, e)| e)?;
@@ -113,6 +126,7 @@ impl Fiber {
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn finish_redirs(&mut self, st: RedirSetup) -> Result<(), Fail> {
         if st.skip_cmd_hit { self.vm.io.skip_cmd_hit = true; }
         match st.policy {
@@ -148,6 +162,7 @@ impl Fiber {
             }
         }
         while self.vm.io.host_write_idx < self.vm.io.host_writes.len() {
+            if !self.tick() { return Ok(Some(Step::OutOfFuel)); }
             let idx = self.vm.io.host_write_idx;
             self.vm.io.host_write_idx += 1;
             let e = &self.vm.io.host_writes[idx];
