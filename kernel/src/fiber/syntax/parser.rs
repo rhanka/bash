@@ -2551,32 +2551,69 @@ impl ParseCtx<'_, '_> {
     }
 
     #[inline(never)]
-    fn parse_cond_cmd(&mut self) -> Result<CmdId, Error> {
-        let line = self.pos().line;
-        self.advance(); // consume `[[`
-        let expr = self.parse_cond_or()?;
-        self.skip_newlines()?;
-        self.expect(TokenKind::DBrackEnd)?;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self
-            .ctx
-            .ast
-            .push_cmd(Command::Conditional { expr, redirs, line })?)
-    }
-
-    fn parse_simple_command(&mut self) -> Result<CmdId, Error> {
-        let line = self.pos().line;
-        let mut assigns = KVec::new_in(self.ctx.budget);
-        let mut args = KVec::new_in(self.ctx.budget);
-        let mut redirs = KVec::new_in(self.ctx.budget);
-        let mut name: Option<WordId> = None;
-        let mut name_source = None;
+    fn step_simple_cmd(
+        &mut self,
+        mut f: KBox<SimpleCmdFrame>,
+        root_source: &[u8],
+    ) -> Result<(), Error> {
+        match core::mem::replace(&mut f.phase, SimplePhase::Loop) {
+            SimplePhase::Loop => {}
+            SimplePhase::AfterWord { name_source } => {
+                let ParseResult::Word(w) = self.take_ret() else {
+                    unreachable!();
+                };
+                if f.name.is_none() {
+                    f.name = Some(w);
+                    f.name_source = name_source;
+                } else {
+                    f.args.try_push(w)?;
+                }
+            }
+            SimplePhase::AfterRedirWord { fd, fd_var, op } => {
+                let ParseResult::Word(target_word) = self.take_ret() else {
+                    unreachable!();
+                };
+                f.redirs.try_push((
+                    Redir { fd, fd_var, op, target: RedirTarget::Word(target_word) },
+                    None,
+                ))?;
+            }
+            SimplePhase::AfterAssignValue { name, subscript, append } => {
+                let ParseResult::Word(value) = self.take_ret() else {
+                    unreachable!();
+                };
+                f.assigns.try_push(Assign {
+                    name,
+                    subscript,
+                    value: Some(value),
+                    array: None,
+                    append,
+                })?;
+            }
+            SimplePhase::AfterAssignArray { name, append } => {
+                let ParseResult::WordList(arr) = self.take_ret() else {
+                    unreachable!();
+                };
+                f.assigns.try_push(Assign {
+                    name,
+                    subscript: None,
+                    value: None,
+                    array: Some(arr),
+                    append,
+                })?;
+            }
+        }
 
         loop {
-            // Check redirection prefix: `[NUMBER | FD_VARIABLE] redir_op` or bare `redir_op`
             if self.is_redir_start() {
-                let redir = self.parse_redirection_entry(&mut redirs)?;
-                let _ = redir;
+                if let Some((fd, fd_var, op)) = self.begin_redirection_entry(&mut f.redirs)? {
+                    let allow_brace =
+                        !matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut);
+                    f.phase = SimplePhase::AfterRedirWord { fd, fd_var, op };
+                    self.push_frame(ParseFrame::SimpleCmd(f))?;
+                    self.start_consume_word(allow_brace, root_source)?;
+                    return Ok(());
+                }
                 continue;
             }
 
