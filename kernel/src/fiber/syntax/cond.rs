@@ -242,18 +242,29 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-        Ok(self.ctx.ast.push_cond(CondExpr::Word(left))?)
+    fn cond_apply_not(&mut self, f: &mut CondFrame, mut expr: CondId) -> Result<(), Error> {
+        for _ in 0..f.negations {
+            expr = self.ast.push_cond(CondExpr::Not(expr))?;
+        }
+        f.negations = 0;
+        f.and_left = Some(match f.and_left {
+            Some(l) => self.ast.push_cond(CondExpr::And { left: l, right: expr })?,
+            None => expr,
+        });
+        f.phase = CondPhase::AfterAnd;
+        Ok(())
     }
 
-    fn peek_binary_op(&self, offset: usize) -> Option<CondBinOp> {
-        let tok = self.lex.get(self.at + offset)?;
+    fn peek_cond_binary_op(&self, offset: usize) -> Option<CondBinOp> {
+        let s = self.cur_script();
+        let tok = s.lex.get(s.at + offset)?;
         if tok.quoted {
             return None;
         }
         match tok.kind {
             TokenKind::Less => Some(CondBinOp::StrLt),
             TokenKind::Great => Some(CondBinOp::StrGt),
-            TokenKind::Word | TokenKind::Name => match tok.text.get(&self.lex.bytes) {
+            TokenKind::Word | TokenKind::Name => match tok.text.get(&s.lex.bytes) {
                 b"==" | b"=" => Some(CondBinOp::StrEq),
                 b"!=" => Some(CondBinOp::StrNe),
                 b"=~" => Some(CondBinOp::RegexMatch),
@@ -272,16 +283,15 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    fn consume_cond_word(&mut self) -> Result<WordId, Error> {
-        self.consume_word(false)
-    }
-
-    fn try_consume_extglob_negation(&mut self) -> Result<Option<WordId>, Error> {
-        // Scan ahead from `!` + `(` to find matching `)`.
-        let mut idx = self.at + 2;
+    fn try_collect_extglob_negation(
+        &mut self,
+        root_source: &[u8],
+    ) -> Result<Option<(SliceRef, OriginInfo, super::ast::Pos)>, Error> {
+        let s = self.cur_script();
+        let mut idx = s.at + 2;
         let mut depth = 1u32;
-        while idx < self.lex.len() && depth > 0 {
-            match self.lex.at(idx).kind {
+        while idx < s.lex.len() && depth > 0 {
+            match s.lex.at(idx).kind {
                 TokenKind::LParen => depth += 1,
                 TokenKind::RParen => depth -= 1,
                 TokenKind::DBrackEnd | TokenKind::Eof => return Ok(None),
@@ -292,35 +302,46 @@ impl ParseCtx<'_, '_> {
         if depth != 0 {
             return Ok(None);
         }
-        let after = self.lex.get(idx).map_or(TokenKind::Eof, |t| t.kind);
+        let after = s.lex.get(idx).map_or(TokenKind::Eof, |t| t.kind);
         if !matches!(
             after,
             TokenKind::DBrackEnd | TokenKind::AndAnd | TokenKind::OrOr | TokenKind::RParen
         ) {
             return Ok(None);
         }
-        let start = self.src_start();
-        let mut buf = KBytes::new_in(self.ctx.budget);
+        let start = self.cur_src_start();
+        let mut buf = KBytes::new_in(self.budget);
         let mut prev_end: Option<u32> = None;
-        while self.at < idx {
-            let tok = self.lex.at(self.at);
+        while self.cur_script().at < idx {
+            let s = self.cur_script();
+            let tok = s.lex.at(s.at);
             if let Some(pe) = prev_end {
                 if tok.src_start > pe {
                     buf.try_push(b' ')?;
                 }
             }
-            buf.try_extend_from_slice(tok.text.get(&self.lex.bytes))?;
+            buf.try_extend_from_slice(tok.text.get(&s.lex.bytes))?;
             prev_end = Some(tok.src_end);
-            self.advance();
+            self.cur_advance();
         }
-        self.set_buffer_origin(&buf, start)?;
-        let err_pos = self.pos();
-        Ok(Some(parse_word_no_brace(&buf, err_pos, self.ctx)?))
+        let origin = self.compute_buffer_origin(&buf, start, root_source)?;
+        let err_pos = self.cur_pos();
+        let len = buf.len();
+        let buf_idx = self.bufs.len() as u32;
+        self.bufs.try_push(buf)?;
+        Ok(Some((
+            SliceRef { buf: BufSrc::Temp(buf_idx), start: 0, end: len as u32 },
+            origin,
+            err_pos,
+        )))
     }
 
-    fn consume_regex_word(&mut self) -> Result<WordId, Error> {
+    fn collect_regex_word(
+        &mut self,
+        root_source: &[u8],
+    ) -> Result<(SliceRef, OriginInfo, super::ast::Pos), Error> {
         if matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::DBrackEnd
                 | TokenKind::Eof
                 | TokenKind::AndAnd
@@ -328,31 +349,27 @@ impl ParseCtx<'_, '_> {
                 | TokenKind::RParen
                 | TokenKind::Newline
         ) {
-            return Err(self.error_here(format_args!("Expected regex pattern after =~")));
+            return Err(self.err_static_here("Expected regex pattern after =~"));
         }
-        let start = self.src_start();
-        let mut buf = KBytes::new_in(self.ctx.budget);
+        let start = self.cur_src_start();
+        let mut buf = KBytes::new_in(self.budget);
         let mut paren_depth = 0u32;
         let mut prev_end: Option<u32> = None;
 
         loop {
-            let kind = self.kind();
-            if kind == TokenKind::Eof || kind == TokenKind::DBrackEnd || kind == TokenKind::Newline
-            {
+            let kind = self.cur_kind();
+            if kind == TokenKind::Eof || kind == TokenKind::DBrackEnd || kind == TokenKind::Newline {
                 break;
             }
             if paren_depth == 0
-                && matches!(
-                    kind,
-                    TokenKind::AndAnd | TokenKind::OrOr | TokenKind::RParen
-                )
+                && matches!(kind, TokenKind::AndAnd | TokenKind::OrOr | TokenKind::RParen)
             {
                 break;
             }
-            let tok = self.lex.at(self.at);
+            let s = self.cur_script();
+            let tok = s.lex.at(s.at);
             if let Some(pe) = prev_end {
                 if paren_depth == 0 && tok.src_start > pe {
-                    // Whitespace separates another word (e.g. `[[ a =~ b c ]]`): stop!
                     break;
                 }
                 if tok.src_start > pe {
@@ -364,13 +381,27 @@ impl ParseCtx<'_, '_> {
             } else if kind == TokenKind::RParen && paren_depth > 0 {
                 paren_depth -= 1;
             }
-            buf.try_extend_from_slice(tok.text.get(&self.lex.bytes))?;
+            buf.try_extend_from_slice(tok.text.get(&s.lex.bytes))?;
             prev_end = Some(tok.src_end);
-            self.advance();
+            self.cur_advance();
         }
-        self.set_buffer_origin(&buf, start)?;
-        let err_pos = self.pos();
-        parse_word_no_brace(&buf, err_pos, self.ctx)
+        let origin = self.compute_buffer_origin(&buf, start, root_source)?;
+        let err_pos = self.cur_pos();
+        let len = buf.len();
+        let buf_idx = self.bufs.len() as u32;
+        self.bufs.try_push(buf)?;
+        Ok((
+            SliceRef { buf: BufSrc::Temp(buf_idx), start: 0, end: len as u32 },
+            origin,
+            err_pos,
+        ))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn err_expected_operand(&self, op: &[u8]) -> Error {
+        let s = core::str::from_utf8(op).unwrap_or("");
+        super::parser_err(self.cur_pos(), self.budget, format_args!("Expected operand after {s}"))
     }
 }
 
