@@ -972,25 +972,93 @@ impl ParseCtx<'_, '_> {
                 return self.arith_syntax_error_slice(b"invalid hex constant", tok_ref);
             }
             return match parse_base_digits(16, digits) {
-                BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
-                BaseResult::InvalidDigit => self.syntax_error(b"invalid hex constant", token),
-            };
-        }
-
-        // Octal `0...`
-        if token.len() >= 2 && token[0] == b'0' {
-            return match parse_base_digits(8, &token[1..]) {
-                BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
+                BaseResult::Ok(n) => Ok(self.ast.push_arith(ArithExpr::Number(n))?),
                 BaseResult::InvalidDigit => {
-                    self.syntax_error(b"value too great for base", token)
+                    self.arith_syntax_error_slice(b"invalid hex constant", tok_ref)
                 }
             };
         }
 
-        // Decimal
+        if token.len() >= 2 && token[0] == b'0' {
+            return match parse_base_digits(8, &token[1..]) {
+                BaseResult::Ok(n) => Ok(self.ast.push_arith(ArithExpr::Number(n))?),
+                BaseResult::InvalidDigit => {
+                    self.arith_syntax_error_slice(b"value too great for base", tok_ref)
+                }
+            };
+        }
+
         match parse_base_digits(10, token) {
-            BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
-            BaseResult::InvalidDigit => self.syntax_error(b"invalid number", token),
+            BaseResult::Ok(n) => Ok(self.ast.push_arith(ArithExpr::Number(n))?),
+            BaseResult::InvalidDigit => self.arith_syntax_error_slice(b"invalid number", tok_ref),
+        }
+    }
+
+    fn extract_dynamic_base_span(&self, id: ArithId) -> Option<Span> {
+        match self.ast.arith_nodes[id.0 as usize] {
+            ArithExpr::Var { name, .. } => Some(name),
+            ArithExpr::BracedExp(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn arith_syntax_error(&mut self, msg: &[u8], tok: &[u8]) -> Result<ArithId, Error> {
+        let message = self.ast.push_bytes(msg)?;
+        let error_token = self.ast.push_bytes(tok)?;
+        Ok(self.ast.push_arith(ArithExpr::SyntaxError { message, error_token })?)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn arith_syntax_error_slice(&mut self, msg: &[u8], tok: SliceRef) -> Result<ArithId, Error> {
+        let message = self.ast.push_bytes(msg)?;
+        let error_token = self.push_slice_bytes(tok)?;
+        Ok(self.ast.push_arith(ArithExpr::SyntaxError { message, error_token })?)
+    }
+
+    fn arith_is_syntax_error(&self, id: ArithId) -> bool {
+        matches!(self.ast.arith_nodes[id.0 as usize], ArithExpr::SyntaxError { .. })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn arith_patch_err_tok(&mut self, id: ArithId, tok: &[u8]) -> Result<(), Error> {
+        if let ArithExpr::SyntaxError { message, error_token } = self.ast.arith_nodes[id.0 as usize] {
+            if error_token.is_empty() && self.ast.bytes(message) == b"operand expected" {
+                let sp = self.ast.push_bytes(tok)?;
+                self.ast.arith_nodes[id.0 as usize] = ArithExpr::SyntaxError {
+                    message,
+                    error_token: sp,
+                };
+            }
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn arith_patch_err_tok_slice(&mut self, id: ArithId, tok: SliceRef) -> Result<(), Error> {
+        if let ArithExpr::SyntaxError { message, error_token } = self.ast.arith_nodes[id.0 as usize] {
+            if error_token.is_empty() && self.ast.bytes(message) == b"operand expected" {
+                let sp = self.push_slice_bytes(tok)?;
+                self.ast.arith_nodes[id.0 as usize] = ArithExpr::SyntaxError {
+                    message,
+                    error_token: sp,
+                };
+            }
+        }
+        Ok(())
+    }
+}
+
+fn skip_ws(src: &[u8], at: &mut usize) {
+    while *at < src.len() {
+        match src[*at] {
+            b' ' | b'\t' | b'\r' | b'\n' => *at += 1,
+            b'\\' if src.get(*at + 1) == Some(&b'\n') => *at += 2,
+            _ => break,
         }
     }
 }
