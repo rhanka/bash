@@ -38,12 +38,13 @@ impl FdEntry {
 pub(crate) struct FdUndo {
     prior: KVec<(u32, Option<FdEntry>)>,
     prior_persistent_std: Option<u8>,
-    removed_user: usize,
+    /// Pre-reserved undo slot count for every `(fd >= 3, Some(_))` recorded in `prior`.
+    saved_user: usize,
 }
 
 impl FdUndo {
     pub(crate) fn new_in(live: &Budget, persistent_std: Option<u8>) -> Self {
-        Self { prior: KVec::new_in(live), prior_persistent_std: persistent_std, removed_user: 0 }
+        Self { prior: KVec::new_in(live), prior_persistent_std: persistent_std, saved_user: 0 }
     }
     pub(crate) fn is_empty(&self) -> bool { self.prior.is_empty() }
     fn has(&self, fd: u32) -> bool { self.prior.iter().any(|&(n, _)| n == fd) }
@@ -83,6 +84,14 @@ impl FdTable {
             else { 0 };
         if (self.open_count() + adds) as u64 > cap { Err(Fail::FdLimit(cap)) } else { Ok(()) }
     }
+    fn reserve_user_undo(&mut self, fd: u32, undo: &mut FdUndo) -> Result<(), Fail> {
+        if !undo.has(fd) {
+            self.user.try_reserve(1 + self.undo_slots)?;
+            self.undo_slots += 1;
+            undo.saved_user += 1;
+        }
+        Ok(())
+    }
     #[inline(never)]
     pub(crate) fn set(&mut self, fd: u32, entry: FdEntry, persistent: bool, undo: &mut FdUndo) -> Result<(), Fail> {
         undo.prior.try_reserve(1)?;
@@ -93,7 +102,11 @@ impl FdTable {
             return Ok(());
         }
         match self.user.binary_search_by_key(&fd, |&(n, _)| n) {
-            Ok(i) => { let prev = core::mem::replace(&mut self.user.as_mut_slice()[i].1, entry); undo.record(fd, Some(prev)); }
+            Ok(i) => {
+                self.reserve_user_undo(fd, undo)?;
+                let prev = core::mem::replace(&mut self.user.as_mut_slice()[i].1, entry);
+                undo.record(fd, Some(prev));
+            }
             Err(i) => { self.user.try_reserve(1 + self.undo_slots)?; self.user.try_insert(i, (fd, entry))?; undo.record(fd, None); }
         }
         Ok(())
@@ -108,22 +121,18 @@ impl FdTable {
             return Ok(());
         }
         if let Ok(i) = self.user.binary_search_by_key(&fd, |&(n, _)| n) {
-            if !undo.has(fd) {
-                self.user.try_reserve(1 + self.undo_slots)?;
-                self.undo_slots += 1;
-                undo.removed_user += 1;
-            }
+            self.reserve_user_undo(fd, undo)?;
             let (_, prev) = self.user.remove(i);
             undo.record(fd, Some(prev));
         }
         Ok(())
     }
     pub(crate) fn commit_persistent(&mut self, undo: FdUndo) {
-        self.undo_slots = self.undo_slots.saturating_sub(undo.removed_user);
+        self.undo_slots = self.undo_slots.saturating_sub(undo.saved_user);
     }
     #[inline(never)]
     pub(crate) fn restore(&mut self, mut undo: FdUndo) {
-        self.undo_slots = self.undo_slots.saturating_sub(undo.removed_user);
+        self.undo_slots = self.undo_slots.saturating_sub(undo.saved_user);
         if let Some(bits) = undo.prior_persistent_std { self.persistent_std = bits; }
         while let Some((fd, prev)) = undo.prior.pop() {
             if fd < 3 {
@@ -132,7 +141,10 @@ impl FdTable {
                 match (self.user.binary_search_by_key(&fd, |&(n, _)| n), prev) {
                     (Ok(i), Some(entry)) => self.user.as_mut_slice()[i].1 = entry,
                     (Ok(i), None) => { self.user.remove(i); }
-                    (Err(i), Some(entry)) => { let _ = self.user.try_insert(i, (fd, entry)); }
+                    (Err(i), Some(entry)) => {
+                        let res = self.user.try_insert(i, (fd, entry));
+                        debug_assert!(res.is_ok(), "pre-reserved FdTable undo slot missing");
+                    }
                     (Err(_), None) => {}
                 }
             }
@@ -140,8 +152,8 @@ impl FdTable {
     }
     #[inline(never)]
     pub(crate) fn try_clone_in(&self, live: &Budget) -> MemResult<Self> {
-        let mut user = KVec::with_capacity_in(self.user.len(), live)?;
+        let mut user = KVec::with_capacity_in(self.user.len() + self.undo_slots, live)?;
         for (fd, entry) in self.user.iter() { user.try_push((*fd, entry.clone()))?; }
-        Ok(Self { std: self.std.clone(), user, next_var_fd: self.next_var_fd, persistent_std: self.persistent_std, undo_slots: 0 })
+        Ok(Self { std: self.std.clone(), user, next_var_fd: self.next_var_fd, persistent_std: self.persistent_std, undo_slots: self.undo_slots })
     }
 }
