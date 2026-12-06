@@ -1516,29 +1516,88 @@ impl ParseCtx<'_, '_> {
                 OriginInfo { origin: None, enclosing },
             )?;
         }
-        [b'#', rest @ ..] => {
-            let pattern = parse_word_no_brace(rest, err_pos, ctx)?;
-            ParamOp::PatternRemoval {
-                pattern,
-                side: RemovalSide::Prefix,
-                greedy: false,
+        Ok(i)
+    }
+
+    #[inline(never)]
+    fn parse_leading_tilde(
+        &mut self,
+        raw: SliceRef,
+        parts: &mut KVec<WordPart>,
+    ) -> Result<usize, Error> {
+        let bytes = self.slice(raw);
+        let mut end = 1;
+        while end < bytes.len() && bytes[end] != b'/' {
+            let c = bytes[end];
+            if matches!(c, b'\'' | b'"' | b'\\' | b'$' | b'`' | b'{' | b'*' | b'?' | b'[') {
+                return Ok(0);
             }
+            end += 1;
         }
-        [b'%', b'%', rest @ ..] => {
-            let pattern = parse_word_no_brace(rest, err_pos, ctx)?;
-            ParamOp::PatternRemoval {
-                pattern,
-                side: RemovalSide::Suffix,
-                greedy: true,
+        let user = if end > 1 {
+            Some(self.push_slice_bytes(raw.sub(1, end))?)
+        } else {
+            None
+        };
+        parts.try_push(WordPart::TildeExpand { user })?;
+        Ok(end)
+    }
+
+    #[inline(never)]
+    fn parse_word_backslash(
+        &mut self,
+        raw: SliceRef,
+        i: usize,
+        parts: &mut KVec<WordPart>,
+    ) -> Result<usize, Error> {
+        if let Some(&next) = self.slice(raw).get(i + 1) {
+            if next == b'\n' {
+                return Ok(i + 2);
             }
+            let s = self.ast.push_bytes(&[next])?;
+            parts.try_push(WordPart::Escaped(s))?;
+            Ok(i + 2)
+        } else {
+            let s = self.ast.push_bytes(b"\\")?;
+            parts.try_push(WordPart::Escaped(s))?;
+            Ok(i + 1)
         }
-        [b'%', rest @ ..] => {
-            let pattern = parse_word_no_brace(rest, err_pos, ctx)?;
-            ParamOp::PatternRemoval {
-                pattern,
-                side: RemovalSide::Suffix,
-                greedy: false,
+    }
+
+    #[inline(never)]
+    fn parse_word_single_quote(
+        &mut self,
+        raw: SliceRef,
+        i: usize,
+        parts: &mut KVec<WordPart>,
+    ) -> Result<usize, Error> {
+        let start = i + 1;
+        let bytes = self.slice(raw);
+        let len = bytes.len();
+        let end = bytes[start..]
+            .iter()
+            .position(|&c| c == b'\'')
+            .map_or(len, |p| start + p);
+        let s = self.push_slice_bytes(raw.sub(start, end))?;
+        parts.try_push(WordPart::SingleQuoted(s))?;
+        Ok((end + 1).min(len))
+    }
+
+    #[inline(never)]
+    fn parse_ansic_part(&mut self, raw: SliceRef, dollar_idx: usize) -> Result<(WordPart, usize), Error> {
+        let start = dollar_idx + 2;
+        let bytes = self.slice(raw);
+        let len = bytes.len();
+        let mut end = start;
+        while end < len {
+            if bytes[end] == b'\\' && end + 1 < len {
+                end += 2;
+                continue;
             }
+            if bytes[end] == b'\'' {
+                break;
+            }
+            end += 1;
         }
         // Pattern replacement `/`, `//`, `/#`, `/%`
         [b'/', rest @ ..] => {
