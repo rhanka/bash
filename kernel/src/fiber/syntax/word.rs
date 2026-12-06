@@ -404,66 +404,75 @@ impl ParseCtx<'_, '_> {
                         if self.step_word_dollar(&mut f)? {
                             return Ok(());
                         }
-                        DollarChild::SubScript { inner, origin, next_i } => {
-                            let err_pos = f.err_pos;
-                            f.pending = PendingPart::CmdSubst { backtick: false, next_i };
-                            self.push_frame(ParseFrame::Word(f))?;
-                            self.start_sub_script(inner, err_pos, origin)?;
-                            return Ok(());
+                    }
+                    b'`' => {
+                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                        let next_i = self.launch_backtick(f.raw, i, f.err_pos, f.origin, false)?;
+                        f.pending = PendingPart::CmdSubst { backtick: true, next_i: next_i as u32 };
+                        return self.push_frame(ParseFrame::Word(f));
+                    }
+                    b'<' | b'>' if self.slice(f.raw).get(i + 1) == Some(&b'(') => {
+                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                        let Some((inner_s, inner_e, next_i)) =
+                            scan_cmd_subst_bounds(self.slice(f.raw), i + 1)
+                        else {
+                            return Err(self.fail_word_eof(
+                                f.err_pos,
+                                "unexpected EOF while looking for matching `)'",
+                            ));
+                        };
+                        let inner = f.raw.sub(inner_s, inner_e);
+                        let origin = f.origin.sub(inner_s, inner_e);
+                        let err_pos = f.err_pos;
+                        f.pending = PendingPart::ProcSubst { output: b == b'>', next_i: next_i as u32 };
+                        self.push_frame(ParseFrame::Word(f))?;
+                        return self.start_sub_script(inner, err_pos, origin);
+                    }
+                    b'{' if f.has(WF_BRACE) => {
+                        match self.try_brace_at(f.raw, i, f.err_pos, &mut f.scan_idx)? {
+                            BraceOutcome::None => f.i += 1,
+                            BraceOutcome::Range(part, next_i) => {
+                                self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                                self.push_part(part)?;
+                                f.i = next_i as u32;
+                                f.lit_start = next_i as u32;
+                            }
+                            BraceOutcome::CommaList { open_idx, close_idx, commas_base, commas_end } => {
+                                self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                                let (raw, err_pos, origin) = (f.raw, f.err_pos, f.origin);
+                                self.step(err_pos)?;
+                                self.enter_depth(err_pos)?;
+                                f.pending = PendingPart::Direct;
+                                self.push_frame(ParseFrame::Word(f))?;
+                                let items_base = self.tmp_brace_items.len() as u32;
+                                return self.push_frame(ParseFrame::BraceComma(BraceCommaFrame {
+                                    raw,
+                                    close_idx: close_idx as u32,
+                                    commas_base,
+                                    commas_end,
+                                    idx: commas_base,
+                                    seg_start: (open_idx + 1) as u32,
+                                    err_pos,
+                                    origin,
+                                    items_base,
+                                    waiting: false,
+                                }));
+                            }
                         }
                     }
-                }
-                b'`' => {
-                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-                    let (raw, i, err_pos, origin) = (f.raw, f.i, f.err_pos, f.origin);
-                    let next_i = self.launch_backtick(raw, i, err_pos, origin, false)?;
-                    f.pending = PendingPart::CmdSubst { backtick: true, next_i };
-                    self.push_frame(ParseFrame::Word(f))?;
-                    return Ok(());
-                }
-                b'<' | b'>' if self.slice(f.raw).get(f.i + 1) == Some(&b'(') => {
-                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-                    let Some((inner_s, inner_e, next_i)) =
-                        scan_cmd_subst_bounds(self.slice(f.raw), f.i + 1)
-                    else {
-                        return Err(self.err_word_eof(f.err_pos, "unexpected EOF while looking for matching `)'"));
-                    };
-                    let inner = f.raw.sub(inner_s, inner_e);
-                    let origin = f.origin.sub(inner_s, inner_e);
-                    let err_pos = f.err_pos;
-                    f.pending = PendingPart::ProcSubst { output: b == b'>', next_i };
-                    self.push_frame(ParseFrame::Word(f))?;
-                    self.start_sub_script(inner, err_pos, origin)?;
-                    return Ok(());
-                }
-                b'{' if f.allow_brace => {
-                    match self.try_brace_at(f.raw, f.i, f.err_pos, &mut f.brace_scan)? {
-                        BraceOutcome::None => f.i += 1,
-                        BraceOutcome::Range(part, next_i) => {
-                            self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-                            f.parts.try_push(part)?;
-                            f.i = next_i;
-                            f.lit_start = next_i;
+                    b'@' | b'*' | b'+' | b'?' | b'!' | b'[' if f.has(WF_GLOB) => {
+                        let mut can_rb = f.has(WF_RBRACK);
+                        let res = self.parse_word_glob(f.raw, i, &mut f.scan_idx, &mut can_rb)?;
+                        if !can_rb {
+                            f.flags &= !WF_RBRACK;
                         }
-                        BraceOutcome::CommaList { open_idx, close_idx, commas } => {
-                            self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-                            let (raw, err_pos, origin) = (f.raw, f.err_pos, f.origin);
-                            self.step(err_pos)?;
-                            self.enter_depth(err_pos)?;
-                            f.pending = PendingPart::Direct;
-                            self.push_frame(ParseFrame::Word(f))?;
-                            self.push_frame(ParseFrame::BraceComma(BraceCommaFrame {
-                                raw,
-                                close_idx,
-                                commas,
-                                idx: 0,
-                                seg_start: open_idx + 1,
-                                err_pos,
-                                origin,
-                                items: KVec::new_in(self.budget),
-                                waiting: false,
-                            }))?;
-                            return Ok(());
+                        if let Some((part, next_i)) = res {
+                            self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                            self.push_part(part)?;
+                            f.i = next_i as u32;
+                            f.lit_start = next_i as u32;
+                        } else {
+                            f.i += 1;
                         }
                     }
                 }
