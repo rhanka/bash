@@ -1416,62 +1416,105 @@ impl ParseCtx<'_, '_> {
     fn step_list(&mut self, mut f: ListFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
-                CListPhase::Next => {
-                    if self.skip_newlines_or_attach()? || self.push_heredoc_attach_if_needed()? {
-                        self.push_under_top(ParseFrame::CompoundList(f))?;
-                        return Ok(());
-                    }
-                    if self.is_compound_list_end()
-                        || (f.stmts.is_empty() && self.cur_kind() == TokenKind::Semicolon)
+                ListPhase::Next => {
+                    if self.skip_newlines_then_attach(ParseFrame::List(f))?
+                        || self.attach_heredocs_if_needed(ParseFrame::List(f))?
                     {
-                        let start = self.ast.stmt_lists.len();
-                        self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
-                        self.ret = ParseResult::StmtList(Span::new(start, self.ast.stmt_lists.len()));
                         return Ok(());
                     }
-                    self.cur_step()?;
-                    f.phase = CListPhase::AfterStmt;
-                    self.push_frame(ParseFrame::CompoundList(f))?;
-                    self.start_statement()?;
-                    return Ok(());
+                    if f.kind == ListKind::Compound {
+                        if self.is_compound_list_end()
+                            || (self.tmp_stmts.len() == f.base as usize
+                                && self.cur_kind() == TokenKind::Semicolon)
+                        {
+                            return self.finish_list(f);
+                        }
+                        self.cur_step()?;
+                    } else {
+                        if self.cur_kind() == TokenKind::Eof {
+                            return self.finish_list(f);
+                        }
+                        self.cur_step()?;
+                        f.top_count += 1;
+                        if (f.top_count as usize) > TOP_STMT_CAP {
+                            if self.analyzing() {
+                                return Err(());
+                            }
+                            let e = err_top_stmt_cap(self.cur_pos(), self.budget);
+                            return Err(self.fail(e));
+                        }
+                        if matches!(self.cur_kind(), TokenKind::RBrace | TokenKind::RParen) {
+                            let tok_str = if self.cur_kind() == TokenKind::RBrace {
+                                b"syntax error near unexpected token `}'".as_slice()
+                            } else {
+                                b"syntax error near unexpected token `)'".as_slice()
+                            };
+                            let src_start = self.cur_src_start();
+                            self.cur_advance();
+                            let src_end = self.cur_prev_src_end();
+                            let msg = self.push_bytes(tok_str)?;
+                            let root_source = self.cur_root_span(src_start, src_end);
+                            let origin_unknown = self.cur_script().origin.is_none();
+                            let stmt_id = self.push_stmt(Stmt {
+                                pipelines: Span::empty(),
+                                ops: Span::empty(),
+                                background: false,
+                                deferred_error: Some(msg),
+                                root_source,
+                                origin_unknown,
+                                source_span: Span::new(src_start as usize, src_end as usize),
+                                line: 1,
+                            })?;
+                            self.tmp_stmts.try_push(stmt_id.0).map_err(|e| self.fail_mem(e))?;
+                            continue;
+                        }
+                    }
+                    f.phase = ListPhase::AfterStmt;
+                    self.push_frame(ParseFrame::List(f))?;
+                    return self.start_statement(root_source);
                 }
-                CListPhase::AfterStmt => {
+                ListPhase::AfterStmt => {
                     let ParseResult::Stmt(stmt_id) = self.take_ret() else {
                         unreachable!();
                     };
-                    f.stmts.try_push(stmt_id)?;
+                    self.tmp_stmts.try_push(stmt_id.0).map_err(|e| self.fail_mem(e))?;
+                    f.phase = ListPhase::Next;
                     match self.cur_kind() {
-                        TokenKind::Semicolon => {
-                            self.cur_advance();
-                            f.phase = CListPhase::Next;
-                        }
+                        TokenKind::Semicolon => self.cur_advance(),
                         TokenKind::Newline => {
                             self.cur_advance();
-                            f.phase = CListPhase::Next;
-                            if self.push_heredoc_attach_if_needed()? {
-                                self.push_under_top(ParseFrame::CompoundList(f))?;
+                            if self.attach_heredocs_if_needed(ParseFrame::List(f))? {
                                 return Ok(());
                             }
                         }
-                        _ if self.is_compound_list_end() => {
-                            let start = self.ast.stmt_lists.len();
-                            self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
-                            self.ret = ParseResult::StmtList(Span::new(start, self.ast.stmt_lists.len()));
-                            return Ok(());
-                        }
                         TokenKind::DSemi | TokenKind::SemiAnd | TokenKind::SemiSemiAnd => {
-                            let start = self.ast.stmt_lists.len();
-                            self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
-                            self.ret = ParseResult::StmtList(Span::new(start, self.ast.stmt_lists.len()));
-                            return Ok(());
+                            if f.kind == ListKind::Compound {
+                                return self.finish_list(f);
+                            }
+                            return Err(self.fail_unexpected());
                         }
-                        _ => f.phase = CListPhase::Next,
+                        _ if f.kind == ListKind::Compound && self.is_compound_list_end() => {
+                            return self.finish_list(f);
+                        }
+                        _ => {}
                     }
                 }
             }
         }
     }
 
+    #[inline(never)]
+    fn start_compound_list(&mut self) -> PRes {
+        let base = self.tmp_stmts.len() as u32;
+        self.push_frame(ParseFrame::List(ListFrame {
+            base,
+            top_count: 0,
+            kind: ListKind::Compound,
+            phase: ListPhase::Next,
+        }))
+    }
+
+    #[inline(never)]
     fn is_compound_list_end(&self) -> bool {
         matches!(
             self.cur_kind(),
@@ -1491,7 +1534,8 @@ impl ParseCtx<'_, '_> {
         )
     }
 
-    fn start_statement(&mut self) -> Result<(), Error> {
+    #[inline(never)]
+    fn start_statement(&mut self, root_source: &[u8]) -> PRes {
         if matches!(
             self.cur_kind(),
             TokenKind::Do
@@ -1513,34 +1557,30 @@ impl ParseCtx<'_, '_> {
                 | TokenKind::RBrace
                 | TokenKind::RParen
         ) {
-            return Err(self.err_unexpected_token());
+            return Err(self.fail_unexpected());
         }
-        let start_pos = self.cur_pos();
+        let start_line = self.cur_pos().line;
         let src_start = self.cur_src_start();
+        let pipes_base = self.tmp_pipes.len() as u32;
+        let ops_base = self.tmp_ops.len() as u32;
         self.push_frame(ParseFrame::Statement(StatementFrame {
-            start_pos,
+            start_line,
             src_start,
-            first_pipe: None,
-            pipes: KVec::new_in(self.budget),
-            ops: KVec::new_in(self.budget),
+            pipes_base,
+            ops_base,
             phase: StmtPhase::AfterFirst,
         }))?;
-        self.start_pipeline()
+        self.start_pipeline(root_source)
     }
 
     #[inline(never)]
-    fn step_statement(&mut self, mut f: StatementFrame, _root_source: &[u8]) -> Result<(), Error> {
+    fn step_statement(&mut self, mut f: StatementFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
                 StmtPhase::AfterFirst | StmtPhase::AfterNext => {
                     let ParseResult::Pipeline(p) = self.take_ret() else {
                         unreachable!();
                     };
-                    if matches!(f.phase, StmtPhase::AfterFirst) {
-                        f.first_pipe = Some(p);
-                    } else {
-                        f.pipes.try_push(p)?;
-                    }
                     if matches!(self.cur_kind(), TokenKind::AndAnd | TokenKind::OrOr) {
                         if f.pipes.is_empty() {
                             f.pipes.try_push(f.first_pipe.take().unwrap())?;
