@@ -1,13 +1,13 @@
 //! Conditional command `[[ ... ]]` explicit-stack parser (precedence, unary/binary ops, `=~`, extglob `!(...)`).
 use super::ast::{CondBinOp, CondExpr, CondId, CondUnaryOp, WordId};
 use super::lexer::TokenKind;
-use super::parser::{BufSrc, OriginInfo, ParseCtx, ParseFrame, ParseResult, SliceRef};
-use super::Error;
+use super::parser::{
+    opt_u32, OriginInfo, PRes, ParseCtx, ParseFrame, ParseResult, SliceRef, NONE_U32,
+};
 use crate::mem::KBytes;
 
 #[derive(Clone, Copy)]
 enum CondPhase {
-    StartOr,
     StartNot,
     Primary,
     AfterGroup,
@@ -16,44 +16,35 @@ enum CondPhase {
     AfterLhsWord,
     AfterRhsWord { op: CondBinOp, left: WordId, pop_temp: bool },
     AfterAnd,
-    AfterAndOp,
     AfterOr,
-    AfterOrOp,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct CondFrame {
-    or_left: Option<CondId>,
-    and_left: Option<CondId>,
-    negations: usize,
+    or_left: u32,
+    and_left: u32,
+    negations: u32,
     phase: CondPhase,
 }
 
 impl CondFrame {
     pub(super) fn new() -> Self {
         Self {
-            or_left: None,
-            and_left: None,
+            or_left: NONE_U32,
+            and_left: NONE_U32,
             negations: 0,
-            phase: CondPhase::StartOr,
+            phase: CondPhase::StartNot,
         }
     }
 }
 
 impl ParseCtx<'_, '_> {
     #[inline(never)]
-    pub(super) fn step_cond(&mut self, mut f: CondFrame, root_source: &[u8]) -> Result<(), Error> {
+    pub(super) fn step_cond(&mut self, mut f: CondFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
-                CondPhase::StartOr => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Cond(f))?;
-                        return Ok(());
-                    }
-                    f.phase = CondPhase::StartNot;
-                }
                 CondPhase::StartNot => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Cond(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::Cond(f))? {
                         return Ok(());
                     }
                     if self.cur_kind() == TokenKind::Bang {
@@ -65,8 +56,7 @@ impl ParseCtx<'_, '_> {
                     }
                 }
                 CondPhase::Primary => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Cond(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::Cond(f))? {
                         return Ok(());
                     }
                     self.cur_step()?;
@@ -76,7 +66,7 @@ impl ParseCtx<'_, '_> {
                         | TokenKind::AndAnd
                         | TokenKind::OrOr
                         | TokenKind::RParen => {
-                            return Err(self.err_static_here("Expected conditional expression"));
+                            return Err(self.fail_static("Expected conditional expression"));
                         }
                         TokenKind::LParen => {
                             self.cur_advance();
@@ -84,8 +74,7 @@ impl ParseCtx<'_, '_> {
                             self.enter_depth(pos)?;
                             f.phase = CondPhase::AfterGroup;
                             self.push_frame(ParseFrame::Cond(f))?;
-                            self.push_frame(ParseFrame::Cond(CondFrame::new()))?;
-                            return Ok(());
+                            return self.push_frame(ParseFrame::Cond(CondFrame::new()));
                         }
                         _ => {}
                     }
@@ -99,29 +88,19 @@ impl ParseCtx<'_, '_> {
                                 let op_len = op_text.len().min(op_copy.len());
                                 op_copy[..op_len].copy_from_slice(&op_text[..op_len]);
                                 self.cur_advance();
-                                if matches!(
-                                    self.cur_kind(),
-                                    TokenKind::DBrackEnd
-                                        | TokenKind::Eof
-                                        | TokenKind::AndAnd
-                                        | TokenKind::OrOr
-                                        | TokenKind::RParen
-                                        | TokenKind::Newline
-                                ) {
-                                    return Err(self.err_expected_operand(&op_copy[..op_len]));
+                                if is_cond_stop(self.cur_kind()) {
+                                    return Err(self.fail_expected_operand(&op_copy[..op_len]));
                                 }
                                 f.phase = CondPhase::AfterUnaryWord(op);
                                 self.push_frame(ParseFrame::Cond(f))?;
-                                self.start_consume_word(false, root_source)?;
-                                return Ok(());
+                                return self.start_consume_word(false, root_source);
                             }
                         }
                     }
 
                     f.phase = CondPhase::AfterLhsWord;
                     self.push_frame(ParseFrame::Cond(f))?;
-                    self.start_consume_word(false, root_source)?;
-                    return Ok(());
+                    return self.start_consume_word(false, root_source);
                 }
                 CondPhase::AfterGroup => {
                     let ParseResult::Cond(inner) = self.take_ret() else {
@@ -131,20 +110,17 @@ impl ParseCtx<'_, '_> {
                     f.phase = CondPhase::AfterGroupNewlines(inner);
                 }
                 CondPhase::AfterGroupNewlines(inner) => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Cond(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::Cond(f))? {
                         return Ok(());
                     }
                     self.cur_expect(TokenKind::RParen)?;
-                    let expr = self.ast.push_cond(CondExpr::Group(inner))?;
-                    self.cond_apply_not(&mut f, expr)?;
+                    self.cond_push_and_not(&mut f, CondExpr::Group(inner))?;
                 }
                 CondPhase::AfterUnaryWord(op) => {
                     let ParseResult::Word(operand) = self.take_ret() else {
                         unreachable!();
                     };
-                    let expr = self.ast.push_cond(CondExpr::Unary { op, operand })?;
-                    self.cond_apply_not(&mut f, expr)?;
+                    self.cond_push_and_not(&mut f, CondExpr::Unary { op, operand })?;
                 }
                 CondPhase::AfterLhsWord => {
                     let ParseResult::Word(left) = self.take_ret() else {
@@ -152,37 +128,29 @@ impl ParseCtx<'_, '_> {
                     };
                     if let Some(op) = self.peek_cond_binary_op(0) {
                         self.cur_advance();
-                        if op == CondBinOp::RegexMatch {
-                            let (slice, origin, err_pos) =
-                                self.collect_regex_word(root_source)?;
-                            f.phase = CondPhase::AfterRhsWord { op, left, pop_temp: true };
-                            self.push_frame(ParseFrame::Cond(f))?;
-                            self.start_word(slice, err_pos, origin, false, true, true, false)?;
-                            return Ok(());
-                        }
-                        if matches!(op, CondBinOp::StrEq | CondBinOp::StrNe)
+                        let temp = if op == CondBinOp::RegexMatch {
+                            Some(self.collect_regex_word(root_source)?)
+                        } else if matches!(op, CondBinOp::StrEq | CondBinOp::StrNe)
                             && self.cur_kind() == TokenKind::Bang
                             && self.cur_peek_kind(1) == TokenKind::LParen
                         {
-                            if let Some((slice, origin, err_pos)) =
-                                self.try_collect_extglob_negation(root_source)?
-                            {
-                                f.phase = CondPhase::AfterRhsWord { op, left, pop_temp: true };
-                                self.push_frame(ParseFrame::Cond(f))?;
-                                self.start_word(slice, err_pos, origin, false, true, true, false)?;
-                                return Ok(());
-                            }
+                            self.try_collect_extglob_negation(root_source)?
+                        } else {
+                            None
+                        };
+                        if let Some((slice, origin, err_pos)) = temp {
+                            f.phase = CondPhase::AfterRhsWord { op, left, pop_temp: true };
+                            self.push_frame(ParseFrame::Cond(f))?;
+                            return self.start_word(slice, err_pos, origin, false, true, true, false);
                         }
                         if self.cur_kind() == TokenKind::Eof {
-                            return Err(self.err_static_here("Expected conditional expression"));
+                            return Err(self.fail_static("Expected conditional expression"));
                         }
                         f.phase = CondPhase::AfterRhsWord { op, left, pop_temp: false };
                         self.push_frame(ParseFrame::Cond(f))?;
-                        self.start_consume_word(false, root_source)?;
-                        return Ok(());
+                        return self.start_consume_word(false, root_source);
                     }
-                    let expr = self.ast.push_cond(CondExpr::Word(left))?;
-                    self.cond_apply_not(&mut f, expr)?;
+                    self.cond_push_and_not(&mut f, CondExpr::Word(left))?;
                 }
                 CondPhase::AfterRhsWord { op, left, pop_temp } => {
                     let ParseResult::Word(right) = self.take_ret() else {
@@ -191,43 +159,35 @@ impl ParseCtx<'_, '_> {
                     if pop_temp {
                         self.bufs.pop();
                     }
-                    let expr = self.ast.push_cond(CondExpr::Binary { op, left, right })?;
-                    self.cond_apply_not(&mut f, expr)?;
+                    self.cond_push_and_not(&mut f, CondExpr::Binary { op, left, right })?;
                 }
                 CondPhase::AfterAnd => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Cond(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::Cond(f))? {
                         return Ok(());
                     }
                     if self.cur_kind() == TokenKind::AndAnd {
                         self.cur_advance();
-                        f.phase = CondPhase::AfterAndOp;
+                        f.phase = CondPhase::StartNot;
                     } else {
-                        let a = f.and_left.take().unwrap();
-                        f.or_left = Some(match f.or_left {
-                            Some(l) => self.ast.push_cond(CondExpr::Or { left: l, right: a })?,
+                        let a = CondId(f.and_left);
+                        f.and_left = NONE_U32;
+                        let next_or = match opt_u32(f.or_left) {
+                            Some(l) => self.push_cond(CondExpr::Or { left: CondId(l), right: a })?,
                             None => a,
-                        });
+                        };
+                        f.or_left = next_or.0;
                         f.phase = CondPhase::AfterOr;
                     }
                 }
-                CondPhase::AfterAndOp => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Cond(f))?;
-                        return Ok(());
-                    }
-                    f.phase = CondPhase::StartNot;
-                }
                 CondPhase::AfterOr => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Cond(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::Cond(f))? {
                         return Ok(());
                     }
                     if self.cur_kind() == TokenKind::OrOr {
                         self.cur_advance();
-                        f.phase = CondPhase::AfterOrOp;
+                        f.phase = CondPhase::StartNot;
                     } else {
-                        self.ret = ParseResult::Cond(f.or_left.unwrap());
+                        self.ret = ParseResult::Cond(CondId(f.or_left));
                         return Ok(());
                     }
                 }
