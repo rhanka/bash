@@ -745,73 +745,84 @@ impl ParseCtx<'_, '_> {
             f.phase = ArithPhase::ParseUnary;
             return Ok(Reduction::Continue);
         }
-        self.at += 1;
-        Ok(self.ctx.ast.push_arith(ArithExpr::Group(inner))?)
-    }
-
-    #[inline(never)]
-    fn parse_primary_single_quote(&mut self) -> Result<ArithId, Error> {
-        let start = self.at + 1;
-        if let Some(rel_end) = self.src[start..].iter().position(|&c| c == b'\'') {
-            let content_slice = &self.src[start..start + rel_end];
-            let val = parse_signed_base10_prefix(content_slice);
-            let content = self.ctx.ast.push_bytes(content_slice)?;
-            self.at = start + rel_end + 1;
-            return Ok(self
-                .ctx
-                .ast
-                .push_arith(ArithExpr::SingleQuote { content, value: val })?);
+        if !f.assign_chain.is_empty() {
+            for &(op, var, subscript, string_key) in f.assign_chain.iter().rev() {
+                expr = self.ast.push_arith(ArithExpr::Assign {
+                    op,
+                    var,
+                    subscript,
+                    string_key,
+                    value: expr,
+                })?;
+            }
+            f.assign_chain.clear();
         }
-        self.syntax_error(b"unclosed single quote", self.rest())
+        self.arith_finish_assign(f, expr)
     }
 
-    #[inline(never)]
-    fn parse_primary_double_quote(&mut self) -> Result<ArithId, Error> {
-        let start = self.at + 1;
-        let mut end = start;
-        while end < self.src.len() && self.src[end] != b'"' {
-            if self.src[end] == b'\\' && end + 1 < self.src.len() {
-                end += 2;
+    fn arith_finish_assign(
+        &mut self,
+        f: &mut ArithExprFrame,
+        mut expr: ArithId,
+    ) -> Result<Reduction, Error> {
+        if self.arith_is_syntax_error(expr) {
+            if f.comma_left.is_some() {
+                self.arith_patch_err_tok(expr, b",")?;
+            }
+            return self.arith_finish_frame(f, expr);
+        }
+        if let Some(left) = f.comma_left.take() {
+            expr = self.ast.push_arith(ArithExpr::Binary {
+                op: ArithBinOp::Comma,
+                left,
+                right: expr,
+            })?;
+        }
+        skip_ws(self.slice(f.src), &mut f.at);
+        if self.slice(f.src).get(f.at) == Some(&b',') {
+            self.step(f.err_pos)?;
+            f.at += 1;
+            f.comma_left = Some(expr);
+            f.phase = ArithPhase::ParseUnary;
+            return Ok(Reduction::Continue);
+        }
+        self.arith_finish_frame(f, expr)
+    }
+
+    fn arith_finish_frame(
+        &mut self,
+        f: &mut ArithExprFrame,
+        mut expr: ArithId,
+    ) -> Result<Reduction, Error> {
+        if f.mode == ArithMode::Root {
+            skip_ws(self.slice(f.src), &mut f.at);
+            if f.at < f.src.len() {
+                let rest = f.src.sub(f.at, f.src.len());
+                expr = self.arith_syntax_error_slice(b"syntax error in expression", rest)?;
+            }
+            self.ret = ParseResult::Arith(expr);
+        } else {
+            self.ret = ParseResult::ArithAt(expr, f.at);
+        }
+        Ok(Reduction::Done)
+    }
+
+    fn arith_scan_backtick(&self, f: &mut ArithExprFrame) -> (SliceRef, OriginInfo) {
+        f.at += 1;
+        let start = f.at;
+        let bytes = self.slice(f.src);
+        while f.at < bytes.len() && bytes[f.at] != b'`' {
+            if bytes[f.at] == b'\\' && f.at + 1 < bytes.len() {
+                f.at += 2;
             } else {
-                end += 1;
+                f.at += 1;
             }
         }
-        let inner = &self.src[start..end];
-        self.at = if end < self.src.len() { end + 1 } else { end };
-        self.ctx.enter_depth(self.err_pos)?;
-        let res = parse_arith(inner, self.err_pos, self.ctx);
-        self.ctx.leave_depth();
-        res
-    }
-
-    #[inline(never)]
-    fn parse_primary_backtick(&mut self) -> Result<ArithId, Error> {
-        let first = self.parse_backtick_piece()?;
-        self.maybe_concat(first)
-    }
-
-    #[inline(never)]
-    fn parse_primary_dollar(&mut self) -> Result<ArithId, Error> {
-        let first = self.parse_dollar_piece()?;
-        if self.src.get(self.at) == Some(&b'#') {
-            if let Some(base_span) = self.extract_dynamic_base_span(first) {
-                self.at += 1;
-                let val_start = self.at;
-                while self
-                    .src
-                    .get(self.at)
-                    .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'@' || c == b'_')
-                {
-                    self.at += 1;
-                }
-                let value = self.ctx.ast.push_bytes(&self.src[val_start..self.at])?;
-                return Ok(self.ctx.ast.push_arith(ArithExpr::DynamicBase {
-                    base_expr: base_span,
-                    value,
-                })?);
-            }
+        let end = f.at;
+        if f.at < bytes.len() {
+            f.at += 1;
         }
-        self.maybe_concat(first)
+        (f.src.sub(start, end), f.origin.sub(start, end))
     }
 
     #[inline(never)]
