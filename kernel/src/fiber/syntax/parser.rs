@@ -2135,15 +2135,13 @@ impl ParseCtx<'_, '_> {
                     f.phase = ForPhase::InWords;
                 }
                 ForPhase::BeforeDo => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::For(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::For(f))? {
                         return Ok(());
                     }
                     self.cur_expect(TokenKind::Do)?;
                     f.phase = ForPhase::AfterBody;
                     self.push_frame(ParseFrame::For(f))?;
-                    self.start_compound_list()?;
-                    return Ok(());
+                    return self.start_compound_list();
                 }
                 ForPhase::AfterBody => {
                     let ParseResult::StmtList(body) = self.take_ret() else {
@@ -2151,15 +2149,14 @@ impl ParseCtx<'_, '_> {
                     };
                     if body.is_empty() {
                         self.leave_depth();
-                        return Err(self.err_unexpected_str("done"));
+                        return Err(self.fail_unexpected_str("done"));
                     }
                     self.cur_expect(TokenKind::Done)?;
                     self.leave_depth();
                     f.body = body;
                     f.phase = ForPhase::AfterRedirs;
                     self.push_frame(ParseFrame::For(f))?;
-                    self.start_trailing_redirs()?;
-                    return Ok(());
+                    return self.start_trailing_redirs();
                 }
                 ForPhase::AfterRedirs => {
                     let ParseResult::Redirs(redirs) = self.take_ret() else {
@@ -2169,29 +2166,40 @@ impl ParseCtx<'_, '_> {
                         .select
                         .then(|| self.cur_root_span(f.start, self.cur_prev_src_end()))
                         .flatten();
-                    let id = self.ast.push_cmd(Command::For {
+                    return self.finish_cmd(Command::For {
                         var: f.var,
-                        words: f.words_span,
+                        words: opt_span(f.words_span),
                         body: f.body,
                         redirs,
                         select_source,
-                    })?;
-                    self.ret = ParseResult::Cmd(id);
-                    return Ok(());
+                    });
                 }
             }
         }
     }
 
     #[inline(never)]
-    fn step_c_style_for(&mut self, mut f: CStyleForFrame, root_source: &[u8]) -> Result<(), Error> {
+    fn try_start_c_for_clause(
+        &mut self,
+        mut f: CStyleForFrame,
+        next_phase: CForPhase,
+        root_source: &[u8],
+    ) -> PRes<bool> {
+        if let Some((slice, origin, err_pos)) = self.collect_c_for_clause(root_source)? {
+            f.phase = next_phase;
+            self.push_frame(ParseFrame::CStyleFor(f))?;
+            self.start_arith_root(slice, err_pos, origin, true)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    #[inline(never)]
+    fn step_c_style_for(&mut self, mut f: CStyleForFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
                 CForPhase::Init => {
-                    if let Some((slice, origin, err_pos)) = self.collect_c_for_clause(root_source)? {
-                        f.phase = CForPhase::AfterInit;
-                        self.push_frame(ParseFrame::CStyleFor(f))?;
-                        self.start_arith_root(slice, err_pos, origin, true)?;
+                    if self.try_start_c_for_clause(f, CForPhase::AfterInit, root_source)? {
                         return Ok(());
                     }
                     f.phase = CForPhase::Cond;
@@ -2200,19 +2208,14 @@ impl ParseCtx<'_, '_> {
                     let ParseResult::Arith(id) = self.take_ret() else {
                         unreachable!();
                     };
-                    f.init = Some(id);
+                    f.init = id.0;
                     f.phase = CForPhase::Cond;
                 }
                 CForPhase::Cond => {
                     f.empty_cond = self.cur_kind() == TokenKind::DSemi;
                     if self.cur_kind() == TokenKind::Semicolon {
                         self.cur_advance();
-                        if let Some((slice, origin, err_pos)) =
-                            self.collect_c_for_clause(root_source)?
-                        {
-                            f.phase = CForPhase::AfterCond;
-                            self.push_frame(ParseFrame::CStyleFor(f))?;
-                            self.start_arith_root(slice, err_pos, origin, true)?;
+                        if self.try_start_c_for_clause(f, CForPhase::AfterCond, root_source)? {
                             return Ok(());
                         }
                     }
@@ -2222,18 +2225,13 @@ impl ParseCtx<'_, '_> {
                     let ParseResult::Arith(id) = self.take_ret() else {
                         unreachable!();
                     };
-                    f.cond = Some(id);
+                    f.cond = id.0;
                     f.phase = CForPhase::Update;
                 }
                 CForPhase::Update => {
                     if f.empty_cond || self.cur_kind() == TokenKind::Semicolon {
                         self.cur_advance();
-                        if let Some((slice, origin, err_pos)) =
-                            self.collect_c_for_clause(root_source)?
-                        {
-                            f.phase = CForPhase::AfterUpdate;
-                            self.push_frame(ParseFrame::CStyleFor(f))?;
-                            self.start_arith_root(slice, err_pos, origin, true)?;
+                        if self.try_start_c_for_clause(f, CForPhase::AfterUpdate, root_source)? {
                             return Ok(());
                         }
                         if self.cur_kind() == TokenKind::Semicolon {
@@ -2247,7 +2245,7 @@ impl ParseCtx<'_, '_> {
                     let ParseResult::Arith(id) = self.take_ret() else {
                         unreachable!();
                     };
-                    f.update = Some(id);
+                    f.update = id.0;
                     if self.cur_kind() == TokenKind::Semicolon {
                         self.cur_advance();
                     }
@@ -2257,8 +2255,7 @@ impl ParseCtx<'_, '_> {
                 CForPhase::AfterSep => {
                     while matches!(self.cur_kind(), TokenKind::Semicolon | TokenKind::Newline) {
                         self.cur_advance();
-                        if self.push_heredoc_attach_if_needed()? {
-                            self.push_under_top(ParseFrame::CStyleFor(f))?;
+                        if self.attach_heredocs_if_needed(ParseFrame::CStyleFor(f))? {
                             return Ok(());
                         }
                     }
@@ -2271,8 +2268,7 @@ impl ParseCtx<'_, '_> {
                     }
                     f.phase = CForPhase::AfterBody;
                     self.push_frame(ParseFrame::CStyleFor(f))?;
-                    self.start_compound_list()?;
-                    return Ok(());
+                    return self.start_compound_list();
                 }
                 CForPhase::AfterBody => {
                     let ParseResult::StmtList(body) = self.take_ret() else {
@@ -2282,40 +2278,38 @@ impl ParseCtx<'_, '_> {
                         self.cur_expect(TokenKind::RBrace)?;
                     } else {
                         if body.is_empty() {
-                            return Err(self.err_unexpected_str("done"));
+                            return Err(self.fail_unexpected_str("done"));
                         }
                         self.cur_expect(TokenKind::Done)?;
                     }
                     f.body = body;
                     f.phase = CForPhase::AfterRedirs;
                     self.push_frame(ParseFrame::CStyleFor(f))?;
-                    self.start_trailing_redirs()?;
-                    return Ok(());
+                    return self.start_trailing_redirs();
                 }
                 CForPhase::AfterRedirs => {
                     let ParseResult::Redirs(redirs) = self.take_ret() else {
                         unreachable!();
                     };
-                    let id = self.ast.push_cmd(Command::CStyleFor {
-                        init: f.init,
-                        cond: f.cond,
-                        update: f.update,
+                    self.leave_depth();
+                    return self.finish_cmd(Command::CStyleFor {
+                        init: opt_u32(f.init).map(ArithId),
+                        cond: opt_u32(f.cond).map(ArithId),
+                        update: opt_u32(f.update).map(ArithId),
                         body: f.body,
                         redirs,
                         line: f.line,
-                    })?;
-                    self.leave_depth();
-                    self.ret = ParseResult::Cmd(id);
-                    return Ok(());
+                    });
                 }
             }
         }
     }
 
+    #[inline(never)]
     fn collect_c_for_clause(
         &mut self,
         root_source: &[u8],
-    ) -> Result<Option<(SliceRef, OriginInfo, Pos)>, Error> {
+    ) -> PRes<Option<(SliceRef, OriginInfo, Pos)>> {
         let start = self.cur_src_start();
         let mut buf = KBytes::new_in(self.budget);
         let mut prev_end: Option<u32> = None;
@@ -2326,33 +2320,16 @@ impl ParseCtx<'_, '_> {
             if self.analyzing() {
                 self.cur_step()?;
             }
-            let s = self.cur_script();
-            let tok = s.lex.at(s.at);
-            if let Some(pe) = prev_end {
-                if tok.src_start > pe {
-                    buf.try_push(b' ')?;
-                }
-            }
-            buf.try_extend_from_slice(tok.text.get(&s.lex.bytes))?;
-            prev_end = Some(tok.src_end);
-            self.cur_advance();
+            self.append_cur_token(&mut buf, &mut prev_end)?;
         }
         if buf.is_empty() {
             return Ok(None);
         }
-        let err_pos = self.cur_pos();
-        let origin = self.compute_buffer_origin(&buf, start, root_source)?;
-        let len = buf.len();
-        let idx = self.bufs.len() as u32;
-        self.bufs.try_push(buf)?;
-        Ok(Some((
-            SliceRef { buf: BufSrc::Temp(idx), start: 0, end: len as u32 },
-            origin,
-            err_pos,
-        )))
+        Ok(Some(self.push_temp_buf(buf, start, root_source)?))
     }
 
-    fn start_while_until(&mut self, until: bool) -> Result<(), Error> {
+    #[inline(never)]
+    fn start_while_until(&mut self, until: bool) -> PRes {
         self.cur_advance();
         self.enter_compound()?;
         self.push_frame(ParseFrame::WhileUntil(WhileUntilFrame {
@@ -2365,7 +2342,7 @@ impl ParseCtx<'_, '_> {
     }
 
     #[inline(never)]
-    fn step_while_until(&mut self, mut f: WhileUntilFrame) -> Result<(), Error> {
+    fn step_while_until(&mut self, mut f: WhileUntilFrame) -> PRes {
         match f.phase {
             WhilePhase::AfterCond => {
                 let ParseResult::StmtList(cond) = self.take_ret() else {
@@ -2383,7 +2360,7 @@ impl ParseCtx<'_, '_> {
                 };
                 if body.is_empty() {
                     self.leave_depth();
-                    return Err(self.err_unexpected_str("done"));
+                    return Err(self.fail_unexpected_str("done"));
                 }
                 self.cur_expect(TokenKind::Done)?;
                 self.leave_depth();
@@ -2401,31 +2378,32 @@ impl ParseCtx<'_, '_> {
                 } else {
                     Command::While { cond: f.cond, body: f.body, redirs }
                 };
-                let id = self.ast.push_cmd(cmd)?;
-                self.ret = ParseResult::Cmd(id);
-                Ok(())
+                self.finish_cmd(cmd)
             }
         }
     }
 
-    fn start_case(&mut self, root_source: &[u8]) -> Result<(), Error> {
+    #[inline(never)]
+    fn start_case(&mut self, root_source: &[u8]) -> PRes {
         self.cur_advance();
         self.enter_compound()?;
         if !self.is_word_like_in_list() {
             self.leave_depth();
-            return Err(self.err_expected_kind("WORD"));
+            return Err(self.fail_expected_kind("WORD"));
         }
+        let items_base = self.tmp_case_items.len() as u32;
+        let pats_base = self.tmp_words.len() as u32;
         self.push_frame(ParseFrame::Case(CaseFrame {
             word: WordId(0),
-            items: KVec::new_in(self.budget),
-            patterns: KVec::new_in(self.budget),
+            items_base,
+            pats_base,
             phase: CasePhase::AfterWord,
         }))?;
         self.start_consume_word(false, root_source)
     }
 
     #[inline(never)]
-    fn step_case(&mut self, mut f: CaseFrame, root_source: &[u8]) -> Result<(), Error> {
+    fn step_case(&mut self, mut f: CaseFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
                 CasePhase::AfterWord => {
@@ -2436,8 +2414,7 @@ impl ParseCtx<'_, '_> {
                     f.phase = CasePhase::BeforeIn;
                 }
                 CasePhase::BeforeIn => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Case(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::Case(f))? {
                         return Ok(());
                     }
                     self.cur_expect(TokenKind::In)?;
