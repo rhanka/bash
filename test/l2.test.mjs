@@ -18,9 +18,9 @@ test("the probe lives exclusively in the test build", () => {
 test("the generated registry sorts standard commands and filters each shell", async () => {
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
-  assert.deepEqual(getCommandNames(), ["cat", "echo", "grep", "ls", "printf", "pwd"]);
+  assert.deepEqual(getCommandNames(), ["basename", "cat", "echo", "env", "grep", "ls", "printf", "pwd"]);
   const bash = new Bash();
-  assert.deepEqual(bash.getCommandNames(), ["cat", "echo", "grep", "ls", "printf", "pwd"]);
+  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "echo", "env", "grep", "ls", "printf", "pwd"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -71,9 +71,18 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [185, 185]);
+  assert.deepEqual([names.length, new Set(names).size], [189, 189]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
-  assert.deepEqual(names.slice(181), ["cmd:flag:echo:-n", "cmd:flag:echo:-e", "cmd:flag:echo:-E", "cmd:flag:grep:-n"]);
+  assert.deepEqual(names.slice(181), [
+    "cmd:flag:basename:-a",
+    "cmd:flag:basename:-s",
+    "cmd:flag:echo:-n",
+    "cmd:flag:echo:-e",
+    "cmd:flag:echo:-E",
+    "cmd:flag:env:-i",
+    "cmd:flag:env:-u",
+    "cmd:flag:grep:-n",
+  ]);
   const fs = engine.Vfs.create(128n << 20n);
   const shell = engine.Shell.create(fs, {
     limits: { profile: "contain", overrides: [] }, grants: {}, customCommands: [], env: [],
