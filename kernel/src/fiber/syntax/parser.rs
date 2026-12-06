@@ -1390,23 +1390,24 @@ impl ParseCtx<'_, '_> {
                 return self.start_heredoc_word(slice, quoted, err_pos, origin, false);
             }
             let content = self.push_literal_word(b"")?;
-            self.ast.redirs.as_mut_slice()[(packed >> 2) as usize].target = RedirTarget::HereDoc {
-                content,
-                strip_tabs,
-                quoted,
-            };
+            if let Some(r) = self.ast.redirs.as_mut_slice().get_mut((packed >> 2) as usize) {
+                r.target = RedirTarget::HereDoc {
+                    content,
+                    strip_tabs,
+                    quoted,
+                };
+            }
             f.idx += 1;
         }
         self.tmp_heredocs.truncate(f.base as usize);
         Ok(())
     }
 
-    #[inline(never)]
     fn finish_list(&mut self, f: ListFrame) -> PRes {
         let base = f.base as usize;
         let start = self.ast.stmt_lists.len();
-        for i in base..self.tmp_stmts.len() {
-            if let Err(e) = self.ast.stmt_lists.try_push(StmtId(self.tmp_stmts[i])) {
+        for &id in self.tmp_stmts.get(base..).unwrap_or(&[]) {
+            if let Err(e) = self.ast.stmt_lists.try_push(StmtId(id)) {
                 return Err(self.fail_mem(e));
             }
         }
@@ -1416,11 +1417,10 @@ impl ParseCtx<'_, '_> {
             self.pop_script();
             self.leave_depth();
         }
-        self.ret = ParseResult::StmtList(span);
+        self.set_span(span);
         Ok(())
     }
 
-    #[inline(never)]
     fn step_list(&mut self, mut f: ListFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
@@ -1448,7 +1448,11 @@ impl ParseCtx<'_, '_> {
                             if self.analyzing() {
                                 return Err(());
                             }
-                            let e = err_top_stmt_cap(self.cur_pos(), self.budget);
+                            let e = make_parser_err(
+                                self.cur_pos(),
+                                self.budget,
+                                &[b"Parser stuck: too many iterations (>10000)"],
+                            );
                             return Err(self.fail(e));
                         }
                         if matches!(self.cur_kind(), TokenKind::RBrace | TokenKind::RParen) {
@@ -1482,9 +1486,7 @@ impl ParseCtx<'_, '_> {
                     return self.start_statement(root_source);
                 }
                 ListPhase::AfterStmt => {
-                    let ParseResult::Stmt(stmt_id) = self.take_ret() else {
-                        unreachable!();
-                    };
+                    let stmt_id = self.ret_stmt();
                     self.tmp_stmts.try_push(stmt_id.0).map_err(|e| self.fail_mem(e))?;
                     f.phase = ListPhase::Next;
                     match self.cur_kind() {
@@ -1511,7 +1513,6 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    #[inline(never)]
     fn start_compound_list(&mut self) -> PRes {
         let base = self.tmp_stmts.len() as u32;
         self.push_frame(ParseFrame::List(ListFrame {
@@ -1522,49 +1523,43 @@ impl ParseCtx<'_, '_> {
         }))
     }
 
-    #[inline(never)]
     fn is_compound_list_end(&self) -> bool {
-        matches!(
-            self.cur_kind(),
-            TokenKind::Eof
-                | TokenKind::Then
-                | TokenKind::Else
-                | TokenKind::Elif
-                | TokenKind::Fi
-                | TokenKind::Do
-                | TokenKind::Done
-                | TokenKind::Esac
-                | TokenKind::RBrace
-                | TokenKind::RParen
-                | TokenKind::DSemi
-                | TokenKind::SemiAnd
-                | TokenKind::SemiSemiAnd
-        )
+        const MASK: u64 = TokenKind::Eof.bit()
+            | TokenKind::Then.bit()
+            | TokenKind::Else.bit()
+            | TokenKind::Elif.bit()
+            | TokenKind::Fi.bit()
+            | TokenKind::Do.bit()
+            | TokenKind::Done.bit()
+            | TokenKind::Esac.bit()
+            | TokenKind::RBrace.bit()
+            | TokenKind::RParen.bit()
+            | TokenKind::DSemi.bit()
+            | TokenKind::SemiAnd.bit()
+            | TokenKind::SemiSemiAnd.bit();
+        self.cur_kind().in_mask(MASK)
     }
 
-    #[inline(never)]
     fn start_statement(&mut self, root_source: &[u8]) -> PRes {
-        if matches!(
-            self.cur_kind(),
-            TokenKind::Do
-                | TokenKind::Done
-                | TokenKind::Then
-                | TokenKind::Else
-                | TokenKind::Elif
-                | TokenKind::Fi
-                | TokenKind::Esac
-                | TokenKind::DSemi
-                | TokenKind::SemiAnd
-                | TokenKind::SemiSemiAnd
-                | TokenKind::Semicolon
-                | TokenKind::Amp
-                | TokenKind::AndAnd
-                | TokenKind::OrOr
-                | TokenKind::Pipe
-                | TokenKind::PipeAmp
-                | TokenKind::RBrace
-                | TokenKind::RParen
-        ) {
+        const BAD_START: u64 = TokenKind::Do.bit()
+            | TokenKind::Done.bit()
+            | TokenKind::Then.bit()
+            | TokenKind::Else.bit()
+            | TokenKind::Elif.bit()
+            | TokenKind::Fi.bit()
+            | TokenKind::Esac.bit()
+            | TokenKind::DSemi.bit()
+            | TokenKind::SemiAnd.bit()
+            | TokenKind::SemiSemiAnd.bit()
+            | TokenKind::Semicolon.bit()
+            | TokenKind::Amp.bit()
+            | TokenKind::AndAnd.bit()
+            | TokenKind::OrOr.bit()
+            | TokenKind::Pipe.bit()
+            | TokenKind::PipeAmp.bit()
+            | TokenKind::RBrace.bit()
+            | TokenKind::RParen.bit();
+        if self.cur_kind().in_mask(BAD_START) {
             return Err(self.fail_unexpected());
         }
         let start_line = self.cur_pos().line;
@@ -1581,14 +1576,11 @@ impl ParseCtx<'_, '_> {
         self.start_pipeline(root_source)
     }
 
-    #[inline(never)]
     fn step_statement(&mut self, mut f: StatementFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
                 StmtPhase::AfterFirst | StmtPhase::AfterNext => {
-                    let ParseResult::Pipeline(p) = self.take_ret() else {
-                        unreachable!();
-                    };
+                    let p = self.ret_pipe;
                     if matches!(self.cur_kind(), TokenKind::AndAnd | TokenKind::OrOr) {
                         self.tmp_pipes.try_push(p).map_err(|e| self.fail_mem(e))?;
                         let op = u8::from(self.cur_kind() != TokenKind::AndAnd);
@@ -1620,7 +1612,6 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    #[inline(never)]
     fn finish_statement(
         &mut self,
         f: StatementFrame,
@@ -1637,18 +1628,16 @@ impl ParseCtx<'_, '_> {
             self.ast.pipelines.try_push(p).map_err(|e| self.fail_mem(e))?;
         } else {
             let pbase = f.pipes_base as usize;
-            for i in pbase..self.tmp_pipes.len() {
-                if let Err(e) = self.ast.pipelines.try_push(self.tmp_pipes[i]) {
-                    return Err(self.fail_mem(e));
-                }
+            if let Err(e) = self.ast.pipelines.try_extend_from_slice(self.tmp_pipes.get(pbase..).unwrap_or(&[])) {
+                return Err(self.fail_mem(e));
             }
             self.tmp_pipes.truncate(pbase);
         }
         let pipelines = Span::new(p_start, self.ast.pipelines.len());
         let o_start = self.ast.list_ops.len();
         let obase = f.ops_base as usize;
-        for i in obase..self.tmp_ops.len() {
-            let op = if self.tmp_ops[i] == 0 { ListOp::And } else { ListOp::Or };
+        for &b in self.tmp_ops.get(obase..).unwrap_or(b"") {
+            let op = if b == 0 { ListOp::And } else { ListOp::Or };
             if let Err(e) = self.ast.list_ops.try_push(op) {
                 return Err(self.fail_mem(e));
             }
@@ -1668,11 +1657,10 @@ impl ParseCtx<'_, '_> {
             source_span: Span::new(f.src_start as usize, src_end as usize),
             line: f.start_line,
         })?;
-        self.ret = ParseResult::Stmt(id);
+        self.set_u32(id.0);
         Ok(())
     }
 
-    #[inline(never)]
     fn is_empty_rhs_end(&self) -> bool {
         matches!(
             self.cur_kind(),
