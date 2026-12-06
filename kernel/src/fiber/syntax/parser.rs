@@ -2318,54 +2318,61 @@ impl ParseCtx<'_, '_> {
     }
 
     #[inline(never)]
-    fn parse_function_keyword(&mut self) -> Result<CmdId, Error> {
-        self.advance(); // consume `function`
-        if !matches!(self.kind(), TokenKind::Name | TokenKind::Word) || !self.is_valid_fn_name() {
-            return Err(self.error_here(format_args!("Expected function name")));
+    fn step_group(&mut self, mut f: GroupFrame) -> Result<(), Error> {
+        match f.phase {
+            WrapPhase::AfterBody => {
+                let ParseResult::StmtList(body) = self.take_ret() else {
+                    unreachable!();
+                };
+                self.cur_expect(TokenKind::RBrace)?;
+                self.leave_depth();
+                f.body = body;
+                f.phase = WrapPhase::AfterRedirs;
+                self.push_frame(ParseFrame::Group(f))?;
+                self.start_trailing_redirs()
+            }
+            WrapPhase::AfterRedirs => {
+                let ParseResult::Redirs(redirs) = self.take_ret() else {
+                    unreachable!();
+                };
+                let id = self.ast.push_cmd(Command::Group { body: f.body, redirs })?;
+                self.ret = ParseResult::Cmd(id);
+                Ok(())
+            }
         }
-        let name = self.ctx.ast.push_bytes(self.lexeme())?;
-        self.advance();
-        if self.kind() == TokenKind::LParen {
-            self.advance();
-            self.expect(TokenKind::RParen)?;
-        }
-        self.skip_newlines()?;
-        let body = self.parse_function_body()?;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self
-            .ctx
-            .ast
-            .push_cmd(Command::FunctionDef { name, body, redirs })?)
     }
 
-    #[inline(never)]
-    fn parse_function_parens(&mut self) -> Result<CmdId, Error> {
-        let name = self.ctx.ast.push_bytes(self.lexeme())?;
-        self.advance(); // name
-        self.advance(); // `(`
-        self.advance(); // `)`
-        self.skip_newlines()?;
-        let body = self.parse_function_body()?;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self
-            .ctx
-            .ast
-            .push_cmd(Command::FunctionDef { name, body, redirs })?)
+    fn start_function_keyword(&mut self) -> Result<(), Error> {
+        self.cur_advance();
+        if !matches!(self.cur_kind(), TokenKind::Name | TokenKind::Word) || !self.is_valid_fn_name()
+        {
+            return Err(self.err_static_here("Expected function name"));
+        }
+        let name = self.push_cur_lexeme()?;
+        self.cur_advance();
+        if self.cur_kind() == TokenKind::LParen {
+            self.cur_advance();
+            self.cur_expect(TokenKind::RParen)?;
+        }
+        self.push_frame(ParseFrame::FuncDef(FuncDefFrame {
+            name,
+            body: CmdId(0),
+            phase: FuncPhase::BeforeBody,
+        }))?;
+        Ok(())
     }
 
-    fn parse_function_body(&mut self) -> Result<CmdId, Error> {
-        match self.kind() {
-            TokenKind::LBrace => self.parse_group(),
-            TokenKind::LParen => self.parse_subshell(),
-            TokenKind::If => self.parse_if(),
-            TokenKind::For => self.parse_for(false),
-            TokenKind::While => self.parse_while_until(false),
-            TokenKind::Until => self.parse_while_until(true),
-            TokenKind::Case => self.parse_case(),
-            TokenKind::DParenStart => self.parse_arith_cmd(),
-            TokenKind::DBrackStart => self.parse_cond_cmd(),
-            _ => Err(self.error_here(format_args!("Expected compound command for function body"))),
-        }
+    fn start_function_parens(&mut self) -> Result<(), Error> {
+        let name = self.push_cur_lexeme()?;
+        self.cur_advance(); // name
+        self.cur_advance(); // `(`
+        self.cur_advance(); // `)`
+        self.push_frame(ParseFrame::FuncDef(FuncDefFrame {
+            name,
+            body: CmdId(0),
+            phase: FuncPhase::BeforeBody,
+        }))?;
+        Ok(())
     }
 
     #[inline(never)]
