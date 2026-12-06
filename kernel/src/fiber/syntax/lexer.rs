@@ -1,6 +1,6 @@
 //! Full bash lexer with line:col tracking, disambiguation, ANSI-C quoting, and heredoc bodies.
 use super::ast::{Pos, Span};
-use super::{ident_byte, ident_start, identifier, lexer_err, parser_err, Error, DEPTH_CAP, TOKEN_CAP};
+use super::{ident_byte, ident_start, identifier, Error, DEPTH_CAP, TOKEN_CAP};
 use crate::mem::{Budget, KBytes, KVec, MemError};
 
 type LRes<T = ()> = Result<T, ()>;
@@ -66,81 +66,43 @@ pub enum TokenKind {
     HeredocContent,
 }
 
+const TOKEN_NAMES: &str = "EOF\0NEWLINE\0SEMICOLON\0AMP\0PIPE\0PIPE_AMP\0AND_AND\0OR_OR\0BANG\0\
+LPAREN\0RPAREN\0LBRACE\0RBRACE\0DBRACK_START\0DBRACK_END\0DPAREN_START\0DPAREN_END\0\
+IF\0THEN\0ELSE\0ELIF\0FI\0FOR\0WHILE\0UNTIL\0DO\0DONE\0CASE\0IN\0ESAC\0FUNCTION\0TIME\0\
+DSEMI\0SEMI_AND\0SEMI_SEMI_AND\0\
+LESS\0GREAT\0DLESS\0DGREAT\0LESSAND\0GREATAND\0LESSGREAT\0DLESSDASH\0CLOBBER\0TLESS\0AND_GREAT\0AND_DGREAT\0\
+FD_VARIABLE\0ASSIGNMENT_WORD\0NUMBER\0NAME\0WORD\0HEREDOC_CONTENT";
+
 impl TokenKind {
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::Eof => "EOF",
-            Self::Newline => "NEWLINE",
-            Self::Semicolon => "SEMICOLON",
-            Self::Amp => "AMP",
-            Self::Pipe => "PIPE",
-            Self::PipeAmp => "PIPE_AMP",
-            Self::AndAnd => "AND_AND",
-            Self::OrOr => "OR_OR",
-            Self::Bang => "BANG",
-            Self::LParen => "LPAREN",
-            Self::RParen => "RPAREN",
-            Self::LBrace => "LBRACE",
-            Self::RBrace => "RBRACE",
-            Self::DBrackStart => "DBRACK_START",
-            Self::DBrackEnd => "DBRACK_END",
-            Self::DParenStart => "DPAREN_START",
-            Self::DParenEnd => "DPAREN_END",
-            Self::If => "IF",
-            Self::Then => "THEN",
-            Self::Else => "ELSE",
-            Self::Elif => "ELIF",
-            Self::Fi => "FI",
-            Self::For => "FOR",
-            Self::While => "WHILE",
-            Self::Until => "UNTIL",
-            Self::Do => "DO",
-            Self::Done => "DONE",
-            Self::Case => "CASE",
-            Self::In => "IN",
-            Self::Esac => "ESAC",
-            Self::Function => "FUNCTION",
-            Self::Time => "TIME",
-            Self::DSemi => "DSEMI",
-            Self::SemiAnd => "SEMI_AND",
-            Self::SemiSemiAnd => "SEMI_SEMI_AND",
-            Self::Less => "LESS",
-            Self::Great => "GREAT",
-            Self::DLess => "DLESS",
-            Self::DGreat => "DGREAT",
-            Self::LessAnd => "LESSAND",
-            Self::GreatAnd => "GREATAND",
-            Self::LessGreat => "LESSGREAT",
-            Self::DLessDash => "DLESSDASH",
-            Self::Clobber => "CLOBBER",
-            Self::TLess => "TLESS",
-            Self::AndGreat => "AND_GREAT",
-            Self::AndDGreat => "AND_DGREAT",
-            Self::FdVariable => "FD_VARIABLE",
-            Self::AssignmentWord => "ASSIGNMENT_WORD",
-            Self::Number => "NUMBER",
-            Self::Name => "NAME",
-            Self::Word => "WORD",
-            Self::HeredocContent => "HEREDOC_CONTENT",
-        }
+    pub fn display_name(self) -> &'static str {
+        TOKEN_NAMES.split('\0').nth(self as usize).unwrap_or("")
     }
 
+    #[inline]
+    pub const fn bit(self) -> u64 {
+        1u64 << (self as u32)
+    }
+
+    #[inline]
+    pub const fn in_mask(self, mask: u64) -> bool {
+        (mask & self.bit()) != 0
+    }
+
+    #[inline]
     pub const fn is_redir_op(self) -> bool {
-        matches!(
-            self,
-            Self::Less
-                | Self::Great
-                | Self::DLess
-                | Self::DGreat
-                | Self::LessAnd
-                | Self::GreatAnd
-                | Self::LessGreat
-                | Self::DLessDash
-                | Self::Clobber
-                | Self::TLess
-                | Self::AndGreat
-                | Self::AndDGreat
-        )
+        const MASK: u64 = TokenKind::Less.bit()
+            | TokenKind::Great.bit()
+            | TokenKind::DLess.bit()
+            | TokenKind::DGreat.bit()
+            | TokenKind::LessAnd.bit()
+            | TokenKind::GreatAnd.bit()
+            | TokenKind::LessGreat.bit()
+            | TokenKind::DLessDash.bit()
+            | TokenKind::Clobber.bit()
+            | TokenKind::TLess.bit()
+            | TokenKind::AndGreat.bit()
+            | TokenKind::AndDGreat.bit();
+        self.in_mask(MASK)
     }
 }
 
@@ -171,6 +133,17 @@ pub struct LexOutput {
 }
 
 impl LexOutput {
+    pub fn empty(budget: &Budget) -> Self {
+        Self {
+            inline: [EMPTY_TOKEN; 4],
+            inline_len: 0,
+            heap: KVec::new_in(budget),
+            bytes: KVec::new_in(budget),
+            eof_pos: Pos { line: 1, col: 1 },
+            src_len: 0,
+        }
+    }
+
     pub fn len(&self) -> usize {
         if self.heap.is_empty() {
             self.inline_len
@@ -181,18 +154,14 @@ impl LexOutput {
 
     pub fn get(&self, idx: usize) -> Option<&Token> {
         if self.heap.is_empty() {
-            (idx < self.inline_len).then(|| &self.inline[idx])
+            if idx < self.inline_len { self.inline.get(idx) } else { None }
         } else {
             self.heap.get(idx)
         }
     }
 
     pub fn at(&self, idx: usize) -> Token {
-        if self.heap.is_empty() {
-            self.inline[idx]
-        } else {
-            self.heap[idx]
-        }
+        self.get(idx).copied().unwrap_or(EMPTY_TOKEN)
     }
 }
 
@@ -342,7 +311,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
-    #[inline(never)]
     fn enter_depth(&mut self) -> LRes {
         self.charge()?;
         self.depth += 1;
@@ -371,29 +339,31 @@ impl<'a, 'w> Lexer<'a, 'w> {
     #[cold]
     #[inline(never)]
     fn fail_depth_cap(&mut self) {
-        self.err = Some(parser_err(
+        self.err = Some(make_parser_err(
             self.pos(),
             self.budget,
-            format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
+            &[b"Maximum parser nesting depth exceeded (200)"],
         ));
     }
 
     #[cold]
     #[inline(never)]
     fn fail_eof_lexer(&mut self, open_line: u32, msg: &'static str) {
-        self.err = Some(lexer_err(open_line, self.budget, format_args!("{msg}")));
+        self.err = Some(make_lexer_err(open_line, self.budget, &[msg.as_bytes()]));
     }
 
     #[cold]
     #[inline(never)]
     fn fail_eof_parser(&mut self, pos: Pos, msg: &'static str) {
-        self.err = Some(parser_err(pos, self.budget, format_args!("{msg}")));
+        self.err = Some(make_parser_err(pos, self.budget, &[msg.as_bytes()]));
     }
 
     #[cold]
     #[inline(never)]
     fn fail_heredoc_limit(&mut self, line_num: u32) {
-        self.err = Some(lexer_err(
+        let mut buf = [0u8; 20];
+        let num = fmt_u64(self.max_heredoc_size, &mut buf);
+        self.err = Some(make_lexer_err(
             line_num,
             self.budget,
             format_args!(
