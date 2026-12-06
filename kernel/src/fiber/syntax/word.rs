@@ -1587,68 +1587,28 @@ impl ParseCtx<'_, '_> {
         &mut self,
         raw: SliceRef,
         start_from: usize,
-        scan: &mut BraceScan,
-    ) -> Result<(), Error> {
+        scan_idx: &mut u32,
+    ) -> PRes {
         const FLAG_COMMA: u32 = 1 << 31;
         const FLAG_RANGE_OK: u32 = 1 << 30;
         const IDX_MASK: u32 = !(FLAG_COMMA | FLAG_RANGE_OK);
 
-        scan.analyzed = true;
+        let base = self.tmp_brace_opens.len();
         let mut stack: KVec<u32> = KVec::new_in(self.budget);
         let len = raw.len();
         let mut i = start_from;
-        let mut in_sq = false;
-        let mut in_dq = false;
         let mut next_charge_at = i + 64;
         while i < len {
             self.charge_scan(i, &mut next_charge_at)?;
             let bytes = self.slice(raw);
-            let b = bytes[i];
-            if in_sq {
-                if b == b'\'' {
-                    in_sq = false;
+            if let Some(next) = try_skip_quote_or_esc(bytes, i) {
+                if let Some(top) = stack.last_mut() {
+                    *top &= !FLAG_RANGE_OK;
                 }
-                i += 1;
+                i = next;
                 continue;
             }
-            if in_dq {
-                if b == b'\\' && i + 1 < len {
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    in_dq = false;
-                }
-                i += 1;
-                continue;
-            }
-            match b {
-                b'\\' if i + 1 < len => {
-                    if let Some(top) = stack.last_mut() {
-                        *top &= !FLAG_RANGE_OK;
-                    }
-                    i += 2;
-                }
-                b'$' if bytes.get(i + 1) == Some(&b'\'') => {
-                    if let Some(top) = stack.last_mut() {
-                        *top &= !FLAG_RANGE_OK;
-                    }
-                    i = skip_ansic(bytes, i);
-                }
-                b'\'' => {
-                    if let Some(top) = stack.last_mut() {
-                        *top &= !FLAG_RANGE_OK;
-                    }
-                    in_sq = true;
-                    i += 1;
-                }
-                b'"' => {
-                    if let Some(top) = stack.last_mut() {
-                        *top &= !FLAG_RANGE_OK;
-                    }
-                    in_dq = true;
-                    i += 1;
-                }
+            match bytes[i] {
                 b'$' if bytes.get(i + 1) == Some(&b'{') => {
                     if let Some(top) = stack.last_mut() {
                         *top &= !FLAG_RANGE_OK;
@@ -1662,7 +1622,7 @@ impl ParseCtx<'_, '_> {
                     if let Some(top) = stack.last_mut() {
                         *top &= !FLAG_RANGE_OK;
                     }
-                    stack.try_push((i as u32) | FLAG_RANGE_OK)?;
+                    stack.try_push((i as u32) | FLAG_RANGE_OK).map_err(|e| self.fail_mem(e))?;
                     i += 1;
                 }
                 b',' => {
@@ -1676,14 +1636,17 @@ impl ParseCtx<'_, '_> {
                         let open = (entry & IDX_MASK) as usize;
                         let has_comma = (entry & FLAG_COMMA) != 0;
                         let can_be_range = (entry & FLAG_RANGE_OK) != 0;
-                        if has_comma || (can_be_range && is_valid_brace_range(&bytes[open + 1..i]))
+                        if has_comma
+                            || (can_be_range && parse_brace_range(&bytes[open + 1..i]).is_some())
                         {
-                            scan.valid_opens.try_push(open as u32)?;
+                            self.tmp_brace_opens
+                                .try_push(open as u32)
+                                .map_err(|e| self.fail_mem(e))?;
                         }
                     }
                     i += 1;
                 }
-                _ => {
+                b => {
                     if !matches!(b, b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'.' | b'+' | b'-') {
                         if let Some(top) = stack.last_mut() {
                             *top &= !FLAG_RANGE_OK;
@@ -1693,77 +1656,26 @@ impl ParseCtx<'_, '_> {
                 }
             }
         }
-        scan.valid_opens.as_mut_slice().sort_unstable();
+        self.charge_scan(i, &mut next_charge_at)?;
+        self.tmp_brace_opens.as_mut_slice()[base..].sort_unstable();
+        let s = self.ensure_scan_slot(scan_idx)?;
+        let aux = self.tmp_aux.as_mut_slice();
+        aux[s] = base as u32;
+        aux[s + 1] = self.tmp_brace_opens.len() as u32;
+        aux[s + 2] = base as u32;
         Ok(())
     }
 
-    fn try_parse_brace_range(
-        &mut self,
-        raw: SliceRef,
-        open_idx: usize,
-        close_idx: usize,
-    ) -> Result<Option<BraceItem>, Error> {
-        let inner = &self.slice(raw)[open_idx + 1..close_idx];
-        let Some(first_dd) = find_double_dot(inner, 0) else {
-            return Ok(None);
-        };
-        let part1 = &inner[..first_dd];
-        let rest = &inner[first_dd + 2..];
-        let (part2, part3) = match find_double_dot(rest, 0) {
-            Some(second_dd) => (&rest[..second_dd], Some(&rest[second_dd + 2..])),
-            None => (rest, None),
-        };
-        if part1.is_empty() || part2.is_empty() {
-            return Ok(None);
-        }
-        let step = match part3 {
-            Some(s) => {
-                let Some(n) = parse_signed_i64(s) else {
-                    return Ok(None);
-                };
-                Some(n)
-            }
-            None => None,
-        };
-        if let (Some(a), Some(b)) = (parse_signed_i64(part1), parse_signed_i64(part2)) {
-            let full = self.push_slice_bytes(raw.sub(open_idx, close_idx + 1))?;
-            return Ok(Some(BraceItem::Range {
-                start_num: Some(a),
-                end_num: Some(b),
-                start_char: None,
-                end_char: None,
-                step,
-                raw: full,
-            }));
-        }
-        if part1.len() == 1
-            && part2.len() == 1
-            && part1[0].is_ascii_alphabetic()
-            && part2[0].is_ascii_alphabetic()
-        {
-            let (c1, c2) = (part1[0], part2[0]);
-            let full = self.push_slice_bytes(raw.sub(open_idx, close_idx + 1))?;
-            return Ok(Some(BraceItem::Range {
-                start_num: None,
-                end_num: None,
-                start_char: Some(c1),
-                end_char: Some(c2),
-                step,
-                raw: full,
-            }));
-        }
-        Ok(None)
+    #[cold]
+    #[inline(never)]
+    fn fail_word_eof(&mut self, pos: Pos, msg: &'static str) {
+        let e = parser_err(pos, self.budget, format_args!("{msg}"));
+        self.fail(e);
     }
 
     #[cold]
     #[inline(never)]
-    fn err_word_eof(&self, pos: Pos, msg: &'static str) -> Error {
-        parser_err(pos, self.budget, format_args!("{msg}"))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn err_bad_subst(&self, err_pos: Pos, inner: SliceRef) -> Error {
+    fn fail_bad_subst(&mut self, err_pos: Pos, inner: SliceRef) {
         let inner_str = core::str::from_utf8(self.slice(inner)).unwrap_or("?");
         parser_err(err_pos, self.budget, format_args!("${{{inner_str}}}: bad substitution"))
     }
