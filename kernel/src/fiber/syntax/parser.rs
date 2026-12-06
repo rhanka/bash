@@ -2617,41 +2617,129 @@ impl ParseCtx<'_, '_> {
                 continue;
             }
 
-            // Before command name: accept `ASSIGNMENT_WORD`
-            if name.is_none() && self.kind() == TokenKind::AssignmentWord {
-                let assign = self.parse_assignment()?;
-                assigns.try_push(assign)?;
-                continue;
+            if f.name.is_none() && self.cur_kind() == TokenKind::AssignmentWord {
+                let script_idx = (self.scripts.len() - 1) as u32;
+                let token = {
+                    let s = self.cur_script();
+                    s.lex.at(s.at)
+                };
+                let raw_ref = SliceRef {
+                    buf: BufSrc::ScriptLex(script_idx),
+                    start: token.text.start,
+                    end: token.text.end,
+                };
+                let origin = self.compute_word_origin(raw_ref, token, root_source)?;
+                self.cur_advance();
+                let err_pos = self.cur_pos();
+
+                let (name_end, sub_bounds, append, rhs_start, raw_len) = {
+                    let raw = self.slice(raw_ref);
+                    let mut i = 0;
+                    while i < raw.len() && super::ident_byte(raw[i]) {
+                        i += 1;
+                    }
+                    let name_end = i;
+                    let sub_bounds = if raw.get(i) == Some(&b'[') {
+                        let sub_start = i + 1;
+                        let mut depth = 1u32;
+                        i += 1;
+                        while i < raw.len() && depth > 0 {
+                            match raw[i] {
+                                b'\\' if i + 1 < raw.len() => i += 2,
+                                b'[' => { depth += 1; i += 1; }
+                                b']' => { depth -= 1; i += 1; }
+                                _ => i += 1,
+                            }
+                        }
+                        Some((sub_start, i.saturating_sub(1)))
+                    } else {
+                        None
+                    };
+                    let append = if raw.get(i) == Some(&b'+') {
+                        i += 1;
+                        true
+                    } else {
+                        false
+                    };
+                    if raw.get(i) == Some(&b'=') {
+                        i += 1;
+                    }
+                    (name_end, sub_bounds, append, i, raw.len())
+                };
+                let name = self.push_slice_bytes(raw_ref.sub(0, name_end))?;
+                let subscript = match sub_bounds {
+                    Some((s, e)) => Some(self.push_slice_bytes(raw_ref.sub(s, e))?),
+                    None => None,
+                };
+                let rhs = &self.slice(raw_ref)[rhs_start..raw_len];
+                if subscript.is_none()
+                    && rhs.starts_with(b"(")
+                    && rhs.ends_with(b")")
+                    && rhs.len() >= 2
+                {
+                    let inner = raw_ref.sub(rhs_start + 1, raw_len - 1);
+                    let inner_origin = origin.sub(rhs_start + 1, raw_len - 1);
+                    f.phase = SimplePhase::AfterAssignArray { name, append };
+                    self.push_frame(ParseFrame::SimpleCmd(f))?;
+                    self.start_array_elements(inner, err_pos, inner_origin)?;
+                    return Ok(());
+                }
+                let rhs_ref = raw_ref.sub(rhs_start, raw_len);
+                let rhs_origin = origin.sub(rhs_start, raw_len);
+                f.phase = SimplePhase::AfterAssignValue { name, subscript, append };
+                self.push_frame(ParseFrame::SimpleCmd(f))?;
+                self.start_word(rhs_ref, err_pos, rhs_origin, false, true, true, false)?;
+                return Ok(());
             }
 
-            // Reject standalone unquoted `(` among arguments (e.g. `echo (a)` or `123() { ... }`).
-            if self.kind() == TokenKind::LParen {
-                return Err(self.unexpected_token());
+            if self.cur_kind() == TokenKind::LParen {
+                return Err(self.err_unexpected_token());
             }
 
-            // Accept words (and after command name, reserved words / `{` / `}` / `!` / `ASSIGNMENT_WORD`)
-            if self.is_simple_word(name.is_some()) {
-                if self.ctx.analyzing() && args.len() >= ANALYSIS_ARGV - 1 {
+            if self.is_simple_word(f.name.is_some()) {
+                if self.analyzing() && f.args.len() >= ANALYSIS_ARGV - 1 {
                     return Err(Error::Work);
                 }
-                let token = self.lex.at(self.at);
-                let w = self.consume_word(true)?;
-                if name.is_none() {
-                    name = Some(w);
-                    name_source = self.origin.map(|base| {
+                let (token, origin_base) = {
+                    let s = self.cur_script();
+                    (s.lex.at(s.at), s.origin)
+                };
+                let name_source = if f.name.is_none() {
+                    origin_base.map(|base| {
                         Span::new(base + token.src_start as usize, base + token.src_end as usize)
-                    });
+                    })
                 } else {
-                    args.try_push(w)?;
+                    None
+                };
+                // Inline fast path for plain literal words inside simple commands.
+                if !self.analyzing() && is_plain_word(self.cur_lexeme(), true) {
+                    let script_idx = (self.scripts.len() - 1) as u32;
+                    let slice = SliceRef {
+                        buf: BufSrc::ScriptLex(script_idx),
+                        start: token.text.start,
+                        end: token.text.end,
+                    };
+                    let w = self.push_literal_slice(slice)?;
+                    self.cur_advance();
+                    if f.name.is_none() {
+                        f.name = Some(w);
+                        f.name_source = name_source;
+                    } else {
+                        f.args.try_push(w)?;
+                    }
+                    continue;
                 }
-                continue;
+                f.phase = SimplePhase::AfterWord { name_source };
+                self.push_frame(ParseFrame::SimpleCmd(f))?;
+                self.start_consume_word(true, root_source)?;
+                return Ok(());
             }
 
             break;
         }
 
-        if name.is_none() && assigns.is_empty() && redirs.is_empty() {
-            return Err(self.unexpected_token());
+        if f.name.is_none() && f.assigns.is_empty() && f.redirs.is_empty() {
+            return Err(self.err_unexpected_token());
         }
 
         let a_start = self.ctx.ast.assigns.len();
