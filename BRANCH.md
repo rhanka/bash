@@ -20,6 +20,7 @@ namerefs on assignment with the fixed 100-link chain cap.
   - `kernel/src/fiber.rs`
   - `kernel/src/fiber/vm.rs`
   - `kernel/src/fiber/scope.rs`, `kernel/src/fiber/scope_tests.rs`
+  - `kernel/src/fiber/testcmd.rs`
   - `kernel/src/fiber/program.rs`
   - `kernel/src/fiber/vars.rs`, `kernel/src/fiber/param.rs`, `kernel/src/fiber/expand.rs`,
     `kernel/src/fiber/array.rs`, `kernel/src/fiber/subst.rs`, `kernel/src/fiber/redir.rs`
@@ -65,6 +66,8 @@ namerefs on assignment with the fixed 100-link chain cap.
 - [x] **Lot 3 — Tests and gates**
   - [x] ≥ 25 native tests, `maxCallDepth` caps test, 10 000-deep drop test.
   - [x] `make check`, size delta, M1 back to back against `main`.
-- Results: 1 073 changed lines (BRANCH.md excepted), 19 commits ≤ 150 lines; core Wasm 851 047 B against
-  838 704 B on `main` (+12 343 B raw, +5 232 B gzip, cap 15 KB); `M1` pair medians main/slice 26.13/24.96,
-  26.00/26.26, 26.49/24.16 ms (load average 18-54, see the lane report); JS budgets equal to `main`.
+- [x] **Lot 4 — L5-1 pre-merge fixes (§9.3)**
+  - [x] Subshell `parent_in_loop` unwinding on `(break; ...)` / `(continue; ...)` with trailing commands.
+  - [x] `inner_loops == 0` checked before `break`/`continue` arg validation, `+N` support, and `unwind_scope_exit`.
+  - [x] Pre-charged `restore_credit` (no `set_cap(u64::MAX)`), `maxArrayElements` on `call_stack`/`opts.args`, `#![forbid(unsafe_code)]`, 10 000-depth reached/reused tests, and `M1` hot-path outlining.
+- Results: core Wasm 856 223 B (gzip 336 820 B) against 838 704 B on `main`; `l5-perf` median 12.71 ms (ceiling 25 ms); JS budgets equal to `main`.
