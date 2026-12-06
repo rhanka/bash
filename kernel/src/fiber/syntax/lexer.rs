@@ -1981,49 +1981,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         ))
     }
 
-    fn scan_balanced_brackets(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_balanced_brackets_inner(buf))
-    }
-
-    fn scan_balanced_brackets_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.copy_one(buf)?; // '['
-        let mut depth: u32 = 1;
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            match b {
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
-                    }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(buf)?;
-                    }
-                }
-                b'\'' => self.scan_single_quote(buf)?,
-                b'"' => self.scan_double_quote(buf)?,
-                b'[' => {
-                    self.enter_inline_depth()?;
-                    self.copy_one(buf)?;
-                    depth += 1;
-                }
-                b']' => {
-                    self.copy_one(buf)?;
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                    self.leave_inline_depth();
-                }
-                _ => {
-                    self.copy_one(buf)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Pre-scan the delimiter after `<<` / `<<-` without consuming it from the token stream.
     fn prescan_heredoc_delim(&mut self, strip_tabs: bool) -> Result<(), Error> {
         let mut i = self.at;
@@ -2049,10 +2006,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         i += 1;
                     }
                     if i >= self.src.len() {
-                        return Err(lexer_err(
+                        return Err(self.err_eof_lexer(
                             self.line,
-                            self.budget,
-                            format_args!("unexpected EOF while looking for matching `''"),
+                            "unexpected EOF while looking for matching `''",
                         ));
                     }
                     delim.try_extend_from_slice(&self.src[start..i])?;
@@ -2070,10 +2026,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         i += 1;
                     }
                     if i >= self.src.len() {
-                        return Err(lexer_err(
+                        return Err(self.err_eof_lexer(
                             self.line,
-                            self.budget,
-                            format_args!("unexpected EOF while looking for matching `\"'"),
+                            "unexpected EOF while looking for matching `\"'",
                         ));
                     }
                     i += 1;
@@ -2091,10 +2046,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         i += 1;
                     }
                     if i >= self.src.len() {
-                        return Err(lexer_err(
+                        return Err(self.err_eof_lexer(
                             self.line,
-                            self.budget,
-                            format_args!("unexpected EOF while looking for matching `''"),
+                            "unexpected EOF while looking for matching `''",
                         ));
                     }
                     delim.try_extend_from_slice(&self.src[start..i])?;
@@ -2112,10 +2066,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         i += 1;
                     }
                     if i >= self.src.len() {
-                        return Err(lexer_err(
+                        return Err(self.err_eof_lexer(
                             self.line,
-                            self.budget,
-                            format_args!("unexpected EOF while looking for matching `\"'"),
+                            "unexpected EOF while looking for matching `\"'",
                         ));
                     }
                     i += 1;
@@ -2134,10 +2087,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         i += 1;
                     }
                     if p != 0 {
-                        return Err(lexer_err(
+                        return Err(self.err_eof_lexer(
                             self.line,
-                            self.budget,
-                            format_args!("unexpected EOF while looking for matching `)'"),
+                            "unexpected EOF while looking for matching `)'",
                         ));
                     }
                     delim.try_extend_from_slice(&self.src[start..i])?;
@@ -2208,14 +2160,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 let added = if joins { content_line.len() - 1 } else { content_line.len() + 1 };
                 if (body.len() + added) as u64 > self.max_heredoc_size {
                     if self.depth_cap < DEPTH_CAP { return Err(Error::Work); }
-                    return Err(lexer_err(
-                        line_num,
-                        self.budget,
-                        format_args!(
-                            "Heredoc size limit exceeded ({} bytes)",
-                            self.max_heredoc_size
-                        ),
-                    ));
+                    return Err(self.err_heredoc_limit(line_num));
                 }
                 if joins {
                     body.try_extend_from_slice(&content_line[..added])?;
@@ -2229,6 +2174,57 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
         Ok(())
     }
+}
+
+struct ScanFrame {
+    outer_depth: u32,
+    kind: ScanKind,
+}
+
+#[derive(Clone, Copy)]
+enum ScanPush {
+    DoubleQuote,
+    BraceExpand,
+    ArithSubst,
+    LegacyArith,
+    ProcOrCmdSubst,
+    BalancedParens,
+    ArrayLiteral,
+    BalancedBrackets,
+}
+
+enum ScanAction {
+    None,
+    Pop,
+    Push(ScanPush),
+}
+
+enum ScanKind {
+    DoubleQuote { open_line: u32 },
+    BraceExpand { depth: u32 },
+    ArithSubst { depth: u32 },
+    LegacyArith { depth: u32 },
+    ProcOrCmdSubst {
+        paren_depth: u32,
+        case_depth: u32,
+        in_case_pat: bool,
+        word_start: bool,
+        word_buf: [u8; 8],
+        word_len: u8,
+    },
+    BalancedParens { depth: u32 },
+    ArrayLiteral { depth: u32 },
+    BalancedBrackets { depth: u32 },
+}
+
+#[cold]
+#[inline(never)]
+fn err_token_cap(budget: &Budget, total_tokens: usize) -> Error {
+    parser_err(
+        Pos { line: 1, col: 1 },
+        budget,
+        format_args!("Too many tokens: {total_tokens} exceeds limit of {TOKEN_CAP}"),
+    )
 }
 
 pub fn is_delimiter(b: u8) -> bool {
@@ -2460,6 +2456,3 @@ fn hex_val(b: u8) -> u8 {
         _ => 0,
     }
 }
-
-#[allow(dead_code)]
-fn _unused_write(_: &mut dyn Write) {}
