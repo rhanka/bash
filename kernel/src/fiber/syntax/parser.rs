@@ -427,41 +427,61 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         self.ast.push_literal_word(data).map_err(|e| self.fail_mem(e))
     }
 
-    pub(super) fn push_literal_slice(&mut self, r: SliceRef) -> Result<WordId, Error> {
-        let data = slice_of(&self.scripts, &self.bufs, r);
-        Ok(self.ast.push_literal_word(data)?)
+    #[inline(never)]
+    pub(super) fn push_temp_raw(&mut self, buf: KBytes) -> PRes<SliceRef> {
+        let len = buf.len() as u32;
+        let idx = self.bufs.len() as u32;
+        self.bufs.try_push(buf).map_err(|e| self.fail_mem(e))?;
+        Ok(SliceRef::temp(idx, 0, len))
     }
 
-    pub fn step(&mut self, pos: Pos) -> Result<(), Error> {
-        (self.work)(1).map_err(|()| Error::Work)?;
+    #[inline(never)]
+    pub(super) fn push_temp_buf(
+        &mut self,
+        buf: KBytes,
+        start: u32,
+        root_source: &[u8],
+    ) -> PRes<(SliceRef, OriginInfo, Pos)> {
+        let origin = self.compute_buffer_origin(&buf, start, root_source)?;
+        let err_pos = self.cur_pos();
+        let slice = self.push_temp_raw(buf)?;
+        Ok((slice, origin, err_pos))
+    }
+
+    #[inline(never)]
+    pub(super) fn step(&mut self, pos: Pos) -> PRes {
+        (self.work)(1)?;
         self.iterations += 1;
         if self.iterations > STEP_CAP {
             if self.analyzing() {
-                return Err(Error::Work);
+                return Err(());
             }
-            return Err(err_max_iter(pos, self.budget));
+            let e = err_max_iter(pos, self.budget);
+            return Err(self.fail(e));
         }
         Ok(())
     }
 
-    #[inline]
-    pub fn charge_scan(&mut self, i: usize, next_charge_at: &mut usize) -> Result<(), Error> {
+    #[inline(never)]
+    pub(super) fn charge_scan(&mut self, i: usize, next_charge_at: &mut usize) -> PRes {
         if i >= *next_charge_at {
             let chunks = (i - *next_charge_at) / 32 + 1;
-            (self.work)(chunks as u64).map_err(|()| Error::Work)?;
+            (self.work)(chunks as u64)?;
             *next_charge_at += chunks * 32;
         }
         Ok(())
     }
 
-    pub fn enter_depth(&mut self, pos: Pos) -> Result<(), Error> {
+    #[inline(never)]
+    pub(super) fn enter_depth(&mut self, pos: Pos) -> PRes {
         self.depth += 1;
         if self.depth > self.depth_cap {
             self.depth -= 1;
             if self.analyzing() {
-                return Err(Error::Work);
+                return Err(());
             }
-            return Err(err_depth_cap(pos, self.budget));
+            let e = err_depth_cap(pos, self.budget);
+            return Err(self.fail(e));
         }
         Ok(())
     }
@@ -470,49 +490,61 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         self.depth = self.depth.saturating_sub(1);
     }
 
-    fn check_lexical_depth(&self, lexical_depth: u8) -> Result<(), Error> {
+    fn check_lexical_depth(&self, lexical_depth: u8) -> PRes {
         if self.depth + u32::from(lexical_depth) > self.depth_cap {
-            return Err(Error::Work);
+            return Err(());
         }
         Ok(())
     }
 
     // --- Active script accessors ---
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn cur_script(&self) -> &ScriptState {
-        self.scripts.last().unwrap()
+        self.sub_scripts.last().unwrap_or_else(|| self.root_script.as_ref().unwrap())
     }
 
-    #[inline]
+    #[inline(never)]
     fn cur_script_mut(&mut self) -> &mut ScriptState {
-        self.scripts.last_mut().unwrap()
+        self.sub_scripts.last_mut().unwrap_or_else(|| self.root_script.as_mut().unwrap())
     }
 
     #[inline]
+    fn cur_script_idx(&self) -> u32 {
+        self.sub_scripts.len() as u32
+    }
+
+    fn pop_script(&mut self) {
+        if !self.sub_scripts.is_empty() {
+            self.sub_scripts.pop();
+        } else {
+            self.root_script = None;
+        }
+    }
+
+    #[inline(never)]
     pub(super) fn cur_kind(&self) -> TokenKind {
-        let s = self.cur_script();
-        s.lex.get(s.at).map_or(TokenKind::Eof, |t| t.kind)
+        self.cur_peek_kind(0)
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn cur_peek_kind(&self, offset: usize) -> TokenKind {
         let s = self.cur_script();
         s.lex.get(s.at + offset).map_or(TokenKind::Eof, |t| t.kind)
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn cur_is_quoted(&self) -> bool {
         let s = self.cur_script();
         s.lex.get(s.at).is_some_and(|t| t.quoted)
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn cur_lexeme(&self) -> &[u8] {
         self.cur_lexeme_at(0)
     }
 
-    #[inline]
+    #[inline(never)]
     fn cur_lexeme_at(&self, offset: usize) -> &[u8] {
         let s = self.cur_script();
         s.lex
@@ -520,18 +552,19 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             .map_or(b"", |t| t.text.get(&s.lex.bytes))
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn cur_pos(&self) -> Pos {
         let s = self.cur_script();
         s.lex.get(s.at).map_or(s.lex.eof_pos, |t| t.pos)
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn cur_src_start(&self) -> u32 {
         let s = self.cur_script();
         s.lex.get(s.at).map_or(s.lex.src_len, |t| t.src_start)
     }
 
+    #[inline(never)]
     fn cur_prev_src_end(&self) -> u32 {
         let s = self.cur_script();
         s.at.checked_sub(1)
@@ -539,7 +572,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             .map_or(0, |t| t.src_end)
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn cur_advance(&mut self) {
         let s = self.cur_script_mut();
         if s.at < s.lex.len() {
@@ -547,11 +580,13 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         }
     }
 
-    pub(super) fn cur_step(&mut self) -> Result<(), Error> {
+    #[inline(never)]
+    pub(super) fn cur_step(&mut self) -> PRes {
         let pos = self.cur_pos();
         self.step(pos)
     }
 
+    #[inline(never)]
     fn cur_root_span(&self, start: u32, end: u32) -> Option<Span> {
         let s = self.cur_script();
         s.origin
@@ -561,72 +596,71 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
 
     #[cold]
     #[inline(never)]
-    pub(super) fn err_static_here(&self, msg: &'static str) -> Error {
-        parser_err(self.cur_pos(), self.budget, format_args!("{msg}"))
+    pub(super) fn fail_static(&mut self, msg: &'static str) {
+        let e = parser_err(self.cur_pos(), self.budget, format_args!("{msg}"));
+        self.fail(e);
     }
 
     #[cold]
     #[inline(never)]
-    fn err_unexpected_token(&self) -> Error {
+    fn fail_unexpected(&mut self) {
         let lex = self.cur_lexeme();
         let display = if lex.is_empty() {
             self.cur_kind().display_name()
         } else {
             core::str::from_utf8(lex).unwrap_or("?")
         };
-        parser_err(
+        let e = parser_err(
             self.cur_pos(),
             self.budget,
             format_args!("syntax error near unexpected token `{display}'"),
-        )
+        );
+        self.fail(e);
     }
 
     #[cold]
     #[inline(never)]
-    fn err_unexpected_str(&self, tok: &'static str) -> Error {
-        parser_err(
+    fn fail_unexpected_str(&mut self, tok: &'static str) {
+        let e = parser_err(
             self.cur_pos(),
             self.budget,
             format_args!("syntax error near unexpected token `{tok}'"),
-        )
+        );
+        self.fail(e);
     }
 
     #[cold]
     #[inline(never)]
-    fn err_expected_kind(&self, expected: &'static str) -> Error {
-        parser_err(
+    fn fail_expected_kind(&mut self, expected: &'static str) {
+        let e = parser_err(
             self.cur_pos(),
             self.budget,
             format_args!("Expected {expected}, got {}", self.cur_kind().display_name()),
-        )
+        );
+        self.fail(e);
     }
 
-    pub(super) fn cur_expect(&mut self, expected: TokenKind) -> Result<(), Error> {
+    #[inline(never)]
+    pub(super) fn cur_expect(&mut self, expected: TokenKind) -> PRes {
         if self.cur_kind() == expected {
             self.cur_advance();
             Ok(())
         } else {
-            Err(self.err_expected_kind(expected.display_name()))
+            Err(self.fail_expected_kind(expected.display_name()))
         }
     }
 
     #[inline(never)]
-    pub(super) fn push_frame(&mut self, frame: ParseFrame) -> Result<(), Error> {
-        Ok(self.frames.try_push(frame)?)
+    pub(super) fn push_frame(&mut self, frame: ParseFrame) -> PRes {
+        self.frames.try_push(frame).map_err(|e| self.fail_mem(e))
     }
 
+    /// Skips newlines; if pending heredocs must attach, pushes `parent` and `HeredocAttach` and returns `Ok(true)`.
     #[inline(never)]
-    pub(super) fn push_under_top(&mut self, parent: ParseFrame) -> Result<(), Error> {
-        let top = self.frames.pop().unwrap();
-        self.push_frame(parent)?;
-        self.push_frame(top)
-    }
-
-    /// Skips newlines; returns `Ok(true)` if a `HeredocAttach` frame was pushed on top of `self.frames`.
-    pub(super) fn skip_newlines_or_attach(&mut self) -> Result<bool, Error> {
+    pub(super) fn skip_newlines_then_attach(&mut self, parent: ParseFrame) -> PRes<bool> {
         while self.cur_kind() == TokenKind::Newline {
             self.cur_advance();
-            if self.push_heredoc_attach_if_needed()? {
+            if self.attach_heredocs_if_needed(parent)? {
                 return Ok(true);
             }
         }
