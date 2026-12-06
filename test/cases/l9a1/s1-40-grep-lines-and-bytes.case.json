@@ -1,0 +1,39 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/crlf.txt": "a\r\nb\r\n",
+    "/w/noeol.txt": "x\ny"
+  },
+  "id": "l9a1/s1-40-grep-lines-and-bytes",
+  "steps": [
+    {
+      "script": "grep -c '' noeol.txt"
+    },
+    {
+      "script": "grep y noeol.txt"
+    },
+    {
+      "script": "grep -c 'a$' crlf.txt"
+    },
+    {
+      "script": "grep -c 'a.$' crlf.txt"
+    },
+    {
+      "script": "grep -n b crlf.txt"
+    },
+    {
+      "script": "printf 'a\\0b\\nc\\n' | grep -c a"
+    },
+    {
+      "script": "printf '\\n\\nx\\n' | grep -c '^$'"
+    },
+    {
+      "script": "printf '\\n\\nx\\n' | grep -n ''"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep line splitting, missing final newline, CRLF, and NUL bytes"
+}

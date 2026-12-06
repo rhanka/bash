@@ -1,0 +1,45 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-39-grep-err-invalid-regex",
+  "steps": [
+    {
+      "script": "grep '\\(a' a.txt; echo $?"
+    },
+    {
+      "script": "grep -E 'a(' a.txt; echo $?"
+    },
+    {
+      "script": "grep -E '*a' a.txt"
+    },
+    {
+      "script": "grep -E 'a{2,1}' a.txt"
+    },
+    {
+      "script": "grep -P '\\d+(?=x)' a.txt"
+    },
+    {
+      "script": "grep '\\(a\\)\\1' a.txt; echo $?"
+    },
+    {
+      "script": "grep -E -e foo -e 'a(' -e 'b(' a.txt"
+    },
+    {
+      "script": "grep -E -w 'a(' a.txt"
+    },
+    {
+      "script": "grep -F 'a(' a.txt; echo $?"
+    },
+    {
+      "script": "grep -E 'a{1001}' a.txt; echo $?"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "errors"
+  ],
+  "title": "grep invalid regular expression diagnostics"
+}
