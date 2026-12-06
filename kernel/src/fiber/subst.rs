@@ -134,9 +134,7 @@ impl Fiber {
         let end = SubstEnd { env, state, kind };
         let end = KBox::try_new_in(end, &self.live).map_err(|(_, e)| e)?;
         if let Some(chunks) = input {
-            let data = KRc::try_new_in(chunks, &self.live).map_err(|(_, e)| e)?;
-            let pos = KRc::try_new_in(Cell::new(0), &self.live).map_err(|(_, e)| e)?;
-            self.fds.std[0] = super::fdtab::FdEntry::Input { data, pos, device: false };
+            self.fds.std[0] = super::fdtab::FdEntry::Input(super::fdtab::OpenFile::input_in(chunks, false, &self.live)?);
         }
         if capture {
             let idx = self.vm.pipes.len();
@@ -251,8 +249,9 @@ impl Fiber {
         let path = if name.contains(&0) { Err(Code::NotFound) } else { root.resolve(&self.cwd, &name) };
         if let Ok(path) = path.as_deref() {
             if root.resolve_host_mount(path).is_some() {
-                // Read through the host: `step_shorthand` suspends on an FsBatch read.
-                return Ok(self.vm.frames.try_push(Frame::ShorthandRead(bytes_in(path, &self.live)?))?);
+                // Read through the host: `step_shorthand` runs the standalone-Stat-first chunked protocol.
+                self.vm.host_read = Some(HostRead::new(self, bytes_in(path, &self.live)?, 0, HostReadKind::Shorthand));
+                return Ok(self.vm.frames.try_push(Frame::ShorthandRead)?);
             }
         }
         let path = path.ok();
@@ -263,6 +262,9 @@ impl Fiber {
         let (Some(path), Some(size)) = (path, size) else {
             return self.subst_done(KBytes::new_in(&self.live), 1);
         };
+        if size > self.shell.lim.vals[I_INPUT_BYTES] {
+            return Err(Fail::Input);
+        }
         if size > self.shell.lim.vals[I_STRING_LENGTH].saturating_mul(4) {
             return Err(Fail::StringLength);
         }
@@ -278,32 +280,26 @@ impl Fiber {
 }
 
 impl Fiber {
-    /// `$(<file)` on a host mount: requests the file, then completes the substitution.
-    pub(super) fn step_shorthand(&mut self, path: KBytes) -> Result<Option<Step>, Fail> {
-        let cap = self.shell.lim.vals[I_STRING_LENGTH].saturating_mul(4);
-        let reply = match self.vm.read_reply.take() {
-            Some(reply) => reply,
-            None => {
-                let (mount, rest) = self.shell.root.resolve_host_mount(&path).ok_or(Fail::Unsupported("$(<file): no host mount"))?;
-                let len = cap.saturating_add(1).min(u32::MAX as u64) as u32;
-                let mut ops = KVec::new_in(&self.live);
-                ops.try_push(BatchOp::ReadFile { path: bytes_in(rest, &self.live)?, offset: 0, len })?;
-                match self.host_fs_batch(mount, ops) {
-                    Ok(req) => {
-                        self.vm.frames.try_push(Frame::ShorthandRead(path))?;
-                        return Ok(Some(self.host(Pending::RedirRead, req)));
-                    }
-                    Err(code) => Err(code),
+    /// `$(<file)` on a host mount: runs standalone-`Stat`-first chunked read, then completes substitution.
+    #[inline(never)]
+    pub(super) fn step_shorthand(&mut self) -> Result<Option<Step>, Fail> {
+        match self.step_host_read()? {
+            HostReadStep::Pending(req) => {
+                self.vm.frames.try_push(Frame::ShorthandRead)?;
+                Ok(Some(self.host(Pending::RedirRead, req)))
+            }
+            HostReadStep::Done => {
+                let hr = self.vm.host_read.take().expect("host read");
+                let mut out = KBytes::with_capacity_in(hr.buf.len() as usize, &self.live)?;
+                for chunk in hr.buf.chunks() {
+                    out.try_extend_from_slice(chunk)?;
                 }
+                self.subst_done(out, 0).map(|()| None)
             }
-        };
-        match reply {
-            Ok(data) if data.len() as u64 > cap => Err(Fail::StringLength),
-            Ok(data) => {
-                self.charge_work(1 + (data.len() / BYTE_CHUNK) as u64)?;
-                self.subst_done(data, 0).map(|()| None)
+            HostReadStep::Err(_) => {
+                self.vm.host_read = None;
+                self.subst_done(KBytes::new_in(&self.live), 1).map(|()| None)
             }
-            Err(_) => self.subst_done(KBytes::new_in(&self.live), 1).map(|()| None),
         }
     }
 }
