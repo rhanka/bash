@@ -2018,79 +2018,108 @@ impl ParseCtx<'_, '_> {
                     return Ok(());
                 }
             }
-            self.expect(TokenKind::Done)?;
-            b
-        };
-
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self.ctx.ast.push_cmd(Command::CStyleFor {
-            init,
-            cond,
-            update,
-            body,
-            redirs,
-            line,
-        })?)
+        }
     }
 
-    fn collect_c_for_clause(&mut self) -> Result<Option<super::ast::ArithId>, Error> {
-        let start = self.src_start();
-        let mut buf = KBytes::new_in(self.ctx.budget);
+    fn collect_c_for_clause(
+        &mut self,
+        root_source: &[u8],
+    ) -> Result<Option<(SliceRef, OriginInfo, Pos)>, Error> {
+        let start = self.cur_src_start();
+        let mut buf = KBytes::new_in(self.budget);
         let mut prev_end: Option<u32> = None;
         while !matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Semicolon | TokenKind::DSemi | TokenKind::DParenEnd | TokenKind::Eof
         ) {
-            if self.ctx.analyzing() {
-                self.step()?;
+            if self.analyzing() {
+                self.cur_step()?;
             }
-            let tok = self.lex.at(self.at);
+            let s = self.cur_script();
+            let tok = s.lex.at(s.at);
             if let Some(pe) = prev_end {
                 if tok.src_start > pe {
                     buf.try_push(b' ')?;
                 }
             }
-            buf.try_extend_from_slice(tok.text.get(&self.lex.bytes))?;
+            buf.try_extend_from_slice(tok.text.get(&s.lex.bytes))?;
             prev_end = Some(tok.src_end);
-            self.advance();
+            self.cur_advance();
         }
         if buf.is_empty() {
-            Ok(None)
-        } else {
-            let err_pos = self.pos();
-            self.set_buffer_origin(&buf, start)?;
-            Ok(Some(super::word::arith_root(&buf, err_pos, self.ctx)?))
+            return Ok(None);
         }
+        let err_pos = self.cur_pos();
+        let origin = self.compute_buffer_origin(&buf, start, root_source)?;
+        let len = buf.len();
+        let idx = self.bufs.len() as u32;
+        self.bufs.try_push(buf)?;
+        Ok(Some((
+            SliceRef { buf: BufSrc::Temp(idx), start: 0, end: len as u32 },
+            origin,
+            err_pos,
+        )))
+    }
+
+    fn start_while_until(&mut self, until: bool) -> Result<(), Error> {
+        self.cur_advance();
+        self.enter_compound()?;
+        self.push_frame(ParseFrame::WhileUntil(WhileUntilFrame {
+            until,
+            cond: Span::empty(),
+            body: Span::empty(),
+            phase: WhilePhase::AfterCond,
+        }))?;
+        self.start_compound_list()
     }
 
     #[inline(never)]
-    fn parse_while_until(&mut self, until: bool) -> Result<CmdId, Error> {
-        self.advance(); // consume `while` / `until`
-        self.enter_compound()?;
-
-        let cond = self.parse_compound_list()?;
-        self.expect(TokenKind::Do)?;
-        let body = self.parse_compound_list()?;
-        if body.is_empty() {
-            self.ctx.depth -= 1;
-            return Err(self.error_here(format_args!("syntax error near unexpected token `done'")));
+    fn step_while_until(&mut self, mut f: WhileUntilFrame) -> Result<(), Error> {
+        match f.phase {
+            WhilePhase::AfterCond => {
+                let ParseResult::StmtList(cond) = self.take_ret() else {
+                    unreachable!();
+                };
+                self.cur_expect(TokenKind::Do)?;
+                f.cond = cond;
+                f.phase = WhilePhase::AfterBody;
+                self.push_frame(ParseFrame::WhileUntil(f))?;
+                self.start_compound_list()
+            }
+            WhilePhase::AfterBody => {
+                let ParseResult::StmtList(body) = self.take_ret() else {
+                    unreachable!();
+                };
+                if body.is_empty() {
+                    self.leave_depth();
+                    return Err(self.err_unexpected_str("done"));
+                }
+                self.cur_expect(TokenKind::Done)?;
+                self.leave_depth();
+                f.body = body;
+                f.phase = WhilePhase::AfterRedirs;
+                self.push_frame(ParseFrame::WhileUntil(f))?;
+                self.start_trailing_redirs()
+            }
+            WhilePhase::AfterRedirs => {
+                let ParseResult::Redirs(redirs) = self.take_ret() else {
+                    unreachable!();
+                };
+                let cmd = if f.until {
+                    Command::Until { cond: f.cond, body: f.body, redirs }
+                } else {
+                    Command::While { cond: f.cond, body: f.body, redirs }
+                };
+                let id = self.ast.push_cmd(cmd)?;
+                self.ret = ParseResult::Cmd(id);
+                Ok(())
+            }
         }
-        self.expect(TokenKind::Done)?;
-        self.ctx.depth -= 1;
-
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self.ctx.ast.push_cmd(if until {
-            Command::Until { cond, body, redirs }
-        } else {
-            Command::While { cond, body, redirs }
-        })?)
     }
 
-    #[inline(never)]
-    fn parse_case(&mut self) -> Result<CmdId, Error> {
-        self.advance(); // consume `case`
+    fn start_case(&mut self, root_source: &[u8]) -> Result<(), Error> {
+        self.cur_advance();
         self.enter_compound()?;
-
         if !self.is_word_like_in_list() {
             self.ctx.depth -= 1;
             return Err(self.error_here(format_args!(
