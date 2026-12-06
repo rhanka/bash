@@ -41,19 +41,24 @@ and a build lane can implement the lot from the spec alone (PLAN section 6).
 - No exception declared.
 - `attention`: the sibling lane `docs/l9b-spec` declares `Fail::CmdLimit` in `spec/lots/L9b-1.md`. This spec
   builds against the same declaration and states which lot lands it first.
+- `attention`: the spec proposes ten `upstream-defect` rows (`P-L9a1-1` to `P-L9a1-10`) and two `sandbox`
+  rows (`S-L9a1-1`, `S-L9a1-2`); the conductor registers or refuses them before the consuming slice branches
+  (spec section 8.1).
+- `attention`: `bench/` (lot L12) was not on `main`; the M4 gate is recorded as `not covered` until it is
+  (spec section 7, gate 8).
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree `tmp/l9a1-spec`, branch `docs/l9a1-spec`, created from `main`.
   - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
-- [ ] **Lot 1 — Lot spec `spec/lots/L9a-1.md`**
-  - [ ] Header, lane rules, scope, slice plan, allowed paths.
-  - [ ] Rust interface declarations (command contract, regex and glob engines, VFS access, limit variant).
-  - [ ] Behaviour tables: `grep`/`egrep`/`fgrep` gap, `sort`, `tr`, `expr`; error tables; limits.
-  - [ ] Coverage flag tables and trigger sites.
-  - [ ] Oracle case list with the fields to capture; expected-divergence cases.
-  - [ ] Exit gates; proposed divergence rows with rationale; reference behaviours kept at parity.
-  - [ ] Lot gate: `make check-attribution ATTRIBUTION_RANGE=origin/main..HEAD` + `make check-no-python`.
-- [ ] **Lot N — Final validation**
-  - [ ] Lane report written to `tmp/conductor/lanes/fable-l9a1-spec-report.md` (10 lines or fewer).
-  - [ ] Not pushed (brief); the conductor opens the PR. Remove `BRANCH.md` in the last commit before merge.
+- [x] **Lot 1 — Lot spec `spec/lots/L9a-1.md`**
+  - [x] Header, lane rules, scope, slice plan, allowed paths.
+  - [x] Rust interface declarations (command contract, regex and glob engines, VFS access, limit variant).
+  - [x] Behaviour tables: `grep`/`egrep`/`fgrep` gap, `sort`, `tr`, `expr`; error tables; limits.
+  - [x] Coverage flag tables and trigger sites.
+  - [x] Oracle case list with the fields to capture; expected-divergence cases.
+  - [x] Exit gates; proposed divergence rows with rationale; reference behaviours kept at parity.
+  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=origin/main..HEAD` + `make check-no-python`.
+- [x] **Lot N — Final validation**
+  - [x] Lane report written to `tmp/conductor/lanes/fable-l9a1-spec-report.md` (10 lines or fewer).
+  - [x] Not pushed (brief); the conductor opens the PR. Remove `BRANCH.md` in the last commit before merge.
