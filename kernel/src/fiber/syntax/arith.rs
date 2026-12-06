@@ -399,9 +399,142 @@ impl ParseCtx<'_, '_> {
                             string_key: None,
                         })?
                     }
+                }
+                ArithPhase::AfterSubscript2 { array, idx1 } => {
+                    let ParseResult::Arith(_) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    self.leave_depth();
+                    let index = match idx1 {
+                        Some(id) => id,
+                        None => self.ast.push_arith(ArithExpr::Number(0))?,
+                    };
+                    self.ast.push_arith(ArithExpr::DoubleSubscript { array, index })?
+                }
+                ArithPhase::InConcat => {
+                    while let Some(&c) = self.slice(f.src).get(f.at) {
+                        if c == b'$' {
+                            self.step(f.err_pos)?;
+                            let next1 = self.slice(f.src).get(f.at + 1).copied();
+                            let next2 = self.slice(f.src).get(f.at + 2).copied();
+                            match next1 {
+                                Some(b'(') if next2 == Some(b'(') => {
+                                    f.at += 1;
+                                    let (start, end) = scan_nested_dparen(self.slice(f.src), &mut f.at);
+                                    let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
+                                    return self.arith_push_sub_arith(f, ArithPhase::AfterConcatNested, inner, inner_origin);
+                                }
+                                Some(b'[') => {
+                                    f.at += 1;
+                                    let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'[', b']');
+                                    let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
+                                    return self.arith_push_sub_arith(f, ArithPhase::AfterConcatNested, inner, inner_origin);
+                                }
+                                Some(b'(') => {
+                                    f.at += 1;
+                                    let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'(', b')');
+                                    let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
+                                    let err_pos = f.err_pos;
+                                    f.phase = ArithPhase::AfterConcatCmd { backtick: false };
+                                    self.push_frame(ParseFrame::ArithExpr(f))?;
+                                    self.start_sub_script(inner, err_pos, inner_origin)?;
+                                    return Ok(());
+                                }
+                                _ => {
+                                    let piece = self.arith_parse_dollar_leaf(&mut f)?;
+                                    f.concat_items.try_push(piece)?;
+                                }
+                            }
+                        } else if c == b'`' {
+                            self.step(f.err_pos)?;
+                            let (inner, inner_origin) = self.arith_scan_backtick(&mut f);
+                            let err_pos = f.err_pos;
+                            f.phase = ArithPhase::AfterConcatCmd { backtick: true };
+                            self.push_frame(ParseFrame::ArithExpr(f))?;
+                            self.start_sub_script(inner, err_pos, inner_origin)?;
+                            return Ok(());
+                        } else if ident_byte(c) {
+                            self.step(f.err_pos)?;
+                            let s = f.at;
+                            let bytes = self.slice(f.src);
+                            while bytes.get(f.at).is_some_and(|&x| ident_byte(x)) {
+                                f.at += 1;
+                            }
+                            let sp = self.push_slice_bytes(f.src.sub(s, f.at))?;
+                            let node = self.ast.push_arith(ArithExpr::Var {
+                                name: sp,
+                                has_dollar: false,
+                            })?;
+                            f.concat_items.try_push(node)?;
+                        } else {
+                            break;
+                        }
+                    }
+                    let list_start = self.ast.arith_lists.len();
+                    self.ast.arith_lists.try_extend_from_slice(&f.concat_items)?;
+                    f.concat_items.clear();
+                    let span = Span::new(list_start, self.ast.arith_lists.len());
+                    self.ast.push_arith(ArithExpr::Concat(span))?
+                }
+                ArithPhase::AfterConcatNested => {
+                    let ParseResult::Arith(nested) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    self.leave_depth();
+                    let node = self.ast.push_arith(ArithExpr::Nested(nested))?;
+                    f.concat_items.try_push(node)?;
+                    f.phase = ArithPhase::InConcat;
+                    continue;
+                }
+                ArithPhase::AfterConcatCmd { backtick } => {
+                    let ParseResult::StmtList(body) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let node = self.ast.push_arith(ArithExpr::CommandSubst { body, backtick })?;
+                    f.concat_items.try_push(node)?;
+                    f.phase = ArithPhase::InConcat;
+                    continue;
+                }
+                ArithPhase::AfterTernaryCons { cond } => {
+                    let ParseResult::ArithAt(consequent, new_at) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.at = new_at;
+                    self.leave_depth();
+                    let err_opt = if self.arith_is_syntax_error(consequent) {
+                        Some(consequent)
+                    } else {
+                        skip_ws(self.slice(f.src), &mut f.at);
+                        if self.slice(f.src).get(f.at) != Some(&b':') {
+                            let rest = f.src.sub(f.at, f.src.len());
+                            Some(self.arith_syntax_error_slice(
+                                b"`:' expected for conditional expression",
+                                rest,
+                            )?)
+                        } else {
+                            f.at += 1;
+                            f.ternary_chain.try_push((cond, consequent))?;
+                            f.phase = ArithPhase::ParseUnary;
+                            None
+                        }
+                    };
+                    if let Some(err) = err_opt {
+                        f.ternary_chain.clear();
+                        match self.arith_finish_ternary(&mut f, err)? {
+                            Reduction::Continue => {}
+                            Reduction::Done => return Ok(()),
+                            Reduction::Suspended => return self.arith_push_ternary_cons(f),
+                        }
+                    }
+                    continue;
+                }
+            };
+            match self.arith_finish_primary(&mut f, primary)? {
+                Reduction::Continue => {}
+                Reduction::Done => return Ok(()),
+                Reduction::Suspended => return self.arith_push_ternary_cons(f),
             }
         }
-        Ok(())
     }
 
     fn step(&mut self) -> Result<(), Error> {
