@@ -1313,96 +1313,59 @@ impl ParseCtx<'_, '_> {
         )
     }
 
-#[inline(never)]
-fn parse_param_bang(
-    inner: &[u8],
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<u32, Error> {
-    if inner.len() == 1 {
-        let p = ctx.ast.push_bytes(b"!")?;
-        return Ok(ctx.ast.push_param(ParamExpand {
-            parameter: p,
-            op: None,
-        })?);
-    }
-    let rest = &inner[1..];
-    if let Some(lb) = rest.iter().position(|&b| b == b'[') {
-        let arr = &rest[..lb];
-        let after = &rest[lb..];
-        if identifier(arr) && (after == b"[@]" || after == b"[*]") {
-            let array = ctx.ast.push_bytes(arr)?;
-            let star = after == b"[*]";
-            return Ok(ctx.ast.push_param(ParamExpand {
-                parameter: array,
-                op: Some(ParamOp::ArrayKeys { array, star }),
+    #[inline(never)]
+    fn parse_param_hash_leaf(&mut self, inner: SliceRef, err_pos: Pos) -> Result<u32, Error> {
+        let bytes = self.slice(inner);
+        if bytes.len() == 1 {
+            let p = self.ast.push_bytes(b"#")?;
+            return Ok(self.ast.push_param(ParamExpand { parameter: p, op: None })?);
+        }
+        let rest = &bytes[1..];
+        let (name_end, multi_sub) = scan_param_name(rest);
+        if name_end == 0 || multi_sub {
+            let text = self.push_slice_bytes(inner)?;
+            return Ok(self.ast.push_param(ParamExpand {
+                parameter: text,
+                op: Some(ParamOp::BadSubstitution { text }),
             })?);
         }
-    }
-    if rest.len() >= 2 && matches!(rest.last(), Some(b'*' | b'@')) {
-        let pfx = &rest[..rest.len() - 1];
-        if identifier(pfx) {
-            let prefix = ctx.ast.push_bytes(pfx)?;
-            let star = *rest.last().unwrap() == b'*';
-            return Ok(ctx.ast.push_param(ParamExpand {
-                parameter: prefix,
-                op: Some(ParamOp::VarNamePrefix { prefix, star }),
-            })?);
+        if name_end == rest.len() {
+            let parameter = self.push_slice_bytes(inner.sub(1, 1 + name_end))?;
+            return Ok(self.ast.push_param(ParamExpand { parameter, op: Some(ParamOp::Length) })?);
         }
-    }
-    let (name_end, multi_sub) = scan_param_name(rest);
-    if name_end == 0 || multi_sub {
-        let text = ctx.ast.push_bytes(inner)?;
-        return Ok(ctx.ast.push_param(ParamExpand {
-            parameter: text,
-            op: Some(ParamOp::BadSubstitution { text }),
-        })?);
-    }
-    let parameter = ctx.ast.push_bytes(&rest[..name_end])?;
-    let tail = &rest[name_end..];
-    let inner_op = if tail.is_empty() {
-        None
-    } else {
-        Some(parse_param_expand(rest, err_pos, ctx)?)
-    };
-    Ok(ctx.ast.push_param(ParamExpand {
-        parameter,
-        op: Some(ParamOp::Indirection { inner_op }),
-    })?)
-}
-
-#[inline(never)]
-fn parse_param_standard(
-    inner: &[u8],
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<u32, Error> {
-    let (name_end, multi_sub) = scan_param_name(inner);
-    if name_end == 0 || multi_sub {
-        let text = ctx.ast.push_bytes(inner)?;
-        return Ok(ctx.ast.push_param(ParamExpand {
-            parameter: text,
-            op: Some(ParamOp::BadSubstitution { text }),
-        })?);
-    }
-    let param_slice = &inner[..name_end];
-    let tail = &inner[name_end..];
-    let parameter = ctx.ast.push_bytes(param_slice)?;
-
-    if tail.is_empty() {
-        return Ok(ctx.ast.push_param(ParamExpand {
-            parameter,
-            op: None,
-        })?);
+        if rest[name_end] == b':' {
+            let parameter = self.push_slice_bytes(inner.sub(1, 1 + name_end))?;
+            return Ok(self
+                .ast
+                .push_param(ParamExpand { parameter, op: Some(ParamOp::LengthSliceError) })?);
+        }
+        Err(self.err_bad_subst(err_pos, inner))
     }
 
-    if tail[0] == b'!' {
-        let inner_str = core::str::from_utf8(inner).unwrap_or("?");
-        return Err(parser_err(
-            err_pos,
-            ctx.budget,
-            format_args!("${{{inner_str}}}: bad substitution"),
-        ));
+    fn finish_pending_part(&mut self, pending: PendingPart) -> (WordPart, usize) {
+        match pending {
+            PendingPart::None => unreachable!(),
+            PendingPart::Direct => match self.take_ret() {
+                ParseResult::WordPartAt(part, next_i) => (part, next_i),
+                _ => unreachable!(),
+            },
+            PendingPart::Param { next_i } => match self.take_ret() {
+                ParseResult::Param(idx) => (WordPart::ParamExpand(idx), next_i),
+                _ => unreachable!(),
+            },
+            PendingPart::Arith { raw, next_i } => match self.take_ret() {
+                ParseResult::Arith(expr) => (WordPart::ArithExpand { expr, raw }, next_i),
+                _ => unreachable!(),
+            },
+            PendingPart::CmdSubst { backtick, next_i } => match self.take_ret() {
+                ParseResult::StmtList(body) => (WordPart::CommandSubst { body, backtick }, next_i),
+                _ => unreachable!(),
+            },
+            PendingPart::ProcSubst { output, next_i } => match self.take_ret() {
+                ParseResult::StmtList(body) => (WordPart::ProcessSubst { body, output }, next_i),
+                _ => unreachable!(),
+            },
+        }
     }
 
     let op = parse_param_op(inner, tail, err_pos, ctx)?;
