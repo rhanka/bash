@@ -2872,25 +2872,23 @@ impl ParseCtx<'_, '_> {
     }
 
     fn is_word_like_in_list(&self) -> bool {
-        !matches!(
-            self.cur_kind(),
-            TokenKind::Eof
-                | TokenKind::Newline
-                | TokenKind::Semicolon
-                | TokenKind::Amp
-                | TokenKind::Pipe
-                | TokenKind::PipeAmp
-                | TokenKind::AndAnd
-                | TokenKind::OrOr
-                | TokenKind::LParen
-                | TokenKind::RParen
-                | TokenKind::DSemi
-                | TokenKind::SemiAnd
-                | TokenKind::SemiSemiAnd
-        ) && !self.cur_kind().is_redir_op()
+        const NON_WORD: u64 = TokenKind::Eof.bit()
+            | TokenKind::Newline.bit()
+            | TokenKind::Semicolon.bit()
+            | TokenKind::Amp.bit()
+            | TokenKind::Pipe.bit()
+            | TokenKind::PipeAmp.bit()
+            | TokenKind::AndAnd.bit()
+            | TokenKind::OrOr.bit()
+            | TokenKind::LParen.bit()
+            | TokenKind::RParen.bit()
+            | TokenKind::DSemi.bit()
+            | TokenKind::SemiAnd.bit()
+            | TokenKind::SemiSemiAnd.bit();
+        let k = self.cur_kind();
+        !k.in_mask(NON_WORD) && !k.is_redir_op()
     }
 
-    #[inline(never)]
     fn is_redir_start(&self) -> bool {
         if self.cur_kind().is_redir_op() {
             return true;
@@ -2916,7 +2914,6 @@ impl ParseCtx<'_, '_> {
 
     /// Consumes a redirection prefix/op; pushes heredocs immediately (`Ok(None)`)
     /// or returns `Ok(Some((fd, fd_var, op)))` when a target word must be parsed next.
-    #[inline(never)]
     fn begin_redirection_entry(&mut self) -> PRes<Option<(u32, Span, RedirOp)>> {
         let mut fd: Option<u32> = None;
         let mut fd_var: Option<Span> = None;
@@ -2972,15 +2969,13 @@ impl ParseCtx<'_, '_> {
         Ok(Some((pack_u32(fd), pack_span(fd_var), op)))
     }
 
-    #[inline(never)]
     fn commit_redirs(&mut self, rbase: usize, base_idx: usize) -> PRes {
-        for i in rbase..self.tmp_redirs.len() {
-            if let Err(e) = self.ast.redirs.try_push(self.tmp_redirs[i]) {
-                return Err(self.fail_mem(e));
-            }
+        if let Err(e) = self.ast.redirs.try_extend_from_slice(self.tmp_redirs.get(rbase..).unwrap_or(&[])) {
+            return Err(self.fail_mem(e));
         }
-        for i in rbase..self.tmp_redir_hd.len() {
-            let hd_flags = self.tmp_redir_hd[i];
+        let n = self.tmp_redir_hd.len();
+        for i in rbase..n {
+            let hd_flags = self.tmp_redir_hd.get(i).copied().unwrap_or(0);
             if (hd_flags & 1) != 0 {
                 let packed = (((base_idx + (i - rbase)) as u32) << 2) | ((hd_flags >> 1) as u32);
                 if let Err(e) = self.cur_script_mut().pending_heredocs.try_push(packed) {
@@ -2992,44 +2987,4 @@ impl ParseCtx<'_, '_> {
         self.tmp_redir_hd.truncate(rbase);
         Ok(())
     }
-}
-
-#[cold]
-#[inline(never)]
-fn err_max_iter(pos: Pos, budget: &Budget) -> Error {
-    parser_err(
-        pos,
-        budget,
-        format_args!("Maximum parse iterations exceeded (possible infinite loop)"),
-    )
-}
-
-#[cold]
-#[inline(never)]
-fn err_depth_cap(pos: Pos, budget: &Budget) -> Error {
-    parser_err(
-        pos,
-        budget,
-        format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
-    )
-}
-
-#[cold]
-#[inline(never)]
-fn err_cumulative_tokens(budget: &Budget) -> Error {
-    parser_err(
-        Pos { line: 1, col: 1 },
-        budget,
-        format_args!("Too many tokens: cumulative count exceeds limit of {TOKEN_CAP}"),
-    )
-}
-
-#[cold]
-#[inline(never)]
-fn err_top_stmt_cap(pos: Pos, budget: &Budget) -> Error {
-    parser_err(
-        pos,
-        budget,
-        format_args!("Parser stuck: too many iterations (>{TOP_STMT_CAP})"),
-    )
 }
