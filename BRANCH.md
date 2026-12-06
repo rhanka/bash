@@ -45,6 +45,11 @@ namerefs on assignment with the fixed 100-link chain cap.
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
+- BR07-EX1 (kernel/src/cmd/mod.rs, forbidden): merging main brought PR #62, whose fiber/cond.rs and
+  fiber/test_builtin.rs call kbox_unsize!, which #![forbid(unsafe_code)] in fiber.rs rejects. A 4-line
+  safe helper cmd::dyn_frame keeps the unsafe block in cmd. Impact: none on behaviour. Rollback: revert the helper and the two call sites.
+- BR07-EX2 (test/parity/exclusions.json, forbidden): excludes the L5 oracle case 06, whose script pipes
+  through env and sort (a later lot). Impact: the case is not replayed until then. Rollback: drop the entry.
 - attention: the Room-1 snapshots of §6 Group A (`test/cases/l5/*`) are not on `main`; Room 2 may not
   record them (§1). Gate 2 for cases 1-14 and 65 waits for Room 1; the slice asserts the spec text in
   `test/l5-*.test.mjs` and native tests meanwhile.
