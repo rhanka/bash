@@ -1,0 +1,45 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/empty": "",
+    "/w/s1.txt": "a\nc\ne\n",
+    "/w/s2.txt": "b\nd",
+    "/w/w.txt": "pear\napple\nfig\napple\nbanana\n"
+  },
+  "id": "l9a1/s3-01-sort-basic",
+  "steps": [
+    {
+      "script": "sort w.txt",
+      "stdin": "pear\napple\nfig\n"
+    },
+    {
+      "script": "sort",
+      "stdin": "pear\napple\nfig\n"
+    },
+    {
+      "script": "sort s1.txt s2.txt",
+      "stdin": "pear\napple\nfig\n"
+    },
+    {
+      "script": "sort s2.txt",
+      "stdin": "pear\napple\nfig\n"
+    },
+    {
+      "script": "sort empty",
+      "stdin": "pear\napple\nfig\n"
+    },
+    {
+      "script": "printf '' | sort; echo $?",
+      "stdin": "pear\napple\nfig\n"
+    },
+    {
+      "script": "printf '\\n\\n' | sort",
+      "stdin": "pear\napple\nfig\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort"
+  ],
+  "title": "sort basic file, stdin, multiple files, empty input, and blank lines"
+}

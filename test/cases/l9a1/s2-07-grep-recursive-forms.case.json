@@ -1,0 +1,45 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/t/.git/e.txt": "foo\n",
+    "/w/t/.hid.txt": "foo\n",
+    "/w/t/a.txt": "foo\n",
+    "/w/t/b.md": "foo\n",
+    "/w/t/sub/c.txt": "foo\nbar\n",
+    "/w/t/sub/d.TXT": "foo\n",
+    "/w/t/sub/deep/f.txt": "nope\n"
+  },
+  "id": "l9a1/s2-07-grep-recursive-forms",
+  "steps": [
+    {
+      "script": "grep -R foo t/sub"
+    },
+    {
+      "script": "grep --recursive -l foo t"
+    },
+    {
+      "script": "grep -rn bar t"
+    },
+    {
+      "script": "grep -rh foo t"
+    },
+    {
+      "script": "grep -rl bar ."
+    },
+    {
+      "script": "grep -rl foo t/"
+    },
+    {
+      "script": "grep -rL foo t; echo $?"
+    },
+    {
+      "script": "grep -rc foo t t/sub"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "recursive"
+  ],
+  "title": "grep -R, --recursive, prefixes, trailing slashes, and dot operand"
+}

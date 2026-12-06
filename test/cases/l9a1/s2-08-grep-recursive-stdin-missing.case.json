@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/top.txt": "foo\n"
+  },
+  "id": "l9a1/s2-08-grep-recursive-stdin-missing",
+  "steps": [
+    {
+      "script": "grep -r foo",
+      "stdin": "foo\n"
+    },
+    {
+      "script": "grep -rn foo -",
+      "stdin": "foo\n"
+    },
+    {
+      "script": "grep -r foo nope; echo $?",
+      "stdin": "foo\n"
+    },
+    {
+      "script": "grep -r foo nope top.txt; echo $?",
+      "stdin": "foo\n"
+    },
+    {
+      "script": "grep -rc foo - top.txt",
+      "stdin": "foo\n"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "recursive"
+  ],
+  "title": "grep -r with stdin and missing operands"
+}

@@ -1,0 +1,37 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/t/.git/e.txt": "foo\n",
+    "/w/t/.hid.txt": "foo\n",
+    "/w/t/a.txt": "foo\n",
+    "/w/t/b.md": "foo\n",
+    "/w/t/sub/c.txt": "foo\nbar\n",
+    "/w/t/sub/d.TXT": "foo\n",
+    "/w/t/sub/deep/f.txt": "nope\n",
+    "/w/top.txt": "foo\n"
+  },
+  "id": "l9a1/s2-14-grep-file-pattern-none",
+  "steps": [
+    {
+      "script": "grep foo 'zz*'; echo $?"
+    },
+    {
+      "script": "grep -c foo 'zz*' top.txt"
+    },
+    {
+      "script": "grep -l foo 't/*/c.txt'; echo $?"
+    },
+    {
+      "script": "grep foo 't/c.{txt,md}'; echo $?"
+    },
+    {
+      "script": "grep -l foo 'T*'; echo $?"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "glob"
+  ],
+  "title": "grep file-pattern operands matching nothing or non-pattern braces"
+}

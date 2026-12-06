@@ -1,0 +1,30 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/adj.txt": "1 foo\n2 x\n3 x\n4 foo\n5 foo\n6 x\n",
+    "/w/e.txt": "b1 x\nb2 foo\nb3 x\n"
+  },
+  "id": "l9a1/s2-19-div-grep-context-selected",
+  "steps": [
+    {
+      "script": "grep -n -A 1 foo adj.txt"
+    },
+    {
+      "script": "grep -A 1 foo adj.txt e.txt"
+    },
+    {
+      "script": "grep -o -A 1 foo adj.txt"
+    },
+    {
+      "script": "grep -n -C 1 foo adj.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "context",
+    "divergence",
+    "P-L9a1-7"
+  ],
+  "title": "Expected divergence (P-L9a1-7): selected line inside trailing context"
+}
