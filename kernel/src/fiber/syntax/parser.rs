@@ -1092,41 +1092,25 @@ pub fn root_ctx<'a, 'w>(
 // Parser frame types (all Copy, zero heap Drop)
 // ============================================================================
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListKind {
+    RootScript,
+    SubScript,
+    Compound,
+}
+
 #[derive(Clone, Copy)]
-enum ScriptPhase {
+enum ListPhase {
     Next,
     AfterStmt,
 }
 
-pub(super) struct ScriptFrame {
-    first_stmt: Option<StmtId>,
-    stmts: KVec<StmtId>,
-    top_count: usize,
-    is_sub_script: bool,
-    phase: ScriptPhase,
-}
-
-impl ScriptFrame {
-    fn new(budget: &Budget, is_sub_script: bool) -> Self {
-        Self {
-            first_stmt: None,
-            stmts: KVec::new_in(budget),
-            top_count: 0,
-            is_sub_script,
-            phase: ScriptPhase::Next,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
-enum CListPhase {
-    Next,
-    AfterStmt,
-}
-
-pub(super) struct CompoundListFrame {
-    stmts: KVec<StmtId>,
-    phase: CListPhase,
+pub(super) struct ListFrame {
+    base: u32,
+    top_count: u32,
+    kind: ListKind,
+    phase: ListPhase,
 }
 
 #[derive(Clone, Copy)]
@@ -1136,12 +1120,12 @@ enum StmtPhase {
     AfterNext,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct StatementFrame {
-    start_pos: Pos,
+    start_line: u32,
     src_start: u32,
-    first_pipe: Option<Pipeline>,
-    pipes: KVec<Pipeline>,
-    ops: KVec<ListOp>,
+    pipes_base: u32,
+    ops_base: u32,
     phase: StmtPhase,
 }
 
@@ -1152,14 +1136,16 @@ enum PipePhase {
     AfterNext,
 }
 
+const PIPE_NEGATED: u8 = 1;
+const PIPE_HAS_NEG: u8 = 2;
+const PIPE_TIMED: u8 = 4;
+const PIPE_POSIX: u8 = 8;
+
+#[derive(Clone, Copy)]
 pub(super) struct PipelineFrame {
-    negated: bool,
-    has_negation: bool,
-    timed: bool,
-    time_posix: bool,
-    first_cmd: Option<CmdId>,
-    cmds: KVec<CmdId>,
-    stderr_flags: KVec<bool>,
+    cmds_base: u32,
+    stderr_base: u32,
+    flags: u8,
     phase: PipePhase,
 }
 
@@ -1171,10 +1157,11 @@ enum IfPhase {
     AfterRedirs,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct IfFrame {
-    clauses: KVec<IfClause>,
+    clauses_base: u32,
     cur_cond: Span,
-    else_body: Option<Span>,
+    else_body: Span,
     phase: IfPhase,
 }
 
@@ -1188,12 +1175,13 @@ enum ForPhase {
     AfterRedirs,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ForFrame {
     select: bool,
     start: u32,
     var: Span,
-    words: KVec<WordId>,
-    words_span: Option<Span>,
+    words_base: u32,
+    words_span: Span,
     body: Span,
     phase: ForPhase,
 }
@@ -1211,11 +1199,12 @@ enum CForPhase {
     AfterRedirs,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct CStyleForFrame {
     line: u32,
-    init: Option<super::ast::ArithId>,
-    cond: Option<super::ast::ArithId>,
-    update: Option<super::ast::ArithId>,
+    init: u32,
+    cond: u32,
+    update: u32,
     empty_cond: bool,
     brace_body: bool,
     body: Span,
@@ -1229,6 +1218,7 @@ enum WhilePhase {
     AfterRedirs,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct WhileUntilFrame {
     until: bool,
     cond: Span,
@@ -1247,10 +1237,11 @@ enum CasePhase {
     AfterRedirs,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct CaseFrame {
     word: WordId,
-    items: KVec<CaseItem>,
-    patterns: KVec<WordId>,
+    items_base: u32,
+    pats_base: u32,
     phase: CasePhase,
 }
 
@@ -1260,12 +1251,9 @@ enum WrapPhase {
     AfterRedirs,
 }
 
-pub(super) struct SubshellFrame {
-    body: Span,
-    phase: WrapPhase,
-}
-
-pub(super) struct GroupFrame {
+#[derive(Clone, Copy)]
+pub(super) struct WrapFrame {
+    subshell: bool,
     body: Span,
     phase: WrapPhase,
 }
@@ -1277,23 +1265,27 @@ enum FuncPhase {
     AfterRedirs,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct FuncDefFrame {
     name: Span,
     body: CmdId,
     phase: FuncPhase,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct CoprocFrame {
     start: u32,
     started: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ArithCmdFrame {
     line: u32,
-    expr: super::ast::ArithId,
+    expr: ArithId,
     waiting_redirs: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct CondCmdFrame {
     line: u32,
     expr: super::ast::CondId,
@@ -1307,37 +1299,43 @@ enum CondCmdPhase {
     AfterRedirs,
 }
 
+#[derive(Clone, Copy)]
 enum SimplePhase {
     Loop,
-    AfterWord { name_source: Option<Span> },
-    AfterRedirWord { fd: Option<u32>, fd_var: Option<Span>, op: RedirOp },
-    AfterAssignValue { name: Span, subscript: Option<Span>, append: bool },
+    AfterWord { name_source: Span },
+    AfterRedirWord { fd: u32, fd_var: Span, op: RedirOp },
+    AfterAssignValue { name: Span, subscript: Span, append: bool },
     AfterAssignArray { name: Span, append: bool },
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct SimpleCmdFrame {
     line: u32,
-    assigns: KVec<Assign>,
-    args: KVec<WordId>,
-    redirs: KVec<(Redir, Option<(bool, bool)>)>,
-    name: Option<WordId>,
-    name_source: Option<Span>,
+    assigns_base: u32,
+    args_base: u32,
+    redirs_base: u32,
+    name: u32,
+    name_source: Span,
     phase: SimplePhase,
 }
 
+#[derive(Clone, Copy)]
 enum TrailingRedirPhase {
     Loop,
-    AfterWord { fd: Option<u32>, fd_var: Option<Span>, op: RedirOp },
+    AfterWord { fd: u32, fd_var: Span, op: RedirOp },
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct TrailingRedirsFrame {
-    redirs: KVec<(Redir, Option<(bool, bool)>)>,
+    redirs_base: u32,
     phase: TrailingRedirPhase,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct HeredocAttachFrame {
-    pending: KVec<PendingHeredocRedir>,
-    idx: usize,
+    base: u32,
+    end: u32,
+    idx: u32,
     waiting_word: bool,
 }
 
@@ -1351,13 +1349,13 @@ impl ParseCtx<'_, '_> {
         &mut self,
         mut f: HeredocAttachFrame,
         root_source: &[u8],
-    ) -> Result<(), Error> {
+    ) -> PRes {
         if f.waiting_word {
             let ParseResult::Word(content) = self.take_ret() else {
                 unreachable!();
             };
-            let item = &f.pending[f.idx];
-            self.ast.redirs.as_mut_slice()[item.redir_idx].target = RedirTarget::HereDoc {
+            let packed = self.tmp_heredocs[f.idx as usize];
+            self.ast.redirs.as_mut_slice()[(packed >> 2) as usize].target = RedirTarget::HereDoc {
                 content,
                 strip_tabs: item.strip_tabs,
                 quoted: item.quoted,
