@@ -1366,14 +1366,16 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     word_len,
                 } => {
                     if is_delimiter(b) && *word_len > 0 {
-                        let w = &word_buf[..*word_len as usize];
-                        if w == b"case" {
-                            *case_depth += 1;
-                        } else if w == b"in" && *case_depth > 0 {
-                            *in_case_pat = true;
-                        } else if w == b"esac" && *case_depth > 0 {
-                            *case_depth -= 1;
-                            *in_case_pat = false;
+                        if (*word_len as usize) <= word_buf.len() {
+                            let w = &word_buf[..*word_len as usize];
+                            if w == b"case" {
+                                *case_depth += 1;
+                            } else if w == b"in" && *case_depth > 0 {
+                                *in_case_pat = true;
+                            } else if w == b"esac" && *case_depth > 0 {
+                                *case_depth -= 1;
+                                *in_case_pat = false;
+                            }
                         }
                         *word_len = 0;
                     }
@@ -1395,16 +1397,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
                             if self.peek_at(1) == Some(b'\n') {
                                 self.advance_n(2);
                             } else {
-                                self.copy_one(buf)?;
-                                if self.peek().is_some() {
-                                    self.copy_one(buf)?;
-                                }
+                                self.copy_escaped_in_word(buf)?;
                                 *word_start = false;
                                 *word_len = 0;
                             }
                         }
                         b'\'' => {
-                            self.scan_single_quote(buf)?;
+                            self.scan_sq(buf, false)?;
                             *word_start = false;
                             *word_len = 0;
                         }
@@ -1465,92 +1464,21 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         }
                         _ => {
                             self.copy_one(buf)?;
-                            if *word_start || *word_len > 0 {
+                            if !b.is_ascii_alphabetic() {
+                                *word_len = 0;
+                                *word_start = false;
+                            } else if *word_start || *word_len > 0 {
                                 if (*word_len as usize) < word_buf.len() {
                                     word_buf[*word_len as usize] = b;
                                     *word_len += 1;
                                 } else {
-                                    *word_len = 0;
-                                    *word_start = false;
+                                    *word_len = (word_buf.len() as u8) + 1;
                                 }
-                            }
-                            if *word_start && b.is_ascii_alphabetic() {
-                                *word_start = false;
-                            } else if !b.is_ascii_alphabetic() {
-                                *word_len = 0;
                                 *word_start = false;
                             }
                         }
                     }
                 }
-                ScanKind::BalancedParens { depth } => match b {
-                    b'\\' => self.copy_escaped_in_word(buf)?,
-                    b'\'' => self.scan_single_quote(buf)?,
-                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
-                    b'(' => {
-                        self.enter_inline_depth()?;
-                        self.copy_one(buf)?;
-                        *depth += 1;
-                    }
-                    b')' => {
-                        self.copy_one(buf)?;
-                        *depth -= 1;
-                        if *depth == 0 {
-                            action = ScanAction::Pop;
-                        } else {
-                            self.leave_inline_depth();
-                        }
-                    }
-                    _ => {
-                        self.copy_one(buf)?;
-                    }
-                },
-                ScanKind::ArrayLiteral { depth } => match b {
-                    b'\\' => self.copy_escaped_in_word(buf)?,
-                    b'\'' => self.scan_single_quote(buf)?,
-                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
-                    b'$' => action = self.scan_dollar_in_frame(buf, true, false)?,
-                    b'`' => self.scan_backtick(buf)?,
-                    b'(' => {
-                        self.enter_inline_depth()?;
-                        self.copy_one(buf)?;
-                        *depth += 1;
-                    }
-                    b')' => {
-                        self.copy_one(buf)?;
-                        *depth -= 1;
-                        if *depth == 0 {
-                            action = ScanAction::Pop;
-                        } else {
-                            self.leave_inline_depth();
-                        }
-                    }
-                    _ => {
-                        self.copy_one(buf)?;
-                    }
-                },
-                ScanKind::BalancedBrackets { depth } => match b {
-                    b'\\' => self.copy_escaped_in_word(buf)?,
-                    b'\'' => self.scan_single_quote(buf)?,
-                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
-                    b'[' => {
-                        self.enter_inline_depth()?;
-                        self.copy_one(buf)?;
-                        *depth += 1;
-                    }
-                    b']' => {
-                        self.copy_one(buf)?;
-                        *depth -= 1;
-                        if *depth == 0 {
-                            action = ScanAction::Pop;
-                        } else {
-                            self.leave_inline_depth();
-                        }
-                    }
-                    _ => {
-                        self.copy_one(buf)?;
-                    }
-                },
             }
             match action {
                 ScanAction::None => {}
@@ -1566,16 +1494,17 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
+    #[inline(never)]
     fn scan_dollar_in_frame(
         &mut self,
         buf: &mut KVec<u8>,
         allow_ansic: bool,
         allow_legacy: bool,
-    ) -> Result<ScanAction, Error> {
+    ) -> LRes<ScanAction> {
         match self.peek_at(1) {
             Some(b'\'') if allow_ansic => {
                 self.copy_one(buf)?;
-                self.scan_ansic_quote(buf)?;
+                self.scan_sq(buf, true)?;
                 Ok(ScanAction::None)
             }
             Some(b'{') => {
@@ -1602,7 +1531,8 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
     }
 
-    fn copy_escaped_in_word(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
+    #[inline(never)]
+    fn copy_escaped_in_word(&mut self, buf: &mut KVec<u8>) -> LRes {
         if self.peek_at(1) == Some(b'\n') {
             self.advance_n(2);
             return Ok(());
@@ -1615,7 +1545,8 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     /// Disambiguate `$(( ... ))` from `$( ( ... ) )` starting at the first `(`.
-    fn is_arith_subst(&mut self, start: usize) -> Result<bool, Error> {
+    #[inline(never)]
+    fn is_arith_subst(&mut self, start: usize) -> LRes<bool> {
         if self.depth >= self.depth_cap {
             return Ok(false);
         }
@@ -1626,8 +1557,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
         let mut i = start + 2;
         let mut depth: i32 = 2;
-        let mut in_sq = false;
-        let mut in_dq = false;
         let mut next_charge_at = i + 64;
         while i < self.src.len() {
             self.charge_scan(i, &mut next_charge_at)?;
