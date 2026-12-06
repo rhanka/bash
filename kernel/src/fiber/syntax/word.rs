@@ -1677,58 +1677,18 @@ impl ParseCtx<'_, '_> {
     #[inline(never)]
     fn fail_bad_subst(&mut self, err_pos: Pos, inner: SliceRef) {
         let inner_str = core::str::from_utf8(self.slice(inner)).unwrap_or("?");
-        parser_err(err_pos, self.budget, format_args!("${{{inner_str}}}: bad substitution"))
+        let e = parser_err(err_pos, self.budget, format_args!("${{{inner_str}}}: bad substitution"));
+        self.fail(e);
     }
 }
 
 enum BraceOutcome {
     None,
     Range(WordPart, usize),
-    CommaList { open_idx: usize, close_idx: usize, commas: KVec<usize> },
+    CommaList { open_idx: usize, close_idx: usize, commas_base: u32, commas_end: u32 },
 }
 
-struct BraceScan {
-    analyzed: bool,
-    valid_opens: KVec<u32>,
-    cursor: usize,
-}
-
-impl BraceScan {
-    fn new(budget: &Budget) -> Self {
-        Self { analyzed: false, valid_opens: KVec::new_in(budget), cursor: 0 }
-    }
-
-    fn is_valid_open(&mut self, open_idx: usize) -> bool {
-        while self.cursor < self.valid_opens.len()
-            && (self.valid_opens[self.cursor] as usize) < open_idx
-        {
-            self.cursor += 1;
-        }
-        self.valid_opens.get(self.cursor) == Some(&(open_idx as u32))
-    }
-}
-
-struct ParenScan {
-    analyzed: bool,
-    unmatched_opens: KVec<u32>,
-    cursor: usize,
-}
-
-impl ParenScan {
-    fn new(budget: &Budget) -> Self {
-        Self { analyzed: false, unmatched_opens: KVec::new_in(budget), cursor: 0 }
-    }
-
-    fn is_unmatched(&mut self, open: usize) -> bool {
-        while self.cursor < self.unmatched_opens.len()
-            && (self.unmatched_opens[self.cursor] as usize) < open
-        {
-            self.cursor += 1;
-        }
-        self.unmatched_opens.get(self.cursor) == Some(&(open as u32))
-    }
-}
-
+#[inline(never)]
 fn scan_param_name(s: &[u8]) -> (usize, bool) {
     let Some(&first) = s.first() else {
         return (0, false);
@@ -1761,6 +1721,7 @@ fn scan_param_name(s: &[u8]) -> (usize, bool) {
     (0, false)
 }
 
+#[inline(never)]
 fn split_substring_colon_idx(s: &[u8]) -> (usize, Option<usize>) {
     let mut paren = 0u32;
     let mut brace = 0u32;
@@ -1782,29 +1743,16 @@ fn split_substring_colon_idx(s: &[u8]) -> (usize, Option<usize>) {
     (s.len(), None)
 }
 
+#[inline(never)]
 fn split_replacement_slash_idx(s: &[u8]) -> (usize, Option<usize>) {
     let mut i = 0;
-    let mut in_sq = false;
-    let mut in_dq = false;
     let mut brace = 0u32;
     let mut bracket = 0u32;
     while i < s.len() {
-        let b = s[i];
-        if in_sq {
-            if b == b'\'' { in_sq = false; }
-            i += 1;
-            continue;
-        }
-        if in_dq {
-            if b == b'\\' && i + 1 < s.len() { i += 2; continue; }
-            if b == b'"' { in_dq = false; }
-            i += 1;
-            continue;
-        }
-        match b {
+        match s[i] {
             b'\\' if i + 1 < s.len() => i += 2,
-            b'\'' => { in_sq = true; i += 1; }
-            b'"' => { in_dq = true; i += 1; }
+            b'\'' => i = skip_quoted(s, i + 1, b'\'', false),
+            b'"' => i = skip_quoted(s, i + 1, b'"', true),
             b'{' => { brace += 1; i += 1; }
             b'}' => { brace = brace.saturating_sub(1); i += 1; }
             b'[' => { bracket += 1; i += 1; }
@@ -1816,10 +1764,9 @@ fn split_replacement_slash_idx(s: &[u8]) -> (usize, Option<usize>) {
     (s.len(), None)
 }
 
-fn is_valid_brace_range(inner: &[u8]) -> bool {
-    let Some(first_dd) = find_double_dot(inner, 0) else {
-        return false;
-    };
+#[inline(never)]
+fn parse_brace_range(inner: &[u8]) -> Option<BraceItem> {
+    let first_dd = find_double_dot(inner, 0)?;
     let part1 = &inner[..first_dd];
     let rest = &inner[first_dd + 2..];
     let (part2, part3) = match find_double_dot(rest, 0) {
@@ -1827,20 +1774,37 @@ fn is_valid_brace_range(inner: &[u8]) -> bool {
         None => (rest, None),
     };
     if part1.is_empty() || part2.is_empty() {
-        return false;
+        return None;
     }
-    if let Some(s) = part3 {
-        if parse_signed_i64(s).is_none() {
-            return false;
-        }
+    let step = match part3 {
+        Some(s) => Some(parse_signed_i64(s)?),
+        None => None,
+    };
+    if let (Some(a), Some(b)) = (parse_signed_i64(part1), parse_signed_i64(part2)) {
+        return Some(BraceItem::Range {
+            start_num: Some(a),
+            end_num: Some(b),
+            start_char: None,
+            end_char: None,
+            step,
+            raw: Span::empty(),
+        });
     }
-    if parse_signed_i64(part1).is_some() && parse_signed_i64(part2).is_some() {
-        return true;
-    }
-    part1.len() == 1
+    if part1.len() == 1
         && part2.len() == 1
         && part1[0].is_ascii_alphabetic()
         && part2[0].is_ascii_alphabetic()
+    {
+        return Some(BraceItem::Range {
+            start_num: None,
+            end_num: None,
+            start_char: Some(part1[0]),
+            end_char: Some(part2[0]),
+            step,
+            raw: Span::empty(),
+        });
+    }
+    None
 }
 
 fn find_double_dot(s: &[u8], from: usize) -> Option<usize> {
@@ -1880,12 +1844,12 @@ fn parse_signed_i64(s: &[u8]) -> Option<i64> {
     Some(acc)
 }
 
-fn skip_ansic(raw: &[u8], dollar_idx: usize) -> usize {
-    let mut i = dollar_idx + 2;
+#[inline(never)]
+pub(super) fn skip_quoted(raw: &[u8], mut i: usize, quote: u8, allow_esc: bool) -> usize {
     while i < raw.len() {
-        if raw[i] == b'\\' && i + 1 < raw.len() {
+        if allow_esc && raw[i] == b'\\' && i + 1 < raw.len() {
             i += 2;
-        } else if raw[i] == b'\'' {
+        } else if raw[i] == quote {
             return i + 1;
         } else {
             i += 1;
@@ -1894,16 +1858,24 @@ fn skip_ansic(raw: &[u8], dollar_idx: usize) -> usize {
     raw.len()
 }
 
+#[inline(never)]
+fn try_skip_quote_or_esc(raw: &[u8], i: usize) -> Option<usize> {
+    match raw[i] {
+        b'\\' if i + 1 < raw.len() => Some(i + 2),
+        b'\'' => Some(skip_quoted(raw, i + 1, b'\'', false)),
+        b'"' => Some(skip_quoted(raw, i + 1, b'"', true)),
+        b'$' if raw.get(i + 1) == Some(&b'\'') => Some(skip_quoted(raw, i + 2, b'\'', true)),
+        _ => None,
+    }
+}
+
+#[inline(never)]
 fn scan_braced_bounds(raw: &[u8], open_brace: usize) -> Option<(usize, usize, usize)> {
     let mut i = open_brace + 1;
     let mut depth = 1u32;
-    let mut in_sq = false;
-    let mut in_dq = false;
     while i < raw.len() && depth > 0 {
-        let b = raw[i];
-        if in_sq {
-            if b == b'\'' { in_sq = false; }
-            i += 1;
+        if let Some(next) = try_skip_quote_or_esc(raw, i) {
+            i = next;
             continue;
         }
         if in_dq {
