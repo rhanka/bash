@@ -1,7 +1,7 @@
 //! Iterative, host-suspendable evaluator for `[[ ... ]]` (`Command::Conditional`).
 use super::super::param::{Src, WordEval};
 use super::super::predicate::{eval_binary_simple, test_op_of_unary, test_predicate, StatProbe, TestOp};
-use super::super::syntax::{CondBinOp, CondExpr, CondId, CondUnaryOp, WordId};
+use super::super::syntax::{CondBinOp, CondExpr, CondId, CondUnaryOp, WordId, WordPart};
 use super::super::*;
 use super::Frame;
 use crate::cmd::{VfsAccess, VfsPoll, VfsReply};
@@ -9,7 +9,34 @@ use crate::glob::{CompiledGlob, GlobError, GlobOptions};
 use crate::limits::I_CALL_DEPTH;
 use crate::regex::{CompileLimits, CompiledRegex, MatchError, RegexError, RegexFlags, RegexMode};
 
-enum CondTask { Eval(CondId), Not, Logic { and: bool, rhs: CondId }, WaitStat(TestOp), BinaryRhs { op: CondBinOp, lhs: KBytes, rhs: WordId } }
+const PATTERN_META: &[u8] = b"*?[]()|\\";
+const REGEX_META: &[u8] = b"\\^$.*+?()[]{}|";
+
+fn rhs_escape_meta(op: CondBinOp, part: &WordPart) -> Option<&'static [u8]> {
+    match op {
+        CondBinOp::StrEq | CondBinOp::StrNe
+            if matches!(
+                part,
+                WordPart::SingleQuoted(_) | WordPart::AnsiCQuoted(_) | WordPart::DoubleQuoted(_) | WordPart::Escaped(_)
+            ) =>
+        {
+            Some(PATTERN_META)
+        }
+        CondBinOp::RegexMatch if matches!(part, WordPart::Escaped(_) | WordPart::TildeExpand { .. }) => {
+            Some(REGEX_META)
+        }
+        _ => None,
+    }
+}
+
+enum CondTask {
+    Eval(CondId),
+    Not,
+    Logic { and: bool, rhs: CondId },
+    WaitStat(TestOp),
+    BinaryRhs { op: CondBinOp, lhs: KBytes, rhs: WordId },
+    BinaryRhsEsc { op: CondBinOp, lhs: KBytes, rhs: WordId, idx: u32, buf: KBytes, units: u64 },
+}
 
 pub(super) struct CondState { tasks: KVec<CondTask>, vals: KVec<bool>, ev: Option<KBox<WordEval>> }
 
@@ -27,11 +54,24 @@ impl Fiber {
         st.tasks.try_push(task)?;
         self.vm.frames.try_push(Frame::Conditional(st))?;
         let Some(part) = req else { return Ok(Some(Step::OutOfFuel)) };
-        self.start_subst(ast, part, 1)?;
+        if let Err(e) = self.start_subst(ast, part, 1) {
+            self.vm.frames.pop();
+            return Err(e);
+        }
         Ok(None)
     }
 
-    pub(super) fn step_conditional(&mut self, program: &Program, mut st: KBox<CondState>) -> Result<Option<Step>, Fail> {
+    pub(super) fn step_conditional(&mut self, program: &Program, st: KBox<CondState>) -> Result<Option<Step>, Fail> {
+        match self.step_conditional_inner(program, st) {
+            Err(Fail::Arith(m)) => {
+                self.write_arith_error(&m, false)?;
+                Ok(None)
+            }
+            res => res,
+        }
+    }
+
+    fn step_conditional_inner(&mut self, program: &Program, mut st: KBox<CondState>) -> Result<Option<Step>, Fail> {
         let ast = &program.ast;
         loop {
             let Some(task) = st.tasks.pop() else {
@@ -52,25 +92,38 @@ impl Fiber {
                 }
                 CondTask::WaitStat(op) => st.vals.try_push(test_predicate(op, self.vm.stat_reply.take().flatten()))?,
                 CondTask::BinaryRhs { op, lhs, rhs } => {
-                    let r = match op {
-                        CondBinOp::StrEq | CondBinOp::StrNe => match self.expand_pattern_word(ast, rhs) {
-                            Ok(v) => v,
-                            Err(Fail::Arith(m)) => { self.write_arith_error(&m, false)?; return Ok(None); }
-                            Err(e) => return Err(e),
-                        },
-                        CondBinOp::RegexMatch => match self.expand_regex_word(ast, rhs) {
-                            Ok(v) => v,
-                            Err(Fail::Arith(m)) => { self.write_arith_error(&m, false)?; return Ok(None); }
-                            Err(e) => return Err(e),
-                        },
-                        _ => {
-                            let Some(mut done) = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::Word(rhs), false, false))? else {
-                                return self.suspend_cond(ast, st, CondTask::BinaryRhs { op, lhs, rhs });
-                            };
-                            done.take_scalar(self)
-                        }
+                    let Some(mut done) = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::Word(rhs), false, false))? else {
+                        return self.suspend_cond(ast, st, CondTask::BinaryRhs { op, lhs, rhs });
                     };
+                    let r = done.take_scalar(self);
                     let Some(ok) = self.eval_cond_binary(op, &lhs, &r)? else { return Ok(None); };
+                    st.vals.try_push(ok)?;
+                }
+                CondTask::BinaryRhsEsc { op, lhs, rhs, mut idx, mut buf, mut units } => {
+                    let parts = &ast.parts[ast.words[rhs.0 as usize].parts.range()];
+                    while let Some(&part) = parts.get(idx as usize) {
+                        let Some(mut done) = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::One(part, false), false, false))? else {
+                            return self.suspend_cond(ast, st, CondTask::BinaryRhsEsc { op, lhs, rhs, idx, buf, units });
+                        };
+                        let val = done.take_scalar(self);
+                        self.charge_work(1 + (val.len() / BYTE_CHUNK) as u64)?;
+                        units += utf16_len(&val);
+                        if units > self.shell.lim.vals[I_STRING_LENGTH] {
+                            return Err(Fail::StringLength);
+                        }
+                        if let Some(meta) = rhs_escape_meta(op, &part) {
+                            for &c in val.iter() {
+                                if meta.contains(&c) {
+                                    buf.try_push(b'\\')?;
+                                }
+                                buf.try_push(c)?;
+                            }
+                        } else {
+                            buf.try_extend_from_slice(&val)?;
+                        }
+                        idx += 1;
+                    }
+                    let Some(ok) = self.eval_cond_binary(op, &lhs, &buf)? else { return Ok(None); };
                     st.vals.try_push(ok)?;
                 }
                 CondTask::Eval(id) => match ast.cond_nodes[id.0 as usize] {
@@ -96,7 +149,14 @@ impl Fiber {
                         let v = done.take_scalar(self);
                         match ast.cond_nodes[id.0 as usize] {
                             CondExpr::Word(_) => st.vals.try_push(!v.is_empty())?,
-                            CondExpr::Binary { op, right, .. } => st.tasks.try_push(CondTask::BinaryRhs { op, lhs: v, rhs: right })?,
+                            CondExpr::Binary { op, right, .. } => {
+                                let task = if matches!(op, CondBinOp::StrEq | CondBinOp::StrNe | CondBinOp::RegexMatch) {
+                                    CondTask::BinaryRhsEsc { op, lhs: v, rhs: right, idx: 0, buf: KBytes::new_in(&self.live), units: 0 }
+                                } else {
+                                    CondTask::BinaryRhs { op, lhs: v, rhs: right }
+                                };
+                                st.tasks.try_push(task)?;
+                            }
                             CondExpr::Unary { op, .. } => {
                                 if let Some(pred) = test_op_of_unary(op) {
                                     if pred == TestOp::NotStored || v.is_empty() || v.contains(&0) {
@@ -188,16 +248,8 @@ impl Fiber {
                 }
             }
             CondBinOp::Eq | CondBinOp::Ne | CondBinOp::Lt | CondBinOp::Le | CondBinOp::Gt | CondBinOp::Ge => {
-                let a = match self.eval_arith_str(l) {
-                    Ok(v) => crate::num::f64_trunc(v) as i64,
-                    Err(Fail::Arith(m)) => { self.write_arith_error(&m, false)?; return Ok(None); }
-                    Err(e) => return Err(e),
-                };
-                let b = match self.eval_arith_str(r) {
-                    Ok(v) => crate::num::f64_trunc(v) as i64,
-                    Err(Fail::Arith(m)) => { self.write_arith_error(&m, false)?; return Ok(None); }
-                    Err(e) => return Err(e),
-                };
+                let a = crate::num::f64_trunc(self.eval_arith_str(l)?) as i64;
+                let b = crate::num::f64_trunc(self.eval_arith_str(r)?) as i64;
                 Ok(Some(match op {
                     CondBinOp::Eq => a == b,
                     CondBinOp::Ne => a != b,
