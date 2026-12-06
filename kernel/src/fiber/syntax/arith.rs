@@ -107,11 +107,26 @@ enum Reduction {
     Suspended,
 }
 
-    fn is_syntax_error(&self, id: ArithId) -> bool {
-        matches!(
-            self.ctx.ast.arith_nodes[id.0 as usize],
-            ArithExpr::SyntaxError { .. }
+impl ParseCtx<'_, '_> {
+    pub(super) fn start_arith(
+        &mut self,
+        src: SliceRef,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        let mut at = 0;
+        skip_ws(self.slice(src), &mut at);
+        if at >= src.len() {
+            self.ret = ParseResult::Arith(self.ast.push_arith(ArithExpr::Number(0))?);
+            return Ok(());
+        }
+        let frame = KBox::try_new_in(
+            ArithExprFrame::new(ArithMode::Root, src, at, err_pos, origin, self.budget),
+            self.budget,
         )
+        .map_err(|(_, e)| Error::Memory(e))?;
+        self.push_frame(ParseFrame::ArithExpr(frame))?;
+        Ok(())
     }
 
     fn patch_err_tok(&mut self, id: ArithId, tok: &[u8]) -> Result<(), Error> {
