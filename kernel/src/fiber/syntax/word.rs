@@ -2051,95 +2051,67 @@ impl ParenScan {
         Self { analyzed: false, unmatched_opens: KVec::new_in(budget), cursor: 0 }
     }
 
-    while i < raw.len() && depth > 0 {
-        ctx.charge_scan(i, &mut next_charge_at)?;
-        let b = raw[i];
-        if in_sq {
-            if b == b'\'' {
-                in_sq = false;
-            }
-            i += 1;
-            continue;
+    fn is_unmatched(&mut self, open: usize) -> bool {
+        while self.cursor < self.unmatched_opens.len()
+            && (self.unmatched_opens[self.cursor] as usize) < open
+        {
+            self.cursor += 1;
         }
-        if in_dq {
-            if b == b'\\' && i + 1 < raw.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_dq = false;
-            }
+        self.unmatched_opens.get(self.cursor) == Some(&(open as u32))
+    }
+}
+
+fn scan_param_name(s: &[u8]) -> (usize, bool) {
+    let Some(&first) = s.first() else {
+        return (0, false);
+    };
+    if ident_start(first) {
+        let mut i = 1;
+        while s.get(i).is_some_and(|&b| ident_byte(b)) {
             i += 1;
-            continue;
         }
-        match b {
-            b'\\' if i + 1 < raw.len() => i += 2,
-            b'$' if raw.get(i + 1) == Some(&b'\'') => {
-                i = skip_ansic(raw, i);
-            }
-            b'\'' => {
-                in_sq = true;
-                i += 1;
-            }
-            b'"' => {
-                in_dq = true;
-                i += 1;
-            }
-            b'$' if raw.get(i + 1) == Some(&b'{') => {
-                let Some((_, end)) = scan_braced_inner(raw, i + 1) else {
-                    if !scan.analyzed {
-                        analyze_valid_braces(raw, open_idx + 1, ctx, scan)?;
-                    }
-                    return Ok(None);
-                };
-                i = end;
-            }
-            b'{' => {
-                depth += 1;
-                i += 1;
-            }
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
+        if s.get(i) == Some(&b'[') {
+            if let Some(end) = find_matching_bracket(s, i) {
+                i = end + 1;
+                if s.get(i) == Some(&b'[') {
+                    return (i, true);
                 }
-                i += 1;
             }
-            b',' if depth == 1 => {
-                commas.try_push(i)?;
-                i += 1;
-            }
+        }
+        return (i, false);
+    }
+    if first.is_ascii_digit() {
+        let mut i = 1;
+        while s.get(i).is_some_and(|b| b.is_ascii_digit()) {
+            i += 1;
+        }
+        return (i, false);
+    }
+    if matches!(first, b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-') {
+        return (1, false);
+    }
+    (0, false)
+}
+
+fn split_substring_colon_idx(s: &[u8]) -> (usize, Option<usize>) {
+    let mut paren = 0u32;
+    let mut brace = 0u32;
+    let mut bracket = 0u32;
+    let mut i = 0;
+    while i < s.len() {
+        match s[i] {
+            b'\\' if i + 1 < s.len() => i += 2,
+            b'(' => { paren += 1; i += 1; }
+            b')' => { paren = paren.saturating_sub(1); i += 1; }
+            b'{' => { brace += 1; i += 1; }
+            b'}' => { brace = brace.saturating_sub(1); i += 1; }
+            b'[' => { bracket += 1; i += 1; }
+            b']' => { bracket = bracket.saturating_sub(1); i += 1; }
+            b':' if paren == 0 && brace == 0 && bracket == 0 => return (i, Some(i + 1)),
             _ => i += 1,
         }
     }
-    if depth != 0 {
-        if !scan.analyzed {
-            analyze_valid_braces(raw, open_idx + 1, ctx, scan)?;
-        }
-        return Ok(None);
-    }
-    let close_idx = i;
-    let inner = &raw[open_idx + 1..close_idx];
-
-    // Comma list `{a,b,...}`
-    if !commas.is_empty() {
-        return parse_brace_comma_list(raw, open_idx, close_idx, &commas, err_pos, ctx);
-    }
-
-    // Sequence `{start..end}` or `{start..end..step}`
-    if let Some(range_item) = try_parse_brace_range(inner, &raw[open_idx..=close_idx], ctx)? {
-        let start = ctx.ast.brace_items.len();
-        ctx.ast.brace_items.try_push(range_item)?;
-        return Ok(Some((
-            WordPart::BraceExpand(Span::new(start, ctx.ast.brace_items.len())),
-            close_idx + 1,
-        )));
-    }
-
-    if !scan.analyzed {
-        analyze_valid_braces(raw, open_idx + 1, ctx, scan)?;
-    }
-    Ok(None)
+    (s.len(), None)
 }
 
 /// Single O(N) stack pass recording every `{` index in `raw[start_from..]` that forms a valid
