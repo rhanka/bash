@@ -27,7 +27,7 @@ mod scope;
 use redir::RedirSetup;
 pub(super) use redir::{ERR_SLOT, OUT_SLOT};
 pub(super) use scope::is_call_var;
-use scope::is_special_builtin;
+use scope::{is_special_builtin, Credit};
 #[cfg(test)]
 #[path = "scope_tests.rs"]
 mod scope_tests;
@@ -57,6 +57,7 @@ pub(super) struct Vm {
     pub pipes: KVec<KChunks>,
     pub(super) redirect_reply: Option<Result<(), Code>>,
     exit_script: bool,
+    pub(super) early_exit: bool,
     /// The substitution a suspended word waits on, and its captured output once it ran.
     pub(super) subst_req: Option<WordPart>,
     pub(super) subst_out: Option<KBytes>,
@@ -89,6 +90,7 @@ impl Vm {
             pipes: KVec::new_in(live),
             redirect_reply: None,
             exit_script: false,
+            early_exit: false,
             subst_req: None,
             subst_out: None,
             subst_depth: 0,
@@ -107,16 +109,8 @@ impl Vm {
 /// Frames drop one at a time, so no drop recurses with shell nesting (§4.3).
 impl Drop for Vm {
     fn drop(&mut self) {
-        let mut credit = self.simple.take().map_or(0, |s| s.undo_credit);
-        while let Some(frame) = self.frames.pop() {
-            credit += match frame {
-                Frame::Func(f) => scope::frame_cells_credit(&f),
-                Frame::Restore { credit, .. } => credit,
-                Frame::SimpleResume(_, s) => s.undo_credit,
-                _ => 0,
-            };
-        }
-        if credit > 0 { self.frames.budget().release(credit); }
+        self.simple = None;
+        while self.frames.pop().is_some() {}
     }
 }
 
@@ -194,7 +188,7 @@ enum Frame {
     Restore {
         undo: OrderedNames<Option<EnvValue>>,
         remaining: Option<usize>,
-        credit: u64,
+        credit: Credit,
     },
     SetLastArg(Option<KRc<KBytes>>),
     Func(KBox<scope::FuncFrame>),
@@ -310,7 +304,7 @@ pub(super) struct Simple {
     name: Option<KBytes>,
     args: KVec<KBytes>,
     undo: OrderedNames<Option<EnvValue>>,
-    undo_credit: u64,
+    undo_credit: Credit,
     delims: Delimiters,
     last_arg: KBytes,
     dispatch_ready: bool,
@@ -743,7 +737,7 @@ impl Fiber {
                         name: None,
                         args: KVec::new_in(&self.live),
                         undo: OrderedNames::new_in(&self.live),
-                        undo_credit: 0,
+                        undo_credit: Credit::new(&self.live),
                         delims: Delimiters::new(),
                         last_arg: KBytes::new_in(&self.live),
                         dispatch_ready: false,
@@ -814,7 +808,7 @@ impl Fiber {
                             self.last_exit = 1;
                             self.unwind_scope_exit()?
                         }
-                        Err(fail) => { if simple.undo_credit > 0 { self.live.release(simple.undo_credit); } return Err(fail); }
+                        Err(fail) => return Err(fail),
                     };
                     match flow {
                         Flow::Next => {}
@@ -824,7 +818,9 @@ impl Fiber {
                             return Ok(Some(Step::OutOfFuel));
                         }
                         Flow::Exit => {
-                            self.update_status()?;
+                            if !self.vm.early_exit {
+                                self.update_status()?;
+                            }
                             self.vm.exit_script = true;
                             return Ok(None);
                         }
@@ -908,6 +904,9 @@ impl Fiber {
                                 continue;
                             }
                             if self.needs_mut(ast, w) {
+                                if fi.ev.is_none() {
+                                    self.hit("bash:expansion:word_glob")?;
+                                }
                                 let fi_ref = &mut *fi;
                                 if !self.fields_job(ast, w, &mut fi_ref.ev, &mut fi_ref.items)? {
                                     let part = self.vm.subst_req.take();
@@ -923,6 +922,7 @@ impl Fiber {
                                 continue;
                             }
                             if fi.arg.is_none() {
+                                self.hit("bash:expansion:word_glob")?;
                                 let (split, _) = self.expander(program).splitting(w);
                                 fi.arg = Some(Argument::new(&self.expander(program), w, split));
                             }
@@ -1225,14 +1225,14 @@ impl Fiber {
                                 self.env.remove_at(pos);
                             }
                             (None, Some(value)) => {
-                                if credit > 0 { self.live.release(core::mem::take(&mut credit)); }
+                                credit.release_all();
                                 self.env.insert_shared(&name, value)?;
                             }
                             (None, None) => {}
                         }
                         remaining = None;
                     }
-                    if credit > 0 { self.live.release(credit); }
+                    credit.release_all();
                 }
                 Frame::Func(frame) => self.return_function(frame)?,
                 _ => unreachable!(),
@@ -1588,15 +1588,14 @@ impl Fiber {
         }
     }
 
-    fn precharge_undo(&self, credit: &mut u64) -> Result<(), Fail> {
-        let b = self.restore_credit_bytes(true, false);
-        if b > 0 { self.live.charge(b)?; *credit = credit.saturating_add(b); }
+    fn precharge_undo(&self, credit: &mut Credit) -> Result<(), Fail> {
+        credit.charge(self.restore_credit_bytes(true, false))?;
         Ok(())
     }
 
     fn restore_after_command(&mut self, simple: &mut Simple) -> Result<(), Fail> {
         if !simple.undo.is_empty() {
-            let credit = core::mem::take(&mut simple.undo_credit);
+            let credit = simple.undo_credit.take();
             let undo = core::mem::replace(&mut simple.undo, OrderedNames::new_in(&self.live));
             self.vm.frames.try_push(Frame::Restore {
                 undo,
@@ -1923,15 +1922,7 @@ impl Fiber {
                 let path = self.resolve_path(&self.cwd, name)?;
                 return self.explicit_path(name, &path, search, args, last_arg);
             }
-            if self.shell.coverage {
-                const BUILTINS: core::ops::Range<usize> = 12..71;
-                if let Some(id) = BUILTINS
-                    .clone()
-                    .find(|&id| &COVERAGE_FEATURES[id].as_bytes()[13..] == name)
-                {
-                    self.hit_coverage_id(id as u16)?;
-                }
-            }
+            self.hit_builtin(name)?;
             if !self.vm.functions.is_empty() {
                 if let Some(flow) = self.try_call_function(name, args, last_arg)? {
                     return Ok(Some(flow));
@@ -2063,7 +2054,7 @@ impl Fiber {
         append: bool,
         has_command: bool,
         undo: &mut OrderedNames<Option<EnvValue>>,
-        undo_credit: &mut u64,
+        undo_credit: &mut Credit,
         pre: &mut [Option<KVec<KBytes>>],
     ) -> Result<(), Fail> {
         let words = &ast.word_lists[elems.range()];
@@ -2284,12 +2275,25 @@ impl Fiber {
                 next.try_push(bytes_in(arg, &self.live)?)?;
             }
             let old = core::mem::replace(&mut self.params, next).len();
-            self.sync_positional_env(old)?;
+            self.sync_positional_env(old, true)?;
         }
         if changed {
             self.sync_shellopts()?;
         }
         self.last_exit = 0;
+        Ok(())
+    }
+
+    fn hit_builtin(&mut self, name: &[u8]) -> Result<(), Fail> {
+        if self.shell.coverage {
+            const BUILTINS: core::ops::Range<usize> = 12..71;
+            if let Some(id) = BUILTINS
+                .clone()
+                .find(|&id| &COVERAGE_FEATURES[id].as_bytes()[13..] == name)
+            {
+                self.hit_coverage_id(id as u16)?;
+            }
+        }
         Ok(())
     }
 
@@ -2299,6 +2303,26 @@ impl Fiber {
     /// substitution (resumed at `s.arg_idx`).
     #[inline(never)]
     fn exec_assign_builtin(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
+        if !s.dispatch_ready {
+            s.dispatch_ready = true;
+            if self.shell.coverage {
+                for &w in words {
+                    let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
+                    let is_assign = matches!(
+                        parts.first(),
+                        Some(WordPart::Literal(l)) if ast.bytes(*l).iter().position(|&b| b == b'=')
+                            .is_some_and(|eq| {
+                                let lhs = &ast.bytes(*l)[..eq];
+                                identifier(lhs.strip_suffix(b"+").unwrap_or(lhs))
+                            })
+                    );
+                    if !is_assign {
+                        self.hit("bash:expansion:word_glob")?;
+                    }
+                }
+                self.hit_builtin(builtin)?;
+            }
+        }
         let mut flags = DeclareFlags::new(builtin, self.vm.call_depth > 0);
         let mut i = 0;
         while let Some(&[WordPart::Literal(lit)]) = words.get(i).map(|w| &ast.parts[ast.words[w.0 as usize].parts.range()]) {
@@ -2435,8 +2459,8 @@ impl Fiber {
         Ok(self.env.set(lhs, &value, exported)?)
     }
 
-    /// Mirrors `set --` into the `1..N`, `#`, `*` and `@` variables of the result environment.
-    fn sync_positional_env(&mut self, old: usize) -> Result<(), Fail> {
+    /// Mirrors `set --` into the `1..N`, `#`, `*` (when `include_star`) and `@` env variables.
+    pub(super) fn sync_positional_env(&mut self, old: usize, include_star: bool) -> Result<(), Fail> {
         let n = self.params.len();
         for i in n + 1..=old {
             if let Some(pos) = self.env.position(super::expand::number(i as i64).bytes()) {
@@ -2453,7 +2477,9 @@ impl Fiber {
             all.try_extend_from_slice(p)?;
         }
         self.env.set(b"#", super::expand::number(n as i64).bytes(), false)?;
-        self.env.set(b"*", &all, false)?;
+        if include_star {
+            self.env.set(b"*", &all, false)?;
+        }
         Ok(self.env.set(b"@", &all, false)?)
     }
 
@@ -2543,24 +2569,33 @@ impl Fiber {
 
     /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n` (§5.4).
     fn exec_loop_jump(&mut self, args: &[KBytes], is_continue: bool) -> Result<Flow, Fail> {
-        let depth = self
-            .vm
-            .frames
-            .iter()
-            .rev()
-            .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
-            .filter(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }))
-            .count();
+        let mut depth = 0usize;
+        let mut in_func = false;
+        let mut parent_in_loop = false;
+        for f in self.vm.frames.iter().rev() {
+            match f {
+                Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. } => depth += 1,
+                Frame::Func(_) => in_func = true,
+                Frame::SubshellEnd(s) => {
+                    parent_in_loop = s.parent_in_loop;
+                    break;
+                }
+                Frame::SubstEnd(_) => break,
+                _ => {}
+            }
+        }
         if depth == 0 {
             self.last_exit = 0;
-            if self.vm.frames.iter().rev().find_map(|f| match f {
-                Frame::SubshellEnd(s) => Some(s.parent_in_loop),
-                Frame::SubstEnd(_) => Some(false),
-                _ => None,
-            }).unwrap_or(false) {
+            if parent_in_loop {
+                if in_func {
+                    self.write_out(Chan::Stderr, b"subshell exit\n")?;
+                }
                 let mut undo = KVec::new_in(&self.live);
                 while let Some(f) = self.vm.frames.pop() {
-                    if matches!(f, Frame::SubshellEnd(_)) { self.vm.frames.try_push(f)?; break; }
+                    if (in_func && matches!(f, Frame::Func(_))) || (!in_func && matches!(f, Frame::SubshellEnd(_))) {
+                        self.vm.frames.try_push(f)?;
+                        break;
+                    }
                     Self::keep_undo(f, &mut undo)?;
                 }
                 while let Some(frame) = undo.pop() { self.vm.frames.try_push(frame)?; }
@@ -2572,7 +2607,12 @@ impl Fiber {
             let code = if is_continue || args.len() > 1 { 1 } else { 128 };
             if args.len() == 1 { self.diag(&[name, &args[0], b": numeric argument required"], code)?; }
             else { self.diag(&[name, b"too many arguments"], code)?; }
-            return self.unwind_scope_exit();
+            if self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_))) {
+                return self.unwind_scope_exit();
+            }
+            self.vm.early_exit = true;
+            self.vm.exit_script = true;
+            return Ok(Flow::Exit);
         };
         self.last_exit = 0;
         let mut n = n.min(depth);

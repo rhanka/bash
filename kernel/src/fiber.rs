@@ -1127,7 +1127,7 @@ impl Fiber {
         match self.run_vm() {
             Ok(Some(step)) => step,
             Ok(None) => {
-                self.finish(self.last_exit, Status::Completed, None, false, None);
+                self.finish(self.last_exit, Status::Completed, None, self.vm.early_exit, None);
                 self.done_step()
             }
             Err(fail) => self.end_fail(fail),
