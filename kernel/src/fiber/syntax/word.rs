@@ -575,22 +575,61 @@ impl ParseCtx<'_, '_> {
         Ok(())
     }
 
+    #[inline(never)]
+    fn step_word_dollar(&mut self, f: &mut WordFrame) -> PRes<bool> {
+        let i = f.i as usize;
+        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+        match self.inspect_dollar(f.raw, i, f.err_pos, f.origin)? {
+            DollarChild::Ready(part, next_i) => {
+                self.push_part(part)?;
+                f.i = next_i as u32;
+                f.lit_start = next_i as u32;
+                Ok(false)
+            }
+            DollarChild::Param { inner, origin, next_i } => {
+                let err_pos = f.err_pos;
+                f.pending = PendingPart::Param { next_i: next_i as u32 };
+                self.push_frame(ParseFrame::Word(*f))?;
+                self.start_param_expand(inner, err_pos, origin)?;
+                Ok(true)
+            }
+            DollarChild::Arith { inner, origin, raw_span, next_i } => {
+                let err_pos = f.err_pos;
+                f.pending = PendingPart::Arith { raw: raw_span, next_i: next_i as u32 };
+                self.push_frame(ParseFrame::Word(*f))?;
+                self.start_arith_root(inner, err_pos, origin, false)?;
+                Ok(true)
+            }
+            DollarChild::SubScript { inner, origin, next_i } => {
+                let err_pos = f.err_pos;
+                f.pending = PendingPart::CmdSubst { backtick: false, next_i: next_i as u32 };
+                self.push_frame(ParseFrame::Word(*f))?;
+                self.start_sub_script(inner, err_pos, origin)?;
+                Ok(true)
+            }
+        }
+    }
+
+    #[inline(never)]
     fn start_double_quoted(
         &mut self,
         raw: SliceRef,
         open_idx: usize,
         err_pos: Pos,
         origin: OriginInfo,
-    ) -> Result<(), Error> {
+    ) -> PRes {
         self.step(err_pos)?;
-        let start = open_idx + 1;
-        self.push_frame(ParseFrame::DoubleQuoted(DoubleQuotedFrame {
+        let start = (open_idx + 1) as u32;
+        let parts_base = self.tmp_parts.len() as u32;
+        self.push_frame(ParseFrame::Word(WordFrame {
             raw,
             err_pos,
             origin,
-            parts: KVec::new_in(self.budget),
+            parts_base,
             i: start,
             lit_start: start,
+            scan_idx: NONE_U32,
+            flags: WF_DQ,
             pending: PendingPart::None,
         }))?;
         Ok(())
