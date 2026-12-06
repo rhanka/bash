@@ -29,9 +29,41 @@ struct MapInternal<K, V> {
     _edges: [core::mem::MaybeUninit<core::ptr::NonNull<MapLeaf<K, V>>>; MAP_CAP + 1],
 }
 
-/// Pre-charged `restore_credit` held by `frame` (used when `Drop for Vm` cleans up early exits).
-pub(super) fn frame_cells_credit(frame: &FuncFrame) -> u64 {
-    frame.cells.iter().map(|c| c.restore_credit).sum()
+/// Pre-charged bytes in `Fiber.live` released automatically on drop unless taken or released.
+pub(super) struct Credit {
+    bytes: u64,
+    budget: Budget,
+}
+
+impl Credit {
+    pub(super) fn new(budget: &Budget) -> Self {
+        Self { bytes: 0, budget: budget.clone() }
+    }
+
+    pub(super) fn charge(&mut self, bytes: u64) -> Result<(), MemError> {
+        if bytes > 0 {
+            self.budget.charge(bytes)?;
+            self.bytes = self.bytes.saturating_add(bytes);
+        }
+        Ok(())
+    }
+
+    pub(super) fn take(&mut self) -> Self {
+        Self { bytes: core::mem::take(&mut self.bytes), budget: self.budget.clone() }
+    }
+
+    pub(super) fn release_all(&mut self) {
+        let bytes = core::mem::take(&mut self.bytes);
+        if bytes > 0 {
+            self.budget.release(bytes);
+        }
+    }
+}
+
+impl Drop for Credit {
+    fn drop(&mut self) {
+        self.release_all();
+    }
 }
 
 /// The visible binding of one name before a `local` of this frame shadowed it. Attributes are
@@ -40,7 +72,7 @@ pub(super) struct SavedCell {
     name: KBytes,
     scalar: Option<(crate::util::Name, EnvValue)>,
     array: Option<ShellArray>,
-    pub(super) restore_credit: u64,
+    pub(super) restore_credit: Credit,
 }
 
 impl Fiber {
@@ -91,7 +123,7 @@ impl Fiber {
     /// Leaves a function frame: locals (in reverse declaration order), positionals, program and
     /// call depth return to the caller's. Restores every cell before reporting any budget excess.
     pub(super) fn return_function(&mut self, frame: KBox<FuncFrame>) -> Result<(), Fail> {
-        self.restore_frame(frame, true).map_or(Ok(()), |e| Err(Fail::Mem(e)))
+        self.restore_frame(frame, true)
     }
 
     fn restore_env_slot(&mut self, name: &crate::util::Name, prev: Option<EnvValue>, err: &mut Option<MemError>) {
@@ -104,18 +136,16 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Option<MemError> {
+    fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Result<(), Fail> {
         let FuncFrame { prior_params, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
-        self.params = prior_params;
+        let old_params = core::mem::replace(&mut self.params, prior_params).len();
         self.switch_program(prior_prog);
         self.vm.call_depth -= 1;
         drop(name);
         let mut err = None;
         reserve_scope(|| {
-            while let Some(cell) = cells.pop() {
-                if cell.restore_credit > 0 {
-                    self.live.release(cell.restore_credit);
-                }
+            while let Some(mut cell) = cells.pop() {
+                cell.restore_credit.release_all();
                 match cell.scalar {
                     Some((n, v)) => self.restore_env_slot(&n, Some(v), &mut err),
                     None => if let Some(pos) = self.env.position(&cell.name) { drop(self.env.remove_at(pos)); },
@@ -130,7 +160,16 @@ impl Fiber {
             }
         });
         drop(cells);
-        err
+        if let Some(e) = err {
+            return Err(Fail::Mem(e));
+        }
+        if self.env.get(b"#").is_some() || self.env.get(b"@").is_some() || self.env.get(b"1").is_some() {
+            let res = self.sync_positional_env(old_params, false);
+            if check_budget {
+                res?;
+            }
+        }
+        Ok(())
     }
 
     /// Locals of the innermost function frame. A subshell, pipeline stage or substitution restores
@@ -145,10 +184,6 @@ impl Fiber {
     pub(super) fn truncate_cells(&mut self, len: usize) {
         if self.vm.call_depth > 0 {
             if let Some(Frame::Func(f)) = self.vm.frames.iter_mut().rev().find(|f| matches!(f, Frame::Func(_))) {
-                let sum: u64 = f.cells[len.min(f.cells.len())..].iter().map(|c| c.restore_credit).sum();
-                if sum > 0 {
-                    self.live.release(sum);
-                }
                 f.cells.truncate(len);
             }
         }
@@ -166,21 +201,21 @@ impl Fiber {
     pub(in super::super) fn unwind_scopes(&mut self, exit: i32) {
         let mut swapped = false;
         reserve_scope(|| {
-            if let Some(simple) = self.vm.simple.take() {
-                if simple.undo_credit > 0 { self.live.release(simple.undo_credit); }
+            if let Some(mut simple) = self.vm.simple.take() {
+                simple.undo_credit.release_all();
                 self.restore_undo(simple.undo);
             }
             while let Some(frame) = self.vm.frames.pop() {
                 let saved = match frame {
-                    Frame::Func(f) => { self.restore_frame(f, false); continue; }
-                    Frame::Restore { undo, credit, .. } => {
-                        if credit > 0 { self.live.release(credit); }
+                    Frame::Func(f) => { let _ = self.restore_frame(f, false); continue; }
+                    Frame::Restore { undo, mut credit, .. } => {
+                        credit.release_all();
                         self.restore_undo(undo);
                         continue;
                     }
                     Frame::SimpleResume(_, s) => {
-                        let s = KBox::into_inner(s);
-                        if s.undo_credit > 0 { self.live.release(s.undo_credit); }
+                        let mut s = KBox::into_inner(s);
+                        s.undo_credit.release_all();
                         self.restore_undo(s.undo);
                         continue;
                     }
@@ -223,10 +258,8 @@ impl Fiber {
         let key = bytes_in(name, &self.live)?;
         let pos = self.env.position(name);
         let has_array = self.arrays.arrays.contains_key(name);
-        let restore_credit = self.restore_credit_bytes(pos.is_some(), has_array);
-        if restore_credit > 0 {
-            self.live.charge(restore_credit)?;
-        }
+        let mut restore_credit = Credit::new(&self.live);
+        restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array))?;
         let scalar = match pos {
             Some(pos) if prefixed => self.env.entry(pos).map(|(n, v)| (n.clone(), v.clone())),
             Some(pos) => Some(self.env.remove_at(pos)),
