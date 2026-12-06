@@ -1210,77 +1210,76 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 ScanKind::ArithSubst { depth: 2 }
             }
             ScanPush::LegacyArith => {
-                self.copy_one(buf)?;
-                ScanKind::LegacyArith { depth: 1 }
+                ScanKind::Delim { open: b'[', close: b']', eof: DelimEof::Bracket, allow_subst: false, depth: 1 }
             }
-            ScanPush::ProcOrCmdSubst => {
-                self.copy_one(buf)?;
-                ScanKind::ProcOrCmdSubst {
-                    paren_depth: 1,
-                    case_depth: 0,
-                    in_case_pat: false,
-                    word_start: true,
-                    word_buf: [0; 8],
-                    word_len: 0,
-                }
-            }
+            ScanPush::ProcOrCmdSubst => ScanKind::ProcOrCmdSubst {
+                paren_depth: 1,
+                case_depth: 0,
+                in_case_pat: false,
+                word_start: true,
+                word_buf: [0; 4],
+                word_len: 0,
+            },
             ScanPush::BalancedParens => {
-                self.copy_one(buf)?;
-                ScanKind::BalancedParens { depth: 1 }
+                ScanKind::Delim { open: b'(', close: b')', eof: DelimEof::None, allow_subst: false, depth: 1 }
             }
             ScanPush::ArrayLiteral => {
-                self.copy_one(buf)?;
-                ScanKind::ArrayLiteral { depth: 1 }
+                ScanKind::Delim { open: b'(', close: b')', eof: DelimEof::Array, allow_subst: true, depth: 1 }
             }
             ScanPush::BalancedBrackets => {
-                self.copy_one(buf)?;
-                ScanKind::BalancedBrackets { depth: 1 }
+                ScanKind::Delim { open: b'[', close: b']', eof: DelimEof::None, allow_subst: false, depth: 1 }
             }
         };
-        frames.try_push(ScanFrame { outer_depth, kind })?;
+        if let Err(e) = frames.try_push(ScanFrame { outer_depth, kind }) {
+            return Err(self.fail_mem(e));
+        }
         Ok(())
     }
 
+    #[inline(never)]
     fn drain_scan_frames(
         &mut self,
         frames: &mut KVec<ScanFrame>,
         buf: &mut KVec<u8>,
-    ) -> Result<(), Error> {
+    ) -> LRes {
         while !frames.is_empty() {
             let Some(b) = self.peek() else {
                 let frame = frames.pop().unwrap();
                 self.depth = frame.outer_depth;
                 match frame.kind {
                     ScanKind::DoubleQuote { open_line } => {
-                        return Err(self.err_eof_lexer(
+                        return Err(self.fail_eof_lexer(
                             open_line,
                             "unexpected EOF while looking for matching `\"'",
                         ));
                     }
-                    ScanKind::BraceExpand { .. } => {
-                        return Err(self.err_eof_parser(
-                            Pos { line: 0, col: 0 },
-                            "unexpected EOF while looking for matching '}'",
-                        ));
-                    }
                     ScanKind::ArithSubst { .. } | ScanKind::ProcOrCmdSubst { .. } => {
-                        return Err(self.err_eof_parser(
-                            self.pos(),
+                        let pos = self.pos();
+                        return Err(self.fail_eof_parser(
+                            pos,
                             "unexpected EOF while looking for matching `)'",
                         ));
                     }
-                    ScanKind::LegacyArith { .. } => {
-                        return Err(self.err_eof_parser(
-                            self.pos(),
-                            "unexpected EOF while looking for matching `]'",
-                        ));
-                    }
-                    ScanKind::ArrayLiteral { .. } => {
-                        return Err(self.err_eof_parser(self.pos(), "Expected RPAREN, got EOF"));
-                    }
-                    ScanKind::BalancedParens { .. } | ScanKind::BalancedBrackets { .. } => {
-                        continue;
-                    }
+                    ScanKind::Delim { eof, .. } => match eof {
+                        DelimEof::Brace => {
+                            return Err(self.fail_eof_parser(
+                                Pos { line: 0, col: 0 },
+                                "unexpected EOF while looking for matching '}'",
+                            ));
+                        }
+                        DelimEof::Bracket => {
+                            let pos = self.pos();
+                            return Err(self.fail_eof_parser(
+                                pos,
+                                "unexpected EOF while looking for matching `]'",
+                            ));
+                        }
+                        DelimEof::Array => {
+                            let pos = self.pos();
+                            return Err(self.fail_eof_parser(pos, "Expected RPAREN, got EOF"));
+                        }
+                        DelimEof::None => continue,
+                    },
                 }
             };
             self.checkpoint()?;
@@ -1298,8 +1297,8 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         self.copy_one(buf)?;
                     }
                 },
-                ScanKind::BraceExpand { depth } => match b {
-                    b'}' => {
+                ScanKind::Delim { open, close, allow_subst, depth, .. } => {
+                    if b == *close {
                         self.copy_one(buf)?;
                         *depth -= 1;
                         if *depth == 0 {
@@ -1307,21 +1306,25 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         } else {
                             self.leave_inline_depth();
                         }
-                    }
-                    b'{' => {
+                    } else if b == *open {
                         self.enter_inline_depth()?;
                         self.copy_one(buf)?;
                         *depth += 1;
+                    } else {
+                        match b {
+                            b'\\' => self.copy_escaped_in_word(buf)?,
+                            b'\'' => self.scan_sq(buf, false)?,
+                            b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
+                            b'$' if *allow_subst => {
+                                action = self.scan_dollar_in_frame(buf, true, false)?;
+                            }
+                            b'`' if *allow_subst => self.scan_backtick(buf)?,
+                            _ => {
+                                self.copy_one(buf)?;
+                            }
+                        }
                     }
-                    b'\\' => self.copy_escaped_in_word(buf)?,
-                    b'\'' => self.scan_single_quote(buf)?,
-                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
-                    b'$' => action = self.scan_dollar_in_frame(buf, true, false)?,
-                    b'`' => self.scan_backtick(buf)?,
-                    _ => {
-                        self.copy_one(buf)?;
-                    }
-                },
+                }
                 ScanKind::ArithSubst { depth } => match b {
                     b'(' => {
                         if *depth >= 2 {
@@ -1346,32 +1349,10 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         }
                     }
                     b'\\' => self.copy_escaped_in_word(buf)?,
-                    b'\'' => self.scan_single_quote(buf)?,
+                    b'\'' => self.scan_sq(buf, false)?,
                     b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
                     b'$' => action = self.scan_dollar_in_frame(buf, false, false)?,
                     b'`' => self.scan_backtick(buf)?,
-                    _ => {
-                        self.copy_one(buf)?;
-                    }
-                },
-                ScanKind::LegacyArith { depth } => match b {
-                    b'[' => {
-                        self.enter_inline_depth()?;
-                        self.copy_one(buf)?;
-                        *depth += 1;
-                    }
-                    b']' => {
-                        self.copy_one(buf)?;
-                        *depth -= 1;
-                        if *depth == 0 {
-                            action = ScanAction::Pop;
-                        } else {
-                            self.leave_inline_depth();
-                        }
-                    }
-                    b'\\' => self.copy_escaped_in_word(buf)?,
-                    b'\'' => self.scan_single_quote(buf)?,
-                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
                     _ => {
                         self.copy_one(buf)?;
                     }
