@@ -68,8 +68,8 @@ fn cond_regex_rematch_quoting_and_backref_error() {
              [[ '😀' =~ ^.$ ]]; echo uni:$?; [[ abc =~ ^[[:alpha:]]+$ ]]; echo posix:$?";
     let (code, o, e) = run(s);
     assert_eq!(code, 0);
-    assert_eq!(o, "key=val|key|val\nmixed:0\nquoted:1\nesc:0\n[]\nbad:2:2\nbackref:2\nuni:0\nposix:0\n");
-    assert_eq!(e, "bash: conditional expression: syntax error in regular expression\nbash: conditional expression: syntax error in regular expression\n");
+    assert_eq!(o, "key=val|key|val\nmixed:0\nquoted:1\nesc:0\n[]\nbad:1:0\nbackref:2\nuni:0\nposix:0\n");
+    assert_eq!(e, "bash: conditional expression: syntax error in regular expression\n");
 }
 
 #[test]

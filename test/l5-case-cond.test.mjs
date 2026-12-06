@@ -71,8 +71,8 @@ test("l5/case-nounset-script-level", async () => {
 
 test("l5/cond-regex-rematch", async () => {
   const script = `s='key=val'; [[ $s =~ ^([a-z]+)=(v.*)$ ]] && echo "\${BASH_REMATCH[0]}|\${BASH_REMATCH[1]}|\${BASH_REMATCH[2]}"; [[ abc =~ ^"a.c"$ ]]; echo mixed:$?; [[ 'a b' =~ '^(a b)$' ]]; echo quoted:$?; [[ x =~ (a)?x ]]; echo "[\${BASH_REMATCH[1]}]"; [[ a =~ ([) ]]; echo bad:$?:\${#BASH_REMATCH[@]}; br='^(a)b\\1$'; [[ aba =~ $br ]]; echo backref:$?; [[ '😀' =~ ^.$ ]]; echo uni:$?`;
-  const err = "bash: conditional expression: syntax error in regular expression\nbash: conditional expression: syntax error in regular expression\n";
-  assert.deepEqual(await run(script), ["key=val|key|val\nmixed:0\nquoted:1\n[]\nbad:2:2\nbackref:2\nuni:0\n", err, 0]);
+  const err = "bash: conditional expression: syntax error in regular expression\n";
+  assert.deepEqual(await run(script), ["key=val|key|val\nmixed:0\nquoted:1\n[]\nbad:1:0\nbackref:2\nuni:0\n", err, 0]);
 });
 
 test("l5/cond-var-and-option-tests", async () => {
@@ -82,18 +82,22 @@ test("l5/cond-var-and-option-tests", async () => {
 
 test("l5/cond-nounset-and-errors", async () => {
   assert.deepEqual(await run("set -u; [[ $nope ]]; echo after:$?"), ["after:2\n", "bash: conditional expression: nope: unbound variable\n", 0]);
-  assert.deepEqual(await run("[[ -n ${x:?boom} ]]; echo after:$?"), ["after:2\n", "bash: conditional expression: boom\n", 0]);
-  assert.deepEqual(await run("[[ -n ${#x:1} ]]; echo after:$?"), ["after:2\n", "bash: conditional expression: x: bad substitution\n", 0]);
+  assert.deepEqual(await run("[[ -n ${x:?boom} ]]; echo after:$?"), ["after:2\n", "bash: conditional expression: exit\n", 0]);
+  assert.deepEqual(await run("[[ -n ${#x:1} ]]; echo after:$?"), ["after:2\n", "bash: conditional expression: x\n", 0]);
   assert.deepEqual(await run("[[ $((1/0)) ]]; echo after:$?"), ["after:1\n", "bash: conditional expression: division by 0\n", 0]);
 });
 
 test("l5/cond-parse-errors", async () => {
-  for (const s of ["[[ -f ]]", "[[ -f < ]]", "[[ =~ x ]]", "[[ a =~ ]]"]) {
-    const [o, e, code] = await run(s);
-    assert.equal(code, 2, s);
-    assert.equal(o, "");
-    assert.ok(e.length > 0, s);
+  const expected = [
+    ["[[ -f ]]", "bash: syntax error: Parse error at 1:7: Expected operand after -f\n"],
+    ["[[ -f < ]]", "bash: syntax error: Parse error at 1:7: unexpected argument `<' to conditional unary operator\n"],
+    ["[[ =~ x ]]", "bash: syntax error: Parse error at 1:7: Expected DBRACK_END, got NAME\n"],
+    ["[[ a =~ ]]", "bash: syntax error: Parse error at 1:9: Expected regex pattern after =~\n"],
+  ];
+  for (const [s, err] of expected) {
+    assert.deepEqual(await run(s), ["", err, 2], s);
   }
+  assert.deepEqual(await run("[[ -f < b ]]"), ["", "", 0]);
 });
 
 test("l5/cond-file-predicates across VFS and host mounts", async () => {

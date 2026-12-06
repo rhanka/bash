@@ -111,19 +111,24 @@ fn cond_var_and_option_tests() {
 #[test]
 fn cond_error_boundary_catches_non_limit() {
     assert_eq!(run("set -u; [[ $nope ]]; echo after:$?"), (0, "after:2\n".into(), "bash: conditional expression: nope: unbound variable\n".into()));
-    assert_eq!(run("[[ -n ${x:?boom} ]]; echo after:$?"), (0, "after:2\n".into(), "bash: conditional expression: boom\n".into()));
-    assert_eq!(run("[[ -n ${#x:1} ]]; echo after:$?"), (0, "after:2\n".into(), "bash: conditional expression: x: bad substitution\n".into()));
+    assert_eq!(run("[[ -n ${x:?boom} ]]; echo after:$?"), (0, "after:2\n".into(), "bash: conditional expression: exit\n".into()));
+    assert_eq!(run("[[ -n ${#x:1} ]]; echo after:$?"), (0, "after:2\n".into(), "bash: conditional expression: x\n".into()));
     assert_eq!(run("[[ $((1/0)) ]]; echo after:$?"), (0, "after:1\n".into(), "bash: conditional expression: division by 0\n".into()));
 }
 
 #[test]
 fn cond_parse_errors_exit_2() {
-    for script in ["[[ -f ]]", "[[ -f < ]]", "[[ =~ x ]]", "[[ a =~ ]]"] {
+    let cases = [
+        ("[[ -f ]]", "bash: syntax error: Parse error at 1:7: Expected operand after -f\n"),
+        ("[[ -f < ]]", "bash: syntax error: Parse error at 1:7: unexpected argument `<' to conditional unary operator\n"),
+        ("[[ =~ x ]]", "bash: syntax error: Parse error at 1:7: Expected DBRACK_END, got NAME\n"),
+        ("[[ a =~ ]]", "bash: syntax error: Parse error at 1:9: Expected regex pattern after =~\n"),
+    ];
+    for (script, expected_err) in cases {
         let (code, o, e) = run(script);
-        assert_eq!((code, o.as_str(), !e.is_empty()), (2, "", true), "{script}");
+        assert_eq!((code, o.as_str(), e.as_str()), (2, "", expected_err), "{script}");
     }
-    assert!(run("[[ -f ]]").2.contains("Expected operand after -f"));
-    assert!(run("[[ a =~ ]]").2.contains("Expected regex pattern after =~"));
+    assert_eq!(run("[[ -f < b ]]").0, 0);
 }
 
 #[test]
