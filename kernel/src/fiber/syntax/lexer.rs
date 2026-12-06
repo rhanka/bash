@@ -1702,28 +1702,30 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         i += 1;
                     }
                     if i >= self.src.len() {
-                        return Err(self.err_eof_lexer(
-                            self.line,
+                        let line = self.line;
+                        return Err(self.fail_eof_lexer(
+                            line,
                             "unexpected EOF while looking for matching `''",
                         ));
                     }
-                    delim.try_extend_from_slice(&self.src[start..i])?;
+                    delim.try_extend_from_slice(&self.src[start..i]).map_err(|e| self.fail_mem(e))?;
                     i += 1;
                 }
-                b'$' if self.src.get(i + 1) == Some(&b'"') => {
+                b'"' | b'$' if self.src[i] == b'"' || self.src.get(i + 1) == Some(&b'"') => {
                     quoted = true;
-                    i += 2;
+                    i += if self.src[i] == b'"' { 1 } else { 2 };
                     while i < self.src.len() && self.src[i] != b'"' {
                         if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
                         if self.src[i] == b'\\' && i + 1 < self.src.len() {
                             i += 1;
                         }
-                        delim.try_push(self.src[i])?;
+                        delim.try_push(self.src[i]).map_err(|e| self.fail_mem(e))?;
                         i += 1;
                     }
                     if i >= self.src.len() {
-                        return Err(self.err_eof_lexer(
-                            self.line,
+                        let line = self.line;
+                        return Err(self.fail_eof_lexer(
+                            line,
                             "unexpected EOF while looking for matching `\"'",
                         ));
                     }
@@ -1743,38 +1745,41 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         i += 1;
                     }
                     if p != 0 {
-                        return Err(self.err_eof_lexer(
-                            self.line,
+                        let line = self.line;
+                        return Err(self.fail_eof_lexer(
+                            line,
                             "unexpected EOF while looking for matching `)'",
                         ));
                     }
-                    delim.try_extend_from_slice(&self.src[start..i])?;
+                    delim.try_extend_from_slice(&self.src[start..i]).map_err(|e| self.fail_mem(e))?;
                 }
                 b'\\' => {
                     quoted = true;
                     i += 1;
                     if i < self.src.len() {
-                        delim.try_push(self.src[i])?;
+                        delim.try_push(self.src[i]).map_err(|e| self.fail_mem(e))?;
                         i += 1;
                     }
                 }
                 c => {
-                    delim.try_push(c)?;
+                    delim.try_push(c).map_err(|e| self.fail_mem(e))?;
                     i += 1;
                 }
             }
         }
         let span = self.push_bytes(&delim)?;
-        self.pending_heredocs.try_push(PendingHeredoc {
+        if let Err(e) = self.pending_heredocs.try_push(PendingHeredoc {
             delim: span,
             strip_tabs,
             quoted,
-        })?;
+        }) {
+            return Err(self.fail_mem(e));
+        }
         Ok(())
     }
 
     #[inline(never)]
-    fn read_heredocs(&mut self) -> Result<(), Error> {
+    fn read_heredocs(&mut self) -> LRes {
         let pending = core::mem::replace(&mut self.pending_heredocs, KVec::new_in(self.budget));
         for hd in pending.iter() {
             let src_start = self.at;
@@ -1807,22 +1812,18 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 if check == hd.delim.get(&self.bytes) {
                     break;
                 }
-                let content_line = if hd.strip_tabs {
-                    strip_leading_tabs(raw_line)
-                } else {
-                    raw_line
-                };
+                let content_line = check;
                 let joins = !hd.quoted && had_nl && has_odd_trailing_backslashes(content_line);
                 let added = if joins { content_line.len() - 1 } else { content_line.len() + 1 };
                 if (body.len() + added) as u64 > self.max_heredoc_size {
-                    if self.depth_cap < DEPTH_CAP { return Err(Error::Work); }
-                    return Err(self.err_heredoc_limit(line_num));
+                    if self.depth_cap < DEPTH_CAP { return Err(()); }
+                    return Err(self.fail_heredoc_limit(line_num));
                 }
                 if joins {
-                    body.try_extend_from_slice(&content_line[..added])?;
+                    body.try_extend_from_slice(&content_line[..added]).map_err(|e| self.fail_mem(e))?;
                 } else {
-                    body.try_extend_from_slice(content_line)?;
-                    body.try_push(b'\n')?;
+                    body.try_extend_from_slice(content_line).map_err(|e| self.fail_mem(e))?;
+                    body.try_push(b'\n').map_err(|e| self.fail_mem(e))?;
                 }
             }
             let text = self.push_bytes(&body)?;
@@ -1855,22 +1856,26 @@ enum ScanAction {
     Push(ScanPush),
 }
 
+#[derive(Clone, Copy)]
+enum DelimEof {
+    None,
+    Brace,
+    Bracket,
+    Array,
+}
+
 enum ScanKind {
     DoubleQuote { open_line: u32 },
-    BraceExpand { depth: u32 },
     ArithSubst { depth: u32 },
-    LegacyArith { depth: u32 },
+    Delim { open: u8, close: u8, eof: DelimEof, allow_subst: bool, depth: u32 },
     ProcOrCmdSubst {
         paren_depth: u32,
         case_depth: u32,
         in_case_pat: bool,
         word_start: bool,
-        word_buf: [u8; 8],
+        word_buf: [u8; 4],
         word_len: u8,
     },
-    BalancedParens { depth: u32 },
-    ArrayLiteral { depth: u32 },
-    BalancedBrackets { depth: u32 },
 }
 
 #[cold]
@@ -1913,6 +1918,35 @@ fn is_assign_lhs(lhs: &[u8]) -> bool {
     lb > 0 && identifier(&lhs[..lb]) && lhs.ends_with(b"]")
 }
 
+#[inline(never)]
+fn skip_quoted_counting(
+    src: &[u8],
+    mut i: usize,
+    quote: u8,
+    allow_esc: bool,
+    target: u8,
+    rem: &mut usize,
+) -> usize {
+    while i < src.len() {
+        let b = src[i];
+        if allow_esc && b == b'\\' && i + 1 < src.len() {
+            if src[i + 1] == target {
+                *rem = rem.saturating_sub(1);
+            }
+            i += 2;
+            continue;
+        }
+        if b == quote {
+            return i + 1;
+        }
+        if b == target {
+            *rem = rem.saturating_sub(1);
+        }
+        i += 1;
+    }
+    src.len()
+}
+
 /// Checks if raw token bytes start with an unquoted assignment LHS followed by `=` or `+=`.
 #[inline(never)]
 pub fn is_assignment_word(buf: &[u8]) -> bool {
@@ -1926,29 +1960,8 @@ pub fn is_assignment_word(buf: &[u8]) -> bool {
     if buf.get(i) == Some(&b'[') {
         i += 1;
         let mut depth = 1u32;
-        let mut in_sq = false;
-        let mut in_dq = false;
         while i < buf.len() && depth > 0 {
-            let b = buf[i];
-            if in_sq {
-                if b == b'\'' {
-                    in_sq = false;
-                }
-                i += 1;
-                continue;
-            }
-            if in_dq {
-                if b == b'\\' && i + 1 < buf.len() {
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    in_dq = false;
-                }
-                i += 1;
-                continue;
-            }
-            match b {
+            match buf[i] {
                 b'\\' if i + 1 < buf.len() => i += 2,
                 b'\'' => {
                     in_sq = true;
