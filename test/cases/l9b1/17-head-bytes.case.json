@@ -1,0 +1,46 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3",
+    "/home/user/bin.dat": {
+      "base64": "AP8KgMOpCg=="
+    },
+    "/home/user/u.txt": "héllo wörld ☃\n"
+  },
+  "id": "l9b1/17-head-bytes",
+  "steps": [
+    {
+      "script": "head -c 4 a.txt"
+    },
+    {
+      "script": "head -c4 a.txt"
+    },
+    {
+      "script": "head --bytes=5 a.txt"
+    },
+    {
+      "script": "head -c 0 a.txt"
+    },
+    {
+      "script": "head -c 999 b.txt"
+    },
+    {
+      "script": "head -c 3 bin.dat"
+    },
+    {
+      "script": "head -n 1 bin.dat"
+    },
+    {
+      "script": "head -c 2 u.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "head"
+  ],
+  "title": "head byte mode (-c, --bytes=)"
+}

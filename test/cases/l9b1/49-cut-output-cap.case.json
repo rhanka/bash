@@ -1,0 +1,36 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 8
+    }
+  },
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3"
+  },
+  "id": "l9b1/49-cut-output-cap",
+  "steps": [
+    {
+      "script": "cut -c 1 a.txt"
+    },
+    {
+      "script": "cut -c 1 b.txt"
+    },
+    {
+      "script": "echo pre; cut -c 1-2 b.txt"
+    },
+    {
+      "script": "cut -c 1-2 b.txt; echo post"
+    }
+  ],
+  "tags": [
+    "s3",
+    "cut",
+    "limits"
+  ],
+  "title": "cut output size limit (maxOutputSize: 8)"
+}

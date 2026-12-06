@@ -1,0 +1,41 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3",
+    "/home/user/d/k.txt": "k\n"
+  },
+  "id": "l9b1/38-wc-unreadable",
+  "steps": [
+    {
+      "script": "wc nope; echo \"[$?]\""
+    },
+    {
+      "script": "wc a.txt nope b.txt; echo \"[$?]\""
+    },
+    {
+      "script": "wc -l d"
+    },
+    {
+      "script": "wc nope a.txt"
+    },
+    {
+      "script": "wc ''"
+    },
+    {
+      "script": "wc nope nope2; echo \"[$?]\""
+    },
+    {
+      "script": "wc a.txt nope 2>&1"
+    }
+  ],
+  "tags": [
+    "s3",
+    "wc",
+    "errors"
+  ],
+  "title": "wc unreadable operands, directory, and empty path"
+}

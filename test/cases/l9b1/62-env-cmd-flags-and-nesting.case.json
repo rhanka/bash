@@ -1,0 +1,26 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/62-env-cmd-flags-and-nesting",
+  "steps": [
+    {
+      "script": "env echo -i"
+    },
+    {
+      "script": "env -i echo -u"
+    },
+    {
+      "script": "env echo -n hi"
+    },
+    {
+      "script": "env env echo nested"
+    }
+  ],
+  "tags": [
+    "s4",
+    "env",
+    "coverage"
+  ],
+  "title": "env COMMAND flag coverage and nested env"
+}

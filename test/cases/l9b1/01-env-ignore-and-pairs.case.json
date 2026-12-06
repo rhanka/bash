@@ -1,0 +1,28 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/01-env-ignore-and-pairs",
+  "steps": [
+    {
+      "script": "env -i"
+    },
+    {
+      "script": "env -i A=1 B=2"
+    },
+    {
+      "script": "env --ignore-environment X=1"
+    },
+    {
+      "script": "env A=1 -i"
+    },
+    {
+      "script": "env -i Z=1 A=2 M=3 Z=4"
+    }
+  ],
+  "tags": [
+    "s1",
+    "env"
+  ],
+  "title": "env -i and NAME=VALUE pairs"
+}

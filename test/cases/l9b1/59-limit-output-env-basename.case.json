@@ -1,0 +1,35 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 30
+    }
+  },
+  "id": "l9b1/59-limit-output-env-basename",
+  "steps": [
+    {
+      "script": "env -i A=0123456789012345678901234567890"
+    },
+    {
+      "script": "env -i A=01234567890123456789012345"
+    },
+    {
+      "script": "basename -a aaaaaaaaaaaaaaa bbbbbbbbbbbbbbbb"
+    },
+    {
+      "script": "basename -a aaaaaaaaaaaaaaa bbbbbbbbbbbbb"
+    },
+    {
+      "script": "echo pre; basename -a aaaaaaaaaaaaaaa bbbbbbbbbbbb"
+    }
+  ],
+  "tags": [
+    "s1",
+    "env",
+    "basename",
+    "limits"
+  ],
+  "title": "env and basename output size limit (maxOutputSize: 30)"
+}

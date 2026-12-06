@@ -1,0 +1,44 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/bin.dat": {
+      "base64": "AP8KgMOpCg=="
+    },
+    "/home/user/u.txt": "héllo wörld ☃\n",
+    "/home/user/ws.txt": "a\u000bb\fc d\n"
+  },
+  "id": "l9b1/55-div-wc-gnu",
+  "steps": [
+    {
+      "script": "wc -w ws.txt"
+    },
+    {
+      "script": "wc ws.txt"
+    },
+    {
+      "script": "wc -cm u.txt"
+    },
+    {
+      "script": "wc -lwmc u.txt"
+    },
+    {
+      "script": "wc -m -c bin.dat"
+    },
+    {
+      "script": "echo hi | wc -l - -"
+    },
+    {
+      "script": "echo hi | wc -c - a.txt -"
+    }
+  ],
+  "tags": [
+    "s3",
+    "wc",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b1-6, P-L9b1-7, P-L9b1-8): wc whitespace, -cm, and multiple -"
+}

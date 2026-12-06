@@ -1,0 +1,46 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/c.csv": "a,b,c,d\n1,2,3,4\nnocomma\n,lead\ntrail,\n",
+    "/home/user/f.tsv": "a\tb\tc\td\n1\t2\t3\t4\nx\t\tz\t\n",
+    "/home/user/t.tsv": "a\tb\tc\td\n1\t2\t3\t4\nnotab\n\nx\t\tz\n"
+  },
+  "id": "l9b1/44-cut-only-delimited",
+  "steps": [
+    {
+      "script": "cut -s -f 1 t.tsv"
+    },
+    {
+      "script": "cut --only-delimited -f 2 t.tsv"
+    },
+    {
+      "script": "cut -s -f 9 t.tsv"
+    },
+    {
+      "script": "cut -s -d , -f 2 c.csv"
+    },
+    {
+      "script": "cut -f 1 -s f.tsv"
+    },
+    {
+      "script": "cut -ss -f 1 t.tsv"
+    },
+    {
+      "script": "cut -sd -f 1 t.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut -sf 1 f.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut -f 1 t.tsv"
+    }
+  ],
+  "tags": [
+    "s3",
+    "cut"
+  ],
+  "title": "cut -s and --only-delimited"
+}

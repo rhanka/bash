@@ -1,0 +1,63 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/51-div-env-exported-only",
+  "steps": [
+    {
+      "env": {
+        "A": "1"
+      },
+      "replaceEnv": true,
+      "script": "B=2; export C=3; env"
+    },
+    {
+      "env": {
+        "A": "1"
+      },
+      "replaceEnv": true,
+      "script": "X=5 env"
+    },
+    {
+      "env": {
+        "A": "1"
+      },
+      "replaceEnv": true,
+      "script": "B=2; export C=3; env -u A D=4"
+    },
+    {
+      "env": {
+        "A": "1"
+      },
+      "replaceEnv": true,
+      "script": "export C=3; C=(x y); B=2; env; echo \"[$?]\""
+    },
+    {
+      "env": {
+        "A": "1"
+      },
+      "replaceEnv": true,
+      "script": "env - B=2; echo \"[$?]\""
+    },
+    {
+      "env": {
+        "A": "1"
+      },
+      "replaceEnv": true,
+      "script": "env B=2 -"
+    },
+    {
+      "env": {
+        "A": "1"
+      },
+      "replaceEnv": true,
+      "script": "env -; echo \"[$?]\""
+    }
+  ],
+  "tags": [
+    "s1",
+    "env",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b1-1, P-L9b1-16): env lists exported variables only and - empties environment"
+}

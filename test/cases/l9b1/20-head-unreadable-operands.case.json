@@ -1,0 +1,38 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3",
+    "/home/user/d/k.txt": "k\n"
+  },
+  "id": "l9b1/20-head-unreadable-operands",
+  "steps": [
+    {
+      "script": "head -n 1 a.txt nope.txt b.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head -n 1 nope.txt a.txt b.txt"
+    },
+    {
+      "script": "head -n 1 d"
+    },
+    {
+      "script": "head -n 1 ''"
+    },
+    {
+      "script": "echo x | head -n 1 -"
+    },
+    {
+      "script": "head -n 1 a.txt nope 2>&1"
+    }
+  ],
+  "tags": [
+    "s2",
+    "head",
+    "errors"
+  ],
+  "title": "head unreadable operands, directory, empty path, and -"
+}

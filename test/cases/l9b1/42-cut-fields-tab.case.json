@@ -1,0 +1,47 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/f.tsv": "a\tb\tc\td\n1\t2\t3\t4\nx\t\tz\t\n"
+  },
+  "id": "l9b1/42-cut-fields-tab",
+  "steps": [
+    {
+      "script": "cut -f 1 f.tsv"
+    },
+    {
+      "script": "cut -f1 f.tsv"
+    },
+    {
+      "script": "cut -f 2,4 f.tsv"
+    },
+    {
+      "script": "cut -f 2-3 f.tsv"
+    },
+    {
+      "script": "cut -f 3- f.tsv"
+    },
+    {
+      "script": "cut -f -2 f.tsv"
+    },
+    {
+      "script": "cut -f 1-2,4 f.tsv"
+    },
+    {
+      "script": "cut -f 1- f.tsv"
+    },
+    {
+      "script": "cut -f 9 f.tsv"
+    },
+    {
+      "script": "cut -f 2-9 f.tsv"
+    }
+  ],
+  "tags": [
+    "s3",
+    "cut"
+  ],
+  "title": "cut -f with default TAB delimiter"
+}
