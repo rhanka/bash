@@ -1582,41 +1582,42 @@ impl ParseCtx<'_, '_> {
                         unreachable!();
                     };
                     if matches!(self.cur_kind(), TokenKind::AndAnd | TokenKind::OrOr) {
-                        if f.pipes.is_empty() {
-                            f.pipes.try_push(f.first_pipe.take().unwrap())?;
-                        }
-                        let op = if self.cur_kind() == TokenKind::AndAnd {
-                            ListOp::And
-                        } else {
-                            ListOp::Or
-                        };
+                        self.tmp_pipes.try_push(p).map_err(|e| self.fail_mem(e))?;
+                        let op = u8::from(self.cur_kind() != TokenKind::AndAnd);
                         self.cur_advance();
-                        f.ops.try_push(op)?;
+                        self.tmp_ops.try_push(op).map_err(|e| self.fail_mem(e))?;
                         f.phase = StmtPhase::AfterOpNewlines;
                         continue;
                     }
-                    return self.finish_statement(f);
+                    if matches!(f.phase, StmtPhase::AfterFirst) {
+                        return self.finish_statement(f, Some(p));
+                    }
+                    self.tmp_pipes.try_push(p).map_err(|e| self.fail_mem(e))?;
+                    return self.finish_statement(f, None);
                 }
                 StmtPhase::AfterOpNewlines => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Statement(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::Statement(f))? {
                         return Ok(());
                     }
                     if self.is_empty_rhs_end() {
                         let empty = self.make_empty_pipeline(false, false, false)?;
-                        f.pipes.try_push(empty)?;
-                        return self.finish_statement(f);
+                        self.tmp_pipes.try_push(empty).map_err(|e| self.fail_mem(e))?;
+                        return self.finish_statement(f, None);
                     }
                     f.phase = StmtPhase::AfterNext;
                     self.push_frame(ParseFrame::Statement(f))?;
-                    self.start_pipeline()?;
-                    return Ok(());
+                    return self.start_pipeline(root_source);
                 }
             }
         }
     }
 
-    fn finish_statement(&mut self, f: StatementFrame) -> Result<(), Error> {
+    #[inline(never)]
+    fn finish_statement(
+        &mut self,
+        f: StatementFrame,
+        single: Option<Pipeline>,
+    ) -> PRes {
         let background = if self.cur_kind() == TokenKind::Amp {
             self.cur_advance();
             true
@@ -1624,19 +1625,32 @@ impl ParseCtx<'_, '_> {
             false
         };
         let p_start = self.ast.pipelines.len();
-        if f.pipes.is_empty() {
-            self.ast.pipelines.try_push(f.first_pipe.unwrap())?;
+        if let Some(p) = single {
+            self.ast.pipelines.try_push(p).map_err(|e| self.fail_mem(e))?;
         } else {
-            self.ast.pipelines.try_extend_from_slice(&f.pipes)?;
+            let pbase = f.pipes_base as usize;
+            for i in pbase..self.tmp_pipes.len() {
+                if let Err(e) = self.ast.pipelines.try_push(self.tmp_pipes[i]) {
+                    return Err(self.fail_mem(e));
+                }
+            }
+            self.tmp_pipes.truncate(pbase);
         }
         let pipelines = Span::new(p_start, self.ast.pipelines.len());
         let o_start = self.ast.list_ops.len();
-        self.ast.list_ops.try_extend_from_slice(&f.ops)?;
+        let obase = f.ops_base as usize;
+        for i in obase..self.tmp_ops.len() {
+            let op = if self.tmp_ops[i] == 0 { ListOp::And } else { ListOp::Or };
+            if let Err(e) = self.ast.list_ops.try_push(op) {
+                return Err(self.fail_mem(e));
+            }
+        }
+        self.tmp_ops.truncate(obase);
         let ops_span = Span::new(o_start, self.ast.list_ops.len());
         let src_end = self.cur_prev_src_end().max(f.src_start);
         let root_source = self.cur_root_span(f.src_start, src_end);
         let origin_unknown = self.cur_script().origin.is_none();
-        let id = self.ast.push_stmt(Stmt {
+        let id = self.push_stmt(Stmt {
             pipelines,
             ops: ops_span,
             background,
@@ -1644,12 +1658,13 @@ impl ParseCtx<'_, '_> {
             root_source,
             origin_unknown,
             source_span: Span::new(f.src_start as usize, src_end as usize),
-            line: f.start_pos.line,
+            line: f.start_line,
         })?;
         self.ret = ParseResult::Stmt(id);
         Ok(())
     }
 
+    #[inline(never)]
     fn is_empty_rhs_end(&self) -> bool {
         matches!(
             self.cur_kind(),
@@ -1681,9 +1696,9 @@ impl ParseCtx<'_, '_> {
         negated: bool,
         timed: bool,
         time_posix: bool,
-    ) -> Result<Pipeline, Error> {
+    ) -> PRes<Pipeline> {
         let line = self.cur_pos().line;
-        let cmd = self.ast.push_cmd(Command::Simple(SimpleCmd {
+        let cmd = self.push_cmd(Command::Simple(SimpleCmd {
             assigns: Span::empty(),
             name: None,
             name_source: None,
@@ -1692,7 +1707,7 @@ impl ParseCtx<'_, '_> {
             line,
         }))?;
         let c_start = self.ast.cmd_lists.len();
-        self.ast.cmd_lists.try_push(cmd)?;
+        self.ast.cmd_lists.try_push(cmd).map_err(|e| self.fail_mem(e))?;
         Ok(Pipeline {
             commands: Span::new(c_start, self.ast.cmd_lists.len()),
             pipe_stderr: Span::empty(),
@@ -1703,7 +1718,8 @@ impl ParseCtx<'_, '_> {
         })
     }
 
-    fn start_pipeline(&mut self) -> Result<(), Error> {
+    #[inline(never)]
+    fn start_pipeline(&mut self, root_source: &[u8]) -> PRes {
         let mut negated = false;
         let mut leading_bangs = 0u32;
         while self.cur_kind() == TokenKind::Bang {
@@ -1736,58 +1752,51 @@ impl ParseCtx<'_, '_> {
             return Ok(());
         }
 
+        let mut flags = 0u8;
+        if negated { flags |= PIPE_NEGATED; }
+        if leading_bangs > 0 { flags |= PIPE_HAS_NEG; }
+        if timed { flags |= PIPE_TIMED; }
+        if time_posix { flags |= PIPE_POSIX; }
+        let cmds_base = self.tmp_cmds.len() as u32;
+        let stderr_base = self.tmp_stderr.len() as u32;
         self.push_frame(ParseFrame::Pipeline(PipelineFrame {
-            negated,
-            has_negation: leading_bangs > 0,
-            timed,
-            time_posix,
-            first_cmd: None,
-            cmds: KVec::new_in(self.budget),
-            stderr_flags: KVec::new_in(self.budget),
+            cmds_base,
+            stderr_base,
+            flags,
             phase: PipePhase::AfterFirst,
         }))?;
-        Ok(())
+        self.start_command(root_source)
     }
 
     #[inline(never)]
-    fn step_pipeline(&mut self, mut f: PipelineFrame, root_source: &[u8]) -> Result<(), Error> {
-        // When first pushed by start_pipeline with ret == None, dispatch the first command.
-        if matches!(f.phase, PipePhase::AfterFirst) && matches!(self.ret, ParseResult::None) {
-            self.push_frame(ParseFrame::Pipeline(f))?;
-            self.start_command(root_source)?;
-            return Ok(());
-        }
+    fn step_pipeline(&mut self, mut f: PipelineFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
                 PipePhase::AfterFirst | PipePhase::AfterNext => {
                     let ParseResult::Cmd(c) = self.take_ret() else {
                         unreachable!();
                     };
-                    if matches!(f.phase, PipePhase::AfterFirst) {
-                        f.first_cmd = Some(c);
-                    } else {
-                        f.cmds.try_push(c)?;
-                    }
                     if matches!(self.cur_kind(), TokenKind::Pipe | TokenKind::PipeAmp) {
-                        if f.cmds.is_empty() {
-                            f.cmds.try_push(f.first_cmd.take().unwrap())?;
-                        }
-                        let is_both = self.cur_kind() == TokenKind::PipeAmp;
+                        self.tmp_cmds.try_push(c.0).map_err(|e| self.fail_mem(e))?;
+                        let is_both = u8::from(self.cur_kind() == TokenKind::PipeAmp);
                         self.cur_advance();
-                        f.stderr_flags.try_push(is_both)?;
+                        self.tmp_stderr.try_push(is_both).map_err(|e| self.fail_mem(e))?;
                         f.phase = PipePhase::AfterPipeNewlines;
                         continue;
                     }
-                    return self.finish_pipeline(f);
+                    if matches!(f.phase, PipePhase::AfterFirst) {
+                        return self.finish_pipeline(f, Some(c));
+                    }
+                    self.tmp_cmds.try_push(c.0).map_err(|e| self.fail_mem(e))?;
+                    return self.finish_pipeline(f, None);
                 }
                 PipePhase::AfterPipeNewlines => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Pipeline(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::Pipeline(f))? {
                         return Ok(());
                     }
                     if self.is_empty_rhs_end() {
                         let line = self.cur_pos().line;
-                        let empty = self.ast.push_cmd(Command::Simple(SimpleCmd {
+                        let empty = self.push_cmd(Command::Simple(SimpleCmd {
                             assigns: Span::empty(),
                             name: None,
                             name_source: None,
@@ -1795,22 +1804,22 @@ impl ParseCtx<'_, '_> {
                             redirs: Span::empty(),
                             line,
                         }))?;
-                        f.cmds.try_push(empty)?;
-                        return self.finish_pipeline(f);
+                        self.tmp_cmds.try_push(empty.0).map_err(|e| self.fail_mem(e))?;
+                        return self.finish_pipeline(f, None);
                     }
                     f.phase = PipePhase::AfterNext;
                     self.push_frame(ParseFrame::Pipeline(f))?;
-                    self.start_command(root_source)?;
-                    return Ok(());
+                    return self.start_command(root_source);
                 }
             }
         }
     }
 
-    fn finish_pipeline(&mut self, f: PipelineFrame) -> Result<(), Error> {
+    #[inline(never)]
+    fn finish_pipeline(&mut self, f: PipelineFrame, single: Option<CmdId>) -> PRes {
         let c_start = self.ast.cmd_lists.len();
-        if f.cmds.is_empty() {
-            self.ast.cmd_lists.try_push(f.first_cmd.unwrap())?;
+        if let Some(c) = single {
+            self.ast.cmd_lists.try_push(c).map_err(|e| self.fail_mem(e))?;
         } else {
             self.ast.cmd_lists.try_extend_from_slice(&f.cmds)?;
         }
