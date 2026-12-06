@@ -1063,6 +1063,136 @@ fn skip_ws(src: &[u8], at: &mut usize) {
     }
 }
 
+fn peek_assign_op(rest: &[u8]) -> Option<(ArithAssignOp, usize)> {
+    match rest {
+        [b'<', b'<', b'=', ..] => Some((ArithAssignOp::Shl, 3)),
+        [b'>', b'>', b'=', ..] => Some((ArithAssignOp::Shr, 3)),
+        [b'+', b'=', ..] => Some((ArithAssignOp::Add, 2)),
+        [b'-', b'=', ..] => Some((ArithAssignOp::Sub, 2)),
+        [b'*', b'=', ..] => Some((ArithAssignOp::Mul, 2)),
+        [b'/', b'=', ..] => Some((ArithAssignOp::Div, 2)),
+        [b'%', b'=', ..] => Some((ArithAssignOp::Mod, 2)),
+        [b'&', b'=', ..] => Some((ArithAssignOp::BitAnd, 2)),
+        [b'|', b'=', ..] => Some((ArithAssignOp::BitOr, 2)),
+        [b'^', b'=', ..] => Some((ArithAssignOp::BitXor, 2)),
+        [b'=', next, ..] if *next != b'=' => Some((ArithAssignOp::Assign, 1)),
+        [b'='] => Some((ArithAssignOp::Assign, 1)),
+        _ => None,
+    }
+}
+
+fn peek_bin_op(rest: &[u8]) -> Option<(ArithBinOp, u8, usize)> {
+    match rest {
+        [b'|', b'|', ..] => Some((ArithBinOp::LogOr, 1, 2)),
+        [b'&', b'&', ..] => Some((ArithBinOp::LogAnd, 2, 2)),
+        [b'|', b'=', ..] => None,
+        [b'|', ..] => Some((ArithBinOp::BitOr, 3, 1)),
+        [b'^', b'=', ..] => None,
+        [b'^', ..] => Some((ArithBinOp::BitXor, 4, 1)),
+        [b'&', b'=', ..] => None,
+        [b'&', ..] => Some((ArithBinOp::BitAnd, 5, 1)),
+        [b'=', b'=', ..] => Some((ArithBinOp::Eq, 6, 2)),
+        [b'!', b'=', ..] => Some((ArithBinOp::Ne, 6, 2)),
+        [b'<', b'<', b'=', ..] => None,
+        [b'>', b'>', b'=', ..] => None,
+        [b'<', b'<', ..] => Some((ArithBinOp::Shl, 8, 2)),
+        [b'>', b'>', ..] => Some((ArithBinOp::Shr, 8, 2)),
+        [b'<', b'=', ..] => Some((ArithBinOp::Le, 7, 2)),
+        [b'>', b'=', ..] => Some((ArithBinOp::Ge, 7, 2)),
+        [b'<', ..] => Some((ArithBinOp::Lt, 7, 1)),
+        [b'>', ..] => Some((ArithBinOp::Gt, 7, 1)),
+        [b'+', b'+' | b'=', ..] => None,
+        [b'+', ..] => Some((ArithBinOp::Add, 9, 1)),
+        [b'-', b'-' | b'=', ..] => None,
+        [b'-', ..] => Some((ArithBinOp::Sub, 9, 1)),
+        [b'*', b'*', ..] => Some((ArithBinOp::Pow, 11, 2)),
+        [b'*', b'=', ..] => None,
+        [b'*', ..] => Some((ArithBinOp::Mul, 10, 1)),
+        [b'/', b'=', ..] => None,
+        [b'/', ..] => Some((ArithBinOp::Div, 10, 1)),
+        [b'%', b'=', ..] => None,
+        [b'%', ..] => Some((ArithBinOp::Mod, 10, 1)),
+        _ => None,
+    }
+}
+
+fn peek_unary_op(rest: &[u8]) -> Option<(ArithUnaryOp, usize)> {
+    match rest {
+        [b'+', b'+', ..] => Some((ArithUnaryOp::Inc, 2)),
+        [b'-', b'-', ..] => Some((ArithUnaryOp::Dec, 2)),
+        [b'+', ..] => Some((ArithUnaryOp::Pos, 1)),
+        [b'-', ..] => Some((ArithUnaryOp::Neg, 1)),
+        [b'!', ..] => Some((ArithUnaryOp::LogNot, 1)),
+        [b'~', ..] => Some((ArithUnaryOp::BitNot, 1)),
+        _ => None,
+    }
+}
+
+fn scan_nested_dparen(src: &[u8], at: &mut usize) -> (usize, usize) {
+    *at += 2; // skip '(('
+    let start = *at;
+    let mut depth = 2u32;
+    while *at < src.len() {
+        match src[*at] {
+            b'(' => {
+                depth += 1;
+                *at += 1;
+            }
+            b')' => {
+                if depth == 2 && src.get(*at + 1) == Some(&b')') {
+                    let end = *at;
+                    *at += 2;
+                    return (start, end);
+                }
+                depth = depth.saturating_sub(1);
+                *at += 1;
+            }
+            _ => *at += 1,
+        }
+    }
+    (start, *at)
+}
+
+fn scan_delimited(src: &[u8], at: &mut usize, open: u8, close: u8) -> (usize, usize) {
+    *at += 1; // skip open
+    let start = *at;
+    let mut depth = 1u32;
+    while *at < src.len() && depth > 0 {
+        let c = src[*at];
+        if c == b'\\' && *at + 1 < src.len() {
+            *at += 2;
+            continue;
+        }
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                let end = *at;
+                *at += 1;
+                return (start, end);
+            }
+        }
+        *at += 1;
+    }
+    (start, *at)
+}
+
+fn trim_ascii_bounds(src: &[u8], mut s: usize, mut e: usize) -> (usize, usize) {
+    while s < e && matches!(src[s], b' ' | b'\t' | b'\r' | b'\n') {
+        s += 1;
+    }
+    while e > s && matches!(src[e - 1], b' ' | b'\t' | b'\r' | b'\n') {
+        e -= 1;
+    }
+    (s, e)
+}
+
+fn is_quoted_key(trimmed: &[u8]) -> bool {
+    (trimmed.starts_with(b"'") && trimmed.ends_with(b"'") && trimmed.len() >= 2)
+        || (trimmed.starts_with(b"\"") && trimmed.ends_with(b"\"") && trimmed.len() >= 2)
+}
+
 enum BaseResult {
     Ok(i64),
     InvalidDigit,
