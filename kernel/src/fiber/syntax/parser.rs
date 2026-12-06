@@ -143,31 +143,69 @@ pub struct ParseCtx<'a, 'w> {
     pub depth: u32,
     depth_cap: u32,
     pub iterations: usize,
-    word_origin: (usize, usize, Option<usize>, Option<Span>),
+    pub(super) scripts: KVec<ScriptState>,
+    pub(super) bufs: KVec<KBytes>,
+    pub(super) frames: KVec<ParseFrame>,
+    pub(super) ret: ParseResult,
+    pending_sub: Option<PendingSubScript>,
 }
 
 impl<'a, 'w> ParseCtx<'a, 'w> {
+    fn new(
+        budget: &'a Budget,
+        work: &'w mut dyn FnMut(u64) -> Result<(), ()>,
+        max_heredoc_size: u64,
+        cumulative_tokens: usize,
+        depth_cap: u32,
+    ) -> Self {
+        Self {
+            ast: Ast::new_in(budget),
+            budget,
+            work,
+            max_heredoc_size,
+            cumulative_tokens,
+            depth: 0,
+            depth_cap,
+            iterations: 0,
+            scripts: KVec::new_in(budget),
+            bufs: KVec::new_in(budget),
+            frames: KVec::new_in(budget),
+            ret: ParseResult::None,
+            pending_sub: None,
+        }
+    }
+
     pub(super) fn analyzing(&self) -> bool {
         self.depth_cap < DEPTH_CAP
     }
-    pub(super) fn source_span(&self, bytes: &[u8]) -> (Option<usize>, Option<Span>) {
-        let (addr, len, base, enclosing) = self.word_origin;
-        let offset = (bytes.as_ptr() as usize).checked_sub(addr);
-        let exact = offset.filter(|&i| i <= len && bytes.len() <= len - i)
-            .and_then(|i| base.map(|base| base + i));
-        (exact, exact.map(|i| Span::new(i, i + bytes.len())).or(enclosing))
+
+    pub(super) fn take_ret(&mut self) -> ParseResult {
+        core::mem::replace(&mut self.ret, ParseResult::None)
+    }
+
+    #[inline]
+    pub(super) fn slice(&self, r: SliceRef) -> &[u8] {
+        slice_of(&self.scripts, &self.bufs, r)
+    }
+
+    pub(super) fn push_slice_bytes(&mut self, r: SliceRef) -> Result<Span, Error> {
+        let data = slice_of(&self.scripts, &self.bufs, r);
+        Ok(self.ast.push_bytes(data)?)
+    }
+
+    pub(super) fn push_literal_slice(&mut self, r: SliceRef) -> Result<WordId, Error> {
+        let data = slice_of(&self.scripts, &self.bufs, r);
+        Ok(self.ast.push_literal_word(data)?)
     }
 
     pub fn step(&mut self, pos: Pos) -> Result<(), Error> {
         (self.work)(1).map_err(|()| Error::Work)?;
         self.iterations += 1;
         if self.iterations > STEP_CAP {
-            if self.analyzing() { return Err(Error::Work); }
-            return Err(parser_err(
-                pos,
-                self.budget,
-                format_args!("Maximum parse iterations exceeded (possible infinite loop)"),
-            ));
+            if self.analyzing() {
+                return Err(Error::Work);
+            }
+            return Err(err_max_iter(pos, self.budget));
         }
         Ok(())
     }
@@ -186,12 +224,10 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         self.depth += 1;
         if self.depth > self.depth_cap {
             self.depth -= 1;
-            if self.analyzing() { return Err(Error::Work); }
-            return Err(parser_err(
-                pos,
-                self.budget,
-                format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
-            ));
+            if self.analyzing() {
+                return Err(Error::Work);
+            }
+            return Err(err_depth_cap(pos, self.budget));
         }
         Ok(())
     }
@@ -206,52 +242,12 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         }
         Ok(())
     }
-}
 
-pub fn parse_script(
-    source: &[u8],
-    max_heredoc_size: u64,
-    budget: &Budget,
-    work: &mut dyn FnMut(u64) -> Result<(), ()>,
-    depth_cap: u32,
-) -> Result<Ast, Error> {
-    let lex_out = lex(source, max_heredoc_size, budget, work, depth_cap)?;
-    let token_count = lex_out.len() + 1; // include synthetic EOF token per spec §6.1.2
-    let mut ctx = ParseCtx {
-        ast: Ast::new_in(budget),
-        budget,
-        work,
-        max_heredoc_size,
-        cumulative_tokens: token_count,
-        depth: 0,
-        depth_cap,
-        iterations: 0,
-        word_origin: (0, 0, None, None),
-    };
-    let root = {
-        let mut p = Parser::new(&lex_out, &mut ctx, source, Some(0), None);
-        p.parse_root_list()?
-    };
-    ctx.ast.root = root;
-    Ok(ctx.ast)
-}
+    // --- Active script accessors ---
 
-/// Builds a root-level context for a standalone parse that owns its own `Ast`
-/// (for example an isolated arithmetic expression), with no enclosing lexical source.
-pub fn root_ctx<'a, 'w>(
-    budget: &'a Budget,
-    work: &'w mut dyn FnMut(u64) -> Result<(), ()>,
-) -> ParseCtx<'a, 'w> {
-    ParseCtx {
-        ast: Ast::new_in(budget),
-        budget,
-        work,
-        max_heredoc_size: 0,
-        cumulative_tokens: 0,
-        depth: 0,
-        depth_cap: DEPTH_CAP,
-        iterations: 0,
-        word_origin: (0, 0, None, None),
+    #[inline]
+    pub(super) fn cur_script(&self) -> &ScriptState {
+        self.scripts.last().unwrap()
     }
 }
 
