@@ -632,92 +632,58 @@ impl ParseCtx<'_, '_> {
             flags: WF_DQ,
             pending: PendingPart::None,
         }))
-                            let err_pos = f.err_pos;
-                            f.pending = PendingPart::Arith { raw: raw_span, next_i };
-                            self.push_frame(ParseFrame::HeredocWord(f))?;
-                            self.start_arith_root(inner, err_pos, origin, false)?;
-                            return Ok(());
-                        }
-                        DollarChild::SubScript { inner, origin, next_i } => {
-                            let err_pos = f.err_pos;
-                            f.pending = PendingPart::CmdSubst { backtick: false, next_i };
-                            self.push_frame(ParseFrame::HeredocWord(f))?;
-                            self.start_sub_script(inner, err_pos, origin)?;
-                            return Ok(());
-                        }
-                    }
-                }
-                b'`' => {
-                    self.step(f.err_pos)?;
-                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-                    let (raw, i, err_pos, origin) = (f.raw, f.i, f.err_pos, f.origin);
-                    let next_i = self.launch_backtick(raw, i, err_pos, origin, true)?;
-                    f.pending = PendingPart::CmdSubst { backtick: true, next_i };
-                    self.push_frame(ParseFrame::HeredocWord(f))?;
-                    return Ok(());
-                }
-                _ => f.i += 1,
-            }
-        }
-        self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-        let p_start = self.ast.parts.len();
-        self.ast.parts.try_extend_from_slice(&f.parts)?;
-        let word = self.ast.push_word(Span::new(p_start, self.ast.parts.len()))?;
-        if f.pop_temp {
-            self.bufs.pop();
-        }
-        self.ret = ParseResult::Word(word);
-        Ok(())
     }
 
     #[inline(never)]
-    pub(super) fn step_brace_comma(&mut self, mut f: BraceCommaFrame) -> Result<(), Error> {
+    pub(super) fn step_brace_comma(&mut self, mut f: BraceCommaFrame) -> PRes {
         if f.waiting {
             let ParseResult::Word(w) = self.take_ret() else {
                 unreachable!();
             };
-            f.items.try_push(BraceItem::Word(w))?;
+            self.tmp_brace_items
+                .try_push(BraceItem::Word(w))
+                .map_err(|e| self.fail_mem(e))?;
             f.waiting = false;
         }
-        if f.idx < f.commas.len() {
-            let c_idx = f.commas[f.idx];
-            let seg = f.raw.sub(f.seg_start, c_idx);
-            let seg_origin = f.origin.sub(f.seg_start, c_idx);
+        if f.idx <= f.commas_end {
+            let seg_end = if f.idx < f.commas_end {
+                self.tmp_commas[f.idx as usize] as usize
+            } else {
+                f.close_idx as usize
+            };
+            let seg = f.raw.sub(f.seg_start as usize, seg_end);
+            let seg_origin = f.origin.sub(f.seg_start as usize, seg_end);
             let err_pos = f.err_pos;
-            f.seg_start = c_idx + 1;
+            f.seg_start = (seg_end + 1) as u32;
             f.idx += 1;
             f.waiting = true;
             self.push_frame(ParseFrame::BraceComma(f))?;
-            self.start_word(seg, err_pos, seg_origin, true, true, true, false)?;
-            return Ok(());
-        }
-        if f.idx == f.commas.len() {
-            let seg = f.raw.sub(f.seg_start, f.close_idx);
-            let seg_origin = f.origin.sub(f.seg_start, f.close_idx);
-            let err_pos = f.err_pos;
-            f.idx += 1;
-            f.waiting = true;
-            self.push_frame(ParseFrame::BraceComma(f))?;
-            self.start_word(seg, err_pos, seg_origin, true, true, true, false)?;
-            return Ok(());
+            return self.start_word(seg, err_pos, seg_origin, true, true, true, false);
         }
         self.leave_depth();
+        self.tmp_commas.truncate(f.commas_base as usize);
+        let ibase = f.items_base as usize;
         let start = self.ast.brace_items.len();
-        self.ast.brace_items.try_extend_from_slice(&f.items)?;
+        for i in ibase..self.tmp_brace_items.len() {
+            if let Err(e) = self.ast.brace_items.try_push(self.tmp_brace_items[i]) {
+                return Err(self.fail_mem(e));
+            }
+        }
+        self.tmp_brace_items.truncate(ibase);
         self.ret = ParseResult::WordPartAt(
             WordPart::BraceExpand(Span::new(start, self.ast.brace_items.len())),
-            f.close_idx + 1,
+            f.close_idx as usize + 1,
         );
         Ok(())
     }
 
     #[inline(never)]
-    pub(super) fn step_array_elems(&mut self, mut f: ArrayElemsFrame) -> Result<(), Error> {
+    pub(super) fn step_array_elems(&mut self, mut f: ArrayElemsFrame) -> PRes {
         if f.waiting {
             let ParseResult::Word(w) = self.take_ret() else {
                 unreachable!();
             };
-            f.words.try_push(w)?;
+            self.push_tmp_word(w)?;
             f.waiting = false;
         }
         let len = f.raw.len();
