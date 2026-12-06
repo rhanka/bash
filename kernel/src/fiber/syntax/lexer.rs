@@ -1,7 +1,9 @@
 //! Full bash lexer with line:col tracking, disambiguation, ANSI-C quoting, and heredoc bodies.
 use super::ast::{Pos, Span};
 use super::{ident_byte, ident_start, identifier, lexer_err, parser_err, Error, DEPTH_CAP, TOKEN_CAP};
-use crate::mem::{Budget, KBytes, KVec};
+use crate::mem::{Budget, KBytes, KVec, MemError};
+
+type LRes<T = ()> = Result<T, ()>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
@@ -247,8 +249,11 @@ pub fn lex<'a>(
         dparen_fail_until: 0,
         rbracket_stats: None,
         rbrackets_seen: 0,
+        err: None,
     };
-    lx.run()?;
+    if lx.run().is_err() {
+        return Err(lx.err.take().unwrap_or(Error::Work));
+    }
     let total_tokens = lx.count + 1; // include synthetic EOF token per spec §6.1.2
     if total_tokens > TOKEN_CAP {
         if depth_cap < DEPTH_CAP { return Err(Error::Work); }
@@ -297,9 +302,16 @@ struct Lexer<'a, 'w> {
     dparen_fail_until: usize,
     rbracket_stats: Option<(usize, Option<usize>)>,
     rbrackets_seen: usize,
+    err: Option<Error>,
 }
 
 impl<'a, 'w> Lexer<'a, 'w> {
+    #[cold]
+    #[inline(never)]
+    fn fail_mem(&mut self, e: MemError) {
+        self.err = Some(Error::Memory(e));
+    }
+
     fn pos(&self) -> Pos {
         Pos {
             line: self.line,
@@ -307,21 +319,22 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
     }
 
-    fn charge(&mut self) -> Result<(), Error> {
-        (self.work)(1).map_err(|()| Error::Work)
+    fn charge(&mut self) -> LRes {
+        (self.work)(1)
     }
 
-    #[inline]
-    fn charge_scan(&mut self, i: usize, next_charge_at: &mut usize) -> Result<(), Error> {
+    #[inline(never)]
+    fn charge_scan(&mut self, i: usize, next_charge_at: &mut usize) -> LRes {
         if i >= *next_charge_at {
             let chunks = (i - *next_charge_at) / 32 + 1;
-            (self.work)(chunks as u64).map_err(|()| Error::Work)?;
+            (self.work)(chunks as u64)?;
             *next_charge_at += chunks * 32;
         }
         Ok(())
     }
 
-    fn checkpoint(&mut self) -> Result<(), Error> {
+    #[inline(never)]
+    fn checkpoint(&mut self) -> LRes {
         if self.depth_cap < DEPTH_CAP && self.at >= self.next_checkpoint {
             self.charge()?;
             self.next_checkpoint = self.at + 32;
@@ -329,13 +342,14 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
-    fn enter_depth(&mut self) -> Result<(), Error> {
+    #[inline(never)]
+    fn enter_depth(&mut self) -> LRes {
         self.charge()?;
         self.depth += 1;
         if self.depth > self.depth_cap {
             self.depth -= 1;
-            if self.depth_cap < DEPTH_CAP { return Err(Error::Work); }
-            return Err(self.err_depth_cap());
+            if self.depth_cap < DEPTH_CAP { return Err(()); }
+            return Err(self.fail_depth_cap());
         }
         if self.depth_cap < DEPTH_CAP {
             self.lexical_depth = self.lexical_depth.max(self.depth as u8);
@@ -343,7 +357,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
-    fn enter_inline_depth(&mut self) -> Result<(), Error> {
+    fn enter_inline_depth(&mut self) -> LRes {
         if self.depth_cap < DEPTH_CAP {
             self.enter_depth()?;
         }
@@ -356,37 +370,37 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
     #[cold]
     #[inline(never)]
-    fn err_depth_cap(&self) -> Error {
-        parser_err(
+    fn fail_depth_cap(&mut self) {
+        self.err = Some(parser_err(
             self.pos(),
             self.budget,
             format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
-        )
+        ));
     }
 
     #[cold]
     #[inline(never)]
-    fn err_eof_lexer(&self, open_line: u32, msg: &'static str) -> Error {
-        lexer_err(open_line, self.budget, format_args!("{msg}"))
+    fn fail_eof_lexer(&mut self, open_line: u32, msg: &'static str) {
+        self.err = Some(lexer_err(open_line, self.budget, format_args!("{msg}")));
     }
 
     #[cold]
     #[inline(never)]
-    fn err_eof_parser(&self, pos: Pos, msg: &'static str) -> Error {
-        parser_err(pos, self.budget, format_args!("{msg}"))
+    fn fail_eof_parser(&mut self, pos: Pos, msg: &'static str) {
+        self.err = Some(parser_err(pos, self.budget, format_args!("{msg}")));
     }
 
     #[cold]
     #[inline(never)]
-    fn err_heredoc_limit(&self, line_num: u32) -> Error {
-        lexer_err(
+    fn fail_heredoc_limit(&mut self, line_num: u32) {
+        self.err = Some(lexer_err(
             line_num,
             self.budget,
             format_args!(
                 "Heredoc size limit exceeded ({} bytes)",
                 self.max_heredoc_size
             ),
-        )
+        ));
     }
 
     fn peek(&self) -> Option<u8> {
@@ -398,6 +412,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     /// Advance by one byte or one UTF-8 scalar, updating `line` and `col` (UTF-16 units).
+    #[inline(never)]
     fn advance_one(&mut self) -> Option<u8> {
         let b = *self.src.get(self.at)?;
         if b == b'\n' {
@@ -433,26 +448,33 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     /// Advance one scalar/byte and append all its bytes to `out`.
-    fn copy_one(&mut self, out: &mut KVec<u8>) -> Result<Option<u8>, Error> {
+    #[inline(never)]
+    fn copy_one(&mut self, out: &mut KVec<u8>) -> LRes<Option<u8>> {
         let start = self.at;
         let Some(b) = self.advance_one() else {
             return Ok(None);
         };
         if self.count < TOKEN_CAP {
-            out.try_extend_from_slice(&self.src[start..self.at])?;
+            if let Err(e) = out.try_extend_from_slice(&self.src[start..self.at]) {
+                return Err(self.fail_mem(e));
+            }
         }
         Ok(Some(b))
     }
 
-    fn push_bytes(&mut self, slice: &[u8]) -> Result<Span, Error> {
+    #[inline(never)]
+    fn push_bytes(&mut self, slice: &[u8]) -> LRes<Span> {
         let start = self.bytes.len();
         if self.count < TOKEN_CAP {
-            self.bytes.try_extend_from_slice(slice)?;
+            if let Err(e) = self.bytes.try_extend_from_slice(slice) {
+                return Err(self.fail_mem(e));
+            }
         }
         Ok(Span::new(start, self.bytes.len()))
     }
 
-    fn emit(&mut self, kind: TokenKind, text: Span, src_start: usize, pos: Pos, quoted: bool) -> Result<(), Error> {
+    #[inline(never)]
+    fn emit(&mut self, kind: TokenKind, text: Span, src_start: usize, pos: Pos, quoted: bool) -> LRes {
         self.charge()?;
         self.count += 1;
         if self.count <= TOKEN_CAP {
@@ -470,11 +492,16 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 self.inline_len += 1;
             } else {
                 if self.tokens.is_empty() {
-                    self.tokens.try_reserve(8)?;
-                    self.tokens
-                        .try_extend_from_slice(&self.inline[..self.inline_len])?;
+                    if let Err(e) = self.tokens.try_reserve(8) {
+                        return Err(self.fail_mem(e));
+                    }
+                    if let Err(e) = self.tokens.try_extend_from_slice(&self.inline[..self.inline_len]) {
+                        return Err(self.fail_mem(e));
+                    }
                 }
-                self.tokens.try_push(tok)?;
+                if let Err(e) = self.tokens.try_push(tok) {
+                    return Err(self.fail_mem(e));
+                }
             }
         }
         self.lexical_depth = 0;
@@ -520,7 +547,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
-    fn run(&mut self) -> Result<(), Error> {
+    fn run(&mut self) -> LRes {
         while self.at < self.src.len() {
             self.checkpoint()?;
             // Skip horizontal whitespace and line continuations.
@@ -576,7 +603,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     #[inline(never)]
-    fn try_operator(&mut self, src_start: usize, pos: Pos) -> Result<bool, Error> {
+    fn try_operator(&mut self, src_start: usize, pos: Pos) -> LRes<bool> {
         let rest = &self.src[self.at..];
         match rest {
             [b';', b';', b'&', ..] => {
