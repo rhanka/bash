@@ -540,44 +540,114 @@ impl ParseCtx<'_, '_> {
             f.i = next_i;
             f.lit_start = next_i;
         }
-        if raw[end] == b'\'' {
-            break;
-        }
-        end += 1;
-    }
-    let mut decoded = KBytes::new_in(ctx.budget);
-    decode_ansic(&raw[start..end], &mut decoded, ctx.budget)?;
-    let s = ctx.ast.push_bytes(&decoded)?;
-    Ok((WordPart::AnsiCQuoted(s), (end + 1).min(raw.len())))
-}
 
-fn parse_double_quoted(
-    raw: &[u8],
-    open_idx: usize,
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<(WordPart, usize), Error> {
-    ctx.step(err_pos)?;
-    let mut inner_parts = KVec::new_in(ctx.budget);
-    let mut i = open_idx + 1;
-    let mut lit_start = i;
-    while i < raw.len() {
-        match raw[i] {
-            b'"' => {
-                flush_lit(raw, lit_start, i, &mut inner_parts, ctx)?;
-                i += 1;
-                break;
+        let len = f.raw.len();
+        while f.i < len {
+            let b = self.slice(f.raw)[f.i];
+            match b {
+                b'"' => {
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    f.i += 1;
+                    break;
+                }
+                b'\\'
+                    if self
+                        .slice(f.raw)
+                        .get(f.i + 1)
+                        .is_some_and(|c| matches!(c, b'"' | b'\\' | b'$' | b'`' | b'\n')) =>
+                {
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    let next = self.slice(f.raw)[f.i + 1];
+                    f.i += 2;
+                    if next != b'\n' {
+                        let s = self.ast.push_bytes(&[next])?;
+                        f.parts.try_push(WordPart::Escaped(s))?;
+                    }
+                    f.lit_start = f.i;
+                }
+                b'\\' => {
+                    f.i += if f.i + 1 < len { 2 } else { 1 };
+                }
+                b'$' => {
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    match self.inspect_dollar(f.raw, f.i, f.err_pos, f.origin)? {
+                        DollarChild::Ready(part, next_i) => {
+                            f.parts.try_push(part)?;
+                            f.i = next_i;
+                            f.lit_start = next_i;
+                        }
+                        DollarChild::Param { inner, origin, next_i } => {
+                            let err_pos = f.err_pos;
+                            f.pending = PendingPart::Param { next_i };
+                            self.push_frame(ParseFrame::DoubleQuoted(f))?;
+                            self.start_param_expand(inner, err_pos, origin)?;
+                            return Ok(());
+                        }
+                        DollarChild::Arith { inner, origin, raw_span, next_i } => {
+                            let err_pos = f.err_pos;
+                            f.pending = PendingPart::Arith { raw: raw_span, next_i };
+                            self.push_frame(ParseFrame::DoubleQuoted(f))?;
+                            self.start_arith_root(inner, err_pos, origin, false)?;
+                            return Ok(());
+                        }
+                        DollarChild::SubScript { inner, origin, next_i } => {
+                            let err_pos = f.err_pos;
+                            f.pending = PendingPart::CmdSubst { backtick: false, next_i };
+                            self.push_frame(ParseFrame::DoubleQuoted(f))?;
+                            self.start_sub_script(inner, err_pos, origin)?;
+                            return Ok(());
+                        }
+                    }
+                }
+                b'`' => {
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    let (raw, i, err_pos, origin) = (f.raw, f.i, f.err_pos, f.origin);
+                    let next_i = self.launch_backtick(raw, i, err_pos, origin, true)?;
+                    f.pending = PendingPart::CmdSubst { backtick: true, next_i };
+                    self.push_frame(ParseFrame::DoubleQuoted(f))?;
+                    return Ok(());
+                }
+                _ => f.i += 1,
             }
-            b'\\' if raw
-                .get(i + 1)
-                .is_some_and(|b| matches!(b, b'"' | b'\\' | b'$' | b'`' | b'\n')) =>
-            {
-                flush_lit(raw, lit_start, i, &mut inner_parts, ctx)?;
-                let next = raw[i + 1];
-                i += 2;
-                if next != b'\n' {
-                    let s = ctx.ast.push_bytes(&[next])?;
-                    inner_parts.try_push(WordPart::Escaped(s))?;
+        }
+        let p_start = self.ast.parts.len();
+        self.ast.parts.try_extend_from_slice(&f.parts)?;
+        self.ret = ParseResult::WordPartAt(
+            WordPart::DoubleQuoted(Span::new(p_start, self.ast.parts.len())),
+            f.i,
+        );
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn step_heredoc_word(&mut self, mut f: HeredocWordFrame) -> Result<(), Error> {
+        if !matches!(f.pending, PendingPart::None) {
+            let pending = core::mem::replace(&mut f.pending, PendingPart::None);
+            let (part, next_i) = self.finish_pending_part(pending);
+            f.parts.try_push(part)?;
+            f.i = next_i;
+            f.lit_start = next_i;
+        }
+
+        let len = f.raw.len();
+        while f.i < len {
+            let b = self.slice(f.raw)[f.i];
+            match b {
+                b'\\'
+                    if self
+                        .slice(f.raw)
+                        .get(f.i + 1)
+                        .is_some_and(|c| matches!(c, b'$' | b'`' | b'\\' | b'\n')) =>
+                {
+                    self.step(f.err_pos)?;
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    let next = self.slice(f.raw)[f.i + 1];
+                    f.i += 2;
+                    if next != b'\n' {
+                        let s = self.ast.push_bytes(&[next])?;
+                        f.parts.try_push(WordPart::Escaped(s))?;
+                    }
+                    f.lit_start = f.i;
                 }
                 lit_start = i;
             }
