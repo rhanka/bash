@@ -874,25 +874,12 @@ impl ParseCtx<'_, '_> {
                     }
                     let (name_end, multi_sub) = scan_param_name(rest);
                     if name_end == 0 || multi_sub {
-                        let text = self.push_slice_bytes(inner)?;
-                        let idx = self.ast.push_param(ParamExpand {
-                            parameter: text,
-                            op: Some(ParamOp::BadSubstitution { text }),
-                        })?;
-                        self.leave_depth();
-                        self.ret = ParseResult::Param(idx);
-                        return Ok(());
+                        return self.finish_bad_subst(inner, None);
                     }
                     let tail_empty = name_end == rest.len();
                     let parameter = self.push_slice_bytes(inner.sub(1, 1 + name_end))?;
                     if tail_empty {
-                        let idx = self.ast.push_param(ParamExpand {
-                            parameter,
-                            op: Some(ParamOp::Indirection { inner_op: None }),
-                        })?;
-                        self.leave_depth();
-                        self.ret = ParseResult::Param(idx);
-                        return Ok(());
+                        return self.finish_param(parameter, Some(ParamOp::Indirection { inner_op: None }));
                     }
                     // Tail non-empty: push Indirection frame and iterate on `rest` (zero recursion).
                     self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame {
@@ -907,112 +894,58 @@ impl ParseCtx<'_, '_> {
                 _ => {
                     let (name_end, multi_sub) = scan_param_name(bytes);
                     if name_end == 0 || multi_sub {
-                        let text = self.push_slice_bytes(inner)?;
-                        let idx = self.ast.push_param(ParamExpand {
-                            parameter: text,
-                            op: Some(ParamOp::BadSubstitution { text }),
-                        })?;
-                        self.leave_depth();
-                        self.ret = ParseResult::Param(idx);
-                        return Ok(());
+                        return self.finish_bad_subst(inner, None);
                     }
                     let tail_start = name_end;
                     let len = bytes.len();
                     if tail_start == len {
                         let parameter = self.push_slice_bytes(inner.sub(0, name_end))?;
-                        let idx = self.ast.push_param(ParamExpand { parameter, op: None })?;
-                        self.leave_depth();
-                        self.ret = ParseResult::Param(idx);
-                        return Ok(());
+                        return self.finish_param(parameter, None);
                     }
                     if bytes[tail_start] == b'!' {
-                        let err = self.err_bad_subst(err_pos, inner);
                         self.leave_depth();
-                        return Err(err);
+                        return Err(self.fail_bad_subst(err_pos, inner));
                     }
                     let parameter = self.push_slice_bytes(inner.sub(0, name_end))?;
                     let tail = &self.slice(inner)[tail_start..];
                     match tail {
-                        [b':', b'-', ..] => {
-                            let rest = inner.sub(tail_start + 2, len);
-                            let ro = origin.sub(tail_start + 2, len);
+                        [b':', b'-', ..]
+                        | [b'-', ..]
+                        | [b':', b'=', ..]
+                        | [b'=', ..]
+                        | [b':', b'+', ..]
+                        | [b'+', ..]
+                        | [b'#', ..]
+                        | [b'%', ..] => {
+                            let (kind, skip) = match tail {
+                                [b':', b'-', ..] => (ParamWordKind::DefaultValue { check_empty: true }, 2),
+                                [b'-', ..] => (ParamWordKind::DefaultValue { check_empty: false }, 1),
+                                [b':', b'=', ..] => (ParamWordKind::AssignDefault { check_empty: true }, 2),
+                                [b'=', ..] => (ParamWordKind::AssignDefault { check_empty: false }, 1),
+                                [b':', b'+', ..] => (ParamWordKind::UseAlternative { check_empty: true }, 2),
+                                [b'+', ..] => (ParamWordKind::UseAlternative { check_empty: false }, 1),
+                                [b'#', b'#', ..] => (ParamWordKind::PatternRemoval { side: RemovalSide::Prefix, greedy: true }, 2),
+                                [b'#', ..] => (ParamWordKind::PatternRemoval { side: RemovalSide::Prefix, greedy: false }, 1),
+                                [b'%', b'%', ..] => (ParamWordKind::PatternRemoval { side: RemovalSide::Suffix, greedy: true }, 2),
+                                _ => (ParamWordKind::PatternRemoval { side: RemovalSide::Suffix, greedy: false }, 1),
+                            };
+                            let off = tail_start + skip;
                             self.push_param_word_op(
                                 parameter,
-                                ParamWordKind::DefaultValue { check_empty: true },
-                                rest,
+                                kind,
+                                inner.sub(off, len),
                                 err_pos,
-                                ro,
+                                origin.sub(off, len),
                             )?;
                         }
-                        [b'-', ..] => {
-                            let rest = inner.sub(tail_start + 1, len);
-                            let ro = origin.sub(tail_start + 1, len);
-                            self.push_param_word_op(
-                                parameter,
-                                ParamWordKind::DefaultValue { check_empty: false },
-                                rest,
-                                err_pos,
-                                ro,
-                            )?;
-                        }
-                        [b':', b'=', ..] => {
-                            let rest = inner.sub(tail_start + 2, len);
-                            let ro = origin.sub(tail_start + 2, len);
-                            self.push_param_word_op(
-                                parameter,
-                                ParamWordKind::AssignDefault { check_empty: true },
-                                rest,
-                                err_pos,
-                                ro,
-                            )?;
-                        }
-                        [b'=', ..] => {
-                            let rest = inner.sub(tail_start + 1, len);
-                            let ro = origin.sub(tail_start + 1, len);
-                            self.push_param_word_op(
-                                parameter,
-                                ParamWordKind::AssignDefault { check_empty: false },
-                                rest,
-                                err_pos,
-                                ro,
-                            )?;
-                        }
-                        [b':', b'?', ..] => {
-                            let off = tail_start + 2;
+                        [b':', b'?', ..] | [b'?', ..] => {
+                            let check_empty = tail[0] == b':';
+                            let off = tail_start + if check_empty { 2 } else { 1 };
                             if off == len {
-                                let idx = self.ast.push_param(ParamExpand {
+                                return self.finish_param(
                                     parameter,
-                                    op: Some(ParamOp::ErrorIfUnset { word: None, check_empty: true }),
-                                })?;
-                                self.leave_depth();
-                                self.ret = ParseResult::Param(idx);
-                            } else {
-                                self.push_param_word_op(
-                                    parameter,
-                                    ParamWordKind::ErrorIfUnset { check_empty: true },
-                                    inner.sub(off, len),
-                                    err_pos,
-                                    origin.sub(off, len),
-                                )?;
-                            }
-                        }
-                        [b'?', ..] => {
-                            let off = tail_start + 1;
-                            if off == len {
-                                let idx = self.ast.push_param(ParamExpand {
-                                    parameter,
-                                    op: Some(ParamOp::ErrorIfUnset { word: None, check_empty: false }),
-                                })?;
-                                self.leave_depth();
-                                self.ret = ParseResult::Param(idx);
-                            } else {
-                                self.push_param_word_op(
-                                    parameter,
-                                    ParamWordKind::ErrorIfUnset { check_empty: false },
-                                    inner.sub(off, len),
-                                    err_pos,
-                                    origin.sub(off, len),
-                                )?;
+                                    Some(ParamOp::ErrorIfUnset { word: None, check_empty }),
+                                );
                             }
                         }
                         [b':', b'+', ..] => {
