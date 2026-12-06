@@ -826,129 +826,36 @@ impl ParseCtx<'_, '_> {
     }
 
     #[inline(never)]
-    fn parse_primary_ident(&mut self) -> Result<ArithId, Error> {
-        let start = self.at;
-        while self.src.get(self.at).is_some_and(|&c| ident_byte(c)) {
-            self.at += 1;
+    fn arith_parse_single_quote(&mut self, f: &mut ArithExprFrame) -> Result<ArithId, Error> {
+        let start = f.at + 1;
+        let rel_end = self.slice(f.src)[start..].iter().position(|&c| c == b'\'');
+        if let Some(rel_end) = rel_end {
+            let val = parse_signed_base10_prefix(&self.slice(f.src)[start..start + rel_end]);
+            let content = self.push_slice_bytes(f.src.sub(start, start + rel_end))?;
+            f.at = start + rel_end + 1;
+            return Ok(self.ast.push_arith(ArithExpr::SingleQuote { content, value: val })?);
         }
-        let ident_slice = &self.src[start..self.at];
-        if self.src.get(self.at) == Some(&b'[') {
-            let array = self.ctx.ast.push_bytes(ident_slice)?;
-            let (index, string_key) = self.parse_subscript()?;
-            if self.src.get(self.at) == Some(&b'[') {
-                let _ = self.parse_subscript()?;
-                let idx_id = match index {
-                    Some(id) => id,
-                    None => self.ctx.ast.push_arith(ArithExpr::Number(0))?,
-                };
-                return Ok(self
-                    .ctx
-                    .ast
-                    .push_arith(ArithExpr::DoubleSubscript { array, index: idx_id })?);
-            }
-            return Ok(self.ctx.ast.push_arith(ArithExpr::ArrayElement {
-                array,
-                index,
-                string_key,
-            })?);
-        }
-        let name = self.ctx.ast.push_bytes(ident_slice)?;
-        let first = self.ctx.ast.push_arith(ArithExpr::Var {
-            name,
-            has_dollar: false,
-        })?;
-        self.maybe_concat(first)
+        let rest = f.src.sub(f.at, f.src.len());
+        self.arith_syntax_error_slice(b"unclosed single quote", rest)
     }
 
-    fn extract_dynamic_base_span(&mut self, id: ArithId) -> Option<Span> {
-        match self.ctx.ast.arith_nodes[id.0 as usize] {
-            ArithExpr::Var { name, .. } => Some(name),
-            ArithExpr::BracedExp(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    fn maybe_concat(&mut self, first: ArithId) -> Result<ArithId, Error> {
-        if !matches!(self.src.get(self.at), Some(b'$' | b'`'))
-            && !self.src.get(self.at).is_some_and(|&c| ident_byte(c))
-        {
-            return Ok(first);
-        }
-        let mut items = KVec::new_in(self.ctx.budget);
-        items.try_push(first)?;
-        while let Some(&c) = self.src.get(self.at) {
-            if c == b'$' {
-                self.step()?;
-                items.try_push(self.parse_dollar_piece()?)?;
-            } else if c == b'`' {
-                self.step()?;
-                items.try_push(self.parse_backtick_piece()?)?;
-            } else if ident_byte(c) {
-                self.step()?;
-                let s = self.at;
-                while self.src.get(self.at).is_some_and(|&x| ident_byte(x)) {
-                    self.at += 1;
-                }
-                let sp = self.ctx.ast.push_bytes(&self.src[s..self.at])?;
-                items.try_push(self.ctx.ast.push_arith(ArithExpr::Var {
-                    name: sp,
-                    has_dollar: false,
-                })?)?;
-            } else {
-                break;
-            }
-        }
-        let list_start = self.ctx.ast.arith_lists.len();
-        self.ctx.ast.arith_lists.try_extend_from_slice(&items)?;
-        let span = Span::new(list_start, self.ctx.ast.arith_lists.len());
-        Ok(self.ctx.ast.push_arith(ArithExpr::Concat(span))?)
-    }
-
-    fn parse_dollar_piece(&mut self) -> Result<ArithId, Error> {
-        self.at += 1; // skip '$'
-        match self.src.get(self.at).copied() {
-            Some(b'(') if self.src.get(self.at + 1) == Some(&b'(') => {
-                // Nested `$((...))`
-                let inner = self.scan_nested_dparen()?;
-                self.ctx.enter_depth(self.err_pos)?;
-                let nested = parse_arith(inner, self.err_pos, self.ctx);
-                self.ctx.leave_depth();
-                let nested = nested?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::Nested(nested))?)
-            }
-            Some(b'[') => {
-                // Nested `$[...]`
-                let inner = self.scan_delimited(b'[', b']')?;
-                self.ctx.enter_depth(self.err_pos)?;
-                let nested = parse_arith(inner, self.err_pos, self.ctx);
-                self.ctx.leave_depth();
-                let nested = nested?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::Nested(nested))?)
-            }
-            Some(b'(') => {
-                // Command substitution `$(...)`
-                let inner = self.scan_delimited(b'(', b')')?;
-                let body = super::parser::parse_sub_script(inner, self.err_pos, self.ctx)?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::CommandSubst {
-                    body,
-                    backtick: false,
-                })?)
-            }
+    #[inline(never)]
+    fn arith_parse_dollar_leaf(&mut self, f: &mut ArithExprFrame) -> Result<ArithId, Error> {
+        f.at += 1; // skip '$'
+        match self.slice(f.src).get(f.at).copied() {
             Some(b'{') => {
-                let inner = self.scan_delimited(b'{', b'}')?;
-                let span = self.ctx.ast.push_bytes(inner)?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::BracedExp(span))?)
+                let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'{', b'}');
+                let span = self.push_slice_bytes(f.src.sub(start, end))?;
+                Ok(self.ast.push_arith(ArithExpr::BracedExp(span))?)
             }
             Some(c) if ident_start(c) => {
-                let start = self.at;
-                while self.src.get(self.at).is_some_and(|&x| ident_byte(x)) {
-                    self.at += 1;
+                let start = f.at;
+                let bytes = self.slice(f.src);
+                while bytes.get(f.at).is_some_and(|&x| ident_byte(x)) {
+                    f.at += 1;
                 }
-                let name = self.ctx.ast.push_bytes(&self.src[start..self.at])?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::Var {
-                    name,
-                    has_dollar: true,
-                })?)
+                let name = self.push_slice_bytes(f.src.sub(start, f.at))?;
+                Ok(self.ast.push_arith(ArithExpr::Var { name, has_dollar: true })?)
             }
             Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => {
                 let start = self.at;
