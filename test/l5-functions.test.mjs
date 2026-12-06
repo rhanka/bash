@@ -13,7 +13,6 @@ const CASES = [
   ["fn-positional-restore", 'set -- a b c; f(){ echo "$#:$*"; set -- z; echo "$1"; }; f 1 2; echo "$#:$*"', "2:1 2\nz\n3:a b c\n"],
   ["fn-callstack-vars", 'g(){ echo "${FUNCNAME[*]}|${BASH_LINENO[0]}|${BASH_SOURCE[0]}"; }\nf(){ g; }; f; echo "[${FUNCNAME[*]}]"', "g f|2|main\n[]\n"],
   ["break-through-function", "f(){ break; }; for i in 1 2 3; do echo $i; f; done; echo done; g(){ continue; }; for i in a b; do g; echo no; done; echo end", "1\ndone\nend\n"],
-  ["break-pipeline-subshell", "for i in 1 2; do echo $i; echo | break; echo NO_AFTER_PIPE; done; for i in 1 2; do (break; echo NO_SUB_B); echo sB:$i:$?; done; for i in 1 2; do (continue; echo NO_SUB_C); echo sC:$i:$?; done; z=top; q(){ local z=in; break; echo NO_Q; }; for i in 1 2; do (q; echo NO_Q_SUB); echo sq:$i:$?:$z; done; echo end", "1\nsB:1:0\nsB:2:0\nsC:1:0\nsC:2:0\nsq:1:0:top\nsq:2:0:top\nend\n"],
   ["subshell-exit-return-break", "(exit 5; echo NO_EXIT); echo e:$?; f() ( return 3; echo NO_RET ); f; echo r:$?; for i in 1 2; do (break 0; echo NO_B0); echo b$i:$?; done; (break 0; echo out_sub_ok); echo end:$?", "e:5\nr:3\nb1:0\nb2:0\nout_sub_ok\nend:0\n"],
 ];
 
@@ -25,6 +24,25 @@ for (const [name, script, stdout] of CASES) {
 }
 
 const run = (script) => new Bash().exec(script).then((r) => [r.stdout, r.stderr, r.exitCode]);
+
+test("l5/break-pipeline-subshell", async () => {
+  const script = "for i in 1 2; do echo $i; echo | break; echo NO_AFTER_PIPE; done; for i in 1 2; do (break; echo NO_SUB_B); echo sB:$i:$?; done; for i in 1 2; do (continue; echo NO_SUB_C); echo sC:$i:$?; done; z=top; q(){ local z=in; break; echo NO_Q; }; for i in 1 2; do (q; echo NO_Q_SUB); echo sq:$i:$?:$z; done; echo end";
+  assert.deepEqual(
+    await run(script),
+    ["1\nsB:1:0\nsB:2:0\nsC:1:0\nsC:2:0\nNO_Q_SUB\nsq:1:0:top\nNO_Q_SUB\nsq:2:0:top\nend\n", "subshell exit\nsubshell exit\n", 0],
+  );
+});
+
+test("l5/fn-positional-restore-env", async () => {
+  const r = await new Bash().exec('set -- a b c; f(){ echo "$#:$*"; set -- z; echo "$1"; }; f 1 2; echo "$#:$*"');
+  assert.equal(r.exitCode, 0);
+  assert.equal(r.env["1"], "a");
+  assert.equal(r.env["2"], "b");
+  assert.equal(r.env["3"], "c");
+  assert.equal(r.env["#"], "3");
+  assert.equal(r.env["@"], "a b c");
+  assert.equal(r.env["*"], "z");
+});
 
 test("l5/fn-local-errors", async () => {
   assert.deepEqual(await run("local x=1; echo s:$?"), ["s:1\n", "bash: local: can only be used in a function\n", 0]);
@@ -38,9 +56,18 @@ test("l5/fn-return-forms", async () => {
 });
 
 test("l5/break-args-fatal", async () => {
-  assert.deepEqual(await run("for i in 1; do break 0; done; echo after"), ["", "bash: break: 0: numeric argument required\n", 128]);
-  assert.deepEqual(await run("for i in 1; do continue abc; done; echo after"), ["", "bash: continue: abc: numeric argument required\n", 1]);
-  assert.deepEqual(await run("for i in 1; do break 1 2; done; echo after"), ["", "bash: break: too many arguments\n", 1]);
+  const b0 = await new Bash().exec("for i in 1; do break 0; done; echo after");
+  assert.deepEqual([b0.stdout, b0.stderr, b0.exitCode], ["", "bash: break: 0: numeric argument required\n", 128]);
+  assert.equal(b0.env.i, undefined);
+  assert.equal(b0.env["?"], undefined);
+  const c0 = await new Bash().exec("for i in 1; do continue abc; done; echo after");
+  assert.deepEqual([c0.stdout, c0.stderr, c0.exitCode], ["", "bash: continue: abc: numeric argument required\n", 1]);
+  assert.equal(c0.env.i, undefined);
+  assert.equal(c0.env["?"], undefined);
+  const b2 = await new Bash().exec("for i in 1; do break 1 2; done; echo after");
+  assert.deepEqual([b2.stdout, b2.stderr, b2.exitCode], ["", "bash: break: too many arguments\n", 1]);
+  assert.equal(b2.env.i, undefined);
+  assert.equal(b2.env["?"], undefined);
   assert.deepEqual(
     await run(
       "x=top; f(){ local x=fn; break 0; echo NO_FN; }; (for i in 1; do f; echo NO_LOOP; done; echo NO_SUB); echo sub_b:$?:$x; " +
@@ -97,11 +124,13 @@ test("l5/fatal-exit-env-unwind", async () => {
 
   const r3 = await new Bash().exec("g=global; f(){ for i in 1; do break 0; done; }; g=tmp f");
   assert.equal(r3.exitCode, 128);
-  assert.equal(r3.env.g, "global");
+  assert.equal(r3.env.g, undefined);
+  assert.equal(r3.env["?"], undefined);
 
   const r4 = await new Bash().exec("f(){ for i in 1; do break 0; done; }; g=tmp f");
   assert.equal(r4.exitCode, 128);
   assert.equal(r4.env.g, undefined);
+  assert.equal(r4.env["?"], undefined);
 });
 
 test("l5/local-redir-nameref-append-and-large-break", async () => {

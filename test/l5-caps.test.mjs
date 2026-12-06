@@ -70,3 +70,20 @@ test("l5 caps: local restore_credit exhaustion under tight maxLiveBytes keeps ca
   assert.equal(r.env.keep, "outer");
   assert.equal((await bash.exec("echo alive")).stdout, "alive\n");
 });
+
+test("l5 caps: prefix undo_credit exhaustion under tight maxLiveBytes keeps echo alive working", async () => {
+  const { bash, last } = probed({ maxLiveBytes: 8_192, maxWorkUnits: 1e9, maxCommandCount: 1e9 });
+  const pad = "x=$(printf '%04096d' 0); ";
+  for (const script of [
+    `${pad}a=1; f(){ :; }; a=2 f >out`,
+    `${pad}a=1; f(){ :; }; a=2 b=3 c=4 d=5 f >out`,
+  ]) {
+    const r = await bash.exec(script);
+    assert.equal(r.exitCode, 126, r.stderr);
+    assert.equal(last.limit, "maxLiveBytes");
+    assert.equal(last.status, "limit-exceeded");
+    const alive = await bash.exec("echo alive");
+    assert.equal(alive.exitCode, 0, alive.stderr);
+    assert.equal(alive.stdout, "alive\n");
+  }
+});
