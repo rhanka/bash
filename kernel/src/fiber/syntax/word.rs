@@ -432,7 +432,7 @@ impl ParseCtx<'_, '_> {
                             self.flush_lit_slice(f.raw, lit_start, i)?;
                             self.push_part(part)?;
                             f.i = next_i as u32;
-                            f.lit_start = next_i as u32;
+                            lit_start = next_i;
                         } else {
                             f.i += 1;
                         }
@@ -443,7 +443,7 @@ impl ParseCtx<'_, '_> {
                     let is_dq = f.mode() == WF_DQ;
                     match b {
                         b'"' if is_dq => {
-                            self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                            self.flush_lit_slice(f.raw, lit_start, i)?;
                             f.i += 1;
                             break;
                         }
@@ -453,35 +453,36 @@ impl ParseCtx<'_, '_> {
                             }) =>
                         {
                             if !is_dq {
-                                self.step(f.err_pos)?;
+                                self.step(err_pos)?;
                             }
-                            self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
-                            let next = self.slice(f.raw)[i + 1];
+                            self.flush_lit_slice(f.raw, lit_start, i)?;
+                            let next = self.slice(f.raw).get(i + 1).copied().unwrap_or(0);
                             f.i += 2;
                             if next != b'\n' {
                                 let s = self.push_bytes(&[next])?;
                                 self.push_part(WordPart::Escaped(s))?;
                             }
-                            f.lit_start = f.i;
+                            lit_start = f.i as usize;
                         }
                         b'\\' if is_dq => {
                             f.i += if i + 1 < len { 2 } else { 1 };
                         }
                         b'$' => {
                             if !is_dq {
-                                self.step(f.err_pos)?;
+                                self.step(err_pos)?;
                             }
-                            if self.step_word_dollar(&mut f)? {
+                            if self.step_word_dollar(&mut f, &mut lit_start, err_pos, origin)? {
                                 return Ok(());
                             }
                         }
                         b'`' => {
                             if !is_dq {
-                                self.step(f.err_pos)?;
+                                self.step(err_pos)?;
                             }
-                            self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
-                            let next_i = self.launch_backtick(f.raw, i, f.err_pos, f.origin, true)?;
-                            f.pending = PendingPart::CmdSubst { backtick: true, next_i: next_i as u32 };
+                            self.flush_lit_slice(f.raw, lit_start, i)?;
+                            let next_i = self.launch_backtick(f.raw, i, err_pos, origin, true)?;
+                            f.i = next_i as u32;
+                            f.pending = WP_CMD_BT;
                             return self.push_frame(ParseFrame::Word(f));
                         }
                         _ => f.i += 1,
@@ -492,87 +493,87 @@ impl ParseCtx<'_, '_> {
 
         if let Some(s) = opt_u32(f.scan_idx) {
             let si = s as usize;
-            let brace_base = self.tmp_aux[si];
-            let paren_base = self.tmp_aux[si + 3];
-            if brace_base != NONE_U32 {
-                self.tmp_brace_opens.truncate(brace_base as usize);
+            let min_base = self.aux_raw(si).min(self.aux_raw(si + 3));
+            if min_base != NONE_U32 {
+                self.tmp_scan_opens.truncate(min_base as usize);
             }
-            if paren_base != NONE_U32 {
-                self.tmp_paren_opens.truncate(paren_base as usize);
-            }
-            self.tmp_aux.truncate(si);
         }
+        self.tmp_aux.truncate(f.meta_idx as usize);
         if f.mode() != WF_DQ {
-            self.flush_lit_slice(f.raw, f.lit_start as usize, f.i as usize)?;
+            self.flush_lit_slice(f.raw, lit_start, f.i as usize)?;
         }
         let base = f.parts_base as usize;
         let p_start = self.ast.parts.len();
-        for i in base..self.tmp_parts.len() {
-            if let Err(e) = self.ast.parts.try_push(self.tmp_parts[i]) {
-                return Err(self.fail_mem(e));
-            }
+        if let Err(e) = self.ast.parts.try_extend_from_slice(self.tmp_parts.get(base..).unwrap_or(&[])) {
+            return Err(self.fail_mem(e));
         }
         self.tmp_parts.truncate(base);
         let parts_span = Span::new(p_start, self.ast.parts.len());
 
         if f.mode() == WF_DQ {
-            self.ret = ParseResult::WordPartAt(WordPart::DoubleQuoted(parts_span), f.i as usize);
+            self.set_word_part_at(WordPart::DoubleQuoted(parts_span), f.i);
             return Ok(());
         }
         let word = self.push_word(parts_span)?;
         if f.mode() == WF_NORMAL {
             let source = if self.analyzing() {
-                f.origin.span_or_enclosing(len)
+                origin.span_or_enclosing(len)
             } else {
                 None
             };
-            let data = &mut self.ast.words[word.0 as usize];
-            data.localized = f.has(WF_LOC);
-            data.source = source;
+            if let Some(data) = self.ast.words.as_mut_slice().get_mut(word.0 as usize) {
+                data.localized = f.has(WF_LOC);
+                data.source = source;
+            }
         }
         if f.has(WF_POP) {
             self.bufs.pop();
         }
-        self.ret = ParseResult::Word(word);
+        self.set_u32(word.0);
         Ok(())
     }
 
-    #[inline(never)]
-    fn step_word_dollar(&mut self, f: &mut WordFrame) -> PRes<bool> {
+    fn step_word_dollar(
+        &mut self,
+        f: &mut WordFrame,
+        lit_start: &mut usize,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> PRes<bool> {
         let i = f.i as usize;
-        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
-        match self.inspect_dollar(f.raw, i, f.err_pos, f.origin)? {
+        self.flush_lit_slice(f.raw, *lit_start, i)?;
+        match self.inspect_dollar(f.raw, i, err_pos, origin)? {
             DollarChild::Ready(part, next_i) => {
                 self.push_part(part)?;
                 f.i = next_i as u32;
-                f.lit_start = next_i as u32;
+                *lit_start = next_i;
                 Ok(false)
             }
-            DollarChild::Param { inner, origin, next_i } => {
-                let err_pos = f.err_pos;
-                f.pending = PendingPart::Param { next_i: next_i as u32 };
+            DollarChild::Param { inner, origin: sub_origin, next_i } => {
+                f.i = next_i as u32;
+                f.pending = WP_PARAM;
                 self.push_frame(ParseFrame::Word(*f))?;
-                self.start_param_expand(inner, err_pos, origin)?;
+                self.start_param_expand(inner, err_pos, sub_origin)?;
                 Ok(true)
             }
-            DollarChild::Arith { inner, origin, raw_span, next_i } => {
-                let err_pos = f.err_pos;
-                f.pending = PendingPart::Arith { raw: raw_span, next_i: next_i as u32 };
+            DollarChild::Arith { inner, origin: sub_origin, raw_span, next_i } => {
+                self.push_tmp_aux_slice(&[raw_span.start, raw_span.end])?;
+                f.i = next_i as u32;
+                f.pending = WP_ARITH;
                 self.push_frame(ParseFrame::Word(*f))?;
-                self.start_arith_root(inner, err_pos, origin, false)?;
+                self.start_arith_root(inner, err_pos, sub_origin, false)?;
                 Ok(true)
             }
-            DollarChild::SubScript { inner, origin, next_i } => {
-                let err_pos = f.err_pos;
-                f.pending = PendingPart::CmdSubst { backtick: false, next_i: next_i as u32 };
+            DollarChild::SubScript { inner, origin: sub_origin, next_i } => {
+                f.i = next_i as u32;
+                f.pending = WP_CMD;
                 self.push_frame(ParseFrame::Word(*f))?;
-                self.start_sub_script(inner, err_pos, origin)?;
+                self.start_sub_script(inner, err_pos, sub_origin)?;
                 Ok(true)
             }
         }
     }
 
-    #[inline(never)]
     fn start_double_quoted(
         &mut self,
         raw: SliceRef,
@@ -581,41 +582,34 @@ impl ParseCtx<'_, '_> {
         origin: OriginInfo,
     ) -> PRes {
         self.step(err_pos)?;
-        let start = (open_idx + 1) as u32;
         let parts_base = self.tmp_parts.len() as u32;
-        self.push_frame(ParseFrame::Word(WordFrame {
-            raw,
-            err_pos,
-            origin,
-            parts_base,
-            i: start,
-            lit_start: start,
-            scan_idx: NONE_U32,
-            flags: WF_DQ,
-            pending: PendingPart::None,
-        }))
+        self.push_word_frame(raw, parts_base, open_idx + 1, WF_DQ, err_pos, origin)
     }
 
-    #[inline(never)]
     pub(super) fn step_brace_comma(&mut self, mut f: BraceCommaFrame) -> PRes {
-        if f.waiting {
-            let ParseResult::Word(w) = self.take_ret() else {
-                unreachable!();
-            };
+        if (f.idx_wait & WAITING_BIT) != 0 {
+            let w = self.ret_word();
             self.tmp_brace_items
                 .try_push(BraceItem::Word(w))
                 .map_err(|e| self.fail_mem(e))?;
-            f.waiting = false;
+            f.idx_wait &= !WAITING_BIT;
         }
-        if f.idx <= f.commas_end {
-            let seg_end = if f.idx < f.commas_end {
-                self.tmp_commas[f.idx as usize] as usize
+        let mi = f.meta_idx as usize;
+        let (close_idx, commas_base, commas_end) = (
+            self.aux_raw(mi + 5),
+            self.aux_raw(mi + 6),
+            self.aux_raw(mi + 7),
+        );
+        let idx = f.idx_wait;
+        if idx <= commas_end {
+            let (err_pos, origin) = self.load_origin(f.meta_idx);
+            let seg_end = if idx < commas_end {
+                self.tmp_commas.get(idx as usize).copied().unwrap_or(0) as usize
             } else {
-                f.close_idx as usize
+                close_idx as usize
             };
             let seg = f.raw.sub(f.seg_start as usize, seg_end);
-            let seg_origin = f.origin.sub(f.seg_start as usize, seg_end);
-            let err_pos = f.err_pos;
+            let seg_origin = origin.sub(f.seg_start as usize, seg_end);
             f.seg_start = (seg_end + 1) as u32;
             f.idx += 1;
             f.waiting = true;
