@@ -468,39 +468,77 @@ impl ParseCtx<'_, '_> {
                                 waiting: false,
                             }))?;
                             return Ok(());
+                        }
+                    }
+                }
+                b'@' | b'*' | b'+' | b'?' | b'!' | b'[' if f.allow_glob => {
+                    let wf = &mut *f;
+                    if let Some((part, next_i)) = self.parse_word_glob(
+                        wf.raw,
+                        wf.i,
+                        &mut wf.paren_scan,
+                        &mut wf.can_have_rbracket,
+                    )? {
+                        self.flush_lit_slice(wf.raw, wf.lit_start, wf.i, &mut wf.parts)?;
+                        wf.parts.try_push(part)?;
+                        wf.i = next_i;
+                        wf.lit_start = next_i;
+                    } else {
+                        wf.i += 1;
+                    }
+                }
+                _ => f.i += 1,
             }
-            _ => j += 1,
         }
-    }
-    Ok(())
-}
+        self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
 
-fn flush_lit(
-    raw: &[u8],
-    start: usize,
-    end: usize,
-    parts: &mut KVec<WordPart>,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<(), Error> {
-    if end > start {
-        let s = ctx.ast.push_bytes(&raw[start..end])?;
-        parts.try_push(WordPart::Literal(s))?;
+        let p_start = self.ast.parts.len();
+        self.ast.parts.try_extend_from_slice(&f.parts)?;
+        let word = self.ast.push_word(Span::new(p_start, self.ast.parts.len()))?;
+        let source = if self.analyzing() {
+            f.origin.span_or_enclosing(len)
+        } else {
+            None
+        };
+        let data = &mut self.ast.words[word.0 as usize];
+        data.localized = f.localized;
+        data.source = source;
+        if f.pop_temp {
+            self.bufs.pop();
+        }
+        self.ret = ParseResult::Word(word);
+        Ok(())
     }
-    Ok(())
-}
 
-#[inline(never)]
-fn parse_ansic_part(
-    raw: &[u8],
-    dollar_idx: usize,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<(WordPart, usize), Error> {
-    let start = dollar_idx + 2;
-    let mut end = start;
-    while end < raw.len() {
-        if raw[end] == b'\\' && end + 1 < raw.len() {
-            end += 2;
-            continue;
+    fn start_double_quoted(
+        &mut self,
+        raw: SliceRef,
+        open_idx: usize,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        self.step(err_pos)?;
+        let start = open_idx + 1;
+        self.push_frame(ParseFrame::DoubleQuoted(DoubleQuotedFrame {
+            raw,
+            err_pos,
+            origin,
+            parts: KVec::new_in(self.budget),
+            i: start,
+            lit_start: start,
+            pending: PendingPart::None,
+        }))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn step_double_quoted(&mut self, mut f: DoubleQuotedFrame) -> Result<(), Error> {
+        if !matches!(f.pending, PendingPart::None) {
+            let pending = core::mem::replace(&mut f.pending, PendingPart::None);
+            let (part, next_i) = self.finish_pending_part(pending);
+            f.parts.try_push(part)?;
+            f.i = next_i;
+            f.lit_start = next_i;
         }
         if raw[end] == b'\'' {
             break;
