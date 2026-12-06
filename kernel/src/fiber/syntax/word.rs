@@ -806,10 +806,9 @@ impl ParseCtx<'_, '_> {
                             return self.finish_param(array, Some(ParamOp::ArrayKeys { array, star }));
                         }
                     }
-                    if rest.len() >= 2 && matches!(rest.last(), Some(b'*' | b'@')) {
-                        let pfx = &rest[..rest.len() - 1];
-                        if identifier(pfx) {
-                            let star = *rest.last().unwrap() == b'*';
+                    if let Some((&last, pfx)) = rest.split_last() {
+                        if !pfx.is_empty() && matches!(last, b'*' | b'@') && identifier(pfx) {
+                            let star = last == b'*';
                             let prefix = self.push_slice_bytes(inner.sub(1, bytes.len() - 1))?;
                             return self.finish_param(prefix, Some(ParamOp::VarNamePrefix { prefix, star }));
                         }
@@ -844,12 +843,12 @@ impl ParseCtx<'_, '_> {
                         let parameter = self.push_slice_bytes(inner.sub(0, name_end))?;
                         return self.finish_param(parameter, None);
                     }
-                    if bytes[tail_start] == b'!' {
+                    if bytes.get(tail_start) == Some(&b'!') {
                         self.leave_depth();
                         return Err(self.fail_bad_subst(err_pos, inner));
                     }
                     let parameter = self.push_slice_bytes(inner.sub(0, name_end))?;
-                    let tail = &self.slice(inner)[tail_start..];
+                    let tail = self.slice(inner).get(tail_start..).unwrap_or(b"");
                     match tail {
                         [b':', b'-', ..]
                         | [b'-', ..]
@@ -881,7 +880,7 @@ impl ParseCtx<'_, '_> {
                             )?;
                         }
                         [b':', b'?', ..] | [b'?', ..] => {
-                            let check_empty = tail[0] == b':';
+                            let check_empty = tail.first() == Some(&b':');
                             let off = tail_start + if check_empty { 2 } else { 1 };
                             if off == len {
                                 return self.finish_param(
@@ -899,55 +898,53 @@ impl ParseCtx<'_, '_> {
                         }
                         [b':', ..] => {
                             let rest_off = tail_start + 1;
-                            let (off_end, len_start) =
-                                split_substring_colon_idx(&self.slice(inner)[rest_off..]);
+                            let (off_end, len_start) = split_substring_colon_idx(
+                                self.slice(inner).get(rest_off..).unwrap_or(b""),
+                            );
                             let off_ref = inner.sub(rest_off, rest_off + off_end);
                             let off_origin = origin.sub(rest_off, rest_off + off_end);
-                            let (len_ref, len_origin) = match len_start {
-                                Some(ls) => (
+                            let aux_idx = match len_start {
+                                Some(ls) => self.push_slice_origin(
                                     inner.sub(rest_off + ls, len),
+                                    err_pos,
                                     origin.sub(rest_off + ls, len),
-                                ),
-                                None => (SliceRef::NONE, OriginInfo::NONE),
+                                )?,
+                                None => NONE_U32,
                             };
                             self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame {
                                 parameter,
-                                pending: ParamPending::SubstrOff { len_ref, len_origin, err_pos },
+                                pending: ParamPending::SubstrOff { aux_idx },
                             }))?;
                             self.start_arith(off_ref, err_pos, off_origin)?;
                         }
-                        [b'/', ..] => {
-                            let (all, anchor, body_off) = match &tail[1..] {
+                        [b'/', rest_after_slash @ ..] => {
+                            let (all, anchor, body_off) = match rest_after_slash {
                                 [b'/', ..] => (true, None, tail_start + 2),
                                 [b'#', ..] => (false, Some(ReplaceAnchor::Start), tail_start + 2),
                                 [b'%', ..] => (false, Some(ReplaceAnchor::End), tail_start + 2),
                                 _ => (false, None, tail_start + 1),
                             };
-                            let (pat_end, rep_start) =
-                                split_replacement_slash_idx(&self.slice(inner)[body_off..]);
+                            let (pat_end, rep_start) = split_replacement_slash_idx(
+                                self.slice(inner).get(body_off..).unwrap_or(b""),
+                            );
                             let pat_ref = inner.sub(body_off, body_off + pat_end);
                             let pat_origin = origin.sub(body_off, body_off + pat_end);
-                            let (rep_ref, rep_origin) = match rep_start {
-                                Some(rs) => (
+                            let aux_idx = match rep_start {
+                                Some(rs) => self.push_slice_origin(
                                     inner.sub(body_off + rs, len),
+                                    err_pos,
                                     origin.sub(body_off + rs, len),
-                                ),
-                                None => (SliceRef::NONE, OriginInfo::NONE),
+                                )?,
+                                None => NONE_U32,
                             };
                             self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame {
                                 parameter,
-                                pending: ParamPending::ReplacePat {
-                                    rep_ref,
-                                    rep_origin,
-                                    all,
-                                    anchor,
-                                    err_pos,
-                                },
+                                pending: ParamPending::ReplacePat { aux_idx, all, anchor },
                             }))?;
                             self.start_word(pat_ref, err_pos, pat_origin, false, true, true, false)?;
                         }
-                        [b'^' | b',' | b'~', ..] => {
-                            let c = tail[0];
+                        [c @ (b'^' | b',' | b'~'), ..] => {
+                            let c = *c;
                             let all = tail.get(1) == Some(&c);
                             let dir = match c {
                                 b'^' => CaseDir::Upper,
@@ -978,7 +975,6 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    #[inline(never)]
     fn push_param_word_op(
         &mut self,
         parameter: Span,
@@ -994,8 +990,6 @@ impl ParseCtx<'_, '_> {
         self.start_word(rest, err_pos, origin, false, true, true, false)
     }
 
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn push_param_case_op(
         &mut self,
         parameter: Span,
@@ -1022,14 +1016,13 @@ impl ParseCtx<'_, '_> {
         )
     }
 
-    #[inline(never)]
     fn parse_param_hash_leaf(&mut self, inner: SliceRef, err_pos: Pos) -> PRes<u32> {
         let bytes = self.slice(inner);
         if bytes.len() == 1 {
             let p = self.push_bytes(b"#")?;
             return self.push_param(ParamExpand { parameter: p, op: None });
         }
-        let rest = &bytes[1..];
+        let rest = bytes.get(1..).unwrap_or(b"");
         let (name_end, multi_sub) = scan_param_name(rest);
         if name_end == 0 || multi_sub {
             let text = self.push_slice_bytes(inner)?;
@@ -1042,41 +1035,34 @@ impl ParseCtx<'_, '_> {
             let parameter = self.push_slice_bytes(inner.sub(1, 1 + name_end))?;
             return self.push_param(ParamExpand { parameter, op: Some(ParamOp::Length) });
         }
-        if rest[name_end] == b':' {
+        if rest.get(name_end) == Some(&b':') {
             let parameter = self.push_slice_bytes(inner.sub(1, 1 + name_end))?;
             return self.push_param(ParamExpand { parameter, op: Some(ParamOp::LengthSliceError) });
         }
         Err(self.fail_bad_subst(err_pos, inner))
     }
 
-    #[inline(never)]
-    fn finish_pending_part(&mut self, pending: PendingPart) -> (WordPart, usize) {
+    fn finish_pending_part(&mut self, pending: u8, next_i: u32) -> (WordPart, usize) {
+        let ni = next_i as usize;
         match pending {
-            PendingPart::None => unreachable!(),
-            PendingPart::Direct => match self.take_ret() {
-                ParseResult::WordPartAt(part, next_i) => (part, next_i),
-                _ => unreachable!(),
-            },
-            PendingPart::Param { next_i } => match self.take_ret() {
-                ParseResult::Param(idx) => (WordPart::ParamExpand(idx), next_i as usize),
-                _ => unreachable!(),
-            },
-            PendingPart::Arith { raw, next_i } => match self.take_ret() {
-                ParseResult::Arith(expr) => (WordPart::ArithExpand { expr, raw }, next_i as usize),
-                _ => unreachable!(),
-            },
-            PendingPart::CmdSubst { backtick, next_i } => match self.take_ret() {
-                ParseResult::StmtList(body) => (WordPart::CommandSubst { body, backtick }, next_i as usize),
-                _ => unreachable!(),
-            },
-            PendingPart::ProcSubst { output, next_i } => match self.take_ret() {
-                ParseResult::StmtList(body) => (WordPart::ProcessSubst { body, output }, next_i as usize),
-                _ => unreachable!(),
-            },
+            WP_PARAM => (WordPart::ParamExpand(self.ret_u32()), ni),
+            WP_ARITH => {
+                let end = self.tmp_aux.pop().unwrap_or(0);
+                let start = self.tmp_aux.pop().unwrap_or(0);
+                (WordPart::ArithExpand { expr: self.ret_arith(), raw: Span { start, end } }, ni)
+            }
+            WP_CMD | WP_CMD_BT => (
+                WordPart::CommandSubst { body: self.ret_span(), backtick: pending == WP_CMD_BT },
+                ni,
+            ),
+            WP_PROC_IN | WP_PROC_OUT => (
+                WordPart::ProcessSubst { body: self.ret_span(), output: pending == WP_PROC_OUT },
+                ni,
+            ),
+            _ => self.ret_word_part_at(),
         }
     }
 
-    #[inline(never)]
     fn inspect_dollar(
         &mut self,
         raw: SliceRef,
@@ -1164,7 +1150,6 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    #[inline(never)]
     fn launch_backtick(
         &mut self,
         raw: SliceRef,
@@ -1184,12 +1169,13 @@ impl ParseCtx<'_, '_> {
                 self.charge_scan(i, &mut checkpoint)?;
             }
             let bytes = self.slice(raw);
-            if bytes[i] == b'`' {
+            let Some(&c) = bytes.get(i) else { break; };
+            if c == b'`' {
                 i += 1;
                 closed = true;
                 break;
             }
-            if bytes[i] == b'\\' {
+            if c == b'\\' {
                 if let Some(&next) = bytes.get(i + 1) {
                     let strip = matches!(next, b'$' | b'`' | b'\\') || (in_dq && next == b'"');
                     if strip {
@@ -1199,7 +1185,7 @@ impl ParseCtx<'_, '_> {
                     }
                 }
             }
-            unescaped.try_push(bytes[i]).map_err(|e| self.fail_mem(e))?;
+            unescaped.try_push(c).map_err(|e| self.fail_mem(e))?;
             i += 1;
         }
         if !closed {
@@ -1224,7 +1210,6 @@ impl ParseCtx<'_, '_> {
         Ok(i)
     }
 
-    #[inline(never)]
     fn parse_leading_tilde(&mut self, raw: SliceRef) -> PRes<usize> {
         let bytes = self.slice(raw);
         let mut end = 1;
@@ -1244,7 +1229,6 @@ impl ParseCtx<'_, '_> {
         Ok(end)
     }
 
-    #[inline(never)]
     fn parse_word_backslash(&mut self, raw: SliceRef, i: usize) -> PRes<usize> {
         if let Some(&next) = self.slice(raw).get(i + 1) {
             if next == b'\n' {
@@ -1260,12 +1244,13 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    #[inline(never)]
     fn parse_word_single_quote(&mut self, raw: SliceRef, i: usize) -> PRes<usize> {
         let start = i + 1;
         let bytes = self.slice(raw);
         let len = bytes.len();
-        let end = bytes[start..]
+        let end = bytes
+            .get(start..)
+            .unwrap_or(b"")
             .iter()
             .position(|&c| c == b'\'')
             .map_or(len, |p| start + p);
@@ -1274,29 +1259,28 @@ impl ParseCtx<'_, '_> {
         Ok((end + 1).min(len))
     }
 
-    #[inline(never)]
     fn parse_ansic_part(&mut self, raw: SliceRef, dollar_idx: usize) -> PRes<(WordPart, usize)> {
         let start = dollar_idx + 2;
         let bytes = self.slice(raw);
         let len = bytes.len();
         let mut end = start;
-        while end < len {
-            if bytes[end] == b'\\' && end + 1 < len {
+        while let Some(&c) = bytes.get(end) {
+            if c == b'\\' && end + 1 < len {
                 end += 2;
                 continue;
             }
-            if bytes[end] == b'\'' {
+            if c == b'\'' {
                 break;
             }
             end += 1;
         }
         let mut decoded = KBytes::new_in(self.budget);
-        decode_ansic(&bytes[start..end], &mut decoded, self.budget).map_err(|e| self.fail_mem(e))?;
+        decode_ansic(bytes.get(start..end).unwrap_or(b""), &mut decoded, self.budget)
+            .map_err(|e| self.fail_mem(e))?;
         let s = self.push_bytes(&decoded)?;
         Ok((WordPart::AnsiCQuoted(s), (end + 1).min(len)))
     }
 
-    #[inline(never)]
     fn flush_lit_slice(&mut self, raw: SliceRef, start: usize, end: usize) -> PRes {
         if end > start {
             let s = self.push_slice_bytes(raw.sub(start, end))?;
@@ -1305,7 +1289,6 @@ impl ParseCtx<'_, '_> {
         Ok(())
     }
 
-    #[inline(never)]
     fn ensure_scan_slot(&mut self, scan_idx: &mut u32) -> PRes<usize> {
         if *scan_idx == NONE_U32 {
             *scan_idx = self.push_tmp_aux_slice(&[NONE_U32; 6])?;
@@ -1313,7 +1296,6 @@ impl ParseCtx<'_, '_> {
         Ok(*scan_idx as usize)
     }
 
-    #[inline(never)]
     fn parse_word_glob(
         &mut self,
         raw: SliceRef,
@@ -1321,12 +1303,12 @@ impl ParseCtx<'_, '_> {
         scan_idx: &mut u32,
         can_have_rbracket: &mut bool,
     ) -> PRes<Option<(WordPart, usize)>> {
-        let b = self.slice(raw)[i];
+        let b = self.slice(raw).get(i).copied().unwrap_or(0);
         if matches!(b, b'@' | b'*' | b'+' | b'?' | b'!')
             && self.slice(raw).get(i + 1) == Some(&b'(')
         {
             let open = i + 1;
-            let analyzed = opt_u32(*scan_idx).is_some_and(|s| self.tmp_aux[s as usize + 3] != NONE_U32);
+            let analyzed = opt_u32(*scan_idx).is_some_and(|s| self.aux_raw(s as usize + 3) != NONE_U32);
             let matched = if analyzed {
                 let s = *scan_idx as usize;
                 if scan_contains(self.tmp_aux.as_mut_slice(), s + 3, &self.tmp_paren_opens, open) {
