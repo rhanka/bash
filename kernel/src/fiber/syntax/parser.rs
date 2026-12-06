@@ -249,125 +249,67 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     pub(super) fn cur_script(&self) -> &ScriptState {
         self.scripts.last().unwrap()
     }
-}
 
-/// Parses an embedded script (`$(...)`, `` `...` ``, `<(...)`, `>(...)`) into the shared `Ast`,
-/// enforcing the shared cumulative token cap (`100_000`) and nesting depth cap (`200`).
-pub fn parse_sub_script(
-    source: &[u8],
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<Span, Error> {
-    let (origin, enclosing) = ctx.source_span(source);
-    parse_sub_script_at(source, err_pos, ctx, origin, enclosing)
-}
-
-pub(super) fn parse_sub_script_at(
-    source: &[u8], err_pos: Pos, ctx: &mut ParseCtx<'_, '_>,
-    origin: Option<usize>, enclosing: Option<Span>,
-) -> Result<Span, Error> {
-    ctx.enter_depth(err_pos)?;
-    let previous = ctx.word_origin;
-    let res = (|| {
-        let lex_out = lex(source, ctx.max_heredoc_size, ctx.budget, ctx.work, ctx.depth_cap)?;
-        ctx.cumulative_tokens = ctx.cumulative_tokens.saturating_add(lex_out.len() + 1);
-        if ctx.cumulative_tokens > TOKEN_CAP {
-            if ctx.analyzing() { return Err(Error::Work); }
-            return Err(parser_err(
-                Pos { line: 1, col: 1 },
-                ctx.budget,
-                format_args!("Too many tokens: cumulative count exceeds limit of {TOKEN_CAP}"),
-            ));
-        }
-        let mut p = Parser::new(&lex_out, ctx, source, origin, enclosing);
-        p.parse_root_list()
-    })();
-    ctx.word_origin = previous;
-    ctx.leave_depth();
-    res
-}
-
-struct PendingHeredocRedir {
-    redir_idx: usize,
-    strip_tabs: bool,
-    quoted: bool,
-}
-
-pub(super) struct Parser<'a, 'b, 'w> {
-    pub(super) lex: &'a LexOutput,
-    pub(super) ctx: &'a mut ParseCtx<'b, 'w>,
-    pub(super) at: usize,
-    origin: Option<usize>,
-    source: &'a [u8],
-    enclosing: Option<Span>,
-    pending_heredocs: KVec<PendingHeredocRedir>,
-}
-
-impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
-    fn new(
-        lex: &'a LexOutput, ctx: &'a mut ParseCtx<'b, 'w>, source: &'a [u8],
-        origin: Option<usize>, enclosing: Option<Span>,
-    ) -> Self {
-        let budget = ctx.budget;
-        Self {
-            lex,
-            ctx,
-            at: 0,
-            origin,
-            source,
-            enclosing,
-            pending_heredocs: KVec::new_in(budget),
-        }
+    #[inline]
+    fn cur_script_mut(&mut self) -> &mut ScriptState {
+        self.scripts.last_mut().unwrap()
     }
 
-    pub(super) fn kind(&self) -> TokenKind {
-        self.lex
-            .get(self.at)
-            .map_or(TokenKind::Eof, |t| t.kind)
+    #[inline]
+    pub(super) fn cur_kind(&self) -> TokenKind {
+        let s = self.cur_script();
+        s.lex.get(s.at).map_or(TokenKind::Eof, |t| t.kind)
     }
 
-    pub(super) fn peek_kind(&self, offset: usize) -> TokenKind {
-        self.lex
-            .get(self.at + offset)
-            .map_or(TokenKind::Eof, |t| t.kind)
+    #[inline]
+    pub(super) fn cur_peek_kind(&self, offset: usize) -> TokenKind {
+        let s = self.cur_script();
+        s.lex.get(s.at + offset).map_or(TokenKind::Eof, |t| t.kind)
     }
 
-    pub(super) fn is_quoted(&self) -> bool {
-        self.lex.get(self.at).is_some_and(|t| t.quoted)
+    #[inline]
+    pub(super) fn cur_is_quoted(&self) -> bool {
+        let s = self.cur_script();
+        s.lex.get(s.at).is_some_and(|t| t.quoted)
     }
 
-    pub(super) fn lexeme(&self) -> &'a [u8] {
-        self.lexeme_at(0)
+    #[inline]
+    pub(super) fn cur_lexeme(&self) -> &[u8] {
+        self.cur_lexeme_at(0)
     }
 
-    pub(super) fn lexeme_at(&self, offset: usize) -> &'a [u8] {
-        self.lex
-            .get(self.at + offset)
-            .map_or(b"", |t| t.text.get(&self.lex.bytes))
+    #[inline]
+    fn cur_lexeme_at(&self, offset: usize) -> &[u8] {
+        let s = self.cur_script();
+        s.lex
+            .get(s.at + offset)
+            .map_or(b"", |t| t.text.get(&s.lex.bytes))
     }
 
-    pub(super) fn pos(&self) -> Pos {
-        self.lex
-            .get(self.at)
-            .map_or(self.lex.eof_pos, |t| t.pos)
+    #[inline]
+    pub(super) fn cur_pos(&self) -> Pos {
+        let s = self.cur_script();
+        s.lex.get(s.at).map_or(s.lex.eof_pos, |t| t.pos)
     }
 
-    pub(super) fn src_start(&self) -> u32 {
-        self.lex
-            .get(self.at)
-            .map_or(self.lex.src_len, |t| t.src_start)
+    #[inline]
+    pub(super) fn cur_src_start(&self) -> u32 {
+        let s = self.cur_script();
+        s.lex.get(s.at).map_or(s.lex.src_len, |t| t.src_start)
     }
 
-    fn prev_src_end(&self) -> u32 {
-        self.at
-            .checked_sub(1)
-            .and_then(|i| self.lex.get(i))
+    fn cur_prev_src_end(&self) -> u32 {
+        let s = self.cur_script();
+        s.at.checked_sub(1)
+            .and_then(|i| s.lex.get(i))
             .map_or(0, |t| t.src_end)
     }
 
-    pub(super) fn advance(&mut self) {
-        if self.at < self.lex.len() {
-            self.at += 1;
+    #[inline]
+    pub(super) fn cur_advance(&mut self) {
+        let s = self.cur_script_mut();
+        if s.at < s.lex.len() {
+            s.at += 1;
         }
     }
 
