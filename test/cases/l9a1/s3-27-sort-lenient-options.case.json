@@ -1,0 +1,64 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/k.txt": "bob 30 nyc\namy 25 sfo\ncal 12 atl\ndan 9 nyc\neve 30 atl\n",
+    "/w/s1.txt": "a\nc\ne\n",
+    "/w/w.txt": "pear\napple\nfig\napple\nbanana\n"
+  },
+  "id": "l9a1/s3-27-sort-lenient-options",
+  "steps": [
+    {
+      "script": "sort w.txt -k",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort w.txt -t",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort s1.txt -o; echo $?",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort s1.txt --key",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort --key= s1.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort --output= s1.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort -k 0 s1.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort -k x s1.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort -k 1.0 s1.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort -t '' -k 2,2 k.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort -t , -t ' ' -k 2,2n k.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort -k s1.txt",
+      "stdin": "q\np\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort"
+  ],
+  "title": "sort lenient handling of missing, empty, and invalid -k/-t/-o values"
+}

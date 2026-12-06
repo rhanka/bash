@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/k.txt": "bob 30 nyc\namy 25 sfo\ncal 12 atl\ndan 9 nyc\neve 30 atl\n",
+    "/w/s1.txt": "a\nc\ne\n",
+    "/w/w.txt": "pear\napple\nfig\napple\nbanana\n"
+  },
+  "id": "l9a1/s3-26-sort-err-usage",
+  "steps": [
+    {
+      "script": "sort -z w.txt; echo $?"
+    },
+    {
+      "script": "sort --bogus w.txt; echo $?"
+    },
+    {
+      "script": "sort -nk2 k.txt"
+    },
+    {
+      "script": "sort -rz w.txt"
+    },
+    {
+      "script": "sort -- w.txt"
+    },
+    {
+      "script": "sort --reverse=x s1.txt"
+    },
+    {
+      "script": "sort --version"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "errors"
+  ],
+  "title": "sort unknown options, invalid clusters, and --"
+}
