@@ -1892,18 +1892,131 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-        let body = if self.kind() == TokenKind::LBrace {
-            self.advance();
-            let b = self.parse_compound_list()?;
-            self.expect(TokenKind::RBrace)?;
-            b
-        } else {
-            self.expect(TokenKind::Do)?;
-            let b = self.parse_compound_list()?;
-            if b.is_empty() {
-                return Err(
-                    self.error_here(format_args!("syntax error near unexpected token `done'"))
-                );
+    #[inline(never)]
+    fn step_c_style_for(&mut self, mut f: CStyleForFrame, root_source: &[u8]) -> Result<(), Error> {
+        loop {
+            match f.phase {
+                CForPhase::Init => {
+                    if let Some((slice, origin, err_pos)) = self.collect_c_for_clause(root_source)? {
+                        f.phase = CForPhase::AfterInit;
+                        self.push_frame(ParseFrame::CStyleFor(f))?;
+                        self.start_arith_root(slice, err_pos, origin, true)?;
+                        return Ok(());
+                    }
+                    f.phase = CForPhase::Cond;
+                }
+                CForPhase::AfterInit => {
+                    let ParseResult::Arith(id) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.init = Some(id);
+                    f.phase = CForPhase::Cond;
+                }
+                CForPhase::Cond => {
+                    f.empty_cond = self.cur_kind() == TokenKind::DSemi;
+                    if self.cur_kind() == TokenKind::Semicolon {
+                        self.cur_advance();
+                        if let Some((slice, origin, err_pos)) =
+                            self.collect_c_for_clause(root_source)?
+                        {
+                            f.phase = CForPhase::AfterCond;
+                            self.push_frame(ParseFrame::CStyleFor(f))?;
+                            self.start_arith_root(slice, err_pos, origin, true)?;
+                            return Ok(());
+                        }
+                    }
+                    f.phase = CForPhase::Update;
+                }
+                CForPhase::AfterCond => {
+                    let ParseResult::Arith(id) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.cond = Some(id);
+                    f.phase = CForPhase::Update;
+                }
+                CForPhase::Update => {
+                    if f.empty_cond || self.cur_kind() == TokenKind::Semicolon {
+                        self.cur_advance();
+                        if let Some((slice, origin, err_pos)) =
+                            self.collect_c_for_clause(root_source)?
+                        {
+                            f.phase = CForPhase::AfterUpdate;
+                            self.push_frame(ParseFrame::CStyleFor(f))?;
+                            self.start_arith_root(slice, err_pos, origin, true)?;
+                            return Ok(());
+                        }
+                        if self.cur_kind() == TokenKind::Semicolon {
+                            self.cur_advance();
+                        }
+                    }
+                    self.cur_expect(TokenKind::DParenEnd)?;
+                    f.phase = CForPhase::AfterSep;
+                }
+                CForPhase::AfterUpdate => {
+                    let ParseResult::Arith(id) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.update = Some(id);
+                    if self.cur_kind() == TokenKind::Semicolon {
+                        self.cur_advance();
+                    }
+                    self.cur_expect(TokenKind::DParenEnd)?;
+                    f.phase = CForPhase::AfterSep;
+                }
+                CForPhase::AfterSep => {
+                    while matches!(self.cur_kind(), TokenKind::Semicolon | TokenKind::Newline) {
+                        self.cur_advance();
+                        if self.push_heredoc_attach_if_needed()? {
+                            self.push_under_top(ParseFrame::CStyleFor(f))?;
+                            return Ok(());
+                        }
+                    }
+                    if self.cur_kind() == TokenKind::LBrace {
+                        self.cur_advance();
+                        f.brace_body = true;
+                    } else {
+                        self.cur_expect(TokenKind::Do)?;
+                        f.brace_body = false;
+                    }
+                    f.phase = CForPhase::AfterBody;
+                    self.push_frame(ParseFrame::CStyleFor(f))?;
+                    self.start_compound_list()?;
+                    return Ok(());
+                }
+                CForPhase::AfterBody => {
+                    let ParseResult::StmtList(body) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    if f.brace_body {
+                        self.cur_expect(TokenKind::RBrace)?;
+                    } else {
+                        if body.is_empty() {
+                            return Err(self.err_unexpected_str("done"));
+                        }
+                        self.cur_expect(TokenKind::Done)?;
+                    }
+                    f.body = body;
+                    f.phase = CForPhase::AfterRedirs;
+                    self.push_frame(ParseFrame::CStyleFor(f))?;
+                    self.start_trailing_redirs()?;
+                    return Ok(());
+                }
+                CForPhase::AfterRedirs => {
+                    let ParseResult::Redirs(redirs) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let id = self.ast.push_cmd(Command::CStyleFor {
+                        init: f.init,
+                        cond: f.cond,
+                        update: f.update,
+                        body: f.body,
+                        redirs,
+                        line: f.line,
+                    })?;
+                    self.leave_depth();
+                    self.ret = ParseResult::Cmd(id);
+                    return Ok(());
+                }
             }
             self.expect(TokenKind::Done)?;
             b
