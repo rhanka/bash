@@ -1473,56 +1473,50 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         self.copy_one(buf)?;
                         *depth += 1;
                     }
+                    b'\\' => self.copy_escaped_in_word(buf)?,
+                    b'\'' => self.scan_single_quote(buf)?,
+                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
+                    b'$' => action = self.scan_dollar_in_frame(buf, true, false)?,
+                    b'`' => self.scan_backtick(buf)?,
                     _ => {
                         self.copy_one(buf)?;
                     }
                 },
-                b'`' => {
-                    self.scan_backtick(buf, true)?;
-                }
-                _ => {
-                    self.copy_one(buf)?;
-                }
-            }
-        }
-        Err(lexer_err(
-            open_line,
-            self.budget,
-            format_args!("unexpected EOF while looking for matching `\"'"),
-        ))
-    }
-
-    fn scan_brace_expand(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_brace_expand_inner(buf))
-    }
-
-    fn scan_brace_expand_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        // Consume `{`.
-        self.copy_one(buf)?;
-        let mut depth: u32 = 1;
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            match b {
-                b'}' => {
-                    self.copy_one(buf)?;
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
+                ScanKind::ArithSubst { depth } => match b {
+                    b'(' => {
+                        if *depth >= 2 {
+                            self.enter_inline_depth()?;
+                        }
+                        self.copy_one(buf)?;
+                        *depth += 1;
                     }
-                    self.leave_inline_depth();
-                }
-                b'{' => {
-                    self.enter_inline_depth()?;
-                    self.copy_one(buf)?;
-                    depth += 1;
-                }
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
+                    b')' => {
+                        if *depth == 2 && self.peek_at(1) == Some(b')') {
+                            self.copy_one(buf)?;
+                            self.copy_one(buf)?;
+                            action = ScanAction::Pop;
+                        } else {
+                            self.copy_one(buf)?;
+                            if *depth > 2 {
+                                self.leave_inline_depth();
+                            }
+                            if *depth > 0 {
+                                *depth -= 1;
+                            }
+                        }
                     }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
+                    b'\\' => self.copy_escaped_in_word(buf)?,
+                    b'\'' => self.scan_single_quote(buf)?,
+                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
+                    b'$' => action = self.scan_dollar_in_frame(buf, false, false)?,
+                    b'`' => self.scan_backtick(buf)?,
+                    _ => {
+                        self.copy_one(buf)?;
+                    }
+                },
+                ScanKind::LegacyArith { depth } => match b {
+                    b'[' => {
+                        self.enter_inline_depth()?;
                         self.copy_one(buf)?;
                     }
                 }
