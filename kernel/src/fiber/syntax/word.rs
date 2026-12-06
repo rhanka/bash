@@ -475,40 +475,100 @@ impl ParseCtx<'_, '_> {
                             f.i += 1;
                         }
                     }
-                }
-                b'@' | b'*' | b'+' | b'?' | b'!' | b'[' if f.allow_glob => {
-                    let wf = &mut *f;
-                    if let Some((part, next_i)) = self.parse_word_glob(
-                        wf.raw,
-                        wf.i,
-                        &mut wf.paren_scan,
-                        &mut wf.can_have_rbracket,
-                    )? {
-                        self.flush_lit_slice(wf.raw, wf.lit_start, wf.i, &mut wf.parts)?;
-                        wf.parts.try_push(part)?;
-                        wf.i = next_i;
-                        wf.lit_start = next_i;
-                    } else {
-                        wf.i += 1;
+                    _ => f.i += 1,
+                },
+                _ => {
+                    let is_dq = f.mode() == WF_DQ;
+                    match b {
+                        b'"' if is_dq => {
+                            self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                            f.i += 1;
+                            break;
+                        }
+                        b'\\'
+                            if self.slice(f.raw).get(i + 1).is_some_and(|&c| {
+                                matches!(c, b'\\' | b'$' | b'`' | b'\n') || (is_dq && c == b'"')
+                            }) =>
+                        {
+                            if !is_dq {
+                                self.step(f.err_pos)?;
+                            }
+                            self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                            let next = self.slice(f.raw)[i + 1];
+                            f.i += 2;
+                            if next != b'\n' {
+                                let s = self.push_bytes(&[next])?;
+                                self.push_part(WordPart::Escaped(s))?;
+                            }
+                            f.lit_start = f.i;
+                        }
+                        b'\\' if is_dq => {
+                            f.i += if i + 1 < len { 2 } else { 1 };
+                        }
+                        b'$' => {
+                            if !is_dq {
+                                self.step(f.err_pos)?;
+                            }
+                            if self.step_word_dollar(&mut f)? {
+                                return Ok(());
+                            }
+                        }
+                        b'`' => {
+                            if !is_dq {
+                                self.step(f.err_pos)?;
+                            }
+                            self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                            let next_i = self.launch_backtick(f.raw, i, f.err_pos, f.origin, true)?;
+                            f.pending = PendingPart::CmdSubst { backtick: true, next_i: next_i as u32 };
+                            return self.push_frame(ParseFrame::Word(f));
+                        }
+                        _ => f.i += 1,
                     }
                 }
-                _ => f.i += 1,
             }
         }
-        self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
 
+        if let Some(s) = opt_u32(f.scan_idx) {
+            let si = s as usize;
+            let brace_base = self.tmp_aux[si];
+            let paren_base = self.tmp_aux[si + 3];
+            if brace_base != NONE_U32 {
+                self.tmp_brace_opens.truncate(brace_base as usize);
+            }
+            if paren_base != NONE_U32 {
+                self.tmp_paren_opens.truncate(paren_base as usize);
+            }
+            self.tmp_aux.truncate(si);
+        }
+        if f.mode() != WF_DQ {
+            self.flush_lit_slice(f.raw, f.lit_start as usize, f.i as usize)?;
+        }
+        let base = f.parts_base as usize;
         let p_start = self.ast.parts.len();
-        self.ast.parts.try_extend_from_slice(&f.parts)?;
-        let word = self.ast.push_word(Span::new(p_start, self.ast.parts.len()))?;
-        let source = if self.analyzing() {
-            f.origin.span_or_enclosing(len)
-        } else {
-            None
-        };
-        let data = &mut self.ast.words[word.0 as usize];
-        data.localized = f.localized;
-        data.source = source;
-        if f.pop_temp {
+        for i in base..self.tmp_parts.len() {
+            if let Err(e) = self.ast.parts.try_push(self.tmp_parts[i]) {
+                return Err(self.fail_mem(e));
+            }
+        }
+        self.tmp_parts.truncate(base);
+        let parts_span = Span::new(p_start, self.ast.parts.len());
+
+        if f.mode() == WF_DQ {
+            self.ret = ParseResult::WordPartAt(WordPart::DoubleQuoted(parts_span), f.i as usize);
+            return Ok(());
+        }
+        let word = self.push_word(parts_span)?;
+        if f.mode() == WF_NORMAL {
+            let source = if self.analyzing() {
+                f.origin.span_or_enclosing(len)
+            } else {
+                None
+            };
+            let data = &mut self.ast.words[word.0 as usize];
+            data.localized = f.has(WF_LOC);
+            data.source = source;
+        }
+        if f.has(WF_POP) {
             self.bufs.pop();
         }
         self.ret = ParseResult::Word(word);
