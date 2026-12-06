@@ -154,38 +154,114 @@ enum DollarChild {
     SubScript { inner: SliceRef, origin: OriginInfo, next_i: usize },
 }
 
-impl BraceScan {
-    fn new(budget: &crate::mem::Budget) -> Self {
-        Self {
-            analyzed: false,
-            valid_opens: KVec::new_in(budget),
-            cursor: 0,
+impl ParseCtx<'_, '_> {
+    pub(super) fn start_word(
+        &mut self,
+        raw: SliceRef,
+        err_pos: Pos,
+        origin: OriginInfo,
+        allow_brace: bool,
+        allow_tilde: bool,
+        allow_glob: bool,
+        pop_temp: bool,
+    ) -> Result<(), Error> {
+        if is_plain_word(self.slice(raw), allow_tilde) {
+            let w = self.push_literal_slice(raw)?;
+            if pop_temp {
+                self.bufs.pop();
+            }
+            self.ret = ParseResult::Word(w);
+            return Ok(());
         }
+        self.start_word_complex(raw, err_pos, origin, allow_brace, allow_tilde, allow_glob, pop_temp)
     }
 
-    fn is_valid_open(&mut self, open_idx: usize) -> bool {
-        while self.cursor < self.valid_opens.len()
-            && (self.valid_opens[self.cursor] as usize) < open_idx
-        {
-            self.cursor += 1;
-        }
-        self.valid_opens.get(self.cursor) == Some(&(open_idx as u32))
+    #[inline(never)]
+    fn start_word_complex(
+        &mut self,
+        raw: SliceRef,
+        err_pos: Pos,
+        origin: OriginInfo,
+        allow_brace: bool,
+        allow_tilde: bool,
+        allow_glob: bool,
+        pop_temp: bool,
+    ) -> Result<(), Error> {
+        let mut parts = KVec::new_in(self.budget);
+        let i = if allow_tilde && self.slice(raw).first() == Some(&b'~') {
+            self.parse_leading_tilde(raw, &mut parts)?
+        } else {
+            0
+        };
+        let frame = KBox::try_new_in(
+            WordFrame {
+                raw,
+                err_pos,
+                origin,
+                allow_brace,
+                allow_glob,
+                parts,
+                i,
+                lit_start: i,
+                localized: false,
+                brace_scan: BraceScan::new(self.budget),
+                paren_scan: ParenScan::new(self.budget),
+                can_have_rbracket: true,
+                pending: PendingPart::None,
+                pop_temp,
+            },
+            self.budget,
+        )
+        .map_err(|(_, e)| Error::Memory(e))?;
+        self.push_frame(ParseFrame::Word(frame))?;
+        Ok(())
     }
-}
 
-struct ParenScan {
-    analyzed: bool,
-    unmatched_opens: KVec<u32>,
-    cursor: usize,
-}
-
-impl ParenScan {
-    fn new(budget: &crate::mem::Budget) -> Self {
-        Self {
-            analyzed: false,
-            unmatched_opens: KVec::new_in(budget),
-            cursor: 0,
+    pub(super) fn start_heredoc_word(
+        &mut self,
+        raw: SliceRef,
+        quoted: bool,
+        err_pos: Pos,
+        origin: OriginInfo,
+        pop_temp: bool,
+    ) -> Result<(), Error> {
+        if quoted {
+            let w = self.push_literal_slice(raw)?;
+            if pop_temp {
+                self.bufs.pop();
+            }
+            self.ret = ParseResult::Word(w);
+            return Ok(());
         }
+        self.push_frame(ParseFrame::HeredocWord(HeredocWordFrame {
+            raw,
+            err_pos,
+            origin,
+            parts: KVec::new_in(self.budget),
+            i: 0,
+            lit_start: 0,
+            pending: PendingPart::None,
+            pop_temp,
+        }))?;
+        Ok(())
+    }
+
+    pub(super) fn start_arith_root(
+        &mut self,
+        inner: SliceRef,
+        err_pos: Pos,
+        origin: OriginInfo,
+        pop_temp: bool,
+    ) -> Result<(), Error> {
+        self.push_frame(ParseFrame::ArithRoot(ArithRootFrame {
+            inner,
+            err_pos,
+            origin,
+            expr: None,
+            pop_temp,
+        }))?;
+        self.start_arith(inner, err_pos, origin)?;
+        Ok(())
     }
 
     fn is_unmatched(&mut self, open: usize) -> bool {
