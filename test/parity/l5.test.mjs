@@ -1,6 +1,6 @@
 // L5 parity replay (slices l5-1, l5-2, l5-3a) + direct Group F divergence assertions (V17-V20).
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Bash } from "@sentropic/bash";
@@ -13,18 +13,16 @@ const casesDir = path("../cases/l5");
 const reportPath = path("../../tmp/parity-report-l5.json");
 const ACTIVE_SLICES = new Set(["l5-1", "l5-2", "l5-3a"]);
 
-// Registered divergences & known Room-1 snapshot discrepancies documented in L5 spec §3.4 / §9.
+// Registered divergences from test/parity/exclusions.json (V17-V23) plus L5-2 Group F rows.
+const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"));
 const L5_EXCLUSIONS = {
-  divergences: { V10: "upstream-defect", V16: "upstream-defect" },
+  divergences: { V10: "upstream-defect", V16: "upstream-defect", ...baseExclusions.divergences },
   cases: {
     "l5/68a-div-case-quoting": "upstream-defect",
     "l5/68b-div-case-brackets": "upstream-defect",
-    "l5/69a-div-shared-sink-order": "upstream-defect",
-    "l5/69b-div-group-inner-append": "upstream-defect",
-    "l5/74-redir-fd-bounds": "sandbox",
     "l5/75-case-extglob-depth": "upstream-defect",
-    "l5/78-redir-dual-open-same-file": "upstream-defect",
     "l5/81-div-rematch-array-cap": "sandbox",
+    ...baseExclusions.cases,
   },
 };
 
