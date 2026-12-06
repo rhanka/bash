@@ -710,8 +710,49 @@ impl ParseCtx<'_, '_> {
             let ParseResult::Word(w) = self.take_ret() else {
                 unreachable!();
             };
-            let idx = parse_param_expand(inner, err_pos, ctx)?;
-            Ok((WordPart::ParamExpand(idx), end_after))
+            f.items.try_push(BraceItem::Word(w))?;
+            f.waiting = false;
+        }
+        if f.idx < f.commas.len() {
+            let c_idx = f.commas[f.idx];
+            let seg = f.raw.sub(f.seg_start, c_idx);
+            let seg_origin = f.origin.sub(f.seg_start, c_idx);
+            let err_pos = f.err_pos;
+            f.seg_start = c_idx + 1;
+            f.idx += 1;
+            f.waiting = true;
+            self.push_frame(ParseFrame::BraceComma(f))?;
+            self.start_word(seg, err_pos, seg_origin, true, true, true, false)?;
+            return Ok(());
+        }
+        if f.idx == f.commas.len() {
+            let seg = f.raw.sub(f.seg_start, f.close_idx);
+            let seg_origin = f.origin.sub(f.seg_start, f.close_idx);
+            let err_pos = f.err_pos;
+            f.idx += 1;
+            f.waiting = true;
+            self.push_frame(ParseFrame::BraceComma(f))?;
+            self.start_word(seg, err_pos, seg_origin, true, true, true, false)?;
+            return Ok(());
+        }
+        self.leave_depth();
+        let start = self.ast.brace_items.len();
+        self.ast.brace_items.try_extend_from_slice(&f.items)?;
+        self.ret = ParseResult::WordPartAt(
+            WordPart::BraceExpand(Span::new(start, self.ast.brace_items.len())),
+            f.close_idx + 1,
+        );
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn step_array_elems(&mut self, mut f: ArrayElemsFrame) -> Result<(), Error> {
+        if f.waiting {
+            let ParseResult::Word(w) = self.take_ret() else {
+                unreachable!();
+            };
+            f.words.try_push(w)?;
+            f.waiting = false;
         }
         Some(b'(') => {
             if raw.get(next + 1) == Some(&b'(') && is_arith_in_word(raw, next) {
