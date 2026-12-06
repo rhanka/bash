@@ -1893,123 +1893,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return Ok(());
             }
         }
-        Err(parser_err(
-            self.pos(),
-            self.budget,
-            format_args!("unexpected EOF while looking for matching ``'"),
-        ))
-    }
-
-    fn scan_balanced_parens(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_balanced_parens_inner(buf))
-    }
-
-    fn scan_balanced_parens_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.copy_one(buf)?; // '('
-        let mut depth: u32 = 1;
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            match b {
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
-                    }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(buf)?;
-                    }
-                }
-                b'\'' => self.scan_single_quote(buf)?,
-                b'"' => self.scan_double_quote(buf)?,
-                b'(' => {
-                    self.enter_inline_depth()?;
-                    self.copy_one(buf)?;
-                    depth += 1;
-                }
-                b')' => {
-                    self.copy_one(buf)?;
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                    self.leave_inline_depth();
-                }
-                _ => {
-                    self.copy_one(buf)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn scan_array_literal(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_array_literal_inner(buf))
-    }
-
-    fn scan_array_literal_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.copy_one(buf)?; // '('
-        let mut depth: u32 = 1;
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            match b {
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
-                    }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(buf)?;
-                    }
-                }
-                b'\'' => self.scan_single_quote(buf)?,
-                b'"' => self.scan_double_quote(buf)?,
-                b'$' => match self.peek_at(1) {
-                    Some(b'\'') => {
-                        self.copy_one(buf)?;
-                        self.scan_ansic_quote(buf)?;
-                    }
-                    Some(b'{') => {
-                        self.copy_one(buf)?;
-                        self.scan_brace_expand(buf)?;
-                    }
-                    Some(b'(') => {
-                        self.copy_one(buf)?;
-                        if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
-                            self.scan_arith_subst(buf)?;
-                        } else {
-                            self.scan_proc_or_cmd_subst(buf, b'(')?;
-                        }
-                    }
-                    _ => {
-                        self.copy_one(buf)?;
-                    }
-                },
-                b'`' => self.scan_backtick(buf, false)?,
-                b'(' => {
-                    self.enter_inline_depth()?;
-                    self.copy_one(buf)?;
-                    depth += 1;
-                }
-                b')' => {
-                    self.copy_one(buf)?;
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                    self.leave_inline_depth();
-                }
-                _ => {
-                    self.copy_one(buf)?;
-                }
-            }
-        }
-        Err(parser_err(
-            self.pos(),
-            self.budget,
-            format_args!("Expected RPAREN, got EOF"),
-        ))
+        Err(self.err_eof_parser(self.pos(), "unexpected EOF while looking for matching ``'"))
     }
 
     fn peek_subscript_assign(&mut self, start: usize) -> Result<bool, Error> {
@@ -2031,7 +1915,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         let mut next_charge_at = i + 64;
         while i < self.src.len() && depth > 0 {
             self.charge_scan(i, &mut next_charge_at)?;
-            if i > last_close || (depth as usize) > rem_rbrackets || depth > DEPTH_CAP + 2 {
+            if i > last_close || (depth as usize) > rem_rbrackets || depth > self.depth_cap + 2 {
                 return Ok(false);
             }
             let b = self.src[i];
