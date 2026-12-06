@@ -31,7 +31,7 @@ impl Span {
     }
 
     pub fn get(self, input: &[u8]) -> &[u8] {
-        &input[self.start as usize..self.end as usize]
+        input.get(self.start as usize..self.end as usize).unwrap_or(b"")
     }
 
     pub const fn range(self) -> Range<usize> {
