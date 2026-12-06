@@ -101,90 +101,57 @@ pub(super) struct ArrayElemsFrame {
     waiting: bool,
 }
 
-#[inline(never)]
-fn parse_leading_tilde(
-    raw: &[u8],
-    parts: &mut KVec<WordPart>,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<usize, Error> {
-    let mut end = 1;
-    while end < raw.len() && raw[end] != b'/' {
-        let c = raw[end];
-        if matches!(c, b'\'' | b'"' | b'\\' | b'$' | b'`' | b'{' | b'*' | b'?' | b'[') {
-            return Ok(0);
-        }
-        end += 1;
-    }
-    let user = if end > 1 {
-        Some(ctx.ast.push_bytes(&raw[1..end])?)
-    } else {
-        None
-    };
-    parts.try_push(WordPart::TildeExpand { user })?;
-    Ok(end)
+#[derive(Clone, Copy)]
+enum ParamWordKind {
+    DefaultValue { check_empty: bool },
+    AssignDefault { check_empty: bool },
+    ErrorIfUnset { check_empty: bool },
+    UseAlternative { check_empty: bool },
+    PatternRemoval { side: RemovalSide, greedy: bool },
+    CaseModification { direction: CaseDir, all: bool },
 }
 
-#[inline(never)]
-fn parse_word_backslash(
-    raw: &[u8],
-    i: usize,
-    parts: &mut KVec<WordPart>,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<usize, Error> {
-    if let Some(&next) = raw.get(i + 1) {
-        if next == b'\n' {
-            return Ok(i + 2);
-        }
-        let s = ctx.ast.push_bytes(&[next])?;
-        parts.try_push(WordPart::Escaped(s))?;
-        Ok(i + 2)
-    } else {
-        let s = ctx.ast.push_bytes(b"\\")?;
-        parts.try_push(WordPart::Escaped(s))?;
-        Ok(i + 1)
-    }
+enum ParamPending {
+    Indirection,
+    WordOp(ParamWordKind),
+    ReplacePat {
+        rep_slice: Option<(SliceRef, OriginInfo)>,
+        all: bool,
+        anchor: Option<ReplaceAnchor>,
+        err_pos: Pos,
+    },
+    ReplaceRep {
+        pattern: WordId,
+        all: bool,
+        anchor: Option<ReplaceAnchor>,
+    },
+    SubstrOff {
+        len_slice: Option<(SliceRef, OriginInfo)>,
+        err_pos: Pos,
+    },
+    SubstrLen {
+        offset: ArithId,
+    },
 }
 
-#[inline(never)]
-fn parse_word_single_quote(
-    raw: &[u8],
-    i: usize,
-    parts: &mut KVec<WordPart>,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<usize, Error> {
-    let start = i + 1;
-    let end = raw[start..]
-        .iter()
-        .position(|&c| c == b'\'')
-        .map_or(raw.len(), |p| start + p);
-    let s = ctx.ast.push_bytes(&raw[start..end])?;
-    parts.try_push(WordPart::SingleQuoted(s))?;
-    Ok((end + 1).min(raw.len()))
+pub(super) struct ParamExpandFrame {
+    parameter: Span,
+    pending: ParamPending,
 }
 
-#[inline(never)]
-fn parse_word_proc_subst(
-    raw: &[u8],
-    i: usize,
-    output: bool,
+pub(super) struct ArithRootFrame {
+    inner: SliceRef,
     err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<(WordPart, usize), Error> {
-    let Some((inner, next_i)) = scan_cmd_subst_inner(raw, i + 1) else {
-        return Err(parser_err(
-            err_pos,
-            ctx.budget,
-            format_args!("unexpected EOF while looking for matching `)'"),
-        ));
-    };
-    let body = parse_sub_script(inner, err_pos, ctx)?;
-    Ok((WordPart::ProcessSubst { body, output }, next_i))
+    origin: OriginInfo,
+    expr: Option<ArithId>,
+    pop_temp: bool,
 }
 
-struct BraceScan {
-    analyzed: bool,
-    valid_opens: KVec<u32>,
-    cursor: usize,
+enum DollarChild {
+    Ready(WordPart, usize),
+    Param { inner: SliceRef, origin: OriginInfo, next_i: usize },
+    Arith { inner: SliceRef, origin: OriginInfo, raw_span: Span, next_i: usize },
+    SubScript { inner: SliceRef, origin: OriginInfo, next_i: usize },
 }
 
 impl BraceScan {
