@@ -925,33 +925,99 @@ impl ParseCtx<'_, '_> {
         Ok(())
     }
 
-fn parse_backtick(
-    raw: &[u8],
-    open_idx: usize,
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-    in_dq: bool,
-) -> Result<(WordPart, usize), Error> {
-    ctx.step(err_pos)?;
-    let mut i = open_idx + 1;
-    let mut closed = false;
-    let mut unescaped = KBytes::new_in(ctx.budget);
-    let mut checkpoint = i;
-    while i < raw.len() {
-        if ctx.analyzing() {
-            ctx.charge_scan(i, &mut checkpoint)?;
-        }
-        if raw[i] == b'`' {
-            i += 1;
-            closed = true;
-            break;
-        }
-        if raw[i] == b'\\' {
-            if let Some(&next) = raw.get(i + 1) {
-                let strip = matches!(next, b'$' | b'`' | b'\\') || (in_dq && next == b'"');
-                if strip {
-                    unescaped.try_push(next)?;
-                    i += 2;
+    #[inline(never)]
+    fn start_param_expand(
+        &mut self,
+        mut inner: SliceRef,
+        err_pos: Pos,
+        mut origin: OriginInfo,
+    ) -> Result<(), Error> {
+        loop {
+            self.step(err_pos)?;
+            self.enter_depth(err_pos)?;
+            let bytes = self.slice(inner);
+            if bytes.is_empty() {
+                let p = self.ast.push_bytes(b"")?;
+                let idx = self.ast.push_param(ParamExpand { parameter: p, op: None })?;
+                self.leave_depth();
+                self.ret = ParseResult::Param(idx);
+                return Ok(());
+            }
+            match bytes[0] {
+                b'#' => {
+                    let res = self.parse_param_hash_leaf(inner, err_pos);
+                    self.leave_depth();
+                    self.ret = ParseResult::Param(res?);
+                    return Ok(());
+                }
+                b'!' => {
+                    if bytes.len() == 1 {
+                        let p = self.ast.push_bytes(b"!")?;
+                        let idx = self.ast.push_param(ParamExpand { parameter: p, op: None })?;
+                        self.leave_depth();
+                        self.ret = ParseResult::Param(idx);
+                        return Ok(());
+                    }
+                    let rest = &bytes[1..];
+                    if let Some(lb) = rest.iter().position(|&b| b == b'[') {
+                        let arr = &rest[..lb];
+                        let after = &rest[lb..];
+                        if identifier(arr) && (after == b"[@]" || after == b"[*]") {
+                            let star = after == b"[*]";
+                            let array = self.push_slice_bytes(inner.sub(1, 1 + lb))?;
+                            let idx = self.ast.push_param(ParamExpand {
+                                parameter: array,
+                                op: Some(ParamOp::ArrayKeys { array, star }),
+                            })?;
+                            self.leave_depth();
+                            self.ret = ParseResult::Param(idx);
+                            return Ok(());
+                        }
+                    }
+                    if rest.len() >= 2 && matches!(rest.last(), Some(b'*' | b'@')) {
+                        let pfx = &rest[..rest.len() - 1];
+                        if identifier(pfx) {
+                            let star = *rest.last().unwrap() == b'*';
+                            let prefix = self.push_slice_bytes(inner.sub(1, bytes.len() - 1))?;
+                            let idx = self.ast.push_param(ParamExpand {
+                                parameter: prefix,
+                                op: Some(ParamOp::VarNamePrefix { prefix, star }),
+                            })?;
+                            self.leave_depth();
+                            self.ret = ParseResult::Param(idx);
+                            return Ok(());
+                        }
+                    }
+                    let (name_end, multi_sub) = scan_param_name(rest);
+                    if name_end == 0 || multi_sub {
+                        let text = self.push_slice_bytes(inner)?;
+                        let idx = self.ast.push_param(ParamExpand {
+                            parameter: text,
+                            op: Some(ParamOp::BadSubstitution { text }),
+                        })?;
+                        self.leave_depth();
+                        self.ret = ParseResult::Param(idx);
+                        return Ok(());
+                    }
+                    let tail_empty = name_end == rest.len();
+                    let parameter = self.push_slice_bytes(inner.sub(1, 1 + name_end))?;
+                    if tail_empty {
+                        let idx = self.ast.push_param(ParamExpand {
+                            parameter,
+                            op: Some(ParamOp::Indirection { inner_op: None }),
+                        })?;
+                        self.leave_depth();
+                        self.ret = ParseResult::Param(idx);
+                        return Ok(());
+                    }
+                    // Tail non-empty: push Indirection frame and iterate on `rest` (zero recursion).
+                    self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame {
+                        parameter,
+                        pending: ParamPending::Indirection,
+                    }))?;
+                    let len = inner.len();
+                    inner = inner.sub(1, len);
+                    origin = origin.sub(1, len);
                     continue;
                 }
             }
