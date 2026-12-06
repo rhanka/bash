@@ -667,27 +667,32 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(false)
     }
 
-    fn push_heredoc_attach_if_needed(&mut self) -> Result<bool, Error> {
+    #[inline(never)]
+    fn attach_heredocs_if_needed(&mut self, parent: ParseFrame) -> PRes<bool> {
         if self.cur_script().pending_heredocs.is_empty() {
             return Ok(false);
         }
+        self.push_frame(parent)?;
         self.push_heredoc_attach_slow()?;
         Ok(true)
     }
 
     #[inline(never)]
-    fn push_heredoc_attach_slow(&mut self) -> Result<(), Error> {
+    fn push_heredoc_attach_slow(&mut self) -> PRes {
+        let base = self.tmp_heredocs.len() as u32;
         let budget = self.budget;
         let pending = core::mem::replace(
             &mut self.cur_script_mut().pending_heredocs,
             KVec::new_in(budget),
         );
+        self.tmp_heredocs.try_extend_from_slice(&pending).map_err(|e| self.fail_mem(e))?;
+        let end = self.tmp_heredocs.len() as u32;
         self.push_frame(ParseFrame::HeredocAttach(HeredocAttachFrame {
-            pending,
-            idx: 0,
+            base,
+            end,
+            idx: base,
             waiting_word: false,
-        }))?;
-        Ok(())
+        }))
     }
 
     fn compute_word_origin(
@@ -695,7 +700,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         raw: SliceRef,
         token: Token,
         root_source: &[u8],
-    ) -> Result<OriginInfo, Error> {
+    ) -> PRes<OriginInfo> {
         self.check_lexical_depth(token.lexical_depth)?;
         self.compute_origin(
             raw,
@@ -711,7 +716,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         buf: &[u8],
         start: u32,
         root_source: &[u8],
-    ) -> Result<OriginInfo, Error> {
+    ) -> PRes<OriginInfo> {
         if self.analyzing() {
             let at = self.cur_script().at;
             for index in (0..at).rev() {
@@ -719,7 +724,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
                 if token.src_start < start {
                     break;
                 }
-                (self.work)(1).map_err(|()| Error::Work)?;
+                (self.work)(1)?;
                 self.check_lexical_depth(token.lexical_depth)?;
             }
         }
@@ -727,6 +732,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         self.compute_origin_bytes(buf, start, end, false, root_source)
     }
 
+    #[inline(never)]
     fn compute_origin(
         &mut self,
         raw: SliceRef,
@@ -734,28 +740,16 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         end: u32,
         prefix: bool,
         root_source: &[u8],
-    ) -> Result<OriginInfo, Error> {
+    ) -> PRes<OriginInfo> {
         if !self.analyzing() {
             return Ok(OriginInfo::NONE);
         }
-        let raw_len = raw.len();
-        let s = self.cur_script();
-        let start = start as usize;
-        let end = end as usize;
-        let enclosing = s.origin.map(|base| Span::new(base + start, base + end)).or(s.enclosing);
-        let mut origin = None;
-        if let Some(base) = s.origin {
-            (self.work)((raw_len as u64).div_ceil(32)).map_err(|()| Error::Work)?;
-            let raw_bytes = slice_of(&self.scripts, &self.bufs, raw);
-            if (prefix || raw_len == end - start)
-                && root_source[base + start..base + end].starts_with(raw_bytes)
-            {
-                origin = Some(base + start);
-            }
-        }
-        Ok(OriginInfo { origin, enclosing })
+        let s = self.sub_scripts.last().unwrap_or_else(|| self.root_script.as_ref().unwrap());
+        let raw_bytes = slice_of(&self.root_script, &self.sub_scripts, &self.bufs, raw);
+        compute_origin_inner(s, raw_bytes, start, end, prefix, root_source, self.work)
     }
 
+    #[inline(never)]
     fn compute_origin_bytes(
         &mut self,
         raw_bytes: &[u8],
@@ -763,53 +757,39 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         end: u32,
         prefix: bool,
         root_source: &[u8],
-    ) -> Result<OriginInfo, Error> {
+    ) -> PRes<OriginInfo> {
         if !self.analyzing() {
             return Ok(OriginInfo::NONE);
         }
-        let s = self.cur_script();
-        let start = start as usize;
-        let end = end as usize;
-        let enclosing = s.origin.map(|base| Span::new(base + start, base + end)).or(s.enclosing);
-        let mut origin = None;
-        if let Some(base) = s.origin {
-            (self.work)((raw_bytes.len() as u64).div_ceil(32)).map_err(|()| Error::Work)?;
-            if (prefix || raw_bytes.len() == end - start)
-                && root_source[base + start..base + end].starts_with(raw_bytes)
-            {
-                origin = Some(base + start);
-            }
-        }
-        Ok(OriginInfo { origin, enclosing })
+        let s = self.sub_scripts.last().unwrap_or_else(|| self.root_script.as_ref().unwrap());
+        compute_origin_inner(s, raw_bytes, start, end, prefix, root_source, self.work)
     }
 
+    #[inline(never)]
     pub(super) fn start_consume_word(
         &mut self,
         allow_brace: bool,
         root_source: &[u8],
-    ) -> Result<(), Error> {
-        let script_idx = (self.scripts.len() - 1) as u32;
+    ) -> PRes {
+        let script_idx = self.cur_script_idx();
         let token = {
             let s = self.cur_script();
             s.lex.at(s.at)
         };
-        let slice = SliceRef {
-            buf: BufSrc::ScriptLex(script_idx),
-            start: token.text.start,
-            end: token.text.end,
-        };
+        let slice = SliceRef::script(script_idx, token.text.start, token.text.end);
         let origin = self.compute_word_origin(slice, token, root_source)?;
         self.cur_advance();
         let err_pos = self.cur_pos();
         self.start_word(slice, err_pos, origin, allow_brace, true, true, false)
     }
 
+    #[inline(never)]
     pub(super) fn start_sub_script(
         &mut self,
         source_ref: SliceRef,
         err_pos: Pos,
         origin: OriginInfo,
-    ) -> Result<(), Error> {
+    ) -> PRes {
         self.enter_depth(err_pos)?;
         self.pending_sub = Some(PendingSubScript {
             src: SubScriptSrc::Slice(source_ref),
@@ -818,12 +798,13 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn start_sub_script_bytes(
         &mut self,
         bytes: KBytes,
         err_pos: Pos,
         origin: OriginInfo,
-    ) -> Result<(), Error> {
+    ) -> PRes {
         self.enter_depth(err_pos)?;
         self.pending_sub = Some(PendingSubScript {
             src: SubScriptSrc::Owned(bytes),
@@ -833,15 +814,19 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     }
 
     #[inline(never)]
-    fn lex_pending_sub(&mut self, sub: PendingSubScript) -> Result<(), Error> {
-        let lex_out = match &sub.src {
+    fn lex_pending_sub(&mut self, sub: PendingSubScript) -> PRes {
+        let res = match &sub.src {
             SubScriptSrc::Slice(r) => {
-                let bytes = slice_of(&self.scripts, &self.bufs, *r);
-                lex(bytes, self.max_heredoc_size, self.budget, self.work, self.depth_cap)?
+                let bytes = slice_of(&self.root_script, &self.sub_scripts, &self.bufs, *r);
+                lex(bytes, self.max_heredoc_size, self.budget, self.work, self.depth_cap)
             }
             SubScriptSrc::Owned(bytes) => {
-                lex(bytes, self.max_heredoc_size, self.budget, self.work, self.depth_cap)?
+                lex(bytes, self.max_heredoc_size, self.budget, self.work, self.depth_cap)
             }
+        };
+        let lex_out = match res {
+            Ok(out) => out,
+            Err(e) => return Err(self.fail(e)),
         };
         self.finish_start_sub_script(lex_out, sub.origin)
     }
@@ -850,24 +835,32 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         &mut self,
         lex_out: LexOutput,
         origin: OriginInfo,
-    ) -> Result<(), Error> {
+    ) -> PRes {
         self.cumulative_tokens = self.cumulative_tokens.saturating_add(lex_out.len() + 1);
         if self.cumulative_tokens > TOKEN_CAP {
             self.leave_depth();
             if self.analyzing() {
-                return Err(Error::Work);
+                return Err(());
             }
-            return Err(err_cumulative_tokens(self.budget));
+            let e = err_cumulative_tokens(self.budget);
+            return Err(self.fail(e));
         }
-        self.scripts.try_push(ScriptState {
-            lex: lex_out,
-            at: 0,
-            origin: origin.origin,
-            enclosing: origin.enclosing,
-            pending_heredocs: KVec::new_in(self.budget),
-        })?;
-        self.push_frame(ParseFrame::Script(ScriptFrame::new(self.budget, true)))?;
-        Ok(())
+        self.sub_scripts
+            .try_push(ScriptState {
+                lex: lex_out,
+                at: 0,
+                origin: origin.origin_opt(),
+                enclosing: origin.enclosing_opt(),
+                pending_heredocs: KVec::new_in(self.budget),
+            })
+            .map_err(|e| self.fail_mem(e))?;
+        let base = self.tmp_stmts.len() as u32;
+        self.push_frame(ParseFrame::List(ListFrame {
+            base,
+            top_count: 0,
+            kind: ListKind::SubScript,
+            phase: ListPhase::Next,
+        }))
     }
 
     /// Unified non-recursive trampoline driving all parser, conditional, word, and arithmetic frames.
@@ -875,17 +868,21 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     pub(super) fn run_parse_loop(&mut self, root_source: &[u8]) -> Result<ParseResult, Error> {
         loop {
             if let Some(sub) = self.pending_sub.take() {
-                self.lex_pending_sub(sub)?;
+                if self.lex_pending_sub(sub).is_err() {
+                    return Err(self.take_err());
+                }
             }
             if self.frames.is_empty() {
                 return Ok(self.take_ret());
             }
-            self.step_one_frame(root_source)?;
+            if self.step_one_frame(root_source).is_err() {
+                return Err(self.take_err());
+            }
         }
     }
 
     #[inline(never)]
-    fn step_one_frame(&mut self, root_source: &[u8]) -> Result<(), Error> {
+    fn step_one_frame(&mut self, root_source: &[u8]) -> PRes {
         let frame = self.frames.pop().unwrap();
         match frame {
             ParseFrame::Script(f) => self.step_script(f),
