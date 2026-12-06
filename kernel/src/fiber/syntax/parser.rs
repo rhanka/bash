@@ -1570,78 +1570,109 @@ impl ParseCtx<'_, '_> {
         Ok(())
     }
 
-    fn parse_command(&mut self) -> Result<CmdId, Error> {
-        self.step()?;
-        match self.kind() {
-            TokenKind::If => self.parse_if(),
-            TokenKind::For => self.parse_for(false),
-            TokenKind::While => self.parse_while_until(false),
-            TokenKind::Until => self.parse_while_until(true),
-            TokenKind::Case => self.parse_case(),
-            TokenKind::LParen => self.parse_subshell(),
-            TokenKind::LBrace => self.parse_group(),
-            TokenKind::DParenStart => self.parse_arith_cmd(),
-            TokenKind::DBrackStart => self.parse_cond_cmd(),
-            TokenKind::Function => self.parse_function_keyword(),
-            TokenKind::Name if self.ctx.analyzing() && !self.is_quoted() && self.lexeme() == b"select" => {
-                self.parse_for(true)
+    fn start_command(&mut self, root_source: &[u8]) -> Result<(), Error> {
+        self.cur_step()?;
+        match self.cur_kind() {
+            TokenKind::If => self.start_if(),
+            TokenKind::For => self.start_for(false),
+            TokenKind::While => self.start_while_until(false),
+            TokenKind::Until => self.start_while_until(true),
+            TokenKind::Case => self.start_case(root_source),
+            TokenKind::LParen => self.start_subshell(),
+            TokenKind::LBrace => self.start_group(),
+            TokenKind::DParenStart => self.start_arith_cmd(root_source),
+            TokenKind::DBrackStart => self.start_cond_cmd(),
+            TokenKind::Function => self.start_function_keyword(),
+            TokenKind::Name
+                if self.analyzing() && !self.cur_is_quoted() && self.cur_lexeme() == b"select" =>
+            {
+                self.start_for(true)
             }
-            TokenKind::Name if self.ctx.analyzing() && !self.is_quoted() && self.lexeme() == b"coproc" => {
-                self.parse_coproc()
+            TokenKind::Name
+                if self.analyzing() && !self.cur_is_quoted() && self.cur_lexeme() == b"coproc" =>
+            {
+                self.start_coproc()
             }
             TokenKind::Name | TokenKind::Word
-                if self.peek_kind(1) == TokenKind::LParen
-                    && self.peek_kind(2) == TokenKind::RParen
+                if self.cur_peek_kind(1) == TokenKind::LParen
+                    && self.cur_peek_kind(2) == TokenKind::RParen
                     && self.is_valid_fn_name() =>
             {
-                self.parse_function_parens()
+                self.start_function_parens()
             }
-            _ => self.parse_simple_command(),
+            _ => self.start_simple_command(),
         }
     }
 
     fn is_valid_fn_name(&self) -> bool {
-        if self.is_quoted() || self.kind() == TokenKind::Number {
+        if self.cur_is_quoted() || self.cur_kind() == TokenKind::Number {
             return false;
         }
-        let name = self.lexeme();
+        let name = self.cur_lexeme();
         !name.is_empty() && !name.contains(&b'=') && !name.iter().all(|b| b.is_ascii_digit())
     }
 
     fn enter_compound(&mut self) -> Result<(), Error> {
-        self.ctx.enter_depth(self.pos())
+        let pos = self.cur_pos();
+        self.enter_depth(pos)
+    }
+
+    fn start_coproc(&mut self) -> Result<(), Error> {
+        let start = self.cur_src_start();
+        self.cur_advance();
+        if self.cur_kind() == TokenKind::Name && !self.cur_is_quoted() && self.starts_coproc_body()
+        {
+            self.cur_advance();
+        }
+        self.enter_compound()?;
+        self.push_frame(ParseFrame::Coproc(CoprocFrame { start, started: false }))?;
+        Ok(())
     }
 
     #[inline(never)]
-    fn parse_coproc(&mut self) -> Result<CmdId, Error> {
-        let start = self.src_start();
-        self.advance(); // consume `coproc`
-        // An optional coprocess name precedes a compound command. `select` stays a Name token, so the
-        // lookahead compares its lexeme the same way parse_command does.
-        if self.kind() == TokenKind::Name && !self.is_quoted() && self.starts_coproc_body() {
-            self.advance();
+    fn step_coproc(&mut self, mut f: CoprocFrame, root_source: &[u8]) -> Result<(), Error> {
+        if !f.started {
+            f.started = true;
+            self.push_frame(ParseFrame::Coproc(f))?;
+            return self.start_command(root_source);
         }
-        self.enter_compound()?;
-        let body = self.parse_command();
-        self.ctx.leave_depth();
-        let source = self.root_span(start, self.prev_src_end());
-        Ok(self.ctx.ast.push_cmd(Command::AnalysisCoprocess { body: body?, source })?)
+        let ParseResult::Cmd(body) = self.take_ret() else {
+            unreachable!();
+        };
+        self.leave_depth();
+        let source = self.cur_root_span(f.start, self.cur_prev_src_end());
+        let id = self.ast.push_cmd(Command::AnalysisCoprocess { body, source })?;
+        self.ret = ParseResult::Cmd(id);
+        Ok(())
     }
 
     fn starts_coproc_body(&self) -> bool {
-        match self.peek_kind(1) {
-            TokenKind::LBrace | TokenKind::LParen | TokenKind::If | TokenKind::For
-            | TokenKind::While | TokenKind::Until | TokenKind::Case
-            | TokenKind::DParenStart | TokenKind::DBrackStart => true,
-            TokenKind::Name => self.lexeme_at(1) == b"select",
+        match self.cur_peek_kind(1) {
+            TokenKind::LBrace
+            | TokenKind::LParen
+            | TokenKind::If
+            | TokenKind::For
+            | TokenKind::While
+            | TokenKind::Until
+            | TokenKind::Case
+            | TokenKind::DParenStart
+            | TokenKind::DBrackStart => true,
+            TokenKind::Name => self.cur_lexeme_at(1) == b"select",
             _ => false,
         }
     }
 
-    #[inline(never)]
-    fn parse_if(&mut self) -> Result<CmdId, Error> {
-        self.advance(); // consume `if`
+    fn start_if(&mut self) -> Result<(), Error> {
+        self.cur_advance();
         self.enter_compound()?;
+        self.push_frame(ParseFrame::If(IfFrame {
+            clauses: KVec::new_in(self.budget),
+            cur_cond: Span::empty(),
+            else_body: None,
+            phase: IfPhase::AfterCond,
+        }))?;
+        self.start_compound_list()
+    }
 
         let mut clauses = KVec::new_in(self.ctx.budget);
         let cond = self.parse_compound_list()?;
