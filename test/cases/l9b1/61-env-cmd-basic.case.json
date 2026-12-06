@@ -1,0 +1,40 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/61-env-cmd-basic",
+  "steps": [
+    {
+      "script": "env echo hi"
+    },
+    {
+      "script": "env -i echo hi"
+    },
+    {
+      "script": "env A=1 echo \"[$A]\""
+    },
+    {
+      "script": "echo in | env cat"
+    },
+    {
+      "script": "env nosuch; echo \"[$?]\""
+    },
+    {
+      "script": "env if; echo \"[$?]\""
+    },
+    {
+      "script": "f(){ echo fn; }; env f; echo \"[$?]\""
+    },
+    {
+      "script": "env exit 3; echo \"after:$?\""
+    },
+    {
+      "script": "env cd /; pwd"
+    }
+  ],
+  "tags": [
+    "s4",
+    "env"
+  ],
+  "title": "env COMMAND basic dispatch, isolation, stdin, and exit status"
+}
