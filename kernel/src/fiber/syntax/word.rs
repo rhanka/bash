@@ -2456,50 +2456,16 @@ fn scan_cmd_subst_bounds(raw: &[u8], open_paren: usize) -> Option<(usize, usize,
     None
 }
 
-fn find_matching_paren(
-    raw: &[u8],
-    open: usize,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<Option<usize>, Error> {
-    let mut i = open + 1;
-    let mut depth = 1u32;
-    let mut next_charge_at = i + 64;
-    while i < raw.len() {
-        ctx.charge_scan(i, &mut next_charge_at)?;
-        match raw[i] {
-            b'\\' if i + 1 < raw.len() => i += 2,
-            b'(' => {
-                depth += 1;
-                i += 1;
-            }
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Ok(Some(i));
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    Ok(None)
-}
-
 fn find_matching_bracket(raw: &[u8], open: usize) -> Option<usize> {
     let mut i = open + 1;
     let mut depth = 1u32;
     while i < raw.len() {
         match raw[i] {
             b'\\' if i + 1 < raw.len() => i += 2,
-            b'[' => {
-                depth += 1;
-                i += 1;
-            }
+            b'[' => { depth += 1; i += 1; }
             b']' => {
                 depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
+                if depth == 0 { return Some(i); }
                 i += 1;
             }
             _ => i += 1,
@@ -2513,11 +2479,9 @@ fn find_glob_bracket(raw: &[u8], open: usize) -> Option<usize> {
     if i >= raw.len() {
         return None;
     }
-    // Optional negation `!` or `^`
     if matches!(raw[i], b'!' | b'^') {
         i += 1;
     }
-    // Leading `]` is literal inside `[...]`
     if raw.get(i) == Some(&b']') {
         i += 1;
     }
