@@ -558,3 +558,300 @@ fn host_fs_batch_charges_fuel_per_op() {
     f.host_fs_batch(1, ops).unwrap();
     assert!(f.fuel.get() < 1000, "ten ops must spend fuel");
 }
+
+struct StatReply(Option<HostStat>);
+impl<'a> BatchList<'a, BatchResult<'a>> for StatReply {
+    fn len(&self) -> usize { 1 }
+    fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
+        if i != 0 { return None; }
+        Some(match &self.0 {
+            Some(s) => Ok(BatchOk::Info(HostStat { kind: match s.kind { HostKind::File => HostKind::File, HostKind::Directory => HostKind::Directory, HostKind::Symlink => HostKind::Symlink }, ..*s })),
+            None => Err((Code::NotFound, b"/probe")),
+        })
+    }
+}
+
+fn seeded_vfs_shell() -> KRc<Shell> {
+    use crate::fs::Op;
+    crate::mem::testing::reset(CEIL);
+    let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+    let v = Vfs::create(1 << 20, LimitId(30)).unwrap();
+    v.op(Op::Mkdir { path: b"/d", recursive: true, mode: None }).unwrap();
+    v.op(Op::WriteFile { path: b"/f", data: b"hi", offset: None, truncate: true, mode: None, mtime_ms: None }).unwrap();
+    v.op(Op::WriteFile { path: b"/e", data: b"", offset: None, truncate: true, mode: None, mtime_ms: None }).unwrap();
+    v.op(Op::WriteFile { path: b"/x", data: b"#!", offset: None, truncate: true, mode: Some(0o755), mtime_ms: None }).unwrap();
+    v.op(Op::WriteFile { path: b"/z", data: b"no", offset: None, truncate: true, mode: Some(0o000), mtime_ms: None }).unwrap();
+    v.op(Op::Symlink { source: b"/f", target: b"/l" }).unwrap();
+    v.op(Op::Symlink { source: b"/missing", target: b"/b" }).unwrap();
+    let vfs = KRc::try_new_in(v, &meta).ok().unwrap();
+    let cfg = Config { profile: 0, cwd: Some(b"/"), ..Config::default() };
+    KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).unwrap(), &meta).ok().unwrap()
+}
+
+fn run_vfs(sh: &KRc<Shell>, script: &str) -> (i32, std::string::String, std::string::String) {
+    let mut f = fib(sh, script);
+    let r = run_done(&mut f);
+    (r.exit, drain(&mut f, false), drain(&mut f, true))
+}
+
+#[test]
+fn vfs_file_predicates_agree_across_test_bracket_and_conditional() {
+    let sh = seeded_vfs_shell();
+    // Order: /d (dir 755), /f (file 644 len 2), /e (empty 644), /x (exec 755), /z (000), /l (->/f), /b (dangling), /missing.
+    let cases = [
+        ("-d", [0, 1, 1, 1, 1, 1, 1, 1]),
+        ("-e", [0, 0, 0, 0, 0, 0, 1, 1]),
+        ("-a", [0, 0, 0, 0, 0, 0, 1, 1]),
+        ("-f", [1, 0, 0, 0, 0, 0, 1, 1]),
+        ("-r", [0, 0, 0, 0, 1, 0, 1, 1]),
+        ("-w", [0, 0, 0, 0, 1, 0, 1, 1]),
+        ("-x", [0, 1, 1, 0, 1, 1, 1, 1]),
+        ("-s", [1, 0, 1, 0, 0, 0, 1, 1]),
+        ("-L", [1, 1, 1, 1, 1, 0, 0, 1]),
+        ("-h", [1, 1, 1, 1, 1, 0, 0, 1]),
+    ];
+    for (op, want) in cases {
+        let script = std::format!(
+            "for p in /d /f /e /x /z /l /b /missing; do test {op} $p; echo -n \"$? \"; \
+             [ {op} $p ]; echo -n \"$? \"; [[ {op} $p ]]; echo $?; done"
+        );
+        let (exit, out, err) = run_vfs(&sh, &script);
+        assert_eq!((exit, err.as_str()), (0, ""), "{op}");
+        let expected: std::string::String = want.iter().map(|w| std::format!("{w} {w} {w}\n")).collect();
+        assert_eq!(out, expected, "{op}");
+    }
+    // Empty path is always false; compound logic, parens, regex, and unknown flags work.
+    let (exit, out, err) = run_vfs(&sh,
+        "[ -d \"\" ]; echo $?; [[ -d \"\" ]]; echo $?; \
+         [ ! -d /missing -a -f /f ]; echo $?; [ \\( -d /missing -o -f /f \\) -a -x /x ]; echo $?; \
+         [[ -d \"$(echo /d)\" && abc =~ ^a.c$ ]]; echo $?; \
+         test -Q /; echo $?; [ -z a -a ]; echo $?; [[ 2 -lt 10 ]]; echo $?"
+    );
+    assert_eq!((exit, err.as_str()), (0, ""));
+    assert_eq!(out, "1\n1\n0\n0\n0\n2\n2\n0\n");
+}
+
+#[test]
+fn host_mount_predicates_suspend_and_resume_across_all_three_forms() {
+    let sh = mounted(b"/");
+    let entries = |path: &[u8], lstat: bool| -> Option<HostStat> {
+        match (path, lstat) {
+            (b"/d", _) => Some(HostStat { kind: HostKind::Directory, size: 0, mode: 0o755, mtime_ms: 0, dev: 0, ino: 1 }),
+            (b"/f", _) => Some(HostStat { kind: HostKind::File, size: 5, mode: 0o644, mtime_ms: 0, dev: 0, ino: 2 }),
+            (b"/x", _) => Some(HostStat { kind: HostKind::File, size: 2, mode: 0o755, mtime_ms: 0, dev: 0, ino: 3 }),
+            (b"/l", true) => Some(HostStat { kind: HostKind::Symlink, size: 2, mode: 0o777, mtime_ms: 0, dev: 0, ino: 4 }),
+            (b"/l", false) => Some(HostStat { kind: HostKind::File, size: 5, mode: 0o644, mtime_ms: 0, dev: 0, ino: 2 }),
+            _ => None,
+        }
+    };
+    let run_host = |script: &str| -> (i32, usize) {
+        let mut f = fib(&sh, script);
+        let mut calls = 0usize;
+        let mut step = f.run(100_000);
+        loop {
+            match step {
+                Step::Done(r) => return (r.exit, calls),
+                Step::OutOfFuel => step = f.run(100_000),
+                Step::Host { epoch, req } => {
+                    calls += 1;
+                    let (path, lstat) = match &req {
+                        HostReq::FsBatch { ops, .. } => match &ops[..] {
+                            [BatchOp::Stat(p)] => (p.as_slice(), false),
+                            [BatchOp::Lstat(p)] => (p.as_slice(), true),
+                            _ => panic!("expected stat/lstat"),
+                        },
+                        _ => panic!("expected fs-batch"),
+                    };
+                    step = f.resume(epoch, Outcome::Fs(&StatReply(entries(path, lstat)))).unwrap();
+                }
+            }
+        }
+    };
+    for (op, path, want) in [
+        ("-d", "/d", 0), ("-d", "/f", 1), ("-d", "/missing", 1),
+        ("-e", "/d", 0), ("-e", "/missing", 1), ("-f", "/f", 0), ("-f", "/d", 1),
+        ("-r", "/f", 0), ("-w", "/f", 0), ("-x", "/f", 1), ("-x", "/x", 0),
+        ("-s", "/f", 0), ("-s", "/d", 1), ("-L", "/l", 0), ("-h", "/l", 0), ("-L", "/f", 1),
+    ] {
+        for form in [std::format!("test {op} {path}"), std::format!("[ {op} {path} ]"), std::format!("[[ {op} {path} ]]")] {
+            let (code, calls) = run_host(&form);
+            assert_eq!((code, calls), (want, 1), "{form}");
+        }
+    }
+    // Multi-probe and short-circuiting over a host mount.
+    assert_eq!(run_host("[ -d /d -a -f /f ]"), (0, 2));
+    assert_eq!(run_host("[[ -d /d && -f /f ]]"), (0, 2));
+    assert_eq!(run_host("[ -d /missing -a -f /f ]"), (1, 1));
+    assert_eq!(run_host("[[ -d /missing && -f /f ]]"), (1, 1));
+    // NUL bytes in paths fail closed without calling the host.
+    assert_eq!(run_host("test -d $'/d\\x00x'"), (1, 0));
+    assert_eq!(run_host("[ -d $'/d\\x00x' ]"), (1, 0));
+    assert_eq!(run_host("[[ -d $'/d\\x00x' ]]"), (1, 0));
+}
+
+#[test]
+fn conditional_globs_regex_escapes_arith_and_test_operands() {
+    let sh = seeded_vfs_shell();
+    // NUL paths fail closed on VFS too.
+    let (exit, out, err) = run_vfs(&sh,
+        "test -d $'/d\\x00x'; echo $?; [ -e $'/f\\x00x' ]; echo $?; [[ -f $'/f\\x00x' ]]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "1\n1\n1\n"));
+
+    // [[ == ]], [[ = ]], [[ != ]]: pattern matching, quote escaping, and extglob.
+    let (exit, out, err) = run_vfs(&sh,
+        "[[ hello == h* ]]; echo $?; [[ hello = h* ]]; echo $?; \
+         [[ hello != h* ]]; echo $?; [[ world != h* ]]; echo $?; \
+         [[ hello == 'h*' ]]; echo $?; [[ 'h*' == 'h*' ]]; echo $?; \
+         [[ hello == \"h*\" ]]; echo $?; [[ hello == h\\* ]]; echo $?; \
+         [[ a == !(b) ]]; echo $?; [[ b == !(b) ]]; echo $?; \
+         [[ a == '!(b)' ]]; echo $?; [[ aaab == +(a)b ]]; echo $?; \
+         p='h*'; [[ hello == $p ]]; echo $?; [[ hello == \"$p\" ]]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n0\n1\n0\n1\n0\n1\n1\n0\n1\n1\n0\n0\n1\n"));
+
+    // [[ =~ ]]: backslash escapes preserved, invalid regex exits 2.
+    let (exit, out, err) = run_vfs(&sh,
+        "[[ axb =~ a\\.b ]]; echo $?; [[ a.b =~ a\\.b ]]; echo $?; \
+         [[ 'a(b' =~ a\\(b ]]; echo $?; [[ 'a b' =~ a\\ b ]]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "1\n0\n0\n0\n"));
+    let (exit, _, err) = run_vfs(&sh, "[[ abc =~ \"(\" ]]");
+    assert_eq!(exit, 2);
+    assert!(!err.is_empty());
+
+    // [[ ]] integer ops evaluate arithmetic expressions; [ keeps plain integers.
+    let (exit, out, err) = run_vfs(&sh,
+        "x=5; [[ x -eq 5 ]]; echo $?; [[ 1+1 -eq 2 ]]; echo $?; \
+         [[ x*2 -ne 9 && x-1 -lt 5 && x -le 5 && x+1 -gt 5 && x -ge 5 ]]; echo $?; \
+         [[ 1+1 -gt 5 ]]; echo $?; [ 1+1 -eq 2 ]; echo $?; [ x -eq 5 ]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n0\n0\n1\n1\n1\n"));
+
+    // [ / test: POSIX 1..4 arg rules, precedence (! > -a > -o), and -a/-o as operands.
+    let (exit, out, err) = run_vfs(&sh,
+        "[ -z -a -o -n x ]; echo $?; [ a = -a -a b = b ]; echo $?; \
+         [ -n x -a -z -o -a -n y ]; echo $?; [ -a = -a -a b = b ]; echo $?; \
+         [ -a /d -a -f /f ]; echo $?; [ -n -a -a -n -o ]; echo $?; \
+         [ ! a = b ]; echo $?; [ ! '' -o x ]; echo $?; [ \\( -z -a \\) ]; echo $?; \
+         [ -n x -o -z y -a '' ]; echo $?; [ ! -n x -o -n y ]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n1\n1\n0\n0\n0\n0\n1\n1\n0\n0\n"));
+}
+
+#[test]
+fn conditional_regex_charges_work_budget() {
+    let hay = "a".repeat(64_000);
+    // Cheap mismatch fits in 200 units, proving expansion alone does not trip the cap.
+    let sh_cheap = shell(1, &[("maxWorkUnits", 200)], 0, &[]);
+    let mut f = Fiber::spawn(
+        sh_cheap,
+        None,
+        &Opts { script: b"[[ $HAY =~ ^b ]]", env: &[(b"HAY", hay.as_bytes(), false)], ..Opts::default() },
+    ).unwrap();
+    let r = run_done(&mut f);
+    assert_eq!((r.exit, r.status), (1, Status::Completed));
+
+    // Full scan over 64 KiB charges >250 units in `re.is_match` and trips `maxWorkUnits`.
+    let sh_tight = shell(1, &[("maxWorkUnits", 200)], 0, &[]);
+    let mut f = Fiber::spawn(
+        sh_tight,
+        None,
+        &Opts { script: b"[[ $HAY =~ (a+)+b ]]", env: &[(b"HAY", hay.as_bytes(), false)], ..Opts::default() },
+    ).unwrap();
+    let r = run_done(&mut f);
+    assert_eq!(r.exit, 126);
+    assert_eq!(r.status, Status::LimitExceeded);
+    assert_eq!(r.limit_name.as_deref(), Some("maxWorkUnits"));
+}
+
+#[test]
+fn conditional_rhs_substitutions_and_arith_errors() {
+    let sh = seeded_vfs_shell();
+    // Resumable $(...) on RHS of ==, !=, =~ with pattern/regex quoting semantics.
+    let (exit, out, err) = run_vfs(&sh,
+        "[[ hello == \"$(echo hello)\" ]]; echo $?; \
+         [[ hello == $(echo 'h*') ]]; echo $?; \
+         [[ hello == \"$(echo 'h*')\" ]]; echo $?; \
+         [[ 'h*' == \"$(echo 'h*')\" ]]; echo $?; \
+         [[ hello != $(echo 'h*') ]]; echo $?; \
+         [[ world != $(echo 'h*') ]]; echo $?; \
+         [[ hello =~ $(echo '^h') ]]; echo $?; \
+         [[ hello =~ \"$(echo '^h')\" ]]; echo $?; \
+         [[ world =~ $(echo '^h') ]]; echo $?; \
+         [[ hello == $(echo 'h*')$(echo 'o') ]]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n0\n1\n0\n1\n0\n0\n0\n1\n0\n"));
+
+    // Arithmetic errors on every [[ ]] operand path exit 1 (Completed), never 126 (LimitExceeded).
+    for script in [
+        "[[ $((1+)) -eq 1 ]]",
+        "[[ 1 -eq $((1+)) ]]",
+        "[[ -d $((1+)) ]]",
+        "[[ $((1+)) ]]",
+        "[[ hello == $((1+)) ]]",
+        "[[ hello =~ $((1+)) ]]",
+    ] {
+        let mut f = fib(&sh, script);
+        let r = run_done(&mut f);
+        assert_eq!((r.exit, r.status), (1, Status::Completed), "{script}");
+        assert!(!drain(&mut f, true).is_empty(), "{script}");
+    }
+    let (exit, out, err) = run_vfs(&sh, "[[ $((1+)) -eq 1 ]]; echo $?");
+    assert_eq!((exit, out.as_str()), (0, "1\n"));
+    assert!(!err.is_empty());
+
+    // Host-mount $(cat ...) on RHS of == and =~ suspends to host and resumes cleanly.
+    struct CatReply(&'static [u8]);
+    impl<'a> BatchList<'a, BatchResult<'a>> for CatReply {
+        fn len(&self) -> usize { 2 }
+        fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
+            match i {
+                0 => Some(Ok(BatchOk::Info(HostStat {
+                    kind: HostKind::File, size: self.0.len() as u64, mode: 0o644, mtime_ms: 0, dev: 0, ino: 1,
+                }))),
+                1 => Some(Ok(BatchOk::Data(self.0))),
+                _ => None,
+            }
+        }
+    }
+    let host_sh = mounted(b"/m");
+    let run_host_cat = |script: &str| -> (i32, Status, usize) {
+        let mut f = fib(&host_sh, script);
+        let mut calls = 0usize;
+        let mut step = f.run(100_000);
+        loop {
+            match step {
+                Step::Done(r) => return (r.exit, r.status, calls),
+                Step::OutOfFuel => step = f.run(100_000),
+                Step::Host { epoch, req } => {
+                    calls += 1;
+                    let body: &'static [u8] = match &req {
+                        HostReq::FsBatch { ops, .. } => match &ops[..] {
+                            [BatchOp::Stat(_), BatchOp::ReadFile { path, offset: 0, .. }] => match path.as_slice() {
+                                b"/pat" => b"h*\n",
+                                b"/re" => b"^h\n",
+                                b"/lit" => b"hello\n",
+                                _ => panic!("unexpected path"),
+                            },
+                            _ => panic!("unexpected fs op"),
+                        },
+                        _ => panic!("expected fs-batch"),
+                    };
+                    step = f.resume(epoch, Outcome::Fs(&CatReply(body))).unwrap();
+                }
+            }
+        }
+    };
+    for (script, want) in [
+        ("[[ hello == $(cat /m/pat) ]]", 0),
+        ("[[ hello == \"$(cat /m/pat)\" ]]", 1),
+        ("[[ hello == \"$(cat /m/lit)\" ]]", 0),
+        ("[[ hello =~ $(cat /m/re) ]]", 0),
+        ("[[ world =~ $(cat /m/re) ]]", 1),
+    ] {
+        let (code, status, calls) = run_host_cat(script);
+        assert_eq!((code, status), (want, Status::Completed), "{script}");
+        assert!(calls >= 1, "expected host fs call for {script}");
+    }
+}

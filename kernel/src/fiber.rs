@@ -1717,6 +1717,9 @@ pub(crate) enum CompleteError {
 #[cfg(feature = "test-commands")]
 mod testcmd;
 
+mod predicate;
+mod test_builtin;
+
 #[cfg(not(feature = "test-commands"))]
 impl Fiber {
     fn complete_test(
