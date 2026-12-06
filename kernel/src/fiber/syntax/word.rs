@@ -62,67 +62,15 @@ pub(super) struct WordFrame {
 pub(super) struct DoubleQuotedFrame {
     raw: SliceRef,
     err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<WordId, Error> {
-    if quoted {
-        return Ok(ctx.ast.push_literal_word(raw)?);
-    }
-    let mut parts = KVec::new_in(ctx.budget);
-    let mut i = 0;
-    let mut lit_start = 0;
-    while i < raw.len() {
-        match raw[i] {
-            b'\\' if raw.get(i + 1).is_some_and(|b| matches!(b, b'$' | b'`' | b'\\' | b'\n')) => {
-                ctx.step(err_pos)?;
-                if i > lit_start {
-                    let s = ctx.ast.push_bytes(&raw[lit_start..i])?;
-                    parts.try_push(WordPart::Literal(s))?;
-                }
-                let next = raw[i + 1];
-                i += 2;
-                if next != b'\n' {
-                    let s = ctx.ast.push_bytes(&[next])?;
-                    parts.try_push(WordPart::Escaped(s))?;
-                }
-                lit_start = i;
-            }
-            b'$' => {
-                ctx.step(err_pos)?;
-                if i > lit_start {
-                    let s = ctx.ast.push_bytes(&raw[lit_start..i])?;
-                    parts.try_push(WordPart::Literal(s))?;
-                }
-                let (part, next_i) = parse_dollar(raw, i, err_pos, ctx, true)?;
-                parts.try_push(part)?;
-                i = next_i;
-                lit_start = i;
-            }
-            b'`' => {
-                ctx.step(err_pos)?;
-                if i > lit_start {
-                    let s = ctx.ast.push_bytes(&raw[lit_start..i])?;
-                    parts.try_push(WordPart::Literal(s))?;
-                }
-                let (part, next_i) = parse_backtick(raw, i, err_pos, ctx, true)?;
-                parts.try_push(part)?;
-                i = next_i;
-                lit_start = i;
-            }
-            _ => i += 1,
-        }
-    }
-    if i > lit_start {
-        let s = ctx.ast.push_bytes(&raw[lit_start..i])?;
-        parts.try_push(WordPart::Literal(s))?;
-    }
-    let p_start = ctx.ast.parts.len();
-    ctx.ast.parts.try_extend_from_slice(&parts)?;
-    Ok(ctx.ast.push_word(Span::new(p_start, ctx.ast.parts.len()))?)
+    origin: OriginInfo,
+    parts: KVec<WordPart>,
+    i: usize,
+    lit_start: usize,
+    pending: PendingPart,
 }
 
-/// Parses elements inside `(...)` of an array assignment `name=(a "b c" ...)`.
-pub fn parse_array_elements(
-    inner: &[u8],
+pub(super) struct HeredocWordFrame {
+    raw: SliceRef,
     err_pos: Pos,
     ctx: &mut ParseCtx<'_, '_>,
 ) -> Result<Span, Error> {
