@@ -2421,8 +2421,7 @@ impl ParseCtx<'_, '_> {
                     f.phase = CasePhase::NextItem;
                 }
                 CasePhase::NextItem => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Case(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::Case(f))? {
                         return Ok(());
                     }
                     if self.cur_kind() == TokenKind::Esac || self.cur_kind() == TokenKind::Eof {
@@ -2430,53 +2429,39 @@ impl ParseCtx<'_, '_> {
                         self.leave_depth();
                         f.phase = CasePhase::AfterRedirs;
                         self.push_frame(ParseFrame::Case(f))?;
-                        self.start_trailing_redirs()?;
-                        return Ok(());
+                        return self.start_trailing_redirs();
                     }
                     self.cur_step()?;
-                    let had_lparen = if self.cur_kind() == TokenKind::LParen {
+                    if self.cur_kind() == TokenKind::LParen {
                         self.cur_advance();
-                        true
-                    } else {
-                        false
-                    };
-                    if !had_lparen && self.cur_kind() == TokenKind::Esac {
-                        self.cur_expect(TokenKind::Esac)?;
-                        self.leave_depth();
-                        f.phase = CasePhase::AfterRedirs;
-                        self.push_frame(ParseFrame::Case(f))?;
-                        self.start_trailing_redirs()?;
-                        return Ok(());
+                    } else if self.cur_kind() == TokenKind::Esac {
+                        continue;
                     }
-                    f.patterns.clear();
+                    f.pats_base = self.tmp_words.len() as u32;
                     f.phase = CasePhase::AfterPattern;
                     self.push_frame(ParseFrame::Case(f))?;
-                    self.start_case_pattern(root_source)?;
-                    return Ok(());
+                    return self.start_case_pattern(root_source);
                 }
                 CasePhase::AfterPattern => {
                     let ParseResult::Word(p) = self.take_ret() else {
                         unreachable!();
                     };
-                    f.patterns.try_push(p)?;
+                    self.push_tmp_word(p)?;
                     if self.cur_kind() == TokenKind::Pipe {
                         self.cur_advance();
                         self.push_frame(ParseFrame::Case(f))?;
-                        self.start_case_pattern(root_source)?;
-                        return Ok(());
+                        return self.start_case_pattern(root_source);
                     }
                     self.cur_expect(TokenKind::RParen)?;
                     f.phase = CasePhase::AfterRParen;
                 }
                 CasePhase::AfterRParen => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::Case(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::Case(f))? {
                         return Ok(());
                     }
                     f.phase = CasePhase::AfterBody;
                     self.push_frame(ParseFrame::Case(f))?;
-                    self.start_compound_list()?;
-                    return Ok(());
+                    return self.start_compound_list();
                 }
                 CasePhase::AfterBody => {
                     let ParseResult::StmtList(body) = self.take_ret() else {
@@ -2497,34 +2482,40 @@ impl ParseCtx<'_, '_> {
                         }
                         _ => CaseTerm::DoubleSemi,
                     };
-                    let p_start = self.ast.word_lists.len();
-                    self.ast.word_lists.try_extend_from_slice(&f.patterns)?;
-                    f.items.try_push(CaseItem {
-                        patterns: Span::new(p_start, self.ast.word_lists.len()),
-                        body,
-                        terminator,
-                    })?;
+                    let patterns = self.flush_tmp_words(f.pats_base as usize)?;
+                    self.tmp_case_items
+                        .try_push(CaseItem {
+                            patterns,
+                            body,
+                            terminator,
+                        })
+                        .map_err(|e| self.fail_mem(e))?;
                     f.phase = CasePhase::NextItem;
                 }
                 CasePhase::AfterRedirs => {
                     let ParseResult::Redirs(redirs) = self.take_ret() else {
                         unreachable!();
                     };
+                    let ibase = f.items_base as usize;
                     let i_start = self.ast.case_items.len();
-                    self.ast.case_items.try_extend_from_slice(&f.items)?;
-                    let id = self.ast.push_cmd(Command::Case {
+                    for i in ibase..self.tmp_case_items.len() {
+                        if let Err(e) = self.ast.case_items.try_push(self.tmp_case_items[i]) {
+                            return Err(self.fail_mem(e));
+                        }
+                    }
+                    self.tmp_case_items.truncate(ibase);
+                    return self.finish_cmd(Command::Case {
                         word: f.word,
                         items: Span::new(i_start, self.ast.case_items.len()),
                         redirs,
-                    })?;
-                    self.ret = ParseResult::Cmd(id);
-                    return Ok(());
+                    });
                 }
             }
         }
     }
 
-    fn start_case_pattern(&mut self, root_source: &[u8]) -> Result<(), Error> {
+    #[inline(never)]
+    fn start_case_pattern(&mut self, root_source: &[u8]) -> PRes {
         if matches!(
             self.cur_kind(),
             TokenKind::Eof
@@ -2535,15 +2526,17 @@ impl ParseCtx<'_, '_> {
                 | TokenKind::SemiAnd
                 | TokenKind::SemiSemiAnd
         ) {
-            return Err(self.err_unexpected_token());
+            return Err(self.fail_unexpected());
         }
         self.start_consume_word(false, root_source)
     }
 
-    fn start_subshell(&mut self) -> Result<(), Error> {
+    #[inline(never)]
+    fn start_wrap(&mut self, subshell: bool) -> PRes {
         self.cur_advance();
         self.enter_compound()?;
-        self.push_frame(ParseFrame::Subshell(SubshellFrame {
+        self.push_frame(ParseFrame::Wrap(WrapFrame {
+            subshell,
             body: Span::empty(),
             phase: WrapPhase::AfterBody,
         }))?;
@@ -2551,70 +2544,38 @@ impl ParseCtx<'_, '_> {
     }
 
     #[inline(never)]
-    fn step_subshell(&mut self, mut f: SubshellFrame) -> Result<(), Error> {
+    fn step_wrap(&mut self, mut f: WrapFrame) -> PRes {
         match f.phase {
             WrapPhase::AfterBody => {
                 let ParseResult::StmtList(body) = self.take_ret() else {
                     unreachable!();
                 };
-                self.cur_expect(TokenKind::RParen)?;
+                self.cur_expect(if f.subshell { TokenKind::RParen } else { TokenKind::RBrace })?;
                 self.leave_depth();
                 f.body = body;
                 f.phase = WrapPhase::AfterRedirs;
-                self.push_frame(ParseFrame::Subshell(f))?;
+                self.push_frame(ParseFrame::Wrap(f))?;
                 self.start_trailing_redirs()
             }
             WrapPhase::AfterRedirs => {
                 let ParseResult::Redirs(redirs) = self.take_ret() else {
                     unreachable!();
                 };
-                let id = self.ast.push_cmd(Command::Subshell { body: f.body, redirs })?;
-                self.ret = ParseResult::Cmd(id);
-                Ok(())
+                let cmd = if f.subshell {
+                    Command::Subshell { body: f.body, redirs }
+                } else {
+                    Command::Group { body: f.body, redirs }
+                };
+                self.finish_cmd(cmd)
             }
         }
     }
 
-    fn start_group(&mut self) -> Result<(), Error> {
-        self.cur_advance();
-        self.enter_compound()?;
-        self.push_frame(ParseFrame::Group(GroupFrame {
-            body: Span::empty(),
-            phase: WrapPhase::AfterBody,
-        }))?;
-        self.start_compound_list()
-    }
-
-    #[inline(never)]
-    fn step_group(&mut self, mut f: GroupFrame) -> Result<(), Error> {
-        match f.phase {
-            WrapPhase::AfterBody => {
-                let ParseResult::StmtList(body) = self.take_ret() else {
-                    unreachable!();
-                };
-                self.cur_expect(TokenKind::RBrace)?;
-                self.leave_depth();
-                f.body = body;
-                f.phase = WrapPhase::AfterRedirs;
-                self.push_frame(ParseFrame::Group(f))?;
-                self.start_trailing_redirs()
-            }
-            WrapPhase::AfterRedirs => {
-                let ParseResult::Redirs(redirs) = self.take_ret() else {
-                    unreachable!();
-                };
-                let id = self.ast.push_cmd(Command::Group { body: f.body, redirs })?;
-                self.ret = ParseResult::Cmd(id);
-                Ok(())
-            }
-        }
-    }
-
-    fn start_function_keyword(&mut self) -> Result<(), Error> {
+    fn start_function_keyword(&mut self) -> PRes {
         self.cur_advance();
         if !matches!(self.cur_kind(), TokenKind::Name | TokenKind::Word) || !self.is_valid_fn_name()
         {
-            return Err(self.err_static_here("Expected function name"));
+            return Err(self.fail_static("Expected function name"));
         }
         let name = self.push_cur_lexeme()?;
         self.cur_advance();
@@ -2626,11 +2587,10 @@ impl ParseCtx<'_, '_> {
             name,
             body: CmdId(0),
             phase: FuncPhase::BeforeBody,
-        }))?;
-        Ok(())
+        }))
     }
 
-    fn start_function_parens(&mut self) -> Result<(), Error> {
+    fn start_function_parens(&mut self) -> PRes {
         let name = self.push_cur_lexeme()?;
         self.cur_advance(); // name
         self.cur_advance(); // `(`
@@ -2639,12 +2599,11 @@ impl ParseCtx<'_, '_> {
             name,
             body: CmdId(0),
             phase: FuncPhase::BeforeBody,
-        }))?;
-        Ok(())
+        }))
     }
 
     #[inline(never)]
-    fn step_func_def(&mut self, mut f: FuncDefFrame, root_source: &[u8]) -> Result<(), Error> {
+    fn step_func_def(&mut self, mut f: FuncDefFrame, root_source: &[u8]) -> PRes {
         match f.phase {
             FuncPhase::BeforeBody => {
                 if self.skip_newlines_or_attach()? {
