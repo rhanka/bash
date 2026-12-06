@@ -1,0 +1,26 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/26-cond-parse-errors",
+  "steps": [
+    {
+      "script": "[[ -f ]]"
+    },
+    {
+      "script": "[[ -f < ]]"
+    },
+    {
+      "script": "[[ =~ x ]]"
+    },
+    {
+      "script": "[[ a =~ ]]"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "cond",
+    "errors"
+  ],
+  "title": "Parse-time [[ ]] syntax errors exit 2 without executing"
+}

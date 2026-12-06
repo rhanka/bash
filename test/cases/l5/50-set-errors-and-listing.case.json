@@ -1,0 +1,35 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/50-set-errors-and-listing",
+  "steps": [
+    {
+      "script": "set -o bogus; echo s:$?"
+    },
+    {
+      "script": "set -Z; echo s:$?"
+    },
+    {
+      "script": "set --help"
+    },
+    {
+      "script": "set -o"
+    },
+    {
+      "script": "set +o"
+    },
+    {
+      "script": "set -euo pipefail; echo \"$-|$SHELLOPTS\""
+    },
+    {
+      "script": "set -oe pipefail; echo \"$-\""
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "set",
+    "options"
+  ],
+  "title": "set invalid option/name usage diagnostics, --help, -o/+o listings, and bundled -o flags"
+}

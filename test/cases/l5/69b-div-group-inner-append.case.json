@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/69b-div-group-inner-append",
+  "steps": [
+    {
+      "script": "{ echo a; echo b >>/g; } >/g; cat /g"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "divergence"
+  ],
+  "title": "Expected divergence (row 5): inner >>/g inside { ...; } >/g preserved"
+}

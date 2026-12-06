@@ -1,0 +1,34 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/12-break-args-fatal",
+  "steps": [
+    {
+      "script": "for i in 1; do break 0; done; echo after"
+    },
+    {
+      "script": "for i in 1; do continue abc; done; echo after"
+    },
+    {
+      "script": "for i in 1; do break 1 2; done; echo after"
+    },
+    {
+      "script": "x=top; f(){ local x=fn; break 0; echo NO_FN; }; (for i in 1; do f; echo NO_LOOP; done; echo NO_SUB); echo sub_b:$?:$x; g(){ local x=fn; continue abc; echo NO_G; }; (for i in 1; do g; echo NO_LOOP2; done; echo NO_SUB2); echo sub_c:$?:$x; h(){ local x=fn; break 1 2; echo NO_H; }; (for i in 1; do h; done; echo NO_SUB3); echo sub_m:$?:$x"
+    },
+    {
+      "script": "x=top; f(){ local x=fn; break 0; echo NO_FN; }; for i in 1 2; do echo a | { f; echo NO_STAGE; }; echo pipe:$i:$?:$x; done; y=$(for j in 1; do f; echo NO_SUBST; done); echo subst:$?:$y:$x"
+    },
+    {
+      "script": "for i in 1 2; do break +1; echo NO_PLUS; done; echo plus:$?; for i in 1 2; do echo pre:$i; continue +1; echo NO_CPLUS; done; echo cplus:$?; break 0; echo out0:$?; continue abc; echo outc:$?; break 1 2; echo outm:$?"
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "loops",
+    "break",
+    "continue",
+    "errors"
+  ],
+  "title": "break/continue bad-arg fatality, scope-bounded unwinding, +N counts, and zero-depth check first"
+}

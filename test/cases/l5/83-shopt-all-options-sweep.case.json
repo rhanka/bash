@@ -1,0 +1,20 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/83-shopt-all-options-sweep",
+  "steps": [
+    {
+      "script": "for s in extglob dotglob nullglob failglob globstar globskipdots nocaseglob nocasematch expand_aliases lastpipe xpg_echo; do shopt -s $s; shopt -q $s || echo \"fail-on:$s\"; shopt -u $s; shopt -q $s && echo \"fail-off:$s\"; done; shopt -s globskipdots; echo eff_done"
+    },
+    {
+      "script": "stubs='autocd cdable_vars cdspell checkhash checkjobs checkwinsize cmdhist compat31 compat32 compat40 compat41 compat42 compat43 compat44 complete_fullquote direxpand dirspell execfail extdebug extquote force_fignore globasciiranges gnu_errfmt histappend histreedit histverify hostcomplete huponexit inherit_errexit interactive_comments lithist localvar_inherit localvar_unset login_shell mailwarn no_empty_cmd_completion progcomp progcomp_alias promptvars restricted_shell shift_verbose sourcepath'; for s in $stubs; do shopt -q $s; if [[ $? != 1 ]]; then echo \"unexpected:$s\"; fi; done; shopt -p autocd sourcepath; echo stubs_done"
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "shopt",
+    "options"
+  ],
+  "title": "Sweep of all 11 effective shopt options and all 43 stub shopt options"
+}

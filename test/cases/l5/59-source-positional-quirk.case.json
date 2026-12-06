@@ -1,0 +1,20 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "files": {
+    "/p.sh": "echo \"$#|$9|${10}\"\n"
+  },
+  "id": "l5/59-source-positional-quirk",
+  "steps": [
+    {
+      "script": "set -- a b c d e f g h i TEN ELEVEN; . /p.sh 1 2; echo \"after:$#|$1|${10}\""
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "source",
+    "positionals"
+  ],
+  "title": "source with arguments saves and restores $1..$9 while leaving ${10}+ untouched"
+}

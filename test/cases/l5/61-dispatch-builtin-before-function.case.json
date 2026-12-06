@@ -1,0 +1,19 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/61-dispatch-builtin-before-function",
+  "steps": [
+    {
+      "script": "declare(){ echo F-declare; }; declare x=1; echo \"[$x]\"; local(){ echo F-local; }; g(){ local y=2; echo \"[$y]\"; }; g; cd(){ echo F-cd; }; cd /; pwd; true(){ echo F-true; }; true; echo t:$?; trap(){ echo \"F-trap:$*\"; }; trap 'echo bye' EXIT"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "dispatch",
+    "functions",
+    "builtins",
+    "coverage"
+  ],
+  "title": "Group-1 pre-function builtins beat functions while Group-2 post-function builtins yield after coverage hit"
+}

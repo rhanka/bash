@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/53-set-positional-and-dash",
+  "steps": [
+    {
+      "script": "set -- a 'b c'; echo \"$#|$2\"; set -x -v; set - x y; echo \"$-|$*\"; set +; set --; echo \"$#\""
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "set",
+    "positionals"
+  ],
+  "title": "set --, set - clearing -x/-v and setting positionals, and bare set +"
+}

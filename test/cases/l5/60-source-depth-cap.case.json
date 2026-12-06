@@ -1,0 +1,25 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "engine": {
+    "executionLimits": {
+      "maxSourceDepth": 5
+    }
+  },
+  "files": {
+    "/r.sh": "echo -n .\n. /r.sh\n"
+  },
+  "id": "l5/60-source-depth-cap",
+  "steps": [
+    {
+      "script": ". /r.sh"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "source",
+    "limits"
+  ],
+  "title": "Recursive source exceeding maxSourceDepth exits 126 keeping partial stdout"
+}

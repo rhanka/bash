@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/76-case-nounset-contained",
+  "steps": [
+    {
+      "script": "set -u; if true; then case $u in *) :;; esac; echo inner; fi; echo after:$?; [[ -n $w ]] || echo cond; echo end"
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "case",
+    "cond",
+    "nounset"
+  ],
+  "title": "Nounset on case word contained by enclosing if body vs caught inside [[ ]]"
+}

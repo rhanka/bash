@@ -1,0 +1,22 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "engine": {
+    "executionLimits": {
+      "maxFileDescriptors": 1
+    }
+  },
+  "id": "l5/42-redir-fd-cap",
+  "steps": [
+    {
+      "script": "exec 3>/held; : 4>/excess; printf after"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "limits"
+  ],
+  "title": "maxFileDescriptors limit checked before creating target file"
+}

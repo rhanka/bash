@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/74-redir-fd-bounds",
+  "steps": [
+    {
+      "script": "exec 99999999999>/big; echo s:$?; exec 4294967295>/max; echo t:$?; exec 4294967294>/ok; echo u:$?; echo v >&4294967294; cat /ok"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "divergence",
+    "sandbox"
+  ],
+  "title": "Expected divergence (row 9): numeric fd >= u32::MAX fails with Bad file descriptor while u32::MAX - 1 succeeds"
+}

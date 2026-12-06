@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/79-redir-subshell-and-unlink-identity",
+  "steps": [
+    {
+      "script": "exec 3>/subf; (printf sub >&3; exec 3>&-); printf par >&3; exec 3>&-; cat /subf; echo; printf 'keep\\n' >/unl; exec 4</unl; cat <&4 | :; exec 4</unl; (cat <&4 >/dev/null); cat <&4"
+    }
+  ],
+  "tags": [
+    "l5-3b",
+    "redirection",
+    "subshell"
+  ],
+  "title": "Subshell descriptor-slot isolation with shared inherited read and write open-file offsets"
+}

@@ -1,0 +1,13 @@
+{
+  "case": "l5/73-div-eval-depth",
+  "caseHash": "f84c08574abdd0e0deeeca3c39770924585793e5a5c93e43b2c67a4f4256a1f7",
+  "defect": {
+    "message": "Maximum call stack size exceeded",
+    "step": 0
+  },
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "engine-defect"
+}

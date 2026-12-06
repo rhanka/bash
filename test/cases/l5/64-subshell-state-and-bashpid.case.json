@@ -1,0 +1,16 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/64-subshell-state-and-bashpid",
+  "steps": [
+    {
+      "script": "x=1; ( x=2; f(){ :; }; cd /; set -e; shopt -s extglob; echo \"in:$x:$BASHPID\" ); echo \"out:$x|$PWD|$-\"; f 2>/dev/null; echo f:$?; shopt -q extglob; echo sq:$?; [[ $BASHPID == $$ ]] && echo same"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "subshell"
+  ],
+  "title": "Subshell isolation of variables, functions, cwd, set/shopt options, and distinct BASHPID"
+}

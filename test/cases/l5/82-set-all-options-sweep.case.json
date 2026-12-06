@@ -1,0 +1,23 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/82-set-all-options-sweep",
+  "steps": [
+    {
+      "script": "set -e -u -f -C -a; ax=1; echo \"on:$-|${ax@a}\"; set +a +C +f +u +e; set -h -b -m -B -H -P -T -E -p; echo \"noop:$-\"; set +h +b +m +B +H +P +T +E +p; echo \"cleared:$-\""
+    },
+    {
+      "script": "set -o vi; shopt -o -p vi emacs; set -o emacs; shopt -o -p vi emacs; set +o emacs; for o in notify monitor braceexpand histexpand physical functrace errtrace privileged hashall ignoreeof interactive-comments keyword onecmd; do set -o $o; set +o $o; done; echo stub_ok:$?; set -o history; echo hist:$?; set -o nolog; echo nolog:$?"
+    },
+    {
+      "script": "(set -x -v; echo traced); (set -n; echo skipped); echo sub_done:$?"
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "set",
+    "options"
+  ],
+  "title": "Sweep of all 17 short set flags, 12 effective -o options (vi/emacs/allexport), 13 no-op -o stubs, and history/nolog rejection"
+}

@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/63-dispatch-coverage-sequence",
+  "steps": [
+    {
+      "script": "f(){ :; }; f; echo hi; ( true ); { false; }; if :; then :; fi; for i in 1; do :; done; for ((j=0;j<1;j++)); do :; done; while false; do :; done; until :; do :; done; case a in a) :;; esac; (( 1 )); [[ a ]]; eval ':'; caller"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "dispatch",
+    "coverage"
+  ],
+  "title": "Ordered bash:cmd:* and bash:builtin:* coverage hit sequence across all 12 command kinds"
+}

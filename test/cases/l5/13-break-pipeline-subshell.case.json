@@ -1,0 +1,20 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/13-break-pipeline-subshell",
+  "steps": [
+    {
+      "script": "for i in 1 2; do echo $i; echo | break; echo NO_AFTER_PIPE; done; for i in 1 2; do (break; echo NO_SUB_B); echo sB:$i:$?; done; for i in 1 2; do (continue; echo NO_SUB_C); echo sC:$i:$?; done; z=top; q(){ local z=in; break; echo NO_Q; }; for i in 1 2; do (q; echo NO_Q_SUB); echo sq:$i:$?:$z; done; echo end"
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "loops",
+    "break",
+    "continue",
+    "subshell",
+    "pipeline"
+  ],
+  "title": "break/continue across pipeline stages and exiting subshells entered from active loops"
+}

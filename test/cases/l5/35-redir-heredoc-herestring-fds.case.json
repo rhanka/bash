@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/35-redir-heredoc-herestring-fds",
+  "steps": [
+    {
+      "rawScript": true,
+      "script": "x=$'\\tfrom_var'\ncat <<-EOF\n\tindented\n$x\n\tEOF\ncat 3<<<\"three\" <&3\necho hi 1<<EOF\nin\nEOF\necho w:$?\ncat <<< *"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "heredoc"
+  ],
+  "title": "Tab-stripped <<-EOF post-expansion, herestring on fd 3, write error on input heredoc fd 1, and unglobbed <<<"
+}

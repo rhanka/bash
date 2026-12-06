@@ -1,0 +1,24 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "engine": {
+    "executionLimits": {
+      "maxSourceDepth": 6
+    }
+  },
+  "id": "l5/72b-div-trap-depth",
+  "steps": [
+    {
+      "script": "trap 'eval \"trap -p >/dev/null; false\"' ERR; s='eval \"$s\"'; trap 'eval \"$s\"' EXIT; exit 0"
+    }
+  ],
+  "tags": [
+    "l5-7",
+    "trap",
+    "limits",
+    "divergence",
+    "sandbox"
+  ],
+  "title": "Expected divergence (row 11): recursive EXIT/ERR trap handler chain bounded by maxSourceDepth"
+}

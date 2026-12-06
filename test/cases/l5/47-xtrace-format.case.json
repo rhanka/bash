@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/47-xtrace-format",
+  "steps": [
+    {
+      "script": "set -x; echo a 'b c' '' \"it's\" $'t\\tx' 'q\\x'; x=$'v w'; f(){ :; }; f arg; [[ a ]]; echo hi 2>/dev/null; echo to-out 2>&1; PS4='>> '; echo ps4; PS4=''; echo bare_ps4; set +x"
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "xtrace",
+    "options",
+    "redirection"
+  ],
+  "title": "set -x quoting rules, assignment trace, PS4 expansion, and emission through redirected stderr"
+}

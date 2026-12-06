@@ -1,0 +1,64 @@
+{
+  "case": "l5/06-fn-attrs-global-quirk",
+  "caseHash": "e388b4c9cf3e0535a0a2a2c322ab35ef2340336524bcb37cfd2b5ee7c87b5bc9",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:export",
+    "bash:cmd:FunctionDef",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:Group",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:local",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:local",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:export",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:local",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:default_value",
+    "bash:expansion:default_value",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:grep:-E",
+    "bash:cmd:SimpleCommand"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "GX": "g0",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments",
+        "loc": "rebound"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "[][unset][g0][unset]\nGX=g0\nloc=rebound\n"
+    }
+  ]
+}
