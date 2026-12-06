@@ -705,61 +705,23 @@ impl ParseCtx<'_, '_> {
             let inner = self.slice(f.raw);
             let start = f.i;
             while f.i < len && !matches!(inner[f.i], b' ' | b'\t' | b'\r' | b'\n') {
-                match inner[f.i] {
-                    b'\\' if f.i + 1 < len => f.i += 2,
-                    b'\'' => {
-                        f.i += 1;
-                        while f.i < len && inner[f.i] != b'\'' {
-                            f.i += 1;
+                if let Some(next) = try_skip_quote_or_esc(inner, f.i) {
+                    f.i = next;
+                } else if matches!(inner[f.i], b'$' | b'<' | b'>')
+                    && matches!(inner.get(f.i + 1), Some(b'(' | b'{'))
+                {
+                    let end = match inner[f.i + 1] {
+                        b'(' => scan_cmd_subst_bounds(inner, f.i + 1).map(|(_, _, a)| a),
+                        _ if inner[f.i] == b'$' => {
+                            scan_braced_bounds(inner, f.i + 1).map(|(_, _, a)| a)
                         }
-                        if f.i < len {
-                            f.i += 1;
-                        }
-                    }
-                    b'"' => {
-                        f.i += 1;
-                        while f.i < len && inner[f.i] != b'"' {
-                            if inner[f.i] == b'\\' && f.i + 1 < len {
-                                f.i += 2;
-                            } else {
-                                f.i += 1;
-                            }
-                        }
-                        if f.i < len {
-                            f.i += 1;
-                        }
-                    }
-                    b'$' if inner.get(f.i + 1) == Some(&b'\'') => {
-                        f.i += 2;
-                        while f.i < len && inner[f.i] != b'\'' {
-                            if inner[f.i] == b'\\' && f.i + 1 < len {
-                                f.i += 2;
-                            } else {
-                                f.i += 1;
-                            }
-                        }
-                        if f.i < len {
-                            f.i += 1;
-                        }
-                    }
-                    b'$' | b'<' | b'>' if matches!(inner.get(f.i + 1), Some(b'(' | b'{')) => {
-                        let end = match inner[f.i + 1] {
-                            b'(' => scan_cmd_subst_bounds(inner, f.i + 1).map(|(_, _, a)| a),
-                            _ if inner[f.i] == b'$' => {
-                                scan_braced_bounds(inner, f.i + 1).map(|(_, _, a)| a)
-                            }
-                            _ => None,
-                        };
-                        f.i = end.unwrap_or(f.i + 1);
-                    }
-                    b'`' => {
-                        f.i += 1;
-                        while f.i < len && inner[f.i] != b'`' {
-                            f.i += if inner[f.i] == b'\\' { 2 } else { 1 };
-                        }
-                        f.i = (f.i + 1).min(len);
-                    }
-                    _ => f.i += 1,
+                        _ => None,
+                    };
+                    f.i = end.unwrap_or(f.i + 1);
+                } else if inner[f.i] == b'`' {
+                    f.i = skip_quoted(inner, f.i + 1, b'`', true);
+                } else {
+                    f.i += 1;
                 }
             }
             let elem = f.raw.sub(start, f.i);
@@ -770,14 +732,13 @@ impl ParseCtx<'_, '_> {
             self.start_word(elem, err_pos, elem_origin, true, true, true, false)?;
             return Ok(());
         }
-        let start = self.ast.word_lists.len();
-        self.ast.word_lists.try_extend_from_slice(&f.words)?;
-        self.ret = ParseResult::WordList(Span::new(start, self.ast.word_lists.len()));
+        let span = self.flush_tmp_words(f.words_base as usize)?;
+        self.ret = ParseResult::WordList(span);
         Ok(())
     }
 
     #[inline(never)]
-    pub(super) fn step_param_expand(&mut self, f: ParamExpandFrame) -> Result<(), Error> {
+    pub(super) fn step_param_expand(&mut self, f: ParamExpandFrame) -> PRes {
         let op = match f.pending {
             ParamPending::Indirection => {
                 let ParseResult::Param(inner_op) = self.take_ret() else {
@@ -810,17 +771,16 @@ impl ParseCtx<'_, '_> {
                     }
                 }
             }
-            ParamPending::ReplacePat { rep_slice, all, anchor, err_pos } => {
+            ParamPending::ReplacePat { rep_ref, rep_origin, all, anchor, err_pos } => {
                 let ParseResult::Word(pattern) = self.take_ret() else {
                     unreachable!();
                 };
-                if let Some((rep_ref, rep_origin)) = rep_slice {
+                if !rep_ref.is_none() {
                     self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame {
                         parameter: f.parameter,
                         pending: ParamPending::ReplaceRep { pattern, all, anchor },
                     }))?;
-                    self.start_word(rep_ref, err_pos, rep_origin, false, true, true, false)?;
-                    return Ok(());
+                    return self.start_word(rep_ref, err_pos, rep_origin, false, true, true, false);
                 }
                 ParamOp::PatternReplacement { pattern, replacement: None, all, anchor }
             }
@@ -830,17 +790,16 @@ impl ParseCtx<'_, '_> {
                 };
                 ParamOp::PatternReplacement { pattern, replacement: Some(rep), all, anchor }
             }
-            ParamPending::SubstrOff { len_slice, err_pos } => {
+            ParamPending::SubstrOff { len_ref, len_origin, err_pos } => {
                 let ParseResult::Arith(offset) = self.take_ret() else {
                     unreachable!();
                 };
-                if let Some((len_ref, len_origin)) = len_slice {
+                if !len_ref.is_none() {
                     self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame {
                         parameter: f.parameter,
                         pending: ParamPending::SubstrLen { offset },
                     }))?;
-                    self.start_arith(len_ref, err_pos, len_origin)?;
-                    return Ok(());
+                    return self.start_arith(len_ref, err_pos, len_origin);
                 }
                 ParamOp::Substring { offset, length: None }
             }
@@ -851,10 +810,21 @@ impl ParseCtx<'_, '_> {
                 ParamOp::Substring { offset, length: Some(length) }
             }
         };
-        let idx = self.ast.push_param(ParamExpand { parameter: f.parameter, op: Some(op) })?;
+        self.finish_param(f.parameter, Some(op))
+    }
+
+    #[inline(never)]
+    fn finish_param(&mut self, parameter: Span, op: Option<ParamOp>) -> PRes {
+        let idx = self.push_param(ParamExpand { parameter, op })?;
         self.leave_depth();
         self.ret = ParseResult::Param(idx);
         Ok(())
+    }
+
+    #[inline(never)]
+    fn finish_bad_subst(&mut self, inner: SliceRef, parameter: Option<Span>) -> PRes {
+        let text = self.push_slice_bytes(inner)?;
+        self.finish_param(parameter.unwrap_or(text), Some(ParamOp::BadSubstitution { text }))
     }
 
     #[inline(never)]
@@ -863,17 +833,14 @@ impl ParseCtx<'_, '_> {
         mut inner: SliceRef,
         err_pos: Pos,
         mut origin: OriginInfo,
-    ) -> Result<(), Error> {
+    ) -> PRes {
         loop {
             self.step(err_pos)?;
             self.enter_depth(err_pos)?;
             let bytes = self.slice(inner);
             if bytes.is_empty() {
-                let p = self.ast.push_bytes(b"")?;
-                let idx = self.ast.push_param(ParamExpand { parameter: p, op: None })?;
-                self.leave_depth();
-                self.ret = ParseResult::Param(idx);
-                return Ok(());
+                let p = self.push_bytes(b"")?;
+                return self.finish_param(p, None);
             }
             match bytes[0] {
                 b'#' => {
@@ -884,11 +851,8 @@ impl ParseCtx<'_, '_> {
                 }
                 b'!' => {
                     if bytes.len() == 1 {
-                        let p = self.ast.push_bytes(b"!")?;
-                        let idx = self.ast.push_param(ParamExpand { parameter: p, op: None })?;
-                        self.leave_depth();
-                        self.ret = ParseResult::Param(idx);
-                        return Ok(());
+                        let p = self.push_bytes(b"!")?;
+                        return self.finish_param(p, None);
                     }
                     let rest = &bytes[1..];
                     if let Some(lb) = rest.iter().position(|&b| b == b'[') {
@@ -897,13 +861,7 @@ impl ParseCtx<'_, '_> {
                         if identifier(arr) && (after == b"[@]" || after == b"[*]") {
                             let star = after == b"[*]";
                             let array = self.push_slice_bytes(inner.sub(1, 1 + lb))?;
-                            let idx = self.ast.push_param(ParamExpand {
-                                parameter: array,
-                                op: Some(ParamOp::ArrayKeys { array, star }),
-                            })?;
-                            self.leave_depth();
-                            self.ret = ParseResult::Param(idx);
-                            return Ok(());
+                            return self.finish_param(array, Some(ParamOp::ArrayKeys { array, star }));
                         }
                     }
                     if rest.len() >= 2 && matches!(rest.last(), Some(b'*' | b'@')) {
@@ -911,13 +869,7 @@ impl ParseCtx<'_, '_> {
                         if identifier(pfx) {
                             let star = *rest.last().unwrap() == b'*';
                             let prefix = self.push_slice_bytes(inner.sub(1, bytes.len() - 1))?;
-                            let idx = self.ast.push_param(ParamExpand {
-                                parameter: prefix,
-                                op: Some(ParamOp::VarNamePrefix { prefix, star }),
-                            })?;
-                            self.leave_depth();
-                            self.ret = ParseResult::Param(idx);
-                            return Ok(());
+                            return self.finish_param(prefix, Some(ParamOp::VarNamePrefix { prefix, star }));
                         }
                     }
                     let (name_end, multi_sub) = scan_param_name(rest);
