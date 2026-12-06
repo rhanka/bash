@@ -331,44 +331,22 @@ impl ParseCtx<'_, '_> {
                     while let Some(&c) = self.slice(f.src).get(f.at) {
                         if c == b'$' {
                             self.step(f.err_pos)?;
-                            let next1 = self.slice(f.src).get(f.at + 1).copied();
-                            let next2 = self.slice(f.src).get(f.at + 2).copied();
-                            match next1 {
-                                Some(b'(') if next2 == Some(b'(') => {
-                                    f.at += 1;
-                                    let (start, end) = scan_nested_dparen(self.slice(f.src), &mut f.at);
-                                    let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
-                                    return self.arith_push_sub_arith(f, ArithPhase::AfterConcatNested, inner, inner_origin);
-                                }
-                                Some(b'[') => {
-                                    f.at += 1;
-                                    let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'[', b']');
-                                    let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
-                                    return self.arith_push_sub_arith(f, ArithPhase::AfterConcatNested, inner, inner_origin);
-                                }
-                                Some(b'(') => {
-                                    f.at += 1;
-                                    let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'(', b')');
-                                    let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
-                                    let err_pos = f.err_pos;
-                                    f.phase = ArithPhase::AfterConcatCmd { backtick: false };
-                                    self.push_frame(ParseFrame::ArithExpr(f))?;
-                                    self.start_sub_script(inner, err_pos, inner_origin)?;
-                                    return Ok(());
-                                }
-                                _ => {
-                                    let piece = self.arith_parse_dollar_leaf(&mut f)?;
-                                    f.concat_items.try_push(piece)?;
-                                }
+                            if self.arith_try_dollar_compound(
+                                &mut f,
+                                ArithPhase::AfterConcatNested,
+                                ArithPhase::AfterConcatCmd { backtick: false },
+                            )? {
+                                return Ok(());
                             }
+                            let piece = self.arith_parse_dollar_leaf(&mut f)?;
+                            self.push_arith_concat(piece)?;
                         } else if c == b'`' {
                             self.step(f.err_pos)?;
-                            let (inner, inner_origin) = self.arith_scan_backtick(&mut f);
+                            let (inner, inner_origin) = self.arith_scan_escaped_delim(&mut f, b'`');
                             let err_pos = f.err_pos;
                             f.phase = ArithPhase::AfterConcatCmd { backtick: true };
                             self.push_frame(ParseFrame::ArithExpr(f))?;
-                            self.start_sub_script(inner, err_pos, inner_origin)?;
-                            return Ok(());
+                            return self.start_sub_script(inner, err_pos, inner_origin);
                         } else if ident_byte(c) {
                             self.step(f.err_pos)?;
                             let s = f.at;
@@ -377,28 +355,33 @@ impl ParseCtx<'_, '_> {
                                 f.at += 1;
                             }
                             let sp = self.push_slice_bytes(f.src.sub(s, f.at))?;
-                            let node = self.ast.push_arith(ArithExpr::Var {
+                            let node = self.push_arith(ArithExpr::Var {
                                 name: sp,
                                 has_dollar: false,
                             })?;
-                            f.concat_items.try_push(node)?;
+                            self.push_arith_concat(node)?;
                         } else {
                             break;
                         }
                     }
                     let list_start = self.ast.arith_lists.len();
-                    self.ast.arith_lists.try_extend_from_slice(&f.concat_items)?;
-                    f.concat_items.clear();
+                    let base = self.tmp_aux[f.save_idx as usize + SAVE_CONCAT] as usize;
+                    for i in base..self.arith_concat.len() {
+                        if let Err(e) = self.ast.arith_lists.try_push(ArithId(self.arith_concat[i])) {
+                            return Err(self.fail_mem(e));
+                        }
+                    }
+                    self.arith_concat.truncate(base);
                     let span = Span::new(list_start, self.ast.arith_lists.len());
-                    self.ast.push_arith(ArithExpr::Concat(span))?
+                    self.push_arith(ArithExpr::Concat(span))?
                 }
                 ArithPhase::AfterConcatNested => {
                     let ParseResult::Arith(nested) = self.take_ret() else {
                         unreachable!();
                     };
                     self.leave_depth();
-                    let node = self.ast.push_arith(ArithExpr::Nested(nested))?;
-                    f.concat_items.try_push(node)?;
+                    let node = self.push_arith(ArithExpr::Nested(nested))?;
+                    self.push_arith_concat(node)?;
                     f.phase = ArithPhase::InConcat;
                     continue;
                 }
@@ -406,8 +389,8 @@ impl ParseCtx<'_, '_> {
                     let ParseResult::StmtList(body) = self.take_ret() else {
                         unreachable!();
                     };
-                    let node = self.ast.push_arith(ArithExpr::CommandSubst { body, backtick })?;
-                    f.concat_items.try_push(node)?;
+                    let node = self.push_arith(ArithExpr::CommandSubst { body, backtick })?;
+                    self.push_arith_concat(node)?;
                     f.phase = ArithPhase::InConcat;
                     continue;
                 }
@@ -429,13 +412,15 @@ impl ParseCtx<'_, '_> {
                             )?)
                         } else {
                             f.at += 1;
-                            f.ternary_chain.try_push((cond, consequent))?;
+                            self.arith_ternary.try_push(cond.0).map_err(|e| self.fail_mem(e))?;
+                            self.arith_ternary.try_push(consequent.0).map_err(|e| self.fail_mem(e))?;
                             f.phase = ArithPhase::ParseUnary;
                             None
                         }
                     };
                     if let Some(err) = err_opt {
-                        f.ternary_chain.clear();
+                        let tbase = self.tmp_aux[f.save_idx as usize + SAVE_TERNARY] as usize;
+                        self.arith_ternary.truncate(tbase);
                         match self.arith_finish_ternary(&mut f, err)? {
                             Reduction::Continue => {}
                             Reduction::Done => return Ok(()),
@@ -445,6 +430,11 @@ impl ParseCtx<'_, '_> {
                     continue;
                 }
             };
+            if try_concat && self.arith_starts_concat(&f) {
+                self.push_arith_concat(primary)?;
+                f.phase = ArithPhase::InConcat;
+                continue;
+            }
             match self.arith_finish_primary(&mut f, primary)? {
                 Reduction::Continue => {}
                 Reduction::Done => return Ok(()),
@@ -454,13 +444,51 @@ impl ParseCtx<'_, '_> {
     }
 
     #[inline(never)]
+    fn arith_try_dollar_compound(
+        &mut self,
+        f: &mut ArithExprFrame,
+        nested_phase: ArithPhase,
+        cmd_phase: ArithPhase,
+    ) -> PRes<bool> {
+        let next1 = self.slice(f.src).get(f.at + 1).copied();
+        let next2 = self.slice(f.src).get(f.at + 2).copied();
+        match next1 {
+            Some(b'(') if next2 == Some(b'(') => {
+                f.at += 1;
+                let (start, end) = scan_nested_dparen(self.slice(f.src), &mut f.at);
+                let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
+                self.arith_push_sub_arith(*f, nested_phase, inner, inner_origin)?;
+                Ok(true)
+            }
+            Some(b'[') => {
+                f.at += 1;
+                let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'[', b']');
+                let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
+                self.arith_push_sub_arith(*f, nested_phase, inner, inner_origin)?;
+                Ok(true)
+            }
+            Some(b'(') => {
+                f.at += 1;
+                let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'(', b')');
+                let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
+                let err_pos = f.err_pos;
+                f.phase = cmd_phase;
+                self.push_frame(ParseFrame::ArithExpr(*f))?;
+                self.start_sub_script(inner, err_pos, inner_origin)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    #[inline(never)]
     fn arith_push_sub_arith(
         &mut self,
-        mut f: KBox<ArithExprFrame>,
+        mut f: ArithExprFrame,
         phase: ArithPhase,
         inner: SliceRef,
         origin: OriginInfo,
-    ) -> Result<(), Error> {
+    ) -> PRes {
         let err_pos = f.err_pos;
         self.enter_depth(err_pos)?;
         f.phase = phase;
@@ -468,7 +496,8 @@ impl ParseCtx<'_, '_> {
         self.start_arith(inner, err_pos, origin)
     }
 
-    fn arith_push_ternary_cons(&mut self, f: KBox<ArithExprFrame>) -> Result<(), Error> {
+    #[inline(never)]
+    fn arith_push_ternary_cons(&mut self, f: ArithExprFrame) -> PRes {
         let (src, at, err_pos, origin) = (f.src, f.at, f.err_pos, f.origin);
         self.push_frame(ParseFrame::ArithExpr(f))?;
         let child = KBox::try_new_in(
