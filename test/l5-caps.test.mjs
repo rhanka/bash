@@ -36,6 +36,9 @@ const CASES = [
   ["[[ $(...) -eq 0 ]] propagates maxLoopIterations", "[[ $(while :; do :; done) -eq 0 ]]; echo unreachable", { maxLoopIterations: 10 }, 126, "maxLoopIterations", undefined, ""],
   ["[[ $((...)) -eq 0 ]] propagates maxWorkUnits", `[[ $((${"1+".repeat(500)}0)) -eq 500 ]]; echo unreachable`, { maxWorkUnits: 200 }, 126, "maxWorkUnits", undefined, ""],
   ["extglob depth above maxCallDepth is non-match (V10)", "shopt -s extglob; case a in @(@(@(@(@(a)))))) echo m;; *) echo none;; esac; [[ a == @(@(@(@(@(a))))) ]]; echo $?", { maxCallDepth: 3 }, 0, undefined, "", "none\n1\n"],
+  ["maxFileDescriptors on exec 3> + : 4> (Case 42)", "exec 3>/held; : 4>/excess; printf after", { maxFileDescriptors: 1 }, 126, "maxFileDescriptors", "bash: too many open file descriptors (max 1)\n", ""],
+  ["fd bound >= u32::MAX fails cleanly without file (V19)", "exec 4294967295>/max; echo s:$?; [[ ! -e /max ]] && echo clean", {}, 0, undefined, "bash: 4294967295: Bad file descriptor\n", "s:1\nclean\n"],
+  ["< input snapshot exceeding maxInputBytes", "printf '0123456789abcdef' >/big; cat </big; echo unreachable", { maxInputBytes: 8 }, 126, "maxInputBytes", "bash: stdin size limit exceeded (8 bytes)\n", ""],
   ["FUNCNAME exceeding maxArrayElements", 'f(){ local n=$1; if [ $n -gt 0 ]; then f $((n-1)); else echo "${FUNCNAME[@]}"; fi; }; f 6', { maxCallDepth: 20, maxArrayElements: 5 }, 126, "maxArrayElements", "bash: array element limit exceeded (5)\n"],
 ];
 

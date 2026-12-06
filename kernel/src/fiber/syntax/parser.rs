@@ -2615,10 +2615,10 @@ impl ParseCtx<'_, '_> {
 
         loop {
             if self.is_redir_start() {
-                if let Some((fd, fd_var, op)) = self.begin_redirection_entry()? {
+                if let Some((fd, fd_span, fd_var, op)) = self.begin_redirection_entry()? {
                     let allow_brace =
                         !matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut);
-                    self.push_redir_pending(fd, fd_var, op)?;
+                    self.push_redir_pending(fd, fd_span, fd_var, op)?;
                     f.phase = SimplePhase::AfterRedirWord;
                     self.push_frame(ParseFrame::SimpleCmd(f))?;
                     return self.start_consume_word(allow_brace, root_source);
@@ -2773,10 +2773,10 @@ impl ParseCtx<'_, '_> {
             self.finish_redir_pending()?;
         }
         while self.is_redir_start() {
-            if let Some((fd, fd_var, op)) = self.begin_redirection_entry()? {
+            if let Some((fd, fd_span, fd_var, op)) = self.begin_redirection_entry()? {
                 let allow_brace =
                     !matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut);
-                self.push_redir_pending(fd, fd_var, op)?;
+                self.push_redir_pending(fd, fd_span, fd_var, op)?;
                 f.waiting = true;
                 self.push_frame(ParseFrame::TrailingRedirs(f))?;
                 return self.start_consume_word(allow_brace, root_source);
@@ -2817,8 +2817,16 @@ impl ParseCtx<'_, '_> {
         self.push_slice_bytes(SliceRef::script(script_idx, tok.text.start, tok.text.end))
     }
 
-    fn push_redir_pending(&mut self, fd: u32, fd_var: Span, op: RedirOp) -> PRes {
-        self.push_tmp_aux_slice(&[fd, fd_var.start, fd_var.end, op as u32]).map(|_| ())
+    fn push_redir_pending(&mut self, fd: u32, fd_span: Span, fd_var: Span, op: RedirOp) -> PRes {
+        self.push_tmp_aux_slice(&[
+            fd,
+            fd_span.start,
+            fd_span.end,
+            fd_var.start,
+            fd_var.end,
+            op as u32,
+        ])
+        .map(|_| ())
     }
 
     fn finish_redir_pending(&mut self) -> PRes {
@@ -2829,11 +2837,18 @@ impl ParseCtx<'_, '_> {
         let op = OPS.get(self.tmp_aux.pop().unwrap_or(0) as usize).copied().unwrap_or(RedirOp::In);
         let fv_end = self.tmp_aux.pop().unwrap_or(0);
         let fv_start = self.tmp_aux.pop().unwrap_or(NONE_U32);
-        let fd = self.tmp_aux.pop().unwrap_or(NONE_U32);
+        let fs_end = self.tmp_aux.pop().unwrap_or(0);
+        let fs_start = self.tmp_aux.pop().unwrap_or(0);
+        let fd_raw = self.tmp_aux.pop().unwrap_or(NONE_U32);
+        let fd_span = Span { start: fs_start, end: fs_end };
+        // Overflow sentinel (`Some(u32::MAX)`) shares its packed `u32` value with `NONE_U32`,
+        // but always carries a non-empty `fd_span` of the raw digits.
+        let fd = if !fd_span.is_empty() { Some(u32::MAX) } else { opt_u32(fd_raw) };
         let target_word = self.ret_word();
         self.tmp_redirs
             .try_push(Redir {
-                fd: opt_u32(fd),
+                fd,
+                fd_span,
                 fd_var: opt_span(Span { start: fv_start, end: fv_end }),
                 op,
                 target: RedirTarget::Word(target_word),
@@ -2904,22 +2919,27 @@ impl ParseCtx<'_, '_> {
             let cur = s.lex.at(s.at);
             let next = s.lex.at(s.at + 1);
             if cur.src_end == next.src_start {
-                if let Some(n) = parse_u64(cur.text.get(&s.lex.bytes)) {
-                    return n <= i32::MAX as u64;
-                }
+                return true;
             }
         }
         false
     }
 
     /// Consumes a redirection prefix/op; pushes heredocs immediately (`Ok(None)`)
-    /// or returns `Ok(Some((fd, fd_var, op)))` when a target word must be parsed next.
-    fn begin_redirection_entry(&mut self) -> PRes<Option<(u32, Span, RedirOp)>> {
+    /// or returns `Ok(Some((fd, fd_span, fd_var, op)))` when a target word must be parsed next.
+    fn begin_redirection_entry(&mut self) -> PRes<Option<(u32, Span, Span, RedirOp)>> {
         let mut fd: Option<u32> = None;
+        let mut fd_span = Span::empty();
         let mut fd_var: Option<Span> = None;
 
         if self.cur_kind() == TokenKind::Number {
-            fd = parse_u64(self.cur_lexeme()).map(|v| v as u32);
+            match parse_u64(self.cur_lexeme()) {
+                Some(v) if v < u32::MAX as u64 => fd = Some(v as u32),
+                _ => {
+                    fd = Some(u32::MAX);
+                    fd_span = self.push_cur_lexeme()?;
+                }
+            }
             self.cur_advance();
         } else if self.cur_kind() == TokenKind::FdVariable {
             fd_var = Some(self.push_cur_lexeme()?);
@@ -2939,6 +2959,7 @@ impl ParseCtx<'_, '_> {
             let placeholder = self.push_literal_word(b"")?;
             let r = Redir {
                 fd,
+                fd_span,
                 fd_var,
                 op: RedirOp::In,
                 target: RedirTarget::HereDoc { content: placeholder, strip_tabs, quoted },
@@ -2966,7 +2987,7 @@ impl ParseCtx<'_, '_> {
         if !self.is_word_like_in_list() {
             return Err(self.fail_static("Expected redirection target"));
         }
-        Ok(Some((pack_u32(fd), pack_span(fd_var), op)))
+        Ok(Some((pack_u32(fd), fd_span, pack_span(fd_var), op)))
     }
 
     fn commit_redirs(&mut self, rbase: usize, base_idx: usize) -> PRes {
