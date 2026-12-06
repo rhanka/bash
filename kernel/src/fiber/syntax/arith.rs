@@ -1,8 +1,6 @@
 //! Explicit-stack bash arithmetic expression parser (`$((...))`, `$[...]`, `((...))`, `for ((;;))`).
 use super::ast::{ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Pos, Span};
-use super::parser::{
-    opt_u32, OriginInfo, PRes, ParseCtx, ParseFrame, ParseResult, SliceRef, NONE_U32,
-};
+use super::parser::{opt_u32, OriginInfo, PRes, ParseCtx, ParseFrame, SliceRef, NONE_U32};
 use super::{ident_byte, ident_start, Error};
 use crate::mem::{KBytes, KVec};
 
@@ -19,10 +17,8 @@ pub fn parse_arith(
     let slice = ctx.push_temp_raw(buf).map_err(|()| ctx.take_err())?;
     let res = (|| {
         ctx.start_arith(slice, err_pos, OriginInfo::NONE).map_err(|()| ctx.take_err())?;
-        match ctx.run_parse_loop(&[])? {
-            ParseResult::Arith(id) => Ok(id),
-            _ => unreachable!(),
-        }
+        ctx.run_parse_loop(&[])?;
+        Ok(ctx.ret_arith())
     })();
     ctx.bufs.pop();
     res
@@ -43,79 +39,73 @@ enum ArithPhase {
     AfterBacktickFirst,
     AfterDollarNestedFirst,
     AfterDollarCmdFirst,
-    AfterSubscript1 { array: Span },
-    AfterSubscript2 { array: Span, idx1: u32 },
+    AfterSubscript1,
+    AfterSubscript2,
     InConcat,
     AfterConcatNested,
     AfterConcatCmd { backtick: bool },
-    AfterTernaryCons { cond: ArithId },
+    AfterTernaryCons,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct ArithExprFrame {
     mode: ArithMode,
     src: SliceRef,
-    at: usize,
-    err_pos: Pos,
-    origin: OriginInfo,
+    at: u32,
     comma_left: u32,
-    /// Index of 6-u32 `[assign, ternary, bin_vals, bin_ops, unary, concat]` bases in `ctx.tmp_aux`.
+    /// Index of 10-u32 `[assign, ternary, bin, unary, concat, err_line, err_col, orig, enc_s, enc_e]` in `ctx.tmp_aux`.
     save_idx: u32,
     phase: ArithPhase,
 }
 
 const SAVE_ASSIGN: usize = 0;
 const SAVE_TERNARY: usize = 1;
-const SAVE_BIN_VALS: usize = 2;
-const SAVE_BIN_OPS: usize = 3;
-const SAVE_UNARY: usize = 4;
-const SAVE_CONCAT: usize = 5;
+const SAVE_BIN: usize = 2;
+const SAVE_UNARY: usize = 3;
+const SAVE_CONCAT: usize = 4;
+const SAVE_META: u32 = 5;
 
-const UNARY_OPS: [(ArithUnaryOp, &[u8]); 6] = [
-    (ArithUnaryOp::Neg, b"-"),
-    (ArithUnaryOp::Pos, b"+"),
-    (ArithUnaryOp::LogNot, b"!"),
-    (ArithUnaryOp::BitNot, b"~"),
-    (ArithUnaryOp::Inc, b"++"),
-    (ArithUnaryOp::Dec, b"--"),
-];
+const UNARY_TOKS: &[u8] = b"-\0+\0!\0~\0++\0--";
+const BIN_TOKS: &[u8] = b"+\0-\0*\0/\0%\0**\0<<\0>>\0&\0|\0^\0<\0<=\0>\0>=\0==\0!=\0&&\0||\0,";
+const ASSIGN_TOKS: &[u8] = b"=\0+=\0-=\0*=\0/=\0%=\0<<=\0>>=\0&=\0|=\0^=";
 
-const BIN_OPS: [(ArithBinOp, &[u8]); 20] = [
-    (ArithBinOp::Add, b"+"),
-    (ArithBinOp::Sub, b"-"),
-    (ArithBinOp::Mul, b"*"),
-    (ArithBinOp::Div, b"/"),
-    (ArithBinOp::Mod, b"%"),
-    (ArithBinOp::Pow, b"**"),
-    (ArithBinOp::Shl, b"<<"),
-    (ArithBinOp::Shr, b">>"),
-    (ArithBinOp::BitAnd, b"&"),
-    (ArithBinOp::BitOr, b"|"),
-    (ArithBinOp::BitXor, b"^"),
-    (ArithBinOp::Lt, b"<"),
-    (ArithBinOp::Le, b"<="),
-    (ArithBinOp::Gt, b">"),
-    (ArithBinOp::Ge, b">="),
-    (ArithBinOp::Eq, b"=="),
-    (ArithBinOp::Ne, b"!="),
-    (ArithBinOp::LogAnd, b"&&"),
-    (ArithBinOp::LogOr, b"||"),
-    (ArithBinOp::Comma, b","),
-];
+fn nth_tok(table: &'static [u8], idx: usize) -> &'static [u8] {
+    table.split(|&b| b == 0).nth(idx).unwrap_or(b"")
+}
 
-fn assign_op_bytes(op: ArithAssignOp) -> &'static [u8] {
-    match op {
-        ArithAssignOp::Assign => b"=",
-        ArithAssignOp::Add => b"+=",
-        ArithAssignOp::Sub => b"-=",
-        ArithAssignOp::Mul => b"*=",
-        ArithAssignOp::Div => b"/=",
-        ArithAssignOp::Mod => b"%=",
-        ArithAssignOp::Shl => b"<<=",
-        ArithAssignOp::Shr => b">>=",
-        ArithAssignOp::BitAnd => b"&=",
-        ArithAssignOp::BitOr => b"|=",
-        ArithAssignOp::BitXor => b"^=",
+fn unary_from_u8(v: u8) -> ArithUnaryOp {
+    match v {
+        0 => ArithUnaryOp::Neg,
+        1 => ArithUnaryOp::Pos,
+        2 => ArithUnaryOp::LogNot,
+        3 => ArithUnaryOp::BitNot,
+        4 => ArithUnaryOp::Inc,
+        _ => ArithUnaryOp::Dec,
+    }
+}
+
+fn bin_from_u8(v: u8) -> ArithBinOp {
+    match v {
+        0 => ArithBinOp::Add,
+        1 => ArithBinOp::Sub,
+        2 => ArithBinOp::Mul,
+        3 => ArithBinOp::Div,
+        4 => ArithBinOp::Mod,
+        5 => ArithBinOp::Pow,
+        6 => ArithBinOp::Shl,
+        7 => ArithBinOp::Shr,
+        8 => ArithBinOp::BitAnd,
+        9 => ArithBinOp::BitOr,
+        10 => ArithBinOp::BitXor,
+        11 => ArithBinOp::Lt,
+        12 => ArithBinOp::Le,
+        13 => ArithBinOp::Gt,
+        14 => ArithBinOp::Ge,
+        15 => ArithBinOp::Eq,
+        16 => ArithBinOp::Ne,
+        17 => ArithBinOp::LogAnd,
+        18 => ArithBinOp::LogOr,
+        _ => ArithBinOp::Comma,
     }
 }
 
@@ -126,7 +116,6 @@ enum Reduction {
 }
 
 impl ParseCtx<'_, '_> {
-    #[inline(never)]
     fn arith_push_frame(
         &mut self,
         mode: ArithMode,
@@ -135,27 +124,29 @@ impl ParseCtx<'_, '_> {
         err_pos: Pos,
         origin: OriginInfo,
     ) -> PRes {
+        let enc = origin.raw_enclosing();
         let save_idx = self.push_tmp_aux_slice(&[
             self.arith_assign.len() as u32,
             self.arith_ternary.len() as u32,
-            self.arith_bin_vals.len() as u32,
-            self.arith_bin_ops.len() as u32,
+            self.arith_bin.len() as u32,
             self.arith_unary.len() as u32,
             self.arith_concat.len() as u32,
+            err_pos.line,
+            err_pos.col,
+            origin.raw_origin(),
+            enc.start,
+            enc.end,
         ])?;
         self.push_frame(ParseFrame::ArithExpr(ArithExprFrame {
             mode,
             src,
-            at,
-            err_pos,
-            origin,
+            at: at as u32,
             comma_left: NONE_U32,
             save_idx,
             phase: ArithPhase::ParseUnary,
         }))
     }
 
-    #[inline(never)]
     pub(super) fn start_arith(
         &mut self,
         src: SliceRef,
@@ -165,21 +156,24 @@ impl ParseCtx<'_, '_> {
         let mut at = 0;
         skip_ws(self.slice(src), &mut at);
         if at >= src.len() {
-            self.ret = ParseResult::Arith(self.push_arith(ArithExpr::Number(0))?);
+            let id = self.push_arith(ArithExpr::Number(0))?;
+            self.set_u32(id.0);
             return Ok(());
         }
         self.arith_push_frame(ArithMode::Root, src, at, err_pos, origin)
     }
 
-    #[inline(never)]
     pub(super) fn step_arith_expr(&mut self, mut f: ArithExprFrame) -> PRes {
+        let (err_pos, origin) = self.load_origin(f.save_idx + SAVE_META);
         loop {
             let mut try_concat = false;
             let primary: ArithId = match f.phase {
                 ArithPhase::ParseUnary => {
                     loop {
-                        skip_ws(self.slice(f.src), &mut f.at);
-                        let Some((op, len)) = peek_unary_op(&self.slice(f.src)[f.at..]) else {
+                        let mut at = f.at as usize;
+                        skip_ws(self.slice(f.src), &mut at);
+                        f.at = at as u32;
+                        let Some((op, len)) = peek_unary_op(self.slice(f.src).get(at..).unwrap_or(b"")) else {
                             break;
                         };
                         self.step(f.err_pos)?;
