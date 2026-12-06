@@ -3004,13 +3004,26 @@ impl ParseCtx<'_, '_> {
             let s = self.cur_script();
             s.lex.at(s.at)
         };
-        self.push_slice_bytes(SliceRef {
-            buf: BufSrc::ScriptLex(script_idx),
-            start: tok.text.start,
-            end: tok.text.end,
-        })
+        self.push_slice_bytes(SliceRef::script(script_idx, tok.text.start, tok.text.end))
     }
 
+    #[inline(never)]
+    fn finish_redir_word(&mut self, fd: u32, fd_var: Span, op: RedirOp) -> PRes {
+        let ParseResult::Word(target_word) = self.take_ret() else {
+            unreachable!();
+        };
+        self.tmp_redirs
+            .try_push(Redir {
+                fd: opt_u32(fd),
+                fd_var: opt_span(fd_var),
+                op,
+                target: RedirTarget::Word(target_word),
+            })
+            .map_err(|e| self.fail_mem(e))?;
+        self.tmp_redir_hd.try_push(0).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
     fn is_simple_word(&self, has_cmd: bool) -> bool {
         match self.cur_kind() {
             TokenKind::Word
@@ -3045,6 +3058,7 @@ impl ParseCtx<'_, '_> {
         }
     }
 
+    #[inline(never)]
     fn is_word_like_in_list(&self) -> bool {
         !matches!(
             self.cur_kind(),
@@ -3064,6 +3078,7 @@ impl ParseCtx<'_, '_> {
         ) && !self.cur_kind().is_redir_op()
     }
 
+    #[inline(never)]
     fn is_redir_start(&self) -> bool {
         if self.cur_kind().is_redir_op() {
             return true;
@@ -3090,10 +3105,7 @@ impl ParseCtx<'_, '_> {
     /// Consumes a redirection prefix/op; pushes heredocs immediately (`Ok(None)`)
     /// or returns `Ok(Some((fd, fd_var, op)))` when a target word must be parsed next.
     #[inline(never)]
-    fn begin_redirection_entry(
-        &mut self,
-        redirs: &mut KVec<(Redir, Option<(bool, bool)>)>,
-    ) -> Result<Option<(Option<u32>, Option<Span>, RedirOp)>, Error> {
+    fn begin_redirection_entry(&mut self) -> PRes<Option<(u32, Span, RedirOp)>> {
         let mut fd: Option<u32> = None;
         let mut fd_var: Option<Span> = None;
 
@@ -3111,18 +3123,20 @@ impl ParseCtx<'_, '_> {
         if matches!(op_kind, TokenKind::DLess | TokenKind::DLessDash) {
             let strip_tabs = op_kind == TokenKind::DLessDash;
             if !self.is_word_like_in_list() {
-                return Err(self.err_static_here("Expected here-document delimiter"));
+                return Err(self.fail_static("Expected here-document delimiter"));
             }
             let quoted = self.cur_is_quoted();
             self.cur_advance();
-            let placeholder = self.ast.push_literal_word(b"")?;
+            let placeholder = self.push_literal_word(b"")?;
             let r = Redir {
                 fd,
                 fd_var,
                 op: RedirOp::In,
                 target: RedirTarget::HereDoc { content: placeholder, strip_tabs, quoted },
             };
-            redirs.try_push((r, Some((strip_tabs, quoted))))?;
+            let hd_flags = 1u8 | ((strip_tabs as u8) << 1) | ((quoted as u8) << 2);
+            self.tmp_redirs.try_push(r).map_err(|e| self.fail_mem(e))?;
+            self.tmp_redir_hd.try_push(hd_flags).map_err(|e| self.fail_mem(e))?;
             return Ok(None);
         }
 
@@ -3137,47 +3151,35 @@ impl ParseCtx<'_, '_> {
             TokenKind::TLess => RedirOp::HereStr,
             TokenKind::AndGreat => RedirOp::AndOut,
             TokenKind::AndDGreat => RedirOp::AndAppend,
-            _ => return Err(self.err_unexpected_token()),
+            _ => return Err(self.fail_unexpected()),
         };
 
         if !self.is_word_like_in_list() {
-            return Err(self.err_static_here("Expected redirection target"));
+            return Err(self.fail_static("Expected redirection target"));
         }
-        Ok(Some((fd, fd_var, op)))
+        Ok(Some((pack_u32(fd), pack_span(fd_var), op)))
     }
 
     #[inline(never)]
-    fn commit_redirs(
-        &mut self,
-        redirs: &[(Redir, Option<(bool, bool)>)],
-        base_idx: usize,
-    ) -> Result<(), Error> {
-        for (i, &(redir, hd)) in redirs.iter().enumerate() {
-            self.ast.redirs.try_push(redir)?;
-            if let Some((strip_tabs, quoted)) = hd {
-                self.cur_script_mut().pending_heredocs.try_push(PendingHeredocRedir {
-                    redir_idx: base_idx + i,
-                    strip_tabs,
-                    quoted,
-                })?;
+    fn commit_redirs(&mut self, rbase: usize, base_idx: usize) -> PRes {
+        for i in rbase..self.tmp_redirs.len() {
+            if let Err(e) = self.ast.redirs.try_push(self.tmp_redirs[i]) {
+                return Err(self.fail_mem(e));
             }
         }
+        for i in rbase..self.tmp_redir_hd.len() {
+            let hd_flags = self.tmp_redir_hd[i];
+            if (hd_flags & 1) != 0 {
+                let packed = (((base_idx + (i - rbase)) as u32) << 2) | ((hd_flags >> 1) as u32);
+                if let Err(e) = self.cur_script_mut().pending_heredocs.try_push(packed) {
+                    return Err(self.fail_mem(e));
+                }
+            }
+        }
+        self.tmp_redirs.truncate(rbase);
+        self.tmp_redir_hd.truncate(rbase);
         Ok(())
     }
-}
-
-fn push_script_stmt(f: &mut ScriptFrame, stmt_id: StmtId) -> Result<(), Error> {
-    if f.stmts.is_empty() {
-        if let Some(first) = f.first_stmt.take() {
-            f.stmts.try_push(first)?;
-            f.stmts.try_push(stmt_id)?;
-        } else {
-            f.first_stmt = Some(stmt_id);
-        }
-    } else {
-        f.stmts.try_push(stmt_id)?;
-    }
-    Ok(())
 }
 
 #[cold]
