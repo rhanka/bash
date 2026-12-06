@@ -667,55 +667,35 @@ impl ParseCtx<'_, '_> {
 
         skip_ws(self.slice(f.src), &mut f.at);
         if let Some((op, prec, len)) = peek_bin_op(&self.slice(f.src)[f.at..]) {
-            f.bin_vals.try_push(expr)?;
-            while let Some(&(top_op, top_prec)) = f.bin_ops.last() {
-                if top_prec > prec || (top_prec == prec && op != ArithBinOp::Pow) {
-                    f.bin_ops.pop();
-                    let right = f.bin_vals.pop().unwrap();
-                    let left = f.bin_vals.pop().unwrap();
-                    let node = self.ast.push_arith(ArithExpr::Binary {
-                        op: top_op,
-                        left,
-                        right,
-                    })?;
-                    f.bin_vals.try_push(node)?;
-                } else {
-                    break;
-                }
-            }
+            self.arith_bin_vals.try_push(expr.0).map_err(|e| self.fail_mem(e))?;
+            self.arith_reduce_bin(bbase, prec, op == ArithBinOp::Pow)?;
             self.step(f.err_pos)?;
-            f.last_bin_op = (f.at, f.at + len);
             f.at += len;
-            f.bin_ops.try_push((op, prec))?;
+            self.arith_bin_ops
+                .try_push((op as u32) | ((prec as u32) << 8))
+                .map_err(|e| self.fail_mem(e))?;
             f.phase = ArithPhase::ParseUnary;
             return Ok(Reduction::Continue);
         }
 
-        if !f.bin_ops.is_empty() {
-            f.bin_vals.try_push(expr)?;
-            while let Some((top_op, _)) = f.bin_ops.pop() {
-                let right = f.bin_vals.pop().unwrap();
-                let left = f.bin_vals.pop().unwrap();
-                let node = self.ast.push_arith(ArithExpr::Binary {
-                    op: top_op,
-                    left,
-                    right,
-                })?;
-                f.bin_vals.try_push(node)?;
-            }
-            expr = f.bin_vals.pop().unwrap();
+        if self.arith_bin_ops.len() > bbase {
+            self.arith_bin_vals.try_push(expr.0).map_err(|e| self.fail_mem(e))?;
+            self.arith_reduce_bin(bbase, 0, false)?;
+            expr = ArithId(self.arith_bin_vals.pop().unwrap());
         }
 
         self.arith_finish_bin(f, expr)
     }
 
+    #[inline(never)]
     fn arith_finish_bin(
         &mut self,
         f: &mut ArithExprFrame,
         mut expr: ArithId,
-    ) -> Result<Reduction, Error> {
+    ) -> PRes<Reduction> {
+        let tbase = self.tmp_aux[f.save_idx as usize + SAVE_TERNARY] as usize;
         if self.arith_is_syntax_error(expr) {
-            f.ternary_chain.clear();
+            self.arith_ternary.truncate(tbase);
             return self.arith_finish_ternary(f, expr);
         }
         skip_ws(self.slice(f.src), &mut f.at);
@@ -726,29 +706,31 @@ impl ParseCtx<'_, '_> {
             f.phase = ArithPhase::AfterTernaryCons { cond: expr };
             return Ok(Reduction::Suspended);
         }
-        if !f.ternary_chain.is_empty() {
-            for &(cond, consequent) in f.ternary_chain.iter().rev() {
-                expr = self.ast.push_arith(ArithExpr::Ternary {
-                    cond,
-                    consequent,
-                    alternate: expr,
-                })?;
-            }
-            f.ternary_chain.clear();
+        while self.arith_ternary.len() > tbase {
+            let consequent = ArithId(self.arith_ternary.pop().unwrap());
+            let cond = ArithId(self.arith_ternary.pop().unwrap());
+            expr = self.push_arith(ArithExpr::Ternary {
+                cond,
+                consequent,
+                alternate: expr,
+            })?;
         }
         self.arith_finish_ternary(f, expr)
     }
 
+    #[inline(never)]
     fn arith_finish_ternary(
         &mut self,
         f: &mut ArithExprFrame,
         mut expr: ArithId,
-    ) -> Result<Reduction, Error> {
+    ) -> PRes<Reduction> {
+        let abase = self.tmp_aux[f.save_idx as usize + SAVE_ASSIGN] as usize;
         if self.arith_is_syntax_error(expr) {
-            if !f.assign_chain.is_empty() {
-                let (s, e) = f.last_assign_op;
-                self.arith_patch_err_tok_slice(expr, f.src.sub(s, e))?;
-                f.assign_chain.clear();
+            if self.arith_assign.len() > abase {
+                if let ArithExpr::Assign { op, .. } = *self.arith_assign.last().unwrap() {
+                    self.arith_patch_err_tok(expr, assign_op_bytes(op))?;
+                }
+                self.arith_assign.truncate(abase);
             }
             return self.arith_finish_assign(f, expr);
         }
@@ -764,20 +746,29 @@ impl ParseCtx<'_, '_> {
                         b"attempted assignment to non-variable",
                         rest,
                     )?;
-                    f.assign_chain.clear();
+                    self.arith_assign.truncate(abase);
                     return self.arith_finish_assign(f, err);
                 }
             };
             self.step(f.err_pos)?;
-            f.last_assign_op = (f.at, f.at + len);
             f.at += len;
-            f.assign_chain.try_push((op, var, subscript, string_key))?;
+            self.arith_assign
+                .try_push(ArithExpr::Assign {
+                    op,
+                    var,
+                    subscript,
+                    string_key,
+                    value: ArithId(0),
+                })
+                .map_err(|e| self.fail_mem(e))?;
             f.phase = ArithPhase::ParseUnary;
             return Ok(Reduction::Continue);
         }
-        if !f.assign_chain.is_empty() {
-            for &(op, var, subscript, string_key) in f.assign_chain.iter().rev() {
-                expr = self.ast.push_arith(ArithExpr::Assign {
+        while self.arith_assign.len() > abase {
+            if let ArithExpr::Assign { op, var, subscript, string_key, .. } =
+                self.arith_assign.pop().unwrap()
+            {
+                expr = self.push_arith(ArithExpr::Assign {
                     op,
                     var,
                     subscript,
@@ -785,26 +776,27 @@ impl ParseCtx<'_, '_> {
                     value: expr,
                 })?;
             }
-            f.assign_chain.clear();
         }
         self.arith_finish_assign(f, expr)
     }
 
+    #[inline(never)]
     fn arith_finish_assign(
         &mut self,
         f: &mut ArithExprFrame,
         mut expr: ArithId,
-    ) -> Result<Reduction, Error> {
+    ) -> PRes<Reduction> {
         if self.arith_is_syntax_error(expr) {
-            if f.comma_left.is_some() {
+            if f.comma_left != NONE_U32 {
                 self.arith_patch_err_tok(expr, b",")?;
             }
             return self.arith_finish_frame(f, expr);
         }
-        if let Some(left) = f.comma_left.take() {
-            expr = self.ast.push_arith(ArithExpr::Binary {
+        if let Some(left) = opt_u32(f.comma_left) {
+            f.comma_left = NONE_U32;
+            expr = self.push_arith(ArithExpr::Binary {
                 op: ArithBinOp::Comma,
-                left,
+                left: ArithId(left),
                 right: expr,
             })?;
         }
@@ -812,18 +804,20 @@ impl ParseCtx<'_, '_> {
         if self.slice(f.src).get(f.at) == Some(&b',') {
             self.step(f.err_pos)?;
             f.at += 1;
-            f.comma_left = Some(expr);
+            f.comma_left = expr.0;
             f.phase = ArithPhase::ParseUnary;
             return Ok(Reduction::Continue);
         }
         self.arith_finish_frame(f, expr)
     }
 
+    #[inline(never)]
     fn arith_finish_frame(
         &mut self,
         f: &mut ArithExprFrame,
         mut expr: ArithId,
-    ) -> Result<Reduction, Error> {
+    ) -> PRes<Reduction> {
+        self.tmp_aux.truncate(f.save_idx as usize);
         if f.mode == ArithMode::Root {
             skip_ws(self.slice(f.src), &mut f.at);
             if f.at < f.src.len() {
@@ -837,11 +831,12 @@ impl ParseCtx<'_, '_> {
         Ok(Reduction::Done)
     }
 
-    fn arith_scan_backtick(&self, f: &mut ArithExprFrame) -> (SliceRef, OriginInfo) {
+    #[inline(never)]
+    fn arith_scan_escaped_delim(&self, f: &mut ArithExprFrame, delim: u8) -> (SliceRef, OriginInfo) {
         f.at += 1;
         let start = f.at;
         let bytes = self.slice(f.src);
-        while f.at < bytes.len() && bytes[f.at] != b'`' {
+        while f.at < bytes.len() && bytes[f.at] != delim {
             if bytes[f.at] == b'\\' && f.at + 1 < bytes.len() {
                 f.at += 2;
             } else {
@@ -856,27 +851,27 @@ impl ParseCtx<'_, '_> {
     }
 
     #[inline(never)]
-    fn arith_parse_single_quote(&mut self, f: &mut ArithExprFrame) -> Result<ArithId, Error> {
+    fn arith_parse_single_quote(&mut self, f: &mut ArithExprFrame) -> PRes<ArithId> {
         let start = f.at + 1;
         let rel_end = self.slice(f.src)[start..].iter().position(|&c| c == b'\'');
         if let Some(rel_end) = rel_end {
             let val = parse_signed_base10_prefix(&self.slice(f.src)[start..start + rel_end]);
             let content = self.push_slice_bytes(f.src.sub(start, start + rel_end))?;
             f.at = start + rel_end + 1;
-            return Ok(self.ast.push_arith(ArithExpr::SingleQuote { content, value: val })?);
+            return self.push_arith(ArithExpr::SingleQuote { content, value: val });
         }
         let rest = f.src.sub(f.at, f.src.len());
         self.arith_syntax_error_slice(b"unclosed single quote", rest)
     }
 
     #[inline(never)]
-    fn arith_parse_dollar_leaf(&mut self, f: &mut ArithExprFrame) -> Result<ArithId, Error> {
+    fn arith_parse_dollar_leaf(&mut self, f: &mut ArithExprFrame) -> PRes<ArithId> {
         f.at += 1; // skip '$'
         match self.slice(f.src).get(f.at).copied() {
             Some(b'{') => {
                 let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'{', b'}');
                 let span = self.push_slice_bytes(f.src.sub(start, end))?;
-                Ok(self.ast.push_arith(ArithExpr::BracedExp(span))?)
+                self.push_arith(ArithExpr::BracedExp(span))
             }
             Some(c) if ident_start(c) => {
                 let start = f.at;
@@ -885,13 +880,13 @@ impl ParseCtx<'_, '_> {
                     f.at += 1;
                 }
                 let name = self.push_slice_bytes(f.src.sub(start, f.at))?;
-                Ok(self.ast.push_arith(ArithExpr::Var { name, has_dollar: true })?)
+                self.push_arith(ArithExpr::Var { name, has_dollar: true })
             }
             Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => {
                 let start = f.at;
                 f.at += 1;
                 let name = self.push_slice_bytes(f.src.sub(start, f.at))?;
-                Ok(self.ast.push_arith(ArithExpr::SpecialVar { name })?)
+                self.push_arith(ArithExpr::SpecialVar { name })
             }
             Some(b'\'') => {
                 f.at += 1;
@@ -905,7 +900,9 @@ impl ParseCtx<'_, '_> {
                             b'r' => b'\r',
                             other => other,
                         };
-                        decoded.try_push(esc)?;
+                        if let Err(e) = decoded.try_push(esc) {
+                            return Err(self.fail_mem(e));
+                        }
                         f.at += 2;
                     } else {
                         decoded.try_push(bytes[f.at])?;
