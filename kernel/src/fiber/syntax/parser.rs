@@ -389,20 +389,83 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(idx)
     }
 
+    pub(super) fn push_origin(&mut self, err_pos: Pos, origin: OriginInfo) -> PRes<u32> {
+        let enc = origin.raw_enclosing();
+        self.push_tmp_aux_slice(&[err_pos.line, err_pos.col, origin.raw_origin(), enc.start, enc.end])
+    }
+
+    pub(super) fn load_origin(&self, idx: u32) -> (Pos, OriginInfo) {
+        let i = idx as usize;
+        let Some(&[line, col, orig, es, ee]) = self.tmp_aux.get(i..i + 5) else {
+            return (Pos { line: 0, col: 0 }, OriginInfo::NONE);
+        };
+        (Pos { line, col }, OriginInfo::from_raw(orig, Span { start: es, end: ee }))
+    }
+
+    pub(super) fn push_slice_origin(
+        &mut self,
+        r: SliceRef,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> PRes<u32> {
+        let enc = origin.raw_enclosing();
+        self.push_tmp_aux_slice(&[
+            r.buf_id, r.start, r.end, err_pos.line, err_pos.col, origin.raw_origin(), enc.start, enc.end,
+        ])
+    }
+
+    pub(super) fn load_slice_origin(&self, idx: u32) -> (SliceRef, Pos, OriginInfo) {
+        let i = idx as usize;
+        let r = match self.tmp_aux.get(i..i + 3) {
+            Some(&[buf_id, start, end]) => SliceRef { buf_id, start, end },
+            _ => SliceRef::script(0, 0, 0),
+        };
+        let (pos, origin) = self.load_origin(idx + 3);
+        (r, pos, origin)
+    }
+
     pub(super) fn analyzing(&self) -> bool {
         self.depth_cap < DEPTH_CAP
     }
 
-    pub(super) fn take_ret(&mut self) -> ParseResult {
-        core::mem::replace(&mut self.ret, ParseResult::None)
+    #[inline]
+    pub(super) fn set_u32(&mut self, v: u32) { self.ret_a = v; }
+    #[inline]
+    pub(super) fn set_u32_pair(&mut self, a: u32, b: u32) { self.ret_a = a; self.ret_b = b; }
+    #[inline]
+    pub(super) fn set_span(&mut self, s: Span) { self.ret_a = s.start; self.ret_b = s.end; }
+    #[inline]
+    pub(super) fn set_word_part_at(&mut self, part: WordPart, next_i: u32) {
+        self.ret_part = part;
+        self.ret_a = next_i;
     }
+    #[inline]
+    pub(super) fn ret_u32(&self) -> u32 { self.ret_a }
+    #[inline]
+    pub(super) fn ret_word(&self) -> WordId { WordId(self.ret_a) }
+    #[inline]
+    pub(super) fn ret_cmd(&self) -> CmdId { CmdId(self.ret_a) }
+    #[inline]
+    pub(super) fn ret_stmt(&self) -> StmtId { StmtId(self.ret_a) }
+    #[inline]
+    pub(super) fn ret_arith(&self) -> ArithId { ArithId(self.ret_a) }
+    #[inline]
+    pub(super) fn ret_cond(&self) -> CondId { CondId(self.ret_a) }
+    #[inline]
+    pub(super) fn ret_span(&self) -> Span { Span { start: self.ret_a, end: self.ret_b } }
+    #[inline]
+    pub(super) fn ret_arith_at(&self) -> (ArithId, usize) { (ArithId(self.ret_a), self.ret_b as usize) }
+    #[inline]
+    pub(super) fn ret_word_part_at(&self) -> (WordPart, usize) { (self.ret_part, self.ret_a as usize) }
+    #[inline]
+    pub(super) fn aux_raw(&self, idx: usize) -> u32 { self.tmp_aux.get(idx).copied().unwrap_or(0) }
+    #[inline]
+    pub(super) fn aux(&self, idx: usize) -> usize { self.aux_raw(idx) as usize }
 
-    #[inline(never)]
     pub(super) fn slice(&self, r: SliceRef) -> &[u8] {
         slice_of(&self.root_script, &self.sub_scripts, &self.bufs, r)
     }
 
-    #[inline(never)]
     pub(super) fn append_cur_token(
         &mut self,
         buf: &mut KBytes,
@@ -425,19 +488,16 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(())
     }
 
-    #[inline(never)]
     pub(super) fn push_slice_bytes(&mut self, r: SliceRef) -> PRes<Span> {
         let data = slice_of(&self.root_script, &self.sub_scripts, &self.bufs, r);
         self.ast.push_bytes(data).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_literal_slice(&mut self, r: SliceRef) -> PRes<WordId> {
         let data = slice_of(&self.root_script, &self.sub_scripts, &self.bufs, r);
         self.ast.push_literal_word(data).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_temp_raw(&mut self, buf: KBytes) -> PRes<SliceRef> {
         let len = buf.len() as u32;
         let idx = self.bufs.len() as u32;
@@ -445,7 +505,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(SliceRef::temp(idx, 0, len))
     }
 
-    #[inline(never)]
     pub(super) fn push_temp_buf(
         &mut self,
         buf: KBytes,
@@ -458,7 +517,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok((slice, origin, err_pos))
     }
 
-    #[inline(never)]
     pub(super) fn step(&mut self, pos: Pos) -> PRes {
         (self.work)(1)?;
         self.iterations += 1;
@@ -466,13 +524,16 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             if self.analyzing() {
                 return Err(());
             }
-            let e = err_max_iter(pos, self.budget);
+            let e = make_parser_err(
+                pos,
+                self.budget,
+                &[b"Maximum parse iterations exceeded (possible infinite loop)"],
+            );
             return Err(self.fail(e));
         }
         Ok(())
     }
 
-    #[inline(never)]
     pub(super) fn charge_scan(&mut self, i: usize, next_charge_at: &mut usize) -> PRes {
         if i >= *next_charge_at {
             let chunks = (i - *next_charge_at) / 32 + 1;
@@ -482,7 +543,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(())
     }
 
-    #[inline(never)]
     pub(super) fn enter_depth(&mut self, pos: Pos) -> PRes {
         self.depth += 1;
         if self.depth > self.depth_cap {
@@ -490,7 +550,11 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             if self.analyzing() {
                 return Err(());
             }
-            let e = err_depth_cap(pos, self.budget);
+            let e = make_parser_err(
+                pos,
+                self.budget,
+                &[b"Maximum parser nesting depth exceeded (200)"],
+            );
             return Err(self.fail(e));
         }
         Ok(())
@@ -509,14 +573,12 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
 
     // --- Active script accessors ---
 
-    #[inline(never)]
     pub(super) fn cur_script(&self) -> &ScriptState {
-        self.sub_scripts.last().unwrap_or_else(|| self.root_script.as_ref().unwrap())
+        self.sub_scripts.last().unwrap_or(&self.root_script)
     }
 
-    #[inline(never)]
     fn cur_script_mut(&mut self) -> &mut ScriptState {
-        self.sub_scripts.last_mut().unwrap_or_else(|| self.root_script.as_mut().unwrap())
+        self.sub_scripts.last_mut().unwrap_or(&mut self.root_script)
     }
 
     #[inline]
@@ -525,36 +587,27 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     }
 
     fn pop_script(&mut self) {
-        if !self.sub_scripts.is_empty() {
-            self.sub_scripts.pop();
-        } else {
-            self.root_script = None;
-        }
+        self.sub_scripts.pop();
     }
 
-    #[inline(never)]
     pub(super) fn cur_kind(&self) -> TokenKind {
         self.cur_peek_kind(0)
     }
 
-    #[inline(never)]
     pub(super) fn cur_peek_kind(&self, offset: usize) -> TokenKind {
         let s = self.cur_script();
         s.lex.get(s.at + offset).map_or(TokenKind::Eof, |t| t.kind)
     }
 
-    #[inline(never)]
     pub(super) fn cur_is_quoted(&self) -> bool {
         let s = self.cur_script();
         s.lex.get(s.at).is_some_and(|t| t.quoted)
     }
 
-    #[inline(never)]
     pub(super) fn cur_lexeme(&self) -> &[u8] {
         self.cur_lexeme_at(0)
     }
 
-    #[inline(never)]
     fn cur_lexeme_at(&self, offset: usize) -> &[u8] {
         let s = self.cur_script();
         s.lex
@@ -562,19 +615,16 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             .map_or(b"", |t| t.text.get(&s.lex.bytes))
     }
 
-    #[inline(never)]
     pub(super) fn cur_pos(&self) -> Pos {
         let s = self.cur_script();
         s.lex.get(s.at).map_or(s.lex.eof_pos, |t| t.pos)
     }
 
-    #[inline(never)]
     pub(super) fn cur_src_start(&self) -> u32 {
         let s = self.cur_script();
         s.lex.get(s.at).map_or(s.lex.src_len, |t| t.src_start)
     }
 
-    #[inline(never)]
     fn cur_prev_src_end(&self) -> u32 {
         let s = self.cur_script();
         s.at.checked_sub(1)
@@ -582,7 +632,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             .map_or(0, |t| t.src_end)
     }
 
-    #[inline(never)]
     pub(super) fn cur_advance(&mut self) {
         let s = self.cur_script_mut();
         if s.at < s.lex.len() {
@@ -590,13 +639,11 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         }
     }
 
-    #[inline(never)]
     pub(super) fn cur_step(&mut self) -> PRes {
         let pos = self.cur_pos();
         self.step(pos)
     }
 
-    #[inline(never)]
     fn cur_root_span(&self, start: u32, end: u32) -> Option<Span> {
         let s = self.cur_script();
         s.origin
@@ -607,7 +654,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     #[cold]
     #[inline(never)]
     pub(super) fn fail_static(&mut self, msg: &'static str) {
-        let e = parser_err(self.cur_pos(), self.budget, format_args!("{msg}"));
+        let e = make_parser_err(self.cur_pos(), self.budget, &[msg.as_bytes()]);
         self.fail(e);
     }
 
@@ -615,15 +662,17 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     #[inline(never)]
     fn fail_unexpected(&mut self) {
         let lex = self.cur_lexeme();
-        let display = if lex.is_empty() {
-            self.cur_kind().display_name()
+        let display: &[u8] = if lex.is_empty() {
+            self.cur_kind().display_name().as_bytes()
+        } else if core::str::from_utf8(lex).is_ok() {
+            lex
         } else {
-            core::str::from_utf8(lex).unwrap_or("?")
+            b"?"
         };
-        let e = parser_err(
+        let e = make_parser_err(
             self.cur_pos(),
             self.budget,
-            format_args!("syntax error near unexpected token `{display}'"),
+            &[b"syntax error near unexpected token `", display, b"'"],
         );
         self.fail(e);
     }
@@ -631,10 +680,10 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     #[cold]
     #[inline(never)]
     fn fail_unexpected_str(&mut self, tok: &'static str) {
-        let e = parser_err(
+        let e = make_parser_err(
             self.cur_pos(),
             self.budget,
-            format_args!("syntax error near unexpected token `{tok}'"),
+            &[b"syntax error near unexpected token `", tok.as_bytes(), b"'"],
         );
         self.fail(e);
     }
@@ -642,15 +691,15 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     #[cold]
     #[inline(never)]
     fn fail_expected_kind(&mut self, expected: &'static str) {
-        let e = parser_err(
+        let got = self.cur_kind().display_name().as_bytes();
+        let e = make_parser_err(
             self.cur_pos(),
             self.budget,
-            format_args!("Expected {expected}, got {}", self.cur_kind().display_name()),
+            &[b"Expected ", expected.as_bytes(), b", got ", got],
         );
         self.fail(e);
     }
 
-    #[inline(never)]
     pub(super) fn cur_expect(&mut self, expected: TokenKind) -> PRes {
         if self.cur_kind() == expected {
             self.cur_advance();
@@ -660,13 +709,11 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         }
     }
 
-    #[inline(never)]
     pub(super) fn push_frame(&mut self, frame: ParseFrame) -> PRes {
         self.frames.try_push(frame).map_err(|e| self.fail_mem(e))
     }
 
     /// Skips newlines; if pending heredocs must attach, pushes `parent` and `HeredocAttach` and returns `Ok(true)`.
-    #[inline(never)]
     pub(super) fn skip_newlines_then_attach(&mut self, parent: ParseFrame) -> PRes<bool> {
         while self.cur_kind() == TokenKind::Newline {
             self.cur_advance();
@@ -677,7 +724,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(false)
     }
 
-    #[inline(never)]
     fn attach_heredocs_if_needed(&mut self, parent: ParseFrame) -> PRes<bool> {
         if self.cur_script().pending_heredocs.is_empty() {
             return Ok(false);
