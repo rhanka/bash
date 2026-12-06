@@ -754,23 +754,108 @@ impl ParseCtx<'_, '_> {
             f.words.try_push(w)?;
             f.waiting = false;
         }
-        Some(b'(') => {
-            if raw.get(next + 1) == Some(&b'(') && is_arith_in_word(raw, next) {
-                let Some((inner, end_after)) = scan_dparen_inner(raw, next) else {
-                    return Err(parser_err(
-                        err_pos,
-                        ctx.budget,
-                        format_args!("unexpected EOF while looking for matching `)'"),
-                    ));
+        let len = f.raw.len();
+        loop {
+            let inner = self.slice(f.raw);
+            while f.i < len && matches!(inner[f.i], b' ' | b'\t' | b'\r' | b'\n') {
+                f.i += 1;
+            }
+            if f.i >= len {
+                break;
+            }
+            if inner[f.i] == b'#' {
+                while f.i < len && inner[f.i] != b'\n' {
+                    f.i += 1;
+                }
+                continue;
+            }
+            self.step(f.err_pos)?;
+            let inner = self.slice(f.raw);
+            let start = f.i;
+            while f.i < len && !matches!(inner[f.i], b' ' | b'\t' | b'\r' | b'\n') {
+                match inner[f.i] {
+                    b'\\' if f.i + 1 < len => f.i += 2,
+                    b'\'' => {
+                        f.i += 1;
+                        while f.i < len && inner[f.i] != b'\'' {
+                            f.i += 1;
+                        }
+                        if f.i < len {
+                            f.i += 1;
+                        }
+                    }
+                    b'"' => {
+                        f.i += 1;
+                        while f.i < len && inner[f.i] != b'"' {
+                            if inner[f.i] == b'\\' && f.i + 1 < len {
+                                f.i += 2;
+                            } else {
+                                f.i += 1;
+                            }
+                        }
+                        if f.i < len {
+                            f.i += 1;
+                        }
+                    }
+                    b'$' if inner.get(f.i + 1) == Some(&b'\'') => {
+                        f.i += 2;
+                        while f.i < len && inner[f.i] != b'\'' {
+                            if inner[f.i] == b'\\' && f.i + 1 < len {
+                                f.i += 2;
+                            } else {
+                                f.i += 1;
+                            }
+                        }
+                        if f.i < len {
+                            f.i += 1;
+                        }
+                    }
+                    b'$' | b'<' | b'>' if matches!(inner.get(f.i + 1), Some(b'(' | b'{')) => {
+                        let end = match inner[f.i + 1] {
+                            b'(' => scan_cmd_subst_bounds(inner, f.i + 1).map(|(_, _, a)| a),
+                            _ if inner[f.i] == b'$' => {
+                                scan_braced_bounds(inner, f.i + 1).map(|(_, _, a)| a)
+                            }
+                            _ => None,
+                        };
+                        f.i = end.unwrap_or(f.i + 1);
+                    }
+                    b'`' => {
+                        f.i += 1;
+                        while f.i < len && inner[f.i] != b'`' {
+                            f.i += if inner[f.i] == b'\\' { 2 } else { 1 };
+                        }
+                        f.i = (f.i + 1).min(len);
+                    }
+                    _ => f.i += 1,
+                }
+            }
+            let elem = f.raw.sub(start, f.i);
+            let elem_origin = f.origin.sub(start, f.i);
+            let err_pos = f.err_pos;
+            f.waiting = true;
+            self.push_frame(ParseFrame::ArrayElems(f))?;
+            self.start_word(elem, err_pos, elem_origin, true, true, true, false)?;
+            return Ok(());
+        }
+        let start = self.ast.word_lists.len();
+        self.ast.word_lists.try_extend_from_slice(&f.words)?;
+        self.ret = ParseResult::WordList(Span::new(start, self.ast.word_lists.len()));
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn step_param_expand(&mut self, f: ParamExpandFrame) -> Result<(), Error> {
+        let op = match f.pending {
+            ParamPending::Indirection => {
+                let ParseResult::Param(inner_op) = self.take_ret() else {
+                    unreachable!();
                 };
-                Ok((arith_part(inner, err_pos, ctx)?, end_after))
-            } else {
-                let Some((inner, end_after)) = scan_cmd_subst_inner(raw, next) else {
-                    return Err(parser_err(
-                        err_pos,
-                        ctx.budget,
-                        format_args!("unexpected EOF while looking for matching `)'"),
-                    ));
+                ParamOp::Indirection { inner_op: Some(inner_op) }
+            }
+            ParamPending::WordOp(kind) => {
+                let ParseResult::Word(word) = self.take_ret() else {
+                    unreachable!();
                 };
                 let body = parse_sub_script(inner, err_pos, ctx)?;
                 Ok((
