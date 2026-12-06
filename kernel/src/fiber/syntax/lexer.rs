@@ -1237,7 +1237,8 @@ impl<'a, 'w> Lexer<'a, 'w> {
             };
             self.checkpoint()?;
             let mut action = ScanAction::None;
-            match &mut frames.last_mut().unwrap().kind {
+            let Some(top_frame) = frames.last_mut() else { break; };
+            match &mut top_frame.kind {
                 ScanKind::DoubleQuote { .. } => match b {
                     b'"' => {
                         self.copy_one(buf)?;
@@ -1319,8 +1320,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     word_len,
                 } => {
                     if is_delimiter(b) && *word_len > 0 {
-                        if (*word_len as usize) <= word_buf.len() {
-                            let w = &word_buf[..*word_len as usize];
+                        if let Some(w) = word_buf.get(..*word_len as usize) {
                             if w == b"case" {
                                 *case_depth += 1;
                             } else if w == b"in" && *case_depth > 0 {
@@ -1436,8 +1436,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
             match action {
                 ScanAction::None => {}
                 ScanAction::Pop => {
-                    let frame = frames.pop().unwrap();
-                    self.depth = frame.outer_depth;
+                    if let Some(frame) = frames.pop() {
+                        self.depth = frame.outer_depth;
+                    }
                 }
                 ScanAction::Push(which) => {
                     self.push_scan_frame(frames, buf, which)?;
@@ -1447,7 +1448,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
-    #[inline(never)]
     fn scan_dollar_in_frame(
         &mut self,
         buf: &mut KVec<u8>,
@@ -1484,7 +1484,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
     }
 
-    #[inline(never)]
     fn copy_escaped_in_word(&mut self, buf: &mut KVec<u8>) -> LRes {
         if self.peek_at(1) == Some(b'\n') {
             self.advance_n(2);
@@ -1498,7 +1497,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     /// Disambiguate `$(( ... ))` from `$( ( ... ) )` starting at the first `(`.
-    #[inline(never)]
     fn is_arith_subst(&mut self, start: usize) -> LRes<bool> {
         if self.depth >= self.depth_cap {
             return Ok(false);
@@ -1549,7 +1547,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(true)
     }
 
-    #[inline(never)]
     fn scan_backtick(&mut self, buf: &mut KVec<u8>) -> LRes {
         self.copy_one(buf)?; // opening '`'
         while let Some(b) = self.peek() {
@@ -1567,7 +1564,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Err(self.fail_eof_parser(pos, "unexpected EOF while looking for matching ``'"))
     }
 
-    #[inline(never)]
     fn peek_subscript_assign(&mut self, start: usize) -> LRes<bool> {
         let (total_rbrackets, last_assign) = self.rbracket_stats()?;
         let Some(last_close) = last_assign else {
@@ -1625,7 +1621,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     /// Pre-scan the delimiter after `<<` / `<<-` without consuming it from the token stream.
-    #[inline(never)]
     fn prescan_heredoc_delim(&mut self, strip_tabs: bool) -> LRes {
         let mut i = self.at;
         let mut next_charge = i;
@@ -1661,18 +1656,22 @@ impl<'a, 'w> Lexer<'a, 'w> {
                             "unexpected EOF while looking for matching `''",
                         ));
                     }
-                    delim.try_extend_from_slice(&self.src[start..i]).map_err(|e| self.fail_mem(e))?;
+                    delim.try_extend_from_slice(self.src.get(start..i).unwrap_or(b"")).map_err(|e| self.fail_mem(e))?;
                     i += 1;
                 }
                 b'"' | b'$' if self.src[i] == b'"' || self.src.get(i + 1) == Some(&b'"') => {
                     quoted = true;
                     i += if self.src[i] == b'"' { 1 } else { 2 };
-                    while i < self.src.len() && self.src[i] != b'"' {
+                    while let Some(&c) = self.src.get(i) {
+                        if c == b'"' {
+                            break;
+                        }
                         if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
-                        if self.src[i] == b'\\' && i + 1 < self.src.len() {
+                        if c == b'\\' && i + 1 < self.src.len() {
                             i += 1;
                         }
-                        delim.try_push(self.src[i]).map_err(|e| self.fail_mem(e))?;
+                        let ch = self.src.get(i).copied().unwrap_or(0);
+                        delim.try_push(ch).map_err(|e| self.fail_mem(e))?;
                         i += 1;
                     }
                     if i >= self.src.len() {
@@ -1704,7 +1703,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                             "unexpected EOF while looking for matching `)'",
                         ));
                     }
-                    delim.try_extend_from_slice(&self.src[start..i]).map_err(|e| self.fail_mem(e))?;
+                    delim.try_extend_from_slice(self.src.get(start..i).unwrap_or(b"")).map_err(|e| self.fail_mem(e))?;
                 }
                 b'\\' => {
                     quoted = true;
@@ -1756,7 +1755,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 } else {
                     false
                 };
-                let raw_line = &self.src[line_start..line_end];
+                let raw_line = self.src.get(line_start..line_end).unwrap_or(b"");
                 let check = if hd.strip_tabs {
                     strip_leading_tabs(raw_line)
                 } else {
@@ -1773,7 +1772,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     return Err(self.fail_heredoc_limit(line_num));
                 }
                 if joins {
-                    body.try_extend_from_slice(&content_line[..added]).map_err(|e| self.fail_mem(e))?;
+                    body.try_extend_from_slice(content_line.get(..added).unwrap_or(b"")).map_err(|e| self.fail_mem(e))?;
                 } else {
                     body.try_extend_from_slice(content_line).map_err(|e| self.fail_mem(e))?;
                     body.try_push(b'\n').map_err(|e| self.fail_mem(e))?;
@@ -1833,11 +1832,58 @@ enum ScanKind {
 
 #[cold]
 #[inline(never)]
+fn make_err_bytes(budget: &Budget, parts: &[&[u8]]) -> Result<KBytes, MemError> {
+    let mut out = KBytes::new_in(budget);
+    for p in parts {
+        out.try_extend_from_slice(p)?;
+    }
+    Ok(out)
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn make_parser_err(pos: Pos, budget: &Budget, parts: &[&[u8]]) -> Error {
+    match make_err_bytes(budget, parts) {
+        Ok(message) => Error::Parser { line: pos.line, col: pos.col, message },
+        Err(e) => Error::Memory(e),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn make_lexer_err(line: u32, budget: &Budget, parts: &[&[u8]]) -> Error {
+    match make_err_bytes(budget, parts) {
+        Ok(message) => Error::Lexer { line, message },
+        Err(e) => Error::Memory(e),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn fmt_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        if let Some(slot) = buf.get_mut(i) {
+            *slot = b'0' + (n % 10) as u8;
+        }
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    buf.get(i..).unwrap_or(b"0")
+}
+
+#[cold]
+#[inline(never)]
 fn err_token_cap(budget: &Budget, total_tokens: usize) -> Error {
-    parser_err(
+    let mut buf = [0u8; 20];
+    let num = fmt_u64(total_tokens as u64, &mut buf);
+    make_parser_err(
         Pos { line: 1, col: 1 },
         budget,
-        format_args!("Too many tokens: {total_tokens} exceeds limit of {TOKEN_CAP}"),
+        &[b"Too many tokens: ", num, b" exceeds limit of 100000"],
     )
 }
 
@@ -1871,7 +1917,6 @@ fn is_assign_lhs(lhs: &[u8]) -> bool {
     lb > 0 && identifier(&lhs[..lb]) && lhs.ends_with(b"]")
 }
 
-#[inline(never)]
 fn skip_quoted_counting(
     src: &[u8],
     mut i: usize,
@@ -1901,7 +1946,6 @@ fn skip_quoted_counting(
 }
 
 /// Checks if raw token bytes start with an unquoted assignment LHS followed by `=` or `+=`.
-#[inline(never)]
 pub fn is_assignment_word(buf: &[u8]) -> bool {
     let mut i = 0;
     if !buf.first().is_some_and(|&b| ident_start(b)) {
@@ -1951,17 +1995,9 @@ pub fn decode_ansic(body: &[u8], out: &mut KVec<u8>, budget: &Budget) -> Result<
             continue;
         };
         if next == b'x' {
-            let rem = &body[i + 2..];
-            let inspect_len = rem.len().min(2);
-            let inspect = &rem[..inspect_len];
-            let hex_len = inspect.iter().take_while(|b| b.is_ascii_hexdigit()).count();
-            if hex_len > 0 {
-                let mut val: u8 = 0;
-                for &d in &inspect[..hex_len] {
-                    val = val * 16 + hex_val(d);
-                }
-                byte_run.try_push(val)?;
-                i += 2 + inspect_len;
+            if let Some((val, used)) = parse_hex_escape(body.get(i + 2..).unwrap_or(b""), 2) {
+                byte_run.try_push(val as u8)?;
+                i += 2 + used;
             } else {
                 flush_byte_run(&mut byte_run, out)?;
                 out.try_extend_from_slice(b"\\x")?;
@@ -1983,34 +2019,26 @@ pub fn decode_ansic(body: &[u8], out: &mut KVec<u8>, budget: &Budget) -> Result<
             b'\'' => { out.try_push(b'\'')?; i += 2; }
             b'"' => { out.try_push(b'"')?; i += 2; }
             b'u' => {
-                let rem = &body[i + 2..];
-                let inspect_len = rem.len().min(4);
-                let inspect = &rem[..inspect_len];
-                let hex_len = inspect.iter().take_while(|b| b.is_ascii_hexdigit()).count();
-                if hex_len > 0 {
-                    let mut val: u32 = 0;
-                    for &d in &inspect[..hex_len] {
-                        val = val * 16 + hex_val(d) as u32;
-                    }
+                if let Some((val, used)) = parse_hex_escape(body.get(i + 2..).unwrap_or(b""), 4) {
                     let ch = char::from_u32(val).unwrap_or(char::REPLACEMENT_CHARACTER);
                     let mut enc = [0u8; 4];
                     out.try_extend_from_slice(ch.encode_utf8(&mut enc).as_bytes())?;
-                    i += 2 + inspect_len;
+                    i += 2 + used;
                 } else {
                     out.try_extend_from_slice(b"\\u")?;
                     i += 2;
                 }
             }
             b'0'..=b'7' => {
-                let rem = &body[i + 1..];
-                let oct_len = rem
-                    .iter()
-                    .take(3)
-                    .take_while(|&&d| matches!(d, b'0'..=b'7'))
-                    .count();
+                let rem = body.get(i + 1..).unwrap_or(b"");
+                let mut oct_len = 0usize;
                 let mut val: u32 = 0;
-                for &d in &rem[..oct_len] {
+                for &d in rem.iter().take(3) {
+                    if !matches!(d, b'0'..=b'7') {
+                        break;
+                    }
                     val = val * 8 + (d - b'0') as u32;
+                    oct_len += 1;
                 }
                 let ch = char::from_u32(val & 0xFF).unwrap_or('\0');
                 if val < 0x80 {
