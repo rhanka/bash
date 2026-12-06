@@ -857,53 +857,73 @@ impl ParseCtx<'_, '_> {
                 let ParseResult::Word(word) = self.take_ret() else {
                     unreachable!();
                 };
-                let body = parse_sub_script(inner, err_pos, ctx)?;
-                Ok((
-                    WordPart::CommandSubst {
-                        body,
-                        backtick: false,
-                    },
-                    end_after,
-                ))
+                match kind {
+                    ParamWordKind::DefaultValue { check_empty } => {
+                        ParamOp::DefaultValue { word, check_empty }
+                    }
+                    ParamWordKind::AssignDefault { check_empty } => {
+                        ParamOp::AssignDefault { word, check_empty }
+                    }
+                    ParamWordKind::ErrorIfUnset { check_empty } => {
+                        ParamOp::ErrorIfUnset { word: Some(word), check_empty }
+                    }
+                    ParamWordKind::UseAlternative { check_empty } => {
+                        ParamOp::UseAlternative { word, check_empty }
+                    }
+                    ParamWordKind::PatternRemoval { side, greedy } => {
+                        ParamOp::PatternRemoval { pattern: word, side, greedy }
+                    }
+                    ParamWordKind::CaseModification { direction, all } => {
+                        ParamOp::CaseModification { direction, all, pattern: Some(word) }
+                    }
+                }
             }
-        }
-        Some(b'[') => {
-            let Some((inner, end_after)) = scan_bracket_arith_inner(raw, next) else {
-                return Err(parser_err(
-                    err_pos,
-                    ctx.budget,
-                    format_args!("unexpected EOF while looking for matching `]'"),
-                ));
-            };
-            Ok((arith_part(inner, err_pos, ctx)?, end_after))
-        }
-        Some(b) if ident_start(b) => {
-            let mut end = next + 1;
-            while raw.get(end).is_some_and(|&c| ident_byte(c)) {
-                end += 1;
+            ParamPending::ReplacePat { rep_slice, all, anchor, err_pos } => {
+                let ParseResult::Word(pattern) = self.take_ret() else {
+                    unreachable!();
+                };
+                if let Some((rep_ref, rep_origin)) = rep_slice {
+                    self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame {
+                        parameter: f.parameter,
+                        pending: ParamPending::ReplaceRep { pattern, all, anchor },
+                    }))?;
+                    self.start_word(rep_ref, err_pos, rep_origin, false, true, true, false)?;
+                    return Ok(());
+                }
+                ParamOp::PatternReplacement { pattern, replacement: None, all, anchor }
             }
-            let param = ctx.ast.push_bytes(&raw[next..end])?;
-            let idx = ctx.ast.push_param(ParamExpand {
-                parameter: param,
-                op: None,
-            })?;
-            Ok((WordPart::ParamExpand(idx), end))
-        }
-        Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => {
-            let param = ctx.ast.push_bytes(&raw[next..next + 1])?;
-            let idx = ctx.ast.push_param(ParamExpand {
-                parameter: param,
-                op: None,
-            })?;
-            Ok((WordPart::ParamExpand(idx), next + 1))
-        }
-        _ => {
-            let _ = in_dq;
-            let s = ctx.ast.push_bytes(b"$")?;
-            Ok((WordPart::Literal(s), next))
-        }
+            ParamPending::ReplaceRep { pattern, all, anchor } => {
+                let ParseResult::Word(rep) = self.take_ret() else {
+                    unreachable!();
+                };
+                ParamOp::PatternReplacement { pattern, replacement: Some(rep), all, anchor }
+            }
+            ParamPending::SubstrOff { len_slice, err_pos } => {
+                let ParseResult::Arith(offset) = self.take_ret() else {
+                    unreachable!();
+                };
+                if let Some((len_ref, len_origin)) = len_slice {
+                    self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame {
+                        parameter: f.parameter,
+                        pending: ParamPending::SubstrLen { offset },
+                    }))?;
+                    self.start_arith(len_ref, err_pos, len_origin)?;
+                    return Ok(());
+                }
+                ParamOp::Substring { offset, length: None }
+            }
+            ParamPending::SubstrLen { offset } => {
+                let ParseResult::Arith(length) = self.take_ret() else {
+                    unreachable!();
+                };
+                ParamOp::Substring { offset, length: Some(length) }
+            }
+        };
+        let idx = self.ast.push_param(ParamExpand { parameter: f.parameter, op: Some(op) })?;
+        self.leave_depth();
+        self.ret = ParseResult::Param(idx);
+        Ok(())
     }
-}
 
 fn parse_backtick(
     raw: &[u8],
