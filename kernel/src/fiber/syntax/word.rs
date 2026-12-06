@@ -1599,86 +1599,75 @@ impl ParseCtx<'_, '_> {
             }
             end += 1;
         }
-        // Pattern replacement `/`, `//`, `/#`, `/%`
-        [b'/', rest @ ..] => {
-            let (all, anchor, body) = match rest {
-                [b'/', r @ ..] => (true, None, r),
-                [b'#', r @ ..] => (false, Some(ReplaceAnchor::Start), r),
-                [b'%', r @ ..] => (false, Some(ReplaceAnchor::End), r),
-                _ => (false, None, rest),
-            };
-            let (pat_bytes, rep_bytes) = split_replacement_slash(body);
-            let pattern = parse_word_no_brace(pat_bytes, err_pos, ctx)?;
-            let replacement = match rep_bytes {
-                Some(rb) => Some(parse_word_no_brace(rb, err_pos, ctx)?),
-                None => None,
-            };
-            ParamOp::PatternReplacement {
-                pattern,
-                replacement,
-                all,
-                anchor,
-            }
-        }
-        // Case modification `^`, `^^`, `,`, `,,`, `~`, `~~`
-        [b'^', b'^', rest @ ..] => ParamOp::CaseModification {
-            direction: CaseDir::Upper,
-            all: true,
-            pattern: opt_word(rest, err_pos, ctx)?,
-        },
-        [b'^', rest @ ..] => ParamOp::CaseModification {
-            direction: CaseDir::Upper,
-            all: false,
-            pattern: opt_word(rest, err_pos, ctx)?,
-        },
-        [b',', b',', rest @ ..] => ParamOp::CaseModification {
-            direction: CaseDir::Lower,
-            all: true,
-            pattern: opt_word(rest, err_pos, ctx)?,
-        },
-        [b',', rest @ ..] => ParamOp::CaseModification {
-            direction: CaseDir::Lower,
-            all: false,
-            pattern: opt_word(rest, err_pos, ctx)?,
-        },
-        [b'~', b'~', rest @ ..] => ParamOp::CaseModification {
-            direction: CaseDir::Toggle,
-            all: true,
-            pattern: opt_word(rest, err_pos, ctx)?,
-        },
-        [b'~', rest @ ..] => ParamOp::CaseModification {
-            direction: CaseDir::Toggle,
-            all: false,
-            pattern: opt_word(rest, err_pos, ctx)?,
-        },
-        // Parameter transformation `@Q`, `@E`, `@P`, `@A`, `@K`, `@a`, `@k`, `@u`, `@U`, `@L`
-        [b'@', op_byte]
-            if matches!(
-                op_byte,
-                b'Q' | b'E' | b'P' | b'A' | b'K' | b'a' | b'k' | b'u' | b'U' | b'L'
-            ) =>
-        {
-            ParamOp::Transform { operator: *op_byte }
-        }
-        _ => {
-            let text = ctx.ast.push_bytes(inner)?;
-            ParamOp::BadSubstitution { text }
-        }
-    };
-    Ok(op)
-}
-
-fn opt_word(
-    rest: &[u8],
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<Option<WordId>, Error> {
-    if rest.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(parse_word_no_brace(rest, err_pos, ctx)?))
+        let mut decoded = KBytes::new_in(self.budget);
+        decode_ansic(&bytes[start..end], &mut decoded, self.budget)?;
+        let s = self.ast.push_bytes(&decoded)?;
+        Ok((WordPart::AnsiCQuoted(s), (end + 1).min(len)))
     }
-}
+
+    fn flush_lit_slice(
+        &mut self,
+        raw: SliceRef,
+        start: usize,
+        end: usize,
+        parts: &mut KVec<WordPart>,
+    ) -> Result<(), Error> {
+        if end > start {
+            let s = self.push_slice_bytes(raw.sub(start, end))?;
+            parts.try_push(WordPart::Literal(s))?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn parse_word_glob(
+        &mut self,
+        raw: SliceRef,
+        i: usize,
+        paren_scan: &mut ParenScan,
+        can_have_rbracket: &mut bool,
+    ) -> Result<Option<(WordPart, usize)>, Error> {
+        let b = self.slice(raw)[i];
+        if matches!(b, b'@' | b'*' | b'+' | b'?' | b'!')
+            && self.slice(raw).get(i + 1) == Some(&b'(')
+        {
+            let open = i + 1;
+            let matched = if paren_scan.analyzed {
+                if paren_scan.is_unmatched(open) {
+                    None
+                } else {
+                    self.find_matching_paren(raw, open)?
+                }
+            } else {
+                let found = self.find_matching_paren(raw, open)?;
+                if found.is_none() {
+                    self.analyze_unmatched_parens(raw, open, paren_scan)?;
+                }
+                found
+            };
+            if let Some(end) = matched {
+                let pattern = self.push_slice_bytes(raw.sub(i, end + 1))?;
+                return Ok(Some((WordPart::Glob { pattern }, end + 1)));
+            }
+            if matches!(b, b'*' | b'?') {
+                let pattern = self.push_slice_bytes(raw.sub(i, i + 1))?;
+                return Ok(Some((WordPart::Glob { pattern }, i + 1)));
+            }
+            return Ok(None);
+        }
+        if matches!(b, b'*' | b'?') {
+            let pattern = self.push_slice_bytes(raw.sub(i, i + 1))?;
+            return Ok(Some((WordPart::Glob { pattern }, i + 1)));
+        }
+        if b == b'[' && *can_have_rbracket {
+            if let Some(end) = find_glob_bracket(self.slice(raw), i) {
+                let pattern = self.push_slice_bytes(raw.sub(i, end + 1))?;
+                return Ok(Some((WordPart::Glob { pattern }, end + 1)));
+            }
+            *can_have_rbracket = false;
+        }
+        Ok(None)
+    }
 
 /// Scans a parameter name (identifier with optional `[subscript]`, decimal positional, or special).
 /// Returns `(end_index, has_multi_subscript)`.
