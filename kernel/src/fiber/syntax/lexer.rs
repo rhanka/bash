@@ -1873,38 +1873,14 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(true)
     }
 
-    fn scan_arith_subst(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_arith_subst_inner(buf))
-    }
-
-    fn scan_arith_subst_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        // Consume `((`.
-        self.copy_one(buf)?;
-        self.copy_one(buf)?;
-        let mut depth: u32 = 2;
+    fn scan_backtick(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
+        self.copy_one(buf)?; // opening '`'
         while let Some(b) = self.peek() {
             self.checkpoint()?;
-            match b {
-                b'(' => {
-                    if depth >= 2 {
-                        self.enter_inline_depth()?;
-                    }
-                    self.copy_one(buf)?;
-                    depth += 1;
-                }
-                b')' => {
-                    if depth == 2 && self.peek_at(1) == Some(b')') {
-                        self.copy_one(buf)?;
-                        self.copy_one(buf)?;
-                        return Ok(());
-                    }
-                    self.copy_one(buf)?;
-                    if depth > 2 {
-                        self.leave_inline_depth();
-                    }
-                    if depth > 0 {
-                        depth -= 1;
-                    }
+            if b == b'\\' {
+                if self.peek_at(1) == Some(b'\n') {
+                    self.advance_n(2);
+                    continue;
                 }
                 b'\\' => {
                     if self.peek_at(1) == Some(b'\n') {
