@@ -672,7 +672,7 @@ When `exec` has a command operand (superseding L5 §5.10.5 per §2.2.1), its red
 |---|---|---|---|
 | *(no options, optional `<array>`)* | Clears `<array>` (default `MAPFILE`) and reads all `\n`-delimited lines from fd `0` (keeping trailing `\n`, truncating each line at `\0`); commits `fd_pos`; exit `0`. | `ref-oracle` | `35#0` |
 | `-t` | Strips trailing `<delim>` from every retained line. | `ref-oracle` | `35#1`, `35#2` |
-| `-d <delim>` | `-d ""` uses NUL byte `\0` (never appending `\0` to stored elements); any non-empty `<delim>` matches that exact byte sequence as the record delimiter (`mapfile.ts:42, 102`). | `ref-oracle` | `36#0`, `36#1` |
+| `-d <delim>` | `-d ""` uses NUL byte `\0` (never appending `\0` to stored elements); any non-empty `<delim>` matches that exact byte sequence as the record delimiter. | `ref-oracle` | `36#0`, `36#1` |
 | `-n <count>` | Reads at most `<count>` retained lines after skipping (`parseInt` `<= 0` or non-numeric = `0` = unlimited); advances `fd_pos` **only** through the end of the `<count>`-th retained record! | `ref-oracle` + `D-L6a-3` | `36#2`, `41#0` |
 | `-O <origin>` | Starts storing at sparse `u64` index `<origin>` (`0 ..= MAX_SAFE_INT`, non-numeric -> `0`); clears existing elements iff `<origin> == 0`, preserves outside `<origin> .. <origin> + lines.len()` when `<origin> > 0`. | `ref-oracle` | `36#3`, `37#0` |
 | `-s <count>` | Discards the first `<count>` records before retaining lines (`<= 0` or non-numeric -> `0`; charges `1` work unit per skipped record). | `ref-oracle` | `36#2` |
