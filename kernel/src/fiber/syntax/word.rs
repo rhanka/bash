@@ -72,115 +72,29 @@ pub(super) struct DoubleQuotedFrame {
 pub(super) struct HeredocWordFrame {
     raw: SliceRef,
     err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<Span, Error> {
-    let mut words = KVec::new_in(ctx.budget);
-    let mut i = 0;
-    while i < inner.len() {
-        while i < inner.len() && matches!(inner[i], b' ' | b'\t' | b'\r' | b'\n') {
-            i += 1;
-        }
-        if i >= inner.len() {
-            break;
-        }
-        if inner[i] == b'#' {
-            while i < inner.len() && inner[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        ctx.step(err_pos)?;
-        let start = i;
-        while i < inner.len() && !matches!(inner[i], b' ' | b'\t' | b'\r' | b'\n') {
-            match inner[i] {
-                b'\\' if i + 1 < inner.len() => i += 2,
-                b'\'' => {
-                    i += 1;
-                    while i < inner.len() && inner[i] != b'\'' {
-                        i += 1;
-                    }
-                    if i < inner.len() {
-                        i += 1;
-                    }
-                }
-                b'"' => {
-                    i += 1;
-                    while i < inner.len() && inner[i] != b'"' {
-                        if inner[i] == b'\\' && i + 1 < inner.len() {
-                            i += 2;
-                        } else {
-                            i += 1;
-                        }
-                    }
-                    if i < inner.len() {
-                        i += 1;
-                    }
-                }
-                b'$' if inner.get(i + 1) == Some(&b'\'') => {
-                    i += 2;
-                    while i < inner.len() && inner[i] != b'\'' {
-                        if inner[i] == b'\\' && i + 1 < inner.len() {
-                            i += 2;
-                        } else {
-                            i += 1;
-                        }
-                    }
-                    if i < inner.len() {
-                        i += 1;
-                    }
-                }
-                // A substitution or `${...}` is one unit: its blanks do not end the element.
-                b'$' | b'<' | b'>' if matches!(inner.get(i + 1), Some(b'(' | b'{')) => {
-                    let end = match inner[i + 1] {
-                        b'(' => scan_cmd_subst_inner(inner, i + 1),
-                        _ if inner[i] == b'$' => scan_braced_inner(inner, i + 1),
-                        _ => None,
-                    };
-                    i = end.map_or(i + 1, |(_, after)| after);
-                }
-                b'`' => {
-                    i += 1;
-                    while i < inner.len() && inner[i] != b'`' {
-                        i += if inner[i] == b'\\' { 2 } else { 1 };
-                    }
-                    i = (i + 1).min(inner.len());
-                }
-                _ => i += 1,
-            }
-        }
-        let w = parse_word(&inner[start..i], err_pos, ctx)?;
-        words.try_push(w)?;
-    }
-    let start = ctx.ast.word_lists.len();
-    ctx.ast.word_lists.try_extend_from_slice(&words)?;
-    Ok(Span::new(start, ctx.ast.word_lists.len()))
+    origin: OriginInfo,
+    parts: KVec<WordPart>,
+    i: usize,
+    lit_start: usize,
+    pending: PendingPart,
+    pop_temp: bool,
 }
 
-fn parse_word_impl(
-    raw: &[u8],
+pub(super) struct BraceCommaFrame {
+    raw: SliceRef,
+    close_idx: usize,
+    commas: KVec<usize>,
+    idx: usize,
+    seg_start: usize,
     err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-    allow_brace: bool,
-    allow_tilde: bool,
-    allow_glob: bool,
-) -> Result<WordId, Error> {
-    // Fast path for plain literal words (no quoting, expansions, braces, globs, or tilde).
-    let plain = !(allow_tilde && raw.first() == Some(&b'~'))
-        && !raw.iter().any(|&b| {
-            matches!(
-                b,
-                b'\\' | b'\'' | b'"' | b'$' | b'`' | b'<' | b'>' | b'{' | b'*' | b'?' | b'[' | b'@' | b'+' | b'!'
-            )
-        });
-    if plain {
-        return Ok(ctx.ast.push_literal_word(raw)?);
-    }
-    parse_word_complex(raw, err_pos, ctx, allow_brace, allow_tilde, allow_glob)
+    origin: OriginInfo,
+    items: KVec<BraceItem>,
+    waiting: bool,
 }
 
-#[inline(never)]
-fn parse_word_complex(
-    raw: &[u8],
+pub(super) struct ArrayElemsFrame {
+    raw: SliceRef,
+    i: usize,
     err_pos: Pos,
     ctx: &mut ParseCtx<'_, '_>,
     allow_brace: bool,
