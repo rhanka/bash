@@ -1357,144 +1357,63 @@ impl ParseCtx<'_, '_> {
             let packed = self.tmp_heredocs[f.idx as usize];
             self.ast.redirs.as_mut_slice()[(packed >> 2) as usize].target = RedirTarget::HereDoc {
                 content,
-                strip_tabs: item.strip_tabs,
-                quoted: item.quoted,
+                strip_tabs: (packed & 1) != 0,
+                quoted: (packed & 2) != 0,
             };
             f.idx += 1;
             f.waiting_word = false;
         }
-        while f.idx < f.pending.len() {
-            let strip_tabs = f.pending[f.idx].strip_tabs;
-            let quoted = f.pending[f.idx].quoted;
-            let redir_idx = f.pending[f.idx].redir_idx;
+        while f.idx < f.end {
+            let packed = self.tmp_heredocs[f.idx as usize];
+            let strip_tabs = (packed & 1) != 0;
+            let quoted = (packed & 2) != 0;
             if self.cur_kind() == TokenKind::HeredocContent {
-                let script_idx = (self.scripts.len() - 1) as u32;
+                let script_idx = self.cur_script_idx();
                 let token = {
                     let s = self.cur_script();
                     s.lex.at(s.at)
                 };
-                let slice = SliceRef {
-                    buf: BufSrc::ScriptLex(script_idx),
-                    start: token.text.start,
-                    end: token.text.end,
-                };
+                let slice = SliceRef::script(script_idx, token.text.start, token.text.end);
                 let origin = self.compute_word_origin(slice, token, root_source)?;
                 self.cur_advance();
                 let err_pos = self.cur_pos();
                 f.waiting_word = true;
                 self.push_frame(ParseFrame::HeredocAttach(f))?;
-                self.start_heredoc_word(slice, quoted, err_pos, origin, false)?;
-                return Ok(());
+                return self.start_heredoc_word(slice, quoted, err_pos, origin, false);
             }
-            let content = self.ast.push_literal_word(b"")?;
-            self.ast.redirs.as_mut_slice()[redir_idx].target = RedirTarget::HereDoc {
+            let content = self.push_literal_word(b"")?;
+            self.ast.redirs.as_mut_slice()[(packed >> 2) as usize].target = RedirTarget::HereDoc {
                 content,
                 strip_tabs,
                 quoted,
             };
             f.idx += 1;
         }
+        self.tmp_heredocs.truncate(f.base as usize);
         Ok(())
     }
 
     #[inline(never)]
-    fn step_script(&mut self, mut f: ScriptFrame) -> Result<(), Error> {
-        loop {
-            match f.phase {
-                ScriptPhase::Next => {
-                    if self.skip_newlines_or_attach()? || self.push_heredoc_attach_if_needed()? {
-                        self.push_under_top(ParseFrame::Script(f))?;
-                        return Ok(());
-                    }
-                    if self.cur_kind() == TokenKind::Eof {
-                        let start = self.ast.stmt_lists.len();
-                        if let Some(first) = f.first_stmt {
-                            self.ast.stmt_lists.try_push(first)?;
-                        } else if !f.stmts.is_empty() {
-                            self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
-                        }
-                        let span = Span::new(start, self.ast.stmt_lists.len());
-                        if f.is_sub_script {
-                            self.scripts.pop();
-                            self.leave_depth();
-                        }
-                        self.ret = ParseResult::StmtList(span);
-                        return Ok(());
-                    }
-                    self.cur_step()?;
-                    f.top_count += 1;
-                    if f.top_count > TOP_STMT_CAP {
-                        if self.analyzing() {
-                            return Err(Error::Work);
-                        }
-                        return Err(err_top_stmt_cap(self.cur_pos(), self.budget));
-                    }
-                    if matches!(self.cur_kind(), TokenKind::RBrace | TokenKind::RParen) {
-                        let tok_str = if self.cur_kind() == TokenKind::RBrace {
-                            b"syntax error near unexpected token `}'".as_slice()
-                        } else {
-                            b"syntax error near unexpected token `)'".as_slice()
-                        };
-                        let src_start = self.cur_src_start();
-                        self.cur_advance();
-                        let src_end = self.cur_prev_src_end();
-                        let msg = self.ast.push_bytes(tok_str)?;
-                        let root_source = self.cur_root_span(src_start, src_end);
-                        let origin_unknown = self.cur_script().origin.is_none();
-                        let stmt_id = self.ast.push_stmt(Stmt {
-                            pipelines: Span::empty(),
-                            ops: Span::empty(),
-                            background: false,
-                            deferred_error: Some(msg),
-                            root_source,
-                            origin_unknown,
-                            source_span: Span::new(src_start as usize, src_end as usize),
-                            line: 1,
-                        })?;
-                        push_script_stmt(&mut f, stmt_id)?;
-                        continue;
-                    }
-                    f.phase = ScriptPhase::AfterStmt;
-                    self.push_frame(ParseFrame::Script(f))?;
-                    self.start_statement()?;
-                    return Ok(());
-                }
-                ScriptPhase::AfterStmt => {
-                    let ParseResult::Stmt(stmt_id) = self.take_ret() else {
-                        unreachable!();
-                    };
-                    push_script_stmt(&mut f, stmt_id)?;
-                    f.phase = ScriptPhase::Next;
-                    match self.cur_kind() {
-                        TokenKind::Semicolon => self.cur_advance(),
-                        TokenKind::Newline => {
-                            self.cur_advance();
-                            if self.push_heredoc_attach_if_needed()? {
-                                self.push_under_top(ParseFrame::Script(f))?;
-                                return Ok(());
-                            }
-                        }
-                        TokenKind::Eof => {}
-                        TokenKind::DSemi | TokenKind::SemiAnd | TokenKind::SemiSemiAnd => {
-                            return Err(self.err_unexpected_token());
-                        }
-                        _ => {}
-                    }
-                }
+    fn finish_list(&mut self, f: ListFrame) -> PRes {
+        let base = f.base as usize;
+        let start = self.ast.stmt_lists.len();
+        for i in base..self.tmp_stmts.len() {
+            if let Err(e) = self.ast.stmt_lists.try_push(StmtId(self.tmp_stmts[i])) {
+                return Err(self.fail_mem(e));
             }
         }
-    }
-
-    fn start_compound_list(&mut self) -> Result<(), Error> {
-        self.push_frame(ParseFrame::CompoundList(CompoundListFrame {
-            stmts: KVec::new_in(self.budget),
-            phase: CListPhase::Next,
-        }))?;
+        self.tmp_stmts.truncate(base);
+        let span = Span::new(start, self.ast.stmt_lists.len());
+        if f.kind == ListKind::SubScript {
+            self.pop_script();
+            self.leave_depth();
+        }
+        self.ret = ParseResult::StmtList(span);
         Ok(())
     }
 
     #[inline(never)]
-    fn step_compound_list(&mut self, mut f: CompoundListFrame) -> Result<(), Error> {
+    fn step_list(&mut self, mut f: ListFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
                 CListPhase::Next => {
