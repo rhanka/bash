@@ -904,9 +904,6 @@ impl Fiber {
                                 continue;
                             }
                             if self.needs_mut(ast, w) {
-                                if fi.ev.is_none() {
-                                    self.hit("bash:expansion:word_glob")?;
-                                }
                                 let fi_ref = &mut *fi;
                                 if !self.fields_job(ast, w, &mut fi_ref.ev, &mut fi_ref.items)? {
                                     let part = self.vm.subst_req.take();
