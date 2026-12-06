@@ -2175,109 +2175,6 @@ fn is_valid_brace_range(inner: &[u8]) -> bool {
         && part2[0].is_ascii_alphabetic()
 }
 
-#[inline(never)]
-fn parse_brace_comma_list(
-    raw: &[u8],
-    open_idx: usize,
-    close_idx: usize,
-    commas: &[usize],
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<Option<(WordPart, usize)>, Error> {
-    ctx.step(err_pos)?;
-    ctx.enter_depth(err_pos)?;
-    let mut items = KVec::new_in(ctx.budget);
-    let mut seg_start = open_idx + 1;
-    for &c_idx in commas.iter() {
-        match parse_word(&raw[seg_start..c_idx], err_pos, ctx) {
-            Ok(w) => {
-                if let Err(e) = items.try_push(BraceItem::Word(w)) {
-                    ctx.leave_depth();
-                    return Err(e.into());
-                }
-            }
-            Err(e) => {
-                ctx.leave_depth();
-                return Err(e);
-            }
-        }
-        seg_start = c_idx + 1;
-    }
-    let last_w = match parse_word(&raw[seg_start..close_idx], err_pos, ctx) {
-        Ok(w) => w,
-        Err(e) => {
-            ctx.leave_depth();
-            return Err(e);
-        }
-    };
-    ctx.leave_depth();
-    items.try_push(BraceItem::Word(last_w))?;
-    let start = ctx.ast.brace_items.len();
-    ctx.ast.brace_items.try_extend_from_slice(&items)?;
-    Ok(Some((
-        WordPart::BraceExpand(Span::new(start, ctx.ast.brace_items.len())),
-        close_idx + 1,
-    )))
-}
-
-fn try_parse_brace_range(
-    inner: &[u8],
-    full_raw: &[u8],
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<Option<BraceItem>, Error> {
-    // Split on `..`
-    let Some(first_dd) = find_double_dot(inner, 0) else {
-        return Ok(None);
-    };
-    let part1 = &inner[..first_dd];
-    let rest = &inner[first_dd + 2..];
-    let (part2, part3) = match find_double_dot(rest, 0) {
-        Some(second_dd) => (&rest[..second_dd], Some(&rest[second_dd + 2..])),
-        None => (rest, None),
-    };
-    if part1.is_empty() || part2.is_empty() {
-        return Ok(None);
-    }
-    let step = match part3 {
-        Some(s) => {
-            let Some(n) = parse_signed_i64(s) else {
-                return Ok(None);
-            };
-            Some(n)
-        }
-        None => None,
-    };
-    // Integer range
-    if let (Some(a), Some(b)) = (parse_signed_i64(part1), parse_signed_i64(part2)) {
-        let raw = ctx.ast.push_bytes(full_raw)?;
-        return Ok(Some(BraceItem::Range {
-            start_num: Some(a),
-            end_num: Some(b),
-            start_char: None,
-            end_char: None,
-            step,
-            raw,
-        }));
-    }
-    // Single ASCII letter range
-    if part1.len() == 1
-        && part2.len() == 1
-        && part1[0].is_ascii_alphabetic()
-        && part2[0].is_ascii_alphabetic()
-    {
-        let raw = ctx.ast.push_bytes(full_raw)?;
-        return Ok(Some(BraceItem::Range {
-            start_num: None,
-            end_num: None,
-            start_char: Some(part1[0]),
-            end_char: Some(part2[0]),
-            step,
-            raw,
-        }));
-    }
-    Ok(None)
-}
-
 fn find_double_dot(s: &[u8], from: usize) -> Option<usize> {
     let mut i = from;
     while i + 1 < s.len() {
@@ -2329,7 +2226,7 @@ fn skip_ansic(raw: &[u8], dollar_idx: usize) -> usize {
     raw.len()
 }
 
-fn scan_braced_inner(raw: &[u8], open_brace: usize) -> Option<(&[u8], usize)> {
+fn scan_braced_bounds(raw: &[u8], open_brace: usize) -> Option<(usize, usize, usize)> {
     let mut i = open_brace + 1;
     let mut depth = 1u32;
     let mut in_sq = false;
@@ -2337,44 +2234,26 @@ fn scan_braced_inner(raw: &[u8], open_brace: usize) -> Option<(&[u8], usize)> {
     while i < raw.len() && depth > 0 {
         let b = raw[i];
         if in_sq {
-            if b == b'\'' {
-                in_sq = false;
-            }
+            if b == b'\'' { in_sq = false; }
             i += 1;
             continue;
         }
         if in_dq {
-            if b == b'\\' && i + 1 < raw.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_dq = false;
-            }
+            if b == b'\\' && i + 1 < raw.len() { i += 2; continue; }
+            if b == b'"' { in_dq = false; }
             i += 1;
             continue;
         }
         match b {
             b'\\' if i + 1 < raw.len() => i += 2,
-            b'$' if raw.get(i + 1) == Some(&b'\'') => {
-                i = skip_ansic(raw, i);
-            }
-            b'\'' => {
-                in_sq = true;
-                i += 1;
-            }
-            b'"' => {
-                in_dq = true;
-                i += 1;
-            }
-            b'{' => {
-                depth += 1;
-                i += 1;
-            }
+            b'$' if raw.get(i + 1) == Some(&b'\'') => i = skip_ansic(raw, i),
+            b'\'' => { in_sq = true; i += 1; }
+            b'"' => { in_dq = true; i += 1; }
+            b'{' => { depth += 1; i += 1; }
             b'}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some((&raw[open_brace + 1..i], i + 1));
+                    return Some((open_brace + 1, i, i + 1));
                 }
                 i += 1;
             }
