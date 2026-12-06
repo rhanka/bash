@@ -80,12 +80,19 @@ impl Fiber {
         }
     }
 
-    pub(super) fn run_builtin_io(&mut self, name: &[u8], args: &[KBytes]) -> Result<Option<Flow>, Fail> {
+    pub(super) fn start_builtin_io(&mut self, name: &[u8]) -> Result<(), Fail> {
         let cmd = if matches!(self.fds.std[1], FdEntry::Stdout) { ActiveCmd::None } else { ActiveCmd::Owned(bytes_in(name, &self.live)?) };
         self.start_cmd_io(cmd);
-        let res = self.try_shell_builtin(name, args)?;
-        if res.is_some() { self.last_exit = self.finish_cmd_io(self.last_exit); } else { self.finish_cmd_io(0); }
-        Ok(res)
+        Ok(())
+    }
+
+    pub(super) fn run_builtin_io(&mut self, name: &[u8], args: &[KBytes]) -> Result<Option<Flow>, Fail> {
+        self.start_builtin_io(name)?;
+        match self.try_shell_builtin(name, args) {
+            Ok(Some(flow)) => { self.last_exit = self.finish_cmd_io(self.last_exit); Ok(Some(flow)) }
+            Ok(None) => { self.finish_cmd_io(0); Ok(None) }
+            Err(e) => { self.finish_cmd_io(1); Err(e) }
+        }
     }
 
     pub(super) fn setup_stage_fds(&mut self, input: Option<KChunks>, next_stage: bool, pipe_both: bool) -> Result<(), Fail> {
@@ -120,23 +127,36 @@ impl Fiber {
         Ok(())
     }
 
+    fn report_host_write_err(&mut self, path: &[u8], is_err: bool, code: Code) -> Result<(), Fail> {
+        if is_err {
+            self.vm.io.stderr_write_err = true;
+            if self.last_exit == 0 { self.last_exit = 1; }
+            return Ok(());
+        }
+        if self.vm.io.stderr_write_err { self.last_exit = 1; return Ok(()); }
+        self.redirect_error(path, code)
+    }
+
     #[inline(never)]
     pub(super) fn flush_host_writes(&mut self) -> Result<Option<Step>, Fail> {
-        if let Some(path) = self.vm.io.host_write_inflight.take() {
-            if let Err(code) = self.vm.redirect_reply.take().unwrap_or(Ok(())) { self.redirect_error(&path, code)?; }
+        if let Some((path, is_err)) = self.vm.io.host_write_inflight.take() {
+            if let Err(code) = self.vm.redirect_reply.take().unwrap_or(Ok(())) {
+                self.report_host_write_err(&path, is_err, code)?;
+            }
         }
         while self.vm.io.host_write_idx < self.vm.io.host_writes.len() {
             let idx = self.vm.io.host_write_idx;
             self.vm.io.host_write_idx += 1;
             let e = &self.vm.io.host_writes[idx];
-            let (path, offset, data) = (bytes_in(&e.out.path, &self.scratch)?, e.offset, bytes_in(&e.data, &self.scratch)?);
+            let (path, offset, data, is_err) = (bytes_in(&e.out.path, &self.scratch)?, e.offset, bytes_in(&e.data, &self.scratch)?, e.is_err);
             match io::write_redirect(self, &path, &data, offset, false) {
-                Ok(Some(req)) => { self.vm.io.host_write_inflight = Some(bytes_in(&path, &self.live)?); return Ok(Some(self.host(Pending::Redirect, req))); }
+                Ok(Some(req)) => { self.vm.io.host_write_inflight = Some((bytes_in(&path, &self.live)?, is_err)); return Ok(Some(self.host(Pending::Redirect, req))); }
                 Ok(None) => {}
-                Err(code) => self.redirect_error(&path, code)?,
+                Err(code) => self.report_host_write_err(&path, is_err, code)?,
             }
         }
         self.vm.io.host_writes.clear(); self.vm.io.host_write_idx = 0;
+        if matches!(self.vm.io.active_cmd, ActiveCmd::None) { self.vm.io.stderr_write_err = false; }
         Ok(None)
     }
 }

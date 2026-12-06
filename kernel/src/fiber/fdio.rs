@@ -6,7 +6,7 @@ use crate::mem::{Budget, KBytes, KChunks, KRc, KVec};
 use crate::util::bytes_in;
 use core::cell::Cell;
 
-pub(super) struct HostWrite { pub out: KRc<OutFile>, pub offset: Option<u64>, pub data: KBytes }
+pub(super) struct HostWrite { pub out: KRc<OutFile>, pub offset: Option<u64>, pub data: KBytes, pub is_err: bool }
 pub(super) struct StdinLease { prior: KChunks, pos: Option<(KRc<Cell<u64>>, u64)> }
 pub(super) enum ActiveCmd { None, Static(&'static [u8]), Owned(KBytes) }
 
@@ -21,7 +21,7 @@ pub(super) struct FdIo {
     pub stdin_lease: Option<StdinLease>,
     pub host_writes: KVec<HostWrite>,
     pub host_write_idx: usize,
-    pub host_write_inflight: Option<KBytes>,
+    pub host_write_inflight: Option<(KBytes, bool)>,
     pub active_cmd: ActiveCmd,
     pub stdout_write_err: bool,
     pub stderr_write_err: bool,
@@ -82,7 +82,7 @@ impl Fiber {
                 let offset = if out.append { None } else { Some(out.pos.get()) };
                 if out.host_mount {
                     if !out.append { out.pos.set(out.pos.get().saturating_add(data.len() as u64)); }
-                    self.queue_host_write(out, offset, data)?;
+                    self.queue_host_write(out, offset, data, is_err)?;
                 } else {
                     match self.shell.root.op(Op::WriteFile { path: &out.path, data, offset, truncate: false, mode: None, mtime_ms: None }) {
                         Ok(_) => if !out.append { out.pos.set(out.pos.get().saturating_add(data.len() as u64)); },
@@ -95,14 +95,16 @@ impl Fiber {
         Ok(())
     }
 
-    fn queue_host_write(&mut self, out: KRc<OutFile>, offset: Option<u64>, data: &[u8]) -> Result<(), Fail> {
-        if let Some(last) = self.vm.io.host_writes.as_mut_slice().last_mut() {
-            let same = KRc::ptr_eq(&last.out, &out) && match (last.offset, offset) {
-                (None, None) => true, (Some(a), Some(b)) => a.saturating_add(last.data.len() as u64) == b, _ => false,
-            };
-            if same && last.data.len().saturating_add(data.len()) <= 65_536 { last.data.try_extend_from_slice(data)?; return Ok(()); }
+    fn queue_host_write(&mut self, out: KRc<OutFile>, offset: Option<u64>, data: &[u8], is_err: bool) -> Result<(), Fail> {
+        if self.vm.io.host_writes.len() > self.vm.io.host_write_idx {
+            if let Some(last) = self.vm.io.host_writes.as_mut_slice().last_mut() {
+                let same = last.is_err == is_err && KRc::ptr_eq(&last.out, &out) && match (last.offset, offset) {
+                    (None, None) => true, (Some(a), Some(b)) => a.saturating_add(last.data.len() as u64) == b, _ => false,
+                };
+                if same && last.data.len().saturating_add(data.len()) <= 65_536 { last.data.try_extend_from_slice(data)?; return Ok(()); }
+            }
         }
-        Ok(self.vm.io.host_writes.try_push(HostWrite { out, offset, data: bytes_in(data, &self.live)? })?)
+        Ok(self.vm.io.host_writes.try_push(HostWrite { out, offset, data: bytes_in(data, &self.live)?, is_err })?)
     }
 
     #[inline(never)]

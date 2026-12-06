@@ -1750,9 +1750,16 @@ impl Fiber {
                     return Ok(None);
                 }
             }
-            if !self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()], s)? {
+            self.start_builtin_io(builtin)?;
+            let done = match self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()], s) {
+                Ok(done) => done,
+                Err(e) => { self.finish_cmd_io(1); return Err(e); }
+            };
+            if !done {
+                s.decl_failed |= self.finish_cmd_io(0) != 0;
                 return Ok(None);
             }
+            self.last_exit = self.finish_cmd_io(self.last_exit);
             return Ok(Some(Flow::Next));
         }
 
