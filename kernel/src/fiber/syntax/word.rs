@@ -348,26 +348,126 @@ impl ParseCtx<'_, '_> {
             f.lit_start = next_i;
         }
 
-fn analyze_unmatched_parens(
-    raw: &[u8],
-    from: usize,
-    scan: &mut ParenScan,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<(), Error> {
-    scan.analyzed = true;
-    let mut j = from;
-    let mut next_charge_at = j + 64;
-    while j < raw.len() {
-        ctx.charge_scan(j, &mut next_charge_at)?;
-        match raw[j] {
-            b'\\' if j + 1 < raw.len() => j += 2,
-            b'(' => {
-                scan.unmatched_opens.try_push(j as u32)?;
-                j += 1;
-            }
-            b')' => {
-                scan.unmatched_opens.pop();
-                j += 1;
+        let len = f.raw.len();
+        while f.i < len {
+            let b = self.slice(f.raw)[f.i];
+            match b {
+                b'\\' => {
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    f.i = self.parse_word_backslash(f.raw, f.i, &mut f.parts)?;
+                    f.lit_start = f.i;
+                }
+                b'\'' => {
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    f.i = self.parse_word_single_quote(f.raw, f.i, &mut f.parts)?;
+                    f.lit_start = f.i;
+                }
+                b'"' => {
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    let (raw, open_idx, err_pos, origin) = (f.raw, f.i, f.err_pos, f.origin);
+                    f.pending = PendingPart::Direct;
+                    self.push_frame(ParseFrame::Word(f))?;
+                    self.start_double_quoted(raw, open_idx, err_pos, origin)?;
+                    return Ok(());
+                }
+                b'$' if self.slice(f.raw).get(f.i + 1) == Some(&b'\'') => {
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    let (part, next_i) = self.parse_ansic_part(f.raw, f.i)?;
+                    f.parts.try_push(part)?;
+                    f.i = next_i;
+                    f.lit_start = next_i;
+                }
+                b'$' if self.slice(f.raw).get(f.i + 1) == Some(&b'"') => {
+                    f.localized = true;
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    let (raw, open_idx, err_pos, origin) = (f.raw, f.i + 1, f.err_pos, f.origin);
+                    f.pending = PendingPart::Direct;
+                    self.push_frame(ParseFrame::Word(f))?;
+                    self.start_double_quoted(raw, open_idx, err_pos, origin)?;
+                    return Ok(());
+                }
+                b'$' => {
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    match self.inspect_dollar(f.raw, f.i, f.err_pos, f.origin)? {
+                        DollarChild::Ready(part, next_i) => {
+                            f.parts.try_push(part)?;
+                            f.i = next_i;
+                            f.lit_start = next_i;
+                        }
+                        DollarChild::Param { inner, origin, next_i } => {
+                            let err_pos = f.err_pos;
+                            f.pending = PendingPart::Param { next_i };
+                            self.push_frame(ParseFrame::Word(f))?;
+                            self.start_param_expand(inner, err_pos, origin)?;
+                            return Ok(());
+                        }
+                        DollarChild::Arith { inner, origin, raw_span, next_i } => {
+                            let err_pos = f.err_pos;
+                            f.pending = PendingPart::Arith { raw: raw_span, next_i };
+                            self.push_frame(ParseFrame::Word(f))?;
+                            self.start_arith_root(inner, err_pos, origin, false)?;
+                            return Ok(());
+                        }
+                        DollarChild::SubScript { inner, origin, next_i } => {
+                            let err_pos = f.err_pos;
+                            f.pending = PendingPart::CmdSubst { backtick: false, next_i };
+                            self.push_frame(ParseFrame::Word(f))?;
+                            self.start_sub_script(inner, err_pos, origin)?;
+                            return Ok(());
+                        }
+                    }
+                }
+                b'`' => {
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    let (raw, i, err_pos, origin) = (f.raw, f.i, f.err_pos, f.origin);
+                    let next_i = self.launch_backtick(raw, i, err_pos, origin, false)?;
+                    f.pending = PendingPart::CmdSubst { backtick: true, next_i };
+                    self.push_frame(ParseFrame::Word(f))?;
+                    return Ok(());
+                }
+                b'<' | b'>' if self.slice(f.raw).get(f.i + 1) == Some(&b'(') => {
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    let Some((inner_s, inner_e, next_i)) =
+                        scan_cmd_subst_bounds(self.slice(f.raw), f.i + 1)
+                    else {
+                        return Err(self.err_word_eof(f.err_pos, "unexpected EOF while looking for matching `)'"));
+                    };
+                    let inner = f.raw.sub(inner_s, inner_e);
+                    let origin = f.origin.sub(inner_s, inner_e);
+                    let err_pos = f.err_pos;
+                    f.pending = PendingPart::ProcSubst { output: b == b'>', next_i };
+                    self.push_frame(ParseFrame::Word(f))?;
+                    self.start_sub_script(inner, err_pos, origin)?;
+                    return Ok(());
+                }
+                b'{' if f.allow_brace => {
+                    match self.try_brace_at(f.raw, f.i, f.err_pos, &mut f.brace_scan)? {
+                        BraceOutcome::None => f.i += 1,
+                        BraceOutcome::Range(part, next_i) => {
+                            self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                            f.parts.try_push(part)?;
+                            f.i = next_i;
+                            f.lit_start = next_i;
+                        }
+                        BraceOutcome::CommaList { open_idx, close_idx, commas } => {
+                            self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                            let (raw, err_pos, origin) = (f.raw, f.err_pos, f.origin);
+                            self.step(err_pos)?;
+                            self.enter_depth(err_pos)?;
+                            f.pending = PendingPart::Direct;
+                            self.push_frame(ParseFrame::Word(f))?;
+                            self.push_frame(ParseFrame::BraceComma(BraceCommaFrame {
+                                raw,
+                                close_idx,
+                                commas,
+                                idx: 0,
+                                seg_start: open_idx + 1,
+                                err_pos,
+                                origin,
+                                items: KVec::new_in(self.budget),
+                                waiting: false,
+                            }))?;
+                            return Ok(());
             }
             _ => j += 1,
         }
