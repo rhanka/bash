@@ -1,34 +1,45 @@
-//! Redirections (L4-3): targets expand after the command words (`ambiguous redirect`, `failglob`,
-//! substitutions), then each redirection applies in order. Undo frames go below the command's
-//! continuation frame so they run once it ends. Any form not listed here fails closed.
+//! Redirections (L5-3a): targets expand left to right, then apply to `FdTable` with pre-reserved
+//! `FdUndo` transactions. `{var}` and `<>` remain deferred to L5-3b.
+use super::fdtab::{FdTable, FdUndo};
+use super::redir_ops::{ambiguous_error, bad_fd_error, strip_leading_tabs};
 use super::*;
 use crate::fs::{BatchOk, Ok_, Op};
 
-/// `targets` slots naming the shell's own stdout and stderr (for `2>&1` without a pipe).
-pub(crate) const OUT_SLOT: usize = usize::MAX;
-pub(crate) const ERR_SLOT: usize = usize::MAX - 1;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RedirPolicy {
+    Scoped,
+    Bare,
+    Persistent,
+}
 
 pub(super) struct RedirSetup {
     redirs: Span,
     idx: usize,
+    pub(super) policy: RedirPolicy,
+    pub(super) fd0_touched: bool,
+    pub(super) skip_cmd_hit: bool,
+    pub(super) undo: FdUndo,
     ev: Option<KBox<WordEval>>,
-    /// An output file whose host-mount open is in flight: path and redirected fds.
-    opening: Option<(KBytes, [bool; 2])>,
-    /// An input file whose host-mount read is in flight.
-    reading: Option<KBytes>,
-    /// A `noclobber` host stat in flight: path and redirected fds.
-    checking: Option<(KBytes, [bool; 2])>,
-    /// The expanded target word, as diagnostics print it.
-    operand: Option<KBytes>,
+    /// In-flight host-mount output open: `(path, fd, both, append)`.
+    opening: Option<(KBytes, u32, bool, bool)>,
+    /// In-flight host-mount input read: `(path, fd)`.
+    pub(super) reading: Option<(KBytes, u32)>,
+    /// In-flight host-mount `noclobber` stat: `(path, fd, both)`.
+    pub(super) checking: Option<(KBytes, u32, bool)>,
+    pub(super) operand: Option<KBytes>,
 }
 
 impl RedirSetup {
-    pub(super) fn new(redirs: Span) -> Self {
-        Self { redirs, idx: 0, ev: None, opening: None, reading: None, checking: None, operand: None }
+    pub(super) fn new(redirs: Span, policy: RedirPolicy, fds: &FdTable, live: &Budget) -> Self {
+        let pstd = (policy == RedirPolicy::Persistent).then_some(fds.persistent_std);
+        Self {
+            redirs, idx: 0, policy, fd0_touched: false, skip_cmd_hit: false, undo: FdUndo::new_in(live, pstd),
+            ev: None, opening: None, reading: None, checking: None, operand: None,
+        }
     }
 }
 
-enum Fail2 {
+pub(super) enum Fail2 {
     Fatal(Fail),
     Message(KBytes),
 }
@@ -47,16 +58,20 @@ impl From<MemError> for Fail2 {
 
 impl Fiber {
     /// Inserts an undo frame below the continuation (the top frame).
-    fn push_undo(&mut self, frame: Frame) -> Result<(), Fail> {
+    pub(super) fn push_undo(&mut self, frame: Frame) -> Result<(), Fail> {
         let at = self.vm.frames.len().saturating_sub(1);
         Ok(self.vm.frames.try_insert(at, frame)?)
     }
 
+    #[inline(never)]
     pub(super) fn step_redirs(&mut self, ast: &Ast, mut st: KBox<RedirSetup>) -> Result<Option<Step>, Fail> {
         loop {
             match self.redir_one(ast, &mut st) {
                 Ok(Some(true)) => st.idx += 1,
-                Ok(Some(false)) => return Ok(None),
+                Ok(Some(false)) => {
+                    self.finish_redirs(KBox::into_inner(st))?;
+                    return Ok(None);
+                }
                 Ok(None) => {
                     let req = self.vm.subst_req.take();
                     let host = self.vm.host_req.take();
@@ -74,10 +89,18 @@ impl Fiber {
                     };
                     return Ok(Some(self.host(pending, req)));
                 }
-                Err(Fail2::Fatal(f)) => return Err(f),
+                Err(Fail2::Fatal(f)) => {
+                    self.fds.restore(KBox::into_inner(st).undo);
+                    return Err(f);
+                }
                 Err(Fail2::Message(msg)) => {
-                    self.vm.frames.pop();
-                    self.write_out(Chan::Stderr, &msg)?;
+                    let st = KBox::into_inner(st);
+                    let w = self.write_out(Chan::Stderr, &msg);
+                    self.fds.restore(st.undo);
+                    w?;
+                    if st.policy != RedirPolicy::Bare {
+                        self.vm.frames.pop();
+                    }
                     self.last_exit = 1;
                     return Ok(None);
                 }
@@ -87,42 +110,47 @@ impl Fiber {
 
     /// Applies redirection `st.idx`: `Some(true)` done, `Some(false)` no more, `None` suspended.
     fn redir_one(&mut self, ast: &Ast, st: &mut RedirSetup) -> Result<Option<bool>, Fail2> {
-        if let Some(path) = st.reading.take() {
+        let persistent = st.policy == RedirPolicy::Persistent;
+        if let Some((path, fd)) = st.reading.take() {
             match self.vm.read_reply.take().unwrap_or(Err(Code::Io)) {
                 Ok(data) if data.len() as u64 > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] => return Err(Fail::Input.into()),
-                Ok(data) => self.redirect_stdin(&data, false)?,
-                Err(code) => return Err(Fail2::Message(open_error(st.operand.as_deref().unwrap_or(&path), code, &self.live)?)),
+                Ok(data) => self.install_input(fd, &data, false, false, persistent, st)?,
+                Err(code) => {
+                    let code = if code == Code::IsDirectory { Code::NotFound } else { code };
+                    return Err(Fail2::Message(open_error(st.operand.as_deref().unwrap_or(&path), code, fd, &self.live)?));
+                }
             }
             return Ok(Some(true));
         }
-        if let Some((path, fds)) = st.checking.take() {
-            // Only a missing target or a directory may be opened; any other failure counts as
-            // existing, so the check fails closed.
+        if let Some((path, fd, both)) = st.checking.take() {
             if !matches!(self.vm.read_reply.take(), Some(Err(Code::NotFound | Code::IsDirectory))) {
                 return Err(Fail2::Message(clobber_error(st.operand.as_deref().unwrap_or(&path), &self.live)?));
             }
-            return self.open_out(st, path, fds, true);
+            return self.open_out(st, path, fd, both, false);
         }
-        if let Some((path, fds)) = st.opening.take() {
+        if let Some((path, fd, both, append)) = st.opening.take() {
             match self.vm.redirect_reply.take().unwrap_or(Ok(())) {
-                Ok(()) => self.redirect_out(path, fds)?,
-                Err(code) => return Err(Fail2::Message(open_error(st.operand.as_deref().unwrap_or(&path), code, &self.live)?)),
+                Ok(()) => self.install_output(path, fd, both, append, true, persistent, st)?,
+                Err(code) => return Err(Fail2::Message(open_error(st.operand.as_deref().unwrap_or(&path), code, fd, &self.live)?)),
             }
             return Ok(Some(true));
         }
         let Some(&r) = ast.redirs[st.redirs.range()].get(st.idx) else { return Ok(Some(false)) };
-        let fd = r.fd.unwrap_or(if matches!(r.op, RedirOp::In | RedirOp::HereStr | RedirOp::DupIn) { 0 } else { 1 });
-        if r.fd_var.is_some() || fd > 2 {
+        if r.fd == Some(u32::MAX) {
+            return Err(Fail2::Message(bad_fd_error(ast.bytes(r.fd_span), &self.live)?));
+        }
+        if r.fd_var.is_some() || r.op == RedirOp::ReadWrite {
             return Err(self.unsupported());
         }
+        let fd = r.fd.unwrap_or(if matches!(r.op, RedirOp::In | RedirOp::HereStr | RedirOp::DupIn) { 0 } else { 1 });
+        let cap = self.shell.lim.vals[super::array::I_FILE_DESC];
         let word = match r.target {
-            RedirTarget::HereDoc { content, quoted, .. } if fd == 0 => {
-                let text = if quoted {
+            RedirTarget::HereDoc { content, strip_tabs, quoted } => {
+                self.fds.check_cap(fd, false, persistent, cap)?;
+                let mut text = if quoted {
                     let mut text = KBytes::new_in(&self.live);
                     for &part in &ast.parts[ast.words[content.0 as usize].parts.range()] {
-                        if let WordPart::Literal(s) = part {
-                            text.try_extend_from_slice(ast.bytes(s))?;
-                        }
+                        if let WordPart::Literal(s) = part { text.try_extend_from_slice(ast.bytes(s))?; }
                     }
                     text
                 } else {
@@ -130,32 +158,33 @@ impl Fiber {
                     let Some(mut ev) = job else { return Ok(None) };
                     ev.take_scalar(self)
                 };
-                self.redirect_stdin(&text, false)?;
+                if strip_tabs { text = strip_leading_tabs(&text, &self.live)?; }
+                if text.len() as u64 > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] { return Err(Fail::Input.into()); }
+                self.install_input(fd, &text, false, false, persistent, st)?;
                 return Ok(Some(true));
             }
             RedirTarget::Word(w) => w,
-            RedirTarget::HereDoc { .. } => return Err(self.unsupported()),
         };
         match r.op {
-            RedirOp::HereStr if fd == 0 => {
+            RedirOp::HereStr => {
+                self.fds.check_cap(fd, false, persistent, cap)?;
                 let job = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::Word(word), false, false))?;
                 let Some(mut ev) = job else { return Ok(None) };
                 let text = ev.take_scalar(self);
-                self.redirect_stdin(&text, true)?;
+                if text.len() as u64 + 1 > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] { return Err(Fail::Input.into()); }
+                self.install_input(fd, &text, true, false, persistent, st)?;
             }
-            RedirOp::DupOut | RedirOp::DupIn if fd > 0 => {
-                let to = self.eval_scalar(ast, Src::Word(word), false, false)?;
-                let to = match to.as_slice() {
-                    b"1" => self.vm.targets[0].unwrap_or(OUT_SLOT),
-                    b"2" => self.vm.targets[1].unwrap_or(ERR_SLOT),
-                    _ => return Err(self.unsupported()),
-                };
-                self.push_undo(Frame::Targets(self.vm.targets))?;
-                self.vm.targets[fd as usize - 1] = Some(to);
+            RedirOp::DupOut | RedirOp::DupIn => {
+                let job = self.word_job(ast, &mut st.ev, |f| f.start_scalar(ast, Src::Word(word), false, false))?;
+                let Some(mut ev) = job else { return Ok(None) };
+                let to = ev.take_scalar(self);
+                return self.apply_dup(st, r.op == RedirOp::DupIn, r.fd.is_none(), fd, to);
             }
-            RedirOp::In if fd == 0 => {
+            RedirOp::In => {
                 let Some((path, operand)) = self.redirect_path(ast, word, &mut st.ev)? else { return Ok(None) };
                 st.operand = Some(operand);
+                self.fds.check_cap(fd, false, persistent, cap)?;
+                if self.try_dev_input(st, &path, fd)? { return Ok(Some(true)); }
                 let operand = st.operand.as_deref().unwrap_or_default();
                 if let Some((mount, rest)) = self.shell.root.resolve_host_mount(&path) {
                     let len = self.shell.lim.vals[crate::limits::I_INPUT_BYTES].saturating_add(1).min(u32::MAX as u64) as u32;
@@ -163,9 +192,9 @@ impl Fiber {
                     ops.try_push(BatchOp::ReadFile { path: bytes_in(rest, &self.live)?, offset: 0, len })?;
                     match self.host_fs_batch(mount, ops) {
                         Ok(req) => self.vm.host_req = Some(req),
-                        Err(code) => return Err(Fail2::Message(open_error(operand, code, &self.live)?)),
+                        Err(code) => return Err(Fail2::Message(open_error(operand, code, fd, &self.live)?)),
                     }
-                    st.reading = Some(path);
+                    st.reading = Some((path, fd));
                     return Ok(None);
                 }
                 let data = self.read_redirect(&path, operand)?;
