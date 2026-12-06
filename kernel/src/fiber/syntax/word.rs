@@ -2271,40 +2271,22 @@ fn is_arith_in_word(raw: &[u8], first_lparen: usize) -> bool {
     while i < raw.len() {
         let b = raw[i];
         if in_sq {
-            if b == b'\'' {
-                in_sq = false;
-            }
+            if b == b'\'' { in_sq = false; }
             i += 1;
             continue;
         }
         if in_dq {
-            if b == b'\\' && i + 1 < raw.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_dq = false;
-            }
+            if b == b'\\' && i + 1 < raw.len() { i += 2; continue; }
+            if b == b'"' { in_dq = false; }
             i += 1;
             continue;
         }
         match b {
             b'\\' if i + 1 < raw.len() => i += 2,
-            b'$' if raw.get(i + 1) == Some(&b'\'') => {
-                i = skip_ansic(raw, i);
-            }
-            b'\'' => {
-                in_sq = true;
-                i += 1;
-            }
-            b'"' => {
-                in_dq = true;
-                i += 1;
-            }
-            b'(' => {
-                depth += 1;
-                i += 1;
-            }
+            b'$' if raw.get(i + 1) == Some(&b'\'') => i = skip_ansic(raw, i),
+            b'\'' => { in_sq = true; i += 1; }
+            b'"' => { in_dq = true; i += 1; }
+            b'(' => { depth += 1; i += 1; }
             b')' => {
                 if depth == 2 {
                     return raw.get(i + 1) == Some(&b')');
@@ -2318,7 +2300,7 @@ fn is_arith_in_word(raw: &[u8], first_lparen: usize) -> bool {
     false
 }
 
-fn scan_dparen_inner(raw: &[u8], first_lparen: usize) -> Option<(&[u8], usize)> {
+fn scan_dparen_bounds(raw: &[u8], first_lparen: usize) -> Option<(usize, usize, usize)> {
     let start = first_lparen + 2;
     let mut i = start;
     let mut depth = 2u32;
@@ -2327,43 +2309,25 @@ fn scan_dparen_inner(raw: &[u8], first_lparen: usize) -> Option<(&[u8], usize)> 
     while i < raw.len() {
         let b = raw[i];
         if in_sq {
-            if b == b'\'' {
-                in_sq = false;
-            }
+            if b == b'\'' { in_sq = false; }
             i += 1;
             continue;
         }
         if in_dq {
-            if b == b'\\' && i + 1 < raw.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_dq = false;
-            }
+            if b == b'\\' && i + 1 < raw.len() { i += 2; continue; }
+            if b == b'"' { in_dq = false; }
             i += 1;
             continue;
         }
         match b {
             b'\\' if i + 1 < raw.len() => i += 2,
-            b'$' if raw.get(i + 1) == Some(&b'\'') => {
-                i = skip_ansic(raw, i);
-            }
-            b'\'' => {
-                in_sq = true;
-                i += 1;
-            }
-            b'"' => {
-                in_dq = true;
-                i += 1;
-            }
-            b'(' => {
-                depth += 1;
-                i += 1;
-            }
+            b'$' if raw.get(i + 1) == Some(&b'\'') => i = skip_ansic(raw, i),
+            b'\'' => { in_sq = true; i += 1; }
+            b'"' => { in_dq = true; i += 1; }
+            b'(' => { depth += 1; i += 1; }
             b')' => {
                 if depth == 2 && raw.get(i + 1) == Some(&b')') {
-                    return Some((&raw[start..i], i + 2));
+                    return Some((start, i, i + 2));
                 }
                 depth = depth.saturating_sub(1);
                 i += 1;
@@ -2374,21 +2338,18 @@ fn scan_dparen_inner(raw: &[u8], first_lparen: usize) -> Option<(&[u8], usize)> 
     None
 }
 
-fn scan_bracket_arith_inner(raw: &[u8], open_bracket: usize) -> Option<(&[u8], usize)> {
+fn scan_bracket_arith_bounds(raw: &[u8], open_bracket: usize) -> Option<(usize, usize, usize)> {
     let start = open_bracket + 1;
     let mut i = start;
     let mut depth = 1u32;
     while i < raw.len() && depth > 0 {
         match raw[i] {
             b'\\' if i + 1 < raw.len() => i += 2,
-            b'[' => {
-                depth += 1;
-                i += 1;
-            }
+            b'[' => { depth += 1; i += 1; }
             b']' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some((&raw[start..i], i + 1));
+                    return Some((start, i, i + 1));
                 }
                 i += 1;
             }
@@ -2398,7 +2359,7 @@ fn scan_bracket_arith_inner(raw: &[u8], open_bracket: usize) -> Option<(&[u8], u
     None
 }
 
-fn scan_cmd_subst_inner(raw: &[u8], open_paren: usize) -> Option<(&[u8], usize)> {
+fn scan_cmd_subst_bounds(raw: &[u8], open_paren: usize) -> Option<(usize, usize, usize)> {
     let start = open_paren + 1;
     let mut i = start;
     let mut paren_depth = 1u32;
@@ -2413,20 +2374,13 @@ fn scan_cmd_subst_inner(raw: &[u8], open_paren: usize) -> Option<(&[u8], usize)>
     while i < raw.len() {
         let b = raw[i];
         if in_sq {
-            if b == b'\'' {
-                in_sq = false;
-            }
+            if b == b'\'' { in_sq = false; }
             i += 1;
             continue;
         }
         if in_dq {
-            if b == b'\\' && i + 1 < raw.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_dq = false;
-            }
+            if b == b'\\' && i + 1 < raw.len() { i += 2; continue; }
+            if b == b'"' { in_dq = false; }
             i += 1;
             continue;
         }
@@ -2443,32 +2397,12 @@ fn scan_cmd_subst_inner(raw: &[u8], open_paren: usize) -> Option<(&[u8], usize)>
             wlen = 0;
         }
         match b {
-            b'\\' if i + 1 < raw.len() => {
-                i += 2;
-                word_start = false;
-                wlen = 0;
-            }
-            b'$' if raw.get(i + 1) == Some(&b'\'') => {
-                i = skip_ansic(raw, i);
-                word_start = false;
-                wlen = 0;
-            }
-            b'\'' => {
-                in_sq = true;
-                i += 1;
-                word_start = false;
-                wlen = 0;
-            }
-            b'"' => {
-                in_dq = true;
-                i += 1;
-                word_start = false;
-                wlen = 0;
-            }
+            b'\\' if i + 1 < raw.len() => { i += 2; word_start = false; wlen = 0; }
+            b'$' if raw.get(i + 1) == Some(&b'\'') => { i = skip_ansic(raw, i); word_start = false; wlen = 0; }
+            b'\'' => { in_sq = true; i += 1; word_start = false; wlen = 0; }
+            b'"' => { in_dq = true; i += 1; word_start = false; wlen = 0; }
             b'#' if word_start => {
-                while i < raw.len() && raw[i] != b'\n' {
-                    i += 1;
-                }
+                while i < raw.len() && raw[i] != b'\n' { i += 1; }
             }
             b';' if case_depth > 0 => {
                 if raw.get(i + 1) == Some(&b';') {
@@ -2483,9 +2417,7 @@ fn scan_cmd_subst_inner(raw: &[u8], open_paren: usize) -> Option<(&[u8], usize)>
                 word_start = true;
             }
             b'(' => {
-                if !in_case_pat {
-                    paren_depth += 1;
-                }
+                if !in_case_pat { paren_depth += 1; }
                 i += 1;
                 word_start = true;
             }
@@ -2497,16 +2429,13 @@ fn scan_cmd_subst_inner(raw: &[u8], open_paren: usize) -> Option<(&[u8], usize)>
                 } else {
                     paren_depth -= 1;
                     if paren_depth == 0 {
-                        return Some((&raw[start..i], i + 1));
+                        return Some((start, i, i + 1));
                     }
                     i += 1;
                     word_start = true;
                 }
             }
-            b' ' | b'\t' | b'\r' | b'\n' => {
-                i += 1;
-                word_start = true;
-            }
+            b' ' | b'\t' | b'\r' | b'\n' => { i += 1; word_start = true; }
             _ => {
                 if (word_start || wlen > 0) && b.is_ascii_alphabetic() {
                     if wlen < wbuf.len() {
