@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/ob.txt": "abbc\nxyz\n"
+  },
+  "id": "l9a1/s1-52-div-grep-only-matching-empty",
+  "steps": [
+    {
+      "script": "grep -o 'b*'",
+      "stdin": "abbc\nxyz\n"
+    },
+    {
+      "script": "grep -o 'x*'; echo $?",
+      "stdin": "abbc\nxyz\n"
+    },
+    {
+      "script": "grep -on 'q*'; echo $?",
+      "stdin": "abbc\nxyz\n"
+    },
+    {
+      "script": "grep -o 'b*' ob.txt; echo $?",
+      "stdin": "abbc\nxyz\n"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "divergence",
+    "P-L9a1-1"
+  ],
+  "title": "Expected divergence (P-L9a1-1): grep -o with empty-matching pattern"
+}
