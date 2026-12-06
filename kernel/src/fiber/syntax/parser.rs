@@ -1,14 +1,137 @@
-//! Explicit-budget recursive-descent bash parser covering all 12 command kinds,
-//! all 12 redirection operators, deferred root `}`/`)` errors, and shared sub-parser caps.
+//! Zero-recursion explicit-stack bash parser covering all 12 command kinds,
+//! all 12 redirection operators, deferred root `}`/`)` errors, shared sub-parser caps,
+//! and a flat fast path for plain simple commands.
 use super::ast::{
     Assign, Ast, CaseItem, CaseTerm, CmdId, Command, IfClause, ListOp, Pipeline, Pos, Redir,
-    RedirOp, RedirTarget, SimpleCmd, Span, Stmt, StmtId, WordId,
+    RedirOp, RedirTarget, SimpleCmd, Span, Stmt, StmtId, WordId, WordPart,
 };
-use super::lexer::{lex, LexOutput, TokenKind};
-use super::word::{parse_array_elements, parse_heredoc_word, parse_word, parse_word_no_brace};
+use super::cond::CondFrame;
+use super::lexer::{lex, LexOutput, Token, TokenKind};
+use super::word::is_plain_word;
 use super::{parser_err, Error, ANALYSIS_ARGV, DEPTH_CAP, STEP_CAP, TOKEN_CAP, TOP_STMT_CAP};
-use crate::mem::{Budget, KBytes, KVec};
+use crate::mem::{Budget, KBox, KBytes, KVec};
 use crate::util::parse_u64;
+
+#[derive(Clone, Copy)]
+pub(super) enum BufSrc {
+    ScriptLex(u32),
+    Temp(u32),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SliceRef {
+    pub(super) buf: BufSrc,
+    pub(super) start: u32,
+    pub(super) end: u32,
+}
+
+impl SliceRef {
+    #[inline]
+    pub(super) const fn len(self) -> usize {
+        (self.end - self.start) as usize
+    }
+
+    #[inline]
+    pub(super) const fn sub(self, rel_start: usize, rel_end: usize) -> Self {
+        Self {
+            buf: self.buf,
+            start: self.start + rel_start as u32,
+            end: self.start + rel_end as u32,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct OriginInfo {
+    pub(super) origin: Option<usize>,
+    pub(super) enclosing: Option<Span>,
+}
+
+impl OriginInfo {
+    pub(super) const NONE: Self = Self { origin: None, enclosing: None };
+
+    #[inline]
+    pub(super) fn sub(self, start: usize, end: usize) -> Self {
+        let exact = self.origin.map(|b| b + start);
+        let enclosing = exact.map(|i| Span::new(i, i + (end - start))).or(self.enclosing);
+        Self { origin: exact, enclosing }
+    }
+
+    #[inline]
+    pub(super) fn span_or_enclosing(self, len: usize) -> Option<Span> {
+        self.origin.map(|i| Span::new(i, i + len)).or(self.enclosing)
+    }
+}
+
+pub(super) struct PendingHeredocRedir {
+    redir_idx: usize,
+    strip_tabs: bool,
+    quoted: bool,
+}
+
+pub(super) struct ScriptState {
+    pub(super) lex: LexOutput,
+    pub(super) at: usize,
+    pub(super) origin: Option<usize>,
+    pub(super) enclosing: Option<Span>,
+    pending_heredocs: KVec<PendingHeredocRedir>,
+}
+
+pub(super) enum ParseResult {
+    None,
+    StmtList(Span),
+    Stmt(StmtId),
+    Pipeline(Pipeline),
+    Cmd(CmdId),
+    Word(WordId),
+    WordPartAt(WordPart, usize),
+    WordList(Span),
+    Param(u32),
+    Cond(super::ast::CondId),
+    Arith(super::ast::ArithId),
+    ArithAt(super::ast::ArithId, usize),
+    Redirs(Span),
+}
+
+pub(super) enum ParseFrame {
+    Script(ScriptFrame),
+    CompoundList(CompoundListFrame),
+    Statement(StatementFrame),
+    Pipeline(PipelineFrame),
+    If(IfFrame),
+    For(ForFrame),
+    CStyleFor(CStyleForFrame),
+    WhileUntil(WhileUntilFrame),
+    Case(CaseFrame),
+    Subshell(SubshellFrame),
+    Group(GroupFrame),
+    FuncDef(FuncDefFrame),
+    Coproc(CoprocFrame),
+    ArithCmd(ArithCmdFrame),
+    CondCmd(CondCmdFrame),
+    SimpleCmd(KBox<SimpleCmdFrame>),
+    TrailingRedirs(TrailingRedirsFrame),
+    HeredocAttach(HeredocAttachFrame),
+    Cond(CondFrame),
+    Word(KBox<super::word::WordFrame>),
+    DoubleQuoted(super::word::DoubleQuotedFrame),
+    HeredocWord(super::word::HeredocWordFrame),
+    BraceComma(super::word::BraceCommaFrame),
+    ArrayElems(super::word::ArrayElemsFrame),
+    ParamExpand(super::word::ParamExpandFrame),
+    ArithRoot(super::word::ArithRootFrame),
+    ArithExpr(KBox<super::arith::ArithExprFrame>),
+}
+
+enum SubScriptSrc {
+    Slice(SliceRef),
+    Owned(KBytes),
+}
+
+struct PendingSubScript {
+    src: SubScriptSrc,
+    origin: OriginInfo,
+}
 
 /// Shared parser state across the root script and every nested sub-parser.
 pub struct ParseCtx<'a, 'w> {
