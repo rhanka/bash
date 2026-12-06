@@ -1196,39 +1196,66 @@ impl ParseCtx<'_, '_> {
     #[inline(never)]
     fn step_compound_list(&mut self, mut f: CompoundListFrame) -> Result<(), Error> {
         loop {
-            self.skip_newlines()?;
-            self.attach_pending_heredocs()?;
-            if self.is_compound_list_end()
-                || (stmts.is_empty() && self.kind() == TokenKind::Semicolon)
-            {
-                break;
-            }
-            self.step()?;
-            let stmt_id = self.parse_statement()?;
-            stmts.try_push(stmt_id)?;
-
-            match self.kind() {
-                TokenKind::Semicolon => {
-                    self.advance();
+            match f.phase {
+                CListPhase::Next => {
+                    if self.skip_newlines_or_attach()? || self.push_heredoc_attach_if_needed()? {
+                        self.push_under_top(ParseFrame::CompoundList(f))?;
+                        return Ok(());
+                    }
+                    if self.is_compound_list_end()
+                        || (f.stmts.is_empty() && self.cur_kind() == TokenKind::Semicolon)
+                    {
+                        let start = self.ast.stmt_lists.len();
+                        self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
+                        self.ret = ParseResult::StmtList(Span::new(start, self.ast.stmt_lists.len()));
+                        return Ok(());
+                    }
+                    self.cur_step()?;
+                    f.phase = CListPhase::AfterStmt;
+                    self.push_frame(ParseFrame::CompoundList(f))?;
+                    self.start_statement()?;
+                    return Ok(());
                 }
-                TokenKind::Newline => {
-                    self.advance();
-                    self.attach_pending_heredocs()?;
+                CListPhase::AfterStmt => {
+                    let ParseResult::Stmt(stmt_id) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.stmts.try_push(stmt_id)?;
+                    match self.cur_kind() {
+                        TokenKind::Semicolon => {
+                            self.cur_advance();
+                            f.phase = CListPhase::Next;
+                        }
+                        TokenKind::Newline => {
+                            self.cur_advance();
+                            f.phase = CListPhase::Next;
+                            if self.push_heredoc_attach_if_needed()? {
+                                self.push_under_top(ParseFrame::CompoundList(f))?;
+                                return Ok(());
+                            }
+                        }
+                        _ if self.is_compound_list_end() => {
+                            let start = self.ast.stmt_lists.len();
+                            self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
+                            self.ret = ParseResult::StmtList(Span::new(start, self.ast.stmt_lists.len()));
+                            return Ok(());
+                        }
+                        TokenKind::DSemi | TokenKind::SemiAnd | TokenKind::SemiSemiAnd => {
+                            let start = self.ast.stmt_lists.len();
+                            self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
+                            self.ret = ParseResult::StmtList(Span::new(start, self.ast.stmt_lists.len()));
+                            return Ok(());
+                        }
+                        _ => f.phase = CListPhase::Next,
+                    }
                 }
-                _ if self.is_compound_list_end() => break,
-                TokenKind::DSemi | TokenKind::SemiAnd | TokenKind::SemiSemiAnd => break,
-                _ => {}
             }
         }
-
-        let start = self.ctx.ast.stmt_lists.len();
-        self.ctx.ast.stmt_lists.try_extend_from_slice(&stmts)?;
-        Ok(Span::new(start, self.ctx.ast.stmt_lists.len()))
     }
 
     fn is_compound_list_end(&self) -> bool {
         matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Eof
                 | TokenKind::Then
                 | TokenKind::Else
@@ -1245,15 +1272,9 @@ impl ParseCtx<'_, '_> {
         )
     }
 
-    fn root_span(&self, start: u32, end: u32) -> Option<Span> {
-        self.origin.map(|base| Span::new(base + start as usize, base + end as usize))
-            .or(self.enclosing)
-    }
-
-    fn parse_statement(&mut self) -> Result<StmtId, Error> {
-        // Reject unexpected statement-start tokens immediately.
+    fn start_statement(&mut self) -> Result<(), Error> {
         if matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Do
                 | TokenKind::Done
                 | TokenKind::Then
@@ -1273,14 +1294,20 @@ impl ParseCtx<'_, '_> {
                 | TokenKind::RBrace
                 | TokenKind::RParen
         ) {
-            return Err(self.unexpected_token());
+            return Err(self.err_unexpected_token());
         }
-
-        let start_pos = self.pos();
-        let src_start = self.src_start();
-        let first_pipe = self.parse_pipeline()?;
-        let mut pipes = KVec::new_in(self.ctx.budget);
-        let mut ops = KVec::new_in(self.ctx.budget);
+        let start_pos = self.cur_pos();
+        let src_start = self.cur_src_start();
+        self.push_frame(ParseFrame::Statement(StatementFrame {
+            start_pos,
+            src_start,
+            first_pipe: None,
+            pipes: KVec::new_in(self.budget),
+            ops: KVec::new_in(self.budget),
+            phase: StmtPhase::AfterFirst,
+        }))?;
+        self.start_pipeline()
+    }
 
         while matches!(self.kind(), TokenKind::AndAnd | TokenKind::OrOr) {
             if pipes.is_empty() {
