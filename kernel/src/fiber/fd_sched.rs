@@ -1,0 +1,142 @@
+//! Command scheduling with compound redirs, host-write flush, stdin lease, Step-6 `exec` (L5-3a).
+use super::fdio::ActiveCmd;
+use super::fdtab::FdEntry;
+use super::redir::{RedirPolicy, RedirSetup};
+use super::*;
+use crate::cmd::{CmdCtx, CmdPoll, CommandSpec};
+use crate::util::bytes_in;
+
+/// Step 6 (§5.13.2): `exec` with no operands or starting with `--` applies redirections only.
+pub(super) fn is_redir_exec(name: Option<&[u8]>, args: &[KBytes]) -> bool {
+    name == Some(b"exec") && args.first().map_or(true, |a| a.as_slice() == b"--")
+}
+
+fn compound_cmd_feature(cmd: &Command) -> Option<&'static str> {
+    Some(match cmd {
+        Command::If { .. } => "bash:cmd:If", Command::For { .. } => "bash:cmd:For",
+        Command::CStyleFor { .. } => "bash:cmd:CStyleFor", Command::While { .. } => "bash:cmd:While",
+        Command::Until { .. } => "bash:cmd:Until", Command::Case { .. } => "bash:cmd:Case",
+        Command::Subshell { .. } => "bash:cmd:Subshell", Command::Group { .. } => "bash:cmd:Group",
+        Command::Arithmetic { .. } => "bash:cmd:ArithmeticCommand",
+        Command::Conditional { .. } => "bash:cmd:ConditionalCommand",
+        _ => return None,
+    })
+}
+
+impl Fiber {
+    /// Schedules any command and its compound-level redirections (§5.10.6).
+    pub(super) fn schedule_cmd(&mut self, program: &Program, cmd: CmdId, in_cond: bool) -> Result<(), Fail> {
+        let ast = &program.ast;
+        match ast.commands[cmd.0 as usize] {
+            Command::Simple(_) => return Ok(self.vm.frames.try_push(Frame::SimpleCmd(cmd))?),
+            Command::FunctionDef { name, .. } => {
+                let remaining = Self::name_work(ast.bytes(name).len(), self.vm.functions.len(), 2);
+                return Ok(self.vm.frames.try_push(Frame::Define { def: cmd, remaining })?);
+            }
+            Command::Subshell { body, redirs } if !redirs.is_empty() => {
+                self.hit("bash:cmd:Subshell")?;
+                let (env, state) = (self.env.try_clone()?, self.save_state()?);
+                self.vm.frames.try_push(Frame::SubshellEnd(KBox::try_new_in(SubshellEnd { env, state }, &self.live).map_err(|(_, e)| e)?))?;
+                let policy = if body.is_empty() { self.last_exit = 0; RedirPolicy::Bare } else {
+                    self.vm.frames.try_push(Frame::StmtList { list: body, index: 0, top: false, in_cond })?;
+                    RedirPolicy::Scoped
+                };
+                let setup = RedirSetup::new(redirs, policy, &self.fds, &self.live);
+                return Ok(self.vm.frames.try_push(Frame::RedirSetup(KBox::try_new_in(setup, &self.live).map_err(|(_, e)| e)?))?);
+            }
+            _ => {}
+        }
+        let redirs = Self::command_redirs(ast, cmd);
+        self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
+        if !redirs.is_empty() {
+            if let Some(feat) = compound_cmd_feature(&ast.commands[cmd.0 as usize]) { self.hit(feat)?; }
+            let mut setup = RedirSetup::new(redirs, RedirPolicy::Scoped, &self.fds, &self.live);
+            setup.skip_cmd_hit = true;
+            self.vm.frames.try_push(Frame::RedirSetup(KBox::try_new_in(setup, &self.live).map_err(|(_, e)| e)?))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn push_bare_redirs(&mut self, redirs: Span) -> Result<(), Fail> {
+        if redirs.is_empty() {
+            self.last_exit = self.vm.last_subst_exit.unwrap_or(0);
+            return Ok(());
+        }
+        let setup = RedirSetup::new(redirs, RedirPolicy::Bare, &self.fds, &self.live);
+        Ok(self.vm.frames.try_push(Frame::RedirSetup(KBox::try_new_in(setup, &self.live).map_err(|(_, e)| e)?))?)
+    }
+
+    pub(super) fn invoke_kernel_cmd(&mut self, spec: &'static CommandSpec, args: KVec<KBytes>) -> Result<Flow, Fail> {
+        self.mount_stdin()?;
+        self.start_cmd_io(ActiveCmd::Static(spec.name.as_bytes()));
+        let poll = match (spec.start)(&mut CmdCtx { fiber: self, xpg_echo: false }, args) {
+            Ok(p) => p,
+            Err(fail) => { self.unmount_stdin(); self.finish_cmd_io(1); return Err(fail); }
+        };
+        match poll {
+            CmdPoll::Done(code) => { self.unmount_stdin(); self.last_exit = self.finish_cmd_io(code); Ok(Flow::Next) }
+            CmdPoll::Yield => Ok(Flow::Yield),
+            CmdPoll::Host(req) => Ok(Flow::Host(Pending::Kernel, req)),
+        }
+    }
+
+    pub(super) fn run_builtin_io(&mut self, name: &[u8], args: &[KBytes]) -> Result<Option<Flow>, Fail> {
+        let cmd = if matches!(self.fds.std[1], FdEntry::Stdout) { ActiveCmd::None } else { ActiveCmd::Owned(bytes_in(name, &self.live)?) };
+        self.start_cmd_io(cmd);
+        let res = self.try_shell_builtin(name, args)?;
+        if res.is_some() { self.last_exit = self.finish_cmd_io(self.last_exit); } else { self.finish_cmd_io(0); }
+        Ok(res)
+    }
+
+    pub(super) fn setup_stage_fds(&mut self, input: Option<KChunks>, next_stage: bool, pipe_both: bool) -> Result<(), Fail> {
+        if let Some(chunks) = input {
+            let data = KRc::try_new_in(chunks, &self.live).map_err(|(_, e)| e)?;
+            let pos = KRc::try_new_in(Cell::new(0), &self.live).map_err(|(_, e)| e)?;
+            self.fds.std[0] = FdEntry::Input { data, pos, device: false };
+        }
+        if next_stage {
+            let i = self.vm.pipes.len();
+            self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+            self.fds.std[1] = FdEntry::Pipe(i);
+            if pipe_both { self.fds.std[2] = FdEntry::Pipe(i); }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_redirs(&mut self, st: RedirSetup) -> Result<(), Fail> {
+        if st.skip_cmd_hit { self.vm.io.skip_cmd_hit = true; }
+        match st.policy {
+            RedirPolicy::Persistent => self.fds.commit_persistent(st.undo),
+            RedirPolicy::Bare => {
+                self.fds.restore(st.undo);
+                self.last_exit = if st.fd0_touched { 0 } else { self.vm.last_subst_exit.unwrap_or(0) };
+            }
+            RedirPolicy::Scoped if !st.undo.is_empty() => {
+                let u = KBox::try_new_in(st.undo, &self.live).map_err(|(_, e)| e)?;
+                self.push_undo(Frame::FdRestore(u))?;
+            }
+            RedirPolicy::Scoped => {}
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn flush_host_writes(&mut self) -> Result<Option<Step>, Fail> {
+        if let Some(path) = self.vm.io.host_write_inflight.take() {
+            if let Err(code) = self.vm.redirect_reply.take().unwrap_or(Ok(())) { self.redirect_error(&path, code)?; }
+        }
+        while self.vm.io.host_write_idx < self.vm.io.host_writes.len() {
+            let idx = self.vm.io.host_write_idx;
+            self.vm.io.host_write_idx += 1;
+            let e = &self.vm.io.host_writes[idx];
+            let (path, offset, data) = (bytes_in(&e.out.path, &self.scratch)?, e.offset, bytes_in(&e.data, &self.scratch)?);
+            match io::write_redirect(self, &path, &data, offset, false) {
+                Ok(Some(req)) => { self.vm.io.host_write_inflight = Some(bytes_in(&path, &self.live)?); return Ok(Some(self.host(Pending::Redirect, req))); }
+                Ok(None) => {}
+                Err(code) => self.redirect_error(&path, code)?,
+            }
+        }
+        self.vm.io.host_writes.clear(); self.vm.io.host_write_idx = 0;
+        Ok(None)
+    }
+}
