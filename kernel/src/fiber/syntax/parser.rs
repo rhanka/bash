@@ -1106,43 +1106,95 @@ impl ParseCtx<'_, '_> {
                         self.push_under_top(ParseFrame::Script(f))?;
                         return Ok(());
                     }
-                    TokenKind::Newline => {
-                        self.advance();
-                        self.attach_pending_heredocs()?;
+                    if self.cur_kind() == TokenKind::Eof {
+                        let start = self.ast.stmt_lists.len();
+                        if let Some(first) = f.first_stmt {
+                            self.ast.stmt_lists.try_push(first)?;
+                        } else if !f.stmts.is_empty() {
+                            self.ast.stmt_lists.try_extend_from_slice(&f.stmts)?;
+                        }
+                        let span = Span::new(start, self.ast.stmt_lists.len());
+                        if f.is_sub_script {
+                            self.scripts.pop();
+                            self.leave_depth();
+                        }
+                        self.ret = ParseResult::StmtList(span);
+                        return Ok(());
                     }
-                    TokenKind::Eof => {}
-                    TokenKind::DSemi | TokenKind::SemiAnd | TokenKind::SemiSemiAnd => {
-                        return Err(self.unexpected_token());
+                    self.cur_step()?;
+                    f.top_count += 1;
+                    if f.top_count > TOP_STMT_CAP {
+                        if self.analyzing() {
+                            return Err(Error::Work);
+                        }
+                        return Err(err_top_stmt_cap(self.cur_pos(), self.budget));
                     }
-                    _ => {}
+                    if matches!(self.cur_kind(), TokenKind::RBrace | TokenKind::RParen) {
+                        let tok_str = if self.cur_kind() == TokenKind::RBrace {
+                            b"syntax error near unexpected token `}'".as_slice()
+                        } else {
+                            b"syntax error near unexpected token `)'".as_slice()
+                        };
+                        let src_start = self.cur_src_start();
+                        self.cur_advance();
+                        let src_end = self.cur_prev_src_end();
+                        let msg = self.ast.push_bytes(tok_str)?;
+                        let root_source = self.cur_root_span(src_start, src_end);
+                        let origin_unknown = self.cur_script().origin.is_none();
+                        let stmt_id = self.ast.push_stmt(Stmt {
+                            pipelines: Span::empty(),
+                            ops: Span::empty(),
+                            background: false,
+                            deferred_error: Some(msg),
+                            root_source,
+                            origin_unknown,
+                            source_span: Span::new(src_start as usize, src_end as usize),
+                            line: 1,
+                        })?;
+                        push_script_stmt(&mut f, stmt_id)?;
+                        continue;
+                    }
+                    f.phase = ScriptPhase::AfterStmt;
+                    self.push_frame(ParseFrame::Script(f))?;
+                    self.start_statement()?;
+                    return Ok(());
                 }
-                id
-            };
-
-            if stmts.is_empty() {
-                if let Some(first) = first_stmt.take() {
-                    stmts.try_push(first)?;
-                    stmts.try_push(stmt_id)?;
-                } else {
-                    first_stmt = Some(stmt_id);
+                ScriptPhase::AfterStmt => {
+                    let ParseResult::Stmt(stmt_id) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    push_script_stmt(&mut f, stmt_id)?;
+                    f.phase = ScriptPhase::Next;
+                    match self.cur_kind() {
+                        TokenKind::Semicolon => self.cur_advance(),
+                        TokenKind::Newline => {
+                            self.cur_advance();
+                            if self.push_heredoc_attach_if_needed()? {
+                                self.push_under_top(ParseFrame::Script(f))?;
+                                return Ok(());
+                            }
+                        }
+                        TokenKind::Eof => {}
+                        TokenKind::DSemi | TokenKind::SemiAnd | TokenKind::SemiSemiAnd => {
+                            return Err(self.err_unexpected_token());
+                        }
+                        _ => {}
+                    }
                 }
-            } else {
-                stmts.try_push(stmt_id)?;
             }
         }
-
-        let start = self.ctx.ast.stmt_lists.len();
-        if let Some(first) = first_stmt {
-            self.ctx.ast.stmt_lists.try_push(first)?;
-        } else if !stmts.is_empty() {
-            self.ctx.ast.stmt_lists.try_extend_from_slice(&stmts)?;
-        }
-        Ok(Span::new(start, self.ctx.ast.stmt_lists.len()))
     }
 
-    fn parse_compound_list(&mut self) -> Result<Span, Error> {
-        let mut stmts = KVec::new_in(self.ctx.budget);
+    fn start_compound_list(&mut self) -> Result<(), Error> {
+        self.push_frame(ParseFrame::CompoundList(CompoundListFrame {
+            stmts: KVec::new_in(self.budget),
+            phase: CListPhase::Next,
+        }))?;
+        Ok(())
+    }
 
+    #[inline(never)]
+    fn step_compound_list(&mut self, mut f: CompoundListFrame) -> Result<(), Error> {
         loop {
             self.skip_newlines()?;
             self.attach_pending_heredocs()?;
