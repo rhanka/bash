@@ -313,50 +313,129 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         }
     }
 
-    pub(super) fn step(&mut self) -> Result<(), Error> {
-        let pos = self.pos();
-        self.ctx.step(pos)
+    pub(super) fn cur_step(&mut self) -> Result<(), Error> {
+        let pos = self.cur_pos();
+        self.step(pos)
     }
 
-    pub(super) fn error_here(&self, args: core::fmt::Arguments<'_>) -> Error {
-        parser_err(self.pos(), self.ctx.budget, args)
+    fn cur_root_span(&self, start: u32, end: u32) -> Option<Span> {
+        let s = self.cur_script();
+        s.origin
+            .map(|base| Span::new(base + start as usize, base + end as usize))
+            .or(s.enclosing)
     }
 
+    #[cold]
     #[inline(never)]
-    fn unexpected_token(&self) -> Error {
-        let lex = self.lexeme();
+    pub(super) fn err_static_here(&self, msg: &'static str) -> Error {
+        parser_err(self.cur_pos(), self.budget, format_args!("{msg}"))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn err_unexpected_token(&self) -> Error {
+        let lex = self.cur_lexeme();
         let display = if lex.is_empty() {
-            self.kind().display_name()
+            self.cur_kind().display_name()
         } else {
             core::str::from_utf8(lex).unwrap_or("?")
         };
-        self.error_here(format_args!("syntax error near unexpected token `{display}'"))
+        parser_err(
+            self.cur_pos(),
+            self.budget,
+            format_args!("syntax error near unexpected token `{display}'"),
+        )
     }
 
-    pub(super) fn expect(&mut self, expected: TokenKind) -> Result<(), Error> {
-        if self.kind() == expected {
-            self.advance();
+    #[cold]
+    #[inline(never)]
+    fn err_unexpected_str(&self, tok: &'static str) -> Error {
+        parser_err(
+            self.cur_pos(),
+            self.budget,
+            format_args!("syntax error near unexpected token `{tok}'"),
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn err_expected_kind(&self, expected: &'static str) -> Error {
+        parser_err(
+            self.cur_pos(),
+            self.budget,
+            format_args!("Expected {expected}, got {}", self.cur_kind().display_name()),
+        )
+    }
+
+    pub(super) fn cur_expect(&mut self, expected: TokenKind) -> Result<(), Error> {
+        if self.cur_kind() == expected {
+            self.cur_advance();
             Ok(())
         } else {
-            Err(self.error_here(format_args!(
-                "Expected {}, got {}",
-                expected.display_name(),
-                self.kind().display_name()
-            )))
+            Err(self.err_expected_kind(expected.display_name()))
         }
     }
 
-    pub(super) fn skip_newlines(&mut self) -> Result<(), Error> {
-        while self.kind() == TokenKind::Newline {
-            self.advance();
-            self.attach_pending_heredocs()?;
+    #[inline(never)]
+    pub(super) fn push_frame(&mut self, frame: ParseFrame) -> Result<(), Error> {
+        Ok(self.frames.try_push(frame)?)
+    }
+
+    #[inline(never)]
+    pub(super) fn push_under_top(&mut self, parent: ParseFrame) -> Result<(), Error> {
+        let top = self.frames.pop().unwrap();
+        self.push_frame(parent)?;
+        self.push_frame(top)
+    }
+
+    /// Skips newlines; returns `Ok(true)` if a `HeredocAttach` frame was pushed on top of `self.frames`.
+    pub(super) fn skip_newlines_or_attach(&mut self) -> Result<bool, Error> {
+        while self.cur_kind() == TokenKind::Newline {
+            self.cur_advance();
+            if self.push_heredoc_attach_if_needed()? {
+                return Ok(true);
+            }
         }
+        Ok(false)
+    }
+
+    fn push_heredoc_attach_if_needed(&mut self) -> Result<bool, Error> {
+        if self.cur_script().pending_heredocs.is_empty() {
+            return Ok(false);
+        }
+        self.push_heredoc_attach_slow()?;
+        Ok(true)
+    }
+
+    #[inline(never)]
+    fn push_heredoc_attach_slow(&mut self) -> Result<(), Error> {
+        let budget = self.budget;
+        let pending = core::mem::replace(
+            &mut self.cur_script_mut().pending_heredocs,
+            KVec::new_in(budget),
+        );
+        self.push_frame(ParseFrame::HeredocAttach(HeredocAttachFrame {
+            pending,
+            idx: 0,
+            waiting_word: false,
+        }))?;
         Ok(())
     }
 
-    fn set_word_origin(&mut self, raw: &[u8], token: super::lexer::Token) -> Result<(), Error> {
-        self.ctx.check_lexical_depth(token.lexical_depth)?;
-        self.set_origin(raw, token.src_start, token.src_end, token.kind == TokenKind::HeredocContent)
+    fn compute_word_origin(
+        &mut self,
+        raw: SliceRef,
+        token: Token,
+        root_source: &[u8],
+    ) -> Result<OriginInfo, Error> {
+        self.check_lexical_depth(token.lexical_depth)?;
+        self.compute_origin(
+            raw,
+            token.src_start,
+            token.src_end,
+            token.kind == TokenKind::HeredocContent,
+            root_source,
+        )
     }
 
     pub(super) fn set_buffer_origin(&mut self, raw: &[u8], start: u32) -> Result<(), Error> {
