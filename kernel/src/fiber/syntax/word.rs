@@ -1311,7 +1311,7 @@ impl ParseCtx<'_, '_> {
             let analyzed = opt_u32(*scan_idx).is_some_and(|s| self.aux_raw(s as usize + 3) != NONE_U32);
             let matched = if analyzed {
                 let s = *scan_idx as usize;
-                if scan_contains(self.tmp_aux.as_mut_slice(), s + 3, &self.tmp_paren_opens, open) {
+                if scan_contains(self.tmp_aux.as_mut_slice(), s + 3, &self.tmp_scan_opens, open) {
                     None
                 } else {
                     self.find_matching_paren(raw, open)?
@@ -1347,7 +1347,6 @@ impl ParseCtx<'_, '_> {
         Ok(None)
     }
 
-    #[inline(never)]
     fn find_matching_paren(&mut self, raw: SliceRef, open: usize) -> PRes<Option<usize>> {
         let mut i = open + 1;
         let len = raw.len();
@@ -1355,7 +1354,7 @@ impl ParseCtx<'_, '_> {
         let mut next_charge_at = i + 64;
         while i < len {
             self.charge_scan(i, &mut next_charge_at)?;
-            match self.slice(raw)[i] {
+            match self.slice(raw).get(i).copied().unwrap_or(0) {
                 b'\\' if i + 1 < len => i += 2,
                 b'(' => {
                     depth += 1;
@@ -1374,28 +1373,27 @@ impl ParseCtx<'_, '_> {
         Ok(None)
     }
 
-    #[inline(never)]
     fn analyze_unmatched_parens(
         &mut self,
         raw: SliceRef,
         from: usize,
         scan_idx: &mut u32,
     ) -> PRes {
-        let base = self.tmp_paren_opens.len();
+        let base = self.tmp_scan_opens.len();
         let mut j = from;
         let len = raw.len();
         let mut next_charge_at = j + 64;
         while j < len {
             self.charge_scan(j, &mut next_charge_at)?;
-            match self.slice(raw)[j] {
+            match self.slice(raw).get(j).copied().unwrap_or(0) {
                 b'\\' if j + 1 < len => j += 2,
                 b'(' => {
-                    self.tmp_paren_opens.try_push(j as u32).map_err(|e| self.fail_mem(e))?;
+                    self.tmp_scan_opens.try_push(j as u32).map_err(|e| self.fail_mem(e))?;
                     j += 1;
                 }
                 b')' => {
-                    if self.tmp_paren_opens.len() > base {
-                        self.tmp_paren_opens.pop();
+                    if self.tmp_scan_opens.len() > base {
+                        self.tmp_scan_opens.pop();
                     }
                     j += 1;
                 }
@@ -1403,14 +1401,15 @@ impl ParseCtx<'_, '_> {
             }
         }
         let s = self.ensure_scan_slot(scan_idx)?;
-        let aux = self.tmp_aux.as_mut_slice();
-        aux[s + 3] = base as u32;
-        aux[s + 4] = self.tmp_paren_opens.len() as u32;
-        aux[s + 5] = base as u32;
+        let end = self.tmp_scan_opens.len() as u32;
+        if let Some([a, b, c]) = self.tmp_aux.as_mut_slice().get_mut(s + 3..s + 6) {
+            *a = base as u32;
+            *b = end;
+            *c = base as u32;
+        }
         Ok(())
     }
 
-    #[inline(never)]
     fn try_brace_at(
         &mut self,
         raw: SliceRef,
@@ -1418,12 +1417,12 @@ impl ParseCtx<'_, '_> {
         _err_pos: Pos,
         scan_idx: &mut u32,
     ) -> PRes<BraceOutcome> {
-        let brace_analyzed = opt_u32(*scan_idx).is_some_and(|s| self.tmp_aux[s as usize] != NONE_U32);
+        let brace_analyzed = opt_u32(*scan_idx).is_some_and(|s| self.aux_raw(s as usize) != NONE_U32);
         if brace_analyzed
             && !scan_contains(
                 self.tmp_aux.as_mut_slice(),
                 *scan_idx as usize,
-                &self.tmp_brace_opens,
+                &self.tmp_scan_opens,
                 open_idx,
             )
         {
@@ -1442,7 +1441,7 @@ impl ParseCtx<'_, '_> {
                 i = next;
                 continue;
             }
-            match bytes[i] {
+            match bytes.get(i).copied().unwrap_or(0) {
                 b'$' if bytes.get(i + 1) == Some(&b'{') => {
                     let Some((_, _, end)) = scan_braced_bounds(bytes, i + 1) else {
                         self.tmp_commas.truncate(commas_base as usize);
@@ -1485,7 +1484,7 @@ impl ParseCtx<'_, '_> {
             return Ok(BraceOutcome::CommaList { open_idx, close_idx, commas_base, commas_end });
         }
         if let Some(mut range_item) =
-            parse_brace_range(&self.slice(raw)[open_idx + 1..close_idx])
+            parse_brace_range(self.slice(raw).get(open_idx + 1..close_idx).unwrap_or(b""))
         {
             let full = self.push_slice_bytes(raw.sub(open_idx, close_idx + 1))?;
             if let BraceItem::Range { raw: r, .. } = &mut range_item {
@@ -1506,7 +1505,6 @@ impl ParseCtx<'_, '_> {
         Ok(BraceOutcome::None)
     }
 
-    #[inline(never)]
     fn analyze_valid_braces(
         &mut self,
         raw: SliceRef,
@@ -1517,7 +1515,7 @@ impl ParseCtx<'_, '_> {
         const FLAG_RANGE_OK: u32 = 1 << 30;
         const IDX_MASK: u32 = !(FLAG_COMMA | FLAG_RANGE_OK);
 
-        let base = self.tmp_brace_opens.len();
+        let base = self.tmp_scan_opens.len();
         let mut stack: KVec<u32> = KVec::new_in(self.budget);
         let len = raw.len();
         let mut i = start_from;
@@ -1532,7 +1530,7 @@ impl ParseCtx<'_, '_> {
                 i = next;
                 continue;
             }
-            match bytes[i] {
+            match bytes.get(i).copied().unwrap_or(0) {
                 b'$' if bytes.get(i + 1) == Some(&b'{') => {
                     if let Some(top) = stack.last_mut() {
                         *top &= !FLAG_RANGE_OK;
@@ -1561,9 +1559,10 @@ impl ParseCtx<'_, '_> {
                         let has_comma = (entry & FLAG_COMMA) != 0;
                         let can_be_range = (entry & FLAG_RANGE_OK) != 0;
                         if has_comma
-                            || (can_be_range && parse_brace_range(&bytes[open + 1..i]).is_some())
+                            || (can_be_range
+                                && parse_brace_range(bytes.get(open + 1..i).unwrap_or(b"")).is_some())
                         {
-                            self.tmp_brace_opens
+                            self.tmp_scan_opens
                                 .try_push(open as u32)
                                 .map_err(|e| self.fail_mem(e))?;
                         }
@@ -1581,27 +1580,30 @@ impl ParseCtx<'_, '_> {
             }
         }
         self.charge_scan(i, &mut next_charge_at)?;
-        self.tmp_brace_opens.as_mut_slice()[base..].sort_unstable();
+        if let Some(sl) = self.tmp_scan_opens.as_mut_slice().get_mut(base..) {
+            sl.sort_unstable();
+        }
         let s = self.ensure_scan_slot(scan_idx)?;
-        let aux = self.tmp_aux.as_mut_slice();
-        aux[s] = base as u32;
-        aux[s + 1] = self.tmp_brace_opens.len() as u32;
-        aux[s + 2] = base as u32;
+        let end = self.tmp_scan_opens.len() as u32;
+        if let Some([a, b, c]) = self.tmp_aux.as_mut_slice().get_mut(s..s + 3) {
+            *a = base as u32;
+            *b = end;
+            *c = base as u32;
+        }
         Ok(())
     }
 
     #[cold]
     #[inline(never)]
     fn fail_word_eof(&mut self, pos: Pos, msg: &'static str) {
-        let e = parser_err(pos, self.budget, format_args!("{msg}"));
+        let e = make_parser_err(pos, self.budget, &[msg.as_bytes()]);
         self.fail(e);
     }
 
     #[cold]
     #[inline(never)]
     fn fail_bad_subst(&mut self, err_pos: Pos, inner: SliceRef) {
-        let inner_str = core::str::from_utf8(self.slice(inner)).unwrap_or("?");
-        let e = parser_err(err_pos, self.budget, format_args!("${{{inner_str}}}: bad substitution"));
+        let e = make_parser_err(err_pos, self.budget, &[b"${", self.slice(inner), b"}: bad substitution"]);
         self.fail(e);
     }
 }
@@ -1612,7 +1614,6 @@ enum BraceOutcome {
     CommaList { open_idx: usize, close_idx: usize, commas_base: u32, commas_end: u32 },
 }
 
-#[inline(never)]
 fn scan_param_name(s: &[u8]) -> (usize, bool) {
     let Some(&first) = s.first() else {
         return (0, false);
@@ -1645,7 +1646,6 @@ fn scan_param_name(s: &[u8]) -> (usize, bool) {
     (0, false)
 }
 
-#[inline(never)]
 fn split_substring_colon_idx(s: &[u8]) -> (usize, Option<usize>) {
     let mut paren = 0u32;
     let mut brace = 0u32;
@@ -1667,7 +1667,6 @@ fn split_substring_colon_idx(s: &[u8]) -> (usize, Option<usize>) {
     (s.len(), None)
 }
 
-#[inline(never)]
 fn split_replacement_slash_idx(s: &[u8]) -> (usize, Option<usize>) {
     let mut i = 0;
     let mut brace = 0u32;
@@ -1688,13 +1687,12 @@ fn split_replacement_slash_idx(s: &[u8]) -> (usize, Option<usize>) {
     (s.len(), None)
 }
 
-#[inline(never)]
 fn parse_brace_range(inner: &[u8]) -> Option<BraceItem> {
     let first_dd = find_double_dot(inner, 0)?;
-    let part1 = &inner[..first_dd];
-    let rest = &inner[first_dd + 2..];
+    let part1 = inner.get(..first_dd)?;
+    let rest = inner.get(first_dd + 2..)?;
     let (part2, part3) = match find_double_dot(rest, 0) {
-        Some(second_dd) => (&rest[..second_dd], Some(&rest[second_dd + 2..])),
+        Some(second_dd) => (rest.get(..second_dd)?, rest.get(second_dd + 2..)),
         None => (rest, None),
     };
     if part1.is_empty() || part2.is_empty() {
@@ -1768,7 +1766,6 @@ fn parse_signed_i64(s: &[u8]) -> Option<i64> {
     Some(acc)
 }
 
-#[inline(never)]
 pub(super) fn skip_quoted(raw: &[u8], mut i: usize, quote: u8, allow_esc: bool) -> usize {
     while i < raw.len() {
         if allow_esc && raw[i] == b'\\' && i + 1 < raw.len() {
@@ -1782,9 +1779,8 @@ pub(super) fn skip_quoted(raw: &[u8], mut i: usize, quote: u8, allow_esc: bool) 
     raw.len()
 }
 
-#[inline(never)]
 fn try_skip_quote_or_esc(raw: &[u8], i: usize) -> Option<usize> {
-    match raw[i] {
+    match raw.get(i).copied().unwrap_or(0) {
         b'\\' if i + 1 < raw.len() => Some(i + 2),
         b'\'' => Some(skip_quoted(raw, i + 1, b'\'', false)),
         b'"' => Some(skip_quoted(raw, i + 1, b'"', true)),
@@ -1793,7 +1789,6 @@ fn try_skip_quote_or_esc(raw: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-#[inline(never)]
 fn scan_braced_bounds(raw: &[u8], open_brace: usize) -> Option<(usize, usize, usize)> {
     let mut i = open_brace + 1;
     let mut depth = 1u32;
@@ -1817,7 +1812,6 @@ fn scan_braced_bounds(raw: &[u8], open_brace: usize) -> Option<(usize, usize, us
     None
 }
 
-#[inline(never)]
 fn scan_dparen_bounds(raw: &[u8], first_lparen: usize) -> Option<(usize, usize, usize)> {
     let start = first_lparen + 2;
     let mut i = start;
@@ -1842,7 +1836,6 @@ fn scan_dparen_bounds(raw: &[u8], first_lparen: usize) -> Option<(usize, usize, 
     None
 }
 
-#[inline(never)]
 fn scan_cmd_subst_bounds(raw: &[u8], open_paren: usize) -> Option<(usize, usize, usize)> {
     let start = open_paren + 1;
     let mut i = start;
@@ -1856,7 +1849,7 @@ fn scan_cmd_subst_bounds(raw: &[u8], open_paren: usize) -> Option<(usize, usize,
     while i < raw.len() {
         let b = raw[i];
         if super::lexer::is_delimiter(b) && wlen > 0 {
-            let w = &wbuf[..wlen];
+            let w = wbuf.get(..wlen).unwrap_or(b"");
             if w == b"case" {
                 case_depth += 1;
             } else if w == b"in" && case_depth > 0 {
@@ -1929,7 +1922,6 @@ fn scan_cmd_subst_bounds(raw: &[u8], open_paren: usize) -> Option<(usize, usize,
     None
 }
 
-#[inline(never)]
 pub(super) fn find_matching_bracket(raw: &[u8], open: usize) -> Option<usize> {
     let mut i = open + 1;
     let mut depth = 1u32;
@@ -1948,7 +1940,6 @@ pub(super) fn find_matching_bracket(raw: &[u8], open: usize) -> Option<usize> {
     None
 }
 
-#[inline(never)]
 fn find_glob_bracket(raw: &[u8], open: usize) -> Option<usize> {
     let mut i = open + 1;
     if i >= raw.len() {
