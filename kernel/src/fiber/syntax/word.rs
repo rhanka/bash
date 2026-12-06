@@ -649,54 +649,66 @@ impl ParseCtx<'_, '_> {
                     }
                     f.lit_start = f.i;
                 }
-                lit_start = i;
+                b'$' => {
+                    self.step(f.err_pos)?;
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    match self.inspect_dollar(f.raw, f.i, f.err_pos, f.origin)? {
+                        DollarChild::Ready(part, next_i) => {
+                            f.parts.try_push(part)?;
+                            f.i = next_i;
+                            f.lit_start = next_i;
+                        }
+                        DollarChild::Param { inner, origin, next_i } => {
+                            let err_pos = f.err_pos;
+                            f.pending = PendingPart::Param { next_i };
+                            self.push_frame(ParseFrame::HeredocWord(f))?;
+                            self.start_param_expand(inner, err_pos, origin)?;
+                            return Ok(());
+                        }
+                        DollarChild::Arith { inner, origin, raw_span, next_i } => {
+                            let err_pos = f.err_pos;
+                            f.pending = PendingPart::Arith { raw: raw_span, next_i };
+                            self.push_frame(ParseFrame::HeredocWord(f))?;
+                            self.start_arith_root(inner, err_pos, origin, false)?;
+                            return Ok(());
+                        }
+                        DollarChild::SubScript { inner, origin, next_i } => {
+                            let err_pos = f.err_pos;
+                            f.pending = PendingPart::CmdSubst { backtick: false, next_i };
+                            self.push_frame(ParseFrame::HeredocWord(f))?;
+                            self.start_sub_script(inner, err_pos, origin)?;
+                            return Ok(());
+                        }
+                    }
+                }
+                b'`' => {
+                    self.step(f.err_pos)?;
+                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+                    let (raw, i, err_pos, origin) = (f.raw, f.i, f.err_pos, f.origin);
+                    let next_i = self.launch_backtick(raw, i, err_pos, origin, true)?;
+                    f.pending = PendingPart::CmdSubst { backtick: true, next_i };
+                    self.push_frame(ParseFrame::HeredocWord(f))?;
+                    return Ok(());
+                }
+                _ => f.i += 1,
             }
-            b'\\' => {
-                // Non-special backslash inside double quotes stays literal (skip next byte so \" check isn't fooled)
-                i += if i + 1 < raw.len() { 2 } else { 1 };
-            }
-            b'$' => {
-                flush_lit(raw, lit_start, i, &mut inner_parts, ctx)?;
-                let (part, next_i) = parse_dollar(raw, i, err_pos, ctx, true)?;
-                inner_parts.try_push(part)?;
-                i = next_i;
-                lit_start = i;
-            }
-            b'`' => {
-                flush_lit(raw, lit_start, i, &mut inner_parts, ctx)?;
-                let (part, next_i) = parse_backtick(raw, i, err_pos, ctx, true)?;
-                inner_parts.try_push(part)?;
-                i = next_i;
-                lit_start = i;
-            }
-            _ => i += 1,
         }
+        self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
+        let p_start = self.ast.parts.len();
+        self.ast.parts.try_extend_from_slice(&f.parts)?;
+        let word = self.ast.push_word(Span::new(p_start, self.ast.parts.len()))?;
+        if f.pop_temp {
+            self.bufs.pop();
+        }
+        self.ret = ParseResult::Word(word);
+        Ok(())
     }
-    let p_start = ctx.ast.parts.len();
-    ctx.ast.parts.try_extend_from_slice(&inner_parts)?;
-    Ok((
-        WordPart::DoubleQuoted(Span::new(p_start, ctx.ast.parts.len())),
-        i,
-    ))
-}
 
-fn parse_dollar(
-    raw: &[u8],
-    dollar_idx: usize,
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-    in_dq: bool,
-) -> Result<(WordPart, usize), Error> {
-    ctx.step(err_pos)?;
-    let next = dollar_idx + 1;
-    match raw.get(next).copied() {
-        Some(b'{') => {
-            let Some((inner, end_after)) = scan_braced_inner(raw, next) else {
-                return Err(parser_err(
-                    Pos { line: 0, col: 0 },
-                    ctx.budget,
-                    format_args!("unexpected EOF while looking for matching '}}'"),
-                ));
+    #[inline(never)]
+    pub(super) fn step_brace_comma(&mut self, mut f: BraceCommaFrame) -> Result<(), Error> {
+        if f.waiting {
+            let ParseResult::Word(w) = self.take_ret() else {
+                unreachable!();
             };
             let idx = parse_param_expand(inner, err_pos, ctx)?;
             Ok((WordPart::ParamExpand(idx), end_after))
