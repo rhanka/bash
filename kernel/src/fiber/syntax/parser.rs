@@ -1757,15 +1757,23 @@ impl ParseCtx<'_, '_> {
         self.cur_advance();
         self.enter_compound()?;
 
-        // C-style `for (( init; cond; update ))`
-        if !select && self.kind() == TokenKind::DParenStart {
-            let cmd = self.parse_c_style_for(start_line);
-            self.ctx.depth -= 1;
-            return cmd;
+        if !select && self.cur_kind() == TokenKind::DParenStart {
+            self.cur_advance(); // consume `((`
+            self.push_frame(ParseFrame::CStyleFor(CStyleForFrame {
+                line: start_line,
+                init: None,
+                cond: None,
+                update: None,
+                empty_cond: false,
+                brace_body: false,
+                body: Span::empty(),
+                phase: CForPhase::Init,
+            }))?;
+            return Ok(());
         }
 
         if !matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Name
                 | TokenKind::Word
                 | TokenKind::Number
@@ -1773,50 +1781,14 @@ impl ParseCtx<'_, '_> {
                 | TokenKind::Do
                 | TokenKind::Done
         ) {
-            self.ctx.depth -= 1;
-            return Err(self.error_here(format_args!(
-                "Expected NAME, got {}",
-                self.kind().display_name()
-            )));
+            self.leave_depth();
+            return Err(self.err_expected_kind("NAME"));
         }
-        let var = self.ctx.ast.push_bytes(self.lexeme())?;
-        self.advance();
-
-        self.skip_newlines()?;
-        let words = if self.kind() == TokenKind::In {
-            self.advance();
-            let mut list = KVec::new_in(self.ctx.budget);
-            while self.is_word_like_in_list() {
-                let w = self.consume_word(true)?;
-                list.try_push(w)?;
-            }
-            if matches!(self.kind(), TokenKind::Semicolon | TokenKind::Newline) {
-                self.advance();
-                self.attach_pending_heredocs()?;
-            }
-            let start = self.ctx.ast.word_lists.len();
-            self.ctx.ast.word_lists.try_extend_from_slice(&list)?;
-            Some(Span::new(start, self.ctx.ast.word_lists.len()))
-        } else {
-            if self.kind() == TokenKind::Semicolon {
-                self.advance();
-            }
-            None
-        };
-
-        self.skip_newlines()?;
-        self.expect(TokenKind::Do)?;
-        let body = self.parse_compound_list()?;
-        if body.is_empty() {
-            self.ctx.depth -= 1;
-            return Err(self.error_here(format_args!("syntax error near unexpected token `done'")));
-        }
-        self.expect(TokenKind::Done)?;
-        self.ctx.depth -= 1;
-
-        let redirs = self.parse_trailing_redirs()?;
-        let select_source = select.then(|| self.root_span(start, self.prev_src_end())).flatten();
-        Ok(self.ctx.ast.push_cmd(Command::For {
+        let var = self.push_cur_lexeme()?;
+        self.cur_advance();
+        self.push_frame(ParseFrame::For(ForFrame {
+            select,
+            start,
             var,
             words,
             body,
