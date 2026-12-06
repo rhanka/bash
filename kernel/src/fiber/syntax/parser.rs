@@ -1009,61 +1009,102 @@ enum SimplePhase {
     Loop,
     AfterWord { name_source: Option<Span> },
     AfterRedirWord { fd: Option<u32>, fd_var: Option<Span>, op: RedirOp },
+    AfterAssignValue { name: Span, subscript: Option<Span>, append: bool },
+    AfterAssignArray { name: Span, append: bool },
+}
+
+pub(super) struct SimpleCmdFrame {
+    line: u32,
+    assigns: KVec<Assign>,
+    args: KVec<WordId>,
+    redirs: KVec<(Redir, Option<(bool, bool)>)>,
+    name: Option<WordId>,
+    name_source: Option<Span>,
+    phase: SimplePhase,
+}
+
+enum TrailingRedirPhase {
+    Loop,
+    AfterWord { fd: Option<u32>, fd_var: Option<Span>, op: RedirOp },
+}
+
+pub(super) struct TrailingRedirsFrame {
+    redirs: KVec<(Redir, Option<(bool, bool)>)>,
+    phase: TrailingRedirPhase,
+}
+
+pub(super) struct HeredocAttachFrame {
+    pending: KVec<PendingHeredocRedir>,
+    idx: usize,
+    waiting_word: bool,
+}
+
+// ============================================================================
+// Parser step handlers
+// ============================================================================
+
+impl ParseCtx<'_, '_> {
+    #[inline(never)]
+    fn step_heredoc_attach(
+        &mut self,
+        mut f: HeredocAttachFrame,
+        root_source: &[u8],
+    ) -> Result<(), Error> {
+        if f.waiting_word {
+            let ParseResult::Word(content) = self.take_ret() else {
+                unreachable!();
             };
-            self.ctx.ast.redirs.as_mut_slice()[item.redir_idx].target = RedirTarget::HereDoc {
+            let item = &f.pending[f.idx];
+            self.ast.redirs.as_mut_slice()[item.redir_idx].target = RedirTarget::HereDoc {
                 content,
                 strip_tabs: item.strip_tabs,
                 quoted: item.quoted,
             };
+            f.idx += 1;
+            f.waiting_word = false;
+        }
+        while f.idx < f.pending.len() {
+            let strip_tabs = f.pending[f.idx].strip_tabs;
+            let quoted = f.pending[f.idx].quoted;
+            let redir_idx = f.pending[f.idx].redir_idx;
+            if self.cur_kind() == TokenKind::HeredocContent {
+                let script_idx = (self.scripts.len() - 1) as u32;
+                let token = {
+                    let s = self.cur_script();
+                    s.lex.at(s.at)
+                };
+                let slice = SliceRef {
+                    buf: BufSrc::ScriptLex(script_idx),
+                    start: token.text.start,
+                    end: token.text.end,
+                };
+                let origin = self.compute_word_origin(slice, token, root_source)?;
+                self.cur_advance();
+                let err_pos = self.cur_pos();
+                f.waiting_word = true;
+                self.push_frame(ParseFrame::HeredocAttach(f))?;
+                self.start_heredoc_word(slice, quoted, err_pos, origin, false)?;
+                return Ok(());
+            }
+            let content = self.ast.push_literal_word(b"")?;
+            self.ast.redirs.as_mut_slice()[redir_idx].target = RedirTarget::HereDoc {
+                content,
+                strip_tabs,
+                quoted,
+            };
+            f.idx += 1;
         }
         Ok(())
     }
 
-    fn parse_root_list(&mut self) -> Result<Span, Error> {
-        let mut first_stmt: Option<StmtId> = None;
-        let mut stmts = KVec::new_in(self.ctx.budget);
-        let mut top_count: usize = 0;
-
+    #[inline(never)]
+    fn step_script(&mut self, mut f: ScriptFrame) -> Result<(), Error> {
         loop {
-            self.skip_newlines()?;
-            self.attach_pending_heredocs()?;
-            if self.kind() == TokenKind::Eof {
-                break;
-            }
-            self.step()?;
-            top_count += 1;
-            if top_count > TOP_STMT_CAP {
-                if self.ctx.analyzing() { return Err(Error::Work); }
-                return Err(self.error_here(format_args!(
-                    "Parser stuck: too many iterations (>{TOP_STMT_CAP})"
-                )));
-            }
-
-            // Deferred errors at root list for stray `}` or `)`.
-            let stmt_id = if matches!(self.kind(), TokenKind::RBrace | TokenKind::RParen) {
-                let tok_str = if self.kind() == TokenKind::RBrace {
-                    b"syntax error near unexpected token `}'".as_slice()
-                } else {
-                    b"syntax error near unexpected token `)'".as_slice()
-                };
-                let src_start = self.src_start();
-                self.advance();
-                let msg = self.ctx.ast.push_bytes(tok_str)?;
-                self.ctx.ast.push_stmt(Stmt {
-                    pipelines: Span::empty(),
-                    ops: Span::empty(),
-                    background: false,
-                    deferred_error: Some(msg),
-                    root_source: self.root_span(src_start, self.prev_src_end()),
-                    origin_unknown: self.origin.is_none(),
-                    source_span: Span::new(src_start as usize, self.prev_src_end() as usize),
-                    line: 1,
-                })?
-            } else {
-                let id = self.parse_statement()?;
-                match self.kind() {
-                    TokenKind::Semicolon => {
-                        self.advance();
+            match f.phase {
+                ScriptPhase::Next => {
+                    if self.skip_newlines_or_attach()? || self.push_heredoc_attach_if_needed()? {
+                        self.push_under_top(ParseFrame::Script(f))?;
+                        return Ok(());
                     }
                     TokenKind::Newline => {
                         self.advance();
