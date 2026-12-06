@@ -993,21 +993,23 @@ impl ParseCtx<'_, '_> {
                 return self.push_arith(ArithExpr::DynamicNumber { prefix, suffix });
             }
 
-            if bytes.get(f.at) == Some(&b'[') {
-                let err_start = f.at;
-                let _ = scan_delimited(bytes, &mut f.at, b'[', b']');
+            if bytes.get(at) == Some(&b'[') {
+                let err_start = at;
+                let _ = scan_delimited(bytes, &mut at, b'[', b']');
+                f.at = at as u32;
                 let number = self.push_slice_bytes(tok_ref)?;
-                let error_token = self.push_slice_bytes(f.src.sub(err_start, f.at))?;
+                let error_token = self.push_slice_bytes(f.src.sub(err_start, at))?;
                 return self.push_arith(ArithExpr::NumberSubscript { number, error_token });
             }
 
-            let token = &bytes[start..tok_end];
-            if token.len() >= 2 && token[0] == b'0' && matches!(token[1], b'x' | b'X') {
-                if token.len() == 2 {
+            f.at = at as u32;
+            let token = bytes.get(start..tok_end).unwrap_or(b"");
+            if let [b'0', b'x' | b'X', rest @ ..] = token {
+                if rest.is_empty() {
                     return self.arith_syntax_error_slice(b"invalid hex constant", tok_ref);
                 }
                 (16, f.src.sub(start + 2, tok_end), b"invalid hex constant".as_slice(), tok_ref)
-            } else if token.len() >= 2 && token[0] == b'0' {
+            } else if token.len() >= 2 && token.first() == Some(&b'0') {
                 (8, f.src.sub(start + 1, tok_end), b"value too great for base".as_slice(), tok_ref)
             } else {
                 (10, tok_ref, b"invalid number".as_slice(), tok_ref)
@@ -1020,9 +1022,9 @@ impl ParseCtx<'_, '_> {
     }
 
     fn extract_dynamic_base_span(&self, id: ArithId) -> Option<Span> {
-        match self.ast.arith_nodes[id.0 as usize] {
-            ArithExpr::Var { name, .. } => Some(name),
-            ArithExpr::BracedExp(s) => Some(s),
+        match self.ast.arith_nodes.get(id.0 as usize).copied() {
+            Some(ArithExpr::Var { name, .. }) => Some(name),
+            Some(ArithExpr::BracedExp(s)) => Some(s),
             _ => None,
         }
     }
@@ -1044,26 +1046,29 @@ impl ParseCtx<'_, '_> {
     }
 
     fn arith_is_syntax_error(&self, id: ArithId) -> bool {
-        matches!(self.ast.arith_nodes[id.0 as usize], ArithExpr::SyntaxError { .. })
+        matches!(self.ast.arith_nodes.get(id.0 as usize), Some(ArithExpr::SyntaxError { .. }))
     }
 
     #[cold]
     #[inline(never)]
     fn arith_patch_err_tok(&mut self, id: ArithId, tok: &[u8]) -> PRes {
-        if let ArithExpr::SyntaxError { message, error_token } = self.ast.arith_nodes[id.0 as usize] {
+        if let Some(&ArithExpr::SyntaxError { message, error_token }) =
+            self.ast.arith_nodes.get(id.0 as usize)
+        {
             if error_token.is_empty() && self.ast.bytes(message) == b"operand expected" {
                 let sp = self.push_bytes(tok)?;
-                self.ast.arith_nodes[id.0 as usize] = ArithExpr::SyntaxError {
-                    message,
-                    error_token: sp,
-                };
+                if let Some(slot) = self.ast.arith_nodes.as_mut_slice().get_mut(id.0 as usize) {
+                    *slot = ArithExpr::SyntaxError {
+                        message,
+                        error_token: sp,
+                    };
+                }
             }
         }
         Ok(())
     }
 }
 
-#[inline(never)]
 fn skip_ws(src: &[u8], at: &mut usize) {
     while *at < src.len() {
         match src[*at] {
@@ -1074,62 +1079,40 @@ fn skip_ws(src: &[u8], at: &mut usize) {
     }
 }
 
-#[inline(never)]
 fn peek_assign_op(rest: &[u8]) -> Option<(ArithAssignOp, usize)> {
-    match rest {
-        [b'<', b'<', b'=', ..] => Some((ArithAssignOp::Shl, 3)),
-        [b'>', b'>', b'=', ..] => Some((ArithAssignOp::Shr, 3)),
-        [b'+', b'=', ..] => Some((ArithAssignOp::Add, 2)),
-        [b'-', b'=', ..] => Some((ArithAssignOp::Sub, 2)),
-        [b'*', b'=', ..] => Some((ArithAssignOp::Mul, 2)),
-        [b'/', b'=', ..] => Some((ArithAssignOp::Div, 2)),
-        [b'%', b'=', ..] => Some((ArithAssignOp::Mod, 2)),
-        [b'&', b'=', ..] => Some((ArithAssignOp::BitAnd, 2)),
-        [b'|', b'=', ..] => Some((ArithAssignOp::BitOr, 2)),
-        [b'^', b'=', ..] => Some((ArithAssignOp::BitXor, 2)),
-        [b'=', next, ..] if *next != b'=' => Some((ArithAssignOp::Assign, 1)),
-        [b'='] => Some((ArithAssignOp::Assign, 1)),
-        _ => None,
+    const OPS: [ArithAssignOp; 11] = [
+        ArithAssignOp::Assign, ArithAssignOp::Add, ArithAssignOp::Sub, ArithAssignOp::Mul,
+        ArithAssignOp::Div, ArithAssignOp::Mod, ArithAssignOp::Shl, ArithAssignOp::Shr,
+        ArithAssignOp::BitAnd, ArithAssignOp::BitOr, ArithAssignOp::BitXor,
+    ];
+    for (i, tok) in ASSIGN_TOKS.split(|&b| b == 0).enumerate() {
+        if rest.starts_with(tok) && (i != 0 || rest.get(1) != Some(&b'=')) {
+            return OPS.get(i).map(|&op| (op, tok.len()));
+        }
     }
+    None
 }
 
-#[inline(never)]
 fn peek_bin_op(rest: &[u8]) -> Option<(ArithBinOp, u8, usize)> {
-    match rest {
-        [b'|', b'|', ..] => Some((ArithBinOp::LogOr, 1, 2)),
-        [b'&', b'&', ..] => Some((ArithBinOp::LogAnd, 2, 2)),
-        [b'|', b'=', ..] => None,
-        [b'|', ..] => Some((ArithBinOp::BitOr, 3, 1)),
-        [b'^', b'=', ..] => None,
-        [b'^', ..] => Some((ArithBinOp::BitXor, 4, 1)),
-        [b'&', b'=', ..] => None,
-        [b'&', ..] => Some((ArithBinOp::BitAnd, 5, 1)),
-        [b'=', b'=', ..] => Some((ArithBinOp::Eq, 6, 2)),
-        [b'!', b'=', ..] => Some((ArithBinOp::Ne, 6, 2)),
-        [b'<', b'<', b'=', ..] => None,
-        [b'>', b'>', b'=', ..] => None,
-        [b'<', b'<', ..] => Some((ArithBinOp::Shl, 8, 2)),
-        [b'>', b'>', ..] => Some((ArithBinOp::Shr, 8, 2)),
-        [b'<', b'=', ..] => Some((ArithBinOp::Le, 7, 2)),
-        [b'>', b'=', ..] => Some((ArithBinOp::Ge, 7, 2)),
-        [b'<', ..] => Some((ArithBinOp::Lt, 7, 1)),
-        [b'>', ..] => Some((ArithBinOp::Gt, 7, 1)),
-        [b'+', b'+' | b'=', ..] => None,
-        [b'+', ..] => Some((ArithBinOp::Add, 9, 1)),
-        [b'-', b'-' | b'=', ..] => None,
-        [b'-', ..] => Some((ArithBinOp::Sub, 9, 1)),
-        [b'*', b'*', ..] => Some((ArithBinOp::Pow, 11, 2)),
-        [b'*', b'=', ..] => None,
-        [b'*', ..] => Some((ArithBinOp::Mul, 10, 1)),
-        [b'/', b'=', ..] => None,
-        [b'/', ..] => Some((ArithBinOp::Div, 10, 1)),
-        [b'%', b'=', ..] => None,
-        [b'%', ..] => Some((ArithBinOp::Mod, 10, 1)),
-        _ => None,
+    const TOKS: &[u8] = b"**\0<<\0>>\0<=\0>=\0==\0!=\0&&\0||\0+\0-\0*\0/\0%\0<\0>\0&\0|\0^";
+    const OPS: [ArithBinOp; 19] = [
+        ArithBinOp::Pow, ArithBinOp::Shl, ArithBinOp::Shr, ArithBinOp::Le, ArithBinOp::Ge,
+        ArithBinOp::Eq, ArithBinOp::Ne, ArithBinOp::LogAnd, ArithBinOp::LogOr,
+        ArithBinOp::Add, ArithBinOp::Sub, ArithBinOp::Mul, ArithBinOp::Div, ArithBinOp::Mod,
+        ArithBinOp::Lt, ArithBinOp::Gt, ArithBinOp::BitAnd, ArithBinOp::BitOr, ArithBinOp::BitXor,
+    ];
+    const PRECS: [u8; 19] = [11, 8, 8, 7, 7, 6, 6, 2, 1, 9, 9, 10, 10, 10, 7, 7, 5, 3, 4];
+    if peek_assign_op(rest).is_some() || rest.starts_with(b"++") || rest.starts_with(b"--") {
+        return None;
     }
+    for (i, tok) in TOKS.split(|&b| b == 0).enumerate() {
+        if rest.starts_with(tok) {
+            return Some((OPS.get(i).copied()?, PRECS.get(i).copied()?, tok.len()));
+        }
+    }
+    None
 }
 
-#[inline(never)]
 fn peek_unary_op(rest: &[u8]) -> Option<(ArithUnaryOp, usize)> {
     match rest {
         [b'+', b'+', ..] => Some((ArithUnaryOp::Inc, 2)),
@@ -1167,7 +1150,6 @@ fn scan_nested_dparen(src: &[u8], at: &mut usize) -> (usize, usize) {
     (start, *at)
 }
 
-#[inline(never)]
 fn scan_delimited(src: &[u8], at: &mut usize, open: u8, close: u8) -> (usize, usize) {
     *at += 1; // skip open
     let start = *at;
@@ -1194,10 +1176,10 @@ fn scan_delimited(src: &[u8], at: &mut usize, open: u8, close: u8) -> (usize, us
 }
 
 fn trim_ascii_bounds(src: &[u8], mut s: usize, mut e: usize) -> (usize, usize) {
-    while s < e && matches!(src[s], b' ' | b'\t' | b'\r' | b'\n') {
+    while s < e && src.get(s).is_some_and(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
         s += 1;
     }
-    while e > s && matches!(src[e - 1], b' ' | b'\t' | b'\r' | b'\n') {
+    while e > s && src.get(e - 1).is_some_and(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
         e -= 1;
     }
     (s, e)
@@ -1246,20 +1228,20 @@ fn digit_value(base: u32, b: u8) -> Option<u32> {
 }
 
 fn parse_signed_base10_prefix(mut s: &[u8]) -> i64 {
-    while let Some(&b) = s.first() {
+    while let Some((&b, rest)) = s.split_first() {
         if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c) {
-            s = &s[1..];
+            s = rest;
         } else {
             break;
         }
     }
-    let neg = match s.first() {
-        Some(b'-') => {
-            s = &s[1..];
+    let neg = match s.split_first() {
+        Some((b'-', rest)) => {
+            s = rest;
             true
         }
-        Some(b'+') => {
-            s = &s[1..];
+        Some((b'+', rest)) => {
+            s = rest;
             false
         }
         _ => false,
