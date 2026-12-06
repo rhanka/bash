@@ -624,97 +624,59 @@ impl ParseCtx<'_, '_> {
             }
         }
 
-    /// Iterative shunting-yard parser for all binary operators (`||` through `**`),
-    /// avoiding an 11-deep Rust call-stack chain per nesting level.
-    fn parse_bin_expr(&mut self) -> Result<ArithId, Error> {
-        let first = self.parse_unary()?;
-        if self.is_syntax_error(first) {
-            return Ok(first);
-        }
-        self.skip_ws();
-        let Some((first_op, first_prec, first_len)) = self.peek_bin_op() else {
-            return Ok(first);
-        };
-        self.parse_bin_expr_tail(first, first_op, first_prec, first_len)
-    }
-
-    #[inline(never)]
-    fn parse_bin_expr_tail(
-        &mut self,
-        first: ArithId,
-        first_op: ArithBinOp,
-        first_prec: u8,
-        first_len: usize,
-    ) -> Result<ArithId, Error> {
-        let mut vals = KVec::new_in(self.ctx.budget);
-        let mut ops: KVec<(ArithBinOp, u8)> = KVec::new_in(self.ctx.budget);
-        vals.try_push(first)?;
-        self.step()?;
-        let mut last_op = &self.src[self.at..self.at + first_len];
-        self.at += first_len;
-        ops.try_push((first_op, first_prec))?;
-        loop {
-            let rhs = self.parse_unary()?;
-            if self.is_syntax_error(rhs) {
-                self.patch_err_tok(rhs, last_op)?;
-                return Ok(rhs);
+        // Binary shunting-yard
+        if self.arith_is_syntax_error(expr) {
+            if !f.bin_ops.is_empty() {
+                let (s, e) = f.last_bin_op;
+                self.arith_patch_err_tok_slice(expr, f.src.sub(s, e))?;
+                f.bin_ops.clear();
+                f.bin_vals.clear();
             }
-            vals.try_push(rhs)?;
-            self.skip_ws();
-            let Some((op, prec, len)) = self.peek_bin_op() else {
-                break;
-            };
-            while let Some(&(top_op, top_prec)) = ops.last() {
+            return self.arith_finish_bin(f, expr);
+        }
+
+        skip_ws(self.slice(f.src), &mut f.at);
+        if let Some((op, prec, len)) = peek_bin_op(&self.slice(f.src)[f.at..]) {
+            f.bin_vals.try_push(expr)?;
+            while let Some(&(top_op, top_prec)) = f.bin_ops.last() {
                 if top_prec > prec || (top_prec == prec && op != ArithBinOp::Pow) {
-                    ops.pop();
-                    let right = vals.pop().unwrap();
-                    let left = vals.pop().unwrap();
-                    let node = self.ctx.ast.push_arith(ArithExpr::Binary {
+                    f.bin_ops.pop();
+                    let right = f.bin_vals.pop().unwrap();
+                    let left = f.bin_vals.pop().unwrap();
+                    let node = self.ast.push_arith(ArithExpr::Binary {
                         op: top_op,
                         left,
                         right,
                     })?;
-                    vals.try_push(node)?;
+                    f.bin_vals.try_push(node)?;
                 } else {
                     break;
                 }
             }
-            self.step()?;
-            last_op = &self.src[self.at..self.at + len];
-            self.at += len;
-            ops.try_push((op, prec))?;
+            self.step(f.err_pos)?;
+            f.last_bin_op = (f.at, f.at + len);
+            f.at += len;
+            f.bin_ops.try_push((op, prec))?;
+            f.phase = ArithPhase::ParseUnary;
+            return Ok(Reduction::Continue);
         }
-        while let Some((top_op, _)) = ops.pop() {
-            let right = vals.pop().unwrap();
-            let left = vals.pop().unwrap();
-            let node = self.ctx.ast.push_arith(ArithExpr::Binary {
-                op: top_op,
-                left,
-                right,
-            })?;
-            vals.try_push(node)?;
-        }
-        Ok(vals.pop().unwrap())
-    }
 
-    fn peek_unary_op(&self) -> Option<(ArithUnaryOp, usize)> {
-        match self.rest() {
-            [b'+', b'+', ..] => Some((ArithUnaryOp::Inc, 2)),
-            [b'-', b'-', ..] => Some((ArithUnaryOp::Dec, 2)),
-            [b'+', ..] => Some((ArithUnaryOp::Pos, 1)),
-            [b'-', ..] => Some((ArithUnaryOp::Neg, 1)),
-            [b'!', ..] => Some((ArithUnaryOp::LogNot, 1)),
-            [b'~', ..] => Some((ArithUnaryOp::BitNot, 1)),
-            _ => None,
+        if !f.bin_ops.is_empty() {
+            f.bin_vals.try_push(expr)?;
+            while let Some((top_op, _)) = f.bin_ops.pop() {
+                let right = f.bin_vals.pop().unwrap();
+                let left = f.bin_vals.pop().unwrap();
+                let node = self.ast.push_arith(ArithExpr::Binary {
+                    op: top_op,
+                    left,
+                    right,
+                })?;
+                f.bin_vals.try_push(node)?;
+            }
+            expr = f.bin_vals.pop().unwrap();
         }
-    }
 
-    fn parse_unary(&mut self) -> Result<ArithId, Error> {
-        self.skip_ws();
-        if self.peek_unary_op().is_some() {
-            return self.parse_unary_chain();
-        }
-        self.parse_postfix()
+        self.arith_finish_bin(f, expr)
     }
 
     #[inline(never)]
