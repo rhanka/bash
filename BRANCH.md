@@ -15,6 +15,7 @@ Slice L5-2 of `spec/lots/L5.md` (§2, §4.6, §5.6, §5.7): implement `Command::
   - `BRANCH.md`
   - `kernel/src/fiber.rs`
   - `kernel/src/fiber/vm.rs`
+  - `kernel/src/fiber/scope.rs`
   - `kernel/src/fiber/case.rs`
   - `kernel/src/fiber/pattern.rs`
   - `kernel/src/fiber/cond.rs`
@@ -47,6 +48,11 @@ Slice L5-2 of `spec/lots/L5.md` (§2, §4.6, §5.6, §5.7): implement `Command::
 
 ## Feedback Loop
 - attention: Room-1 snapshots for §6 Group B (`test/cases/l5/*`) are not on this branch; Room 2 validates all L5-2 cases and Group F divergences (rows 2, 3, 10, V10) through native Rust tests and JS end-to-end tests under `test/`.
+- `BR05-EX1` (conductor-approved scope exception on `kernel/src/fiber/syntax/cond.rs` beyond L5 §3.1 `-R`-only rule):
+  - **Reason:** Room-1 snapshot `26-cond-parse-errors.snap.json` expects `bash: syntax error: Parse error at 1:7: unexpected argument \`<' to conditional unary operator` for `[[ -f < ]]`, whereas `parse_cond_primary` previously skipped the unary path whenever `peek_binary_op(1)` matched `<`.
+  - **Impact:** Minimal diagnostic-only check in `parse_cond_primary` when a unary operator is followed by `<`/`>` before a conditional terminator; valid binary forms like `[[ -f < b ]]` and `[[ -f == -f ]]` are unchanged.
+  - **Rollback:** Revert the single hunk in `kernel/src/fiber/syntax/cond.rs`.
+- `kernel/src/fiber/scope.rs` (added to L5-2 `Allowed Paths`; already an L5 §3.1 allowed path): replaced the O(N^2) linear scan `frame.cells.iter().any(...)` in `declare_local` with `OrderedNames<SavedCell>` (O(log N), reusing the existing `KMap<Name, usize>` monomorphization) so S4 (`test/l5-security.test.mjs`) trips `maxLiveBytes` well before `micro`'s 10 s `maxExecutionTimeMs` on GitHub CI.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
