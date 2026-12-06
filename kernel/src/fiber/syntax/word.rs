@@ -1354,18 +1354,21 @@ impl ParseCtx<'_, '_> {
         Ok((WordPart::AnsiCQuoted(s), (end + 1).min(len)))
     }
 
-    fn flush_lit_slice(
-        &mut self,
-        raw: SliceRef,
-        start: usize,
-        end: usize,
-        parts: &mut KVec<WordPart>,
-    ) -> Result<(), Error> {
+    #[inline(never)]
+    fn flush_lit_slice(&mut self, raw: SliceRef, start: usize, end: usize) -> PRes {
         if end > start {
             let s = self.push_slice_bytes(raw.sub(start, end))?;
-            parts.try_push(WordPart::Literal(s))?;
+            self.push_part(WordPart::Literal(s))?;
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    fn ensure_scan_slot(&mut self, scan_idx: &mut u32) -> PRes<usize> {
+        if *scan_idx == NONE_U32 {
+            *scan_idx = self.push_tmp_aux_slice(&[NONE_U32; 6])?;
+        }
+        Ok(*scan_idx as usize)
     }
 
     #[inline(never)]
@@ -1373,16 +1376,18 @@ impl ParseCtx<'_, '_> {
         &mut self,
         raw: SliceRef,
         i: usize,
-        paren_scan: &mut ParenScan,
+        scan_idx: &mut u32,
         can_have_rbracket: &mut bool,
-    ) -> Result<Option<(WordPart, usize)>, Error> {
+    ) -> PRes<Option<(WordPart, usize)>> {
         let b = self.slice(raw)[i];
         if matches!(b, b'@' | b'*' | b'+' | b'?' | b'!')
             && self.slice(raw).get(i + 1) == Some(&b'(')
         {
             let open = i + 1;
-            let matched = if paren_scan.analyzed {
-                if paren_scan.is_unmatched(open) {
+            let analyzed = opt_u32(*scan_idx).is_some_and(|s| self.tmp_aux[s as usize + 3] != NONE_U32);
+            let matched = if analyzed {
+                let s = *scan_idx as usize;
+                if scan_contains(self.tmp_aux.as_mut_slice(), s + 3, &self.tmp_paren_opens, open) {
                     None
                 } else {
                     self.find_matching_paren(raw, open)?
@@ -1390,7 +1395,7 @@ impl ParseCtx<'_, '_> {
             } else {
                 let found = self.find_matching_paren(raw, open)?;
                 if found.is_none() {
-                    self.analyze_unmatched_parens(raw, open, paren_scan)?;
+                    self.analyze_unmatched_parens(raw, open, scan_idx)?;
                 }
                 found
             };
@@ -1418,7 +1423,8 @@ impl ParseCtx<'_, '_> {
         Ok(None)
     }
 
-    fn find_matching_paren(&mut self, raw: SliceRef, open: usize) -> Result<Option<usize>, Error> {
+    #[inline(never)]
+    fn find_matching_paren(&mut self, raw: SliceRef, open: usize) -> PRes<Option<usize>> {
         let mut i = open + 1;
         let len = raw.len();
         let mut depth = 1u32;
@@ -1444,13 +1450,14 @@ impl ParseCtx<'_, '_> {
         Ok(None)
     }
 
+    #[inline(never)]
     fn analyze_unmatched_parens(
         &mut self,
         raw: SliceRef,
         from: usize,
-        scan: &mut ParenScan,
-    ) -> Result<(), Error> {
-        scan.analyzed = true;
+        scan_idx: &mut u32,
+    ) -> PRes {
+        let base = self.tmp_paren_opens.len();
         let mut j = from;
         let len = raw.len();
         let mut next_charge_at = j + 64;
@@ -1459,76 +1466,64 @@ impl ParseCtx<'_, '_> {
             match self.slice(raw)[j] {
                 b'\\' if j + 1 < len => j += 2,
                 b'(' => {
-                    scan.unmatched_opens.try_push(j as u32)?;
+                    self.tmp_paren_opens.try_push(j as u32).map_err(|e| self.fail_mem(e))?;
                     j += 1;
                 }
                 b')' => {
-                    scan.unmatched_opens.pop();
+                    if self.tmp_paren_opens.len() > base {
+                        self.tmp_paren_opens.pop();
+                    }
                     j += 1;
                 }
                 _ => j += 1,
             }
         }
+        let s = self.ensure_scan_slot(scan_idx)?;
+        let aux = self.tmp_aux.as_mut_slice();
+        aux[s + 3] = base as u32;
+        aux[s + 4] = self.tmp_paren_opens.len() as u32;
+        aux[s + 5] = base as u32;
         Ok(())
     }
 
+    #[inline(never)]
     fn try_brace_at(
         &mut self,
         raw: SliceRef,
         open_idx: usize,
         _err_pos: Pos,
-        scan: &mut BraceScan,
-    ) -> Result<BraceOutcome, Error> {
-        if scan.analyzed && !scan.is_valid_open(open_idx) {
+        scan_idx: &mut u32,
+    ) -> PRes<BraceOutcome> {
+        let brace_analyzed = opt_u32(*scan_idx).is_some_and(|s| self.tmp_aux[s as usize] != NONE_U32);
+        if brace_analyzed
+            && !scan_contains(
+                self.tmp_aux.as_mut_slice(),
+                *scan_idx as usize,
+                &self.tmp_brace_opens,
+                open_idx,
+            )
+        {
             return Ok(BraceOutcome::None);
         }
         let len = raw.len();
         let mut i = open_idx + 1;
         let mut depth = 1u32;
-        let mut in_sq = false;
-        let mut in_dq = false;
-        let mut commas = KVec::new_in(self.budget);
+        let commas_base = self.tmp_commas.len() as u32;
         let mut next_charge_at = i + 64;
 
         while i < len && depth > 0 {
             self.charge_scan(i, &mut next_charge_at)?;
             let bytes = self.slice(raw);
-            let b = bytes[i];
-            if in_sq {
-                if b == b'\'' {
-                    in_sq = false;
-                }
-                i += 1;
+            if let Some(next) = try_skip_quote_or_esc(bytes, i) {
+                i = next;
                 continue;
             }
-            if in_dq {
-                if b == b'\\' && i + 1 < len {
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    in_dq = false;
-                }
-                i += 1;
-                continue;
-            }
-            match b {
-                b'\\' if i + 1 < len => i += 2,
-                b'$' if bytes.get(i + 1) == Some(&b'\'') => {
-                    i = skip_ansic(bytes, i);
-                }
-                b'\'' => {
-                    in_sq = true;
-                    i += 1;
-                }
-                b'"' => {
-                    in_dq = true;
-                    i += 1;
-                }
+            match bytes[i] {
                 b'$' if bytes.get(i + 1) == Some(&b'{') => {
                     let Some((_, _, end)) = scan_braced_bounds(bytes, i + 1) else {
-                        if !scan.analyzed {
-                            self.analyze_valid_braces(raw, open_idx + 1, scan)?;
+                        self.tmp_commas.truncate(commas_base as usize);
+                        if !brace_analyzed {
+                            self.analyze_valid_braces(raw, open_idx + 1, scan_idx)?;
                         }
                         return Ok(BraceOutcome::None);
                     };
@@ -1546,36 +1541,48 @@ impl ParseCtx<'_, '_> {
                     i += 1;
                 }
                 b',' if depth == 1 => {
-                    commas.try_push(i)?;
+                    self.tmp_commas.try_push(i as u32).map_err(|e| self.fail_mem(e))?;
                     i += 1;
                 }
                 _ => i += 1,
             }
         }
+        self.charge_scan(i, &mut next_charge_at)?;
         if depth != 0 {
-            if !scan.analyzed {
-                self.analyze_valid_braces(raw, open_idx + 1, scan)?;
+            self.tmp_commas.truncate(commas_base as usize);
+            if !brace_analyzed {
+                self.analyze_valid_braces(raw, open_idx + 1, scan_idx)?;
             }
             return Ok(BraceOutcome::None);
         }
         let close_idx = i;
-        if !commas.is_empty() {
-            return Ok(BraceOutcome::CommaList { open_idx, close_idx, commas });
+        let commas_end = self.tmp_commas.len() as u32;
+        if commas_end > commas_base {
+            return Ok(BraceOutcome::CommaList { open_idx, close_idx, commas_base, commas_end });
         }
-        if let Some(range_item) = self.try_parse_brace_range(raw, open_idx, close_idx)? {
+        if let Some(mut range_item) =
+            parse_brace_range(&self.slice(raw)[open_idx + 1..close_idx])
+        {
+            let full = self.push_slice_bytes(raw.sub(open_idx, close_idx + 1))?;
+            if let BraceItem::Range { raw: r, .. } = &mut range_item {
+                *r = full;
+            }
             let start = self.ast.brace_items.len();
-            self.ast.brace_items.try_push(range_item)?;
+            if let Err(e) = self.ast.brace_items.try_push(range_item) {
+                return Err(self.fail_mem(e));
+            }
             return Ok(BraceOutcome::Range(
                 WordPart::BraceExpand(Span::new(start, self.ast.brace_items.len())),
                 close_idx + 1,
             ));
         }
-        if !scan.analyzed {
-            self.analyze_valid_braces(raw, open_idx + 1, scan)?;
+        if !brace_analyzed {
+            self.analyze_valid_braces(raw, open_idx + 1, scan_idx)?;
         }
         Ok(BraceOutcome::None)
     }
 
+    #[inline(never)]
     fn analyze_valid_braces(
         &mut self,
         raw: SliceRef,
