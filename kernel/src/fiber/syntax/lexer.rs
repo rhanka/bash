@@ -1963,22 +1963,10 @@ pub fn is_assignment_word(buf: &[u8]) -> bool {
         while i < buf.len() && depth > 0 {
             match buf[i] {
                 b'\\' if i + 1 < buf.len() => i += 2,
-                b'\'' => {
-                    in_sq = true;
-                    i += 1;
-                }
-                b'"' => {
-                    in_dq = true;
-                    i += 1;
-                }
-                b'[' => {
-                    depth += 1;
-                    i += 1;
-                }
-                b']' => {
-                    depth -= 1;
-                    i += 1;
-                }
+                b'\'' => i = super::word::skip_quoted(buf, i + 1, b'\'', false),
+                b'"' => i = super::word::skip_quoted(buf, i + 1, b'"', true),
+                b'[' => { depth += 1; i += 1; }
+                b']' => { depth -= 1; i += 1; }
                 _ => i += 1,
             }
         }
