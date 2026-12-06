@@ -1368,48 +1368,89 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    let op = parse_param_op(inner, tail, err_pos, ctx)?;
-    Ok(ctx.ast.push_param(ParamExpand {
-        parameter,
-        op: Some(op),
-    })?)
-}
-
-#[inline(never)]
-fn parse_param_op(
-    inner: &[u8],
-    tail: &[u8],
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<ParamOp, Error> {
-    let op = match tail {
-        // Default / Assign / Error / Alternative (with or without `:`)
-        [b':', b'-', rest @ ..] => {
-            let word = parse_word_no_brace(rest, err_pos, ctx)?;
-            ParamOp::DefaultValue {
-                word,
-                check_empty: true,
+    fn inspect_dollar(
+        &mut self,
+        raw: SliceRef,
+        dollar_idx: usize,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> Result<DollarChild, Error> {
+        self.step(err_pos)?;
+        let next = dollar_idx + 1;
+        let bytes = self.slice(raw);
+        match bytes.get(next).copied() {
+            Some(b'{') => {
+                let Some((s, e, end_after)) = scan_braced_bounds(bytes, next) else {
+                    return Err(self.err_word_eof(
+                        Pos { line: 0, col: 0 },
+                        "unexpected EOF while looking for matching '}'",
+                    ));
+                };
+                Ok(DollarChild::Param {
+                    inner: raw.sub(s, e),
+                    origin: origin.sub(s, e),
+                    next_i: end_after,
+                })
             }
-        }
-        [b'-', rest @ ..] => {
-            let word = parse_word_no_brace(rest, err_pos, ctx)?;
-            ParamOp::DefaultValue {
-                word,
-                check_empty: false,
+            Some(b'(') => {
+                if bytes.get(next + 1) == Some(&b'(') && is_arith_in_word(bytes, next) {
+                    let Some((s, e, end_after)) = scan_dparen_bounds(bytes, next) else {
+                        return Err(self.err_word_eof(
+                            err_pos,
+                            "unexpected EOF while looking for matching `)'",
+                        ));
+                    };
+                    let inner = raw.sub(s, e);
+                    let raw_span = self.push_slice_bytes(inner)?;
+                    Ok(DollarChild::Arith {
+                        inner,
+                        origin: origin.sub(s, e),
+                        raw_span,
+                        next_i: end_after,
+                    })
+                } else {
+                    let Some((s, e, end_after)) = scan_cmd_subst_bounds(bytes, next) else {
+                        return Err(self.err_word_eof(
+                            err_pos,
+                            "unexpected EOF while looking for matching `)'",
+                        ));
+                    };
+                    Ok(DollarChild::SubScript {
+                        inner: raw.sub(s, e),
+                        origin: origin.sub(s, e),
+                        next_i: end_after,
+                    })
+                }
             }
-        }
-        [b':', b'=', rest @ ..] => {
-            let word = parse_word_no_brace(rest, err_pos, ctx)?;
-            ParamOp::AssignDefault {
-                word,
-                check_empty: true,
+            Some(b'[') => {
+                let Some((s, e, end_after)) = scan_bracket_arith_bounds(bytes, next) else {
+                    return Err(self.err_word_eof(
+                        err_pos,
+                        "unexpected EOF while looking for matching `]'",
+                    ));
+                };
+                let inner = raw.sub(s, e);
+                let raw_span = self.push_slice_bytes(inner)?;
+                Ok(DollarChild::Arith {
+                    inner,
+                    origin: origin.sub(s, e),
+                    raw_span,
+                    next_i: end_after,
+                })
             }
-        }
-        [b'=', rest @ ..] => {
-            let word = parse_word_no_brace(rest, err_pos, ctx)?;
-            ParamOp::AssignDefault {
-                word,
-                check_empty: false,
+            Some(b) if ident_start(b) => {
+                let mut end = next + 1;
+                while bytes.get(end).is_some_and(|&c| ident_byte(c)) {
+                    end += 1;
+                }
+                let param = self.push_slice_bytes(raw.sub(next, end))?;
+                let idx = self.ast.push_param(ParamExpand { parameter: param, op: None })?;
+                Ok(DollarChild::Ready(WordPart::ParamExpand(idx), end))
+            }
+            Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => {
+                let param = self.push_slice_bytes(raw.sub(next, next + 1))?;
+                let idx = self.ast.push_param(ParamExpand { parameter: param, op: None })?;
+                Ok(DollarChild::Ready(WordPart::ParamExpand(idx), next + 1))
             }
         }
         [b':', b'?', rest @ ..] => {
