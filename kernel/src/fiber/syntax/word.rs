@@ -4,9 +4,11 @@ use super::ast::{
     Span, WordId, WordPart,
 };
 use super::lexer::decode_ansic;
-use super::parser::{BufSrc, OriginInfo, ParseCtx, ParseFrame, ParseResult, SliceRef};
-use super::{ident_byte, ident_start, identifier, parser_err, Error};
-use crate::mem::{Budget, KBox, KBytes, KVec};
+use super::parser::{
+    opt_u32, OriginInfo, PRes, ParseCtx, ParseFrame, ParseResult, SliceRef, NONE_U32,
+};
+use super::{ident_byte, ident_start, identifier, parser_err};
+use crate::mem::{KBytes, KVec};
 
 #[inline]
 pub(super) fn is_plain_word(raw: &[u8], allow_tilde: bool) -> bool {
@@ -36,68 +38,74 @@ pub(super) fn is_plain_word(raw: &[u8], allow_tilde: bool) -> bool {
 enum PendingPart {
     None,
     Direct,
-    Param { next_i: usize },
-    Arith { raw: Span, next_i: usize },
-    CmdSubst { backtick: bool, next_i: usize },
-    ProcSubst { output: bool, next_i: usize },
+    Param { next_i: u32 },
+    Arith { raw: Span, next_i: u32 },
+    CmdSubst { backtick: bool, next_i: u32 },
+    ProcSubst { output: bool, next_i: u32 },
 }
 
+const WF_MODE_MASK: u8 = 3;
+const WF_NORMAL: u8 = 0;
+const WF_DQ: u8 = 1;
+const WF_HEREDOC: u8 = 2;
+const WF_BRACE: u8 = 1 << 2;
+const WF_GLOB: u8 = 1 << 3;
+const WF_LOC: u8 = 1 << 4;
+const WF_RBRACK: u8 = 1 << 5;
+const WF_POP: u8 = 1 << 6;
+
+#[derive(Clone, Copy)]
 pub(super) struct WordFrame {
     raw: SliceRef,
     err_pos: Pos,
     origin: OriginInfo,
-    allow_brace: bool,
-    allow_glob: bool,
-    parts: KVec<WordPart>,
-    i: usize,
-    lit_start: usize,
-    localized: bool,
-    brace_scan: BraceScan,
-    paren_scan: ParenScan,
-    can_have_rbracket: bool,
-    pending: PendingPart,
-    pop_temp: bool,
-}
-
-pub(super) struct DoubleQuotedFrame {
-    raw: SliceRef,
-    err_pos: Pos,
-    origin: OriginInfo,
-    parts: KVec<WordPart>,
-    i: usize,
-    lit_start: usize,
+    parts_base: u32,
+    i: u32,
+    lit_start: u32,
+    /// Index of 6-u32 `[brace_base, brace_end, brace_cur, paren_base, paren_end, paren_cur]` in `ctx.tmp_aux`, or `NONE_U32`.
+    scan_idx: u32,
+    flags: u8,
     pending: PendingPart,
 }
 
-pub(super) struct HeredocWordFrame {
-    raw: SliceRef,
-    err_pos: Pos,
-    origin: OriginInfo,
-    parts: KVec<WordPart>,
-    i: usize,
-    lit_start: usize,
-    pending: PendingPart,
-    pop_temp: bool,
+impl WordFrame {
+    #[inline]
+    fn mode(self) -> u8 { self.flags & WF_MODE_MASK }
+    #[inline]
+    fn has(self, bit: u8) -> bool { (self.flags & bit) != 0 }
 }
 
+fn scan_contains(aux: &mut [u32], slot: usize, buf: &[u32], idx: usize) -> bool {
+    let end = aux[slot + 1] as usize;
+    let mut c = aux[slot + 2] as usize;
+    while c < end && (buf[c] as usize) < idx {
+        c += 1;
+    }
+    aux[slot + 2] = c as u32;
+    c < end && buf[c] == idx as u32
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct BraceCommaFrame {
     raw: SliceRef,
-    close_idx: usize,
-    commas: KVec<usize>,
-    idx: usize,
-    seg_start: usize,
+    close_idx: u32,
+    commas_base: u32,
+    commas_end: u32,
+    idx: u32,
+    seg_start: u32,
     err_pos: Pos,
     origin: OriginInfo,
-    items: KVec<BraceItem>,
+    items_base: u32,
     waiting: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ArrayElemsFrame {
     raw: SliceRef,
     i: usize,
     err_pos: Pos,
     origin: OriginInfo,
-    words: KVec<WordId>,
+    words_base: u32,
     waiting: bool,
 }
 
@@ -111,11 +119,13 @@ enum ParamWordKind {
     CaseModification { direction: CaseDir, all: bool },
 }
 
+#[derive(Clone, Copy)]
 enum ParamPending {
     Indirection,
     WordOp(ParamWordKind),
     ReplacePat {
-        rep_slice: Option<(SliceRef, OriginInfo)>,
+        rep_ref: SliceRef,
+        rep_origin: OriginInfo,
         all: bool,
         anchor: Option<ReplaceAnchor>,
         err_pos: Pos,
@@ -126,7 +136,8 @@ enum ParamPending {
         anchor: Option<ReplaceAnchor>,
     },
     SubstrOff {
-        len_slice: Option<(SliceRef, OriginInfo)>,
+        len_ref: SliceRef,
+        len_origin: OriginInfo,
         err_pos: Pos,
     },
     SubstrLen {
@@ -134,16 +145,18 @@ enum ParamPending {
     },
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ParamExpandFrame {
     parameter: Span,
     pending: ParamPending,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ArithRootFrame {
     inner: SliceRef,
     err_pos: Pos,
     origin: OriginInfo,
-    expr: Option<ArithId>,
+    expr: u32,
     pop_temp: bool,
 }
 
@@ -155,6 +168,7 @@ enum DollarChild {
 }
 
 impl ParseCtx<'_, '_> {
+    #[inline(never)]
     pub(super) fn start_word(
         &mut self,
         raw: SliceRef,
@@ -164,7 +178,7 @@ impl ParseCtx<'_, '_> {
         allow_tilde: bool,
         allow_glob: bool,
         pop_temp: bool,
-    ) -> Result<(), Error> {
+    ) -> PRes {
         if is_plain_word(self.slice(raw), allow_tilde) {
             let w = self.push_literal_slice(raw)?;
             if pop_temp {
@@ -186,10 +200,10 @@ impl ParseCtx<'_, '_> {
         allow_tilde: bool,
         allow_glob: bool,
         pop_temp: bool,
-    ) -> Result<(), Error> {
-        let mut parts = KVec::new_in(self.budget);
+    ) -> PRes {
+        let parts_base = self.tmp_parts.len() as u32;
         let i = if allow_tilde && self.slice(raw).first() == Some(&b'~') {
-            self.parse_leading_tilde(raw, &mut parts)?
+            self.parse_leading_tilde(raw)?
         } else {
             0
         };
