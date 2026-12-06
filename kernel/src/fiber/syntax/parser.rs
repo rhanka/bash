@@ -2868,36 +2868,102 @@ impl ParseCtx<'_, '_> {
         }
 
         let a_start = self.ast.assigns.len();
-        self.ast.assigns.try_extend_from_slice(&f.assigns)?;
-        let arg_start = self.ast.word_lists.len();
-        self.ast.word_lists.try_extend_from_slice(&f.args)?;
+        for i in abase..self.tmp_assigns.len() {
+            if let Err(e) = self.ast.assigns.try_push(self.tmp_assigns[i]) {
+                return Err(self.fail_mem(e));
+            }
+        }
+        self.tmp_assigns.truncate(abase);
+        let args = self.flush_tmp_words(wbase)?;
         let r_start = self.ast.redirs.len();
-        if !f.redirs.is_empty() {
-            self.commit_redirs(&f.redirs, r_start)?;
+        if self.tmp_redirs.len() > rbase {
+            self.commit_redirs(rbase, r_start)?;
         }
 
-        let id = self.ast.push_cmd(Command::Simple(SimpleCmd {
+        self.finish_cmd(Command::Simple(SimpleCmd {
             assigns: Span::new(a_start, self.ast.assigns.len()),
-            name: f.name,
-            name_source: f.name_source,
-            args: Span::new(arg_start, self.ast.word_lists.len()),
+            name: opt_u32(f.name).map(WordId),
+            name_source: opt_span(f.name_source),
+            args,
             redirs: Span::new(r_start, self.ast.redirs.len()),
             line: f.line,
-        }))?;
-        self.ret = ParseResult::Cmd(id);
-        Ok(())
+        }))
     }
 
-    fn start_trailing_redirs(&mut self) -> Result<(), Error> {
+    #[inline(never)]
+    fn start_simple_assign(&mut self, mut f: SimpleCmdFrame, root_source: &[u8]) -> PRes {
+        let script_idx = self.cur_script_idx();
+        let token = {
+            let s = self.cur_script();
+            s.lex.at(s.at)
+        };
+        let raw_ref = SliceRef::script(script_idx, token.text.start, token.text.end);
+        let origin = self.compute_word_origin(raw_ref, token, root_source)?;
+        self.cur_advance();
+        let err_pos = self.cur_pos();
+
+        let (name_end, sub_bounds, append, rhs_start, raw_len) = {
+            let raw = self.slice(raw_ref);
+            let mut i = 0;
+            while i < raw.len() && super::ident_byte(raw[i]) {
+                i += 1;
+            }
+            let name_end = i;
+            let sub_bounds = if raw.get(i) == Some(&b'[') {
+                let sub_start = i + 1;
+                let close = super::word::find_matching_bracket(raw, i);
+                let sub_end = close.unwrap_or_else(|| raw.len().saturating_sub(1));
+                i = close.map_or(raw.len(), |c| c + 1);
+                Some((sub_start, sub_end))
+            } else {
+                None
+            };
+            let append = if raw.get(i) == Some(&b'+') {
+                i += 1;
+                true
+            } else {
+                false
+            };
+            if raw.get(i) == Some(&b'=') {
+                i += 1;
+            }
+            (name_end, sub_bounds, append, i, raw.len())
+        };
+        let name = self.push_slice_bytes(raw_ref.sub(0, name_end))?;
+        let subscript = match sub_bounds {
+            Some((s, e)) => self.push_slice_bytes(raw_ref.sub(s, e))?,
+            None => NONE_SPAN,
+        };
+        let rhs = &self.slice(raw_ref)[rhs_start..raw_len];
+        if subscript.start == NONE_U32
+            && rhs.starts_with(b"(")
+            && rhs.ends_with(b")")
+            && rhs.len() >= 2
+        {
+            let inner = raw_ref.sub(rhs_start + 1, raw_len - 1);
+            let inner_origin = origin.sub(rhs_start + 1, raw_len - 1);
+            f.phase = SimplePhase::AfterAssignArray { name, append };
+            self.push_frame(ParseFrame::SimpleCmd(f))?;
+            return self.start_array_elements(inner, err_pos, inner_origin);
+        }
+        let rhs_ref = raw_ref.sub(rhs_start, raw_len);
+        let rhs_origin = origin.sub(rhs_start, raw_len);
+        f.phase = SimplePhase::AfterAssignValue { name, subscript, append };
+        self.push_frame(ParseFrame::SimpleCmd(f))?;
+        self.start_word(rhs_ref, err_pos, rhs_origin, false, true, true, false)
+    }
+
+    #[inline(never)]
+    fn start_trailing_redirs(&mut self) -> PRes {
         if !self.is_redir_start() {
             self.ret = ParseResult::Redirs(Span::empty());
             return Ok(());
         }
+        let redirs_base = self.tmp_redirs.len() as u32;
         self.push_frame(ParseFrame::TrailingRedirs(TrailingRedirsFrame {
-            redirs: KVec::new_in(self.budget),
+            redirs_base,
             phase: TrailingRedirPhase::Loop,
-        }))?;
-        Ok(())
+        }))
     }
 
     #[inline(never)]
@@ -2905,40 +2971,35 @@ impl ParseCtx<'_, '_> {
         &mut self,
         mut f: TrailingRedirsFrame,
         root_source: &[u8],
-    ) -> Result<(), Error> {
+    ) -> PRes {
         if let TrailingRedirPhase::AfterWord { fd, fd_var, op } =
             core::mem::replace(&mut f.phase, TrailingRedirPhase::Loop)
         {
-            let ParseResult::Word(target_word) = self.take_ret() else {
-                unreachable!();
-            };
-            f.redirs.try_push((
-                Redir { fd, fd_var, op, target: RedirTarget::Word(target_word) },
-                None,
-            ))?;
+            self.finish_redir_word(fd, fd_var, op)?;
         }
         while self.is_redir_start() {
-            if let Some((fd, fd_var, op)) = self.begin_redirection_entry(&mut f.redirs)? {
+            if let Some((fd, fd_var, op)) = self.begin_redirection_entry()? {
                 let allow_brace =
                     !matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut);
                 f.phase = TrailingRedirPhase::AfterWord { fd, fd_var, op };
                 self.push_frame(ParseFrame::TrailingRedirs(f))?;
-                self.start_consume_word(allow_brace, root_source)?;
-                return Ok(());
+                return self.start_consume_word(allow_brace, root_source);
             }
         }
-        if f.redirs.is_empty() {
+        let rbase = f.redirs_base as usize;
+        if self.tmp_redirs.len() == rbase {
             self.ret = ParseResult::Redirs(Span::empty());
             return Ok(());
         }
         let r_start = self.ast.redirs.len();
-        self.commit_redirs(&f.redirs, r_start)?;
+        self.commit_redirs(rbase, r_start)?;
         self.ret = ParseResult::Redirs(Span::new(r_start, self.ast.redirs.len()));
         Ok(())
     }
 
-    fn push_cur_lexeme(&mut self) -> Result<Span, Error> {
-        let script_idx = (self.scripts.len() - 1) as u32;
+    #[inline(never)]
+    fn push_cur_lexeme(&mut self) -> PRes<Span> {
+        let script_idx = self.cur_script_idx();
         let tok = {
             let s = self.cur_script();
             s.lex.at(s.at)
