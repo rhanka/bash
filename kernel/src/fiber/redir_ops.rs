@@ -5,6 +5,7 @@ use super::*;
 use crate::util::parse_u64;
 
 impl Fiber {
+    #[inline(never)]
     pub(super) fn apply_dup(&mut self, st: &mut RedirSetup, is_in: bool, default_fd: bool, fd: u32, to: KBytes) -> Result<Option<bool>, Fail2> {
         let (persistent, cap) = (st.policy == RedirPolicy::Persistent, self.shell.lim.vals[super::array::I_FILE_DESC]);
         if to.as_slice() == b"-" {
@@ -31,6 +32,7 @@ impl Fiber {
         self.apply_out_file(st, path, to, fd, default_fd, false, self.opts.noclobber)
     }
 
+    #[inline(never)]
     pub(super) fn try_dev_input(&mut self, st: &mut RedirSetup, path: &[u8], fd: u32) -> Result<bool, Fail2> {
         let persistent = st.policy == RedirPolicy::Persistent;
         match path {
@@ -47,6 +49,7 @@ impl Fiber {
         Ok(true)
     }
 
+    #[inline(never)]
     pub(super) fn try_dev_output(&mut self, st: &mut RedirSetup, path: &[u8], fd: u32, both: bool) -> Result<bool, Fail2> {
         let persistent = st.policy == RedirPolicy::Persistent;
         match path {
@@ -77,11 +80,14 @@ impl Fiber {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn install_output(&mut self, path: KBytes, fd: u32, both: bool, append: bool, host_mount: bool, persistent: bool, st: &mut RedirSetup) -> Result<(), Fail> {
-        let out = KRc::try_new_in(OutFile { path, pos: Cell::new(0), append, host_mount }, &self.live).map_err(|(_, e)| e)?;
+        let explicit = host_mount && (persistent || self.fds.mark_shared_output(&path));
+        let out = KRc::try_new_in(OutFile { path, pos: Cell::new(0), append, host_mount, explicit_offset: Cell::new(explicit) }, &self.live).map_err(|(_, e)| e)?;
         self.set_out_entry(fd, both, FdEntry::Output(out), persistent, st)
     }
 
+    #[inline(never)]
     pub(super) fn install_input(&mut self, fd: u32, data: &[u8], newline: bool, device: bool, persistent: bool, st: &mut RedirSetup) -> Result<(), Fail> {
         let mut chunks = KChunks::new_in(&self.live);
         chunks.try_append(data)?;
@@ -93,7 +99,9 @@ impl Fiber {
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn resolve_redir_target(&mut self, target: &[u8]) -> Result<KBytes, Fail2> {
+        if target.len() > 1024 { return Err(Fail::TargetLength.into()); }
         if target.contains(&0) {
             let mut clean = KBytes::with_capacity_in(target.len(), &self.live)?;
             for &b in target { if b != 0 { clean.try_push(b)?; } }
@@ -113,6 +121,7 @@ pub(super) fn strip_leading_tabs(src: &[u8], b: &Budget) -> Result<KBytes, Fail>
 }
 pub(super) fn bad_fd_error(fd: &[u8], b: &Budget) -> Result<KBytes, Fail> { diag_msg(fd, b": Bad file descriptor\n", b) }
 pub(super) fn ambiguous_error(w: &[u8], b: &Budget) -> Result<KBytes, Fail> { diag_msg(w, b": ambiguous redirect\n", b) }
+#[inline(never)]
 pub(super) fn diag_msg(head: &[u8], tail: &[u8], b: &Budget) -> Result<KBytes, Fail> {
     let mut out = bytes_in(b"bash: ", b)?; out.try_extend_from_slice(head)?; out.try_extend_from_slice(tail)?; Ok(out)
 }

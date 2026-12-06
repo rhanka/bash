@@ -182,6 +182,8 @@ pub enum Fail {
     Output,
     Input,
     StringLength,
+    /// A redirection target over the 1,024-byte pilot word cap.
+    TargetLength,
     /// Open descriptors exceeded `maxFileDescriptors` (L5-3a, §4.4).
     FdLimit(u64),
     Elements,
@@ -221,6 +223,7 @@ impl Fail {
             Self::Output
             | Self::Input
             | Self::StringLength
+            | Self::TargetLength
             | Self::FdLimit(_)
             | Self::Elements
             | Self::Arguments
@@ -304,6 +307,23 @@ impl Diagnostic {
     }
     fn bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
+    }
+    pub(crate) fn push(&mut self, s: &[u8]) {
+        let take = s.len().min(self.bytes.len() - self.len);
+        self.bytes[self.len..self.len + take].copy_from_slice(&s[..take]);
+        self.len += take;
+    }
+    #[inline(never)]
+    pub(crate) fn push_u64(&mut self, mut n: u64) {
+        let mut tmp = [0u8; 20];
+        let mut i = 20;
+        loop {
+            i -= 1;
+            tmp[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 { break; }
+        }
+        self.push(&tmp[i..]);
     }
 }
 
@@ -1020,6 +1040,24 @@ impl Fiber {
         true
     }
 
+    pub(crate) fn burn_ticks(&self, ticks: u64) {
+        let credit = self.fuel_credit.get() as u64;
+        if ticks <= credit {
+            self.fuel_credit.set((credit - ticks) as u8);
+        } else {
+            let need = ticks - credit;
+            let units = need.div_ceil(16);
+            let fuel = self.fuel.get();
+            if units <= fuel {
+                self.fuel.set(fuel - units);
+                self.fuel_credit.set((units * 16 - need) as u8);
+            } else {
+                self.fuel.set(0);
+                self.fuel_credit.set(0);
+            }
+        }
+    }
+
     fn pay_bytes(&self, remaining: &mut usize) -> bool {
         while *remaining > 0 {
             if !self.tick() {
@@ -1355,13 +1393,13 @@ impl Fiber {
         let poll = match frame.resume(&mut CmdCtx { fiber: self, xpg_echo: false }, outcome) {
             Ok(poll) => poll,
             Err(fail) => {
-                self.unmount_stdin();
+                if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
                 self.finish_cmd_io(1);
                 return Err(fail);
             }
         };
         if let CmdPoll::Done(code) = poll {
-            self.unmount_stdin();
+            if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
             self.last_exit = self.finish_cmd_io(code);
             return Ok(None);
         }
@@ -1376,7 +1414,7 @@ impl Fiber {
             self.write_out(Chan::Stderr, b"bash: permission denied\n")?;
             return Ok(Flow::Next);
         }
-        self.mount_stdin()?;
+        if !matches!(self.fds.std[0], FdEntry::Stdin) { self.mount_stdin()?; }
         self.start_cmd_io(fdio::ActiveCmd::Owned(bytes_in(name, &self.live)?));
         Ok(Flow::Host(
             Pending::Custom,
@@ -1393,7 +1431,7 @@ impl Fiber {
     fn complete(&mut self, p: Pending, o: Outcome<'_>) -> Result<Option<(Pending, HostReq)>, CompleteError> {
         match p {
             Pending::Custom => {
-                self.unmount_stdin();
+                if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
                 match o {
                     Outcome::CommandExit(n) => self.last_exit = self.finish_cmd_io(n),
                     Outcome::Denied => {
@@ -1468,6 +1506,10 @@ impl Fiber {
                     "bash: word expansion: string length limit exceeded ({} bytes)",
                     lim[I_STRING_LENGTH]
                 );
+                "maxStringLength"
+            }
+            Fail::TargetLength => {
+                let _ = writeln!(text, "bash: redirection target: length limit exceeded (1024 bytes)");
                 "maxStringLength"
             }
             Fail::FdLimit(cap) => {

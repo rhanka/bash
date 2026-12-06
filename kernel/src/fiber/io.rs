@@ -76,17 +76,23 @@ pub(crate) fn read_file<'a>(
     }
 }
 
+#[inline(never)]
+pub(super) fn host_fs_one(fiber: &super::Fiber, mount: u32, op: BatchOp) -> Result<HostReq, Code> {
+    let mut ops = KVec::new_in(&fiber.live);
+    ops.try_push(op).map_err(|_| Code::NoSpace)?;
+    fiber.host_fs_batch(mount, ops)
+}
+
 pub(super) fn write_redirect(
     fiber: &super::Fiber, path: &[u8], data: &[u8], offset: Option<u64>, truncate: bool,
 ) -> Result<Option<HostReq>, Code> {
     if let Some((id, relative)) = fiber.shell.root.resolve_host_mount(path) {
-        let mut ops = KVec::new_in(&fiber.live);
-        ops.try_push(BatchOp::WriteFile {
+        let op = BatchOp::WriteFile {
             path: bytes_in(relative, &fiber.live).map_err(|_| Code::NoSpace)?,
             data: bytes_in(data, &fiber.live).map_err(|_| Code::NoSpace)?,
             offset, truncate, mode: None, mtime_ms: None,
-        }).map_err(|_| Code::NoSpace)?;
-        return fiber.host_fs_batch(id, ops).map(Some);
+        };
+        return host_fs_one(fiber, id, op).map(Some);
     }
     fiber.shell.root.op(Op::WriteFile {
         path, data, offset, truncate, mode: None, mtime_ms: None,

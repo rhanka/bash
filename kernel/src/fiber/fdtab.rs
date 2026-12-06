@@ -10,6 +10,7 @@ pub(crate) struct OutFile {
     pub pos: Cell<u64>,
     pub append: bool,
     pub host_mount: bool,
+    pub explicit_offset: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -149,6 +150,19 @@ impl FdTable {
                 }
             }
         }
+    }
+    #[inline(never)]
+    pub(crate) fn mark_shared_output(&self, path: &[u8]) -> bool {
+        let mut found = false;
+        for entry in self.std.iter().chain(self.user.iter().map(|(_, e)| e)) {
+            if let FdEntry::Output(out) = entry {
+                if out.path.as_slice() == path {
+                    out.explicit_offset.set(true);
+                    found = true;
+                }
+            }
+        }
+        found
     }
     #[inline(never)]
     pub(crate) fn try_clone_in(&self, live: &Budget) -> MemResult<Self> {
