@@ -663,64 +663,30 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 (TokenKind::DLessDash, 3)
             }
             [b'<', b'<', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"<<")?;
-                self.emit(TokenKind::DLess, text, src_start, pos, false)?;
-                self.prescan_heredoc_delim(false)?;
-                return Ok(true);
+                heredoc_strip = Some(false);
+                (TokenKind::DLess, 2)
             }
-            [b'<', b'&', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"<&")?;
-                self.emit(TokenKind::LessAnd, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'<', b'>', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"<>")?;
-                self.emit(TokenKind::LessGreat, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'<', ..] if !self.dparen_active => {
-                self.advance_one();
-                let text = self.push_bytes(b"<")?;
-                self.emit(TokenKind::Less, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'>', b'>', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b">>")?;
-                self.emit(TokenKind::DGreat, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'>', b'&', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b">&")?;
-                self.emit(TokenKind::GreatAnd, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'>', b'|', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b">|")?;
-                self.emit(TokenKind::Clobber, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'>', ..] if !self.dparen_active => {
-                self.advance_one();
-                let text = self.push_bytes(b">")?;
-                self.emit(TokenKind::Great, text, src_start, pos, false)?;
-                return Ok(true);
-            }
+            [b'<', b'&', ..] if !self.dparen_active => (TokenKind::LessAnd, 2),
+            [b'<', b'>', ..] if !self.dparen_active => (TokenKind::LessGreat, 2),
+            [b'<', ..] if !self.dparen_active => (TokenKind::Less, 1),
+            [b'>', b'>', ..] if !self.dparen_active => (TokenKind::DGreat, 2),
+            [b'>', b'&', ..] if !self.dparen_active => (TokenKind::GreatAnd, 2),
+            [b'>', b'|', ..] if !self.dparen_active => (TokenKind::Clobber, 2),
+            [b'>', ..] if !self.dparen_active => (TokenKind::Great, 1),
             // Standalone `!` at token start (before delimiter, `(`, or EOF) -> BANG
-            [b'!', rest @ ..] if !self.dparen_active && rest.first().is_none_or(|&c| is_delimiter(c)) => {
-                self.advance_one();
-                let text = self.push_bytes(b"!")?;
-                self.emit(TokenKind::Bang, text, src_start, pos, false)?;
-                return Ok(true);
+            [b'!', tail @ ..] if !self.dparen_active && tail.first().is_none_or(|&c| is_delimiter(c)) => {
+                (TokenKind::Bang, 1)
             }
-            _ => {}
+            _ => return Ok(false),
+        };
+        let slice = &self.src[src_start..src_start + len];
+        self.advance_n(len);
+        let text = self.push_bytes(slice)?;
+        self.emit(kind, text, src_start, pos, false)?;
+        if let Some(strip) = heredoc_strip {
+            self.prescan_heredoc_delim(strip)?;
         }
-        Ok(false)
+        Ok(true)
     }
 
     fn can_start_dparen(&self) -> bool {
@@ -739,7 +705,8 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 || matches!(self.last_kind, None | Some(TokenKind::RParen)))
     }
 
-    fn rparen_stats(&mut self) -> Result<(usize, Option<usize>), Error> {
+    #[inline(never)]
+    fn rparen_stats(&mut self) -> LRes<(usize, Option<usize>)> {
         if let Some(stats) = self.rparen_stats {
             return Ok(stats);
         }
@@ -761,7 +728,8 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(stats)
     }
 
-    fn rbracket_stats(&mut self) -> Result<(usize, Option<usize>), Error> {
+    #[inline(never)]
+    fn rbracket_stats(&mut self) -> LRes<(usize, Option<usize>)> {
         if let Some(stats) = self.rbracket_stats {
             return Ok(stats);
         }
@@ -806,7 +774,8 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
     /// Lookahead from `start` pointing at `((` to decide `DPAREN_START` vs two `LPAREN`s.
     /// Bounded via lazy `)` / `))` stats, `DEPTH_CAP` bailout, prefix memoization, and work charging.
-    fn is_arithmetic_dparen(&mut self, start: usize) -> Result<bool, Error> {
+    #[inline(never)]
+    fn is_arithmetic_dparen(&mut self, start: usize) -> LRes<bool> {
         if start < self.dparen_fail_until {
             return Ok(false);
         }
@@ -848,8 +817,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
 
         let mut min_depth_after_prefix = depth;
-        let mut in_sq = false;
-        let mut in_dq = false;
         let mut prev_was_word = false;
         let mut had_space_after_word = false;
         let mut next_charge_at = i + 64;
@@ -869,31 +836,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return Ok(false);
             }
             let b = self.src[i];
-            if in_sq {
-                if b == b'\'' {
-                    in_sq = false;
-                } else if b == b')' {
-                    rem_rparens = rem_rparens.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
-            if in_dq {
-                if b == b'\\' && i + 1 < self.src.len() {
-                    if self.src[i + 1] == b')' {
-                        rem_rparens = rem_rparens.saturating_sub(1);
-                    }
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    in_dq = false;
-                } else if b == b')' {
-                    rem_rparens = rem_rparens.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
             match b {
                 b'\\' if i + 1 < self.src.len() => {
                     if self.src[i + 1] == b')' {
@@ -903,31 +845,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     continue;
                 }
                 b'\'' => {
-                    in_sq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'\'', false, b')', &mut rem_rparens);
                 }
                 b'"' => {
-                    in_dq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'"', true, b')', &mut rem_rparens);
                 }
                 b'`' => {
-                    i += 1;
-                    while i < self.src.len() && self.src[i] != b'`' {
-                        if self.src[i] == b'\\' && i + 1 < self.src.len() {
-                            if self.src[i + 1] == b')' {
-                                rem_rparens = rem_rparens.saturating_sub(1);
-                            }
-                            i += 2;
-                        } else {
-                            if self.src[i] == b')' {
-                                rem_rparens = rem_rparens.saturating_sub(1);
-                            }
-                            i += 1;
-                        }
-                    }
-                    if i < self.src.len() {
-                        i += 1;
-                    }
+                    i = skip_quoted_counting(self.src, i + 1, b'`', true, b')', &mut rem_rparens);
                     prev_was_word = false;
                     had_space_after_word = false;
                 }
@@ -1023,13 +947,14 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(false)
     }
 
+    #[inline(never)]
     fn advance_n(&mut self, n: usize) {
         for _ in 0..n {
             self.advance_one();
         }
     }
 
-    fn scan_word(&mut self, src_start: usize, pos: Pos) -> Result<(), Error> {
+    fn scan_word(&mut self, src_start: usize, pos: Pos) -> LRes {
         let in_dparen = self.dparen_active;
         // Fast path: plain ASCII identifier/word with no quoting/special chars (zero temp heap alloc).
         if !in_dparen {
