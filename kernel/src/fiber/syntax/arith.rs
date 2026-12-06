@@ -1023,25 +1023,10 @@ impl ParseCtx<'_, '_> {
 
     #[cold]
     #[inline(never)]
-    fn arith_patch_err_tok(&mut self, id: ArithId, tok: &[u8]) -> Result<(), Error> {
+    fn arith_patch_err_tok(&mut self, id: ArithId, tok: &[u8]) -> PRes {
         if let ArithExpr::SyntaxError { message, error_token } = self.ast.arith_nodes[id.0 as usize] {
             if error_token.is_empty() && self.ast.bytes(message) == b"operand expected" {
-                let sp = self.ast.push_bytes(tok)?;
-                self.ast.arith_nodes[id.0 as usize] = ArithExpr::SyntaxError {
-                    message,
-                    error_token: sp,
-                };
-            }
-        }
-        Ok(())
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn arith_patch_err_tok_slice(&mut self, id: ArithId, tok: SliceRef) -> Result<(), Error> {
-        if let ArithExpr::SyntaxError { message, error_token } = self.ast.arith_nodes[id.0 as usize] {
-            if error_token.is_empty() && self.ast.bytes(message) == b"operand expected" {
-                let sp = self.push_slice_bytes(tok)?;
+                let sp = self.push_bytes(tok)?;
                 self.ast.arith_nodes[id.0 as usize] = ArithExpr::SyntaxError {
                     message,
                     error_token: sp,
@@ -1052,6 +1037,7 @@ impl ParseCtx<'_, '_> {
     }
 }
 
+#[inline(never)]
 fn skip_ws(src: &[u8], at: &mut usize) {
     while *at < src.len() {
         match src[*at] {
@@ -1062,6 +1048,7 @@ fn skip_ws(src: &[u8], at: &mut usize) {
     }
 }
 
+#[inline(never)]
 fn peek_assign_op(rest: &[u8]) -> Option<(ArithAssignOp, usize)> {
     match rest {
         [b'<', b'<', b'=', ..] => Some((ArithAssignOp::Shl, 3)),
@@ -1080,6 +1067,7 @@ fn peek_assign_op(rest: &[u8]) -> Option<(ArithAssignOp, usize)> {
     }
 }
 
+#[inline(never)]
 fn peek_bin_op(rest: &[u8]) -> Option<(ArithBinOp, u8, usize)> {
     match rest {
         [b'|', b'|', ..] => Some((ArithBinOp::LogOr, 1, 2)),
@@ -1115,6 +1103,7 @@ fn peek_bin_op(rest: &[u8]) -> Option<(ArithBinOp, u8, usize)> {
     }
 }
 
+#[inline(never)]
 fn peek_unary_op(rest: &[u8]) -> Option<(ArithUnaryOp, usize)> {
     match rest {
         [b'+', b'+', ..] => Some((ArithUnaryOp::Inc, 2)),
@@ -1152,6 +1141,7 @@ fn scan_nested_dparen(src: &[u8], at: &mut usize) -> (usize, usize) {
     (start, *at)
 }
 
+#[inline(never)]
 fn scan_delimited(src: &[u8], at: &mut usize, open: u8, close: u8) -> (usize, usize) {
     *at += 1; // skip open
     let start = *at;
