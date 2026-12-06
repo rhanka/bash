@@ -2764,51 +2764,50 @@ impl ParseCtx<'_, '_> {
         self.start_word(rhs_ref, err_pos, rhs_origin, false, true, true, false)
     }
 
-    #[inline(never)]
-    fn start_trailing_redirs(&mut self) -> PRes {
-        if !self.is_redir_start() {
-            self.ret = ParseResult::Redirs(Span::empty());
-            return Ok(());
-        }
-        let redirs_base = self.tmp_redirs.len() as u32;
-        self.push_frame(ParseFrame::TrailingRedirs(TrailingRedirsFrame {
-            redirs_base,
-            phase: TrailingRedirPhase::Loop,
-        }))
-    }
-
-    #[inline(never)]
     fn step_trailing_redirs(
         &mut self,
         mut f: TrailingRedirsFrame,
         root_source: &[u8],
     ) -> PRes {
-        if let TrailingRedirPhase::AfterWord { fd, fd_var, op } =
-            core::mem::replace(&mut f.phase, TrailingRedirPhase::Loop)
-        {
-            self.finish_redir_word(fd, fd_var, op)?;
+        if core::mem::replace(&mut f.waiting, false) {
+            self.finish_redir_pending()?;
         }
         while self.is_redir_start() {
             if let Some((fd, fd_var, op)) = self.begin_redirection_entry()? {
                 let allow_brace =
                     !matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut);
-                f.phase = TrailingRedirPhase::AfterWord { fd, fd_var, op };
+                self.push_redir_pending(fd, fd_var, op)?;
+                f.waiting = true;
                 self.push_frame(ParseFrame::TrailingRedirs(f))?;
                 return self.start_consume_word(allow_brace, root_source);
             }
         }
         let rbase = f.redirs_base as usize;
-        if self.tmp_redirs.len() == rbase {
-            self.ret = ParseResult::Redirs(Span::empty());
-            return Ok(());
+        if self.tmp_redirs.len() > rbase {
+            let r_start = self.ast.redirs.len();
+            self.commit_redirs(rbase, r_start)?;
+            let span = Span::new(r_start, self.ast.redirs.len());
+            if let Some(cmd) = self.ast.commands.as_mut_slice().get_mut(f.cmd.0 as usize) {
+                match cmd {
+                    Command::If { redirs, .. }
+                    | Command::For { redirs, .. }
+                    | Command::CStyleFor { redirs, .. }
+                    | Command::While { redirs, .. }
+                    | Command::Until { redirs, .. }
+                    | Command::Case { redirs, .. }
+                    | Command::Subshell { redirs, .. }
+                    | Command::Group { redirs, .. }
+                    | Command::FunctionDef { redirs, .. }
+                    | Command::Arithmetic { redirs, .. }
+                    | Command::Conditional { redirs, .. } => *redirs = span,
+                    _ => {}
+                }
+            }
         }
-        let r_start = self.ast.redirs.len();
-        self.commit_redirs(rbase, r_start)?;
-        self.ret = ParseResult::Redirs(Span::new(r_start, self.ast.redirs.len()));
+        self.ret_a = f.cmd.0;
         Ok(())
     }
 
-    #[inline(never)]
     fn push_cur_lexeme(&mut self) -> PRes<Span> {
         let script_idx = self.cur_script_idx();
         let tok = {
@@ -2818,15 +2817,24 @@ impl ParseCtx<'_, '_> {
         self.push_slice_bytes(SliceRef::script(script_idx, tok.text.start, tok.text.end))
     }
 
-    #[inline(never)]
-    fn finish_redir_word(&mut self, fd: u32, fd_var: Span, op: RedirOp) -> PRes {
-        let ParseResult::Word(target_word) = self.take_ret() else {
-            unreachable!();
-        };
+    fn push_redir_pending(&mut self, fd: u32, fd_var: Span, op: RedirOp) -> PRes {
+        self.push_tmp_aux_slice(&[fd, fd_var.start, fd_var.end, op as u32]).map(|_| ())
+    }
+
+    fn finish_redir_pending(&mut self) -> PRes {
+        const OPS: [RedirOp; 10] = [
+            RedirOp::In, RedirOp::Out, RedirOp::Append, RedirOp::DupIn, RedirOp::DupOut,
+            RedirOp::ReadWrite, RedirOp::Clobber, RedirOp::HereStr, RedirOp::AndOut, RedirOp::AndAppend,
+        ];
+        let op = OPS.get(self.tmp_aux.pop().unwrap_or(0) as usize).copied().unwrap_or(RedirOp::In);
+        let fv_end = self.tmp_aux.pop().unwrap_or(0);
+        let fv_start = self.tmp_aux.pop().unwrap_or(NONE_U32);
+        let fd = self.tmp_aux.pop().unwrap_or(NONE_U32);
+        let target_word = self.ret_word();
         self.tmp_redirs
             .try_push(Redir {
                 fd: opt_u32(fd),
-                fd_var: opt_span(fd_var),
+                fd_var: opt_span(Span { start: fv_start, end: fv_end }),
                 op,
                 target: RedirTarget::Word(target_word),
             })
@@ -2834,42 +2842,35 @@ impl ParseCtx<'_, '_> {
         self.tmp_redir_hd.try_push(0).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     fn is_simple_word(&self, has_cmd: bool) -> bool {
-        match self.cur_kind() {
-            TokenKind::Word
-            | TokenKind::Name
-            | TokenKind::Number
-            | TokenKind::Time
-            | TokenKind::In => true,
-            TokenKind::AssignmentWord
-            | TokenKind::If
-            | TokenKind::Then
-            | TokenKind::Else
-            | TokenKind::Elif
-            | TokenKind::Fi
-            | TokenKind::For
-            | TokenKind::While
-            | TokenKind::Until
-            | TokenKind::Do
-            | TokenKind::Done
-            | TokenKind::Case
-            | TokenKind::Esac
-            | TokenKind::Function
-            | TokenKind::LBrace
-            | TokenKind::RBrace
-            | TokenKind::Bang
-            | TokenKind::DBrackStart
-            | TokenKind::DBrackEnd
-                if has_cmd =>
-            {
-                true
-            }
-            _ => false,
-        }
+        const ALWAYS: u64 = TokenKind::Word.bit()
+            | TokenKind::Name.bit()
+            | TokenKind::Number.bit()
+            | TokenKind::Time.bit()
+            | TokenKind::In.bit();
+        const AFTER_CMD: u64 = ALWAYS
+            | TokenKind::AssignmentWord.bit()
+            | TokenKind::If.bit()
+            | TokenKind::Then.bit()
+            | TokenKind::Else.bit()
+            | TokenKind::Elif.bit()
+            | TokenKind::Fi.bit()
+            | TokenKind::For.bit()
+            | TokenKind::While.bit()
+            | TokenKind::Until.bit()
+            | TokenKind::Do.bit()
+            | TokenKind::Done.bit()
+            | TokenKind::Case.bit()
+            | TokenKind::Esac.bit()
+            | TokenKind::Function.bit()
+            | TokenKind::LBrace.bit()
+            | TokenKind::RBrace.bit()
+            | TokenKind::Bang.bit()
+            | TokenKind::DBrackStart.bit()
+            | TokenKind::DBrackEnd.bit();
+        self.cur_kind().in_mask(if has_cmd { AFTER_CMD } else { ALWAYS })
     }
 
-    #[inline(never)]
     fn is_word_like_in_list(&self) -> bool {
         !matches!(
             self.cur_kind(),
