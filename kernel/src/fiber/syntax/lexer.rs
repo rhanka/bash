@@ -620,48 +620,39 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     (TokenKind::RParen, 1)
                 }
             }
-            [b')', b')', ..] if self.dparen_active && self.dparen_inner_depth == 0 => {
-                self.dparen_active = false;
-                (TokenKind::DParenEnd, 2)
-            }
-            [b')', ..] => {
-                if self.dparen_active && self.dparen_inner_depth > 0 {
-                    self.dparen_inner_depth -= 1;
-                }
-                (TokenKind::RParen, 1)
-            }
-            // Process substitution `<(...)` and `>(...)` outside `((...))` and `[[...]]`
-            [b'<' | b'>', b'(', ..] if !self.dparen_active && self.cond_depth == 0 => {
-                return Ok(false);
-            }
-            [b'<', b'<', b'<', ..] if !self.dparen_active => (TokenKind::TLess, 3),
-            [b'<', b'<', b'-', ..] if !self.dparen_active => {
-                heredoc_strip = Some(true);
-                (TokenKind::DLessDash, 3)
-            }
-            [b'<', b'<', ..] if !self.dparen_active => {
-                heredoc_strip = Some(false);
-                (TokenKind::DLess, 2)
-            }
-            [b'<', b'&', ..] if !self.dparen_active => (TokenKind::LessAnd, 2),
-            [b'<', b'>', ..] if !self.dparen_active => (TokenKind::LessGreat, 2),
-            [b'<', ..] if !self.dparen_active => (TokenKind::Less, 1),
-            [b'>', b'>', ..] if !self.dparen_active => (TokenKind::DGreat, 2),
-            [b'>', b'&', ..] if !self.dparen_active => (TokenKind::GreatAnd, 2),
-            [b'>', b'|', ..] if !self.dparen_active => (TokenKind::Clobber, 2),
-            [b'>', ..] if !self.dparen_active => (TokenKind::Great, 1),
-            // Standalone `!` at token start (before delimiter, `(`, or EOF) -> BANG
-            [b'!', tail @ ..] if !self.dparen_active && tail.first().is_none_or(|&c| is_delimiter(c)) => {
+            b'!' if !self.dparen_active && rest.get(1).is_none_or(|&c| is_delimiter(c)) => {
                 (TokenKind::Bang, 1)
+            }
+            b';' | b'&' | b'|' | b'<' | b'>' => {
+                if matches!(first, b'<' | b'>') {
+                    if self.dparen_active
+                        || (self.cond_depth == 0 && rest.get(1) == Some(&b'('))
+                    {
+                        return Ok(false);
+                    }
+                }
+                let mut found = None;
+                for (i, tok) in OP_TOKS.split(|&b| b == 0).enumerate() {
+                    if rest.starts_with(tok) {
+                        if let Some(&k) = OP_KINDS.get(i) {
+                            found = Some((k, tok.len()));
+                        }
+                        break;
+                    }
+                }
+                let Some(pair) = found else {
+                    return Ok(false);
+                };
+                pair
             }
             _ => return Ok(false),
         };
-        let slice = &self.src[src_start..src_start + len];
+        let slice = self.src.get(src_start..src_start + len).unwrap_or(b"");
         self.advance_n(len);
         let text = self.push_bytes(slice)?;
         self.emit(kind, text, src_start, pos, false)?;
-        if let Some(strip) = heredoc_strip {
-            self.prescan_heredoc_delim(strip)?;
+        if matches!(kind, TokenKind::DLess | TokenKind::DLessDash) {
+            self.prescan_heredoc_delim(kind == TokenKind::DLessDash)?;
         }
         Ok(true)
     }
@@ -682,7 +673,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 || matches!(self.last_kind, None | Some(TokenKind::RParen)))
     }
 
-    #[inline(never)]
     fn rparen_stats(&mut self) -> LRes<(usize, Option<usize>)> {
         if let Some(stats) = self.rparen_stats {
             return Ok(stats);
@@ -705,7 +695,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(stats)
     }
 
-    #[inline(never)]
     fn rbracket_stats(&mut self) -> LRes<(usize, Option<usize>)> {
         if let Some(stats) = self.rbracket_stats {
             return Ok(stats);
@@ -737,11 +726,11 @@ impl<'a, 'w> Lexer<'a, 'w> {
             return;
         }
         let mut seen = 0usize;
-        for idx in start..prefix_end {
-            if self.src[idx] == b'(' {
+        for (off, &b) in self.src.get(start..prefix_end).unwrap_or(b"").iter().enumerate() {
+            if b == b'(' {
                 seen += 1;
                 if seen == skip_parens {
-                    self.dparen_fail_until = self.dparen_fail_until.max(idx + 1);
+                    self.dparen_fail_until = self.dparen_fail_until.max(start + off + 1);
                     return;
                 }
             }
@@ -751,7 +740,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
     /// Lookahead from `start` pointing at `((` to decide `DPAREN_START` vs two `LPAREN`s.
     /// Bounded via lazy `)` / `))` stats, `DEPTH_CAP` bailout, prefix memoization, and work charging.
-    #[inline(never)]
     fn is_arithmetic_dparen(&mut self, start: usize) -> LRes<bool> {
         if start < self.dparen_fail_until {
             return Ok(false);
@@ -924,7 +912,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(false)
     }
 
-    #[inline(never)]
     fn advance_n(&mut self, n: usize) {
         for _ in 0..n {
             self.advance_one();
@@ -951,9 +938,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 && self
                     .src
                     .get(end)
-                    .is_none_or(|&b| is_delimiter(b) && !(b == b'(' && matches!(self.src[end - 1], b'@' | b'*' | b'+' | b'?' | b'!')))
+                    .is_none_or(|&b| is_delimiter(b) && !(b == b'(' && matches!(self.src.get(end - 1), Some(b'@' | b'*' | b'+' | b'?' | b'!'))))
             {
-                let slice = &self.src[self.at..end];
+                let slice = self.src.get(self.at..end).unwrap_or(b"");
                 self.col += (end - self.at) as u32;
                 self.at = end;
                 let kind = self.classify_word(slice, false);
@@ -1085,42 +1072,35 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
     #[inline(never)]
     fn classify_word(&self, buf: &[u8], quoted: bool) -> TokenKind {
-        if self.dparen_active {
-            if !quoted && !buf.is_empty() && buf.iter().all(|b| b.is_ascii_digit()) {
-                return TokenKind::Number;
-            }
-            if !quoted && identifier(buf) {
-                return TokenKind::Name;
-            }
-            return TokenKind::Word;
-        }
+        const KW_TOKS: &[u8] = b"if\0then\0else\0elif\0fi\0for\0while\0until\0do\0done\0case\0in\0esac\0function\0time\0}";
+        const KW_KINDS: [TokenKind; 16] = [
+            TokenKind::If, TokenKind::Then, TokenKind::Else, TokenKind::Elif,
+            TokenKind::Fi, TokenKind::For, TokenKind::While, TokenKind::Until,
+            TokenKind::Do, TokenKind::Done, TokenKind::Case, TokenKind::In,
+            TokenKind::Esac, TokenKind::Function, TokenKind::Time, TokenKind::RBrace,
+        ];
         if !quoted {
-            match buf {
-                b"if" => return TokenKind::If,
-                b"then" => return TokenKind::Then,
-                b"else" => return TokenKind::Else,
-                b"elif" => return TokenKind::Elif,
-                b"fi" => return TokenKind::Fi,
-                b"for" => return TokenKind::For,
-                b"while" => return TokenKind::While,
-                b"until" => return TokenKind::Until,
-                b"do" => return TokenKind::Do,
-                b"done" => return TokenKind::Done,
-                b"case" => return TokenKind::Case,
-                b"in" => return TokenKind::In,
-                b"esac" => return TokenKind::Esac,
-                b"function" => return TokenKind::Function,
-                b"time" => return TokenKind::Time,
-                b"{" => {
-                    if self.peek().is_none_or(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n')) {
-                        return TokenKind::LBrace;
-                    }
-                    return TokenKind::Word;
+            if !self.dparen_active {
+                if buf == b"{" {
+                    return if self.peek().is_none_or(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n')) {
+                        TokenKind::LBrace
+                    } else {
+                        TokenKind::Word
+                    };
                 }
-                b"}" => return TokenKind::RBrace,
-                b"[[" if self.can_start_cond() => return TokenKind::DBrackStart,
-                b"]]" if self.cond_depth > 0 => return TokenKind::DBrackEnd,
-                _ => {}
+                if buf == b"[[" && self.can_start_cond() {
+                    return TokenKind::DBrackStart;
+                }
+                if buf == b"]]" && self.cond_depth > 0 {
+                    return TokenKind::DBrackEnd;
+                }
+                for (i, kw) in KW_TOKS.split(|&b| b == 0).enumerate() {
+                    if buf == kw {
+                        if let Some(&k) = KW_KINDS.get(i) {
+                            return k;
+                        }
+                    }
+                }
             }
             if !buf.is_empty() && buf.iter().all(|b| b.is_ascii_digit()) {
                 return TokenKind::Number;
@@ -1129,13 +1109,12 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return TokenKind::Name;
             }
         }
-        if buf.contains(&b'=') && is_assignment_word(buf) {
+        if !self.dparen_active && buf.contains(&b'=') && is_assignment_word(buf) {
             return TokenKind::AssignmentWord;
         }
         TokenKind::Word
     }
 
-    #[inline(never)]
     fn scan_sq(&mut self, buf: &mut KVec<u8>, allow_escape: bool) -> LRes {
         let open_line = self.line;
         self.copy_one(buf)?; // opening '\''
@@ -1156,7 +1135,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Err(self.fail_eof_lexer(open_line, "unexpected EOF while looking for matching `''"))
     }
 
-    #[inline(never)]
     fn scan_nested(
         &mut self,
         frames: &mut KVec<ScanFrame>,
@@ -1167,7 +1145,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.drain_scan_frames(frames, buf)
     }
 
-    #[inline(never)]
     fn push_scan_frame(
         &mut self,
         frames: &mut KVec<ScanFrame>,
@@ -1213,7 +1190,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
-    #[inline(never)]
     fn drain_scan_frames(
         &mut self,
         frames: &mut KVec<ScanFrame>,
@@ -1221,7 +1197,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     ) -> LRes {
         while !frames.is_empty() {
             let Some(b) = self.peek() else {
-                let frame = frames.pop().unwrap();
+                let Some(frame) = frames.pop() else { break; };
                 self.depth = frame.outer_depth;
                 match frame.kind {
                     ScanKind::DoubleQuote { open_line } => {
