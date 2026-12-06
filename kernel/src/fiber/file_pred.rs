@@ -29,6 +29,7 @@ pub(crate) struct FileBinProbe {
 
 fn valid_path(p: &[u8]) -> bool { !p.is_empty() && !p.contains(&0) }
 
+#[inline(never)]
 fn fallback_resolve(ctx: &CmdCtx<'_>, p: &[u8]) -> KBytes {
     ctx.vfs().resolve(ctx.cwd(), p).map_or_else(
         |_| KBytes::new_in(ctx.live_budget()),

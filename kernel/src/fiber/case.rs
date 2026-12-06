@@ -34,6 +34,7 @@ impl Fiber {
         Ok(())
     }
 
+    #[inline(never)]
     fn suspend_case(&mut self, ast: &Ast, st: KBox<CaseState>) -> Result<Option<Step>, Fail> {
         let req = self.vm.subst_req.take();
         self.vm.frames.try_push(Frame::Case(st))?;
@@ -100,6 +101,7 @@ impl Fiber {
         }
     }
 
+    #[inline(never)]
     fn enter_case_body(&mut self, mut st: KBox<CaseState>, body: Span, term: CaseTerm, item_idx: usize) -> Result<Option<KBox<CaseState>>, Fail> {
         if body.is_empty() {
             if !st.ran_body { self.last_exit = 0; }

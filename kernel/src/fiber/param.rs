@@ -177,30 +177,9 @@ impl WordEval {
         }
         l.quoted |= kind == Kind::Quoted;
         match l.mode {
-            LevelMode::Pattern if kind == Kind::Quoted => {
-                for &c in bytes {
-                    if b"*?[]\\()|!^-@+".contains(&c) {
-                        l.buf.try_push(b'\\')?;
-                    }
-                    l.buf.try_push(c)?;
-                }
-            }
-            LevelMode::Regex if regex_esc => {
-                for &c in bytes {
-                    if b"\\^$.*+?()[]{}|".contains(&c) {
-                        l.buf.try_push(b'\\')?;
-                    }
-                    l.buf.try_push(c)?;
-                }
-            }
-            LevelMode::RegexLit => {
-                for &c in bytes {
-                    if b"\\^$.*+?()[]{}|".contains(&c) {
-                        l.buf.try_push(b'\\')?;
-                    }
-                    l.buf.try_push(c)?;
-                }
-            }
+            LevelMode::Pattern if kind == Kind::Quoted => push_escaped(&mut l.buf, bytes, b"*?[]\\()|!^-@+")?,
+            LevelMode::RegexLit => push_escaped(&mut l.buf, bytes, b"\\^$.*+?()[]{}|")?,
+            LevelMode::Regex if regex_esc => push_escaped(&mut l.buf, bytes, b"\\^$.*+?()[]{}|")?,
             _ => l.buf.try_extend_from_slice(bytes)?,
         }
         l.units += utf16_len(bytes);
@@ -209,6 +188,17 @@ impl WordEval {
         }
         Ok(())
     }
+}
+
+#[inline(never)]
+fn push_escaped(buf: &mut KBytes, bytes: &[u8], meta: &[u8]) -> Result<(), Fail> {
+    for &c in bytes {
+        if meta.contains(&c) {
+            buf.try_push(b'\\')?;
+        }
+        buf.try_push(c)?;
+    }
+    Ok(())
 }
 
 impl Fiber {
