@@ -361,63 +361,47 @@ impl ParseCtx<'_, '_> {
         }
 
         let len = f.raw.len();
-        while f.i < len {
-            let b = self.slice(f.raw)[f.i];
-            match b {
-                b'\\' => {
-                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-                    f.i = self.parse_word_backslash(f.raw, f.i, &mut f.parts)?;
-                    f.lit_start = f.i;
-                }
-                b'\'' => {
-                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-                    f.i = self.parse_word_single_quote(f.raw, f.i, &mut f.parts)?;
-                    f.lit_start = f.i;
-                }
-                b'"' => {
-                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-                    let (raw, open_idx, err_pos, origin) = (f.raw, f.i, f.err_pos, f.origin);
-                    f.pending = PendingPart::Direct;
-                    self.push_frame(ParseFrame::Word(f))?;
-                    self.start_double_quoted(raw, open_idx, err_pos, origin)?;
-                    return Ok(());
-                }
-                b'$' if self.slice(f.raw).get(f.i + 1) == Some(&b'\'') => {
-                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-                    let (part, next_i) = self.parse_ansic_part(f.raw, f.i)?;
-                    f.parts.try_push(part)?;
-                    f.i = next_i;
-                    f.lit_start = next_i;
-                }
-                b'$' if self.slice(f.raw).get(f.i + 1) == Some(&b'"') => {
-                    f.localized = true;
-                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-                    let (raw, open_idx, err_pos, origin) = (f.raw, f.i + 1, f.err_pos, f.origin);
-                    f.pending = PendingPart::Direct;
-                    self.push_frame(ParseFrame::Word(f))?;
-                    self.start_double_quoted(raw, open_idx, err_pos, origin)?;
-                    return Ok(());
-                }
-                b'$' => {
-                    self.flush_lit_slice(f.raw, f.lit_start, f.i, &mut f.parts)?;
-                    match self.inspect_dollar(f.raw, f.i, f.err_pos, f.origin)? {
-                        DollarChild::Ready(part, next_i) => {
-                            f.parts.try_push(part)?;
-                            f.i = next_i;
-                            f.lit_start = next_i;
-                        }
-                        DollarChild::Param { inner, origin, next_i } => {
-                            let err_pos = f.err_pos;
-                            f.pending = PendingPart::Param { next_i };
-                            self.push_frame(ParseFrame::Word(f))?;
-                            self.start_param_expand(inner, err_pos, origin)?;
-                            return Ok(());
-                        }
-                        DollarChild::Arith { inner, origin, raw_span, next_i } => {
-                            let err_pos = f.err_pos;
-                            f.pending = PendingPart::Arith { raw: raw_span, next_i };
-                            self.push_frame(ParseFrame::Word(f))?;
-                            self.start_arith_root(inner, err_pos, origin, false)?;
+        while (f.i as usize) < len {
+            let i = f.i as usize;
+            let b = self.slice(f.raw)[i];
+            match f.mode() {
+                WF_NORMAL => match b {
+                    b'\\' => {
+                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                        let next_i = self.parse_word_backslash(f.raw, i)? as u32;
+                        f.i = next_i;
+                        f.lit_start = next_i;
+                    }
+                    b'\'' => {
+                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                        let next_i = self.parse_word_single_quote(f.raw, i)? as u32;
+                        f.i = next_i;
+                        f.lit_start = next_i;
+                    }
+                    b'"' => {
+                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                        let (raw, err_pos, origin) = (f.raw, f.err_pos, f.origin);
+                        f.pending = PendingPart::Direct;
+                        self.push_frame(ParseFrame::Word(f))?;
+                        return self.start_double_quoted(raw, i, err_pos, origin);
+                    }
+                    b'$' if self.slice(f.raw).get(i + 1) == Some(&b'\'') => {
+                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                        let (part, next_i) = self.parse_ansic_part(f.raw, i)?;
+                        self.push_part(part)?;
+                        f.i = next_i as u32;
+                        f.lit_start = next_i as u32;
+                    }
+                    b'$' if self.slice(f.raw).get(i + 1) == Some(&b'"') => {
+                        f.flags |= WF_LOC;
+                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                        let (raw, err_pos, origin) = (f.raw, f.err_pos, f.origin);
+                        f.pending = PendingPart::Direct;
+                        self.push_frame(ParseFrame::Word(f))?;
+                        return self.start_double_quoted(raw, i + 1, err_pos, origin);
+                    }
+                    b'$' => {
+                        if self.step_word_dollar(&mut f)? {
                             return Ok(());
                         }
                         DollarChild::SubScript { inner, origin, next_i } => {
