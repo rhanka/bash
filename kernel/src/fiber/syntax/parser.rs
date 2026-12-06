@@ -604,21 +604,131 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
 
     /// Unified non-recursive trampoline driving all parser, conditional, word, and arithmetic frames.
     #[inline(never)]
-    fn attach_pending_heredocs_slow(&mut self) -> Result<(), Error> {
-        let pending = core::mem::replace(
-            &mut self.pending_heredocs,
-            KVec::new_in(self.ctx.budget),
-        );
-        for item in pending.iter() {
-            let content = if self.kind() == TokenKind::HeredocContent {
-                let token = self.lex.at(self.at);
-                let raw = token.text.get(&self.lex.bytes);
-                self.set_word_origin(raw, token)?;
-                self.advance();
-                let err_pos = self.pos();
-                parse_heredoc_word(raw, item.quoted, err_pos, self.ctx)?
-            } else {
-                self.ctx.ast.push_literal_word(b"")?
+    pub(super) fn run_parse_loop(&mut self, root_source: &[u8]) -> Result<ParseResult, Error> {
+        loop {
+            if let Some(sub) = self.pending_sub.take() {
+                self.lex_pending_sub(sub)?;
+            }
+            if self.frames.is_empty() {
+                return Ok(self.take_ret());
+            }
+            self.step_one_frame(root_source)?;
+        }
+    }
+
+    #[inline(never)]
+    fn step_one_frame(&mut self, root_source: &[u8]) -> Result<(), Error> {
+        let frame = self.frames.pop().unwrap();
+        match frame {
+            ParseFrame::Script(f) => self.step_script(f),
+            ParseFrame::CompoundList(f) => self.step_compound_list(f),
+            ParseFrame::Statement(f) => self.step_statement(f, root_source),
+            ParseFrame::Pipeline(f) => self.step_pipeline(f, root_source),
+            ParseFrame::If(f) => self.step_if(f),
+            ParseFrame::For(f) => self.step_for(f, root_source),
+            ParseFrame::CStyleFor(f) => self.step_c_style_for(f, root_source),
+            ParseFrame::WhileUntil(f) => self.step_while_until(f),
+            ParseFrame::Case(f) => self.step_case(f, root_source),
+            ParseFrame::Subshell(f) => self.step_subshell(f),
+            ParseFrame::Group(f) => self.step_group(f),
+            ParseFrame::FuncDef(f) => self.step_func_def(f, root_source),
+            ParseFrame::Coproc(f) => self.step_coproc(f, root_source),
+            ParseFrame::ArithCmd(f) => self.step_arith_cmd(f),
+            ParseFrame::CondCmd(f) => self.step_cond_cmd(f),
+            ParseFrame::SimpleCmd(f) => self.step_simple_cmd(f, root_source),
+            ParseFrame::TrailingRedirs(f) => self.step_trailing_redirs(f, root_source),
+            ParseFrame::HeredocAttach(f) => self.step_heredoc_attach(f, root_source),
+            ParseFrame::Cond(f) => self.step_cond(f, root_source),
+            ParseFrame::Word(f) => self.step_word(f),
+            ParseFrame::DoubleQuoted(f) => self.step_double_quoted(f),
+            ParseFrame::HeredocWord(f) => self.step_heredoc_word(f),
+            ParseFrame::BraceComma(f) => self.step_brace_comma(f),
+            ParseFrame::ArrayElems(f) => self.step_array_elems(f),
+            ParseFrame::ParamExpand(f) => self.step_param_expand(f),
+            ParseFrame::ArithRoot(f) => self.step_arith_root(f),
+            ParseFrame::ArithExpr(f) => self.step_arith_expr(f),
+        }
+    }
+}
+
+#[inline]
+fn slice_of<'a>(scripts: &'a [ScriptState], bufs: &'a [KBytes], r: SliceRef) -> &'a [u8] {
+    let bytes: &[u8] = match r.buf {
+        BufSrc::ScriptLex(i) => &scripts[i as usize].lex.bytes,
+        BufSrc::Temp(i) => &bufs[i as usize],
+    };
+    &bytes[r.start as usize..r.end as usize]
+}
+
+pub fn parse_script(
+    source: &[u8],
+    max_heredoc_size: u64,
+    budget: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    depth_cap: u32,
+) -> Result<Ast, Error> {
+    let lex_out = lex(source, max_heredoc_size, budget, work, depth_cap)?;
+    let token_count = lex_out.len() + 1;
+    let mut ctx = ParseCtx::new(budget, work, max_heredoc_size, token_count, depth_cap);
+    if depth_cap >= DEPTH_CAP {
+        if let Some(root) = try_parse_plain_simple(&lex_out, &mut ctx)? {
+            ctx.ast.root = root;
+            return Ok(ctx.ast);
+        }
+    }
+    parse_script_slow(source, lex_out, &mut ctx)?;
+    Ok(ctx.ast)
+}
+
+/// Fast path for single-pipeline plain simple commands (e.g. `echo hi`) and empty scripts:
+/// avoids invoking/compiling `run_parse_loop` on V8 Liftoff.
+fn try_parse_plain_simple(
+    lex_out: &LexOutput,
+    ctx: &mut ParseCtx<'_, '_>,
+) -> Result<Option<Span>, Error> {
+    let len = lex_out.len();
+    let mut first = 0;
+    while first < len && lex_out.at(first).kind == TokenKind::Newline {
+        first += 1;
+    }
+    if first == len {
+        return Ok(Some(Span::empty()));
+    }
+    let mut last = len;
+    while last > first && lex_out.at(last - 1).kind == TokenKind::Newline {
+        last -= 1;
+    }
+    for idx in first..last {
+        let tok = lex_out.at(idx);
+        if tok.quoted
+            || !matches!(tok.kind, TokenKind::Name | TokenKind::Word | TokenKind::Number)
+            || !is_plain_word(tok.text.get(&lex_out.bytes), true)
+        {
+            return Ok(None);
+        }
+    }
+    let first_tok = lex_out.at(first);
+    let last_tok = lex_out.at(last - 1);
+    ctx.step(first_tok.pos)?;
+    ctx.step(first_tok.pos)?;
+    let name = ctx.ast.push_literal_word(first_tok.text.get(&lex_out.bytes))?;
+    let arg_start = ctx.ast.word_lists.len();
+    for idx in first + 1..last {
+        let tok = lex_out.at(idx);
+        let w = ctx.ast.push_literal_word(tok.text.get(&lex_out.bytes))?;
+        ctx.ast.word_lists.try_push(w)?;
+    }
+    let args = Span::new(arg_start, ctx.ast.word_lists.len());
+    let name_source = Some(Span::new(first_tok.src_start as usize, first_tok.src_end as usize));
+    let cmd = ctx.ast.push_cmd(Command::Simple(SimpleCmd {
+        assigns: Span::empty(),
+        name: Some(name),
+        name_source,
+        args,
+        redirs: Span::empty(),
+        line: first_tok.pos.line,
+    }))?;
+    let c_start = ctx.ast.cmd_lists.len();
             };
             self.ctx.ast.redirs.as_mut_slice()[item.redir_idx].target = RedirTarget::HereDoc {
                 content,
