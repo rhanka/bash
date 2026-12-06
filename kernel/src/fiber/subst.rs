@@ -4,15 +4,14 @@
 use super::*;
 use super::array::I_FILE_DESC;
 use crate::fs::{Ok_, Op};
-use crate::util::fmt_in;
 
 pub(super) enum SubstKind {
     /// `$(...)`: the output feeds the waiting word.
     Command,
     /// `<(...)`: the output goes to `/dev/fd/<n>`; `$?` is restored.
     Input(KBytes, i32),
-    /// A `>(...)` consumer: stdin and `$?` are restored.
-    Consumer(KChunks, i32),
+    /// A `>(...)` consumer: `$?` is restored alongside `FdTable`.
+    Consumer(i32),
 }
 
 impl Fiber {
@@ -24,15 +23,23 @@ impl Fiber {
         slot: &mut Option<KBox<WordEval>>,
         start: impl FnOnce(&mut Self) -> Result<WordEval, Fail>,
     ) -> Result<Option<WordEval>, Fail> {
-        let mut ev = match slot.take() {
-            Some(saved) => {
-                let mut ev = KBox::into_inner(saved);
-                let out = self.vm.subst_out.take();
-                ev.feed(self, out.as_ref().map_or(b"".as_slice(), KBytes::as_slice))?;
-                ev
-            }
+        let ev = match slot.take() {
+            Some(saved) => self.resume_word_ev(saved)?,
             None => start(self)?,
         };
+        self.finish_word_ev(ast, slot, ev)
+    }
+
+    #[inline(never)]
+    fn resume_word_ev(&mut self, saved: KBox<WordEval>) -> Result<WordEval, Fail> {
+        let mut ev = KBox::into_inner(saved);
+        let out = self.vm.subst_out.take();
+        ev.feed(self, out.as_ref().map_or(b"".as_slice(), KBytes::as_slice))?;
+        Ok(ev)
+    }
+
+    #[inline(never)]
+    fn finish_word_ev(&mut self, ast: &Ast, slot: &mut Option<KBox<WordEval>>, mut ev: WordEval) -> Result<Option<WordEval>, Fail> {
         ev.resumable = true;
         ev.yielded = false;
         self.run_tasks(ast, &mut ev)?;
@@ -43,6 +50,24 @@ impl Fiber {
             return Ok(None);
         }
         Ok(Some(ev))
+    }
+
+    #[inline(never)]
+    pub(super) fn scalar_word_job(&mut self, ast: &Ast, slot: &mut Option<KBox<WordEval>>, word: WordId, assign: bool) -> Result<Option<KBytes>, Fail> {
+        let ev = match slot.take() {
+            Some(saved) => self.resume_word_ev(saved)?,
+            None => self.start_scalar(ast, Src::Word(word), assign, false)?,
+        };
+        Ok(self.finish_word_ev(ast, slot, ev)?.map(|mut done| done.take_scalar(self)))
+    }
+
+    #[inline(never)]
+    pub(super) fn fields_word_job(&mut self, ast: &Ast, slot: &mut Option<KBox<WordEval>>, src: Src<'_>) -> Result<Option<WordEval>, Fail> {
+        let ev = match slot.take() {
+            Some(saved) => self.resume_word_ev(saved)?,
+            None => self.start_fields(ast, src)?,
+        };
+        self.finish_word_ev(ast, slot, ev)
     }
 
     /// Expands an argument word into fields (with globbing); `false` means it waits on a
@@ -63,7 +88,7 @@ impl Fiber {
         if slot.is_none() {
             self.vm.glob_cache.clear();
         }
-        let job = self.word_job(ast, slot, |f| f.start_fields(ast, src))?;
+        let job = self.fields_word_job(ast, slot, src)?;
         let Some(ev) = job else { return Ok(false) };
         let (mark, len) = (self.vm.glob_ops, out.len());
         match self.finish_fields(ast, &ev.segs, out, false) {
@@ -98,19 +123,25 @@ impl Fiber {
         } else if let Some(word) = file_shorthand(ast, body) {
             return self.read_shorthand(ast, word);
         }
-        self.run_captured(body, kind)
+        self.run_captured(body, kind, None)
     }
 
     /// Runs `body` in a subshell; its stdout goes to a fresh pipe unless it is a consumer.
-    pub(super) fn run_captured(&mut self, body: Span, kind: SubstKind) -> Result<(), Fail> {
+    pub(super) fn run_captured(&mut self, body: Span, kind: SubstKind, input: Option<KChunks>) -> Result<(), Fail> {
         let env = self.env.try_clone()?;
         let state = self.save_state()?;
         let capture = !matches!(kind, SubstKind::Consumer(..));
-        let end = SubstEnd { env, state, targets: self.vm.targets, kind };
+        let end = SubstEnd { env, state, kind };
         let end = KBox::try_new_in(end, &self.live).map_err(|(_, e)| e)?;
+        if let Some(chunks) = input {
+            let data = KRc::try_new_in(chunks, &self.live).map_err(|(_, e)| e)?;
+            let pos = KRc::try_new_in(Cell::new(0), &self.live).map_err(|(_, e)| e)?;
+            self.fds.std[0] = super::fdtab::FdEntry::Input { data, pos, device: false };
+        }
         if capture {
-            self.vm.targets[0] = Some(self.vm.pipes.len());
+            let idx = self.vm.pipes.len();
             self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+            self.fds.std[1] = super::fdtab::FdEntry::Pipe(idx);
             self.vm.subst_depth += 1;
         }
         self.vm.frames.try_push(Frame::SubstEnd(end))?;
@@ -126,8 +157,10 @@ impl Fiber {
         let Some(fd) = free.filter(|_| u64::from(self.vm.proc_fds.count_ones()) < cap) else {
             return Err(Fail::ProcSubstCap(cap));
         };
-        let path = fmt_in(&self.live, |s| write!(s, "/dev/fd/{fd}"))?;
-        let path = bytes_in(path.as_str().as_bytes(), &self.live)?;
+        let mut d = Diagnostic::new();
+        d.push(b"/dev/fd/");
+        d.push_u64(fd as u64);
+        let path = bytes_in(d.bytes(), &self.live)?;
         self.vm.proc_fds |= 1u64 << fd;
         self.fd_enter();
         let _ = self.shell.root.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None });
@@ -160,20 +193,17 @@ impl Fiber {
         self.charge_work(1 + (data.len() / BYTE_CHUNK) as u64)?;
         let mut input = KChunks::new_in(&self.live);
         input.try_append(&data)?;
-        let prior = core::mem::replace(&mut self.stdin, input);
         self.vm.frames.try_push(Frame::ProcCleanup { fd, path, body: None })?;
-        self.run_captured(body, SubstKind::Consumer(prior, self.last_exit))
+        self.run_captured(body, SubstKind::Consumer(self.last_exit), Some(input))
     }
 
     /// Restores the parent shell and hands the captured output, without trailing newlines, to
     /// the suspended word. `$?` keeps the body's status.
     pub(super) fn end_subst(&mut self, end: KBox<SubstEnd>) -> Result<(), Fail> {
-        let SubstEnd { env, state, targets, kind } = KBox::into_inner(end);
+        let SubstEnd { env, state, kind } = KBox::into_inner(end);
         self.env = env;
         self.restore_state(state);
-        self.vm.targets = targets;
-        if let SubstKind::Consumer(stdin, status) = kind {
-            self.stdin = stdin;
+        if let SubstKind::Consumer(status) = kind {
             self.last_exit = status;
             return Ok(());
         }
@@ -289,7 +319,7 @@ fn file_shorthand(ast: &Ast, body: Span) -> Option<WordId> {
         return None;
     }
     match ast.redirs[s.redirs.range()] {
-        [Redir { fd: None | Some(0), fd_var: None, op: RedirOp::In, target: RedirTarget::Word(w) }] => Some(w),
+        [Redir { fd: None | Some(0), fd_var: None, op: RedirOp::In, target: RedirTarget::Word(w), .. }] => Some(w),
         _ => None,
     }
 }

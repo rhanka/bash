@@ -281,6 +281,8 @@ pub enum RedirTarget {
 #[derive(Clone, Copy, Debug)]
 pub struct Redir {
     pub fd: Option<u32>,
+    /// Raw numeric fd digits when `fd == Some(u32::MAX)` (overflow sentinel, V19).
+    pub fd_span: Span,
     pub fd_var: Option<Span>, // `{varname}` without braces
     pub op: RedirOp,
     pub target: RedirTarget,
