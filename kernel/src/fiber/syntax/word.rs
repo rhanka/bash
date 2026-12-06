@@ -1268,84 +1268,50 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-/// Parses `${...}` inner content (between `{` and `}`) into `Ast::param_expands`,
-/// handling all 15 `ParamOp` forms and the exact parse-time vs runtime bad-substitution split.
-fn parse_param_expand(
-    inner: &[u8],
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<u32, Error> {
-    ctx.step(err_pos)?;
-    ctx.enter_depth(err_pos)?;
-    let res = parse_param_expand_inner(inner, err_pos, ctx);
-    ctx.leave_depth();
-    res
-}
-
-fn parse_param_expand_inner(
-    inner: &[u8],
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<u32, Error> {
-    if inner.is_empty() {
-        let p = ctx.ast.push_bytes(b"")?;
-        return Ok(ctx.ast.push_param(ParamExpand {
-            parameter: p,
-            op: None,
-        })?);
-    }
-    match inner[0] {
-        b'#' => parse_param_hash(inner, err_pos, ctx),
-        b'!' => parse_param_bang(inner, err_pos, ctx),
-        _ => parse_param_standard(inner, err_pos, ctx),
-    }
-}
-
-#[inline(never)]
-fn parse_param_hash(
-    inner: &[u8],
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<u32, Error> {
-    if inner.len() == 1 {
-        let p = ctx.ast.push_bytes(b"#")?;
-        return Ok(ctx.ast.push_param(ParamExpand {
-            parameter: p,
-            op: None,
-        })?);
-    }
-    let rest = &inner[1..];
-    let (name_end, multi_sub) = scan_param_name(rest);
-    if name_end == 0 || multi_sub {
-        let text = ctx.ast.push_bytes(inner)?;
-        return Ok(ctx.ast.push_param(ParamExpand {
-            parameter: text,
-            op: Some(ParamOp::BadSubstitution { text }),
-        })?);
-    }
-    let param_slice = &rest[..name_end];
-    let tail = &rest[name_end..];
-    if tail.is_empty() {
-        let parameter = ctx.ast.push_bytes(param_slice)?;
-        return Ok(ctx.ast.push_param(ParamExpand {
+    fn push_param_word_op(
+        &mut self,
+        parameter: Span,
+        kind: ParamWordKind,
+        rest: SliceRef,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame {
             parameter,
-            op: Some(ParamOp::Length),
-        })?);
+            pending: ParamPending::WordOp(kind),
+        }))?;
+        self.start_word(rest, err_pos, origin, false, true, true, false)
     }
-    if tail[0] == b':' {
-        let parameter = ctx.ast.push_bytes(param_slice)?;
-        return Ok(ctx.ast.push_param(ParamExpand {
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_param_case_op(
+        &mut self,
+        parameter: Span,
+        direction: CaseDir,
+        all: bool,
+        inner: SliceRef,
+        off: usize,
+        len: usize,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        if off == len {
+            let idx = self.ast.push_param(ParamExpand {
+                parameter,
+                op: Some(ParamOp::CaseModification { direction, all, pattern: None }),
+            })?;
+            self.leave_depth();
+            self.ret = ParseResult::Param(idx);
+            return Ok(());
+        }
+        self.push_param_word_op(
             parameter,
-            op: Some(ParamOp::LengthSliceError),
-        })?);
+            ParamWordKind::CaseModification { direction, all },
+            inner.sub(off, len),
+            err_pos,
+            origin.sub(off, len),
+        )
     }
-    let inner_str = core::str::from_utf8(inner).unwrap_or("?");
-    Err(parser_err(
-        err_pos,
-        ctx.budget,
-        format_args!("${{{inner_str}}}: bad substitution"),
-    ))
-}
 
 #[inline(never)]
 fn parse_param_bang(
