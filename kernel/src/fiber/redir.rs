@@ -197,51 +197,58 @@ impl Fiber {
                     st.reading = Some((path, fd));
                     return Ok(None);
                 }
-                let data = self.read_redirect(&path, operand)?;
-                self.redirect_stdin(&data, false)?;
+                let data = self.read_redirect(&path, operand, fd)?;
+                self.install_input(fd, &data, false, false, persistent, st)?;
             }
-            RedirOp::Out | RedirOp::Clobber | RedirOp::Append | RedirOp::AndOut | RedirOp::AndAppend if fd > 0 => {
+            RedirOp::Out | RedirOp::Clobber | RedirOp::Append | RedirOp::AndOut | RedirOp::AndAppend => {
                 let Some((path, operand)) = self.redirect_path(ast, word, &mut st.ev)? else { return Ok(None) };
-                st.operand = Some(operand);
-                let operand = st.operand.as_deref().unwrap_or_default();
                 let both = matches!(r.op, RedirOp::AndOut | RedirOp::AndAppend);
-                let fds = [both || fd == 1, both || fd == 2];
-                if path.as_slice() == b"/dev/null" {
-                    self.redirect_out(KBytes::new_in(&self.live), fds)?;
-                    return Ok(Some(true));
-                }
-                if self.opts.noclobber && matches!(r.op, RedirOp::Out | RedirOp::AndOut) {
-                    // Any existing non-directory counts; a host-mount target is probed by a stat.
-                    if let Some((mount, rest)) = self.shell.root.resolve_host_mount(&path) {
-                        let mut ops = KVec::new_in(&self.live);
-                        ops.try_push(BatchOp::Stat(bytes_in(rest, &self.live)?))?;
-                        if let Ok(req) = self.host_fs_batch(mount, ops) {
-                            self.vm.host_req = Some(req);
-                            st.checking = Some((path, fds));
-                            return Ok(None);
-                        }
-                    } else if matches!(self.shell.root.op(Op::Stat(&path)), Ok(Ok_::Info(i)) if i.kind != Kind::Dir) {
-                        return Err(Fail2::Message(clobber_error(operand, &self.live)?));
-                    }
-                }
-                let truncate = !matches!(r.op, RedirOp::Append | RedirOp::AndAppend);
-                return self.open_out(st, path, fds, truncate);
+                let append = matches!(r.op, RedirOp::Append | RedirOp::AndAppend);
+                let noclobber = self.opts.noclobber && matches!(r.op, RedirOp::Out | RedirOp::AndOut);
+                return self.apply_out_file(st, path, operand, fd, both, append, noclobber);
             }
-            _ => return Err(self.unsupported()),
+            RedirOp::ReadWrite => return Err(self.unsupported()),
         }
         Ok(Some(true))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_out_file(
+        &mut self, st: &mut RedirSetup, path: KBytes, operand: KBytes, fd: u32, both: bool, append: bool, noclobber: bool,
+    ) -> Result<Option<bool>, Fail2> {
+        let persistent = st.policy == RedirPolicy::Persistent;
+        self.check_out_cap(fd, both, persistent)?;
+        st.operand = Some(operand);
+        if self.try_dev_output(st, &path, fd, both)? { return Ok(Some(true)); }
+        let operand = st.operand.as_deref().unwrap_or_default();
+        if noclobber {
+            // Any existing non-directory counts; a host-mount target is probed by a stat.
+            if let Some((mount, rest)) = self.shell.root.resolve_host_mount(&path) {
+                let mut ops = KVec::new_in(&self.live);
+                ops.try_push(BatchOp::Stat(bytes_in(rest, &self.live)?))?;
+                if let Ok(req) = self.host_fs_batch(mount, ops) {
+                    self.vm.host_req = Some(req);
+                    st.checking = Some((path, fd, both));
+                    return Ok(None);
+                }
+            } else if matches!(self.shell.root.op(Op::Stat(&path)), Ok(Ok_::Info(i)) if i.kind != Kind::Dir) {
+                return Err(Fail2::Message(clobber_error(operand, &self.live)?));
+            }
+        }
+        self.open_out(st, path, fd, both, append)
+    }
+
     /// Opens an output target (VFS now, or a host-mount open in flight).
-    fn open_out(&mut self, st: &mut RedirSetup, path: KBytes, fds: [bool; 2], truncate: bool) -> Result<Option<bool>, Fail2> {
-        match io::write_redirect(self, &path, b"", truncate) {
-            Ok(None) => self.redirect_out(path, fds)?,
+    fn open_out(&mut self, st: &mut RedirSetup, path: KBytes, fd: u32, both: bool, append: bool) -> Result<Option<bool>, Fail2> {
+        let persistent = st.policy == RedirPolicy::Persistent;
+        match io::write_redirect(self, &path, b"", None, !append) {
+            Ok(None) => self.install_output(path, fd, both, append, false, persistent, st)?,
             Ok(Some(req)) => {
-                st.opening = Some((path, fds));
+                st.opening = Some((path, fd, both, append));
                 self.vm.host_req = Some(req);
                 return Ok(None);
             }
-            Err(code) => return Err(Fail2::Message(open_error(st.operand.as_deref().unwrap_or(&path), code, &self.live)?)),
+            Err(code) => return Err(Fail2::Message(open_error(st.operand.as_deref().unwrap_or(&path), code, fd, &self.live)?)),
         }
         Ok(Some(true))
     }
@@ -280,23 +287,12 @@ impl Fiber {
                 return Err(Fail2::Message(msg));
             }
             Err(Fail::AmbiguousRedirect(raw)) => {
-                let mut msg = bytes_in(b"bash: ", &self.live)?;
-                msg.try_extend_from_slice(&raw)?;
-                msg.try_extend_from_slice(b": ambiguous redirect\n")?;
-                return Err(Fail2::Message(msg));
+                return Err(Fail2::Message(ambiguous_error(&raw, &self.live)?));
             }
             Err(f) => return Err(f.into()),
         };
-        // A target fits the pilot word cap.
-        if target.len() > 1024 {
-            return Err(Fail::TargetLength.into());
-        }
-        let cwd = if target.starts_with(b"/") { b"/".as_slice() } else { &self.cwd };
-        self.charge_work((cwd.len() + target.len()) as u64 / BYTE_CHUNK as u64 + 1)?;
-        match self.shell.root.resolve(cwd, &target) {
-            Ok(path) if !target.contains(&0) => Ok(Some((path, target))),
-            Ok(_) | Err(_) => Err(Fail2::Message(open_error(&target, Code::NotFound, &self.live)?)),
-        }
+        let path = self.resolve_redir_target(&target)?;
+        Ok(Some((path, target)))
     }
 
     /// `expand_redirect_target`: the single word a redirect target expands to. Several words
@@ -316,8 +312,10 @@ impl Fiber {
         let r = self.finish_fields(ast, &ev.segs, &mut vals, false);
         self.opts.noglob = noglob;
         r?;
-        let (Some(val), 1) = (vals.pop(), vals.len() + 1) else {
-            return Err(Fail::AmbiguousRedirect(raw_word(ast, word, &self.live)?));
+        let val = match vals.len() {
+            0 => return Ok(Some(KBytes::new_in(&self.live))),
+            1 => vals.pop().unwrap(),
+            _ => return Err(Fail::AmbiguousRedirect(raw_word(ast, word, &self.live)?)),
         };
         let parts = &ast.parts[ast.words[word.0 as usize].parts.range()];
         let quoted = ev.segs.iter().any(|s| s.kind == crate::fiber::param::Kind::Quoted)
@@ -347,38 +345,12 @@ impl Fiber {
         }
     }
 
-    fn redirect_stdin(&mut self, data: &[u8], newline: bool) -> Result<(), Fail> {
-        let mut input = KChunks::new_in(&self.live);
-        input.try_append(data)?;
-        if newline {
-            input.try_append(b"\n")?;
-        }
-        let prior = core::mem::replace(&mut self.stdin, input);
-        self.push_undo(Frame::RestoreStdin(prior))
-    }
-
-    /// Captures fds into a pipe flushed to `path` once the command ends (`""`: discarded).
-    fn redirect_out(&mut self, path: KBytes, fds: [bool; 2]) -> Result<(), Fail> {
-        let prior = self.vm.targets;
-        let pipe = self.vm.pipes.len();
-        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-        for (slot, on) in self.vm.targets.iter_mut().zip(fds) {
-            if on {
-                *slot = Some(pipe);
-            }
-        }
-        self.push_undo(Frame::RedirectWrite { path, prior, written: 0 })
-    }
-
-    fn read_redirect(&mut self, path: &[u8], operand: &[u8]) -> Result<KBytes, Fail2> {
-        if path == b"/dev/null" {
-            return Ok(KBytes::new_in(&self.live));
-        }
+    fn read_redirect(&mut self, path: &[u8], operand: &[u8], fd: u32) -> Result<KBytes, Fail2> {
         let root = &self.shell.root;
         let size = match root.op(crate::fs::Op::Stat(path)) {
             Ok(crate::fs::Ok_::Info(st)) if st.kind == Kind::File => st.size,
-            Ok(_) => return Err(Fail2::Message(open_error(operand, Code::IsDirectory, &self.live)?)),
-            Err(code) => return Err(Fail2::Message(open_error(operand, code, &self.live)?)),
+            Ok(_) => return Err(Fail2::Message(open_error(operand, Code::NotFound, fd, &self.live)?)),
+            Err(code) => return Err(Fail2::Message(open_error(operand, code, fd, &self.live)?)),
         };
         if size > self.shell.lim.vals[crate::limits::I_INPUT_BYTES] {
             return Err(Fail::Input.into());
@@ -386,7 +358,7 @@ impl Fiber {
         self.charge_work(1 + size / BYTE_CHUNK as u64)?;
         match root.op(crate::fs::Op::ReadFile { path, offset: 0, len: size as u32 }) {
             Ok(crate::fs::Ok_::Data(d)) => Ok(bytes_in(&d, &self.live)?),
-            _ => Err(Fail2::Message(open_error(operand, Code::Io, &self.live)?)),
+            _ => Err(Fail2::Message(open_error(operand, Code::Io, fd, &self.live)?)),
         }
     }
 }
@@ -398,11 +370,12 @@ fn clobber_error(path: &[u8], b: &Budget) -> Result<KBytes, Fail> {
     Ok(msg)
 }
 
-fn open_error(path: &[u8], code: Code, b: &Budget) -> Result<KBytes, Fail> {
+pub(super) fn open_error(path: &[u8], code: Code, fd: u32, b: &Budget) -> Result<KBytes, Fail> {
     let message: &[u8] = match code {
         Code::IsDirectory => b": Is a directory\n",
         Code::NotDirectory => b": Not a directory\n",
         Code::NotFound => b": No such file or directory\n",
+        _ if fd >= 3 => b": cannot open redirect target\n",
         _ => b": cannot write file\n",
     };
     let mut out = bytes_in(b"bash: ", b)?;
