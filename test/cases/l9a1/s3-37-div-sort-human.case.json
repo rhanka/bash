@@ -1,0 +1,21 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s3-37-div-sort-human",
+  "steps": [
+    {
+      "script": "sort -h",
+      "stdin": "1K\n1023\n0.5G\n2k\n-1K\n-1\n1M\n3m\n0K\n1Ki\n"
+    },
+    {
+      "script": "sort -h -r",
+      "stdin": "1K\n1023\n0.5G\n2k\n-1K\n-1\n1M\n3m\n0K\n1Ki\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "divergence",
+    "P-L9a1-3"
+  ],
+  "title": "Expected divergence (P-L9a1-3): sort -h human suffix rules"
+}

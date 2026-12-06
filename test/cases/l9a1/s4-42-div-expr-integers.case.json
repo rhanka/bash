@@ -1,0 +1,46 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-42-div-expr-integers",
+  "steps": [
+    {
+      "script": "expr 1a + 1; echo $?"
+    },
+    {
+      "script": "expr ' 1' + 1; echo $?"
+    },
+    {
+      "script": "expr +1 + 1; echo $?"
+    },
+    {
+      "script": "expr 1e3 + 1; echo $?"
+    },
+    {
+      "script": "expr 0x10 + 1; echo $?"
+    },
+    {
+      "script": "expr 1.5 + 1; echo $?"
+    },
+    {
+      "script": "expr 9223372036854775807 - 1"
+    },
+    {
+      "script": "expr 9007199254740993 + 0"
+    },
+    {
+      "script": "expr 10 \\< 9a"
+    },
+    {
+      "script": "expr 99999999999999999999 \\< 100000000000000000000"
+    },
+    {
+      "script": "expr 1 = 1.0; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr",
+    "divergence",
+    "P-L9a1-5"
+  ],
+  "title": "Expected divergence (P-L9a1-5): expr strict integer syntax and exact 64-bit precision"
+}

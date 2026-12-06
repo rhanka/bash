@@ -1,0 +1,23 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l9a1/s3-07-sort-flag-upper-v",
+  "steps": [
+    {
+      "script": "sort -V",
+      "stdin": "v1.10\nv1.9\nv1.2\nv2.0\nv1.10a\n"
+    },
+    {
+      "script": "sort -V -r",
+      "stdin": "v1.10\nv1.9\nv1.2\nv2.0\nv1.10a\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort -V version-sort (coverage)"
+}

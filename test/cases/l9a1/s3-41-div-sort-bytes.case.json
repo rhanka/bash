@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/bin.txt": {
+      "base64": "/2EK/mIK"
+    }
+  },
+  "id": "l9a1/s3-41-div-sort-bytes",
+  "steps": [
+    {
+      "script": "sort bin.txt > s.out; echo $?"
+    },
+    {
+      "script": "sort -r bin.txt > r.out"
+    },
+    {
+      "script": "sort -u bin.txt bin.txt > u.out"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "divergence",
+    "P-L9a1-2"
+  ],
+  "title": "Expected divergence (P-L9a1-2): sort non-UTF-8 byte preservation"
+}

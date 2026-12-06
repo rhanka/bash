@@ -1,0 +1,39 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n"
+  },
+  "id": "l9a1/s1-33-grep-stdin-dash",
+  "steps": [
+    {
+      "script": "grep -c foo - -",
+      "stdin": "foo\nx\n"
+    },
+    {
+      "script": "grep -c foo - a.txt",
+      "stdin": "foo\nx\n"
+    },
+    {
+      "script": "grep -l foo -",
+      "stdin": "foo\nx\n"
+    },
+    {
+      "script": "grep -L zzz -; echo $?",
+      "stdin": "foo\nx\n"
+    },
+    {
+      "script": "grep -n foo - b.txt",
+      "stdin": "foo\nx\n"
+    },
+    {
+      "script": "grep -h foo - b.txt",
+      "stdin": "foo\nx\n"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep explicit - operand and (standard input) label"
+}

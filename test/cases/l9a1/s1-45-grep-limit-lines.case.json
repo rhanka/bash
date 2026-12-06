@@ -1,0 +1,39 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxArrayElements": 12
+    }
+  },
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/big.txt": "ab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\n"
+  },
+  "id": "l9a1/s1-45-grep-limit-lines",
+  "steps": [
+    {
+      "script": "grep -c ab big.txt"
+    },
+    {
+      "script": "grep ab a.txt"
+    },
+    {
+      "script": "grep -q ab big.txt; echo $?"
+    },
+    {
+      "script": "cat big.txt | grep -c ab"
+    },
+    {
+      "script": "grep -c zzz big.txt; echo $?"
+    },
+    {
+      "script": "grep -c '[z]' big.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "limits"
+  ],
+  "title": "grep maxArrayElements line count limit"
+}

@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/g/!": "foo\n",
+    "/w/g/a": "foo\n",
+    "/w/g/a*b": "foo\n",
+    "/w/g/b": "foo\n"
+  },
+  "id": "l9a1/s2-20-div-grep-glob-syntax",
+  "steps": [
+    {
+      "script": "grep -rl --include='[!a]' foo g"
+    },
+    {
+      "script": "grep -rl --include='a\\*b' foo g"
+    },
+    {
+      "script": "grep -l foo 'g/[!a]'"
+    },
+    {
+      "script": "grep -l foo 'g/a\\*b'"
+    },
+    {
+      "script": "grep -rl --exclude='[!a]' foo g"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "glob",
+    "divergence",
+    "P-L9a1-8"
+  ],
+  "title": "Expected divergence (P-L9a1-8): [!...] negation and backslash escape in grep globs"
+}

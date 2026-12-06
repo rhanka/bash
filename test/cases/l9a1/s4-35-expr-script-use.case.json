@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-35-expr-script-use",
+  "steps": [
+    {
+      "script": "i=0; while [ $i -lt 3 ]; do i=$(expr $i + 1); done; echo $i"
+    },
+    {
+      "script": "v=abc123; n=$(expr \"$v\" : '[a-z]*'); echo $n"
+    },
+    {
+      "script": "if expr 3 \\> 2 > out.txt; then echo yes; fi; cat out.txt"
+    },
+    {
+      "script": "expr 1 - 1 || echo null"
+    },
+    {
+      "script": "x=$(expr 6 \\* 7) && echo $x"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr in loops, command substitution, conditionals, and pipelines"
+}

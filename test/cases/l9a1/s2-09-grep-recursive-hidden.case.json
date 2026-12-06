@@ -1,0 +1,33 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/t/.git/e.txt": "foo\n",
+    "/w/t/.hid.txt": "foo\n",
+    "/w/t/a.txt": "foo\n",
+    "/w/t/b.md": "foo\n",
+    "/w/t/sub/c.txt": "foo\nbar\n",
+    "/w/t/sub/d.TXT": "foo\n",
+    "/w/t/sub/deep/f.txt": "nope\n"
+  },
+  "id": "l9a1/s2-09-grep-recursive-hidden",
+  "steps": [
+    {
+      "script": "grep -rl foo t/.hid.txt"
+    },
+    {
+      "script": "grep -rl foo t/.git"
+    },
+    {
+      "script": "grep -rc foo t"
+    },
+    {
+      "script": "grep -rl nope t"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "recursive"
+  ],
+  "title": "grep -r skipping hidden entries unless named explicitly"
+}

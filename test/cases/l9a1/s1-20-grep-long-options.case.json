@@ -1,0 +1,58 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n",
+    "/w/pats.txt": "^bar\nqux$\n"
+  },
+  "id": "l9a1/s1-20-grep-long-options",
+  "steps": [
+    {
+      "script": "grep --ignore-case --line-number foo2 a.txt"
+    },
+    {
+      "script": "grep --count --invert-match foo a.txt"
+    },
+    {
+      "script": "grep --files-with-matches foo a.txt b.txt"
+    },
+    {
+      "script": "grep --files-without-match zzz a.txt"
+    },
+    {
+      "script": "grep --word-regexp --line-regexp foo a.txt"
+    },
+    {
+      "script": "grep --extended-regexp 'fo+2' a.txt"
+    },
+    {
+      "script": "grep --perl-regexp 'fo+\\d' a.txt"
+    },
+    {
+      "script": "grep --fixed-strings foo2 a.txt"
+    },
+    {
+      "script": "grep --only-matching --no-filename oo a.txt b.txt"
+    },
+    {
+      "script": "grep --quiet foo a.txt; echo $?"
+    },
+    {
+      "script": "grep --silent zzz a.txt; echo $?"
+    },
+    {
+      "script": "grep --max-count=1 foo a.txt"
+    },
+    {
+      "script": "grep --file=pats.txt a.txt"
+    },
+    {
+      "script": "grep --file pats.txt -c a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep long option forms"
+}

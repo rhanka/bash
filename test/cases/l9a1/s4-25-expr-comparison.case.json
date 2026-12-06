@@ -1,0 +1,50 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-25-expr-comparison",
+  "steps": [
+    {
+      "script": "expr 1 \\< 2"
+    },
+    {
+      "script": "expr 2 \\<= 2"
+    },
+    {
+      "script": "expr 3 \\> 10"
+    },
+    {
+      "script": "expr 10 \\>= 9"
+    },
+    {
+      "script": "expr 2 = 2"
+    },
+    {
+      "script": "expr 2 != 2"
+    },
+    {
+      "script": "expr abc \\< abd"
+    },
+    {
+      "script": "expr abc = abc"
+    },
+    {
+      "script": "expr a10 \\< a9"
+    },
+    {
+      "script": "expr abc \\> ab"
+    },
+    {
+      "script": "expr -3 \\< 2"
+    },
+    {
+      "script": "expr 2 = 2; echo $?"
+    },
+    {
+      "script": "expr 2 = 3; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr numeric and string comparisons"
+}

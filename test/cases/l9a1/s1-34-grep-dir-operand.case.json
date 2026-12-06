@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/d/f.txt": "foo\n"
+  },
+  "id": "l9a1/s1-34-grep-dir-operand",
+  "steps": [
+    {
+      "script": "grep foo d; echo $?"
+    },
+    {
+      "script": "grep foo d a.txt; echo $?"
+    },
+    {
+      "script": "grep -c foo d d/f.txt; echo $?"
+    },
+    {
+      "script": "grep -q foo d; echo $?"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep directory operands without -r"
+}

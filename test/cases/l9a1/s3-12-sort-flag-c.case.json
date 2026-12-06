@@ -1,0 +1,36 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/n.txt": "10\n9\n-1\n1.5\n100\n\n2\n",
+    "/w/s1.txt": "a\nc\ne\n",
+    "/w/w.txt": "pear\napple\nfig\napple\nbanana\n"
+  },
+  "id": "l9a1/s3-12-sort-flag-c",
+  "steps": [
+    {
+      "script": "sort -c s1.txt; echo $?",
+      "stdin": "b\na\n"
+    },
+    {
+      "script": "sort -c w.txt; echo $?",
+      "stdin": "b\na\n"
+    },
+    {
+      "script": "sort -c; echo $?",
+      "stdin": "b\na\n"
+    },
+    {
+      "script": "sort -c -n n.txt; echo $?",
+      "stdin": "b\na\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort -c check sorted (coverage)"
+}

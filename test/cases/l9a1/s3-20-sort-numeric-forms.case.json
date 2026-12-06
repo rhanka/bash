@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s3-20-sort-numeric-forms",
+  "steps": [
+    {
+      "script": "sort -n",
+      "stdin": "10\n9\n-5\n-10\n0\n1.5\n1.25\n007\n\n"
+    },
+    {
+      "script": "sort -n -r",
+      "stdin": "10\n9\n-5\n-10\n0\n1.5\n1.25\n007\n\n"
+    },
+    {
+      "script": "sort -n -s",
+      "stdin": "10\n9\n-5\n-10\n0\n1.5\n1.25\n007\n\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort"
+  ],
+  "title": "sort -n on negative, float, leading-zero, and blank lines"
+}

@@ -1,0 +1,30 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-13-grep-flag-q",
+  "steps": [
+    {
+      "script": "grep -q foo a.txt; echo $?"
+    },
+    {
+      "script": "grep -q zzz a.txt; echo $?"
+    },
+    {
+      "script": "grep -q foo nope.txt a.txt; echo $?"
+    },
+    {
+      "script": "grep -q foo nope.txt; echo $?"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -q quiet mode and suppressed operand diagnostics (coverage)"
+}

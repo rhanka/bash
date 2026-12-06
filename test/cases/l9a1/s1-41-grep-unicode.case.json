@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s1-41-grep-unicode",
+  "steps": [
+    {
+      "script": "grep -i 'é'",
+      "stdin": "É\né\nhé hô\nété né\n"
+    },
+    {
+      "script": "grep -o 'h.'",
+      "stdin": "É\né\nhé hô\nété né\n"
+    },
+    {
+      "script": "grep -c '^.....$'",
+      "stdin": "É\né\nhé hô\nété né\n"
+    },
+    {
+      "script": "grep -w 'né'",
+      "stdin": "É\né\nhé hô\nété né\n"
+    },
+    {
+      "script": "grep -F -i 'ÉTÉ'",
+      "stdin": "É\né\nhé hô\nété né\n"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "unicode"
+  ],
+  "title": "grep UTF-8 case folding, dot, character count, and word matching"
+}

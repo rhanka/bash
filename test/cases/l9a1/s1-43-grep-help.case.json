@@ -1,0 +1,36 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-43-grep-help",
+  "steps": [
+    {
+      "script": "grep --help"
+    },
+    {
+      "script": "egrep --help"
+    },
+    {
+      "script": "fgrep --help"
+    },
+    {
+      "script": "grep -x --help foo nope.txt; echo $?"
+    },
+    {
+      "script": "grep -- --help a.txt; echo $?"
+    },
+    {
+      "script": "grep -e --help a.txt; echo $?"
+    },
+    {
+      "script": "grep -z --help; echo $?"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "help"
+  ],
+  "title": "grep, egrep, and fgrep --help recognition rules"
+}

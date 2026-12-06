@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxArrayElements": 12
+    }
+  },
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/big.txt": "ab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\n"
+  },
+  "id": "l9a1/s1-50-grep-limit-no-partial-output",
+  "steps": [
+    {
+      "script": "echo before; grep foo a.txt; grep ab big.txt; echo after"
+    },
+    {
+      "script": "echo again; grep -c foo a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "limits"
+  ],
+  "title": "grep limit aborts without partial stdout and preserves earlier stdout"
+}

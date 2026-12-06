@@ -1,0 +1,26 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n",
+    "/w/empty.txt": ""
+  },
+  "id": "l9a1/s1-08-grep-flag-l",
+  "steps": [
+    {
+      "script": "grep -l foo a.txt b.txt empty.txt"
+    },
+    {
+      "script": "grep -l zzz a.txt; echo $?"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -l files-with-matches (coverage)"
+}

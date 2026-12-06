@@ -1,0 +1,51 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-37-grep-err-option-value",
+  "steps": [
+    {
+      "script": "grep -e; echo $?"
+    },
+    {
+      "script": "grep -m; echo $?"
+    },
+    {
+      "script": "grep -A; echo $?"
+    },
+    {
+      "script": "grep -nA1 foo a.txt; echo $?"
+    },
+    {
+      "script": "grep -m1x foo a.txt; echo $?"
+    },
+    {
+      "script": "grep -m-1 foo a.txt; echo $?"
+    },
+    {
+      "script": "grep -Ax foo a.txt; echo $?"
+    },
+    {
+      "script": "grep -ie foo a.txt"
+    },
+    {
+      "script": "grep -cm 1 foo a.txt"
+    },
+    {
+      "script": "grep -epat a.txt"
+    },
+    {
+      "script": "grep --max-count 1 foo a.txt"
+    },
+    {
+      "script": "grep --include '*.txt' foo a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "errors"
+  ],
+  "title": "grep missing option value and invalid attached value errors"
+}

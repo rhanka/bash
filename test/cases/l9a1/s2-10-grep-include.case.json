@@ -1,0 +1,43 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/t/.git/e.txt": "foo\n",
+    "/w/t/.hid.txt": "foo\n",
+    "/w/t/a.txt": "foo\n",
+    "/w/t/b.md": "foo\n",
+    "/w/t/sub/c.txt": "foo\nbar\n",
+    "/w/t/sub/d.TXT": "foo\n",
+    "/w/t/sub/deep/f.txt": "nope\n"
+  },
+  "id": "l9a1/s2-10-grep-include",
+  "steps": [
+    {
+      "script": "grep -rl --include='*.txt' foo t"
+    },
+    {
+      "script": "grep -rl --include='*.md' --include='c.*' foo t"
+    },
+    {
+      "script": "grep -rl --include='*.TXT' foo t"
+    },
+    {
+      "script": "grep -l --include='*.md' foo t/a.txt t/b.md"
+    },
+    {
+      "script": "grep -rl --include='?.md' foo t"
+    },
+    {
+      "script": "grep -rl --include='sub/*' foo t; echo $?"
+    },
+    {
+      "script": "grep -rl --include='[[:lower:]].txt' foo t"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "recursive",
+    "filters"
+  ],
+  "title": "grep --include glob filtering"
+}

@@ -1,0 +1,44 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-24-grep-egrep-fgrep",
+  "steps": [
+    {
+      "script": "egrep 'fo+2|qux' a.txt"
+    },
+    {
+      "script": "egrep -c 'o{2}' a.txt"
+    },
+    {
+      "script": "fgrep 'foo bar' a.txt"
+    },
+    {
+      "script": "fgrep -i FOO2 a.txt"
+    },
+    {
+      "script": "fgrep '.' a.txt; echo $?"
+    },
+    {
+      "script": "egrep --bogus x a.txt"
+    },
+    {
+      "script": "fgrep -z x a.txt"
+    },
+    {
+      "script": "egrep; echo $?"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "egrep",
+    "fgrep",
+    "coverage"
+  ],
+  "title": "egrep and fgrep behavior and zero command-flag coverage hits (coverage)"
+}

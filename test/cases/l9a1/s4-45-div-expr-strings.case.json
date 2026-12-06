@@ -1,0 +1,37 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-45-div-expr-strings",
+  "steps": [
+    {
+      "script": "expr substr hello 0 2; echo $?"
+    },
+    {
+      "script": "expr substr hello 2 -1; echo $?"
+    },
+    {
+      "script": "expr hello : 'x(.*)'; echo $?"
+    },
+    {
+      "script": "expr match hello 'x(.*)'; echo $?"
+    },
+    {
+      "script": "expr hello : 'h(x)?'; echo $?"
+    },
+    {
+      "script": "expr match hello ell; echo $?"
+    },
+    {
+      "script": "expr xbbb : 'a|bbb'; echo $?"
+    },
+    {
+      "script": "expr match hello 'e(ll)'; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr",
+    "divergence",
+    "P-L9a1-5"
+  ],
+  "title": "Expected divergence (P-L9a1-5): expr substr bounds, anchored match, and capture group fallback"
+}

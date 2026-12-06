@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n",
+    "/w/empty.txt": "",
+    "/w/noeol.txt": "x\ny"
+  },
+  "id": "l9a1/s1-29-grep-count-forms",
+  "steps": [
+    {
+      "script": "grep -c o a.txt b.txt nope.txt; echo $?"
+    },
+    {
+      "script": "grep -vc foo a.txt"
+    },
+    {
+      "script": "grep -co o b.txt"
+    },
+    {
+      "script": "grep -c -m 1 foo a.txt"
+    },
+    {
+      "script": "grep -c '' empty.txt; echo $?"
+    },
+    {
+      "script": "grep -c x noeol.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep -c count forms with -v, -o, -m, empty file, and no-newline file"
+}

@@ -1,0 +1,41 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-39-div-tr-repeat-equiv",
+  "steps": [
+    {
+      "script": "tr abc '[x*]'",
+      "stdin": "aabbcc [=*]\n"
+    },
+    {
+      "script": "tr abc '[x*2]y'",
+      "stdin": "aabbcc [=*]\n"
+    },
+    {
+      "script": "tr abc 'x[y*]'",
+      "stdin": "aabbcc [=*]\n"
+    },
+    {
+      "script": "tr abc 'x[y*010]'",
+      "stdin": "aabbcc [=*]\n"
+    },
+    {
+      "script": "tr '[=a=]' x",
+      "stdin": "aabbcc [=*]\n"
+    },
+    {
+      "script": "tr -d '[a*2]'",
+      "stdin": "aabbcc [=*]\n"
+    },
+    {
+      "script": "tr -d '[=b=]c'",
+      "stdin": "aabbcc [=*]\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "divergence",
+    "P-L9a1-4"
+  ],
+  "title": "Expected divergence (P-L9a1-4): tr [c*n] repeat and [=c=] equivalence syntax"
+}

@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/pats.txt": "^bar\nqux$\n"
+  },
+  "id": "l9a1/s1-27-grep-perl-single-pattern",
+  "steps": [
+    {
+      "script": "grep -P -e foo2 -e foo2 a.txt"
+    },
+    {
+      "script": "grep -P -e foo -e bar a.txt; echo $?"
+    },
+    {
+      "script": "grep -P -f pats.txt a.txt; echo $?"
+    },
+    {
+      "script": "grep -P '' -c a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep -P single unique pattern enforcement"
+}

@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 100
+    }
+  },
+  "files": {
+    "/w/big.txt": "ab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\n"
+  },
+  "id": "l9a1/s3-31-sort-limit-output-size",
+  "steps": [
+    {
+      "script": "echo before; sort big.txt; echo after"
+    },
+    {
+      "script": "sort -o o6.txt big.txt; echo $?"
+    },
+    {
+      "script": "sort -c big.txt; echo $?"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "limits"
+  ],
+  "title": "sort maxOutputSize limit on stdout vs -o and -c"
+}

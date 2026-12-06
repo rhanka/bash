@@ -1,0 +1,26 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 100
+    }
+  },
+  "files": {
+    "/w/big.txt": "ab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\n"
+  },
+  "id": "l9a1/s1-51-grep-limit-output-size",
+  "steps": [
+    {
+      "script": "echo before; grep ab big.txt; echo after"
+    },
+    {
+      "script": "grep -c ab big.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "limits"
+  ],
+  "title": "grep maxOutputSize limit"
+}

@@ -1,0 +1,36 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n"
+  },
+  "id": "l9a1/s1-30-grep-only-matching",
+  "steps": [
+    {
+      "script": "grep -o 'o' b.txt"
+    },
+    {
+      "script": "grep -on 'ba.' a.txt"
+    },
+    {
+      "script": "grep -o -E 'fo+|ba.' a.txt"
+    },
+    {
+      "script": "grep -ow foo a.txt"
+    },
+    {
+      "script": "grep -ox 'fo+' -E a.txt"
+    },
+    {
+      "script": "grep -o -e foo -e 'foo bar' a.txt"
+    },
+    {
+      "script": "grep -o -F -e oo -e 'o b' a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep -o matching combinations with -n, -E, -w, -x, -F, and multiple patterns"
+}

@@ -1,0 +1,37 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/-v": "foo\n",
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n"
+  },
+  "id": "l9a1/s1-22-grep-option-position",
+  "steps": [
+    {
+      "script": "grep foo a.txt -n"
+    },
+    {
+      "script": "grep foo -c a.txt b.txt"
+    },
+    {
+      "script": "grep -- -v a.txt; echo $?"
+    },
+    {
+      "script": "grep foo -- -v"
+    },
+    {
+      "script": "grep foo a.txt -- -n; echo $?"
+    },
+    {
+      "script": "grep -e foo -- a.txt"
+    },
+    {
+      "script": "grep -i -- FOO2 a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep options after operands and -- end-of-options marker"
+}

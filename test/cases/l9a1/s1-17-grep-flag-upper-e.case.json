@@ -1,0 +1,27 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-17-grep-flag-upper-e",
+  "steps": [
+    {
+      "script": "grep -E 'fo+2|^ba[rz]' a.txt"
+    },
+    {
+      "script": "grep -E 'o{2}' -c a.txt"
+    },
+    {
+      "script": "grep -E '(foo|baz) (bar|qux)$' -o a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -E extended regular expressions (coverage)"
+}

@@ -1,0 +1,47 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/in.txt": "Hello, World 123\n",
+    "/w/sp.txt": "a   b\t\tc\n\n\nd\n"
+  },
+  "id": "l9a1/s4-01-tr-basic",
+  "steps": [
+    {
+      "script": "tr a-z A-Z",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr lo 01",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr abc x",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr l xyz",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr el ip < in.txt",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr a-z A-Z < sp.txt",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "printf '' | tr a b; echo $?",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "printf 'no newline' | tr a-z A-Z",
+      "stdin": "Hello, World 123\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr"
+  ],
+  "title": "tr basic translation, redirection, empty stdin, and no-newline input"
+}

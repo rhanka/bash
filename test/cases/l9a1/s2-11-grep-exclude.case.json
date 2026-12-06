@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/t/.git/e.txt": "foo\n",
+    "/w/t/.hid.txt": "foo\n",
+    "/w/t/a.txt": "foo\n",
+    "/w/t/b.md": "foo\n",
+    "/w/t/sub/c.txt": "foo\nbar\n",
+    "/w/t/sub/d.TXT": "foo\n",
+    "/w/t/sub/deep/f.txt": "nope\n"
+  },
+  "id": "l9a1/s2-11-grep-exclude",
+  "steps": [
+    {
+      "script": "grep -rl --exclude='*.txt' foo t",
+      "stdin": "foo\n"
+    },
+    {
+      "script": "grep -rl --exclude='*.txt' --include='*.txt' foo t; echo $?",
+      "stdin": "foo\n"
+    },
+    {
+      "script": "grep -c --exclude='a.*' foo t/a.txt t/b.md",
+      "stdin": "foo\n"
+    },
+    {
+      "script": "grep -c --exclude='*' foo -",
+      "stdin": "foo\n"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "recursive",
+    "filters"
+  ],
+  "title": "grep --exclude glob filtering"
+}
