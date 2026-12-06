@@ -7,9 +7,9 @@ use super::ast::{
     Span, Stmt, StmtId, WordId, WordPart,
 };
 use super::cond::CondFrame;
-use super::lexer::{lex, LexOutput, Token, TokenKind};
+use super::lexer::{lex, make_parser_err, LexOutput, Token, TokenKind};
 use super::word::is_plain_word;
-use super::{parser_err, Error, ANALYSIS_ARGV, DEPTH_CAP, STEP_CAP, TOKEN_CAP, TOP_STMT_CAP};
+use super::{Error, ANALYSIS_ARGV, DEPTH_CAP, STEP_CAP, TOKEN_CAP, TOP_STMT_CAP};
 use crate::mem::{Budget, KBytes, KVec, MemError};
 use crate::util::parse_u64;
 
@@ -53,7 +53,6 @@ pub(super) struct SliceRef {
 
 impl SliceRef {
     const TEMP_BIT: u32 = 0x8000_0000;
-    pub(super) const NONE: Self = Self { buf_id: u32::MAX, start: u32::MAX, end: 0 };
 
     #[inline]
     pub(super) const fn script(idx: u32, start: u32, end: u32) -> Self {
@@ -63,11 +62,6 @@ impl SliceRef {
     #[inline]
     pub(super) const fn temp(idx: u32, start: u32, end: u32) -> Self {
         Self { buf_id: idx | Self::TEMP_BIT, start, end }
-    }
-
-    #[inline]
-    pub(super) const fn is_none(self) -> bool {
-        self.start == u32::MAX
     }
 
     #[inline]
@@ -93,6 +87,21 @@ pub(super) struct OriginInfo {
 
 impl OriginInfo {
     pub(super) const NONE: Self = Self { origin: NONE_U32, enclosing: NONE_SPAN };
+
+    #[inline]
+    pub(super) const fn from_raw(origin: u32, enclosing: Span) -> Self {
+        Self { origin, enclosing }
+    }
+
+    #[inline]
+    pub(super) const fn raw_origin(self) -> u32 {
+        self.origin
+    }
+
+    #[inline]
+    pub(super) const fn raw_enclosing(self) -> Span {
+        self.enclosing
+    }
 
     #[inline]
     pub(super) fn from_opts(origin: Option<usize>, enclosing: Option<Span>) -> Self {
@@ -134,21 +143,14 @@ pub(super) struct ScriptState {
     pending_heredocs: KVec<u32>,
 }
 
-pub(super) enum ParseResult {
-    None,
-    StmtList(Span),
-    Stmt(StmtId),
-    Pipeline(Pipeline),
-    Cmd(CmdId),
-    Word(WordId),
-    WordPartAt(WordPart, usize),
-    WordList(Span),
-    Param(u32),
-    Cond(super::ast::CondId),
-    Arith(ArithId),
-    ArithAt(ArithId, usize),
-    Redirs(Span),
-}
+const EMPTY_PIPELINE: Pipeline = Pipeline {
+    commands: Span::empty(),
+    pipe_stderr: Span::empty(),
+    negated: false,
+    has_negation: false,
+    timed: false,
+    time_posix: false,
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum ParseFrame {
@@ -160,10 +162,10 @@ pub(super) enum ParseFrame {
     CStyleFor(CStyleForFrame),
     WhileUntil(WhileUntilFrame),
     Case(CaseFrame),
-    Wrap(WrapFrame),
+    Wrap(bool),
     FuncDef(FuncDefFrame),
     Coproc(CoprocFrame),
-    ArithCmd(ArithCmdFrame),
+    ArithCmd(u32),
     CondCmd(CondCmdFrame),
     SimpleCmd(SimpleCmdFrame),
     TrailingRedirs(TrailingRedirsFrame),
@@ -197,7 +199,7 @@ pub struct ParseCtx<'a, 'w> {
     pub depth: u32,
     depth_cap: u32,
     pub iterations: usize,
-    root_script: Option<ScriptState>,
+    root_script: ScriptState,
     sub_scripts: KVec<ScriptState>,
     pub(super) bufs: KVec<KBytes>,
     pub(super) frames: KVec<ParseFrame>,
@@ -217,16 +219,17 @@ pub struct ParseCtx<'a, 'w> {
     pub(super) tmp_parts: KVec<WordPart>,
     pub(super) tmp_brace_items: KVec<BraceItem>,
     pub(super) tmp_commas: KVec<u32>,
-    pub(super) tmp_brace_opens: KVec<u32>,
-    pub(super) tmp_paren_opens: KVec<u32>,
+    pub(super) tmp_scan_opens: KVec<u32>,
     pub(super) tmp_aux: KVec<u32>,
     pub(super) arith_assign: KVec<ArithExpr>,
     pub(super) arith_ternary: KVec<u32>,
-    pub(super) arith_bin_vals: KVec<u32>,
-    pub(super) arith_bin_ops: KVec<u32>,
+    pub(super) arith_bin: KVec<u32>,
     pub(super) arith_unary: KBytes,
     pub(super) arith_concat: KVec<u32>,
-    pub(super) ret: ParseResult,
+    ret_a: u32,
+    ret_b: u32,
+    ret_pipe: Pipeline,
+    ret_part: WordPart,
     pending_sub: Option<PendingSubScript>,
     pub(super) err: Option<Error>,
 }
@@ -248,7 +251,13 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             depth: 0,
             depth_cap,
             iterations: 0,
-            root_script: None,
+            root_script: ScriptState {
+                lex: LexOutput::empty(budget),
+                at: 0,
+                origin: None,
+                enclosing: None,
+                pending_heredocs: KVec::new_in(budget),
+            },
             sub_scripts: KVec::new_in(budget),
             bufs: KVec::new_in(budget),
             frames: KVec::new_in(budget),
@@ -267,16 +276,17 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             tmp_parts: KVec::new_in(budget),
             tmp_brace_items: KVec::new_in(budget),
             tmp_commas: KVec::new_in(budget),
-            tmp_brace_opens: KVec::new_in(budget),
-            tmp_paren_opens: KVec::new_in(budget),
+            tmp_scan_opens: KVec::new_in(budget),
             tmp_aux: KVec::new_in(budget),
             arith_assign: KVec::new_in(budget),
             arith_ternary: KVec::new_in(budget),
-            arith_bin_vals: KVec::new_in(budget),
-            arith_bin_ops: KVec::new_in(budget),
+            arith_bin: KVec::new_in(budget),
             arith_unary: KVec::new_in(budget),
             arith_concat: KVec::new_in(budget),
-            ret: ParseResult::None,
+            ret_a: 0,
+            ret_b: 0,
+            ret_pipe: EMPTY_PIPELINE,
+            ret_part: WordPart::Literal(Span::empty()),
             pending_sub: None,
             err: None,
         }
@@ -298,38 +308,46 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         self.err = Some(Error::Memory(e));
     }
 
-    #[inline(never)]
     pub(super) fn push_bytes(&mut self, data: &[u8]) -> PRes<Span> {
         self.ast.push_bytes(data).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_word(&mut self, parts: Span) -> PRes<WordId> {
         self.ast.push_word(parts).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_literal_word(&mut self, data: &[u8]) -> PRes<WordId> {
         self.ast.push_literal_word(data).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_cmd(&mut self, cmd: Command) -> PRes<CmdId> {
         self.ast.push_cmd(cmd).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     fn finish_cmd(&mut self, cmd: Command) -> PRes {
         let id = self.push_cmd(cmd)?;
-        self.ret = ParseResult::Cmd(id);
+        self.ret_a = id.0;
         Ok(())
     }
 
-    #[inline(never)]
+    fn finish_compound_with_redirs(&mut self, cmd: Command) -> PRes {
+        let id = self.push_cmd(cmd)?;
+        if !self.is_redir_start() {
+            self.ret_a = id.0;
+            return Ok(());
+        }
+        let redirs_base = self.tmp_redirs.len() as u32;
+        self.push_frame(ParseFrame::TrailingRedirs(TrailingRedirsFrame {
+            cmd: id,
+            redirs_base,
+            waiting: false,
+        }))
+    }
+
     pub(super) fn flush_tmp_words(&mut self, base: usize) -> PRes<Span> {
         let start = self.ast.word_lists.len();
-        for i in base..self.tmp_words.len() {
-            if let Err(e) = self.ast.word_lists.try_push(WordId(self.tmp_words[i])) {
+        for &w in self.tmp_words.get(base..).unwrap_or(&[]) {
+            if let Err(e) = self.ast.word_lists.try_push(WordId(w)) {
                 return Err(self.fail_mem(e));
             }
         }
@@ -337,42 +355,34 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(Span::new(start, self.ast.word_lists.len()))
     }
 
-    #[inline(never)]
     pub(super) fn push_stmt(&mut self, stmt: Stmt) -> PRes<StmtId> {
         self.ast.push_stmt(stmt).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_arith(&mut self, expr: ArithExpr) -> PRes<ArithId> {
         self.ast.push_arith(expr).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_cond(&mut self, expr: CondExpr) -> PRes<CondId> {
         self.ast.push_cond(expr).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_param(&mut self, param: ParamExpand) -> PRes<u32> {
         self.ast.push_param(param).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_part(&mut self, part: WordPart) -> PRes {
         self.tmp_parts.try_push(part).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_tmp_word(&mut self, w: WordId) -> PRes {
         self.tmp_words.try_push(w.0).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_arith_concat(&mut self, id: ArithId) -> PRes {
         self.arith_concat.try_push(id.0).map_err(|e| self.fail_mem(e))
     }
 
-    #[inline(never)]
     pub(super) fn push_tmp_aux_slice(&mut self, vals: &[u32]) -> PRes<u32> {
         let idx = self.tmp_aux.len() as u32;
         self.tmp_aux.try_extend_from_slice(vals).map_err(|e| self.fail_mem(e))?;
