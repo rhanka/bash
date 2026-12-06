@@ -1160,33 +1160,113 @@ impl ParseCtx<'_, '_> {
                             let len_slice = len_start.map(|ls| {
                                 (
                                     inner.sub(rest_off + ls, len),
+                                    origin.sub(rest_off + ls, len),
+                                )
+                            });
+                            self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame {
+                                parameter,
+                                pending: ParamPending::SubstrOff { len_slice, err_pos },
+                            }))?;
+                            self.start_arith(off_ref, err_pos, off_origin)?;
+                        }
+                        [b'#', b'#', ..] => {
+                            let off = tail_start + 2;
+                            self.push_param_word_op(
+                                parameter,
+                                ParamWordKind::PatternRemoval { side: RemovalSide::Prefix, greedy: true },
+                                inner.sub(off, len),
+                                err_pos,
+                                origin.sub(off, len),
+                            )?;
+                        }
+                        [b'#', ..] => {
+                            let off = tail_start + 1;
+                            self.push_param_word_op(
+                                parameter,
+                                ParamWordKind::PatternRemoval { side: RemovalSide::Prefix, greedy: false },
+                                inner.sub(off, len),
+                                err_pos,
+                                origin.sub(off, len),
+                            )?;
+                        }
+                        [b'%', b'%', ..] => {
+                            let off = tail_start + 2;
+                            self.push_param_word_op(
+                                parameter,
+                                ParamWordKind::PatternRemoval { side: RemovalSide::Suffix, greedy: true },
+                                inner.sub(off, len),
+                                err_pos,
+                                origin.sub(off, len),
+                            )?;
+                        }
+                        [b'%', ..] => {
+                            let off = tail_start + 1;
+                            self.push_param_word_op(
+                                parameter,
+                                ParamWordKind::PatternRemoval { side: RemovalSide::Suffix, greedy: false },
+                                inner.sub(off, len),
+                                err_pos,
+                                origin.sub(off, len),
+                            )?;
+                        }
+                        [b'/', ..] => {
+                            let (all, anchor, body_off) = match &tail[1..] {
+                                [b'/', ..] => (true, None, tail_start + 2),
+                                [b'#', ..] => (false, Some(ReplaceAnchor::Start), tail_start + 2),
+                                [b'%', ..] => (false, Some(ReplaceAnchor::End), tail_start + 2),
+                                _ => (false, None, tail_start + 1),
+                            };
+                            let (pat_end, rep_start) =
+                                split_replacement_slash_idx(&self.slice(inner)[body_off..]);
+                            let pat_ref = inner.sub(body_off, body_off + pat_end);
+                            let pat_origin = origin.sub(body_off, body_off + pat_end);
+                            let rep_slice = rep_start.map(|rs| {
+                                (
+                                    inner.sub(body_off + rs, len),
+                                    origin.sub(body_off + rs, len),
+                                )
+                            });
+                            self.push_frame(ParseFrame::ParamExpand(ParamExpandFrame {
+                                parameter,
+                                pending: ParamPending::ReplacePat { rep_slice, all, anchor, err_pos },
+                            }))?;
+                            self.start_word(pat_ref, err_pos, pat_origin, false, true, true, false)?;
+                        }
+                        [b'^', b'^', ..] => self.push_param_case_op(parameter, CaseDir::Upper, true, inner, tail_start + 2, len, err_pos, origin)?,
+                        [b'^', ..] => self.push_param_case_op(parameter, CaseDir::Upper, false, inner, tail_start + 1, len, err_pos, origin)?,
+                        [b',', b',', ..] => self.push_param_case_op(parameter, CaseDir::Lower, true, inner, tail_start + 2, len, err_pos, origin)?,
+                        [b',', ..] => self.push_param_case_op(parameter, CaseDir::Lower, false, inner, tail_start + 1, len, err_pos, origin)?,
+                        [b'~', b'~', ..] => self.push_param_case_op(parameter, CaseDir::Toggle, true, inner, tail_start + 2, len, err_pos, origin)?,
+                        [b'~', ..] => self.push_param_case_op(parameter, CaseDir::Toggle, false, inner, tail_start + 1, len, err_pos, origin)?,
+                        [b'@', op_byte]
+                            if matches!(
+                                op_byte,
+                                b'Q' | b'E' | b'P' | b'A' | b'K' | b'a' | b'k' | b'u' | b'U' | b'L'
+                            ) =>
+                        {
+                            let operator = *op_byte;
+                            let idx = self.ast.push_param(ParamExpand {
+                                parameter,
+                                op: Some(ParamOp::Transform { operator }),
+                            })?;
+                            self.leave_depth();
+                            self.ret = ParseResult::Param(idx);
+                        }
+                        _ => {
+                            let text = self.push_slice_bytes(inner)?;
+                            let idx = self.ast.push_param(ParamExpand {
+                                parameter,
+                                op: Some(ParamOp::BadSubstitution { text }),
+                            })?;
+                            self.leave_depth();
+                            self.ret = ParseResult::Param(idx);
+                        }
+                    }
+                    return Ok(());
+                }
             }
         }
-        unescaped.try_push(raw[i])?;
-        i += 1;
     }
-    if !closed {
-        return Err(parser_err(
-            err_pos,
-            ctx.budget,
-            format_args!("unexpected EOF while looking for matching ``'"),
-        ));
-    }
-    let original = &raw[open_idx + 1..i - 1];
-    let body = if original.len() == unescaped.len() {
-        parse_sub_script(original, err_pos, ctx)?
-    } else {
-        let (_, enclosing) = ctx.source_span(&raw[open_idx..i]);
-        parse_sub_script_at(&unescaped, err_pos, ctx, None, enclosing)?
-    };
-    Ok((
-        WordPart::CommandSubst {
-            body,
-            backtick: true,
-        },
-        i,
-    ))
-}
 
 /// Parses `${...}` inner content (between `{` and `}`) into `Ast::param_expands`,
 /// handling all 15 `ParamOp` forms and the exact parse-time vs runtime bad-substitution split.
