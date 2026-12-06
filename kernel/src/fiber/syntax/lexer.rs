@@ -2086,6 +2086,20 @@ fn flush_byte_run(run: &mut KBytes, out: &mut KVec<u8>) -> Result<(), crate::mem
     Ok(())
 }
 
+fn parse_hex_escape(rem: &[u8], max: usize) -> Option<(u32, usize)> {
+    let inspect_len = rem.len().min(max);
+    let inspect = rem.get(..inspect_len).unwrap_or(b"");
+    let hex_len = inspect.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+    if hex_len == 0 {
+        return None;
+    }
+    let mut val = 0u32;
+    for &d in inspect.iter().take(hex_len) {
+        val = val * 16 + hex_val(d) as u32;
+    }
+    Some((val, inspect_len))
+}
+
 fn hex_val(b: u8) -> u8 {
     match b {
         b'0'..=b'9' => b - b'0',
