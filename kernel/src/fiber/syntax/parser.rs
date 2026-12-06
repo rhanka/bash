@@ -1470,9 +1470,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             let cur = self.lex.at(self.at);
             let next = self.lex.at(self.at + 1);
             if cur.src_end == next.src_start {
-                if let Some(n) = parse_u64(cur.text.get(&self.lex.bytes)) {
-                    return n <= i32::MAX as u64;
-                }
+                return true;
             }
         }
         false
@@ -1499,10 +1497,18 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         redirs: &mut KVec<(Redir, Option<(bool, bool)>)>,
     ) -> Result<(), Error> {
         let mut fd: Option<u32> = None;
+        let mut fd_span = Span::empty();
         let mut fd_var: Option<Span> = None;
 
         if self.kind() == TokenKind::Number {
-            fd = parse_u64(self.lexeme()).map(|v| v as u32);
+            let digits = self.lexeme();
+            match parse_u64(digits) {
+                Some(v) if v < u32::MAX as u64 => fd = Some(v as u32),
+                _ => {
+                    fd = Some(u32::MAX);
+                    fd_span = self.ctx.ast.push_bytes(digits)?;
+                }
+            }
             self.advance();
         } else if self.kind() == TokenKind::FdVariable {
             fd_var = Some(self.ctx.ast.push_bytes(self.lexeme())?);
@@ -1522,6 +1528,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
             let placeholder = self.ctx.ast.push_literal_word(b"")?;
             let r = Redir {
                 fd,
+                fd_span,
                 fd_var,
                 op: RedirOp::In,
                 target: RedirTarget::HereDoc {
@@ -1556,6 +1563,7 @@ impl<'a, 'b, 'w> Parser<'a, 'b, 'w> {
         redirs.try_push((
             Redir {
                 fd,
+                fd_span,
                 fd_var,
                 op,
                 target: RedirTarget::Word(target_word),

@@ -147,7 +147,7 @@ fn redirections_write_append_and_read() {
 fn redirection_errors_fail_closed() {
     let (_, o, err) = run_lim("x='a b'; echo hi > $x; echo s:$?", &[]);
     assert_eq!((o.as_str(), err.as_str()), ("s:1\n", "bash: $x: ambiguous redirect\n"));
-    let (_, o, err) = run_lim("echo a 3>/x; echo s:$?", &[]);
+    let (_, o, err) = run_lim("echo a {v}>/x; echo s:$?", &[]);
     assert_eq!((o.as_str(), err.as_str()), ("s:1\n", "bash: redirection: not supported\n"));
     assert_eq!(out("cat < /nope; echo s:$?"), "s:1\n");
 }
@@ -205,5 +205,6 @@ fn redirect_targets_report_braces_noclobber_and_length() {
     assert_eq!(o, "1\n1\n");
     assert_eq!(err, "bash: {a,b}: ambiguous redirect\nbash: /nc: cannot overwrite existing file\n");
     let long = std::format!("echo hi > /{}", "a".repeat(1024));
-    assert_eq!(run_lim(&long, &[]).2, "bash: redirection target: length limit exceeded (1024 bytes)\n");
+    assert_eq!(run_lim(&long, &[]).0, 0);
+    assert_eq!(run_lim(&long, &[("maxStringLength", 64)]).2, "bash: word expansion: string length limit exceeded (64 bytes)\n");
 }

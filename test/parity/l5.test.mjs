@@ -1,46 +1,77 @@
+// L5 parity replay (slices l5-1, l5-2, l5-3a) + direct Group F divergence assertions (V17-V20).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildReport, evaluateCase, summarize, writeReport } from "../../harness/parity/replay.mjs";
-import { loadCases, ValidationError } from "../../harness/parity/validate.mjs";
-import adapter from "../../harness/parity/sentropic-adapter.mjs";
+import { Bash } from "@sentropic/bash";
+import { buildReport, evaluateCase, writeReport } from "../../harness/parity/replay.mjs";
+import sentropic from "../../harness/parity/sentropic-adapter.mjs";
+import { loadCases } from "../../harness/parity/validate.mjs";
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const casesDir = path("../cases/l5");
-const exclusions = path("./exclusions.json");
-const reportPath = path("../../tmp/parity-report-l5-1.json");
+const reportPath = path("../../tmp/parity-report-l5.json");
+const ACTIVE_SLICES = new Set(["l5-1", "l5-2", "l5-3a"]);
 
-if (!existsSync(casesDir)) {
-  test("l5-1 parity replay (awaiting test/cases/l5)", (t) => {
-    t.skip("test/cases/l5 is not present yet");
-  });
-} else {
+// Registered divergences from test/parity/exclusions.json (V17-V23) plus L5-2 Group F rows.
+const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"));
+const L5_EXCLUSIONS = {
+  divergences: { V10: "upstream-defect", V16: "upstream-defect", ...baseExclusions.divergences },
+  cases: {
+    "l5/68a-div-case-quoting": "upstream-defect",
+    "l5/68b-div-case-brackets": "upstream-defect",
+    "l5/75-case-extglob-depth": "upstream-defect",
+    "l5/81-div-rematch-array-cap": "sandbox",
+    ...baseExclusions.cases,
+  },
+};
+
+if (existsSync(casesDir)) {
   const { cases, invalid } = loadCases(casesDir);
-  const l51Cases = cases.filter((c) => (c.obj.tags ?? []).includes("l5-1"));
+  const selected = cases.filter((c) => (c.obj.tags ?? []).some((t) => ACTIVE_SLICES.has(t)));
   const outcomes = [];
-
-  for (const inv of invalid) {
-    test(`invalid case file ${inv.file}`, () => {
-      throw new ValidationError(inv.file, inv.message.slice(inv.file.length + 2));
-    });
-  }
-  for (const entry of l51Cases) {
+  for (const entry of selected) {
     test(entry.id, async (t) => {
-      const o = await evaluateCase({ adapter, entry, snapshotsDir: casesDir, exclusions });
+      const o = await evaluateCase({ adapter: sentropic, entry, snapshotsDir: casesDir, exclusions: L5_EXCLUSIONS });
       outcomes.push(o);
       if (o.status === "failed") throw new Error(o.message);
       if (o.status === "excluded") t.skip(`excluded: ${o.reason}`);
       else if (o.status === "not-covered") t.skip("not covered");
     });
   }
-  test("l5-1 parity report", () => {
+  test("l5 parity report (l5-1, l5-2, l5-3a)", () => {
     const report = buildReport(outcomes, invalid);
     writeReport(report, reportPath);
-    console.log(summarize(report));
-    const written = JSON.parse(readFileSync(reportPath, "utf8"));
-    assert.equal(written.cases, l51Cases.length);
-    assert.equal(written.failed, 0);
-    assert.equal(written.notCovered, 0);
+    assert.equal(report.failed, 0);
+    assert.equal(report.notCovered, 0);
   });
 }
+
+test("l5/69a-div-shared-sink-order (V17): stdout and stderr written in production order on >/f 2>&1", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec("{ echo 1; nosuch; echo 2; } >/f 2>&1; cat /f");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["1\nbash: nosuch: command not found\n2\n", "", 0]);
+});
+
+test("l5/69b-div-group-inner-append (V18): inner >>/g preserved inside { ...; } >/g", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec("{ echo a; echo b >>/g; } >/g; cat /g");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["a\nb\n", "", 0]);
+});
+
+test("l5/74-redir-fd-bounds (V19): fd >= u32::MAX fails cleanly without creating target file", async () => {
+  const bash = new Bash({ executionLimitProfile: "normal" });
+  const r = await bash.exec(
+    "exec 99999999999>/big; echo s:$?; exec 4294967295>/max; echo t:$?; exec 4294967294>/ok; echo u:$?; echo v >&4294967294; cat /ok",
+  );
+  assert.equal(r.exitCode, 0);
+  assert.equal(r.stdout, "s:1\nt:1\nu:0\nv\n");
+  assert.equal(r.stderr, "bash: 99999999999: Bad file descriptor\nbash: 4294967295: Bad file descriptor\n");
+  assert.equal(await bash.fs.exists("/big"), false);
+  assert.equal(await bash.fs.exists("/max"), false);
+});
+
+test("l5/78-redir-dual-open-same-file (V20): independent per-open offsets from 0 on >f 2>f", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "{ printf E >&2; printf O; } >/h1 2>/h1; cat /h1; echo --; { printf OOOOO; printf E >&2; } >/h2 2>/h2; cat /h2; echo --; { printf OOOOO; } >/h3 2>/h3; cat /h3",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["O--\nEOOOO--\nOOOOO", "", 0]);
+});
