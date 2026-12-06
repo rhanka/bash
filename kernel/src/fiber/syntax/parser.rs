@@ -2742,27 +2742,91 @@ impl ParseCtx<'_, '_> {
             return Err(self.err_unexpected_token());
         }
 
-        let a_start = self.ctx.ast.assigns.len();
-        self.ctx.ast.assigns.try_extend_from_slice(&assigns)?;
-        let arg_start = self.ctx.ast.word_lists.len();
-        self.ctx.ast.word_lists.try_extend_from_slice(&args)?;
-        let r_start = self.ctx.ast.redirs.len();
-        if !redirs.is_empty() {
-            self.commit_redirs(&redirs, r_start)?;
+        let a_start = self.ast.assigns.len();
+        self.ast.assigns.try_extend_from_slice(&f.assigns)?;
+        let arg_start = self.ast.word_lists.len();
+        self.ast.word_lists.try_extend_from_slice(&f.args)?;
+        let r_start = self.ast.redirs.len();
+        if !f.redirs.is_empty() {
+            self.commit_redirs(&f.redirs, r_start)?;
         }
 
-        Ok(self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
-            assigns: Span::new(a_start, self.ctx.ast.assigns.len()),
-            name,
-            name_source,
-            args: Span::new(arg_start, self.ctx.ast.word_lists.len()),
-            redirs: Span::new(r_start, self.ctx.ast.redirs.len()),
-            line,
-        }))?)
+        let id = self.ast.push_cmd(Command::Simple(SimpleCmd {
+            assigns: Span::new(a_start, self.ast.assigns.len()),
+            name: f.name,
+            name_source: f.name_source,
+            args: Span::new(arg_start, self.ast.word_lists.len()),
+            redirs: Span::new(r_start, self.ast.redirs.len()),
+            line: f.line,
+        }))?;
+        self.ret = ParseResult::Cmd(id);
+        Ok(())
+    }
+
+    fn start_trailing_redirs(&mut self) -> Result<(), Error> {
+        if !self.is_redir_start() {
+            self.ret = ParseResult::Redirs(Span::empty());
+            return Ok(());
+        }
+        self.push_frame(ParseFrame::TrailingRedirs(TrailingRedirsFrame {
+            redirs: KVec::new_in(self.budget),
+            phase: TrailingRedirPhase::Loop,
+        }))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn step_trailing_redirs(
+        &mut self,
+        mut f: TrailingRedirsFrame,
+        root_source: &[u8],
+    ) -> Result<(), Error> {
+        if let TrailingRedirPhase::AfterWord { fd, fd_var, op } =
+            core::mem::replace(&mut f.phase, TrailingRedirPhase::Loop)
+        {
+            let ParseResult::Word(target_word) = self.take_ret() else {
+                unreachable!();
+            };
+            f.redirs.try_push((
+                Redir { fd, fd_var, op, target: RedirTarget::Word(target_word) },
+                None,
+            ))?;
+        }
+        while self.is_redir_start() {
+            if let Some((fd, fd_var, op)) = self.begin_redirection_entry(&mut f.redirs)? {
+                let allow_brace =
+                    !matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut);
+                f.phase = TrailingRedirPhase::AfterWord { fd, fd_var, op };
+                self.push_frame(ParseFrame::TrailingRedirs(f))?;
+                self.start_consume_word(allow_brace, root_source)?;
+                return Ok(());
+            }
+        }
+        if f.redirs.is_empty() {
+            self.ret = ParseResult::Redirs(Span::empty());
+            return Ok(());
+        }
+        let r_start = self.ast.redirs.len();
+        self.commit_redirs(&f.redirs, r_start)?;
+        self.ret = ParseResult::Redirs(Span::new(r_start, self.ast.redirs.len()));
+        Ok(())
+    }
+
+    fn push_cur_lexeme(&mut self) -> Result<Span, Error> {
+        let script_idx = (self.scripts.len() - 1) as u32;
+        let tok = {
+            let s = self.cur_script();
+            s.lex.at(s.at)
+        };
+        self.push_slice_bytes(SliceRef {
+            buf: BufSrc::ScriptLex(script_idx),
+            start: tok.text.start,
+            end: tok.text.end,
+        })
     }
 
     fn is_simple_word(&self, has_cmd: bool) -> bool {
-        match self.kind() {
+        match self.cur_kind() {
             TokenKind::Word
             | TokenKind::Name
             | TokenKind::Number
@@ -2797,7 +2861,7 @@ impl ParseCtx<'_, '_> {
 
     fn is_word_like_in_list(&self) -> bool {
         !matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Eof
                 | TokenKind::Newline
                 | TokenKind::Semicolon
