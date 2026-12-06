@@ -1,9 +1,7 @@
 //! Conditional command `[[ ... ]]` explicit-stack parser (precedence, unary/binary ops, `=~`, extglob `!(...)`).
 use super::ast::{CondBinOp, CondExpr, CondId, CondUnaryOp, WordId};
-use super::lexer::TokenKind;
-use super::parser::{
-    opt_u32, OriginInfo, PRes, ParseCtx, ParseFrame, ParseResult, SliceRef, NONE_U32,
-};
+use super::lexer::{make_parser_err, TokenKind};
+use super::parser::{opt_u32, OriginInfo, PRes, ParseCtx, ParseFrame, SliceRef, NONE_U32};
 use crate::mem::KBytes;
 
 #[derive(Clone, Copy)]
@@ -39,7 +37,6 @@ impl CondFrame {
 }
 
 impl ParseCtx<'_, '_> {
-    #[inline(never)]
     pub(super) fn step_cond(&mut self, mut f: CondFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
@@ -90,11 +87,14 @@ impl ParseCtx<'_, '_> {
                             if !next_is_bin {
                                 let op_text = self.cur_lexeme();
                                 let mut op_copy = [0u8; 4];
-                                let op_len = op_text.len().min(op_copy.len());
-                                op_copy[..op_len].copy_from_slice(&op_text[..op_len]);
+                                let mut op_len = 0usize;
+                                for (d, &s) in op_copy.iter_mut().zip(op_text) {
+                                    *d = s;
+                                    op_len += 1;
+                                }
                                 self.cur_advance();
                                 if is_cond_stop(self.cur_kind()) {
-                                    return Err(self.fail_expected_operand(&op_copy[..op_len]));
+                                    return Err(self.fail_expected_operand(op_copy.get(..op_len).unwrap_or(b"")));
                                 }
                                 if matches!(self.cur_kind(), TokenKind::Less | TokenKind::Great) {
                                     let msg = if self.cur_kind() == TokenKind::Less {
@@ -116,9 +116,7 @@ impl ParseCtx<'_, '_> {
                     return self.start_consume_word(false, root_source);
                 }
                 CondPhase::AfterGroup => {
-                    let ParseResult::Cond(inner) = self.take_ret() else {
-                        unreachable!();
-                    };
+                    let inner = self.ret_cond();
                     self.leave_depth();
                     f.phase = CondPhase::AfterGroupNewlines(inner);
                 }
@@ -130,15 +128,11 @@ impl ParseCtx<'_, '_> {
                     self.cond_push_and_not(&mut f, CondExpr::Group(inner))?;
                 }
                 CondPhase::AfterUnaryWord(op) => {
-                    let ParseResult::Word(operand) = self.take_ret() else {
-                        unreachable!();
-                    };
+                    let operand = self.ret_word();
                     self.cond_push_and_not(&mut f, CondExpr::Unary { op, operand })?;
                 }
                 CondPhase::AfterLhsWord => {
-                    let ParseResult::Word(left) = self.take_ret() else {
-                        unreachable!();
-                    };
+                    let left = self.ret_word();
                     if let Some(op) = self.peek_cond_binary_op(0) {
                         self.cur_advance();
                         let temp = if op == CondBinOp::RegexMatch {
@@ -166,9 +160,7 @@ impl ParseCtx<'_, '_> {
                     self.cond_push_and_not(&mut f, CondExpr::Word(left))?;
                 }
                 CondPhase::AfterRhsWord { op, left, pop_temp } => {
-                    let ParseResult::Word(right) = self.take_ret() else {
-                        unreachable!();
-                    };
+                    let right = self.ret_word();
                     if pop_temp {
                         self.bufs.pop();
                     }
@@ -200,7 +192,7 @@ impl ParseCtx<'_, '_> {
                         self.cur_advance();
                         f.phase = CondPhase::StartNot;
                     } else {
-                        self.ret = ParseResult::Cond(CondId(f.or_left));
+                        self.set_u32(f.or_left);
                         return Ok(());
                     }
                 }
@@ -208,7 +200,6 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    #[inline(never)]
     fn cond_push_and_not(&mut self, f: &mut CondFrame, node: CondExpr) -> PRes {
         let mut expr = self.push_cond(node)?;
         for _ in 0..f.negations {
@@ -224,8 +215,13 @@ impl ParseCtx<'_, '_> {
         Ok(())
     }
 
-    #[inline(never)]
     fn peek_cond_binary_op(&self, offset: usize) -> Option<CondBinOp> {
+        const BIN_TOKS: &[u8] = b"==\0=\0!=\0=~\0-eq\0-ne\0-lt\0-le\0-gt\0-ge\0-nt\0-ot\0-ef";
+        const BIN_OPS: [CondBinOp; 13] = [
+            CondBinOp::StrEq, CondBinOp::StrEq, CondBinOp::StrNe, CondBinOp::RegexMatch,
+            CondBinOp::Eq, CondBinOp::Ne, CondBinOp::Lt, CondBinOp::Le,
+            CondBinOp::Gt, CondBinOp::Ge, CondBinOp::Nt, CondBinOp::Ot, CondBinOp::Ef,
+        ];
         let s = self.cur_script();
         let tok = s.lex.get(s.at + offset)?;
         if tok.quoted {
@@ -234,26 +230,19 @@ impl ParseCtx<'_, '_> {
         match tok.kind {
             TokenKind::Less => Some(CondBinOp::StrLt),
             TokenKind::Great => Some(CondBinOp::StrGt),
-            TokenKind::Word | TokenKind::Name => match tok.text.get(&s.lex.bytes) {
-                b"==" | b"=" => Some(CondBinOp::StrEq),
-                b"!=" => Some(CondBinOp::StrNe),
-                b"=~" => Some(CondBinOp::RegexMatch),
-                b"-eq" => Some(CondBinOp::Eq),
-                b"-ne" => Some(CondBinOp::Ne),
-                b"-lt" => Some(CondBinOp::Lt),
-                b"-le" => Some(CondBinOp::Le),
-                b"-gt" => Some(CondBinOp::Gt),
-                b"-ge" => Some(CondBinOp::Ge),
-                b"-nt" => Some(CondBinOp::Nt),
-                b"-ot" => Some(CondBinOp::Ot),
-                b"-ef" => Some(CondBinOp::Ef),
-                _ => None,
-            },
+            TokenKind::Word | TokenKind::Name => {
+                let text = tok.text.get(&s.lex.bytes);
+                for (i, t) in BIN_TOKS.split(|&b| b == 0).enumerate() {
+                    if text == t {
+                        return BIN_OPS.get(i).copied();
+                    }
+                }
+                None
+            }
             _ => None,
         }
     }
 
-    #[inline(never)]
     fn try_collect_extglob_negation(
         &mut self,
         root_source: &[u8],
@@ -289,7 +278,6 @@ impl ParseCtx<'_, '_> {
         Ok(Some(self.push_temp_buf(buf, start, root_source)?))
     }
 
-    #[inline(never)]
     fn collect_regex_word(
         &mut self,
         root_source: &[u8],
@@ -330,56 +318,37 @@ impl ParseCtx<'_, '_> {
     #[cold]
     #[inline(never)]
     fn fail_expected_operand(&mut self, op: &[u8]) {
-        let s = core::str::from_utf8(op).unwrap_or("");
-        let e = super::parser_err(self.cur_pos(), self.budget, format_args!("Expected operand after {s}"));
+        let e = make_parser_err(self.cur_pos(), self.budget, &[b"Expected operand after ", op]);
         self.fail(e);
     }
 }
 
 fn is_cond_stop(kind: TokenKind) -> bool {
-    matches!(
-        kind,
-        TokenKind::DBrackEnd
-            | TokenKind::Eof
-            | TokenKind::AndAnd
-            | TokenKind::OrOr
-            | TokenKind::RParen
-            | TokenKind::Newline
+    kind.in_mask(
+        TokenKind::DBrackEnd.bit()
+            | TokenKind::Eof.bit()
+            | TokenKind::AndAnd.bit()
+            | TokenKind::OrOr.bit()
+            | TokenKind::RParen.bit()
+            | TokenKind::Newline.bit(),
     )
 }
 
-#[inline(never)]
 fn match_unary_op(lexeme: &[u8]) -> Option<CondUnaryOp> {
-    if lexeme.len() != 2 || lexeme[0] != b'-' {
+    const CHARS: &[u8; 26] = b"abcdefgkLhoprstuvwxzNOGSRn";
+    const OPS: [CondUnaryOp; 26] = [
+        CondUnaryOp::ExistsA, CondUnaryOp::BlockB, CondUnaryOp::CharC, CondUnaryOp::DirD,
+        CondUnaryOp::ExistsE, CondUnaryOp::FileF, CondUnaryOp::SetgidG, CondUnaryOp::StickyK,
+        CondUnaryOp::SymlinkL, CondUnaryOp::SymlinkH, CondUnaryOp::OptionO, CondUnaryOp::PipeP,
+        CondUnaryOp::ReadableR, CondUnaryOp::NonZeroSizeS, CondUnaryOp::TerminalT,
+        CondUnaryOp::SetuidU, CondUnaryOp::VarSetV, CondUnaryOp::WritableW,
+        CondUnaryOp::ExecutableX, CondUnaryOp::EmptyZ, CondUnaryOp::ModifiedN,
+        CondUnaryOp::OwnUidO, CondUnaryOp::OwnGidG, CondUnaryOp::SocketS,
+        CondUnaryOp::NamerefR, CondUnaryOp::NonEmptyN,
+    ];
+    if lexeme.len() != 2 || lexeme.first() != Some(&b'-') {
         return None;
     }
-    match lexeme[1] {
-        b'a' => Some(CondUnaryOp::ExistsA),
-        b'b' => Some(CondUnaryOp::BlockB),
-        b'c' => Some(CondUnaryOp::CharC),
-        b'd' => Some(CondUnaryOp::DirD),
-        b'e' => Some(CondUnaryOp::ExistsE),
-        b'f' => Some(CondUnaryOp::FileF),
-        b'g' => Some(CondUnaryOp::SetgidG),
-        b'h' => Some(CondUnaryOp::SymlinkH),
-        b'k' => Some(CondUnaryOp::StickyK),
-        b'L' => Some(CondUnaryOp::SymlinkL),
-        b'n' => Some(CondUnaryOp::NonEmptyN),
-        b'o' => Some(CondUnaryOp::OptionO),
-        b'p' => Some(CondUnaryOp::PipeP),
-        b'r' => Some(CondUnaryOp::ReadableR),
-        b's' => Some(CondUnaryOp::NonZeroSizeS),
-        b't' => Some(CondUnaryOp::TerminalT),
-        b'u' => Some(CondUnaryOp::SetuidU),
-        b'v' => Some(CondUnaryOp::VarSetV),
-        b'w' => Some(CondUnaryOp::WritableW),
-        b'x' => Some(CondUnaryOp::ExecutableX),
-        b'z' => Some(CondUnaryOp::EmptyZ),
-        b'N' => Some(CondUnaryOp::ModifiedN),
-        b'O' => Some(CondUnaryOp::OwnUidO),
-        b'G' => Some(CondUnaryOp::OwnGidG),
-        b'S' => Some(CondUnaryOp::SocketS),
-        b'R' => Some(CondUnaryOp::NamerefR),
-        _ => None,
-    }
+    let ch = lexeme.get(1).copied()?;
+    CHARS.iter().position(|&c| c == ch).and_then(|i| OPS.get(i).copied())
 }
