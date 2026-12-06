@@ -905,7 +905,9 @@ impl ParseCtx<'_, '_> {
                         }
                         f.at += 2;
                     } else {
-                        decoded.try_push(bytes[f.at])?;
+                        if let Err(e) = decoded.try_push(bytes[f.at]) {
+                            return Err(self.fail_mem(e));
+                        }
                         f.at += 1;
                     }
                 }
@@ -913,35 +915,24 @@ impl ParseCtx<'_, '_> {
                     f.at += 1;
                 }
                 let val = parse_signed_base10_prefix(&decoded);
-                Ok(self.ast.push_arith(ArithExpr::Number(val))?)
+                self.push_arith(ArithExpr::Number(val))
             }
             Some(b'"') => {
-                f.at += 1;
-                let bytes = self.slice(f.src);
-                while f.at < bytes.len() && bytes[f.at] != b'"' {
-                    if bytes[f.at] == b'\\' && f.at + 1 < bytes.len() {
-                        f.at += 2;
-                    } else {
-                        f.at += 1;
-                    }
-                }
-                if f.at < bytes.len() {
-                    f.at += 1;
-                }
-                Ok(self.ast.push_arith(ArithExpr::Number(0))?)
+                let _ = self.arith_scan_escaped_delim(f, b'"');
+                self.push_arith(ArithExpr::Number(0))
             }
             _ => self.arith_syntax_error(b"operand expected", b"$"),
         }
     }
 
     #[inline(never)]
-    fn arith_parse_number(&mut self, f: &mut ArithExprFrame) -> Result<ArithId, Error> {
+    fn arith_parse_number(&mut self, f: &mut ArithExprFrame) -> PRes<ArithId> {
         let start = f.at;
         let bytes = self.slice(f.src);
         while bytes.get(f.at).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_') {
             f.at += 1;
         }
-        if bytes.get(f.at) == Some(&b'#') {
+        let (base, digits_ref, err_msg, err_ref) = if bytes.get(f.at) == Some(&b'#') {
             let base_end = f.at;
             f.at += 1;
             let digits_start = f.at;
@@ -951,73 +942,54 @@ impl ParseCtx<'_, '_> {
             {
                 f.at += 1;
             }
-            let base_bytes = &bytes[start..base_end];
-            let digits = &bytes[digits_start..f.at];
             let full = f.src.sub(start, f.at);
-            if let Some(base) = parse_decimal_u32(base_bytes) {
-                if (2..=64).contains(&base) && !digits.is_empty() {
-                    return match parse_base_digits(base, digits) {
-                        BaseResult::Ok(n) => Ok(self.ast.push_arith(ArithExpr::Number(n))?),
-                        BaseResult::InvalidDigit => {
-                            self.arith_syntax_error_slice(b"value too great for base", full)
-                        }
-                    };
-                }
+            let Some(base) = parse_decimal_u32(&bytes[start..base_end]) else {
+                return self.arith_syntax_error_slice(b"invalid arithmetic base", full);
+            };
+            if !(2..=64).contains(&base) || digits_start == f.at {
                 return self.arith_syntax_error_slice(b"invalid arithmetic base", full);
             }
-            return self.arith_syntax_error_slice(b"invalid arithmetic base", full);
-        }
+            (base, f.src.sub(digits_start, f.at), b"value too great for base".as_slice(), full)
+        } else {
+            let tok_end = f.at;
+            let tok_ref = f.src.sub(start, tok_end);
 
-        let tok_end = f.at;
-        let tok_ref = f.src.sub(start, tok_end);
-
-        if bytes.get(f.at) == Some(&b'$') {
-            let suffix_start = f.at;
-            while bytes
-                .get(f.at)
-                .is_some_and(|&c| c == b'$' || c == b'{' || c == b'}' || ident_byte(c))
-            {
-                f.at += 1;
-            }
-            let prefix = self.push_slice_bytes(tok_ref)?;
-            let suffix = self.push_slice_bytes(f.src.sub(suffix_start, f.at))?;
-            return Ok(self.ast.push_arith(ArithExpr::DynamicNumber { prefix, suffix })?);
-        }
-
-        if bytes.get(f.at) == Some(&b'[') {
-            let err_start = f.at;
-            let _ = scan_delimited(bytes, &mut f.at, b'[', b']');
-            let number = self.push_slice_bytes(tok_ref)?;
-            let error_token = self.push_slice_bytes(f.src.sub(err_start, f.at))?;
-            return Ok(self.ast.push_arith(ArithExpr::NumberSubscript { number, error_token })?);
-        }
-
-        let token = &bytes[start..tok_end];
-        if token.len() >= 2 && token[0] == b'0' && matches!(token[1], b'x' | b'X') {
-            let digits = &token[2..];
-            if digits.is_empty() {
-                return self.arith_syntax_error_slice(b"invalid hex constant", tok_ref);
-            }
-            return match parse_base_digits(16, digits) {
-                BaseResult::Ok(n) => Ok(self.ast.push_arith(ArithExpr::Number(n))?),
-                BaseResult::InvalidDigit => {
-                    self.arith_syntax_error_slice(b"invalid hex constant", tok_ref)
+            if bytes.get(f.at) == Some(&b'$') {
+                let suffix_start = f.at;
+                while bytes
+                    .get(f.at)
+                    .is_some_and(|&c| c == b'$' || c == b'{' || c == b'}' || ident_byte(c))
+                {
+                    f.at += 1;
                 }
-            };
-        }
+                let prefix = self.push_slice_bytes(tok_ref)?;
+                let suffix = self.push_slice_bytes(f.src.sub(suffix_start, f.at))?;
+                return self.push_arith(ArithExpr::DynamicNumber { prefix, suffix });
+            }
 
-        if token.len() >= 2 && token[0] == b'0' {
-            return match parse_base_digits(8, &token[1..]) {
-                BaseResult::Ok(n) => Ok(self.ast.push_arith(ArithExpr::Number(n))?),
-                BaseResult::InvalidDigit => {
-                    self.arith_syntax_error_slice(b"value too great for base", tok_ref)
+            if bytes.get(f.at) == Some(&b'[') {
+                let err_start = f.at;
+                let _ = scan_delimited(bytes, &mut f.at, b'[', b']');
+                let number = self.push_slice_bytes(tok_ref)?;
+                let error_token = self.push_slice_bytes(f.src.sub(err_start, f.at))?;
+                return self.push_arith(ArithExpr::NumberSubscript { number, error_token });
+            }
+
+            let token = &bytes[start..tok_end];
+            if token.len() >= 2 && token[0] == b'0' && matches!(token[1], b'x' | b'X') {
+                if token.len() == 2 {
+                    return self.arith_syntax_error_slice(b"invalid hex constant", tok_ref);
                 }
-            };
-        }
-
-        match parse_base_digits(10, token) {
-            BaseResult::Ok(n) => Ok(self.ast.push_arith(ArithExpr::Number(n))?),
-            BaseResult::InvalidDigit => self.arith_syntax_error_slice(b"invalid number", tok_ref),
+                (16, f.src.sub(start + 2, tok_end), b"invalid hex constant".as_slice(), tok_ref)
+            } else if token.len() >= 2 && token[0] == b'0' {
+                (8, f.src.sub(start + 1, tok_end), b"value too great for base".as_slice(), tok_ref)
+            } else {
+                (10, tok_ref, b"invalid number".as_slice(), tok_ref)
+            }
+        };
+        match parse_base_digits(base, self.slice(digits_ref)) {
+            BaseResult::Ok(n) => self.push_arith(ArithExpr::Number(n)),
+            BaseResult::InvalidDigit => self.arith_syntax_error_slice(err_msg, err_ref),
         }
     }
 
@@ -1031,18 +1003,18 @@ impl ParseCtx<'_, '_> {
 
     #[cold]
     #[inline(never)]
-    fn arith_syntax_error(&mut self, msg: &[u8], tok: &[u8]) -> Result<ArithId, Error> {
-        let message = self.ast.push_bytes(msg)?;
-        let error_token = self.ast.push_bytes(tok)?;
-        Ok(self.ast.push_arith(ArithExpr::SyntaxError { message, error_token })?)
+    fn arith_syntax_error(&mut self, msg: &[u8], tok: &[u8]) -> PRes<ArithId> {
+        let message = self.push_bytes(msg)?;
+        let error_token = self.push_bytes(tok)?;
+        self.push_arith(ArithExpr::SyntaxError { message, error_token })
     }
 
     #[cold]
     #[inline(never)]
-    fn arith_syntax_error_slice(&mut self, msg: &[u8], tok: SliceRef) -> Result<ArithId, Error> {
-        let message = self.ast.push_bytes(msg)?;
+    fn arith_syntax_error_slice(&mut self, msg: &[u8], tok: SliceRef) -> PRes<ArithId> {
+        let message = self.push_bytes(msg)?;
         let error_token = self.push_slice_bytes(tok)?;
-        Ok(self.ast.push_arith(ArithExpr::SyntaxError { message, error_token })?)
+        self.push_arith(ArithExpr::SyntaxError { message, error_token })
     }
 
     fn arith_is_syntax_error(&self, id: ArithId) -> bool {
