@@ -1309,61 +1309,91 @@ impl ParseCtx<'_, '_> {
         self.start_pipeline()
     }
 
-        while matches!(self.kind(), TokenKind::AndAnd | TokenKind::OrOr) {
-            if pipes.is_empty() {
-                pipes.try_push(first_pipe)?;
+    #[inline(never)]
+    fn step_statement(&mut self, mut f: StatementFrame, _root_source: &[u8]) -> Result<(), Error> {
+        loop {
+            match f.phase {
+                StmtPhase::AfterFirst | StmtPhase::AfterNext => {
+                    let ParseResult::Pipeline(p) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    if matches!(f.phase, StmtPhase::AfterFirst) {
+                        f.first_pipe = Some(p);
+                    } else {
+                        f.pipes.try_push(p)?;
+                    }
+                    if matches!(self.cur_kind(), TokenKind::AndAnd | TokenKind::OrOr) {
+                        if f.pipes.is_empty() {
+                            f.pipes.try_push(f.first_pipe.take().unwrap())?;
+                        }
+                        let op = if self.cur_kind() == TokenKind::AndAnd {
+                            ListOp::And
+                        } else {
+                            ListOp::Or
+                        };
+                        self.cur_advance();
+                        f.ops.try_push(op)?;
+                        f.phase = StmtPhase::AfterOpNewlines;
+                        continue;
+                    }
+                    return self.finish_statement(f);
+                }
+                StmtPhase::AfterOpNewlines => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Statement(f))?;
+                        return Ok(());
+                    }
+                    if self.is_empty_rhs_end() {
+                        let empty = self.make_empty_pipeline(false, false, false)?;
+                        f.pipes.try_push(empty)?;
+                        return self.finish_statement(f);
+                    }
+                    f.phase = StmtPhase::AfterNext;
+                    self.push_frame(ParseFrame::Statement(f))?;
+                    self.start_pipeline()?;
+                    return Ok(());
+                }
             }
-            let op = if self.kind() == TokenKind::AndAnd {
-                ListOp::And
-            } else {
-                ListOp::Or
-            };
-            self.advance();
-            self.skip_newlines()?;
-            ops.try_push(op)?;
-            // Trailing `&&` / `||` followed by EOF or compound terminator -> empty no-op SimpleCmd.
-            if self.is_empty_rhs_end() {
-                pipes.try_push(self.make_empty_pipeline(false, false, false)?)?;
-                break;
-            }
-            pipes.try_push(self.parse_pipeline()?)?;
         }
+    }
 
-        let background = if self.kind() == TokenKind::Amp {
-            self.advance();
+    fn finish_statement(&mut self, f: StatementFrame) -> Result<(), Error> {
+        let background = if self.cur_kind() == TokenKind::Amp {
+            self.cur_advance();
             true
         } else {
             false
         };
-
-        let p_start = self.ctx.ast.pipelines.len();
-        if pipes.is_empty() {
-            self.ctx.ast.pipelines.try_push(first_pipe)?;
+        let p_start = self.ast.pipelines.len();
+        if f.pipes.is_empty() {
+            self.ast.pipelines.try_push(f.first_pipe.unwrap())?;
         } else {
-            self.ctx.ast.pipelines.try_extend_from_slice(&pipes)?;
+            self.ast.pipelines.try_extend_from_slice(&f.pipes)?;
         }
-        let pipelines = Span::new(p_start, self.ctx.ast.pipelines.len());
-
-        let o_start = self.ctx.ast.list_ops.len();
-        self.ctx.ast.list_ops.try_extend_from_slice(&ops)?;
-        let ops_span = Span::new(o_start, self.ctx.ast.list_ops.len());
-
-        let src_end = self.prev_src_end().max(src_start);
-        Ok(self.ctx.ast.push_stmt(Stmt {
+        let pipelines = Span::new(p_start, self.ast.pipelines.len());
+        let o_start = self.ast.list_ops.len();
+        self.ast.list_ops.try_extend_from_slice(&f.ops)?;
+        let ops_span = Span::new(o_start, self.ast.list_ops.len());
+        let src_end = self.cur_prev_src_end().max(f.src_start);
+        let root_source = self.cur_root_span(f.src_start, src_end);
+        let origin_unknown = self.cur_script().origin.is_none();
+        let id = self.ast.push_stmt(Stmt {
             pipelines,
             ops: ops_span,
             background,
             deferred_error: None,
-            root_source: self.root_span(src_start, src_end),
-            origin_unknown: self.origin.is_none(),
-            source_span: Span::new(src_start as usize, src_end as usize),
-            line: start_pos.line,
-        })?)
+            root_source,
+            origin_unknown,
+            source_span: Span::new(f.src_start as usize, src_end as usize),
+            line: f.start_pos.line,
+        })?;
+        self.ret = ParseResult::Stmt(id);
+        Ok(())
     }
 
     fn is_empty_rhs_end(&self) -> bool {
         matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Eof
                 | TokenKind::Newline
                 | TokenKind::Semicolon
@@ -1393,18 +1423,19 @@ impl ParseCtx<'_, '_> {
         timed: bool,
         time_posix: bool,
     ) -> Result<Pipeline, Error> {
-        let cmd = self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
+        let line = self.cur_pos().line;
+        let cmd = self.ast.push_cmd(Command::Simple(SimpleCmd {
             assigns: Span::empty(),
             name: None,
             name_source: None,
             args: Span::empty(),
             redirs: Span::empty(),
-            line: self.pos().line,
+            line,
         }))?;
-        let c_start = self.ctx.ast.cmd_lists.len();
-        self.ctx.ast.cmd_lists.try_push(cmd)?;
+        let c_start = self.ast.cmd_lists.len();
+        self.ast.cmd_lists.try_push(cmd)?;
         Ok(Pipeline {
-            commands: Span::new(c_start, self.ctx.ast.cmd_lists.len()),
+            commands: Span::new(c_start, self.ast.cmd_lists.len()),
             pipe_stderr: Span::empty(),
             negated,
             has_negation: negated,
@@ -1413,26 +1444,26 @@ impl ParseCtx<'_, '_> {
         })
     }
 
-    fn parse_pipeline(&mut self) -> Result<Pipeline, Error> {
+    fn start_pipeline(&mut self) -> Result<(), Error> {
         let mut negated = false;
         let mut leading_bangs = 0u32;
-        while self.kind() == TokenKind::Bang {
-            self.advance();
+        while self.cur_kind() == TokenKind::Bang {
+            self.cur_advance();
             negated = !negated;
             leading_bangs += 1;
         }
 
         let mut timed = false;
         let mut time_posix = false;
-        if leading_bangs == 0 && self.kind() == TokenKind::Time {
+        if leading_bangs == 0 && self.cur_kind() == TokenKind::Time {
             timed = true;
-            self.advance();
-            if matches!(self.kind(), TokenKind::Word | TokenKind::Name)
-                && !self.is_quoted()
-                && self.lexeme() == b"-p"
+            self.cur_advance();
+            if matches!(self.cur_kind(), TokenKind::Word | TokenKind::Name)
+                && !self.cur_is_quoted()
+                && self.cur_lexeme() == b"-p"
             {
                 time_posix = true;
-                self.advance();
+                self.cur_advance();
             }
             while self.kind() == TokenKind::Bang {
                 self.advance();
