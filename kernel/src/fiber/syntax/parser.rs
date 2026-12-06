@@ -1674,72 +1674,87 @@ impl ParseCtx<'_, '_> {
         self.start_compound_list()
     }
 
-        let mut clauses = KVec::new_in(self.ctx.budget);
-        let cond = self.parse_compound_list()?;
-        self.expect(TokenKind::Then)?;
-        let body = self.parse_compound_list()?;
-        if body.is_empty() {
-            let tok = match self.kind() {
-                TokenKind::Elif => "elif",
-                TokenKind::Else => "else",
-                _ => "fi",
-            };
-            self.ctx.depth -= 1;
-            return Err(
-                self.error_here(format_args!("syntax error near unexpected token `{tok}'"))
-            );
-        }
-        clauses.try_push(IfClause { cond, body })?;
-
-        while self.kind() == TokenKind::Elif {
-            self.advance();
-            let cond = self.parse_compound_list()?;
-            self.expect(TokenKind::Then)?;
-            let body = self.parse_compound_list()?;
-            if body.is_empty() {
-                let tok = match self.kind() {
-                    TokenKind::Elif => "elif",
-                    TokenKind::Else => "else",
-                    _ => "fi",
+    #[inline(never)]
+    fn step_if(&mut self, mut f: IfFrame) -> Result<(), Error> {
+        match f.phase {
+            IfPhase::AfterCond => {
+                let ParseResult::StmtList(cond) = self.take_ret() else {
+                    unreachable!();
                 };
-                self.ctx.depth -= 1;
-                return Err(
-                    self.error_here(format_args!("syntax error near unexpected token `{tok}'"))
-                );
+                self.cur_expect(TokenKind::Then)?;
+                f.cur_cond = cond;
+                f.phase = IfPhase::AfterBody;
+                self.push_frame(ParseFrame::If(f))?;
+                self.start_compound_list()
             }
-            clauses.try_push(IfClause { cond, body })?;
+            IfPhase::AfterBody => {
+                let ParseResult::StmtList(body) = self.take_ret() else {
+                    unreachable!();
+                };
+                if body.is_empty() {
+                    let tok = match self.cur_kind() {
+                        TokenKind::Elif => "elif",
+                        TokenKind::Else => "else",
+                        _ => "fi",
+                    };
+                    self.leave_depth();
+                    return Err(self.err_unexpected_str(tok));
+                }
+                f.clauses.try_push(IfClause { cond: f.cur_cond, body })?;
+                if self.cur_kind() == TokenKind::Elif {
+                    self.cur_advance();
+                    f.phase = IfPhase::AfterCond;
+                    self.push_frame(ParseFrame::If(f))?;
+                    return self.start_compound_list();
+                }
+                if self.cur_kind() == TokenKind::Else {
+                    self.cur_advance();
+                    f.phase = IfPhase::AfterElse;
+                    self.push_frame(ParseFrame::If(f))?;
+                    return self.start_compound_list();
+                }
+                self.cur_expect(TokenKind::Fi)?;
+                self.leave_depth();
+                f.phase = IfPhase::AfterRedirs;
+                self.push_frame(ParseFrame::If(f))?;
+                self.start_trailing_redirs()
+            }
+            IfPhase::AfterElse => {
+                let ParseResult::StmtList(eb) = self.take_ret() else {
+                    unreachable!();
+                };
+                if eb.is_empty() {
+                    self.leave_depth();
+                    return Err(self.err_unexpected_str("fi"));
+                }
+                f.else_body = Some(eb);
+                self.cur_expect(TokenKind::Fi)?;
+                self.leave_depth();
+                f.phase = IfPhase::AfterRedirs;
+                self.push_frame(ParseFrame::If(f))?;
+                self.start_trailing_redirs()
+            }
+            IfPhase::AfterRedirs => {
+                let ParseResult::Redirs(redirs) = self.take_ret() else {
+                    unreachable!();
+                };
+                let c_start = self.ast.if_clauses.len();
+                self.ast.if_clauses.try_extend_from_slice(&f.clauses)?;
+                let id = self.ast.push_cmd(Command::If {
+                    clauses: Span::new(c_start, self.ast.if_clauses.len()),
+                    else_body: f.else_body,
+                    redirs,
+                })?;
+                self.ret = ParseResult::Cmd(id);
+                Ok(())
+            }
         }
-
-        let else_body = if self.kind() == TokenKind::Else {
-            self.advance();
-            let eb = self.parse_compound_list()?;
-            if eb.is_empty() {
-                self.ctx.depth -= 1;
-                return Err(self.error_here(format_args!("syntax error near unexpected token `fi'")));
-            }
-            Some(eb)
-        } else {
-            None
-        };
-
-        self.expect(TokenKind::Fi)?;
-        self.ctx.depth -= 1;
-
-        let redirs = self.parse_trailing_redirs()?;
-        let c_start = self.ctx.ast.if_clauses.len();
-        self.ctx.ast.if_clauses.try_extend_from_slice(&clauses)?;
-        Ok(self.ctx.ast.push_cmd(Command::If {
-            clauses: Span::new(c_start, self.ctx.ast.if_clauses.len()),
-            else_body,
-            redirs,
-        })?)
     }
 
-    #[inline(never)]
-    fn parse_for(&mut self, select: bool) -> Result<CmdId, Error> {
-        let start = self.src_start();
-        let start_line = self.pos().line;
-        self.advance(); // consume `for`
+    fn start_for(&mut self, select: bool) -> Result<(), Error> {
+        let start = self.cur_src_start();
+        let start_line = self.cur_pos().line;
+        self.cur_advance();
         self.enter_compound()?;
 
         // C-style `for (( init; cond; update ))`
