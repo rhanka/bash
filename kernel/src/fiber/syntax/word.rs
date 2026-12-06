@@ -1967,62 +1967,89 @@ impl ParseCtx<'_, '_> {
                 };
                 Some(n)
             }
-            i += 1;
-            continue;
+            None => None,
+        };
+        if let (Some(a), Some(b)) = (parse_signed_i64(part1), parse_signed_i64(part2)) {
+            let full = self.push_slice_bytes(raw.sub(open_idx, close_idx + 1))?;
+            return Ok(Some(BraceItem::Range {
+                start_num: Some(a),
+                end_num: Some(b),
+                start_char: None,
+                end_char: None,
+                step,
+                raw: full,
+            }));
         }
-        match b {
-            b'\\' if i + 1 < s.len() => i += 2,
-            b'\'' => {
-                in_sq = true;
-                i += 1;
-            }
-            b'"' => {
-                in_dq = true;
-                i += 1;
-            }
-            b'{' => {
-                brace += 1;
-                i += 1;
-            }
-            b'}' => {
-                brace = brace.saturating_sub(1);
-                i += 1;
-            }
-            b'[' => {
-                bracket += 1;
-                i += 1;
-            }
-            b']' => {
-                bracket = bracket.saturating_sub(1);
-                i += 1;
-            }
-            b'/' if brace == 0 && bracket == 0 => {
-                return (&s[..i], Some(&s[i + 1..]));
-            }
-            _ => i += 1,
+        if part1.len() == 1
+            && part2.len() == 1
+            && part1[0].is_ascii_alphabetic()
+            && part2[0].is_ascii_alphabetic()
+        {
+            let (c1, c2) = (part1[0], part2[0]);
+            let full = self.push_slice_bytes(raw.sub(open_idx, close_idx + 1))?;
+            return Ok(Some(BraceItem::Range {
+                start_num: None,
+                end_num: None,
+                start_char: Some(c1),
+                end_char: Some(c2),
+                step,
+                raw: full,
+            }));
         }
+        Ok(None)
     }
-    (s, None)
+
+    #[cold]
+    #[inline(never)]
+    fn err_word_eof(&self, pos: Pos, msg: &'static str) -> Error {
+        parser_err(pos, self.budget, format_args!("{msg}"))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn err_bad_subst(&self, err_pos: Pos, inner: SliceRef) -> Error {
+        let inner_str = core::str::from_utf8(self.slice(inner)).unwrap_or("?");
+        parser_err(err_pos, self.budget, format_args!("${{{inner_str}}}: bad substitution"))
+    }
 }
 
-/// Attempts to parse a brace expansion `{a,b}` or `{start..end[..step]}` at `raw[open_idx]`.
-fn try_parse_brace(
-    raw: &[u8],
-    open_idx: usize,
-    err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-    scan: &mut BraceScan,
-) -> Result<Option<(WordPart, usize)>, Error> {
-    if scan.analyzed && !scan.is_valid_open(open_idx) {
-        return Ok(None);
+enum BraceOutcome {
+    None,
+    Range(WordPart, usize),
+    CommaList { open_idx: usize, close_idx: usize, commas: KVec<usize> },
+}
+
+struct BraceScan {
+    analyzed: bool,
+    valid_opens: KVec<u32>,
+    cursor: usize,
+}
+
+impl BraceScan {
+    fn new(budget: &Budget) -> Self {
+        Self { analyzed: false, valid_opens: KVec::new_in(budget), cursor: 0 }
     }
-    // Find matching `}` respecting quotes, escapes, `${...}`, and nested `{...}`.
-    let mut i = open_idx + 1;
-    let mut depth = 1u32;
-    let mut in_sq = false;
-    let mut in_dq = false;
-    let mut commas = KVec::new_in(ctx.budget);
-    let mut next_charge_at = i + 64;
+
+    fn is_valid_open(&mut self, open_idx: usize) -> bool {
+        while self.cursor < self.valid_opens.len()
+            && (self.valid_opens[self.cursor] as usize) < open_idx
+        {
+            self.cursor += 1;
+        }
+        self.valid_opens.get(self.cursor) == Some(&(open_idx as u32))
+    }
+}
+
+struct ParenScan {
+    analyzed: bool,
+    unmatched_opens: KVec<u32>,
+    cursor: usize,
+}
+
+impl ParenScan {
+    fn new(budget: &Budget) -> Self {
+        Self { analyzed: false, unmatched_opens: KVec::new_in(budget), cursor: 0 }
+    }
 
     while i < raw.len() && depth > 0 {
         ctx.charge_scan(i, &mut next_charge_at)?;
