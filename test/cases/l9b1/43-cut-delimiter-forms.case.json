@@ -1,0 +1,59 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/f.tsv": "a\tb\tc\td\n1\t2\t3\t4\nx\t\tz\t\n",
+    "/home/user/g.csv": "a,b,c,d\n1,2,3,4\n,lead\ntrail,\n"
+  },
+  "id": "l9b1/43-cut-delimiter-forms",
+  "steps": [
+    {
+      "script": "cut -d , -f 2 g.csv"
+    },
+    {
+      "script": "cut -d, -f2 g.csv"
+    },
+    {
+      "script": "cut -d ',' -f 1,3 g.csv"
+    },
+    {
+      "script": "cut -f 2 -d , g.csv"
+    },
+    {
+      "script": "cut -d : -d , -f 1 g.csv"
+    },
+    {
+      "script": "cut -d '' -f 2 f.tsv"
+    },
+    {
+      "script": "cut -f 2 f.tsv -d"
+    },
+    {
+      "script": "cut -d ' ' -f 2",
+      "stdin": "a b c\n"
+    },
+    {
+      "script": "cut -d ab -f 2",
+      "stdin": "1ab2ab3\n"
+    },
+    {
+      "script": "cut -dab -f 1,3",
+      "stdin": "1ab2ab3\n"
+    },
+    {
+      "script": "cut -d aa -f 2",
+      "stdin": "1aaa2\n"
+    },
+    {
+      "script": "cut -d a -f 2-3",
+      "stdin": "1a2a3\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "cut"
+  ],
+  "title": "cut -d delimiter forms and multi-byte delimiters"
+}

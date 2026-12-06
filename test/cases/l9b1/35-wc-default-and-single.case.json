@@ -1,0 +1,47 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/b.txt": "b1\nb2\nb3",
+    "/home/user/e.txt": "",
+    "/home/user/nl.txt": "\n\n\n",
+    "/home/user/w.txt": "one two\nthree  four five\n\tsix\r\nseven"
+  },
+  "id": "l9b1/35-wc-default-and-single",
+  "steps": [
+    {
+      "script": "wc w.txt"
+    },
+    {
+      "script": "wc -l w.txt"
+    },
+    {
+      "script": "wc -w w.txt"
+    },
+    {
+      "script": "wc -c w.txt"
+    },
+    {
+      "script": "wc -m w.txt"
+    },
+    {
+      "script": "wc e.txt"
+    },
+    {
+      "script": "wc b.txt"
+    },
+    {
+      "script": "wc nl.txt"
+    },
+    {
+      "script": "wc -l b.txt"
+    }
+  ],
+  "tags": [
+    "s3",
+    "wc"
+  ],
+  "title": "wc default and single count flags"
+}

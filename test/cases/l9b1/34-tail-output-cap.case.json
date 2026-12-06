@@ -1,0 +1,32 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "engine": {
+    "executionLimits": {
+      "maxStringLength": 24
+    }
+  },
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"
+  },
+  "id": "l9b1/34-tail-output-cap",
+  "steps": [
+    {
+      "script": "tail -n 6 a.txt"
+    },
+    {
+      "script": "tail -c 25 a.txt"
+    },
+    {
+      "script": "echo pre; tail -n 3 a.txt a.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "tail",
+    "limits"
+  ],
+  "title": "tail output size limit (maxStringLength: 24)"
+}

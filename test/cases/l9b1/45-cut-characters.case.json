@@ -1,0 +1,57 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/bom.txt": "﻿ab\n",
+    "/home/user/g.csv": "a,b,c,d\n1,2,3,4\n,lead\ntrail,\n",
+    "/home/user/u2.txt": "héllo\n☃☃x\nab\n",
+    "/home/user/w.txt": "one two\nthree  four five\n\tsix\r\nseven"
+  },
+  "id": "l9b1/45-cut-characters",
+  "steps": [
+    {
+      "script": "cut -c 1 a.txt"
+    },
+    {
+      "script": "cut -c1-2 a.txt"
+    },
+    {
+      "script": "cut -c 2- a.txt"
+    },
+    {
+      "script": "cut -c -2 a.txt"
+    },
+    {
+      "script": "cut -c 1,3 a.txt"
+    },
+    {
+      "script": "cut -c 9 a.txt"
+    },
+    {
+      "script": "cut -c 2-3 w.txt"
+    },
+    {
+      "script": "cut -c 1-2 u2.txt"
+    },
+    {
+      "script": "cut -c 2 u2.txt"
+    },
+    {
+      "script": "cut -c 1 bom.txt"
+    },
+    {
+      "script": "cut -c 1 -s a.txt"
+    },
+    {
+      "script": "cut -c 1 -d , g.csv"
+    }
+  ],
+  "tags": [
+    "s3",
+    "cut"
+  ],
+  "title": "cut -c character mode"
+}

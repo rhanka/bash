@@ -1,0 +1,49 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"
+  },
+  "id": "l9b1/39-wc-stdin",
+  "steps": [
+    {
+      "script": "printf 'a b\\nc\\n' | wc"
+    },
+    {
+      "script": "printf 'a b\\nc\\n' | wc -l"
+    },
+    {
+      "script": "printf 'x' | wc -c"
+    },
+    {
+      "script": "echo hi | wc -"
+    },
+    {
+      "script": "echo hi | wc -l - a.txt"
+    },
+    {
+      "script": "echo hi | wc a.txt -"
+    },
+    {
+      "script": "printf '' | wc -l -"
+    },
+    {
+      "script": "wc -l < a.txt"
+    },
+    {
+      "script": "wc -w",
+      "stdin": "s1 s2\n"
+    },
+    {
+      "script": "wc",
+      "stdin": ""
+    }
+  ],
+  "tags": [
+    "s3",
+    "wc"
+  ],
+  "title": "wc from stdin, -, and redirection"
+}

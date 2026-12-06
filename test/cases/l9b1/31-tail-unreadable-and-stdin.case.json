@@ -1,0 +1,43 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3",
+    "/home/user/d/k.txt": "k\n"
+  },
+  "id": "l9b1/31-tail-unreadable-and-stdin",
+  "steps": [
+    {
+      "script": "tail -n 1 a.txt nope b.txt; echo \"[$?]\""
+    },
+    {
+      "script": "tail -n 1 d"
+    },
+    {
+      "script": "echo x | tail -n 1 -"
+    },
+    {
+      "script": "printf 'a\\nb\\nc\\n' | tail -n 2"
+    },
+    {
+      "script": "printf 'a\\nb\\nc' | tail -n 2"
+    },
+    {
+      "script": "tail -n 1",
+      "stdin": "s1\ns2\n"
+    },
+    {
+      "script": "tail",
+      "stdin": ""
+    }
+  ],
+  "tags": [
+    "s2",
+    "tail",
+    "errors"
+  ],
+  "title": "tail unreadable operands and stdin"
+}
