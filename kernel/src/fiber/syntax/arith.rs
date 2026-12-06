@@ -1,8 +1,10 @@
 //! Explicit-stack bash arithmetic expression parser (`$((...))`, `$[...]`, `((...))`, `for ((;;))`).
 use super::ast::{ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Pos, Span};
-use super::parser::{BufSrc, OriginInfo, ParseCtx, ParseFrame, ParseResult, SliceRef};
+use super::parser::{
+    opt_u32, OriginInfo, PRes, ParseCtx, ParseFrame, ParseResult, SliceRef, NONE_U32,
+};
 use super::{ident_byte, ident_start, Error};
-use crate::mem::{Budget, KBox, KBytes, KVec};
+use crate::mem::{KBytes, KVec};
 
 /// Parse a standalone arithmetic expression string into `Ast::arith_nodes`.
 /// Depth-cap, memory, and work errors propagate as `Err`; arithmetic syntax errors
@@ -14,12 +16,9 @@ pub fn parse_arith(
 ) -> Result<ArithId, Error> {
     let mut buf = KBytes::new_in(ctx.budget);
     buf.try_extend_from_slice(src)?;
-    let len = buf.len();
-    let idx = ctx.bufs.len() as u32;
-    ctx.bufs.try_push(buf)?;
-    let slice = SliceRef { buf: BufSrc::Temp(idx), start: 0, end: len as u32 };
+    let slice = ctx.push_temp_raw(buf).map_err(|()| ctx.take_err())?;
     let res = (|| {
-        ctx.start_arith(slice, err_pos, OriginInfo::NONE)?;
+        ctx.start_arith(slice, err_pos, OriginInfo::NONE).map_err(|()| ctx.take_err())?;
         match ctx.run_parse_loop(&[])? {
             ParseResult::Arith(id) => Ok(id),
             _ => unreachable!(),
@@ -45,59 +44,78 @@ enum ArithPhase {
     AfterDollarNestedFirst,
     AfterDollarCmdFirst,
     AfterSubscript1 { array: Span },
-    AfterSubscript2 { array: Span, idx1: Option<ArithId> },
+    AfterSubscript2 { array: Span, idx1: u32 },
     InConcat,
     AfterConcatNested,
     AfterConcatCmd { backtick: bool },
     AfterTernaryCons { cond: ArithId },
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ArithExprFrame {
     mode: ArithMode,
     src: SliceRef,
     at: usize,
     err_pos: Pos,
     origin: OriginInfo,
-    comma_left: Option<ArithId>,
-    assign_chain: KVec<(ArithAssignOp, Span, Option<ArithId>, Option<Span>)>,
-    last_assign_op: (usize, usize),
-    ternary_chain: KVec<(ArithId, ArithId)>,
-    bin_vals: KVec<ArithId>,
-    bin_ops: KVec<(ArithBinOp, u8)>,
-    last_bin_op: (usize, usize),
-    unary_ops: KVec<ArithUnaryOp>,
-    last_unary_op: (usize, usize),
-    concat_items: KVec<ArithId>,
+    comma_left: u32,
+    /// Index of 6-u32 `[assign, ternary, bin_vals, bin_ops, unary, concat]` bases in `ctx.tmp_aux`.
+    save_idx: u32,
     phase: ArithPhase,
 }
 
-impl ArithExprFrame {
-    fn new(
-        mode: ArithMode,
-        src: SliceRef,
-        at: usize,
-        err_pos: Pos,
-        origin: OriginInfo,
-        budget: &Budget,
-    ) -> Self {
-        Self {
-            mode,
-            src,
-            at,
-            err_pos,
-            origin,
-            comma_left: None,
-            assign_chain: KVec::new_in(budget),
-            last_assign_op: (0, 0),
-            ternary_chain: KVec::new_in(budget),
-            bin_vals: KVec::new_in(budget),
-            bin_ops: KVec::new_in(budget),
-            last_bin_op: (0, 0),
-            unary_ops: KVec::new_in(budget),
-            last_unary_op: (0, 0),
-            concat_items: KVec::new_in(budget),
-            phase: ArithPhase::ParseUnary,
-        }
+const SAVE_ASSIGN: usize = 0;
+const SAVE_TERNARY: usize = 1;
+const SAVE_BIN_VALS: usize = 2;
+const SAVE_BIN_OPS: usize = 3;
+const SAVE_UNARY: usize = 4;
+const SAVE_CONCAT: usize = 5;
+
+const UNARY_OPS: [(ArithUnaryOp, &[u8]); 6] = [
+    (ArithUnaryOp::Neg, b"-"),
+    (ArithUnaryOp::Pos, b"+"),
+    (ArithUnaryOp::LogNot, b"!"),
+    (ArithUnaryOp::BitNot, b"~"),
+    (ArithUnaryOp::Inc, b"++"),
+    (ArithUnaryOp::Dec, b"--"),
+];
+
+const BIN_OPS: [(ArithBinOp, &[u8]); 20] = [
+    (ArithBinOp::Add, b"+"),
+    (ArithBinOp::Sub, b"-"),
+    (ArithBinOp::Mul, b"*"),
+    (ArithBinOp::Div, b"/"),
+    (ArithBinOp::Mod, b"%"),
+    (ArithBinOp::Pow, b"**"),
+    (ArithBinOp::Shl, b"<<"),
+    (ArithBinOp::Shr, b">>"),
+    (ArithBinOp::BitAnd, b"&"),
+    (ArithBinOp::BitOr, b"|"),
+    (ArithBinOp::BitXor, b"^"),
+    (ArithBinOp::Lt, b"<"),
+    (ArithBinOp::Le, b"<="),
+    (ArithBinOp::Gt, b">"),
+    (ArithBinOp::Ge, b">="),
+    (ArithBinOp::Eq, b"=="),
+    (ArithBinOp::Ne, b"!="),
+    (ArithBinOp::LogAnd, b"&&"),
+    (ArithBinOp::LogOr, b"||"),
+    (ArithBinOp::Comma, b","),
+];
+
+fn assign_op_bytes(op: ArithAssignOp) -> &'static [u8] {
+    match op {
+        ArithAssignOp::Assign => b"=",
+        ArithAssignOp::Add => b"+=",
+        ArithAssignOp::Sub => b"-=",
+        ArithAssignOp::Mul => b"*=",
+        ArithAssignOp::Div => b"/=",
+        ArithAssignOp::Mod => b"%=",
+        ArithAssignOp::Shl => b"<<=",
+        ArithAssignOp::Shr => b">>=",
+        ArithAssignOp::BitAnd => b"&=",
+        ArithAssignOp::BitOr => b"|=",
+        ArithAssignOp::BitXor => b"^=",
     }
 }
 
@@ -108,16 +126,46 @@ enum Reduction {
 }
 
 impl ParseCtx<'_, '_> {
+    #[inline(never)]
+    fn arith_push_frame(
+        &mut self,
+        mode: ArithMode,
+        src: SliceRef,
+        at: usize,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> PRes {
+        let save_idx = self.push_tmp_aux_slice(&[
+            self.arith_assign.len() as u32,
+            self.arith_ternary.len() as u32,
+            self.arith_bin_vals.len() as u32,
+            self.arith_bin_ops.len() as u32,
+            self.arith_unary.len() as u32,
+            self.arith_concat.len() as u32,
+        ])?;
+        self.push_frame(ParseFrame::ArithExpr(ArithExprFrame {
+            mode,
+            src,
+            at,
+            err_pos,
+            origin,
+            comma_left: NONE_U32,
+            save_idx,
+            phase: ArithPhase::ParseUnary,
+        }))
+    }
+
+    #[inline(never)]
     pub(super) fn start_arith(
         &mut self,
         src: SliceRef,
         err_pos: Pos,
         origin: OriginInfo,
-    ) -> Result<(), Error> {
+    ) -> PRes {
         let mut at = 0;
         skip_ws(self.slice(src), &mut at);
         if at >= src.len() {
-            self.ret = ParseResult::Arith(self.ast.push_arith(ArithExpr::Number(0))?);
+            self.ret = ParseResult::Arith(self.push_arith(ArithExpr::Number(0))?);
             return Ok(());
         }
         let frame = KBox::try_new_in(
