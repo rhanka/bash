@@ -1658,48 +1658,144 @@ impl<'a, 'w> Lexer<'a, 'w> {
                             } else if !b.is_ascii_alphabetic() {
                                 *word_len = 0;
                                 *word_start = false;
+                            }
+                        }
                     }
                 }
-                b'\'' => self.scan_single_quote(buf)?,
-                b'"' => self.scan_double_quote(buf)?,
-                b'$' => match self.peek_at(1) {
-                    Some(b'\'') => {
+                ScanKind::BalancedParens { depth } => match b {
+                    b'\\' => self.copy_escaped_in_word(buf)?,
+                    b'\'' => self.scan_single_quote(buf)?,
+                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
+                    b'(' => {
+                        self.enter_inline_depth()?;
                         self.copy_one(buf)?;
-                        self.scan_ansic_quote(buf)?;
+                        *depth += 1;
                     }
-                    Some(b'{') => {
+                    b')' => {
                         self.copy_one(buf)?;
-                        self.scan_brace_expand(buf)?;
-                    }
-                    Some(b'(') => {
-                        self.copy_one(buf)?;
-                        if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
-                            self.scan_arith_subst(buf)?;
+                        *depth -= 1;
+                        if *depth == 0 {
+                            action = ScanAction::Pop;
                         } else {
-                            self.scan_proc_or_cmd_subst(buf, b'(')?;
+                            self.leave_inline_depth();
                         }
                     }
                     _ => {
                         self.copy_one(buf)?;
                     }
                 },
-                b'`' => self.scan_backtick(buf, false)?,
-                _ => {
-                    self.copy_one(buf)?;
+                ScanKind::ArrayLiteral { depth } => match b {
+                    b'\\' => self.copy_escaped_in_word(buf)?,
+                    b'\'' => self.scan_single_quote(buf)?,
+                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
+                    b'$' => action = self.scan_dollar_in_frame(buf, true, false)?,
+                    b'`' => self.scan_backtick(buf)?,
+                    b'(' => {
+                        self.enter_inline_depth()?;
+                        self.copy_one(buf)?;
+                        *depth += 1;
+                    }
+                    b')' => {
+                        self.copy_one(buf)?;
+                        *depth -= 1;
+                        if *depth == 0 {
+                            action = ScanAction::Pop;
+                        } else {
+                            self.leave_inline_depth();
+                        }
+                    }
+                    _ => {
+                        self.copy_one(buf)?;
+                    }
+                },
+                ScanKind::BalancedBrackets { depth } => match b {
+                    b'\\' => self.copy_escaped_in_word(buf)?,
+                    b'\'' => self.scan_single_quote(buf)?,
+                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
+                    b'[' => {
+                        self.enter_inline_depth()?;
+                        self.copy_one(buf)?;
+                        *depth += 1;
+                    }
+                    b']' => {
+                        self.copy_one(buf)?;
+                        *depth -= 1;
+                        if *depth == 0 {
+                            action = ScanAction::Pop;
+                        } else {
+                            self.leave_inline_depth();
+                        }
+                    }
+                    _ => {
+                        self.copy_one(buf)?;
+                    }
+                },
+            }
+            match action {
+                ScanAction::None => {}
+                ScanAction::Pop => {
+                    let frame = frames.pop().unwrap();
+                    self.depth = frame.outer_depth;
+                }
+                ScanAction::Push(which) => {
+                    self.push_scan_frame(frames, buf, which)?;
                 }
             }
         }
-        // Unclosed `${` -> exact 0:0 Parse error per spec 6.2.5 and oracle snapshot.
-        Err(parser_err(
-            Pos { line: 0, col: 0 },
-            self.budget,
-            format_args!("unexpected EOF while looking for matching '}}'"),
-        ))
+        Ok(())
+    }
+
+    fn scan_dollar_in_frame(
+        &mut self,
+        buf: &mut KVec<u8>,
+        allow_ansic: bool,
+        allow_legacy: bool,
+    ) -> Result<ScanAction, Error> {
+        match self.peek_at(1) {
+            Some(b'\'') if allow_ansic => {
+                self.copy_one(buf)?;
+                self.scan_ansic_quote(buf)?;
+                Ok(ScanAction::None)
+            }
+            Some(b'{') => {
+                self.copy_one(buf)?;
+                Ok(ScanAction::Push(ScanPush::BraceExpand))
+            }
+            Some(b'(') => {
+                self.copy_one(buf)?;
+                let push = if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
+                    ScanPush::ArithSubst
+                } else {
+                    ScanPush::ProcOrCmdSubst
+                };
+                Ok(ScanAction::Push(push))
+            }
+            Some(b'[') if allow_legacy => {
+                self.copy_one(buf)?;
+                Ok(ScanAction::Push(ScanPush::LegacyArith))
+            }
+            _ => {
+                self.copy_one(buf)?;
+                Ok(ScanAction::None)
+            }
+        }
+    }
+
+    fn copy_escaped_in_word(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
+        if self.peek_at(1) == Some(b'\n') {
+            self.advance_n(2);
+            return Ok(());
+        }
+        self.copy_one(buf)?;
+        if self.peek().is_some() {
+            self.copy_one(buf)?;
+        }
+        Ok(())
     }
 
     /// Disambiguate `$(( ... ))` from `$( ( ... ) )` starting at the first `(`.
     fn is_arith_subst(&mut self, start: usize) -> Result<bool, Error> {
-        if self.depth >= DEPTH_CAP {
+        if self.depth >= self.depth_cap {
             return Ok(false);
         }
         let (total_rparens, _) = self.rparen_stats()?;
