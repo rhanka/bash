@@ -1,0 +1,40 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-44-div-expr-null",
+  "steps": [
+    {
+      "script": "expr 00; echo $?"
+    },
+    {
+      "script": "expr -0; echo $?"
+    },
+    {
+      "script": "expr '' \\| ''; echo $?"
+    },
+    {
+      "script": "expr 0 \\| ''; echo $?"
+    },
+    {
+      "script": "expr 00 \\| 5"
+    },
+    {
+      "script": "expr 5 \\& 00; echo $?"
+    },
+    {
+      "script": "expr 1 \\| 1 / 0; echo $?"
+    },
+    {
+      "script": "expr 0 \\& 1 / 0; echo $?"
+    },
+    {
+      "script": "expr 1 \\| a + 1; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr",
+    "divergence",
+    "P-L9a1-5"
+  ],
+  "title": "Expected divergence (P-L9a1-5): expr null checks (00, -0, |, &) and short-circuiting"
+}

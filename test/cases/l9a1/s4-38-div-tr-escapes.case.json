@@ -1,0 +1,45 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-38-div-tr-escapes",
+  "steps": [
+    {
+      "script": "tr '\\101' x",
+      "stdin": "ABC abc 019 \u0007\b\f\u000b\n"
+    },
+    {
+      "script": "tr -d '\\141-\\143'",
+      "stdin": "ABC abc 019 \u0007\b\f\u000b\n"
+    },
+    {
+      "script": "tr '\\a\\b\\f\\v' 1234",
+      "stdin": "ABC abc 019 \u0007\b\f\u000b\n"
+    },
+    {
+      "script": "tr '\\60-\\71' '#'",
+      "stdin": "ABC abc 019 \u0007\b\f\u000b\n"
+    },
+    {
+      "script": "tr -d '\\7'",
+      "stdin": "ABC abc 019 \u0007\b\f\u000b\n"
+    },
+    {
+      "script": "tr 'A-\\103' x",
+      "stdin": "ABC abc 019 \u0007\b\f\u000b\n"
+    },
+    {
+      "script": "tr '\\1011' x",
+      "stdin": "ABC abc 019 \u0007\b\f\u000b\n"
+    },
+    {
+      "script": "tr -d '\\\\-b'",
+      "stdin": "ABC abc 019 \u0007\b\f\u000b\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "divergence",
+    "P-L9a1-4"
+  ],
+  "title": "Expected divergence (P-L9a1-4): tr octal and control escapes and escape ranges"
+}

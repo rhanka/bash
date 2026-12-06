@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-46-div-expr-regex-error",
+  "steps": [
+    {
+      "script": "expr a : '['; echo $?"
+    },
+    {
+      "script": "expr a : 'a{2,1}'; echo $?"
+    },
+    {
+      "script": "expr a : '(a'; echo $?"
+    },
+    {
+      "script": "expr match a 'a**'; echo $?"
+    },
+    {
+      "script": "echo before; expr a : '['; echo after"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr",
+    "errors",
+    "divergence",
+    "P-L9a1-6"
+  ],
+  "title": "Expected divergence (P-L9a1-6): expr invalid regex diagnostic without library text"
+}
