@@ -32,6 +32,7 @@ const CASES = [
   ["a 101-link nameref chain", `${chain}v101=x`, {}, 1, undefined, "bash: v101: circular name reference\n"],
   ["maxLoopIterations in a function", "f() { local i=0; while :; do :; done; }; f", { maxLoopIterations: 50 }, 126, "maxLoopIterations"],
   ["maxCommandCount in a function", "f() { local x; for ((;;)); do :; done; }; f", { maxCommandCount: 50 }, 126, "maxCommandCount"],
+  ["FUNCNAME exceeding maxArrayElements", 'f(){ local n=$1; if [ $n -gt 0 ]; then f $((n-1)); else echo "${FUNCNAME[@]}"; fi; }; f 6', { maxCallDepth: 20, maxArrayElements: 5 }, 126, "maxArrayElements", "bash: array element limit exceeded (5)\n"],
 ];
 
 for (const [label, script, limits, exitCode, limit, stderr, stdout] of CASES) {
@@ -48,3 +49,24 @@ for (const [label, script, limits, exitCode, limit, stderr, stdout] of CASES) {
     assert.equal(alive.exitCode, 0);
   });
 }
+
+test("l5 caps: opts.args exceeding maxArrayElements gives exit 126 and the shell stays usable", async () => {
+  const { bash, last } = probed({ maxArrayElements: 5 });
+  const r = await bash.exec("echo ok", { args: ["1", "2", "3", "4", "5", "6"] });
+  assert.equal(r.exitCode, 126, r.stderr);
+  assert.equal(last.limit, "maxArrayElements");
+  assert.equal(last.status, "limit-exceeded");
+  assert.equal(r.stderr, "bash: expanded argument element limit exceeded (5)\n");
+  assert.equal((await bash.exec("echo alive")).stdout, "alive\n");
+});
+
+test("l5 caps: local restore_credit exhaustion under tight maxLiveBytes keeps caller variables intact", async () => {
+  const { bash, last } = probed({ maxLiveBytes: 16_384, maxWorkUnits: 1e9, maxCommandCount: 1e9 });
+  const pad = "x=$(printf '%02048d' 0); ";
+  const r = await bash.exec(`${pad}f() { local a=$x$x$x; local b=$x$x$x; local keep; }; f`, { env: { keep: "outer" } });
+  assert.equal(r.exitCode, 126, r.stderr);
+  assert.equal(last.limit, "maxLiveBytes");
+  assert.equal(last.status, "limit-exceeded");
+  assert.equal(r.env.keep, "outer");
+  assert.equal((await bash.exec("echo alive")).stdout, "alive\n");
+});

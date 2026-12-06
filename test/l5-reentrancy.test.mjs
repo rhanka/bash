@@ -24,12 +24,56 @@ test("two overlapping execs suspended inside functions never share frames, local
   assert.equal(after.stdout, "unset\n127\n127\n");
 });
 
-test("recursion 10 000 deep returns the maxCallDepth limit result", async () => {
-  const bash = new Bash({ executionLimits: { maxCallDepth: 10_000, maxCommandCount: 1_000_000 } });
-  const r = await bash.exec("f() { local d=$1; f x; }; f; echo no");
-  assert.equal(r.exitCode, 126, r.stderr);
+test("recursion 10 000 deep reaches depth 10 000, suspends, unwinds and reuses the shell", async () => {
+  let outOfFuel = 0, hostCalls = 0, seen = null;
+  const leaf = defineCommand("leaf", async (args) => {
+    await new Promise((r) => setTimeout(r, 1));
+    seen = { depth: Number(args[0]), funcnameLen: Number(args[1]) };
+    return { stdout: `leaf:${seen.depth}:${seen.funcnameLen}\n`, stderr: "", exitCode: 0 };
+  });
+  const bash = ktBash(
+    { customCommands: [leaf], executionLimitProfile: "normal", executionLimits: { maxCallDepth: 10_050, maxSourceDepth: 10_050, maxCommandCount: 250_000, maxWorkUnits: 50_000_000 } },
+    {
+      onEngine({ Fiber }) {
+        for (const name of ["run", "resume"]) {
+          const orig = Fiber.prototype[name];
+          Fiber.prototype[name] = function (...args) {
+            const res = orig.apply(this, args);
+            if (res.tag === "out-of-fuel") outOfFuel++;
+            if (res.tag === "host-call") hostCalls++;
+            return res;
+          };
+        }
+      },
+    },
+  );
+  const r = await bash.exec("f() { local d=$1; if [ $d -lt 10000 ]; then f $((d+1)); else leaf $d ${#FUNCNAME[@]}; fi; }; f 1");
+  assert.deepEqual([r.exitCode, r.stdout, seen], [0, "leaf:10000:10000\n", { depth: 10_000, funcnameLen: 10_000 }]);
+  assert.ok(outOfFuel > 0 && hostCalls > 0);
+  const reused = await bash.exec("echo reused");
+  assert.deepEqual([reused.stdout, reused.exitCode], ["reused\n", 0]);
+});
+
+test("recursion 10 000 deep returns the maxCallDepth limit result and reuses the shell", async () => {
+  const last = {};
+  const bash = ktBash(
+    { executionLimitProfile: "normal", executionLimits: { maxCallDepth: 10_000, maxCommandCount: 250_000, maxWorkUnits: 50_000_000 } },
+    {
+      onEngine({ Fiber }) {
+        const orig = Fiber.prototype.run;
+        Fiber.prototype.run = function (...args) {
+          const res = orig.apply(this, args);
+          if (res.tag === "done") Object.assign(last, { status: res.val.status, limit: res.val.limitName });
+          return res;
+        };
+      },
+    },
+  );
+  const r = await bash.exec("n=0; f() { local d=$n; n=$((n+1)); [ $n -eq 10000 ] && echo reached:$n; f; }; f; echo no");
+  assert.deepEqual([r.exitCode, last.limit, r.stdout], [126, "maxCallDepth", "reached:10000\n"]);
   assert.equal(r.stderr, "bash: f: maximum recursion depth (10000) exceeded, increase executionLimits.maxCallDepth\n");
-  assert.equal((await bash.exec("echo alive")).stdout, "alive\n");
+  const reused = await bash.exec("echo reused");
+  assert.deepEqual([reused.stdout, reused.exitCode], ["reused\n", 0]);
 });
 
 test("S5: stale resume on a suspended function frame returns stale-epoch and leaves state unchanged", () => {
