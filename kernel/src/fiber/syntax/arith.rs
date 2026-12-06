@@ -537,87 +537,72 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    fn step(&mut self) -> Result<(), Error> {
-        self.ctx.step(self.err_pos)
-    }
-
-    fn parse_comma(&mut self) -> Result<ArithId, Error> {
-        let left = self.parse_assign()?;
-        if self.is_syntax_error(left) {
-            return Ok(left);
-        }
-        self.skip_ws();
-        if self.src.get(self.at) != Some(&b',') {
-            return Ok(left);
-        }
-        self.parse_comma_tail(left)
-    }
-
     #[inline(never)]
-    fn parse_comma_tail(&mut self, mut left: ArithId) -> Result<ArithId, Error> {
-        while self.src.get(self.at) == Some(&b',') {
-            self.step()?;
-            self.at += 1;
-            let right = self.parse_assign()?;
-            if self.is_syntax_error(right) {
-                self.patch_err_tok(right, b",")?;
-                return Ok(right);
-            }
-            left = self.ctx.ast.push_arith(ArithExpr::Binary {
-                op: ArithBinOp::Comma,
-                left,
-                right,
-            })?;
-            self.skip_ws();
-        }
-        Ok(left)
-    }
-
-    fn parse_assign(&mut self) -> Result<ArithId, Error> {
-        let left = self.parse_ternary()?;
-        if self.is_syntax_error(left) {
-            return Ok(left);
-        }
-        self.skip_ws();
-        let Some((op, len)) = self.peek_assign_op() else {
-            return Ok(left);
-        };
-        self.parse_assign_tail(left, op, len)
-    }
-
-    #[inline(never)]
-    fn parse_assign_tail(
+    fn arith_push_sub_arith(
         &mut self,
-        first_left: ArithId,
-        first_op: ArithAssignOp,
-        first_len: usize,
-    ) -> Result<ArithId, Error> {
-        let mut chain = KVec::new_in(self.ctx.budget);
-        let mut cur_left = first_left;
-        let mut cur_op = first_op;
-        let mut cur_len = first_len;
-        let value = loop {
-            let target = self.ctx.ast.arith_nodes[cur_left.0 as usize];
-            let (var, subscript, string_key) = match target {
-                ArithExpr::Var { name, has_dollar: false } => (name, None, None),
-                ArithExpr::ArrayElement {
-                    array,
-                    index,
-                    string_key,
-                } => (array, index, string_key),
-                _ => {
-                    let tok = &self.src[self.at..];
-                    return self.syntax_error(b"attempted assignment to non-variable", tok);
-                }
+        mut f: KBox<ArithExprFrame>,
+        phase: ArithPhase,
+        inner: SliceRef,
+        origin: OriginInfo,
+    ) -> Result<(), Error> {
+        let err_pos = f.err_pos;
+        self.enter_depth(err_pos)?;
+        f.phase = phase;
+        self.push_frame(ParseFrame::ArithExpr(f))?;
+        self.start_arith(inner, err_pos, origin)
+    }
+
+    fn arith_push_ternary_cons(&mut self, f: KBox<ArithExprFrame>) -> Result<(), Error> {
+        let (src, at, err_pos, origin) = (f.src, f.at, f.err_pos, f.origin);
+        self.push_frame(ParseFrame::ArithExpr(f))?;
+        let child = KBox::try_new_in(
+            ArithExprFrame::new(ArithMode::TernaryCons, src, at, err_pos, origin, self.budget),
+            self.budget,
+        )
+        .map_err(|(_, e)| Error::Memory(e))?;
+        self.push_frame(ParseFrame::ArithExpr(child))?;
+        Ok(())
+    }
+
+    fn arith_scan_second_subscript(
+        &self,
+        f: &mut ArithExprFrame,
+    ) -> Option<(SliceRef, OriginInfo)> {
+        let (sub_start, sub_end) = scan_delimited(self.slice(f.src), &mut f.at, b'[', b']');
+        let (ts, te) = trim_ascii_bounds(self.slice(f.src), sub_start, sub_end);
+        let trimmed = &self.slice(f.src)[ts..te];
+        if trimmed.is_empty() || is_quoted_key(trimmed) {
+            return None;
+        }
+        Some((f.src.sub(ts, te), f.origin.sub(ts, te)))
+    }
+
+    fn arith_starts_concat(&self, f: &ArithExprFrame) -> bool {
+        let next = self.slice(f.src).get(f.at);
+        matches!(next, Some(b'$' | b'`')) || next.is_some_and(|&c| ident_byte(c))
+    }
+
+    fn arith_finish_primary(
+        &mut self,
+        f: &mut ArithExprFrame,
+        mut expr: ArithId,
+    ) -> Result<Reduction, Error> {
+        // Postfix ++/--
+        if !self.arith_is_syntax_error(expr) {
+            skip_ws(self.slice(f.src), &mut f.at);
+            let post_op = match &self.slice(f.src)[f.at..] {
+                [b'+', b'+', ..] => Some(ArithUnaryOp::Inc),
+                [b'-', b'-', ..] => Some(ArithUnaryOp::Dec),
+                _ => None,
             };
-            self.step()?;
-            let op_slice = &self.src[self.at..self.at + cur_len];
-            self.at += cur_len;
-            chain.try_push((cur_op, var, subscript, string_key))?;
-            let next = self.parse_ternary()?;
-            if self.is_syntax_error(next) {
-                self.patch_err_tok(next, op_slice)?;
-                return Ok(next);
+            if let Some(op) = post_op {
+                self.step(f.err_pos)?;
+                f.at += 2;
+                expr = self.ast.push_arith(ArithExpr::Unary {
+                    op,
+                    operand: expr,
+                    prefix: false,
+                })?;
             }
             self.skip_ws();
             let Some((op, len)) = self.peek_assign_op() else {
