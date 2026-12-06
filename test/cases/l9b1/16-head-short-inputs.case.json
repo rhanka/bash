@@ -1,0 +1,34 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/b.txt": "b1\nb2\nb3",
+    "/home/user/e.txt": "",
+    "/home/user/nl.txt": "\n\n\n"
+  },
+  "id": "l9b1/16-head-short-inputs",
+  "steps": [
+    {
+      "script": "head -n 2 b.txt"
+    },
+    {
+      "script": "head -n 5 b.txt"
+    },
+    {
+      "script": "head e.txt"
+    },
+    {
+      "script": "head -n 2 nl.txt"
+    },
+    {
+      "script": "head -n 99999999999999999999 b.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "head"
+  ],
+  "title": "head on short, empty, and newline-only inputs and huge count"
+}

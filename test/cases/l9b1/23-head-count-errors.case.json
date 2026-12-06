@@ -1,0 +1,42 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"
+  },
+  "id": "l9b1/23-head-count-errors",
+  "steps": [
+    {
+      "script": "head -n abc a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head -n -2 a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head -n; echo \"[$?]\""
+    },
+    {
+      "script": "head -c; echo \"[$?]\""
+    },
+    {
+      "script": "head -c abc a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head -c -1 a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head -n abc -c xyz a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head -nq a.txt; echo \"[$?]\""
+    }
+  ],
+  "tags": [
+    "s2",
+    "head",
+    "errors"
+  ],
+  "title": "head invalid count errors"
+}

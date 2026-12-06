@@ -1,0 +1,43 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3",
+    "/home/user/bin.dat": {
+      "base64": "AP8KgMOpCg=="
+    },
+    "/home/user/u.txt": "héllo wörld ☃\n"
+  },
+  "id": "l9b1/29-tail-bytes",
+  "steps": [
+    {
+      "script": "tail -c 4 a.txt"
+    },
+    {
+      "script": "tail -c4 b.txt"
+    },
+    {
+      "script": "tail --bytes=3 a.txt"
+    },
+    {
+      "script": "tail -c 0 a.txt"
+    },
+    {
+      "script": "tail -c 999 b.txt"
+    },
+    {
+      "script": "tail -c 3 bin.dat"
+    },
+    {
+      "script": "tail -c 2 u.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "tail"
+  ],
+  "title": "tail byte mode (-c, --bytes=)"
+}
