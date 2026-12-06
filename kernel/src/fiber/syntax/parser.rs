@@ -1821,35 +1821,57 @@ impl ParseCtx<'_, '_> {
         if let Some(c) = single {
             self.ast.cmd_lists.try_push(c).map_err(|e| self.fail_mem(e))?;
         } else {
-            self.ast.cmd_lists.try_extend_from_slice(&f.cmds)?;
+            let cbase = f.cmds_base as usize;
+            for i in cbase..self.tmp_cmds.len() {
+                if let Err(e) = self.ast.cmd_lists.try_push(CmdId(self.tmp_cmds[i])) {
+                    return Err(self.fail_mem(e));
+                }
+            }
+            self.tmp_cmds.truncate(cbase);
         }
         let p_start = self.ast.pipe_stderr.len();
-        if !f.stderr_flags.is_empty() {
-            self.ast.pipe_stderr.try_extend_from_slice(&f.stderr_flags)?;
+        let sbase = f.stderr_base as usize;
+        for i in sbase..self.tmp_stderr.len() {
+            if let Err(e) = self.ast.pipe_stderr.try_push(self.tmp_stderr[i] != 0) {
+                return Err(self.fail_mem(e));
+            }
         }
+        self.tmp_stderr.truncate(sbase);
         self.ret = ParseResult::Pipeline(Pipeline {
             commands: Span::new(c_start, self.ast.cmd_lists.len()),
             pipe_stderr: Span::new(p_start, self.ast.pipe_stderr.len()),
-            negated: f.negated,
-            has_negation: f.has_negation,
-            timed: f.timed,
-            time_posix: f.time_posix,
+            negated: (f.flags & PIPE_NEGATED) != 0,
+            has_negation: (f.flags & PIPE_HAS_NEG) != 0,
+            timed: (f.flags & PIPE_TIMED) != 0,
+            time_posix: (f.flags & PIPE_POSIX) != 0,
         });
         Ok(())
     }
 
-    fn start_command(&mut self, root_source: &[u8]) -> Result<(), Error> {
-        self.cur_step()?;
+    #[inline(never)]
+    fn try_start_compound(&mut self, root_source: &[u8]) -> PRes<bool> {
         match self.cur_kind() {
-            TokenKind::If => self.start_if(),
-            TokenKind::For => self.start_for(false),
-            TokenKind::While => self.start_while_until(false),
-            TokenKind::Until => self.start_while_until(true),
-            TokenKind::Case => self.start_case(root_source),
-            TokenKind::LParen => self.start_subshell(),
-            TokenKind::LBrace => self.start_group(),
-            TokenKind::DParenStart => self.start_arith_cmd(root_source),
-            TokenKind::DBrackStart => self.start_cond_cmd(),
+            TokenKind::If => self.start_if()?,
+            TokenKind::For => self.start_for(false)?,
+            TokenKind::While => self.start_while_until(false)?,
+            TokenKind::Until => self.start_while_until(true)?,
+            TokenKind::Case => self.start_case(root_source)?,
+            TokenKind::LParen => self.start_wrap(true)?,
+            TokenKind::LBrace => self.start_wrap(false)?,
+            TokenKind::DParenStart => self.start_arith_cmd(root_source)?,
+            TokenKind::DBrackStart => self.start_cond_cmd()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    #[inline(never)]
+    fn start_command(&mut self, root_source: &[u8]) -> PRes {
+        self.cur_step()?;
+        if self.try_start_compound(root_source)? {
+            return Ok(());
+        }
+        match self.cur_kind() {
             TokenKind::Function => self.start_function_keyword(),
             TokenKind::Name
                 if self.analyzing() && !self.cur_is_quoted() && self.cur_lexeme() == b"select" =>
@@ -1880,12 +1902,12 @@ impl ParseCtx<'_, '_> {
         !name.is_empty() && !name.contains(&b'=') && !name.iter().all(|b| b.is_ascii_digit())
     }
 
-    fn enter_compound(&mut self) -> Result<(), Error> {
+    fn enter_compound(&mut self) -> PRes {
         let pos = self.cur_pos();
         self.enter_depth(pos)
     }
 
-    fn start_coproc(&mut self) -> Result<(), Error> {
+    fn start_coproc(&mut self) -> PRes {
         let start = self.cur_src_start();
         self.cur_advance();
         if self.cur_kind() == TokenKind::Name && !self.cur_is_quoted() && self.starts_coproc_body()
@@ -1897,8 +1919,7 @@ impl ParseCtx<'_, '_> {
         Ok(())
     }
 
-    #[inline(never)]
-    fn step_coproc(&mut self, mut f: CoprocFrame, root_source: &[u8]) -> Result<(), Error> {
+    fn step_coproc(&mut self, mut f: CoprocFrame, root_source: &[u8]) -> PRes {
         if !f.started {
             f.started = true;
             self.push_frame(ParseFrame::Coproc(f))?;
@@ -1909,9 +1930,7 @@ impl ParseCtx<'_, '_> {
         };
         self.leave_depth();
         let source = self.cur_root_span(f.start, self.cur_prev_src_end());
-        let id = self.ast.push_cmd(Command::AnalysisCoprocess { body, source })?;
-        self.ret = ParseResult::Cmd(id);
-        Ok(())
+        self.finish_cmd(Command::AnalysisCoprocess { body, source })
     }
 
     fn starts_coproc_body(&self) -> bool {
@@ -1930,20 +1949,22 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    fn start_if(&mut self) -> Result<(), Error> {
+    #[inline(never)]
+    fn start_if(&mut self) -> PRes {
         self.cur_advance();
         self.enter_compound()?;
+        let clauses_base = self.tmp_if_clauses.len() as u32;
         self.push_frame(ParseFrame::If(IfFrame {
-            clauses: KVec::new_in(self.budget),
+            clauses_base,
             cur_cond: Span::empty(),
-            else_body: None,
+            else_body: NONE_SPAN,
             phase: IfPhase::AfterCond,
         }))?;
         self.start_compound_list()
     }
 
     #[inline(never)]
-    fn step_if(&mut self, mut f: IfFrame) -> Result<(), Error> {
+    fn step_if(&mut self, mut f: IfFrame) -> PRes {
         match f.phase {
             IfPhase::AfterCond => {
                 let ParseResult::StmtList(cond) = self.take_ret() else {
@@ -1966,9 +1987,11 @@ impl ParseCtx<'_, '_> {
                         _ => "fi",
                     };
                     self.leave_depth();
-                    return Err(self.err_unexpected_str(tok));
+                    return Err(self.fail_unexpected_str(tok));
                 }
-                f.clauses.try_push(IfClause { cond: f.cur_cond, body })?;
+                self.tmp_if_clauses
+                    .try_push(IfClause { cond: f.cur_cond, body })
+                    .map_err(|e| self.fail_mem(e))?;
                 if self.cur_kind() == TokenKind::Elif {
                     self.cur_advance();
                     f.phase = IfPhase::AfterCond;
@@ -1993,9 +2016,9 @@ impl ParseCtx<'_, '_> {
                 };
                 if eb.is_empty() {
                     self.leave_depth();
-                    return Err(self.err_unexpected_str("fi"));
+                    return Err(self.fail_unexpected_str("fi"));
                 }
-                f.else_body = Some(eb);
+                f.else_body = eb;
                 self.cur_expect(TokenKind::Fi)?;
                 self.leave_depth();
                 f.phase = IfPhase::AfterRedirs;
@@ -2006,20 +2029,25 @@ impl ParseCtx<'_, '_> {
                 let ParseResult::Redirs(redirs) = self.take_ret() else {
                     unreachable!();
                 };
+                let cbase = f.clauses_base as usize;
                 let c_start = self.ast.if_clauses.len();
-                self.ast.if_clauses.try_extend_from_slice(&f.clauses)?;
-                let id = self.ast.push_cmd(Command::If {
+                for i in cbase..self.tmp_if_clauses.len() {
+                    if let Err(e) = self.ast.if_clauses.try_push(self.tmp_if_clauses[i]) {
+                        return Err(self.fail_mem(e));
+                    }
+                }
+                self.tmp_if_clauses.truncate(cbase);
+                self.finish_cmd(Command::If {
                     clauses: Span::new(c_start, self.ast.if_clauses.len()),
-                    else_body: f.else_body,
+                    else_body: opt_span(f.else_body),
                     redirs,
-                })?;
-                self.ret = ParseResult::Cmd(id);
-                Ok(())
+                })
             }
         }
     }
 
-    fn start_for(&mut self, select: bool) -> Result<(), Error> {
+    #[inline(never)]
+    fn start_for(&mut self, select: bool) -> PRes {
         let start = self.cur_src_start();
         let start_line = self.cur_pos().line;
         self.cur_advance();
@@ -2029,9 +2057,9 @@ impl ParseCtx<'_, '_> {
             self.cur_advance(); // consume `((`
             self.push_frame(ParseFrame::CStyleFor(CStyleForFrame {
                 line: start_line,
-                init: None,
-                cond: None,
-                update: None,
+                init: NONE_U32,
+                cond: NONE_U32,
+                update: NONE_U32,
                 empty_cond: false,
                 brace_body: false,
                 body: Span::empty(),
@@ -2050,29 +2078,28 @@ impl ParseCtx<'_, '_> {
                 | TokenKind::Done
         ) {
             self.leave_depth();
-            return Err(self.err_expected_kind("NAME"));
+            return Err(self.fail_expected_kind("NAME"));
         }
         let var = self.push_cur_lexeme()?;
         self.cur_advance();
+        let words_base = self.tmp_words.len() as u32;
         self.push_frame(ParseFrame::For(ForFrame {
             select,
             start,
             var,
-            words: KVec::new_in(self.budget),
-            words_span: None,
+            words_base,
+            words_span: NONE_SPAN,
             body: Span::empty(),
             phase: ForPhase::BeforeIn,
-        }))?;
-        Ok(())
+        }))
     }
 
     #[inline(never)]
-    fn step_for(&mut self, mut f: ForFrame, root_source: &[u8]) -> Result<(), Error> {
+    fn step_for(&mut self, mut f: ForFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
                 ForPhase::BeforeIn => {
-                    if self.skip_newlines_or_attach()? {
-                        self.push_under_top(ParseFrame::For(f))?;
+                    if self.skip_newlines_then_attach(ParseFrame::For(f))? {
                         return Ok(());
                     }
                     if self.cur_kind() == TokenKind::In {
@@ -2089,17 +2116,13 @@ impl ParseCtx<'_, '_> {
                     if self.is_word_like_in_list() {
                         f.phase = ForPhase::AfterInWord;
                         self.push_frame(ParseFrame::For(f))?;
-                        self.start_consume_word(true, root_source)?;
-                        return Ok(());
+                        return self.start_consume_word(true, root_source);
                     }
-                    let start = self.ast.word_lists.len();
-                    self.ast.word_lists.try_extend_from_slice(&f.words)?;
-                    f.words_span = Some(Span::new(start, self.ast.word_lists.len()));
+                    f.words_span = self.flush_tmp_words(f.words_base as usize)?;
                     f.phase = ForPhase::BeforeDo;
                     if matches!(self.cur_kind(), TokenKind::Semicolon | TokenKind::Newline) {
                         self.cur_advance();
-                        if self.push_heredoc_attach_if_needed()? {
-                            self.push_under_top(ParseFrame::For(f))?;
+                        if self.attach_heredocs_if_needed(ParseFrame::For(f))? {
                             return Ok(());
                         }
                     }
@@ -2108,7 +2131,7 @@ impl ParseCtx<'_, '_> {
                     let ParseResult::Word(w) = self.take_ret() else {
                         unreachable!();
                     };
-                    f.words.try_push(w)?;
+                    self.push_tmp_word(w)?;
                     f.phase = ForPhase::InWords;
                 }
                 ForPhase::BeforeDo => {
