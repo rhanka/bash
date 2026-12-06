@@ -46,7 +46,25 @@ fn ok(script: &str, out: &str) {
 
 #[test]
 fn function_call_swaps_and_restores_positionals() {
-    ok("set -- a b c; f(){ echo \"$#:$*\"; set -- z; echo \"$1\"; }; f 1 2; echo \"$#:$*\"", "2:1 2\nz\n3:a b c\n");
+    let sh = shell(&[]);
+    let mut f = Fiber::spawn(
+        sh,
+        None,
+        &Opts { script: b"set -- a b c; f(){ echo \"$#:$*\"; set -- z; echo \"$1\"; }; f 1 2; echo \"$#:$*\"", ..Opts::default() },
+    ).unwrap();
+    let (res, out, err) = drive(&mut f);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "2:1 2\nz\n3:a b c\n", ""));
+    assert_eq!(env_val(&res, b"1").as_deref(), Some("a"));
+    assert_eq!(env_val(&res, b"2").as_deref(), Some("b"));
+    assert_eq!(env_val(&res, b"3").as_deref(), Some("c"));
+    assert_eq!(env_val(&res, b"#").as_deref(), Some("3"));
+    assert_eq!(env_val(&res, b"@").as_deref(), Some("a b c"));
+    assert_eq!(env_val(&res, b"*").as_deref(), Some("z"));
+
+    let sh = shell(&[]);
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"f(){ :; }; f 1 2", ..Opts::default() }).unwrap();
+    let (res, _, _) = drive(&mut f);
+    assert_eq!((env_val(&res, b"1"), env_val(&res, b"#"), env_val(&res, b"@")), (None, None, None));
 }
 
 #[test]
@@ -137,13 +155,19 @@ fn break_and_continue_act_on_the_caller_loop_through_functions() {
 
 #[test]
 fn break_crosses_pipeline_stages_but_not_subshells() {
-    ok(
-        "for i in 1 2; do echo $i; echo | break; echo NO_AFTER_PIPE; done; \
-         for i in 1 2; do (break; echo NO_SUB_B); echo sB:$i:$?; done; \
-         for i in 1 2; do (continue; echo NO_SUB_C); echo sC:$i:$?; done; \
-         z=top; q(){ local z=in; break; echo NO_Q; }; \
-         for i in 1 2; do (q; echo NO_Q_SUB); echo sq:$i:$?:$z; done; echo end",
-        "1\nsB:1:0\nsB:2:0\nsC:1:0\nsC:2:0\nsq:1:0:top\nsq:2:0:top\nend\n",
+    assert_eq!(
+        run(
+            "for i in 1 2; do echo $i; echo | break; echo NO_AFTER_PIPE; done; \
+             for i in 1 2; do (break; echo NO_SUB_B); echo sB:$i:$?; done; \
+             for i in 1 2; do (continue; echo NO_SUB_C); echo sC:$i:$?; done; \
+             z=top; q(){ local z=in; break; echo NO_Q; }; \
+             for i in 1 2; do (q; echo NO_Q_SUB); echo sq:$i:$?:$z; done; echo end"
+        ),
+        (
+            0,
+            "1\nsB:1:0\nsB:2:0\nsC:1:0\nsC:2:0\nNO_Q_SUB\nsq:1:0:top\nNO_Q_SUB\nsq:2:0:top\nend\n".into(),
+            "subshell exit\nsubshell exit\n".into(),
+        ),
     );
 }
 
@@ -277,9 +301,19 @@ fn exit_and_fatal_errors_inside_functions_restore_locals_in_the_result() {
     let (res, _, _) = drive(&mut f);
     assert_eq!((res.exit, res.env.get(b"x").unwrap().value.as_slice()), (3, b"g".as_slice()));
     let sh = shell(&[]);
-    let mut f = Fiber::spawn(sh, None, &Opts { script: b"y=g; f(){ local y=l; for i in 1; do break 0; done; }; f", ..Opts::default() }).unwrap();
-    let (res, _, _) = drive(&mut f);
-    assert_eq!((res.exit, res.env.get(b"y").unwrap().value.as_slice()), (128, b"g".as_slice()));
+    let mut f = Fiber::spawn(
+        sh,
+        None,
+        &Opts {
+            script: b"for i in 1; do break 0; done; echo after",
+            env: &[(b"PRE", b"ok", true)],
+            ..Opts::default()
+        },
+    ).unwrap();
+    let (res, out, err) = drive(&mut f);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (128, "", "bash: break: 0: numeric argument required\n"));
+    assert_eq!(env_val(&res, b"PRE").as_deref(), Some("ok"));
+    assert_eq!((env_val(&res, b"i"), env_val(&res, b"?")), (None, None));
 }
 
 #[test]
@@ -303,25 +337,25 @@ fn env_val(res: &ExecResult, name: &[u8]) -> Option<String> {
 
 #[test]
 fn fatal_exits_unwind_subshells_stages_substitutions_and_prefix_restores() {
-    let cases: &[(&str, i32, Option<&str>, Option<&str>)] = &[
-        ("g=global; f(){ local x=1; ( g=sub; local g=2; for i in 1; do break 0; done ); }; f", 128, Some("global"), None),
-        ("( for i in 1; do g=sub; break 0; done )", 128, None, None),
-        ("g=global; ( for i in 1; do g=sub; break 0; done )", 128, Some("global"), None),
-        ("f(){ for i in 1; do break 0; done; }; g=tmp f", 128, None, None),
-        ("g=global; f(){ for i in 1; do break 0; done; }; g=tmp f", 128, Some("global"), None),
-        ("g=global; echo hi | { for i in 1; do g=stage; break 0; done; }", 128, Some("global"), None),
-        ("g=global; x=$(for i in 1; do g=subst; break 0; done)", 128, Some("global"), Some("")),
-        ("set -o posix; g=global; ( g=sub; return() { :; } )", 2, Some("global"), None),
-        ("set -o posix; g=global; f(){ return() { :; }; }; g=tmp f", 2, Some("global"), None),
+    let cases: &[(&str, i32, Option<&str>, Option<&str>, Option<&str>)] = &[
+        ("g=global; f(){ local x=1; ( g=sub; local g=2; for i in 1; do break 0; done ); }; f", 128, Some("global"), None, Some("128")),
+        ("( for i in 1; do g=sub; break 0; done )", 128, None, None, Some("128")),
+        ("g=global; ( for i in 1; do g=sub; break 0; done )", 128, Some("global"), None, Some("128")),
+        ("f(){ for i in 1; do break 0; done; }; g=tmp f", 128, None, None, None),
+        ("g=global; f(){ for i in 1; do break 0; done; }; g=tmp f", 128, None, None, None),
+        ("g=global; echo hi | { for i in 1; do g=stage; break 0; done; }", 128, Some("global"), None, Some("128")),
+        ("g=global; x=$(for i in 1; do g=subst; break 0; done)", 128, Some("global"), Some(""), Some("128")),
+        ("set -o posix; g=global; ( g=sub; return() { :; } )", 2, Some("global"), None, Some("2")),
+        ("set -o posix; g=global; f(){ return() { :; }; }; g=tmp f", 2, Some("global"), None, Some("2")),
     ];
-    for &(script, code, expected_g, expected_x) in cases {
+    for &(script, code, expected_g, expected_x, expected_q) in cases {
         let sh = shell(&[]);
         let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).unwrap();
         let (res, _, _) = drive(&mut f);
         assert_eq!(res.exit, code, "{script}");
         assert_eq!(env_val(&res, b"g").as_deref(), expected_g, "{script}");
         assert_eq!(env_val(&res, b"x").as_deref(), expected_x, "{script}");
-        assert_eq!(env_val(&res, b"?").as_deref(), Some(std::format!("{code}").as_str()), "{script}");
+        assert_eq!(env_val(&res, b"?").as_deref(), expected_q, "{script}");
     }
 }
 
@@ -397,4 +431,43 @@ fn declare_local_restore_credit_exhaustion_preserves_caller_variable() {
     f.live.set_cap(f.live.used() + 64);
     assert!(matches!(f.declare_local(b"keep"), Err(Fail::Mem(_))));
     assert_eq!(f.env.get(b"keep").unwrap().value.as_slice(), b"outer");
+}
+
+#[test]
+fn credit_is_released_on_failures_and_echo_alive_succeeds_under_tight_max_live_bytes() {
+    let sh = shell(&[("maxLiveBytes", 8_192), ("maxWorkUnits", 1_000_000), ("maxCommandCount", 1_000_000)]);
+    // Measure baseline live usage for a clean `echo alive`.
+    {
+        let mut probe = Fiber::spawn(sh.clone(), None, &Opts { script: b"echo alive", ..Opts::default() }).unwrap();
+        let (res, out, _) = drive(&mut probe);
+        assert_eq!((res.exit, out.as_str()), (0, "alive\n"));
+    }
+    assert_eq!(sh.live.used(), 0);
+
+    // Repeat failing scripts that pre-charge Simple.undo_credit, Frame::Restore, and SavedCell.restore_credit
+    // across tight live-byte limits so allocation and frame-push failures occur at every boundary.
+    let scripts: [&[u8]; 3] = [
+        b"a=1; f(){ :; }; a=2 f >out",
+        b"a=1; f(){ local a=2; local b=3; for i in 1; do break 0; done; }; a=2 f",
+        b"a=1; b=2; f(){ local a; local b; local c=11111111111111111111; }; f",
+    ];
+    for script in scripts {
+        for cap in (2_048..=8_192).step_by(256) {
+            sh.live.set_cap(cap);
+            if let Ok(mut f) = Fiber::spawn(sh.clone(), None, &Opts { script, ..Opts::default() }) {
+                let _ = drive(&mut f);
+                drop(f);
+            }
+            assert_eq!(sh.live.used(), 0, "credit leaked at cap={cap}");
+        }
+    }
+
+    // Even with a tight cap just enough for `echo alive`, no prior credit leak blocks it.
+    sh.live.set_cap(8_192);
+    {
+        let mut alive = Fiber::spawn(sh.clone(), None, &Opts { script: b"echo alive", ..Opts::default() }).unwrap();
+        let (res, out, err) = drive(&mut alive);
+        assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "alive\n", ""));
+    }
+    assert_eq!(sh.live.used(), 0);
 }
