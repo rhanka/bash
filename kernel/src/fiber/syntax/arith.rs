@@ -618,14 +618,16 @@ impl ParseCtx<'_, '_> {
     ) -> PRes<Reduction> {
         // Postfix ++/--
         if !self.arith_is_syntax_error(expr) {
-            skip_ws(self.slice(f.src), &mut f.at);
-            let post_op = match &self.slice(f.src)[f.at..] {
+            let mut at = f.at as usize;
+            skip_ws(self.slice(f.src), &mut at);
+            f.at = at as u32;
+            let post_op = match self.slice(f.src).get(at..).unwrap_or(b"") {
                 [b'+', b'+', ..] => Some(ArithUnaryOp::Inc),
                 [b'-', b'-', ..] => Some(ArithUnaryOp::Dec),
                 _ => None,
             };
             if let Some(op) = post_op {
-                self.step(f.err_pos)?;
+                self.step(err_pos)?;
                 f.at += 2;
                 expr = self.push_arith(ArithExpr::Unary {
                     op,
@@ -637,17 +639,18 @@ impl ParseCtx<'_, '_> {
 
         // Prefix unary chain
         let si = f.save_idx as usize;
-        let ubase = self.tmp_aux[si + SAVE_UNARY] as usize;
+        let ubase = self.aux(si + SAVE_UNARY);
         if self.arith_unary.len() > ubase {
             if self.arith_is_syntax_error(expr) {
-                let op_idx = *self.arith_unary.last().unwrap() as usize;
-                self.arith_patch_err_tok(expr, UNARY_OPS[op_idx].1)?;
+                if let Some(&op_idx) = self.arith_unary.last() {
+                    self.arith_patch_err_tok(expr, nth_tok(UNARY_TOKS, op_idx as usize))?;
+                }
                 self.arith_unary.truncate(ubase);
             } else {
                 while self.arith_unary.len() > ubase {
-                    let op = UNARY_OPS[self.arith_unary.pop().unwrap() as usize].0;
+                    let Some(op_u8) = self.arith_unary.pop() else { break; };
                     expr = self.push_arith(ArithExpr::Unary {
-                        op,
+                        op: unary_from_u8(op_u8),
                         operand: expr,
                         prefix: true,
                     })?;
@@ -656,105 +659,108 @@ impl ParseCtx<'_, '_> {
         }
 
         // Binary shunting-yard
-        let bbase = self.tmp_aux[si + SAVE_BIN_OPS] as usize;
-        let vbase = self.tmp_aux[si + SAVE_BIN_VALS] as usize;
+        let bbase = self.aux(si + SAVE_BIN);
         if self.arith_is_syntax_error(expr) {
-            if self.arith_bin_ops.len() > bbase {
-                let packed = *self.arith_bin_ops.last().unwrap();
-                self.arith_patch_err_tok(expr, BIN_OPS[(packed & 0xff) as usize].1)?;
-                self.arith_bin_ops.truncate(bbase);
-                self.arith_bin_vals.truncate(vbase);
+            if self.arith_bin.len() > bbase {
+                if let Some(&packed) = self.arith_bin.last() {
+                    self.arith_patch_err_tok(expr, nth_tok(BIN_TOKS, (packed & 0xff) as usize))?;
+                }
+                self.arith_bin.truncate(bbase);
             }
-            return self.arith_finish_bin(f, expr);
+            return self.arith_finish_bin(f, expr, err_pos);
         }
 
-        skip_ws(self.slice(f.src), &mut f.at);
-        if let Some((op, prec, len)) = peek_bin_op(&self.slice(f.src)[f.at..]) {
-            self.arith_bin_vals.try_push(expr.0).map_err(|e| self.fail_mem(e))?;
-            self.arith_reduce_bin(bbase, prec, op == ArithBinOp::Pow)?;
-            self.step(f.err_pos)?;
-            f.at += len;
-            self.arith_bin_ops
-                .try_push((op as u32) | ((prec as u32) << 8))
+        let mut at = f.at as usize;
+        skip_ws(self.slice(f.src), &mut at);
+        f.at = at as u32;
+        if let Some((op, prec, len)) = peek_bin_op(self.slice(f.src).get(at..).unwrap_or(b"")) {
+            self.arith_reduce_bin(bbase, prec, op == ArithBinOp::Pow, &mut expr)?;
+            self.step(err_pos)?;
+            f.at += len as u32;
+            self.arith_bin
+                .try_extend_from_slice(&[expr.0, (op as u32) | ((prec as u32) << 8)])
                 .map_err(|e| self.fail_mem(e))?;
             f.phase = ArithPhase::ParseUnary;
             return Ok(Reduction::Continue);
         }
 
-        if self.arith_bin_ops.len() > bbase {
-            self.arith_bin_vals.try_push(expr.0).map_err(|e| self.fail_mem(e))?;
-            self.arith_reduce_bin(bbase, 0, false)?;
-            expr = ArithId(self.arith_bin_vals.pop().unwrap());
+        if self.arith_bin.len() > bbase {
+            self.arith_reduce_bin(bbase, 0, false, &mut expr)?;
         }
 
-        self.arith_finish_bin(f, expr)
+        self.arith_finish_bin(f, expr, err_pos)
     }
 
-    #[inline(never)]
     fn arith_finish_bin(
         &mut self,
         f: &mut ArithExprFrame,
         mut expr: ArithId,
+        err_pos: Pos,
     ) -> PRes<Reduction> {
-        let tbase = self.tmp_aux[f.save_idx as usize + SAVE_TERNARY] as usize;
+        let tbase = self.aux(f.save_idx as usize + SAVE_TERNARY);
         if self.arith_is_syntax_error(expr) {
             self.arith_ternary.truncate(tbase);
-            return self.arith_finish_ternary(f, expr);
+            return self.arith_finish_ternary(f, expr, err_pos);
         }
-        skip_ws(self.slice(f.src), &mut f.at);
-        if self.slice(f.src).get(f.at) == Some(&b'?') {
-            self.step(f.err_pos)?;
+        let mut at = f.at as usize;
+        skip_ws(self.slice(f.src), &mut at);
+        f.at = at as u32;
+        if self.slice(f.src).get(at) == Some(&b'?') {
+            self.step(err_pos)?;
             f.at += 1;
-            self.enter_depth(f.err_pos)?;
-            f.phase = ArithPhase::AfterTernaryCons { cond: expr };
+            self.enter_depth(err_pos)?;
+            self.arith_ternary.try_push(expr.0).map_err(|e| self.fail_mem(e))?;
+            f.phase = ArithPhase::AfterTernaryCons;
             return Ok(Reduction::Suspended);
         }
         while self.arith_ternary.len() > tbase {
-            let consequent = ArithId(self.arith_ternary.pop().unwrap());
-            let cond = ArithId(self.arith_ternary.pop().unwrap());
+            let consequent = ArithId(self.arith_ternary.pop().unwrap_or(0));
+            let cond = ArithId(self.arith_ternary.pop().unwrap_or(0));
             expr = self.push_arith(ArithExpr::Ternary {
                 cond,
                 consequent,
                 alternate: expr,
             })?;
         }
-        self.arith_finish_ternary(f, expr)
+        self.arith_finish_ternary(f, expr, err_pos)
     }
 
-    #[inline(never)]
     fn arith_finish_ternary(
         &mut self,
         f: &mut ArithExprFrame,
         mut expr: ArithId,
+        err_pos: Pos,
     ) -> PRes<Reduction> {
-        let abase = self.tmp_aux[f.save_idx as usize + SAVE_ASSIGN] as usize;
+        let abase = self.aux(f.save_idx as usize + SAVE_ASSIGN);
         if self.arith_is_syntax_error(expr) {
             if self.arith_assign.len() > abase {
-                if let ArithExpr::Assign { op, .. } = *self.arith_assign.last().unwrap() {
-                    self.arith_patch_err_tok(expr, assign_op_bytes(op))?;
+                if let Some(&ArithExpr::Assign { op, .. }) = self.arith_assign.last() {
+                    self.arith_patch_err_tok(expr, nth_tok(ASSIGN_TOKS, op as usize))?;
                 }
                 self.arith_assign.truncate(abase);
             }
-            return self.arith_finish_assign(f, expr);
+            return self.arith_finish_assign(f, expr, err_pos);
         }
-        skip_ws(self.slice(f.src), &mut f.at);
-        if let Some((op, len)) = peek_assign_op(&self.slice(f.src)[f.at..]) {
-            let target = self.ast.arith_nodes[expr.0 as usize];
+        let mut at = f.at as usize;
+        skip_ws(self.slice(f.src), &mut at);
+        f.at = at as u32;
+        if let Some((op, len)) = peek_assign_op(self.slice(f.src).get(at..).unwrap_or(b"")) {
+            let target = self.ast.arith_nodes.get(expr.0 as usize).copied();
             let (var, subscript, string_key) = match target {
-                ArithExpr::Var { name, has_dollar: false } => (name, None, None),
-                ArithExpr::ArrayElement { array, index, string_key } => (array, index, string_key),
+                Some(ArithExpr::Var { name, has_dollar: false }) => (name, None, None),
+                Some(ArithExpr::ArrayElement { array, index, string_key }) => (array, index, string_key),
                 _ => {
-                    let rest = f.src.sub(f.at, f.src.len());
+                    let rest = f.src.sub(at, f.src.len());
                     let err = self.arith_syntax_error_slice(
                         b"attempted assignment to non-variable",
                         rest,
                     )?;
                     self.arith_assign.truncate(abase);
-                    return self.arith_finish_assign(f, err);
+                    return self.arith_finish_assign(f, err, err_pos);
                 }
             };
-            self.step(f.err_pos)?;
-            f.at += len;
+            self.step(err_pos)?;
+            f.at += len as u32;
             self.arith_assign
                 .try_push(ArithExpr::Assign {
                     op,
@@ -768,8 +774,8 @@ impl ParseCtx<'_, '_> {
             return Ok(Reduction::Continue);
         }
         while self.arith_assign.len() > abase {
-            if let ArithExpr::Assign { op, var, subscript, string_key, .. } =
-                self.arith_assign.pop().unwrap()
+            if let Some(ArithExpr::Assign { op, var, subscript, string_key, .. }) =
+                self.arith_assign.pop()
             {
                 expr = self.push_arith(ArithExpr::Assign {
                     op,
@@ -780,14 +786,14 @@ impl ParseCtx<'_, '_> {
                 })?;
             }
         }
-        self.arith_finish_assign(f, expr)
+        self.arith_finish_assign(f, expr, err_pos)
     }
 
-    #[inline(never)]
     fn arith_finish_assign(
         &mut self,
         f: &mut ArithExprFrame,
         mut expr: ArithId,
+        err_pos: Pos,
     ) -> PRes<Reduction> {
         if self.arith_is_syntax_error(expr) {
             if f.comma_left != NONE_U32 {
@@ -803,9 +809,11 @@ impl ParseCtx<'_, '_> {
                 right: expr,
             })?;
         }
-        skip_ws(self.slice(f.src), &mut f.at);
-        if self.slice(f.src).get(f.at) == Some(&b',') {
-            self.step(f.err_pos)?;
+        let mut at = f.at as usize;
+        skip_ws(self.slice(f.src), &mut at);
+        f.at = at as u32;
+        if self.slice(f.src).get(at) == Some(&b',') {
+            self.step(err_pos)?;
             f.at += 1;
             f.comma_left = expr.0;
             f.phase = ArithPhase::ParseUnary;
@@ -814,7 +822,6 @@ impl ParseCtx<'_, '_> {
         self.arith_finish_frame(f, expr)
     }
 
-    #[inline(never)]
     fn arith_finish_frame(
         &mut self,
         f: &mut ArithExprFrame,
@@ -822,9 +829,11 @@ impl ParseCtx<'_, '_> {
     ) -> PRes<Reduction> {
         self.tmp_aux.truncate(f.save_idx as usize);
         if f.mode == ArithMode::Root {
-            skip_ws(self.slice(f.src), &mut f.at);
-            if f.at < f.src.len() {
-                let rest = f.src.sub(f.at, f.src.len());
+            let mut at = f.at as usize;
+            skip_ws(self.slice(f.src), &mut at);
+            f.at = at as u32;
+            if at < f.src.len() {
+                let rest = f.src.sub(at, f.src.len());
                 expr = self.arith_syntax_error_slice(b"syntax error in expression", rest)?;
             }
             self.ret = ParseResult::Arith(expr);
