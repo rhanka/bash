@@ -2927,21 +2927,17 @@ impl ParseCtx<'_, '_> {
             if !self.is_word_like_in_list() {
                 return Err(self.err_static_here("Expected here-document delimiter"));
             }
-            let quoted = self.is_quoted();
-            self.advance(); // consume delimiter token
-            let placeholder = self.ctx.ast.push_literal_word(b"")?;
+            let quoted = self.cur_is_quoted();
+            self.cur_advance();
+            let placeholder = self.ast.push_literal_word(b"")?;
             let r = Redir {
                 fd,
                 fd_var,
                 op: RedirOp::In,
-                target: RedirTarget::HereDoc {
-                    content: placeholder,
-                    strip_tabs,
-                    quoted,
-                },
+                target: RedirTarget::HereDoc { content: placeholder, strip_tabs, quoted },
             };
             redirs.try_push((r, Some((strip_tabs, quoted))))?;
-            return Ok(());
+            return Ok(None);
         }
 
         let op = match op_kind {
@@ -2955,24 +2951,13 @@ impl ParseCtx<'_, '_> {
             TokenKind::TLess => RedirOp::HereStr,
             TokenKind::AndGreat => RedirOp::AndOut,
             TokenKind::AndDGreat => RedirOp::AndAppend,
-            _ => return Err(self.unexpected_token()),
+            _ => return Err(self.err_unexpected_token()),
         };
 
         if !self.is_word_like_in_list() {
-            return Err(self.error_here(format_args!("Expected redirection target")));
+            return Err(self.err_static_here("Expected redirection target"));
         }
-        // A file target keeps its braces so that `> {a,b}` reports an ambiguous redirect.
-        let target_word = self.consume_word(!matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut))?;
-        redirs.try_push((
-            Redir {
-                fd,
-                fd_var,
-                op,
-                target: RedirTarget::Word(target_word),
-            },
-            None,
-        ))?;
-        Ok(())
+        Ok(Some((fd, fd_var, op)))
     }
 
     #[inline(never)]
@@ -2982,9 +2967,9 @@ impl ParseCtx<'_, '_> {
         base_idx: usize,
     ) -> Result<(), Error> {
         for (i, &(redir, hd)) in redirs.iter().enumerate() {
-            self.ctx.ast.redirs.try_push(redir)?;
+            self.ast.redirs.try_push(redir)?;
             if let Some((strip_tabs, quoted)) = hd {
-                self.pending_heredocs.try_push(PendingHeredocRedir {
+                self.cur_script_mut().pending_heredocs.try_push(PendingHeredocRedir {
                     redir_idx: base_idx + i,
                     strip_tabs,
                     quoted,
@@ -2995,6 +2980,56 @@ impl ParseCtx<'_, '_> {
     }
 }
 
-impl TokenKind {
-    const DPAREN_END_ALIAS: TokenKind = TokenKind::DParenEnd;
+fn push_script_stmt(f: &mut ScriptFrame, stmt_id: StmtId) -> Result<(), Error> {
+    if f.stmts.is_empty() {
+        if let Some(first) = f.first_stmt.take() {
+            f.stmts.try_push(first)?;
+            f.stmts.try_push(stmt_id)?;
+        } else {
+            f.first_stmt = Some(stmt_id);
+        }
+    } else {
+        f.stmts.try_push(stmt_id)?;
+    }
+    Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn err_max_iter(pos: Pos, budget: &Budget) -> Error {
+    parser_err(
+        pos,
+        budget,
+        format_args!("Maximum parse iterations exceeded (possible infinite loop)"),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_depth_cap(pos: Pos, budget: &Budget) -> Error {
+    parser_err(
+        pos,
+        budget,
+        format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_cumulative_tokens(budget: &Budget) -> Error {
+    parser_err(
+        Pos { line: 1, col: 1 },
+        budget,
+        format_args!("Too many tokens: cumulative count exceeds limit of {TOKEN_CAP}"),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn err_top_stmt_cap(pos: Pos, budget: &Budget) -> Error {
+    parser_err(
+        pos,
+        budget,
+        format_args!("Parser stuck: too many iterations (>{TOP_STMT_CAP})"),
+    )
 }
