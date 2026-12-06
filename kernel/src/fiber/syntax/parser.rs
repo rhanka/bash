@@ -733,7 +733,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(true)
     }
 
-    #[inline(never)]
     fn push_heredoc_attach_slow(&mut self) -> PRes {
         let base = self.tmp_heredocs.len() as u32;
         let budget = self.budget;
@@ -788,7 +787,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         self.compute_origin_bytes(buf, start, end, false, root_source)
     }
 
-    #[inline(never)]
     fn compute_origin(
         &mut self,
         raw: SliceRef,
@@ -800,12 +798,11 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         if !self.analyzing() {
             return Ok(OriginInfo::NONE);
         }
-        let s = self.sub_scripts.last().unwrap_or_else(|| self.root_script.as_ref().unwrap());
         let raw_bytes = slice_of(&self.root_script, &self.sub_scripts, &self.bufs, raw);
+        let s = self.sub_scripts.last().unwrap_or(&self.root_script);
         compute_origin_inner(s, raw_bytes, start, end, prefix, root_source, self.work)
     }
 
-    #[inline(never)]
     fn compute_origin_bytes(
         &mut self,
         raw_bytes: &[u8],
@@ -817,11 +814,10 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         if !self.analyzing() {
             return Ok(OriginInfo::NONE);
         }
-        let s = self.sub_scripts.last().unwrap_or_else(|| self.root_script.as_ref().unwrap());
+        let s = self.sub_scripts.last().unwrap_or(&self.root_script);
         compute_origin_inner(s, raw_bytes, start, end, prefix, root_source, self.work)
     }
 
-    #[inline(never)]
     pub(super) fn start_consume_word(
         &mut self,
         allow_brace: bool,
@@ -839,7 +835,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         self.start_word(slice, err_pos, origin, allow_brace, true, true, false)
     }
 
-    #[inline(never)]
     pub(super) fn start_sub_script(
         &mut self,
         source_ref: SliceRef,
@@ -854,7 +849,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(())
     }
 
-    #[inline(never)]
     pub(super) fn start_sub_script_bytes(
         &mut self,
         bytes: KBytes,
@@ -869,7 +863,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         Ok(())
     }
 
-    #[inline(never)]
     fn lex_pending_sub(&mut self, sub: PendingSubScript) -> PRes {
         let res = match &sub.src {
             SubScriptSrc::Slice(r) => {
@@ -898,7 +891,11 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             if self.analyzing() {
                 return Err(());
             }
-            let e = err_cumulative_tokens(self.budget);
+            let e = make_parser_err(
+                Pos { line: 1, col: 1 },
+                self.budget,
+                &[b"Too many tokens: cumulative count exceeds limit of 100000"],
+            );
             return Err(self.fail(e));
         }
         self.sub_scripts
@@ -921,7 +918,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
 
     /// Unified non-recursive trampoline driving all parser, conditional, word, and arithmetic frames.
     #[inline(never)]
-    pub(super) fn run_parse_loop(&mut self, root_source: &[u8]) -> Result<ParseResult, Error> {
+    pub(super) fn run_parse_loop(&mut self, root_source: &[u8]) -> Result<(), Error> {
         loop {
             if let Some(sub) = self.pending_sub.take() {
                 if self.lex_pending_sub(sub).is_err() {
@@ -929,7 +926,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
                 }
             }
             if self.frames.is_empty() {
-                return Ok(self.take_ret());
+                return Ok(());
             }
             if self.step_one_frame(root_source).is_err() {
                 return Err(self.take_err());
@@ -937,9 +934,10 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         }
     }
 
-    #[inline(never)]
     fn step_one_frame(&mut self, root_source: &[u8]) -> PRes {
-        let frame = self.frames.pop().unwrap();
+        let Some(frame) = self.frames.pop() else {
+            return Ok(());
+        };
         match frame {
             ParseFrame::List(f) => self.step_list(f, root_source),
             ParseFrame::Statement(f) => self.step_statement(f, root_source),
@@ -949,10 +947,10 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             ParseFrame::CStyleFor(f) => self.step_c_style_for(f, root_source),
             ParseFrame::WhileUntil(f) => self.step_while_until(f),
             ParseFrame::Case(f) => self.step_case(f, root_source),
-            ParseFrame::Wrap(f) => self.step_wrap(f),
+            ParseFrame::Wrap(subshell) => self.step_wrap(subshell),
             ParseFrame::FuncDef(f) => self.step_func_def(f, root_source),
             ParseFrame::Coproc(f) => self.step_coproc(f, root_source),
-            ParseFrame::ArithCmd(f) => self.step_arith_cmd(f),
+            ParseFrame::ArithCmd(line) => self.step_arith_cmd(line),
             ParseFrame::CondCmd(f) => self.step_cond_cmd(f),
             ParseFrame::SimpleCmd(f) => self.step_simple_cmd(f, root_source),
             ParseFrame::TrailingRedirs(f) => self.step_trailing_redirs(f, root_source),
@@ -968,7 +966,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     }
 }
 
-#[inline(never)]
 fn compute_origin_inner(
     s: &ScriptState,
     raw_bytes: &[u8],
@@ -984,7 +981,9 @@ fn compute_origin_inner(
     if let Some(base) = s.origin {
         work((raw_bytes.len() as u64).div_ceil(32))?;
         if (prefix || raw_bytes.len() == end - start)
-            && root_source[base + start..base + end].starts_with(raw_bytes)
+            && root_source
+                .get(base + start..base + end)
+                .is_some_and(|sl| sl.starts_with(raw_bytes))
         {
             origin = Some(base + start);
         }
@@ -992,21 +991,20 @@ fn compute_origin_inner(
     Ok(OriginInfo::from_opts(origin, enclosing))
 }
 
-#[inline(never)]
 fn slice_of<'a>(
-    root: &'a Option<ScriptState>,
+    root: &'a ScriptState,
     subs: &'a [ScriptState],
     bufs: &'a [KBytes],
     r: SliceRef,
 ) -> &'a [u8] {
     let bytes: &[u8] = if (r.buf_id & SliceRef::TEMP_BIT) != 0 {
-        &bufs[(r.buf_id & !SliceRef::TEMP_BIT) as usize]
+        bufs.get((r.buf_id & !SliceRef::TEMP_BIT) as usize).map_or(b"", |b| b.as_slice())
     } else if r.buf_id == 0 {
-        &root.as_ref().unwrap().lex.bytes
+        root.lex.bytes.as_slice()
     } else {
-        &subs[(r.buf_id - 1) as usize].lex.bytes
+        subs.get((r.buf_id - 1) as usize).map_or(b"", |s| s.lex.bytes.as_slice())
     };
-    &bytes[r.start as usize..r.end as usize]
+    bytes.get(r.start as usize..r.end as usize).unwrap_or(b"")
 }
 
 pub fn parse_script(
@@ -1113,13 +1111,13 @@ fn parse_script_slow(
 ) -> Result<Ast, Error> {
     let token_count = lex_out.len() + 1;
     let mut ctx = ParseCtx::new(budget, work, max_heredoc_size, token_count, depth_cap);
-    ctx.root_script = Some(ScriptState {
+    ctx.root_script = ScriptState {
         lex: lex_out,
         at: 0,
         origin: Some(0),
         enclosing: None,
         pending_heredocs: KVec::new_in(budget),
-    });
+    };
     ctx.push_frame(ParseFrame::List(ListFrame {
         base: 0,
         top_count: 0,
@@ -1127,10 +1125,8 @@ fn parse_script_slow(
         phase: ListPhase::Next,
     }))
     .map_err(|()| ctx.take_err())?;
-    let ParseResult::StmtList(root) = ctx.run_parse_loop(source)? else {
-        unreachable!();
-    };
-    ctx.root_script = None;
+    ctx.run_parse_loop(source)?;
+    let root = ctx.ret_span();
     ctx.ast.root = root;
     Ok(ctx.ast)
 }
@@ -1210,14 +1206,12 @@ enum IfPhase {
     AfterCond,
     AfterBody,
     AfterElse,
-    AfterRedirs,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct IfFrame {
     clauses_base: u32,
     cur_cond: Span,
-    else_body: Span,
     phase: IfPhase,
 }
 
@@ -1228,7 +1222,6 @@ enum ForPhase {
     AfterInWord,
     BeforeDo,
     AfterBody,
-    AfterRedirs,
 }
 
 #[derive(Clone, Copy)]
@@ -1238,7 +1231,6 @@ pub(super) struct ForFrame {
     var: Span,
     words_base: u32,
     words_span: Span,
-    body: Span,
     phase: ForPhase,
 }
 
@@ -1252,7 +1244,6 @@ enum CForPhase {
     AfterUpdate,
     AfterSep,
     AfterBody,
-    AfterRedirs,
 }
 
 #[derive(Clone, Copy)]
@@ -1263,7 +1254,6 @@ pub(super) struct CStyleForFrame {
     update: u32,
     empty_cond: bool,
     brace_body: bool,
-    body: Span,
     phase: CForPhase,
 }
 
@@ -1271,14 +1261,12 @@ pub(super) struct CStyleForFrame {
 enum WhilePhase {
     AfterCond,
     AfterBody,
-    AfterRedirs,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct WhileUntilFrame {
     until: bool,
     cond: Span,
-    body: Span,
     phase: WhilePhase,
 }
 
@@ -1290,7 +1278,6 @@ enum CasePhase {
     AfterPattern,
     AfterRParen,
     AfterBody,
-    AfterRedirs,
 }
 
 #[derive(Clone, Copy)]
@@ -1302,29 +1289,14 @@ pub(super) struct CaseFrame {
 }
 
 #[derive(Clone, Copy)]
-enum WrapPhase {
-    AfterBody,
-    AfterRedirs,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct WrapFrame {
-    subshell: bool,
-    body: Span,
-    phase: WrapPhase,
-}
-
-#[derive(Clone, Copy)]
 enum FuncPhase {
     BeforeBody,
     AfterBody,
-    AfterRedirs,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct FuncDefFrame {
     name: Span,
-    body: CmdId,
     phase: FuncPhase,
 }
 
@@ -1335,33 +1307,19 @@ pub(super) struct CoprocFrame {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ArithCmdFrame {
-    line: u32,
-    expr: ArithId,
-    waiting_redirs: bool,
-}
-
-#[derive(Clone, Copy)]
 pub(super) struct CondCmdFrame {
     line: u32,
     expr: super::ast::CondId,
-    phase: CondCmdPhase,
-}
-
-#[derive(Clone, Copy)]
-enum CondCmdPhase {
-    AfterExpr,
-    AfterNewlines,
-    AfterRedirs,
+    waiting_newlines: bool,
 }
 
 #[derive(Clone, Copy)]
 enum SimplePhase {
     Loop,
-    AfterWord { name_source: Span },
-    AfterRedirWord { fd: u32, fd_var: Span, op: RedirOp },
-    AfterAssignValue { name: Span, subscript: Span, append: bool },
-    AfterAssignArray { name: Span, append: bool },
+    AfterWord,
+    AfterRedirWord,
+    AfterAssignValue,
+    AfterAssignArray,
 }
 
 #[derive(Clone, Copy)]
@@ -1376,15 +1334,10 @@ pub(super) struct SimpleCmdFrame {
 }
 
 #[derive(Clone, Copy)]
-enum TrailingRedirPhase {
-    Loop,
-    AfterWord { fd: u32, fd_var: Span, op: RedirOp },
-}
-
-#[derive(Clone, Copy)]
 pub(super) struct TrailingRedirsFrame {
+    cmd: CmdId,
     redirs_base: u32,
-    phase: TrailingRedirPhase,
+    waiting: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1400,27 +1353,26 @@ pub(super) struct HeredocAttachFrame {
 // ============================================================================
 
 impl ParseCtx<'_, '_> {
-    #[inline(never)]
     fn step_heredoc_attach(
         &mut self,
         mut f: HeredocAttachFrame,
         root_source: &[u8],
     ) -> PRes {
         if f.waiting_word {
-            let ParseResult::Word(content) = self.take_ret() else {
-                unreachable!();
-            };
-            let packed = self.tmp_heredocs[f.idx as usize];
-            self.ast.redirs.as_mut_slice()[(packed >> 2) as usize].target = RedirTarget::HereDoc {
-                content,
-                strip_tabs: (packed & 1) != 0,
-                quoted: (packed & 2) != 0,
-            };
+            let content = self.ret_word();
+            let packed = self.tmp_heredocs.get(f.idx as usize).copied().unwrap_or(0);
+            if let Some(r) = self.ast.redirs.as_mut_slice().get_mut((packed >> 2) as usize) {
+                r.target = RedirTarget::HereDoc {
+                    content,
+                    strip_tabs: (packed & 1) != 0,
+                    quoted: (packed & 2) != 0,
+                };
+            }
             f.idx += 1;
             f.waiting_word = false;
         }
         while f.idx < f.end {
-            let packed = self.tmp_heredocs[f.idx as usize];
+            let packed = self.tmp_heredocs.get(f.idx as usize).copied().unwrap_or(0);
             let strip_tabs = (packed & 1) != 0;
             let quoted = (packed & 2) != 0;
             if self.cur_kind() == TokenKind::HeredocContent {
