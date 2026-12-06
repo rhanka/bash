@@ -41,14 +41,16 @@ build lane can implement the group from the spec alone (PLAN section 6).
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree `tmp/l9b-spec`, branch `docs/l9b-spec`, created from `main`.
   - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
-- [ ] **Lot 1 — Lot spec `spec/lots/L9b-1.md`**
-  - [ ] Header, lane rules, command choice, slice plan, allowed paths.
-  - [ ] Rust interface declarations (existing command contract, shared support module, limit variant).
-  - [ ] Behaviour tables per command, error tables, limits.
-  - [ ] Coverage flag table and trigger sites.
-  - [ ] Oracle case list with the fields to capture; expected-divergence cases.
-  - [ ] Exit gates; proposed divergence rows with rationale; reference quirks kept at parity.
-  - [ ] Lot gate: `make check-attribution ATTRIBUTION_RANGE=origin/main..HEAD` + `make check-no-python`.
-- [ ] **Lot N — Final validation**
-  - [ ] Lane report written to `tmp/conductor/lanes/fable-l9b-spec-report.md` (10 lines or fewer).
+- [x] **Lot 1 — Lot spec `spec/lots/L9b-1.md`**
+  - [x] Header, lane rules, command choice, slice plan (S1 to S3, gated S4), allowed paths.
+  - [x] Rust interface declarations (existing command contract, shared support module, limit variant).
+  - [x] Behaviour tables per command, error tables, limits.
+  - [x] Coverage flag table (20 identifiers) and trigger sites.
+  - [x] Oracle case list with the fields to capture: 50 strict cases, 8 expected-divergence cases, 2 limit
+        cases, and the gated Group E. Every strict step was run on `just-bash@3.6.0` from the scratch probes.
+  - [x] Exit gates; 16 proposed `upstream-defect` rows and 1 `sandbox` row with rationale; reference
+        behaviours kept at parity; cross-lot notes (`l5/06`, `Fail::CmdLimit`, L9a-2).
+  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=origin/main..HEAD` + `make check-no-python`.
+- [x] **Lot N — Final validation**
+  - [x] Lane report written to `tmp/conductor/lanes/fable-l9b-spec-report.md` (10 lines or fewer).
   - [ ] Not pushed (brief); the conductor opens the PR. Remove `BRANCH.md` in the last commit before merge.
