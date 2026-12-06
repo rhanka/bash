@@ -124,7 +124,9 @@ test("[[ ]] evaluates predicates, compound logic, comparisons, regex, and substi
     assert.equal(r.stderr, "", script);
     assert.equal(r.stdout, want, script);
   }
-  const badRe = await b.exec('[[ abc =~ "(" ]]');
+  assert.equal((await b.exec('[[ abc =~ "(" ]]; echo $?')).stdout, "1\n");
+  assert.equal((await b.exec('[[ "a(b" =~ "(" ]]; echo $?')).stdout, "0\n");
+  const badRe = await b.exec("br='^(a)b\\1$'; [[ aba =~ $br ]]");
   assert.equal(badRe.exitCode, 2);
   assert.notEqual(badRe.stderr, "");
 });
@@ -181,7 +183,8 @@ test("[[ ]] RHS command substitutions (including host-mount cat) and arithmetic 
     ["[[ hello != $(echo 'h*') ]]; echo $?", "1\n"],
     ["[[ world != $(echo 'h*') ]]; echo $?", "0\n"],
     ["[[ hello =~ $(echo '^h') ]]; echo $?", "0\n"],
-    ['[[ hello =~ "$(echo \'^h\')" ]]; echo $?', "0\n"],
+    ['[[ hello =~ "$(echo \'^h\')" ]]; echo $?', "1\n"],
+    ['[[ \'^h\' =~ "$(echo \'^h\')" ]]; echo $?', "0\n"],
     ["[[ world =~ $(echo '^h') ]]; echo $?", "1\n"],
     ["[[ hello == $(echo 'h*')$(echo 'o') ]]; echo $?", "0\n"],
     ["[[ hello == $(cat /m/pat) ]]; echo $?", "0\n"],

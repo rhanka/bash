@@ -32,6 +32,10 @@ const CASES = [
   ["a 101-link nameref chain", `${chain}v101=x`, {}, 1, undefined, "bash: v101: circular name reference\n"],
   ["maxLoopIterations in a function", "f() { local i=0; while :; do :; done; }; f", { maxLoopIterations: 50 }, 126, "maxLoopIterations"],
   ["maxCommandCount in a function", "f() { local x; for ((;;)); do :; done; }; f", { maxCommandCount: 50 }, 126, "maxCommandCount"],
+  ["BASH_REMATCH exceeding maxArrayElements (row 10)", "p='(a)(b)(c)(d)'; [[ abcd =~ $p ]]; echo unreachable", { maxArrayElements: 3 }, 126, "maxArrayElements", "bash: array element limit exceeded (3)\n", ""],
+  ["[[ $(...) -eq 0 ]] propagates maxLoopIterations", "[[ $(while :; do :; done) -eq 0 ]]; echo unreachable", { maxLoopIterations: 10 }, 126, "maxLoopIterations", undefined, ""],
+  ["[[ $((...)) -eq 0 ]] propagates maxWorkUnits", `[[ $((${"1+".repeat(500)}0)) -eq 500 ]]; echo unreachable`, { maxWorkUnits: 200 }, 126, "maxWorkUnits", undefined, ""],
+  ["extglob depth above maxCallDepth is non-match (V10)", "shopt -s extglob; case a in @(@(@(@(@(a)))))) echo m;; *) echo none;; esac; [[ a == @(@(@(@(@(a))))) ]]; echo $?", { maxCallDepth: 3 }, 0, undefined, "", "none\n1\n"],
   ["FUNCNAME exceeding maxArrayElements", 'f(){ local n=$1; if [ $n -gt 0 ]; then f $((n-1)); else echo "${FUNCNAME[@]}"; fi; }; f 6', { maxCallDepth: 20, maxArrayElements: 5 }, 126, "maxArrayElements", "bash: array element limit exceeded (5)\n"],
 ];
 

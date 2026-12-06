@@ -11,8 +11,8 @@ pub(super) struct FuncFrame {
     call_line: u32,
     /// The program active at the call site (§4.3).
     prior_prog: KRc<Program>,
-    /// Locals declared in this frame, in declaration order.
-    cells: KVec<SavedCell>,
+    /// Locals declared in this frame, in declaration order, indexed by name for O(log N) lookup.
+    cells: OrderedNames<SavedCell>,
 }
 
 /// Worst-case `KMap` node layout mirror (`kernel/src/mem/map.rs` is read-only) for `restore_credit`.
@@ -69,8 +69,7 @@ impl Drop for Credit {
 /// The visible binding of one name before a `local` of this frame shadowed it. Attributes are
 /// global (§5.2 item 6), so only the values are saved.
 pub(super) struct SavedCell {
-    name: KBytes,
-    scalar: Option<(crate::util::Name, EnvValue)>,
+    scalar: Option<EnvValue>,
     array: Option<ShellArray>,
     pub(super) restore_credit: Credit,
 }
@@ -112,7 +111,7 @@ impl Fiber {
             name: bytes_in(name, &self.live)?,
             call_line: self.vm.call_line,
             prior_prog: self.switch_program(func.prog),
-            cells: KVec::new_in(&self.live),
+            cells: OrderedNames::new_in(&self.live),
         };
         self.vm.call_depth += 1;
         self.vm.frames.try_push(Frame::Func(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?))?;
@@ -144,17 +143,17 @@ impl Fiber {
         drop(name);
         let mut err = None;
         reserve_scope(|| {
-            while let Some(mut cell) = cells.pop() {
+            while let Some((name, mut cell)) = cells.pop() {
                 cell.restore_credit.release_all();
                 match cell.scalar {
-                    Some((n, v)) => self.restore_env_slot(&n, Some(v), &mut err),
-                    None => if let Some(pos) = self.env.position(&cell.name) { drop(self.env.remove_at(pos)); },
+                    Some(v) => self.restore_env_slot(&name, Some(v), &mut err),
+                    None => if let Some(pos) = self.env.position(name.bytes()) { drop(self.env.remove_at(pos)); },
                 }
                 if check_budget {
                     match cell.array {
-                        Some(a) => if let Some(s) = self.arrays.arrays.get_mut(cell.name.as_slice()) { *s = a; }
-                            else if let Err(e) = self.arrays.arrays.try_insert(cell.name, a) { err.get_or_insert(e); },
-                        None => drop(self.arrays.arrays.remove(cell.name.as_slice())),
+                        Some(a) => if let Some(s) = self.arrays.arrays.get_mut(name.bytes()) { *s = a; }
+                            else if let Err(e) = bytes_in(name.bytes(), &self.live).and_then(|k| self.arrays.arrays.try_insert(k, a)) { err.get_or_insert(e); },
+                        None => drop(self.arrays.arrays.remove(name.bytes())),
                     }
                 }
             }
@@ -184,7 +183,9 @@ impl Fiber {
     pub(super) fn truncate_cells(&mut self, len: usize) {
         if self.vm.call_depth > 0 {
             if let Some(Frame::Func(f)) = self.vm.frames.iter_mut().rev().find(|f| matches!(f, Frame::Func(_))) {
-                f.cells.truncate(len);
+                while f.cells.len() > len {
+                    f.cells.pop();
+                }
             }
         }
     }
@@ -248,26 +249,34 @@ impl Fiber {
                     | Frame::RedirectWrite { .. } | Frame::RestoreStdin(_) | Frame::ProcCleanup { .. }
             ))
             .any(|f| matches!(f, Frame::Restore { undo, .. } if undo.position(name).is_some()));
-        let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
-        if frame.cells.iter().any(|c| c.name.as_slice() == name) {
+        let Frame::Func(frame) = &self.vm.frames[at] else { unreachable!() };
+        if frame.cells.position(name).is_some() {
             return Ok(());
         }
-        frame.cells.try_reserve(1)?;
         let cells = frame.cells.len();
-        self.charge_work((1 + cells / 64 + 2 * Self::name_work(name.len(), self.env.len(), 3)) as u64)?;
-        let key = bytes_in(name, &self.live)?;
+        self.charge_work((1 + Self::name_work(name.len(), cells, 3) + 2 * Self::name_work(name.len(), self.env.len(), 3)) as u64)?;
         let pos = self.env.position(name);
+        let existing_name = pos.and_then(|p| self.env.entry(p).map(|(n, _)| n.clone()));
         let has_array = self.arrays.arrays.contains_key(name);
         let mut restore_credit = Credit::new(&self.live);
-        restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array))?;
+        let extra_key = if has_array { name.len() as u64 } else { 0 };
+        restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array) + extra_key)?;
+        let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
+        let slot = frame.cells.len();
+        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live) };
+        match &existing_name {
+            Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
+            None => { frame.cells.insert(name, placeholder)?; }
+        }
         let scalar = match pos {
-            Some(pos) if prefixed => self.env.entry(pos).map(|(n, v)| (n.clone(), v.clone())),
-            Some(pos) => Some(self.env.remove_at(pos)),
+            Some(pos) if prefixed => self.env.entry(pos).map(|(_, v)| v.clone()),
+            Some(pos) => Some(self.env.remove_at(pos).1),
             None => None,
         };
-        let cell = SavedCell { name: key, scalar, array: self.arrays.arrays.remove(name), restore_credit };
+        let array = self.arrays.arrays.remove(name);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
-        Ok(frame.cells.try_push(cell)?)
+        frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit });
+        Ok(())
     }
 
     /// `local` with no operand: the innermost frame's set scalar locals as sorted `name=value`.
@@ -276,9 +285,9 @@ impl Fiber {
             return Ok(());
         };
         let mut lines = KVec::new_in(&self.scratch);
-        for cell in frame.cells.iter() {
-            if let Some(v) = self.env.get(&cell.name) {
-                let mut line = bytes_in(&cell.name, &self.scratch)?;
+        for (name, _) in frame.cells.iter() {
+            if let Some(v) = self.env.get(name.bytes()) {
+                let mut line = bytes_in(name.bytes(), &self.scratch)?;
                 for part in [b"=".as_slice(), &v.value, b"\n"] {
                     line.try_extend_from_slice(part)?;
                 }

@@ -87,7 +87,20 @@ impl Parser<'_, '_, '_> {
         // Check unary operator (only when not quoted and not followed by a binary operator).
         if !self.is_quoted() {
             if let Some(op) = match_unary_op(self.lexeme()) {
-                let next_is_bin = self.peek_binary_op(1).is_some();
+                let next_bin = self.peek_binary_op(1);
+                let next_is_bin = match next_bin {
+                    Some(CondBinOp::StrLt | CondBinOp::StrGt) => !matches!(
+                        self.peek_kind(2),
+                        TokenKind::DBrackEnd
+                            | TokenKind::Eof
+                            | TokenKind::AndAnd
+                            | TokenKind::OrOr
+                            | TokenKind::RParen
+                            | TokenKind::Newline
+                    ),
+                    Some(_) => true,
+                    None => false,
+                };
                 if !next_is_bin {
                     let op_text = self.lexeme();
                     let mut op_copy = [0u8; 4];
@@ -105,6 +118,12 @@ impl Parser<'_, '_, '_> {
                     ) {
                         let s = core::str::from_utf8(&op_copy[..op_len]).unwrap_or("");
                         return Err(self.error_here(format_args!("Expected operand after {s}")));
+                    }
+                    if matches!(self.kind(), TokenKind::Less | TokenKind::Great) {
+                        let tok = if self.kind() == TokenKind::Less { "<" } else { ">" };
+                        return Err(self.error_here(format_args!(
+                            "unexpected argument `{tok}' to conditional unary operator"
+                        )));
                     }
                     let operand = self.consume_cond_word()?;
                     return Ok(self.ctx.ast.push_cond(CondExpr::Unary { op, operand })?);
@@ -306,6 +325,7 @@ fn match_unary_op(lexeme: &[u8]) -> Option<CondUnaryOp> {
         b"-O" => Some(CondUnaryOp::OwnUidO),
         b"-G" => Some(CondUnaryOp::OwnGidG),
         b"-S" => Some(CondUnaryOp::SocketS),
+        b"-R" => Some(CondUnaryOp::NamerefR),
         _ => None,
     }
 }

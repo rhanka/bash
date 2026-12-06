@@ -710,13 +710,15 @@ fn conditional_globs_regex_escapes_arith_and_test_operands() {
     );
     assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n0\n1\n0\n1\n0\n1\n1\n0\n1\n1\n0\n0\n1\n"));
 
-    // [[ =~ ]]: backslash escapes preserved, invalid regex exits 2.
+    // [[ =~ ]]: backslash escapes preserved, fully-quoted RHS is literal (L5-2 §5.7.2),
+    // unsupported backreference regex exits 2 with stderr.
     let (exit, out, err) = run_vfs(&sh,
         "[[ axb =~ a\\.b ]]; echo $?; [[ a.b =~ a\\.b ]]; echo $?; \
-         [[ 'a(b' =~ a\\(b ]]; echo $?; [[ 'a b' =~ a\\ b ]]; echo $?"
+         [[ 'a(b' =~ a\\(b ]]; echo $?; [[ 'a b' =~ a\\ b ]]; echo $?; \
+         [[ abc =~ \"(\" ]]; echo $?; [[ 'a(b' =~ \"(\" ]]; echo $?"
     );
-    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "1\n0\n0\n0\n"));
-    let (exit, _, err) = run_vfs(&sh, "[[ abc =~ \"(\" ]]");
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "1\n0\n0\n0\n1\n0\n"));
+    let (exit, _, err) = run_vfs(&sh, "br='^(a)b\\1$'; [[ aba =~ $br ]]");
     assert_eq!(exit, 2);
     assert!(!err.is_empty());
 
@@ -778,10 +780,11 @@ fn conditional_rhs_substitutions_and_arith_errors() {
          [[ world != $(echo 'h*') ]]; echo $?; \
          [[ hello =~ $(echo '^h') ]]; echo $?; \
          [[ hello =~ \"$(echo '^h')\" ]]; echo $?; \
+         [[ '^h' =~ \"$(echo '^h')\" ]]; echo $?; \
          [[ world =~ $(echo '^h') ]]; echo $?; \
          [[ hello == $(echo 'h*')$(echo 'o') ]]; echo $?"
     );
-    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n0\n1\n0\n1\n0\n0\n0\n1\n0\n"));
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n0\n1\n0\n1\n0\n0\n1\n0\n1\n0\n"));
 
     // Arithmetic errors on every [[ ]] operand path exit 1 (Completed), never 126 (LimitExceeded).
     for script in [
