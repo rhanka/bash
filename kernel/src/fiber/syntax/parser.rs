@@ -2441,17 +2441,113 @@ impl ParseCtx<'_, '_> {
             }
             buf.try_extend_from_slice(tok.text.get(&s.lex.bytes))?;
             prev_end = Some(tok.src_end);
-            self.advance();
+            self.cur_advance();
         }
-        self.set_buffer_origin(&buf, start)?;
-        self.expect(TokenKind::DParenEnd)?;
-        let err_pos = self.pos();
-        let expr = super::word::arith_root(&buf, err_pos, self.ctx)?;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self
-            .ctx
-            .ast
-            .push_cmd(Command::Arithmetic { expr, redirs, line })?)
+        let origin = self.compute_buffer_origin(&buf, start, root_source)?;
+        self.cur_expect(TokenKind::DParenEnd)?;
+        let err_pos = self.cur_pos();
+        let len = buf.len();
+        let idx = self.bufs.len() as u32;
+        self.bufs.try_push(buf)?;
+        let slice = SliceRef { buf: BufSrc::Temp(idx), start: 0, end: len as u32 };
+        self.push_frame(ParseFrame::ArithCmd(ArithCmdFrame {
+            line,
+            expr: super::ast::ArithId(0),
+            waiting_redirs: false,
+        }))?;
+        self.start_arith_root(slice, err_pos, origin, true)
+    }
+
+    #[inline(never)]
+    fn step_arith_cmd(&mut self, mut f: ArithCmdFrame) -> Result<(), Error> {
+        if !f.waiting_redirs {
+            let ParseResult::Arith(expr) = self.take_ret() else {
+                unreachable!();
+            };
+            f.expr = expr;
+            f.waiting_redirs = true;
+            self.push_frame(ParseFrame::ArithCmd(f))?;
+            return self.start_trailing_redirs();
+        }
+        let ParseResult::Redirs(redirs) = self.take_ret() else {
+            unreachable!();
+        };
+        let id = self.ast.push_cmd(Command::Arithmetic {
+            expr: f.expr,
+            redirs,
+            line: f.line,
+        })?;
+        self.ret = ParseResult::Cmd(id);
+        Ok(())
+    }
+
+    fn start_cond_cmd(&mut self) -> Result<(), Error> {
+        let line = self.cur_pos().line;
+        self.cur_advance(); // consume `[[`
+        self.push_frame(ParseFrame::CondCmd(CondCmdFrame {
+            line,
+            expr: super::ast::CondId(0),
+            phase: CondCmdPhase::AfterExpr,
+        }))?;
+        self.push_frame(ParseFrame::Cond(CondFrame::new()))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn step_cond_cmd(&mut self, mut f: CondCmdFrame) -> Result<(), Error> {
+        loop {
+            match f.phase {
+                CondCmdPhase::AfterExpr => {
+                    let ParseResult::Cond(expr) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.expr = expr;
+                    f.phase = CondCmdPhase::AfterNewlines;
+                }
+                CondCmdPhase::AfterNewlines => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::CondCmd(f))?;
+                        return Ok(());
+                    }
+                    self.cur_expect(TokenKind::DBrackEnd)?;
+                    f.phase = CondCmdPhase::AfterRedirs;
+                    self.push_frame(ParseFrame::CondCmd(f))?;
+                    self.start_trailing_redirs()?;
+                    return Ok(());
+                }
+                CondCmdPhase::AfterRedirs => {
+                    let ParseResult::Redirs(redirs) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let id = self.ast.push_cmd(Command::Conditional {
+                        expr: f.expr,
+                        redirs,
+                        line: f.line,
+                    })?;
+                    self.ret = ParseResult::Cmd(id);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn start_simple_command(&mut self) -> Result<(), Error> {
+        let line = self.cur_pos().line;
+        let frame = KBox::try_new_in(
+            SimpleCmdFrame {
+                line,
+                assigns: KVec::new_in(self.budget),
+                args: KVec::new_in(self.budget),
+                redirs: KVec::new_in(self.budget),
+                name: None,
+                name_source: None,
+                phase: SimplePhase::Loop,
+            },
+            self.budget,
+        )
+        .map_err(|(_, e)| Error::Memory(e))?;
+        self.push_frame(ParseFrame::SimpleCmd(frame))?;
+        Ok(())
     }
 
     #[inline(never)]
