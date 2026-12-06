@@ -1,6 +1,6 @@
 //! Variable access for parameter expansion: scalars, elements, lists, `nounset`, `${p:=w}`,
 //! length, substring slicing, array keys and name prefixes (L4-2).
-use super::array::{index_from_end, ShellArray};
+use super::array::{index_from_end, ShellArray, VarAttrs};
 use super::expand::{number, strip_key_quotes, BYTE_CHUNK};
 use super::param::{split_sub, target, PVal, Target};
 use super::syntax::{identifier, ArithId, Ast};
@@ -17,6 +17,9 @@ use crate::util::{bytes_in, parse_u64};
 impl Fiber {
     /// Follows `declare -n` references; a circular chain reads as the empty name (§5.5 item 3).
     pub(super) fn deref_name(&self, name: &[u8]) -> Result<KBytes, Fail> {
+        if !self.arrays.has_attr(name, VarAttrs::NAMEREF) {
+            return Ok(bytes_in(name, &self.live)?);
+        }
         Ok(self.ref_chain(name)?.unwrap_or_else(|| KBytes::new_in(&self.live)))
     }
 
