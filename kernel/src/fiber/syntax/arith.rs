@@ -679,86 +679,71 @@ impl ParseCtx<'_, '_> {
         self.arith_finish_bin(f, expr)
     }
 
-    #[inline(never)]
-    fn parse_unary_chain(&mut self) -> Result<ArithId, Error> {
-        let mut ops = KVec::new_in(self.ctx.budget);
-        let mut last_op: &[u8] = b"";
-        while let Some((op, len)) = self.peek_unary_op() {
-            self.step()?;
-            last_op = &self.src[self.at..self.at + len];
-            self.at += len;
-            ops.try_push(op)?;
-            self.skip_ws();
+    fn arith_finish_bin(
+        &mut self,
+        f: &mut ArithExprFrame,
+        mut expr: ArithId,
+    ) -> Result<Reduction, Error> {
+        if self.arith_is_syntax_error(expr) {
+            f.ternary_chain.clear();
+            return self.arith_finish_ternary(f, expr);
         }
-        let mut expr = self.parse_postfix()?;
-        if self.is_syntax_error(expr) {
-            self.patch_err_tok(expr, last_op)?;
-            return Ok(expr);
+        skip_ws(self.slice(f.src), &mut f.at);
+        if self.slice(f.src).get(f.at) == Some(&b'?') {
+            self.step(f.err_pos)?;
+            f.at += 1;
+            self.enter_depth(f.err_pos)?;
+            f.phase = ArithPhase::AfterTernaryCons { cond: expr };
+            return Ok(Reduction::Suspended);
         }
-        for &op in ops.iter().rev() {
-            expr = self.ctx.ast.push_arith(ArithExpr::Unary {
-                op,
-                operand: expr,
-                prefix: true,
-            })?;
-        }
-        Ok(expr)
-    }
-
-    fn parse_postfix(&mut self) -> Result<ArithId, Error> {
-        let expr = self.parse_primary()?;
-        if self.is_syntax_error(expr) {
-            return Ok(expr);
-        }
-        self.skip_ws();
-        let op = match self.rest() {
-            [b'+', b'+', ..] => ArithUnaryOp::Inc,
-            [b'-', b'-', ..] => ArithUnaryOp::Dec,
-            _ => return Ok(expr),
-        };
-        self.step()?;
-        self.at += 2;
-        Ok(self.ctx.ast.push_arith(ArithExpr::Unary {
-            op,
-            operand: expr,
-            prefix: false,
-        })?)
-    }
-
-    fn parse_primary(&mut self) -> Result<ArithId, Error> {
-        self.skip_ws();
-        self.step()?;
-        let Some(&b) = self.src.get(self.at) else {
-            return self.syntax_error(b"operand expected", b"");
-        };
-        match b {
-            b'(' => self.parse_primary_group(),
-            b'\'' => self.parse_primary_single_quote(),
-            b'"' => self.parse_primary_double_quote(),
-            b'`' => self.parse_primary_backtick(),
-            b'$' => self.parse_primary_dollar(),
-            b'0'..=b'9' => self.parse_number(),
-            c if ident_start(c) => self.parse_primary_ident(),
-            _ => {
-                let tok = &self.src[self.at..];
-                self.syntax_error(b"operand expected", tok)
+        if !f.ternary_chain.is_empty() {
+            for &(cond, consequent) in f.ternary_chain.iter().rev() {
+                expr = self.ast.push_arith(ArithExpr::Ternary {
+                    cond,
+                    consequent,
+                    alternate: expr,
+                })?;
             }
+            f.ternary_chain.clear();
         }
+        self.arith_finish_ternary(f, expr)
     }
 
-    #[inline(never)]
-    fn parse_primary_group(&mut self) -> Result<ArithId, Error> {
-        self.at += 1;
-        self.ctx.enter_depth(self.err_pos)?;
-        let inner = self.parse_comma();
-        self.ctx.leave_depth();
-        let inner = inner?;
-        if self.is_syntax_error(inner) {
-            return Ok(inner);
+    fn arith_finish_ternary(
+        &mut self,
+        f: &mut ArithExprFrame,
+        mut expr: ArithId,
+    ) -> Result<Reduction, Error> {
+        if self.arith_is_syntax_error(expr) {
+            if !f.assign_chain.is_empty() {
+                let (s, e) = f.last_assign_op;
+                self.arith_patch_err_tok_slice(expr, f.src.sub(s, e))?;
+                f.assign_chain.clear();
+            }
+            return self.arith_finish_assign(f, expr);
         }
-        self.skip_ws();
-        if self.src.get(self.at) != Some(&b')') {
-            return self.syntax_error(b"missing `)'", self.rest());
+        skip_ws(self.slice(f.src), &mut f.at);
+        if let Some((op, len)) = peek_assign_op(&self.slice(f.src)[f.at..]) {
+            let target = self.ast.arith_nodes[expr.0 as usize];
+            let (var, subscript, string_key) = match target {
+                ArithExpr::Var { name, has_dollar: false } => (name, None, None),
+                ArithExpr::ArrayElement { array, index, string_key } => (array, index, string_key),
+                _ => {
+                    let rest = f.src.sub(f.at, f.src.len());
+                    let err = self.arith_syntax_error_slice(
+                        b"attempted assignment to non-variable",
+                        rest,
+                    )?;
+                    f.assign_chain.clear();
+                    return self.arith_finish_assign(f, err);
+                }
+            };
+            self.step(f.err_pos)?;
+            f.last_assign_op = (f.at, f.at + len);
+            f.at += len;
+            f.assign_chain.try_push((op, var, subscript, string_key))?;
+            f.phase = ArithPhase::ParseUnary;
+            return Ok(Reduction::Continue);
         }
         self.at += 1;
         Ok(self.ctx.ast.push_arith(ArithExpr::Group(inner))?)
