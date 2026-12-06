@@ -1742,7 +1742,14 @@ impl Fiber {
         };
 
         if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
-            self.restore_after_command(s)?;
+            if !s.dispatch_ready {
+                self.restore_after_command(s)?;
+                s.dispatch_ready = true;
+                if !scmd.redirs.is_empty() {
+                    self.vm.redir_req = Some((scmd.redirs, RedirPolicy::Scoped));
+                    return Ok(None);
+                }
+            }
             if !self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()], s)? {
                 return Ok(None);
             }
@@ -1819,16 +1826,21 @@ impl Fiber {
             if elide {
                 if s.args.is_empty() {
                     self.last_arg = None;
-                    self.last_exit = self.vm.last_subst_exit.unwrap_or(0);
+                    self.push_bare_redirs(scmd.redirs)?;
                     return Ok(Some(Flow::Next));
                 }
                 s.name = Some(s.args.remove(0));
             }
             s.dispatch_ready = true;
             if !scmd.redirs.is_empty() {
-                self.vm.redir_req = Some(scmd.redirs);
+                let policy = if is_redir_exec(s.name.as_deref(), &s.args) { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
+                self.vm.redir_req = Some((scmd.redirs, policy));
                 return Ok(None);
             }
+        }
+        if is_redir_exec(s.name.as_deref(), &s.args) {
+            self.last_exit = 0;
+            return Ok(Some(Flow::Next));
         }
 
         let name = s.name.as_ref().expect("command word expanded");
@@ -1895,7 +1907,7 @@ impl Fiber {
                     | b"continue" | b"exit" | b"export" | b"readonly" | b"declare" | b"typeset"
                     | b"local" | b"return"
             ) {
-                if let Some(flow) = self.try_shell_builtin(name, args)? {
+                if let Some(flow) = self.run_builtin_io(name, args)? {
                     let _ = self.finish_dispatch(args, last_arg)?;
                     return Ok(Some(flow));
                 }
@@ -2562,7 +2574,7 @@ impl Fiber {
                 end.abort = true;
                 undo.try_push(Frame::StageEnd(end))?;
             }
-            Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::Targets(_)
+            Frame::Restore { .. } | Frame::FdRestore(_)
             | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) => undo.try_push(frame)?,
             _ => {}
         }
@@ -2621,7 +2633,7 @@ impl Fiber {
         let mut flow = Flow::Exit;
         while let Some(frame) = self.vm.frames.pop() {
             match frame {
-                Frame::Restore { .. } | Frame::RestoreStdin(_) | Frame::RedirectWrite { .. } | Frame::SetLastArg(_) | Frame::Targets(_) | Frame::ProcCleanup { .. }
+                Frame::Restore { .. } | Frame::FdRestore(_) | Frame::SetLastArg(_) | Frame::ProcCleanup { .. }
                 | Frame::Func(_) => {
                     undo.try_push(frame)?;
                 }
@@ -2710,21 +2722,7 @@ impl Fiber {
                         }
                     }
                 }
-                let poll = (spec.start)(
-                    &mut CmdCtx {
-                        fiber: self,
-                        xpg_echo: false,
-                    },
-                    args,
-                )?;
-                match poll {
-                    CmdPoll::Done(code) => {
-                        self.last_exit = code;
-                        Ok(Flow::Next)
-                    }
-                    CmdPoll::Yield => Ok(Flow::Yield),
-                    CmdPoll::Host(req) => Ok(Flow::Host(Pending::Kernel, req)),
-                }
+                self.invoke_kernel_cmd(spec, args)
             }
             Dispatch::Script => {
                 self.command_error(name, b"command not found", 127)?;
