@@ -1,10 +1,10 @@
-//! Full bash arithmetic expression parser (`$((...))`, `$[...]`, `((...))`, `for ((;;))`).
-use super::ast::{ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Ast, Pos, Span};
-use super::parser::ParseCtx;
+//! Explicit-stack bash arithmetic expression parser (`$((...))`, `$[...]`, `((...))`, `for ((;;))`).
+use super::ast::{ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Pos, Span};
+use super::parser::{BufSrc, OriginInfo, ParseCtx, ParseFrame, ParseResult, SliceRef};
 use super::{ident_byte, ident_start, Error};
-use crate::mem::KVec;
+use crate::mem::{Budget, KBox, KBytes, KVec};
 
-/// Parse an arithmetic expression string into `Ast::arith_nodes`.
+/// Parse a standalone arithmetic expression string into `Ast::arith_nodes`.
 /// Depth-cap, memory, and work errors propagate as `Err`; arithmetic syntax errors
 /// produce `Ok(ArithExpr::SyntaxError { .. })` for runtime reporting.
 pub fn parse_arith(
@@ -12,55 +12,100 @@ pub fn parse_arith(
     err_pos: Pos,
     ctx: &mut ParseCtx<'_, '_>,
 ) -> Result<ArithId, Error> {
-    let mut p = ArithParser {
-        src,
-        at: 0,
-        err_pos,
-        ctx,
-    };
-    p.skip_ws();
-    if p.at >= p.src.len() {
-        return Ok(p.ctx.ast.push_arith(ArithExpr::Number(0))?);
-    }
-    let expr = p.parse_comma()?;
-    p.skip_ws();
-    if p.at < p.src.len() {
-        let rest = &p.src[p.at..];
-        return p.syntax_error(b"syntax error in expression", rest);
-    }
-    Ok(expr)
+    let mut buf = KBytes::new_in(ctx.budget);
+    buf.try_extend_from_slice(src)?;
+    let len = buf.len();
+    let idx = ctx.bufs.len() as u32;
+    ctx.bufs.try_push(buf)?;
+    let slice = SliceRef { buf: BufSrc::Temp(idx), start: 0, end: len as u32 };
+    let res = (|| {
+        ctx.start_arith(slice, err_pos, OriginInfo::NONE)?;
+        match ctx.run_parse_loop(&[])? {
+            ParseResult::Arith(id) => Ok(id),
+            _ => unreachable!(),
+        }
+    })();
+    ctx.bufs.pop();
+    res
 }
 
-struct ArithParser<'a, 'b, 'w> {
-    src: &'a [u8],
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArithMode {
+    Root,
+    Group,
+    TernaryCons,
+}
+
+#[derive(Clone, Copy)]
+enum ArithPhase {
+    ParseUnary,
+    AfterGroup,
+    AfterDoubleQuote,
+    AfterBacktickFirst,
+    AfterDollarNestedFirst,
+    AfterDollarCmdFirst,
+    AfterSubscript1 { array: Span },
+    AfterSubscript2 { array: Span, idx1: Option<ArithId> },
+    InConcat,
+    AfterConcatNested,
+    AfterConcatCmd { backtick: bool },
+    AfterTernaryCons { cond: ArithId },
+}
+
+pub(super) struct ArithExprFrame {
+    mode: ArithMode,
+    src: SliceRef,
     at: usize,
     err_pos: Pos,
-    ctx: &'a mut ParseCtx<'b, 'w>,
+    origin: OriginInfo,
+    comma_left: Option<ArithId>,
+    assign_chain: KVec<(ArithAssignOp, Span, Option<ArithId>, Option<Span>)>,
+    last_assign_op: (usize, usize),
+    ternary_chain: KVec<(ArithId, ArithId)>,
+    bin_vals: KVec<ArithId>,
+    bin_ops: KVec<(ArithBinOp, u8)>,
+    last_bin_op: (usize, usize),
+    unary_ops: KVec<ArithUnaryOp>,
+    last_unary_op: (usize, usize),
+    concat_items: KVec<ArithId>,
+    phase: ArithPhase,
 }
 
-impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
-    fn skip_ws(&mut self) {
-        while self.at < self.src.len() {
-            match self.src[self.at] {
-                b' ' | b'\t' | b'\r' | b'\n' => self.at += 1,
-                b'\\' if self.src.get(self.at + 1) == Some(&b'\n') => self.at += 2,
-                _ => break,
-            }
+impl ArithExprFrame {
+    fn new(
+        mode: ArithMode,
+        src: SliceRef,
+        at: usize,
+        err_pos: Pos,
+        origin: OriginInfo,
+        budget: &Budget,
+    ) -> Self {
+        Self {
+            mode,
+            src,
+            at,
+            err_pos,
+            origin,
+            comma_left: None,
+            assign_chain: KVec::new_in(budget),
+            last_assign_op: (0, 0),
+            ternary_chain: KVec::new_in(budget),
+            bin_vals: KVec::new_in(budget),
+            bin_ops: KVec::new_in(budget),
+            last_bin_op: (0, 0),
+            unary_ops: KVec::new_in(budget),
+            last_unary_op: (0, 0),
+            concat_items: KVec::new_in(budget),
+            phase: ArithPhase::ParseUnary,
         }
     }
+}
 
-    fn rest(&self) -> &'a [u8] {
-        &self.src[self.at..]
-    }
-
-    fn syntax_error(&mut self, msg: &[u8], tok: &[u8]) -> Result<ArithId, Error> {
-        let message = self.ctx.ast.push_bytes(msg)?;
-        let error_token = self.ctx.ast.push_bytes(tok)?;
-        Ok(self
-            .ctx
-            .ast
-            .push_arith(ArithExpr::SyntaxError { message, error_token })?)
-    }
+enum Reduction {
+    Continue,
+    Done,
+    Suspended,
+}
 
     fn is_syntax_error(&self, id: ArithId) -> bool {
         matches!(
