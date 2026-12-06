@@ -225,20 +225,9 @@ impl ParseCtx<'_, '_> {
             return Ok(());
         }
         let parts_base = self.tmp_parts.len() as u32;
-        self.push_frame(ParseFrame::Word(WordFrame {
-            raw,
-            err_pos,
-            origin,
-            parts_base,
-            i: 0,
-            lit_start: 0,
-            scan_idx: NONE_U32,
-            flags: WF_HEREDOC | if pop_temp { WF_POP } else { 0 },
-            pending: PendingPart::None,
-        }))
+        self.push_word_frame(raw, parts_base, 0, WF_HEREDOC | if pop_temp { WF_POP } else { 0 }, err_pos, origin)
     }
 
-    #[inline(never)]
     pub(super) fn start_arith_root(
         &mut self,
         inner: SliceRef,
@@ -246,18 +235,17 @@ impl ParseCtx<'_, '_> {
         origin: OriginInfo,
         pop_temp: bool,
     ) -> PRes {
+        let meta_idx = self.push_origin(err_pos, origin)?;
         self.push_frame(ParseFrame::ArithRoot(ArithRootFrame {
             inner,
-            err_pos,
-            origin,
             expr: NONE_U32,
+            meta_idx,
             pop_temp,
         }))?;
         self.start_arith(inner, err_pos, origin)?;
         Ok(())
     }
 
-    #[inline(never)]
     pub(super) fn start_array_elements(
         &mut self,
         raw: SliceRef,
@@ -265,53 +253,48 @@ impl ParseCtx<'_, '_> {
         origin: OriginInfo,
     ) -> PRes {
         let words_base = self.tmp_words.len() as u32;
+        let meta_idx = self.push_origin(err_pos, origin)?;
         self.push_frame(ParseFrame::ArrayElems(ArrayElemsFrame {
             raw,
-            i: 0,
-            err_pos,
-            origin,
+            i_wait: 0,
             words_base,
-            waiting: false,
+            meta_idx,
         }))
     }
 
-    #[inline(never)]
     pub(super) fn step_arith_root(&mut self, mut f: ArithRootFrame) -> PRes {
         if let Some(expr) = opt_u32(f.expr) {
-            let ParseResult::Word(word) = self.take_ret() else {
-                unreachable!();
-            };
+            let word = self.ret_word();
             let id = self.push_arith(ArithExpr::TextWord { word, expr: ArithId(expr) })?;
             if f.pop_temp {
                 self.bufs.pop();
             }
-            self.ret = ParseResult::Arith(id);
+            self.set_u32(id.0);
             return Ok(());
         }
-        let ParseResult::Arith(expr) = self.take_ret() else {
-            unreachable!();
-        };
+        let expr = self.ret_arith();
+        let (err_pos, origin) = self.load_origin(f.meta_idx);
+        self.tmp_aux.truncate(f.meta_idx as usize);
         let bytes = self.slice(f.inner);
         if !(bytes.windows(2).any(|w| w == b"${" || w == b"$(") || bytes.contains(&b'`')) {
             if f.pop_temp {
                 self.bufs.pop();
             }
-            self.ret = ParseResult::Arith(expr);
+            self.set_u32(expr.0);
             return Ok(());
         }
         let mut bare = KBytes::new_in(self.budget);
         let (mut depth, mut i) = (0u32, 0);
-        while i < bytes.len() {
-            let c = bytes[i];
+        while let Some(&c) = bytes.get(i) {
             match c {
                 b'\\' if i + 1 < bytes.len() => {
-                    if let Err(e) = bare.try_extend_from_slice(&bytes[i..i + 2]) {
+                    if let Err(e) = bare.try_extend_from_slice(bytes.get(i..i + 2).unwrap_or(b"")) {
                         return Err(self.fail_mem(e));
                     }
                     i += 2;
                     continue;
                 }
-                b'(' | b'{' if depth > 0 || (i > 0 && bytes[i - 1] == b'$') => depth += 1,
+                b'(' | b'{' if depth > 0 || (i > 0 && bytes.get(i - 1) == Some(&b'$')) => depth += 1,
                 b')' | b'}' if depth > 0 => depth -= 1,
                 b'"' if depth == 0 => {
                     i += 1;
@@ -325,119 +308,116 @@ impl ParseCtx<'_, '_> {
             i += 1;
         }
         let bare_ref = self.push_temp_raw(bare)?;
-        let err_pos = f.err_pos;
-        let bare_origin = OriginInfo::from_opts(None, f.origin.enclosing_opt());
+        let bare_origin = OriginInfo::from_opts(None, origin.enclosing_opt());
         f.expr = expr.0;
         self.push_frame(ParseFrame::ArithRoot(f))?;
         self.start_heredoc_word(bare_ref, false, err_pos, bare_origin, true)
     }
 
-    #[inline(never)]
     pub(super) fn step_word(&mut self, mut f: WordFrame) -> PRes {
-        if !matches!(f.pending, PendingPart::None) {
-            let pending = core::mem::replace(&mut f.pending, PendingPart::None);
-            let (part, next_i) = self.finish_pending_part(pending);
+        if f.pending != WP_NONE {
+            let pending = core::mem::replace(&mut f.pending, WP_NONE);
+            let (part, next_i) = self.finish_pending_part(pending, f.i);
             self.push_part(part)?;
             f.i = next_i as u32;
-            f.lit_start = next_i as u32;
         }
+        let (err_pos, origin) = self.load_origin(f.meta_idx);
+        let mut lit_start = f.i as usize;
 
         let len = f.raw.len();
         while (f.i as usize) < len {
             let i = f.i as usize;
-            let b = self.slice(f.raw)[i];
+            let b = self.slice(f.raw).get(i).copied().unwrap_or(0);
             match f.mode() {
                 WF_NORMAL => match b {
                     b'\\' => {
-                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
-                        let next_i = self.parse_word_backslash(f.raw, i)? as u32;
-                        f.i = next_i;
-                        f.lit_start = next_i;
+                        self.flush_lit_slice(f.raw, lit_start, i)?;
+                        let next_i = self.parse_word_backslash(f.raw, i)?;
+                        f.i = next_i as u32;
+                        lit_start = next_i;
                     }
                     b'\'' => {
-                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
-                        let next_i = self.parse_word_single_quote(f.raw, i)? as u32;
-                        f.i = next_i;
-                        f.lit_start = next_i;
+                        self.flush_lit_slice(f.raw, lit_start, i)?;
+                        let next_i = self.parse_word_single_quote(f.raw, i)?;
+                        f.i = next_i as u32;
+                        lit_start = next_i;
                     }
                     b'"' => {
-                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
-                        let (raw, err_pos, origin) = (f.raw, f.err_pos, f.origin);
-                        f.pending = PendingPart::Direct;
+                        self.flush_lit_slice(f.raw, lit_start, i)?;
+                        let raw = f.raw;
+                        f.pending = WP_DIRECT;
                         self.push_frame(ParseFrame::Word(f))?;
                         return self.start_double_quoted(raw, i, err_pos, origin);
                     }
                     b'$' if self.slice(f.raw).get(i + 1) == Some(&b'\'') => {
-                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                        self.flush_lit_slice(f.raw, lit_start, i)?;
                         let (part, next_i) = self.parse_ansic_part(f.raw, i)?;
                         self.push_part(part)?;
                         f.i = next_i as u32;
-                        f.lit_start = next_i as u32;
+                        lit_start = next_i;
                     }
                     b'$' if self.slice(f.raw).get(i + 1) == Some(&b'"') => {
                         f.flags |= WF_LOC;
-                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
-                        let (raw, err_pos, origin) = (f.raw, f.err_pos, f.origin);
-                        f.pending = PendingPart::Direct;
+                        self.flush_lit_slice(f.raw, lit_start, i)?;
+                        let raw = f.raw;
+                        f.pending = WP_DIRECT;
                         self.push_frame(ParseFrame::Word(f))?;
                         return self.start_double_quoted(raw, i + 1, err_pos, origin);
                     }
                     b'$' => {
-                        if self.step_word_dollar(&mut f)? {
+                        if self.step_word_dollar(&mut f, &mut lit_start, err_pos, origin)? {
                             return Ok(());
                         }
                     }
                     b'`' => {
-                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
-                        let next_i = self.launch_backtick(f.raw, i, f.err_pos, f.origin, false)?;
-                        f.pending = PendingPart::CmdSubst { backtick: true, next_i: next_i as u32 };
+                        self.flush_lit_slice(f.raw, lit_start, i)?;
+                        let next_i = self.launch_backtick(f.raw, i, err_pos, origin, false)?;
+                        f.i = next_i as u32;
+                        f.pending = WP_CMD_BT;
                         return self.push_frame(ParseFrame::Word(f));
                     }
                     b'<' | b'>' if self.slice(f.raw).get(i + 1) == Some(&b'(') => {
-                        self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                        self.flush_lit_slice(f.raw, lit_start, i)?;
                         let Some((inner_s, inner_e, next_i)) =
                             scan_cmd_subst_bounds(self.slice(f.raw), i + 1)
                         else {
                             return Err(self.fail_word_eof(
-                                f.err_pos,
+                                err_pos,
                                 "unexpected EOF while looking for matching `)'",
                             ));
                         };
                         let inner = f.raw.sub(inner_s, inner_e);
-                        let origin = f.origin.sub(inner_s, inner_e);
-                        let err_pos = f.err_pos;
-                        f.pending = PendingPart::ProcSubst { output: b == b'>', next_i: next_i as u32 };
+                        let sub_origin = origin.sub(inner_s, inner_e);
+                        f.i = next_i as u32;
+                        f.pending = if b == b'>' { WP_PROC_OUT } else { WP_PROC_IN };
                         self.push_frame(ParseFrame::Word(f))?;
-                        return self.start_sub_script(inner, err_pos, origin);
+                        return self.start_sub_script(inner, err_pos, sub_origin);
                     }
                     b'{' if f.has(WF_BRACE) => {
-                        match self.try_brace_at(f.raw, i, f.err_pos, &mut f.scan_idx)? {
+                        match self.try_brace_at(f.raw, i, err_pos, &mut f.scan_idx)? {
                             BraceOutcome::None => f.i += 1,
                             BraceOutcome::Range(part, next_i) => {
-                                self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                                self.flush_lit_slice(f.raw, lit_start, i)?;
                                 self.push_part(part)?;
                                 f.i = next_i as u32;
-                                f.lit_start = next_i as u32;
+                                lit_start = next_i;
                             }
                             BraceOutcome::CommaList { open_idx, close_idx, commas_base, commas_end } => {
-                                self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
-                                let (raw, err_pos, origin) = (f.raw, f.err_pos, f.origin);
+                                self.flush_lit_slice(f.raw, lit_start, i)?;
+                                let raw = f.raw;
                                 self.step(err_pos)?;
                                 self.enter_depth(err_pos)?;
-                                f.pending = PendingPart::Direct;
+                                f.pending = WP_DIRECT;
                                 self.push_frame(ParseFrame::Word(f))?;
                                 let items_base = self.tmp_brace_items.len() as u32;
+                                let meta_idx = self.push_origin(err_pos, origin)?;
+                                self.push_tmp_aux_slice(&[close_idx as u32, commas_base, commas_end])?;
                                 return self.push_frame(ParseFrame::BraceComma(BraceCommaFrame {
                                     raw,
-                                    close_idx: close_idx as u32,
-                                    commas_base,
-                                    commas_end,
-                                    idx: commas_base,
+                                    idx_wait: commas_base,
                                     seg_start: (open_idx + 1) as u32,
-                                    err_pos,
-                                    origin,
                                     items_base,
-                                    waiting: false,
+                                    meta_idx,
                                 }));
                             }
                         }
@@ -449,7 +429,7 @@ impl ParseCtx<'_, '_> {
                             f.flags &= !WF_RBRACK;
                         }
                         if let Some((part, next_i)) = res {
-                            self.flush_lit_slice(f.raw, f.lit_start as usize, i)?;
+                            self.flush_lit_slice(f.raw, lit_start, i)?;
                             self.push_part(part)?;
                             f.i = next_i as u32;
                             f.lit_start = next_i as u32;
