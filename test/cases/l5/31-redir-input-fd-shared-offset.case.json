@@ -1,0 +1,16 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/31-redir-input-fd-shared-offset",
+  "steps": [
+    {
+      "script": "printf 'l1\\nl2\\nl3\\n' >/in; exec 3</in; exec 4<&3; cat <&4; echo --; cat <&3; echo s:$?"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection"
+  ],
+  "title": "Shared read offset across duplicated input file descriptors"
+}

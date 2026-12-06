@@ -1,0 +1,16 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/15-case-basic-terminators",
+  "steps": [
+    {
+      "script": "for w in a b zz ''; do case $w in a) echo A;& b) echo B;;& *) echo star;; esac; done; case q in x) ;; esac; echo none:$?; case a in a) ;; esac; echo empty:$?"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "case"
+  ],
+  "title": "case dispatch with ;;, ;&, and ;;& terminators plus empty/unmatched status"
+}

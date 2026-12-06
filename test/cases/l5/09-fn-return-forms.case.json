@@ -1,0 +1,23 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/09-fn-return-forms",
+  "steps": [
+    {
+      "script": "f(){ return 257; }; f; echo $?; g(){ false; return; }; g; echo $?; m(){ return -1; }; m; echo $?; ex(){ return 4 9; echo no; }; ex; echo $?"
+    },
+    {
+      "script": "h1(){ return abc; echo still1; }; h1; echo $?; h2(){ return ''; echo still2; }; h2; echo $?; h3(){ return +5; echo still3; }; h3; echo $?; h4(){ return -- 5; echo still4; }; h4; echo $?"
+    },
+    {
+      "script": "p(){ echo a | return 6; echo no_pipe; }; p; echo $?; return 3; echo top:$?"
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "functions",
+    "return"
+  ],
+  "title": "return numeric wrapping, bare return, extra args, invalid args staying in function, and pipeline crossing"
+}

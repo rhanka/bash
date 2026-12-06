@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/05-fn-declare-is-local",
+  "steps": [
+    {
+      "script": "f(){ declare d=in; declare -g g=glob; typeset t=t; }; d=out; f; echo \"$d|$g|${t-unset}\""
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "functions",
+    "declare",
+    "local"
+  ],
+  "title": "declare and typeset inside a function create locals unless -g is passed"
+}

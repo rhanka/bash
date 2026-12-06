@@ -75,7 +75,7 @@ const T_WALK: u8 = 9;
 const T_FSBATCH: u8 = 10;
 const FS_CHUNK: u32 = 1 << 20;
 
-struct CovFrame {
+pub(super) struct CovFrame {
     id: u16,
     emitted: u64,
     target: u64,
@@ -94,7 +94,7 @@ impl CmdFrame for CovFrame {
     }
 }
 
-struct TraceFloodFrame {
+pub(super) struct TraceFloodFrame {
     emitted: u64,
     target: u64,
 }
@@ -135,7 +135,7 @@ enum TraceClockStage {
     WaitEnd { start_ns: u64 },
 }
 
-struct TraceClockFrame {
+pub(super) struct TraceClockFrame {
     op: TraceOp,
     stage: TraceClockStage,
 }
@@ -222,7 +222,7 @@ impl Fiber {
         }
     }
 
-    fn start_frame(&mut self, mut frame: KBox<dyn CmdFrame>) -> Flow {
+    fn start_frame(&mut self, mut frame: KBox<TestCmdFrame>) -> Flow {
         let poll = match frame.resume(&mut CmdCtx { fiber: self, xpg_echo: false }, None) {
             Ok(poll) => poll,
             Err(fail) => return Flow::Fail(fail),
@@ -233,11 +233,11 @@ impl Fiber {
                 Flow::Next
             }
             CmdPoll::Yield => {
-                self.active = Some(frame);
+                self.active_test = Some(frame);
                 Flow::Yield
             }
             CmdPoll::Host(req) => {
-                self.active = Some(frame);
+                self.active_test = Some(frame);
                 Flow::Host(Pending::Kernel, req)
             }
         }
@@ -545,8 +545,8 @@ impl Fiber {
                 let Some(id) = feature.and_then(coverage_id) else {
                     return Some(self.t_bad(name));
                 };
-                match KBox::try_new_in(CovFrame { id, emitted: 0, target: count }, &self.live) {
-                    Ok(frame) => self.start_frame(crate::kbox_unsize!(frame, dyn CmdFrame)),
+                match KBox::try_new_in(TestCmdFrame::Cov(CovFrame { id, emitted: 0, target: count }), &self.live) {
+                    Ok(frame) => self.start_frame(frame),
                     Err((_, e)) => Flow::Fail(Fail::Mem(e)),
                 }
             }
@@ -555,8 +555,8 @@ impl Fiber {
                 match op {
                     b"flood" => {
                         let Some(count) = num(1) else { return Some(self.t_bad(name)) };
-                        match KBox::try_new_in(TraceFloodFrame { emitted: 0, target: count }, &self.live) {
-                            Ok(frame) => self.start_frame(crate::kbox_unsize!(frame, dyn CmdFrame)),
+                        match KBox::try_new_in(TestCmdFrame::TraceFlood(TraceFloodFrame { emitted: 0, target: count }), &self.live) {
+                            Ok(frame) => self.start_frame(frame),
                             Err((_, e)) => Flow::Fail(Fail::Mem(e)),
                         }
                     }
@@ -570,8 +570,8 @@ impl Fiber {
                             op: TraceOp::Span { label },
                             stage: TraceClockStage::Start,
                         };
-                        match KBox::try_new_in(frame, &self.live) {
-                            Ok(frame) => self.start_frame(crate::kbox_unsize!(frame, dyn CmdFrame)),
+                        match KBox::try_new_in(TestCmdFrame::TraceClock(frame), &self.live) {
+                            Ok(frame) => self.start_frame(frame),
                             Err((_, e)) => Flow::Fail(Fail::Mem(e)),
                         }
                     }
@@ -622,8 +622,8 @@ impl Fiber {
                             op: TraceOp::Find { search_path, stats },
                             stage: TraceClockStage::Start,
                         };
-                        match KBox::try_new_in(frame, &self.live) {
-                            Ok(frame) => self.start_frame(crate::kbox_unsize!(frame, dyn CmdFrame)),
+                        match KBox::try_new_in(TestCmdFrame::TraceClock(frame), &self.live) {
+                            Ok(frame) => self.start_frame(frame),
                             Err((_, e)) => Flow::Fail(Fail::Mem(e)),
                         }
                     }
@@ -1717,7 +1717,7 @@ enum Show {
 }
 
 /// `__vfs`: one `VfsAccess` operation from inside the fiber (spec 6.1).
-struct VfsFrame {
+pub(super) struct VfsFrame {
     access: VfsAccess,
     show: Show,
 }
@@ -1817,10 +1817,24 @@ impl Fiber {
         match built {
             None => self.t_bad(name),
             Some(Err(e)) => Flow::Fail(Fail::Mem(e)),
-            Some(Ok((access, show))) => match KBox::try_new_in(VfsFrame { access, show }, &self.live) {
-                Ok(frame) => self.start_frame(crate::kbox_unsize!(frame, dyn CmdFrame)),
+            Some(Ok((access, show))) => match KBox::try_new_in(TestCmdFrame::Vfs(VfsFrame { access, show }), &self.live) {
+                Ok(frame) => self.start_frame(frame),
                 Err((_, e)) => Flow::Fail(Fail::Mem(e)),
             },
+        }
+    }
+}
+
+/// Enum wrapper avoiding `kbox_unsize!` under `forbid` in `fiber.rs`.
+pub(super) enum TestCmdFrame { Cov(CovFrame), TraceFlood(TraceFloodFrame), TraceClock(TraceClockFrame), Vfs(VfsFrame) }
+
+impl CmdFrame for TestCmdFrame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        match self {
+            Self::Cov(f) => f.resume(ctx, outcome),
+            Self::TraceFlood(f) => f.resume(ctx, outcome),
+            Self::TraceClock(f) => f.resume(ctx, outcome),
+            Self::Vfs(f) => f.resume(ctx, outcome),
         }
     }
 }

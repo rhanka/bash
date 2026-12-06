@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/20-cond-extglob-always-nocase",
+  "steps": [
+    {
+      "script": "[[ foo.md == @(*.txt|*.md) ]] && echo ext; shopt -s extglob; [[ !(empty) ]] && echo notgrp; shopt -u extglob; shopt -s nocasematch; [[ ABC == abc ]] && echo nc; [[ ABC =~ ^a ]] && echo re"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "cond",
+    "extglob",
+    "shopt"
+  ],
+  "title": "[[ ]] unconditional extglob on ==, [[ !(word) ]] under extglob, and nocasematch on == and =~"
+}

@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/69a-div-shared-sink-order",
+  "steps": [
+    {
+      "script": "{ echo 1; nosuch; echo 2; } >/f 2>&1; cat /f"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "divergence"
+  ],
+  "title": "Expected divergence (row 4): stdout and stderr written in production order on >/f 2>&1"
+}

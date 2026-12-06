@@ -15,17 +15,97 @@ pub(super) struct FuncFrame {
     cells: OrderedNames<SavedCell>,
 }
 
+/// Worst-case `KMap` node layout mirror (`kernel/src/mem/map.rs` is read-only) for `restore_credit`.
+const MAP_CAP: usize = 16;
+#[repr(C)]
+struct MapLeaf<K, V> {
+    _len: u16,
+    _keys: [core::mem::MaybeUninit<K>; MAP_CAP],
+    _values: [core::mem::MaybeUninit<V>; MAP_CAP],
+}
+#[repr(C)]
+struct MapInternal<K, V> {
+    _leaf: MapLeaf<K, V>,
+    _edges: [core::mem::MaybeUninit<core::ptr::NonNull<MapLeaf<K, V>>>; MAP_CAP + 1],
+}
+
+/// Pre-charged bytes in `Fiber.live` released automatically on drop unless taken or released.
+pub(super) struct Credit {
+    bytes: u64,
+    budget: Budget,
+}
+
+impl Credit {
+    pub(super) fn new(budget: &Budget) -> Self {
+        Self { bytes: 0, budget: budget.clone() }
+    }
+
+    pub(super) fn charge(&mut self, bytes: u64) -> Result<(), MemError> {
+        if bytes > 0 {
+            self.budget.charge(bytes)?;
+            self.bytes = self.bytes.saturating_add(bytes);
+        }
+        Ok(())
+    }
+
+    pub(super) fn take(&mut self) -> Self {
+        Self { bytes: core::mem::take(&mut self.bytes), budget: self.budget.clone() }
+    }
+
+    pub(super) fn release_all(&mut self) {
+        let bytes = core::mem::take(&mut self.bytes);
+        if bytes > 0 {
+            self.budget.release(bytes);
+        }
+    }
+}
+
+impl Drop for Credit {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}
+
 /// The visible binding of one name before a `local` of this frame shadowed it. Attributes are
 /// global (§5.2 item 6), so only the values are saved.
 pub(super) struct SavedCell {
     scalar: Option<EnvValue>,
     array: Option<ShellArray>,
+    pub(super) restore_credit: Credit,
 }
 
 impl Fiber {
+    /// Worst-case byte bound to reinsert one saved `OrderedNames` scalar and/or `KMap` array (§4.2).
+    pub(super) fn restore_credit_bytes(&self, has_scalar: bool, has_array: bool) -> u64 {
+        let mut bytes = 0u64;
+        if has_scalar {
+            let entries = (self.env.len() + 2) * core::mem::size_of::<(usize, crate::util::Name, EnvValue)>();
+            bytes += (entries + 4 * core::mem::size_of::<MapInternal<crate::util::Name, usize>>()) as u64;
+        }
+        if has_array {
+            bytes += (4 * core::mem::size_of::<MapInternal<KBytes, ShellArray>>()) as u64;
+        }
+        bytes
+    }
+
+    /// Looks up `name` in `vm.functions`, enforces `maxCallDepth`, and enters the call (§5.1).
+    #[inline(never)]
+    pub(super) fn try_call_function(&mut self, name: &[u8], args: &mut KVec<KBytes>, last_arg: &mut KBytes) -> Result<Option<Flow>, Fail> {
+        let Some(func) = self.vm.functions.get(name).cloned() else { return Ok(None); };
+        if self.vm.call_depth >= self.shell.lim.vals[I_CALL_DEPTH] {
+            let f = core::str::from_utf8(name).unwrap_or("?");
+            return Err(Fail::CallDepth(bytes_in(f[..f.floor_char_boundary(f.len().min(128))].as_bytes(), &self.live)?));
+        }
+        let args = self.finish_dispatch(args, last_arg)?;
+        self.call_function(name, args, func)?;
+        Ok(Some(Flow::Next))
+    }
+
     /// Enters `body`: checks `maxCallDepth`, swaps the positionals and the program, and pushes
     /// the frame and the body command.
+    #[inline(never)]
     pub(super) fn call_function(&mut self, name: &[u8], args: KVec<KBytes>, func: FuncBody) -> Result<(), Fail> {
+        self.vm.frames.try_reserve(2)?;
         let frame = FuncFrame {
             prior_params: core::mem::replace(&mut self.params, args),
             name: bytes_in(name, &self.live)?,
@@ -42,7 +122,7 @@ impl Fiber {
     /// Leaves a function frame: locals (in reverse declaration order), positionals, program and
     /// call depth return to the caller's. Restores every cell before reporting any budget excess.
     pub(super) fn return_function(&mut self, frame: KBox<FuncFrame>) -> Result<(), Fail> {
-        self.restore_frame(frame, true).map_or(Ok(()), |e| Err(Fail::Mem(e)))
+        self.restore_frame(frame, true)
     }
 
     fn restore_env_slot(&mut self, name: &crate::util::Name, prev: Option<EnvValue>, err: &mut Option<MemError>) {
@@ -55,18 +135,16 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Option<MemError> {
+    fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Result<(), Fail> {
         let FuncFrame { prior_params, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
-        self.params = prior_params;
+        let old_params = core::mem::replace(&mut self.params, prior_params).len();
         self.switch_program(prior_prog);
         self.vm.call_depth -= 1;
         drop(name);
-        let (live_cap, shell_cap) = (self.live.cap(), self.shell.live.cap());
-        self.live.set_cap(u64::MAX);
-        self.shell.live.set_cap(u64::MAX);
         let mut err = None;
         reserve_scope(|| {
-            while let Some((name, cell)) = cells.pop() {
+            while let Some((name, mut cell)) = cells.pop() {
+                cell.restore_credit.release_all();
                 match cell.scalar {
                     Some(v) => self.restore_env_slot(&name, Some(v), &mut err),
                     None => if let Some(pos) = self.env.position(name.bytes()) { drop(self.env.remove_at(pos)); },
@@ -81,12 +159,16 @@ impl Fiber {
             }
         });
         drop(cells);
-        self.live.set_cap(live_cap);
-        self.shell.live.set_cap(shell_cap);
-        if check_budget && err.is_none() && (self.live.used() > live_cap || self.shell.live.used() > shell_cap) {
-            err = Some(MemError::Limit(self.live.limit()));
+        if let Some(e) = err {
+            return Err(Fail::Mem(e));
         }
-        err
+        if self.env.get(b"#").is_some() || self.env.get(b"@").is_some() || self.env.get(b"1").is_some() {
+            let res = self.sync_positional_env(old_params, false);
+            if check_budget {
+                res?;
+            }
+        }
+        Ok(())
     }
 
     /// Locals of the innermost function frame. A subshell, pipeline stage or substitution restores
@@ -118,18 +200,27 @@ impl Fiber {
     /// substitutions and prefix assignments so a fatal end leaves no leaked variable.
     #[inline(never)]
     pub(in super::super) fn unwind_scopes(&mut self, exit: i32) {
-        let (live_cap, shell_cap) = (self.live.cap(), self.shell.live.cap());
-        self.live.set_cap(u64::MAX);
-        self.shell.live.set_cap(u64::MAX);
         let mut swapped = false;
         reserve_scope(|| {
-            if let Some(simple) = self.vm.simple.take() { self.restore_undo(simple.undo); }
+            if let Some(mut simple) = self.vm.simple.take() {
+                simple.undo_credit.release_all();
+                self.restore_undo(simple.undo);
+            }
             while let Some(frame) = self.vm.frames.pop() {
                 let saved = match frame {
-                    Frame::Func(f) => { self.restore_frame(f, false); continue; }
-                    Frame::Restore { undo, .. } => { self.restore_undo(undo); continue; }
-                    Frame::SimpleResume(_, s) => { self.restore_undo(KBox::into_inner(s).undo); continue; }
-                    Frame::SubshellEnd(e) => { let SubshellEnd { env, state } = KBox::into_inner(e); (env, state) }
+                    Frame::Func(f) => { let _ = self.restore_frame(f, false); continue; }
+                    Frame::Restore { undo, mut credit, .. } => {
+                        credit.release_all();
+                        self.restore_undo(undo);
+                        continue;
+                    }
+                    Frame::SimpleResume(_, s) => {
+                        let mut s = KBox::into_inner(s);
+                        s.undo_credit.release_all();
+                        self.restore_undo(s.undo);
+                        continue;
+                    }
+                    Frame::SubshellEnd(e) => { let SubshellEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::StageEnd(e) => { let StageEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::SubstEnd(e) => { let SubstEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     _ => continue,
@@ -140,12 +231,11 @@ impl Fiber {
             }
             if swapped { self.last_exit = exit; let _ = self.update_status(); }
         });
-        self.live.set_cap(live_cap);
-        self.shell.live.set_cap(shell_cap);
     }
 
     /// `local name` in the innermost frame (§4.2): the first declaration of `name` there saves
     /// its visible binding and unsets it, unless a prefix assignment of the call binds it.
+    #[inline(never)]
     pub(super) fn declare_local(&mut self, name: &[u8]) -> Result<(), Fail> {
         let Some(at) = self.vm.frames.iter().rposition(|f| matches!(f, Frame::Func(_))) else {
             return Ok(());
@@ -164,22 +254,27 @@ impl Fiber {
         }
         let cells = frame.cells.len();
         self.charge_work((1 + Self::name_work(name.len(), cells, 3) + 2 * Self::name_work(name.len(), self.env.len(), 3)) as u64)?;
-        let existing_name = self.env.position(name).and_then(|pos| self.env.entry(pos).map(|(n, _)| n.clone()));
+        let pos = self.env.position(name);
+        let existing_name = pos.and_then(|p| self.env.entry(p).map(|(n, _)| n.clone()));
+        let has_array = self.arrays.arrays.contains_key(name);
+        let mut restore_credit = Credit::new(&self.live);
+        let extra_key = if has_array { name.len() as u64 } else { 0 };
+        restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array) + extra_key)?;
         let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
         let slot = frame.cells.len();
-        let placeholder = SavedCell { scalar: None, array: None };
+        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live) };
         match &existing_name {
             Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
             None => { frame.cells.insert(name, placeholder)?; }
         }
-        let scalar = match self.env.position(name) {
+        let scalar = match pos {
             Some(pos) if prefixed => self.env.entry(pos).map(|(_, v)| v.clone()),
             Some(pos) => Some(self.env.remove_at(pos).1),
             None => None,
         };
         let array = self.arrays.arrays.remove(name);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
-        frame.cells.replace_at(slot, SavedCell { scalar, array });
+        frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit });
         Ok(())
     }
 
@@ -223,12 +318,16 @@ pub(in super::super) fn is_call_var(name: &[u8]) -> bool {
 impl Fiber {
     /// `FUNCNAME`, `BASH_LINENO` or `BASH_SOURCE`, innermost call first and with no trailing
     /// `main` entry; `None` outside any function or for another name.
+    #[inline(never)]
     pub(in super::super) fn call_stack(&self, var: &[u8]) -> Result<Option<KVec<KBytes>>, Fail> {
         if self.vm.call_depth == 0 || !is_call_var(var) {
             return Ok(None);
         }
+        if self.vm.call_depth > self.shell.lim.vals[I_ARRAY_ELEMENTS] {
+            return Err(Fail::Elements);
+        }
         self.charge_work(1 + self.vm.frames.len() as u64 / 64)?;
-        let mut out = KVec::new_in(&self.live);
+        let mut out = KVec::with_capacity_in(self.vm.call_depth as usize, &self.live)?;
         for frame in self.vm.frames.iter().rev() {
             let Frame::Func(f) = frame else { continue };
             let line = super::super::expand::number(i64::from(f.call_line));
@@ -237,7 +336,7 @@ impl Fiber {
                 b"BASH_LINENO" => line.bytes(),
                 _ => b"main",
             };
-            out.try_push(bytes_in(item, &self.live)?)?;
+            out.try_push(self.copy_charged(item)?)?;
         }
         Ok(Some(out))
     }
@@ -284,6 +383,7 @@ const NAMEREF_MAX_CHAIN: usize = 100;
 impl Fiber {
     /// The end of the nameref chain from `name`: the first name that is not a reference or whose
     /// target is empty; `None` when the chain is circular or longer than `NAMEREF_MAX_CHAIN`.
+    #[inline(never)]
     pub(in super::super) fn ref_chain(&self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
         let mut cur = bytes_in(name, &self.live)?;
         for _ in 0..=NAMEREF_MAX_CHAIN {
@@ -323,6 +423,20 @@ impl Fiber {
         }
         Ok(())
     }
+}
+
+/// Parses a leading signed base-10 integer matching JS `parseInt(arg, 10)` when `>= 1`.
+pub(super) fn parse_loop_count(mut s: &[u8]) -> Option<usize> {
+    while let Some((_, r)) = s.split_first().filter(|(b, _)| b.is_ascii_whitespace() || **b == 0x0b) { s = r; }
+    let neg = s.first() == Some(&b'-');
+    if matches!(s.first(), Some(b'-' | b'+')) { s = &s[1..]; }
+    let (mut digits, mut nz, mut acc) = (0usize, false, 0usize);
+    for &b in s.iter().take_while(|b| b.is_ascii_digit()) {
+        digits += 1;
+        nz |= b != b'0';
+        acc = acc.saturating_mul(10).saturating_add(usize::from(b - b'0'));
+    }
+    (digits > 0 && !neg && nz).then_some(acc)
 }
 
 /// POSIX special builtins: a function of that name is fatal in posix mode (§5.1 item 1).

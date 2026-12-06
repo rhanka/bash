@@ -1,5 +1,6 @@
 {
   "cases": {
+    "l5/06-fn-attrs-global-quirk": "not-covered: the script pipes through env and sort, which land in a later lot",
     "l5/28-redir-order-and-dup": "V21",
     "l5/29-redir-append-clobber-noclobber": "V22",
     "l5/30-redir-numeric-fds-persistent": "V20",

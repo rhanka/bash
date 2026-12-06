@@ -1,0 +1,16 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/32-redir-move-and-close",
+  "steps": [
+    {
+      "script": "exec 5>/m; exec 6>&5-; echo x >&5; echo s:$?; echo y >&6; cat /m; echo o 1>&2-; : 7>&-; echo closed-unopened:$?; echo bad 1>&-; echo c1:$?; echo drop >&2 2>&-; echo c2:$?"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection"
+  ],
+  "title": "Descriptor move >&N- and close >&- on user and standard fds"
+}

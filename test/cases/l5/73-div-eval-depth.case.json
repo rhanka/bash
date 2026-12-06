@@ -1,0 +1,24 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "engine": {
+    "executionLimits": {
+      "maxSourceDepth": 10
+    }
+  },
+  "id": "l5/73-div-eval-depth",
+  "steps": [
+    {
+      "script": "s='eval \"$s\"'; eval \"$s\""
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "eval",
+    "limits",
+    "divergence",
+    "sandbox"
+  ],
+  "title": "Expected divergence (row 7): recursive eval bounded by maxSourceDepth with exit 126"
+}

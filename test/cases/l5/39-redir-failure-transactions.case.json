@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/39-redir-failure-transactions",
+  "steps": [
+    {
+      "script": "for i in 1; do echo x; done >/o1 </nosuch; echo s:$?; for i in 1; do echo y; done </nosuch >/o2; [[ -e /o2 ]] || echo no-o2; for i in 1; do :; done 2>/e.txt </nosuch; cat /e.txt; : >/a1 </nosuch >/b1; [[ -e /a1 && ! -e /b1 ]] && echo partial"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "errors"
+  ],
+  "title": "Left-to-right redirection failure transactions preserving earlier creations and routing diagnostics"
+}

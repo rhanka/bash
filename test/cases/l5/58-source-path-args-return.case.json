@@ -1,0 +1,22 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/lib/a.sh": "echo \"a:$#:$1:$2\"\nreturn 4\necho no\n",
+    "/w/b.sh": "echo b\n",
+    "/w/brk.sh": "break\n"
+  },
+  "id": "l5/58-source-path-args-return",
+  "steps": [
+    {
+      "script": "PATH=/lib:$PATH; source -- a.sh x y; echo r:$?:$#; . ./b.sh; for i in 1 2; do . ./brk.sh; echo no; done; echo brk:$?; source nosuch.sh; echo m:$?; . ; echo n:$?"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "source"
+  ],
+  "title": "source and . PATH lookup, -- handling, arguments, return from sourced script, break across source, and errors"
+}

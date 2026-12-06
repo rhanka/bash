@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/36-redir-compound-all-kinds",
+  "steps": [
+    {
+      "script": "{ echo grp; } >/k0; if true; then echo if; fi >/k1; for i in 1 2; do echo $i; done >/k2; for ((i=0;i<2;i++)); do echo cf$i; done >/k2b; i=0; while (( i < 2 )); do echo w$i; i=$((i+1)); done >/k3; until (( i == 0 )); do echo u$i; i=$((i-1)); done >/k3b; case a in a) echo c;; esac >/k4; ( echo sub ) >/k5; [[ a ]] >/k6; (( 1 )) >/k7; cat /k0 /k1 /k2 /k2b /k3 /k3b /k4 /k5 /k6 /k7"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "compound"
+  ],
+  "title": "Output redirections on all 10 compound command kinds"
+}

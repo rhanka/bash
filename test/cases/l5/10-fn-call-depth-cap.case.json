@@ -1,0 +1,22 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "engine": {
+    "executionLimits": {
+      "maxCallDepth": 20
+    }
+  },
+  "id": "l5/10-fn-call-depth-cap",
+  "steps": [
+    {
+      "script": "f(){ echo -n .; f; }; f; echo unreachable"
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "functions",
+    "limits"
+  ],
+  "title": "Recursive function call exceeding maxCallDepth exits 126 keeping partial stdout"
+}

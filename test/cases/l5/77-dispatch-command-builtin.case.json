@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/77-dispatch-command-builtin",
+  "steps": [
+    {
+      "script": "true(){ echo F-true; }; command true; echo c:$?; builtin true; echo b:$?; read(){ echo F-read; }; echo in | read; command -v cd"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "pending-l6a",
+    "dispatch",
+    "builtins"
+  ],
+  "title": "command, builtin, and read dispatch precedence against user functions (pending-l6a)"
+}

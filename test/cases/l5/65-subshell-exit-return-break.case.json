@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/65-subshell-exit-return-break",
+  "steps": [
+    {
+      "script": "(exit 5; echo NO_EXIT); echo e:$?; f() ( return 3; echo NO_RET ); f; echo r:$?; for i in 1 2; do (break 0; echo NO_B0); echo b$i:$?; done; (break 0; echo out_sub_ok); echo end:$?"
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "subshell",
+    "return",
+    "break"
+  ],
+  "title": "exit, return, and break inside subshells skip trailing subshell commands without exiting parent"
+}

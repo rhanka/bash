@@ -1,0 +1,29 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "files": {
+    "/s.sh": "false\necho in-source\n",
+    "/u.sh": "echo $unset_v\n"
+  },
+  "id": "l5/45-errexit-contained-in-eval-source",
+  "steps": [
+    {
+      "script": "set -e; eval 'false; echo in-eval'; echo after:$?"
+    },
+    {
+      "script": "set -e; . /s.sh; echo after:$?"
+    },
+    {
+      "script": "set -u; eval 'echo $unset_v'; echo eu:$?; . /u.sh; echo su:$?"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "errexit",
+    "nounset",
+    "eval",
+    "source"
+  ],
+  "title": "errexit and nounset contained at top level of eval and source"
+}
