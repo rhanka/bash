@@ -764,3 +764,94 @@ fn conditional_regex_charges_work_budget() {
     assert_eq!(r.status, Status::LimitExceeded);
     assert_eq!(r.limit_name.as_deref(), Some("maxWorkUnits"));
 }
+
+#[test]
+fn conditional_rhs_substitutions_and_arith_errors() {
+    let sh = seeded_vfs_shell();
+    // Resumable $(...) on RHS of ==, !=, =~ with pattern/regex quoting semantics.
+    let (exit, out, err) = run_vfs(&sh,
+        "[[ hello == \"$(echo hello)\" ]]; echo $?; \
+         [[ hello == $(echo 'h*') ]]; echo $?; \
+         [[ hello == \"$(echo 'h*')\" ]]; echo $?; \
+         [[ 'h*' == \"$(echo 'h*')\" ]]; echo $?; \
+         [[ hello != $(echo 'h*') ]]; echo $?; \
+         [[ world != $(echo 'h*') ]]; echo $?; \
+         [[ hello =~ $(echo '^h') ]]; echo $?; \
+         [[ hello =~ \"$(echo '^h')\" ]]; echo $?; \
+         [[ world =~ $(echo '^h') ]]; echo $?; \
+         [[ hello == $(echo 'h*')$(echo 'o') ]]; echo $?"
+    );
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n0\n1\n0\n1\n0\n0\n0\n1\n0\n"));
+
+    // Arithmetic errors on every [[ ]] operand path exit 1 (Completed), never 126 (LimitExceeded).
+    for script in [
+        "[[ $((1+)) -eq 1 ]]",
+        "[[ 1 -eq $((1+)) ]]",
+        "[[ -d $((1+)) ]]",
+        "[[ $((1+)) ]]",
+        "[[ hello == $((1+)) ]]",
+        "[[ hello =~ $((1+)) ]]",
+    ] {
+        let mut f = fib(&sh, script);
+        let r = run_done(&mut f);
+        assert_eq!((r.exit, r.status), (1, Status::Completed), "{script}");
+        assert!(!drain(&mut f, true).is_empty(), "{script}");
+    }
+    let (exit, out, err) = run_vfs(&sh, "[[ $((1+)) -eq 1 ]]; echo $?");
+    assert_eq!((exit, out.as_str()), (0, "1\n"));
+    assert!(!err.is_empty());
+
+    // Host-mount $(cat ...) on RHS of == and =~ suspends to host and resumes cleanly.
+    struct CatReply(&'static [u8]);
+    impl<'a> BatchList<'a, BatchResult<'a>> for CatReply {
+        fn len(&self) -> usize { 2 }
+        fn at(&'a self, i: usize) -> Option<BatchResult<'a>> {
+            match i {
+                0 => Some(Ok(BatchOk::Info(HostStat {
+                    kind: HostKind::File, size: self.0.len() as u64, mode: 0o644, mtime_ms: 0, dev: 0, ino: 1,
+                }))),
+                1 => Some(Ok(BatchOk::Data(self.0))),
+                _ => None,
+            }
+        }
+    }
+    let host_sh = mounted(b"/m");
+    let run_host_cat = |script: &str| -> (i32, Status, usize) {
+        let mut f = fib(&host_sh, script);
+        let mut calls = 0usize;
+        let mut step = f.run(100_000);
+        loop {
+            match step {
+                Step::Done(r) => return (r.exit, r.status, calls),
+                Step::OutOfFuel => step = f.run(100_000),
+                Step::Host { epoch, req } => {
+                    calls += 1;
+                    let body: &'static [u8] = match &req {
+                        HostReq::FsBatch { ops, .. } => match &ops[..] {
+                            [BatchOp::Stat(_), BatchOp::ReadFile { path, offset: 0, .. }] => match path.as_slice() {
+                                b"/pat" => b"h*\n",
+                                b"/re" => b"^h\n",
+                                b"/lit" => b"hello\n",
+                                _ => panic!("unexpected path"),
+                            },
+                            _ => panic!("unexpected fs op"),
+                        },
+                        _ => panic!("expected fs-batch"),
+                    };
+                    step = f.resume(epoch, Outcome::Fs(&CatReply(body))).unwrap();
+                }
+            }
+        }
+    };
+    for (script, want) in [
+        ("[[ hello == $(cat /m/pat) ]]", 0),
+        ("[[ hello == \"$(cat /m/pat)\" ]]", 1),
+        ("[[ hello == \"$(cat /m/lit)\" ]]", 0),
+        ("[[ hello =~ $(cat /m/re) ]]", 0),
+        ("[[ world =~ $(cat /m/re) ]]", 1),
+    ] {
+        let (code, status, calls) = run_host_cat(script);
+        assert_eq!((code, status), (want, Status::Completed), "{script}");
+        assert!(calls >= 1, "expected host fs call for {script}");
+    }
+}
