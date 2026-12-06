@@ -2875,104 +2875,25 @@ impl ParseCtx<'_, '_> {
                 | TokenKind::DSemi
                 | TokenKind::SemiAnd
                 | TokenKind::SemiSemiAnd
-        ) && !self.kind().is_redir_op()
-    }
-
-    pub(super) fn consume_word(&mut self, allow_brace: bool) -> Result<WordId, Error> {
-        let raw = self.lexeme();
-        self.set_word_origin(raw, self.lex.at(self.at))?;
-        self.advance();
-        // Error position is `self.pos()` AFTER consuming the word token, matching `just-bash@3.6.0`!
-        let err_pos = self.pos();
-        if allow_brace {
-            parse_word(raw, err_pos, self.ctx)
-        } else {
-            parse_word_no_brace(raw, err_pos, self.ctx)
-        }
-    }
-
-    #[inline(never)]
-    fn parse_assignment(&mut self) -> Result<Assign, Error> {
-        let raw = self.lexeme();
-        self.set_word_origin(raw, self.lex.at(self.at))?;
-        self.advance();
-        let err_pos = self.pos();
-
-        // Parse `name`, optional `[subscript]`, optional `+`, `=`, RHS
-        let mut i = 0;
-        while i < raw.len() && super::ident_byte(raw[i]) {
-            i += 1;
-        }
-        let name = self.ctx.ast.push_bytes(&raw[..i])?;
-        let subscript = if raw.get(i) == Some(&b'[') {
-            let sub_start = i + 1;
-            let mut depth = 1u32;
-            i += 1;
-            while i < raw.len() && depth > 0 {
-                match raw[i] {
-                    b'\\' if i + 1 < raw.len() => i += 2,
-                    b'[' => {
-                        depth += 1;
-                        i += 1;
-                    }
-                    b']' => {
-                        depth -= 1;
-                        i += 1;
-                    }
-                    _ => i += 1,
-                }
-            }
-            let sub_end = i.saturating_sub(1);
-            Some(self.ctx.ast.push_bytes(&raw[sub_start..sub_end])?)
-        } else {
-            None
-        };
-        let append = if raw.get(i) == Some(&b'+') {
-            i += 1;
-            true
-        } else {
-            false
-        };
-        if raw.get(i) == Some(&b'=') {
-            i += 1;
-        }
-        let rhs = &raw[i..];
-
-        // Array literal `name=(...)` / `name+=(...)`
-        if subscript.is_none() && rhs.starts_with(b"(") && rhs.ends_with(b")") && rhs.len() >= 2 {
-            let arr = parse_array_elements(&rhs[1..rhs.len() - 1], err_pos, self.ctx)?;
-            return Ok(Assign {
-                name,
-                subscript: None,
-                value: None,
-                array: Some(arr),
-                append,
-            });
-        }
-
-        let value = parse_word_no_brace(rhs, err_pos, self.ctx)?;
-        Ok(Assign {
-            name,
-            subscript,
-            value: Some(value),
-            array: None,
-            append,
-        })
+        ) && !self.cur_kind().is_redir_op()
     }
 
     fn is_redir_start(&self) -> bool {
-        if self.kind().is_redir_op() {
+        if self.cur_kind().is_redir_op() {
             return true;
         }
-        if self.kind() == TokenKind::FdVariable && self.peek_kind(1).is_redir_op() {
+        if self.cur_kind() == TokenKind::FdVariable && self.cur_peek_kind(1).is_redir_op() {
             return true;
         }
-        if self.kind() == TokenKind::Number && !self.is_quoted() && self.peek_kind(1).is_redir_op()
+        if self.cur_kind() == TokenKind::Number
+            && !self.cur_is_quoted()
+            && self.cur_peek_kind(1).is_redir_op()
         {
-            let cur = self.lex.at(self.at);
-            let next = self.lex.at(self.at + 1);
+            let s = self.cur_script();
+            let cur = s.lex.at(s.at);
+            let next = s.lex.at(s.at + 1);
             if cur.src_end == next.src_start {
-                if let Some(n) = parse_u64(cur.text.get(&self.lex.bytes)) {
+                if let Some(n) = parse_u64(cur.text.get(&s.lex.bytes)) {
                     return n <= i32::MAX as u64;
                 }
             }
@@ -2980,44 +2901,31 @@ impl ParseCtx<'_, '_> {
         false
     }
 
-    fn parse_trailing_redirs(&mut self) -> Result<Span, Error> {
-        let mut redirs = KVec::new_in(self.ctx.budget);
-        while self.is_redir_start() {
-            self.parse_redirection_entry(&mut redirs)?;
-        }
-        if redirs.is_empty() {
-            return Ok(Span::empty());
-        }
-        let r_start = self.ctx.ast.redirs.len();
-        if !redirs.is_empty() {
-            self.commit_redirs(&redirs, r_start)?;
-        }
-        Ok(Span::new(r_start, self.ctx.ast.redirs.len()))
-    }
-
+    /// Consumes a redirection prefix/op; pushes heredocs immediately (`Ok(None)`)
+    /// or returns `Ok(Some((fd, fd_var, op)))` when a target word must be parsed next.
     #[inline(never)]
-    fn parse_redirection_entry(
+    fn begin_redirection_entry(
         &mut self,
         redirs: &mut KVec<(Redir, Option<(bool, bool)>)>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<(Option<u32>, Option<Span>, RedirOp)>, Error> {
         let mut fd: Option<u32> = None;
         let mut fd_var: Option<Span> = None;
 
-        if self.kind() == TokenKind::Number {
-            fd = parse_u64(self.lexeme()).map(|v| v as u32);
-            self.advance();
-        } else if self.kind() == TokenKind::FdVariable {
-            fd_var = Some(self.ctx.ast.push_bytes(self.lexeme())?);
-            self.advance();
+        if self.cur_kind() == TokenKind::Number {
+            fd = parse_u64(self.cur_lexeme()).map(|v| v as u32);
+            self.cur_advance();
+        } else if self.cur_kind() == TokenKind::FdVariable {
+            fd_var = Some(self.push_cur_lexeme()?);
+            self.cur_advance();
         }
 
-        let op_kind = self.kind();
-        self.advance();
+        let op_kind = self.cur_kind();
+        self.cur_advance();
 
         if matches!(op_kind, TokenKind::DLess | TokenKind::DLessDash) {
             let strip_tabs = op_kind == TokenKind::DLessDash;
             if !self.is_word_like_in_list() {
-                return Err(self.error_here(format_args!("Expected here-document delimiter")));
+                return Err(self.err_static_here("Expected here-document delimiter"));
             }
             let quoted = self.is_quoted();
             self.advance(); // consume delimiter token
