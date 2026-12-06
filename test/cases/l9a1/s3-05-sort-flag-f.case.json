@@ -1,0 +1,23 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l9a1/s3-05-sort-flag-f",
+  "steps": [
+    {
+      "script": "sort -f",
+      "stdin": "Banana\napple\nCherry\ndate\n"
+    },
+    {
+      "script": "sort -f -r",
+      "stdin": "Banana\napple\nCherry\ndate\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort -f ignore-case (coverage)"
+}

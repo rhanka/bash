@@ -1,0 +1,23 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l9a1/s3-09-sort-flag-upper-m",
+  "steps": [
+    {
+      "script": "sort -M",
+      "stdin": "mar 3\njan 1\ndec 12\nfeb 2\nxyz 0\n"
+    },
+    {
+      "script": "sort -M -r",
+      "stdin": "mar 3\njan 1\ndec 12\nfeb 2\nxyz 0\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort -M month-sort (coverage)"
+}

@@ -1,0 +1,30 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/k.txt": "bob 30 nyc\namy 25 sfo\ncal 12 atl\ndan 9 nyc\neve 30 atl\n"
+  },
+  "id": "l9a1/s3-13-sort-flag-k",
+  "steps": [
+    {
+      "script": "sort -k 2,2 k.txt"
+    },
+    {
+      "script": "sort -k 3,3 -k 2,2n k.txt"
+    },
+    {
+      "script": "sort -k 1.2,1.3 k.txt"
+    },
+    {
+      "script": "sort -k 3 k.txt"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort -k key definitions (coverage)"
+}

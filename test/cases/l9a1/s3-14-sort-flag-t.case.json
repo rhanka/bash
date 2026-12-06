@@ -1,0 +1,24 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/c.csv": "bob,30,nyc\namy,25,sfo\ncal,12,atl\ndan,9,nyc\neve,30,atl\n"
+  },
+  "id": "l9a1/s3-14-sort-flag-t",
+  "steps": [
+    {
+      "script": "sort -t , -k 2,2n c.csv"
+    },
+    {
+      "script": "sort -t , -k 3 c.csv"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort -t field separator (coverage)"
+}
