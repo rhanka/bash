@@ -1669,55 +1669,99 @@ impl ParseCtx<'_, '_> {
         Ok(None)
     }
 
-/// Scans a parameter name (identifier with optional `[subscript]`, decimal positional, or special).
-/// Returns `(end_index, has_multi_subscript)`.
-fn scan_param_name(s: &[u8]) -> (usize, bool) {
-    let Some(&first) = s.first() else {
-        return (0, false);
-    };
-    if ident_start(first) {
-        let mut i = 1;
-        while s.get(i).is_some_and(|&b| ident_byte(b)) {
-            i += 1;
-        }
-        if s.get(i) == Some(&b'[') {
-            if let Some(end) = find_matching_bracket(s, i) {
-                i = end + 1;
-                if s.get(i) == Some(&b'[') {
-                    return (i, true);
+    fn find_matching_paren(&mut self, raw: SliceRef, open: usize) -> Result<Option<usize>, Error> {
+        let mut i = open + 1;
+        let len = raw.len();
+        let mut depth = 1u32;
+        let mut next_charge_at = i + 64;
+        while i < len {
+            self.charge_scan(i, &mut next_charge_at)?;
+            match self.slice(raw)[i] {
+                b'\\' if i + 1 < len => i += 2,
+                b'(' => {
+                    depth += 1;
+                    i += 1;
                 }
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(Some(i));
+                    }
+                    i += 1;
+                }
+                _ => i += 1,
             }
         }
-        return (i, false);
+        Ok(None)
     }
-    if first.is_ascii_digit() {
-        let mut i = 1;
-        while s.get(i).is_some_and(|b| b.is_ascii_digit()) {
-            i += 1;
-        }
-        return (i, false);
-    }
-    if matches!(first, b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-') {
-        return (1, false);
-    }
-    (0, false)
-}
 
-fn split_substring_colon(s: &[u8]) -> (&[u8], Option<&[u8]>) {
-    let mut paren = 0u32;
-    let mut brace = 0u32;
-    let mut bracket = 0u32;
-    let mut i = 0;
-    while i < s.len() {
-        match s[i] {
-            b'\\' if i + 1 < s.len() => i += 2,
-            b'(' => {
-                paren += 1;
-                i += 1;
+    fn analyze_unmatched_parens(
+        &mut self,
+        raw: SliceRef,
+        from: usize,
+        scan: &mut ParenScan,
+    ) -> Result<(), Error> {
+        scan.analyzed = true;
+        let mut j = from;
+        let len = raw.len();
+        let mut next_charge_at = j + 64;
+        while j < len {
+            self.charge_scan(j, &mut next_charge_at)?;
+            match self.slice(raw)[j] {
+                b'\\' if j + 1 < len => j += 2,
+                b'(' => {
+                    scan.unmatched_opens.try_push(j as u32)?;
+                    j += 1;
+                }
+                b')' => {
+                    scan.unmatched_opens.pop();
+                    j += 1;
+                }
+                _ => j += 1,
             }
-            b')' => {
-                paren = paren.saturating_sub(1);
+        }
+        Ok(())
+    }
+
+    fn try_brace_at(
+        &mut self,
+        raw: SliceRef,
+        open_idx: usize,
+        _err_pos: Pos,
+        scan: &mut BraceScan,
+    ) -> Result<BraceOutcome, Error> {
+        if scan.analyzed && !scan.is_valid_open(open_idx) {
+            return Ok(BraceOutcome::None);
+        }
+        let len = raw.len();
+        let mut i = open_idx + 1;
+        let mut depth = 1u32;
+        let mut in_sq = false;
+        let mut in_dq = false;
+        let mut commas = KVec::new_in(self.budget);
+        let mut next_charge_at = i + 64;
+
+        while i < len && depth > 0 {
+            self.charge_scan(i, &mut next_charge_at)?;
+            let bytes = self.slice(raw);
+            let b = bytes[i];
+            if in_sq {
+                if b == b'\'' {
+                    in_sq = false;
+                }
                 i += 1;
+                continue;
+            }
+            if in_dq {
+                if b == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    in_dq = false;
+                }
+                i += 1;
+                continue;
             }
             b'{' => {
                 brace += 1;
