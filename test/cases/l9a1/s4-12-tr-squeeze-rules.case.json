@@ -1,0 +1,39 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-12-tr-squeeze-rules",
+  "steps": [
+    {
+      "script": "tr -s a",
+      "stdin": "aabbccaa\n"
+    },
+    {
+      "script": "tr -s ab x",
+      "stdin": "aabbccaa\n"
+    },
+    {
+      "script": "tr -s a-c",
+      "stdin": "aabbccaa\n"
+    },
+    {
+      "script": "tr -cs 'a\\n' x",
+      "stdin": "aabbccaa\n"
+    },
+    {
+      "script": "tr -s b ''",
+      "stdin": "aabbccaa\n"
+    },
+    {
+      "script": "tr -s '' b",
+      "stdin": "aabbccaa\n"
+    },
+    {
+      "script": "tr -c -s a",
+      "stdin": "aabbccaa\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr"
+  ],
+  "title": "tr -s squeeze behavior with SET1, SET2, empty SETs, and -c"
+}

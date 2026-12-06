@@ -1,0 +1,37 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxLoopIterations": 20
+    }
+  },
+  "id": "l9a1/s4-18-tr-limit-set-iterations",
+  "steps": [
+    {
+      "script": "tr a-c x",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr a-zA-Z0-9 x; echo after",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr x a-zA-Z0-9",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr -d '[:alnum:]'",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr abcdefgh x",
+      "stdin": "abc\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "limits"
+  ],
+  "title": "tr maxLoopIterations limit during SET expansion"
+}

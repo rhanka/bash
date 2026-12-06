@@ -1,0 +1,43 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/crlf.txt": "a\r\nb\r\n",
+    "/w/sp.txt": "a   b\t\tc\n\n\nd\n"
+  },
+  "id": "l9a1/s4-10-tr-escapes",
+  "steps": [
+    {
+      "script": "tr '\\n' ' '",
+      "stdin": "Hello-World\\x\n"
+    },
+    {
+      "script": "tr '\\t' _ < sp.txt",
+      "stdin": "Hello-World\\x\n"
+    },
+    {
+      "script": "tr -d '\\r' < crlf.txt",
+      "stdin": "Hello-World\\x\n"
+    },
+    {
+      "script": "tr '\\\\' /",
+      "stdin": "Hello-World\\x\n"
+    },
+    {
+      "script": "tr -d '\\-'",
+      "stdin": "Hello-World\\x\n"
+    },
+    {
+      "script": "tr 'o\\' x",
+      "stdin": "Hello-World\\x\n"
+    },
+    {
+      "script": "tr '\\H' x",
+      "stdin": "Hello-World\\x\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr"
+  ],
+  "title": "tr basic escapes \\n, \\t, \\r, \\\\, \\-, trailing \\, and unknown escapes"
+}

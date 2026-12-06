@@ -1,0 +1,47 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-06-tr-clusters-long",
+  "steps": [
+    {
+      "script": "tr -cd 'a-z\\n'",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr -dc 'a-z\\n'",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr -Cd 'a-z\\n'",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr -cs 'a-zA-Z' '\\n'",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr -ds l",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr --delete l",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr --squeeze-repeats l",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr --complement --delete 'a-z\\n'",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr --complement 'a-z\\n' _",
+      "stdin": "Hello, World 123\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr"
+  ],
+  "title": "tr clustered flags and long options"
+}

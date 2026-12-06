@@ -1,0 +1,39 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-13-tr-operands",
+  "steps": [
+    {
+      "script": "tr a -d",
+      "stdin": "a-d banana\n"
+    },
+    {
+      "script": "tr a b c",
+      "stdin": "a-d banana\n"
+    },
+    {
+      "script": "tr -d a b c",
+      "stdin": "a-d banana\n"
+    },
+    {
+      "script": "tr -- a b",
+      "stdin": "a-d banana\n"
+    },
+    {
+      "script": "tr -- -d x",
+      "stdin": "a-d banana\n"
+    },
+    {
+      "script": "tr a -- b",
+      "stdin": "a-d banana\n"
+    },
+    {
+      "script": "tr - _",
+      "stdin": "a-d banana\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr"
+  ],
+  "title": "tr option positioning, extra operands, --, and lone -"
+}
