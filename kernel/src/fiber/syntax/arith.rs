@@ -500,15 +500,76 @@ impl ParseCtx<'_, '_> {
     fn arith_push_ternary_cons(&mut self, f: ArithExprFrame) -> PRes {
         let (src, at, err_pos, origin) = (f.src, f.at, f.err_pos, f.origin);
         self.push_frame(ParseFrame::ArithExpr(f))?;
-        let child = KBox::try_new_in(
-            ArithExprFrame::new(ArithMode::TernaryCons, src, at, err_pos, origin, self.budget),
-            self.budget,
-        )
-        .map_err(|(_, e)| Error::Memory(e))?;
-        self.push_frame(ParseFrame::ArithExpr(child))?;
-        Ok(())
+        self.arith_push_frame(ArithMode::TernaryCons, src, at, err_pos, origin)
     }
 
+    #[inline(never)]
+    fn arith_parse_ident(
+        &mut self,
+        f: &mut ArithExprFrame,
+        try_concat: &mut bool,
+    ) -> PRes<Option<ArithId>> {
+        let start = f.at;
+        let bytes = self.slice(f.src);
+        while bytes.get(f.at).is_some_and(|&x| ident_byte(x)) {
+            f.at += 1;
+        }
+        let ident_slice = f.src.sub(start, f.at);
+        if self.slice(f.src).get(f.at) != Some(&b'[') {
+            let name = self.push_slice_bytes(ident_slice)?;
+            *try_concat = true;
+            return Ok(Some(self.push_arith(ArithExpr::Var { name, has_dollar: false })?));
+        }
+        let array = self.push_slice_bytes(ident_slice)?;
+        let (sub_start, sub_end) = scan_delimited(self.slice(f.src), &mut f.at, b'[', b']');
+        let (ts, te) = trim_ascii_bounds(self.slice(f.src), sub_start, sub_end);
+        let trimmed = &self.slice(f.src)[ts..te];
+        if trimmed.is_empty() || is_quoted_key(trimmed) {
+            let string_key = if trimmed.is_empty() {
+                None
+            } else {
+                Some(self.push_slice_bytes(f.src.sub(ts + 1, te - 1))?)
+            };
+            self.arith_finish_subscript(f, array, None, string_key)
+        } else {
+            let (sub_ref, sub_origin) = (f.src.sub(ts, te), f.origin.sub(ts, te));
+            self.arith_push_sub_arith(*f, ArithPhase::AfterSubscript1 { array }, sub_ref, sub_origin)?;
+            Ok(None)
+        }
+    }
+
+    #[inline(never)]
+    fn arith_finish_subscript(
+        &mut self,
+        f: &mut ArithExprFrame,
+        array: Span,
+        idx1: Option<ArithId>,
+        string_key: Option<Span>,
+    ) -> PRes<Option<ArithId>> {
+        if self.slice(f.src).get(f.at) == Some(&b'[') {
+            if let Some((sub_ref, sub_origin)) = self.arith_scan_second_subscript(f) {
+                self.arith_push_sub_arith(
+                    *f,
+                    ArithPhase::AfterSubscript2 { array, idx1: idx1.map_or(NONE_U32, |id| id.0) },
+                    sub_ref,
+                    sub_origin,
+                )?;
+                return Ok(None);
+            }
+            let index = match idx1 {
+                Some(id) => id,
+                None => self.push_arith(ArithExpr::Number(0))?,
+            };
+            return Ok(Some(self.push_arith(ArithExpr::DoubleSubscript { array, index })?));
+        }
+        Ok(Some(self.push_arith(ArithExpr::ArrayElement {
+            array,
+            index: idx1,
+            string_key,
+        })?))
+    }
+
+    #[inline(never)]
     fn arith_scan_second_subscript(
         &self,
         f: &mut ArithExprFrame,
@@ -527,11 +588,31 @@ impl ParseCtx<'_, '_> {
         matches!(next, Some(b'$' | b'`')) || next.is_some_and(|&c| ident_byte(c))
     }
 
+    #[inline(never)]
+    fn arith_reduce_bin(&mut self, bbase: usize, min_prec: u8, right_assoc: bool) -> PRes {
+        while self.arith_bin_ops.len() > bbase {
+            let packed = *self.arith_bin_ops.last().unwrap();
+            let top_op = BIN_OPS[(packed & 0xff) as usize].0;
+            let top_prec = (packed >> 8) as u8;
+            if top_prec > min_prec || (top_prec == min_prec && !right_assoc) {
+                self.arith_bin_ops.pop();
+                let right = ArithId(self.arith_bin_vals.pop().unwrap());
+                let left = ArithId(self.arith_bin_vals.pop().unwrap());
+                let node = self.push_arith(ArithExpr::Binary { op: top_op, left, right })?;
+                self.arith_bin_vals.try_push(node.0).map_err(|e| self.fail_mem(e))?;
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
     fn arith_finish_primary(
         &mut self,
         f: &mut ArithExprFrame,
         mut expr: ArithId,
-    ) -> Result<Reduction, Error> {
+    ) -> PRes<Reduction> {
         // Postfix ++/--
         if !self.arith_is_syntax_error(expr) {
             skip_ws(self.slice(f.src), &mut f.at);
@@ -543,7 +624,7 @@ impl ParseCtx<'_, '_> {
             if let Some(op) = post_op {
                 self.step(f.err_pos)?;
                 f.at += 2;
-                expr = self.ast.push_arith(ArithExpr::Unary {
+                expr = self.push_arith(ArithExpr::Unary {
                     op,
                     operand: expr,
                     prefix: false,
@@ -552,30 +633,34 @@ impl ParseCtx<'_, '_> {
         }
 
         // Prefix unary chain
-        if !f.unary_ops.is_empty() {
+        let si = f.save_idx as usize;
+        let ubase = self.tmp_aux[si + SAVE_UNARY] as usize;
+        if self.arith_unary.len() > ubase {
             if self.arith_is_syntax_error(expr) {
-                let (s, e) = f.last_unary_op;
-                self.arith_patch_err_tok_slice(expr, f.src.sub(s, e))?;
-                f.unary_ops.clear();
+                let op_idx = *self.arith_unary.last().unwrap() as usize;
+                self.arith_patch_err_tok(expr, UNARY_OPS[op_idx].1)?;
+                self.arith_unary.truncate(ubase);
             } else {
-                for &op in f.unary_ops.iter().rev() {
-                    expr = self.ast.push_arith(ArithExpr::Unary {
+                while self.arith_unary.len() > ubase {
+                    let op = UNARY_OPS[self.arith_unary.pop().unwrap() as usize].0;
+                    expr = self.push_arith(ArithExpr::Unary {
                         op,
                         operand: expr,
                         prefix: true,
                     })?;
                 }
-                f.unary_ops.clear();
             }
         }
 
         // Binary shunting-yard
+        let bbase = self.tmp_aux[si + SAVE_BIN_OPS] as usize;
+        let vbase = self.tmp_aux[si + SAVE_BIN_VALS] as usize;
         if self.arith_is_syntax_error(expr) {
-            if !f.bin_ops.is_empty() {
-                let (s, e) = f.last_bin_op;
-                self.arith_patch_err_tok_slice(expr, f.src.sub(s, e))?;
-                f.bin_ops.clear();
-                f.bin_vals.clear();
+            if self.arith_bin_ops.len() > bbase {
+                let packed = *self.arith_bin_ops.last().unwrap();
+                self.arith_patch_err_tok(expr, BIN_OPS[(packed & 0xff) as usize].1)?;
+                self.arith_bin_ops.truncate(bbase);
+                self.arith_bin_vals.truncate(vbase);
             }
             return self.arith_finish_bin(f, expr);
         }
