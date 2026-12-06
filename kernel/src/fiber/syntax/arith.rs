@@ -604,132 +604,25 @@ impl ParseCtx<'_, '_> {
                     prefix: false,
                 })?;
             }
-            self.skip_ws();
-            let Some((op, len)) = self.peek_assign_op() else {
-                break next;
-            };
-            cur_left = next;
-            cur_op = op;
-            cur_len = len;
-        };
-        let mut acc = value;
-        for &(op, var, subscript, string_key) in chain.iter().rev() {
-            acc = self.ctx.ast.push_arith(ArithExpr::Assign {
-                op,
-                var,
-                subscript,
-                string_key,
-                value: acc,
-            })?;
         }
-        Ok(acc)
-    }
 
-    fn peek_assign_op(&self) -> Option<(ArithAssignOp, usize)> {
-        match self.rest() {
-            [b'<', b'<', b'=', ..] => Some((ArithAssignOp::Shl, 3)),
-            [b'>', b'>', b'=', ..] => Some((ArithAssignOp::Shr, 3)),
-            [b'+', b'=', ..] => Some((ArithAssignOp::Add, 2)),
-            [b'-', b'=', ..] => Some((ArithAssignOp::Sub, 2)),
-            [b'*', b'=', ..] => Some((ArithAssignOp::Mul, 2)),
-            [b'/', b'=', ..] => Some((ArithAssignOp::Div, 2)),
-            [b'%', b'=', ..] => Some((ArithAssignOp::Mod, 2)),
-            [b'&', b'=', ..] => Some((ArithAssignOp::BitAnd, 2)),
-            [b'|', b'=', ..] => Some((ArithAssignOp::BitOr, 2)),
-            [b'^', b'=', ..] => Some((ArithAssignOp::BitXor, 2)),
-            [b'=', next, ..] if *next != b'=' => Some((ArithAssignOp::Assign, 1)),
-            [b'='] => Some((ArithAssignOp::Assign, 1)),
-            _ => None,
-        }
-    }
-
-    fn parse_ternary(&mut self) -> Result<ArithId, Error> {
-        let cond = self.parse_bin_expr()?;
-        if self.is_syntax_error(cond) {
-            return Ok(cond);
-        }
-        self.skip_ws();
-        if self.src.get(self.at) != Some(&b'?') {
-            return Ok(cond);
-        }
-        self.parse_ternary_tail(cond)
-    }
-
-    #[inline(never)]
-    fn parse_ternary_tail(&mut self, first_cond: ArithId) -> Result<ArithId, Error> {
-        let mut chain = KVec::new_in(self.ctx.budget);
-        let mut cur_cond = first_cond;
-        let alternate = loop {
-            self.step()?;
-            self.at += 1;
-            self.ctx.enter_depth(self.err_pos)?;
-            let consequent = self.parse_comma();
-            self.ctx.leave_depth();
-            let consequent = consequent?;
-            if self.is_syntax_error(consequent) {
-                return Ok(consequent);
+        // Prefix unary chain
+        if !f.unary_ops.is_empty() {
+            if self.arith_is_syntax_error(expr) {
+                let (s, e) = f.last_unary_op;
+                self.arith_patch_err_tok_slice(expr, f.src.sub(s, e))?;
+                f.unary_ops.clear();
+            } else {
+                for &op in f.unary_ops.iter().rev() {
+                    expr = self.ast.push_arith(ArithExpr::Unary {
+                        op,
+                        operand: expr,
+                        prefix: true,
+                    })?;
+                }
+                f.unary_ops.clear();
             }
-            self.skip_ws();
-            if self.src.get(self.at) != Some(&b':') {
-                return self.syntax_error(b"`:' expected for conditional expression", self.rest());
-            }
-            self.at += 1;
-            chain.try_push((cur_cond, consequent))?;
-            let next = self.parse_bin_expr()?;
-            if self.is_syntax_error(next) {
-                return Ok(next);
-            }
-            self.skip_ws();
-            if self.src.get(self.at) != Some(&b'?') {
-                break next;
-            }
-            cur_cond = next;
-        };
-        let mut acc = alternate;
-        for &(cond, consequent) in chain.iter().rev() {
-            acc = self.ctx.ast.push_arith(ArithExpr::Ternary {
-                cond,
-                consequent,
-                alternate: acc,
-            })?;
         }
-        Ok(acc)
-    }
-
-    fn peek_bin_op(&self) -> Option<(ArithBinOp, u8, usize)> {
-        match self.rest() {
-            [b'|', b'|', ..] => Some((ArithBinOp::LogOr, 1, 2)),
-            [b'&', b'&', ..] => Some((ArithBinOp::LogAnd, 2, 2)),
-            [b'|', b'=', ..] => None,
-            [b'|', ..] => Some((ArithBinOp::BitOr, 3, 1)),
-            [b'^', b'=', ..] => None,
-            [b'^', ..] => Some((ArithBinOp::BitXor, 4, 1)),
-            [b'&', b'=', ..] => None,
-            [b'&', ..] => Some((ArithBinOp::BitAnd, 5, 1)),
-            [b'=', b'=', ..] => Some((ArithBinOp::Eq, 6, 2)),
-            [b'!', b'=', ..] => Some((ArithBinOp::Ne, 6, 2)),
-            [b'<', b'<', b'=', ..] => None,
-            [b'>', b'>', b'=', ..] => None,
-            [b'<', b'<', ..] => Some((ArithBinOp::Shl, 8, 2)),
-            [b'>', b'>', ..] => Some((ArithBinOp::Shr, 8, 2)),
-            [b'<', b'=', ..] => Some((ArithBinOp::Le, 7, 2)),
-            [b'>', b'=', ..] => Some((ArithBinOp::Ge, 7, 2)),
-            [b'<', ..] => Some((ArithBinOp::Lt, 7, 1)),
-            [b'>', ..] => Some((ArithBinOp::Gt, 7, 1)),
-            [b'+', b'+' | b'=', ..] => None,
-            [b'+', ..] => Some((ArithBinOp::Add, 9, 1)),
-            [b'-', b'-' | b'=', ..] => None,
-            [b'-', ..] => Some((ArithBinOp::Sub, 9, 1)),
-            [b'*', b'*', ..] => Some((ArithBinOp::Pow, 11, 2)),
-            [b'*', b'=', ..] => None,
-            [b'*', ..] => Some((ArithBinOp::Mul, 10, 1)),
-            [b'/', b'=', ..] => None,
-            [b'/', ..] => Some((ArithBinOp::Div, 10, 1)),
-            [b'%', b'=', ..] => None,
-            [b'%', ..] => Some((ArithBinOp::Mod, 10, 1)),
-            _ => None,
-        }
-    }
 
     /// Iterative shunting-yard parser for all binary operators (`||` through `**`),
     /// avoiding an 11-deep Rust call-stack chain per nesting level.
