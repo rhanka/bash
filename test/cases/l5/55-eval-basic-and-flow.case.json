@@ -1,0 +1,16 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/55-eval-basic-and-flow",
+  "steps": [
+    {
+      "script": "x=1; eval 'y=$((x+1)); echo $y'; eval; echo e:$?; eval '   '; echo ws:$?; for i in 1 2 3; do eval 'if [[ $i == 2 ]]; then break; fi'; echo $i; done; f(){ eval 'return 7'; echo no; }; f; echo r:$?; eval -; echo dash:$?; eval -- echo dd; eval -x; echo s:$?"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "eval"
+  ],
+  "title": "eval execution, empty/whitespace operands, break and return across eval, -, --, and invalid option"
+}

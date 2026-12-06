@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/49-builtins-missing",
+  "steps": [
+    {
+      "script": "caller; echo c:$?; ulimit -n; echo u:$?; umask; echo m:$?; times; echo t:$?; kill 1; echo k:$?; jobs; echo j:$?; fg; echo fg:$?; bg; echo bg:$?; disown; echo d:$?; suspend; echo s:$?; fc; echo fc:$?; enable; echo en:$?"
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "builtins",
+    "coverage"
+  ],
+  "title": "All 12 unimplemented shell builtins emit bash:builtin:<name> and fail with 127"
+}

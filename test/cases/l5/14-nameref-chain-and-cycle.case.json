@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/14-nameref-chain-and-cycle",
+  "steps": [
+    {
+      "script": "a=1; declare -n r=a s=r; s=2; echo \"$a\"; arr=(x y z); declare -n e='arr[1]'; e=Y; echo \"${arr[*]}\"; declare -n c1=c2 c2=c1; echo \"[$c1]\"; c1=v; echo s:$?; declare -n bad=@; echo b:$?; declare -n empty; empty=nosuch; echo \"[${empty-u}]\"; empty=a; empty=9; echo \"$a\"; declare +n r; r=plain; echo \"$r|$a\""
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "nameref",
+    "declare"
+  ],
+  "title": "Nameref chains, array element targets, cycles, invalid targets, empty targets, and declare +n"
+}

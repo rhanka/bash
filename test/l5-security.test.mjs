@@ -1,8 +1,24 @@
 // L5 gate 6, slice L5-1 parts: prototype-like names in functions, locals and namerefs (S10), and a
 // growing cell stack stopping at maxLiveBytes (S4).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 import { Bash } from "@sentropic/bash";
+import { repoRoot } from "./helpers.mjs";
+import { walk } from "../tools/lib.mjs";
+
+test("L5 gate 6: fiber.rs forbids unsafe_code and non-exempt kernel files contain zero unsafe", () => {
+  assert.match(readFileSync(join(repoRoot, "kernel", "src", "fiber.rs"), "utf8"), /^#!\[forbid\(unsafe_code\)\]/m);
+  const root = join(repoRoot, "kernel", "src");
+  for (const f of walk(root, (p) => p.endsWith(".rs"))) {
+    const rel = relative(root, f);
+    if (rel.startsWith("mem/") || rel.startsWith("glue/") || rel.startsWith("bindings/")) continue;
+    readFileSync(f, "utf8").split("\n").forEach((line, i) => {
+      if (!/^\s*\/\//.test(line)) assert.doesNotMatch(line, /\bunsafe\b/, `${rel}:${i + 1}`);
+    });
+  }
+});
 
 test("S10: __proto__, constructor and toString are ordinary function, local and nameref names", async () => {
   const script = '__proto__() { local constructor=c; declare -n toString=constructor; echo "$toString:${FUNCNAME[0]}"; }; __proto__; ' +

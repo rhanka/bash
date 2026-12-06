@@ -27,6 +27,11 @@ pub trait CmdFrame {
     ) -> Result<CmdPoll, Fail>;
 }
 
+/// Unsizes a boxed frame to `dyn CmdFrame`, so `fiber` stays under `#![forbid(unsafe_code)]`.
+pub(crate) fn dyn_frame<T: CmdFrame + 'static>(frame: KBox<T>) -> KBox<dyn CmdFrame> {
+    crate::kbox_unsize!(frame, dyn CmdFrame)
+}
+
 pub struct CommandSpec {
     pub name: &'static str,
     pub kind: CommandKind,

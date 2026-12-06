@@ -33,7 +33,10 @@ impl Fiber {
         st.tasks.try_push(task)?;
         self.vm.frames.try_push(Frame::Conditional(st))?;
         let Some(part) = req else { return Ok(Some(Step::OutOfFuel)) };
-        self.start_subst(ast, part, 1)?;
+        if let Err(e) = self.start_subst(ast, part, 1) {
+            self.vm.frames.pop();
+            return Err(e);
+        }
         Ok(None)
     }
 
@@ -170,7 +173,7 @@ impl Fiber {
                 drop(ctx);
                 st.tasks.try_push(CondTask::WaitStat(pred))?;
                 let probe = KBox::try_new_in(StatProbe { access }, &self.live).map_err(|(_, e)| e)?;
-                self.active = Some(crate::kbox_unsize!(probe, dyn CmdFrame));
+                self.active = Some(crate::cmd::dyn_frame(probe));
                 Ok(Some(match poll {
                     CmdPoll::Host(req) => self.host(Pending::Kernel, req),
                     CmdPoll::Yield | CmdPoll::Done(_) => Step::OutOfFuel,
@@ -189,7 +192,7 @@ impl Fiber {
                 drop(ctx);
                 st.tasks.try_push(CondTask::WaitPred)?;
                 let boxed = KBox::try_new_in(probe, &self.live).map_err(|(_, e)| e)?;
-                self.active = Some(crate::kbox_unsize!(boxed, dyn CmdFrame));
+                self.active = Some(crate::cmd::dyn_frame(boxed));
                 Ok(Some(match poll {
                     CmdPoll::Host(req) => self.host(Pending::Kernel, req),
                     CmdPoll::Yield | CmdPoll::Done(_) => Step::OutOfFuel,

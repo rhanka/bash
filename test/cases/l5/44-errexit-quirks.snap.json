@@ -1,0 +1,99 @@
+{
+  "case": "l5/44-errexit-quirks",
+  "caseHash": "bf886ff2b6991fb7f5db9a81014c0b650b8473c58ff2a99b0e321b169a375197",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:set",
+    "bash:cmd:FunctionDef",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:Group",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:false",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:set",
+    "bash:cmd:FunctionDef",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:Group",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:false",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:echo",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:set",
+    "bash:cmd:Group",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:false"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:errexit:hashall:interactive-comments"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:errexit:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "x\n"
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:errexit:hashall:interactive-comments"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    }
+  ]
+}

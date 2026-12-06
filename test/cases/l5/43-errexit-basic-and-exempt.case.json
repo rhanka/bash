@@ -1,0 +1,26 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/43-errexit-basic-and-exempt",
+  "steps": [
+    {
+      "script": "set -e; false; echo no"
+    },
+    {
+      "script": "set -e; if false; then :; fi; while false; do :; done; ! true; false || echo or; echo reached"
+    },
+    {
+      "script": "set -e; (exit 3); echo no"
+    },
+    {
+      "script": "set -e; x=$(false; echo hi); echo \"no[$x]\""
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "errexit",
+    "options"
+  ],
+  "title": "set -e abort vs condition/negation/short-circuit exemptions, subshell exit, and command substitution"
+}

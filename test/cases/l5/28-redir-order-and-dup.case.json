@@ -1,0 +1,16 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/28-redir-order-and-dup",
+  "steps": [
+    {
+      "script": "{ echo a; echo b; } >/a 2>&1; { echo o; echo e >&2; } 2>&1 >/b; echo x >/c >/d; cat /a; echo --; cat /b; echo --; cat /c /d; : >f$((n+=1)); echo n:$n"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection"
+  ],
+  "title": "Left-to-right redirection setup, fd duplication order, overwrite target replacement, and single target expansion"
+}

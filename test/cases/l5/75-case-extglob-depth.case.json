@@ -1,0 +1,25 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "divergence": "V10",
+  "engine": {
+    "executionLimits": {
+      "maxCallDepth": 3
+    }
+  },
+  "id": "l5/75-case-extglob-depth",
+  "steps": [
+    {
+      "script": "shopt -s extglob; case a in @(@(@(@(@(a)))))) echo m;; *) echo none;; esac; echo s:$?; [[ a == @(@(@(@(@(a))))) ]]; echo c:$?"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "case",
+    "cond",
+    "extglob",
+    "divergence"
+  ],
+  "title": "Expected divergence (V10): extglob nesting above maxCallDepth in case and [[ ]] maps to non-match"
+}

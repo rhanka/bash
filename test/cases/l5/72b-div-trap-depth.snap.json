@@ -1,0 +1,45 @@
+{
+  "case": "l5/72b-div-trap-depth",
+  "caseHash": "9c4219ed6da70e7efcbe66faa48063bdab85d8de7fedfb2ea3e92182005025c0",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:builtin:trap",
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:builtin:trap",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:exit"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "bash: trap: command not found\nbash: trap: command not found\n",
+      "stdout": ""
+    }
+  ]
+}

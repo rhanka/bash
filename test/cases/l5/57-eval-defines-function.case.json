@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/57-eval-defines-function",
+  "steps": [
+    {
+      "script": "eval 'g(){ echo from-eval; }'; g; s='h(){ echo \"h:$1\"; }'; eval \"$s\"; h arg; s=; h again"
+    }
+  ],
+  "tags": [
+    "l5-6",
+    "eval",
+    "functions"
+  ],
+  "title": "Functions defined inside eval retain their own Program handle after eval finishes"
+}

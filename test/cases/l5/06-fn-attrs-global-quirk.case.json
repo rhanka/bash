@@ -1,0 +1,19 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/06-fn-attrs-global-quirk",
+  "steps": [
+    {
+      "script": "export GX=g0; f(){ local -n r=x; local loc=1; export loc; local GX=g1; }; f; r=5; echo \"[$r][${x-unset}][$GX][${loc-unset}]\"; loc=rebound; env | grep -E '^(GX|loc)=' | sort"
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "functions",
+    "local",
+    "nameref",
+    "export"
+  ],
+  "title": "Global NAMEREF and VarAttrs::EXPORTED persistence vs restored per-binding exported bit"
+}

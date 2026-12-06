@@ -1,0 +1,23 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/44-errexit-quirks",
+  "steps": [
+    {
+      "script": "set -e; f(){ false; echo in; }; f && echo ok; echo end"
+    },
+    {
+      "script": "set -e; f(){ false && true; }; f; echo x"
+    },
+    {
+      "script": "set -e; { false; echo in; } || :; echo end"
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "errexit",
+    "options"
+  ],
+  "title": "errexit non-exemption inside && / || function and group bodies and leaked function-tail exemption"
+}

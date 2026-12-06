@@ -1,0 +1,24 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/04-fn-local-errors",
+  "steps": [
+    {
+      "script": "local x=1; echo s:$?"
+    },
+    {
+      "script": "f(){ local 1x=3; echo s:$?; }; f"
+    },
+    {
+      "script": "readonly R=1; f(){ local R=2; echo no; }; f; echo after"
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "functions",
+    "local",
+    "errors"
+  ],
+  "title": "local outside function, invalid identifier, and fatal readonly collision"
+}

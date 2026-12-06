@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/30-redir-numeric-fds-persistent",
+  "steps": [
+    {
+      "script": "exec 3>/o; echo a >&3; echo b >&3; exec 3>&-; echo c >&3; echo s:$?; cat /o; printf init >/ap; exec 3>/ap; printf mid >>/ap; printf w3 >&3; exec 3>&-; cat /ap; exec 20>/p; echo p >&20; cat /p"
+    }
+  ],
+  "tags": [
+    "l5-3a",
+    "redirection",
+    "exec"
+  ],
+  "title": "Persistent numeric output descriptors via exec, closing with >&-, intervening append, and high fd 20"
+}

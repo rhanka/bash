@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/46-pipefail-and-pipestatus",
+  "steps": [
+    {
+      "script": "false | true; echo \"$?|${PIPESTATUS[*]}\"; set -o pipefail; false | true; echo \"$?|${PIPESTATUS[*]}\"; ! false | false; echo \"$?|${PIPESTATUS[*]}\"; { false; }; echo \"$?|${PIPESTATUS[*]}\"; true | (exit 4) | true; echo \"$?|${PIPESTATUS[*]}\""
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "pipefail",
+    "pipeline",
+    "options"
+  ],
+  "title": "pipefail status computation, ! pipeline negation, compound non-update, and PIPESTATUS array"
+}

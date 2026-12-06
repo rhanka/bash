@@ -1,4 +1,5 @@
 //! One exec: a resumable VM, its pipe streams and the epoch-checked resource boundary.
+#![forbid(unsafe_code)]
 use crate::cmd::{CmdCtx, CmdFrame, CmdPoll};
 use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, Code};
 use crate::limits::{
@@ -336,6 +337,8 @@ pub struct Fiber {
     script: Option<KBytes>,
     vm: Vm,
     pub(crate) active: Option<KBox<dyn CmdFrame>>,
+    #[cfg(feature = "test-commands")]
+    active_test: Option<KBox<testcmd::TestCmdFrame>>,
     overflow: Option<(u64, u64)>,
     raw_script: bool,
     pub(crate) stdin: KChunks,
@@ -504,6 +507,8 @@ impl Fiber {
             raw_script: o.raw_script,
             script: Some(script),
             active: None,
+            #[cfg(feature = "test-commands")]
+            active_test: None,
             failed,
             stdout_bytes: false,
             stdin_total: 0,
@@ -1150,7 +1155,7 @@ impl Fiber {
         if let Some(fail) = self.take_failure() {
             return self.end_fail(fail);
         }
-        if self.active.is_some() {
+        if self.has_active_cmd() {
             match self.resume_command(None) {
                 Ok(Some(step)) => return step,
                 Ok(None) => {}
@@ -1160,7 +1165,7 @@ impl Fiber {
         match self.run_vm() {
             Ok(Some(step)) => step,
             Ok(None) => {
-                self.finish(self.last_exit, Status::Completed, None, false, None);
+                self.finish(self.last_exit, Status::Completed, None, self.vm.early_exit, None);
                 self.done_step()
             }
             Err(fail) => self.end_fail(fail),
@@ -1282,6 +1287,9 @@ impl Fiber {
         shell: &Shell, o: &Opts<'_>, live: &Budget, overlay: &mut Env, env: &mut Env,
         cwd: &mut KBytes, args: &mut KVec<KBytes>, script: &mut KBytes, failed: &mut Option<Fail>,
     ) -> MemResult<()> {
+        if failed.is_none() && o.args.len() as u64 > shell.lim.vals[I_ARRAY_ELEMENTS] {
+            *failed = Some(Fail::Arguments);
+        }
         for &(name, value, _) in o.env { overlay.set(name, value, syntax::identifier(name))?; }
         if failed.is_some() { return Ok(()); }
         let prepare = (|| -> MemResult<()> {
@@ -1323,8 +1331,24 @@ impl Fiber {
             .any(|c| !c.invalid().is_empty() || c.valid().chars().any(|c| !syntax::space(c)))
     }
 
+    fn has_active_cmd(&self) -> bool {
+        #[cfg(feature = "test-commands")]
+        if self.active_test.is_some() {
+            return true;
+        }
+        self.active.is_some()
+    }
+
     #[inline(never)]
     fn resume_command(&mut self, outcome: Option<Outcome<'_>>) -> Result<Option<Step>, Fail> {
+        #[cfg(feature = "test-commands")]
+        if let Some(mut frame) = self.active_test.take() {
+            let poll = frame.resume(&mut CmdCtx { fiber: self, xpg_echo: false }, outcome)?;
+            if !matches!(poll, CmdPoll::Done(_)) {
+                self.active_test = Some(frame);
+            }
+            return Ok(self.command_poll(poll));
+        }
         let mut frame = self.active.take().expect("resumable command has a frame");
         let poll = frame.resume(
             &mut CmdCtx {
@@ -1639,6 +1663,10 @@ impl Fiber {
         self.shopt = ShoptOpts::default();
         self.script = None;
         self.active = None;
+        #[cfg(feature = "test-commands")]
+        {
+            self.active_test = None;
+        }
         self.stdin.clear();
         self.body.clear();
         self.resolve_want = None;

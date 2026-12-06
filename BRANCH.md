@@ -27,6 +27,7 @@ Slice L5-2 of `spec/lots/L5.md` (§2, §4.6, §5.6, §5.7): implement `Command::
   - `kernel/src/fiber/vars.rs`
   - `kernel/src/fiber/array.rs`
   - `kernel/src/fiber/expand.rs`
+  - `kernel/src/fiber/tests.rs`
   - `kernel/src/fiber/*_tests.rs`
   - `kernel/src/fiber/syntax/ast.rs`
   - `kernel/src/fiber/syntax/cond.rs`
@@ -53,6 +54,8 @@ Slice L5-2 of `spec/lots/L5.md` (§2, §4.6, §5.6, §5.7): implement `Command::
   - **Impact:** Minimal diagnostic-only check in `parse_cond_primary` when a unary operator is followed by `<`/`>` before a conditional terminator; valid binary forms like `[[ -f < b ]]` and `[[ -f == -f ]]` are unchanged.
   - **Rollback:** Revert the single hunk in `kernel/src/fiber/syntax/cond.rs`.
 - `kernel/src/fiber/scope.rs` (added to L5-2 `Allowed Paths`; already an L5 §3.1 allowed path): replaced the O(N^2) linear scan `frame.cells.iter().any(...)` in `declare_local` with `OrderedNames<SavedCell>` (O(log N), reusing the existing `KMap<Name, usize>` monomorphization) so S4 (`test/l5-security.test.mjs`) trips `maxLiveBytes` well before `micro`'s 10 s `maxExecutionTimeMs` on GitHub CI.
+- Inherited from `feat/l5-1` — `BR07-EX1` (`kernel/src/cmd/mod.rs`, forbidden): merging `main` brought PR #62, whose `fiber/cond.rs` and `fiber/test_builtin.rs` call `kbox_unsize!`, which `#![forbid(unsafe_code)]` in `fiber.rs` rejects. A 4-line safe helper `cmd::dyn_frame` keeps the unsafe block in `cmd`. Impact: none on behaviour. Rollback: revert the helper and the call sites.
+- Inherited from `feat/l5-1` — `BR07-EX2` (`test/parity/exclusions.json`, forbidden): excludes the L5 oracle case 06, whose script pipes through `env` and `sort` (a later lot). Impact: the case is not replayed until then. Rollback: drop the entry.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**

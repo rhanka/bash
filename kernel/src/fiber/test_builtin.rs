@@ -29,20 +29,46 @@ fn wrapped_in_parens(s: &[KBytes]) -> bool {
     depth == 0
 }
 
+/// Finds the first top-level `-o` or `-a` in operator position by walking primaries left-to-right.
 fn split_logic(s: &[KBytes], op: &[u8]) -> Option<usize> {
-    let mut depth = 0usize;
-    for (i, a) in s.iter().enumerate() {
-        match a.as_slice() {
-            b"(" => depth += 1,
-            b")" => depth = depth.saturating_sub(1),
-            b if depth == 0 && b == op && i > 0 && i + 1 < s.len() => {
-                let prev = s[i - 1].as_slice();
-                if !(i == 1 && is_unary_flag(prev)) && !matches!(prev, b"!" | b"(" | b"-a" | b"-o") { return Some(i); }
+    let (mut i, mut depth, mut expect, mut found) = (0usize, 0usize, true, None);
+    while i < s.len() {
+        if expect {
+            while i + 1 < s.len()
+                && s[i].as_slice() == b"!"
+                && !(depth > 0 && s[i + 1].as_slice() == b")")
+                && !(i + 2 < s.len() && binary_op_of_arg(&s[i + 1]).is_some())
+            {
+                i += 1;
             }
-            _ => {}
+            if i >= s.len() || (depth > 0 && s[i].as_slice() == b")") { return None; }
+            if i + 2 < s.len() && binary_op_of_arg(&s[i + 1]).is_some() {
+                i += 3;
+                expect = false;
+            } else if s[i].as_slice() == b"(" {
+                depth += 1;
+                i += 1;
+            } else if i + 1 < s.len() && !(depth > 0 && s[i + 1].as_slice() == b")") && is_unary_flag(&s[i]) {
+                i += 2;
+                expect = false;
+            } else {
+                i += 1;
+                expect = false;
+            }
+        } else if depth > 0 && s[i].as_slice() == b")" {
+            depth -= 1;
+            i += 1;
+        } else if matches!(s[i].as_slice(), b"-a" | b"-o") {
+            if depth == 0 && s[i].as_slice() == op && i + 1 < s.len() {
+                found.get_or_insert(i);
+            }
+            i += 1;
+            expect = true;
+        } else {
+            return None;
         }
     }
-    None
+    found.filter(|_| depth == 0 && !expect)
 }
 
 impl TestFrame {
@@ -96,10 +122,18 @@ impl TestFrame {
                             self.tasks.try_push(TestTask::Logic { and: s[1].as_slice() == b"-a", rhs: (start + 2, end) })?;
                             self.tasks.try_push(TestTask::Eval(start, start + 1))?;
                         } else { return Ok(CmdPoll::Done(2)); }
-                        _ if wrapped_in_parens(s) => self.tasks.try_push(TestTask::Eval(start + 1, end - 1))?,
+                        4 if s[0].as_slice() == b"!" => {
+                            self.tasks.try_push(TestTask::Not)?;
+                            self.tasks.try_push(TestTask::Eval(start + 1, end))?;
+                        }
+                        4 if s[0].as_slice() == b"(" && s[3].as_slice() == b")" => {
+                            self.tasks.try_push(TestTask::Eval(start + 1, end - 1))?;
+                        }
                         _ => if let Some(i) = split_logic(s, b"-o").or_else(|| split_logic(s, b"-a")) {
                             self.tasks.try_push(TestTask::Logic { and: s[i].as_slice() == b"-a", rhs: (start + i + 1, end) })?;
                             self.tasks.try_push(TestTask::Eval(start, start + i))?;
+                        } else if wrapped_in_parens(s) {
+                            self.tasks.try_push(TestTask::Eval(start + 1, end - 1))?;
                         } else if s[0].as_slice() == b"!" {
                             let mut flip = false;
                             while start + 1 < end && self.args[start].as_slice() == b"!" { start += 1; flip = !flip; }
@@ -130,7 +164,7 @@ impl Fiber {
         Ok(match poll {
             CmdPoll::Done(code) => { self.last_exit = code; Flow::Next }
             CmdPoll::Yield | CmdPoll::Host(_) => {
-                self.active = Some(crate::kbox_unsize!(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?, dyn CmdFrame));
+                self.active = Some(crate::cmd::dyn_frame(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?));
                 match poll { CmdPoll::Host(req) => Flow::Host(Pending::Kernel, req), _ => Flow::Yield }
             }
         })

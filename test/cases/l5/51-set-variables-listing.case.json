@@ -1,0 +1,21 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/51-set-variables-listing",
+  "steps": [
+    {
+      "env": {
+        "A": "1"
+      },
+      "replaceEnv": true,
+      "script": "b='x y'; arr=(p 'q r'); declare -A m=([k]=v); set"
+    }
+  ],
+  "tags": [
+    "l5-4",
+    "set",
+    "vars"
+  ],
+  "title": "Bare set sorted listing of scalars and arrays under clean environment"
+}

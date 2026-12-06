@@ -55,9 +55,12 @@ for (const [label, create] of MODES) {
       const expected = want.map((w) => `${w} ${w} ${w}\n`).join("");
       assert.equal(r.stdout, expected, `${label} ${op}`);
     }
-    // Empty path is always false on all three forms.
-    const empty = await b.exec('test -d ""; echo -n "$? "; [ -e "" ]; echo -n "$? "; [[ -d "" ]]; echo $?');
-    assert.equal(empty.stdout, "1 1 1\n", label);
+    // Empty path and NUL-containing path are always false on all three forms.
+    const empty = await b.exec(
+      `test -d ""; echo -n "$? "; [ -e "" ]; echo -n "$? "; [[ -d "" ]]; echo $?; ` +
+      `test -d $'${prefix}/d\\x00x'; echo -n "$? "; [ -e $'${prefix}/f\\x00x' ]; echo -n "$? "; [[ -f $'${prefix}/f\\x00x' ]]; echo $?`,
+    );
+    assert.equal(empty.stdout, "1 1 1\n1 1 1\n", label);
   });
 }
 
@@ -93,8 +96,123 @@ test("[[ ]] evaluates predicates, compound logic, comparisons, regex, and substi
     ['[[ "" -eq 0 ]]; echo $?', "0\n"],
     ["[[ 2 -lt 10 ]]; echo $?", "0\n"],
     ["[[ 10 -lt 2 ]]; echo $?", "1\n"],
+    // Glob ==, =, != with quote escaping and extglob.
+    ["[[ hello == h* ]]; echo $?", "0\n"],
+    ["[[ hello = h* ]]; echo $?", "0\n"],
+    ["[[ hello != h* ]]; echo $?", "1\n"],
+    ["[[ world != h* ]]; echo $?", "0\n"],
+    ['[[ hello == "h*" ]]; echo $?', "1\n"],
+    ["[[ 'h*' == 'h*' ]]; echo $?", "0\n"],
+    ["[[ a == !(b) ]]; echo $?", "0\n"],
+    ["[[ b == !(b) ]]; echo $?", "1\n"],
+    ['[[ a == "!(b)" ]]; echo $?', "1\n"],
+    ["[[ aaab == +(a)b ]]; echo $?", "0\n"],
+    // Regex =~ backslash escapes and invalid syntax.
+    ['[[ "axb" =~ a\\.b ]]; echo $?', "1\n"],
+    ['[[ "a.b" =~ a\\.b ]]; echo $?', "0\n"],
+    ['[[ "a(b" =~ a\\(b ]]; echo $?', "0\n"],
+    ['[[ "a b" =~ a\\ b ]]; echo $?', "0\n"],
+    // Arithmetic evaluation for integer ops in [[ ]], plain ints in [.
+    ["x=5; [[ x -eq 5 ]]; echo $?", "0\n"],
+    ["[[ 1+1 -eq 2 ]]; echo $?", "0\n"],
+    ["x=3; [[ x*2 -ne 5 && x+1 -lt 5 && x -le 3 && x+1 -gt 3 && x -ge 3 ]]; echo $?", "0\n"],
+    ["[ 1+1 -eq 2 ]; echo $?", "1\n"],
+    ["x=5; [ x -eq 5 ]; echo $?", "1\n"],
   ];
   for (const [script, want] of cases) {
-    assert.equal((await b.exec(script)).stdout, want, script);
+    const r = await b.exec(script);
+    assert.equal(r.stderr, "", script);
+    assert.equal(r.stdout, want, script);
   }
+  assert.equal((await b.exec('[[ abc =~ "(" ]]; echo $?')).stdout, "1\n");
+  assert.equal((await b.exec('[[ "a(b" =~ "(" ]]; echo $?')).stdout, "0\n");
+  const badRe = await b.exec("br='^(a)b\\1$'; [[ aba =~ $br ]]");
+  assert.equal(badRe.exitCode, 2);
+  assert.notEqual(badRe.stderr, "");
+});
+
+test("[[ =~ ]] charges regex matching against maxWorkUnits", async () => {
+  const hay = "a".repeat(64_000);
+  const cheap = bash({ env: { HAY: hay }, executionLimits: { maxWorkUnits: 200 } });
+  const r0 = await cheap.exec("[[ $HAY =~ ^b ]]");
+  assert.equal(r0.exitCode, 1);
+  assert.equal(r0.stderr, "");
+
+  const tight = bash({ env: { HAY: hay }, executionLimits: { maxWorkUnits: 200 } });
+  const r = await tight.exec("[[ $HAY =~ (a+)+b ]]");
+  assert.equal(r.exitCode, 126);
+  assert.match(r.stderr, /aggregate work limit exceeded/);
+});
+
+test("[ / test handles -a/-o operands, POSIX 1..4 arg rules, and precedence", async () => {
+  const b = bash({ fs: await seedTree(new InMemoryFs()) });
+  const cases = [
+    ["[ -z -a -o -n x ]; echo $?", "0\n"],
+    ["[ a = -a -a b = b ]; echo $?", "1\n"],
+    ["[ -n x -a -z -o -a -n y ]; echo $?", "1\n"],
+    ["[ -a = -a -a b = b ]; echo $?", "0\n"],
+    ["[ -a /d -a -f /f ]; echo $?", "0\n"],
+    ["[ -n -a -a -n -o ]; echo $?", "0\n"],
+    ["[ ! a = b ]; echo $?", "0\n"],
+    ['[ ! "" -o x ]; echo $?', "1\n"],
+    ["[ \\( -z -a \\) ]; echo $?", "1\n"],
+    ['[ -n x -o -z y -a "" ]; echo $?', "0\n"],
+    ["[ ! -n x -o -n y ]; echo $?", "0\n"],
+  ];
+  for (const [script, want] of cases) {
+    const r = await b.exec(script);
+    assert.equal(r.stderr, "", script);
+    assert.equal(r.stdout, want, script);
+  }
+});
+
+test("[[ ]] RHS command substitutions (including host-mount cat) and arithmetic errors", async () => {
+  const hostFs = new InMemoryFs();
+  await hostFs.writeFile("/pat", "h*\n");
+  await hostFs.writeFile("/re", "^h\n");
+  await hostFs.writeFile("/lit", "hello\n");
+  const mounted = bash({
+    fs: new MountableFs({ mounts: [{ mountPoint: "/m", filesystem: hostFs }] }),
+  });
+
+  const substCases = [
+    ['[[ hello == "$(echo hello)" ]]; echo $?', "0\n"],
+    ["[[ hello == $(echo 'h*') ]]; echo $?", "0\n"],
+    ['[[ hello == "$(echo \'h*\')" ]]; echo $?', "1\n"],
+    ['[[ \'h*\' == "$(echo \'h*\')" ]]; echo $?', "0\n"],
+    ["[[ hello != $(echo 'h*') ]]; echo $?", "1\n"],
+    ["[[ world != $(echo 'h*') ]]; echo $?", "0\n"],
+    ["[[ hello =~ $(echo '^h') ]]; echo $?", "0\n"],
+    ['[[ hello =~ "$(echo \'^h\')" ]]; echo $?', "1\n"],
+    ['[[ \'^h\' =~ "$(echo \'^h\')" ]]; echo $?', "0\n"],
+    ["[[ world =~ $(echo '^h') ]]; echo $?", "1\n"],
+    ["[[ hello == $(echo 'h*')$(echo 'o') ]]; echo $?", "0\n"],
+    ["[[ hello == $(cat /m/pat) ]]; echo $?", "0\n"],
+    ['[[ hello == "$(cat /m/pat)" ]]; echo $?', "1\n"],
+    ['[[ hello == "$(cat /m/lit)" ]]; echo $?', "0\n"],
+    ["[[ hello =~ $(cat /m/re) ]]; echo $?", "0\n"],
+    ["[[ world =~ $(cat /m/re) ]]; echo $?", "1\n"],
+  ];
+  for (const [script, want] of substCases) {
+    const r = await mounted.exec(script);
+    assert.equal(r.stderr, "", script);
+    assert.equal(r.stdout, want, script);
+  }
+
+  for (const script of [
+    "[[ $((1+)) -eq 1 ]]",
+    "[[ 1 -eq $((1+)) ]]",
+    "[[ -d $((1+)) ]]",
+    "[[ $((1+)) ]]",
+    "[[ hello == $((1+)) ]]",
+    "[[ hello =~ $((1+)) ]]",
+  ]) {
+    const r = await mounted.exec(script);
+    assert.equal(r.exitCode, 1, script);
+    assert.notEqual(r.stderr, "", script);
+  }
+  const cont = await mounted.exec("[[ $((1+)) -eq 1 ]]; echo $?");
+  assert.equal(cont.exitCode, 0);
+  assert.equal(cont.stdout, "1\n");
+  assert.notEqual(cont.stderr, "");
 });

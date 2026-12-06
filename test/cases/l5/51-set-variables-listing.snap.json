@@ -1,0 +1,33 @@
+{
+  "case": "l5/51-set-variables-listing",
+  "caseHash": "7338f1c2a3c3aa5594e18aded9587ff2d5da200a5a469c45934cc4d0a6accdb2",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:builtin:declare",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:set"
+  ],
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "A": "1",
+        "b": "x y"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "A=1\nPIPESTATUS=([0]=\"0\")\narr=([0]=\"p\" [1]=\"q r\")\nb='x y'\nm=([k]=\"v\" )\n"
+    }
+  ]
+}

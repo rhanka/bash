@@ -1,0 +1,13 @@
+{
+  "case": "l5/70-div-readonly-root",
+  "caseHash": "a24ebbb58c9a43ef06cfd0050ef57668da748ddf5f089c9bc4ff8f761c9e5b4b",
+  "defect": {
+    "message": "EROFS: read-only file system, write '<path>'",
+    "step": 0
+  },
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "status": "engine-defect"
+}

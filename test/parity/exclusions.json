@@ -1,5 +1,7 @@
 {
-  "cases": {},
+  "cases": {
+    "l5/06-fn-attrs-global-quirk": "not-covered: the script pipes through env and sort, which land in a later lot"
+  },
   "divergences": {
     "V11": "sandbox",
     "V12": "upstream-defect",

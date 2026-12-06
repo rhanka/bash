@@ -36,6 +36,7 @@ const CASES = [
   ["[[ $(...) -eq 0 ]] propagates maxLoopIterations", "[[ $(while :; do :; done) -eq 0 ]]; echo unreachable", { maxLoopIterations: 10 }, 126, "maxLoopIterations", undefined, ""],
   ["[[ $((...)) -eq 0 ]] propagates maxWorkUnits", `[[ $((${"1+".repeat(500)}0)) -eq 500 ]]; echo unreachable`, { maxWorkUnits: 200 }, 126, "maxWorkUnits", undefined, ""],
   ["extglob depth above maxCallDepth is non-match (V10)", "shopt -s extglob; case a in @(@(@(@(@(a)))))) echo m;; *) echo none;; esac; [[ a == @(@(@(@(@(a))))) ]]; echo $?", { maxCallDepth: 3 }, 0, undefined, "", "none\n1\n"],
+  ["FUNCNAME exceeding maxArrayElements", 'f(){ local n=$1; if [ $n -gt 0 ]; then f $((n-1)); else echo "${FUNCNAME[@]}"; fi; }; f 6', { maxCallDepth: 20, maxArrayElements: 5 }, 126, "maxArrayElements", "bash: array element limit exceeded (5)\n"],
 ];
 
 for (const [label, script, limits, exitCode, limit, stderr, stdout] of CASES) {
@@ -52,3 +53,41 @@ for (const [label, script, limits, exitCode, limit, stderr, stdout] of CASES) {
     assert.equal(alive.exitCode, 0);
   });
 }
+
+test("l5 caps: opts.args exceeding maxArrayElements gives exit 126 and the shell stays usable", async () => {
+  const { bash, last } = probed({ maxArrayElements: 5 });
+  const r = await bash.exec("echo ok", { args: ["1", "2", "3", "4", "5", "6"] });
+  assert.equal(r.exitCode, 126, r.stderr);
+  assert.equal(last.limit, "maxArrayElements");
+  assert.equal(last.status, "limit-exceeded");
+  assert.equal(r.stderr, "bash: expanded argument element limit exceeded (5)\n");
+  assert.equal((await bash.exec("echo alive")).stdout, "alive\n");
+});
+
+test("l5 caps: local restore_credit exhaustion under tight maxLiveBytes keeps caller variables intact", async () => {
+  const { bash, last } = probed({ maxLiveBytes: 16_384, maxWorkUnits: 1e9, maxCommandCount: 1e9 });
+  const pad = "x=$(printf '%02048d' 0); ";
+  const r = await bash.exec(`${pad}f() { local a=$x$x$x; local b=$x$x$x; local keep; }; f`, { env: { keep: "outer" } });
+  assert.equal(r.exitCode, 126, r.stderr);
+  assert.equal(last.limit, "maxLiveBytes");
+  assert.equal(last.status, "limit-exceeded");
+  assert.equal(r.env.keep, "outer");
+  assert.equal((await bash.exec("echo alive")).stdout, "alive\n");
+});
+
+test("l5 caps: prefix undo_credit exhaustion under tight maxLiveBytes keeps echo alive working", async () => {
+  const { bash, last } = probed({ maxLiveBytes: 8_192, maxWorkUnits: 1e9, maxCommandCount: 1e9 });
+  const pad = "x=$(printf '%04096d' 0); ";
+  for (const script of [
+    `${pad}a=1; f(){ :; }; a=2 f >out`,
+    `${pad}a=1; f(){ :; }; a=2 b=3 c=4 d=5 f >out`,
+  ]) {
+    const r = await bash.exec(script);
+    assert.equal(r.exitCode, 126, r.stderr);
+    assert.equal(last.limit, "maxLiveBytes");
+    assert.equal(last.status, "limit-exceeded");
+    const alive = await bash.exec("echo alive");
+    assert.equal(alive.exitCode, 0, alive.stderr);
+    assert.equal(alive.stdout, "alive\n");
+  }
+});

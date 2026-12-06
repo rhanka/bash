@@ -1,0 +1,25 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "engine": {
+    "executionLimits": {
+      "maxArrayElements": 3
+    }
+  },
+  "id": "l5/81-div-rematch-array-cap",
+  "steps": [
+    {
+      "script": "p='(a)(b)(c)(d)'; [[ abcd =~ $p ]]; echo unreachable"
+    }
+  ],
+  "tags": [
+    "l5-2",
+    "cond",
+    "regex",
+    "limits",
+    "divergence",
+    "sandbox"
+  ],
+  "title": "Expected divergence (row 10): [[ =~ ]] exceeding maxArrayElements on BASH_REMATCH exits 126"
+}

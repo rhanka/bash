@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/38-redir-function-definition",
+  "steps": [
+    {
+      "script": "printf 'f1\\nf2\\n' >/fin; fn() { cat; } </fin; fn; fn; g() { echo out; return 3; } >/gout; g; echo s:$?; cat /gout"
+    }
+  ],
+  "tags": [
+    "l5-3b",
+    "redirection",
+    "functions"
+  ],
+  "title": "Redirections attached to function definitions re-evaluated on each call and flushed on return"
+}

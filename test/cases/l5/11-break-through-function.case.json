@@ -1,0 +1,19 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l5/11-break-through-function",
+  "steps": [
+    {
+      "script": "f(){ break; }; for i in 1 2 3; do echo $i; f; done; echo done; g(){ continue; }; for i in a b; do g; echo no; done; echo end"
+    }
+  ],
+  "tags": [
+    "l5-1",
+    "loops",
+    "break",
+    "continue",
+    "functions"
+  ],
+  "title": "break and continue crossing function call boundaries into enclosing loops"
+}
