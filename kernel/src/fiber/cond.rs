@@ -27,6 +27,7 @@ impl Fiber {
         Ok(())
     }
 
+    #[inline(never)]
     fn suspend_cond(&mut self, ast: &Ast, mut st: KBox<CondState>, task: CondTask) -> Result<Option<Step>, Fail> {
         let req = self.vm.subst_req.take();
         st.tasks.try_push(task)?;
@@ -43,8 +44,8 @@ impl Fiber {
             Err(fail) if fail.is_limit() => Err(fail),
             Err(Fail::Arith(m)) => { self.diag(&[b"conditional expression: ", &m], 1)?; Ok(None) }
             Err(Fail::Nounset(n)) => { self.diag(&[b"conditional expression: ", &n, b": unbound variable"], 2)?; Ok(None) }
-            Err(Fail::BadSubstitution(t)) => { self.diag(&[b"conditional expression: ", &t, b": bad substitution"], 2)?; Ok(None) }
-            Err(Fail::ParamExit(m)) => { self.diag(&[b"conditional expression: ", &m], 2)?; Ok(None) }
+            Err(Fail::BadSubstitution(t)) => { self.diag(&[b"conditional expression: ", &t], 2)?; Ok(None) }
+            Err(Fail::ParamExit(_)) => { self.diag(&[b"conditional expression: exit"], 2)?; Ok(None) }
             Err(Fail::IndirectUnset(n)) => { self.diag(&[b"conditional expression: ", &n, b": invalid variable name"], 2)?; Ok(None) }
             Err(other) => Err(other),
         }

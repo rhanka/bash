@@ -6,7 +6,7 @@ use super::super::predicate::{cmp_utf16_bytes, parse_cond_int_fallback};
 use super::super::syntax::CondBinOp;
 use super::super::*;
 use crate::limits::{I_ARRAY_ELEMENTS, I_WORK_UNITS};
-use crate::regex::{CompileLimits, CompiledRegex, MatchError, RegexError, RegexFlags, RegexMode};
+use crate::regex::{CompileLimits, CompiledRegex, MatchError, RegexError, RegexFlags, RegexMode, SyntaxKind};
 use core::cmp::Ordering;
 
 impl Fiber {
@@ -55,6 +55,7 @@ impl Fiber {
         Ok(self.has_var_or_nonempty_array(&resolved))
     }
 
+    #[inline(never)]
     fn bad_sub_diag(&mut self, base: &[u8]) -> Result<bool, Fail> {
         let line = number(i64::from(self.current_line.max(1)));
         self.diag(&[b"line ", line.bytes(), b": ", base, b": bad array subscript"], 1)?;
@@ -101,6 +102,12 @@ impl Fiber {
         }
     }
 
+    #[inline(never)]
+    fn clear_rematch(&mut self) {
+        if let Some(pos) = self.env.position(b"BASH_REMATCH") { self.env.remove_at(pos); }
+        self.arrays.arrays.remove(b"BASH_REMATCH".as_slice());
+    }
+
     /// Evaluates `[[ l =~ r ]]` with ERE (`allow_backrefs: false`), `nocasematch`, work charging,
     /// and `BASH_REMATCH` population under `maxArrayElements` (row 10, §5.7.2).
     #[inline(never)]
@@ -110,10 +117,16 @@ impl Fiber {
         let mut re = match CompiledRegex::compile(r, RegexMode::Extended, flags, CompileLimits::default(), &self.scratch) {
             Ok(re) => re,
             Err(RegexError::Mem(m)) => return Err(Fail::Mem(m)),
-            Err(_) => { self.diag(&[b"conditional expression: syntax error in regular expression"], 2)?; return Ok(None); }
+            Err(RegexError::Syntax(SyntaxKind::BackrefUnsupported(_) | SyntaxKind::InvalidBackref(_))) => {
+                self.diag(&[b"conditional expression: syntax error in regular expression"], 2)?;
+                return Ok(None);
+            }
+            Err(_) => {
+                self.clear_rematch();
+                return Ok(Some(false));
+            }
         };
-        if let Some(pos) = self.env.position(b"BASH_REMATCH") { self.env.remove_at(pos); }
-        self.arrays.arrays.remove(b"BASH_REMATCH".as_slice());
+        self.clear_rematch();
         let cap = self.shell.lim.vals[I_WORK_UNITS];
         let mut work = |u: u64| -> Result<(), ()> {
             let next = self.work.get().checked_add(u).filter(|&n| n <= cap).ok_or(())?;
