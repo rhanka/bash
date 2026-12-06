@@ -2376,23 +2376,70 @@ impl ParseCtx<'_, '_> {
     }
 
     #[inline(never)]
-    fn parse_arith_cmd(&mut self) -> Result<CmdId, Error> {
-        let line = self.pos().line;
-        self.advance(); // consume `((`
-        let start = self.src_start();
-        let mut buf = KBytes::new_in(self.ctx.budget);
-        let mut prev_end: Option<u32> = None;
-        while !matches!(self.kind(), TokenKind::DParenEnd | TokenKind::Eof) {
-            if self.ctx.analyzing() {
-                self.step()?;
+    fn step_func_def(&mut self, mut f: FuncDefFrame, root_source: &[u8]) -> Result<(), Error> {
+        match f.phase {
+            FuncPhase::BeforeBody => {
+                if self.skip_newlines_or_attach()? {
+                    self.push_under_top(ParseFrame::FuncDef(f))?;
+                    return Ok(());
+                }
+                f.phase = FuncPhase::AfterBody;
+                self.push_frame(ParseFrame::FuncDef(f))?;
+                match self.cur_kind() {
+                    TokenKind::LBrace => self.start_group(),
+                    TokenKind::LParen => self.start_subshell(),
+                    TokenKind::If => self.start_if(),
+                    TokenKind::For => self.start_for(false),
+                    TokenKind::While => self.start_while_until(false),
+                    TokenKind::Until => self.start_while_until(true),
+                    TokenKind::Case => self.start_case(root_source),
+                    TokenKind::DParenStart => self.start_arith_cmd(root_source),
+                    TokenKind::DBrackStart => self.start_cond_cmd(),
+                    _ => Err(self.err_static_here("Expected compound command for function body")),
+                }
             }
-            let tok = self.lex.at(self.at);
+            FuncPhase::AfterBody => {
+                let ParseResult::Cmd(body) = self.take_ret() else {
+                    unreachable!();
+                };
+                f.body = body;
+                f.phase = FuncPhase::AfterRedirs;
+                self.push_frame(ParseFrame::FuncDef(f))?;
+                self.start_trailing_redirs()
+            }
+            FuncPhase::AfterRedirs => {
+                let ParseResult::Redirs(redirs) = self.take_ret() else {
+                    unreachable!();
+                };
+                let id = self.ast.push_cmd(Command::FunctionDef {
+                    name: f.name,
+                    body: f.body,
+                    redirs,
+                })?;
+                self.ret = ParseResult::Cmd(id);
+                Ok(())
+            }
+        }
+    }
+
+    fn start_arith_cmd(&mut self, root_source: &[u8]) -> Result<(), Error> {
+        let line = self.cur_pos().line;
+        self.cur_advance(); // consume `((`
+        let start = self.cur_src_start();
+        let mut buf = KBytes::new_in(self.budget);
+        let mut prev_end: Option<u32> = None;
+        while !matches!(self.cur_kind(), TokenKind::DParenEnd | TokenKind::Eof) {
+            if self.analyzing() {
+                self.cur_step()?;
+            }
+            let s = self.cur_script();
+            let tok = s.lex.at(s.at);
             if let Some(pe) = prev_end {
                 if tok.src_start > pe {
                     buf.try_push(b' ')?;
                 }
             }
-            buf.try_extend_from_slice(tok.text.get(&self.lex.bytes))?;
+            buf.try_extend_from_slice(tok.text.get(&s.lex.bytes))?;
             prev_end = Some(tok.src_end);
             self.advance();
         }
