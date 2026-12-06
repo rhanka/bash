@@ -259,6 +259,146 @@ impl ParseCtx<'_, '_> {
                         c if ident_start(c) => {
                             let start = f.at;
                             let bytes = self.slice(f.src);
+                            while bytes.get(f.at).is_some_and(|&x| ident_byte(x)) {
+                                f.at += 1;
+                            }
+                            let ident_slice = f.src.sub(start, f.at);
+                            if self.slice(f.src).get(f.at) == Some(&b'[') {
+                                let array = self.push_slice_bytes(ident_slice)?;
+                                let (sub_start, sub_end) = scan_delimited(self.slice(f.src), &mut f.at, b'[', b']');
+                                let (ts, te) = trim_ascii_bounds(self.slice(f.src), sub_start, sub_end);
+                                let trimmed = &self.slice(f.src)[ts..te];
+                                if trimmed.is_empty() || is_quoted_key(trimmed) {
+                                    let string_key = if trimmed.is_empty() {
+                                        None
+                                    } else {
+                                        Some(self.push_slice_bytes(f.src.sub(ts + 1, te - 1))?)
+                                    };
+                                    if self.slice(f.src).get(f.at) == Some(&b'[') {
+                                        if let Some((sub_ref, sub_origin)) =
+                                            self.arith_scan_second_subscript(&mut f)
+                                        {
+                                            return self.arith_push_sub_arith(
+                                                f,
+                                                ArithPhase::AfterSubscript2 { array, idx1: None },
+                                                sub_ref,
+                                                sub_origin,
+                                            );
+                                        }
+                                        let idx0 = self.ast.push_arith(ArithExpr::Number(0))?;
+                                        self.ast.push_arith(ArithExpr::DoubleSubscript { array, index: idx0 })?
+                                    } else {
+                                        self.ast.push_arith(ArithExpr::ArrayElement {
+                                            array,
+                                            index: None,
+                                            string_key,
+                                        })?
+                                    }
+                                } else {
+                                    let (sub_ref, sub_origin) = (f.src.sub(ts, te), f.origin.sub(ts, te));
+                                    return self.arith_push_sub_arith(
+                                        f,
+                                        ArithPhase::AfterSubscript1 { array },
+                                        sub_ref,
+                                        sub_origin,
+                                    );
+                                }
+                            } else {
+                                let name = self.push_slice_bytes(ident_slice)?;
+                                let first = self.ast.push_arith(ArithExpr::Var {
+                                    name,
+                                    has_dollar: false,
+                                })?;
+                                if self.arith_starts_concat(&f) {
+                                    f.concat_items.try_push(first)?;
+                                    f.phase = ArithPhase::InConcat;
+                                    continue;
+                                }
+                                first
+                            }
+                        }
+                        _ => {
+                            let rest = f.src.sub(f.at, f.src.len());
+                            self.arith_syntax_error_slice(b"operand expected", rest)?
+                        }
+                    }
+                }
+                ArithPhase::AfterGroup => {
+                    let ParseResult::ArithAt(inner, new_at) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.at = new_at;
+                    self.leave_depth();
+                    if self.arith_is_syntax_error(inner) {
+                        inner
+                    } else {
+                        skip_ws(self.slice(f.src), &mut f.at);
+                        if self.slice(f.src).get(f.at) != Some(&b')') {
+                            let rest = f.src.sub(f.at, f.src.len());
+                            self.arith_syntax_error_slice(b"missing `)'", rest)?
+                        } else {
+                            f.at += 1;
+                            self.ast.push_arith(ArithExpr::Group(inner))?
+                        }
+                    }
+                }
+                ArithPhase::AfterDoubleQuote => {
+                    let ParseResult::Arith(res) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    self.leave_depth();
+                    res
+                }
+                ArithPhase::AfterBacktickFirst | ArithPhase::AfterDollarCmdFirst => {
+                    let backtick = matches!(f.phase, ArithPhase::AfterBacktickFirst);
+                    let ParseResult::StmtList(body) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let first = self.ast.push_arith(ArithExpr::CommandSubst { body, backtick })?;
+                    if self.arith_starts_concat(&f) {
+                        f.concat_items.try_push(first)?;
+                        f.phase = ArithPhase::InConcat;
+                        continue;
+                    }
+                    first
+                }
+                ArithPhase::AfterDollarNestedFirst => {
+                    let ParseResult::Arith(nested) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    self.leave_depth();
+                    let first = self.ast.push_arith(ArithExpr::Nested(nested))?;
+                    if self.arith_starts_concat(&f) {
+                        f.concat_items.try_push(first)?;
+                        f.phase = ArithPhase::InConcat;
+                        continue;
+                    }
+                    first
+                }
+                ArithPhase::AfterSubscript1 { array } => {
+                    let ParseResult::Arith(idx) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    self.leave_depth();
+                    if self.slice(f.src).get(f.at) == Some(&b'[') {
+                        if let Some((sub_ref, sub_origin)) =
+                            self.arith_scan_second_subscript(&mut f)
+                        {
+                            return self.arith_push_sub_arith(
+                                f,
+                                ArithPhase::AfterSubscript2 { array, idx1: Some(idx) },
+                                sub_ref,
+                                sub_origin,
+                            );
+                        }
+                        self.ast.push_arith(ArithExpr::DoubleSubscript { array, index: idx })?
+                    } else {
+                        self.ast.push_arith(ArithExpr::ArrayElement {
+                            array,
+                            index: Some(idx),
+                            string_key: None,
+                        })?
+                    }
             }
         }
         Ok(())
