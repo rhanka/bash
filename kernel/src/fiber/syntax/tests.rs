@@ -1680,3 +1680,82 @@ fn deep_10k_backtick_64k_stack() {
 }
 
 #[test]
+fn deep_10k_proc_subst_64k_stack() {
+    let src = std::format!("cat {}a{}", "<(cat ".repeat(DEEP_N), ")".repeat(DEEP_N));
+    parse_on_64k_stack(src, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn deep_10k_alternating_mix_64k_stack() {
+    let mut open = std::string::String::new();
+    let mut close = std::vec::Vec::with_capacity(DEEP_N);
+    for i in 0..DEEP_N {
+        match i % 6 {
+            0 => { open.push_str("( "); close.push(" )"); }
+            1 => { open.push_str("{ "); close.push("; }"); }
+            2 => { open.push_str("if :; then "); close.push("; fi"); }
+            3 => { open.push_str("for x; do "); close.push("; done"); }
+            4 => { open.push_str("while :; do "); close.push("; done"); }
+            _ => { open.push_str("case x in a) "); close.push(";; esac"); }
+        }
+    }
+    open.push(':');
+    for c in close.into_iter().rev() {
+        open.push_str(c);
+    }
+    parse_on_64k_stack(open, DEEP_N as u32 + 16);
+}
+
+#[test]
+fn depth_cap_200_boundary_all_productions() {
+    let cases: [(&str, &str, &str); 8] = [
+        ("( ", ":", " )"),
+        ("{ ", ":;", " }"),
+        ("if :; then ", ":", "; fi"),
+        ("[[ ", "a", " ]]"),
+        ("echo $(( ", "1", " ))"),
+        ("echo ", "x", ""),
+        ("echo ", "z", ""),
+        ("echo ", ":", ""),
+    ];
+    for (idx, (pfx, mid, sfx)) in cases.iter().enumerate() {
+        for (depth, ok) in [(200usize, true), (201usize, false)] {
+            let src = match idx {
+                0..=2 => std::format!("{}{mid}{}", pfx.repeat(depth), sfx.repeat(depth)),
+                3 => std::format!("[[ {} a {} ]]", "(".repeat(depth), ")".repeat(depth)),
+                4 => std::format!("echo $(( {}1{} ))", "(".repeat(depth), ")".repeat(depth)),
+                5 => std::format!("echo {}x{}", "${a:-".repeat(depth), "}".repeat(depth)),
+                6 => std::format!("echo {}z{}", "{a,".repeat(depth), "}".repeat(depth)),
+                _ => std::format!("echo {}:{}", "$(".repeat(depth), ")".repeat(depth)),
+            };
+            crate::mem::testing::reset(CEIL);
+            let b = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+            let res = Ast::parse(src.as_bytes(), 1 << 20, &b, &mut |_| Ok(()));
+            assert_eq!(res.is_ok(), ok, "case {idx} depth {depth}");
+            if !ok {
+                let msg = std::format!("{}", res.err().unwrap());
+                assert!(msg.contains("Maximum parser nesting depth exceeded (200)"), "{msg}");
+            }
+        }
+    }
+}
+
+#[test]
+fn plain_simple_fast_path_matches_slow_path() {
+    for src in ["echo hi", "echo a b c\n", "\n\n  echo 123 foo/bar  \n", "", "\n\n"] {
+        let ast = parse_ok(src);
+        if src.trim().is_empty() {
+            assert!(ast.root.is_empty(), "{src:?}");
+        } else {
+            assert_eq!(ast.root.len(), 1, "{src:?}");
+            assert!(matches!(first_cmd(&ast), Command::Simple(s) if s.name.is_some()));
+        }
+    }
+}
+
+#[test]
+fn nested_heredocs_inside_compounds_and_cmd_subst() {
+    let src = "if true; then\ncat <<EOF\n$(cat <<INNER\nhello\nINNER\n)\nEOF\nfi\n";
+    let ast = parse_ok(src);
+    assert!(matches!(first_cmd(&ast), Command::If { .. }));
+}
