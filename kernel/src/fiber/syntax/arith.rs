@@ -1277,24 +1277,3 @@ fn parse_base_digits(base: u32, digits: &[u8]) -> BaseResult {
     }
     BaseResult::Ok(acc as i64)
 }
-
-fn trim_ascii(mut s: &[u8]) -> &[u8] {
-    while let Some(&b) = s.first() {
-        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-            s = &s[1..];
-        } else {
-            break;
-        }
-    }
-    while let Some(&b) = s.last() {
-        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-            s = &s[..s.len() - 1];
-        } else {
-            break;
-        }
-    }
-    s
-}
-
-#[allow(dead_code)]
-fn _touch_ast(_: &Ast) {}
