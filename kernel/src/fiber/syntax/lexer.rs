@@ -1518,6 +1518,146 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     b'[' => {
                         self.enter_inline_depth()?;
                         self.copy_one(buf)?;
+                        *depth += 1;
+                    }
+                    b']' => {
+                        self.copy_one(buf)?;
+                        *depth -= 1;
+                        if *depth == 0 {
+                            action = ScanAction::Pop;
+                        } else {
+                            self.leave_inline_depth();
+                        }
+                    }
+                    b'\\' => self.copy_escaped_in_word(buf)?,
+                    b'\'' => self.scan_single_quote(buf)?,
+                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
+                    _ => {
+                        self.copy_one(buf)?;
+                    }
+                },
+                ScanKind::ProcOrCmdSubst {
+                    paren_depth,
+                    case_depth,
+                    in_case_pat,
+                    word_start,
+                    word_buf,
+                    word_len,
+                } => {
+                    if is_delimiter(b) && *word_len > 0 {
+                        let w = &word_buf[..*word_len as usize];
+                        if w == b"case" {
+                            *case_depth += 1;
+                        } else if w == b"in" && *case_depth > 0 {
+                            *in_case_pat = true;
+                        } else if w == b"esac" && *case_depth > 0 {
+                            *case_depth -= 1;
+                            *in_case_pat = false;
+                        }
+                        *word_len = 0;
+                    }
+                    match b {
+                        b' ' | b'\t' | b'\r' | b'\n' => {
+                            self.copy_one(buf)?;
+                            *word_start = true;
+                        }
+                        b'#' if *word_start => {
+                            while let Some(c) = self.peek() {
+                                self.checkpoint()?;
+                                if c == b'\n' {
+                                    break;
+                                }
+                                self.copy_one(buf)?;
+                            }
+                        }
+                        b'\\' => {
+                            if self.peek_at(1) == Some(b'\n') {
+                                self.advance_n(2);
+                            } else {
+                                self.copy_one(buf)?;
+                                if self.peek().is_some() {
+                                    self.copy_one(buf)?;
+                                }
+                                *word_start = false;
+                                *word_len = 0;
+                            }
+                        }
+                        b'\'' => {
+                            self.scan_single_quote(buf)?;
+                            *word_start = false;
+                            *word_len = 0;
+                        }
+                        b'"' => {
+                            *word_start = false;
+                            *word_len = 0;
+                            action = ScanAction::Push(ScanPush::DoubleQuote);
+                        }
+                        b'$' => {
+                            *word_start = false;
+                            *word_len = 0;
+                            action = self.scan_dollar_in_frame(buf, true, true)?;
+                        }
+                        b'`' => {
+                            self.scan_backtick(buf)?;
+                            *word_start = false;
+                            *word_len = 0;
+                        }
+                        b';' => {
+                            if *case_depth > 0 && self.peek_at(1) == Some(b';') {
+                                self.copy_one(buf)?;
+                                self.copy_one(buf)?;
+                                if self.peek() == Some(b'&') {
+                                    self.copy_one(buf)?;
+                                }
+                                *in_case_pat = true;
+                            } else if *case_depth > 0 && self.peek_at(1) == Some(b'&') {
+                                self.copy_one(buf)?;
+                                self.copy_one(buf)?;
+                                *in_case_pat = true;
+                            } else {
+                                self.copy_one(buf)?;
+                            }
+                            *word_start = true;
+                        }
+                        b'(' => {
+                            if !*in_case_pat {
+                                self.enter_inline_depth()?;
+                                *paren_depth += 1;
+                            }
+                            self.copy_one(buf)?;
+                            *word_start = true;
+                        }
+                        b')' => {
+                            self.copy_one(buf)?;
+                            if *in_case_pat {
+                                *in_case_pat = false;
+                                *word_start = true;
+                            } else {
+                                *paren_depth -= 1;
+                                if *paren_depth == 0 {
+                                    action = ScanAction::Pop;
+                                } else {
+                                    self.leave_inline_depth();
+                                    *word_start = true;
+                                }
+                            }
+                        }
+                        _ => {
+                            self.copy_one(buf)?;
+                            if *word_start || *word_len > 0 {
+                                if (*word_len as usize) < word_buf.len() {
+                                    word_buf[*word_len as usize] = b;
+                                    *word_len += 1;
+                                } else {
+                                    *word_len = 0;
+                                    *word_start = false;
+                                }
+                            }
+                            if *word_start && b.is_ascii_alphabetic() {
+                                *word_start = false;
+                            } else if !b.is_ascii_alphabetic() {
+                                *word_len = 0;
+                                *word_start = false;
                     }
                 }
                 b'\'' => self.scan_single_quote(buf)?,
