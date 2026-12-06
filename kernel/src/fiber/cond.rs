@@ -195,7 +195,7 @@ impl Fiber {
                 drop(ctx);
                 st.tasks.try_push(CondTask::WaitStat(pred))?;
                 let probe = KBox::try_new_in(StatProbe { access }, &self.live).map_err(|(_, e)| e)?;
-                self.active = Some(crate::kbox_unsize!(probe, dyn CmdFrame));
+                self.active = Some(crate::cmd::dyn_frame(probe));
                 Ok(Some(match poll {
                     CmdPoll::Host(req) => self.host(Pending::Kernel, req),
                     CmdPoll::Yield | CmdPoll::Done(_) => Step::OutOfFuel,

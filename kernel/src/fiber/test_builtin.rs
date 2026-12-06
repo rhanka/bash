@@ -164,7 +164,7 @@ impl Fiber {
         Ok(match poll {
             CmdPoll::Done(code) => { self.last_exit = code; Flow::Next }
             CmdPoll::Yield | CmdPoll::Host(_) => {
-                self.active = Some(crate::kbox_unsize!(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?, dyn CmdFrame));
+                self.active = Some(crate::cmd::dyn_frame(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?));
                 match poll { CmdPoll::Host(req) => Flow::Host(Pending::Kernel, req), _ => Flow::Yield }
             }
         })
