@@ -2,7 +2,6 @@
 use super::ast::{Pos, Span};
 use super::{ident_byte, ident_start, identifier, lexer_err, parser_err, Error, DEPTH_CAP, TOKEN_CAP};
 use crate::mem::{Budget, KBytes, KVec};
-use core::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
@@ -253,11 +252,7 @@ pub fn lex<'a>(
     let total_tokens = lx.count + 1; // include synthetic EOF token per spec §6.1.2
     if total_tokens > TOKEN_CAP {
         if depth_cap < DEPTH_CAP { return Err(Error::Work); }
-        return Err(parser_err(
-            Pos { line: 1, col: 1 },
-            budget,
-            format_args!("Too many tokens: {total_tokens} exceeds limit of {TOKEN_CAP}"),
-        ));
+        return Err(err_token_cap(budget, total_tokens));
     }
     Ok(LexOutput {
         inline: lx.inline,
@@ -340,11 +335,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         if self.depth > self.depth_cap {
             self.depth -= 1;
             if self.depth_cap < DEPTH_CAP { return Err(Error::Work); }
-            return Err(parser_err(
-                self.pos(),
-                self.budget,
-                format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
-            ));
+            return Err(self.err_depth_cap());
         }
         if self.depth_cap < DEPTH_CAP {
             self.lexical_depth = self.lexical_depth.max(self.depth as u8);
@@ -363,12 +354,39 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.depth -= u32::from(self.depth_cap < DEPTH_CAP);
     }
 
-    fn scan_nested(&mut self, scan: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<(), Error> {
-        let outer_depth = self.depth;
-        self.enter_depth()?;
-        let result = scan(self);
-        self.depth = outer_depth;
-        result
+    #[cold]
+    #[inline(never)]
+    fn err_depth_cap(&self) -> Error {
+        parser_err(
+            self.pos(),
+            self.budget,
+            format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn err_eof_lexer(&self, open_line: u32, msg: &'static str) -> Error {
+        lexer_err(open_line, self.budget, format_args!("{msg}"))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn err_eof_parser(&self, pos: Pos, msg: &'static str) -> Error {
+        parser_err(pos, self.budget, format_args!("{msg}"))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn err_heredoc_limit(&self, line_num: u32) -> Error {
+        lexer_err(
+            line_num,
+            self.budget,
+            format_args!(
+                "Heredoc size limit exceeded ({} bytes)",
+                self.max_heredoc_size
+            ),
+        )
     }
 
     fn peek(&self) -> Option<u8> {
@@ -870,7 +888,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
             }
         }
         let prefix_end = i;
-        let max_valid_depth = (DEPTH_CAP as i32) + 2;
+        let max_valid_depth = (self.depth_cap as i32) + 2;
         let depth_limit = (max_valid_depth as usize).min(rem_rparens);
         if (depth as usize) > depth_limit {
             let skip = (depth as usize).saturating_sub(depth_limit);
@@ -1107,6 +1125,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         in_dparen: bool,
     ) -> Result<(), Error> {
         let mut buf = KBytes::new_in(self.budget);
+        let mut frames: KVec<ScanFrame> = KVec::new_in(self.budget);
         let mut quoted = false;
 
         while let Some(b) = self.peek() {
@@ -1121,13 +1140,15 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     && !buf.is_empty()
                     && matches!(buf.last().copied(), Some(b'@' | b'*' | b'+' | b'?' | b'!'))
                 {
-                    self.scan_balanced_parens(&mut buf)?;
+                    self.push_scan_frame(&mut frames, &mut buf, ScanPush::BalancedParens)?;
+                    self.drain_scan_frames(&mut frames, &mut buf)?;
                     continue;
                 }
                 // Process substitution `<(...)` / `>(...)` inside word
                 if matches!(b, b'<' | b'>') && self.peek_at(1) == Some(b'(') && self.cond_depth == 0 {
                     self.copy_one(&mut buf)?;
-                    self.scan_proc_or_cmd_subst(&mut buf, b'(')?;
+                    self.push_scan_frame(&mut frames, &mut buf, ScanPush::ProcOrCmdSubst)?;
+                    self.drain_scan_frames(&mut frames, &mut buf)?;
                     continue;
                 }
                 break;
@@ -1151,7 +1172,8 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 }
                 b'"' => {
                     quoted = true;
-                    self.scan_double_quote(&mut buf)?;
+                    self.push_scan_frame(&mut frames, &mut buf, ScanPush::DoubleQuote)?;
+                    self.drain_scan_frames(&mut frames, &mut buf)?;
                 }
                 b'$' => {
                     match self.peek_at(1) {
@@ -1163,23 +1185,28 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         Some(b'"') => {
                             quoted = true;
                             self.copy_one(&mut buf)?; // $
-                            self.scan_double_quote(&mut buf)?;
+                            self.push_scan_frame(&mut frames, &mut buf, ScanPush::DoubleQuote)?;
+                            self.drain_scan_frames(&mut frames, &mut buf)?;
                         }
                         Some(b'{') => {
                             self.copy_one(&mut buf)?; // $
-                            self.scan_brace_expand(&mut buf)?;
+                            self.push_scan_frame(&mut frames, &mut buf, ScanPush::BraceExpand)?;
+                            self.drain_scan_frames(&mut frames, &mut buf)?;
                         }
                         Some(b'(') => {
                             self.copy_one(&mut buf)?; // $
-                            if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
-                                self.scan_arith_subst(&mut buf)?;
+                            let push = if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
+                                ScanPush::ArithSubst
                             } else {
-                                self.scan_proc_or_cmd_subst(&mut buf, b'(')?;
-                            }
+                                ScanPush::ProcOrCmdSubst
+                            };
+                            self.push_scan_frame(&mut frames, &mut buf, push)?;
+                            self.drain_scan_frames(&mut frames, &mut buf)?;
                         }
                         Some(b'[') => {
                             self.copy_one(&mut buf)?; // $
-                            self.scan_legacy_arith(&mut buf)?;
+                            self.push_scan_frame(&mut frames, &mut buf, ScanPush::LegacyArith)?;
+                            self.drain_scan_frames(&mut frames, &mut buf)?;
                         }
                         _ => {
                             self.copy_one(&mut buf)?;
@@ -1187,12 +1214,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     }
                 }
                 b'`' => {
-                    self.scan_backtick(&mut buf, false)?;
+                    self.scan_backtick(&mut buf)?;
                 }
                 b'[' if !in_dparen && !quoted && identifier(&buf) => {
                     // Check if `[...]` is followed by `=` or `+=` (array subscript assignment).
                     if self.peek_subscript_assign(self.at)? {
-                        self.scan_balanced_brackets(&mut buf)?;
+                        self.push_scan_frame(&mut frames, &mut buf, ScanPush::BalancedBrackets)?;
+                        self.drain_scan_frames(&mut frames, &mut buf)?;
                     } else {
                         self.copy_one(&mut buf)?;
                     }
@@ -1200,7 +1228,8 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 b'=' if !in_dparen && !quoted && self.peek_at(1) == Some(b'(') && is_assign_lhs(&buf) => {
                     // `name=(...)` or `name+=(...)` or `name[sub]=(...)`: absorb `=(...)` as one token!
                     self.copy_one(&mut buf)?; // '='
-                    self.scan_array_literal(&mut buf)?;
+                    self.push_scan_frame(&mut frames, &mut buf, ScanPush::ArrayLiteral)?;
+                    self.drain_scan_frames(&mut frames, &mut buf)?;
                 }
                 _ => {
                     self.copy_one(&mut buf)?;
@@ -1294,11 +1323,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return Ok(());
             }
         }
-        Err(lexer_err(
-            open_line,
-            self.budget,
-            format_args!("unexpected EOF while looking for matching `''"),
-        ))
+        Err(self.err_eof_lexer(open_line, "unexpected EOF while looking for matching `''"))
     }
 
     fn scan_ansic_quote(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
@@ -1318,11 +1343,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return Ok(());
             }
         }
-        Err(lexer_err(
-            open_line,
-            self.budget,
-            format_args!("unexpected EOF while looking for matching `''"),
-        ))
+        Err(self.err_eof_lexer(open_line, "unexpected EOF while looking for matching `''"))
     }
 
     fn scan_double_quote(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
