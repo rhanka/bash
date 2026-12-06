@@ -1,0 +1,52 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/blank.txt": "\n",
+    "/w/pats.txt": "^bar\nqux$\n"
+  },
+  "id": "l9a1/s1-25-grep-pattern-list",
+  "steps": [
+    {
+      "script": "grep $'foo2\\nqux' a.txt",
+      "stdin": "foo2\n"
+    },
+    {
+      "script": "grep -c $'foo2\\n' a.txt",
+      "stdin": "foo2\n"
+    },
+    {
+      "script": "grep -c -e '' a.txt",
+      "stdin": "foo2\n"
+    },
+    {
+      "script": "grep -c -e zzz -e '' a.txt",
+      "stdin": "foo2\n"
+    },
+    {
+      "script": "grep -f pats.txt -f blank.txt -c a.txt",
+      "stdin": "foo2\n"
+    },
+    {
+      "script": "grep -f - a.txt",
+      "stdin": "foo2\n"
+    },
+    {
+      "script": "grep -c -f -; echo $?",
+      "stdin": "foo2\n"
+    },
+    {
+      "script": "grep -c -f - -",
+      "stdin": "foo2\n"
+    },
+    {
+      "script": "grep -f - a.txt -",
+      "stdin": "foo2\n"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep multiline pattern arguments, -f -, and stdin interactions"
+}

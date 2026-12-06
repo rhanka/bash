@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-23-grep-mode-precedence",
+  "steps": [
+    {
+      "script": "grep -E -F 'fo+' a.txt; echo $?"
+    },
+    {
+      "script": "grep -F -P 'fo+' a.txt; echo $?"
+    },
+    {
+      "script": "grep -P -E 'fo+\\d' a.txt"
+    },
+    {
+      "script": "egrep -F 'fo+' a.txt; echo $?"
+    },
+    {
+      "script": "fgrep -E 'fo+2' a.txt; echo $?"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep mode option precedence across -F, -E, -P, egrep, fgrep"
+}

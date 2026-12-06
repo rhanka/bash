@@ -1,0 +1,30 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/empty.txt": ""
+  },
+  "id": "l9a1/s1-26-grep-empty-pattern-list",
+  "steps": [
+    {
+      "script": "grep -f empty.txt a.txt; echo $?"
+    },
+    {
+      "script": "grep -c -f empty.txt a.txt; echo $?"
+    },
+    {
+      "script": "grep -v -c -f empty.txt a.txt; echo $?"
+    },
+    {
+      "script": "grep -L -f empty.txt a.txt; echo $?"
+    },
+    {
+      "script": "grep -e foo -f empty.txt -c a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep with empty pattern list from empty -f file"
+}
