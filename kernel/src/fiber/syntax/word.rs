@@ -207,30 +207,25 @@ impl ParseCtx<'_, '_> {
         } else {
             0
         };
-        let frame = KBox::try_new_in(
-            WordFrame {
-                raw,
-                err_pos,
-                origin,
-                allow_brace,
-                allow_glob,
-                parts,
-                i,
-                lit_start: i,
-                localized: false,
-                brace_scan: BraceScan::new(self.budget),
-                paren_scan: ParenScan::new(self.budget),
-                can_have_rbracket: true,
-                pending: PendingPart::None,
-                pop_temp,
-            },
-            self.budget,
-        )
-        .map_err(|(_, e)| Error::Memory(e))?;
-        self.push_frame(ParseFrame::Word(frame))?;
-        Ok(())
+        let mut flags = WF_NORMAL | WF_RBRACK;
+        if allow_brace { flags |= WF_BRACE; }
+        if allow_glob { flags |= WF_GLOB; }
+        if pop_temp { flags |= WF_POP; }
+        let frame = WordFrame {
+            raw,
+            err_pos,
+            origin,
+            parts_base,
+            i: i as u32,
+            lit_start: i as u32,
+            scan_idx: NONE_U32,
+            flags,
+            pending: PendingPart::None,
+        };
+        self.push_frame(ParseFrame::Word(frame))
     }
 
+    #[inline(never)]
     pub(super) fn start_heredoc_word(
         &mut self,
         raw: SliceRef,
@@ -238,7 +233,7 @@ impl ParseCtx<'_, '_> {
         err_pos: Pos,
         origin: OriginInfo,
         pop_temp: bool,
-    ) -> Result<(), Error> {
+    ) -> PRes {
         if quoted {
             let w = self.push_literal_slice(raw)?;
             if pop_temp {
@@ -247,61 +242,64 @@ impl ParseCtx<'_, '_> {
             self.ret = ParseResult::Word(w);
             return Ok(());
         }
-        self.push_frame(ParseFrame::HeredocWord(HeredocWordFrame {
+        let parts_base = self.tmp_parts.len() as u32;
+        self.push_frame(ParseFrame::Word(WordFrame {
             raw,
             err_pos,
             origin,
-            parts: KVec::new_in(self.budget),
+            parts_base,
             i: 0,
             lit_start: 0,
+            scan_idx: NONE_U32,
+            flags: WF_HEREDOC | if pop_temp { WF_POP } else { 0 },
             pending: PendingPart::None,
-            pop_temp,
-        }))?;
-        Ok(())
+        }))
     }
 
+    #[inline(never)]
     pub(super) fn start_arith_root(
         &mut self,
         inner: SliceRef,
         err_pos: Pos,
         origin: OriginInfo,
         pop_temp: bool,
-    ) -> Result<(), Error> {
+    ) -> PRes {
         self.push_frame(ParseFrame::ArithRoot(ArithRootFrame {
             inner,
             err_pos,
             origin,
-            expr: None,
+            expr: NONE_U32,
             pop_temp,
         }))?;
         self.start_arith(inner, err_pos, origin)?;
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn start_array_elements(
         &mut self,
         raw: SliceRef,
         err_pos: Pos,
         origin: OriginInfo,
-    ) -> Result<(), Error> {
+    ) -> PRes {
+        let words_base = self.tmp_words.len() as u32;
         self.push_frame(ParseFrame::ArrayElems(ArrayElemsFrame {
             raw,
             i: 0,
             err_pos,
             origin,
-            words: KVec::new_in(self.budget),
+            words_base,
             waiting: false,
-        }))?;
-        Ok(())
+        }))
     }
 
     #[inline(never)]
-    pub(super) fn step_arith_root(&mut self, mut f: ArithRootFrame) -> Result<(), Error> {
-        if let Some(expr) = f.expr {
+    pub(super) fn step_arith_root(&mut self, mut f: ArithRootFrame) -> PRes {
+        if let Some(expr) = opt_u32(f.expr) {
             let ParseResult::Word(word) = self.take_ret() else {
                 unreachable!();
             };
-            let id = self.ast.push_arith(ArithExpr::TextWord { word, expr })?;
+            let id = self.push_arith(ArithExpr::TextWord { word, expr: ArithId(expr) })?;
             if f.pop_temp {
                 self.bufs.pop();
             }
@@ -325,7 +323,9 @@ impl ParseCtx<'_, '_> {
             let c = bytes[i];
             match c {
                 b'\\' if i + 1 < bytes.len() => {
-                    bare.try_extend_from_slice(&bytes[i..i + 2])?;
+                    if let Err(e) = bare.try_extend_from_slice(&bytes[i..i + 2]) {
+                        return Err(self.fail_mem(e));
+                    }
                     i += 2;
                     continue;
                 }
@@ -337,29 +337,27 @@ impl ParseCtx<'_, '_> {
                 }
                 _ => {}
             }
-            bare.try_push(c)?;
+            if let Err(e) = bare.try_push(c) {
+                return Err(self.fail_mem(e));
+            }
             i += 1;
         }
-        let len = bare.len();
-        let idx = self.bufs.len() as u32;
-        self.bufs.try_push(bare)?;
-        let bare_ref = SliceRef { buf: BufSrc::Temp(idx), start: 0, end: len as u32 };
+        let bare_ref = self.push_temp_raw(bare)?;
         let err_pos = f.err_pos;
-        let bare_origin = OriginInfo { origin: None, enclosing: f.origin.enclosing };
-        f.expr = Some(expr);
+        let bare_origin = OriginInfo::from_opts(None, f.origin.enclosing_opt());
+        f.expr = expr.0;
         self.push_frame(ParseFrame::ArithRoot(f))?;
-        self.start_heredoc_word(bare_ref, false, err_pos, bare_origin, true)?;
-        Ok(())
+        self.start_heredoc_word(bare_ref, false, err_pos, bare_origin, true)
     }
 
     #[inline(never)]
-    pub(super) fn step_word(&mut self, mut f: KBox<WordFrame>) -> Result<(), Error> {
+    pub(super) fn step_word(&mut self, mut f: WordFrame) -> PRes {
         if !matches!(f.pending, PendingPart::None) {
             let pending = core::mem::replace(&mut f.pending, PendingPart::None);
             let (part, next_i) = self.finish_pending_part(pending);
-            f.parts.try_push(part)?;
-            f.i = next_i;
-            f.lit_start = next_i;
+            self.push_part(part)?;
+            f.i = next_i as u32;
+            f.lit_start = next_i as u32;
         }
 
         let len = f.raw.len();
