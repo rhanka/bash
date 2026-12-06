@@ -137,12 +137,29 @@ fn break_and_continue_act_on_the_caller_loop_through_functions() {
 
 #[test]
 fn break_crosses_pipeline_stages_but_not_subshells() {
-    ok("for i in 1 2; do echo $i; echo | break; done; for i in 1 2; do (break); echo s$i; done; echo end", "1\ns1\ns2\nend\n");
+    ok(
+        "for i in 1 2; do echo $i; echo | break; echo NO_AFTER_PIPE; done; \
+         for i in 1 2; do (break; echo NO_SUB_B); echo sB:$i:$?; done; \
+         for i in 1 2; do (continue; echo NO_SUB_C); echo sC:$i:$?; done; \
+         z=top; q(){ local z=in; break; echo NO_Q; }; \
+         for i in 1 2; do (q; echo NO_Q_SUB); echo sq:$i:$?:$z; done; echo end",
+        "1\nsB:1:0\nsB:2:0\nsC:1:0\nsC:2:0\nsq:1:0:top\nsq:2:0:top\nend\n",
+    );
+}
+
+#[test]
+fn subshell_exit_return_and_break_skip_trailing_commands() {
+    ok(
+        "(exit 5; echo NO_EXIT); echo e:$?; f() ( return 3; echo NO_RET ); f; echo r:$?; \
+         for i in 1 2; do (break 0; echo NO_B0); echo b$i:$?; done; \
+         (break 0; echo out_sub_ok); echo end:$?",
+        "e:5\nr:3\nb1:0\nb2:0\nout_sub_ok\nend:0\n",
+    );
 }
 
 #[test]
 fn break_and_continue_outside_loops_are_silent() {
-    ok("break; continue; echo outside:$?", "outside:0\n");
+    ok("break; continue; break 0; continue abc; break 1 2; echo outside:$?", "outside:0\n");
 }
 
 #[test]
@@ -156,6 +173,32 @@ fn bad_loop_arguments_are_fatal() {
     for (script, code, err) in cases {
         assert_eq!(run(script), (code, String::new(), err.into()), "{script}");
     }
+    assert_eq!(
+        run("x=top; f(){ local x=fn; break 0; echo NO_FN; }; (for i in 1; do f; echo NO_LOOP; done; echo NO_SUB); echo sub_b:$?:$x; \
+             g(){ local x=fn; continue abc; echo NO_G; }; (for i in 1; do g; echo NO_LOOP2; done; echo NO_SUB2); echo sub_c:$?:$x; \
+             h(){ local x=fn; break 1 2; echo NO_H; }; (for i in 1; do h; done; echo NO_SUB3); echo sub_m:$?:$x"),
+        (
+            0,
+            "sub_b:128:top\nsub_c:1:top\nsub_m:1:top\n".into(),
+            "bash: break: 0: numeric argument required\nbash: continue: abc: numeric argument required\nbash: break: too many arguments\n".into(),
+        ),
+    );
+    assert_eq!(
+        run("x=top; f(){ local x=fn; break 0; echo NO_FN; }; \
+             for i in 1 2; do echo a | { f; echo NO_STAGE; }; echo pipe:$i:$?:$x; done; \
+             y=$(for j in 1; do f; echo NO_SUBST; done); echo subst:$?:$y:$x"),
+        (
+            0,
+            "pipe:1:128:top\npipe:2:128:top\nsubst:128::top\n".into(),
+            "bash: break: 0: numeric argument required\nbash: break: 0: numeric argument required\nbash: break: 0: numeric argument required\n".into(),
+        ),
+    );
+    ok(
+        "for i in 1 2; do break +1; echo NO_PLUS; done; echo plus:$?; \
+         for i in 1 2; do echo pre:$i; continue +1; echo NO_CPLUS; done; echo cplus:$?; \
+         break 0; echo out0:$?; continue abc; echo outc:$?; break 1 2; echo outm:$?",
+        "plus:0\npre:1\npre:2\ncplus:0\nout0:0\noutc:0\noutm:0\n",
+    );
 }
 
 #[test]
@@ -260,24 +303,24 @@ fn env_val(res: &ExecResult, name: &[u8]) -> Option<String> {
 
 #[test]
 fn fatal_exits_unwind_subshells_stages_substitutions_and_prefix_restores() {
-    let cases: &[(&str, i32, Option<&str>)] = &[
-        ("g=global; f(){ local x=1; ( g=sub; local g=2; for i in 1; do break 0; done ); }; f", 128, Some("global")),
-        ("( g=sub; break 0 )", 128, None),
-        ("g=global; ( g=sub; break 0 )", 128, Some("global")),
-        ("f(){ for i in 1; do break 0; done; }; g=tmp f", 128, None),
-        ("g=global; f(){ for i in 1; do break 0; done; }; g=tmp f", 128, Some("global")),
-        ("g=global; echo hi | { g=stage; break 0; }", 128, Some("global")),
-        ("g=global; x=$(g=subst; break 0)", 128, Some("global")),
-        ("set -o posix; g=global; ( g=sub; return() { :; } )", 2, Some("global")),
-        ("set -o posix; g=global; f(){ return() { :; }; }; g=tmp f", 2, Some("global")),
+    let cases: &[(&str, i32, Option<&str>, Option<&str>)] = &[
+        ("g=global; f(){ local x=1; ( g=sub; local g=2; for i in 1; do break 0; done ); }; f", 128, Some("global"), None),
+        ("( for i in 1; do g=sub; break 0; done )", 128, None, None),
+        ("g=global; ( for i in 1; do g=sub; break 0; done )", 128, Some("global"), None),
+        ("f(){ for i in 1; do break 0; done; }; g=tmp f", 128, None, None),
+        ("g=global; f(){ for i in 1; do break 0; done; }; g=tmp f", 128, Some("global"), None),
+        ("g=global; echo hi | { for i in 1; do g=stage; break 0; done; }", 128, Some("global"), None),
+        ("g=global; x=$(for i in 1; do g=subst; break 0; done)", 128, Some("global"), Some("")),
+        ("set -o posix; g=global; ( g=sub; return() { :; } )", 2, Some("global"), None),
+        ("set -o posix; g=global; f(){ return() { :; }; }; g=tmp f", 2, Some("global"), None),
     ];
-    for &(script, code, expected_g) in cases {
+    for &(script, code, expected_g, expected_x) in cases {
         let sh = shell(&[]);
         let mut f = Fiber::spawn(sh, None, &Opts { script: script.as_bytes(), ..Opts::default() }).unwrap();
         let (res, _, _) = drive(&mut f);
         assert_eq!(res.exit, code, "{script}");
         assert_eq!(env_val(&res, b"g").as_deref(), expected_g, "{script}");
-        assert_eq!(env_val(&res, b"x"), None, "{script}");
+        assert_eq!(env_val(&res, b"x").as_deref(), expected_x, "{script}");
         assert_eq!(env_val(&res, b"?").as_deref(), Some(std::format!("{code}").as_str()), "{script}");
     }
 }
@@ -326,4 +369,32 @@ fn loop_jump_counts_above_i64_max_act_as_large_counts() {
     ok("for i in 1 2; do for j in 1 2; do echo $i$j; break 9223372036854775808; done; echo outer$i; done", "11\n");
     ok("for i in 1 2; do for j in 1 2; do echo $i$j; break 18446744073709551616; done; echo outer$i; done", "11\n");
     ok("for i in 1 2; do for j in 1 2; do echo $i$j; continue 9223372036854775808; done; echo outer$i; done", "11\n21\n");
+}
+
+#[test]
+fn call_stack_and_opts_args_enforce_max_array_elements() {
+    assert_eq!(
+        run_with(
+            &[("maxCallDepth", 20), ("maxArrayElements", 5)],
+            "f(){ local n=$1; if [ $n -gt 0 ]; then f $((n-1)); else echo \"${FUNCNAME[*]}\"; fi; }; f 6",
+        ),
+        (126, String::new(), "bash: array element limit exceeded (5)\n".into()),
+    );
+    let sh = shell(&[("maxArrayElements", 5)]);
+    let args: [&[u8]; 6] = [b"1", b"2", b"3", b"4", b"5", b"6"];
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"echo ok", args: &args, ..Opts::default() }).unwrap();
+    let (res, out, err) = drive(&mut f);
+    assert_eq!((res.exit, res.limit_name.as_deref(), out.as_str(), err.as_str()), (126, Some("maxArrayElements"), "", "bash: expanded argument element limit exceeded (5)\n"));
+}
+
+#[test]
+fn declare_local_restore_credit_exhaustion_preserves_caller_variable() {
+    let sh = shell(&[]);
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"keep=outer; f(){ while :; do :; done; }; f", ..Opts::default() }).unwrap();
+    while f.vm.call_depth == 0 {
+        assert!(matches!(f.run(1), Step::OutOfFuel));
+    }
+    f.live.set_cap(f.live.used() + 64);
+    assert!(matches!(f.declare_local(b"keep"), Err(Fail::Mem(_))));
+    assert_eq!(f.env.get(b"keep").unwrap().value.as_slice(), b"outer");
 }
