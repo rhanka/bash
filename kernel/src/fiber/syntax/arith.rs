@@ -858,95 +858,61 @@ impl ParseCtx<'_, '_> {
                 Ok(self.ast.push_arith(ArithExpr::Var { name, has_dollar: true })?)
             }
             Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => {
-                let start = self.at;
-                self.at += 1;
-                let name = self.ctx.ast.push_bytes(&self.src[start..self.at])?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::SpecialVar { name })?)
+                let start = f.at;
+                f.at += 1;
+                let name = self.push_slice_bytes(f.src.sub(start, f.at))?;
+                Ok(self.ast.push_arith(ArithExpr::SpecialVar { name })?)
             }
             Some(b'\'') => {
-                self.at += 1;
-                let mut decoded = KVec::new_in(self.ctx.budget);
-                while self.at < self.src.len() && self.src[self.at] != b'\'' {
-                    if self.src[self.at] == b'\\' && self.at + 1 < self.src.len() {
-                        let esc = match self.src[self.at + 1] {
+                f.at += 1;
+                let mut decoded = KVec::new_in(self.budget);
+                let bytes = self.slice(f.src);
+                while f.at < bytes.len() && bytes[f.at] != b'\'' {
+                    if bytes[f.at] == b'\\' && f.at + 1 < bytes.len() {
+                        let esc = match bytes[f.at + 1] {
                             b'n' => b'\n',
                             b't' => b'\t',
                             b'r' => b'\r',
                             other => other,
                         };
                         decoded.try_push(esc)?;
-                        self.at += 2;
+                        f.at += 2;
                     } else {
-                        decoded.try_push(self.src[self.at])?;
-                        self.at += 1;
+                        decoded.try_push(bytes[f.at])?;
+                        f.at += 1;
                     }
                 }
-                if self.at < self.src.len() {
-                    self.at += 1;
+                if f.at < bytes.len() {
+                    f.at += 1;
                 }
                 let val = parse_signed_base10_prefix(&decoded);
-                Ok(self.ctx.ast.push_arith(ArithExpr::Number(val))?)
+                Ok(self.ast.push_arith(ArithExpr::Number(val))?)
             }
             Some(b'"') => {
-                self.at += 1;
-                while self.at < self.src.len() && self.src[self.at] != b'"' {
-                    if self.src[self.at] == b'\\' && self.at + 1 < self.src.len() {
-                        self.at += 2;
+                f.at += 1;
+                let bytes = self.slice(f.src);
+                while f.at < bytes.len() && bytes[f.at] != b'"' {
+                    if bytes[f.at] == b'\\' && f.at + 1 < bytes.len() {
+                        f.at += 2;
                     } else {
-                        self.at += 1;
+                        f.at += 1;
                     }
                 }
-                if self.at < self.src.len() {
-                    self.at += 1;
+                if f.at < bytes.len() {
+                    f.at += 1;
                 }
-                Ok(self.ctx.ast.push_arith(ArithExpr::Number(0))?)
+                Ok(self.ast.push_arith(ArithExpr::Number(0))?)
             }
-            _ => self.syntax_error(b"operand expected", b"$"),
+            _ => self.arith_syntax_error(b"operand expected", b"$"),
         }
     }
 
-    fn parse_backtick_piece(&mut self) -> Result<ArithId, Error> {
-        self.at += 1; // skip '`'
-        let start = self.at;
-        while self.at < self.src.len() && self.src[self.at] != b'`' {
-            if self.src[self.at] == b'\\' && self.at + 1 < self.src.len() {
-                self.at += 2;
-            } else {
-                self.at += 1;
-            }
-        }
-        let inner = &self.src[start..self.at];
-        if self.at < self.src.len() {
-            self.at += 1;
-        }
-        let body = super::parser::parse_sub_script(inner, self.err_pos, self.ctx)?;
-        Ok(self.ctx.ast.push_arith(ArithExpr::CommandSubst {
-            body,
-            backtick: true,
-        })?)
-    }
-
-    fn scan_nested_dparen(&mut self) -> Result<&'a [u8], Error> {
-        self.at += 2; // skip '(('
-        let start = self.at;
-        let mut depth = 2u32;
-        while self.at < self.src.len() {
-            match self.src[self.at] {
-                b'(' => {
-                    depth += 1;
-                    self.at += 1;
-                }
-                b')' => {
-                    if depth == 2 && self.src.get(self.at + 1) == Some(&b')') {
-                        let end = self.at;
-                        self.at += 2;
-                        return Ok(&self.src[start..end]);
-                    }
-                    depth = depth.saturating_sub(1);
-                    self.at += 1;
-                }
-                _ => self.at += 1,
-            }
+    #[inline(never)]
+    fn arith_parse_number(&mut self, f: &mut ArithExprFrame) -> Result<ArithId, Error> {
+        let start = f.at;
+        let bytes = self.slice(f.src);
+        while bytes.get(f.at).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_') {
+            f.at += 1;
         }
         Ok(&self.src[start..self.at])
     }
