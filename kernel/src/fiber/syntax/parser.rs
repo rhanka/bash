@@ -2509,74 +2509,42 @@ impl ParseCtx<'_, '_> {
         self.start_arith_root(slice, err_pos, origin, true)
     }
 
-    #[inline(never)]
-    fn step_arith_cmd(&mut self, mut f: ArithCmdFrame) -> PRes {
-        if !f.waiting_redirs {
-            let ParseResult::Arith(expr) = self.take_ret() else {
-                unreachable!();
-            };
-            f.expr = expr;
-            f.waiting_redirs = true;
-            self.push_frame(ParseFrame::ArithCmd(f))?;
-            return self.start_trailing_redirs();
-        }
-        let ParseResult::Redirs(redirs) = self.take_ret() else {
-            unreachable!();
-        };
-        self.finish_cmd(Command::Arithmetic {
-            expr: f.expr,
-            redirs,
-            line: f.line,
+    fn step_arith_cmd(&mut self, line: u32) -> PRes {
+        let expr = self.ret_arith();
+        self.finish_compound_with_redirs(Command::Arithmetic {
+            expr,
+            redirs: Span::empty(),
+            line,
         })
     }
 
-    #[inline(never)]
     fn start_cond_cmd(&mut self) -> PRes {
         let line = self.cur_pos().line;
         self.cur_advance(); // consume `[[`
         self.push_frame(ParseFrame::CondCmd(CondCmdFrame {
             line,
             expr: super::ast::CondId(0),
-            phase: CondCmdPhase::AfterExpr,
+            waiting_newlines: false,
         }))?;
         self.push_frame(ParseFrame::Cond(CondFrame::new()))
     }
 
-    #[inline(never)]
     fn step_cond_cmd(&mut self, mut f: CondCmdFrame) -> PRes {
-        loop {
-            match f.phase {
-                CondCmdPhase::AfterExpr => {
-                    let ParseResult::Cond(expr) = self.take_ret() else {
-                        unreachable!();
-                    };
-                    f.expr = expr;
-                    f.phase = CondCmdPhase::AfterNewlines;
-                }
-                CondCmdPhase::AfterNewlines => {
-                    if self.skip_newlines_then_attach(ParseFrame::CondCmd(f))? {
-                        return Ok(());
-                    }
-                    self.cur_expect(TokenKind::DBrackEnd)?;
-                    f.phase = CondCmdPhase::AfterRedirs;
-                    self.push_frame(ParseFrame::CondCmd(f))?;
-                    return self.start_trailing_redirs();
-                }
-                CondCmdPhase::AfterRedirs => {
-                    let ParseResult::Redirs(redirs) = self.take_ret() else {
-                        unreachable!();
-                    };
-                    return self.finish_cmd(Command::Conditional {
-                        expr: f.expr,
-                        redirs,
-                        line: f.line,
-                    });
-                }
-            }
+        if !f.waiting_newlines {
+            f.expr = self.ret_cond();
+            f.waiting_newlines = true;
         }
+        if self.skip_newlines_then_attach(ParseFrame::CondCmd(f))? {
+            return Ok(());
+        }
+        self.cur_expect(TokenKind::DBrackEnd)?;
+        self.finish_compound_with_redirs(Command::Conditional {
+            expr: f.expr,
+            redirs: Span::empty(),
+            line: f.line,
+        })
     }
 
-    #[inline(never)]
     fn start_simple_command(&mut self) -> PRes {
         let line = self.cur_pos().line;
         let assigns_base = self.tmp_assigns.len() as u32;
@@ -2593,7 +2561,6 @@ impl ParseCtx<'_, '_> {
         }))
     }
 
-    #[inline(never)]
     fn step_simple_cmd(
         &mut self,
         mut f: SimpleCmdFrame,
@@ -2601,41 +2568,42 @@ impl ParseCtx<'_, '_> {
     ) -> PRes {
         match core::mem::replace(&mut f.phase, SimplePhase::Loop) {
             SimplePhase::Loop => {}
-            SimplePhase::AfterWord { name_source } => {
-                let ParseResult::Word(w) = self.take_ret() else {
-                    unreachable!();
-                };
+            SimplePhase::AfterWord => {
+                let w = self.ret_word();
                 if f.name == NONE_U32 {
                     f.name = w.0;
-                    f.name_source = name_source;
                 } else {
                     self.push_tmp_word(w)?;
                 }
             }
-            SimplePhase::AfterRedirWord { fd, fd_var, op } => {
-                self.finish_redir_word(fd, fd_var, op)?;
+            SimplePhase::AfterRedirWord => {
+                self.finish_redir_pending()?;
             }
-            SimplePhase::AfterAssignValue { name, subscript, append } => {
-                let ParseResult::Word(value) = self.take_ret() else {
-                    unreachable!();
-                };
+            SimplePhase::AfterAssignValue => {
+                let value = self.ret_word();
+                let append = self.tmp_aux.pop().unwrap_or(0) != 0;
+                let sub_end = self.tmp_aux.pop().unwrap_or(0);
+                let sub_start = self.tmp_aux.pop().unwrap_or(NONE_U32);
+                let name_end = self.tmp_aux.pop().unwrap_or(0);
+                let name_start = self.tmp_aux.pop().unwrap_or(0);
                 self.tmp_assigns
                     .try_push(Assign {
-                        name,
-                        subscript: opt_span(subscript),
+                        name: Span { start: name_start, end: name_end },
+                        subscript: opt_span(Span { start: sub_start, end: sub_end }),
                         value: Some(value),
                         array: None,
                         append,
                     })
                     .map_err(|e| self.fail_mem(e))?;
             }
-            SimplePhase::AfterAssignArray { name, append } => {
-                let ParseResult::WordList(arr) = self.take_ret() else {
-                    unreachable!();
-                };
+            SimplePhase::AfterAssignArray => {
+                let arr = self.ret_span();
+                let append = self.tmp_aux.pop().unwrap_or(0) != 0;
+                let name_end = self.tmp_aux.pop().unwrap_or(0);
+                let name_start = self.tmp_aux.pop().unwrap_or(0);
                 self.tmp_assigns
                     .try_push(Assign {
-                        name,
+                        name: Span { start: name_start, end: name_end },
                         subscript: None,
                         value: None,
                         array: Some(arr),
@@ -2650,7 +2618,8 @@ impl ParseCtx<'_, '_> {
                 if let Some((fd, fd_var, op)) = self.begin_redirection_entry()? {
                     let allow_brace =
                         !matches!(op, RedirOp::HereStr | RedirOp::DupIn | RedirOp::DupOut);
-                    f.phase = SimplePhase::AfterRedirWord { fd, fd_var, op };
+                    self.push_redir_pending(fd, fd_var, op)?;
+                    f.phase = SimplePhase::AfterRedirWord;
                     self.push_frame(ParseFrame::SimpleCmd(f))?;
                     return self.start_consume_word(allow_brace, root_source);
                 }
@@ -2674,13 +2643,11 @@ impl ParseCtx<'_, '_> {
                     let s = self.cur_script();
                     (s.lex.at(s.at), s.origin)
                 };
-                let name_source = if f.name == NONE_U32 {
-                    pack_span(origin_base.map(|base| {
+                if f.name == NONE_U32 {
+                    f.name_source = pack_span(origin_base.map(|base| {
                         Span::new(base + token.src_start as usize, base + token.src_end as usize)
-                    }))
-                } else {
-                    NONE_SPAN
-                };
+                    }));
+                }
                 // Inline fast path for plain literal words inside simple commands.
                 if !self.analyzing() && is_plain_word(self.cur_lexeme(), true) {
                     let script_idx = self.cur_script_idx();
@@ -2689,13 +2656,12 @@ impl ParseCtx<'_, '_> {
                     self.cur_advance();
                     if f.name == NONE_U32 {
                         f.name = w.0;
-                        f.name_source = name_source;
                     } else {
                         self.push_tmp_word(w)?;
                     }
                     continue;
                 }
-                f.phase = SimplePhase::AfterWord { name_source };
+                f.phase = SimplePhase::AfterWord;
                 self.push_frame(ParseFrame::SimpleCmd(f))?;
                 return self.start_consume_word(true, root_source);
             }
@@ -2714,10 +2680,8 @@ impl ParseCtx<'_, '_> {
         }
 
         let a_start = self.ast.assigns.len();
-        for i in abase..self.tmp_assigns.len() {
-            if let Err(e) = self.ast.assigns.try_push(self.tmp_assigns[i]) {
-                return Err(self.fail_mem(e));
-            }
+        if let Err(e) = self.ast.assigns.try_extend_from_slice(self.tmp_assigns.get(abase..).unwrap_or(&[])) {
+            return Err(self.fail_mem(e));
         }
         self.tmp_assigns.truncate(abase);
         let args = self.flush_tmp_words(wbase)?;
@@ -2736,7 +2700,6 @@ impl ParseCtx<'_, '_> {
         }))
     }
 
-    #[inline(never)]
     fn start_simple_assign(&mut self, mut f: SimpleCmdFrame, root_source: &[u8]) -> PRes {
         let script_idx = self.cur_script_idx();
         let token = {
@@ -2780,7 +2743,7 @@ impl ParseCtx<'_, '_> {
             Some((s, e)) => self.push_slice_bytes(raw_ref.sub(s, e))?,
             None => NONE_SPAN,
         };
-        let rhs = &self.slice(raw_ref)[rhs_start..raw_len];
+        let rhs = self.slice(raw_ref).get(rhs_start..raw_len).unwrap_or(b"");
         if subscript.start == NONE_U32
             && rhs.starts_with(b"(")
             && rhs.ends_with(b")")
@@ -2788,13 +2751,15 @@ impl ParseCtx<'_, '_> {
         {
             let inner = raw_ref.sub(rhs_start + 1, raw_len - 1);
             let inner_origin = origin.sub(rhs_start + 1, raw_len - 1);
-            f.phase = SimplePhase::AfterAssignArray { name, append };
+            self.push_tmp_aux_slice(&[name.start, name.end, append as u32])?;
+            f.phase = SimplePhase::AfterAssignArray;
             self.push_frame(ParseFrame::SimpleCmd(f))?;
             return self.start_array_elements(inner, err_pos, inner_origin);
         }
         let rhs_ref = raw_ref.sub(rhs_start, raw_len);
         let rhs_origin = origin.sub(rhs_start, raw_len);
-        f.phase = SimplePhase::AfterAssignValue { name, subscript, append };
+        self.push_tmp_aux_slice(&[name.start, name.end, subscript.start, subscript.end, append as u32])?;
+        f.phase = SimplePhase::AfterAssignValue;
         self.push_frame(ParseFrame::SimpleCmd(f))?;
         self.start_word(rhs_ref, err_pos, rhs_origin, false, true, true, false)
     }
