@@ -23,6 +23,10 @@ use crate::util::OrderedNames;
 mod subst;
 #[path = "redir.rs"]
 mod redir;
+#[path = "redir_ops.rs"]
+mod redir_ops;
+#[path = "fd_sched.rs"]
+mod fd_sched;
 #[path = "scope.rs"]
 mod scope;
 #[path = "pattern.rs"]
@@ -33,8 +37,10 @@ mod case;
 mod cond;
 #[path = "cond_ops.rs"]
 mod cond_ops;
-use redir::RedirSetup;
-pub(super) use redir::{ERR_SLOT, OUT_SLOT};
+use super::fdio::FdIo;
+use super::fdtab::{FdTable, FdUndo};
+use fd_sched::is_redir_exec;
+use redir::{RedirPolicy, RedirSetup};
 pub(super) use scope::is_call_var;
 use scope::is_special_builtin;
 #[cfg(test)]
@@ -49,6 +55,12 @@ mod cond_tests;
 #[cfg(test)]
 #[path = "pred_tests.rs"]
 mod pred_tests;
+#[cfg(test)]
+#[path = "redir_tests.rs"]
+mod redir_tests;
+#[cfg(test)]
+#[path = "redir_extra_tests.rs"]
+mod redir_extra_tests;
 
 /// A defined function: its body and definition redirections, read against `prog` (§4.3).
 #[derive(Clone)]
@@ -71,9 +83,9 @@ pub(super) struct Vm {
     call_depth: u64,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
     call_line: u32,
-    pub targets: [Option<usize>; 2],
     pub pipes: KVec<KChunks>,
     pub(super) redirect_reply: Option<Result<(), Code>>,
+    pub(super) io: FdIo,
     exit_script: bool,
     /// The substitution a suspended word waits on, and its captured output once it ran.
     pub(super) subst_req: Option<WordPart>,
@@ -91,7 +103,7 @@ pub(super) struct Vm {
     pub(super) read_reply: Option<Result<KBytes, Code>>,
     pub(super) stat_reply: Option<Option<Stat>>,
     pub(super) pred_reply: Option<bool>,
-    redir_req: Option<Span>,
+    redir_req: Option<(Span, RedirPolicy)>,
 }
 
 impl Vm {
@@ -105,9 +117,9 @@ impl Vm {
             command_count: 0,
             call_depth: 0,
             call_line: 0,
-            targets: [None; 2],
             pipes: KVec::new_in(live),
             redirect_reply: None,
+            io: FdIo::new_in(live),
             exit_script: false,
             subst_req: None,
             subst_out: None,
@@ -168,12 +180,10 @@ enum Frame {
         in_cond: bool,
     },
     RedirSetup(KBox<RedirSetup>),
-    RedirectWrite { path: KBytes, prior: [Option<usize>; 2], written: usize },
-    Targets([Option<usize>; 2]),
+    FdRestore(KBox<FdUndo>),
     ProcCleanup { fd: u8, path: KBytes, body: Option<Span> },
     /// `$(<file)` on a host mount, waiting on its read.
     ShorthandRead(KBytes),
-    RestoreStdin(KChunks),
     Define {
         def: CmdId,
         remaining: usize,
@@ -278,6 +288,7 @@ struct ShellState {
     params: KVec<KBytes>,
     cwd: KBytes,
     functions: KMap<KBytes, FuncBody>,
+    fds: FdTable,
     last_arg: Option<KRc<KBytes>>,
     /// Locals of the innermost function frame at entry (§4.2).
     cells: usize,
@@ -286,14 +297,11 @@ struct ShellState {
 struct SubstEnd {
     env: Env,
     state: ShellState,
-    targets: [Option<usize>; 2],
     kind: subst::SubstKind,
 }
 
 struct StageEnd {
     env: Env,
-    input: Option<KChunks>,
-    targets: [Option<usize>; 2],
     pipeline_idx: usize,
     next_stage: Option<usize>,
     previous_exit: i32,
@@ -399,7 +407,11 @@ impl Fiber {
 
     fn run_frames(&mut self, program: &Program) -> Result<Option<Step>, Fail> {
         let ast = &program.ast;
-        while let Some(frame) = self.vm.frames.pop() {
+        loop {
+            if self.vm.io.has_pending_writes() {
+                if let Some(step) = self.flush_host_writes()? { return Ok(Some(step)); }
+            }
+            let Some(frame) = self.vm.frames.pop() else { break };
             if self.vm.exit_script {
                 break;
             }
@@ -605,7 +617,7 @@ impl Fiber {
                         )?;
                     }
                     let cmd = ast.cmd_lists[pipe.commands.start as usize + stage_idx];
-                    self.schedule_command_with_redirs(program, cmd, in_cond)?;
+                    self.schedule_cmd(program, cmd, in_cond)?;
                 }
                 Frame::ExecCmd { cmd, in_cond } => {
                     self.exec_command(program, cmd, in_cond)?;
@@ -616,8 +628,8 @@ impl Fiber {
                     }
                 }
                 Frame::SetLastArg(arg) => self.last_arg = arg,
-                frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::Targets(_) | Frame::ProcCleanup { .. } | Frame::ShorthandRead(_)
-                | Frame::RedirectWrite { .. } | Frame::RestoreStdin(_) | Frame::Define { .. }) => {
+                frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
+                | Frame::ShorthandRead(_) | Frame::Define { .. }) => {
                     if let Some(step) = self.step_cold_io(program, frame)? { return Ok(Some(step)); }
                 }
                 frame => {
@@ -647,8 +659,6 @@ impl Fiber {
                     }
                     let StageEnd {
                         env,
-                        input,
-                        targets,
                         pipeline_idx,
                         next_stage,
                         previous_exit,
@@ -659,10 +669,6 @@ impl Fiber {
                     } = KBox::into_inner(end);
                     self.env = env;
                     self.restore_state(state);
-                    self.vm.targets = targets;
-                    if let Some(input) = input {
-                        self.stdin = input;
-                    }
                     if let Some(stage_idx) = next_stage {
                         let input = self.vm.pipes.pop().expect("pipeline has an output buffer");
                         if abort {
@@ -679,43 +685,9 @@ impl Fiber {
                     }
                 }
                 Frame::RedirSetup(setup) => return self.step_redirs(ast, setup),
-                Frame::Targets(prior) => self.vm.targets = prior,
+                Frame::FdRestore(undo) => self.fds.restore(KBox::into_inner(undo)),
                 Frame::ProcCleanup { fd, path, body } => self.proc_cleanup(fd, path, body)?,
                 Frame::ShorthandRead(path) => return self.step_shorthand(path),
-                Frame::RedirectWrite { path, prior, mut written } => {
-                    let sink = self.vm.pipes.len() - 1;
-                    let mut result = self.vm.redirect_reply.take().unwrap_or(Ok(()));
-                    while result.is_ok() && !path.is_empty() && (written as u64) < self.vm.pipes[sink].len() {
-                        if !self.tick() {
-                            self.vm.frames.try_push(Frame::RedirectWrite { path, prior, written })?;
-                            return Ok(Some(Step::OutOfFuel));
-                        }
-                        self.charge_work(1 + (path.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
-                        let block = self.vm.pipes[sink].chunks().nth(written / KChunks::CHUNK).unwrap();
-                        let start = written % KChunks::CHUNK;
-                        let chunk = &block[start..(start + BYTE_CHUNK).min(block.len())];
-                        written += chunk.len();
-                        if written as u64 > self.shell.lim.vals[crate::limits::I_FS_BYTES] {
-                            result = Err(Code::NoSpace);
-                            break;
-                        }
-                        result = match io::write_redirect(self, &path, chunk, false) {
-                            Ok(Some(req)) => {
-                                self.vm.frames.try_push(Frame::RedirectWrite { path, prior, written })?;
-                                return Ok(Some(self.host(Pending::Redirect, req)));
-                            }
-                            other => other.map(|_| ()),
-                        };
-                    }
-                    self.vm.targets = prior;
-                    self.vm.pipes.pop();
-                    if let Err(code) = result {
-                        self.redirect_error(&path, code)?;
-                    }
-                }
-                Frame::RestoreStdin(prior) => {
-                    self.stdin = prior;
-                }
                 Frame::Define { def, mut remaining } => {
                     if !self.pay_bytes(&mut remaining) {
                         self.vm.frames.try_push(Frame::Define { def, remaining })?;
@@ -766,10 +738,10 @@ impl Fiber {
                     let flow = match self.simple(program, scmd, &mut simple) {
                         Ok(Some(flow)) => flow,
                         Ok(None) if self.vm.redir_req.is_some() => {
-                            let redirs = self.vm.redir_req.take().expect("redirections");
+                            let (redirs, policy) = self.vm.redir_req.take().expect("redirections");
                             let simple = KBox::try_new_in(simple, &self.live).map_err(|(_, e)| e)?;
                             self.vm.frames.try_push(Frame::SimpleResume(cmd_id, simple))?;
-                            let setup = KBox::try_new_in(RedirSetup::new(redirs), &self.live).map_err(|(_, e)| e)?;
+                            let setup = KBox::try_new_in(RedirSetup::new(redirs, policy, &self.fds, &self.live), &self.live).map_err(|(_, e)| e)?;
                             self.vm.frames.try_push(Frame::RedirSetup(setup))?;
                             return Ok(None);
                         }
@@ -1272,24 +1244,8 @@ impl Fiber {
         }
     }
 
-    fn schedule_command_with_redirs(
-        &mut self,
-        program: &Program,
-        cmd: CmdId,
-        in_cond: bool,
-    ) -> Result<(), Fail> {
-        let ast = &program.ast;
-        let redirs = &ast.redirs[Self::command_redirs(ast, cmd).range()];
-        self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
-        if !redirs.is_empty() && !matches!(ast.commands[cmd.0 as usize], Command::Simple(_)) {
-            let setup = RedirSetup::new(Self::command_redirs(ast, cmd));
-            self.vm.frames.try_push(Frame::RedirSetup(KBox::try_new_in(setup, &self.live).map_err(|(_, e)| e)?))?;
-        }
-        Ok(())
-    }
-
     #[inline(never)]
-    fn redirect_error(&mut self, operand: &[u8], code: Code) -> Result<(), Fail> {
+    pub(super) fn redirect_error(&mut self, operand: &[u8], code: Code) -> Result<(), Fail> {
         let message: &[u8] = match code {
             Code::IsDirectory => b": Is a directory\n",
             Code::NotDirectory => b": Not a directory\n",
@@ -1505,11 +1461,8 @@ impl Fiber {
         in_cond: bool,
     ) -> Result<(), Fail> {
         let prior_env = core::mem::replace(&mut self.env, env);
-        let prior_input = input.map(|input| core::mem::replace(&mut self.stdin, input));
         let end = StageEnd {
             env: prior_env,
-            input: prior_input,
-            targets: self.vm.targets,
             pipeline_idx,
             next_stage,
             previous_exit: self.last_exit,
@@ -1518,14 +1471,7 @@ impl Fiber {
             in_cond,
             abort: false,
         };
-        if next_stage.is_some() {
-            let i = self.vm.pipes.len();
-            self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-            self.vm.targets[0] = Some(i);
-            if pipe_both {
-                self.vm.targets[1] = Some(i);
-            }
-        }
+        self.setup_stage_fds(input, next_stage.is_some(), pipe_both)?;
         let end = KBox::try_new_in(end, &self.live).map_err(|(_, e)| e)?;
         self.vm.frames.try_push(Frame::StageEnd(end))?;
         Ok(())
@@ -1551,6 +1497,7 @@ impl Fiber {
             params,
             cwd: bytes_in(&self.cwd, &self.live)?,
             functions,
+            fds: self.fds.try_clone_in(&self.live)?,
             last_arg: self.last_arg.clone(),
             cells: self.frame_cells(),
         };
@@ -1565,7 +1512,7 @@ impl Fiber {
         let bytes = |b: &[u8]| 1 + (b.len() / BYTE_CHUNK) as u64;
         let mut cost = 1 + bytes(&self.cwd);
         cost += self.params.iter().map(|p| bytes(p)).sum::<u64>();
-        cost += (self.vm.functions.len() + self.arrays.attrs.len()) as u64;
+        cost += (self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len()) as u64;
         cost += self.env.iter().map(|(n, e)| bytes(n.bytes()) + (e.value.len() / BYTE_CHUNK) as u64).sum::<u64>();
         for (name, arr) in self.arrays.arrays.iter() {
             cost += bytes(name);
@@ -1585,11 +1532,16 @@ impl Fiber {
         self.params = s.params;
         self.cwd = s.cwd;
         self.vm.functions = s.functions;
+        self.fds = s.fds;
         self.last_arg = s.last_arg;
         self.truncate_cells(s.cells);
     }
 
     fn hit(&mut self, feature: &str) -> Result<(), Fail> {
+        if self.vm.io.skip_cmd_hit && feature.starts_with("bash:cmd:") {
+            self.vm.io.skip_cmd_hit = false;
+            return Ok(());
+        }
         self.hit_coverage(feature)
     }
 
@@ -1785,13 +1737,7 @@ impl Fiber {
         }
         let Some(cmd_word) = scmd.name else {
             self.last_arg = None;
-            self.last_exit = self.vm.last_subst_exit.unwrap_or(0);
-            if !scmd.redirs.is_empty() {
-                // The redirections still apply: their continuation is a no-op frame.
-                self.vm.frames.try_push(Frame::SetLastArg(None))?;
-                let setup = KBox::try_new_in(RedirSetup::new(scmd.redirs), &self.live).map_err(|(_, e)| e)?;
-                self.vm.frames.try_push(Frame::RedirSetup(setup))?;
-            }
+            self.push_bare_redirs(scmd.redirs)?;
             return Ok(Some(Flow::Next));
         };
 
