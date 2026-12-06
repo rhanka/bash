@@ -163,3 +163,19 @@ test("l5-3a: failing host-mount write to failing fd 2 stops cleanly without loop
   assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["s:1\n", "after\n", 0]);
   assert.equal(nonEmptyWrites, 2);
 });
+
+test("l5-3a: break and exit inside a redirected subshell in a loop keep parent loop and fds intact", async () => {
+  const bash = new Bash({ executionLimitProfile: "normal" });
+  const r1 = await bash.exec("for i in 1 2; do (break; echo no) >/f; echo $i; done; cat /f");
+  assert.deepEqual([r1.stdout, r1.stderr, r1.exitCode], ["1\n2\n", "", 0]);
+  assert.equal(await bash.fs.readFile("/f"), "");
+
+  const r2 = await bash.exec("for i in 1 2; do (echo b$i; break; echo no) >>/g; echo $i; done; cat /g");
+  assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["1\n2\nb1\nb2\n", "", 0]);
+
+  const r3 = await bash.exec("(exit 7; echo no) >/h; echo $?; cat /h");
+  assert.deepEqual([r3.stdout, r3.stderr, r3.exitCode], ["7\n", "", 0]);
+
+  const r4 = await bash.exec("for i in 1 2; do (echo e$i; exit 7; echo no) >>/e; echo $i:$?; done; cat /e");
+  assert.deepEqual([r4.stdout, r4.stderr, r4.exitCode], ["1:7\n2:7\ne1\ne2\n", "", 0]);
+});

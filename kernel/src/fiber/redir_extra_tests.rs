@@ -54,6 +54,14 @@ fn compound_unwind_restores_fds_on_break_and_return() {
 }
 
 #[test]
+fn redirected_subshell_break_and_exit_in_loop() {
+    assert_eq!(out("for i in 1 2; do (break; echo no) >/f; echo $i; done; cat /f"), "1\n2\n");
+    assert_eq!(out("for i in 1 2; do (echo b$i; break; echo no) >>/g; echo $i; done; cat /g"), "1\n2\nb1\nb2\n");
+    assert_eq!(out("(exit 7; echo no) >/h; echo $?; cat /h"), "7\n");
+    assert_eq!(out("for i in 1 2; do (echo e$i; exit 7; echo no) >>/e; echo $i:$?; done; cat /e"), "1:7\n2:7\ne1\ne2\n");
+}
+
+#[test]
 fn pipeline_and_subst_share_fdtable_cleanly() {
     assert_eq!(out("echo hi | { cat; cat; }"), "hi\n");
     assert_eq!(out("echo hi | (cat; cat)"), "hi\n");
@@ -89,10 +97,13 @@ fn fd_undo_zero_alloc_under_frozen_live_budget() {
 }
 
 #[test]
-fn long_redirect_target_uses_string_length_cap() {
-    let long = std::format!("echo ok >/{}; cat /{}", "a".repeat(1100), "a".repeat(1100));
-    assert_eq!(out(&long), "ok\n");
-    let (c, st, lim, _, _, _) = run_with(&long, &[("maxStringLength", 64)], |_| {});
+fn long_redirect_target_enforces_pilot_and_string_caps() {
+    let at_cap = std::format!("echo ok >/{}; cat /{}", "a".repeat(1023), "a".repeat(1023));
+    assert_eq!(out(&at_cap), "ok\n");
+    let over = std::format!("echo ok >/{}", "a".repeat(1024));
+    let (c, st, lim, _, _, _) = run_with(&over, &[], |_| {});
+    assert_eq!((c, st, lim.as_deref()), (126, Status::LimitExceeded, Some("maxStringLength")));
+    let (c, st, lim, _, _, _) = run_with(&at_cap, &[("maxStringLength", 64)], |_| {});
     assert_eq!((c, st, lim.as_deref()), (126, Status::LimitExceeded, Some("maxStringLength")));
 }
 

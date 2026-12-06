@@ -18,6 +18,7 @@ const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"
 const L5_EXCLUSIONS = {
   divergences: { V10: "upstream-defect", V16: "upstream-defect", ...baseExclusions.divergences },
   cases: {
+    "l5/24-cond-var-and-option-tests": "pending-l5-4: set -x (xtrace) lands in L5-4",
     "l5/68a-div-case-quoting": "upstream-defect",
     "l5/68b-div-case-brackets": "upstream-defect",
     "l5/75-case-extglob-depth": "upstream-defect",

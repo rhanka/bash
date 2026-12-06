@@ -46,40 +46,34 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn write_fd_slow(&mut self, channel: Chan, data: &[u8]) -> Result<(), Fail> {
         let is_err = channel == Chan::Stderr;
-        match self.fds.std[usize::from(is_err) + 1].clone() {
-            FdEntry::Stdout => {
-                if !self.out_len_ok(data.len() as u64) { return Err(Fail::Output); }
-                self.stdout.try_append(data)?; self.out_total += data.len() as u64;
-                self.stdout_bytes |= channel == Chan::StdoutBytes;
-            }
-            FdEntry::Stderr => {
-                if !self.out_len_ok(data.len() as u64) { return Err(Fail::Output); }
-                self.stderr.try_append(data)?; self.out_total += data.len() as u64;
-            }
-            FdEntry::Pipe(pipe) => {
-                if !self.out_len_ok(data.len() as u64) { return Err(Fail::Output); }
-                self.vm.pipes.as_mut_slice()[pipe].try_append(data)?; self.out_total += data.len() as u64;
-            }
-            FdEntry::Null => {
-                if !self.out_len_ok(data.len() as u64) { return Err(Fail::Output); }
-                self.out_total += data.len() as u64;
-            }
-            FdEntry::Closed | FdEntry::Input { .. } | FdEntry::Stdin => if !data.is_empty() {
+        let idx = usize::from(is_err) + 1;
+        if matches!(self.fds.std[idx], FdEntry::Closed | FdEntry::Input { .. } | FdEntry::Stdin) {
+            if !data.is_empty() {
                 if is_err { self.vm.io.stderr_write_err = true; }
                 else if !self.vm.io.stdout_write_err {
                     self.vm.io.stdout_write_err = true;
                     let cmd = bytes_in(self.vm.io.active_cmd.as_bytes(), &self.scratch)?;
-                    let _ = self.write_out(Chan::Stderr, b"bash: ");
-                    let _ = self.write_out(Chan::Stderr, &cmd);
-                    let _ = self.write_out(Chan::Stderr, b": write error: Bad file descriptor\n");
+                    let _ = self.write_error(&cmd, b"write error: Bad file descriptor");
                 }
-            },
+            }
+            return Ok(());
+        }
+        if !self.out_len_ok(data.len() as u64) { return Err(Fail::Output); }
+        self.out_total += data.len() as u64;
+        match &self.fds.std[idx] {
+            FdEntry::Stdout => {
+                self.stdout.try_append(data)?;
+                self.stdout_bytes |= channel == Chan::StdoutBytes;
+            }
+            FdEntry::Stderr => self.stderr.try_append(data)?,
+            &FdEntry::Pipe(pipe) => self.vm.pipes.as_mut_slice()[pipe].try_append(data)?,
+            FdEntry::Null => {}
             FdEntry::Output(out) => {
-                if !self.out_len_ok(data.len() as u64) { return Err(Fail::Output); }
-                self.out_total += data.len() as u64;
                 if data.is_empty() || (is_err && self.vm.io.stderr_write_err) || (!is_err && self.vm.io.stdout_write_err) { return Ok(()); }
+                let out = out.clone();
                 self.charge_work(1 + ((out.path.len() + data.len()) as u64) / BYTE_CHUNK as u64)?;
-                let offset = if out.append { None } else { Some(out.pos.get()) };
+                self.burn_ticks(data.len().div_ceil(BYTE_CHUNK) as u64);
+                let offset = if out.append || (out.host_mount && !out.explicit_offset.get()) { None } else { Some(out.pos.get()) };
                 if out.host_mount {
                     if !out.append { out.pos.set(out.pos.get().saturating_add(data.len() as u64)); }
                     self.queue_host_write(out, offset, data, is_err)?;
@@ -91,6 +85,7 @@ impl Fiber {
                     }
                 }
             }
+            _ => {}
         }
         Ok(())
     }

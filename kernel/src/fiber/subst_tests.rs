@@ -205,6 +205,5 @@ fn redirect_targets_report_braces_noclobber_and_length() {
     assert_eq!(o, "1\n1\n");
     assert_eq!(err, "bash: {a,b}: ambiguous redirect\nbash: /nc: cannot overwrite existing file\n");
     let long = std::format!("echo hi > /{}", "a".repeat(1024));
-    assert_eq!(run_lim(&long, &[]).0, 0);
-    assert_eq!(run_lim(&long, &[("maxStringLength", 64)]).2, "bash: word expansion: string length limit exceeded (64 bytes)\n");
+    assert_eq!(run_lim(&long, &[]).2, "bash: redirection target: length limit exceeded (1024 bytes)\n");
 }
