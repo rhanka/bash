@@ -1866,37 +1866,106 @@ impl ParseCtx<'_, '_> {
                 i += 1;
                 continue;
             }
-            b':' if paren == 0 && brace == 0 && bracket == 0 => {
-                return (&s[..i], Some(&s[i + 1..]));
+            match b {
+                b'\\' if i + 1 < len => {
+                    if let Some(top) = stack.last_mut() {
+                        *top &= !FLAG_RANGE_OK;
+                    }
+                    i += 2;
+                }
+                b'$' if bytes.get(i + 1) == Some(&b'\'') => {
+                    if let Some(top) = stack.last_mut() {
+                        *top &= !FLAG_RANGE_OK;
+                    }
+                    i = skip_ansic(bytes, i);
+                }
+                b'\'' => {
+                    if let Some(top) = stack.last_mut() {
+                        *top &= !FLAG_RANGE_OK;
+                    }
+                    in_sq = true;
+                    i += 1;
+                }
+                b'"' => {
+                    if let Some(top) = stack.last_mut() {
+                        *top &= !FLAG_RANGE_OK;
+                    }
+                    in_dq = true;
+                    i += 1;
+                }
+                b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                    if let Some(top) = stack.last_mut() {
+                        *top &= !FLAG_RANGE_OK;
+                    }
+                    let Some((_, _, end)) = scan_braced_bounds(bytes, i + 1) else {
+                        break;
+                    };
+                    i = end;
+                }
+                b'{' => {
+                    if let Some(top) = stack.last_mut() {
+                        *top &= !FLAG_RANGE_OK;
+                    }
+                    stack.try_push((i as u32) | FLAG_RANGE_OK)?;
+                    i += 1;
+                }
+                b',' => {
+                    if let Some(top) = stack.last_mut() {
+                        *top = (*top | FLAG_COMMA) & !FLAG_RANGE_OK;
+                    }
+                    i += 1;
+                }
+                b'}' => {
+                    if let Some(entry) = stack.pop() {
+                        let open = (entry & IDX_MASK) as usize;
+                        let has_comma = (entry & FLAG_COMMA) != 0;
+                        let can_be_range = (entry & FLAG_RANGE_OK) != 0;
+                        if has_comma || (can_be_range && is_valid_brace_range(&bytes[open + 1..i]))
+                        {
+                            scan.valid_opens.try_push(open as u32)?;
+                        }
+                    }
+                    i += 1;
+                }
+                _ => {
+                    if !matches!(b, b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'.' | b'+' | b'-') {
+                        if let Some(top) = stack.last_mut() {
+                            *top &= !FLAG_RANGE_OK;
+                        }
+                    }
+                    i += 1;
+                }
             }
-            _ => i += 1,
         }
+        scan.valid_opens.as_mut_slice().sort_unstable();
+        Ok(())
     }
-    (s, None)
-}
 
-fn split_replacement_slash(s: &[u8]) -> (&[u8], Option<&[u8]>) {
-    let mut i = 0;
-    let mut in_sq = false;
-    let mut in_dq = false;
-    let mut brace = 0u32;
-    let mut bracket = 0u32;
-    while i < s.len() {
-        let b = s[i];
-        if in_sq {
-            if b == b'\'' {
-                in_sq = false;
-            }
-            i += 1;
-            continue;
+    fn try_parse_brace_range(
+        &mut self,
+        raw: SliceRef,
+        open_idx: usize,
+        close_idx: usize,
+    ) -> Result<Option<BraceItem>, Error> {
+        let inner = &self.slice(raw)[open_idx + 1..close_idx];
+        let Some(first_dd) = find_double_dot(inner, 0) else {
+            return Ok(None);
+        };
+        let part1 = &inner[..first_dd];
+        let rest = &inner[first_dd + 2..];
+        let (part2, part3) = match find_double_dot(rest, 0) {
+            Some(second_dd) => (&rest[..second_dd], Some(&rest[second_dd + 2..])),
+            None => (rest, None),
+        };
+        if part1.is_empty() || part2.is_empty() {
+            return Ok(None);
         }
-        if in_dq {
-            if b == b'\\' && i + 1 < s.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_dq = false;
+        let step = match part3 {
+            Some(s) => {
+                let Some(n) = parse_signed_i64(s) else {
+                    return Ok(None);
+                };
+                Some(n)
             }
             i += 1;
             continue;
