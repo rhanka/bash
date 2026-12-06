@@ -2114,120 +2114,38 @@ fn split_substring_colon_idx(s: &[u8]) -> (usize, Option<usize>) {
     (s.len(), None)
 }
 
-/// Single O(N) stack pass recording every `{` index in `raw[start_from..]` that forms a valid
-/// brace expansion (comma list or range), invoked at most once per word after a failed `{` scan.
-fn analyze_valid_braces(
-    raw: &[u8],
-    start_from: usize,
-    ctx: &mut ParseCtx<'_, '_>,
-    scan: &mut BraceScan,
-) -> Result<(), Error> {
-    const FLAG_COMMA: u32 = 1 << 31;
-    const FLAG_RANGE_OK: u32 = 1 << 30;
-    const IDX_MASK: u32 = !(FLAG_COMMA | FLAG_RANGE_OK);
-
-    scan.analyzed = true;
-    let mut stack: KVec<u32> = KVec::new_in(ctx.budget);
-    let mut i = start_from;
+fn split_replacement_slash_idx(s: &[u8]) -> (usize, Option<usize>) {
+    let mut i = 0;
     let mut in_sq = false;
     let mut in_dq = false;
-    let mut next_charge_at = i + 64;
-    while i < raw.len() {
-        ctx.charge_scan(i, &mut next_charge_at)?;
-        let b = raw[i];
+    let mut brace = 0u32;
+    let mut bracket = 0u32;
+    while i < s.len() {
+        let b = s[i];
         if in_sq {
-            if b == b'\'' {
-                in_sq = false;
-            }
+            if b == b'\'' { in_sq = false; }
             i += 1;
             continue;
         }
         if in_dq {
-            if b == b'\\' && i + 1 < raw.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_dq = false;
-            }
+            if b == b'\\' && i + 1 < s.len() { i += 2; continue; }
+            if b == b'"' { in_dq = false; }
             i += 1;
             continue;
         }
         match b {
-            b'\\' if i + 1 < raw.len() => {
-                if let Some(top) = stack.last_mut() {
-                    *top &= !FLAG_RANGE_OK;
-                }
-                i += 2;
-            }
-            b'$' if raw.get(i + 1) == Some(&b'\'') => {
-                if let Some(top) = stack.last_mut() {
-                    *top &= !FLAG_RANGE_OK;
-                }
-                i = skip_ansic(raw, i);
-            }
-            b'\'' => {
-                if let Some(top) = stack.last_mut() {
-                    *top &= !FLAG_RANGE_OK;
-                }
-                in_sq = true;
-                i += 1;
-            }
-            b'"' => {
-                if let Some(top) = stack.last_mut() {
-                    *top &= !FLAG_RANGE_OK;
-                }
-                in_dq = true;
-                i += 1;
-            }
-            b'$' if raw.get(i + 1) == Some(&b'{') => {
-                if let Some(top) = stack.last_mut() {
-                    *top &= !FLAG_RANGE_OK;
-                }
-                let Some((_, end)) = scan_braced_inner(raw, i + 1) else {
-                    break;
-                };
-                i = end;
-            }
-            b'{' => {
-                if let Some(top) = stack.last_mut() {
-                    *top &= !FLAG_RANGE_OK;
-                }
-                stack.try_push((i as u32) | FLAG_RANGE_OK)?;
-                i += 1;
-            }
-            b',' => {
-                if let Some(top) = stack.last_mut() {
-                    *top = (*top | FLAG_COMMA) & !FLAG_RANGE_OK;
-                }
-                i += 1;
-            }
-            b'}' => {
-                if let Some(entry) = stack.pop() {
-                    let open = (entry & IDX_MASK) as usize;
-                    let has_comma = (entry & FLAG_COMMA) != 0;
-                    let can_be_range = (entry & FLAG_RANGE_OK) != 0;
-                    if has_comma || (can_be_range && is_valid_brace_range(&raw[open + 1..i])) {
-                        scan.valid_opens.try_push(open as u32)?;
-                    }
-                }
-                i += 1;
-            }
-            _ => {
-                if !matches!(
-                    b,
-                    b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'.' | b'+' | b'-'
-                ) {
-                    if let Some(top) = stack.last_mut() {
-                        *top &= !FLAG_RANGE_OK;
-                    }
-                }
-                i += 1;
-            }
+            b'\\' if i + 1 < s.len() => i += 2,
+            b'\'' => { in_sq = true; i += 1; }
+            b'"' => { in_dq = true; i += 1; }
+            b'{' => { brace += 1; i += 1; }
+            b'}' => { brace = brace.saturating_sub(1); i += 1; }
+            b'[' => { bracket += 1; i += 1; }
+            b']' => { bracket = bracket.saturating_sub(1); i += 1; }
+            b'/' if brace == 0 && bracket == 0 => return (i, Some(i + 1)),
+            _ => i += 1,
         }
     }
-    scan.valid_opens.as_mut_slice().sort_unstable();
-    Ok(())
+    (s.len(), None)
 }
 
 fn is_valid_brace_range(inner: &[u8]) -> bool {
