@@ -2210,32 +2210,55 @@ impl ParseCtx<'_, '_> {
                     self.start_compound_list()?;
                     return Ok(());
                 }
-                _ => CaseTerm::DoubleSemi,
-            };
-            let p_start = self.ctx.ast.word_lists.len();
-            self.ctx.ast.word_lists.try_extend_from_slice(&patterns)?;
-            items.try_push(CaseItem {
-                patterns: Span::new(p_start, self.ctx.ast.word_lists.len()),
-                body,
-                terminator,
-            })?;
+                CasePhase::AfterBody => {
+                    let ParseResult::StmtList(body) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let terminator = match self.cur_kind() {
+                        TokenKind::DSemi => {
+                            self.cur_advance();
+                            CaseTerm::DoubleSemi
+                        }
+                        TokenKind::SemiAnd => {
+                            self.cur_advance();
+                            CaseTerm::SemiAnd
+                        }
+                        TokenKind::SemiSemiAnd => {
+                            self.cur_advance();
+                            CaseTerm::SemiSemiAnd
+                        }
+                        _ => CaseTerm::DoubleSemi,
+                    };
+                    let p_start = self.ast.word_lists.len();
+                    self.ast.word_lists.try_extend_from_slice(&f.patterns)?;
+                    f.items.try_push(CaseItem {
+                        patterns: Span::new(p_start, self.ast.word_lists.len()),
+                        body,
+                        terminator,
+                    })?;
+                    f.phase = CasePhase::NextItem;
+                }
+                CasePhase::AfterRedirs => {
+                    let ParseResult::Redirs(redirs) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let i_start = self.ast.case_items.len();
+                    self.ast.case_items.try_extend_from_slice(&f.items)?;
+                    let id = self.ast.push_cmd(Command::Case {
+                        word: f.word,
+                        items: Span::new(i_start, self.ast.case_items.len()),
+                        redirs,
+                    })?;
+                    self.ret = ParseResult::Cmd(id);
+                    return Ok(());
+                }
+            }
         }
-        self.expect(TokenKind::Esac)?;
-        self.ctx.depth -= 1;
-
-        let redirs = self.parse_trailing_redirs()?;
-        let i_start = self.ctx.ast.case_items.len();
-        self.ctx.ast.case_items.try_extend_from_slice(&items)?;
-        Ok(self.ctx.ast.push_cmd(Command::Case {
-            word,
-            items: Span::new(i_start, self.ctx.ast.case_items.len()),
-            redirs,
-        })?)
     }
 
-    fn consume_case_pattern(&mut self) -> Result<WordId, Error> {
+    fn start_case_pattern(&mut self, root_source: &[u8]) -> Result<(), Error> {
         if matches!(
-            self.kind(),
+            self.cur_kind(),
             TokenKind::Eof
                 | TokenKind::Newline
                 | TokenKind::RParen
@@ -2244,31 +2267,54 @@ impl ParseCtx<'_, '_> {
                 | TokenKind::SemiAnd
                 | TokenKind::SemiSemiAnd
         ) {
-            return Err(self.unexpected_token());
+            return Err(self.err_unexpected_token());
         }
-        self.consume_word(false)
+        self.start_consume_word(false, root_source)
+    }
+
+    fn start_subshell(&mut self) -> Result<(), Error> {
+        self.cur_advance();
+        self.enter_compound()?;
+        self.push_frame(ParseFrame::Subshell(SubshellFrame {
+            body: Span::empty(),
+            phase: WrapPhase::AfterBody,
+        }))?;
+        self.start_compound_list()
     }
 
     #[inline(never)]
-    fn parse_subshell(&mut self) -> Result<CmdId, Error> {
-        self.advance(); // consume `(`
-        self.enter_compound()?;
-        let body = self.parse_compound_list()?;
-        self.expect(TokenKind::RParen)?;
-        self.ctx.depth -= 1;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self.ctx.ast.push_cmd(Command::Subshell { body, redirs })?)
+    fn step_subshell(&mut self, mut f: SubshellFrame) -> Result<(), Error> {
+        match f.phase {
+            WrapPhase::AfterBody => {
+                let ParseResult::StmtList(body) = self.take_ret() else {
+                    unreachable!();
+                };
+                self.cur_expect(TokenKind::RParen)?;
+                self.leave_depth();
+                f.body = body;
+                f.phase = WrapPhase::AfterRedirs;
+                self.push_frame(ParseFrame::Subshell(f))?;
+                self.start_trailing_redirs()
+            }
+            WrapPhase::AfterRedirs => {
+                let ParseResult::Redirs(redirs) = self.take_ret() else {
+                    unreachable!();
+                };
+                let id = self.ast.push_cmd(Command::Subshell { body: f.body, redirs })?;
+                self.ret = ParseResult::Cmd(id);
+                Ok(())
+            }
+        }
     }
 
-    #[inline(never)]
-    fn parse_group(&mut self) -> Result<CmdId, Error> {
-        self.advance(); // consume `{`
+    fn start_group(&mut self) -> Result<(), Error> {
+        self.cur_advance();
         self.enter_compound()?;
-        let body = self.parse_compound_list()?;
-        self.expect(TokenKind::RBrace)?;
-        self.ctx.depth -= 1;
-        let redirs = self.parse_trailing_redirs()?;
-        Ok(self.ctx.ast.push_cmd(Command::Group { body, redirs })?)
+        self.push_frame(ParseFrame::Group(GroupFrame {
+            body: Span::empty(),
+            phase: WrapPhase::AfterBody,
+        }))?;
+        self.start_compound_list()
     }
 
     #[inline(never)]
