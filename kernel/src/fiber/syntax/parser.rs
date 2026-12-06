@@ -282,6 +282,103 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         }
     }
 
+    pub(super) fn take_err(&mut self) -> Error {
+        self.err.take().unwrap_or(Error::Work)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fail(&mut self, e: Error) {
+        self.err = Some(e);
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fail_mem(&mut self, e: MemError) {
+        self.err = Some(Error::Memory(e));
+    }
+
+    #[inline(never)]
+    pub(super) fn push_bytes(&mut self, data: &[u8]) -> PRes<Span> {
+        self.ast.push_bytes(data).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_word(&mut self, parts: Span) -> PRes<WordId> {
+        self.ast.push_word(parts).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_literal_word(&mut self, data: &[u8]) -> PRes<WordId> {
+        self.ast.push_literal_word(data).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_cmd(&mut self, cmd: Command) -> PRes<CmdId> {
+        self.ast.push_cmd(cmd).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    fn finish_cmd(&mut self, cmd: Command) -> PRes {
+        let id = self.push_cmd(cmd)?;
+        self.ret = ParseResult::Cmd(id);
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn flush_tmp_words(&mut self, base: usize) -> PRes<Span> {
+        let start = self.ast.word_lists.len();
+        for i in base..self.tmp_words.len() {
+            if let Err(e) = self.ast.word_lists.try_push(WordId(self.tmp_words[i])) {
+                return Err(self.fail_mem(e));
+            }
+        }
+        self.tmp_words.truncate(base);
+        Ok(Span::new(start, self.ast.word_lists.len()))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_stmt(&mut self, stmt: Stmt) -> PRes<StmtId> {
+        self.ast.push_stmt(stmt).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_arith(&mut self, expr: ArithExpr) -> PRes<ArithId> {
+        self.ast.push_arith(expr).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_cond(&mut self, expr: CondExpr) -> PRes<CondId> {
+        self.ast.push_cond(expr).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_param(&mut self, param: ParamExpand) -> PRes<u32> {
+        self.ast.push_param(param).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_part(&mut self, part: WordPart) -> PRes {
+        self.tmp_parts.try_push(part).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_tmp_word(&mut self, w: WordId) -> PRes {
+        self.tmp_words.try_push(w.0).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_arith_concat(&mut self, id: ArithId) -> PRes {
+        self.arith_concat.try_push(id.0).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_tmp_aux_slice(&mut self, vals: &[u32]) -> PRes<u32> {
+        let idx = self.tmp_aux.len() as u32;
+        self.tmp_aux.try_extend_from_slice(vals).map_err(|e| self.fail_mem(e))?;
+        Ok(idx)
+    }
+
     pub(super) fn analyzing(&self) -> bool {
         self.depth_cap < DEPTH_CAP
     }
@@ -290,14 +387,44 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
         core::mem::replace(&mut self.ret, ParseResult::None)
     }
 
-    #[inline]
+    #[inline(never)]
     pub(super) fn slice(&self, r: SliceRef) -> &[u8] {
-        slice_of(&self.scripts, &self.bufs, r)
+        slice_of(&self.root_script, &self.sub_scripts, &self.bufs, r)
     }
 
-    pub(super) fn push_slice_bytes(&mut self, r: SliceRef) -> Result<Span, Error> {
-        let data = slice_of(&self.scripts, &self.bufs, r);
-        Ok(self.ast.push_bytes(data)?)
+    #[inline(never)]
+    pub(super) fn append_cur_token(
+        &mut self,
+        buf: &mut KBytes,
+        prev_end: &mut Option<u32>,
+    ) -> PRes {
+        let s = self.cur_script();
+        let tok = s.lex.at(s.at);
+        if let Some(pe) = *prev_end {
+            if tok.src_start > pe {
+                if let Err(e) = buf.try_push(b' ') {
+                    return Err(self.fail_mem(e));
+                }
+            }
+        }
+        if let Err(e) = buf.try_extend_from_slice(tok.text.get(&s.lex.bytes)) {
+            return Err(self.fail_mem(e));
+        }
+        *prev_end = Some(tok.src_end);
+        self.cur_advance();
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn push_slice_bytes(&mut self, r: SliceRef) -> PRes<Span> {
+        let data = slice_of(&self.root_script, &self.sub_scripts, &self.bufs, r);
+        self.ast.push_bytes(data).map_err(|e| self.fail_mem(e))
+    }
+
+    #[inline(never)]
+    pub(super) fn push_literal_slice(&mut self, r: SliceRef) -> PRes<WordId> {
+        let data = slice_of(&self.root_script, &self.sub_scripts, &self.bufs, r);
+        self.ast.push_literal_word(data).map_err(|e| self.fail_mem(e))
     }
 
     pub(super) fn push_literal_slice(&mut self, r: SliceRef) -> Result<WordId, Error> {
