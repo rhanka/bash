@@ -869,6 +869,146 @@ enum IfPhase {
     AfterRedirs,
 }
 
+pub(super) struct IfFrame {
+    clauses: KVec<IfClause>,
+    cur_cond: Span,
+    else_body: Option<Span>,
+    phase: IfPhase,
+}
+
+#[derive(Clone, Copy)]
+enum ForPhase {
+    BeforeIn,
+    InWords,
+    AfterInWord,
+    BeforeDo,
+    AfterBody,
+    AfterRedirs,
+}
+
+pub(super) struct ForFrame {
+    select: bool,
+    start: u32,
+    var: Span,
+    words: KVec<WordId>,
+    words_span: Option<Span>,
+    body: Span,
+    phase: ForPhase,
+}
+
+#[derive(Clone, Copy)]
+enum CForPhase {
+    Init,
+    AfterInit,
+    Cond,
+    AfterCond,
+    Update,
+    AfterUpdate,
+    AfterSep,
+    AfterBody,
+    AfterRedirs,
+}
+
+pub(super) struct CStyleForFrame {
+    line: u32,
+    init: Option<super::ast::ArithId>,
+    cond: Option<super::ast::ArithId>,
+    update: Option<super::ast::ArithId>,
+    empty_cond: bool,
+    brace_body: bool,
+    body: Span,
+    phase: CForPhase,
+}
+
+#[derive(Clone, Copy)]
+enum WhilePhase {
+    AfterCond,
+    AfterBody,
+    AfterRedirs,
+}
+
+pub(super) struct WhileUntilFrame {
+    until: bool,
+    cond: Span,
+    body: Span,
+    phase: WhilePhase,
+}
+
+#[derive(Clone, Copy)]
+enum CasePhase {
+    AfterWord,
+    BeforeIn,
+    NextItem,
+    AfterPattern,
+    AfterRParen,
+    AfterBody,
+    AfterRedirs,
+}
+
+pub(super) struct CaseFrame {
+    word: WordId,
+    items: KVec<CaseItem>,
+    patterns: KVec<WordId>,
+    phase: CasePhase,
+}
+
+#[derive(Clone, Copy)]
+enum WrapPhase {
+    AfterBody,
+    AfterRedirs,
+}
+
+pub(super) struct SubshellFrame {
+    body: Span,
+    phase: WrapPhase,
+}
+
+pub(super) struct GroupFrame {
+    body: Span,
+    phase: WrapPhase,
+}
+
+#[derive(Clone, Copy)]
+enum FuncPhase {
+    BeforeBody,
+    AfterBody,
+    AfterRedirs,
+}
+
+pub(super) struct FuncDefFrame {
+    name: Span,
+    body: CmdId,
+    phase: FuncPhase,
+}
+
+pub(super) struct CoprocFrame {
+    start: u32,
+    started: bool,
+}
+
+pub(super) struct ArithCmdFrame {
+    line: u32,
+    expr: super::ast::ArithId,
+    waiting_redirs: bool,
+}
+
+pub(super) struct CondCmdFrame {
+    line: u32,
+    expr: super::ast::CondId,
+    phase: CondCmdPhase,
+}
+
+#[derive(Clone, Copy)]
+enum CondCmdPhase {
+    AfterExpr,
+    AfterNewlines,
+    AfterRedirs,
+}
+
+enum SimplePhase {
+    Loop,
+    AfterWord { name_source: Option<Span> },
+    AfterRedirWord { fd: Option<u32>, fd_var: Option<Span>, op: RedirOp },
             };
             self.ctx.ast.redirs.as_mut_slice()[item.redir_idx].target = RedirTarget::HereDoc {
                 content,
