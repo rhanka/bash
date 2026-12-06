@@ -1563,33 +1563,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
             if (depth as usize).saturating_sub(1) > rem_rparens {
                 return Ok(true);
             }
-            let b = self.src[i];
-            if in_sq {
-                if b == b'\'' {
-                    in_sq = false;
-                } else if b == b')' {
-                    rem_rparens = rem_rparens.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
-            if in_dq {
-                if b == b'\\' && i + 1 < self.src.len() {
-                    if self.src[i + 1] == b')' {
-                        rem_rparens = rem_rparens.saturating_sub(1);
-                    }
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    in_dq = false;
-                } else if b == b')' {
-                    rem_rparens = rem_rparens.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
-            match b {
+            match self.src[i] {
                 b'\\' if i + 1 < self.src.len() => {
                     if self.src[i + 1] == b')' {
                         rem_rparens = rem_rparens.saturating_sub(1);
@@ -1597,12 +1571,10 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     i += 2;
                 }
                 b'\'' => {
-                    in_sq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'\'', false, b')', &mut rem_rparens);
                 }
                 b'"' => {
-                    in_dq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'"', true, b')', &mut rem_rparens);
                 }
                 b'(' => {
                     depth += 1;
@@ -1619,23 +1591,18 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 _ => i += 1,
             }
         }
+        self.charge_scan(i, &mut next_charge_at)?;
         // Unclosed `$((` -> treat as arith subst or cmd subst (unclosed `)` at EOF).
         Ok(true)
     }
 
-    fn scan_backtick(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
+    #[inline(never)]
+    fn scan_backtick(&mut self, buf: &mut KVec<u8>) -> LRes {
         self.copy_one(buf)?; // opening '`'
         while let Some(b) = self.peek() {
             self.checkpoint()?;
             if b == b'\\' {
-                if self.peek_at(1) == Some(b'\n') {
-                    self.advance_n(2);
-                    continue;
-                }
-                self.copy_one(buf)?;
-                if self.peek().is_some() {
-                    self.copy_one(buf)?;
-                }
+                self.copy_escaped_in_word(buf)?;
                 continue;
             }
             self.copy_one(buf)?;
@@ -1643,10 +1610,12 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return Ok(());
             }
         }
-        Err(self.err_eof_parser(self.pos(), "unexpected EOF while looking for matching ``'"))
+        let pos = self.pos();
+        Err(self.fail_eof_parser(pos, "unexpected EOF while looking for matching ``'"))
     }
 
-    fn peek_subscript_assign(&mut self, start: usize) -> Result<bool, Error> {
+    #[inline(never)]
+    fn peek_subscript_assign(&mut self, start: usize) -> LRes<bool> {
         let (total_rbrackets, last_assign) = self.rbracket_stats()?;
         let Some(last_close) = last_assign else {
             return Ok(false);
@@ -1660,41 +1629,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
         let mut i = start + 1;
         let mut depth: u32 = 1;
-        let mut in_sq = false;
-        let mut in_dq = false;
         let mut next_charge_at = i + 64;
         while i < self.src.len() && depth > 0 {
             self.charge_scan(i, &mut next_charge_at)?;
             if i > last_close || (depth as usize) > rem_rbrackets || depth > self.depth_cap + 2 {
                 return Ok(false);
             }
-            let b = self.src[i];
-            if in_sq {
-                if b == b'\'' {
-                    in_sq = false;
-                } else if b == b']' {
-                    rem_rbrackets = rem_rbrackets.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
-            if in_dq {
-                if b == b'\\' && i + 1 < self.src.len() {
-                    if self.src[i + 1] == b']' {
-                        rem_rbrackets = rem_rbrackets.saturating_sub(1);
-                    }
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    in_dq = false;
-                } else if b == b']' {
-                    rem_rbrackets = rem_rbrackets.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
-            match b {
+            match self.src[i] {
                 b'\\' if i + 1 < self.src.len() => {
                     if self.src[i + 1] == b']' {
                         rem_rbrackets = rem_rbrackets.saturating_sub(1);
@@ -1702,12 +1643,10 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     i += 2;
                 }
                 b'\'' => {
-                    in_sq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'\'', false, b']', &mut rem_rbrackets);
                 }
                 b'"' => {
-                    in_dq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'"', true, b']', &mut rem_rbrackets);
                 }
                 b'[' => {
                     depth += 1;
@@ -1722,6 +1661,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 _ => i += 1,
             }
         }
+        self.charge_scan(i, &mut next_charge_at)?;
         if depth != 0 {
             return Ok(false);
         }
@@ -1732,7 +1672,8 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     /// Pre-scan the delimiter after `<<` / `<<-` without consuming it from the token stream.
-    fn prescan_heredoc_delim(&mut self, strip_tabs: bool) -> Result<(), Error> {
+    #[inline(never)]
+    fn prescan_heredoc_delim(&mut self, strip_tabs: bool) -> LRes {
         let mut i = self.at;
         let mut next_charge = i;
         while i < self.src.len() && matches!(self.src[i], b' ' | b'\t') {
@@ -1747,49 +1688,14 @@ impl<'a, 'w> Lexer<'a, 'w> {
         while i < self.src.len() && !is_delimiter(self.src[i]) {
             if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
             match self.src[i] {
-                b'\'' => {
+                b'\'' | b'$' if self.src[i] == b'\'' || self.src.get(i + 1) == Some(&b'\'') => {
+                    let allow_esc = self.src[i] == b'$';
                     quoted = true;
-                    i += 1;
+                    i += if allow_esc { 2 } else { 1 };
                     let start = i;
                     while i < self.src.len() && self.src[i] != b'\'' {
                         if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
-                        i += 1;
-                    }
-                    if i >= self.src.len() {
-                        return Err(self.err_eof_lexer(
-                            self.line,
-                            "unexpected EOF while looking for matching `''",
-                        ));
-                    }
-                    delim.try_extend_from_slice(&self.src[start..i])?;
-                    i += 1;
-                }
-                b'"' => {
-                    quoted = true;
-                    i += 1;
-                    while i < self.src.len() && self.src[i] != b'"' {
-                        if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
-                        if self.src[i] == b'\\' && i + 1 < self.src.len() {
-                            i += 1;
-                        }
-                        delim.try_push(self.src[i])?;
-                        i += 1;
-                    }
-                    if i >= self.src.len() {
-                        return Err(self.err_eof_lexer(
-                            self.line,
-                            "unexpected EOF while looking for matching `\"'",
-                        ));
-                    }
-                    i += 1;
-                }
-                b'$' if self.src.get(i + 1) == Some(&b'\'') => {
-                    quoted = true;
-                    i += 2;
-                    let start = i;
-                    while i < self.src.len() && self.src[i] != b'\'' {
-                        if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
-                        if self.src[i] == b'\\' && i + 1 < self.src.len() {
+                        if allow_esc && self.src[i] == b'\\' && i + 1 < self.src.len() {
                             i += 2;
                             continue;
                         }
