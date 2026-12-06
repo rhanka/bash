@@ -2121,53 +2121,94 @@ impl ParseCtx<'_, '_> {
         self.cur_advance();
         self.enter_compound()?;
         if !self.is_word_like_in_list() {
-            self.ctx.depth -= 1;
-            return Err(self.error_here(format_args!(
-                "Expected WORD, got {}",
-                self.kind().display_name()
-            )));
+            self.leave_depth();
+            return Err(self.err_expected_kind("WORD"));
         }
-        let word = self.consume_word(false)?;
-        self.skip_newlines()?;
-        self.expect(TokenKind::In)?;
+        self.push_frame(ParseFrame::Case(CaseFrame {
+            word: WordId(0),
+            items: KVec::new_in(self.budget),
+            patterns: KVec::new_in(self.budget),
+            phase: CasePhase::AfterWord,
+        }))?;
+        self.start_consume_word(false, root_source)
+    }
 
-        let mut items = KVec::new_in(self.ctx.budget);
+    #[inline(never)]
+    fn step_case(&mut self, mut f: CaseFrame, root_source: &[u8]) -> Result<(), Error> {
         loop {
-            self.skip_newlines()?;
-            if self.kind() == TokenKind::Esac || self.kind() == TokenKind::Eof {
-                break;
-            }
-            self.step()?;
-            let had_lparen = if self.kind() == TokenKind::LParen {
-                self.advance();
-                true
-            } else {
-                false
-            };
-            let mut patterns = KVec::new_in(self.ctx.budget);
-            if !had_lparen && self.kind() == TokenKind::Esac {
-                break;
-            }
-            patterns.try_push(self.consume_case_pattern()?)?;
-            while self.kind() == TokenKind::Pipe {
-                self.advance();
-                patterns.try_push(self.consume_case_pattern()?)?;
-            }
-            self.expect(TokenKind::RParen)?;
-            self.skip_newlines()?;
-            let body = self.parse_compound_list()?;
-            let terminator = match self.kind() {
-                TokenKind::DSemi => {
-                    self.advance();
-                    CaseTerm::DoubleSemi
+            match f.phase {
+                CasePhase::AfterWord => {
+                    let ParseResult::Word(w) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.word = w;
+                    f.phase = CasePhase::BeforeIn;
                 }
-                TokenKind::SemiAnd => {
-                    self.advance();
-                    CaseTerm::SemiAnd
+                CasePhase::BeforeIn => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Case(f))?;
+                        return Ok(());
+                    }
+                    self.cur_expect(TokenKind::In)?;
+                    f.phase = CasePhase::NextItem;
                 }
-                TokenKind::SemiSemiAnd => {
-                    self.advance();
-                    CaseTerm::SemiSemiAnd
+                CasePhase::NextItem => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Case(f))?;
+                        return Ok(());
+                    }
+                    if self.cur_kind() == TokenKind::Esac || self.cur_kind() == TokenKind::Eof {
+                        self.cur_expect(TokenKind::Esac)?;
+                        self.leave_depth();
+                        f.phase = CasePhase::AfterRedirs;
+                        self.push_frame(ParseFrame::Case(f))?;
+                        self.start_trailing_redirs()?;
+                        return Ok(());
+                    }
+                    self.cur_step()?;
+                    let had_lparen = if self.cur_kind() == TokenKind::LParen {
+                        self.cur_advance();
+                        true
+                    } else {
+                        false
+                    };
+                    if !had_lparen && self.cur_kind() == TokenKind::Esac {
+                        self.cur_expect(TokenKind::Esac)?;
+                        self.leave_depth();
+                        f.phase = CasePhase::AfterRedirs;
+                        self.push_frame(ParseFrame::Case(f))?;
+                        self.start_trailing_redirs()?;
+                        return Ok(());
+                    }
+                    f.patterns.clear();
+                    f.phase = CasePhase::AfterPattern;
+                    self.push_frame(ParseFrame::Case(f))?;
+                    self.start_case_pattern(root_source)?;
+                    return Ok(());
+                }
+                CasePhase::AfterPattern => {
+                    let ParseResult::Word(p) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.patterns.try_push(p)?;
+                    if self.cur_kind() == TokenKind::Pipe {
+                        self.cur_advance();
+                        self.push_frame(ParseFrame::Case(f))?;
+                        self.start_case_pattern(root_source)?;
+                        return Ok(());
+                    }
+                    self.cur_expect(TokenKind::RParen)?;
+                    f.phase = CasePhase::AfterRParen;
+                }
+                CasePhase::AfterRParen => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Case(f))?;
+                        return Ok(());
+                    }
+                    f.phase = CasePhase::AfterBody;
+                    self.push_frame(ParseFrame::Case(f))?;
+                    self.start_compound_list()?;
+                    return Ok(());
                 }
                 _ => CaseTerm::DoubleSemi,
             };
