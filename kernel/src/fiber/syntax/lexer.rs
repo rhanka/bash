@@ -999,7 +999,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         src_start: usize,
         pos: Pos,
         in_dparen: bool,
-    ) -> Result<(), Error> {
+    ) -> LRes {
         let mut buf = KBytes::new_in(self.budget);
         let mut frames: KVec<ScanFrame> = KVec::new_in(self.budget);
         let mut quoted = false;
@@ -1016,15 +1016,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     && !buf.is_empty()
                     && matches!(buf.last().copied(), Some(b'@' | b'*' | b'+' | b'?' | b'!'))
                 {
-                    self.push_scan_frame(&mut frames, &mut buf, ScanPush::BalancedParens)?;
-                    self.drain_scan_frames(&mut frames, &mut buf)?;
+                    self.scan_nested(&mut frames, &mut buf, ScanPush::BalancedParens)?;
                     continue;
                 }
                 // Process substitution `<(...)` / `>(...)` inside word
                 if matches!(b, b'<' | b'>') && self.peek_at(1) == Some(b'(') && self.cond_depth == 0 {
                     self.copy_one(&mut buf)?;
-                    self.push_scan_frame(&mut frames, &mut buf, ScanPush::ProcOrCmdSubst)?;
-                    self.drain_scan_frames(&mut frames, &mut buf)?;
+                    self.scan_nested(&mut frames, &mut buf, ScanPush::ProcOrCmdSubst)?;
                     continue;
                 }
                 break;
@@ -1032,60 +1030,32 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
             match b {
                 b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
+                    if self.peek_at(1) != Some(b'\n') {
+                        quoted = true;
                     }
-                    quoted = true;
-                    self.copy_one(&mut buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(&mut buf)?;
-                    }
+                    self.copy_escaped_in_word(&mut buf)?;
                 }
                 b'\'' => {
                     quoted = true;
-                    self.scan_single_quote(&mut buf)?;
+                    self.scan_sq(&mut buf, false)?;
                 }
                 b'"' => {
                     quoted = true;
-                    self.push_scan_frame(&mut frames, &mut buf, ScanPush::DoubleQuote)?;
-                    self.drain_scan_frames(&mut frames, &mut buf)?;
+                    self.scan_nested(&mut frames, &mut buf, ScanPush::DoubleQuote)?;
                 }
                 b'$' => {
-                    match self.peek_at(1) {
-                        Some(b'\'') => {
+                    if self.peek_at(1) == Some(b'"') {
+                        quoted = true;
+                        self.copy_one(&mut buf)?; // $
+                        self.scan_nested(&mut frames, &mut buf, ScanPush::DoubleQuote)?;
+                    } else {
+                        if self.peek_at(1) == Some(b'\'') {
                             quoted = true;
-                            self.copy_one(&mut buf)?; // $
-                            self.scan_ansic_quote(&mut buf)?;
                         }
-                        Some(b'"') => {
-                            quoted = true;
-                            self.copy_one(&mut buf)?; // $
-                            self.push_scan_frame(&mut frames, &mut buf, ScanPush::DoubleQuote)?;
-                            self.drain_scan_frames(&mut frames, &mut buf)?;
-                        }
-                        Some(b'{') => {
-                            self.copy_one(&mut buf)?; // $
-                            self.push_scan_frame(&mut frames, &mut buf, ScanPush::BraceExpand)?;
-                            self.drain_scan_frames(&mut frames, &mut buf)?;
-                        }
-                        Some(b'(') => {
-                            self.copy_one(&mut buf)?; // $
-                            let push = if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
-                                ScanPush::ArithSubst
-                            } else {
-                                ScanPush::ProcOrCmdSubst
-                            };
-                            self.push_scan_frame(&mut frames, &mut buf, push)?;
-                            self.drain_scan_frames(&mut frames, &mut buf)?;
-                        }
-                        Some(b'[') => {
-                            self.copy_one(&mut buf)?; // $
-                            self.push_scan_frame(&mut frames, &mut buf, ScanPush::LegacyArith)?;
-                            self.drain_scan_frames(&mut frames, &mut buf)?;
-                        }
-                        _ => {
-                            self.copy_one(&mut buf)?;
+                        if let ScanAction::Push(which) =
+                            self.scan_dollar_in_frame(&mut buf, true, true)?
+                        {
+                            self.scan_nested(&mut frames, &mut buf, which)?;
                         }
                     }
                 }
@@ -1095,8 +1065,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 b'[' if !in_dparen && !quoted && identifier(&buf) => {
                     // Check if `[...]` is followed by `=` or `+=` (array subscript assignment).
                     if self.peek_subscript_assign(self.at)? {
-                        self.push_scan_frame(&mut frames, &mut buf, ScanPush::BalancedBrackets)?;
-                        self.drain_scan_frames(&mut frames, &mut buf)?;
+                        self.scan_nested(&mut frames, &mut buf, ScanPush::BalancedBrackets)?;
                     } else {
                         self.copy_one(&mut buf)?;
                     }
@@ -1104,8 +1073,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 b'=' if !in_dparen && !quoted && self.peek_at(1) == Some(b'(') && is_assign_lhs(&buf) => {
                     // `name=(...)` or `name+=(...)` or `name[sub]=(...)`: absorb `=(...)` as one token!
                     self.copy_one(&mut buf)?; // '='
-                    self.push_scan_frame(&mut frames, &mut buf, ScanPush::ArrayLiteral)?;
-                    self.drain_scan_frames(&mut frames, &mut buf)?;
+                    self.scan_nested(&mut frames, &mut buf, ScanPush::ArrayLiteral)?;
                 }
                 _ => {
                     self.copy_one(&mut buf)?;
@@ -1138,6 +1106,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
+    #[inline(never)]
     fn classify_word(&self, buf: &[u8], quoted: bool) -> TokenKind {
         if self.dparen_active {
             if !quoted && !buf.is_empty() && buf.iter().all(|b| b.is_ascii_digit()) {
@@ -1189,25 +1158,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
         TokenKind::Word
     }
 
-    fn scan_single_quote(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
+    #[inline(never)]
+    fn scan_sq(&mut self, buf: &mut KVec<u8>, allow_escape: bool) -> LRes {
         let open_line = self.line;
         self.copy_one(buf)?; // opening '\''
         while let Some(b) = self.peek() {
             self.checkpoint()?;
-            self.copy_one(buf)?;
-            if b == b'\'' {
-                return Ok(());
-            }
-        }
-        Err(self.err_eof_lexer(open_line, "unexpected EOF while looking for matching `''"))
-    }
-
-    fn scan_ansic_quote(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        let open_line = self.line;
-        self.copy_one(buf)?; // opening '\''
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            if b == b'\\' {
+            if allow_escape && b == b'\\' {
                 self.copy_one(buf)?;
                 if self.peek().is_some() {
                     self.copy_one(buf)?;
@@ -1219,29 +1176,36 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return Ok(());
             }
         }
-        Err(self.err_eof_lexer(open_line, "unexpected EOF while looking for matching `''"))
+        Err(self.fail_eof_lexer(open_line, "unexpected EOF while looking for matching `''"))
     }
 
+    #[inline(never)]
+    fn scan_nested(
+        &mut self,
+        frames: &mut KVec<ScanFrame>,
+        buf: &mut KVec<u8>,
+        which: ScanPush,
+    ) -> LRes {
+        self.push_scan_frame(frames, buf, which)?;
+        self.drain_scan_frames(frames, buf)
+    }
+
+    #[inline(never)]
     fn push_scan_frame(
         &mut self,
         frames: &mut KVec<ScanFrame>,
         buf: &mut KVec<u8>,
         which: ScanPush,
-    ) -> Result<(), Error> {
+    ) -> LRes {
         let outer_depth = self.depth;
         self.enter_depth()?;
+        self.copy_one(buf)?;
         let kind = match which {
-            ScanPush::DoubleQuote => {
-                let open_line = self.line;
-                self.copy_one(buf)?;
-                ScanKind::DoubleQuote { open_line }
-            }
+            ScanPush::DoubleQuote => ScanKind::DoubleQuote { open_line: self.line },
             ScanPush::BraceExpand => {
-                self.copy_one(buf)?;
-                ScanKind::BraceExpand { depth: 1 }
+                ScanKind::Delim { open: b'{', close: b'}', eof: DelimEof::Brace, allow_subst: true, depth: 1 }
             }
             ScanPush::ArithSubst => {
-                self.copy_one(buf)?;
                 self.copy_one(buf)?;
                 ScanKind::ArithSubst { depth: 2 }
             }
