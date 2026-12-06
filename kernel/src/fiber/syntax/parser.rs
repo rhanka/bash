@@ -1790,40 +1790,107 @@ impl ParseCtx<'_, '_> {
             select,
             start,
             var,
-            words,
-            body,
-            redirs,
-            select_source,
-        })?)
+            words: KVec::new_in(self.budget),
+            words_span: None,
+            body: Span::empty(),
+            phase: ForPhase::BeforeIn,
+        }))?;
+        Ok(())
     }
 
-    fn parse_c_style_for(&mut self, line: u32) -> Result<CmdId, Error> {
-        self.advance(); // consume `((`
-        let init = self.collect_c_for_clause()?;
-        // `for ((init;;update))` lexes `;;` as one token that ends both init and cond.
-        let empty_cond = self.kind() == TokenKind::DSemi;
-        let cond = if self.kind() == TokenKind::Semicolon {
-            self.advance();
-            self.collect_c_for_clause()?
-        } else {
-            None
-        };
-        let update = if empty_cond || self.kind() == TokenKind::Semicolon {
-            self.advance();
-            let u = self.collect_c_for_clause()?;
-            if self.kind() == TokenKind::Semicolon {
-                self.advance();
+    #[inline(never)]
+    fn step_for(&mut self, mut f: ForFrame, root_source: &[u8]) -> Result<(), Error> {
+        loop {
+            match f.phase {
+                ForPhase::BeforeIn => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::For(f))?;
+                        return Ok(());
+                    }
+                    if self.cur_kind() == TokenKind::In {
+                        self.cur_advance();
+                        f.phase = ForPhase::InWords;
+                    } else {
+                        if self.cur_kind() == TokenKind::Semicolon {
+                            self.cur_advance();
+                        }
+                        f.phase = ForPhase::BeforeDo;
+                    }
+                }
+                ForPhase::InWords => {
+                    if self.is_word_like_in_list() {
+                        f.phase = ForPhase::AfterInWord;
+                        self.push_frame(ParseFrame::For(f))?;
+                        self.start_consume_word(true, root_source)?;
+                        return Ok(());
+                    }
+                    let start = self.ast.word_lists.len();
+                    self.ast.word_lists.try_extend_from_slice(&f.words)?;
+                    f.words_span = Some(Span::new(start, self.ast.word_lists.len()));
+                    f.phase = ForPhase::BeforeDo;
+                    if matches!(self.cur_kind(), TokenKind::Semicolon | TokenKind::Newline) {
+                        self.cur_advance();
+                        if self.push_heredoc_attach_if_needed()? {
+                            self.push_under_top(ParseFrame::For(f))?;
+                            return Ok(());
+                        }
+                    }
+                }
+                ForPhase::AfterInWord => {
+                    let ParseResult::Word(w) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    f.words.try_push(w)?;
+                    f.phase = ForPhase::InWords;
+                }
+                ForPhase::BeforeDo => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::For(f))?;
+                        return Ok(());
+                    }
+                    self.cur_expect(TokenKind::Do)?;
+                    f.phase = ForPhase::AfterBody;
+                    self.push_frame(ParseFrame::For(f))?;
+                    self.start_compound_list()?;
+                    return Ok(());
+                }
+                ForPhase::AfterBody => {
+                    let ParseResult::StmtList(body) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    if body.is_empty() {
+                        self.leave_depth();
+                        return Err(self.err_unexpected_str("done"));
+                    }
+                    self.cur_expect(TokenKind::Done)?;
+                    self.leave_depth();
+                    f.body = body;
+                    f.phase = ForPhase::AfterRedirs;
+                    self.push_frame(ParseFrame::For(f))?;
+                    self.start_trailing_redirs()?;
+                    return Ok(());
+                }
+                ForPhase::AfterRedirs => {
+                    let ParseResult::Redirs(redirs) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    let select_source = f
+                        .select
+                        .then(|| self.cur_root_span(f.start, self.cur_prev_src_end()))
+                        .flatten();
+                    let id = self.ast.push_cmd(Command::For {
+                        var: f.var,
+                        words: f.words_span,
+                        body: f.body,
+                        redirs,
+                        select_source,
+                    })?;
+                    self.ret = ParseResult::Cmd(id);
+                    return Ok(());
+                }
             }
-            u
-        } else {
-            None
-        };
-        self.expect(TokenKind::DPAREN_END_ALIAS)?;
-
-        while matches!(self.kind(), TokenKind::Semicolon | TokenKind::Newline) {
-            self.advance();
-            self.attach_pending_heredocs()?;
         }
+    }
 
         let body = if self.kind() == TokenKind::LBrace {
             self.advance();
