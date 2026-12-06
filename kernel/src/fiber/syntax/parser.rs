@@ -1465,63 +1465,109 @@ impl ParseCtx<'_, '_> {
                 time_posix = true;
                 self.cur_advance();
             }
-            while self.kind() == TokenKind::Bang {
-                self.advance();
+            while self.cur_kind() == TokenKind::Bang {
+                self.cur_advance();
                 negated = !negated;
             }
         }
 
-        // Bare `!` or `time` with no following command -> empty no-op SimpleCmd.
         if (leading_bangs > 0 || timed) && self.is_empty_rhs_end() {
-            return self.make_empty_pipeline(negated, timed, time_posix);
+            let p = self.make_empty_pipeline(negated, timed, time_posix)?;
+            self.ret = ParseResult::Pipeline(p);
+            return Ok(());
         }
 
-        let first_cmd = self.parse_command()?;
-        let mut cmds = KVec::new_in(self.ctx.budget);
-        let mut stderr_flags = KVec::new_in(self.ctx.budget);
-
-        while matches!(self.kind(), TokenKind::Pipe | TokenKind::PipeAmp) {
-            if cmds.is_empty() {
-                cmds.try_push(first_cmd)?;
-            }
-            let is_both = self.kind() == TokenKind::PipeAmp;
-            self.advance();
-            self.skip_newlines()?;
-            stderr_flags.try_push(is_both)?;
-            if self.is_empty_rhs_end() {
-                let empty = self.ctx.ast.push_cmd(Command::Simple(SimpleCmd {
-                    assigns: Span::empty(),
-                    name: None,
-                    name_source: None,
-                    args: Span::empty(),
-                    redirs: Span::empty(),
-                    line: self.pos().line,
-                }))?;
-                cmds.try_push(empty)?;
-                break;
-            }
-            cmds.try_push(self.parse_command()?)?;
-        }
-
-        let c_start = self.ctx.ast.cmd_lists.len();
-        if cmds.is_empty() {
-            self.ctx.ast.cmd_lists.try_push(first_cmd)?;
-        } else {
-            self.ctx.ast.cmd_lists.try_extend_from_slice(&cmds)?;
-        }
-        let p_start = self.ctx.ast.pipe_stderr.len();
-        if !stderr_flags.is_empty() {
-            self.ctx.ast.pipe_stderr.try_extend_from_slice(&stderr_flags)?;
-        }
-
-        Ok(Pipeline {
-            commands: Span::new(c_start, self.ctx.ast.cmd_lists.len()),
-            pipe_stderr: Span::new(p_start, self.ctx.ast.pipe_stderr.len()),
+        self.push_frame(ParseFrame::Pipeline(PipelineFrame {
             negated,
             has_negation: leading_bangs > 0,
             timed,
             time_posix,
-        })
+            first_cmd: None,
+            cmds: KVec::new_in(self.budget),
+            stderr_flags: KVec::new_in(self.budget),
+            phase: PipePhase::AfterFirst,
+        }))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn step_pipeline(&mut self, mut f: PipelineFrame, root_source: &[u8]) -> Result<(), Error> {
+        // When first pushed by start_pipeline with ret == None, dispatch the first command.
+        if matches!(f.phase, PipePhase::AfterFirst) && matches!(self.ret, ParseResult::None) {
+            self.push_frame(ParseFrame::Pipeline(f))?;
+            self.start_command(root_source)?;
+            return Ok(());
+        }
+        loop {
+            match f.phase {
+                PipePhase::AfterFirst | PipePhase::AfterNext => {
+                    let ParseResult::Cmd(c) = self.take_ret() else {
+                        unreachable!();
+                    };
+                    if matches!(f.phase, PipePhase::AfterFirst) {
+                        f.first_cmd = Some(c);
+                    } else {
+                        f.cmds.try_push(c)?;
+                    }
+                    if matches!(self.cur_kind(), TokenKind::Pipe | TokenKind::PipeAmp) {
+                        if f.cmds.is_empty() {
+                            f.cmds.try_push(f.first_cmd.take().unwrap())?;
+                        }
+                        let is_both = self.cur_kind() == TokenKind::PipeAmp;
+                        self.cur_advance();
+                        f.stderr_flags.try_push(is_both)?;
+                        f.phase = PipePhase::AfterPipeNewlines;
+                        continue;
+                    }
+                    return self.finish_pipeline(f);
+                }
+                PipePhase::AfterPipeNewlines => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Pipeline(f))?;
+                        return Ok(());
+                    }
+                    if self.is_empty_rhs_end() {
+                        let line = self.cur_pos().line;
+                        let empty = self.ast.push_cmd(Command::Simple(SimpleCmd {
+                            assigns: Span::empty(),
+                            name: None,
+                            name_source: None,
+                            args: Span::empty(),
+                            redirs: Span::empty(),
+                            line,
+                        }))?;
+                        f.cmds.try_push(empty)?;
+                        return self.finish_pipeline(f);
+                    }
+                    f.phase = PipePhase::AfterNext;
+                    self.push_frame(ParseFrame::Pipeline(f))?;
+                    self.start_command(root_source)?;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn finish_pipeline(&mut self, f: PipelineFrame) -> Result<(), Error> {
+        let c_start = self.ast.cmd_lists.len();
+        if f.cmds.is_empty() {
+            self.ast.cmd_lists.try_push(f.first_cmd.unwrap())?;
+        } else {
+            self.ast.cmd_lists.try_extend_from_slice(&f.cmds)?;
+        }
+        let p_start = self.ast.pipe_stderr.len();
+        if !f.stderr_flags.is_empty() {
+            self.ast.pipe_stderr.try_extend_from_slice(&f.stderr_flags)?;
+        }
+        self.ret = ParseResult::Pipeline(Pipeline {
+            commands: Span::new(c_start, self.ast.cmd_lists.len()),
+            pipe_stderr: Span::new(p_start, self.ast.pipe_stderr.len()),
+            negated: f.negated,
+            has_negation: f.has_negation,
+            timed: f.timed,
+            time_posix: f.time_posix,
+        });
+        Ok(())
     }
 
     fn parse_command(&mut self) -> Result<CmdId, Error> {
