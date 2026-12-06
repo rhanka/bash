@@ -1878,17 +1878,7 @@ fn scan_braced_bounds(raw: &[u8], open_brace: usize) -> Option<(usize, usize, us
             i = next;
             continue;
         }
-        if in_dq {
-            if b == b'\\' && i + 1 < raw.len() { i += 2; continue; }
-            if b == b'"' { in_dq = false; }
-            i += 1;
-            continue;
-        }
-        match b {
-            b'\\' if i + 1 < raw.len() => i += 2,
-            b'$' if raw.get(i + 1) == Some(&b'\'') => i = skip_ansic(raw, i),
-            b'\'' => { in_sq = true; i += 1; }
-            b'"' => { in_dq = true; i += 1; }
+        match raw[i] {
             b'{' => { depth += 1; i += 1; }
             b'}' => {
                 depth -= 1;
@@ -1903,94 +1893,23 @@ fn scan_braced_bounds(raw: &[u8], open_brace: usize) -> Option<(usize, usize, us
     None
 }
 
-fn is_arith_in_word(raw: &[u8], first_lparen: usize) -> bool {
-    let mut i = first_lparen + 2;
-    let mut depth = 2i32;
-    let mut in_sq = false;
-    let mut in_dq = false;
-    while i < raw.len() {
-        let b = raw[i];
-        if in_sq {
-            if b == b'\'' { in_sq = false; }
-            i += 1;
-            continue;
-        }
-        if in_dq {
-            if b == b'\\' && i + 1 < raw.len() { i += 2; continue; }
-            if b == b'"' { in_dq = false; }
-            i += 1;
-            continue;
-        }
-        match b {
-            b'\\' if i + 1 < raw.len() => i += 2,
-            b'$' if raw.get(i + 1) == Some(&b'\'') => i = skip_ansic(raw, i),
-            b'\'' => { in_sq = true; i += 1; }
-            b'"' => { in_dq = true; i += 1; }
-            b'(' => { depth += 1; i += 1; }
-            b')' => {
-                if depth == 2 {
-                    return raw.get(i + 1) == Some(&b')');
-                }
-                depth -= 1;
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    false
-}
-
+#[inline(never)]
 fn scan_dparen_bounds(raw: &[u8], first_lparen: usize) -> Option<(usize, usize, usize)> {
     let start = first_lparen + 2;
     let mut i = start;
     let mut depth = 2u32;
-    let mut in_sq = false;
-    let mut in_dq = false;
     while i < raw.len() {
-        let b = raw[i];
-        if in_sq {
-            if b == b'\'' { in_sq = false; }
-            i += 1;
+        if let Some(next) = try_skip_quote_or_esc(raw, i) {
+            i = next;
             continue;
         }
-        if in_dq {
-            if b == b'\\' && i + 1 < raw.len() { i += 2; continue; }
-            if b == b'"' { in_dq = false; }
-            i += 1;
-            continue;
-        }
-        match b {
-            b'\\' if i + 1 < raw.len() => i += 2,
-            b'$' if raw.get(i + 1) == Some(&b'\'') => i = skip_ansic(raw, i),
-            b'\'' => { in_sq = true; i += 1; }
-            b'"' => { in_dq = true; i += 1; }
+        match raw[i] {
             b'(' => { depth += 1; i += 1; }
             b')' => {
-                if depth == 2 && raw.get(i + 1) == Some(&b')') {
-                    return Some((start, i, i + 2));
+                if depth == 2 {
+                    return (raw.get(i + 1) == Some(&b')')).then_some((start, i, i + 2));
                 }
-                depth = depth.saturating_sub(1);
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    None
-}
-
-fn scan_bracket_arith_bounds(raw: &[u8], open_bracket: usize) -> Option<(usize, usize, usize)> {
-    let start = open_bracket + 1;
-    let mut i = start;
-    let mut depth = 1u32;
-    while i < raw.len() && depth > 0 {
-        match raw[i] {
-            b'\\' if i + 1 < raw.len() => i += 2,
-            b'[' => { depth += 1; i += 1; }
-            b']' => {
                 depth -= 1;
-                if depth == 0 {
-                    return Some((start, i, i + 1));
-                }
                 i += 1;
             }
             _ => i += 1,
@@ -1999,31 +1918,19 @@ fn scan_bracket_arith_bounds(raw: &[u8], open_bracket: usize) -> Option<(usize, 
     None
 }
 
+#[inline(never)]
 fn scan_cmd_subst_bounds(raw: &[u8], open_paren: usize) -> Option<(usize, usize, usize)> {
     let start = open_paren + 1;
     let mut i = start;
     let mut paren_depth = 1u32;
     let mut case_depth = 0u32;
     let mut in_case_pat = false;
-    let mut in_sq = false;
-    let mut in_dq = false;
     let mut word_start = true;
     let mut wbuf = [0u8; 8];
     let mut wlen = 0usize;
 
     while i < raw.len() {
         let b = raw[i];
-        if in_sq {
-            if b == b'\'' { in_sq = false; }
-            i += 1;
-            continue;
-        }
-        if in_dq {
-            if b == b'\\' && i + 1 < raw.len() { i += 2; continue; }
-            if b == b'"' { in_dq = false; }
-            i += 1;
-            continue;
-        }
         if super::lexer::is_delimiter(b) && wlen > 0 {
             let w = &wbuf[..wlen];
             if w == b"case" {
@@ -2036,11 +1943,13 @@ fn scan_cmd_subst_bounds(raw: &[u8], open_paren: usize) -> Option<(usize, usize,
             }
             wlen = 0;
         }
+        if let Some(next) = try_skip_quote_or_esc(raw, i) {
+            i = next;
+            word_start = false;
+            wlen = 0;
+            continue;
+        }
         match b {
-            b'\\' if i + 1 < raw.len() => { i += 2; word_start = false; wlen = 0; }
-            b'$' if raw.get(i + 1) == Some(&b'\'') => { i = skip_ansic(raw, i); word_start = false; wlen = 0; }
-            b'\'' => { in_sq = true; i += 1; word_start = false; wlen = 0; }
-            b'"' => { in_dq = true; i += 1; word_start = false; wlen = 0; }
             b'#' if word_start => {
                 while i < raw.len() && raw[i] != b'\n' { i += 1; }
             }
@@ -2096,7 +2005,8 @@ fn scan_cmd_subst_bounds(raw: &[u8], open_paren: usize) -> Option<(usize, usize,
     None
 }
 
-fn find_matching_bracket(raw: &[u8], open: usize) -> Option<usize> {
+#[inline(never)]
+pub(super) fn find_matching_bracket(raw: &[u8], open: usize) -> Option<usize> {
     let mut i = open + 1;
     let mut depth = 1u32;
     while i < raw.len() {
@@ -2114,6 +2024,7 @@ fn find_matching_bracket(raw: &[u8], open: usize) -> Option<usize> {
     None
 }
 
+#[inline(never)]
 fn find_glob_bracket(raw: &[u8], open: usize) -> Option<usize> {
     let mut i = open + 1;
     if i >= raw.len() {
