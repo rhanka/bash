@@ -729,6 +729,146 @@ fn try_parse_plain_simple(
         line: first_tok.pos.line,
     }))?;
     let c_start = ctx.ast.cmd_lists.len();
+    ctx.ast.cmd_lists.try_push(cmd)?;
+    let p_start = ctx.ast.pipelines.len();
+    ctx.ast.pipelines.try_push(Pipeline {
+        commands: Span::new(c_start, ctx.ast.cmd_lists.len()),
+        pipe_stderr: Span::empty(),
+        negated: false,
+        has_negation: false,
+        timed: false,
+        time_posix: false,
+    })?;
+    let source_span = Span::new(first_tok.src_start as usize, last_tok.src_end as usize);
+    let stmt = ctx.ast.push_stmt(Stmt {
+        pipelines: Span::new(p_start, ctx.ast.pipelines.len()),
+        ops: Span::empty(),
+        background: false,
+        deferred_error: None,
+        root_source: Some(source_span),
+        origin_unknown: false,
+        source_span,
+        line: first_tok.pos.line,
+    })?;
+    let s_start = ctx.ast.stmt_lists.len();
+    ctx.ast.stmt_lists.try_push(stmt)?;
+    Ok(Some(Span::new(s_start, ctx.ast.stmt_lists.len())))
+}
+
+#[inline(never)]
+fn parse_script_slow(
+    source: &[u8],
+    lex_out: LexOutput,
+    ctx: &mut ParseCtx<'_, '_>,
+) -> Result<(), Error> {
+    ctx.scripts.try_push(ScriptState {
+        lex: lex_out,
+        at: 0,
+        origin: Some(0),
+        enclosing: None,
+        pending_heredocs: KVec::new_in(ctx.budget),
+    })?;
+    ctx.push_frame(ParseFrame::Script(ScriptFrame::new(ctx.budget, false)))?;
+    let ParseResult::StmtList(root) = ctx.run_parse_loop(source)? else {
+        unreachable!();
+    };
+    ctx.scripts.pop();
+    ctx.ast.root = root;
+    Ok(())
+}
+
+/// Builds a root-level context for a standalone parse that owns its own `Ast`
+/// (for example an isolated arithmetic expression), with no enclosing lexical source.
+pub fn root_ctx<'a, 'w>(
+    budget: &'a Budget,
+    work: &'w mut dyn FnMut(u64) -> Result<(), ()>,
+) -> ParseCtx<'a, 'w> {
+    ParseCtx::new(budget, work, 0, 0, DEPTH_CAP)
+}
+
+// ============================================================================
+// Parser frame types
+// ============================================================================
+
+#[derive(Clone, Copy)]
+enum ScriptPhase {
+    Next,
+    AfterStmt,
+}
+
+pub(super) struct ScriptFrame {
+    first_stmt: Option<StmtId>,
+    stmts: KVec<StmtId>,
+    top_count: usize,
+    is_sub_script: bool,
+    phase: ScriptPhase,
+}
+
+impl ScriptFrame {
+    fn new(budget: &Budget, is_sub_script: bool) -> Self {
+        Self {
+            first_stmt: None,
+            stmts: KVec::new_in(budget),
+            top_count: 0,
+            is_sub_script,
+            phase: ScriptPhase::Next,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CListPhase {
+    Next,
+    AfterStmt,
+}
+
+pub(super) struct CompoundListFrame {
+    stmts: KVec<StmtId>,
+    phase: CListPhase,
+}
+
+#[derive(Clone, Copy)]
+enum StmtPhase {
+    AfterFirst,
+    AfterOpNewlines,
+    AfterNext,
+}
+
+pub(super) struct StatementFrame {
+    start_pos: Pos,
+    src_start: u32,
+    first_pipe: Option<Pipeline>,
+    pipes: KVec<Pipeline>,
+    ops: KVec<ListOp>,
+    phase: StmtPhase,
+}
+
+#[derive(Clone, Copy)]
+enum PipePhase {
+    AfterFirst,
+    AfterPipeNewlines,
+    AfterNext,
+}
+
+pub(super) struct PipelineFrame {
+    negated: bool,
+    has_negation: bool,
+    timed: bool,
+    time_posix: bool,
+    first_cmd: Option<CmdId>,
+    cmds: KVec<CmdId>,
+    stderr_flags: KVec<bool>,
+    phase: PipePhase,
+}
+
+#[derive(Clone, Copy)]
+enum IfPhase {
+    AfterCond,
+    AfterBody,
+    AfterElse,
+    AfterRedirs,
+}
+
             };
             self.ctx.ast.redirs.as_mut_slice()[item.redir_idx].target = RedirTarget::HereDoc {
                 content,
