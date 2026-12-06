@@ -914,128 +914,62 @@ impl ParseCtx<'_, '_> {
         while bytes.get(f.at).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_') {
             f.at += 1;
         }
-        Ok(&self.src[start..self.at])
-    }
-
-    fn scan_delimited(&mut self, open: u8, close: u8) -> Result<&'a [u8], Error> {
-        self.at += 1; // skip open
-        let start = self.at;
-        let mut depth = 1u32;
-        while self.at < self.src.len() && depth > 0 {
-            let c = self.src[self.at];
-            if c == b'\\' && self.at + 1 < self.src.len() {
-                self.at += 2;
-                continue;
-            }
-            if c == open {
-                depth += 1;
-            } else if c == close {
-                depth -= 1;
-                if depth == 0 {
-                    let end = self.at;
-                    self.at += 1;
-                    return Ok(&self.src[start..end]);
-                }
-            }
-            self.at += 1;
-        }
-        Ok(&self.src[start..self.at])
-    }
-
-    fn parse_subscript(&mut self) -> Result<(Option<ArithId>, Option<Span>), Error> {
-        let inner = self.scan_delimited(b'[', b']')?;
-        let trimmed = trim_ascii(inner);
-        if trimmed.is_empty() {
-            return Ok((None, None));
-        }
-        // Quoted or non-arith string keys (for associative arrays) vs arithmetic index
-        if (trimmed.starts_with(b"'") && trimmed.ends_with(b"'") && trimmed.len() >= 2)
-            || (trimmed.starts_with(b"\"") && trimmed.ends_with(b"\"") && trimmed.len() >= 2)
-        {
-            let key = self.ctx.ast.push_bytes(&trimmed[1..trimmed.len() - 1])?;
-            return Ok((None, Some(key)));
-        }
-        self.ctx.enter_depth(self.err_pos)?;
-        let idx = parse_arith(trimmed, self.err_pos, self.ctx);
-        self.ctx.leave_depth();
-        let idx = idx?;
-        Ok((Some(idx), None))
-    }
-
-    fn parse_number(&mut self) -> Result<ArithId, Error> {
-        let start = self.at;
-        // Scan prefix digits / hex / base#digits
-        while self
-            .src
-            .get(self.at)
-            .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
-        {
-            self.at += 1;
-        }
-        // Check `base#digits`
-        if self.src.get(self.at) == Some(&b'#') {
-            let base_bytes = &self.src[start..self.at];
-            self.at += 1; // skip '#'
-            let digits_start = self.at;
-            while self
-                .src
-                .get(self.at)
+        if bytes.get(f.at) == Some(&b'#') {
+            let base_end = f.at;
+            f.at += 1;
+            let digits_start = f.at;
+            while bytes
+                .get(f.at)
                 .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'@' || c == b'_')
             {
-                self.at += 1;
+                f.at += 1;
             }
-            let digits = &self.src[digits_start..self.at];
+            let base_bytes = &bytes[start..base_end];
+            let digits = &bytes[digits_start..f.at];
+            let full = f.src.sub(start, f.at);
             if let Some(base) = parse_decimal_u32(base_bytes) {
                 if (2..=64).contains(&base) && !digits.is_empty() {
                     return match parse_base_digits(base, digits) {
-                        BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
+                        BaseResult::Ok(n) => Ok(self.ast.push_arith(ArithExpr::Number(n))?),
                         BaseResult::InvalidDigit => {
-                            self.syntax_error(b"value too great for base", &self.src[start..self.at])
+                            self.arith_syntax_error_slice(b"value too great for base", full)
                         }
                     };
                 }
-                return self.syntax_error(b"invalid arithmetic base", &self.src[start..self.at]);
+                return self.arith_syntax_error_slice(b"invalid arithmetic base", full);
             }
-            return self.syntax_error(b"invalid arithmetic base", &self.src[start..self.at]);
+            return self.arith_syntax_error_slice(b"invalid arithmetic base", full);
         }
 
-        let token = &self.src[start..self.at];
+        let tok_end = f.at;
+        let tok_ref = f.src.sub(start, tok_end);
 
-        // Dynamic number suffix like `12$x` or `0x$h`
-        if self.src.get(self.at) == Some(&b'$') {
-            let suffix_start = self.at;
-            while self
-                .src
-                .get(self.at)
+        if bytes.get(f.at) == Some(&b'$') {
+            let suffix_start = f.at;
+            while bytes
+                .get(f.at)
                 .is_some_and(|&c| c == b'$' || c == b'{' || c == b'}' || ident_byte(c))
             {
-                self.at += 1;
+                f.at += 1;
             }
-            let prefix = self.ctx.ast.push_bytes(token)?;
-            let suffix = self.ctx.ast.push_bytes(&self.src[suffix_start..self.at])?;
-            return Ok(self
-                .ctx
-                .ast
-                .push_arith(ArithExpr::DynamicNumber { prefix, suffix })?);
+            let prefix = self.push_slice_bytes(tok_ref)?;
+            let suffix = self.push_slice_bytes(f.src.sub(suffix_start, f.at))?;
+            return Ok(self.ast.push_arith(ArithExpr::DynamicNumber { prefix, suffix })?);
         }
 
-        // Number subscript `1[2]` -> deferred `NumberSubscript`
-        if self.src.get(self.at) == Some(&b'[') {
-            let err_start = self.at;
-            let _ = self.scan_delimited(b'[', b']')?;
-            let number = self.ctx.ast.push_bytes(token)?;
-            let error_token = self.ctx.ast.push_bytes(&self.src[err_start..self.at])?;
-            return Ok(self.ctx.ast.push_arith(ArithExpr::NumberSubscript {
-                number,
-                error_token,
-            })?);
+        if bytes.get(f.at) == Some(&b'[') {
+            let err_start = f.at;
+            let _ = scan_delimited(bytes, &mut f.at, b'[', b']');
+            let number = self.push_slice_bytes(tok_ref)?;
+            let error_token = self.push_slice_bytes(f.src.sub(err_start, f.at))?;
+            return Ok(self.ast.push_arith(ArithExpr::NumberSubscript { number, error_token })?);
         }
 
-        // Hex `0x...` / `0X...`
+        let token = &bytes[start..tok_end];
         if token.len() >= 2 && token[0] == b'0' && matches!(token[1], b'x' | b'X') {
             let digits = &token[2..];
             if digits.is_empty() {
-                return self.syntax_error(b"invalid hex constant", token);
+                return self.arith_syntax_error_slice(b"invalid hex constant", tok_ref);
             }
             return match parse_base_digits(16, digits) {
                 BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
