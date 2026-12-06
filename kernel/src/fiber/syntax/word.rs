@@ -1,73 +1,66 @@
-//! Word, parameter expansion (all 15 forms), brace, tilde, glob, and array literal sub-parsers.
-use super::arith::parse_arith;
+//! Explicit-stack word, parameter expansion (all 15 forms), brace, tilde, glob, and array literal parsers.
 use super::ast::{
-    ArithExpr, ArithId, BraceItem, CaseDir, ParamExpand, ParamOp, Pos, RemovalSide, ReplaceAnchor, Span, WordId,
-    WordPart,
+    ArithExpr, ArithId, BraceItem, CaseDir, ParamExpand, ParamOp, Pos, RemovalSide, ReplaceAnchor,
+    Span, WordId, WordPart,
 };
 use super::lexer::decode_ansic;
-use super::parser::{parse_sub_script, parse_sub_script_at, ParseCtx};
+use super::parser::{BufSrc, OriginInfo, ParseCtx, ParseFrame, ParseResult, SliceRef};
 use super::{ident_byte, ident_start, identifier, parser_err, Error};
-use crate::mem::{KBytes, KVec};
+use crate::mem::{Budget, KBox, KBytes, KVec};
 
-/// Parses a general shell word (from raw lexed bytes) into a `WordId`.
-pub fn parse_word(raw: &[u8], err_pos: Pos, ctx: &mut ParseCtx<'_, '_>) -> Result<WordId, Error> {
-    parse_word_impl(raw, err_pos, ctx, true, true, true)
+#[inline]
+pub(super) fn is_plain_word(raw: &[u8], allow_tilde: bool) -> bool {
+    !(allow_tilde && raw.first() == Some(&b'~'))
+        && !raw.iter().any(|&b| {
+            matches!(
+                b,
+                b'\\'
+                    | b'\''
+                    | b'"'
+                    | b'$'
+                    | b'`'
+                    | b'<'
+                    | b'>'
+                    | b'{'
+                    | b'*'
+                    | b'?'
+                    | b'['
+                    | b'@'
+                    | b'+'
+                    | b'!'
+            )
+        })
 }
 
-/// Parses a word where brace expansion is disabled (e.g., redirection target, assignment RHS,
-/// `case` word/pattern, `[[ ... ]]` operand).
-pub fn parse_word_no_brace(
-    raw: &[u8],
+#[derive(Clone, Copy)]
+enum PendingPart {
+    None,
+    Direct,
+    Param { next_i: usize },
+    Arith { raw: Span, next_i: usize },
+    CmdSubst { backtick: bool, next_i: usize },
+    ProcSubst { output: bool, next_i: usize },
+}
+
+pub(super) struct WordFrame {
+    raw: SliceRef,
     err_pos: Pos,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<WordId, Error> {
-    parse_word_impl(raw, err_pos, ctx, false, true, true)
+    origin: OriginInfo,
+    allow_brace: bool,
+    allow_glob: bool,
+    parts: KVec<WordPart>,
+    i: usize,
+    lit_start: usize,
+    localized: bool,
+    brace_scan: BraceScan,
+    paren_scan: ParenScan,
+    can_have_rbracket: bool,
+    pending: PendingPart,
+    pop_temp: bool,
 }
 
-/// `$((...))` / `$[...]`.
-fn arith_part(inner: &[u8], err_pos: Pos, ctx: &mut ParseCtx<'_, '_>) -> Result<WordPart, Error> {
-    let raw = ctx.ast.push_bytes(inner)?;
-    let expr = arith_root(inner, err_pos, ctx)?;
-    Ok(WordPart::ArithExpand { expr, raw })
-}
-
-/// Parses an arithmetic text (`$((...))`, `((...))`, `for ((...))` clauses). A text with
-/// `${`, `$(` or a backtick gets a `TextWord` root: expanded like a here-document body with
-/// double quotes outside substitutions removed, then evaluated, as bash splices it.
-pub fn arith_root(inner: &[u8], err_pos: Pos, ctx: &mut ParseCtx<'_, '_>) -> Result<ArithId, Error> {
-    let expr = parse_arith(inner, err_pos, ctx)?;
-    if !(inner.windows(2).any(|w| w == b"${" || w == b"$(") || inner.contains(&b'`')) {
-        return Ok(expr);
-    }
-    let mut bare = KVec::new_in(ctx.budget);
-    let (mut depth, mut i) = (0u32, 0);
-    while i < inner.len() {
-        let c = inner[i];
-        match c {
-            b'\\' if i + 1 < inner.len() => {
-                bare.try_extend_from_slice(&inner[i..i + 2])?;
-                i += 2;
-                continue;
-            }
-            b'(' | b'{' if depth > 0 || (i > 0 && inner[i - 1] == b'$') => depth += 1,
-            b')' | b'}' if depth > 0 => depth -= 1,
-            b'"' if depth == 0 => {
-                i += 1;
-                continue;
-            }
-            _ => {}
-        }
-        bare.try_push(c)?;
-        i += 1;
-    }
-    let word = parse_heredoc_word(&bare, false, err_pos, ctx)?;
-    Ok(ctx.ast.push_arith(ArithExpr::TextWord { word, expr })?)
-}
-
-/// Parses a here-document body into a `WordId`.
-pub fn parse_heredoc_word(
-    raw: &[u8],
-    quoted: bool,
+pub(super) struct DoubleQuotedFrame {
+    raw: SliceRef,
     err_pos: Pos,
     ctx: &mut ParseCtx<'_, '_>,
 ) -> Result<WordId, Error> {
