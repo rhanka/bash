@@ -2,30 +2,74 @@
 //! all 12 redirection operators, deferred root `}`/`)` errors, shared sub-parser caps,
 //! and a flat fast path for plain simple commands.
 use super::ast::{
-    Assign, Ast, CaseItem, CaseTerm, CmdId, Command, IfClause, ListOp, Pipeline, Pos, Redir,
-    RedirOp, RedirTarget, SimpleCmd, Span, Stmt, StmtId, WordId, WordPart,
+    ArithExpr, ArithId, Assign, Ast, BraceItem, CaseItem, CaseTerm, CmdId, Command, CondExpr,
+    CondId, IfClause, ListOp, ParamExpand, Pipeline, Pos, Redir, RedirOp, RedirTarget, SimpleCmd,
+    Span, Stmt, StmtId, WordId, WordPart,
 };
 use super::cond::CondFrame;
 use super::lexer::{lex, LexOutput, Token, TokenKind};
 use super::word::is_plain_word;
 use super::{parser_err, Error, ANALYSIS_ARGV, DEPTH_CAP, STEP_CAP, TOKEN_CAP, TOP_STMT_CAP};
-use crate::mem::{Budget, KBox, KBytes, KVec};
+use crate::mem::{Budget, KBytes, KVec, MemError};
 use crate::util::parse_u64;
 
-#[derive(Clone, Copy)]
-pub(super) enum BufSrc {
-    ScriptLex(u32),
-    Temp(u32),
+pub(super) type PRes<T = ()> = Result<T, ()>;
+
+pub(super) const NONE_U32: u32 = u32::MAX;
+pub(super) const NONE_SPAN: Span = Span { start: u32::MAX, end: 0 };
+
+#[inline]
+pub(super) const fn opt_u32(v: u32) -> Option<u32> {
+    if v == NONE_U32 { None } else { Some(v) }
+}
+
+#[inline]
+pub(super) const fn pack_u32(v: Option<u32>) -> u32 {
+    match v {
+        Some(x) => x,
+        None => NONE_U32,
+    }
+}
+
+#[inline]
+pub(super) const fn opt_span(s: Span) -> Option<Span> {
+    if s.start == NONE_U32 { None } else { Some(s) }
+}
+
+#[inline]
+pub(super) const fn pack_span(s: Option<Span>) -> Span {
+    match s {
+        Some(x) => x,
+        None => NONE_SPAN,
+    }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct SliceRef {
-    pub(super) buf: BufSrc,
+    buf_id: u32,
     pub(super) start: u32,
     pub(super) end: u32,
 }
 
 impl SliceRef {
+    const TEMP_BIT: u32 = 0x8000_0000;
+    pub(super) const NONE: Self = Self { buf_id: u32::MAX, start: u32::MAX, end: 0 };
+
+    #[inline]
+    pub(super) const fn script(idx: u32, start: u32, end: u32) -> Self {
+        Self { buf_id: idx, start, end }
+    }
+
+    #[inline]
+    pub(super) const fn temp(idx: u32, start: u32, end: u32) -> Self {
+        Self { buf_id: idx | Self::TEMP_BIT, start, end }
+    }
+
+    #[inline]
+    pub(super) const fn is_none(self) -> bool {
+        self.start == u32::MAX
+    }
+
     #[inline]
     pub(super) const fn len(self) -> usize {
         (self.end - self.start) as usize
@@ -34,7 +78,7 @@ impl SliceRef {
     #[inline]
     pub(super) const fn sub(self, rel_start: usize, rel_end: usize) -> Self {
         Self {
-            buf: self.buf,
+            buf_id: self.buf_id,
             start: self.start + rel_start as u32,
             end: self.start + rel_end as u32,
         }
@@ -43,30 +87,42 @@ impl SliceRef {
 
 #[derive(Clone, Copy)]
 pub(super) struct OriginInfo {
-    pub(super) origin: Option<usize>,
-    pub(super) enclosing: Option<Span>,
+    origin: u32,
+    enclosing: Span,
 }
 
 impl OriginInfo {
-    pub(super) const NONE: Self = Self { origin: None, enclosing: None };
+    pub(super) const NONE: Self = Self { origin: NONE_U32, enclosing: NONE_SPAN };
+
+    #[inline]
+    pub(super) fn from_opts(origin: Option<usize>, enclosing: Option<Span>) -> Self {
+        Self {
+            origin: origin.map_or(NONE_U32, |o| o as u32),
+            enclosing: pack_span(enclosing),
+        }
+    }
+
+    #[inline]
+    pub(super) fn origin_opt(self) -> Option<usize> {
+        opt_u32(self.origin).map(|o| o as usize)
+    }
+
+    #[inline]
+    pub(super) fn enclosing_opt(self) -> Option<Span> {
+        opt_span(self.enclosing)
+    }
 
     #[inline]
     pub(super) fn sub(self, start: usize, end: usize) -> Self {
-        let exact = self.origin.map(|b| b + start);
-        let enclosing = exact.map(|i| Span::new(i, i + (end - start))).or(self.enclosing);
-        Self { origin: exact, enclosing }
+        let exact = self.origin_opt().map(|b| b + start);
+        let enclosing = exact.map(|i| Span::new(i, i + (end - start))).or_else(|| self.enclosing_opt());
+        Self::from_opts(exact, enclosing)
     }
 
     #[inline]
     pub(super) fn span_or_enclosing(self, len: usize) -> Option<Span> {
-        self.origin.map(|i| Span::new(i, i + len)).or(self.enclosing)
+        self.origin_opt().map(|i| Span::new(i, i + len)).or_else(|| self.enclosing_opt())
     }
-}
-
-pub(super) struct PendingHeredocRedir {
-    redir_idx: usize,
-    strip_tabs: bool,
-    quoted: bool,
 }
 
 pub(super) struct ScriptState {
@@ -74,7 +130,8 @@ pub(super) struct ScriptState {
     pub(super) at: usize,
     pub(super) origin: Option<usize>,
     pub(super) enclosing: Option<Span>,
-    pending_heredocs: KVec<PendingHeredocRedir>,
+    /// Packed `(redir_idx << 2) | (strip_tabs as u32) | ((quoted as u32) << 1)`.
+    pending_heredocs: KVec<u32>,
 }
 
 pub(super) enum ParseResult {
@@ -88,14 +145,14 @@ pub(super) enum ParseResult {
     WordList(Span),
     Param(u32),
     Cond(super::ast::CondId),
-    Arith(super::ast::ArithId),
-    ArithAt(super::ast::ArithId, usize),
+    Arith(ArithId),
+    ArithAt(ArithId, usize),
     Redirs(Span),
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum ParseFrame {
-    Script(ScriptFrame),
-    CompoundList(CompoundListFrame),
+    List(ListFrame),
     Statement(StatementFrame),
     Pipeline(PipelineFrame),
     If(IfFrame),
@@ -103,24 +160,21 @@ pub(super) enum ParseFrame {
     CStyleFor(CStyleForFrame),
     WhileUntil(WhileUntilFrame),
     Case(CaseFrame),
-    Subshell(SubshellFrame),
-    Group(GroupFrame),
+    Wrap(WrapFrame),
     FuncDef(FuncDefFrame),
     Coproc(CoprocFrame),
     ArithCmd(ArithCmdFrame),
     CondCmd(CondCmdFrame),
-    SimpleCmd(KBox<SimpleCmdFrame>),
+    SimpleCmd(SimpleCmdFrame),
     TrailingRedirs(TrailingRedirsFrame),
     HeredocAttach(HeredocAttachFrame),
     Cond(CondFrame),
-    Word(KBox<super::word::WordFrame>),
-    DoubleQuoted(super::word::DoubleQuotedFrame),
-    HeredocWord(super::word::HeredocWordFrame),
+    Word(super::word::WordFrame),
     BraceComma(super::word::BraceCommaFrame),
     ArrayElems(super::word::ArrayElemsFrame),
     ParamExpand(super::word::ParamExpandFrame),
     ArithRoot(super::word::ArithRootFrame),
-    ArithExpr(KBox<super::arith::ArithExprFrame>),
+    ArithExpr(super::arith::ArithExprFrame),
 }
 
 enum SubScriptSrc {
@@ -143,7 +197,8 @@ pub struct ParseCtx<'a, 'w> {
     pub depth: u32,
     depth_cap: u32,
     pub iterations: usize,
-    pub(super) scripts: KVec<ScriptState>,
+    root_script: Option<ScriptState>,
+    sub_scripts: KVec<ScriptState>,
     pub(super) bufs: KVec<KBytes>,
     pub(super) frames: KVec<ParseFrame>,
     pub(super) ret: ParseResult,
