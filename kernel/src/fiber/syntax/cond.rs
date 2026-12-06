@@ -1,63 +1,94 @@
-//! Conditional command `[[ ... ]]` parser (precedence, unary/binary ops, `=~`, extglob `!(...)`).
+//! Conditional command `[[ ... ]]` explicit-stack parser (precedence, unary/binary ops, `=~`, extglob `!(...)`).
 use super::ast::{CondBinOp, CondExpr, CondId, CondUnaryOp, WordId};
 use super::lexer::TokenKind;
-use super::parser::Parser;
-use super::word::parse_word_no_brace;
+use super::parser::{BufSrc, OriginInfo, ParseCtx, ParseFrame, ParseResult, SliceRef};
 use super::Error;
 use crate::mem::KBytes;
 
-impl Parser<'_, '_, '_> {
-    pub(super) fn parse_cond_or(&mut self) -> Result<CondId, Error> {
-        self.skip_newlines()?;
-        let mut left = self.parse_cond_and()?;
-        loop {
-            self.skip_newlines()?;
-            if self.kind() == TokenKind::OrOr {
-                self.advance();
-                self.skip_newlines()?;
-                let right = self.parse_cond_and()?;
-                left = self.ctx.ast.push_cond(CondExpr::Or { left, right })?;
-            } else {
-                break;
-            }
-        }
-        Ok(left)
-    }
+#[derive(Clone, Copy)]
+enum CondPhase {
+    StartOr,
+    StartNot,
+    Primary,
+    AfterGroup,
+    AfterGroupNewlines(CondId),
+    AfterUnaryWord(CondUnaryOp),
+    AfterLhsWord,
+    AfterRhsWord { op: CondBinOp, left: WordId, pop_temp: bool },
+    AfterAnd,
+    AfterAndOp,
+    AfterOr,
+    AfterOrOp,
+}
 
-    fn parse_cond_and(&mut self) -> Result<CondId, Error> {
-        let mut left = self.parse_cond_not()?;
-        loop {
-            self.skip_newlines()?;
-            if self.kind() == TokenKind::AndAnd {
-                self.advance();
-                self.skip_newlines()?;
-                let right = self.parse_cond_not()?;
-                left = self.ctx.ast.push_cond(CondExpr::And { left, right })?;
-            } else {
-                break;
-            }
-        }
-        Ok(left)
-    }
+pub(super) struct CondFrame {
+    or_left: Option<CondId>,
+    and_left: Option<CondId>,
+    negations: usize,
+    phase: CondPhase,
+}
 
-    fn parse_cond_not(&mut self) -> Result<CondId, Error> {
-        let mut negations: usize = 0;
-        loop {
-            self.skip_newlines()?;
-            if self.kind() == TokenKind::Bang {
-                self.step()?;
-                self.advance();
-                negations += 1;
-            } else {
-                break;
-            }
+impl CondFrame {
+    pub(super) fn new() -> Self {
+        Self {
+            or_left: None,
+            and_left: None,
+            negations: 0,
+            phase: CondPhase::StartOr,
         }
-        let mut expr = self.parse_cond_primary()?;
-        for _ in 0..negations {
-            expr = self.ctx.ast.push_cond(CondExpr::Not(expr))?;
-        }
-        Ok(expr)
     }
+}
+
+impl ParseCtx<'_, '_> {
+    #[inline(never)]
+    pub(super) fn step_cond(&mut self, mut f: CondFrame, root_source: &[u8]) -> Result<(), Error> {
+        loop {
+            match f.phase {
+                CondPhase::StartOr => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Cond(f))?;
+                        return Ok(());
+                    }
+                    f.phase = CondPhase::StartNot;
+                }
+                CondPhase::StartNot => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Cond(f))?;
+                        return Ok(());
+                    }
+                    if self.cur_kind() == TokenKind::Bang {
+                        self.cur_step()?;
+                        self.cur_advance();
+                        f.negations += 1;
+                    } else {
+                        f.phase = CondPhase::Primary;
+                    }
+                }
+                CondPhase::Primary => {
+                    if self.skip_newlines_or_attach()? {
+                        self.push_under_top(ParseFrame::Cond(f))?;
+                        return Ok(());
+                    }
+                    self.cur_step()?;
+                    match self.cur_kind() {
+                        TokenKind::DBrackEnd
+                        | TokenKind::Eof
+                        | TokenKind::AndAnd
+                        | TokenKind::OrOr
+                        | TokenKind::RParen => {
+                            return Err(self.err_static_here("Expected conditional expression"));
+                        }
+                        TokenKind::LParen => {
+                            self.cur_advance();
+                            let pos = self.cur_pos();
+                            self.enter_depth(pos)?;
+                            f.phase = CondPhase::AfterGroup;
+                            self.push_frame(ParseFrame::Cond(f))?;
+                            self.push_frame(ParseFrame::Cond(CondFrame::new()))?;
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
 
     fn parse_cond_primary(&mut self) -> Result<CondId, Error> {
         self.skip_newlines()?;
