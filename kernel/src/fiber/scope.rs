@@ -155,8 +155,7 @@ impl Fiber {
             .rev()
             .take_while(|f| matches!(
                 f,
-                Frame::SetLastArg(_) | Frame::Restore { .. } | Frame::Targets(_)
-                    | Frame::RedirectWrite { .. } | Frame::RestoreStdin(_) | Frame::ProcCleanup { .. }
+                Frame::SetLastArg(_) | Frame::Restore { .. } | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
             ))
             .any(|f| matches!(f, Frame::Restore { undo, .. } if undo.position(name).is_some()));
         let Frame::Func(frame) = &self.vm.frames[at] else { unreachable!() };
