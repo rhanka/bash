@@ -605,73 +605,19 @@ impl<'a, 'w> Lexer<'a, 'w> {
     #[inline(never)]
     fn try_operator(&mut self, src_start: usize, pos: Pos) -> LRes<bool> {
         let rest = &self.src[self.at..];
-        match rest {
-            [b';', b';', b'&', ..] => {
-                self.advance_n(3);
-                let text = self.push_bytes(b";;&")?;
-                self.emit(TokenKind::SemiSemiAnd, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b';', b';', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b";;")?;
-                self.emit(TokenKind::DSemi, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b';', b'&', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b";&")?;
-                self.emit(TokenKind::SemiAnd, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b';', ..] => {
-                self.advance_one();
-                let text = self.push_bytes(b";")?;
-                self.emit(TokenKind::Semicolon, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'&', b'&', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"&&")?;
-                self.emit(TokenKind::AndAnd, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'&', b'>', b'>', ..] => {
-                self.advance_n(3);
-                let text = self.push_bytes(b"&>>")?;
-                self.emit(TokenKind::AndDGreat, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'&', b'>', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"&>")?;
-                self.emit(TokenKind::AndGreat, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'&', ..] => {
-                self.advance_one();
-                let text = self.push_bytes(b"&")?;
-                self.emit(TokenKind::Amp, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'|', b'|', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"||")?;
-                self.emit(TokenKind::OrOr, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'|', b'&', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"|&")?;
-                self.emit(TokenKind::PipeAmp, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'|', ..] => {
-                self.advance_one();
-                let text = self.push_bytes(b"|")?;
-                self.emit(TokenKind::Pipe, text, src_start, pos, false)?;
-                return Ok(true);
-            }
+        let mut heredoc_strip: Option<bool> = None;
+        let (kind, len): (TokenKind, usize) = match rest {
+            [b';', b';', b'&', ..] => (TokenKind::SemiSemiAnd, 3),
+            [b';', b';', ..] => (TokenKind::DSemi, 2),
+            [b';', b'&', ..] => (TokenKind::SemiAnd, 2),
+            [b';', ..] => (TokenKind::Semicolon, 1),
+            [b'&', b'&', ..] => (TokenKind::AndAnd, 2),
+            [b'&', b'>', b'>', ..] => (TokenKind::AndDGreat, 3),
+            [b'&', b'>', ..] => (TokenKind::AndGreat, 2),
+            [b'&', ..] => (TokenKind::Amp, 1),
+            [b'|', b'|', ..] => (TokenKind::OrOr, 2),
+            [b'|', b'&', ..] => (TokenKind::PipeAmp, 2),
+            [b'|', ..] => (TokenKind::Pipe, 1),
             [b'(', b'(', ..] => {
                 let is_dparen = if self.last_kind == Some(TokenKind::For) {
                     true
@@ -681,62 +627,40 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     false
                 };
                 if is_dparen {
-                    self.advance_n(2);
                     self.dparen_active = true;
                     self.dparen_inner_depth = 0;
-                    let text = self.push_bytes(b"((")?;
-                    self.emit(TokenKind::DParenStart, text, src_start, pos, false)?;
-                    return Ok(true);
+                    (TokenKind::DParenStart, 2)
+                } else {
+                    if self.dparen_active {
+                        self.dparen_inner_depth += 1;
+                    }
+                    (TokenKind::LParen, 1)
                 }
-                if self.dparen_active {
-                    self.dparen_inner_depth += 1;
-                }
-                self.advance_one();
-                let text = self.push_bytes(b"(")?;
-                self.emit(TokenKind::LParen, text, src_start, pos, false)?;
-                return Ok(true);
             }
             [b'(', ..] => {
                 if self.dparen_active {
                     self.dparen_inner_depth += 1;
                 }
-                self.advance_one();
-                let text = self.push_bytes(b"(")?;
-                self.emit(TokenKind::LParen, text, src_start, pos, false)?;
-                return Ok(true);
+                (TokenKind::LParen, 1)
             }
             [b')', b')', ..] if self.dparen_active && self.dparen_inner_depth == 0 => {
-                self.advance_n(2);
                 self.dparen_active = false;
-                let text = self.push_bytes(b"))")?;
-                self.emit(TokenKind::DParenEnd, text, src_start, pos, false)?;
-                return Ok(true);
+                (TokenKind::DParenEnd, 2)
             }
             [b')', ..] => {
                 if self.dparen_active && self.dparen_inner_depth > 0 {
                     self.dparen_inner_depth -= 1;
                 }
-                self.advance_one();
-                let text = self.push_bytes(b")")?;
-                self.emit(TokenKind::RParen, text, src_start, pos, false)?;
-                return Ok(true);
+                (TokenKind::RParen, 1)
             }
             // Process substitution `<(...)` and `>(...)` outside `((...))` and `[[...]]`
             [b'<' | b'>', b'(', ..] if !self.dparen_active && self.cond_depth == 0 => {
-                return Ok(false); // let scan_word handle process substitution!
+                return Ok(false);
             }
-            [b'<', b'<', b'<', ..] if !self.dparen_active => {
-                self.advance_n(3);
-                let text = self.push_bytes(b"<<<")?;
-                self.emit(TokenKind::TLess, text, src_start, pos, false)?;
-                return Ok(true);
-            }
+            [b'<', b'<', b'<', ..] if !self.dparen_active => (TokenKind::TLess, 3),
             [b'<', b'<', b'-', ..] if !self.dparen_active => {
-                self.advance_n(3);
-                let text = self.push_bytes(b"<<-")?;
-                self.emit(TokenKind::DLessDash, text, src_start, pos, false)?;
-                self.prescan_heredoc_delim(true)?;
-                return Ok(true);
+                heredoc_strip = Some(true);
+                (TokenKind::DLessDash, 3)
             }
             [b'<', b'<', ..] if !self.dparen_active => {
                 self.advance_n(2);
