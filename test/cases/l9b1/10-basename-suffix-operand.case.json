@@ -1,0 +1,31 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/10-basename-suffix-operand",
+  "steps": [
+    {
+      "script": "basename /a/b/c.txt .txt"
+    },
+    {
+      "script": "basename c.txt txt"
+    },
+    {
+      "script": "basename a.tar.gz .gz"
+    },
+    {
+      "script": "basename a.txt ''"
+    },
+    {
+      "script": "basename a.txt .md"
+    },
+    {
+      "script": "basename é/ü.txt .txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "basename"
+  ],
+  "title": "basename with suffix operand"
+}

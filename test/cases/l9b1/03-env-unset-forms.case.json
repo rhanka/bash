@@ -1,0 +1,31 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/03-env-unset-forms",
+  "steps": [
+    {
+      "script": "env -i -u A A=1"
+    },
+    {
+      "script": "env -i -uA A=1"
+    },
+    {
+      "script": "env -i --unset=A A=1 B=2"
+    },
+    {
+      "script": "env -i A=1 -u"
+    },
+    {
+      "script": "env -i -u"
+    },
+    {
+      "script": "env -i --unset= A=1"
+    }
+  ],
+  "tags": [
+    "s1",
+    "env"
+  ],
+  "title": "env -u and --unset forms"
+}
