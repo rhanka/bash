@@ -885,8 +885,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     fn step_one_frame(&mut self, root_source: &[u8]) -> PRes {
         let frame = self.frames.pop().unwrap();
         match frame {
-            ParseFrame::Script(f) => self.step_script(f),
-            ParseFrame::CompoundList(f) => self.step_compound_list(f),
+            ParseFrame::List(f) => self.step_list(f, root_source),
             ParseFrame::Statement(f) => self.step_statement(f, root_source),
             ParseFrame::Pipeline(f) => self.step_pipeline(f, root_source),
             ParseFrame::If(f) => self.step_if(f),
@@ -894,8 +893,7 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             ParseFrame::CStyleFor(f) => self.step_c_style_for(f, root_source),
             ParseFrame::WhileUntil(f) => self.step_while_until(f),
             ParseFrame::Case(f) => self.step_case(f, root_source),
-            ParseFrame::Subshell(f) => self.step_subshell(f),
-            ParseFrame::Group(f) => self.step_group(f),
+            ParseFrame::Wrap(f) => self.step_wrap(f),
             ParseFrame::FuncDef(f) => self.step_func_def(f, root_source),
             ParseFrame::Coproc(f) => self.step_coproc(f, root_source),
             ParseFrame::ArithCmd(f) => self.step_arith_cmd(f),
@@ -905,8 +903,6 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
             ParseFrame::HeredocAttach(f) => self.step_heredoc_attach(f, root_source),
             ParseFrame::Cond(f) => self.step_cond(f, root_source),
             ParseFrame::Word(f) => self.step_word(f),
-            ParseFrame::DoubleQuoted(f) => self.step_double_quoted(f),
-            ParseFrame::HeredocWord(f) => self.step_heredoc_word(f),
             ParseFrame::BraceComma(f) => self.step_brace_comma(f),
             ParseFrame::ArrayElems(f) => self.step_array_elems(f),
             ParseFrame::ParamExpand(f) => self.step_param_expand(f),
@@ -916,11 +912,43 @@ impl<'a, 'w> ParseCtx<'a, 'w> {
     }
 }
 
-#[inline]
-fn slice_of<'a>(scripts: &'a [ScriptState], bufs: &'a [KBytes], r: SliceRef) -> &'a [u8] {
-    let bytes: &[u8] = match r.buf {
-        BufSrc::ScriptLex(i) => &scripts[i as usize].lex.bytes,
-        BufSrc::Temp(i) => &bufs[i as usize],
+#[inline(never)]
+fn compute_origin_inner(
+    s: &ScriptState,
+    raw_bytes: &[u8],
+    start: u32,
+    end: u32,
+    prefix: bool,
+    root_source: &[u8],
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+) -> PRes<OriginInfo> {
+    let (start, end) = (start as usize, end as usize);
+    let enclosing = s.origin.map(|base| Span::new(base + start, base + end)).or(s.enclosing);
+    let mut origin = None;
+    if let Some(base) = s.origin {
+        work((raw_bytes.len() as u64).div_ceil(32))?;
+        if (prefix || raw_bytes.len() == end - start)
+            && root_source[base + start..base + end].starts_with(raw_bytes)
+        {
+            origin = Some(base + start);
+        }
+    }
+    Ok(OriginInfo::from_opts(origin, enclosing))
+}
+
+#[inline(never)]
+fn slice_of<'a>(
+    root: &'a Option<ScriptState>,
+    subs: &'a [ScriptState],
+    bufs: &'a [KBytes],
+    r: SliceRef,
+) -> &'a [u8] {
+    let bytes: &[u8] = if (r.buf_id & SliceRef::TEMP_BIT) != 0 {
+        &bufs[(r.buf_id & !SliceRef::TEMP_BIT) as usize]
+    } else if r.buf_id == 0 {
+        &root.as_ref().unwrap().lex.bytes
+    } else {
+        &subs[(r.buf_id - 1) as usize].lex.bytes
     };
     &bytes[r.start as usize..r.end as usize]
 }
@@ -933,31 +961,28 @@ pub fn parse_script(
     depth_cap: u32,
 ) -> Result<Ast, Error> {
     let lex_out = lex(source, max_heredoc_size, budget, work, depth_cap)?;
-    let token_count = lex_out.len() + 1;
-    let mut ctx = ParseCtx::new(budget, work, max_heredoc_size, token_count, depth_cap);
     if depth_cap >= DEPTH_CAP {
-        if let Some(root) = try_parse_plain_simple(&lex_out, &mut ctx)? {
-            ctx.ast.root = root;
-            return Ok(ctx.ast);
+        if let Some(ast) = try_parse_plain_simple(&lex_out, budget, work)? {
+            return Ok(ast);
         }
     }
-    parse_script_slow(source, lex_out, &mut ctx)?;
-    Ok(ctx.ast)
+    parse_script_slow(source, lex_out, max_heredoc_size, budget, work, depth_cap)
 }
 
 /// Fast path for single-pipeline plain simple commands (e.g. `echo hi`) and empty scripts:
-/// avoids invoking/compiling `run_parse_loop` on V8 Liftoff.
+/// avoids constructing `ParseCtx` or invoking/compiling `run_parse_loop` on V8 Liftoff.
 fn try_parse_plain_simple(
     lex_out: &LexOutput,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<Option<Span>, Error> {
+    budget: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+) -> Result<Option<Ast>, Error> {
     let len = lex_out.len();
     let mut first = 0;
     while first < len && lex_out.at(first).kind == TokenKind::Newline {
         first += 1;
     }
     if first == len {
-        return Ok(Some(Span::empty()));
+        return Ok(Some(Ast::new_in(budget)));
     }
     let mut last = len;
     while last > first && lex_out.at(last - 1).kind == TokenKind::Newline {
@@ -974,18 +999,18 @@ fn try_parse_plain_simple(
     }
     let first_tok = lex_out.at(first);
     let last_tok = lex_out.at(last - 1);
-    ctx.step(first_tok.pos)?;
-    ctx.step(first_tok.pos)?;
-    let name = ctx.ast.push_literal_word(first_tok.text.get(&lex_out.bytes))?;
-    let arg_start = ctx.ast.word_lists.len();
+    work(2).map_err(|()| Error::Work)?;
+    let mut ast = Ast::new_in(budget);
+    let name = ast.push_literal_word(first_tok.text.get(&lex_out.bytes))?;
+    let arg_start = ast.word_lists.len();
     for idx in first + 1..last {
         let tok = lex_out.at(idx);
-        let w = ctx.ast.push_literal_word(tok.text.get(&lex_out.bytes))?;
-        ctx.ast.word_lists.try_push(w)?;
+        let w = ast.push_literal_word(tok.text.get(&lex_out.bytes))?;
+        ast.word_lists.try_push(w)?;
     }
-    let args = Span::new(arg_start, ctx.ast.word_lists.len());
+    let args = Span::new(arg_start, ast.word_lists.len());
     let name_source = Some(Span::new(first_tok.src_start as usize, first_tok.src_end as usize));
-    let cmd = ctx.ast.push_cmd(Command::Simple(SimpleCmd {
+    let cmd = ast.push_cmd(Command::Simple(SimpleCmd {
         assigns: Span::empty(),
         name: Some(name),
         name_source,
@@ -993,11 +1018,11 @@ fn try_parse_plain_simple(
         redirs: Span::empty(),
         line: first_tok.pos.line,
     }))?;
-    let c_start = ctx.ast.cmd_lists.len();
-    ctx.ast.cmd_lists.try_push(cmd)?;
-    let p_start = ctx.ast.pipelines.len();
-    ctx.ast.pipelines.try_push(Pipeline {
-        commands: Span::new(c_start, ctx.ast.cmd_lists.len()),
+    let c_start = ast.cmd_lists.len();
+    ast.cmd_lists.try_push(cmd)?;
+    let p_start = ast.pipelines.len();
+    ast.pipelines.try_push(Pipeline {
+        commands: Span::new(c_start, ast.cmd_lists.len()),
         pipe_stderr: Span::empty(),
         negated: false,
         has_negation: false,
@@ -1005,8 +1030,8 @@ fn try_parse_plain_simple(
         time_posix: false,
     })?;
     let source_span = Span::new(first_tok.src_start as usize, last_tok.src_end as usize);
-    let stmt = ctx.ast.push_stmt(Stmt {
-        pipelines: Span::new(p_start, ctx.ast.pipelines.len()),
+    let stmt = ast.push_stmt(Stmt {
+        pipelines: Span::new(p_start, ast.pipelines.len()),
         ops: Span::empty(),
         background: false,
         deferred_error: None,
@@ -1015,31 +1040,43 @@ fn try_parse_plain_simple(
         source_span,
         line: first_tok.pos.line,
     })?;
-    let s_start = ctx.ast.stmt_lists.len();
-    ctx.ast.stmt_lists.try_push(stmt)?;
-    Ok(Some(Span::new(s_start, ctx.ast.stmt_lists.len())))
+    let s_start = ast.stmt_lists.len();
+    ast.stmt_lists.try_push(stmt)?;
+    ast.root = Span::new(s_start, ast.stmt_lists.len());
+    Ok(Some(ast))
 }
 
 #[inline(never)]
 fn parse_script_slow(
     source: &[u8],
     lex_out: LexOutput,
-    ctx: &mut ParseCtx<'_, '_>,
-) -> Result<(), Error> {
-    ctx.scripts.try_push(ScriptState {
+    max_heredoc_size: u64,
+    budget: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    depth_cap: u32,
+) -> Result<Ast, Error> {
+    let token_count = lex_out.len() + 1;
+    let mut ctx = ParseCtx::new(budget, work, max_heredoc_size, token_count, depth_cap);
+    ctx.root_script = Some(ScriptState {
         lex: lex_out,
         at: 0,
         origin: Some(0),
         enclosing: None,
-        pending_heredocs: KVec::new_in(ctx.budget),
-    })?;
-    ctx.push_frame(ParseFrame::Script(ScriptFrame::new(ctx.budget, false)))?;
+        pending_heredocs: KVec::new_in(budget),
+    });
+    ctx.push_frame(ParseFrame::List(ListFrame {
+        base: 0,
+        top_count: 0,
+        kind: ListKind::RootScript,
+        phase: ListPhase::Next,
+    }))
+    .map_err(|()| ctx.take_err())?;
     let ParseResult::StmtList(root) = ctx.run_parse_loop(source)? else {
         unreachable!();
     };
-    ctx.scripts.pop();
+    ctx.root_script = None;
     ctx.ast.root = root;
-    Ok(())
+    Ok(ctx.ast)
 }
 
 /// Builds a root-level context for a standalone parse that owns its own `Ast`
@@ -1052,7 +1089,7 @@ pub fn root_ctx<'a, 'w>(
 }
 
 // ============================================================================
-// Parser frame types
+// Parser frame types (all Copy, zero heap Drop)
 // ============================================================================
 
 #[derive(Clone, Copy)]
