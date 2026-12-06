@@ -212,6 +212,9 @@ pub enum Fail {
     Readonly(KBytes),
     /// A construct this sandbox does not run (fails closed, status 1).
     Unsupported(&'static str),
+    /// A limit raised by a command with its own text. `end_fail` writes `bash: <text>\n` to stderr, ends the
+    /// exec with exit code 126 and `Status::LimitExceeded`, and reports `limit` as the limit name.
+    CmdLimit { text: KBytes, limit: &'static str },
     Mem(MemError),
 }
 
@@ -237,6 +240,7 @@ impl Fail {
             | Self::GlobStarsCap
             | Self::SubstDepth { .. }
             | Self::ProcSubstCap(_)
+            | Self::CmdLimit { .. }
             | Self::Mem(_) => true,
             Self::GlobHost
             | Self::DeferredSyntax(_)
@@ -1669,6 +1673,14 @@ impl Fiber {
                 let msg = "glob: host mount not supported in this context";
                 self.finish_early(1, Status::Completed, None, Some(format_args!("bash: {msg}\n")));
                 return self.done_step();
+            }
+            Fail::CmdLimit { text: msg, limit } => {
+                let msg = core::str::from_utf8(&msg).unwrap_or("?");
+                let msg = &msg[..msg.floor_char_boundary(msg.len().min(96))];
+                text.push(b"bash: ");
+                text.push(msg.as_bytes());
+                text.push(b"\n");
+                limit
             }
             Fail::Mem(MemError::Limit(id)) => limits::name_of(id),
             _ => "memory-ceiling",
