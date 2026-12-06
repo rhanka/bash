@@ -125,3 +125,41 @@ test("l5-3a: host-mount output redirections flush V17/V18/V20 and persistent exe
   );
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["1\nbash: nosuch: command not found\n2\n--\nEOOOO--\nhi\n", "", 0]);
 });
+
+test("l5-3a: literal local 1>&- reports local write error and status 1", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "f() { local a=1; local 1>&-; echo $?; }; f; echo ok",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["1\nok\n", "bash: local: write error: Bad file descriptor\n", 0]);
+});
+
+test("l5-3a: failing host-mount write to failing fd 2 stops cleanly without looping", async () => {
+  const backing = new InMemoryFs();
+  let nonEmptyWrites = 0;
+  const failingHost = {
+    readFileBuffer: (p) => backing.readFileBuffer(p),
+    writeFile: async (p, d) => {
+      const len = typeof d === "string" ? d.length : d.byteLength;
+      if (len === 0) return backing.writeFile(p, d);
+      nonEmptyWrites += 1;
+      throw Object.assign(new Error("EIO: write failed"), { code: "EIO" });
+    },
+    appendFile: async () => {
+      nonEmptyWrites += 1;
+      throw Object.assign(new Error("EIO: write failed"), { code: "EIO" });
+    },
+    stat: (p) => backing.stat(p),
+    lstat: (p) => backing.lstat(p),
+    readdir: (p) => backing.readdir(p),
+    exists: (p) => backing.exists(p),
+  };
+  const fs = new MountableFs({ mounts: [{ mountPoint: "/m", filesystem: failingHost }] });
+  const r1 = await new Bash({ fs, executionLimitProfile: "normal" }).exec("echo x >/m/f 2>&1; echo s:$?; echo after >&2");
+  assert.deepEqual([r1.stdout, r1.stderr, r1.exitCode], ["s:1\n", "after\n", 0]);
+  assert.equal(nonEmptyWrites, 2);
+
+  nonEmptyWrites = 0;
+  const r2 = await new Bash({ fs, executionLimitProfile: "normal" }).exec("echo x >/m/a 2>/m/b; echo s:$?; echo after >&2");
+  assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["s:1\n", "after\n", 0]);
+  assert.equal(nonEmptyWrites, 2);
+});
