@@ -836,77 +836,88 @@ impl ParseCtx<'_, '_> {
                 let rest = f.src.sub(at, f.src.len());
                 expr = self.arith_syntax_error_slice(b"syntax error in expression", rest)?;
             }
-            self.ret = ParseResult::Arith(expr);
+            self.set_u32(expr.0);
         } else {
-            self.ret = ParseResult::ArithAt(expr, f.at);
+            self.set_u32_pair(expr.0, f.at);
         }
         Ok(Reduction::Done)
     }
 
-    #[inline(never)]
-    fn arith_scan_escaped_delim(&self, f: &mut ArithExprFrame, delim: u8) -> (SliceRef, OriginInfo) {
-        f.at += 1;
-        let start = f.at;
+    fn arith_scan_escaped_delim(
+        &self,
+        f: &mut ArithExprFrame,
+        origin: OriginInfo,
+        delim: u8,
+    ) -> (SliceRef, OriginInfo) {
+        let mut at = f.at as usize + 1;
+        let start = at;
         let bytes = self.slice(f.src);
-        while f.at < bytes.len() && bytes[f.at] != delim {
-            if bytes[f.at] == b'\\' && f.at + 1 < bytes.len() {
-                f.at += 2;
+        while at < bytes.len() && bytes.get(at) != Some(&delim) {
+            if bytes.get(at) == Some(&b'\\') && at + 1 < bytes.len() {
+                at += 2;
             } else {
-                f.at += 1;
+                at += 1;
             }
         }
-        let end = f.at;
-        if f.at < bytes.len() {
-            f.at += 1;
+        let end = at;
+        if at < bytes.len() {
+            at += 1;
         }
-        (f.src.sub(start, end), f.origin.sub(start, end))
+        f.at = at as u32;
+        (f.src.sub(start, end), origin.sub(start, end))
     }
 
-    #[inline(never)]
     fn arith_parse_single_quote(&mut self, f: &mut ArithExprFrame) -> PRes<ArithId> {
-        let start = f.at + 1;
-        let rel_end = self.slice(f.src)[start..].iter().position(|&c| c == b'\'');
+        let start = f.at as usize + 1;
+        let rel_end = self.slice(f.src).get(start..).unwrap_or(b"").iter().position(|&c| c == b'\'');
         if let Some(rel_end) = rel_end {
-            let val = parse_signed_base10_prefix(&self.slice(f.src)[start..start + rel_end]);
+            let val = parse_signed_base10_prefix(
+                self.slice(f.src).get(start..start + rel_end).unwrap_or(b""),
+            );
             let content = self.push_slice_bytes(f.src.sub(start, start + rel_end))?;
-            f.at = start + rel_end + 1;
+            f.at = (start + rel_end + 1) as u32;
             return self.push_arith(ArithExpr::SingleQuote { content, value: val });
         }
-        let rest = f.src.sub(f.at, f.src.len());
+        let rest = f.src.sub(f.at as usize, f.src.len());
         self.arith_syntax_error_slice(b"unclosed single quote", rest)
     }
 
-    #[inline(never)]
-    fn arith_parse_dollar_leaf(&mut self, f: &mut ArithExprFrame) -> PRes<ArithId> {
-        f.at += 1; // skip '$'
-        match self.slice(f.src).get(f.at).copied() {
+    fn arith_parse_dollar_leaf(&mut self, f: &mut ArithExprFrame, origin: OriginInfo) -> PRes<ArithId> {
+        let mut at = f.at as usize + 1; // skip '$'
+        f.at = at as u32;
+        match self.slice(f.src).get(at).copied() {
             Some(b'{') => {
-                let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'{', b'}');
+                let (start, end) = scan_delimited(self.slice(f.src), &mut at, b'{', b'}');
+                f.at = at as u32;
                 let span = self.push_slice_bytes(f.src.sub(start, end))?;
                 self.push_arith(ArithExpr::BracedExp(span))
             }
             Some(c) if ident_start(c) => {
-                let start = f.at;
+                let start = at;
                 let bytes = self.slice(f.src);
-                while bytes.get(f.at).is_some_and(|&x| ident_byte(x)) {
-                    f.at += 1;
+                while bytes.get(at).is_some_and(|&x| ident_byte(x)) {
+                    at += 1;
                 }
-                let name = self.push_slice_bytes(f.src.sub(start, f.at))?;
+                f.at = at as u32;
+                let name = self.push_slice_bytes(f.src.sub(start, at))?;
                 self.push_arith(ArithExpr::Var { name, has_dollar: true })
             }
             Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => {
-                let start = f.at;
-                f.at += 1;
-                let name = self.push_slice_bytes(f.src.sub(start, f.at))?;
+                let start = at;
+                f.at = (at + 1) as u32;
+                let name = self.push_slice_bytes(f.src.sub(start, start + 1))?;
                 self.push_arith(ArithExpr::SpecialVar { name })
             }
             Some(b'\'') => {
-                f.at += 1;
+                at += 1;
                 let mut decoded = KVec::new_in(self.budget);
                 let bytes = self.slice(f.src);
-                while f.at < bytes.len() && bytes[f.at] != b'\'' {
-                    if bytes[f.at] == b'\\' && f.at + 1 < bytes.len() {
-                        let esc = match bytes[f.at + 1] {
+                while let Some(&c) = bytes.get(at) {
+                    if c == b'\'' {
+                        break;
+                    }
+                    if c == b'\\' && at + 1 < bytes.len() {
+                        let esc = match bytes.get(at + 1).copied().unwrap_or(0) {
                             b'n' => b'\n',
                             b't' => b'\t',
                             b'r' => b'\r',
@@ -915,67 +926,70 @@ impl ParseCtx<'_, '_> {
                         if let Err(e) = decoded.try_push(esc) {
                             return Err(self.fail_mem(e));
                         }
-                        f.at += 2;
+                        at += 2;
                     } else {
-                        if let Err(e) = decoded.try_push(bytes[f.at]) {
+                        if let Err(e) = decoded.try_push(c) {
                             return Err(self.fail_mem(e));
                         }
-                        f.at += 1;
+                        at += 1;
                     }
                 }
-                if f.at < bytes.len() {
-                    f.at += 1;
+                if at < bytes.len() {
+                    at += 1;
                 }
+                f.at = at as u32;
                 let val = parse_signed_base10_prefix(&decoded);
                 self.push_arith(ArithExpr::Number(val))
             }
             Some(b'"') => {
-                let _ = self.arith_scan_escaped_delim(f, b'"');
+                let _ = self.arith_scan_escaped_delim(f, origin, b'"');
                 self.push_arith(ArithExpr::Number(0))
             }
             _ => self.arith_syntax_error(b"operand expected", b"$"),
         }
     }
 
-    #[inline(never)]
     fn arith_parse_number(&mut self, f: &mut ArithExprFrame) -> PRes<ArithId> {
-        let start = f.at;
+        let start = f.at as usize;
+        let mut at = start;
         let bytes = self.slice(f.src);
-        while bytes.get(f.at).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_') {
-            f.at += 1;
+        while bytes.get(at).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_') {
+            at += 1;
         }
-        let (base, digits_ref, err_msg, err_ref) = if bytes.get(f.at) == Some(&b'#') {
-            let base_end = f.at;
-            f.at += 1;
-            let digits_start = f.at;
+        let (base, digits_ref, err_msg, err_ref) = if bytes.get(at) == Some(&b'#') {
+            let base_end = at;
+            at += 1;
+            let digits_start = at;
             while bytes
-                .get(f.at)
+                .get(at)
                 .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'@' || c == b'_')
             {
-                f.at += 1;
+                at += 1;
             }
-            let full = f.src.sub(start, f.at);
-            let Some(base) = parse_decimal_u32(&bytes[start..base_end]) else {
+            f.at = at as u32;
+            let full = f.src.sub(start, at);
+            let Some(base) = parse_decimal_u32(bytes.get(start..base_end).unwrap_or(b"")) else {
                 return self.arith_syntax_error_slice(b"invalid arithmetic base", full);
             };
-            if !(2..=64).contains(&base) || digits_start == f.at {
+            if !(2..=64).contains(&base) || digits_start == at {
                 return self.arith_syntax_error_slice(b"invalid arithmetic base", full);
             }
-            (base, f.src.sub(digits_start, f.at), b"value too great for base".as_slice(), full)
+            (base, f.src.sub(digits_start, at), b"value too great for base".as_slice(), full)
         } else {
-            let tok_end = f.at;
+            let tok_end = at;
             let tok_ref = f.src.sub(start, tok_end);
 
-            if bytes.get(f.at) == Some(&b'$') {
-                let suffix_start = f.at;
+            if bytes.get(at) == Some(&b'$') {
+                let suffix_start = at;
                 while bytes
-                    .get(f.at)
+                    .get(at)
                     .is_some_and(|&c| c == b'$' || c == b'{' || c == b'}' || ident_byte(c))
                 {
-                    f.at += 1;
+                    at += 1;
                 }
+                f.at = at as u32;
                 let prefix = self.push_slice_bytes(tok_ref)?;
-                let suffix = self.push_slice_bytes(f.src.sub(suffix_start, f.at))?;
+                let suffix = self.push_slice_bytes(f.src.sub(suffix_start, at))?;
                 return self.push_arith(ArithExpr::DynamicNumber { prefix, suffix });
             }
 
