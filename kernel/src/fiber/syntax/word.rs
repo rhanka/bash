@@ -1763,21 +1763,108 @@ impl ParseCtx<'_, '_> {
                 i += 1;
                 continue;
             }
-            b'{' => {
-                brace += 1;
-                i += 1;
+            match b {
+                b'\\' if i + 1 < len => i += 2,
+                b'$' if bytes.get(i + 1) == Some(&b'\'') => {
+                    i = skip_ansic(bytes, i);
+                }
+                b'\'' => {
+                    in_sq = true;
+                    i += 1;
+                }
+                b'"' => {
+                    in_dq = true;
+                    i += 1;
+                }
+                b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                    let Some((_, _, end)) = scan_braced_bounds(bytes, i + 1) else {
+                        if !scan.analyzed {
+                            self.analyze_valid_braces(raw, open_idx + 1, scan)?;
+                        }
+                        return Ok(BraceOutcome::None);
+                    };
+                    i = end;
+                }
+                b'{' => {
+                    depth += 1;
+                    i += 1;
+                }
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                    i += 1;
+                }
+                b',' if depth == 1 => {
+                    commas.try_push(i)?;
+                    i += 1;
+                }
+                _ => i += 1,
             }
-            b'}' => {
-                brace = brace.saturating_sub(1);
-                i += 1;
+        }
+        if depth != 0 {
+            if !scan.analyzed {
+                self.analyze_valid_braces(raw, open_idx + 1, scan)?;
             }
-            b'[' => {
-                bracket += 1;
+            return Ok(BraceOutcome::None);
+        }
+        let close_idx = i;
+        if !commas.is_empty() {
+            return Ok(BraceOutcome::CommaList { open_idx, close_idx, commas });
+        }
+        if let Some(range_item) = self.try_parse_brace_range(raw, open_idx, close_idx)? {
+            let start = self.ast.brace_items.len();
+            self.ast.brace_items.try_push(range_item)?;
+            return Ok(BraceOutcome::Range(
+                WordPart::BraceExpand(Span::new(start, self.ast.brace_items.len())),
+                close_idx + 1,
+            ));
+        }
+        if !scan.analyzed {
+            self.analyze_valid_braces(raw, open_idx + 1, scan)?;
+        }
+        Ok(BraceOutcome::None)
+    }
+
+    fn analyze_valid_braces(
+        &mut self,
+        raw: SliceRef,
+        start_from: usize,
+        scan: &mut BraceScan,
+    ) -> Result<(), Error> {
+        const FLAG_COMMA: u32 = 1 << 31;
+        const FLAG_RANGE_OK: u32 = 1 << 30;
+        const IDX_MASK: u32 = !(FLAG_COMMA | FLAG_RANGE_OK);
+
+        scan.analyzed = true;
+        let mut stack: KVec<u32> = KVec::new_in(self.budget);
+        let len = raw.len();
+        let mut i = start_from;
+        let mut in_sq = false;
+        let mut in_dq = false;
+        let mut next_charge_at = i + 64;
+        while i < len {
+            self.charge_scan(i, &mut next_charge_at)?;
+            let bytes = self.slice(raw);
+            let b = bytes[i];
+            if in_sq {
+                if b == b'\'' {
+                    in_sq = false;
+                }
                 i += 1;
+                continue;
             }
-            b']' => {
-                bracket = bracket.saturating_sub(1);
+            if in_dq {
+                if b == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    in_dq = false;
+                }
                 i += 1;
+                continue;
             }
             b':' if paren == 0 && brace == 0 && bracket == 0 => {
                 return (&s[..i], Some(&s[i + 1..]));
