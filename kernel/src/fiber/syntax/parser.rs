@@ -2003,35 +2003,11 @@ impl ParseCtx<'_, '_> {
                     self.leave_depth();
                     return Err(self.fail_unexpected_str("fi"));
                 }
-                f.else_body = eb;
-                self.cur_expect(TokenKind::Fi)?;
-                self.leave_depth();
-                f.phase = IfPhase::AfterRedirs;
-                self.push_frame(ParseFrame::If(f))?;
-                self.start_trailing_redirs()
-            }
-            IfPhase::AfterRedirs => {
-                let ParseResult::Redirs(redirs) = self.take_ret() else {
-                    unreachable!();
-                };
-                let cbase = f.clauses_base as usize;
-                let c_start = self.ast.if_clauses.len();
-                for i in cbase..self.tmp_if_clauses.len() {
-                    if let Err(e) = self.ast.if_clauses.try_push(self.tmp_if_clauses[i]) {
-                        return Err(self.fail_mem(e));
-                    }
-                }
-                self.tmp_if_clauses.truncate(cbase);
-                self.finish_cmd(Command::If {
-                    clauses: Span::new(c_start, self.ast.if_clauses.len()),
-                    else_body: opt_span(f.else_body),
-                    redirs,
-                })
+                self.finish_if(f.clauses_base, Some(eb))
             }
         }
     }
 
-    #[inline(never)]
     fn start_for(&mut self, select: bool) -> PRes {
         let start = self.cur_src_start();
         let start_line = self.cur_pos().line;
@@ -2047,7 +2023,6 @@ impl ParseCtx<'_, '_> {
                 update: NONE_U32,
                 empty_cond: false,
                 brace_body: false,
-                body: Span::empty(),
                 phase: CForPhase::Init,
             }))?;
             return Ok(());
@@ -2074,12 +2049,10 @@ impl ParseCtx<'_, '_> {
             var,
             words_base,
             words_span: NONE_SPAN,
-            body: Span::empty(),
             phase: ForPhase::BeforeIn,
         }))
     }
 
-    #[inline(never)]
     fn step_for(&mut self, mut f: ForFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
@@ -2113,9 +2086,7 @@ impl ParseCtx<'_, '_> {
                     }
                 }
                 ForPhase::AfterInWord => {
-                    let ParseResult::Word(w) = self.take_ret() else {
-                        unreachable!();
-                    };
+                    let w = self.ret_word();
                     self.push_tmp_word(w)?;
                     f.phase = ForPhase::InWords;
                 }
@@ -2129,33 +2100,22 @@ impl ParseCtx<'_, '_> {
                     return self.start_compound_list();
                 }
                 ForPhase::AfterBody => {
-                    let ParseResult::StmtList(body) = self.take_ret() else {
-                        unreachable!();
-                    };
+                    let body = self.ret_span();
                     if body.is_empty() {
                         self.leave_depth();
                         return Err(self.fail_unexpected_str("done"));
                     }
                     self.cur_expect(TokenKind::Done)?;
                     self.leave_depth();
-                    f.body = body;
-                    f.phase = ForPhase::AfterRedirs;
-                    self.push_frame(ParseFrame::For(f))?;
-                    return self.start_trailing_redirs();
-                }
-                ForPhase::AfterRedirs => {
-                    let ParseResult::Redirs(redirs) = self.take_ret() else {
-                        unreachable!();
-                    };
                     let select_source = f
                         .select
                         .then(|| self.cur_root_span(f.start, self.cur_prev_src_end()))
                         .flatten();
-                    return self.finish_cmd(Command::For {
+                    return self.finish_compound_with_redirs(Command::For {
                         var: f.var,
                         words: opt_span(f.words_span),
-                        body: f.body,
-                        redirs,
+                        body,
+                        redirs: Span::empty(),
                         select_source,
                     });
                 }
@@ -2163,7 +2123,6 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    #[inline(never)]
     fn try_start_c_for_clause(
         &mut self,
         mut f: CStyleForFrame,
@@ -2179,7 +2138,6 @@ impl ParseCtx<'_, '_> {
         Ok(false)
     }
 
-    #[inline(never)]
     fn step_c_style_for(&mut self, mut f: CStyleForFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
@@ -2190,10 +2148,7 @@ impl ParseCtx<'_, '_> {
                     f.phase = CForPhase::Cond;
                 }
                 CForPhase::AfterInit => {
-                    let ParseResult::Arith(id) = self.take_ret() else {
-                        unreachable!();
-                    };
-                    f.init = id.0;
+                    f.init = self.ret_u32();
                     f.phase = CForPhase::Cond;
                 }
                 CForPhase::Cond => {
@@ -2207,10 +2162,7 @@ impl ParseCtx<'_, '_> {
                     f.phase = CForPhase::Update;
                 }
                 CForPhase::AfterCond => {
-                    let ParseResult::Arith(id) = self.take_ret() else {
-                        unreachable!();
-                    };
-                    f.cond = id.0;
+                    f.cond = self.ret_u32();
                     f.phase = CForPhase::Update;
                 }
                 CForPhase::Update => {
@@ -2227,10 +2179,7 @@ impl ParseCtx<'_, '_> {
                     f.phase = CForPhase::AfterSep;
                 }
                 CForPhase::AfterUpdate => {
-                    let ParseResult::Arith(id) = self.take_ret() else {
-                        unreachable!();
-                    };
-                    f.update = id.0;
+                    f.update = self.ret_u32();
                     if self.cur_kind() == TokenKind::Semicolon {
                         self.cur_advance();
                     }
@@ -2256,9 +2205,7 @@ impl ParseCtx<'_, '_> {
                     return self.start_compound_list();
                 }
                 CForPhase::AfterBody => {
-                    let ParseResult::StmtList(body) = self.take_ret() else {
-                        unreachable!();
-                    };
+                    let body = self.ret_span();
                     if f.brace_body {
                         self.cur_expect(TokenKind::RBrace)?;
                     } else {
@@ -2267,22 +2214,13 @@ impl ParseCtx<'_, '_> {
                         }
                         self.cur_expect(TokenKind::Done)?;
                     }
-                    f.body = body;
-                    f.phase = CForPhase::AfterRedirs;
-                    self.push_frame(ParseFrame::CStyleFor(f))?;
-                    return self.start_trailing_redirs();
-                }
-                CForPhase::AfterRedirs => {
-                    let ParseResult::Redirs(redirs) = self.take_ret() else {
-                        unreachable!();
-                    };
                     self.leave_depth();
-                    return self.finish_cmd(Command::CStyleFor {
+                    return self.finish_compound_with_redirs(Command::CStyleFor {
                         init: opt_u32(f.init).map(ArithId),
                         cond: opt_u32(f.cond).map(ArithId),
                         update: opt_u32(f.update).map(ArithId),
-                        body: f.body,
-                        redirs,
+                        body,
+                        redirs: Span::empty(),
                         line: f.line,
                     });
                 }
@@ -2290,7 +2228,6 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    #[inline(never)]
     fn collect_c_for_clause(
         &mut self,
         root_source: &[u8],
@@ -2313,26 +2250,21 @@ impl ParseCtx<'_, '_> {
         Ok(Some(self.push_temp_buf(buf, start, root_source)?))
     }
 
-    #[inline(never)]
     fn start_while_until(&mut self, until: bool) -> PRes {
         self.cur_advance();
         self.enter_compound()?;
         self.push_frame(ParseFrame::WhileUntil(WhileUntilFrame {
             until,
             cond: Span::empty(),
-            body: Span::empty(),
             phase: WhilePhase::AfterCond,
         }))?;
         self.start_compound_list()
     }
 
-    #[inline(never)]
     fn step_while_until(&mut self, mut f: WhileUntilFrame) -> PRes {
         match f.phase {
             WhilePhase::AfterCond => {
-                let ParseResult::StmtList(cond) = self.take_ret() else {
-                    unreachable!();
-                };
+                let cond = self.ret_span();
                 self.cur_expect(TokenKind::Do)?;
                 f.cond = cond;
                 f.phase = WhilePhase::AfterBody;
@@ -2340,35 +2272,23 @@ impl ParseCtx<'_, '_> {
                 self.start_compound_list()
             }
             WhilePhase::AfterBody => {
-                let ParseResult::StmtList(body) = self.take_ret() else {
-                    unreachable!();
-                };
+                let body = self.ret_span();
                 if body.is_empty() {
                     self.leave_depth();
                     return Err(self.fail_unexpected_str("done"));
                 }
                 self.cur_expect(TokenKind::Done)?;
                 self.leave_depth();
-                f.body = body;
-                f.phase = WhilePhase::AfterRedirs;
-                self.push_frame(ParseFrame::WhileUntil(f))?;
-                self.start_trailing_redirs()
-            }
-            WhilePhase::AfterRedirs => {
-                let ParseResult::Redirs(redirs) = self.take_ret() else {
-                    unreachable!();
-                };
                 let cmd = if f.until {
-                    Command::Until { cond: f.cond, body: f.body, redirs }
+                    Command::Until { cond: f.cond, body, redirs: Span::empty() }
                 } else {
-                    Command::While { cond: f.cond, body: f.body, redirs }
+                    Command::While { cond: f.cond, body, redirs: Span::empty() }
                 };
-                self.finish_cmd(cmd)
+                self.finish_compound_with_redirs(cmd)
             }
         }
     }
 
-    #[inline(never)]
     fn start_case(&mut self, root_source: &[u8]) -> PRes {
         self.cur_advance();
         self.enter_compound()?;
@@ -2387,15 +2307,11 @@ impl ParseCtx<'_, '_> {
         self.start_consume_word(false, root_source)
     }
 
-    #[inline(never)]
     fn step_case(&mut self, mut f: CaseFrame, root_source: &[u8]) -> PRes {
         loop {
             match f.phase {
                 CasePhase::AfterWord => {
-                    let ParseResult::Word(w) = self.take_ret() else {
-                        unreachable!();
-                    };
-                    f.word = w;
+                    f.word = self.ret_word();
                     f.phase = CasePhase::BeforeIn;
                 }
                 CasePhase::BeforeIn => {
@@ -2412,9 +2328,19 @@ impl ParseCtx<'_, '_> {
                     if self.cur_kind() == TokenKind::Esac || self.cur_kind() == TokenKind::Eof {
                         self.cur_expect(TokenKind::Esac)?;
                         self.leave_depth();
-                        f.phase = CasePhase::AfterRedirs;
-                        self.push_frame(ParseFrame::Case(f))?;
-                        return self.start_trailing_redirs();
+                        let ibase = f.items_base as usize;
+                        let i_start = self.ast.case_items.len();
+                        if let Err(e) = self.ast.case_items.try_extend_from_slice(
+                            self.tmp_case_items.get(ibase..).unwrap_or(&[]),
+                        ) {
+                            return Err(self.fail_mem(e));
+                        }
+                        self.tmp_case_items.truncate(ibase);
+                        return self.finish_compound_with_redirs(Command::Case {
+                            word: f.word,
+                            items: Span::new(i_start, self.ast.case_items.len()),
+                            redirs: Span::empty(),
+                        });
                     }
                     self.cur_step()?;
                     if self.cur_kind() == TokenKind::LParen {
