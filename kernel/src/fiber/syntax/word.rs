@@ -1452,61 +1452,69 @@ impl ParseCtx<'_, '_> {
                 let idx = self.ast.push_param(ParamExpand { parameter: param, op: None })?;
                 Ok(DollarChild::Ready(WordPart::ParamExpand(idx), next + 1))
             }
-        }
-        [b':', b'?', rest @ ..] => {
-            let word = if rest.is_empty() {
-                None
-            } else {
-                Some(parse_word_no_brace(rest, err_pos, ctx)?)
-            };
-            ParamOp::ErrorIfUnset {
-                word,
-                check_empty: true,
+            _ => {
+                let s = self.ast.push_bytes(b"$")?;
+                Ok(DollarChild::Ready(WordPart::Literal(s), next))
             }
         }
-        [b'?', rest @ ..] => {
-            let word = if rest.is_empty() {
-                None
-            } else {
-                Some(parse_word_no_brace(rest, err_pos, ctx)?)
-            };
-            ParamOp::ErrorIfUnset {
-                word,
-                check_empty: false,
+    }
+
+    #[inline(never)]
+    fn launch_backtick(
+        &mut self,
+        raw: SliceRef,
+        open_idx: usize,
+        err_pos: Pos,
+        origin: OriginInfo,
+        in_dq: bool,
+    ) -> Result<usize, Error> {
+        self.step(err_pos)?;
+        let len = raw.len();
+        let mut i = open_idx + 1;
+        let mut closed = false;
+        let mut unescaped = KBytes::new_in(self.budget);
+        let mut checkpoint = i;
+        while i < len {
+            if self.analyzing() {
+                self.charge_scan(i, &mut checkpoint)?;
             }
-        }
-        [b':', b'+', rest @ ..] => {
-            let word = parse_word_no_brace(rest, err_pos, ctx)?;
-            ParamOp::UseAlternative {
-                word,
-                check_empty: true,
+            let bytes = self.slice(raw);
+            if bytes[i] == b'`' {
+                i += 1;
+                closed = true;
+                break;
             }
-        }
-        [b'+', rest @ ..] => {
-            let word = parse_word_no_brace(rest, err_pos, ctx)?;
-            ParamOp::UseAlternative {
-                word,
-                check_empty: false,
+            if bytes[i] == b'\\' {
+                if let Some(&next) = bytes.get(i + 1) {
+                    let strip = matches!(next, b'$' | b'`' | b'\\') || (in_dq && next == b'"');
+                    if strip {
+                        unescaped.try_push(next)?;
+                        i += 2;
+                        continue;
+                    }
+                }
             }
+            unescaped.try_push(bytes[i])?;
+            i += 1;
         }
-        // Substring `${var:offset[:length]}`
-        [b':', rest @ ..] => {
-            let (off_bytes, len_bytes) = split_substring_colon(rest);
-            let offset = parse_arith(off_bytes, err_pos, ctx)?;
-            let length = match len_bytes {
-                Some(lb) => Some(parse_arith(lb, err_pos, ctx)?),
-                None => None,
-            };
-            ParamOp::Substring { offset, length }
+        if !closed {
+            return Err(self.err_word_eof(
+                err_pos,
+                "unexpected EOF while looking for matching ``'",
+            ));
         }
-        // Pattern removal `#`, `##`, `%`, `%%`
-        [b'#', b'#', rest @ ..] => {
-            let pattern = parse_word_no_brace(rest, err_pos, ctx)?;
-            ParamOp::PatternRemoval {
-                pattern,
-                side: RemovalSide::Prefix,
-                greedy: true,
-            }
+        let orig_len = (i - 1) - (open_idx + 1);
+        if orig_len == unescaped.len() {
+            let inner = raw.sub(open_idx + 1, i - 1);
+            let sub_origin = origin.sub(open_idx + 1, i - 1);
+            self.start_sub_script(inner, err_pos, sub_origin)?;
+        } else {
+            let enclosing = origin.sub(open_idx, i).span_or_enclosing(i - open_idx);
+            self.start_sub_script_bytes(
+                unescaped,
+                err_pos,
+                OriginInfo { origin: None, enclosing },
+            )?;
         }
         [b'#', rest @ ..] => {
             let pattern = parse_word_no_brace(rest, err_pos, ctx)?;
