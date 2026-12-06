@@ -210,6 +210,44 @@ pub enum Fail {
     Mem(MemError),
 }
 
+impl Fail {
+    /// True for execution/resource limits (exit 126, `Status::LimitExceeded`), which are
+    /// never caught or contained by `[[ ]]`, compound bodies, or arithmetic fallbacks (§4.7).
+    pub(crate) fn is_limit(&self) -> bool {
+        match self {
+            Self::Output
+            | Self::Input
+            | Self::StringLength
+            | Self::TargetLength
+            | Self::Elements
+            | Self::Arguments
+            | Self::CommandCount
+            | Self::CallDepth(_)
+            | Self::ExecDepth
+            | Self::Work
+            | Self::LoopLimit(_)
+            | Self::BraceLimit(_)
+            | Self::GlobLimit(_)
+            | Self::GlobStarsCap
+            | Self::SubstDepth { .. }
+            | Self::ProcSubstCap(_)
+            | Self::Mem(_) => true,
+            Self::GlobHost
+            | Self::DeferredSyntax(_)
+            | Self::BadSubstitution(_)
+            | Self::Nounset(_)
+            | Self::ParamExit(_)
+            | Self::Arith(_)
+            | Self::BraceSeq(_)
+            | Self::Failglob(_)
+            | Self::AmbiguousRedirect(_)
+            | Self::IndirectUnset(_)
+            | Self::Readonly(_)
+            | Self::Unsupported(_) => false,
+        }
+    }
+}
+
 impl From<MemError> for Fail {
     fn from(error: MemError) -> Self {
         Self::Mem(error)
@@ -1743,6 +1781,7 @@ pub(crate) enum CompleteError {
 #[cfg(feature = "test-commands")]
 mod testcmd;
 
+mod file_pred;
 mod predicate;
 mod test_builtin;
 

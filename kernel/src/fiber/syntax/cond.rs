@@ -82,7 +82,12 @@ impl ParseCtx<'_, '_> {
                     // Check unary operator (only when not quoted and not followed by a binary operator).
                     if !self.cur_is_quoted() {
                         if let Some(op) = match_unary_op(self.cur_lexeme()) {
-                            if self.peek_cond_binary_op(1).is_none() {
+                            let next_is_bin = match self.peek_cond_binary_op(1) {
+                                Some(CondBinOp::StrLt | CondBinOp::StrGt) => !is_cond_stop(self.cur_peek_kind(2)),
+                                Some(_) => true,
+                                None => false,
+                            };
+                            if !next_is_bin {
                                 let op_text = self.cur_lexeme();
                                 let mut op_copy = [0u8; 4];
                                 let op_len = op_text.len().min(op_copy.len());
@@ -90,6 +95,14 @@ impl ParseCtx<'_, '_> {
                                 self.cur_advance();
                                 if is_cond_stop(self.cur_kind()) {
                                     return Err(self.fail_expected_operand(&op_copy[..op_len]));
+                                }
+                                if matches!(self.cur_kind(), TokenKind::Less | TokenKind::Great) {
+                                    let msg = if self.cur_kind() == TokenKind::Less {
+                                        "unexpected argument `<' to conditional unary operator"
+                                    } else {
+                                        "unexpected argument `>' to conditional unary operator"
+                                    };
+                                    return Err(self.fail_static(msg));
                                 }
                                 f.phase = CondPhase::AfterUnaryWord(op);
                                 self.push_frame(ParseFrame::Cond(f))?;
@@ -366,6 +379,7 @@ fn match_unary_op(lexeme: &[u8]) -> Option<CondUnaryOp> {
         b'O' => Some(CondUnaryOp::OwnUidO),
         b'G' => Some(CondUnaryOp::OwnGidG),
         b'S' => Some(CondUnaryOp::SocketS),
+        b'R' => Some(CondUnaryOp::NamerefR),
         _ => None,
     }
 }

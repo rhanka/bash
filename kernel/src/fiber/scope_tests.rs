@@ -406,6 +406,14 @@ fn loop_jump_counts_above_i64_max_act_as_large_counts() {
 }
 
 #[test]
+fn growing_local_cell_stack_stops_at_max_live_bytes() {
+    let limits = &[("maxLiveBytes", 256 * 1024), ("maxWorkUnits", 1_000_000_000), ("maxLoopIterations", 1_000_000), ("maxCommandCount", 1_000_000)];
+    let (code, _, err) = run_with(limits, "x=$(printf '%0256d' 0); f() { for ((i=0;;i++)); do local v$i=$x$i; done; }; f");
+    assert_eq!(code, 126, "{err}");
+    assert!(err.contains("live byte limit exceeded"), "{err}");
+}
+
+#[test]
 fn call_stack_and_opts_args_enforce_max_array_elements() {
     assert_eq!(
         run_with(

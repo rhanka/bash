@@ -1,43 +1,53 @@
-//! Pattern and regex words for `case`, `[[ == ]]` and `[[ =~ ]]` (consumed by L5): each part
-//! expands on its own, and the parts that quote their text get their metacharacters escaped.
-use super::param::Src;
+//! Resumable `WordEval`-backed pattern and regex word helpers for `case`, `[[ == ]]`, and `[[ =~ ]]`.
+use super::param::{LevelMode, Src, WordEval};
 use super::syntax::{Ast, WordId, WordPart};
-use super::{Fail, Fiber, BYTE_CHUNK};
-use crate::mem::KBytes;
+use super::{Fail, Fiber};
 
-const PATTERN_META: &[u8] = b"*?[]()|\\";
-const REGEX_META: &[u8] = b"\\^$.*+?()[]{}|";
+/// True when every top-level part of `word` is quoted (`'...'`, `$'...'`, or `"..."`, not `\x`),
+/// so `[[ s =~ word ]]` treats the expanded word as a literal regex match (§5.7.2).
+pub(crate) fn is_fully_quoted_regex_word(ast: &Ast, word: WordId) -> bool {
+    let parts = &ast.parts[ast.words[word.0 as usize].parts.range()];
+    !parts.is_empty()
+        && parts.iter().all(|p| {
+            matches!(
+                p,
+                WordPart::SingleQuoted(_) | WordPart::AnsiCQuoted(_) | WordPart::DoubleQuoted(_)
+            )
+        })
+}
 
 impl Fiber {
-    /// `expand_pattern_word`: quoted parts match literally; unquoted text and expansions stay active.
-    #[allow(dead_code)]
-    pub(crate) fn expand_pattern_word(&mut self, ast: &Ast, word: WordId) -> Result<KBytes, Fail> {
-        let quoted = |p: &WordPart| {
-            matches!(p, WordPart::SingleQuoted(_) | WordPart::AnsiCQuoted(_) | WordPart::DoubleQuoted(_) | WordPart::Escaped(_))
+    /// Starts resumable pattern-word expansion for `case` and `[[ == ]]` / `[[ != ]]`:
+    /// quoted parts are escaped to match literally; unquoted text and expansions stay active.
+    #[inline(never)]
+    pub(super) fn start_pattern_word(&mut self, ast: &Ast, word: WordId) -> Result<WordEval, Fail> {
+        self.start_level_word(ast, Src::Word(word), false, false, LevelMode::Pattern)
+    }
+
+    /// Starts resumable regex-word expansion for `[[ =~ ]]`:
+    /// fully quoted words escape all regex metacharacters; mixed/unquoted words escape only
+    /// top-level `\x` escapes and tilde expansions while keeping regex syntax active (§5.7.2).
+    #[inline(never)]
+    pub(super) fn start_regex_word(&mut self, ast: &Ast, word: WordId) -> Result<WordEval, Fail> {
+        let mode = if is_fully_quoted_regex_word(ast, word) {
+            LevelMode::RegexLit
+        } else {
+            LevelMode::Regex
         };
-        self.escaped_word(ast, word, PATTERN_META, quoted)
+        self.start_level_word(ast, Src::Word(word), false, false, mode)
     }
 
-    /// `expand_regex_word`: only `\x` escapes and tilde results are literal; quoted text is not.
-    #[allow(dead_code)]
-    pub(crate) fn expand_regex_word(&mut self, ast: &Ast, word: WordId) -> Result<KBytes, Fail> {
-        let literal = |p: &WordPart| matches!(p, WordPart::Escaped(_) | WordPart::TildeExpand { .. });
-        self.escaped_word(ast, word, REGEX_META, literal)
+    #[cfg(test)]
+    pub(crate) fn expand_pattern_word(&mut self, ast: &Ast, word: WordId) -> Result<crate::mem::KBytes, Fail> {
+        let mut ev = self.start_pattern_word(ast, word)?;
+        self.run_sync(ast, &mut ev)?;
+        Ok(ev.take_scalar(self))
     }
 
-    fn escaped_word(&mut self, ast: &Ast, word: WordId, meta: &[u8], escape: impl Fn(&WordPart) -> bool) -> Result<KBytes, Fail> {
-        let mut out = KBytes::new_in(&self.live);
-        for part in &ast.parts[ast.words[word.0 as usize].parts.range()] {
-            let val = self.eval_scalar(ast, Src::Parts(core::slice::from_ref(part)), false, false)?;
-            self.charge_work(1 + (val.len() / BYTE_CHUNK) as u64)?;
-            let on = escape(part);
-            for &c in val.iter() {
-                if on && meta.contains(&c) {
-                    out.try_push(b'\\')?;
-                }
-                out.try_push(c)?;
-            }
-        }
-        Ok(out)
+    #[cfg(test)]
+    pub(crate) fn expand_regex_word(&mut self, ast: &Ast, word: WordId) -> Result<crate::mem::KBytes, Fail> {
+        let mut ev = self.start_regex_word(ast, word)?;
+        self.run_sync(ast, &mut ev)?;
+        Ok(ev.take_scalar(self))
     }
 }

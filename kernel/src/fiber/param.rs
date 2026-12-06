@@ -45,10 +45,18 @@ enum Task {
     Arith { dq: bool },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LevelMode {
+    Scalar,
+    Pattern,
+    Regex,
+    RegexLit,
+}
+
 struct Level {
     buf: KBytes,
     quoted: bool,
-    pat: bool,
+    mode: LevelMode,
     units: u64,
 }
 
@@ -131,9 +139,9 @@ impl WordEval {
         Ok(())
     }
 
-    fn push_level(&mut self, fiber: &Fiber, pat: bool) -> Result<(), Fail> {
+    fn push_level(&mut self, fiber: &Fiber, mode: LevelMode) -> Result<(), Fail> {
         let buf = KBytes::new_in(&fiber.live);
-        self.levels.try_push(Level { buf, quoted: false, pat, units: 0 })?;
+        self.levels.try_push(Level { buf, quoted: false, mode, units: 0 })?;
         Ok(())
     }
 
@@ -156,6 +164,10 @@ impl WordEval {
     }
 
     pub(super) fn emit(&mut self, fiber: &Fiber, bytes: &[u8], kind: Kind) -> Result<(), Fail> {
+        self.emit_inner(fiber, bytes, kind, false)
+    }
+
+    pub(super) fn emit_inner(&mut self, fiber: &Fiber, bytes: &[u8], kind: Kind, regex_esc: bool) -> Result<(), Fail> {
         let Some(l) = self.levels.last_mut() else {
             let bytes = bytes_in(bytes, &fiber.live)?;
             return Ok(self.segs.try_push(Seg { kind, bytes })?);
@@ -164,15 +176,11 @@ impl WordEval {
             return Ok(());
         }
         l.quoted |= kind == Kind::Quoted;
-        if l.pat && kind == Kind::Quoted {
-            for &c in bytes {
-                if b"*?[]\\()|".contains(&c) {
-                    l.buf.try_push(b'\\')?;
-                }
-                l.buf.try_push(c)?;
-            }
-        } else {
-            l.buf.try_extend_from_slice(bytes)?;
+        match l.mode {
+            LevelMode::Pattern if kind == Kind::Quoted => push_escaped(&mut l.buf, bytes, b"*?[]\\()|!^-@+")?,
+            LevelMode::RegexLit => push_escaped(&mut l.buf, bytes, b"\\^$.*+?()[]{}|")?,
+            LevelMode::Regex if regex_esc => push_escaped(&mut l.buf, bytes, b"\\^$.*+?()[]{}|")?,
+            _ => l.buf.try_extend_from_slice(bytes)?,
         }
         l.units += utf16_len(bytes);
         if l.units > fiber.shell.lim.vals[I_STRING_LENGTH] {
@@ -180,6 +188,17 @@ impl WordEval {
         }
         Ok(())
     }
+}
+
+#[inline(never)]
+fn push_escaped(buf: &mut KBytes, bytes: &[u8], meta: &[u8]) -> Result<(), Fail> {
+    for &c in bytes {
+        if meta.contains(&c) {
+            buf.try_push(b'\\')?;
+        }
+        buf.try_push(c)?;
+    }
+    Ok(())
 }
 
 impl Fiber {
@@ -191,14 +210,25 @@ impl Fiber {
     }
 
     pub(super) fn start_scalar(&mut self, ast: &Ast, src: Src<'_>, colon_tilde: bool, brace_literal: bool) -> Result<WordEval, Fail> {
+        self.start_level_word(ast, src, colon_tilde, brace_literal, LevelMode::Scalar)
+    }
+
+    pub(super) fn start_level_word(
+        &mut self,
+        ast: &Ast,
+        src: Src<'_>,
+        colon_tilde: bool,
+        brace_literal: bool,
+        mode: LevelMode,
+    ) -> Result<WordEval, Fail> {
         let mut ev = WordEval::new(self, colon_tilde, brace_literal);
-        ev.push_level(self, false)?;
+        ev.push_level(self, mode)?;
         ev.push_src(ast, src, false)?;
         Ok(ev)
     }
 
     /// Runs an evaluation that cannot suspend: a substitution here fails closed.
-    fn run_sync(&mut self, ast: &Ast, ev: &mut WordEval) -> Result<(), Fail> {
+    pub(super) fn run_sync(&mut self, ast: &Ast, ev: &mut WordEval) -> Result<(), Fail> {
         self.run_tasks(ast, ev)?;
         if ev.pending.is_some() {
             return Err(Fail::Unsupported("substitution: not supported in this context"));
@@ -277,7 +307,7 @@ impl Fiber {
                 let ArithExpr::TextWord { word, .. } = ast.arith_nodes[expr.0 as usize] else { return Ok(()) };
                 ev.at_tilde = false;
                 ev.tasks.try_push(Task::Arith { dq })?;
-                ev.push_level(self, false)?;
+                ev.push_level(self, LevelMode::Scalar)?;
                 ev.tasks.try_push(Task::Parts { span: ast.words[word.0 as usize].parts, idx: 0, dq: true, split: false })?;
                 Ok(())
             }
@@ -293,7 +323,8 @@ impl Fiber {
                     WordPart::ArithExpand { .. } | WordPart::CommandSubst { .. } => Kind::Split,
                     _ => Kind::Text,
                 };
-                ev.emit(self, &tmp, kind)
+                let regex_esc = !dq && matches!(part, WordPart::Escaped(_) | WordPart::TildeExpand { .. });
+                ev.emit_inner(self, &tmp, kind, regex_esc)
             }
         }
     }
@@ -409,7 +440,7 @@ impl Fiber {
     }
 
     fn push_operand(&mut self, ast: &Ast, ev: &mut WordEval, word: WordId, dq: bool, pat: bool) -> Result<(), Fail> {
-        ev.push_level(self, pat)?;
+        ev.push_level(self, if pat { LevelMode::Pattern } else { LevelMode::Scalar })?;
         ev.tasks.try_push(Task::Parts { span: ast.words[word.0 as usize].parts, idx: 0, dq, split: false })?;
         Ok(())
     }

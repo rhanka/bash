@@ -438,6 +438,7 @@ pub enum CondUnaryOp {
     ExistsA, BlockB, CharC, DirD, ExistsE, FileF, SetgidG, SymlinkH, StickyK,
     SymlinkL, NonEmptyN, OptionO, PipeP, ReadableR, NonZeroSizeS, TerminalT,
     SetuidU, VarSetV, WritableW, ExecutableX, EmptyZ, ModifiedN, OwnUidO, OwnGidG, SocketS,
+    NamerefR,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
