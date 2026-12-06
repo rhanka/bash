@@ -391,28 +391,29 @@ impl ParseCtx<'_, '_> {
                     let err_opt = if self.arith_is_syntax_error(consequent) {
                         Some(consequent)
                     } else {
-                        skip_ws(self.slice(f.src), &mut f.at);
-                        if self.slice(f.src).get(f.at) != Some(&b':') {
-                            let rest = f.src.sub(f.at, f.src.len());
+                        let mut at = f.at as usize;
+                        skip_ws(self.slice(f.src), &mut at);
+                        f.at = at as u32;
+                        if self.slice(f.src).get(at) != Some(&b':') {
+                            let rest = f.src.sub(at, f.src.len());
                             Some(self.arith_syntax_error_slice(
                                 b"`:' expected for conditional expression",
                                 rest,
                             )?)
                         } else {
                             f.at += 1;
-                            self.arith_ternary.try_push(cond.0).map_err(|e| self.fail_mem(e))?;
                             self.arith_ternary.try_push(consequent.0).map_err(|e| self.fail_mem(e))?;
                             f.phase = ArithPhase::ParseUnary;
                             None
                         }
                     };
                     if let Some(err) = err_opt {
-                        let tbase = self.tmp_aux[f.save_idx as usize + SAVE_TERNARY] as usize;
+                        let tbase = self.aux(f.save_idx as usize + SAVE_TERNARY);
                         self.arith_ternary.truncate(tbase);
-                        match self.arith_finish_ternary(&mut f, err)? {
+                        match self.arith_finish_ternary(&mut f, err, err_pos)? {
                             Reduction::Continue => {}
                             Reduction::Done => return Ok(()),
-                            Reduction::Suspended => return self.arith_push_ternary_cons(f),
+                            Reduction::Suspended => return self.arith_push_ternary_cons(f, err_pos, origin),
                         }
                     }
                     continue;
@@ -423,43 +424,47 @@ impl ParseCtx<'_, '_> {
                 f.phase = ArithPhase::InConcat;
                 continue;
             }
-            match self.arith_finish_primary(&mut f, primary)? {
+            match self.arith_finish_primary(&mut f, primary, err_pos)? {
                 Reduction::Continue => {}
                 Reduction::Done => return Ok(()),
-                Reduction::Suspended => return self.arith_push_ternary_cons(f),
+                Reduction::Suspended => return self.arith_push_ternary_cons(f, err_pos, origin),
             }
         }
     }
 
-    #[inline(never)]
     fn arith_try_dollar_compound(
         &mut self,
         f: &mut ArithExprFrame,
+        err_pos: Pos,
+        origin: OriginInfo,
         nested_phase: ArithPhase,
         cmd_phase: ArithPhase,
     ) -> PRes<bool> {
-        let next1 = self.slice(f.src).get(f.at + 1).copied();
-        let next2 = self.slice(f.src).get(f.at + 2).copied();
+        let mut at = f.at as usize;
+        let next1 = self.slice(f.src).get(at + 1).copied();
+        let next2 = self.slice(f.src).get(at + 2).copied();
         match next1 {
             Some(b'(') if next2 == Some(b'(') => {
-                f.at += 1;
-                let (start, end) = scan_nested_dparen(self.slice(f.src), &mut f.at);
-                let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
-                self.arith_push_sub_arith(*f, nested_phase, inner, inner_origin)?;
+                at += 1;
+                let (start, end) = scan_nested_dparen(self.slice(f.src), &mut at);
+                f.at = at as u32;
+                let (inner, inner_origin) = (f.src.sub(start, end), origin.sub(start, end));
+                self.arith_push_sub_arith(*f, nested_phase, inner, err_pos, inner_origin)?;
                 Ok(true)
             }
             Some(b'[') => {
-                f.at += 1;
-                let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'[', b']');
-                let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
-                self.arith_push_sub_arith(*f, nested_phase, inner, inner_origin)?;
+                at += 1;
+                let (start, end) = scan_delimited(self.slice(f.src), &mut at, b'[', b']');
+                f.at = at as u32;
+                let (inner, inner_origin) = (f.src.sub(start, end), origin.sub(start, end));
+                self.arith_push_sub_arith(*f, nested_phase, inner, err_pos, inner_origin)?;
                 Ok(true)
             }
             Some(b'(') => {
-                f.at += 1;
-                let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'(', b')');
-                let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
-                let err_pos = f.err_pos;
+                at += 1;
+                let (start, end) = scan_delimited(self.slice(f.src), &mut at, b'(', b')');
+                f.at = at as u32;
+                let (inner, inner_origin) = (f.src.sub(start, end), origin.sub(start, end));
                 f.phase = cmd_phase;
                 self.push_frame(ParseFrame::ArithExpr(*f))?;
                 self.start_sub_script(inner, err_pos, inner_origin)?;
@@ -469,77 +474,88 @@ impl ParseCtx<'_, '_> {
         }
     }
 
-    #[inline(never)]
     fn arith_push_sub_arith(
         &mut self,
         mut f: ArithExprFrame,
         phase: ArithPhase,
         inner: SliceRef,
+        err_pos: Pos,
         origin: OriginInfo,
     ) -> PRes {
-        let err_pos = f.err_pos;
         self.enter_depth(err_pos)?;
         f.phase = phase;
         self.push_frame(ParseFrame::ArithExpr(f))?;
         self.start_arith(inner, err_pos, origin)
     }
 
-    #[inline(never)]
-    fn arith_push_ternary_cons(&mut self, f: ArithExprFrame) -> PRes {
-        let (src, at, err_pos, origin) = (f.src, f.at, f.err_pos, f.origin);
+    fn arith_push_ternary_cons(
+        &mut self,
+        f: ArithExprFrame,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> PRes {
+        let (src, at) = (f.src, f.at as usize);
         self.push_frame(ParseFrame::ArithExpr(f))?;
         self.arith_push_frame(ArithMode::TernaryCons, src, at, err_pos, origin)
     }
 
-    #[inline(never)]
     fn arith_parse_ident(
         &mut self,
         f: &mut ArithExprFrame,
+        err_pos: Pos,
+        origin: OriginInfo,
         try_concat: &mut bool,
     ) -> PRes<Option<ArithId>> {
-        let start = f.at;
+        let start = f.at as usize;
         let bytes = self.slice(f.src);
-        while bytes.get(f.at).is_some_and(|&x| ident_byte(x)) {
-            f.at += 1;
+        let mut at = start;
+        while bytes.get(at).is_some_and(|&x| ident_byte(x)) {
+            at += 1;
         }
-        let ident_slice = f.src.sub(start, f.at);
-        if self.slice(f.src).get(f.at) != Some(&b'[') {
+        f.at = at as u32;
+        let ident_slice = f.src.sub(start, at);
+        if self.slice(f.src).get(at) != Some(&b'[') {
             let name = self.push_slice_bytes(ident_slice)?;
             *try_concat = true;
             return Ok(Some(self.push_arith(ArithExpr::Var { name, has_dollar: false })?));
         }
         let array = self.push_slice_bytes(ident_slice)?;
-        let (sub_start, sub_end) = scan_delimited(self.slice(f.src), &mut f.at, b'[', b']');
+        let (sub_start, sub_end) = scan_delimited(self.slice(f.src), &mut at, b'[', b']');
+        f.at = at as u32;
         let (ts, te) = trim_ascii_bounds(self.slice(f.src), sub_start, sub_end);
-        let trimmed = &self.slice(f.src)[ts..te];
+        let trimmed = self.slice(f.src).get(ts..te).unwrap_or(b"");
         if trimmed.is_empty() || is_quoted_key(trimmed) {
             let string_key = if trimmed.is_empty() {
                 None
             } else {
                 Some(self.push_slice_bytes(f.src.sub(ts + 1, te - 1))?)
             };
-            self.arith_finish_subscript(f, array, None, string_key)
+            self.arith_finish_subscript(f, err_pos, origin, array, None, string_key)
         } else {
-            let (sub_ref, sub_origin) = (f.src.sub(ts, te), f.origin.sub(ts, te));
-            self.arith_push_sub_arith(*f, ArithPhase::AfterSubscript1 { array }, sub_ref, sub_origin)?;
+            let (sub_ref, sub_origin) = (f.src.sub(ts, te), origin.sub(ts, te));
+            self.push_tmp_aux_slice(&[array.start, array.end])?;
+            self.arith_push_sub_arith(*f, ArithPhase::AfterSubscript1, sub_ref, err_pos, sub_origin)?;
             Ok(None)
         }
     }
 
-    #[inline(never)]
     fn arith_finish_subscript(
         &mut self,
         f: &mut ArithExprFrame,
+        err_pos: Pos,
+        origin: OriginInfo,
         array: Span,
         idx1: Option<ArithId>,
         string_key: Option<Span>,
     ) -> PRes<Option<ArithId>> {
-        if self.slice(f.src).get(f.at) == Some(&b'[') {
-            if let Some((sub_ref, sub_origin)) = self.arith_scan_second_subscript(f) {
+        if self.slice(f.src).get(f.at as usize) == Some(&b'[') {
+            if let Some((sub_ref, sub_origin)) = self.arith_scan_second_subscript(f, origin) {
+                self.push_tmp_aux_slice(&[array.start, array.end, idx1.map_or(NONE_U32, |id| id.0)])?;
                 self.arith_push_sub_arith(
                     *f,
-                    ArithPhase::AfterSubscript2 { array, idx1: idx1.map_or(NONE_U32, |id| id.0) },
+                    ArithPhase::AfterSubscript2,
                     sub_ref,
+                    err_pos,
                     sub_origin,
                 )?;
                 return Ok(None);
@@ -557,37 +573,36 @@ impl ParseCtx<'_, '_> {
         })?))
     }
 
-    #[inline(never)]
     fn arith_scan_second_subscript(
         &self,
         f: &mut ArithExprFrame,
+        origin: OriginInfo,
     ) -> Option<(SliceRef, OriginInfo)> {
-        let (sub_start, sub_end) = scan_delimited(self.slice(f.src), &mut f.at, b'[', b']');
+        let mut at = f.at as usize;
+        let (sub_start, sub_end) = scan_delimited(self.slice(f.src), &mut at, b'[', b']');
+        f.at = at as u32;
         let (ts, te) = trim_ascii_bounds(self.slice(f.src), sub_start, sub_end);
-        let trimmed = &self.slice(f.src)[ts..te];
+        let trimmed = self.slice(f.src).get(ts..te).unwrap_or(b"");
         if trimmed.is_empty() || is_quoted_key(trimmed) {
             return None;
         }
-        Some((f.src.sub(ts, te), f.origin.sub(ts, te)))
+        Some((f.src.sub(ts, te), origin.sub(ts, te)))
     }
 
     fn arith_starts_concat(&self, f: &ArithExprFrame) -> bool {
-        let next = self.slice(f.src).get(f.at);
+        let next = self.slice(f.src).get(f.at as usize);
         matches!(next, Some(b'$' | b'`')) || next.is_some_and(|&c| ident_byte(c))
     }
 
-    #[inline(never)]
-    fn arith_reduce_bin(&mut self, bbase: usize, min_prec: u8, right_assoc: bool) -> PRes {
-        while self.arith_bin_ops.len() > bbase {
-            let packed = *self.arith_bin_ops.last().unwrap();
-            let top_op = BIN_OPS[(packed & 0xff) as usize].0;
+    fn arith_reduce_bin(&mut self, bbase: usize, min_prec: u8, right_assoc: bool, expr: &mut ArithId) -> PRes {
+        while self.arith_bin.len() > bbase {
+            let Some(&packed) = self.arith_bin.last() else { break; };
+            let top_op = bin_from_u8((packed & 0xff) as u8);
             let top_prec = (packed >> 8) as u8;
             if top_prec > min_prec || (top_prec == min_prec && !right_assoc) {
-                self.arith_bin_ops.pop();
-                let right = ArithId(self.arith_bin_vals.pop().unwrap());
-                let left = ArithId(self.arith_bin_vals.pop().unwrap());
-                let node = self.push_arith(ArithExpr::Binary { op: top_op, left, right })?;
-                self.arith_bin_vals.try_push(node.0).map_err(|e| self.fail_mem(e))?;
+                self.arith_bin.pop();
+                let left = ArithId(self.arith_bin.pop().unwrap_or(0));
+                *expr = self.push_arith(ArithExpr::Binary { op: top_op, left, right: *expr })?;
             } else {
                 break;
             }
@@ -595,11 +610,11 @@ impl ParseCtx<'_, '_> {
         Ok(())
     }
 
-    #[inline(never)]
     fn arith_finish_primary(
         &mut self,
         f: &mut ArithExprFrame,
         mut expr: ArithId,
+        err_pos: Pos,
     ) -> PRes<Reduction> {
         // Postfix ++/--
         if !self.arith_is_syntax_error(expr) {
