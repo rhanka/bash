@@ -3,11 +3,9 @@ use super::ast::{
     ArithExpr, ArithId, BraceItem, CaseDir, ParamExpand, ParamOp, Pos, RemovalSide, ReplaceAnchor,
     Span, WordId, WordPart,
 };
-use super::lexer::decode_ansic;
-use super::parser::{
-    opt_u32, OriginInfo, PRes, ParseCtx, ParseFrame, ParseResult, SliceRef, NONE_U32,
-};
-use super::{ident_byte, ident_start, identifier, parser_err};
+use super::lexer::{decode_ansic, make_parser_err};
+use super::parser::{opt_u32, OriginInfo, PRes, ParseCtx, ParseFrame, SliceRef, NONE_U32};
+use super::{ident_byte, ident_start, identifier};
 use crate::mem::{KBytes, KVec};
 
 #[inline]
@@ -34,15 +32,14 @@ pub(super) fn is_plain_word(raw: &[u8], allow_tilde: bool) -> bool {
         })
 }
 
-#[derive(Clone, Copy)]
-enum PendingPart {
-    None,
-    Direct,
-    Param { next_i: u32 },
-    Arith { raw: Span, next_i: u32 },
-    CmdSubst { backtick: bool, next_i: u32 },
-    ProcSubst { output: bool, next_i: u32 },
-}
+const WP_NONE: u8 = 0;
+const WP_DIRECT: u8 = 1;
+const WP_PARAM: u8 = 2;
+const WP_ARITH: u8 = 3;
+const WP_CMD: u8 = 4;
+const WP_CMD_BT: u8 = 5;
+const WP_PROC_IN: u8 = 6;
+const WP_PROC_OUT: u8 = 7;
 
 const WF_MODE_MASK: u8 = 3;
 const WF_NORMAL: u8 = 0;
@@ -57,15 +54,12 @@ const WF_POP: u8 = 1 << 6;
 #[derive(Clone, Copy)]
 pub(super) struct WordFrame {
     raw: SliceRef,
-    err_pos: Pos,
-    origin: OriginInfo,
     parts_base: u32,
     i: u32,
-    lit_start: u32,
-    /// Index of 6-u32 `[brace_base, brace_end, brace_cur, paren_base, paren_end, paren_cur]` in `ctx.tmp_aux`, or `NONE_U32`.
     scan_idx: u32,
+    meta_idx: u32,
     flags: u8,
-    pending: PendingPart,
+    pending: u8,
 }
 
 impl WordFrame {
@@ -76,37 +70,35 @@ impl WordFrame {
 }
 
 fn scan_contains(aux: &mut [u32], slot: usize, buf: &[u32], idx: usize) -> bool {
-    let end = aux[slot + 1] as usize;
-    let mut c = aux[slot + 2] as usize;
-    while c < end && (buf[c] as usize) < idx {
+    let end = aux.get(slot + 1).copied().unwrap_or(0) as usize;
+    let mut c = aux.get(slot + 2).copied().unwrap_or(0) as usize;
+    while c < end && buf.get(c).is_some_and(|&v| (v as usize) < idx) {
         c += 1;
     }
-    aux[slot + 2] = c as u32;
-    c < end && buf[c] == idx as u32
+    if let Some(cur) = aux.get_mut(slot + 2) {
+        *cur = c as u32;
+    }
+    c < end && buf.get(c) == Some(&(idx as u32))
 }
+
+const WAITING_BIT: u32 = 1 << 31;
 
 #[derive(Clone, Copy)]
 pub(super) struct BraceCommaFrame {
     raw: SliceRef,
-    close_idx: u32,
-    commas_base: u32,
-    commas_end: u32,
-    idx: u32,
+    idx_wait: u32,
     seg_start: u32,
-    err_pos: Pos,
-    origin: OriginInfo,
     items_base: u32,
-    waiting: bool,
+    /// `[err_line, err_col, orig, enc_s, enc_e, close_idx, commas_base, commas_end]` in `tmp_aux`.
+    meta_idx: u32,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct ArrayElemsFrame {
     raw: SliceRef,
-    i: usize,
-    err_pos: Pos,
-    origin: OriginInfo,
+    i_wait: u32,
     words_base: u32,
-    waiting: bool,
+    meta_idx: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -123,26 +115,10 @@ enum ParamWordKind {
 enum ParamPending {
     Indirection,
     WordOp(ParamWordKind),
-    ReplacePat {
-        rep_ref: SliceRef,
-        rep_origin: OriginInfo,
-        all: bool,
-        anchor: Option<ReplaceAnchor>,
-        err_pos: Pos,
-    },
-    ReplaceRep {
-        pattern: WordId,
-        all: bool,
-        anchor: Option<ReplaceAnchor>,
-    },
-    SubstrOff {
-        len_ref: SliceRef,
-        len_origin: OriginInfo,
-        err_pos: Pos,
-    },
-    SubstrLen {
-        offset: ArithId,
-    },
+    ReplacePat { aux_idx: u32, all: bool, anchor: Option<ReplaceAnchor> },
+    ReplaceRep { pattern: WordId, all: bool, anchor: Option<ReplaceAnchor> },
+    SubstrOff { aux_idx: u32 },
+    SubstrLen { offset: ArithId },
 }
 
 #[derive(Clone, Copy)]
@@ -154,9 +130,8 @@ pub(super) struct ParamExpandFrame {
 #[derive(Clone, Copy)]
 pub(super) struct ArithRootFrame {
     inner: SliceRef,
-    err_pos: Pos,
-    origin: OriginInfo,
     expr: u32,
+    meta_idx: u32,
     pop_temp: bool,
 }
 
@@ -168,7 +143,6 @@ enum DollarChild {
 }
 
 impl ParseCtx<'_, '_> {
-    #[inline(never)]
     pub(super) fn start_word(
         &mut self,
         raw: SliceRef,
@@ -184,13 +158,33 @@ impl ParseCtx<'_, '_> {
             if pop_temp {
                 self.bufs.pop();
             }
-            self.ret = ParseResult::Word(w);
+            self.set_u32(w.0);
             return Ok(());
         }
         self.start_word_complex(raw, err_pos, origin, allow_brace, allow_tilde, allow_glob, pop_temp)
     }
 
-    #[inline(never)]
+    fn push_word_frame(
+        &mut self,
+        raw: SliceRef,
+        parts_base: u32,
+        i: usize,
+        flags: u8,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> PRes {
+        let meta_idx = self.push_origin(err_pos, origin)?;
+        self.push_frame(ParseFrame::Word(WordFrame {
+            raw,
+            parts_base,
+            i: i as u32,
+            scan_idx: NONE_U32,
+            meta_idx,
+            flags,
+            pending: WP_NONE,
+        }))
+    }
+
     fn start_word_complex(
         &mut self,
         raw: SliceRef,
@@ -211,21 +205,9 @@ impl ParseCtx<'_, '_> {
         if allow_brace { flags |= WF_BRACE; }
         if allow_glob { flags |= WF_GLOB; }
         if pop_temp { flags |= WF_POP; }
-        let frame = WordFrame {
-            raw,
-            err_pos,
-            origin,
-            parts_base,
-            i: i as u32,
-            lit_start: i as u32,
-            scan_idx: NONE_U32,
-            flags,
-            pending: PendingPart::None,
-        };
-        self.push_frame(ParseFrame::Word(frame))
+        self.push_word_frame(raw, parts_base, i, flags, err_pos, origin)
     }
 
-    #[inline(never)]
     pub(super) fn start_heredoc_word(
         &mut self,
         raw: SliceRef,
@@ -239,7 +221,7 @@ impl ParseCtx<'_, '_> {
             if pop_temp {
                 self.bufs.pop();
             }
-            self.ret = ParseResult::Word(w);
+            self.set_u32(w.0);
             return Ok(());
         }
         let parts_base = self.tmp_parts.len() as u32;
