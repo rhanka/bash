@@ -366,10 +366,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.err = Some(make_lexer_err(
             line_num,
             self.budget,
-            format_args!(
-                "Heredoc size limit exceeded ({} bytes)",
-                self.max_heredoc_size
-            ),
+            &[b"Heredoc size limit exceeded (", num, b" bytes)"],
         ));
     }
 
@@ -403,7 +400,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
         // Check at most the next 4 bytes for a valid UTF-8 scalar (O(1), not O(N)).
         let end = (self.at + 4).min(self.src.len());
-        let rest = &self.src[self.at..end];
+        let rest = self.src.get(self.at..end).unwrap_or(b"");
         let mut chunk = rest.utf8_chunks();
         if let Some(c) = chunk.next() {
             if let Some(ch) = c.valid().chars().next() {
@@ -418,21 +415,19 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     /// Advance one scalar/byte and append all its bytes to `out`.
-    #[inline(never)]
     fn copy_one(&mut self, out: &mut KVec<u8>) -> LRes<Option<u8>> {
         let start = self.at;
         let Some(b) = self.advance_one() else {
             return Ok(None);
         };
         if self.count < TOKEN_CAP {
-            if let Err(e) = out.try_extend_from_slice(&self.src[start..self.at]) {
+            if let Err(e) = out.try_extend_from_slice(self.src.get(start..self.at).unwrap_or(b"")) {
                 return Err(self.fail_mem(e));
             }
         }
         Ok(Some(b))
     }
 
-    #[inline(never)]
     fn push_bytes(&mut self, slice: &[u8]) -> LRes<Span> {
         let start = self.bytes.len();
         if self.count < TOKEN_CAP {
@@ -458,14 +453,16 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 lexical_depth: self.lexical_depth,
             };
             if self.tokens.is_empty() && self.inline_len < self.inline.len() {
-                self.inline[self.inline_len] = tok;
+                if let Some(slot) = self.inline.get_mut(self.inline_len) {
+                    *slot = tok;
+                }
                 self.inline_len += 1;
             } else {
                 if self.tokens.is_empty() {
                     if let Err(e) = self.tokens.try_reserve(8) {
                         return Err(self.fail_mem(e));
                     }
-                    if let Err(e) = self.tokens.try_extend_from_slice(&self.inline[..self.inline_len]) {
+                    if let Err(e) = self.tokens.try_extend_from_slice(self.inline.get(..self.inline_len).unwrap_or(&[])) {
                         return Err(self.fail_mem(e));
                     }
                 }
@@ -485,31 +482,29 @@ impl<'a, 'w> Lexer<'a, 'w> {
             && self.count <= TOKEN_CAP
             && text.get(&self.bytes) == b"-p";
         self.last_kind = Some(kind);
+        const EXPECT_CMD_MASK: u64 = TokenKind::Newline.bit()
+            | TokenKind::Semicolon.bit()
+            | TokenKind::Amp.bit()
+            | TokenKind::Pipe.bit()
+            | TokenKind::PipeAmp.bit()
+            | TokenKind::AndAnd.bit()
+            | TokenKind::OrOr.bit()
+            | TokenKind::LParen.bit()
+            | TokenKind::LBrace.bit()
+            | TokenKind::Then.bit()
+            | TokenKind::Else.bit()
+            | TokenKind::Elif.bit()
+            | TokenKind::Do.bit()
+            | TokenKind::Bang.bit()
+            | TokenKind::Time.bit()
+            | TokenKind::DSemi.bit()
+            | TokenKind::SemiAnd.bit()
+            | TokenKind::SemiSemiAnd.bit()
+            | TokenKind::If.bit()
+            | TokenKind::While.bit()
+            | TokenKind::Until.bit();
         self.expect_cmd = is_time_p
-            || matches!(
-                kind,
-                TokenKind::Newline
-                    | TokenKind::Semicolon
-                    | TokenKind::Amp
-                    | TokenKind::Pipe
-                    | TokenKind::PipeAmp
-                    | TokenKind::AndAnd
-                    | TokenKind::OrOr
-                    | TokenKind::LParen
-                    | TokenKind::LBrace
-                    | TokenKind::Then
-                    | TokenKind::Else
-                    | TokenKind::Elif
-                    | TokenKind::Do
-                    | TokenKind::Bang
-                    | TokenKind::Time
-                    | TokenKind::DSemi
-                    | TokenKind::SemiAnd
-                    | TokenKind::SemiSemiAnd
-                    | TokenKind::If
-                    | TokenKind::While
-                    | TokenKind::Until
-            )
+            || kind.in_mask(EXPECT_CMD_MASK)
             || (self.after_coproc && matches!(kind, TokenKind::Name | TokenKind::Word));
         self.after_coproc = !quoted
             && matches!(kind, TokenKind::Name | TokenKind::Word)
@@ -546,7 +541,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
             let src_start = self.at;
             let pos = self.pos();
-            let b = self.src[self.at];
+            let Some(b) = self.peek() else { break; };
 
             // Newline + heredoc body capture
             if b == b'\n' {
@@ -574,32 +569,39 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
     #[inline(never)]
     fn try_operator(&mut self, src_start: usize, pos: Pos) -> LRes<bool> {
-        let rest = &self.src[self.at..];
-        let mut heredoc_strip: Option<bool> = None;
-        let (kind, len): (TokenKind, usize) = match rest {
-            [b';', b';', b'&', ..] => (TokenKind::SemiSemiAnd, 3),
-            [b';', b';', ..] => (TokenKind::DSemi, 2),
-            [b';', b'&', ..] => (TokenKind::SemiAnd, 2),
-            [b';', ..] => (TokenKind::Semicolon, 1),
-            [b'&', b'&', ..] => (TokenKind::AndAnd, 2),
-            [b'&', b'>', b'>', ..] => (TokenKind::AndDGreat, 3),
-            [b'&', b'>', ..] => (TokenKind::AndGreat, 2),
-            [b'&', ..] => (TokenKind::Amp, 1),
-            [b'|', b'|', ..] => (TokenKind::OrOr, 2),
-            [b'|', b'&', ..] => (TokenKind::PipeAmp, 2),
-            [b'|', ..] => (TokenKind::Pipe, 1),
-            [b'(', b'(', ..] => {
-                let is_dparen = if self.last_kind == Some(TokenKind::For) {
-                    true
-                } else if !self.dparen_active && self.cond_depth == 0 && self.can_start_dparen() {
-                    self.is_arithmetic_dparen(self.at)?
-                } else {
-                    false
-                };
-                if is_dparen {
-                    self.dparen_active = true;
-                    self.dparen_inner_depth = 0;
-                    (TokenKind::DParenStart, 2)
+        const OP_TOKS: &[u8] = b";;&\0;;\0;&\0;\0&&\0&>>\0&>\0&\0||\0|&\0|\0<<<\0<<-\0<<\0<&\0<>\0<\0>>\0>&\0>|\0>";
+        const OP_KINDS: [TokenKind; 21] = [
+            TokenKind::SemiSemiAnd, TokenKind::DSemi, TokenKind::SemiAnd, TokenKind::Semicolon,
+            TokenKind::AndAnd, TokenKind::AndDGreat, TokenKind::AndGreat, TokenKind::Amp,
+            TokenKind::OrOr, TokenKind::PipeAmp, TokenKind::Pipe,
+            TokenKind::TLess, TokenKind::DLessDash, TokenKind::DLess, TokenKind::LessAnd,
+            TokenKind::LessGreat, TokenKind::Less, TokenKind::DGreat, TokenKind::GreatAnd,
+            TokenKind::Clobber, TokenKind::Great,
+        ];
+        let rest = self.src.get(self.at..).unwrap_or(b"");
+        let Some(&first) = rest.first() else {
+            return Ok(false);
+        };
+        let (kind, len): (TokenKind, usize) = match first {
+            b'(' => {
+                if rest.get(1) == Some(&b'(') {
+                    let is_dparen = if self.last_kind == Some(TokenKind::For) {
+                        true
+                    } else if !self.dparen_active && self.cond_depth == 0 && self.can_start_dparen() {
+                        self.is_arithmetic_dparen(self.at)?
+                    } else {
+                        false
+                    };
+                    if is_dparen {
+                        self.dparen_active = true;
+                        self.dparen_inner_depth = 0;
+                        (TokenKind::DParenStart, 2)
+                    } else {
+                        if self.dparen_active {
+                            self.dparen_inner_depth += 1;
+                        }
+                        (TokenKind::LParen, 1)
+                    }
                 } else {
                     if self.dparen_active {
                         self.dparen_inner_depth += 1;
@@ -607,11 +609,16 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     (TokenKind::LParen, 1)
                 }
             }
-            [b'(', ..] => {
-                if self.dparen_active {
-                    self.dparen_inner_depth += 1;
+            b')' => {
+                if rest.get(1) == Some(&b')') && self.dparen_active && self.dparen_inner_depth == 0 {
+                    self.dparen_active = false;
+                    (TokenKind::DParenEnd, 2)
+                } else {
+                    if self.dparen_active && self.dparen_inner_depth > 0 {
+                        self.dparen_inner_depth -= 1;
+                    }
+                    (TokenKind::RParen, 1)
                 }
-                (TokenKind::LParen, 1)
             }
             [b')', b')', ..] if self.dparen_active && self.dparen_inner_depth == 0 => {
                 self.dparen_active = false;
