@@ -168,18 +168,13 @@ impl ParseCtx<'_, '_> {
             self.ret = ParseResult::Arith(self.push_arith(ArithExpr::Number(0))?);
             return Ok(());
         }
-        let frame = KBox::try_new_in(
-            ArithExprFrame::new(ArithMode::Root, src, at, err_pos, origin, self.budget),
-            self.budget,
-        )
-        .map_err(|(_, e)| Error::Memory(e))?;
-        self.push_frame(ParseFrame::ArithExpr(frame))?;
-        Ok(())
+        self.arith_push_frame(ArithMode::Root, src, at, err_pos, origin)
     }
 
     #[inline(never)]
-    pub(super) fn step_arith_expr(&mut self, mut f: KBox<ArithExprFrame>) -> Result<(), Error> {
+    pub(super) fn step_arith_expr(&mut self, mut f: ArithExprFrame) -> PRes {
         loop {
+            let mut try_concat = false;
             let primary: ArithId = match f.phase {
                 ArithPhase::ParseUnary => {
                     loop {
@@ -188,9 +183,8 @@ impl ParseCtx<'_, '_> {
                             break;
                         };
                         self.step(f.err_pos)?;
-                        f.last_unary_op = (f.at, f.at + len);
                         f.at += len;
-                        f.unary_ops.try_push(op)?;
+                        self.arith_unary.try_push(op as u8).map_err(|e| self.fail_mem(e))?;
                     }
                     skip_ws(self.slice(f.src), &mut f.at);
                     self.step(f.err_pos)?;
@@ -209,98 +203,27 @@ impl ParseCtx<'_, '_> {
                             let (src, at, err_pos, origin) = (f.src, f.at, f.err_pos, f.origin);
                             f.phase = ArithPhase::AfterGroup;
                             self.push_frame(ParseFrame::ArithExpr(f))?;
-                            let child = KBox::try_new_in(
-                                ArithExprFrame::new(ArithMode::Group, src, at, err_pos, origin, self.budget),
-                                self.budget,
-                            )
-                            .map_err(|(_, e)| Error::Memory(e))?;
-                            self.push_frame(ParseFrame::ArithExpr(child))?;
-                            return Ok(());
+                            return self.arith_push_frame(ArithMode::Group, src, at, err_pos, origin);
                         }
                         b'\'' => self.arith_parse_single_quote(&mut f)?,
                         b'"' => {
-                            let start = f.at + 1;
-                            let bytes = self.slice(f.src);
-                            let mut end = start;
-                            while end < bytes.len() && bytes[end] != b'"' {
-                                if bytes[end] == b'\\' && end + 1 < bytes.len() {
-                                    end += 2;
-                                } else {
-                                    end += 1;
-                                }
-                            }
-                            let inner = f.src.sub(start, end);
-                            let inner_origin = f.origin.sub(start, end);
-                            f.at = if end < bytes.len() { end + 1 } else { end };
+                            let (inner, inner_origin) = self.arith_scan_escaped_delim(&mut f, b'"');
                             return self.arith_push_sub_arith(f, ArithPhase::AfterDoubleQuote, inner, inner_origin);
                         }
                         b'`' => {
-                            let (inner, inner_origin) = self.arith_scan_backtick(&mut f);
+                            let (inner, inner_origin) = self.arith_scan_escaped_delim(&mut f, b'`');
                             let err_pos = f.err_pos;
                             f.phase = ArithPhase::AfterBacktickFirst;
                             self.push_frame(ParseFrame::ArithExpr(f))?;
-                            self.start_sub_script(inner, err_pos, inner_origin)?;
-                            return Ok(());
+                            return self.start_sub_script(inner, err_pos, inner_origin);
                         }
                         b'$' => {
-                            let next1 = self.slice(f.src).get(f.at + 1).copied();
-                            let next2 = self.slice(f.src).get(f.at + 2).copied();
-                            match next1 {
-                                Some(b'(') if next2 == Some(b'(') => {
-                                    f.at += 1;
-                                    let (start, end) = scan_nested_dparen(self.slice(f.src), &mut f.at);
-                                    let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
-                                    return self.arith_push_sub_arith(f, ArithPhase::AfterDollarNestedFirst, inner, inner_origin);
-                                }
-                                Some(b'[') => {
-                                    f.at += 1;
-                                    let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'[', b']');
-                                    let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
-                                    return self.arith_push_sub_arith(f, ArithPhase::AfterDollarNestedFirst, inner, inner_origin);
-                                }
-                                Some(b'(') => {
-                                    f.at += 1;
-                                    let (start, end) = scan_delimited(self.slice(f.src), &mut f.at, b'(', b')');
-                                    let (inner, inner_origin) = (f.src.sub(start, end), f.origin.sub(start, end));
-                                    let err_pos = f.err_pos;
-                                    f.phase = ArithPhase::AfterDollarCmdFirst;
-                                    self.push_frame(ParseFrame::ArithExpr(f))?;
-                                    self.start_sub_script(inner, err_pos, inner_origin)?;
-                                    return Ok(());
-                                }
-                                _ => {
-                                    let first = self.arith_parse_dollar_leaf(&mut f)?;
-                                    if self.slice(f.src).get(f.at) == Some(&b'#') {
-                                        if let Some(base_span) = self.extract_dynamic_base_span(first) {
-                                            f.at += 1;
-                                            let val_start = f.at;
-                                            let bytes = self.slice(f.src);
-                                            while bytes
-                                                .get(f.at)
-                                                .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'@' || c == b'_')
-                                            {
-                                                f.at += 1;
-                                            }
-                                            let value = self.push_slice_bytes(f.src.sub(val_start, f.at))?;
-                                            self.ast.push_arith(ArithExpr::DynamicBase {
-                                                base_expr: base_span,
-                                                value,
-                                            })?
-                                        } else if self.arith_starts_concat(&f) {
-                                            f.concat_items.try_push(first)?;
-                                            f.phase = ArithPhase::InConcat;
-                                            continue;
-                                        } else {
-                                            first
-                                        }
-                                    } else if self.arith_starts_concat(&f) {
-                                        f.concat_items.try_push(first)?;
-                                        f.phase = ArithPhase::InConcat;
-                                        continue;
-                                    } else {
-                                        first
-                                    }
-                                }
+                            if self.arith_try_dollar_compound(
+                                &mut f,
+                                ArithPhase::AfterDollarNestedFirst,
+                                ArithPhase::AfterDollarCmdFirst,
+                            )? {
+                                return Ok(());
                             }
                         }
                         b'0'..=b'9' => self.arith_parse_number(&mut f)?,
