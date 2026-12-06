@@ -1094,21 +1094,20 @@ impl ParseCtx<'_, '_> {
             return self.push_param(ParamExpand {
                 parameter: text,
                 op: Some(ParamOp::BadSubstitution { text }),
-            })?);
+            });
         }
         if name_end == rest.len() {
             let parameter = self.push_slice_bytes(inner.sub(1, 1 + name_end))?;
-            return Ok(self.ast.push_param(ParamExpand { parameter, op: Some(ParamOp::Length) })?);
+            return self.push_param(ParamExpand { parameter, op: Some(ParamOp::Length) });
         }
         if rest[name_end] == b':' {
             let parameter = self.push_slice_bytes(inner.sub(1, 1 + name_end))?;
-            return Ok(self
-                .ast
-                .push_param(ParamExpand { parameter, op: Some(ParamOp::LengthSliceError) })?);
+            return self.push_param(ParamExpand { parameter, op: Some(ParamOp::LengthSliceError) });
         }
-        Err(self.err_bad_subst(err_pos, inner))
+        Err(self.fail_bad_subst(err_pos, inner))
     }
 
+    #[inline(never)]
     fn finish_pending_part(&mut self, pending: PendingPart) -> (WordPart, usize) {
         match pending {
             PendingPart::None => unreachable!(),
@@ -1117,38 +1116,39 @@ impl ParseCtx<'_, '_> {
                 _ => unreachable!(),
             },
             PendingPart::Param { next_i } => match self.take_ret() {
-                ParseResult::Param(idx) => (WordPart::ParamExpand(idx), next_i),
+                ParseResult::Param(idx) => (WordPart::ParamExpand(idx), next_i as usize),
                 _ => unreachable!(),
             },
             PendingPart::Arith { raw, next_i } => match self.take_ret() {
-                ParseResult::Arith(expr) => (WordPart::ArithExpand { expr, raw }, next_i),
+                ParseResult::Arith(expr) => (WordPart::ArithExpand { expr, raw }, next_i as usize),
                 _ => unreachable!(),
             },
             PendingPart::CmdSubst { backtick, next_i } => match self.take_ret() {
-                ParseResult::StmtList(body) => (WordPart::CommandSubst { body, backtick }, next_i),
+                ParseResult::StmtList(body) => (WordPart::CommandSubst { body, backtick }, next_i as usize),
                 _ => unreachable!(),
             },
             PendingPart::ProcSubst { output, next_i } => match self.take_ret() {
-                ParseResult::StmtList(body) => (WordPart::ProcessSubst { body, output }, next_i),
+                ParseResult::StmtList(body) => (WordPart::ProcessSubst { body, output }, next_i as usize),
                 _ => unreachable!(),
             },
         }
     }
 
+    #[inline(never)]
     fn inspect_dollar(
         &mut self,
         raw: SliceRef,
         dollar_idx: usize,
         err_pos: Pos,
         origin: OriginInfo,
-    ) -> Result<DollarChild, Error> {
+    ) -> PRes<DollarChild> {
         self.step(err_pos)?;
         let next = dollar_idx + 1;
         let bytes = self.slice(raw);
         match bytes.get(next).copied() {
             Some(b'{') => {
                 let Some((s, e, end_after)) = scan_braced_bounds(bytes, next) else {
-                    return Err(self.err_word_eof(
+                    return Err(self.fail_word_eof(
                         Pos { line: 0, col: 0 },
                         "unexpected EOF while looking for matching '}'",
                     ));
@@ -1160,42 +1160,38 @@ impl ParseCtx<'_, '_> {
                 })
             }
             Some(b'(') => {
-                if bytes.get(next + 1) == Some(&b'(') && is_arith_in_word(bytes, next) {
-                    let Some((s, e, end_after)) = scan_dparen_bounds(bytes, next) else {
-                        return Err(self.err_word_eof(
-                            err_pos,
-                            "unexpected EOF while looking for matching `)'",
-                        ));
-                    };
-                    let inner = raw.sub(s, e);
-                    let raw_span = self.push_slice_bytes(inner)?;
-                    Ok(DollarChild::Arith {
-                        inner,
-                        origin: origin.sub(s, e),
-                        raw_span,
-                        next_i: end_after,
-                    })
-                } else {
-                    let Some((s, e, end_after)) = scan_cmd_subst_bounds(bytes, next) else {
-                        return Err(self.err_word_eof(
-                            err_pos,
-                            "unexpected EOF while looking for matching `)'",
-                        ));
-                    };
-                    Ok(DollarChild::SubScript {
-                        inner: raw.sub(s, e),
-                        origin: origin.sub(s, e),
-                        next_i: end_after,
-                    })
+                if bytes.get(next + 1) == Some(&b'(') {
+                    if let Some((s, e, end_after)) = scan_dparen_bounds(bytes, next) {
+                        let inner = raw.sub(s, e);
+                        let raw_span = self.push_slice_bytes(inner)?;
+                        return Ok(DollarChild::Arith {
+                            inner,
+                            origin: origin.sub(s, e),
+                            raw_span,
+                            next_i: end_after,
+                        });
+                    }
                 }
+                let Some((s, e, end_after)) = scan_cmd_subst_bounds(bytes, next) else {
+                    return Err(self.fail_word_eof(
+                        err_pos,
+                        "unexpected EOF while looking for matching `)'",
+                    ));
+                };
+                Ok(DollarChild::SubScript {
+                    inner: raw.sub(s, e),
+                    origin: origin.sub(s, e),
+                    next_i: end_after,
+                })
             }
             Some(b'[') => {
-                let Some((s, e, end_after)) = scan_bracket_arith_bounds(bytes, next) else {
-                    return Err(self.err_word_eof(
+                let Some(end) = find_matching_bracket(bytes, next) else {
+                    return Err(self.fail_word_eof(
                         err_pos,
                         "unexpected EOF while looking for matching `]'",
                     ));
                 };
+                let (s, e, end_after) = (next + 1, end, end + 1);
                 let inner = raw.sub(s, e);
                 let raw_span = self.push_slice_bytes(inner)?;
                 Ok(DollarChild::Arith {
@@ -1211,16 +1207,16 @@ impl ParseCtx<'_, '_> {
                     end += 1;
                 }
                 let param = self.push_slice_bytes(raw.sub(next, end))?;
-                let idx = self.ast.push_param(ParamExpand { parameter: param, op: None })?;
+                let idx = self.push_param(ParamExpand { parameter: param, op: None })?;
                 Ok(DollarChild::Ready(WordPart::ParamExpand(idx), end))
             }
             Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => {
                 let param = self.push_slice_bytes(raw.sub(next, next + 1))?;
-                let idx = self.ast.push_param(ParamExpand { parameter: param, op: None })?;
+                let idx = self.push_param(ParamExpand { parameter: param, op: None })?;
                 Ok(DollarChild::Ready(WordPart::ParamExpand(idx), next + 1))
             }
             _ => {
-                let s = self.ast.push_bytes(b"$")?;
+                let s = self.push_bytes(b"$")?;
                 Ok(DollarChild::Ready(WordPart::Literal(s), next))
             }
         }
@@ -1234,7 +1230,7 @@ impl ParseCtx<'_, '_> {
         err_pos: Pos,
         origin: OriginInfo,
         in_dq: bool,
-    ) -> Result<usize, Error> {
+    ) -> PRes<usize> {
         self.step(err_pos)?;
         let len = raw.len();
         let mut i = open_idx + 1;
@@ -1255,17 +1251,17 @@ impl ParseCtx<'_, '_> {
                 if let Some(&next) = bytes.get(i + 1) {
                     let strip = matches!(next, b'$' | b'`' | b'\\') || (in_dq && next == b'"');
                     if strip {
-                        unescaped.try_push(next)?;
+                        unescaped.try_push(next).map_err(|e| self.fail_mem(e))?;
                         i += 2;
                         continue;
                     }
                 }
             }
-            unescaped.try_push(bytes[i])?;
+            unescaped.try_push(bytes[i]).map_err(|e| self.fail_mem(e))?;
             i += 1;
         }
         if !closed {
-            return Err(self.err_word_eof(
+            return Err(self.fail_word_eof(
                 err_pos,
                 "unexpected EOF while looking for matching ``'",
             ));
@@ -1280,18 +1276,14 @@ impl ParseCtx<'_, '_> {
             self.start_sub_script_bytes(
                 unescaped,
                 err_pos,
-                OriginInfo { origin: None, enclosing },
+                OriginInfo::from_opts(None, enclosing),
             )?;
         }
         Ok(i)
     }
 
     #[inline(never)]
-    fn parse_leading_tilde(
-        &mut self,
-        raw: SliceRef,
-        parts: &mut KVec<WordPart>,
-    ) -> Result<usize, Error> {
+    fn parse_leading_tilde(&mut self, raw: SliceRef) -> PRes<usize> {
         let bytes = self.slice(raw);
         let mut end = 1;
         while end < bytes.len() && bytes[end] != b'/' {
@@ -1306,38 +1298,28 @@ impl ParseCtx<'_, '_> {
         } else {
             None
         };
-        parts.try_push(WordPart::TildeExpand { user })?;
+        self.push_part(WordPart::TildeExpand { user })?;
         Ok(end)
     }
 
     #[inline(never)]
-    fn parse_word_backslash(
-        &mut self,
-        raw: SliceRef,
-        i: usize,
-        parts: &mut KVec<WordPart>,
-    ) -> Result<usize, Error> {
+    fn parse_word_backslash(&mut self, raw: SliceRef, i: usize) -> PRes<usize> {
         if let Some(&next) = self.slice(raw).get(i + 1) {
             if next == b'\n' {
                 return Ok(i + 2);
             }
-            let s = self.ast.push_bytes(&[next])?;
-            parts.try_push(WordPart::Escaped(s))?;
+            let s = self.push_bytes(&[next])?;
+            self.push_part(WordPart::Escaped(s))?;
             Ok(i + 2)
         } else {
-            let s = self.ast.push_bytes(b"\\")?;
-            parts.try_push(WordPart::Escaped(s))?;
+            let s = self.push_bytes(b"\\")?;
+            self.push_part(WordPart::Escaped(s))?;
             Ok(i + 1)
         }
     }
 
     #[inline(never)]
-    fn parse_word_single_quote(
-        &mut self,
-        raw: SliceRef,
-        i: usize,
-        parts: &mut KVec<WordPart>,
-    ) -> Result<usize, Error> {
+    fn parse_word_single_quote(&mut self, raw: SliceRef, i: usize) -> PRes<usize> {
         let start = i + 1;
         let bytes = self.slice(raw);
         let len = bytes.len();
@@ -1346,12 +1328,12 @@ impl ParseCtx<'_, '_> {
             .position(|&c| c == b'\'')
             .map_or(len, |p| start + p);
         let s = self.push_slice_bytes(raw.sub(start, end))?;
-        parts.try_push(WordPart::SingleQuoted(s))?;
+        self.push_part(WordPart::SingleQuoted(s))?;
         Ok((end + 1).min(len))
     }
 
     #[inline(never)]
-    fn parse_ansic_part(&mut self, raw: SliceRef, dollar_idx: usize) -> Result<(WordPart, usize), Error> {
+    fn parse_ansic_part(&mut self, raw: SliceRef, dollar_idx: usize) -> PRes<(WordPart, usize)> {
         let start = dollar_idx + 2;
         let bytes = self.slice(raw);
         let len = bytes.len();
@@ -1367,8 +1349,8 @@ impl ParseCtx<'_, '_> {
             end += 1;
         }
         let mut decoded = KBytes::new_in(self.budget);
-        decode_ansic(&bytes[start..end], &mut decoded, self.budget)?;
-        let s = self.ast.push_bytes(&decoded)?;
+        decode_ansic(&bytes[start..end], &mut decoded, self.budget).map_err(|e| self.fail_mem(e))?;
+        let s = self.push_bytes(&decoded)?;
         Ok((WordPart::AnsiCQuoted(s), (end + 1).min(len)))
     }
 
