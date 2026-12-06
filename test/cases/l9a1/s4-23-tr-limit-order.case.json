@@ -1,0 +1,37 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxArrayElements": 10,
+      "maxInputBytes": 100,
+      "maxLoopIterations": 20
+    }
+  },
+  "files": {
+    "/w/in.txt": "Hello, World 123\n"
+  },
+  "id": "l9a1/s4-23-tr-limit-order",
+  "steps": [
+    {
+      "script": "tr; echo $?"
+    },
+    {
+      "script": "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | tr a-zA-Z0-9 x"
+    },
+    {
+      "script": "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | tr abcdefghijk x"
+    },
+    {
+      "script": "cat in.txt | tr abcdefghijk x"
+    },
+    {
+      "script": "cat in.txt | tr a-c x"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "limits"
+  ],
+  "title": "tr limit check ordering across usage, SET iteration, input size, and array elements"
+}

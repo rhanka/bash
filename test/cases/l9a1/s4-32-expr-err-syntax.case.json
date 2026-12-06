@@ -1,0 +1,66 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-32-expr-err-syntax",
+  "steps": [
+    {
+      "script": "expr; echo $?"
+    },
+    {
+      "script": "expr 1 +; echo $?"
+    },
+    {
+      "script": "expr + 1; echo $?"
+    },
+    {
+      "script": "expr 1 2; echo $?"
+    },
+    {
+      "script": "expr '(' 1; echo $?"
+    },
+    {
+      "script": "expr 1 ')'; echo $?"
+    },
+    {
+      "script": "expr '*' 3; echo $?"
+    },
+    {
+      "script": "expr length; expr length a b; echo $?"
+    },
+    {
+      "script": "expr substr a 1; echo $?"
+    },
+    {
+      "script": "expr -- 1 + 1; echo $?"
+    },
+    {
+      "script": "expr 1 + + 2; echo $?"
+    },
+    {
+      "script": "expr '(' ')'; echo $?"
+    },
+    {
+      "script": "expr a : '('; echo $?"
+    },
+    {
+      "script": "expr 1 \\| 1 +; echo $?"
+    },
+    {
+      "script": "expr 1 + length; echo $?"
+    },
+    {
+      "script": "expr length length; echo $?"
+    },
+    {
+      "script": "expr 1 / 0 3; echo $?"
+    },
+    {
+      "script": "expr '(' 1 / 0; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr",
+    "errors"
+  ],
+  "title": "expr syntax error cases and evaluation order"
+}

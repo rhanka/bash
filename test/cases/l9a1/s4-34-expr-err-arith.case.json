@@ -1,0 +1,36 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-34-expr-err-arith",
+  "steps": [
+    {
+      "script": "expr a + 1; echo $?"
+    },
+    {
+      "script": "expr 1 / 0; echo $?"
+    },
+    {
+      "script": "expr 1 % 0; echo $?"
+    },
+    {
+      "script": "expr substr abc x 1; echo $?"
+    },
+    {
+      "script": "expr substr abc 1 y; echo $?"
+    },
+    {
+      "script": "expr '' + 1; echo $?"
+    },
+    {
+      "script": "expr 1 + a 2>&1; echo $?"
+    },
+    {
+      "script": "echo before; expr 1 / 0; echo after"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr",
+    "errors"
+  ],
+  "title": "expr non-integer and division-by-zero errors"
+}
