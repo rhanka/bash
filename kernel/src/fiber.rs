@@ -1560,144 +1560,122 @@ impl Fiber {
                 "maxArrayElements"
             }
             Fail::CommandCount => {
-                let _ = writeln!(text, "bash: too many commands executed (>{}), increase executionLimits.maxCommandCount", lim[I_COMMAND_COUNT]);
+                text.push(b"bash: ");
+                text.push(b"too many commands executed (>");
+                text.push_u64(lim[I_COMMAND_COUNT]);
+                text.push(b")");
+                text.push(b", increase executionLimits.");
+                text.push(b"maxCommandCount");
+                text.push(b"\n");
                 "maxCommandCount"
             }
             Fail::CallDepth(func) => {
-                let cap = lim[I_CALL_DEPTH];
-                let func = core::str::from_utf8(&func).unwrap_or("?");
-                let _ = writeln!(text, "bash: {func}: maximum recursion depth ({cap}) exceeded, increase executionLimits.maxCallDepth");
+                text.push(b"bash: ");
+                text.push(core::str::from_utf8(&func).unwrap_or("?").as_bytes());
+                text.push(b": maximum recursion depth (");
+                text.push_u64(lim[I_CALL_DEPTH]);
+                text.push(b") exceeded");
+                text.push(b", increase executionLimits.");
+                text.push(b"maxCallDepth");
+                text.push(b"\n");
                 "maxCallDepth"
             }
             Fail::ExecDepth => {
-                let _ = writeln!(
-                    text,
-                    "bash: maximum nested execution depth ({}) exceeded",
-                    lim[I_EXEC_DEPTH]
-                );
+                text.push(b"bash: ");
+                text.push(b"maximum nested execution depth (");
+                text.push_u64(lim[I_EXEC_DEPTH]);
+                text.push(b") exceeded");
+                text.push(b"\n");
                 "maxExecDepth"
             }
             Fail::Work => {
-                let _ = writeln!(
-                    text,
-                    "bash: execution: aggregate work limit exceeded ({})",
-                    lim[I_WORK_UNITS]
-                );
+                text.push_lim(b"execution: aggregate work", lim[I_WORK_UNITS], b")");
                 "maxWorkUnits"
             }
             Fail::LoopLimit(kind) => {
-                let cap = limits::index_of("maxLoopIterations")
-                    .map_or(u64::MAX, |i| lim[i]);
-                let _ = writeln!(
-                    text,
-                    "bash: {kind} loop: too many iterations ({cap}), increase executionLimits.maxLoopIterations"
-                );
+                let cap = limits::index_of("maxLoopIterations").and_then(|i| lim.get(i).copied()).unwrap_or(u64::MAX);
+                text.push(b"bash: ");
+                text.push(kind.as_bytes());
+                text.push(b" loop: too many iterations (");
+                text.push_u64(cap);
+                text.push(b")");
+                text.push(b", increase executionLimits.");
+                text.push(b"maxLoopIterations");
+                text.push(b"\n");
                 "maxLoopIterations"
             }
             Fail::BraceLimit(cap) => {
-                let _ = writeln!(
-                    text,
-                    "bash: brace expansion: brace_operations work limit exceeded ({cap})"
-                );
+                text.push_lim(b"brace expansion: brace_operations work", cap, b")");
                 "maxBraceExpansionResults"
             }
             Fail::GlobLimit(cap) => {
-                let _ = writeln!(text, "bash: Glob operation limit exceeded ({cap})");
+                text.push_lim(b"Glob operation", cap, b")");
                 "maxGlobOperations"
             }
             Fail::GlobStarsCap => {
-                let _ = writeln!(text, "bash: Glob pattern has too many ** segments (max 5)");
+                text.push(b"bash: ");
+                text.push(b"Glob pattern has too many ** segments (max 5)\n");
                 "maxGlobOperations"
             }
             Fail::SubstDepth { proc, cap } => {
-                let kind = if proc { "Process" } else { "Command" };
-                let _ = writeln!(text, "bash: {kind} substitution nesting limit exceeded ({cap})");
+                text.push(b"bash: ");
+                text.push(if proc { b"Process" } else { b"Command" });
+                text.push(b" substitution nesting");
+                text.push(b" limit exceeded (");
+                text.push_u64(cap);
+                text.push(b")\n");
                 "maxSubstitutionDepth"
             }
             Fail::ProcSubstCap(cap) => {
-                let _ = writeln!(
-                    text,
-                    "bash: Process substitution limit exceeded ({cap} concurrent)"
-                );
+                text.push_lim(b"Process substitution", cap, b" concurrent)");
                 "maxFileDescriptors"
             }
             Fail::Nounset(name) => {
                 let name = core::str::from_utf8(&name).unwrap_or("?");
                 let _ = self.env.set(b"?", b"1", false);
-                self.finish(
-                    1,
-                    Status::Completed,
-                    None,
-                    false,
-                    Some(format_args!("bash: {name}: unbound variable\n")),
-                );
+                self.finish_msg(1, Status::Completed, None, false, &[b"bash: ", name.as_bytes(), b": unbound variable\n"]);
                 return self.done_step();
             }
-            Fail::BadSubstitution(text) => {
-                let text = core::str::from_utf8(&text).unwrap_or("?");
-                self.finish_early(
-                    1,
-                    Status::Completed,
-                    None,
-                    Some(format_args!("bash: {text}: bad substitution\n")),
-                );
+            Fail::BadSubstitution(t) => {
+                let t = core::str::from_utf8(&t).unwrap_or("?");
+                self.finish_msg(1, Status::Completed, None, true, &[b"bash: ", t.as_bytes(), b": bad substitution\n"]);
                 return self.done_step();
             }
             Fail::ParamExit(msg) => {
                 let msg = core::str::from_utf8(&msg).unwrap_or("error");
-                self.finish_early(
-                    1,
-                    Status::Completed,
-                    None,
-                    Some(format_args!("bash: {msg}\n")),
-                );
+                self.finish_msg(1, Status::Completed, None, true, &[b"bash: ", msg.as_bytes(), b"\n"]);
                 return self.done_step();
             }
             Fail::DeferredSyntax(msg) => {
                 self.stdout.clear();
                 self.out_total = 0;
                 let msg = core::str::from_utf8(&msg).unwrap_or("syntax error");
-                self.finish_early(
-                    2,
-                    Status::Completed,
-                    None,
-                    Some(format_args!("bash: syntax error: Parse error at 1:1: {msg}\n")),
-                );
+                self.finish_msg(2, Status::Completed, None, true, &[b"bash: syntax error: Parse error at 1:1: ", msg.as_bytes(), b"\n"]);
                 return self.done_step();
             }
             Fail::Mem(MemError::Limit(id)) if id == limits::id_of_index(I_LIVE_BYTES) => {
-                let _ = writeln!(
-                    text,
-                    "bash: execution: live byte limit exceeded ({} bytes)",
-                    lim[I_LIVE_BYTES]
-                );
+                text.push_lim(b"execution: live byte", lim[I_LIVE_BYTES], b" bytes)");
                 "maxLiveBytes"
             }
             Fail::Mem(MemError::Limit(id)) if id == limits::id_of_index(I_FS_BYTES) => {
-                let _ = writeln!(
-                    text,
-                    "bash: filesystem size limit exceeded ({} bytes)",
-                    lim[I_FS_BYTES]
-                );
+                text.push_lim(b"filesystem size", lim[I_FS_BYTES], b" bytes)");
                 "maxFileSystemBytes"
             }
             Fail::Readonly(var) => {
                 let var = core::str::from_utf8(&var).unwrap_or("?");
-                self.finish_early(
-                    1,
-                    Status::Completed,
-                    None,
-                    Some(format_args!("bash: {var}: readonly variable\n")),
-                );
+                self.finish_msg(1, Status::Completed, None, true, &[b"bash: ", var.as_bytes(), b": readonly variable\n"]);
                 return self.done_step();
             }
             Fail::Unsupported(msg) => {
-                self.finish_early(1, Status::Completed, None, Some(format_args!("bash: {msg}\n")));
+                self.finish_msg(1, Status::Completed, None, true, &[b"bash: ", msg.as_bytes(), b"\n"]);
                 return self.done_step();
             }
             Fail::GlobHost => {
-                let msg = "glob: host mount not supported in this context";
-                self.finish_early(1, Status::Completed, None, Some(format_args!("bash: {msg}\n")));
+                self.finish_msg(1, Status::Completed, None, true, &[b"bash: ", b"glob: host mount not supported in this context\n"]);
+                return self.done_step();
+            }
+            Fail::CmdLimit { text: msg, limit } => {
+                self.finish_msg(126, Status::LimitExceeded, Some(limit), true, &[b"bash: ", &msg, b"\n"]);
                 return self.done_step();
             }
             Fail::CmdLimit { text: msg, limit } => {
