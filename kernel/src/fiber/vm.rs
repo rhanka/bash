@@ -41,6 +41,7 @@ mod case;
 mod cond;
 #[path = "cond_ops.rs"]
 mod cond_ops;
+#[path = "opts.rs"] mod opts;
 use super::fdio::FdIo;
 use super::fdtab::{FdTable, FdUndo};
 use fd_sched::is_redir_exec;
@@ -116,6 +117,7 @@ pub(super) struct Vm {
     pub(super) stat_reply: Option<Option<Stat>>,
     pub(super) pred_reply: Option<bool>,
     redir_req: Option<(Span, RedirPolicy)>,
+    pub(super) opt: opts::OptState,
 }
 
 impl Vm {
@@ -148,6 +150,7 @@ impl Vm {
             stat_reply: None,
             pred_reply: None,
             redir_req: None,
+            opt: opts::OptState::new(live),
         }
     }
 }
@@ -179,6 +182,7 @@ enum Frame {
         top: bool,
         in_cond: bool,
         negated: bool,
+        pipe_kind: u8,
         timed: bool,
         time_posix: bool,
     },
@@ -196,6 +200,7 @@ enum Frame {
     },
     RedirSetup(KBox<RedirSetup>),
     FdRestore(KBox<FdUndo>),
+    BareFdEnd(KBox<RedirSetup>), Xtrace(KBox<opts::XtraceState>), BodyCatch,
     ProcCleanup { fd: u8, path: KBytes, body: Option<Span> },
     /// `$(<file)` on a host mount, waiting on `vm.host_read`.
     ShorthandRead,
@@ -358,6 +363,7 @@ pub(super) struct Simple {
     arr_vals: KVec<Option<KVec<KBytes>>>,
     pub(super) path: PathSearch,
     ev: Option<KBox<WordEval>>,
+    pub(super) trace: opts::TraceBuf,
 }
 
 #[derive(Default)]
@@ -416,7 +422,7 @@ impl Fiber {
     pub(super) fn run_vm(&mut self) -> Result<Option<Step>, Fail> {
         loop {
             let program = self.vm.cur.clone().expect("ready fiber has a program");
-            match self.run_frames(&program)? {
+            match self.run_frames(&program).or_else(|f| self.handle_vm_fail(f).map(|()| None))? {
                 None if core::mem::take(&mut self.vm.switched) && !self.vm.exit_script => {}
                 done => return Ok(done),
             }
@@ -465,6 +471,7 @@ impl Fiber {
                             in_cond,
                         })?;
                     }
+                    if (self.opts.noexec || self.opts.verbose) && self.stmt_prelude(program, stmt.source_span, top)? { continue; }
                     if !stmt.pipelines.is_empty() {
                         self.vm.frames.try_push(Frame::AndOr {
                             stmt_id,
@@ -499,12 +506,14 @@ impl Fiber {
                     if run {
                         let pipeline_idx = stmt.pipelines.start as usize + index;
                         let pipe = ast.pipelines[pipeline_idx];
+                        let pipe_kind = self.start_pipe(ast, pipe)?;
                         self.vm.frames.try_push(Frame::PipelineEnd {
                             stmt_id,
                             index,
                             top,
                             in_cond,
                             negated: pipe.negated,
+                            pipe_kind,
                             timed: pipe.timed,
                             time_posix: pipe.time_posix,
                         })?;
@@ -529,6 +538,7 @@ impl Fiber {
                             })?;
                             return Ok(Some(Step::OutOfFuel));
                         }
+                        if index + 1 >= count { self.vm.opt.errexit_safe = true; }
                         if index + 1 < count {
                             self.vm.frames.try_push(Frame::AndOr {
                                 stmt_id,
@@ -547,6 +557,7 @@ impl Fiber {
                     top,
                     in_cond,
                     negated,
+                    pipe_kind,
                     timed,
                     time_posix,
                 } => {
@@ -558,10 +569,8 @@ impl Fiber {
                         };
                         self.write_out(Chan::Stderr, summary)?;
                     }
-                    if negated {
-                        self.last_exit = i32::from(self.last_exit == 0);
-                    }
                     let stmt = ast.stmts[stmt_id.0 as usize];
+                    if self.finish_pipeline_end(pipe_kind, negated, in_cond, index + 1 >= stmt.pipelines.len())? { continue; }
                     if index + 1 < stmt.pipelines.len() {
                         self.vm.frames.try_push(Frame::AndOr {
                             stmt_id,
@@ -676,6 +685,7 @@ impl Fiber {
                         drop(self.env.pop());
                         end.remaining = None;
                     }
+                    let stage_exit = self.last_exit;
                     let StageEnd {
                         env,
                         pipeline_idx,
@@ -688,6 +698,7 @@ impl Fiber {
                     } = KBox::into_inner(end);
                     self.env = env;
                     self.restore_state(state);
+                    self.record_stage_exit(stage_exit, abort)?;
                     if let Some(stage_idx) = next_stage {
                         let input = self.vm.pipes.pop().expect("pipeline has an output buffer");
                         if abort {
@@ -754,6 +765,7 @@ impl Fiber {
                         arr_vals: KVec::new_in(&self.live),
                         path: PathSearch::default(),
                         ev: None,
+                        trace: opts::TraceBuf::new(&self.live),
                     });
                     let flow = match self.simple(program, scmd, &mut simple) {
                         Ok(Some(flow)) => flow,
@@ -789,6 +801,7 @@ impl Fiber {
 
     #[inline(never)]
     fn step_simple_suspend(&mut self, ast: &Ast, cmd_id: CmdId, simple: Simple) -> Result<Option<Step>, Fail> {
+        if let Some(st) = self.vm.opt.xtrace_req.take() { self.vm.frames.try_push(Frame::SimpleResume(cmd_id, KBox::try_new_in(simple, &self.live).map_err(|(_, e)| e)?))?; self.vm.frames.try_push(Frame::Xtrace(st))?; return Ok(None); }
         let (r, s, h) = (self.vm.redir_req.take(), self.vm.subst_req.take(), self.vm.host_req.take());
         if r.is_none() && s.is_none() && h.is_none() { self.vm.simple = Some(simple); self.vm.frames.try_push(Frame::SimpleCmd(cmd_id))?; return Ok(Some(Step::OutOfFuel)); }
         self.vm.frames.try_push(Frame::SimpleResume(cmd_id, KBox::try_new_in(simple, &self.live).map_err(|(_, e)| e)?))?;
@@ -801,7 +814,7 @@ impl Fiber {
 
     #[inline(never)]
     fn step_simple_err(&mut self, simple: &mut Simple, fail: Fail) -> Result<Flow, Fail> {
-        if !matches!(fail, Fail::Unsupported(_) | Fail::BadSubstitution(_) | Fail::Arith(_) | Fail::Failglob(_) | Fail::BraceSeq(_) | Fail::Nounset(_)) { return Err(fail); }
+        if !matches!(fail, Fail::Unsupported(_) | Fail::BadSubstitution(_) | Fail::Arith(_) | Fail::Failglob(_) | Fail::BraceSeq(_) | Fail::Nounset(_) | Fail::PosixFatal { .. } | Fail::Readonly(_) | Fail::ParamExit(_)) { return Err(fail); }
         self.restore_after_command(simple)?;
         match fail {
             Fail::Unsupported(m) => { let (w, r) = m.split_once(": ").unwrap_or(("bash", m)); self.write_error(w.as_bytes(), r.as_bytes())?; self.last_exit = 1; }
@@ -809,8 +822,7 @@ impl Fiber {
             Fail::Arith(m) => self.write_arith_error(&m, false)?,
             Fail::Failglob(p) => { self.write_error(b"no match", &p)?; self.last_exit = 1; }
             Fail::BraceSeq(r) => self.command_error(&r, b"invalid sequence", 1)?,
-            Fail::Nounset(n) => { self.write_error(&n, b"unbound variable")?; self.last_exit = 1; return self.unwind_scope_exit(); }
-            _ => unreachable!(),
+            f => return Err(f),
         }
         Ok(Flow::Next)
     }
@@ -843,6 +855,7 @@ impl Fiber {
                                 in_cond: true,
                             })?;
                         } else if let Some(eb) = else_body {
+                            self.vm.frames.try_push(Frame::BodyCatch)?;
                             self.vm.frames.try_push(Frame::StmtList {
                                 list: eb,
                                 index: 0,
@@ -853,6 +866,7 @@ impl Fiber {
                             self.last_exit = 0;
                         }
                     } else if self.last_exit == 0 {
+                        self.vm.frames.try_push(Frame::BodyCatch)?;
                         self.vm.frames.try_push(Frame::StmtList {
                             list: slice[index].body,
                             index: 0,
@@ -898,7 +912,7 @@ impl Fiber {
                             }
                             if fi.arg.is_none() {
                                 self.hit("bash:expansion:word_glob")?;
-                                let (split, _) = self.expander(program).splitting(w);
+                                let (split, pos) = self.expander(program).splitting(w); if split && !pos { self.hit("bash:expansion:word_split")?; }
                                 fi.arg = Some(Argument::new(&self.expander(program), w, split));
                             }
                             let fi_ref = &mut *fi;
@@ -978,7 +992,7 @@ impl Fiber {
                         return Err(Fail::Readonly(bytes_in(var_name, &self.live)?));
                     }
                     let item = &fl.items[fl.index];
-                    let exported = self.env.get(var_name).is_some_and(|e| e.exported);
+                    let exported = self.opts.allexport || self.arrays.has_attr(var_name, VarAttrs::EXPORTED) || self.env.get(var_name).is_some_and(|e| e.exported);
                     self.env.set(var_name, item, exported)?;
                     fl.index += 1;
                     fl.ran_body = true;
@@ -1211,6 +1225,7 @@ impl Fiber {
                     credit.release_all();
                 }
                 Frame::Func(frame) => self.return_function(frame)?,
+                Frame::BareFdEnd(st) => self.finish_bare_fd(st), Frame::Xtrace(st) => return self.step_xtrace(program, st), Frame::BodyCatch => {}
                 _ => unreachable!(),
         }
         Ok(None)
@@ -1355,6 +1370,7 @@ impl Fiber {
                 let state = self.save_state()?;
                 let saved = KBox::try_new_in(SubshellEnd { env, state, parent_in_loop }, &self.live).map_err(|(_, e)| e)?;
                 self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
+                self.vm.frames.try_push(Frame::BodyCatch)?;
                 self.vm.frames.try_push(Frame::StmtList {
                     list: body,
                     index: 0,
@@ -1367,6 +1383,7 @@ impl Fiber {
                 if body.is_empty() {
                     self.last_exit = 0;
                 } else {
+                    self.vm.frames.try_push(Frame::BodyCatch)?;
                     self.vm.frames.try_push(Frame::StmtList {
                         list: body,
                         index: 0,
@@ -1529,6 +1546,7 @@ impl Fiber {
         self.fds = s.fds;
         self.last_arg = s.last_arg;
         self.truncate_cells(s.cells);
+        self.vm.opt.errexit_safe = false;
     }
 
     fn hit(&mut self, feature: &str) -> Result<(), Fail> {
@@ -1685,6 +1703,7 @@ impl Fiber {
                 .and_then(|pos| self.env.entry(pos))
                 .is_some_and(|(_, e)| e.exported);
             let value = self.apply_var_attrs(name, value)?;
+            if self.opts.xtrace || name == b"PIPESTATUS" { self.after_scalar_assign(&mut s.trace, name, &value)?; }
             let exported = has_command
                 || self.opts.allexport
                 || self.arrays.has_attr(name, VarAttrs::EXPORTED)
@@ -1738,9 +1757,7 @@ impl Fiber {
             return Ok(None);
         }
         let Some(cmd_word) = scmd.name else {
-            self.last_arg = None;
-            self.push_bare_redirs(scmd.redirs)?;
-            return Ok(Some(Flow::Next));
+            return self.finish_bare_simple(scmd.redirs, s);
         };
 
         if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
@@ -1832,6 +1849,7 @@ impl Fiber {
             self.last_exit = 0;
             return Ok(Some(Flow::Next));
         }
+        if self.opts.xtrace && !s.trace.done && !self.trace_simple_cmd(s)? { return Ok(None); }
 
         let name = s.name.as_ref().expect("command word expanded");
         let last_arg = s.args.last().unwrap_or(name);
@@ -2202,50 +2220,6 @@ impl Fiber {
         Ok(Some(Flow::Next))
     }
 
-    fn exec_set_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
-        let mut i = 0;
-        let mut changed = false;
-        while i < args.len() {
-            let a = args[i].as_slice();
-            if a.len() < 2 || !matches!(a[0], b'-' | b'+') {
-                break;
-            }
-            i += 1;
-            if a == b"--" {
-                break;
-            }
-            let enable = a[0] == b'-';
-            for &flag in &a[1..] {
-                if flag == b'o' {
-                    let Some(opt) = args.get(i) else { continue };
-                    if !self.opts.set_named(opt, enable) {
-                        return self.command_error(b"set", b"invalid option name", 2);
-                    }
-                    changed = true;
-                    i += 1;
-                    continue;
-                }
-                if !self.opts.set_short(flag, enable) {
-                    return self.command_error(b"set", b"invalid option", 2);
-                }
-                changed = true;
-            }
-        }
-        if i < args.len() || args.get(i.wrapping_sub(1)).is_some_and(|a| a.as_slice() == b"--") {
-            let mut next = KVec::with_capacity_in(args.len() - i, &self.live)?;
-            for arg in &args[i..] {
-                next.try_push(bytes_in(arg, &self.live)?)?;
-            }
-            let old = core::mem::replace(&mut self.params, next).len();
-            self.sync_positional_env(old, true)?;
-        }
-        if changed {
-            self.sync_shellopts()?;
-        }
-        self.last_exit = 0;
-        Ok(())
-    }
-
     fn hit_builtin(&mut self, name: &[u8]) -> Result<(), Fail> {
         if self.shell.coverage {
             const BUILTINS: core::ops::Range<usize> = 12..71;
@@ -2467,66 +2441,6 @@ impl Fiber {
         Ok(())
     }
 
-    fn exec_shopt_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
-        let (mut set_f, mut unset_f, mut quiet, mut use_o) = (false, false, false, false);
-        let mut i = 0;
-        while let Some(a) = args.get(i).map(KBytes::as_slice).filter(|a| a.len() >= 2 && a[0] == b'-') {
-            i += 1;
-            if a == b"--" {
-                break;
-            }
-            for &f in &a[1..] {
-                match f {
-                    b's' => set_f = true,
-                    b'u' => unset_f = true,
-                    b'q' => quiet = true,
-                    b'o' => use_o = true,
-                    b'p' => {}
-                    _ => return self.command_error(b"shopt", b"invalid option", 2),
-                }
-            }
-        }
-        let mut code = 0;
-        for arg in &args[i..] {
-            let opt = arg.as_slice();
-            let state = if set_f || unset_f {
-                let ok = if use_o {
-                    self.opts.set_named(opt, set_f)
-                } else {
-                    self.shopt.set_opt(opt, set_f)
-                };
-                ok.then_some(true)
-            } else if use_o {
-                self.opts.get_named(opt)
-            } else {
-                self.shopt.get_opt(opt)
-            };
-            match state {
-                None => {
-                    self.write_error(b"shopt", b"invalid shell option name")?;
-                    code = 1;
-                }
-                Some(_) if set_f || unset_f => {}
-                Some(on) => {
-                    code = if on { code } else { 1 };
-                    if !quiet {
-                        self.write_out(Chan::Stdout, opt)?;
-                        self.write_out(Chan::Stdout, if on { b"\ton\n" } else { b"\toff\n" })?;
-                    }
-                }
-            }
-        }
-        if set_f || unset_f {
-            if use_o {
-                self.sync_shellopts()?;
-            } else {
-                self.sync_bashopts()?;
-            }
-        }
-        self.last_exit = code;
-        Ok(())
-    }
-
     /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n` (§5.4).
     fn exec_loop_jump(&mut self, args: &[KBytes], is_continue: bool) -> Result<Flow, Fail> {
         let mut depth = 0usize;
@@ -2618,7 +2532,7 @@ impl Fiber {
                 end.abort = true;
                 undo.try_push(Frame::StageEnd(end))?;
             }
-            Frame::Restore { .. } | Frame::FdRestore(_)
+            Frame::Restore { .. } | Frame::FdRestore(_) | Frame::BareFdEnd(_)
             | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) => undo.try_push(frame)?,
             _ => {}
         }
@@ -2640,6 +2554,7 @@ impl Fiber {
             }
             self.last_exit = parse_int(a) as i32 & 0xff;
         }
+        self.vm.opt.errexit_safe = false;
         let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
             if matches!(frame, Frame::Func(_) | Frame::SubshellEnd(_) | Frame::SubstEnd(_)) {
