@@ -130,7 +130,14 @@ fn trap_clone_state_cost_charges_action_bytes() {
     assert_eq!(traps.state_cost(), 1);
     let big = [b'x'; 600];
     traps.set_trap(super::super::trap::SIG_ERR, Some(&big), 0, &live).unwrap();
-    assert_eq!(traps.state_cost(), 1 + (1 + 600 / super::super::BYTE_CHUNK as u64));
+    let big_c = 1 + 600 / super::super::BYTE_CHUNK as u64;
+    assert_eq!(traps.state_cost(), 1 + big_c);
+    traps.set_trap(super::super::trap::SIG_EXIT, Some(&big), 0, &live).unwrap();
+    assert_eq!(traps.state_cost(), big_c + big_c);
+    traps.set_trap(super::super::trap::SIG_ERR, None, 0, &live).unwrap();
+    assert_eq!(traps.state_cost(), big_c);
+    let parent = traps.enter_subshell(&live).unwrap();
+    assert_eq!((traps.state_cost(), parent.state_cost()), (big_c, big_c));
     let (r, _, _) = run_with("trap 'echo hi' EXIT; ( : )", &[], &[]);
     assert_eq!(r.exit, 0);
 }

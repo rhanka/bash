@@ -18,7 +18,7 @@ const INHERITED: u8 = 32;
 pub(crate) struct Traps {
     slots: KVec<KBytes>,
     flags: u8,
-    err_depth: u32,
+    err_depth: u64,
 }
 
 impl Traps {
@@ -31,7 +31,7 @@ impl Traps {
     }
 
     pub(crate) fn can_fire_err(&self, call_depth: u64) -> bool {
-        self.flags & (HAS_ERR | RUN_ERR | ERR_FIRED) == HAS_ERR && call_depth <= u64::from(self.err_depth)
+        self.flags & (HAS_ERR | RUN_ERR | ERR_FIRED) == HAS_ERR && call_depth <= self.err_depth
     }
 
     pub(crate) fn clear_err_fired(&mut self) {
@@ -39,10 +39,9 @@ impl Traps {
     }
 
     pub(crate) fn clamp_err_depth(&mut self, call_depth: u64) {
-        if u64::from(self.err_depth) > call_depth { self.err_depth = call_depth as u32; }
+        if self.err_depth > call_depth { self.err_depth = call_depth; }
     }
 
-    #[inline(never)]
     pub(crate) fn state_cost(&self) -> u64 {
         let mut cost = 0u64;
         for e in &self.slots {
@@ -70,7 +69,6 @@ impl Traps {
         self.slots.get(self.find(sig)?)?.get(1..)
     }
 
-    #[inline(never)]
     pub(crate) fn enter_subshell(&mut self, live: &Budget) -> Result<Traps, MemError> {
         let mut slots = KVec::new_in(live);
         for entry in self.slots.iter() { slots.try_push(bytes_in(entry, live)?)?; }
@@ -78,7 +76,6 @@ impl Traps {
         Ok(core::mem::replace(self, Self { slots, flags, err_depth: 0 }))
     }
 
-    #[inline(never)]
     pub(crate) fn set_trap(&mut self, sig: u8, action: Option<&[u8]>, call_depth: u64, live: &Budget) -> Result<(), MemError> {
         if self.flags & INHERITED != 0 {
             let mut i = self.slots.len();
@@ -91,7 +88,7 @@ impl Traps {
             self.flags &= !INHERITED;
         }
         if sig == SIG_ERR {
-            self.err_depth = if action.is_some() { call_depth.min(u64::from(u32::MAX)) as u32 } else { 0 };
+            self.err_depth = if action.is_some() { call_depth } else { 0 };
         }
         let pos = self.find(sig);
         let non_empty = match action {

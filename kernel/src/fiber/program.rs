@@ -107,16 +107,17 @@ impl Fiber {
         let prog_source = src_rc.clone().or_else(|| self.vm.cur_source.clone());
         let prog = KRc::try_new_in(Program { source, ast, source_name: prog_source }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
         self.vm.frames.try_reserve(2)?;
-        let (kind, in_cond) = if trap_flags != 0 {
-            (ProgKind::Trap { flags: trap_flags, saved_exit: trap_exit }, false)
+        let kind = if trap_flags != 0 {
+            ProgKind::Trap { flags: trap_flags, saved_exit: trap_exit }
         } else if let Some(rc) = src_rc {
             let saved_pos = match extra_args { Some(a) if !a.is_empty() => Some(self.enter_source_params(a)?), _ => None };
             let prior_source = self.vm.cur_source.replace(rc);
             self.vm.source_frames = self.vm.source_frames.saturating_add(1);
-            (ProgKind::Source { prior_source, saved_pos }, self.cur_in_cond())
+            ProgKind::Source { prior_source, saved_pos }
         } else {
-            (ProgKind::Eval, self.cur_in_cond())
+            ProgKind::Eval
         };
+        let in_cond = trap_flags == 0 && self.cur_in_cond();
         let prior = self.switch_program(prog);
         self.vm.source_depth = self.vm.source_depth.saturating_add(1);
         let pe = KBox::try_new_in(ProgEnd { prior, kind }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
@@ -141,7 +142,7 @@ impl Fiber {
                 }
             }
             ProgKind::Trap { flags, saved_exit } => {
-                let f = if check_budget { flags } else { (flags & !trap_exec::TRAP_ERREXIT) | trap_exec::TRAP_UNWIND };
+                let f = if check_budget { flags } else { flags | trap_exec::TRAP_UNWIND };
                 let res = self.finish_trap_prog(f, saved_exit);
                 if check_budget { res?; }
             }

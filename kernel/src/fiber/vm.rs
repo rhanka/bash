@@ -458,7 +458,6 @@ impl Fiber {
         }
     }
 
-    #[inline(never)]
     fn exit_fire_for(&self, frame: &Frame) -> bool {
         if !self.traps.can_fire_exit() {
             return false;
@@ -468,10 +467,7 @@ impl Fiber {
             Frame::StageEnd(e) => !e.abort,
             Frame::FdRestore(_) => match self.vm.frames.last() {
                 Some(Frame::StageEnd(e)) => !e.abort,
-                Some(Frame::SubshellEnd(_)) => true,
-                Some(Frame::BodyCatch) if self.vm.frames.len() >= 2 => {
-                    matches!(self.vm.frames[self.vm.frames.len() - 2], Frame::SubshellEnd(_))
-                }
+                Some(Frame::SubshellEnd(_) | Frame::BodyCatch) => true,
                 _ => false,
             },
             _ => false,
@@ -1580,16 +1576,28 @@ impl Fiber {
     fn state_cost(&self) -> u64 {
         let bytes = |b: &[u8]| 1 + (b.len() / BYTE_CHUNK) as u64;
         let mut cost = 1 + bytes(&self.cwd);
-        cost += self.params.iter().map(|p| bytes(p)).sum::<u64>();
-        cost += (self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len()) as u64;
-        cost += self.traps.state_cost();
-        cost += self.env.iter().map(|(n, e)| bytes(n.bytes()) + (e.value.len() / BYTE_CHUNK) as u64).sum::<u64>();
+        for p in self.params.iter() {
+            cost = cost.wrapping_add(bytes(p));
+        }
+        cost = cost.wrapping_add((self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len()) as u64);
+        cost = cost.wrapping_add(self.traps.state_cost());
+        for (n, e) in self.env.iter() {
+            cost = cost.wrapping_add(bytes(n.bytes()).wrapping_add((e.value.len() / BYTE_CHUNK) as u64));
+        }
         for (name, arr) in self.arrays.arrays.iter() {
-            cost += bytes(name);
-            cost += match arr {
-                ShellArray::Indexed(v) => v.iter().map(|(_, x)| bytes(x)).sum::<u64>(),
-                ShellArray::Assoc(v) => v.iter().map(|(k, x)| bytes(k) + bytes(x)).sum::<u64>(),
-            };
+            cost = cost.wrapping_add(bytes(name));
+            match arr {
+                ShellArray::Indexed(v) => {
+                    for (_, x) in v.iter() {
+                        cost = cost.wrapping_add(bytes(x));
+                    }
+                }
+                ShellArray::Assoc(v) => {
+                    for (k, x) in v.iter() {
+                        cost = cost.wrapping_add(bytes(k).wrapping_add(bytes(x)));
+                    }
+                }
+            }
         }
         cost
     }
@@ -2594,18 +2602,17 @@ impl Fiber {
 
     /// Keeps a frame that undoes state while `return`, `break` or `continue` unwinds; a crossed
     /// pipeline stage still restores its state but runs no later stage.
-    fn keep_undo(frame: Frame, undo: &mut KVec<Frame>) -> Result<(), Fail> {
+    fn keep_undo(mut frame: Frame, undo: &mut KVec<Frame>) -> Result<(), Fail> {
         match frame {
             Frame::StageEnd(mut end) => {
                 end.abort = true;
                 undo.try_push(Frame::StageEnd(end))?;
             }
-            Frame::ProgEnd(mut pe) => {
-                if let program::ProgKind::Trap { flags, .. } = &mut pe.kind { *flags |= trap_exec::TRAP_UNWIND; }
-                undo.try_push(Frame::ProgEnd(pe))?;
-            }
             Frame::Restore { .. } | Frame::FdRestore(_) | Frame::BareFdEnd(_)
-            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) => undo.try_push(frame)?,
+            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_) => {
+                trap_exec::mark_trap_unwind(&mut frame);
+                undo.try_push(frame)?;
+            }
             _ => {}
         }
         Ok(())
@@ -2682,9 +2689,7 @@ impl Fiber {
                 }
                 Frame::Restore { .. } | Frame::FdRestore(_) | Frame::SetLastArg(_) | Frame::ProcCleanup { .. }
                 | Frame::Func(_) | Frame::ProgEnd(_) => {
-                    if let Frame::ProgEnd(pe) = &mut frame {
-                        if let program::ProgKind::Trap { flags, .. } = &mut pe.kind { *flags |= trap_exec::TRAP_UNWIND; }
-                    }
+                    trap_exec::mark_trap_unwind(&mut frame);
                     undo.try_push(frame)?;
                 }
                 Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {

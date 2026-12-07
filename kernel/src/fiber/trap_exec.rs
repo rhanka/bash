@@ -8,6 +8,14 @@ pub(super) const TRAP_ERR: u8 = 2;
 pub(super) const TRAP_ERREXIT: u8 = 4;
 pub(super) const TRAP_UNWIND: u8 = 8;
 
+/// Marks a `ProgEnd(Trap)` frame as unwound so `end_program` skips restore and `errexit`.
+#[inline(never)]
+pub(super) fn mark_trap_unwind(frame: &mut Frame) {
+    if let Frame::ProgEnd(pe) = frame {
+        if let super::program::ProgKind::Trap { flags, .. } = &mut pe.kind { *flags |= TRAP_UNWIND; }
+    }
+}
+
 impl Fiber {
     #[inline(never)]
     pub(super) fn fire_top_exit(&mut self) -> Result<(), Fail> {

@@ -4,19 +4,15 @@ use super::*;
 use crate::mem::MemError;
 
 #[inline(never)]
-fn push_all(out: &mut KBytes, parts: &[&[u8]]) -> Result<(), MemError> {
-    for p in parts { out.try_extend_from_slice(p)?; }
-    Ok(())
-}
-
-#[inline(never)]
 fn fmt_trap_line(out: &mut KBytes, sig: u8, action: &[u8]) -> Result<(), MemError> {
     out.try_extend_from_slice(b"trap -- '")?;
     for &b in action {
         if b == b'\'' { out.try_extend_from_slice(b"'\\''")?; } else { out.try_push(b)?; }
     }
     let pre: &[u8] = if sig == SIG_EXIT || sig == SIG_ERR { b"' " } else { b"' SIG" };
-    push_all(out, &[pre, sig_name(sig), b"\n"])
+    out.try_extend_from_slice(pre)?;
+    out.try_extend_from_slice(sig_name(sig))?;
+    out.try_extend_from_slice(b"\n")
 }
 
 impl Fiber {
@@ -44,10 +40,13 @@ impl Fiber {
         let mut failed = false;
         let show = flags != 0 || ops.is_empty();
         if flags & 1 != 0 {
-            for n in 1..=31u8 {
+            let mut n = 1u8;
+            while n <= 31 {
                 let hdr = [if n < 10 { b' ' } else { b'0' + n / 10 }, b'0' + n % 10, b')', b' ', b'S', b'I', b'G'];
-                let sep: &[u8] = if n % 5 == 0 || n == 31 { b"\n" } else { b"\t" };
-                push_all(&mut out, &[&hdr[..], sig_name(n), sep])?;
+                out.try_extend_from_slice(&hdr)?;
+                out.try_extend_from_slice(sig_name(n))?;
+                out.try_extend_from_slice(if n % 5 == 0 || n == 31 { b"\n" } else { b"\t" })?;
+                n = n.wrapping_add(1);
             }
         } else if show && ops.is_empty() {
             for sig in 0..SIG_SLOTS {
