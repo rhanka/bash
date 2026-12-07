@@ -44,3 +44,16 @@ test("l9b1 S2 security: head & tail refuse outside-volume and empty/NUL paths as
     );
   }
 });
+
+test("l9b1 S3 security: wc and cut reject outside-volume and empty operands safely", async () => {
+  const b = new Bash();
+  for (const [script, wantErr] of [
+    ["wc /etc/passwd", "wc: /etc/passwd: No such file or directory\n"],
+    ["cut -c 1 /etc/passwd", "cut: /etc/passwd: No such file or directory\n"],
+    ["wc ''", "wc: : No such file or directory\n"],
+    ["cut -f 1 ''", "cut: : No such file or directory\n"],
+  ]) {
+    const r = await b.exec(script);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["", wantErr, 1], script);
+  }
+});

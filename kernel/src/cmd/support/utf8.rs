@@ -1,0 +1,76 @@
+//! Streaming UTF-8 validation, scalar counting, and BOM detection across chunk boundaries.
+
+#[derive(Clone, Copy)]
+pub(crate) struct Utf8Scan {
+    carry: [u8; 4],
+    carry_len: u8,
+    valid: bool,
+    scalars: u64,
+    bom: [u8; 3],
+    seen: u8,
+}
+
+impl Utf8Scan {
+    pub(crate) const fn new() -> Self {
+        Self { carry: [0; 4], carry_len: 0, valid: true, scalars: 0, bom: [0; 3], seen: 0 }
+    }
+
+    pub(crate) fn step(&mut self, slice: &[u8]) {
+        let mut bi = 0usize;
+        while self.seen < 3 {
+            let Some(&b) = slice.get(bi) else { break; };
+            if let Some(slot) = self.bom.get_mut(self.seen as usize) { *slot = b; }
+            self.seen = self.seen.saturating_add(1);
+            bi = bi.saturating_add(1);
+        }
+        if !self.valid || slice.is_empty() { return; }
+        for &b in slice {
+            if (b & 0xC0) != 0x80 { self.scalars = self.scalars.saturating_add(1); }
+        }
+        let mut rest = slice;
+        if self.carry_len > 0 {
+            let need = match self.carry[0] {
+                0xC2..=0xDF => 2usize,
+                0xE0..=0xEF => 3usize,
+                0xF0..=0xF4 => 4usize,
+                _ => { self.valid = false; return; }
+            };
+            let clen = self.carry_len as usize;
+            let take = need.saturating_sub(clen).min(rest.len());
+            if let (Some(dst), Some(src)) = (self.carry.get_mut(clen..clen.saturating_add(take)), rest.get(..take)) {
+                dst.copy_from_slice(src);
+            }
+            let total = clen.saturating_add(take);
+            if total < need {
+                if let Err(e) = core::str::from_utf8(self.carry.get(..total).unwrap_or(b"")) {
+                    if e.error_len().is_some() { self.valid = false; return; }
+                }
+                self.carry_len = total as u8;
+                return;
+            }
+            if core::str::from_utf8(self.carry.get(..need).unwrap_or(b"")).is_err() {
+                self.valid = false;
+                return;
+            }
+            self.carry_len = 0;
+            rest = rest.get(take..).unwrap_or(b"");
+        }
+        if let Err(e) = core::str::from_utf8(rest) {
+            if e.error_len().is_some() {
+                self.valid = false;
+                return;
+            }
+            let tail = rest.get(e.valid_up_to()..).unwrap_or(b"");
+            for (dst, &src) in self.carry.iter_mut().zip(tail.iter()) { *dst = src; }
+            self.carry_len = tail.len() as u8;
+        }
+    }
+
+    /// Returns `(is_valid_utf8, starts_with_bom, scalar_count_excluding_leading_bom)`.
+    pub(crate) fn finish(&self, total_bytes: u64) -> (bool, bool, u64) {
+        let is_utf8 = self.valid && self.carry_len == 0;
+        let has_bom = is_utf8 && self.seen == 3 && self.bom == [0xEF, 0xBB, 0xBF];
+        let chars = if is_utf8 { self.scalars.saturating_sub(u64::from(has_bom)) } else { total_bytes };
+        (is_utf8, has_bom, chars)
+    }
+}

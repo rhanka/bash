@@ -101,3 +101,31 @@ test("l9b1 S2 fuzz: >= 2000 head and >= 2000 tail cases end with 0, 1 or 126 in 
   assert.ok(dt < 2000, `l9b1 S2 fuzz took ${dt.toFixed(1)} ms (limit 2000 ms)`);
   assert.deepEqual((await b.exec("echo healthy")).stdout, "healthy\n");
 });
+
+test("l9b1 S3 fuzz: >= 2000 wc and >= 2000 cut cases end with 0, 1 or 126 in < 2 s", async () => {
+  const b = new Bash({ executionLimitProfile: "normal", files: { "/home/user/f": "a\tb\tc\n1\t2\t3\n", "/home/user/e": "" } });
+  await b.exec("echo warm");
+  let state = 0x4c39_6231_5333_4655n;
+  const nextU32 = () => Number(((state = (state * 6364136223846793005n + 1442695040888963407n) & 0xffffffffffffffffn) >> 32n) & 0xffffffffn);
+  const pick = (arr) => arr[nextU32() % arr.length];
+  const wcTok = ["-l", "-w", "-c", "-m", "-lw", "-lé", "--lines=2", "--bogus", "--", "-", "--help", "f", "e", "nope", ""];
+  const cutTok = ["-d", ",", "-d,", "-d''", "-f", "1", "2,1", "1-2-3", "-", "0", "3-2", "-f1", "-c", "1-2", "-s", "--only-delimited", "-sx", "--", "--help", "f", "e", "nope"];
+  const t0 = performance.now();
+  const batch = [];
+  const flush = async () => {
+    if (!batch.length) return;
+    const r = await b.exec(batch.splice(0).join("\n"));
+    assert.ok(r.exitCode === 0 || r.exitCode === 1 || r.exitCode === 126, `${r.exitCode}: ${r.stderr}`);
+  };
+  for (const [cmd, toks] of [["wc", wcTok], ["cut", cutTok]]) {
+    for (let i = 0; i < 2000; i++) {
+      const args = Array.from({ length: nextU32() % 5 }, () => sq(pick(toks)));
+      batch.push(`${cmd} ${args.join(" ")}`);
+      if (batch.length >= 200) await flush();
+    }
+  }
+  await flush();
+  const dt = performance.now() - t0;
+  assert.ok(dt < 2000, `l9b1 S3 fuzz took ${dt.toFixed(1)} ms (limit 2000 ms)`);
+  assert.deepEqual((await b.exec("echo healthy")).stdout, "healthy\n");
+});

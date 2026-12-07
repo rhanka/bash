@@ -45,7 +45,7 @@ test("l9b1 S1 coverage: cases 6, 14 and consequences 1-5", async () => {
 test("l9b1 S1 coverage: consequence 6 (browser entry filters cmd:flag:*)", async () => {
   await BrowserBash.precompile(readFileSync(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url)));
   const hits = [];
-  const r = await new BrowserBash({ coverage: { hit: (f) => hits.push(f) } }).exec("env -i A=1; basename -a -s .c x.c; head -n 1 -q; tail -c 1 -v");
+  const r = await new BrowserBash({ coverage: { hit: (f) => hits.push(f) } }).exec("env -i A=1; basename -a -s .c x.c; head -n 1 -q; tail -c 1 -v; wc -l -w -c -m; cut -d , -f 1 -s <<< 'a,b'; cut -c 1 <<< a");
   assert.equal(r.exitCode, 0);
   assert.deepEqual(hits.filter((h) => h.startsWith("cmd:flag:")), []);
   assert.ok(hits.includes("bash:cmd:SimpleCommand"));
@@ -68,4 +68,25 @@ test("l9b1 S2 coverage: head & tail flags and consequences 1-5", async () => {
   }
   const lim = await hitsFor("head -c 5 a.txt", { files, cwd: "/home/user", executionLimits: { maxOutputSize: 4 } });
   assert.deepEqual([lim.r.exitCode, lim.flags], [126, ["cmd:flag:head:-c"]]);
+});
+
+test("l9b1 S3 coverage: wc and cut flags and consequences 1-5", async () => {
+  const files = { "/home/user/a": "a,b\n" };
+  for (const [script, wantExit, wantFlags] of [
+    ["wc -l -w -c -m a", 0, ["cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c", "cmd:flag:wc:-m"]],
+    ["wc -lw a", 0, []],
+    ["wc -l -l a", 0, ["cmd:flag:wc:-l", "cmd:flag:wc:-l"]],
+    ["wc -- -l a", 1, ["cmd:flag:wc:-l"]],
+    ["wc -l --help", 0, ["cmd:flag:wc:-l"]],
+    ["cut -d , -f 1 -s a", 0, ["cmd:flag:cut:-d", "cmd:flag:cut:-f", "cmd:flag:cut:-s"]],
+    ["cut -c 1 a", 0, ["cmd:flag:cut:-c"]],
+    ["cut -d, -f1 a", 0, []],
+    ["cut -f", 1, ["cmd:flag:cut:-f"]],
+  ]) {
+    const { r, flags } = await hitsFor(script, { files, cwd: "/home/user" });
+    assert.equal(r.exitCode, wantExit, script);
+    assert.deepEqual(flags, wantFlags, script);
+  }
+  const lim = await hitsFor("cut -c 1-5 a", { files: { "/home/user/a": "123456789\n" }, cwd: "/home/user", executionLimits: { maxOutputSize: 4 } });
+  assert.deepEqual([lim.r.exitCode, lim.flags], [126, ["cmd:flag:cut:-c"]]);
 });
