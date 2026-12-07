@@ -386,6 +386,7 @@ struct Program {
     #[allow(dead_code)]
     source: KBytes,
     ast: Ast,
+    source_name: Option<KRc<KBytes>>,
 }
 
 pub struct Fiber {
@@ -1359,7 +1360,7 @@ impl Fiber {
             drop(source);
             return Some(self.end_fail(e));
         }
-        match KRc::try_new_in(Program { source, ast }, &self.live) {
+        match KRc::try_new_in(Program { source, ast, source_name: None }, &self.live) {
             Ok(program) => self.vm.cur = Some(program),
             Err((program, e)) => {
                 drop(program);

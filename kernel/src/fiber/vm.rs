@@ -89,7 +89,6 @@ pub(super) struct FuncBody {
     prog: KRc<Program>,
     body: CmdId,
     redirs: Span,
-    source: Option<KRc<KBytes>>,
 }
 
 pub(super) struct Vm {
@@ -105,6 +104,7 @@ pub(super) struct Vm {
     pub(super) source_frames: u32,
     pub(super) cur_source: Option<KRc<KBytes>>,
     pub(super) source_tail: KVec<KBytes>,
+    pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
     call_line: u32,
     pub pipes: KVec<KChunks>,
@@ -146,6 +146,7 @@ impl Vm {
             source_frames: 0,
             cur_source: None,
             source_tail: KVec::new_in(live),
+            saved_source_tails: KVec::new_in(live),
             call_line: 0,
             pipes: KVec::new_in(live),
             redirect_reply: None,
@@ -751,8 +752,7 @@ impl Fiber {
                     }
                     let prog = self.vm.cur.clone().expect("running program");
                     let key = bytes_in(ast.bytes(name), &self.live)?;
-                    let source = self.vm.cur_source.clone();
-                    self.vm.functions.try_insert(key, FuncBody { prog, body, redirs, source })?;
+                    self.vm.functions.try_insert(key, FuncBody { prog, body, redirs })?;
                     self.last_exit = 0;
                 }
                 _ => unreachable!(),

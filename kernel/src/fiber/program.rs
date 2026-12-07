@@ -94,11 +94,12 @@ impl Fiber {
         };
         if ast.root.is_empty() { self.last_exit = 0; return Ok(()); }
         let root = ast.root;
-        let prog = KRc::try_new_in(Program { source, ast }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
+        let src_rc = source_name.map(|n| KRc::try_new_in(n, &self.live).map_err(|(_, e)| Fail::Mem(e))).transpose()?;
+        let prog_source = src_rc.clone().or_else(|| self.vm.cur_source.clone());
+        let prog = KRc::try_new_in(Program { source, ast, source_name: prog_source }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
         self.vm.frames.try_reserve(2)?;
         let in_cond = self.cur_in_cond();
-        let kind = if let Some(name) = source_name {
-            let rc = KRc::try_new_in(name, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
+        let kind = if let Some(rc) = src_rc {
             let saved_pos = match extra_args { Some(a) if !a.is_empty() => Some(self.enter_source_params(a)?), _ => None };
             let prior_source = self.vm.cur_source.replace(rc);
             self.vm.source_frames = self.vm.source_frames.saturating_add(1);

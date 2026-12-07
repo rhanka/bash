@@ -11,10 +11,6 @@ pub(super) struct FuncFrame {
     call_line: u32,
     /// The program active at the call site (§4.3).
     prior_prog: KRc<Program>,
-    /// `BASH_SOURCE[0]` for this function (`None` = `"main"`, §5.9.2).
-    source: Option<KRc<KBytes>>,
-    /// Saved `vm.source_tail` while inside the function body.
-    prior_tail: KVec<KBytes>,
     /// Locals declared in this frame, in declaration order, indexed by name for O(log N) lookup.
     cells: OrderedNames<SavedCell>,
 }
@@ -141,6 +137,9 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn call_function(&mut self, name: &[u8], args: KVec<KBytes>, func: FuncBody) -> Result<(), Fail> {
         self.vm.frames.try_reserve(2)?;
+        if !self.vm.source_tail.is_empty() {
+            self.vm.saved_source_tails.try_reserve(1)?;
+        }
         let in_cond = self.cur_in_cond();
         let prog = func.prog.clone();
         let frame = FuncFrame {
@@ -148,12 +147,15 @@ impl Fiber {
             name: bytes_in(name, &self.live)?,
             call_line: self.vm.call_line,
             prior_prog: self.switch_program(func.prog),
-            source: func.source,
-            prior_tail: core::mem::replace(&mut self.vm.source_tail, KVec::new_in(&self.live)),
             cells: OrderedNames::new_in(&self.live),
         };
+        let boxed = KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?;
+        if !self.vm.source_tail.is_empty() {
+            let tail = core::mem::replace(&mut self.vm.source_tail, KVec::new_in(&self.live));
+            self.vm.saved_source_tails.try_push((self.vm.call_depth, tail))?;
+        }
         self.vm.call_depth += 1;
-        self.vm.frames.try_push(Frame::Func(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?))?;
+        self.vm.frames.try_push(Frame::Func(boxed))?;
         if !func.redirs.is_empty() {
             self.vm.frames.try_push(Frame::ExecCmd { cmd: func.body, in_cond })?;
             self.push_redir_setup(func.redirs, RedirPolicy::Scoped, false)?;
@@ -180,11 +182,15 @@ impl Fiber {
 
     #[inline(never)]
     fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Result<(), Fail> {
-        let FuncFrame { prior_params, name, prior_prog, prior_tail, mut cells, .. } = KBox::into_inner(frame);
+        let FuncFrame { prior_params, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
         let old_params = core::mem::replace(&mut self.params, prior_params).len();
-        self.vm.source_tail = prior_tail;
         self.switch_program(prior_prog);
         self.vm.call_depth -= 1;
+        if self.vm.saved_source_tails.last().is_some_and(|(d, _)| *d == self.vm.call_depth) {
+            if let Some((_, tail)) = self.vm.saved_source_tails.pop() {
+                self.vm.source_tail = tail;
+            }
+        }
         drop(name);
         let mut err = None;
         reserve_scope(|| {
@@ -374,15 +380,23 @@ impl Fiber {
         }
         self.charge_work(1 + self.vm.frames.len() as u64 / 64)?;
         let mut out = KVec::with_capacity_in(self.vm.call_depth as usize, &self.live)?;
+        let mut prog = self.vm.cur.as_deref();
         for frame in self.vm.frames.iter().rev() {
-            let Frame::Func(f) = frame else { continue };
-            let line = super::super::expand::number(i64::from(f.call_line));
-            let item: &[u8] = match var {
-                b"FUNCNAME" => &f.name,
-                b"BASH_LINENO" => line.bytes(),
-                _ => f.source.as_deref().map_or(b"main".as_slice(), KBytes::as_slice),
-            };
-            out.try_push(self.copy_charged(item)?)?;
+            match frame {
+                Frame::ProgEnd(pe) => prog = Some(&pe.prior),
+                Frame::Xtrace(st) => prog = Some(&st.prior_prog),
+                Frame::Func(f) => {
+                    let line = super::super::expand::number(i64::from(f.call_line));
+                    let item: &[u8] = match var {
+                        b"FUNCNAME" => &f.name,
+                        b"BASH_LINENO" => line.bytes(),
+                        _ => prog.and_then(|p| p.source_name.as_deref()).map_or(b"main".as_slice(), KBytes::as_slice),
+                    };
+                    out.try_push(self.copy_charged(item)?)?;
+                    prog = Some(&f.prior_prog);
+                }
+                _ => {}
+            }
         }
         Ok(Some(out))
     }
