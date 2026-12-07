@@ -119,13 +119,14 @@ impl Fiber {
         if self.ifs_bytes().is_empty() {
             return false;
         }
-        if let [WordPart::ParamExpand(i)] = parts {
-            let name = ast.bytes(ast.param_expands[*i as usize].parameter);
-            if !matches!(super::param::target(name), super::param::Target::Other) {
-                return false;
+        parts.iter().any(|p| match p {
+            WordPart::ParamExpand(i) => {
+                let pe = ast.param_expands[*i as usize];
+                pe.op.is_some() || matches!(super::param::target(ast.bytes(pe.parameter)), super::param::Target::Other)
             }
-        }
-        parts.iter().any(|p| matches!(p, WordPart::ParamExpand(_) | WordPart::CommandSubst { .. } | WordPart::ArithExpand { .. }))
+            WordPart::CommandSubst { .. } | WordPart::ArithExpand { .. } => true,
+            _ => false,
+        })
     }
 
     fn assemble(&mut self, ast: &Ast, segs: &[Seg], out: &mut KVec<KBytes>) -> Result<(), Fail> {

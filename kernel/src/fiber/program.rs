@@ -1,0 +1,133 @@
+//! Runtime parsing and `ProgEnd` frames for `eval` and `source`/`.` (L5-6, §4.3, §5.9).
+use super::array::I_SOURCE_DEPTH;
+use super::expand::number;
+use super::*;
+
+pub(super) struct SavedSourceParams {
+    pub(super) prior_params: KVec<KBytes>,
+    pub(super) prior_tail: KVec<KBytes>,
+}
+
+pub(super) enum ProgKind {
+    Eval,
+    Source { prior_source: Option<KRc<KBytes>>, saved_pos: Option<SavedSourceParams> },
+}
+
+pub(super) struct ProgEnd {
+    pub(super) prior: KRc<Program>,
+    pub(super) kind: ProgKind,
+}
+
+fn is_blank_bytes(bytes: &[u8]) -> bool {
+    if bytes.is_ascii() { bytes.iter().all(|&b| matches!(b, b'\t'..=b'\r' | b' ')) } else { Fiber::is_blank_unicode(bytes) }
+}
+
+impl Fiber {
+    /// `eval [arg ...]` (§5.9.1, §5.9.3): validates options, caps, depth and parses onto `Vm.frames`.
+    #[inline(never)]
+    pub(super) fn exec_eval(&mut self, args: &[KBytes]) -> Result<Flow, Fail> {
+        let mut start = 0usize;
+        if let Some(first) = args.first() {
+            if first.as_slice() == b"--" {
+                start = 1;
+            } else if first.len() >= 2 && first.first() == Some(&b'-') {
+                self.diag(&[b"eval: ", first.get(..2).unwrap_or(b"-?"), b": invalid option"], 2)?;
+                self.write_out(Chan::Stderr, b"eval: usage: eval [arg ...]\n")?;
+                return Ok(Flow::Next);
+            }
+        }
+        let ops = args.get(start..).unwrap_or(&[]);
+        if ops.is_empty() { self.last_exit = 0; return Ok(Flow::Next); }
+        let (mut total, mut all_blank) = (0u64, true);
+        for (i, a) in ops.iter().enumerate() {
+            if i > 0 { total = total.checked_add(1).ok_or(Fail::StringLength)?; }
+            total = total.checked_add(a.len() as u64).ok_or(Fail::StringLength)?;
+            if all_blank && !is_blank_bytes(a) { all_blank = false; }
+        }
+        if total > self.shell.lim.vals[I_STRING_LENGTH] { return Err(Fail::StringLength); }
+        if all_blank { self.last_exit = 0; return Ok(Flow::Next); }
+        let cap = self.shell.lim.vals[I_SOURCE_DEPTH];
+        if self.vm.source_depth >= cap { return Err(Fail::EvalDepth { trap: false, cap }); }
+        let cap_usize = usize::try_from(total).map_err(|_| Fail::StringLength)?;
+        let mut joined = KBytes::with_capacity_in(cap_usize, &self.live)?;
+        for (i, a) in ops.iter().enumerate() {
+            if i > 0 { joined.try_push(b' ')?; }
+            joined.try_extend_from_slice(a)?;
+        }
+        self.parse_and_enter(joined, b"eval", None, None)?;
+        Ok(Flow::Next)
+    }
+
+    /// Pre-charges work, normalizes, parses on L5-5's explicit-stack parser, and pushes `ProgEnd`.
+    #[inline(never)]
+    pub(super) fn parse_and_enter(
+        &mut self, mut source: KBytes, label: &[u8], source_name: Option<KBytes>, extra_args: Option<KVec<KBytes>>,
+    ) -> Result<(), Fail> {
+        self.charge_work(1 + (source.len() as u64) / (BYTE_CHUNK as u64))?;
+        if is_blank_bytes(&source) { self.last_exit = 0; return Ok(()); }
+        let fast = source.is_ascii()
+            && !source.contains(&b'\n')
+            && source.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' '));
+        if !fast { source = syntax::normalize(&source, &self.live)?; }
+        let units = utf16_len(&source);
+        if units > 1_000_000 {
+            let n = number(units as i64);
+            return self.diag(&[label, b": Parse error at 1:1: Input too large: ", n.bytes(), b" bytes exceeds limit of 1000000"], 1);
+        }
+        let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
+        let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
+        let mut charge = |u: u64| -> Result<(), ()> {
+            let next = work_cell.get().checked_add(u).ok_or(())?;
+            if next > work_cap { return Err(()); }
+            work_cell.set(next);
+            Ok(())
+        };
+        let ast = match Ast::parse(&source, max_hd, &self.live, &mut charge) {
+            Ok(ast) => ast,
+            Err(syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
+            Err(syntax::Error::Work) => return Err(Fail::Work),
+            Err(syntax::Error::Lexer { line, message }) => return Err(Fail::LexerFatal { line, msg: message }),
+            Err(syntax::Error::Parser { line, col, message }) => {
+                let (l, c) = (number(i64::from(line)), number(i64::from(col)));
+                return self.diag(&[label, b": Parse error at ", l.bytes(), b":", c.bytes(), b": ", &message], 1);
+            }
+        };
+        if ast.root.is_empty() { self.last_exit = 0; return Ok(()); }
+        let root = ast.root;
+        let src_rc = source_name.map(|n| KRc::try_new_in(n, &self.live).map_err(|(_, e)| Fail::Mem(e))).transpose()?;
+        let prog_source = src_rc.clone().or_else(|| self.vm.cur_source.clone());
+        let prog = KRc::try_new_in(Program { source, ast, source_name: prog_source }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
+        self.vm.frames.try_reserve(2)?;
+        let in_cond = self.cur_in_cond();
+        let kind = if let Some(rc) = src_rc {
+            let saved_pos = match extra_args { Some(a) if !a.is_empty() => Some(self.enter_source_params(a)?), _ => None };
+            let prior_source = self.vm.cur_source.replace(rc);
+            self.vm.source_frames = self.vm.source_frames.saturating_add(1);
+            ProgKind::Source { prior_source, saved_pos }
+        } else {
+            ProgKind::Eval
+        };
+        let prior = self.switch_program(prog);
+        self.vm.source_depth = self.vm.source_depth.saturating_add(1);
+        let pe = KBox::try_new_in(ProgEnd { prior, kind }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
+        self.vm.frames.try_push(Frame::ProgEnd(pe))?;
+        self.vm.frames.try_push(Frame::StmtList { list: root, index: 0, top: false, in_cond })?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn end_program(&mut self, frame: KBox<ProgEnd>, check_budget: bool) -> Result<(), Fail> {
+        let ProgEnd { prior, kind } = KBox::into_inner(frame);
+        self.switch_program(prior);
+        self.vm.source_depth = self.vm.source_depth.saturating_sub(1);
+        if let ProgKind::Source { prior_source, saved_pos } = kind {
+            self.vm.source_frames = self.vm.source_frames.saturating_sub(1);
+            self.vm.cur_source = prior_source;
+            if let Some(sp) = saved_pos {
+                let res = self.exit_source_params(sp);
+                if check_budget { res?; }
+            }
+        }
+        Ok(())
+    }
+}

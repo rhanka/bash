@@ -25,3 +25,12 @@ test("l5 perf: 1 000 function calls with 2 arguments and one local, median <= 25
   console.log(`# l5-perf function calls: ${ms.toFixed(2)} ms (ceiling 25)`);
   assert.ok(ms <= 25, `${ms.toFixed(2)} ms > 25 ms`);
 });
+
+test("l5 perf (L5-6): 1 000 eval 'x=$((x+1))', median <= 40 ms", async () => {
+  const bash = new Bash();
+  const script = "x=0; for ((i=0;i<1000;i++)); do eval 'x=$((x+1))'; done; echo $x";
+  let ms = Infinity;
+  for (let round = 0; round < 3 && ms > 40; round++) ms = Math.min(ms, await median(bash, script, "1000\n"));
+  console.log(`# l5-perf eval: ${ms.toFixed(2)} ms (ceiling 40)`);
+  assert.ok(ms <= 40, `${ms.toFixed(2)} ms > 40 ms`);
+});
