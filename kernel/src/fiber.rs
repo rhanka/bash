@@ -210,6 +210,8 @@ pub enum Fail {
     AmbiguousRedirect(KBytes),
     IndirectUnset(KBytes),
     Readonly(KBytes),
+    /// POSIX-mode special-builtin error (contained by compound bodies, §5.8.6).
+    PosixFatal { exit: i32, msg: KBytes },
     /// A construct this sandbox does not run (fails closed, status 1).
     Unsupported(&'static str),
     Mem(MemError),
@@ -249,6 +251,7 @@ impl Fail {
             | Self::AmbiguousRedirect(_)
             | Self::IndirectUnset(_)
             | Self::Readonly(_)
+            | Self::PosixFatal { .. }
             | Self::Unsupported(_) => false,
         }
     }
@@ -1390,7 +1393,8 @@ impl Fiber {
             return Ok(self.command_poll(poll));
         }
         let mut frame = self.active.take().expect("resumable command has a frame");
-        let poll = match frame.resume(&mut CmdCtx { fiber: self, xpg_echo: false }, outcome) {
+        let xpg_echo = self.shopt.xpg_echo;
+        let poll = match frame.resume(&mut CmdCtx { fiber: self, xpg_echo }, outcome) {
             Ok(poll) => poll,
             Err(fail) => {
                 if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
@@ -1659,6 +1663,11 @@ impl Fiber {
                     None,
                     Some(format_args!("bash: {var}: readonly variable\n")),
                 );
+                return self.done_step();
+            }
+            Fail::PosixFatal { exit, msg } => {
+                let msg = core::str::from_utf8(&msg).unwrap_or("posix fatal error\n");
+                self.finish(exit, Status::Completed, None, false, Some(format_args!("{msg}")));
                 return self.done_step();
             }
             Fail::Unsupported(msg) => {

@@ -137,6 +137,7 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn call_function(&mut self, name: &[u8], args: KVec<KBytes>, func: FuncBody) -> Result<(), Fail> {
         self.vm.frames.try_reserve(2)?;
+        let in_cond = self.cur_in_cond();
         let prog = func.prog.clone();
         let frame = FuncFrame {
             prior_params: core::mem::replace(&mut self.params, args),
@@ -148,10 +149,10 @@ impl Fiber {
         self.vm.call_depth += 1;
         self.vm.frames.try_push(Frame::Func(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?))?;
         if !func.redirs.is_empty() {
-            self.vm.frames.try_push(Frame::ExecCmd { cmd: func.body, in_cond: false })?;
+            self.vm.frames.try_push(Frame::ExecCmd { cmd: func.body, in_cond })?;
             self.push_redir_setup(func.redirs, RedirPolicy::Scoped, false)?;
         } else {
-            self.schedule_cmd(&prog, func.body, false)?;
+            self.schedule_cmd(&prog, func.body, in_cond)?;
         }
         Ok(())
     }
@@ -330,7 +331,7 @@ impl Fiber {
                 lines.try_push(line)?;
             }
         }
-        lines.as_mut_slice().sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
+        Self::sort_kbytes(lines.as_mut_slice());
         for line in lines.iter() {
             self.write_out(Chan::Stdout, line)?;
         }
@@ -338,7 +339,7 @@ impl Fiber {
     }
 
     /// Makes `prog` current, returning the prior program; `run_vm` re-enters on a change.
-    fn switch_program(&mut self, prog: KRc<Program>) -> KRc<Program> {
+    pub(super) fn switch_program(&mut self, prog: KRc<Program>) -> KRc<Program> {
         let prior = self.vm.cur.replace(prog).expect("running program");
         if !KRc::ptr_eq(&prior, self.vm.cur.as_ref().expect("just set")) {
             self.vm.switched = true;
@@ -455,7 +456,9 @@ impl Fiber {
             return self.assign_param(&end, value).map(drop);
         }
         if identifier(&value) && (self.env.get(&value).is_some() || self.arrays.arrays.contains_key(value.as_slice())) {
-            let exported = self.env.get(&end).is_some_and(|e| e.exported);
+            let exported = self.opts.allexport
+                || self.arrays.has_attr(&end, VarAttrs::EXPORTED)
+                || self.env.get(&end).is_some_and(|e| e.exported);
             self.env.set(&end, &value, exported)?;
         }
         Ok(())
@@ -486,13 +489,14 @@ pub(super) fn is_special_builtin(name: &[u8]) -> bool {
 }
 
 impl Fiber {
-    /// Ends the script: ``bash: line N: `NAME': is a special builtin``, status 2.
+    /// Ends the enclosing subshell/stage/substitution or script: ``bash: line N: `NAME': is a special builtin``, status 2.
     #[inline(never)]
     pub(super) fn special_name_def(&mut self, ast: &Ast, name: Span) -> Result<Option<Step>, Fail> {
         let line = super::super::expand::number(i64::from(self.current_line.max(1)));
         self.diag(&[b"line ", line.bytes(), b": `", ast.bytes(name), b"': is a special builtin"], 2)?;
-        self.update_status()?;
-        self.vm.exit_script = true;
+        if matches!(self.unwind_scope_exit()?, Flow::Exit) {
+            self.vm.exit_script = true;
+        }
         Ok(None)
     }
 }

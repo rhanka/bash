@@ -279,6 +279,9 @@ impl Fiber {
             Target::Arr(b, _) => b,
             _ => split_sub(&name).map_or(&name[..], |(b, _)| b),
         };
+        if base == b"PIPESTATUS" && self.arrays.pipestatus.is_some() {
+            self.materialize_pipestatus()?;
+        }
         if let (b'K' | b'k', Target::Arr(_, star), true) = (op, &list, self.arrays.arrays.contains_key(base)) {
             return self.kv_transform(base, op == b'k', *star);
         }

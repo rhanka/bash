@@ -25,6 +25,9 @@ impl Fiber {
     pub(super) fn eval_cond_var_set(&mut self, name: &[u8]) -> Result<bool, Fail> {
         let resolved = self.deref_name(name)?;
         if resolved.is_empty() { return Ok(false); }
+        if resolved.starts_with(b"PIPESTATUS") && self.arrays.pipestatus.is_some() {
+            self.materialize_pipestatus()?;
+        }
         if let Some((base, sub)) = split_sub(&resolved) {
             if let Some(list) = self.call_stack(base)? {
                 if sub == b"@" || sub == b"*" { return Ok(!list.is_empty()); }
