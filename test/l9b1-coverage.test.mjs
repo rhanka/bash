@@ -45,8 +45,27 @@ test("l9b1 S1 coverage: cases 6, 14 and consequences 1-5", async () => {
 test("l9b1 S1 coverage: consequence 6 (browser entry filters cmd:flag:*)", async () => {
   await BrowserBash.precompile(readFileSync(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url)));
   const hits = [];
-  const r = await new BrowserBash({ coverage: { hit: (f) => hits.push(f) } }).exec("env -i A=1; basename -a -s .c x.c");
+  const r = await new BrowserBash({ coverage: { hit: (f) => hits.push(f) } }).exec("env -i A=1; basename -a -s .c x.c; head -n 1 -q; tail -c 1 -v");
   assert.equal(r.exitCode, 0);
   assert.deepEqual(hits.filter((h) => h.startsWith("cmd:flag:")), []);
   assert.ok(hits.includes("bash:cmd:SimpleCommand"));
+});
+
+test("l9b1 S2 coverage: head & tail flags and consequences 1-5", async () => {
+  const files = { "/home/user/a.txt": "l1\nl2\nl3\n" };
+  for (const [script, wantExit, wantFlags] of [
+    ["head -n 1 -q a.txt", 0, ["cmd:flag:head:-n", "cmd:flag:head:-q"]],
+    ["head -c 2 -v a.txt", 0, ["cmd:flag:head:-c", "cmd:flag:head:-v"]],
+    ["head -n2 --lines=1 -2 a.txt", 0, []],
+    ["tail -n 1 -c 2 -q -v a.txt", 0, ["cmd:flag:tail:-n", "cmd:flag:tail:-c", "cmd:flag:tail:-q", "cmd:flag:tail:-v"]],
+    ["tail -n 1 -n +2 a.txt", 0, ["cmd:flag:tail:-n", "cmd:flag:tail:-n"]],
+    ["head -n 1 --help", 0, ["cmd:flag:head:-n"]],
+    ["tail -n abc a.txt", 1, ["cmd:flag:tail:-n"]],
+  ]) {
+    const { r, flags } = await hitsFor(script, { files, cwd: "/home/user" });
+    assert.equal(r.exitCode, wantExit, script);
+    assert.deepEqual(flags, wantFlags, script);
+  }
+  const lim = await hitsFor("head -c 5 a.txt", { files, cwd: "/home/user", executionLimits: { maxOutputSize: 4 } });
+  assert.deepEqual([lim.r.exitCode, lim.flags], [126, ["cmd:flag:head:-c"]]);
 });
