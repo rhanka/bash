@@ -1,4 +1,4 @@
-// L5 parity replay (slices l5-1..l5-6) + direct Group F divergence assertions.
+// L5 parity replay (slices l5-1..l5-7) + direct Group F divergence assertions.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -11,7 +11,7 @@ import { loadCases } from "../../harness/parity/validate.mjs";
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const casesDir = path("../cases/l5");
 const reportPath = path("../../tmp/parity-report-l5.json");
-const ACTIVE_SLICES = new Set(["l5-1", "l5-2", "l5-3a", "l5-3b", "l5-4", "l5-6"]);
+const ACTIVE_SLICES = new Set(["l5-1", "l5-2", "l5-3a", "l5-3b", "l5-4", "l5-6", "l5-7"]);
 
 const l5Adapter = {
   ...sentropic,
@@ -29,14 +29,17 @@ const l5Adapter = {
 // Registered divergences from test/parity/exclusions.json (V17-V27) plus L5-6 / pending exclusions.
 const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"));
 const L5_EXCLUSIONS = {
-  divergences: { V10: "upstream-defect", V16: "upstream-defect", V28: "sandbox", ...baseExclusions.divergences },
+  divergences: { V10: "upstream-defect", V16: "upstream-defect", V28: "sandbox", V29: "upstream-defect", V30: "sandbox", ...baseExclusions.divergences },
   cases: {
     "l5/37-redir-loop-stdin-ownership": "pending-l6a: read lands in L6a",
     "l5/47-xtrace-format": "V17",
     "l5/62-dispatch-prefix-assign-special": "V22",
+    "l5/72-div-trap-subset": "V29",
+    "l5/72b-div-trap-depth": "V30",
     "l5/73-div-eval-depth": "V28",
     "l5/75-case-extglob-depth": "upstream-defect",
     "l5/77-dispatch-command-builtin": "pending-l6a: command, builtin and read land in L6a",
+    "l5/85-div-trap-options-and-reset": "V29",
     ...baseExclusions.cases,
   },
 };
@@ -54,7 +57,7 @@ if (existsSync(casesDir)) {
       else if (o.status === "not-covered") t.skip("not covered");
     });
   }
-  test("l5 parity report (l5-1..l5-6)", () => {
+  test("l5 parity report (l5-1..l5-7)", () => {
     const report = buildReport(outcomes, invalid);
     writeReport(report, reportPath);
     assert.equal(report.failed, 0);
@@ -149,4 +152,40 @@ test("l5/73-div-eval-depth (V28): recursive eval bounded by maxSourceDepth with 
   const r = await bash.exec("s='eval \"$s\"'; eval \"$s\"");
   assert.equal(r.exitCode, 126);
   assert.equal(r.stderr, "bash: eval: maximum nesting depth (10) exceeded, increase executionLimits.maxSourceDepth\n");
+});
+
+test("l5/72-div-trap-subset (V29): EXIT and ERR across commands, subshells, and exit", async () => {
+  const hits = [];
+  const bash = new Bash({ executionLimitProfile: "normal", coverage: { hit: (f) => hits.push(f) } });
+  const r = await bash.exec(
+    "trap 'echo bye:$?' EXIT; trap 'echo err:$?' ERR; false; ( trap 'echo sub' EXIT; exit 2 ); trap -p EXIT; exit 3",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["err:1\nsub\nerr:2\ntrap -- 'echo bye:$?' EXIT\nbye:3\n", "", 3]);
+  assert.ok(hits.filter((h) => h === "bash:builtin:trap").length >= 4);
+});
+
+test("l5/72b-div-trap-depth (V30): recursive trap handler chain bounded by maxSourceDepth", async () => {
+  const bash = new Bash({ executionLimitProfile: "normal", executionLimits: { maxSourceDepth: 6 } });
+  const r = await bash.exec("trap 'eval \"trap -p >/dev/null; false\"' ERR; s='eval \"$s\"'; trap 'eval \"$s\"' EXIT; exit 0");
+  assert.equal(r.exitCode, 126);
+  assert.equal(r.stderr, "bash: eval: maximum nesting depth (6) exceeded, increase executionLimits.maxSourceDepth\n");
+});
+
+test("l5/85-div-trap-options-and-reset (V29): options, reset forms, subshell display, fn/pipefail rules, and errors", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "trap -l | grep -E 'SIGHUP|SIGTERM' >/dev/null; echo l:$?; trap 'echo err:$?' ERR; trap 'echo hup' HUP; trap; " +
+      "trap -p ERR HUP; ( trap -p ERR; false ); f(){ false; echo fn_ok; }; f; false | true; set -o pipefail; " +
+      "false | true; set +o pipefail; trap '' ERR; false; trap - ERR; false; trap 'echo bye' EXIT; trap 0; " +
+      "trap 'echo bye2' EXIT; trap EXIT; trap -Z; echo z:$?; trap 'x' NOSIG; echo ns:$?",
+  );
+  assert.equal(r.exitCode, 0);
+  assert.equal(
+    r.stdout,
+    "l:0\ntrap -- 'echo hup' SIGHUP\ntrap -- 'echo err:$?' ERR\ntrap -- 'echo err:$?' ERR\n" +
+      "trap -- 'echo hup' SIGHUP\ntrap -- 'echo err:$?' ERR\nerr:1\nfn_ok\nerr:1\nz:2\nns:1\n",
+  );
+  assert.equal(
+    r.stderr,
+    "bash: trap: -Z: invalid option\ntrap: usage: trap [-lp] [[arg] signal_spec ...]\nbash: trap: NOSIG: invalid signal specification\n",
+  );
 });
