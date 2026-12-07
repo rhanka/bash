@@ -7,6 +7,7 @@
     "l5/32-redir-move-and-close": "V23",
     "l5/33-redir-readwrite": "V17",
     "l5/41-redir-dev-paths-and-errors": "V22",
+    "l5/47-xtrace-format": "V17",
     "l5/68a-div-case-quoting": "V24",
     "l5/68b-div-case-brackets": "V25",
     "l5/69a-div-shared-sink-order": "V17",
