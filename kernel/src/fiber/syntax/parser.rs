@@ -2787,10 +2787,17 @@ impl ParseCtx<'_, '_> {
             let r_start = self.ast.redirs.len();
             self.commit_redirs(rbase, r_start)?;
             let span = Span::new(r_start, self.ast.redirs.len());
+            let prev_end = self.cur_prev_src_end();
+            let origin = self.cur_script().origin;
             if let Some(cmd) = self.ast.commands.as_mut_slice().get_mut(f.cmd.0 as usize) {
                 match cmd {
+                    Command::For { redirs, select_source, .. } => {
+                        *redirs = span;
+                        if let (Some(src), Some(base)) = (select_source.as_mut(), origin) {
+                            src.end = (base + prev_end as usize) as u32;
+                        }
+                    }
                     Command::If { redirs, .. }
-                    | Command::For { redirs, .. }
                     | Command::CStyleFor { redirs, .. }
                     | Command::While { redirs, .. }
                     | Command::Until { redirs, .. }

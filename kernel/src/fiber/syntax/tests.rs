@@ -1534,6 +1534,28 @@ fn analysis_coproc_name_precedes_each_compound_keyword() {
 }
 
 #[test]
+fn analysis_select_source_includes_trailing_redirs() {
+    use crate::fiber::sites::Report;
+    for (source, select_start, select_end) in [
+        (r#"select x in "$(pwd)"; do pwd; done > out"#, 0, 40),
+        (r#"coproc JOB select x in "$(pwd)"; do pwd; done > out"#, 11, 51),
+        (r#"echo "$(select x in a; do pwd; done > out)""#, 8, 41),
+    ] {
+        let ast = parse_analysis_ok(source);
+        let report = Report::walk(&ast, &mut |_| Ok(())).unwrap();
+        assert!(report.opaque, "{source}");
+        assert!(
+            report.sites.iter().any(|s| s.name.is_none()
+                && s.dynamic
+                && s.indeterminate
+                && s.span == Span::new(select_start, select_end)),
+            "{source}: expected opaque site {select_start}..{select_end}, got {:?}",
+            report.sites.iter().map(|s| s.span).collect::<std::vec::Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn parses_c_style_for_with_double_semicolon_clauses() {
     let ast = parse_ok("for ((;;)); do :; done");
     assert!(matches!(first_cmd(&ast), Command::CStyleFor { init: None, cond: None, update: None, .. }));
