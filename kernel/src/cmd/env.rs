@@ -12,7 +12,7 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
     start,
 }];
 
-const HELP: &[u8] = b"env - run a program in a modified \x84\x80env [\x85]... [\x89=VALUE]... [COMMAND [ARG]...]\x81i, --ignore-\x84  start with an empty \x84\n  -u \x89, --unset=\x89     \x88\x89\x8athe \x84\x82\x8b\x8b\x83";
+const HELP: &str = "env - run a program in a modified environment\n\nUsage: env [OPTION]... [NAME=VALUE]... [COMMAND [ARG]...]\n\nOptions:\n  -i, --ignore-environment  start with an empty environment\n  -u NAME, --unset=NAME     remove NAME from the environment\n      --help                display this help and exit\n";
 
 fn wants_env_help(args: &[KBytes]) -> bool {
     let mut i = 0usize;
@@ -31,7 +31,7 @@ fn wants_env_help(args: &[KBytes]) -> bool {
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
-    if wants_env_help(&args) { return support::help_packed(ctx, HELP); }
+    if wants_env_help(&args) { return support::help(ctx, HELP); }
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
     let budget = ctx.live_budget();
     let mut ignore_env = false;

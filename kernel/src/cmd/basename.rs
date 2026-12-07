@@ -3,7 +3,7 @@ use crate::fiber::BYTE_CHUNK;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "basename", kind: CommandKind::Standard, flags: &["-a", "-s"], start }];
 
-const HELP: &[u8] = b"\x86 - strip directory and suffix\x8afilenames\x80\x86 \x89 [\x87]\n\x86 \x85... \x89...\x81a, --multiple   support multiple arguments\n  -s, --suffix=\x87  \x88a trailing \x87\x82       \x83";
+const HELP: &str = "basename - strip directory and suffix from filenames\n\nUsage: basename NAME [SUFFIX]\nbasename OPTION... NAME...\n\nOptions:\n  -a, --multiple   support multiple arguments\n  -s, --suffix=SUFFIX  remove a trailing SUFFIX\n      --help       display this help and exit\n";
 
 fn scan_options(ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<Result<(bool, bool, Option<(usize, usize)>, usize), CmdPoll>, Fail> {
     let (mut multiple, mut zero, mut suffix_loc, mut i) = (false, false, None, 0usize);
@@ -55,7 +55,7 @@ fn slice_loc(args: &[KBytes], loc: Option<(usize, usize)>) -> &[u8] {
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
-    if support::wants_help(&args) { return support::help_packed(ctx, HELP); }
+    if support::wants_help(&args) { return support::help(ctx, HELP); }
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
     let (multiple, zero, mut suffix_loc, op_start) = match scan_options(ctx, &args)? {
         Ok(parsed) => parsed,
