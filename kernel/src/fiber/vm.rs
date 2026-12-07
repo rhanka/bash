@@ -14,7 +14,7 @@ use super::syntax::{
 };
 use super::predicate::parse_int;
 use super::*;
-use crate::cmd::{CommandSpec, COVERAGE_FEATURES};
+use crate::cmd::CommandSpec;
 use crate::fs::{BatchOp, Code, HostKind, HostStat, Kind, Stat};
 use crate::mem::KMap;
 use crate::util::OrderedNames;
@@ -42,6 +42,9 @@ mod cond;
 #[path = "cond_ops.rs"]
 mod cond_ops;
 #[path = "opts.rs"] mod opts;
+#[path = "builtins.rs"] mod builtins;
+#[path = "program.rs"] mod program;
+#[path = "source_io.rs"] mod source_io;
 use super::fdio::FdIo;
 use super::fdtab::{FdTable, FdUndo};
 use fd_sched::is_redir_exec;
@@ -73,6 +76,12 @@ mod redir_3b_tests;
 #[cfg(test)]
 #[path = "host_read_tests.rs"]
 mod host_read_tests;
+#[cfg(test)]
+#[path = "program_tests.rs"]
+mod program_tests;
+#[cfg(test)]
+#[path = "dispatch_tests.rs"]
+mod dispatch_tests;
 
 /// A defined function: its body and definition redirections, read against `prog` (§4.3).
 #[derive(Clone)]
@@ -90,8 +99,12 @@ pub(super) struct Vm {
     switched: bool,
     pub(super) simple: Option<Simple>,
     pub(super) functions: KMap<KBytes, FuncBody>,
-    command_count: u64,
     pub(super) call_depth: u64,
+    pub(super) source_depth: u64,
+    pub(super) source_frames: u32,
+    pub(super) cur_source: Option<KRc<KBytes>>,
+    pub(super) source_tail: KVec<KBytes>,
+    pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
     call_line: u32,
     pub pipes: KVec<KChunks>,
@@ -128,8 +141,12 @@ impl Vm {
             switched: false,
             simple: None,
             functions: KMap::new_in(live),
-            command_count: 0,
             call_depth: 0,
+            source_depth: 0,
+            source_frames: 0,
+            cur_source: None,
+            source_tail: KVec::new_in(live),
+            saved_source_tails: KVec::new_in(live),
             call_line: 0,
             pipes: KVec::new_in(live),
             redirect_reply: None,
@@ -243,6 +260,8 @@ enum Frame {
     },
     SetLastArg(Option<KRc<KBytes>>),
     Func(KBox<scope::FuncFrame>),
+    ProgEnd(KBox<program::ProgEnd>),
+    SourceLoad(KBox<source_io::SourceLoad>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -606,10 +625,11 @@ impl Fiber {
                             })?;
                             return Ok(Some(Step::OutOfFuel));
                         }
-                        if self.vm.command_count >= self.shell.lim.vals[I_COMMAND_COUNT] {
+                        let cmds = self.work.cmds.get();
+                        if cmds >= self.shell.lim.vals[I_COMMAND_COUNT] {
                             return Err(Fail::CommandCount);
                         }
-                        self.vm.command_count += 1;
+                        self.work.cmds.set(cmds.saturating_add(1));
                         if input.is_some() || has_next {
                             let mut env = Env::new_in(&self.live);
                             env.reserve_entries(self.env.len())?;
@@ -1225,6 +1245,8 @@ impl Fiber {
                     credit.release_all();
                 }
                 Frame::Func(frame) => self.return_function(frame)?,
+                Frame::ProgEnd(pe) => self.end_program(pe, true)?,
+                Frame::SourceLoad(st) => return self.step_source_load(st),
                 Frame::BareFdEnd(st) => self.finish_bare_fd(st), Frame::Xtrace(st) => return self.step_xtrace(program, st), Frame::BodyCatch => {}
                 _ => unreachable!(),
         }
@@ -1879,6 +1901,7 @@ impl Fiber {
             if !scmd.redirs.is_empty() { self.vm.redir_req = Some((scmd.redirs, RedirPolicy::Scoped)); return Ok(None); }
         }
         if self.opts.xtrace && !s.trace.done && !self.trace_assign_cmd(ast, builtin, &ast.word_lists[scmd.args.range()], s)? { return Ok(None); }
+        if self.opts.posix && matches!(builtin, b"export" | b"readonly") { self.cancel_prefix_restore(); }
         self.start_builtin_io(builtin)?;
         let done = self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()], s).inspect_err(|_| { self.finish_cmd_io(1); })?;
         if !done { s.decl_failed |= self.finish_cmd_io(0) != 0; return Ok(None); }
@@ -1907,20 +1930,24 @@ impl Fiber {
                 let path = self.resolve_path(&self.cwd, name)?;
                 return self.explicit_path(name, &path, search, args, last_arg);
             }
-            self.hit_builtin(name)?;
+            let bid = builtins::lookup(name);
+            if let Some(id) = bid {
+                if self.shell.coverage {
+                    self.hit_coverage_id(builtins::cov_id(id))?;
+                }
+                if builtins::is_pre(id, self.opts.posix) {
+                    if let Some(flow) = self.dispatch_builtin(id, name, args, last_arg)? {
+                        return Ok(Some(flow));
+                    }
+                }
+            }
             if !self.vm.functions.is_empty() {
                 if let Some(flow) = self.try_call_function(name, args, last_arg)? {
                     return Ok(Some(flow));
                 }
             }
-            if matches!(
-                name,
-                b"true" | b":" | b"false" | b"[" | b"test" | b"set" | b"shopt" | b"cd" | b"break"
-                    | b"continue" | b"exit" | b"export" | b"readonly" | b"declare" | b"typeset"
-                    | b"local" | b"return"
-            ) {
-                if let Some(flow) = self.run_builtin_io(name, args)? {
-                    let _ = self.finish_dispatch(args, last_arg)?;
+            if let Some(id) = bid.filter(|&id| builtins::is_post(id, self.opts.posix)) {
+                if let Some(flow) = self.dispatch_builtin(id, name, args, last_arg)? {
                     return Ok(Some(flow));
                 }
             }
@@ -2227,12 +2254,8 @@ impl Fiber {
 
     fn hit_builtin(&mut self, name: &[u8]) -> Result<(), Fail> {
         if self.shell.coverage {
-            const BUILTINS: core::ops::Range<usize> = 12..71;
-            if let Some(id) = BUILTINS
-                .clone()
-                .find(|&id| &COVERAGE_FEATURES[id].as_bytes()[13..] == name)
-            {
-                self.hit_coverage_id(id as u16)?;
+            if let Some(id) = builtins::lookup(name) {
+                self.hit_coverage_id(builtins::cov_id(id))?;
             }
         }
         Ok(())
@@ -2538,7 +2561,7 @@ impl Fiber {
                 undo.try_push(Frame::StageEnd(end))?;
             }
             Frame::Restore { .. } | Frame::FdRestore(_) | Frame::BareFdEnd(_)
-            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) => undo.try_push(frame)?,
+            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_) => undo.try_push(frame)?,
             _ => {}
         }
         Ok(())
@@ -2547,7 +2570,7 @@ impl Fiber {
     /// `return [n]` (§5.3): unwinds to the innermost function frame, or ends the subshell or
     /// substitution the function runs; a non-numeric argument stays in the function.
     fn exec_return(&mut self, args: &[KBytes]) -> Result<Flow, Fail> {
-        if self.vm.call_depth == 0 {
+        if self.vm.call_depth == 0 && self.vm.source_frames == 0 {
             self.diag(&[b"return: can only `return' from a function or sourced script"], 1)?;
             return Ok(Flow::Next);
         }
@@ -2562,7 +2585,12 @@ impl Fiber {
         self.vm.opt.errexit_safe = false;
         let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
-            if matches!(frame, Frame::Func(_) | Frame::SubshellEnd(_) | Frame::SubstEnd(_)) {
+            let stop = match &frame {
+                Frame::Func(_) | Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
+                Frame::ProgEnd(pe) => matches!(pe.kind, program::ProgKind::Source { .. }),
+                _ => false,
+            };
+            if stop {
                 self.vm.frames.try_push(frame)?;
                 break;
             }
@@ -2594,12 +2622,22 @@ impl Fiber {
     /// keeping undo frames: `exit`, fatal `break`/`continue` bad-arg errors, and fatal `set -u`.
     #[inline(never)]
     fn unwind_scope_exit(&mut self) -> Result<Flow, Fail> {
+        self.unwind_scope_exit_to(false)
+    }
+
+    #[inline(never)]
+    fn unwind_scope_exit_to(&mut self, stop_prog: bool) -> Result<Flow, Fail> {
         let mut undo = KVec::new_in(&self.live);
         let mut flow = Flow::Exit;
         while let Some(frame) = self.vm.frames.pop() {
             match frame {
+                Frame::ProgEnd(_) if stop_prog => {
+                    self.vm.frames.try_push(frame)?;
+                    flow = Flow::Next;
+                    break;
+                }
                 Frame::Restore { .. } | Frame::FdRestore(_) | Frame::SetLastArg(_) | Frame::ProcCleanup { .. }
-                | Frame::Func(_) => {
+                | Frame::Func(_) | Frame::ProgEnd(_) => {
                     undo.try_push(frame)?;
                 }
                 Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {

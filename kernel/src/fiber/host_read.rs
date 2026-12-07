@@ -5,7 +5,7 @@ use crate::fs::BatchOk;
 const HOST_READ_CHUNK: u64 = 262_144;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum HostReadKind { Input, ReadWrite, Shorthand }
+pub(super) enum HostReadKind { Input, ReadWrite, Shorthand, Source }
 
 /// Compact decoded reply for `Pending::RedirRead` (1-op stat/chunk or 2-op snapshot pair).
 pub(super) struct ReadReply {
@@ -30,7 +30,11 @@ pub(super) struct HostRead {
 impl HostRead {
     pub(super) fn new(fiber: &Fiber, path: KBytes, fd: u32, kind: HostReadKind) -> Self {
         let in_cap = fiber.shell.lim.vals[I_INPUT_BYTES];
-        let byte_cap = if kind == HostReadKind::Shorthand { in_cap.min(fiber.shell.lim.vals[I_STRING_LENGTH]) } else { in_cap };
+        let byte_cap = match kind {
+            HostReadKind::Input | HostReadKind::ReadWrite => in_cap,
+            HostReadKind::Shorthand => in_cap.min(fiber.shell.lim.vals[I_STRING_LENGTH]),
+            HostReadKind::Source => fiber.source_read_cap().0,
+        };
         Self { path, fd, kind, byte_cap, phase: 0, req_len: 0, total: 0, buf: KChunks::new_in(&fiber.live) }
     }
 
@@ -39,7 +43,9 @@ impl HostRead {
     }
 
     fn cap_fail(&self, fiber: &Fiber) -> Fail {
-        if self.kind == HostReadKind::Shorthand && fiber.shell.lim.vals[I_STRING_LENGTH] < fiber.shell.lim.vals[I_INPUT_BYTES] {
+        if self.kind == HostReadKind::Source {
+            fiber.source_read_cap().1
+        } else if self.kind == HostReadKind::Shorthand && fiber.shell.lim.vals[I_STRING_LENGTH] < fiber.shell.lim.vals[I_INPUT_BYTES] {
             Fail::StringLength
         } else {
             Fail::Input

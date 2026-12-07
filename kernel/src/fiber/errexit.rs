@@ -90,7 +90,7 @@ impl Fiber {
     #[inline(never)]
     fn trigger_errexit(&mut self) -> Result<(), Fail> {
         self.vm.opt.errexit_safe = false;
-        if matches!(self.unwind_scope_exit()?, Flow::Exit) { self.vm.exit_script = true; }
+        if matches!(self.unwind_scope_exit_to(true)?, Flow::Exit) { self.vm.exit_script = true; }
         Ok(())
     }
     fn has_isolation_frame(&self) -> bool {
@@ -116,18 +116,24 @@ impl Fiber {
                 self.write_parts(Chan::Stderr, &[b"bash: ", &msg, b"\n"])?;
                 self.last_exit = 1; let _ = self.unwind_scope_exit()?; self.vm.switched = true; Ok(())
             }
+            Fail::LexerFatal { line, msg } if self.has_isolation_frame() => {
+                let l = number(i64::from(line));
+                self.diag(&[b"line ", l.bytes(), b": ", &msg], 2)?;
+                let _ = self.unwind_scope_exit()?; self.vm.switched = true; Ok(())
+            }
             other => Err(other),
         }
     }
 
     #[inline(never)]
     fn handle_containable(&mut self, nounset: Option<KBytes>, posix_msg: Option<KBytes>, exit: i32) -> Result<(), Fail> {
-        let mut contained = false;
+        let mut kind = 0u8; // 0: scope-fatal, 1: compound body, 2: ProgEnd (eval/source)
         for f in self.vm.frames.iter().rev() {
-            if Self::is_body_boundary(f) { contained = true; break; }
+            if Self::is_body_boundary(f) { kind = 1; break; }
+            if matches!(f, Frame::ProgEnd(_)) { kind = 2; break; }
             if matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)) { break; }
         }
-        if contained {
+        if kind == 1 {
             if let Some(name) = nounset { self.write_parts(Chan::Stderr, &[&name, b": unbound variable\n"])?; }
             else { self.write_out(Chan::Stderr, b"posix fatal error\n")?; }
             self.last_exit = 1;
@@ -138,6 +144,15 @@ impl Fiber {
         }
         if let Some(name) = nounset { self.write_error(&name, b"unbound variable")?; self.last_exit = 1; }
         else if let Some(msg) = posix_msg { self.write_out(Chan::Stderr, &msg)?; self.last_exit = exit; }
+        if kind == 2 {
+            let mut undo = KVec::new_in(&self.live);
+            while let Some(frame) = self.vm.frames.pop() {
+                if matches!(frame, Frame::ProgEnd(_)) { self.vm.frames.try_push(frame)?; break; }
+                Self::keep_undo(frame, &mut undo)?;
+            }
+            while let Some(frame) = undo.pop() { self.vm.frames.try_push(frame)?; }
+            self.vm.switched = true; return Ok(());
+        }
         if matches!(self.unwind_scope_exit()?, Flow::Exit) { self.vm.exit_script = true; } else { self.vm.switched = true; }
         Ok(())
     }

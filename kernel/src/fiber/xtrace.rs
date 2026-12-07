@@ -6,7 +6,7 @@ use super::super::*;
 pub(in super::super::super) struct TraceBuf { pub(in super::super) done: bool, pub(in super::super) ps4: Option<Option<KBytes>>, pub(in super::super) lines: KVec<KBytes> }
 impl TraceBuf { pub(in super::super) fn new(live: &Budget) -> Self { Self { done: false, ps4: None, lines: KVec::new_in(live) } } }
 pub(in super::super) struct XtraceState {
-    prior_prog: KRc<Program>, ps4_word: WordId, raw_ps4: KBytes,
+    pub(in super::super) prior_prog: KRc<Program>, ps4_word: WordId, raw_ps4: KBytes,
     saved_exit: i32, saved_subst_exit: Option<i32>, lines: KVec<KBytes>, ev: Option<KBox<WordEval>>,
 }
 #[inline(never)]
@@ -113,7 +113,7 @@ impl Fiber {
             Err(syntax::Error::Work) => return Err(Fail::Work), Err(_) => { self.write_xtrace_lines(&raw, &lines)?; return Ok(None); }
         };
         let Some(ps4_word) = ast.redirs.first().and_then(|r| match r.target { RedirTarget::HereDoc { content, .. } => Some(content), _ => None }) else { self.write_xtrace_lines(&raw, &lines)?; return Ok(None); };
-        let prog = KRc::try_new_in(Program { source: buf, ast }, &self.live).map_err(|(_, e)| e)?;
+        let prog = KRc::try_new_in(Program { source: buf, ast, source_name: None }, &self.live).map_err(|(_, e)| e)?;
         let prior_prog = self.switch_program(prog); self.opts.xtrace = false;
         let st = XtraceState { prior_prog, ps4_word, raw_ps4: raw, saved_exit: self.last_exit, saved_subst_exit: self.vm.last_subst_exit, lines, ev: None };
         Ok(Some(KBox::try_new_in(st, &self.live).map_err(|(_, e)| e)?))
