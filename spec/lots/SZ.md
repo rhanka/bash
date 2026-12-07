@@ -1,6 +1,6 @@
 # Lot SZ — Size redesign: half of just-bash at full parity
 
-Design spec (rung 2 amendment plus lot plan), revision 2 after the spec review of PR #83. Sources of
+Design spec (rung 2 amendment plus lot plan), revision 3 after the two spec reviews of PR #83. Sources of
 authority: `spec/SPEC_EVOL_BASH_SANDBOX.md` ("EVOL": D2, D3, D4, D6, D13, D15, D16, D18, D22, D24, Annex H,
 Annex I), `rules/MASTER.md`, and the size audit of 07/12 (`tmp/size-audit-report.md`). Where this document
 and EVOL differ, section 12 lists the amendment; nothing is amended before the owner decides (section 11).
@@ -74,20 +74,25 @@ Identity (every node is a cap in `size-budget.json`; the gate checks the sum):
 | JS browser graph | 29,000 | 76,000 | 31,920 |
 | — eager (`browser.js` + `shared.js`, loader and manifest included) | 20,000 | 52,000 | 22,374 |
 | — lazy (`core/ext.js`) | 9,000 | 24,000 | 9,546 |
-| Core wasm | 67,500 | 160,000 + snapshot | about 380,000 (E) |
+| Core wasm | 67,500 | 160,000 + 11,000 snapshot | about 385,000 (E) |
 | Family modules, 13 files (2.3) | 74,500 | 181,000 | 12 commands in the monolith |
 | Reserve, released only by the owner | 5,000 | — | — |
 | **`P_total`** = 29,000 + 67,500 + 74,500 + 5,000 | **176,000** | — | 438,986 |
 | **`P_cold`** = 20,000 + 67,500 | **87,500** (0.63x of `JB_EAGER`, indicative) | — | 429,440 |
 
-The gzip caps bind. Raw values use the ratio 0.41 (plan dependency P1). The tree is an allocation. Its risks
-are isolated in section 3.2 and each has a measuring gate.
+The gzip caps bind and are in force from G-0 as the owner's stated target; OD1 can only confirm or change
+them. Raw values use the ratio 0.41 (P1) and 0.17 for the snapshot (M). Checks, digits shown: core 160,000 x
+0.41 = 65,600, snapshot 11,000 x 0.17 = 1,870, 65,600 + 1,870 = 67,470 <= 67,500; families 181,000 x 0.41 =
+74,210 <= 74,500; JS 20,000 + 9,000 = 29,000. The tree is an allocation; section 3.2 isolates its risks.
 
 ### 2.2 Core wasm: derivation from measured bytes
 
-"Today" is code plus the data the audit attributes to the area (M for code, E for the data split). Together
-with the parts that leave the core (regex 37.9 KB, `format` 27.8 KB, analysis and coverage 23.0 KB, the 12
-commands 53.0 KB) the column sums to 1,009 KB of the 1,010 KB file.
+"Today" is code plus the data the audit attributes to the area (M for code, E for the data split). Parts
+that leave the core: regex 37.9 KB, `format` 27.8 KB, analysis and coverage 23.0 KB (88.7 KB), and the 12
+commands 53.0 KB. One figure is used everywhere for **today's core without the 12 commands: 956,400 B raw**
+(842,900 + 24,800 + 88,700; about 385 KB gz at 0.403). It is above the audit's 944 KB because the command
+support code (22.5 KB) stays in the core as `kapi` services. With the commands the column sums to 1,009 KB of
+the 1,010 KB file.
 
 | Part | Today raw | Target raw | Factor | Basis |
 |---|---:|---:|---:|---|
@@ -95,13 +100,19 @@ commands 53.0 KB) the column sums to 1,009 KB of the 1,010 KB file.
 | Expansion | 118,500 | 30,000 | 4.0x | section 6; P2 |
 | VM, redirections, fd table, builtins, `[[ ]]`, `test` | 264,100 | 45,000 | 5.9x | section 6; P2 |
 | Glob and pattern matcher | 35,000 | 8,000 | 4.4x | one matcher; P9 |
-| VFS | 35,100 | 13,000 | 2.7x | table-driven `op`; P9 |
-| `mem`: allocator, budgets, erased containers | 88,100 | 12,000 | 7.3x | 5.2; P4. Call-site shims are counted in their callers |
-| ABI, glue, wasm sections, module directory | 63,500 | 9,000 | 7.1x | 5.4; P5 |
+| VFS | 35,100 | 12,000 | 2.9x | table-driven `op`; P9 |
+| `mem`: allocator, budgets, erased containers | 88,100 | 10,000 | 8.8x | 5.2; P4 |
+| `mem` caller shims in the core (argument setup at call sites) | in the line above | 4,000 | — | P4; 17,600 B expected with today's callers (E), fewer call sites after section 6 |
+| ABI, glue, wasm sections, module directory | 63,500 | 8,000 | 7.9x | 5.4; P5 |
 | `kapi` services: VFS access for commands, input acquisition, `getopt`, number format and parse, export thunks | 37,800 | 12,000 | 3.2x | today `cmd/core` 9,267 + `support` 13,190 + `num` 15,371; P8 |
-| Library residue (`core`, `alloc`, `util`, `shell`, `limits`, panic, unicode, `dec2flt`) | 99,800 | 5,000 | 20x | 5.1, 5.3; P6 |
-| **Sum without snapshot** | 842,900 | **160,000** | 5.3x | 65,500 B gz at 0.41 |
-| Snapshot segment (compresses to 17 %, M) | 24,804 | <= 12,000 | — | 2,000 B gz, or dropped (OD12) |
+| Library residue (`core`, `alloc`, `util`, `shell`, `limits`, panic, unicode, `dec2flt`) | 99,800 | 5,000 | 20x | 5.1, 5.3; P16 |
+| **Sum without snapshot**: 26 + 30 + 45 + 8 + 12 + 10 + 4 + 8 + 12 + 5 | 842,900 | **160,000** | 5.3x | 65,600 B gz at 0.41 |
+| Snapshot segment (compresses to 17 %, M) | 24,804 | <= 11,000 | — | 1,870 B gz; allocation, or dropped (OD12) |
+
+Residue, bottom-up (M today): 50,940 B disappears with A2 and A5 (`fmt` 8,153; `dec2flt` 14,614; unicode
+11,248; panic 16,925). The remaining 48,860 B (`core` helpers 25,755, `alloc` 4,814, `util`/`shell`/`limits`
+11,164, helpers and `compiler_builtins` 6,658, restore 484) is allocated 5,000 B: it shrinks only with its
+callers, so it is an allocation checked at G1 and G3 (P16).
 
 In-core commands: `echo true false pwd test bash sh time timeout alias unalias history help clear`.
 
@@ -131,12 +142,16 @@ where "today" is given.
 - **Independence.** A family imports only `k.*`. One library family exists: `re`. The manifest declares which
   families need it; the loader loads it first. No other family-to-family edge is allowed (`yq` shares a module
   with `jq` for that reason).
-- **Parity count.** Target of D13: 85 reference names = the kernel-tier names + `xan`, `sqlite3`,
-  `html-to-markdown`, which stay absent. The study states 82 kernel-tier names; its tier lists give 83 with
-  `test` (M, study 3.1). The registry test is the authority; OD10 confirms the denominator.
-- **Re-plan trigger T1 (at G2).** The 12 existing commands, ported and brought under rules R1–R13, must
-  measure at most 50 % of their bytes of today, and `re`, `fmt`, `dev` must be at or under their caps. If
-  not, no D lot starts and the tree returns to the owner with the measured rates.
+- **Name count.** Shipped: 84 names = the 83 names of the study's tier lists (M, study 3.1: 59 + 2 + 22) +
+  `curl`. The reference has 85 standard names (owner-given) = kernel-tier names + `xan`, `sqlite3`,
+  `html-to-markdown`, which stay absent (D13); `curl` is an opt-in name outside the 85. The study states 82
+  kernel-tier names where its lists give 83: one listed name is not a reference standard name (which one:
+  `unknown` to this lane). G-0 records the reference's black-box `getCommandNames()` in CI and settles it.
+  The budget covers all 84, so the cap is on the conservative side either way.
+- **Re-plan trigger T1 (at G2).** Attribution: the 12 commands' bytes in their families **plus** the `kapi`
+  service bytes in the core, against today's 53,000 + 22,500 = 75,500 B. The sum must be at most 37,750 B (50
+  %), so support code moved into the core earns no credit; `re`, `fmt`, `dev` must be at or under their caps.
+  If not, no D lot starts and the tree returns to the owner with the measured rates.
 - **Re-plan trigger T2 (every command PR).** The projection of section 8.2 uses measured per-class rates as
   soon as three commands of a class exist. A projection above 176,000 B stops the lot.
 
@@ -147,21 +162,25 @@ where "today" is given.
 | Gate | Content | `P_total` | vs `JB_TOTAL` | `P_cold` | Speed position |
 |---|---|---:|---:|---:|---|
 | G0 | today, 12 commands | 438,986 (M) | 1.24x | 429,440 (M) | L2 values (M); today `unknown` |
-| G1 | SZ-0 + SZ-A, monolith | 357,000–389,000 (table below) | 1.01x–1.10x | `P_total` − 9,500 | caps of 8.3 hold |
+| G1 | SZ-0 + the SZ-A slices that precede DP1, monolith | about 389,000 | 1.10x | about 379,500 | caps of 8.3 hold |
+| G1+ | A3 and A7 after DP1, if decided | 357,000–381,000 (table below) | 1.01x–1.08x | `P_total` − 9,500 | caps hold |
 | G2 | split, 12 commands in families, `re`/`fmt`/`dev` at cap | about 337,000 | 0.95x | about 291,000 | caps hold; M1c, M2 recorded |
 | G3 | new interpreter, 12 commands | about 120,000 | 0.34x | <= 87,500 | new VM not slower than the old one (8.3) |
 | G4 | every kernel-tier command | **<= 176,000** | **<= 0.50x** | <= 87,500 | caps hold; M4 per command |
 
-G1 under each combination of OD2 (unstable build flags) and OD4 (flat ABI). Components, counted once (E):
-`wasm-opt` flags 1.4 KB (M); `dec2flt` 11.5; `mem` 24; `fmt`/panic/unicode sweep 10 on stable or 18 with
-OD2 (the two overlap; 18 is their union); error-code probe on `syntax` 3; flat ABI 20 wasm + 4 JS.
+G1 credits only slices merged before DP1 (E, counted once): `wasm-opt` flags 1.4 KB (M); `dec2flt` 11.5;
+`mem` 24 (58,500 B raw = 76,100 removed − 17,600 of caller shims); `fmt`/panic/unicode sweep 10;
+error-code probe on `syntax` 3. 439 − 49.9 = 389. OD2 and OD4 land after DP1; their expected effect (E) is:
 
-| G1 `P_total` | OD4 refused | OD4 accepted |
+| `P_total` after G1+ | OD4 refused | OD4 accepted (20 wasm + 4 JS) |
 |---|---:|---:|
 | OD2 refused | 389,000 (1.10x) | 365,000 (1.03x) |
-| OD2 accepted | 381,000 (1.08x) | 357,000 (1.01x) |
+| OD2 accepted (8 beyond the sweep) | 381,000 (1.08x) | 357,000 (1.01x) |
 
-At parity, refusing OD4 costs about 26 KB gz (0.57x, E) and refusing OD2 about 5–8 KB gz (the reserve).
+DP1 does not decide on this table. Two unmerged probes run before DP1 and replace the estimates by
+measurements: **A3p** (the `build-std` profile built in CI on the tree after A5) and **A7p** (flat encoding of
+the full request and outcome set on both sides, replaying the committed L2 cases; kernel and eager-JS deltas
+by file size). At parity, refusing OD4 costs about 26 KB gz (0.57x, E) and refusing OD2 about 5–8 KB gz.
 
 ### 3.2 Plan dependencies (every load-bearing estimate)
 
@@ -170,18 +189,19 @@ At parity, refusing OD4 costs about 26 KB gz (0.57x, E) and refusing OD2 about 5
 | P1 | wasm gzip ratio 0.41 (today 0.403, M) | raw columns | every PR, per file | a family above 0.45 is re-planned on gzip |
 | P2 | new interpreter at about 11 B per line, 101,000 B | 2.2 | G-C0 projection formula (6.4) | projection > 101,000 B: OD5 options |
 | P3 | split overhead <= 1,500 B raw per module, including duplicated `core`/`compiler_builtins` code | 2.3, 4.4 | G-B1 on two pilots | > 1,500 B: fewer families or monolith (OD3) |
-| P4 | `mem` to 12,000 B (saving 24 KB gz) | 2.2 | A4a, A4b | `mem` > 20,000 B after A4b: owner table |
-| P5 | flat ABI to 9,000 B (saving 20 KB gz + 4 KB JS) | 2.2, JS cap | A7a, A7b | saving < 12 KB gz: owner table |
-| P6 | `build-std` saving 15–20 KB gz now, 5–8 KB at target | 2.2 | A3 | — |
+| P4 | `mem` to 10,000 B + caller shims (17,600 B with today's callers, 4,000 B at target); saving 24 KB gz at G1 | 2.2 | A4a, A4b; shims again at G3 | implementation > 16,000 B or implementation + shims > 34,000 B after A4b: owner table |
+| P5 | flat ABI to 8,000 B (saving 20 KB gz + 4 KB JS) | 2.2, JS cap | probe A7p before DP1; A7a, A7b | saving < 12 KB gz: owner table |
+| P6 | `build-std` saving 15–20 KB gz now, 5–8 KB at target | 2.2 | probe A3p before DP1; A3 | reported at DP1 |
 | P7 | error codes (R2) save 10–18 KB gz over the whole kernel | 5.6 | A6a on `syntax` only (rate per `?` site) | rate reported at DP1 |
-| P8 | `kapi` services 12,000 B; family shim near zero | 2.2 | G-B1 | > 16,000 B projected: owner table |
-| P9 | glob 8,000 B, VFS 13,000 B | 2.2 | C7, C13 | miss: stop, dossier |
+| P8 | `kapi` services 12,000 B; family shim near zero | 2.2 | G-B1 formula (9.2); G2 | `kapi_proj` > 12,000 B: G-B1 fails |
+| P9 | glob 8,000 B, VFS 12,000 B | 2.2 | C7, C13 | miss: stop, dossier |
 | P10 | commands at <= 50 % of today's bytes | 2.3 | G2 (T1) | T1 |
 | P11 | core floor 245 KB gz without interpreter work | 1.3, OD5 | recomputed at G1 from measured levers | reported at DP1 |
 | P12 | arena pages cost at most +0.5 MB RSS | 4.3 | G-B1 (M5) | > +0.5 MB: smaller stacks or fewer families |
 | P13 | first use of a family <= 3 ms on Node | 8.3 | G-B1 (M1c) | miss: preload by default (OD3) |
 | P14 | bytecode VM not slower than the frame VM | 8.3 | G-C0 (M3a, M3b) | miss: OD5 options |
-| P15 | JS graph to 29,000 B with the loader | 2.1 | A7b, B1 | only reachable with OD4 (E) |
+| P15 | JS graph to 29,000 B with the loader | 2.1 | A7p, A7b, B1 | only reachable with OD4 (E) |
+| P16 | library residue to 5,000 B; snapshot to 11,000 B raw | 2.2 | G1: residue <= 48,860 B (removable part gone); G3: <= 5,000 B; A9 | miss at G1 or G3: owner table; snapshot: OD12 |
 
 ## 4. Architecture
 
@@ -223,7 +243,11 @@ WIT canonical ABI, D15/D16). The decision is confirmed only at DP1, on the numbe
   family are empty.
 - **Stack bound and guard.** The gate computes a worst-case shadow-stack depth per module from the frame
   constants of function prologues and the call graph; cycles are allowed only through functions with a
-  declared depth cap. The slot's stack is twice that bound. Each stack sits above a guard gap at least as
+  declared depth cap. Edges across modules: a `k.*` import or a call into `re` runs on the callee's own stack
+  and adds nothing to the caller's bound; a core-walker callback re-enters the calling family and is added as
+  an edge from the import to the registered callback, one level deep (the walker never nests callbacks). The
+  module graph is acyclic by gate (families, then `re`, then core); `re` never calls back. The slot's stack is
+  twice that bound. Each stack sits above a guard gap at least as
   large as the largest single frame (rule: no frame above 2 KiB). The gap holds a pattern that the core checks
   after family calls in test and fuzz builds and at fiber end in release; a mismatch poisons the instance
   (kernel error, no further exec). An instrumented stack-check build runs in the fuzz slices (U: availability
@@ -321,10 +345,10 @@ remains the contract of `mono`; a differential test replays the committed cases 
 
 | Step | Core raw | Core gz |
 |---|---:|---:|
-| Today, without the 12 commands | 944 KB | 380 KB |
-| After 5.1–5.4 and R2 | about 735 KB | about 300 KB |
-| After `re`, `fmt`, `dev` leave and glob, VFS reach budget | about 610 KB | about 245 KB |
-| Target | 160 KB + snapshot | 67.5 KB |
+| Today, without the 12 commands (2.2) | 956 KB | 385 KB |
+| After 5.1–5.4 and R2 (about −209 KB) | about 747 KB | about 301 KB |
+| After `re`, `fmt`, `dev` leave (−89 KB) and glob, VFS reach budget (−50 KB) | about 608 KB | about 245 KB |
+| Target | 160 KB + 11 KB snapshot | 67.5 KB |
 
 ## 6. Interpreter restructuring
 
@@ -365,18 +389,30 @@ remains the contract of `mono`; a differential test replays the committed cases 
 
 ### 6.4 Spike C0 and gate G-C0 (not merged; measurements archived in the PR and in Track)
 
-- **Subset**, frozen in the spike's branch file before coding: simple commands, pipelines, lists, `if`,
-  `while`, `for`, assignments, `$name`/`${name}`, quoting, `$(...)`, redirections to VFS files, exit status.
-  The file also freezes (a) the list of current-interpreter functions that implement the subset and (b) the
-  ids of the committed L5 parity cases it must pass: at least 120, all green.
-- **Attribution.** Build with only the new interpreter. `S` = file bytes of that build minus file bytes of
-  the same build with a stub interpreter (captures new generic instances and data). `F` = bytes of the fixed
-  scaffolding (dispatch loop, frames, arena, emitter), by function list. `W_sub`, `W_full` = bytes in today's
-  named build of the frozen function list and of the whole interpreter (466,129 B).
-- **Projection.** `projected = F + (S − F) × W_full / W_sub`. Validity: `W_sub >= 0.30 × W_full`.
-- **Exit criteria.** `projected <= 101,000 B`; M3a and M3b of the spike <= 1.00x of the current VM on the same
-  commit, interleaved in CI; ratio caps of 8.3 hold; live heap after compile <= 1.00x; one pilot command runs
-  on the spike through the unchanged `kapi` (commands are not ported twice).
+- **Two stages**, frozen in the spike's branch file before coding. Stage A: simple commands, pipelines, lists,
+  `if`, `while`, `for`, assignments, `$name`/`${name}`, quoting, exit status. Stage B adds `$(...)`,
+  redirections to VFS files, and at least one construct of every later slice group: one parameter operator and
+  one arithmetic form (C5–C6), one `[[ ]]` operator (C9), one builtin with options (C10). The file also
+  freezes, per stage, the current-interpreter functions that implement it and the ids of the committed L5
+  parity cases it must pass (at least 120 at stage B, all green).
+- **One byte basis: code + data by file delta.** `D(x)` = file bytes of a build with interpreter `x` minus
+  file bytes of the same build with a stub interpreter. `S_A`, `S_B` = `D` of the spike at each stage.
+  `W_full` = `D` of the current interpreter (M at spike time; 466,129 B of code today plus its data). A
+  function list has no file delta, so its code bytes are scaled by the measured code-to-delta factor of its own
+  build: `W_A`, `W_B` = list code bytes x `W_full` / 466,129; `F` (dispatch loop, frames, arena, emitter) =
+  list code bytes x `S_B` / code bytes of the spike. The uniform data share is an assumption (E), reported.
+- **Projection.** `projected = F + (S_B − F) × W_full / W_B`, compared with the 101,000 B code + data budget.
+- **Validity of the extrapolation.** `W_A >= 0.15 × W_full` and `W_B >= 0.30 × W_full`; the same formula
+  applied at stage A must predict the measured `S_B` within ±15 %. Otherwise the projection is void and the
+  spike is extended before G-C0 is judged. Linearity beyond stage B stays (U): the cumulative caps of 9.3
+  carry it slice by slice and stop SZ-C on the first miss.
+- **Exit criteria.** `projected <= 101,000 B`. Speed, from the bench job run on the spike build with the
+  base-commit judges of 8.1, for the workloads inside stage B (M1, M2, M3a, M3b, M5): each passes the
+  three-part rule of 8.3, and M3a, M3b are <= 1.00x of the current VM on the same commit. Live heap after
+  compile <= 1.00x. Commands: the spike calls `echo`, `cat` and `grep`, unmodified, only through a
+  command-call interface listed in the branch file (argv, fds, environment, cwd, budget, input and output
+  services); the review checks that this list names no interpreter type and is a subset of the service list
+  of 4.2, so that commands are not ported twice.
 
 ## 7. Coding rules (gates on the named build; they apply to every later lot)
 
