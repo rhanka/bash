@@ -138,3 +138,77 @@ export function checkRaise(budget, base, isRecorded) {
     const rec = budget.raise.find((x) => x.node === r.id);
     if (!rec || rec.oldCap !== r.oldCap || rec.newCap !== r.newCap) { problems.push({ fail: `${r.id}: cap raised ${r.oldCap} -> ${r.newCap} B without an exact raise record` }); continue; }
     if ((base.raiseHistory ?? []).includes(rec.decision)) { problems.push({ fail: `${r.id}: decision ${rec.decision} is already in the raise history` }); continue; }
+    if (!(budget.raiseHistory ?? []).includes(rec.decision)) { problems.push({ fail: `${r.id}: decision ${rec.decision} must be appended to raiseHistory in the same PR` }); continue; }
+    if (!isRecorded(rec.decision)) problems.push({ fail: `${r.id}: decision ${rec.decision} does not resolve to an owner decision on the base branch` });
+  }
+  return problems;
+}
+
+export function isRecordedOnBase(decision, ref) {
+  const r = spawnSync("git", ["log", ref, "--format=%B"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return r.status === 0 && r.stdout.includes(decision);
+}
+
+export function formatTable(budget, measured, proj) {
+  const lines = ["node | raw | gzip-9 | cap | ratio to just-bash (353,000 B) | status"];
+  for (const r of measured.rows) {
+    const ratio = r.gz ? (r.gz / JB_RATIO_BASE).toFixed(2) + "x" : "-";
+    lines.push(`${r.id} | ${r.raw} | ${r.gz ?? "-"} | ${r.cap} | ${ratio} | ${r.status}`);
+  }
+  lines.push(`projection P_total at parity | - | ${proj.total} | ${proj.target} | ${(proj.total / JB_RATIO_BASE).toFixed(2)}x | ${proj.status}${budget.projectionEnforced ? "" : " (reported only before G2)"}`);
+  return lines.join("\n");
+}
+
+const argv = process.argv.slice(2);
+const opt = (name, dflt) => {
+  const i = argv.indexOf(name);
+  return i >= 0 ? argv[i + 1] : dflt;
+};
+const has = (name) => argv.includes(name);
+
+if (argv[0] === "--help") {
+  console.log("usage: node tools/size-gate.mjs [--budget path] [--root dir] [--named path] [--base ref|--no-base]");
+  process.exit(0);
+}
+
+if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFileURL(process.argv[1]).href) {
+  const root = resolve(opt("--root", ROOT));
+  const budget = loadBudget(opt("--budget", join(root, "size-budget.json")));
+  const namedPath = opt("--named", join(root, budget.namedBuild?.namedCore ?? "dist/size-named/kernel.core.wasm"));
+  const measured = evalBudget(budget, root);
+  const fails = [...measured.failures];
+  for (const r of measured.ratchets) fails.push(`ratchet due: ${r}`);
+  // Rule gates on the named build (§7 counts; strict end values arrive later).
+  let rules = null;
+  try {
+    rules = ruleCounts(readFileSync(namedPath));
+  } catch (e) {
+    fails.push(`rules: cannot read the named core ${namedPath}: ${e.message}; build it with: make size`);
+  }
+  if (rules) {
+    for (const [k, v] of Object.entries(rules)) {
+      if (v > budget.rules[k].ceiling) fails.push(`rules.${k}: ${v} exceeds ceiling ${budget.rules[k].ceiling}`);
+    }
+  }
+  const panicSites = countPanicSites(join(root, "kernel", "src"));
+  if (panicSites > budget.rules.r4.ceiling) fails.push(`rules.r4: ${panicSites} panic sites exceed ceiling ${budget.rules.r4.ceiling}`);
+  // Raise and base-commit rules (§8.1-§8.2).
+  const noBase = has("--no-base");
+  const baseRef = opt("--base", "origin/main");
+  const base = noBase ? null : baseBudget(baseRef);
+  if (!noBase && !base) console.log(`note: no base size-budget.json at ${baseRef}; treating caps as initial`);
+  for (const p of checkRaise(budget, base, (id) => isRecordedOnBase(id, baseRef))) {
+    if (p.fail) fails.push(`raise: ${p.fail}`);
+    else console.log(`note: ${p.notice}`);
+  }
+  const proj = projection(budget, measured);
+  if (budget.projectionEnforced && proj.status === "fail") fails.push(`projection: ${proj.total} B exceeds ${proj.target} B at parity`);
+  console.log(formatTable(budget, measured, proj));
+  console.log(`panic sites (R4): ${panicSites} / ${budget.rules.r4.ceiling}`);
+  if (rules) console.log(`named core rules: ${Object.entries(rules).map(([k, v]) => `${k}=${v}/${budget.rules[k].ceiling}`).join(" ")}`);
+  if (fails.length > 0) {
+    for (const f of fails) console.log(`FAIL ${f}`);
+    process.exit(1);
+  }
+  console.log("size gate: OK");
+}
