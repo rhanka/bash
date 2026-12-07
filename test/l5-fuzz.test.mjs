@@ -1,4 +1,4 @@
-// L5 gate 9: deterministic fuzz gate over L5-1..L5-6 (seed 0x5345_4E54_4C35_465A, >= 2 500 scripts).
+// L5 gate 9: deterministic fuzz gate over L5-1..L5-7 (seed 0x5345_4E54_4C35_465A, >= 2 500 scripts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Bash } from "@sentropic/bash";
@@ -26,6 +26,9 @@ const FRAGS = [
   "set -e; false || true", "set -u; eval 'echo $nope'", "set -o posix; x=1 :",
   "shopt -s extglob; shopt -q extglob", "declare -n r=x; r=5", "true | false; echo ${PIPESTATUS[0]}",
   "eval 'eval \"echo deep\"'", "source -- /f.sh x", "return 1", "break 0", "continue abc",
+  "trap 'echo ex:$?' EXIT", "trap 'echo er:$?' ERR", "trap -p", "trap -l >/dev/null",
+  "trap - ERR", "trap 0", "trap '' ERR", "trap 'echo h' HUP", "( trap -p EXIT; false )",
+  "trap -Z", "trap 'x' NOSIG", "trap 'eval \"echo t\"' EXIT",
 ];
 
 const SEPS = ["; ", "\n", " && ", " || ", " | "];

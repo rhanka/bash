@@ -87,7 +87,7 @@ impl Fiber {
                 self.exec_source(args).map(Some)
             }
             _ => {
-                if persist && matches!(name, b":" | b"export" | b"exit" | b"set" | b"break" | b"continue" | b"return" | b"readonly") {
+                if persist && matches!(name, b":" | b"export" | b"exit" | b"set" | b"break" | b"continue" | b"return" | b"readonly" | b"trap") {
                     self.cancel_prefix_restore();
                 }
                 let Some(flow) = self.run_builtin_io(name, args)? else { return Ok(None); };

@@ -26,6 +26,7 @@ impl Fiber {
 
     pub(in super::super) fn start_pipe(&mut self, ast: &Ast, pipe: super::super::syntax::Pipeline) -> Result<u8, Fail> {
         self.vm.opt.errexit_safe = false;
+        self.traps.clear_err_fired();
         if pipe.commands.len() > 1 { self.vm.opt.pipe_starts.try_push(self.vm.opt.pipe_vals.len() as u32)?; return Ok(2); }
         let is_simple = ast.cmd_lists.get(pipe.commands.start as usize)
             .and_then(|c| ast.commands.get(c.0 as usize)).is_some_and(|c| matches!(c, Command::Simple(_)));
@@ -83,12 +84,18 @@ impl Fiber {
             self.arrays.pipestatus = Some(self.last_exit);
         }
         if negated { self.last_exit = i32::from(self.last_exit == 0); self.vm.opt.errexit_safe = true; }
-        if is_last && self.opts.errexit && !in_cond && self.last_exit != 0 && !self.vm.opt.errexit_safe { return self.trigger_errexit().map(|()| true); }
+        if is_last && !in_cond && self.last_exit != 0 && !self.vm.opt.errexit_safe {
+            if self.traps.can_fire_err(self.vm.call_depth) {
+                self.fire_trap(true, self.opts.errexit)?;
+                return Ok(true);
+            }
+            if self.opts.errexit { return self.trigger_errexit().map(|()| true); }
+        }
         Ok(false)
     }
 
     #[inline(never)]
-    fn trigger_errexit(&mut self) -> Result<(), Fail> {
+    pub(in super::super) fn trigger_errexit(&mut self) -> Result<(), Fail> {
         self.vm.opt.errexit_safe = false;
         if matches!(self.unwind_scope_exit_to(true)?, Flow::Exit) { self.vm.exit_script = true; }
         Ok(())
@@ -105,24 +112,28 @@ impl Fiber {
 
     #[inline(never)]
     pub(in super::super) fn handle_vm_fail(&mut self, fail: Fail) -> Result<(), Fail> {
+        let catch = self.has_isolation_frame() || self.traps.can_fire_exit();
         match fail {
             Fail::Nounset(name) => self.handle_containable(Some(name), None, 1),
             Fail::PosixFatal { exit, msg } => self.handle_containable(None, Some(msg), exit),
-            Fail::Readonly(var) if self.has_isolation_frame() => {
-                self.write_error(&var, b"readonly variable")?; self.last_exit = 1;
-                let _ = self.unwind_scope_exit()?; self.vm.switched = true; Ok(())
+            Fail::Readonly(var) if catch => {
+                self.write_error(&var, b"readonly variable")?; self.finish_scope_fail(1)
             }
-            Fail::ParamExit(msg) if self.has_isolation_frame() => {
-                self.write_parts(Chan::Stderr, &[b"bash: ", &msg, b"\n"])?;
-                self.last_exit = 1; let _ = self.unwind_scope_exit()?; self.vm.switched = true; Ok(())
+            Fail::ParamExit(msg) if catch => {
+                self.write_parts(Chan::Stderr, &[b"bash: ", &msg, b"\n"])?; self.finish_scope_fail(1)
             }
-            Fail::LexerFatal { line, msg } if self.has_isolation_frame() => {
+            Fail::LexerFatal { line, msg } if catch => {
                 let l = number(i64::from(line));
-                self.diag(&[b"line ", l.bytes(), b": ", &msg], 2)?;
-                let _ = self.unwind_scope_exit()?; self.vm.switched = true; Ok(())
+                self.diag(&[b"line ", l.bytes(), b": ", &msg], 2)?; self.finish_scope_fail(2)
             }
             other => Err(other),
         }
+    }
+
+    fn finish_scope_fail(&mut self, code: i32) -> Result<(), Fail> {
+        self.last_exit = code;
+        if matches!(self.unwind_scope_exit()?, Flow::Exit) { self.vm.exit_script = true; } else { self.vm.switched = true; }
+        Ok(())
     }
 
     #[inline(never)]

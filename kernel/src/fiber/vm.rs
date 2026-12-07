@@ -45,6 +45,8 @@ mod cond_ops;
 #[path = "builtins.rs"] mod builtins;
 #[path = "program.rs"] mod program;
 #[path = "source_io.rs"] mod source_io;
+#[path = "trap_cmd.rs"] mod trap_cmd;
+#[path = "trap_exec.rs"] mod trap_exec;
 use super::fdio::FdIo;
 use super::fdtab::{FdTable, FdUndo};
 use fd_sched::is_redir_exec;
@@ -82,6 +84,12 @@ mod program_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
+#[cfg(test)]
+#[path = "trap_tests.rs"]
+mod trap_tests;
+#[cfg(test)]
+#[path = "trap_extra_tests.rs"]
+mod trap_extra_tests;
 
 /// A defined function: its body and definition redirections, read against `prog` (§4.3).
 #[derive(Clone)]
@@ -330,6 +338,7 @@ struct ShellState {
     cwd: KBytes,
     pub(super) functions: KMap<KBytes, FuncBody>,
     fds: FdTable,
+    traps: Traps,
     last_arg: Option<KRc<KBytes>>,
     /// Locals of the innermost function frame at entry (§4.2).
     cells: usize,
@@ -443,8 +452,25 @@ impl Fiber {
             let program = self.vm.cur.clone().expect("ready fiber has a program");
             match self.run_frames(&program).or_else(|f| self.handle_vm_fail(f).map(|()| None))? {
                 None if core::mem::take(&mut self.vm.switched) && !self.vm.exit_script => {}
+                None if self.traps.can_fire_exit() => self.fire_top_exit()?,
                 done => return Ok(done),
             }
+        }
+    }
+
+    fn exit_fire_for(&self, frame: &Frame) -> bool {
+        if !self.traps.can_fire_exit() {
+            return false;
+        }
+        match frame {
+            Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
+            Frame::StageEnd(e) => !e.abort,
+            Frame::FdRestore(_) => match self.vm.frames.last() {
+                Some(Frame::StageEnd(e)) => !e.abort,
+                Some(Frame::SubshellEnd(_) | Frame::BodyCatch) => true,
+                _ => false,
+            },
+            _ => false,
         }
     }
 
@@ -461,6 +487,11 @@ impl Fiber {
             if self.vm.switched {
                 self.vm.frames.try_push(frame)?;
                 break;
+            }
+            if self.exit_fire_for(&frame) {
+                self.vm.frames.try_push(frame)?;
+                self.fire_trap(false, false)?;
+                continue;
             }
             match frame {
                 Frame::StmtList {
@@ -1531,6 +1562,7 @@ impl Fiber {
             cwd: bytes_in(&self.cwd, &self.live)?,
             functions,
             fds: self.fds.try_clone_in(&self.live)?,
+            traps: self.traps.enter_subshell(&self.live)?,
             last_arg: self.last_arg.clone(),
             cells: self.frame_cells(),
         };
@@ -1544,15 +1576,28 @@ impl Fiber {
     fn state_cost(&self) -> u64 {
         let bytes = |b: &[u8]| 1 + (b.len() / BYTE_CHUNK) as u64;
         let mut cost = 1 + bytes(&self.cwd);
-        cost += self.params.iter().map(|p| bytes(p)).sum::<u64>();
-        cost += (self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len()) as u64;
-        cost += self.env.iter().map(|(n, e)| bytes(n.bytes()) + (e.value.len() / BYTE_CHUNK) as u64).sum::<u64>();
+        for p in self.params.iter() {
+            cost = cost.wrapping_add(bytes(p));
+        }
+        cost = cost.wrapping_add((self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len()) as u64);
+        cost = cost.wrapping_add(self.traps.state_cost());
+        for (n, e) in self.env.iter() {
+            cost = cost.wrapping_add(bytes(n.bytes()).wrapping_add((e.value.len() / BYTE_CHUNK) as u64));
+        }
         for (name, arr) in self.arrays.arrays.iter() {
-            cost += bytes(name);
-            cost += match arr {
-                ShellArray::Indexed(v) => v.iter().map(|(_, x)| bytes(x)).sum::<u64>(),
-                ShellArray::Assoc(v) => v.iter().map(|(k, x)| bytes(k) + bytes(x)).sum::<u64>(),
-            };
+            cost = cost.wrapping_add(bytes(name));
+            match arr {
+                ShellArray::Indexed(v) => {
+                    for (_, x) in v.iter() {
+                        cost = cost.wrapping_add(bytes(x));
+                    }
+                }
+                ShellArray::Assoc(v) => {
+                    for (k, x) in v.iter() {
+                        cost = cost.wrapping_add(bytes(k).wrapping_add(bytes(x)));
+                    }
+                }
+            }
         }
         cost
     }
@@ -1566,6 +1611,7 @@ impl Fiber {
         self.cwd = s.cwd;
         self.vm.functions = s.functions;
         self.fds = s.fds;
+        self.traps = s.traps;
         self.last_arg = s.last_arg;
         self.truncate_cells(s.cells);
         self.vm.opt.errexit_safe = false;
@@ -2247,6 +2293,7 @@ impl Fiber {
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
             b"exit" => return self.exec_exit(args).map(Some),
             b"return" => return self.exec_return(args).map(Some),
+            b"trap" => return self.exec_trap(args).map(|()| Some(Flow::Next)),
             _ => return Ok(None),
         };
         Ok(Some(Flow::Next))
@@ -2483,6 +2530,7 @@ impl Fiber {
                     break;
                 }
                 Frame::SubstEnd(_) => break,
+                Frame::ProgEnd(pe) if matches!(pe.kind, program::ProgKind::Trap { .. }) => break,
                 _ => {}
             }
         }
@@ -2554,14 +2602,17 @@ impl Fiber {
 
     /// Keeps a frame that undoes state while `return`, `break` or `continue` unwinds; a crossed
     /// pipeline stage still restores its state but runs no later stage.
-    fn keep_undo(frame: Frame, undo: &mut KVec<Frame>) -> Result<(), Fail> {
+    fn keep_undo(mut frame: Frame, undo: &mut KVec<Frame>) -> Result<(), Fail> {
         match frame {
             Frame::StageEnd(mut end) => {
                 end.abort = true;
                 undo.try_push(Frame::StageEnd(end))?;
             }
             Frame::Restore { .. } | Frame::FdRestore(_) | Frame::BareFdEnd(_)
-            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_) => undo.try_push(frame)?,
+            | Frame::ProcCleanup { .. } | Frame::SetLastArg(_) | Frame::Func(_) | Frame::ProgEnd(_) => {
+                trap_exec::mark_trap_unwind(&mut frame);
+                undo.try_push(frame)?;
+            }
             _ => {}
         }
         Ok(())
@@ -2629,7 +2680,7 @@ impl Fiber {
     fn unwind_scope_exit_to(&mut self, stop_prog: bool) -> Result<Flow, Fail> {
         let mut undo = KVec::new_in(&self.live);
         let mut flow = Flow::Exit;
-        while let Some(frame) = self.vm.frames.pop() {
+        while let Some(mut frame) = self.vm.frames.pop() {
             match frame {
                 Frame::ProgEnd(_) if stop_prog => {
                     self.vm.frames.try_push(frame)?;
@@ -2638,6 +2689,7 @@ impl Fiber {
                 }
                 Frame::Restore { .. } | Frame::FdRestore(_) | Frame::SetLastArg(_) | Frame::ProcCleanup { .. }
                 | Frame::Func(_) | Frame::ProgEnd(_) => {
+                    trap_exec::mark_trap_unwind(&mut frame);
                     undo.try_push(frame)?;
                 }
                 Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {
