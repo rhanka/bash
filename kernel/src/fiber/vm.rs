@@ -1757,7 +1757,10 @@ impl Fiber {
             return Ok(None);
         }
         let Some(cmd_word) = scmd.name else {
-            return self.finish_bare_simple(scmd.redirs, s);
+            if self.opts.xtrace && !s.trace.lines.is_empty() { return self.finish_bare_simple(scmd.redirs, s); }
+            self.last_arg = None;
+            self.push_bare_redirs(scmd.redirs)?;
+            return Ok(Some(Flow::Next));
         };
 
         if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
@@ -1832,6 +1835,7 @@ impl Fiber {
             self.restore_after_command(s)?;
             if elide {
                 if s.args.is_empty() {
+                    if self.opts.xtrace && !s.trace.lines.is_empty() { return self.finish_bare_simple(scmd.redirs, s); }
                     self.last_arg = None;
                     self.push_bare_redirs(scmd.redirs)?;
                     return Ok(Some(Flow::Next));
@@ -1874,6 +1878,7 @@ impl Fiber {
             self.restore_after_command(s)?; s.name_done = true;
             if !scmd.redirs.is_empty() { self.vm.redir_req = Some((scmd.redirs, RedirPolicy::Scoped)); return Ok(None); }
         }
+        if self.opts.xtrace && !s.trace.done && !self.trace_assign_cmd(ast, builtin, &ast.word_lists[scmd.args.range()], s)? { return Ok(None); }
         self.start_builtin_io(builtin)?;
         let done = self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()], s).inspect_err(|_| { self.finish_cmd_io(1); })?;
         if !done { s.decl_failed |= self.finish_cmd_io(0) != 0; return Ok(None); }
@@ -2275,7 +2280,7 @@ impl Fiber {
         while let Some(&w) = words.get(s.arg_idx) {
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
             let Some((name, append, groups)) = split_builtin_array_arg(ast, parts, &self.scratch)? else {
-                let Some(item) = self.scalar_word_job(ast, &mut s.ev, w, true)? else { return Ok(false) };
+                let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
                 s.arg_idx += 1;
                 self.last_exit = 0;
                 self.apply_declare_item(&item, &flags)?;

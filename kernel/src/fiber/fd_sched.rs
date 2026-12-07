@@ -178,6 +178,37 @@ impl Fiber {
         self.last_exit = if fd0 { 0 } else { self.vm.last_subst_exit.unwrap_or(0) };
     }
 
+    #[inline(never)]
+    pub(super) fn trace_assign_cmd(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
+        while let Some(&w) = words.get(s.args.len()) {
+            let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
+            let has_subst = parts.iter().any(|&p| match p {
+                WordPart::CommandSubst { .. } | WordPart::ProcessSubst { .. } | WordPart::ArithExpand { .. } => true,
+                WordPart::ParamExpand(i) => ast.param_expands.get(i as usize).is_some_and(|pe| pe.op.is_some()),
+                WordPart::DoubleQuoted(sp) => ast.parts[sp.range()].iter().any(|&q| !matches!(q, WordPart::Literal(_) | WordPart::Escaped(_))),
+                _ => false,
+            });
+            let arg = if let Some((name, app, _)) = split_builtin_array_arg(ast, parts, &self.scratch)?.filter(|_| has_subst) {
+                let mut b = bytes_in(&name, &self.live)?;
+                b.try_extend_from_slice(if app { b"+=(...)" } else { b"=(...)" })?;
+                b
+            } else {
+                let Some(v) = self.scalar_word_job(ast, &mut s.ev, w, true)? else { return Ok(false) };
+                v
+            };
+            s.args.try_push(arg)?;
+        }
+        s.name = Some(bytes_in(builtin, &self.live)?);
+        self.trace_simple_cmd(s)
+    }
+
+    pub(super) fn take_assign_arg(&mut self, ast: &Ast, w: WordId, s: &mut Simple) -> Result<Option<KBytes>, Fail> {
+        if let Some(a) = s.args.get_mut(s.arg_idx) {
+            return Ok(Some(core::mem::replace(a, KBytes::new_in(&self.live))));
+        }
+        self.scalar_word_job(ast, &mut s.ev, w, true)
+    }
+
     fn report_host_write_err(&mut self, path: &[u8], is_err: bool, code: Code) -> Result<(), Fail> {
         if is_err {
             self.vm.io.stderr_write_err = true;
