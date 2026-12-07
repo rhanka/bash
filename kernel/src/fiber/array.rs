@@ -49,62 +49,30 @@ impl ShellOpts {
             b'C' => self.noclobber = val,
             b'a' => self.allexport = val,
             b'n' => self.noexec = val,
-            b'h' | b'B' => {}
+            b'h' | b'b' | b'm' | b'B' | b'H' | b'P' | b'T' | b'E' | b'p' => {}
             _ => return false,
         }
         true
     }
 
-    pub fn set_named(&mut self, name: &[u8], val: bool) -> bool {
-        match name {
-            b"errexit" => self.errexit = val,
-            b"nounset" => self.nounset = val,
-            b"pipefail" => self.pipefail = val,
-            b"verbose" => self.verbose = val,
-            b"xtrace" => self.xtrace = val,
-            b"posix" => self.posix = val,
-            b"allexport" => self.allexport = val,
-            b"noclobber" => self.noclobber = val,
-            b"noglob" => self.noglob = val,
-            b"noexec" => self.noexec = val,
-            b"vi" => {
-                self.vi = val;
-                if val {
-                    self.emacs = false;
-                }
-            }
-            b"emacs" => {
-                self.emacs = val;
-                if val {
-                    self.vi = false;
-                }
-            }
-            b"braceexpand" | b"hashall" | b"interactive-comments" => {}
-            _ => return false,
+    pub fn set_eff(&mut self, id: u8, val: bool) {
+        match id {
+            0 => self.allexport = val, 1 => { self.emacs = val; if val { self.vi = false; } }
+            2 => self.errexit = val, 3 => self.noclobber = val, 4 => self.noexec = val, 5 => self.noglob = val,
+            6 => self.nounset = val, 7 => self.pipefail = val, 8 => self.posix = val, 9 => self.verbose = val,
+            10 => { self.vi = val; if val { self.emacs = false; } } 11 => self.xtrace = val, _ => {}
         }
-        true
     }
 
-    pub fn get_named(&self, name: &[u8]) -> Option<bool> {
-        Some(match name {
-            b"errexit" => self.errexit,
-            b"nounset" => self.nounset,
-            b"pipefail" => self.pipefail,
-            b"verbose" => self.verbose,
-            b"xtrace" => self.xtrace,
-            b"posix" => self.posix,
-            b"allexport" => self.allexport,
-            b"noclobber" => self.noclobber,
-            b"noglob" => self.noglob,
-            b"noexec" => self.noexec,
-            b"vi" => self.vi,
-            b"emacs" => self.emacs,
-            b"braceexpand" | b"hashall" | b"interactive-comments" => true,
-            _ => return None,
-        })
+    pub fn get_eff(&self, id: u8) -> bool {
+        match id {
+            0 => self.allexport, 1 => self.emacs, 2 => self.errexit, 3 => self.noclobber,
+            4 => self.noexec, 5 => self.noglob, 6 => self.nounset, 7 => self.pipefail,
+            8 => self.posix, 9 => self.verbose, 10 => self.vi, 11 => self.xtrace, _ => false,
+        }
     }
 
-    /// Formats `$-` matching `just-bash@3.6.0` (`h` + active short flags + `Bs`).
+    /// Formats `$-` matching `just-bash@3.6.0` (`h` + active flags + `B` + `C` if on + `s`).
     pub fn format_dash(&self, out: &mut KBytes) -> MemResult<()> {
         out.try_push(b'h')?;
         for (on, ch) in [
@@ -113,15 +81,15 @@ impl ShellOpts {
             (self.nounset, b'u'),
             (self.xtrace, b'x'),
             (self.verbose, b'v'),
+            (true, b'B'),
             (self.noclobber, b'C'),
-            (self.allexport, b'a'),
-            (self.noexec, b'n'),
+            (true, b's'),
         ] {
             if on {
                 out.try_push(ch)?;
             }
         }
-        out.try_extend_from_slice(b"Bs")
+        Ok(())
     }
 
     pub fn format_shellopts(&self, out: &mut KBytes) -> MemResult<()> {
@@ -194,39 +162,31 @@ impl Default for ShoptOpts {
 }
 
 impl ShoptOpts {
+    pub fn set_eff(&mut self, id: u8, val: bool) {
+        match id {
+            0 => self.extglob = val, 1 => self.dotglob = val, 2 => self.nullglob = val, 3 => self.failglob = val,
+            4 => self.globstar = val, 5 => self.globskipdots = val, 6 => self.nocaseglob = val,
+            7 => self.nocasematch = val, 8 => self.expand_aliases = val, 9 => self.lastpipe = val,
+            10 => self.xpg_echo = val, _ => {}
+        }
+    }
+
+    pub fn get_eff(&self, id: u8) -> bool {
+        match id {
+            0 => self.extglob, 1 => self.dotglob, 2 => self.nullglob, 3 => self.failglob,
+            4 => self.globstar, 5 => self.globskipdots, 6 => self.nocaseglob, 7 => self.nocasematch,
+            8 => self.expand_aliases, 9 => self.lastpipe, 10 => self.xpg_echo, _ => false,
+        }
+    }
+
+    #[cfg(test)]
     pub fn set_opt(&mut self, name: &[u8], val: bool) -> bool {
         match name {
             b"extglob" => self.extglob = val,
-            b"dotglob" => self.dotglob = val,
             b"nullglob" => self.nullglob = val,
-            b"failglob" => self.failglob = val,
-            b"globstar" => self.globstar = val,
-            b"globskipdots" => self.globskipdots = val,
-            b"nocaseglob" => self.nocaseglob = val,
-            b"nocasematch" => self.nocasematch = val,
-            b"expand_aliases" => self.expand_aliases = val,
-            b"lastpipe" => self.lastpipe = val,
-            b"xpg_echo" => self.xpg_echo = val,
             _ => return false,
         }
         true
-    }
-
-    pub fn get_opt(&self, name: &[u8]) -> Option<bool> {
-        Some(match name {
-            b"extglob" => self.extglob,
-            b"dotglob" => self.dotglob,
-            b"nullglob" => self.nullglob,
-            b"failglob" => self.failglob,
-            b"globstar" => self.globstar,
-            b"globskipdots" => self.globskipdots,
-            b"nocaseglob" => self.nocaseglob,
-            b"nocasematch" => self.nocasematch,
-            b"expand_aliases" => self.expand_aliases,
-            b"lastpipe" => self.lastpipe,
-            b"xpg_echo" => self.xpg_echo,
-            _ => return None,
-        })
     }
 
     pub fn format_bashopts(&self, out: &mut KBytes) -> MemResult<()> {
@@ -378,6 +338,9 @@ impl ShellArray {
 pub(crate) struct ArrayStore {
     pub arrays: KMap<KBytes, ShellArray>,
     pub attrs: KMap<KBytes, VarAttrs>,
+    /// Lazy single-element `PIPESTATUS` (`Some(code)` avoids allocating on 1-stage simple commands).
+    pub pipestatus: Option<i32>,
+    pub pipestatus_dirty: bool,
 }
 
 impl ArrayStore {
@@ -385,6 +348,8 @@ impl ArrayStore {
         Self {
             arrays: KMap::new_in(budget),
             attrs: KMap::new_in(budget),
+            pipestatus: None,
+            pipestatus_dirty: false,
         }
     }
 
@@ -397,7 +362,7 @@ impl ArrayStore {
         for (k, &a) in self.attrs.iter() {
             attrs.try_insert(bytes_in(k, budget)?, a)?;
         }
-        Ok(Self { arrays, attrs })
+        Ok(Self { arrays, attrs, pipestatus: self.pipestatus, pipestatus_dirty: self.pipestatus_dirty })
     }
 
     pub fn is_assoc(&self, name: &[u8]) -> bool {
