@@ -138,3 +138,47 @@ test("projection is unproven before G2 and fails above target", (t) => {
   const p = projection(fixtureBudget(), m);
   assert.equal(p.status, "unproven");
   const tiny = fixtureBudget({ budget: { targets: { pTotal: 1, pCold: 1 } } });
+  assert.equal(projection(tiny, evalBudget(tiny, dir)).status, "fail");
+});
+
+test("countPanicSites counts documented occurrences", (t) => {
+  const dir = fixtureRoot(t, { "kernel/src/a.rs": "fn f() { x.unwrap(); panic!(\"boom\"); }\n// unwrap( in a comment still counts\n", "kernel/src/b.txt": "unwrap() ignored: not rust" });
+  assert.equal(countPanicSites(join(dir, "kernel", "src")), 3);
+});
+
+test("the CLI fails on a cap breach and passes when clean", (t) => {
+  const make = (cap) => {
+    const dir = join(TMP, `cli-${cap}`);
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(join(dir, "js", "x"), { recursive: true });
+    mkdirSync(join(dir, "kernel", "src"), { recursive: true });
+    const eager = Buffer.from("x".repeat(100));
+    const core = tinyWasm([["a", 2]]);
+    writeFileSync(join(dir, "js", "eager.js"), eager);
+    writeFileSync(join(dir, "js", "core.wasm"), core);
+    writeFileSync(join(dir, "kernel", "src", "a.rs"), "fn f() {}\n");
+    writeFileSync(join(dir, "named.wasm"), tinyWasm([["a", 2]]));
+    if (cap === "exact") cap = gzipSync(eager, { level: 9 }).length;
+    const coreCap = cap === 1 ? 1000 : gzipSync(core, { level: 9 }).length;
+    const budget = { ...fixtureBudget(), nodes: fixtureBudget().nodes.map((n) => (n.id === "eager" ? { ...n, cap } : n.id === "core" ? { ...n, cap: coreCap } : n)) };
+    budget.rules = { r1: { ceiling: 0 }, r3: { ceiling: 0 }, r5: { ceiling: 0 }, r6: { ceiling: 0 }, r10: { ceiling: 0 }, r4: { ceiling: 0 } };
+    writeFileSync(join(dir, "size-budget.json"), JSON.stringify(budget));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  };
+  const breachDir = make(1);
+  const breached = spawnSync("node", [join(ROOT, "tools", "size-gate.mjs"), "--root", breachDir, "--budget", join(breachDir, "size-budget.json"), "--named", join(breachDir, "named.wasm"), "--no-base"], { encoding: "utf8" });
+  assert.notEqual(breached.status, 0);
+  assert.match(breached.stdout, /FAIL eager: \d+ B gz exceeds cap 1 B/);
+  const cleanDir = make("exact");
+  const clean = spawnSync("node", [join(ROOT, "tools", "size-gate.mjs"), "--root", cleanDir, "--budget", join(cleanDir, "size-budget.json"), "--named", join(cleanDir, "named.wasm"), "--no-base"], { encoding: "utf8" });
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  assert.match(clean.stdout, /size gate: OK/);
+});
+
+test("repo budget loads and the real kernel tree matches the R4 ceiling", () => {
+  const budget = loadBudget(join(ROOT, "size-budget.json"));
+  assert.equal(budget.targets.pTotal, 176000);
+  assert.equal(budget.families.length, 13);
+  assert.ok(countPanicSites(join(ROOT, "kernel", "src")) <= budget.rules.r4.ceiling);
+});
