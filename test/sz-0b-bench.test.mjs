@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { repoRoot } from "./helpers.mjs";
+import { repoRoot, scratch } from "./helpers.mjs";
 import { assertCI, resolveNodeEntry, verifyIntegrity } from "../bench/fetch-engines.mjs";
 import { findChrome, runBrowserMetrics } from "../bench/browser-metrics.mjs";
-import { assertOracle, coldProgram, M1_EXPECT, M1C_EXPECT, METRICS, referencePin } from "../bench/workloads.mjs";
+import { g0BaselineProposal, loadJudges, parseBenchArgs, renderMarkdown } from "../bench/run.mjs";
+import { assertM1cOracle, assertOracle, coldProgram, M1_EXPECT, M1C_BYTES, M1C_SOURCE, M1C_WARM_SOURCE, METRICS, referencePin, warmProgram } from "../bench/workloads.mjs";
 
 test("the bench refuses outside CI and runs on a GitHub-hosted runner", () => {
   assert.throws(() => assertCI({}), /outside CI/);
@@ -17,11 +18,56 @@ test("the bench refuses outside CI and runs on a GitHub-hosted runner", () => {
   assert.match(makefile, /refuses to run outside CI/);
 });
 
-test("the bench job stages base judges, runs the interleaved bench and uploads the baseline", () => {
+test("the bench job runs the base runner on the PR tree and uploads the baseline", () => {
   const yml = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
-  assert.match(yml, /bench\/run\.mjs --base-root/);
+  assert.match(yml, /tmp\/bench-base\/bench\/run\.mjs --base-root tmp\/bench-base --pr-root/);
+  assert.match(yml, /--allow-g0-bootstrap/); // declared one-time bootstrap only
   assert.match(yml, /upload-artifact/);
   assert.match(yml, /sz-0b-baseline/);
+});
+
+test("the bench triggers on bench, workflow and Makefile changes, not only sources", () => {
+  const yml = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
+  for (const p of ["bench/**", "Makefile", ".github/workflows/bench.yml", "kernel/**", "tools/**"]) assert.ok(yml.includes(p), p);
+});
+
+test("the bench refuses to judge the PR without the base worktree", () => {
+  assert.throws(() => parseBenchArgs([]), /missing --base-root/);
+  assert.throws(() => parseBenchArgs(["--base-root", ""]), /missing --base-root/);
+  const makefile = readFileSync(join(repoRoot, "Makefile"), "utf8");
+  assert.match(makefile, /BENCH_BASE_ROOT/); // make bench in CI forwards the base root
+});
+
+test("missing base judges fail closed; only the declared G-0 bootstrap proceeds", async () => {
+  await assert.rejects(loadJudges(join(repoRoot, "tmp", "bench-no-such-base")), /is missing/);
+  await assert.rejects(loadJudges(join(repoRoot, "tools")), /base judges missing/); // base predates bench/
+  const boot = await loadJudges(join(repoRoot, "tools"), { bootstrap: true });
+  assert.equal(boot.bootstrap, true);
+  assert.match(boot.from, /G-0 bootstrap \(--allow-g0-bootstrap\)/);
+  assert.equal(boot.pin.version, "3.6.0");
+});
+
+test("a base import error fails closed instead of falling back to PR judges", async () => {
+  const base = scratch("sz-0b-bad-base");
+  mkdirSync(join(base, "bench"), { recursive: true });
+  writeFileSync(join(base, "bench", "speed-gate.mjs"), "throw new Error(\"broken judge\");\n");
+  writeFileSync(join(base, "bench", "workloads.mjs"), "export const METRICS = {};\n");
+  writeFileSync(join(base, "bench", "fetch-engines.mjs"), "export function assertCI() {}\n");
+  writeFileSync(join(base, "bench", "pins.json"), JSON.stringify({ reference: { version: "3.6.0" } }));
+  await assert.rejects(loadJudges(base), /base judge import failed/);
+});
+
+test("the judges load from a base that already has bench", async () => {
+  const base = await loadJudges(repoRoot);
+  assert.equal(base.bootstrap, false);
+  assert.match(base.from, /base judges/);
+  assert.equal(base.pin.version, "3.6.0");
+});
+
+test("owner review covers the §8.1 protected paths", () => {
+  const owners = readFileSync(join(repoRoot, "CODEOWNERS"), "utf8");
+  for (const p of ["size-budget.json", "tools/size-gate.mjs", "tools/pins.json", "tools/fetch-tools.mjs", "bench/**", ".github/workflows/**"]) assert.ok(owners.includes(p), p);
+  assert.match(owners, /@rhanka/);
 });
 
 test("the reference pin carries the version, tarball and integrity", () => {
@@ -49,15 +95,47 @@ test("entry resolution reads package metadata only", () => {
 test("the oracle asserts the M1 and M1c outputs and the cold program carries them", () => {
   assert.doesNotThrow(() => assertOracle({ ...M1_EXPECT }, M1_EXPECT, "ours"));
   assert.throws(() => assertOracle({ stdout: "hi\n", stderr: "", exitCode: 1 }, M1_EXPECT, "ours"), /oracle mismatch/);
-  assert.doesNotThrow(() => assertOracle({ ...M1C_EXPECT }, M1C_EXPECT, "ref"));
+  assert.doesNotThrow(() => assertM1cOracle({ stdout: "10\n", stderr: "", exitCode: 0 }, "ref"));
+  assert.doesNotThrow(() => assertM1cOracle({ stdout: "  10\n", stderr: "", exitCode: 0 }, "ours")); // wc padding differs across engines
+  assert.throws(() => assertM1cOracle({ stdout: "9\n", stderr: "", exitCode: 0 }, "ref"), /oracle mismatch/);
+  assert.throws(() => assertM1cOracle({ stdout: "10\n", stderr: "", exitCode: 1 }, "ref"), /oracle mismatch/);
   const prog = coldProgram(JSON.stringify("file:///entry.js"));
   assert.ok(prog.includes("echo hi"));
   assert.ok(prog.includes("file:///entry.js"));
   assert.ok(METRICS.M1c && METRICS.M1b && METRICS.M1d);
 });
 
+test("M1c times the first exec of a not-yet-run command in a warmed shell", () => {
+  const prog = warmProgram(JSON.stringify("file:///entry.js"), "M1c");
+  assert.ok(prog.includes(JSON.stringify(M1C_WARM_SOURCE))); // shells warm on echo runs
+  assert.ok(prog.includes(JSON.stringify(M1C_SOURCE))); // then the first exec of wc
+  assert.ok(prog.indexOf(M1C_WARM_SOURCE) < prog.indexOf(M1C_SOURCE));
+  assert.equal(M1C_BYTES, 10);
+});
+
+test("the G-0 run records the M1c baseline proposal and logs it in the summary", () => {
+  const baseline = g0BaselineProposal({ M1c: { ours: 1.1, ref: 8.2, base: 1.0 } });
+  assert.deepEqual(baseline.M1c, { ref: 8.2, ours: 1.1, base: 1.0 });
+  assert.match(baseline.note, /OD14/);
+  const at = { M1: { ours: 20, base: 20, ref: 118.8 }, M2: { ours: 0.1, base: 0.1, ref: 0.37 }, M3a: { ours: 0.03, base: 0.03, ref: 0.35 }, M1c: { ours: 1.1, base: 1.0, ref: 8.2 } };
+  const verdict = (ratio) => ({ verdict: "pass", ratio });
+  const md = renderMarkdown({ judgesFrom: "G-0 bootstrap (--allow-g0-bootstrap): x", attempt: 1, verdict: "pass",
+    metrics: at, decision: { metrics: { M1: verdict(0.17), M2: verdict(0.27), M3a: verdict(0.09), M1c: verdict(0.18) } },
+    sizes: { totalRaw: 1, totalGzip: 1, files: 1 },
+    names: { ours: { via: "getCommandNames()", count: 12 }, ref: { via: "getCommandNames()", count: 85 } },
+    ownerNotices: [], baseline }, { METRICS });
+  assert.match(md, /G-0 bootstrap \(--allow-g0-bootstrap\)/);
+  assert.match(md, /G-0 baseline proposal.*M1c reference 8\.200 ms/);
+});
+
+test("the Chrome lookup is hermetic: the injected lookup decides", () => {
+  const none = () => false;
+  assert.equal(findChrome({ CHROME_PATH: "/nonexistent-chrome" }, none), null);
+  assert.equal(findChrome({}, none), null); // holds even with /usr/bin/google-chrome present
+  assert.equal(findChrome({ CHROME_PATH: "/fake/chrome" }, (p) => p === "/fake/chrome"), "/fake/chrome");
+});
+
 test("without Chrome the browser metrics are follow-up, never a failure", async () => {
-  assert.equal(findChrome({ CHROME_PATH: "/nonexistent-chrome" }), null);
   const out = await runBrowserMetrics({ chrome: null });
   assert.equal(out.status, "follow-up");
 });
