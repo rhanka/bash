@@ -1,74 +1,75 @@
 # Lot SZ — Size redesign: half of just-bash at full parity
 
-Design spec (rung 2 amendment plus lot plan). Sources of authority: `spec/SPEC_EVOL_BASH_SANDBOX.md` ("EVOL":
-D2, D3, D4, D6, D13, D15, D16, D22, D24, Annex H), `rules/MASTER.md`, and the size audit of 07/12
-(`tmp/size-audit-report.md`, tools in `tmp/size-audit/tmp/`). Where this document and EVOL differ, this
-document lists the amendment it needs in section 11; nothing is amended before the owner decides.
+Design spec (rung 2 amendment plus lot plan), revision 2 after the spec review of PR #83. Sources of
+authority: `spec/SPEC_EVOL_BASH_SANDBOX.md` ("EVOL": D2, D3, D4, D6, D13, D15, D16, D18, D22, D24, Annex H,
+Annex I), `rules/MASTER.md`, and the size audit of 07/12 (`tmp/size-audit-report.md`). Where this document
+and EVOL differ, section 12 lists the amendment; nothing is amended before the owner decides (section 11).
 
 - **Owner request (07/12).** At full just-bash parity, the shipped browser package is at most half the size of
   just-bash 3.6.0. Every action is positioned against just-bash on size and on speed. Speed stays ahead.
 - **Branch.** `spec/size-redesign` (this spec). Build branches: one per slice of section 9.
 - **Builder / review.** Assigned by the conductor per slice. Review: full PR review on a green `make check`.
-- **Outcome.** A package whose browser closure is `<= 176,000 B` gzip-9 with every kernel-tier command, a cold
-  path `<= 86,000 B`, CI gates that compare each PR with just-bash on the same runner, and coding rules that
-  keep later lots inside their byte budgets.
-- **Status of the command lots.** L9a/L9b/L6a stay paused until gate G2 (section 8). Section 10 says how they
-  resume.
+- **Order of work.** SZ-0 gates; then the link spike (G-B1) and the interpreter spike (G-C0) in parallel with
+  the architecture-neutral levers of SZ-A; then the owner decides on measured tables (decision point DP1);
+  only then the split (SZ-B), the interpreter work (SZ-C) and the command lots (SZ-D).
+- **Command lots.** L9a/L9b/L6a stay paused. Section 10 says how they resume.
 
-Every number carries a tag: **(M)** measured, with its source; **(E)** estimated from measured numbers, with
-the derivation; **(U)** unverified assumption that a named slice must verify.
+Tags: **(M)** measured, with source; **(E)** estimated from measured numbers, derivation given; **(U)**
+unverified assumption, with the slice that verifies it (section 3.2). No gate passes on an (E) or a (U).
 
 ## 1. Position against just-bash
 
-### 1.1 Reference numbers (given by the owner; not re-measured here)
+### 1.1 Reference numbers (owner-given constants; composition `unknown` to this lane)
 
-| Quantity | just-bash 3.6.0 | Half (our cap) |
+| Quantity | just-bash 3.6.0 | Half |
 |---|---:|---:|
-| Browser bundle, all commands, gzip | 353,000 B (1,261 KB raw) | **176,000 B** |
-| Eager entry (Node entry; lazy chunks excluded), gzip | 138,000 B (516 KB raw) | 69,000 B (stretch; see OD1) |
-| M1 Node cold start | 118.8 ms | — |
-| M3a warm `echo hi` | 0.35 ms | — |
-| M5 RSS delta after first exec | 35.5 MB | — |
+| `JB_TOTAL`: browser bundle, all commands, gzip | 353,000 B (1,261 KB raw) | **176,000 B** |
+| `JB_EAGER`: Node entry without lazy chunks, gzip | 138,000 B (516 KB raw) | 69,000 B |
+| M1 / M2 / M3a / M3b / M5 (Annex H) | 118.8 ms / 0.37 ms / 0.35 ms / 7.4 ms / 35.5 MB | — |
 
-Like-for-like limits: the composition of the reference browser bundle is `unknown` to this lane (clean room);
-the eager figure is the reference's Node entry, the only eager number available. Both are used as fixed
-constants until the CI bench of slice SZ-0b records them on the runner.
+Like-for-like limits. `JB_TOTAL` is compared with our browser graph (section 2). `JB_EAGER` is a Node figure,
+the only eager number available; ratios to it are indicative and our cold cap is an absolute byte value. SZ-0b
+measures the file sizes of the pinned reference package in CI (sizes only, black box). A difference above 1 %
+from the constants is reported to the owner; the caps do not move without a decision (OD1).
 
-### 1.2 Where we are (M, audit 07/12, `main` with 12 of the kernel-tier commands)
+### 1.2 Where we are (M, audit 07/12, `main`, 12 commands)
 
-| Quantity | Ours | Ratio to just-bash |
+| Quantity | Ours | Ratio |
 |---|---:|---:|
-| Browser closure, gzip-9 (`browser.js` + `shared.js` + `core/ext.js` + wasm) | 438,986 B | 1.24x, with 12 commands |
-| Eager part (without `core/ext.js`) | 429,440 B | 3.11x of the eager entry |
+| Browser graph, gzip-9 (`browser.js` + `shared.js` + `core/ext.js` + wasm) | 438,986 B | 1.24x of `JB_TOTAL` |
+| Eager part (without `core/ext.js`) | 429,440 B | 3.11x of `JB_EAGER` |
 | Wasm | 1,010,327 B raw / 407,066 B gz | — |
 | Browser JS | 82,151 B raw / 31,920 B gz | — |
-| Interpreter core alone (wasm minus the 12 commands) | about 380,000 B gz (E, audit 4c) | 2.16x of the whole cap |
-| Projection at full parity, today's monolith | 572,000–760,000 B gz wasm (E, audit 4b) | 1.7x–2.2x |
-| M1 / M3a / M5, last measured at Gate L2 (wasm 264 KB) | 22.9 ms / 0.046 ms / 4.4 MB | 0.19x / 0.13x / 0.12x |
-| M1 / M3a / M5 at today's 1,010 KB wasm | `unmeasured` | `unknown` until SZ-0b |
+| Projection at parity, today's monolith (E, audit 4b) | 572,000–760,000 B gz wasm | 1.7x–2.2x |
+| M1 / M3a / M5 at Gate L2 (wasm 264 KB) | 22.9 ms / 0.046 ms / 4.4 MB | 0.19x / 0.13x / 0.12x |
+| Speed at today's 1,010 KB wasm | `unmeasured` | `unknown` until SZ-0b |
 
-### 1.3 Finding that drives the design
+### 1.3 Findings that drive the design
 
-1. Tuning does not reach the cap. The cheap levers of section 5.1 and 5.2 remove about 210 KB raw (E) of a
-   944 KB core. The parser, the expansion and the VM are 466,129 B of code (M: 98,523 + 115,491 + 252,115),
-   51 % of the code section. Their budget in section 2 is 104 KB. The interpreter must be re-architected, not
-   trimmed (section 6).
-2. Lazy loading does not reduce the total. The cap applies to the sum of every shipped file. A split only
-   improves the cold path and makes per-family caps enforceable; it costs about 1 KB raw per module (E).
-3. Code density is uneven. Measured bytes of wasm per non-test source line (M: audit code bytes over line
-   counts of `kernel/src`): `format` 9.8, `num` 10.1, `syntax` 11.6, `regex` 12.0, `glob` 17.6, `fiber` +
-   expansion 25.0, `cmd` 26.1, `mem` 33.6. The dense modules show what the toolchain yields when the patterns
-   of section 7 are absent. At 11 B per line the 104 KB interpreter budget is about 9,500 lines against
-   23,100 today (M: `fiber/` 12,710 + `fiber.rs` 1,970 + `fiber/syntax/` 8,460 non-test lines).
+1. Parser, expansion and VM are 466,129 B of code (M: 98,523 + 115,491 + 252,115), 51 % of the code section.
+   Their budget is 101,000 B. The levers of section 5 alone leave the core near 245 KB gz (E, section 5.6).
+2. Lazy loading does not reduce the total; the cap covers every shipped browser file. A split improves the
+   cold path and turns a family cap into a file-size check, at a cost per module (U, plan dependency P3).
+3. Density is uneven. Wasm bytes per non-test source line (M: audit code bytes over `kernel/src` line counts):
+   `format` 9.8, `num` 10.1, `syntax` 11.6, `regex` 12.0, `glob` 17.6, `fiber` + expansion 25.0, `cmd` 26.1,
+   `mem` 33.6. These modules differ in nature; 11 B per line for a new interpreter is plan dependency P2.
 
 ## 2. Budget tree (gzip-9, per-file sum; hard caps)
 
-`P_total` is the per-file gzip-9 sum of the browser-reachable graph: `browser.js`, `shared.js`, every lazy JS
-chunk, the core wasm, every family wasm and the module manifest. `P_cold` is the static import closure of the
-browser entry plus the core wasm. Raw-to-gzip ratio used for wasm: 0.41 (M today: 0.403; small files compress
-slightly worse, E).
+### 2.1 Graph definition and identity
 
-| Node | Raw target | Gzip cap | Today (M) |
+- **`P_total`** = per-file gzip-9 sum of every file reachable from the browser entry of the default tarball:
+  eager JS, lazy JS chunks, core wasm, every family wasm. The module manifest is generated into the eager JS.
+- **`P_cold`** = static import closure of the browser entry + core wasm.
+- **Outside `P_total`, still capped.** Node-only and agent files (`index.js`, `node/*.js`, agent entries)
+  keep their Annex H budgets (`Z_cold`, `Z_total`, `T`, `N`) unchanged. `JB_TOTAL` is a browser figure, so
+  they are not in the comparison.
+- **`mono`.** The single-module WIT component is not in the default tarball. It ships in a separate package,
+  like `@sentropic/bash-jco` (D18), with its own recorded size and no cap in this lot.
+
+Identity (every node is a cap in `size-budget.json`; the gate checks the sum):
+
+| Node | Gzip cap | Raw (indicative) | Today (M) |
 |---|---:|---:|---:|
 | **P_total** | — | **176,000 B** | 438,986 B at 12 commands |
 | JS browser closure (eager + `ext.js` + module loader) | 76,000 B | 29,000 B | 31,920 B |
