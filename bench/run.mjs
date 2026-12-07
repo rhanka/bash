@@ -1,36 +1,67 @@
 #!/usr/bin/env node
 // SZ-0b baseline bench (SZ §8.3, §9 row SZ-0b, G-0). CI only: ours at the PR,
 // ours at the base and pinned just-bash 3.6.0 run interleaved in one job.
-// Gate scripts, workloads and pins come from --base-root when present.
+// The runner and every judge module (speed-gate, workloads, fetch-engines) and
+// pins.json come from the base commit (--base-root); the PR tree (--pr-root) is
+// only data: the package under test. There is no fallback to PR judges, except
+// the declared one-time G-0 bootstrap (--allow-g0-bootstrap, base has no bench/).
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repoRoot } from "../tools/lib.mjs";
 import * as localGate from "./speed-gate.mjs";
 import * as localWork from "./workloads.mjs";
-import { assertCI, installOurs, installReference, referenceFileSizes, resolveNodeEntry } from "./fetch-engines.mjs";
+import * as localFetch from "./fetch-engines.mjs";
 
-const args = process.argv.slice(2);
-const opt = (n) => args.includes(n) ? args[args.indexOf(n) + 1] : null;
-const baseRoot = opt("--base-root") ? resolve(opt("--base-root")) : null;
-const outDir = resolve(opt("--out") ?? join(repoRoot, "tmp", "bench-results"));
+/** Parsed CLI. --base-root is required: without the base tree nothing is judgeable,
+ * and judging the PR with PR modules would let a PR weaken its own gate. */
+export function parseBenchArgs(argv) {
+  const at = (v) => (v === null || v === undefined || v === "" ? null : v);
+  const opt = (n) => at(argv.includes(n) ? argv[argv.indexOf(n) + 1] : null);
+  const base = opt("--base-root"), pr = opt("--pr-root"), out = opt("--out");
+  if (!base) throw new Error("bench: missing --base-root (base worktree); refusing to judge the PR with PR judges (SZ §8.1)");
+  return { baseRoot: resolve(base), prRoot: pr ? resolve(pr) : repoRoot, outDir: resolve(out ?? join(repoRoot, "tmp", "bench-results")), bootstrap: argv.includes("--allow-g0-bootstrap") };
+}
+
+const JUDGE_FILES = ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "pins.json"];
+
+/** Base-commit judges (SZ §8.1). Throws when the base root or any judge module is
+ * missing, or when a judge fails to import: a PR must never fall back to judging
+ * itself. The declared one-time G-0 bootstrap (--allow-g0-bootstrap, base has no
+ * bench/ yet) is the only exception. */
+export async function loadJudges(baseRoot, { bootstrap = false } = {}) {
+  if (!existsSync(baseRoot)) throw new Error(`bench: base root ${baseRoot} is missing; no fallback to PR judges (SZ §8.1)`);
+  const missing = JUDGE_FILES.filter((f) => !existsSync(join(baseRoot, "bench", f)));
+  if (missing.length && !bootstrap) {
+    throw new Error(`bench: base judges missing (${missing.join(", ")}); declare the one-time G-0 bootstrap or run base judges (SZ §8.1)`);
+  }
+  if (missing.length) {
+    const pin = JSON.parse(readFileSync(join(repoRoot, "bench", "pins.json"), "utf8")).reference;
+    return { gate: localGate, work: localWork, fetch: localFetch, pin, bootstrap: true,
+      from: `G-0 bootstrap (--allow-g0-bootstrap): base ${baseRoot} has no bench/ yet; PR judges as the declared one-time exception` };
+  }
+  try {
+    const [gate, work, fetch] = await Promise.all(
+      ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs"].map((f) => import(pathToFileURL(join(baseRoot, "bench", f)).href)));
+    const pin = JSON.parse(readFileSync(join(baseRoot, "bench", "pins.json"), "utf8")).reference;
+    return { gate, work, fetch, pin, bootstrap: false, from: `base judges ${baseRoot}` };
+  } catch (e) {
+    throw new Error(`bench: base judge import failed: ${e.message}; no fallback to PR judges (SZ §8.1)`);
+  }
+}
+
+/** G-0 baseline proposal: the measured M1c values this run publishes so the owner
+ * can freeze RECORDED.M1c (OD14). Until frozen, M1c validity stays pending. */
+export function g0BaselineProposal(pass) {
+  const m = pass.M1c ?? {};
+  return { M1c: { ref: m.ref ?? null, ours: m.ours ?? null, base: m.base ?? null },
+    note: "G-0 proposal: freeze workloads RECORDED.M1c to the reference value (OD14)" };
+}
+
 const childEnv = () => ({ ...process.env, LC_ALL: "C", TZ: "UTC", TMPDIR: join(repoRoot, "tmp", "bench-tmp") });
 const run = (src, flags = []) => execFileSync(process.execPath, [...flags, "--input-type=module", "--eval", src],
   { cwd: repoRoot, env: childEnv(), encoding: "utf8", maxBuffer: 64 << 20 });
-
-async function judges() {
-  const fallback = { gate: localGate, work: localWork, from: "G-0 bootstrap: PR files judge" };
-  if (!baseRoot) return fallback;
-  try {
-    const [gate, work] = await Promise.all([
-      import(pathToFileURL(join(baseRoot, "bench", "speed-gate.mjs")).href),
-      import(pathToFileURL(join(baseRoot, "bench", "workloads.mjs")).href),
-    ]);
-    JSON.parse(readFileSync(join(baseRoot, "bench", "pins.json"), "utf8"));
-    return { gate, work, from: `base root ${baseRoot}` };
-  } catch { return fallback; }
-}
 
 // 3 seeds x 30 shuffled interleaved rounds per attempt (Annex H).
 function measureCold(labels, work, gate) {
@@ -49,23 +80,29 @@ function measureCold(labels, work, gate) {
 
 const dist = (xs, gate) => ({ median: gate.median(xs), p95: gate.p95(xs), n: xs.length });
 
-async function main() {
-  assertCI();
+async function main(argv = process.argv.slice(2)) {
+  localFetch.assertCI();
+  const { baseRoot, prRoot, outDir, bootstrap } = parseBenchArgs(argv);
   mkdirSync(outDir, { recursive: true });
   mkdirSync(join(repoRoot, "tmp", "bench-tmp"), { recursive: true });
-  const { gate, work, from } = await judges();
-  const pin = JSON.parse(readFileSync(join(repoRoot, "bench", "pins.json"), "utf8")).reference;
+  const { gate, work, fetch, pin, from, bootstrap: isBootstrap } = await loadJudges(baseRoot, { bootstrap });
+  const ownerNotices = [];
   const engines = join(repoRoot, "tmp", "bench-engines");
-  const refRoot = installReference(pin, join(engines, "ref"));
+  const refRoot = fetch.installReference(pin, join(engines, "ref"));
   const refPkg = JSON.parse(readFileSync(join(refRoot, "package.json"), "utf8"));
   if (refPkg.version !== pin.version) throw new Error(`reference ${refPkg.version} != pinned ${pin.version}`);
-  const refEntry = resolveNodeEntry(refPkg);
+  const refEntry = fetch.resolveNodeEntry(refPkg);
   if (!refEntry) throw new Error("reference package.json names no node entry");
   const refUrl = JSON.stringify(pathToFileURL(join(refRoot, refEntry)).href);
-  const stage = (src, tag) => pathToFileURL(join(installOurs(src, join(engines, tag)), "dist", "js", "index.js")).href;
-  const oursUrl = JSON.stringify(stage(repoRoot, "ours"));
+  const stage = (src, tag) => pathToFileURL(join(fetch.installOurs(src, join(engines, tag)), "dist", "js", "index.js")).href;
+  const oursUrl = JSON.stringify(stage(prRoot, "ours"));
   let baseUrl = null;
-  try { if (baseRoot) baseUrl = JSON.stringify(stage(baseRoot, "base")); } catch { baseUrl = null; }
+  try {
+    baseUrl = JSON.stringify(stage(baseRoot, "base"));
+  } catch (e) {
+    if (!isBootstrap) throw new Error(`bench: base staging failed: ${e.message}; rule (c) cannot be waived (SZ §8.3)`);
+    ownerNotices.push(`G-0 bootstrap: base staging failed (${String(e.message).slice(0, 120)}); rule (c) waived as the declared one-time exception`);
+  }
   const labels = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]].filter(([, u]) => u);
   for (const [name, url] of labels) // smoke: oracle output before anything is timed
     run(`const { Bash } = await import(${url}); const r = await new Bash().exec("echo hi"); if (r.stdout !== "hi\\n" || r.exitCode !== 0) throw new Error(${JSON.stringify(name)} + " oracle mismatch");`);
@@ -94,8 +131,7 @@ async function main() {
       M1d: { verdict: "follow-up", reason: "monolith extra fetch is zero; split fetch from G-B1" },
     });
   } while (pass.decision.verdict === "void" && attempt < 3);
-  const sizes = referenceFileSizes(refRoot);
-  const ownerNotices = [];
+  const sizes = fetch.referenceFileSizes(refRoot);
   if (Math.abs(sizes.gzip - work.JB.TOTAL) / work.JB.TOTAL > 0.01) ownerNotices.push(`reference total JS gzip ${sizes.gzip} differs >1% from JB_TOTAL ${work.JB.TOTAL} (OD1: caps do not move without a decision)`);
   const names = {};
   for (const [name, url] of [["ours", oursUrl], ["ref", refUrl]]) {
@@ -109,7 +145,7 @@ async function main() {
   const result = {
     version: 1, slice: "SZ-0b", judgesFrom: from, attempt, verdict: pass.decision.verdict,
     baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
-    metrics: pass, decision: pass.decision,
+    metrics: pass, decision: pass.decision, baseline: g0BaselineProposal(pass),
     sizes: { totalRaw: sizes.raw, totalGzip: sizes.gzip, files: sizes.files.length },
     ownerNotices, names: Object.fromEntries(Object.entries(names).map(([k, v]) => [k, { via: v.via, count: v.names?.length ?? null, note: v.note ?? null }])),
     commandNames: names,
@@ -122,14 +158,16 @@ async function main() {
   if (result.verdict !== "pass") process.exit(1);
 }
 
-function renderMarkdown(r, work) {
+export function renderMarkdown(r, work) {
   const fmt = (x, d = 3) => x === null || x === undefined ? "n/a" : typeof x === "number" ? x.toFixed(d) : x;
   const row = (m) => {
     const v = r.metrics[m] ?? {}, d = r.decision.metrics[m], cap = work.METRICS[m];
     return `| ${m} | ${fmt(v.ours, m === "M1" ? 1 : 3)} | ${fmt(v.base, m === "M1" ? 1 : 3)} | ${fmt(v.ref, m === "M1" ? 1 : 3)} | ${d.ratio === undefined ? "n/a" : d.ratio.toFixed(3)} (cap ${cap.ratioCap}) | ${cap.absolute ?? "set at G-0"} | ${d.verdict} |`;
   };
+  const bl = r.baseline?.M1c ?? {};
   return ["## SZ-0b speed baseline (G-0)", ``,
     `Judges: ${r.judgesFrom}. Attempts: ${r.attempt}. Verdict: **${r.verdict}**.`,
+    `G-0 baseline proposal (freeze RECORDED.M1c at OD14): M1c reference ${fmt(bl.ref)} ms, ours ${fmt(bl.ours)} ms, base ${fmt(bl.base)} ms.`,
     "M2 covers zero loaded families; two-family M2, M1b and M1d are follow-up/provisional (OD14 freezes M1b/M1d at G-0).", ``,
     "| Metric | Ours (PR) | Base | Reference | Ratio PR/ref | Absolute target | Verdict |",
     "|---|---|---|---|---|---|---|",
