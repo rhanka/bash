@@ -1,0 +1,33 @@
+// L9b-1 gate 8 (S1): host env non-disclosure and zero foreign imports in kernel.core.wasm.
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Bash } from "../host/index.js";
+import { coreImports, foreignImports, repoRoot } from "../tools/lib.mjs";
+
+test("l9b1 S1 security: env never discloses host process.env unless explicitly passed", async () => {
+  const prev = process.env.L9B1_HOST_SECRET_PROBE;
+  process.env.L9B1_HOST_SECRET_PROBE = "do_not_leak";
+  try {
+    const b = new Bash();
+    const r = await b.exec("env");
+    assert.equal(r.exitCode, 0);
+    assert.equal(r.stderr, "");
+    assert.ok(!r.stdout.includes("L9B1_HOST_SECRET_PROBE"));
+    assert.ok(!r.stdout.includes("do_not_leak"));
+
+    const rExplicit = await b.exec("env", { env: { EXPLICIT_PASS: "yes" } });
+    assert.equal(rExplicit.exitCode, 0);
+    assert.match(rExplicit.stdout, /^EXPLICIT_PASS=yes$/m);
+    assert.ok(!rExplicit.stdout.includes("L9B1_HOST_SECRET_PROBE"));
+  } finally {
+    if (prev === undefined) delete process.env.L9B1_HOST_SECRET_PROBE;
+    else process.env.L9B1_HOST_SECRET_PROBE = prev;
+  }
+});
+
+test("l9b1 S1 security: kernel.core.wasm has zero foreign imports (G1)", () => {
+  const core = join(repoRoot, "dist", "js", "kernel", "kernel.core.wasm");
+  const imports = foreignImports(coreImports(core));
+  assert.deepEqual(imports, []);
+});

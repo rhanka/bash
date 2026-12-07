@@ -7,6 +7,8 @@ use crate::mem::{Budget, KBox, KBytes, KChunks, KVec, MemError, MemResult};
 use crate::util::bytes_in;
 use crate::util::Env;
 
+pub(crate) mod support;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CommandKind {
     Standard,
@@ -484,7 +486,7 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 185);
+        assert_eq!(COVERAGE_FEATURES.len(), 189);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
