@@ -17,6 +17,30 @@ pub(super) struct FuncFrame {
 
 /// Worst-case `KMap` node layout mirror (`kernel/src/mem/map.rs` is read-only) for `restore_credit`.
 const MAP_CAP: usize = 16;
+const MAP_MAX_HEIGHT: u64 = 20;
+
+/// Conservative `KMap` split node bound `h_max + 2` for `n_max` entries (`MIN = 8`, §4.2 `B8`).
+pub(super) fn kmap_restore_nodes_for_n(n_max: u64) -> u64 {
+    let mut h = 0u64;
+    let mut pow8 = 1u64;
+    while h < MAP_MAX_HEIGHT {
+        let Some(next) = pow8.checked_mul(8) else { break };
+        let Some(min_entries) = next.checked_mul(2).and_then(|v| v.checked_sub(1)) else { break };
+        if min_entries > n_max {
+            break;
+        }
+        pow8 = next;
+        h += 1;
+    }
+    h + 2
+}
+
+/// Worst-case `KMap` split node count reachable under `max_live_bytes` (§4.2 `B8`).
+#[cfg(test)]
+pub(super) fn kmap_restore_nodes<K, V>(max_live_bytes: u64) -> u64 {
+    let entry_bytes = (core::mem::size_of::<K>() + core::mem::size_of::<V>()).max(1) as u64;
+    kmap_restore_nodes_for_n(max_live_bytes / entry_bytes)
+}
 #[repr(C)]
 struct MapLeaf<K, V> {
     _len: u16,
@@ -77,13 +101,20 @@ pub(super) struct SavedCell {
 impl Fiber {
     /// Worst-case byte bound to reinsert one saved `OrderedNames` scalar and/or `KMap` array (§4.2).
     pub(super) fn restore_credit_bytes(&self, has_scalar: bool, has_array: bool) -> u64 {
+        let max_live = self.shell.lim.vals[I_LIVE_BYTES];
         let mut bytes = 0u64;
         if has_scalar {
             let entries = (self.env.len() + 2) * core::mem::size_of::<(usize, crate::util::Name, EnvValue)>();
-            bytes += (entries + 4 * core::mem::size_of::<MapInternal<crate::util::Name, usize>>()) as u64;
+            let n = max_live / (core::mem::size_of::<crate::util::Name>() + core::mem::size_of::<usize>()) as u64;
+            bytes = bytes.saturating_add(entries as u64).saturating_add(
+                kmap_restore_nodes_for_n(n).saturating_mul(core::mem::size_of::<MapInternal<crate::util::Name, usize>>() as u64),
+            );
         }
         if has_array {
-            bytes += (4 * core::mem::size_of::<MapInternal<KBytes, ShellArray>>()) as u64;
+            let n = max_live / (core::mem::size_of::<KBytes>() + core::mem::size_of::<ShellArray>()) as u64;
+            bytes = bytes.saturating_add(
+                kmap_restore_nodes_for_n(n).saturating_mul(core::mem::size_of::<MapInternal<KBytes, ShellArray>>() as u64),
+            );
         }
         bytes
     }
@@ -101,11 +132,12 @@ impl Fiber {
         Ok(Some(Flow::Next))
     }
 
-    /// Enters `body`: checks `maxCallDepth`, swaps the positionals and the program, and pushes
-    /// the frame and the body command.
+    /// Enters `body`: checks `maxCallDepth`, swaps the positionals and the program, and schedules
+    /// the body command with its definition redirections (§5.1, §5.10.6).
     #[inline(never)]
     pub(super) fn call_function(&mut self, name: &[u8], args: KVec<KBytes>, func: FuncBody) -> Result<(), Fail> {
         self.vm.frames.try_reserve(2)?;
+        let prog = func.prog.clone();
         let frame = FuncFrame {
             prior_params: core::mem::replace(&mut self.params, args),
             name: bytes_in(name, &self.live)?,
@@ -115,7 +147,12 @@ impl Fiber {
         };
         self.vm.call_depth += 1;
         self.vm.frames.try_push(Frame::Func(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?))?;
-        self.vm.frames.try_push(Frame::ExecCmd { cmd: func.body, in_cond: false })?;
+        if !func.redirs.is_empty() {
+            self.vm.frames.try_push(Frame::ExecCmd { cmd: func.body, in_cond: false })?;
+            self.push_redir_setup(func.redirs, RedirPolicy::Scoped, false)?;
+        } else {
+            self.schedule_cmd(&prog, func.body, false)?;
+        }
         Ok(())
     }
 
@@ -125,7 +162,7 @@ impl Fiber {
         self.restore_frame(frame, true)
     }
 
-    fn restore_env_slot(&mut self, name: &crate::util::Name, prev: Option<EnvValue>, err: &mut Option<MemError>) {
+    pub(super) fn restore_env_slot(&mut self, name: &crate::util::Name, prev: Option<EnvValue>, err: &mut Option<MemError>) {
         match (self.env.position(name.bytes()), prev) {
             (Some(pos), Some(v)) => { self.env.replace_at(pos, v); }
             (Some(pos), None) => { self.env.remove_at(pos); }
@@ -190,7 +227,7 @@ impl Fiber {
         }
     }
 
-    fn restore_undo(&mut self, mut undo: OrderedNames<Option<EnvValue>>) {
+    pub(super) fn restore_undo(&mut self, mut undo: OrderedNames<Option<EnvValue>>) {
         while let Some((name, prev)) = undo.pop() {
             self.restore_env_slot(&name, prev, &mut None);
         }

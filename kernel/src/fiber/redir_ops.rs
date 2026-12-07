@@ -1,18 +1,27 @@
-//! L5-3a redirection helpers: dup/move/close, `/dev/*` paths, open-time file setup.
-use super::fdtab::{FdEntry, OutFile};
+//! L5-3a/L5-3b redirection helpers: dup/move/close, `/dev/*` paths, open-time file setup.
+use super::fdtab::{FdEntry, OpenFile};
 use super::redir::{open_error, Fail2, RedirPolicy, RedirSetup};
 use super::*;
 use crate::util::parse_u64;
 
 impl Fiber {
-    #[inline(never)]
-    pub(super) fn apply_dup(&mut self, st: &mut RedirSetup, is_in: bool, default_fd: bool, fd: u32, to: KBytes) -> Result<Option<bool>, Fail2> {
-        let (persistent, cap) = (st.policy == RedirPolicy::Persistent, self.shell.lim.vals[super::array::I_FILE_DESC]);
+    pub(super) fn apply_dup(&mut self, ast: &Ast, st: &mut RedirSetup, is_in: bool, default_fd: bool, fd: u32, to: KBytes) -> Result<Option<bool>, Fail2> {
+        let (persistent, cap, is_var) = (st.policy == RedirPolicy::Persistent, self.shell.lim.vals[super::array::I_FILE_DESC], st.cur_var.is_some());
         if to.as_slice() == b"-" {
-            self.fds.close(fd, persistent, &mut st.undo)?;
-            if fd == 0 { st.fd0_touched = true; }
+            let target = if let Some(vs) = st.cur_var {
+                let Some(val) = self.scalar(ast.bytes(vs))? else { return Ok(Some(true)) };
+                if val.is_empty() { return Ok(Some(true)); }
+                let Some(n) = parse_u64(&val).filter(|&v| v < u32::MAX as u64).map(|v| v as u32) else {
+                    return Err(Fail2::Message(bad_fd_error(&val, &self.live)?));
+                };
+                st.var_touched = true;
+                n
+            } else { fd };
+            self.fds.close_tagged(target, persistent, is_var, &mut st.undo)?;
+            if target == 0 { st.fd0_touched = true; }
             return Ok(Some(true));
         }
+        if let Some(vs) = st.cur_var { self.check_fd_var_writable(ast.bytes(vs))?; }
         let (digits, is_move) = match to.strip_suffix(b"-") { Some(d) if !d.is_empty() => (d, true), _ => (to.as_slice(), false) };
         if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
             let Some(src) = parse_u64(digits).filter(|&v| v < u32::MAX as u64).map(|v| v as u32) else {
@@ -21,27 +30,29 @@ impl Fiber {
             let Some(entry) = self.fds.get(src).cloned().filter(|e| if is_in { e.is_readable() } else { e.is_writable() }) else {
                 return Err(Fail2::Message(bad_fd_error(digits, &self.live)?));
             };
-            self.fds.check_cap(fd, is_move && src >= 3 && src != fd, persistent, cap)?;
-            self.fds.set(fd, entry, persistent, &mut st.undo)?;
-            if is_move && src != fd { self.fds.close(src, persistent, &mut st.undo)?; }
-            if fd == 0 || (is_move && src == 0) { st.fd0_touched = true; }
+            let target = if is_var { self.fds.alloc_var_fd(is_move && src >= 3, cap)? } else {
+                self.fds.check_cap(fd, is_move && src >= 3 && src != fd, persistent, cap)?;
+                fd
+            };
+            self.set_fd_entry(ast, st, target, entry)?;
+            if is_move && src != target { self.fds.close(src, persistent, &mut st.undo)?; }
+            if target == 0 || (is_move && src == 0) { st.fd0_touched = true; }
             return Ok(Some(true));
         }
         if is_in { return Err(Fail2::Message(ambiguous_error(&to, &self.live)?)); }
+        let target = if is_var { self.fds.alloc_var_fd(false, cap)? } else { fd };
         let path = self.resolve_redir_target(&to)?;
-        self.apply_out_file(st, path, to, fd, default_fd, false, self.opts.noclobber)
+        self.apply_out_file(ast, st, path, to, target, default_fd, false, self.opts.noclobber)
     }
 
-    #[inline(never)]
-    pub(super) fn try_dev_input(&mut self, st: &mut RedirSetup, path: &[u8], fd: u32) -> Result<bool, Fail2> {
-        let persistent = st.policy == RedirPolicy::Persistent;
+    pub(super) fn try_dev_input(&mut self, ast: &Ast, st: &mut RedirSetup, path: &[u8], fd: u32) -> Result<bool, Fail2> {
         match path {
-            b"/dev/null" => self.fds.set(fd, FdEntry::Null, persistent, &mut st.undo)?,
-            b"/dev/zero" | b"/dev/random" | b"/dev/urandom" => self.install_input(fd, b"", false, true, persistent, st)?,
+            b"/dev/null" => self.set_fd_entry(ast, st, fd, FdEntry::Null)?,
+            b"/dev/zero" | b"/dev/random" | b"/dev/urandom" => self.install_input(ast, st, fd, b"", false, true)?,
             b"/dev/stdin" => {
                 let e = self.fds.get(0).cloned().filter(FdEntry::is_readable)
                     .ok_or_else(|| bad_fd_error(b"0", &self.live).map_or_else(Fail2::Fatal, Fail2::Message))?;
-                self.fds.set(fd, e, persistent, &mut st.undo)?;
+                self.set_fd_entry(ast, st, fd, e)?;
             }
             _ => return Ok(false),
         }
@@ -49,18 +60,16 @@ impl Fiber {
         Ok(true)
     }
 
-    #[inline(never)]
-    pub(super) fn try_dev_output(&mut self, st: &mut RedirSetup, path: &[u8], fd: u32, both: bool) -> Result<bool, Fail2> {
-        let persistent = st.policy == RedirPolicy::Persistent;
+    pub(super) fn try_dev_output(&mut self, ast: &Ast, st: &mut RedirSetup, path: &[u8], fd: u32, both: bool) -> Result<bool, Fail2> {
         match path {
-            b"/dev/null" => self.set_out_entry(fd, both, FdEntry::Null, persistent, st)?,
+            b"/dev/null" => self.set_out_entry(ast, st, fd, both, FdEntry::Null)?,
             b"/dev/stdout" | b"/dev/stderr" => {
                 let src = if path == b"/dev/stdout" { 1 } else { 2 };
                 let e = self.fds.get(src).cloned().filter(FdEntry::is_writable)
                     .ok_or_else(|| bad_fd_error(if src == 1 { b"1" } else { b"2" }, &self.live).map_or_else(Fail2::Fatal, Fail2::Message))?;
-                self.set_out_entry(fd, both, e, persistent, st)?;
+                self.set_out_entry(ast, st, fd, both, e)?;
             }
-            b"/dev/full" => return Err(Fail2::Message(bytes_in(b"bash: /dev/full: No space left on device\n", &self.live)?)),
+            b"/dev/full" => return Err(Fail2::Message(diag_msg(b"/dev/full", b": No space left on device\n", &self.live)?)),
             _ => return Ok(false),
         }
         Ok(true)
@@ -73,30 +82,48 @@ impl Fiber {
         if (self.fds.open_count() + adds) as u64 > cap { Err(Fail::FdLimit(cap)) } else { Ok(()) }
     }
 
-    pub(super) fn set_out_entry(&mut self, fd: u32, both: bool, entry: FdEntry, persistent: bool, st: &mut RedirSetup) -> Result<(), Fail> {
-        if both { self.fds.set(1, entry.clone(), persistent, &mut st.undo)?; self.fds.set(2, entry, persistent, &mut st.undo)?; }
-        else { self.fds.set(fd, entry, persistent, &mut st.undo)?; if fd == 0 { st.fd0_touched = true; } }
+    #[inline(never)]
+    pub(super) fn set_fd_entry(&mut self, ast: &Ast, st: &mut RedirSetup, fd: u32, entry: FdEntry) -> Result<(), Fail> {
+        let persistent = st.policy == RedirPolicy::Persistent;
+        self.fds.set_tagged(fd, entry, persistent, st.cur_var.is_some(), &mut st.undo)?;
+        if let Some(vs) = st.cur_var { self.bind_fd_var(ast.bytes(vs), fd, st)?; }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[inline(never)]
-    pub(super) fn install_output(&mut self, path: KBytes, fd: u32, both: bool, append: bool, host_mount: bool, persistent: bool, st: &mut RedirSetup) -> Result<(), Fail> {
-        let explicit = host_mount && (persistent || self.fds.mark_shared_output(&path));
-        let out = KRc::try_new_in(OutFile { path, pos: Cell::new(0), append, host_mount, explicit_offset: Cell::new(explicit) }, &self.live).map_err(|(_, e)| e)?;
-        self.set_out_entry(fd, both, FdEntry::Output(out), persistent, st)
+    pub(super) fn set_out_entry(&mut self, ast: &Ast, st: &mut RedirSetup, fd: u32, both: bool, entry: FdEntry) -> Result<(), Fail> {
+        let persistent = st.policy == RedirPolicy::Persistent;
+        if both {
+            self.fds.set(1, entry.clone(), persistent, &mut st.undo)?;
+            self.fds.set(2, entry, persistent, &mut st.undo)?;
+        } else {
+            self.set_fd_entry(ast, st, fd, entry)?;
+            if fd == 0 { st.fd0_touched = true; }
+        }
+        Ok(())
     }
 
     #[inline(never)]
-    pub(super) fn install_input(&mut self, fd: u32, data: &[u8], newline: bool, device: bool, persistent: bool, st: &mut RedirSetup) -> Result<(), Fail> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn install_output(&mut self, ast: &Ast, st: &mut RedirSetup, path: KBytes, fd: u32, both: bool, append: bool, host_mount: bool) -> Result<(), Fail> {
+        let persistent = st.policy == RedirPolicy::Persistent;
+        let explicit = host_mount && (persistent || self.fds.mark_shared_output(&path));
+        let out = OpenFile::new_in(path, KChunks::new_in(&self.live), append, host_mount, explicit, false, &self.live)?;
+        self.set_out_entry(ast, st, fd, both, FdEntry::Output(out))
+    }
+
+    pub(super) fn install_input_chunks(&mut self, ast: &Ast, st: &mut RedirSetup, fd: u32, chunks: KChunks, device: bool) -> Result<(), Fail> {
+        let entry = FdEntry::Input(OpenFile::input_in(chunks, device, &self.live)?);
+        self.set_fd_entry(ast, st, fd, entry)?;
+        if fd == 0 { st.fd0_touched = true; }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn install_input(&mut self, ast: &Ast, st: &mut RedirSetup, fd: u32, data: &[u8], newline: bool, device: bool) -> Result<(), Fail> {
         let mut chunks = KChunks::new_in(&self.live);
         chunks.try_append(data)?;
         if newline { chunks.try_append(b"\n")?; }
-        let data = KRc::try_new_in(chunks, &self.live).map_err(|(_, e)| e)?;
-        let pos = KRc::try_new_in(Cell::new(0), &self.live).map_err(|(_, e)| e)?;
-        self.fds.set(fd, FdEntry::Input { data, pos, device }, persistent, &mut st.undo)?;
-        if fd == 0 { st.fd0_touched = true; }
-        Ok(())
+        self.install_input_chunks(ast, st, fd, chunks, device)
     }
 
     #[inline(never)]
