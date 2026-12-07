@@ -120,7 +120,7 @@ impl Fiber {
             }
             _ => match parse_u64(name) {
                 Some(0) => Some(self.env.get(b"0").map_or(b"bash".as_slice(), |e| &e.value)),
-                Some(n) if n <= self.params.len() as u64 => Some(&self.params[n as usize - 1]),
+                Some(n) if n >= 1 => self.positional_arg(n),
                 _ => None,
             },
         };

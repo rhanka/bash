@@ -186,6 +186,10 @@ pub enum Fail {
     TargetLength,
     /// Open descriptors exceeded `maxFileDescriptors` (L5-3a, §4.4).
     FdLimit(u64),
+    SourceDepth(u64),
+    EvalDepth { trap: bool, cap: u64 },
+    SourceBytes(u64),
+    LexerFatal { line: u32, msg: KBytes },
     Elements,
     Arguments,
     CommandCount,
@@ -230,6 +234,9 @@ impl Fail {
             | Self::StringLength
             | Self::TargetLength
             | Self::FdLimit(_)
+            | Self::SourceDepth(_)
+            | Self::EvalDepth { .. }
+            | Self::SourceBytes(_)
             | Self::Elements
             | Self::Arguments
             | Self::CommandCount
@@ -256,6 +263,7 @@ impl Fail {
             | Self::IndirectUnset(_)
             | Self::Readonly(_)
             | Self::PosixFatal { .. }
+            | Self::LexerFatal { .. }
             | Self::Unsupported(_) => false,
         }
     }
@@ -364,6 +372,16 @@ impl Write for Diagnostic {
     }
 }
 
+pub(crate) struct SharedWork {
+    work: Cell<u64>,
+    pub(crate) cmds: Cell<u64>,
+}
+
+impl SharedWork {
+    pub(crate) fn get(&self) -> u64 { self.work.get() }
+    pub(crate) fn set(&self, v: u64) { self.work.set(v); }
+}
+
 struct Program {
     #[allow(dead_code)]
     source: KBytes,
@@ -431,7 +449,7 @@ pub struct Fiber {
     fuel: Cell<u64>,
     fuel_credit: Cell<u8>,
     exec_depth: u64,
-    work: KRc<Cell<u64>>,
+    pub(crate) work: KRc<SharedWork>,
     result: ExecResult,
     pub(crate) kept: KVec<KBytes>,
     bypass: Option<KString>,
@@ -490,14 +508,16 @@ impl Fiber {
         let exec_depth = parent.map_or(0, |p| p.exec_depth.saturating_add(1));
         let work = match parent {
             Some(p) => p.work.clone(),
-            None => KRc::try_new_in(Cell::new(0), &scratch).map_err(|(_, e)| e)?,
+            None => KRc::try_new_in(SharedWork { work: Cell::new(0), cmds: Cell::new(0) }, &scratch).map_err(|(_, e)| e)?,
         };
         let mut failed = (exec_depth > shell.lim.vals[I_EXEC_DEPTH]).then_some(Fail::ExecDepth);
         let mut env = Env::new_in(&live);
         let mut cwd = KBytes::new_in(&live);
         let mut args = KVec::new_in(&live);
         let mut script = KBytes::new_in(&live);
-        let simple_opts = failed.is_none() && !o.replace_env && o.env.is_empty() && o.cwd.is_none()
+        let mut shopt = ShoptOpts::default();
+        let mut arrays = ArrayStore::new_in(&live);
+        let simple_opts = parent.is_none() && failed.is_none() && !o.replace_env && o.env.is_empty() && o.cwd.is_none()
             && o.args.is_empty() && o.overflow.is_none() && o.script.len() as u64 <= shell.lim.vals[I_SOURCE_BYTES];
         if simple_opts {
             if let Err(e) = (|| -> MemResult<()> {
@@ -508,6 +528,13 @@ impl Fiber {
             })() { failed = Some(Fail::Mem(e)); }
         } else {
             Self::spawn_prepare_slow(&shell, o, &live, &mut overlay, &mut env, &mut cwd, &mut args, &mut script, &mut failed)?;
+            if let Some(p) = parent {
+                if failed.is_none() {
+                    if let Err(e) = Self::inherit_parent(p, &live, &mut env, &mut shopt, &mut arrays) {
+                        failed = Some(Fail::Mem(e));
+                    }
+                }
+            }
         }
         let overflow = if simple_opts { None } else {
             o.overflow.or_else(|| (o.script.len() as u64 > shell.lim.vals[I_SOURCE_BYTES]).then(|| (utf16_len(o.script), o.script.len() as u64)))
@@ -534,8 +561,8 @@ impl Fiber {
             coverage: KVec::new_in(&live),
             trace: KVec::new_in(&live),
             opts: ShellOpts::default(),
-            shopt: ShoptOpts::default(),
-            arrays: ArrayStore::new_in(&live),
+            shopt,
+            arrays,
             fds: FdTable::new_in(&live),
             current_line: 1,
             bash_pid: shell.process_info.pid,
@@ -583,6 +610,14 @@ impl Fiber {
         }
         self.work.set(next);
         Ok(())
+    }
+
+    pub(crate) fn positional_arg(&self, n: u64) -> Option<&[u8]> {
+        let idx = usize::try_from(n.checked_sub(1)?).ok()?;
+        if let Some(p) = self.params.get(idx) {
+            return Some(p.as_slice());
+        }
+        idx.checked_sub(9).and_then(|t| self.vm.source_tail.get(t)).map(KBytes::as_slice)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1417,6 +1452,26 @@ impl Fiber {
         Ok(())
     }
 
+    /// Copies child-fiber inherited state for `ctx.exec` (§5.13.7): `shopt` (+ `BASHOPTS`) and
+    /// `VarAttrs::READONLY` flags from `parent`.
+    #[inline(never)]
+    fn inherit_parent(
+        parent: &Fiber, live: &Budget, env: &mut Env, shopt: &mut ShoptOpts, arrays: &mut ArrayStore,
+    ) -> MemResult<()> {
+        *shopt = parent.shopt;
+        if let Some(exported) = env.get(b"BASHOPTS").map(|e| e.exported) {
+            let mut buf = KBytes::new_in(live);
+            shopt.format_bashopts(&mut buf)?;
+            env.set(b"BASHOPTS", &buf, exported)?;
+        }
+        for (k, v) in parent.arrays.attrs.iter() {
+            if v.0 & VarAttrs::READONLY != 0 {
+                arrays.set_attr(k, VarAttrs::READONLY, live)?;
+            }
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     fn is_blank_unicode(source: &[u8]) -> bool {
         !source
@@ -1568,6 +1623,25 @@ impl Fiber {
                 text.push_u64(cap);
                 text.push(b")\n");
                 "maxFileDescriptors"
+            }
+            Fail::SourceDepth(cap) | Fail::EvalDepth { cap, .. } => {
+                text.push(b"bash: ");
+                text.push(if matches!(fail, Fail::SourceDepth(_)) { b"source" } else { b"eval" });
+                text.push(b": maximum nesting depth (");
+                text.push_u64(cap);
+                text.push(b") exceeded, increase executionLimits.maxSourceDepth\n");
+                "maxSourceDepth"
+            }
+            Fail::SourceBytes(cap) => {
+                text.push_lim(b"script input size", cap, b" bytes)");
+                "maxSourceBytes"
+            }
+            Fail::LexerFatal { line, msg } => {
+                text.push(b"bash: line ");
+                text.push_u64(u64::from(line));
+                text.push(b": ");
+                self.finish_msg(2, Status::Completed, None, false, &[text.bytes(), &msg, b"\n"]);
+                return self.done_step();
             }
             Fail::Elements | Fail::Arguments => {
                 text.push_lim(
