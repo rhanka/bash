@@ -1,4 +1,4 @@
-// L5 parity replay (slices l5-1, l5-2, l5-3a, l5-3b) + direct Group F divergence assertions.
+// L5 parity replay (slices l5-1, l5-2, l5-3a, l5-3b, l5-4) + direct Group F divergence assertions.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -11,15 +11,15 @@ import { loadCases } from "../../harness/parity/validate.mjs";
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const casesDir = path("../cases/l5");
 const reportPath = path("../../tmp/parity-report-l5.json");
-const ACTIVE_SLICES = new Set(["l5-1", "l5-2", "l5-3a", "l5-3b"]);
+const ACTIVE_SLICES = new Set(["l5-1", "l5-2", "l5-3a", "l5-3b", "l5-4"]);
 
 // Registered divergences from test/parity/exclusions.json (V17-V27) plus pending slice exclusions.
 const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"));
 const L5_EXCLUSIONS = {
   divergences: { V10: "upstream-defect", V16: "upstream-defect", ...baseExclusions.divergences },
   cases: {
-    "l5/24-cond-var-and-option-tests": "pending-l5-4: set -x (xtrace) lands in L5-4",
     "l5/37-redir-loop-stdin-ownership": "pending-l6a: read lands in L6a",
+    "l5/47-xtrace-format": "V17",
     "l5/75-case-extglob-depth": "upstream-defect",
     ...baseExclusions.cases,
   },
@@ -38,7 +38,7 @@ if (existsSync(casesDir)) {
       else if (o.status === "not-covered") t.skip("not covered");
     });
   }
-  test("l5 parity report (l5-1, l5-2, l5-3a, l5-3b)", () => {
+  test("l5 parity report (l5-1, l5-2, l5-3a, l5-3b, l5-4)", () => {
     const report = buildReport(outcomes, invalid);
     writeReport(report, reportPath);
     assert.equal(report.failed, 0);
@@ -93,4 +93,16 @@ test("l5/79-redir-subshell-and-unlink-identity (V22): subshell shares inherited 
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["subpar\n", "", 0]);
   assert.equal(await bash.fs.readFile("/subf"), "subpar");
   assert.equal(await bash.fs.readFile("/dev/null"), "");
+});
+
+test("l5/47-xtrace-format (V17): xtrace quoting, PS4, and write-through order on 2>&1", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "set -x; echo a 'b c' '' \"it's\" $'t\\tx' 'q\\x'; x=$'v w'; f(){ :; }; f arg; [[ a ]]; echo hi 2>/dev/null; echo to-out 2>&1; PS4='>> '; echo ps4; PS4=''; echo bare_ps4; set +x",
+  );
+  assert.equal(r.exitCode, 0);
+  assert.equal(r.stdout, "a b c  it's t\tx q\\x\nhi\n+ echo to-out\nto-out\nps4\nbare_ps4\n");
+  assert.equal(
+    r.stderr,
+    "+ echo a 'b c' '' \"it's\" $'t\\tx' $'q\\\\x'\n+ x=v w\n+ f arg\n+ :\n+ PS4=>> \n>> echo ps4\n>> PS4=\necho bare_ps4\nset +x\n",
+  );
 });

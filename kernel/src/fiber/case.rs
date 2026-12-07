@@ -110,6 +110,7 @@ impl Fiber {
         }
         st.ran_body = true;
         let in_cond = st.in_cond;
+        self.vm.frames.try_push(Frame::BodyCatch)?;
         if term != CaseTerm::DoubleSemi {
             st.phase = CasePhase::AfterBody { item_idx };
             self.vm.frames.try_push(Frame::Case(st))?;

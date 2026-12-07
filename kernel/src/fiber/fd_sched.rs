@@ -42,6 +42,7 @@ impl Fiber {
                 let (env, state) = (self.env.try_clone()?, self.save_state()?);
                 self.vm.frames.try_push(Frame::SubshellEnd(KBox::try_new_in(SubshellEnd { env, state, parent_in_loop }, &self.live).map_err(|(_, e)| e)?))?;
                 let policy = if body.is_empty() { self.last_exit = 0; RedirPolicy::Bare } else {
+                    self.vm.frames.try_push(Frame::BodyCatch)?;
                     self.vm.frames.try_push(Frame::StmtList { list: body, index: 0, top: false, in_cond })?;
                     RedirPolicy::Scoped
                 };
@@ -78,7 +79,8 @@ impl Fiber {
     pub(super) fn invoke_kernel_cmd(&mut self, spec: &'static CommandSpec, args: KVec<KBytes>) -> Result<Flow, Fail> {
         if !matches!(self.fds.std[0], FdEntry::Stdin) { self.mount_stdin()?; }
         self.start_cmd_io(ActiveCmd::Static(spec.name.as_bytes()));
-        let poll = match (spec.start)(&mut CmdCtx { fiber: self, xpg_echo: false }, args) {
+        let xpg_echo = self.shopt.xpg_echo;
+        let poll = match (spec.start)(&mut CmdCtx { fiber: self, xpg_echo }, args) {
             Ok(p) => p,
             Err(fail) => {
                 if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
@@ -130,6 +132,7 @@ impl Fiber {
 
     #[inline(never)]
     pub(super) fn restore_redir_setup(&mut self, mut st: RedirSetup) {
+        self.vm.opt.bare_ps4 = None; self.vm.opt.bare_lines.clear();
         self.fds.restore(st.undo);
         if st.var_touched { self.fds.next_var_fd = st.prior_next_var_fd; }
         reserve_scope(|| {
@@ -145,6 +148,15 @@ impl Fiber {
             RedirPolicy::Persistent => self.fds.commit_persistent(st.undo),
             RedirPolicy::Bare => {
                 let fd0 = st.fd0_touched;
+                if !self.vm.opt.bare_lines.is_empty() {
+                    let ps4 = self.vm.opt.bare_ps4.take();
+                    let lines = core::mem::replace(&mut self.vm.opt.bare_lines, KVec::new_in(&self.live));
+                    if let Some(xst) = self.prepare_xtrace(ps4, lines)? {
+                        self.vm.frames.try_push(Frame::BareFdEnd(KBox::try_new_in(st, &self.live).map_err(|(_, e)| e)?))?;
+                        self.vm.frames.try_push(Frame::Xtrace(xst))?;
+                        return Ok(());
+                    }
+                }
                 self.restore_redir_setup(st);
                 self.last_exit = if fd0 { 0 } else { self.vm.last_subst_exit.unwrap_or(0) };
             }
@@ -157,6 +169,44 @@ impl Fiber {
             }
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn finish_bare_fd(&mut self, st: KBox<RedirSetup>) {
+        let fd0 = st.fd0_touched;
+        self.restore_redir_setup(KBox::into_inner(st));
+        self.last_exit = if fd0 { 0 } else { self.vm.last_subst_exit.unwrap_or(0) };
+    }
+
+    #[inline(never)]
+    pub(super) fn trace_assign_cmd(&mut self, ast: &Ast, builtin: &[u8], words: &[WordId], s: &mut Simple) -> Result<bool, Fail> {
+        while let Some(&w) = words.get(s.args.len()) {
+            let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
+            let has_subst = parts.iter().any(|&p| match p {
+                WordPart::CommandSubst { .. } | WordPart::ProcessSubst { .. } | WordPart::ArithExpand { .. } => true,
+                WordPart::ParamExpand(i) => ast.param_expands.get(i as usize).is_some_and(|pe| pe.op.is_some()),
+                WordPart::DoubleQuoted(sp) => ast.parts[sp.range()].iter().any(|&q| !matches!(q, WordPart::Literal(_) | WordPart::Escaped(_))),
+                _ => false,
+            });
+            let arg = if let Some((name, app, _)) = split_builtin_array_arg(ast, parts, &self.scratch)?.filter(|_| has_subst) {
+                let mut b = bytes_in(&name, &self.live)?;
+                b.try_extend_from_slice(if app { b"+=(...)" } else { b"=(...)" })?;
+                b
+            } else {
+                let Some(v) = self.scalar_word_job(ast, &mut s.ev, w, true)? else { return Ok(false) };
+                v
+            };
+            s.args.try_push(arg)?;
+        }
+        s.name = Some(bytes_in(builtin, &self.live)?);
+        self.trace_simple_cmd(s)
+    }
+
+    pub(super) fn take_assign_arg(&mut self, ast: &Ast, w: WordId, s: &mut Simple) -> Result<Option<KBytes>, Fail> {
+        if let Some(a) = s.args.get_mut(s.arg_idx) {
+            return Ok(Some(core::mem::replace(a, KBytes::new_in(&self.live))));
+        }
+        self.scalar_word_job(ast, &mut s.ev, w, true)
     }
 
     fn report_host_write_err(&mut self, path: &[u8], is_err: bool, code: Code) -> Result<(), Fail> {
