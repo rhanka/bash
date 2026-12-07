@@ -320,7 +320,11 @@ impl Diagnostic {
         self.len += take;
     }
     #[inline(never)]
-    pub(crate) fn push_u64(&mut self, mut n: u64) {
+    pub(crate) fn push_u64(&mut self, n: u64) {
+        let _ = self.write_u64(n);
+    }
+    #[inline(never)]
+    fn write_u64(&mut self, mut n: u64) -> core::fmt::Result {
         let mut tmp = [0u8; 20];
         let mut i = 20usize;
         loop {
@@ -331,7 +335,14 @@ impl Diagnostic {
             n /= 10;
             if n == 0 { break; }
         }
-        self.push(tmp.get(i..).unwrap_or(b"0"));
+        self.write_bytes(tmp.get(i..).unwrap_or(b"0"))
+    }
+    fn write_bytes(&mut self, s: &[u8]) -> core::fmt::Result {
+        if s.len() > self.bytes.len().saturating_sub(self.len) {
+            return Err(core::fmt::Error);
+        }
+        self.push(s);
+        Ok(())
     }
     #[inline(never)]
     fn push_lim(&mut self, prefix: &[u8], n: u64, suffix: &[u8]) {
@@ -346,11 +357,7 @@ impl Diagnostic {
 
 impl Write for Diagnostic {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        if s.len() > self.bytes.len().saturating_sub(self.len) {
-            return Err(core::fmt::Error);
-        }
-        self.push(s.as_bytes());
-        Ok(())
+        self.write_bytes(s.as_bytes())
     }
 }
 
@@ -778,6 +785,9 @@ impl Fiber {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn consume_coverage(&mut self, n: usize) {
         let n = n.min(self.coverage.len());
+        if n == 0 {
+            return;
+        }
         let remain = self.coverage.len().saturating_sub(n);
         let sl = self.coverage.as_mut_slice();
         for i in 0..remain {
@@ -1168,10 +1178,9 @@ impl Fiber {
         Ok(self.advance())
     }
 
-    fn done_step(&self) -> Step {
+    fn done_result(&self) -> ExecResult {
         let r = &self.result;
-        let result = r
-            .try_clone()
+        r.try_clone()
             .or_else(|_| reserve_scope(|| r.try_clone()))
             .unwrap_or_else(|_| ExecResult {
                 exit: r.exit,
@@ -1179,8 +1188,11 @@ impl Fiber {
                 limit_name: reserve_scope(|| r.limit_name.try_clone()).ok().flatten(),
                 env: r.env.clone(),
                 stdout_bytes: r.stdout_bytes,
-            });
-        Step::Done(result)
+            })
+    }
+
+    fn done_step(&self) -> Step {
+        Step::Done(self.done_result())
     }
 
     pub fn is_done(&self) -> bool {
@@ -1427,7 +1439,9 @@ impl Fiber {
             }
             return Ok(self.command_poll(poll));
         }
-        let Some(mut frame) = self.active.take() else { return Ok(None); };
+        let Some(mut frame) = self.active.take() else {
+            return Err(Fail::Unsupported("command: missing frame"));
+        };
         let poll = match frame.resume(&mut CmdCtx { fiber: self, xpg_echo: false }, outcome) {
             Ok(poll) => poll,
             Err(fail) => {
@@ -1570,14 +1584,17 @@ impl Fiber {
                 "maxCommandCount"
             }
             Fail::CallDepth(func) => {
-                text.push(b"bash: ");
-                text.push(core::str::from_utf8(&func).unwrap_or("?").as_bytes());
-                text.push(b": maximum recursion depth (");
-                text.push_u64(lim[I_CALL_DEPTH]);
-                text.push(b") exceeded");
-                text.push(b", increase executionLimits.");
-                text.push(b"maxCallDepth");
-                text.push(b"\n");
+                let func = core::str::from_utf8(&func).unwrap_or("?");
+                let _ = (|| -> core::fmt::Result {
+                    text.write_bytes(b"bash: ")?;
+                    text.write_bytes(func.as_bytes())?;
+                    text.write_bytes(b": maximum recursion depth (")?;
+                    text.write_u64(lim[I_CALL_DEPTH])?;
+                    text.write_bytes(b") exceeded")?;
+                    text.write_bytes(b", increase executionLimits.")?;
+                    text.write_bytes(b"maxCallDepth")?;
+                    text.write_bytes(b"\n")
+                })();
                 "maxCallDepth"
             }
             Fail::ExecDepth => {
@@ -1675,12 +1692,8 @@ impl Fiber {
                 return self.done_step();
             }
             Fail::CmdLimit { text: msg, limit } => {
-                self.finish_msg(126, Status::LimitExceeded, Some(limit), true, &[b"bash: ", &msg, b"\n"]);
-                return self.done_step();
-            }
-            Fail::CmdLimit { text: msg, limit } => {
                 let msg = core::str::from_utf8(&msg).unwrap_or("?");
-                let msg = &msg[..msg.floor_char_boundary(msg.len().min(96))];
+                let msg = msg.get(..msg.floor_char_boundary(msg.len().min(96))).unwrap_or(msg);
                 text.push(b"bash: ");
                 text.push(msg.as_bytes());
                 text.push(b"\n");
@@ -1830,10 +1843,7 @@ impl Fiber {
             };
             self.finish_msg(exit, status, name, true, &[b"bash: ", b"execution aborted\n"]);
         }
-        match self.done_step() {
-            Step::Done(result) => result,
-            _ => self.result.clone(),
-        }
+        self.done_result()
     }
 }
 
