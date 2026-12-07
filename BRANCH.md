@@ -4,7 +4,7 @@
 Implement slice S1 of lot L9a-1 (`spec/lots/L9a-1.md`): rewrite `kernel/src/cmd/grep.rs` for `grep`, `egrep`, and `fgrep` using `kernel/src/cmd/support/mod.rs` helpers and `Fail::CmdLimit` (already on `main`), and add the S1 native unit, parity, coverage, limits, security, and fuzz tests.
 
 ## Scope / Guardrails
-- Scope limited to `kernel/src/cmd/grep.rs`, `kernel/src/cmd/mod.rs`, `test/l9a1-*.test.mjs`, `test/parity/l9a1-s1.test.mjs`, `test/l1b-exec.test.mjs`, `test/l2.test.mjs`, `BRANCH.md`, plus declared scope exceptions `BR75-EX1` and `BR75-EX2`.
+- Scope limited to `kernel/src/cmd/grep.rs`, `kernel/src/cmd/mod.rs`, `test/l9a1-*.test.mjs`, `test/parity/l9a1-s1.test.mjs`, `test/l1b-exec.test.mjs`, `test/l2.test.mjs`, `BRANCH.md`, plus declared scope exceptions `BR75-EX1` to `BR75-EX4`.
 - Make-only workflow; branch work in worktree `tmp/l9a1-s1`.
 - Commits via `make commit`; no AI/agent attribution (hook + CI).
 - Zero Python, zero recursion, zero `unsafe` outside `mem`/`bindings`, zero new crates. All new text in English.
@@ -43,6 +43,14 @@ Implement slice S1 of lot L9a-1 (`spec/lots/L9a-1.md`): rewrite `kernel/src/cmd/
   - **Rationale:** The registry gains `egrep` and `fgrep`, which changes the shared command list (10 vs 8 commands) and increases `Shell::create` live heap by +564 B (`commands` capacity 8 -> 16 and 4 stubs in `/bin` and `/usr/bin`), shifting the free-space boundary in the cwd fallback test.
   - **Impact:** 1 line changed in `test/l1b-kernel.test.mjs:336` (`ceiling - 445_000n` -> `ceiling - 500_000n`), preserving the exact 100,000 B / 4,096 B boundary assertions.
   - **Rollback:** Revert the 1-line edit in `test/l1b-kernel.test.mjs` if `egrep`/`fgrep` registration is removed.
+- **BR75-EX3** (`test/snapshot.test.mjs`, conductor decision 07/12):
+  - **Rationale:** The kernel image holds a 1 MiB stack (16 pages) plus static data. Static data has filled the one remaining page: grep's plain help text (1,687 B, required by §4.5) puts it 540 B over, so the build emits `initialPages: 18`. The pinned value 17 was the count observed when the test was written, not a spec budget: L2c only requires the manifest to match the build's exact count. Every command slice adds help text, so this pin moves with explicit, reviewed bumps.
+  - **Impact:** 1 line in `test/snapshot.test.mjs` (17 -> 18): +64 KiB of initial linear memory per instance, against a 256 MiB cap. The raw and gzip wasm budgets and the Liftoff cap are unchanged and still gated.
+  - **Rollback:** Revert the line once static data drops back under 17 pages.
+- **BR75-EX4** (1,200-line PR cap, §2.2, conductor decision 07/12):
+  - **Rationale:** `grep`, `egrep` and `fgrep` live in one file by spec (§3, §4.5), and the rewritten `grep.rs` is about 1,190 lines by itself. The S1 tests (parity replay, limits, coverage, fuzz, security) bring the PR to about 1,750 changed lines. Splitting would either land the code without its tests or need an artificial second feature cut. The slice was already reviewed as one unit (two Hydrogen rounds).
+  - **Impact:** One PR over the cap; every commit stays at or below 150 changed lines.
+  - **Rollback:** None needed: the cap is a review-size rule, not a runtime property.
 - subagent/agent: `attention` — Storing `HELP` (1,687 B) as a plain `&'static str` pushes unoptimized `kernel` static data + `.bss` to `1,114,652` B (+540 B over 17 pages = `1,114,112` B), so `make build` emits `initialPages: 18` (`test/snapshot.test.mjs:315` fails `18 !== 17`). `grep.rs` has 0 `panic::Location` entries and 234 B total unique non-`HELP`/non-`SPEC` strings; cutting >=540 B requires static-data cleanup outside this slice.
 
 ## Plan / Todo (lot-based)
