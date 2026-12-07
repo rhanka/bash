@@ -1,0 +1,19 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/07-env-redirect-and-status",
+  "steps": [
+    {
+      "script": "env -i A=1 > out.txt; echo \"[$?]\"; cat out.txt"
+    },
+    {
+      "script": "env -i A=1 >&2"
+    }
+  ],
+  "tags": [
+    "s1",
+    "env"
+  ],
+  "title": "env stdout/stderr redirection and status"
+}

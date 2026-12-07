@@ -1,0 +1,46 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"
+  },
+  "id": "l9b1/24-head-option-errors-help",
+  "steps": [
+    {
+      "script": "head -x a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head -qv a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head --bogus a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head -- a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head --lines 2 a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head -5k a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head -n abc -x a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head --help"
+    },
+    {
+      "script": "head a.txt --help -x"
+    }
+  ],
+  "tags": [
+    "s2",
+    "head",
+    "errors",
+    "help"
+  ],
+  "title": "head option errors and --help"
+}

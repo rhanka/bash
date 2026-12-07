@@ -1,0 +1,44 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-14-tr-unicode",
+  "steps": [
+    {
+      "script": "tr é e",
+      "stdin": "héllo wörld\n"
+    },
+    {
+      "script": "tr -d ö",
+      "stdin": "héllo wörld\n"
+    },
+    {
+      "script": "tr a-z A-Z",
+      "stdin": "héllo wörld\n"
+    },
+    {
+      "script": "tr -c 'a-z\\n' _",
+      "stdin": "héllo wörld\n"
+    },
+    {
+      "script": "tr e é",
+      "stdin": "héllo wörld\n"
+    },
+    {
+      "script": "tr -s l",
+      "stdin": "héllo wörld\n"
+    },
+    {
+      "script": "tr 'éö' 'ab'",
+      "stdin": "héllo wörld\n"
+    },
+    {
+      "script": "tr -cd 'é\\n'",
+      "stdin": "héllo wörld\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "unicode"
+  ],
+  "title": "tr UTF-8 character operations"
+}

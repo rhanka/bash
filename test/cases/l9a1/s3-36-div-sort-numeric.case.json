@@ -1,0 +1,21 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s3-36-div-sort-numeric",
+  "steps": [
+    {
+      "script": "sort -n",
+      "stdin": "1e3\n+5\n3\n99999999999999999999\n100000000000000000000\n0.10\n0.9\n-0\n 7\n1,5\n0x10\n"
+    },
+    {
+      "script": "sort -n -r",
+      "stdin": "1e3\n+5\n3\n99999999999999999999\n100000000000000000000\n0.10\n0.9\n-0\n 7\n1,5\n0x10\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "divergence",
+    "P-L9a1-3"
+  ],
+  "title": "Expected divergence (P-L9a1-3): sort -n exact decimal parsing and large numbers"
+}

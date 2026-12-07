@@ -1,0 +1,40 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3",
+    "/home/user/e.txt": ""
+  },
+  "id": "l9b1/30-tail-headers-quiet-verbose",
+  "steps": [
+    {
+      "script": "tail -n 1 a.txt b.txt"
+    },
+    {
+      "script": "tail -n 1 e.txt b.txt e.txt"
+    },
+    {
+      "script": "tail -q -n 1 a.txt b.txt"
+    },
+    {
+      "script": "tail -v -n 1 a.txt"
+    },
+    {
+      "script": "tail -q -v -n 1 a.txt"
+    },
+    {
+      "script": "tail -c 2 a.txt b.txt"
+    },
+    {
+      "script": "tail -n +2 b.txt a.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "tail"
+  ],
+  "title": "tail headers, -q, and -v"
+}

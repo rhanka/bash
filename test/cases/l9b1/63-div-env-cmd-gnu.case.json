@@ -1,0 +1,26 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/63-div-env-cmd-gnu",
+  "steps": [
+    {
+      "script": "env A=1 bash -c 'echo \"[$A]\"'"
+    },
+    {
+      "script": "env -i A=1 env"
+    },
+    {
+      "script": "env echo --help"
+    },
+    {
+      "script": "export Q=1; env - bash -c 'echo \"[$Q]\"'"
+    }
+  ],
+  "tags": [
+    "s4",
+    "env",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b1-2, P-L9b1-16): env COMMAND export, -i, --help, and -"
+}

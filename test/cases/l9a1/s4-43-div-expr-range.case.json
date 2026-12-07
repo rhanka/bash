@@ -1,0 +1,34 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-43-div-expr-range",
+  "steps": [
+    {
+      "script": "expr 9223372036854775807 + 1; echo $?"
+    },
+    {
+      "script": "expr 3037000500 \\* 3037000500; echo $?"
+    },
+    {
+      "script": "expr 99999999999999999999 + 1; echo $?"
+    },
+    {
+      "script": "expr -9223372036854775808 - 1; echo $?"
+    },
+    {
+      "script": "expr -9223372036854775808 / -1; echo $?"
+    },
+    {
+      "script": "expr -9223372036854775807 - 1"
+    },
+    {
+      "script": "expr -9223372036854775808 + 0"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr",
+    "divergence",
+    "S-L9a1-2"
+  ],
+  "title": "Expected divergence (S-L9a1-2): expr signed 64-bit integer range bounds"
+}

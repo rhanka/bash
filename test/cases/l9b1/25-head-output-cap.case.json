@@ -1,0 +1,32 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 24
+    }
+  },
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"
+  },
+  "id": "l9b1/25-head-output-cap",
+  "steps": [
+    {
+      "script": "head -n 8 a.txt"
+    },
+    {
+      "script": "head -c 25 a.txt"
+    },
+    {
+      "script": "echo pre; head -n 3 a.txt a.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "head",
+    "limits"
+  ],
+  "title": "head output size limit (maxOutputSize: 24)"
+}

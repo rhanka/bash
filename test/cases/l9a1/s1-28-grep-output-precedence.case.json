@@ -1,0 +1,42 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n"
+  },
+  "id": "l9a1/s1-28-grep-output-precedence",
+  "steps": [
+    {
+      "script": "grep -lc foo a.txt b.txt"
+    },
+    {
+      "script": "grep -Lc zzz a.txt"
+    },
+    {
+      "script": "grep -lL foo a.txt"
+    },
+    {
+      "script": "grep -ln foo a.txt"
+    },
+    {
+      "script": "grep -lo foo a.txt"
+    },
+    {
+      "script": "grep -cn foo a.txt"
+    },
+    {
+      "script": "grep -cq foo a.txt; echo $?"
+    },
+    {
+      "script": "grep -lv foo b.txt; echo $?"
+    },
+    {
+      "script": "grep -Lv foo b.txt; echo $?"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep output mode precedence across -q, -l, -L, -c, -n, -o, -v"
+}

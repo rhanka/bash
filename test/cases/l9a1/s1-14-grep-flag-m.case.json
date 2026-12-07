@@ -1,0 +1,28 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n"
+  },
+  "id": "l9a1/s1-14-grep-flag-m",
+  "steps": [
+    {
+      "script": "grep -m 1 foo a.txt"
+    },
+    {
+      "script": "grep -m 2 -n o a.txt b.txt"
+    },
+    {
+      "script": "grep -m 1 -v foo a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -m max-count (coverage)"
+}

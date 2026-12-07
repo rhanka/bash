@@ -1,0 +1,25 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-40-div-tr-delete-squeeze",
+  "steps": [
+    {
+      "script": "tr -ds b c",
+      "stdin": "aabbccaa\n\n"
+    },
+    {
+      "script": "tr -d -s a 'c\\n'",
+      "stdin": "aabbccaa\n\n"
+    },
+    {
+      "script": "tr -sd a-b c",
+      "stdin": "aabbccaa\n\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "divergence",
+    "P-L9a1-4"
+  ],
+  "title": "Expected divergence (P-L9a1-4): tr -d -s delete then squeeze SET2"
+}

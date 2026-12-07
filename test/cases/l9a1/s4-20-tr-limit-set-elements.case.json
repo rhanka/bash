@@ -1,0 +1,33 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxArrayElements": 10
+    }
+  },
+  "id": "l9a1/s4-20-tr-limit-set-elements",
+  "steps": [
+    {
+      "script": "tr a-c x",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr a-z x",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr x a-z",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr -d '[:lower:]'",
+      "stdin": "abc\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "limits"
+  ],
+  "title": "tr maxArrayElements limit on expanded SET"
+}

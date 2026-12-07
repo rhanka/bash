@@ -1,0 +1,43 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-08-tr-class-edges",
+  "steps": [
+    {
+      "script": "tr '[:bogus:]' x",
+      "stdin": "Hello, World 123 [:b]\n"
+    },
+    {
+      "script": "tr '[:lower' x",
+      "stdin": "Hello, World 123 [:b]\n"
+    },
+    {
+      "script": "tr '[:digit:]' '[:upper:]'",
+      "stdin": "Hello, World 123 [:b]\n"
+    },
+    {
+      "script": "tr '[:lower:]' x",
+      "stdin": "Hello, World 123 [:b]\n"
+    },
+    {
+      "script": "tr 'a[:digit:]z' A-L",
+      "stdin": "Hello, World 123 [:b]\n"
+    },
+    {
+      "script": "tr '[:lower:][:upper:]' '[:upper:][:lower:]'",
+      "stdin": "Hello, World 123 [:b]\n"
+    },
+    {
+      "script": "tr '[:alnum:]' '[:lower:]'",
+      "stdin": "Hello, World 123 [:b]\n"
+    },
+    {
+      "script": "tr -d '[:punct:][:space:]'",
+      "stdin": "Hello, World 123 [:b]\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr"
+  ],
+  "title": "tr POSIX class edge cases, bogus names, unclosed, and class combinations"
+}

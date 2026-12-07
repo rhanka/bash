@@ -1,0 +1,26 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/05-env-help",
+  "steps": [
+    {
+      "script": "env --help"
+    },
+    {
+      "script": "env -i --help"
+    },
+    {
+      "script": "env --bogus --help"
+    },
+    {
+      "script": "env -u --help"
+    }
+  ],
+  "tags": [
+    "s1",
+    "env",
+    "help"
+  ],
+  "title": "env --help"
+}

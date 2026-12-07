@@ -1,0 +1,43 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-09-tr-ranges",
+  "steps": [
+    {
+      "script": "tr a-e 1-5",
+      "stdin": "Hello, World 123 a-e\n"
+    },
+    {
+      "script": "tr e-a x",
+      "stdin": "Hello, World 123 a-e\n"
+    },
+    {
+      "script": "tr a- x",
+      "stdin": "Hello, World 123 a-e\n"
+    },
+    {
+      "script": "tr a-c-e x",
+      "stdin": "Hello, World 123 a-e\n"
+    },
+    {
+      "script": "tr 0-9a-f X",
+      "stdin": "Hello, World 123 a-e\n"
+    },
+    {
+      "script": "tr H-W h-w",
+      "stdin": "Hello, World 123 a-e\n"
+    },
+    {
+      "script": "tr -d a-a",
+      "stdin": "Hello, World 123 a-e\n"
+    },
+    {
+      "script": "tr -d ' -/'",
+      "stdin": "Hello, World 123 a-e\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr"
+  ],
+  "title": "tr character range expansions and edge cases"
+}

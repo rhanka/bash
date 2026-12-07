@@ -1,0 +1,18 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s3-28-sort-help",
+  "steps": [
+    {
+      "script": "sort --help"
+    },
+    {
+      "script": "sort -r --help nope.txt; echo $?"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "help"
+  ],
+  "title": "sort --help anywhere among arguments"
+}

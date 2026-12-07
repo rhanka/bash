@@ -1,0 +1,24 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/c.csv": "bob,30,nyc\namy,25,sfo\ncal,12,atl\ndan,9,nyc\neve,30,atl\n",
+    "/w/k.txt": "bob 30 nyc\namy 25 sfo\ncal 12 atl\ndan 9 nyc\neve 30 atl\n"
+  },
+  "id": "l9a1/s3-21-sort-unique-keys",
+  "steps": [
+    {
+      "script": "sort -u -k 2,2n k.txt"
+    },
+    {
+      "script": "sort -u -k 3,3 k.txt"
+    },
+    {
+      "script": "sort -u -t , -k 2,2n c.csv"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort"
+  ],
+  "title": "sort -u deduplication by keys"
+}

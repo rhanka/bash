@@ -1,0 +1,27 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s1-42-grep-word-regexp-edges",
+  "steps": [
+    {
+      "script": "grep -w 'a.c'",
+      "stdin": "abc\nxabc\nabc_\na-c d\n(abc)\nxabc abc\n"
+    },
+    {
+      "script": "grep -ow 'a.c'",
+      "stdin": "abc\nxabc\nabc_\na-c d\n(abc)\nxabc abc\n"
+    },
+    {
+      "script": "grep -w -F abc",
+      "stdin": "abc\nxabc\nabc_\na-c d\n(abc)\nxabc abc\n"
+    },
+    {
+      "script": "grep -wi ABC",
+      "stdin": "abc\nxabc\nabc_\na-c d\n(abc)\nxabc abc\n"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep -w boundary behavior on alphanumeric, underscore, and punctuation"
+}

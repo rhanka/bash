@@ -1,0 +1,40 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxStringLength": 10
+    }
+  },
+  "files": {
+    "/w/in.txt": "Hello, World 123\n"
+  },
+  "id": "l9a1/s4-19-tr-limit-set-length",
+  "steps": [
+    {
+      "script": "tr a-c x",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr a-z x",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr x a-z",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr -d '[:lower:]'",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr a-o x < in.txt",
+      "stdin": "abc\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "limits"
+  ],
+  "title": "tr maxStringLength limit on expanded SET"
+}

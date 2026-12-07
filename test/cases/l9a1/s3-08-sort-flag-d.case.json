@@ -1,0 +1,23 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l9a1/s3-08-sort-flag-d",
+  "steps": [
+    {
+      "script": "sort -d",
+      "stdin": "a-c\nab\na.a\nb 2\na 1\n"
+    },
+    {
+      "script": "sort -d -r",
+      "stdin": "a-c\nab\na.a\nb 2\na 1\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort -d dictionary-order (coverage)"
+}

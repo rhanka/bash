@@ -1,0 +1,23 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/14-basename-flag-coverage",
+  "steps": [
+    {
+      "script": "basename -a -s .c a.c"
+    },
+    {
+      "script": "basename --multiple --suffix=.c a.c"
+    },
+    {
+      "script": "basename a/b -a"
+    }
+  ],
+  "tags": [
+    "s1",
+    "basename",
+    "coverage"
+  ],
+  "title": "basename flag coverage hits"
+}

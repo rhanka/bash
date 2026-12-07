@@ -1,0 +1,29 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/blank.txt": "\n",
+    "/w/pats.txt": "^bar\nqux$\n"
+  },
+  "id": "l9a1/s1-16-grep-flag-f",
+  "steps": [
+    {
+      "script": "grep -f pats.txt a.txt"
+    },
+    {
+      "script": "grep -f pats.txt -e foo2 -c a.txt"
+    },
+    {
+      "script": "grep -f blank.txt -c a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -f pattern file (coverage)"
+}

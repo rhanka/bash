@@ -1,0 +1,42 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-44-grep-coverage-rules",
+  "steps": [
+    {
+      "script": "grep -e -v a.txt; echo $?"
+    },
+    {
+      "script": "grep -- -v a.txt; echo $?"
+    },
+    {
+      "script": "grep -in foo a.txt"
+    },
+    {
+      "script": "grep --ignore-case foo a.txt"
+    },
+    {
+      "script": "grep -m1 foo a.txt"
+    },
+    {
+      "script": "grep -e foo -e bar -c a.txt"
+    },
+    {
+      "script": "grep -z foo a.txt; grep -n foo nope.txt; echo $?"
+    },
+    {
+      "script": "f() { grep -l \"$@\"; }; f -i foo a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep coverage trigger-site rules (coverage)"
+}

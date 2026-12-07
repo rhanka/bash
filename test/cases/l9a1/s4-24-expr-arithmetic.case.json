@@ -1,0 +1,47 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-24-expr-arithmetic",
+  "steps": [
+    {
+      "script": "expr 1 + 2"
+    },
+    {
+      "script": "expr 7 - 10"
+    },
+    {
+      "script": "expr 6 \\* 7"
+    },
+    {
+      "script": "expr 7 / 2"
+    },
+    {
+      "script": "expr -7 / 2"
+    },
+    {
+      "script": "expr 7 % 3"
+    },
+    {
+      "script": "expr -7 % 3"
+    },
+    {
+      "script": "expr 7 % -3"
+    },
+    {
+      "script": "expr 10 - 2 - 3"
+    },
+    {
+      "script": "expr 100 / 5 / 2"
+    },
+    {
+      "script": "expr -5 + -5"
+    },
+    {
+      "script": "expr 0 \\* 5; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr integer arithmetic operators and associativity"
+}

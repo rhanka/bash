@@ -1,0 +1,28 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n"
+  },
+  "id": "l9a1/s1-11-grep-flag-h",
+  "steps": [
+    {
+      "script": "grep -h foo a.txt b.txt"
+    },
+    {
+      "script": "grep -h -n bar a.txt b.txt"
+    },
+    {
+      "script": "grep -h -c foo a.txt b.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -h suppress filename prefix (coverage)"
+}

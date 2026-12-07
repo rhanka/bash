@@ -1,0 +1,29 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/52-div-basename-gnu",
+  "steps": [
+    {
+      "script": "basename /; basename //; basename .txt .txt; basename -s .c .c"
+    },
+    {
+      "script": "basename -s.txt a.txt; basename --suffix .txt a.txt b.txt; basename -as .txt c.txt d.txt"
+    },
+    {
+      "script": "basename -z a/b; basename -az c d; basename -zs .c e.c f.c"
+    },
+    {
+      "script": "basename -- -a; basename -; basename -a -- -s x"
+    },
+    {
+      "script": "basename -x a; echo \"[$?]\"; basename -é a; echo \"[$?]\"; basename --bogus a; echo \"[$?]\"; basename a b c; echo \"[$?]\"; basename -s; echo \"[$?]\"; basename --suffix; echo \"[$?]\""
+    }
+  ],
+  "tags": [
+    "s1",
+    "basename",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b1-14, P-L9b1-15): basename GNU options, slash, and suffix"
+}

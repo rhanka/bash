@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-31-expr-single-token",
+  "steps": [
+    {
+      "script": "expr length"
+    },
+    {
+      "script": "expr --help"
+    },
+    {
+      "script": "expr --version"
+    },
+    {
+      "script": "expr match"
+    },
+    {
+      "script": "expr '*'"
+    },
+    {
+      "script": "expr +"
+    },
+    {
+      "script": "expr '('; echo $?"
+    },
+    {
+      "script": "expr --"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr single-token literal values"
+}

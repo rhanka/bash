@@ -1,0 +1,18 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-16-tr-help",
+  "steps": [
+    {
+      "script": "tr --help"
+    },
+    {
+      "script": "tr -d --help; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "help"
+  ],
+  "title": "tr --help anywhere among arguments"
+}

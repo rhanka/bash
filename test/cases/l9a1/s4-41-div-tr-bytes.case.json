@@ -1,0 +1,30 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/bin.txt": {
+      "base64": "/2EK/mIK"
+    }
+  },
+  "id": "l9a1/s4-41-div-tr-bytes",
+  "steps": [
+    {
+      "script": "tr a b < bin.txt > t.out; echo $?"
+    },
+    {
+      "script": "tr -d '\\377' < bin.txt > d.out"
+    },
+    {
+      "script": "tr -cd '\\000-\\177' < bin.txt > c.out"
+    },
+    {
+      "script": "tr '\\376' x < bin.txt > x.out"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "divergence",
+    "P-L9a1-2"
+  ],
+  "title": "Expected divergence (P-L9a1-2): tr non-UTF-8 byte preservation and octal raw bytes"
+}

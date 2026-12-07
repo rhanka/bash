@@ -1,0 +1,56 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/u.txt": "héllo wörld ☃\n",
+    "/home/user/w.txt": "one two\nthree  four five\n\tsix\r\nseven"
+  },
+  "id": "l9b1/36-wc-option-forms",
+  "steps": [
+    {
+      "script": "wc -lw w.txt"
+    },
+    {
+      "script": "wc -wl w.txt"
+    },
+    {
+      "script": "wc -l -c w.txt"
+    },
+    {
+      "script": "wc -c -l -w w.txt"
+    },
+    {
+      "script": "wc -lwc w.txt"
+    },
+    {
+      "script": "wc --lines --words w.txt"
+    },
+    {
+      "script": "wc --bytes w.txt"
+    },
+    {
+      "script": "wc --chars u.txt"
+    },
+    {
+      "script": "wc --lines=3 w.txt"
+    },
+    {
+      "script": "wc w.txt -l"
+    },
+    {
+      "script": "wc -l -l w.txt"
+    },
+    {
+      "script": "wc -- -l a.txt; echo \"[$?]\""
+    }
+  ],
+  "tags": [
+    "s3",
+    "wc",
+    "coverage"
+  ],
+  "title": "wc option bundles, long options, ordering, and --"
+}

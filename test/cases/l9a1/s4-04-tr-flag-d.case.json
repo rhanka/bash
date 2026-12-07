@@ -1,0 +1,31 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l9a1/s4-04-tr-flag-d",
+  "steps": [
+    {
+      "script": "tr -d l",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr -d a-z",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr -d lo xyz",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr -d ''",
+      "stdin": "Hello, World 123\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "coverage"
+  ],
+  "title": "tr -d delete (coverage)"
+}

@@ -1,0 +1,30 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/bin.txt": {
+      "base64": "/2EK/mIK"
+    }
+  },
+  "id": "l9a1/s1-54-div-grep-bytes",
+  "steps": [
+    {
+      "script": "grep a bin.txt > g.out; echo $?"
+    },
+    {
+      "script": "grep -o a bin.txt > o.out"
+    },
+    {
+      "script": "grep -c . bin.txt"
+    },
+    {
+      "script": "grep -v a bin.txt > v.out"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "divergence",
+    "P-L9a1-2"
+  ],
+  "title": "Expected divergence (P-L9a1-2): grep non-UTF-8 byte preservation"
+}

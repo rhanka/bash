@@ -1,0 +1,48 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/q?.txt": "foo\n",
+    "/w/qa.txt": "foo\n",
+    "/w/t/.git/e.txt": "foo\n",
+    "/w/t/.hid.txt": "foo\n",
+    "/w/t/a.txt": "foo\n",
+    "/w/t/b.md": "foo\n",
+    "/w/t/sub/c.txt": "foo\nbar\n",
+    "/w/t/sub/d.TXT": "foo\n",
+    "/w/t/sub/deep/f.txt": "nope\n",
+    "/w/top.txt": "foo\n"
+  },
+  "id": "l9a1/s2-13-grep-file-pattern-dir",
+  "steps": [
+    {
+      "script": "grep -l foo '*.txt'"
+    },
+    {
+      "script": "grep -c foo 't/*'"
+    },
+    {
+      "script": "grep -l foo 't/sub/?.txt'"
+    },
+    {
+      "script": "grep -l foo './*.txt'"
+    },
+    {
+      "script": "grep -l foo '/w/t/*.md'"
+    },
+    {
+      "script": "grep -c foo 't/[ab].*'"
+    },
+    {
+      "script": "grep -l foo 'q?.txt'"
+    },
+    {
+      "script": "grep -c foo 't/b*'"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "glob"
+  ],
+  "title": "grep file-pattern operands in current and explicit directories"
+}

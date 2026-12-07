@@ -1,0 +1,42 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3"
+  },
+  "id": "l9b1/15-head-default-and-n",
+  "steps": [
+    {
+      "script": "head a.txt"
+    },
+    {
+      "script": "head -n 3 a.txt"
+    },
+    {
+      "script": "head -n3 a.txt"
+    },
+    {
+      "script": "head -3 a.txt"
+    },
+    {
+      "script": "head --lines=2 a.txt"
+    },
+    {
+      "script": "head -n 0 a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "head -0 a.txt"
+    },
+    {
+      "script": "head -n 00012 b.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "head"
+  ],
+  "title": "head default and line count forms"
+}

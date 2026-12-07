@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l9a1/s4-17-tr-coverage-rules",
+  "steps": [
+    {
+      "script": "tr -cd 'a-z\\n'",
+      "stdin": "Hello\n"
+    },
+    {
+      "script": "tr --delete l",
+      "stdin": "Hello\n"
+    },
+    {
+      "script": "tr -d -d l",
+      "stdin": "Hello\n"
+    },
+    {
+      "script": "tr l -d",
+      "stdin": "Hello\n"
+    },
+    {
+      "script": "tr -- -d x",
+      "stdin": "Hello\n"
+    },
+    {
+      "script": "tr -x a b; echo $?",
+      "stdin": "Hello\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "coverage"
+  ],
+  "title": "tr coverage trigger-site rules (coverage)"
+}

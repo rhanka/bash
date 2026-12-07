@@ -1,0 +1,56 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-29-expr-match",
+  "steps": [
+    {
+      "script": "expr hello : hel"
+    },
+    {
+      "script": "expr hello : l; echo $?"
+    },
+    {
+      "script": "expr hello : '.*'"
+    },
+    {
+      "script": "expr hello : 'h(.*)o'"
+    },
+    {
+      "script": "expr foo123 : '[a-z]*([0-9]+)'"
+    },
+    {
+      "script": "expr hello : 'h(x?)'; echo $?"
+    },
+    {
+      "script": "expr abc : 'a\\(b\\)c'; echo $?"
+    },
+    {
+      "script": "expr hello : 'hel+'"
+    },
+    {
+      "script": "expr hello : 'h|e'"
+    },
+    {
+      "script": "expr aXb : 'a.b$'"
+    },
+    {
+      "script": "expr hello : '^hel'"
+    },
+    {
+      "script": "expr héllo : '.*'"
+    },
+    {
+      "script": "expr 'a b' : 'a b'"
+    },
+    {
+      "script": "expr abc : 'a(b)(c)'"
+    },
+    {
+      "script": "expr hello : 'h.{2}'"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr : regex matching, capture groups, and L8a BreDialect::Expr"
+}

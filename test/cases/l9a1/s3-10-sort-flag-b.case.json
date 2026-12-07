@@ -1,0 +1,30 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/k.txt": "bob 30 nyc\namy 25 sfo\ncal 12 atl\ndan 9 nyc\neve 30 atl\n"
+  },
+  "id": "l9a1/s3-10-sort-flag-b",
+  "steps": [
+    {
+      "script": "sort -b",
+      "stdin": "  b\n a\nc\n"
+    },
+    {
+      "script": "sort -b -k 1,1",
+      "stdin": "  b\n a\nc\n"
+    },
+    {
+      "script": "sort -b -k 2,2 k.txt",
+      "stdin": "  b\n a\nc\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort -b ignore-leading-blanks (coverage)"
+}

@@ -1,0 +1,37 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/s1.txt": "a\nc\ne\n",
+    "/w/s2.txt": "b\nd"
+  },
+  "id": "l9a1/s3-40-div-sort-input",
+  "steps": [
+    {
+      "script": "sort - s1.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort s1.txt -",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort s2.txt s1.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort -u s2.txt s2.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort -c s2.txt s1.txt; echo $?",
+      "stdin": "q\np\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "divergence",
+    "P-L9a1-9"
+  ],
+  "title": "Expected divergence (P-L9a1-9): sort - operand with files and unterminated line separation"
+}

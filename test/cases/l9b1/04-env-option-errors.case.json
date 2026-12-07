@@ -1,0 +1,38 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/04-env-option-errors",
+  "steps": [
+    {
+      "script": "env --bogus; echo \"[$?]\""
+    },
+    {
+      "script": "env -x; echo \"[$?]\""
+    },
+    {
+      "script": "env -ix; echo \"[$?]\""
+    },
+    {
+      "script": "env --; echo \"[$?]\""
+    },
+    {
+      "script": "env -i --unset; echo \"[$?]\""
+    },
+    {
+      "script": "env -i -é; echo \"[$?]\""
+    },
+    {
+      "script": "env -i A=1 --bogus B=2; echo \"[$?]\""
+    },
+    {
+      "script": "env -i -iu A=1"
+    }
+  ],
+  "tags": [
+    "s1",
+    "env",
+    "errors"
+  ],
+  "title": "env option errors and short option bundle"
+}

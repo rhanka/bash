@@ -1,0 +1,34 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/sp.txt": "a   b\t\tc\n\n\nd\n"
+  },
+  "id": "l9a1/s4-05-tr-flag-s",
+  "steps": [
+    {
+      "script": "tr -s l",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr -s ' \\t\\n' < sp.txt",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr -s a-z A-Z",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr -s ' ' '\\n' < sp.txt",
+      "stdin": "Hello, World 123\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "coverage"
+  ],
+  "title": "tr -s squeeze repeats (coverage)"
+}

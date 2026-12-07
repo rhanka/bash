@@ -1,0 +1,33 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/pats.txt": "^bar\nqux$\n"
+  },
+  "id": "l9a1/s1-21-grep-clusters",
+  "steps": [
+    {
+      "script": "grep -in FOO2 a.txt"
+    },
+    {
+      "script": "grep -vc foo a.txt"
+    },
+    {
+      "script": "grep -ifpats.txt a.txt"
+    },
+    {
+      "script": "grep -if pats.txt a.txt"
+    },
+    {
+      "script": "grep -m1 foo a.txt"
+    },
+    {
+      "script": "grep -fpats.txt -c a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep clustered short options and attached option values"
+}

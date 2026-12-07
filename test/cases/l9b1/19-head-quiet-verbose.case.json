@@ -1,0 +1,36 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3"
+  },
+  "id": "l9b1/19-head-quiet-verbose",
+  "steps": [
+    {
+      "script": "head -q -n 1 a.txt b.txt"
+    },
+    {
+      "script": "head --quiet -n 1 a.txt b.txt"
+    },
+    {
+      "script": "head --silent -n 1 a.txt b.txt"
+    },
+    {
+      "script": "head -v -n 1 a.txt"
+    },
+    {
+      "script": "head --verbose -n 1 b.txt"
+    },
+    {
+      "script": "head -q -v -n 1 a.txt b.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "head"
+  ],
+  "title": "head -q/--quiet/--silent and -v/--verbose"
+}

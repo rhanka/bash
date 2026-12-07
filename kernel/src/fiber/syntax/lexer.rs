@@ -1,8 +1,9 @@
 //! Full bash lexer with line:col tracking, disambiguation, ANSI-C quoting, and heredoc bodies.
 use super::ast::{Pos, Span};
-use super::{ident_byte, ident_start, identifier, lexer_err, parser_err, Error, DEPTH_CAP, TOKEN_CAP};
-use crate::mem::{Budget, KBytes, KVec};
-use core::fmt::Write;
+use super::{ident_byte, ident_start, identifier, Error, DEPTH_CAP, TOKEN_CAP};
+use crate::mem::{Budget, KBytes, KVec, MemError};
+
+type LRes<T = ()> = Result<T, ()>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
@@ -65,81 +66,43 @@ pub enum TokenKind {
     HeredocContent,
 }
 
+const TOKEN_NAMES: &str = "EOF\0NEWLINE\0SEMICOLON\0AMP\0PIPE\0PIPE_AMP\0AND_AND\0OR_OR\0BANG\0\
+LPAREN\0RPAREN\0LBRACE\0RBRACE\0DBRACK_START\0DBRACK_END\0DPAREN_START\0DPAREN_END\0\
+IF\0THEN\0ELSE\0ELIF\0FI\0FOR\0WHILE\0UNTIL\0DO\0DONE\0CASE\0IN\0ESAC\0FUNCTION\0TIME\0\
+DSEMI\0SEMI_AND\0SEMI_SEMI_AND\0\
+LESS\0GREAT\0DLESS\0DGREAT\0LESSAND\0GREATAND\0LESSGREAT\0DLESSDASH\0CLOBBER\0TLESS\0AND_GREAT\0AND_DGREAT\0\
+FD_VARIABLE\0ASSIGNMENT_WORD\0NUMBER\0NAME\0WORD\0HEREDOC_CONTENT";
+
 impl TokenKind {
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::Eof => "EOF",
-            Self::Newline => "NEWLINE",
-            Self::Semicolon => "SEMICOLON",
-            Self::Amp => "AMP",
-            Self::Pipe => "PIPE",
-            Self::PipeAmp => "PIPE_AMP",
-            Self::AndAnd => "AND_AND",
-            Self::OrOr => "OR_OR",
-            Self::Bang => "BANG",
-            Self::LParen => "LPAREN",
-            Self::RParen => "RPAREN",
-            Self::LBrace => "LBRACE",
-            Self::RBrace => "RBRACE",
-            Self::DBrackStart => "DBRACK_START",
-            Self::DBrackEnd => "DBRACK_END",
-            Self::DParenStart => "DPAREN_START",
-            Self::DParenEnd => "DPAREN_END",
-            Self::If => "IF",
-            Self::Then => "THEN",
-            Self::Else => "ELSE",
-            Self::Elif => "ELIF",
-            Self::Fi => "FI",
-            Self::For => "FOR",
-            Self::While => "WHILE",
-            Self::Until => "UNTIL",
-            Self::Do => "DO",
-            Self::Done => "DONE",
-            Self::Case => "CASE",
-            Self::In => "IN",
-            Self::Esac => "ESAC",
-            Self::Function => "FUNCTION",
-            Self::Time => "TIME",
-            Self::DSemi => "DSEMI",
-            Self::SemiAnd => "SEMI_AND",
-            Self::SemiSemiAnd => "SEMI_SEMI_AND",
-            Self::Less => "LESS",
-            Self::Great => "GREAT",
-            Self::DLess => "DLESS",
-            Self::DGreat => "DGREAT",
-            Self::LessAnd => "LESSAND",
-            Self::GreatAnd => "GREATAND",
-            Self::LessGreat => "LESSGREAT",
-            Self::DLessDash => "DLESSDASH",
-            Self::Clobber => "CLOBBER",
-            Self::TLess => "TLESS",
-            Self::AndGreat => "AND_GREAT",
-            Self::AndDGreat => "AND_DGREAT",
-            Self::FdVariable => "FD_VARIABLE",
-            Self::AssignmentWord => "ASSIGNMENT_WORD",
-            Self::Number => "NUMBER",
-            Self::Name => "NAME",
-            Self::Word => "WORD",
-            Self::HeredocContent => "HEREDOC_CONTENT",
-        }
+    pub fn display_name(self) -> &'static str {
+        TOKEN_NAMES.split('\0').nth(self as usize).unwrap_or("")
     }
 
+    #[inline]
+    pub const fn bit(self) -> u64 {
+        1u64 << (self as u32)
+    }
+
+    #[inline]
+    pub const fn in_mask(self, mask: u64) -> bool {
+        (mask & self.bit()) != 0
+    }
+
+    #[inline]
     pub const fn is_redir_op(self) -> bool {
-        matches!(
-            self,
-            Self::Less
-                | Self::Great
-                | Self::DLess
-                | Self::DGreat
-                | Self::LessAnd
-                | Self::GreatAnd
-                | Self::LessGreat
-                | Self::DLessDash
-                | Self::Clobber
-                | Self::TLess
-                | Self::AndGreat
-                | Self::AndDGreat
-        )
+        const MASK: u64 = TokenKind::Less.bit()
+            | TokenKind::Great.bit()
+            | TokenKind::DLess.bit()
+            | TokenKind::DGreat.bit()
+            | TokenKind::LessAnd.bit()
+            | TokenKind::GreatAnd.bit()
+            | TokenKind::LessGreat.bit()
+            | TokenKind::DLessDash.bit()
+            | TokenKind::Clobber.bit()
+            | TokenKind::TLess.bit()
+            | TokenKind::AndGreat.bit()
+            | TokenKind::AndDGreat.bit();
+        self.in_mask(MASK)
     }
 }
 
@@ -170,6 +133,17 @@ pub struct LexOutput {
 }
 
 impl LexOutput {
+    pub fn empty(budget: &Budget) -> Self {
+        Self {
+            inline: [EMPTY_TOKEN; 4],
+            inline_len: 0,
+            heap: KVec::new_in(budget),
+            bytes: KVec::new_in(budget),
+            eof_pos: Pos { line: 1, col: 1 },
+            src_len: 0,
+        }
+    }
+
     pub fn len(&self) -> usize {
         if self.heap.is_empty() {
             self.inline_len
@@ -180,18 +154,14 @@ impl LexOutput {
 
     pub fn get(&self, idx: usize) -> Option<&Token> {
         if self.heap.is_empty() {
-            (idx < self.inline_len).then(|| &self.inline[idx])
+            if idx < self.inline_len { self.inline.get(idx) } else { None }
         } else {
             self.heap.get(idx)
         }
     }
 
     pub fn at(&self, idx: usize) -> Token {
-        if self.heap.is_empty() {
-            self.inline[idx]
-        } else {
-            self.heap[idx]
-        }
+        self.get(idx).copied().unwrap_or(EMPTY_TOKEN)
     }
 }
 
@@ -248,16 +218,15 @@ pub fn lex<'a>(
         dparen_fail_until: 0,
         rbracket_stats: None,
         rbrackets_seen: 0,
+        err: None,
     };
-    lx.run()?;
+    if lx.run().is_err() {
+        return Err(lx.err.take().unwrap_or(Error::Work));
+    }
     let total_tokens = lx.count + 1; // include synthetic EOF token per spec §6.1.2
     if total_tokens > TOKEN_CAP {
         if depth_cap < DEPTH_CAP { return Err(Error::Work); }
-        return Err(parser_err(
-            Pos { line: 1, col: 1 },
-            budget,
-            format_args!("Too many tokens: {total_tokens} exceeds limit of {TOKEN_CAP}"),
-        ));
+        return Err(err_token_cap(budget, total_tokens));
     }
     Ok(LexOutput {
         inline: lx.inline,
@@ -302,9 +271,16 @@ struct Lexer<'a, 'w> {
     dparen_fail_until: usize,
     rbracket_stats: Option<(usize, Option<usize>)>,
     rbrackets_seen: usize,
+    err: Option<Error>,
 }
 
 impl<'a, 'w> Lexer<'a, 'w> {
+    #[cold]
+    #[inline(never)]
+    fn fail_mem(&mut self, e: MemError) {
+        self.err = Some(Error::Memory(e));
+    }
+
     fn pos(&self) -> Pos {
         Pos {
             line: self.line,
@@ -312,21 +288,22 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
     }
 
-    fn charge(&mut self) -> Result<(), Error> {
-        (self.work)(1).map_err(|()| Error::Work)
+    fn charge(&mut self) -> LRes {
+        (self.work)(1)
     }
 
-    #[inline]
-    fn charge_scan(&mut self, i: usize, next_charge_at: &mut usize) -> Result<(), Error> {
+    #[inline(never)]
+    fn charge_scan(&mut self, i: usize, next_charge_at: &mut usize) -> LRes {
         if i >= *next_charge_at {
             let chunks = (i - *next_charge_at) / 32 + 1;
-            (self.work)(chunks as u64).map_err(|()| Error::Work)?;
+            (self.work)(chunks as u64)?;
             *next_charge_at += chunks * 32;
         }
         Ok(())
     }
 
-    fn checkpoint(&mut self) -> Result<(), Error> {
+    #[inline(never)]
+    fn checkpoint(&mut self) -> LRes {
         if self.depth_cap < DEPTH_CAP && self.at >= self.next_checkpoint {
             self.charge()?;
             self.next_checkpoint = self.at + 32;
@@ -334,17 +311,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
-    fn enter_depth(&mut self) -> Result<(), Error> {
+    fn enter_depth(&mut self) -> LRes {
         self.charge()?;
         self.depth += 1;
         if self.depth > self.depth_cap {
             self.depth -= 1;
-            if self.depth_cap < DEPTH_CAP { return Err(Error::Work); }
-            return Err(parser_err(
-                self.pos(),
-                self.budget,
-                format_args!("Maximum parser nesting depth exceeded ({DEPTH_CAP})"),
-            ));
+            if self.depth_cap < DEPTH_CAP { return Err(()); }
+            return Err(self.fail_depth_cap());
         }
         if self.depth_cap < DEPTH_CAP {
             self.lexical_depth = self.lexical_depth.max(self.depth as u8);
@@ -352,7 +325,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
-    fn enter_inline_depth(&mut self) -> Result<(), Error> {
+    fn enter_inline_depth(&mut self) -> LRes {
         if self.depth_cap < DEPTH_CAP {
             self.enter_depth()?;
         }
@@ -363,12 +336,38 @@ impl<'a, 'w> Lexer<'a, 'w> {
         self.depth -= u32::from(self.depth_cap < DEPTH_CAP);
     }
 
-    fn scan_nested(&mut self, scan: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<(), Error> {
-        let outer_depth = self.depth;
-        self.enter_depth()?;
-        let result = scan(self);
-        self.depth = outer_depth;
-        result
+    #[cold]
+    #[inline(never)]
+    fn fail_depth_cap(&mut self) {
+        self.err = Some(make_parser_err(
+            self.pos(),
+            self.budget,
+            &[b"Maximum parser nesting depth exceeded (200)"],
+        ));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail_eof_lexer(&mut self, open_line: u32, msg: &'static str) {
+        self.err = Some(make_lexer_err(open_line, self.budget, &[msg.as_bytes()]));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail_eof_parser(&mut self, pos: Pos, msg: &'static str) {
+        self.err = Some(make_parser_err(pos, self.budget, &[msg.as_bytes()]));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail_heredoc_limit(&mut self, line_num: u32) {
+        let mut buf = [0u8; 20];
+        let num = fmt_u64(self.max_heredoc_size, &mut buf);
+        self.err = Some(make_lexer_err(
+            line_num,
+            self.budget,
+            &[b"Heredoc size limit exceeded (", num, b" bytes)"],
+        ));
     }
 
     fn peek(&self) -> Option<u8> {
@@ -380,6 +379,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     /// Advance by one byte or one UTF-8 scalar, updating `line` and `col` (UTF-16 units).
+    #[inline(never)]
     fn advance_one(&mut self) -> Option<u8> {
         let b = *self.src.get(self.at)?;
         if b == b'\n' {
@@ -400,7 +400,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
         // Check at most the next 4 bytes for a valid UTF-8 scalar (O(1), not O(N)).
         let end = (self.at + 4).min(self.src.len());
-        let rest = &self.src[self.at..end];
+        let rest = self.src.get(self.at..end).unwrap_or(b"");
         let mut chunk = rest.utf8_chunks();
         if let Some(c) = chunk.next() {
             if let Some(ch) = c.valid().chars().next() {
@@ -415,26 +415,31 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     /// Advance one scalar/byte and append all its bytes to `out`.
-    fn copy_one(&mut self, out: &mut KVec<u8>) -> Result<Option<u8>, Error> {
+    fn copy_one(&mut self, out: &mut KVec<u8>) -> LRes<Option<u8>> {
         let start = self.at;
         let Some(b) = self.advance_one() else {
             return Ok(None);
         };
         if self.count < TOKEN_CAP {
-            out.try_extend_from_slice(&self.src[start..self.at])?;
+            if let Err(e) = out.try_extend_from_slice(self.src.get(start..self.at).unwrap_or(b"")) {
+                return Err(self.fail_mem(e));
+            }
         }
         Ok(Some(b))
     }
 
-    fn push_bytes(&mut self, slice: &[u8]) -> Result<Span, Error> {
+    fn push_bytes(&mut self, slice: &[u8]) -> LRes<Span> {
         let start = self.bytes.len();
         if self.count < TOKEN_CAP {
-            self.bytes.try_extend_from_slice(slice)?;
+            if let Err(e) = self.bytes.try_extend_from_slice(slice) {
+                return Err(self.fail_mem(e));
+            }
         }
         Ok(Span::new(start, self.bytes.len()))
     }
 
-    fn emit(&mut self, kind: TokenKind, text: Span, src_start: usize, pos: Pos, quoted: bool) -> Result<(), Error> {
+    #[inline(never)]
+    fn emit(&mut self, kind: TokenKind, text: Span, src_start: usize, pos: Pos, quoted: bool) -> LRes {
         self.charge()?;
         self.count += 1;
         if self.count <= TOKEN_CAP {
@@ -448,15 +453,22 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 lexical_depth: self.lexical_depth,
             };
             if self.tokens.is_empty() && self.inline_len < self.inline.len() {
-                self.inline[self.inline_len] = tok;
+                if let Some(slot) = self.inline.get_mut(self.inline_len) {
+                    *slot = tok;
+                }
                 self.inline_len += 1;
             } else {
                 if self.tokens.is_empty() {
-                    self.tokens.try_reserve(8)?;
-                    self.tokens
-                        .try_extend_from_slice(&self.inline[..self.inline_len])?;
+                    if let Err(e) = self.tokens.try_reserve(8) {
+                        return Err(self.fail_mem(e));
+                    }
+                    if let Err(e) = self.tokens.try_extend_from_slice(self.inline.get(..self.inline_len).unwrap_or(&[])) {
+                        return Err(self.fail_mem(e));
+                    }
                 }
-                self.tokens.try_push(tok)?;
+                if let Err(e) = self.tokens.try_push(tok) {
+                    return Err(self.fail_mem(e));
+                }
             }
         }
         self.lexical_depth = 0;
@@ -470,31 +482,29 @@ impl<'a, 'w> Lexer<'a, 'w> {
             && self.count <= TOKEN_CAP
             && text.get(&self.bytes) == b"-p";
         self.last_kind = Some(kind);
+        const EXPECT_CMD_MASK: u64 = TokenKind::Newline.bit()
+            | TokenKind::Semicolon.bit()
+            | TokenKind::Amp.bit()
+            | TokenKind::Pipe.bit()
+            | TokenKind::PipeAmp.bit()
+            | TokenKind::AndAnd.bit()
+            | TokenKind::OrOr.bit()
+            | TokenKind::LParen.bit()
+            | TokenKind::LBrace.bit()
+            | TokenKind::Then.bit()
+            | TokenKind::Else.bit()
+            | TokenKind::Elif.bit()
+            | TokenKind::Do.bit()
+            | TokenKind::Bang.bit()
+            | TokenKind::Time.bit()
+            | TokenKind::DSemi.bit()
+            | TokenKind::SemiAnd.bit()
+            | TokenKind::SemiSemiAnd.bit()
+            | TokenKind::If.bit()
+            | TokenKind::While.bit()
+            | TokenKind::Until.bit();
         self.expect_cmd = is_time_p
-            || matches!(
-                kind,
-                TokenKind::Newline
-                    | TokenKind::Semicolon
-                    | TokenKind::Amp
-                    | TokenKind::Pipe
-                    | TokenKind::PipeAmp
-                    | TokenKind::AndAnd
-                    | TokenKind::OrOr
-                    | TokenKind::LParen
-                    | TokenKind::LBrace
-                    | TokenKind::Then
-                    | TokenKind::Else
-                    | TokenKind::Elif
-                    | TokenKind::Do
-                    | TokenKind::Bang
-                    | TokenKind::Time
-                    | TokenKind::DSemi
-                    | TokenKind::SemiAnd
-                    | TokenKind::SemiSemiAnd
-                    | TokenKind::If
-                    | TokenKind::While
-                    | TokenKind::Until
-            )
+            || kind.in_mask(EXPECT_CMD_MASK)
             || (self.after_coproc && matches!(kind, TokenKind::Name | TokenKind::Word));
         self.after_coproc = !quoted
             && matches!(kind, TokenKind::Name | TokenKind::Word)
@@ -502,7 +512,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
-    fn run(&mut self) -> Result<(), Error> {
+    fn run(&mut self) -> LRes {
         while self.at < self.src.len() {
             self.checkpoint()?;
             // Skip horizontal whitespace and line continuations.
@@ -531,7 +541,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
             let src_start = self.at;
             let pos = self.pos();
-            let b = self.src[self.at];
+            let Some(b) = self.peek() else { break; };
 
             // Newline + heredoc body capture
             if b == b'\n' {
@@ -558,200 +568,93 @@ impl<'a, 'w> Lexer<'a, 'w> {
     }
 
     #[inline(never)]
-    fn try_operator(&mut self, src_start: usize, pos: Pos) -> Result<bool, Error> {
-        let rest = &self.src[self.at..];
-        match rest {
-            [b';', b';', b'&', ..] => {
-                self.advance_n(3);
-                let text = self.push_bytes(b";;&")?;
-                self.emit(TokenKind::SemiSemiAnd, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b';', b';', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b";;")?;
-                self.emit(TokenKind::DSemi, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b';', b'&', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b";&")?;
-                self.emit(TokenKind::SemiAnd, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b';', ..] => {
-                self.advance_one();
-                let text = self.push_bytes(b";")?;
-                self.emit(TokenKind::Semicolon, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'&', b'&', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"&&")?;
-                self.emit(TokenKind::AndAnd, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'&', b'>', b'>', ..] => {
-                self.advance_n(3);
-                let text = self.push_bytes(b"&>>")?;
-                self.emit(TokenKind::AndDGreat, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'&', b'>', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"&>")?;
-                self.emit(TokenKind::AndGreat, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'&', ..] => {
-                self.advance_one();
-                let text = self.push_bytes(b"&")?;
-                self.emit(TokenKind::Amp, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'|', b'|', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"||")?;
-                self.emit(TokenKind::OrOr, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'|', b'&', ..] => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"|&")?;
-                self.emit(TokenKind::PipeAmp, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'|', ..] => {
-                self.advance_one();
-                let text = self.push_bytes(b"|")?;
-                self.emit(TokenKind::Pipe, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'(', b'(', ..] => {
-                let is_dparen = if self.last_kind == Some(TokenKind::For) {
-                    true
-                } else if !self.dparen_active && self.cond_depth == 0 && self.can_start_dparen() {
-                    self.is_arithmetic_dparen(self.at)?
+    fn try_operator(&mut self, src_start: usize, pos: Pos) -> LRes<bool> {
+        const OP_TOKS: &[u8] = b";;&\0;;\0;&\0;\0&&\0&>>\0&>\0&\0||\0|&\0|\0<<<\0<<-\0<<\0<&\0<>\0<\0>>\0>&\0>|\0>";
+        const OP_KINDS: [TokenKind; 21] = [
+            TokenKind::SemiSemiAnd, TokenKind::DSemi, TokenKind::SemiAnd, TokenKind::Semicolon,
+            TokenKind::AndAnd, TokenKind::AndDGreat, TokenKind::AndGreat, TokenKind::Amp,
+            TokenKind::OrOr, TokenKind::PipeAmp, TokenKind::Pipe,
+            TokenKind::TLess, TokenKind::DLessDash, TokenKind::DLess, TokenKind::LessAnd,
+            TokenKind::LessGreat, TokenKind::Less, TokenKind::DGreat, TokenKind::GreatAnd,
+            TokenKind::Clobber, TokenKind::Great,
+        ];
+        let rest = self.src.get(self.at..).unwrap_or(b"");
+        let Some(&first) = rest.first() else {
+            return Ok(false);
+        };
+        let (kind, len): (TokenKind, usize) = match first {
+            b'(' => {
+                if rest.get(1) == Some(&b'(') {
+                    let is_dparen = if self.last_kind == Some(TokenKind::For) {
+                        true
+                    } else if !self.dparen_active && self.cond_depth == 0 && self.can_start_dparen() {
+                        self.is_arithmetic_dparen(self.at)?
+                    } else {
+                        false
+                    };
+                    if is_dparen {
+                        self.dparen_active = true;
+                        self.dparen_inner_depth = 0;
+                        (TokenKind::DParenStart, 2)
+                    } else {
+                        if self.dparen_active {
+                            self.dparen_inner_depth += 1;
+                        }
+                        (TokenKind::LParen, 1)
+                    }
                 } else {
-                    false
+                    if self.dparen_active {
+                        self.dparen_inner_depth += 1;
+                    }
+                    (TokenKind::LParen, 1)
+                }
+            }
+            b')' => {
+                if rest.get(1) == Some(&b')') && self.dparen_active && self.dparen_inner_depth == 0 {
+                    self.dparen_active = false;
+                    (TokenKind::DParenEnd, 2)
+                } else {
+                    if self.dparen_active && self.dparen_inner_depth > 0 {
+                        self.dparen_inner_depth -= 1;
+                    }
+                    (TokenKind::RParen, 1)
+                }
+            }
+            b'!' if !self.dparen_active && rest.get(1).is_none_or(|&c| is_delimiter(c)) => {
+                (TokenKind::Bang, 1)
+            }
+            b';' | b'&' | b'|' | b'<' | b'>' => {
+                if matches!(first, b'<' | b'>') {
+                    if self.dparen_active
+                        || (self.cond_depth == 0 && rest.get(1) == Some(&b'('))
+                    {
+                        return Ok(false);
+                    }
+                }
+                let mut found = None;
+                for (i, tok) in OP_TOKS.split(|&b| b == 0).enumerate() {
+                    if rest.starts_with(tok) {
+                        if let Some(&k) = OP_KINDS.get(i) {
+                            found = Some((k, tok.len()));
+                        }
+                        break;
+                    }
+                }
+                let Some(pair) = found else {
+                    return Ok(false);
                 };
-                if is_dparen {
-                    self.advance_n(2);
-                    self.dparen_active = true;
-                    self.dparen_inner_depth = 0;
-                    let text = self.push_bytes(b"((")?;
-                    self.emit(TokenKind::DParenStart, text, src_start, pos, false)?;
-                    return Ok(true);
-                }
-                if self.dparen_active {
-                    self.dparen_inner_depth += 1;
-                }
-                self.advance_one();
-                let text = self.push_bytes(b"(")?;
-                self.emit(TokenKind::LParen, text, src_start, pos, false)?;
-                return Ok(true);
+                pair
             }
-            [b'(', ..] => {
-                if self.dparen_active {
-                    self.dparen_inner_depth += 1;
-                }
-                self.advance_one();
-                let text = self.push_bytes(b"(")?;
-                self.emit(TokenKind::LParen, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b')', b')', ..] if self.dparen_active && self.dparen_inner_depth == 0 => {
-                self.advance_n(2);
-                self.dparen_active = false;
-                let text = self.push_bytes(b"))")?;
-                self.emit(TokenKind::DParenEnd, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b')', ..] => {
-                if self.dparen_active && self.dparen_inner_depth > 0 {
-                    self.dparen_inner_depth -= 1;
-                }
-                self.advance_one();
-                let text = self.push_bytes(b")")?;
-                self.emit(TokenKind::RParen, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            // Process substitution `<(...)` and `>(...)` outside `((...))` and `[[...]]`
-            [b'<' | b'>', b'(', ..] if !self.dparen_active && self.cond_depth == 0 => {
-                return Ok(false); // let scan_word handle process substitution!
-            }
-            [b'<', b'<', b'<', ..] if !self.dparen_active => {
-                self.advance_n(3);
-                let text = self.push_bytes(b"<<<")?;
-                self.emit(TokenKind::TLess, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'<', b'<', b'-', ..] if !self.dparen_active => {
-                self.advance_n(3);
-                let text = self.push_bytes(b"<<-")?;
-                self.emit(TokenKind::DLessDash, text, src_start, pos, false)?;
-                self.prescan_heredoc_delim(true)?;
-                return Ok(true);
-            }
-            [b'<', b'<', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"<<")?;
-                self.emit(TokenKind::DLess, text, src_start, pos, false)?;
-                self.prescan_heredoc_delim(false)?;
-                return Ok(true);
-            }
-            [b'<', b'&', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"<&")?;
-                self.emit(TokenKind::LessAnd, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'<', b'>', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b"<>")?;
-                self.emit(TokenKind::LessGreat, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'<', ..] if !self.dparen_active => {
-                self.advance_one();
-                let text = self.push_bytes(b"<")?;
-                self.emit(TokenKind::Less, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'>', b'>', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b">>")?;
-                self.emit(TokenKind::DGreat, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'>', b'&', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b">&")?;
-                self.emit(TokenKind::GreatAnd, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'>', b'|', ..] if !self.dparen_active => {
-                self.advance_n(2);
-                let text = self.push_bytes(b">|")?;
-                self.emit(TokenKind::Clobber, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            [b'>', ..] if !self.dparen_active => {
-                self.advance_one();
-                let text = self.push_bytes(b">")?;
-                self.emit(TokenKind::Great, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            // Standalone `!` at token start (before delimiter, `(`, or EOF) -> BANG
-            [b'!', rest @ ..] if !self.dparen_active && rest.first().is_none_or(|&c| is_delimiter(c)) => {
-                self.advance_one();
-                let text = self.push_bytes(b"!")?;
-                self.emit(TokenKind::Bang, text, src_start, pos, false)?;
-                return Ok(true);
-            }
-            _ => {}
+            _ => return Ok(false),
+        };
+        let slice = self.src.get(src_start..src_start + len).unwrap_or(b"");
+        self.advance_n(len);
+        let text = self.push_bytes(slice)?;
+        self.emit(kind, text, src_start, pos, false)?;
+        if matches!(kind, TokenKind::DLess | TokenKind::DLessDash) {
+            self.prescan_heredoc_delim(kind == TokenKind::DLessDash)?;
         }
-        Ok(false)
+        Ok(true)
     }
 
     fn can_start_dparen(&self) -> bool {
@@ -770,7 +673,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 || matches!(self.last_kind, None | Some(TokenKind::RParen)))
     }
 
-    fn rparen_stats(&mut self) -> Result<(usize, Option<usize>), Error> {
+    fn rparen_stats(&mut self) -> LRes<(usize, Option<usize>)> {
         if let Some(stats) = self.rparen_stats {
             return Ok(stats);
         }
@@ -792,7 +695,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(stats)
     }
 
-    fn rbracket_stats(&mut self) -> Result<(usize, Option<usize>), Error> {
+    fn rbracket_stats(&mut self) -> LRes<(usize, Option<usize>)> {
         if let Some(stats) = self.rbracket_stats {
             return Ok(stats);
         }
@@ -823,11 +726,11 @@ impl<'a, 'w> Lexer<'a, 'w> {
             return;
         }
         let mut seen = 0usize;
-        for idx in start..prefix_end {
-            if self.src[idx] == b'(' {
+        for (off, &b) in self.src.get(start..prefix_end).unwrap_or(b"").iter().enumerate() {
+            if b == b'(' {
                 seen += 1;
                 if seen == skip_parens {
-                    self.dparen_fail_until = self.dparen_fail_until.max(idx + 1);
+                    self.dparen_fail_until = self.dparen_fail_until.max(start + off + 1);
                     return;
                 }
             }
@@ -837,7 +740,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
     /// Lookahead from `start` pointing at `((` to decide `DPAREN_START` vs two `LPAREN`s.
     /// Bounded via lazy `)` / `))` stats, `DEPTH_CAP` bailout, prefix memoization, and work charging.
-    fn is_arithmetic_dparen(&mut self, start: usize) -> Result<bool, Error> {
+    fn is_arithmetic_dparen(&mut self, start: usize) -> LRes<bool> {
         if start < self.dparen_fail_until {
             return Ok(false);
         }
@@ -870,7 +773,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
             }
         }
         let prefix_end = i;
-        let max_valid_depth = (DEPTH_CAP as i32) + 2;
+        let max_valid_depth = (self.depth_cap as i32) + 2;
         let depth_limit = (max_valid_depth as usize).min(rem_rparens);
         if (depth as usize) > depth_limit {
             let skip = (depth as usize).saturating_sub(depth_limit);
@@ -879,8 +782,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
 
         let mut min_depth_after_prefix = depth;
-        let mut in_sq = false;
-        let mut in_dq = false;
         let mut prev_was_word = false;
         let mut had_space_after_word = false;
         let mut next_charge_at = i + 64;
@@ -900,31 +801,6 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return Ok(false);
             }
             let b = self.src[i];
-            if in_sq {
-                if b == b'\'' {
-                    in_sq = false;
-                } else if b == b')' {
-                    rem_rparens = rem_rparens.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
-            if in_dq {
-                if b == b'\\' && i + 1 < self.src.len() {
-                    if self.src[i + 1] == b')' {
-                        rem_rparens = rem_rparens.saturating_sub(1);
-                    }
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    in_dq = false;
-                } else if b == b')' {
-                    rem_rparens = rem_rparens.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
             match b {
                 b'\\' if i + 1 < self.src.len() => {
                     if self.src[i + 1] == b')' {
@@ -934,31 +810,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     continue;
                 }
                 b'\'' => {
-                    in_sq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'\'', false, b')', &mut rem_rparens);
                 }
                 b'"' => {
-                    in_dq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'"', true, b')', &mut rem_rparens);
                 }
                 b'`' => {
-                    i += 1;
-                    while i < self.src.len() && self.src[i] != b'`' {
-                        if self.src[i] == b'\\' && i + 1 < self.src.len() {
-                            if self.src[i + 1] == b')' {
-                                rem_rparens = rem_rparens.saturating_sub(1);
-                            }
-                            i += 2;
-                        } else {
-                            if self.src[i] == b')' {
-                                rem_rparens = rem_rparens.saturating_sub(1);
-                            }
-                            i += 1;
-                        }
-                    }
-                    if i < self.src.len() {
-                        i += 1;
-                    }
+                    i = skip_quoted_counting(self.src, i + 1, b'`', true, b')', &mut rem_rparens);
                     prev_was_word = false;
                     had_space_after_word = false;
                 }
@@ -1060,7 +918,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
     }
 
-    fn scan_word(&mut self, src_start: usize, pos: Pos) -> Result<(), Error> {
+    fn scan_word(&mut self, src_start: usize, pos: Pos) -> LRes {
         let in_dparen = self.dparen_active;
         // Fast path: plain ASCII identifier/word with no quoting/special chars (zero temp heap alloc).
         if !in_dparen {
@@ -1080,9 +938,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 && self
                     .src
                     .get(end)
-                    .is_none_or(|&b| is_delimiter(b) && !(b == b'(' && matches!(self.src[end - 1], b'@' | b'*' | b'+' | b'?' | b'!')))
+                    .is_none_or(|&b| is_delimiter(b) && !(b == b'(' && matches!(self.src.get(end - 1), Some(b'@' | b'*' | b'+' | b'?' | b'!'))))
             {
-                let slice = &self.src[self.at..end];
+                let slice = self.src.get(self.at..end).unwrap_or(b"");
                 self.col += (end - self.at) as u32;
                 self.at = end;
                 let kind = self.classify_word(slice, false);
@@ -1105,8 +963,9 @@ impl<'a, 'w> Lexer<'a, 'w> {
         src_start: usize,
         pos: Pos,
         in_dparen: bool,
-    ) -> Result<(), Error> {
+    ) -> LRes {
         let mut buf = KBytes::new_in(self.budget);
+        let mut frames: KVec<ScanFrame> = KVec::new_in(self.budget);
         let mut quoted = false;
 
         while let Some(b) = self.peek() {
@@ -1121,13 +980,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     && !buf.is_empty()
                     && matches!(buf.last().copied(), Some(b'@' | b'*' | b'+' | b'?' | b'!'))
                 {
-                    self.scan_balanced_parens(&mut buf)?;
+                    self.scan_nested(&mut frames, &mut buf, ScanPush::BalancedParens)?;
                     continue;
                 }
                 // Process substitution `<(...)` / `>(...)` inside word
                 if matches!(b, b'<' | b'>') && self.peek_at(1) == Some(b'(') && self.cond_depth == 0 {
                     self.copy_one(&mut buf)?;
-                    self.scan_proc_or_cmd_subst(&mut buf, b'(')?;
+                    self.scan_nested(&mut frames, &mut buf, ScanPush::ProcOrCmdSubst)?;
                     continue;
                 }
                 break;
@@ -1135,64 +994,42 @@ impl<'a, 'w> Lexer<'a, 'w> {
 
             match b {
                 b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
+                    if self.peek_at(1) != Some(b'\n') {
+                        quoted = true;
                     }
-                    quoted = true;
-                    self.copy_one(&mut buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(&mut buf)?;
-                    }
+                    self.copy_escaped_in_word(&mut buf)?;
                 }
                 b'\'' => {
                     quoted = true;
-                    self.scan_single_quote(&mut buf)?;
+                    self.scan_sq(&mut buf, false)?;
                 }
                 b'"' => {
                     quoted = true;
-                    self.scan_double_quote(&mut buf)?;
+                    self.scan_nested(&mut frames, &mut buf, ScanPush::DoubleQuote)?;
                 }
                 b'$' => {
-                    match self.peek_at(1) {
-                        Some(b'\'') => {
+                    if self.peek_at(1) == Some(b'"') {
+                        quoted = true;
+                        self.copy_one(&mut buf)?; // $
+                        self.scan_nested(&mut frames, &mut buf, ScanPush::DoubleQuote)?;
+                    } else {
+                        if self.peek_at(1) == Some(b'\'') {
                             quoted = true;
-                            self.copy_one(&mut buf)?; // $
-                            self.scan_ansic_quote(&mut buf)?;
                         }
-                        Some(b'"') => {
-                            quoted = true;
-                            self.copy_one(&mut buf)?; // $
-                            self.scan_double_quote(&mut buf)?;
-                        }
-                        Some(b'{') => {
-                            self.copy_one(&mut buf)?; // $
-                            self.scan_brace_expand(&mut buf)?;
-                        }
-                        Some(b'(') => {
-                            self.copy_one(&mut buf)?; // $
-                            if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
-                                self.scan_arith_subst(&mut buf)?;
-                            } else {
-                                self.scan_proc_or_cmd_subst(&mut buf, b'(')?;
-                            }
-                        }
-                        Some(b'[') => {
-                            self.copy_one(&mut buf)?; // $
-                            self.scan_legacy_arith(&mut buf)?;
-                        }
-                        _ => {
-                            self.copy_one(&mut buf)?;
+                        if let ScanAction::Push(which) =
+                            self.scan_dollar_in_frame(&mut buf, true, true)?
+                        {
+                            self.scan_nested(&mut frames, &mut buf, which)?;
                         }
                     }
                 }
                 b'`' => {
-                    self.scan_backtick(&mut buf, false)?;
+                    self.scan_backtick(&mut buf)?;
                 }
                 b'[' if !in_dparen && !quoted && identifier(&buf) => {
                     // Check if `[...]` is followed by `=` or `+=` (array subscript assignment).
                     if self.peek_subscript_assign(self.at)? {
-                        self.scan_balanced_brackets(&mut buf)?;
+                        self.scan_nested(&mut frames, &mut buf, ScanPush::BalancedBrackets)?;
                     } else {
                         self.copy_one(&mut buf)?;
                     }
@@ -1200,7 +1037,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 b'=' if !in_dparen && !quoted && self.peek_at(1) == Some(b'(') && is_assign_lhs(&buf) => {
                     // `name=(...)` or `name+=(...)` or `name[sub]=(...)`: absorb `=(...)` as one token!
                     self.copy_one(&mut buf)?; // '='
-                    self.scan_array_literal(&mut buf)?;
+                    self.scan_nested(&mut frames, &mut buf, ScanPush::ArrayLiteral)?;
                 }
                 _ => {
                     self.copy_one(&mut buf)?;
@@ -1233,43 +1070,37 @@ impl<'a, 'w> Lexer<'a, 'w> {
         Ok(())
     }
 
+    #[inline(never)]
     fn classify_word(&self, buf: &[u8], quoted: bool) -> TokenKind {
-        if self.dparen_active {
-            if !quoted && !buf.is_empty() && buf.iter().all(|b| b.is_ascii_digit()) {
-                return TokenKind::Number;
-            }
-            if !quoted && identifier(buf) {
-                return TokenKind::Name;
-            }
-            return TokenKind::Word;
-        }
+        const KW_TOKS: &[u8] = b"if\0then\0else\0elif\0fi\0for\0while\0until\0do\0done\0case\0in\0esac\0function\0time\0}";
+        const KW_KINDS: [TokenKind; 16] = [
+            TokenKind::If, TokenKind::Then, TokenKind::Else, TokenKind::Elif,
+            TokenKind::Fi, TokenKind::For, TokenKind::While, TokenKind::Until,
+            TokenKind::Do, TokenKind::Done, TokenKind::Case, TokenKind::In,
+            TokenKind::Esac, TokenKind::Function, TokenKind::Time, TokenKind::RBrace,
+        ];
         if !quoted {
-            match buf {
-                b"if" => return TokenKind::If,
-                b"then" => return TokenKind::Then,
-                b"else" => return TokenKind::Else,
-                b"elif" => return TokenKind::Elif,
-                b"fi" => return TokenKind::Fi,
-                b"for" => return TokenKind::For,
-                b"while" => return TokenKind::While,
-                b"until" => return TokenKind::Until,
-                b"do" => return TokenKind::Do,
-                b"done" => return TokenKind::Done,
-                b"case" => return TokenKind::Case,
-                b"in" => return TokenKind::In,
-                b"esac" => return TokenKind::Esac,
-                b"function" => return TokenKind::Function,
-                b"time" => return TokenKind::Time,
-                b"{" => {
-                    if self.peek().is_none_or(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n')) {
-                        return TokenKind::LBrace;
-                    }
-                    return TokenKind::Word;
+            if !self.dparen_active {
+                if buf == b"{" {
+                    return if self.peek().is_none_or(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n')) {
+                        TokenKind::LBrace
+                    } else {
+                        TokenKind::Word
+                    };
                 }
-                b"}" => return TokenKind::RBrace,
-                b"[[" if self.can_start_cond() => return TokenKind::DBrackStart,
-                b"]]" if self.cond_depth > 0 => return TokenKind::DBrackEnd,
-                _ => {}
+                if buf == b"[[" && self.can_start_cond() {
+                    return TokenKind::DBrackStart;
+                }
+                if buf == b"]]" && self.cond_depth > 0 {
+                    return TokenKind::DBrackEnd;
+                }
+                for (i, kw) in KW_TOKS.split(|&b| b == 0).enumerate() {
+                    if buf == kw {
+                        if let Some(&k) = KW_KINDS.get(i) {
+                            return k;
+                        }
+                    }
+                }
             }
             if !buf.is_empty() && buf.iter().all(|b| b.is_ascii_digit()) {
                 return TokenKind::Number;
@@ -1278,35 +1109,18 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return TokenKind::Name;
             }
         }
-        if buf.contains(&b'=') && is_assignment_word(buf) {
+        if !self.dparen_active && buf.contains(&b'=') && is_assignment_word(buf) {
             return TokenKind::AssignmentWord;
         }
         TokenKind::Word
     }
 
-    fn scan_single_quote(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
+    fn scan_sq(&mut self, buf: &mut KVec<u8>, allow_escape: bool) -> LRes {
         let open_line = self.line;
         self.copy_one(buf)?; // opening '\''
         while let Some(b) = self.peek() {
             self.checkpoint()?;
-            self.copy_one(buf)?;
-            if b == b'\'' {
-                return Ok(());
-            }
-        }
-        Err(lexer_err(
-            open_line,
-            self.budget,
-            format_args!("unexpected EOF while looking for matching `''"),
-        ))
-    }
-
-    fn scan_ansic_quote(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        let open_line = self.line;
-        self.copy_one(buf)?; // opening '\''
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            if b == b'\\' {
+            if allow_escape && b == b'\\' {
                 self.copy_one(buf)?;
                 if self.peek().is_some() {
                     self.copy_one(buf)?;
@@ -1318,147 +1132,373 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return Ok(());
             }
         }
-        Err(lexer_err(
-            open_line,
-            self.budget,
-            format_args!("unexpected EOF while looking for matching `''"),
-        ))
+        Err(self.fail_eof_lexer(open_line, "unexpected EOF while looking for matching `''"))
     }
 
-    fn scan_double_quote(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_double_quote_inner(buf))
+    fn scan_nested(
+        &mut self,
+        frames: &mut KVec<ScanFrame>,
+        buf: &mut KVec<u8>,
+        which: ScanPush,
+    ) -> LRes {
+        self.push_scan_frame(frames, buf, which)?;
+        self.drain_scan_frames(frames, buf)
     }
 
-    fn scan_double_quote_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        let open_line = self.line;
-        self.copy_one(buf)?; // opening '"'
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            match b {
-                b'"' => {
-                    self.copy_one(buf)?;
-                    return Ok(());
-                }
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
-                    }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(buf)?;
-                    }
-                }
-                b'$' => match self.peek_at(1) {
-                    Some(b'{') => {
-                        self.copy_one(buf)?;
-                        self.scan_brace_expand(buf)?;
-                    }
-                    Some(b'(') => {
-                        self.copy_one(buf)?;
-                        if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
-                            self.scan_arith_subst(buf)?;
-                        } else {
-                            self.scan_proc_or_cmd_subst(buf, b'(')?;
-                        }
-                    }
-                    Some(b'[') => {
-                        self.copy_one(buf)?;
-                        self.scan_legacy_arith(buf)?;
-                    }
-                    _ => {
-                        self.copy_one(buf)?;
-                    }
-                },
-                b'`' => {
-                    self.scan_backtick(buf, true)?;
-                }
-                _ => {
-                    self.copy_one(buf)?;
-                }
-            }
-        }
-        Err(lexer_err(
-            open_line,
-            self.budget,
-            format_args!("unexpected EOF while looking for matching `\"'"),
-        ))
-    }
-
-    fn scan_brace_expand(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_brace_expand_inner(buf))
-    }
-
-    fn scan_brace_expand_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        // Consume `{`.
+    fn push_scan_frame(
+        &mut self,
+        frames: &mut KVec<ScanFrame>,
+        buf: &mut KVec<u8>,
+        which: ScanPush,
+    ) -> LRes {
+        let outer_depth = self.depth;
+        self.enter_depth()?;
         self.copy_one(buf)?;
-        let mut depth: u32 = 1;
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            match b {
-                b'}' => {
-                    self.copy_one(buf)?;
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
+        let kind = match which {
+            ScanPush::DoubleQuote => ScanKind::DoubleQuote { open_line: self.line },
+            ScanPush::BraceExpand => {
+                ScanKind::Delim { open: b'{', close: b'}', eof: DelimEof::Brace, allow_subst: true, depth: 1 }
+            }
+            ScanPush::ArithSubst => {
+                self.copy_one(buf)?;
+                ScanKind::ArithSubst { depth: 2 }
+            }
+            ScanPush::LegacyArith => {
+                ScanKind::Delim { open: b'[', close: b']', eof: DelimEof::Bracket, allow_subst: false, depth: 1 }
+            }
+            ScanPush::ProcOrCmdSubst => ScanKind::ProcOrCmdSubst {
+                paren_depth: 1,
+                case_depth: 0,
+                in_case_pat: false,
+                word_start: true,
+                word_buf: [0; 4],
+                word_len: 0,
+            },
+            ScanPush::BalancedParens => {
+                ScanKind::Delim { open: b'(', close: b')', eof: DelimEof::None, allow_subst: false, depth: 1 }
+            }
+            ScanPush::ArrayLiteral => {
+                ScanKind::Delim { open: b'(', close: b')', eof: DelimEof::Array, allow_subst: true, depth: 1 }
+            }
+            ScanPush::BalancedBrackets => {
+                ScanKind::Delim { open: b'[', close: b']', eof: DelimEof::None, allow_subst: false, depth: 1 }
+            }
+        };
+        if let Err(e) = frames.try_push(ScanFrame { outer_depth, kind }) {
+            return Err(self.fail_mem(e));
+        }
+        Ok(())
+    }
+
+    fn drain_scan_frames(
+        &mut self,
+        frames: &mut KVec<ScanFrame>,
+        buf: &mut KVec<u8>,
+    ) -> LRes {
+        while !frames.is_empty() {
+            let Some(b) = self.peek() else {
+                let Some(frame) = frames.pop() else { break; };
+                self.depth = frame.outer_depth;
+                match frame.kind {
+                    ScanKind::DoubleQuote { open_line } => {
+                        return Err(self.fail_eof_lexer(
+                            open_line,
+                            "unexpected EOF while looking for matching `\"'",
+                        ));
                     }
-                    self.leave_inline_depth();
-                }
-                b'{' => {
-                    self.enter_inline_depth()?;
-                    self.copy_one(buf)?;
-                    depth += 1;
-                }
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
+                    ScanKind::ArithSubst { .. } | ScanKind::ProcOrCmdSubst { .. } => {
+                        let pos = self.pos();
+                        return Err(self.fail_eof_parser(
+                            pos,
+                            "unexpected EOF while looking for matching `)'",
+                        ));
                     }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(buf)?;
-                    }
-                }
-                b'\'' => self.scan_single_quote(buf)?,
-                b'"' => self.scan_double_quote(buf)?,
-                b'$' => match self.peek_at(1) {
-                    Some(b'\'') => {
-                        self.copy_one(buf)?;
-                        self.scan_ansic_quote(buf)?;
-                    }
-                    Some(b'{') => {
-                        self.copy_one(buf)?;
-                        self.scan_brace_expand(buf)?;
-                    }
-                    Some(b'(') => {
-                        self.copy_one(buf)?;
-                        if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
-                            self.scan_arith_subst(buf)?;
-                        } else {
-                            self.scan_proc_or_cmd_subst(buf, b'(')?;
+                    ScanKind::Delim { eof, .. } => match eof {
+                        DelimEof::Brace => {
+                            return Err(self.fail_eof_parser(
+                                Pos { line: 0, col: 0 },
+                                "unexpected EOF while looking for matching '}'",
+                            ));
                         }
+                        DelimEof::Bracket => {
+                            let pos = self.pos();
+                            return Err(self.fail_eof_parser(
+                                pos,
+                                "unexpected EOF while looking for matching `]'",
+                            ));
+                        }
+                        DelimEof::Array => {
+                            let pos = self.pos();
+                            return Err(self.fail_eof_parser(pos, "Expected RPAREN, got EOF"));
+                        }
+                        DelimEof::None => continue,
+                    },
+                }
+            };
+            self.checkpoint()?;
+            let mut action = ScanAction::None;
+            let Some(top_frame) = frames.last_mut() else { break; };
+            match &mut top_frame.kind {
+                ScanKind::DoubleQuote { .. } => match b {
+                    b'"' => {
+                        self.copy_one(buf)?;
+                        action = ScanAction::Pop;
                     }
+                    b'\\' => self.copy_escaped_in_word(buf)?,
+                    b'$' => action = self.scan_dollar_in_frame(buf, false, true)?,
+                    b'`' => self.scan_backtick(buf)?,
                     _ => {
                         self.copy_one(buf)?;
                     }
                 },
-                b'`' => self.scan_backtick(buf, false)?,
-                _ => {
-                    self.copy_one(buf)?;
+                ScanKind::Delim { open, close, allow_subst, depth, .. } => {
+                    if b == *close {
+                        self.copy_one(buf)?;
+                        *depth -= 1;
+                        if *depth == 0 {
+                            action = ScanAction::Pop;
+                        } else {
+                            self.leave_inline_depth();
+                        }
+                    } else if b == *open {
+                        self.enter_inline_depth()?;
+                        self.copy_one(buf)?;
+                        *depth += 1;
+                    } else {
+                        match b {
+                            b'\\' => self.copy_escaped_in_word(buf)?,
+                            b'\'' => self.scan_sq(buf, false)?,
+                            b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
+                            b'$' if *allow_subst => {
+                                action = self.scan_dollar_in_frame(buf, true, false)?;
+                            }
+                            b'`' if *allow_subst => self.scan_backtick(buf)?,
+                            _ => {
+                                self.copy_one(buf)?;
+                            }
+                        }
+                    }
+                }
+                ScanKind::ArithSubst { depth } => match b {
+                    b'(' => {
+                        if *depth >= 2 {
+                            self.enter_inline_depth()?;
+                        }
+                        self.copy_one(buf)?;
+                        *depth += 1;
+                    }
+                    b')' => {
+                        if *depth == 2 && self.peek_at(1) == Some(b')') {
+                            self.copy_one(buf)?;
+                            self.copy_one(buf)?;
+                            action = ScanAction::Pop;
+                        } else {
+                            self.copy_one(buf)?;
+                            if *depth > 2 {
+                                self.leave_inline_depth();
+                            }
+                            if *depth > 0 {
+                                *depth -= 1;
+                            }
+                        }
+                    }
+                    b'\\' => self.copy_escaped_in_word(buf)?,
+                    b'\'' => self.scan_sq(buf, false)?,
+                    b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
+                    b'$' => action = self.scan_dollar_in_frame(buf, false, false)?,
+                    b'`' => self.scan_backtick(buf)?,
+                    _ => {
+                        self.copy_one(buf)?;
+                    }
+                },
+                ScanKind::ProcOrCmdSubst {
+                    paren_depth,
+                    case_depth,
+                    in_case_pat,
+                    word_start,
+                    word_buf,
+                    word_len,
+                } => {
+                    if is_delimiter(b) && *word_len > 0 {
+                        if let Some(w) = word_buf.get(..*word_len as usize) {
+                            if w == b"case" {
+                                *case_depth += 1;
+                            } else if w == b"in" && *case_depth > 0 {
+                                *in_case_pat = true;
+                            } else if w == b"esac" && *case_depth > 0 {
+                                *case_depth -= 1;
+                                *in_case_pat = false;
+                            }
+                        }
+                        *word_len = 0;
+                    }
+                    match b {
+                        b' ' | b'\t' | b'\r' | b'\n' => {
+                            self.copy_one(buf)?;
+                            *word_start = true;
+                        }
+                        b'#' if *word_start => {
+                            while let Some(c) = self.peek() {
+                                self.checkpoint()?;
+                                if c == b'\n' {
+                                    break;
+                                }
+                                self.copy_one(buf)?;
+                            }
+                        }
+                        b'\\' => {
+                            if self.peek_at(1) == Some(b'\n') {
+                                self.advance_n(2);
+                            } else {
+                                self.copy_escaped_in_word(buf)?;
+                                *word_start = false;
+                                *word_len = 0;
+                            }
+                        }
+                        b'\'' => {
+                            self.scan_sq(buf, false)?;
+                            *word_start = false;
+                            *word_len = 0;
+                        }
+                        b'"' => {
+                            *word_start = false;
+                            *word_len = 0;
+                            action = ScanAction::Push(ScanPush::DoubleQuote);
+                        }
+                        b'$' => {
+                            *word_start = false;
+                            *word_len = 0;
+                            action = self.scan_dollar_in_frame(buf, true, true)?;
+                        }
+                        b'`' => {
+                            self.scan_backtick(buf)?;
+                            *word_start = false;
+                            *word_len = 0;
+                        }
+                        b';' => {
+                            if *case_depth > 0 && self.peek_at(1) == Some(b';') {
+                                self.copy_one(buf)?;
+                                self.copy_one(buf)?;
+                                if self.peek() == Some(b'&') {
+                                    self.copy_one(buf)?;
+                                }
+                                *in_case_pat = true;
+                            } else if *case_depth > 0 && self.peek_at(1) == Some(b'&') {
+                                self.copy_one(buf)?;
+                                self.copy_one(buf)?;
+                                *in_case_pat = true;
+                            } else {
+                                self.copy_one(buf)?;
+                            }
+                            *word_start = true;
+                        }
+                        b'(' => {
+                            if !*in_case_pat {
+                                self.enter_inline_depth()?;
+                                *paren_depth += 1;
+                            }
+                            self.copy_one(buf)?;
+                            *word_start = true;
+                        }
+                        b')' => {
+                            self.copy_one(buf)?;
+                            if *in_case_pat {
+                                *in_case_pat = false;
+                                *word_start = true;
+                            } else {
+                                *paren_depth -= 1;
+                                if *paren_depth == 0 {
+                                    action = ScanAction::Pop;
+                                } else {
+                                    self.leave_inline_depth();
+                                    *word_start = true;
+                                }
+                            }
+                        }
+                        _ => {
+                            self.copy_one(buf)?;
+                            if !b.is_ascii_alphabetic() {
+                                *word_len = 0;
+                                *word_start = false;
+                            } else if *word_start || *word_len > 0 {
+                                if (*word_len as usize) < word_buf.len() {
+                                    word_buf[*word_len as usize] = b;
+                                    *word_len += 1;
+                                } else {
+                                    *word_len = (word_buf.len() as u8) + 1;
+                                }
+                                *word_start = false;
+                            }
+                        }
+                    }
+                }
+            }
+            match action {
+                ScanAction::None => {}
+                ScanAction::Pop => {
+                    if let Some(frame) = frames.pop() {
+                        self.depth = frame.outer_depth;
+                    }
+                }
+                ScanAction::Push(which) => {
+                    self.push_scan_frame(frames, buf, which)?;
                 }
             }
         }
-        // Unclosed `${` -> exact 0:0 Parse error per spec 6.2.5 and oracle snapshot.
-        Err(parser_err(
-            Pos { line: 0, col: 0 },
-            self.budget,
-            format_args!("unexpected EOF while looking for matching '}}'"),
-        ))
+        Ok(())
+    }
+
+    fn scan_dollar_in_frame(
+        &mut self,
+        buf: &mut KVec<u8>,
+        allow_ansic: bool,
+        allow_legacy: bool,
+    ) -> LRes<ScanAction> {
+        match self.peek_at(1) {
+            Some(b'\'') if allow_ansic => {
+                self.copy_one(buf)?;
+                self.scan_sq(buf, true)?;
+                Ok(ScanAction::None)
+            }
+            Some(b'{') => {
+                self.copy_one(buf)?;
+                Ok(ScanAction::Push(ScanPush::BraceExpand))
+            }
+            Some(b'(') => {
+                self.copy_one(buf)?;
+                let push = if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
+                    ScanPush::ArithSubst
+                } else {
+                    ScanPush::ProcOrCmdSubst
+                };
+                Ok(ScanAction::Push(push))
+            }
+            Some(b'[') if allow_legacy => {
+                self.copy_one(buf)?;
+                Ok(ScanAction::Push(ScanPush::LegacyArith))
+            }
+            _ => {
+                self.copy_one(buf)?;
+                Ok(ScanAction::None)
+            }
+        }
+    }
+
+    fn copy_escaped_in_word(&mut self, buf: &mut KVec<u8>) -> LRes {
+        if self.peek_at(1) == Some(b'\n') {
+            self.advance_n(2);
+            return Ok(());
+        }
+        self.copy_one(buf)?;
+        if self.peek().is_some() {
+            self.copy_one(buf)?;
+        }
+        Ok(())
     }
 
     /// Disambiguate `$(( ... ))` from `$( ( ... ) )` starting at the first `(`.
-    fn is_arith_subst(&mut self, start: usize) -> Result<bool, Error> {
-        if self.depth >= DEPTH_CAP {
+    fn is_arith_subst(&mut self, start: usize) -> LRes<bool> {
+        if self.depth >= self.depth_cap {
             return Ok(false);
         }
         let (total_rparens, _) = self.rparen_stats()?;
@@ -1468,41 +1508,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
         let mut i = start + 2;
         let mut depth: i32 = 2;
-        let mut in_sq = false;
-        let mut in_dq = false;
         let mut next_charge_at = i + 64;
         while i < self.src.len() {
             self.charge_scan(i, &mut next_charge_at)?;
             if (depth as usize).saturating_sub(1) > rem_rparens {
                 return Ok(true);
             }
-            let b = self.src[i];
-            if in_sq {
-                if b == b'\'' {
-                    in_sq = false;
-                } else if b == b')' {
-                    rem_rparens = rem_rparens.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
-            if in_dq {
-                if b == b'\\' && i + 1 < self.src.len() {
-                    if self.src[i + 1] == b')' {
-                        rem_rparens = rem_rparens.saturating_sub(1);
-                    }
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    in_dq = false;
-                } else if b == b')' {
-                    rem_rparens = rem_rparens.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
-            match b {
+            match self.src[i] {
                 b'\\' if i + 1 < self.src.len() => {
                     if self.src[i + 1] == b')' {
                         rem_rparens = rem_rparens.saturating_sub(1);
@@ -1510,12 +1522,10 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     i += 2;
                 }
                 b'\'' => {
-                    in_sq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'\'', false, b')', &mut rem_rparens);
                 }
                 b'"' => {
-                    in_dq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'"', true, b')', &mut rem_rparens);
                 }
                 b'(' => {
                     depth += 1;
@@ -1532,311 +1542,17 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 _ => i += 1,
             }
         }
+        self.charge_scan(i, &mut next_charge_at)?;
         // Unclosed `$((` -> treat as arith subst or cmd subst (unclosed `)` at EOF).
         Ok(true)
     }
 
-    fn scan_arith_subst(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_arith_subst_inner(buf))
-    }
-
-    fn scan_arith_subst_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        // Consume `((`.
-        self.copy_one(buf)?;
-        self.copy_one(buf)?;
-        let mut depth: u32 = 2;
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            match b {
-                b'(' => {
-                    if depth >= 2 {
-                        self.enter_inline_depth()?;
-                    }
-                    self.copy_one(buf)?;
-                    depth += 1;
-                }
-                b')' => {
-                    if depth == 2 && self.peek_at(1) == Some(b')') {
-                        self.copy_one(buf)?;
-                        self.copy_one(buf)?;
-                        return Ok(());
-                    }
-                    self.copy_one(buf)?;
-                    if depth > 2 {
-                        self.leave_inline_depth();
-                    }
-                    if depth > 0 {
-                        depth -= 1;
-                    }
-                }
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
-                    }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(buf)?;
-                    }
-                }
-                b'\'' => self.scan_single_quote(buf)?,
-                b'"' => self.scan_double_quote(buf)?,
-                b'$' => match self.peek_at(1) {
-                    Some(b'{') => {
-                        self.copy_one(buf)?;
-                        self.scan_brace_expand(buf)?;
-                    }
-                    Some(b'(') => {
-                        self.copy_one(buf)?;
-                        if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
-                            self.scan_arith_subst(buf)?;
-                        } else {
-                            self.scan_proc_or_cmd_subst(buf, b'(')?;
-                        }
-                    }
-                    _ => {
-                        self.copy_one(buf)?;
-                    }
-                },
-                b'`' => self.scan_backtick(buf, false)?,
-                _ => {
-                    self.copy_one(buf)?;
-                }
-            }
-        }
-        Err(parser_err(
-            self.pos(),
-            self.budget,
-            format_args!("unexpected EOF while looking for matching `)'"),
-        ))
-    }
-
-    fn scan_legacy_arith(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_legacy_arith_inner(buf))
-    }
-
-    fn scan_legacy_arith_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.copy_one(buf)?; // '['
-        let mut depth: u32 = 1;
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            match b {
-                b'[' => {
-                    self.enter_inline_depth()?;
-                    self.copy_one(buf)?;
-                    depth += 1;
-                }
-                b']' => {
-                    self.copy_one(buf)?;
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                    self.leave_inline_depth();
-                }
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
-                    }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(buf)?;
-                    }
-                }
-                b'\'' => self.scan_single_quote(buf)?,
-                b'"' => self.scan_double_quote(buf)?,
-                _ => {
-                    self.copy_one(buf)?;
-                }
-            }
-        }
-        Err(parser_err(
-            self.pos(),
-            self.budget,
-            format_args!("unexpected EOF while looking for matching `]'"),
-        ))
-    }
-
-    /// Scans `$(...)`, `<(...)`, or `>(...)` starting at `(`, aware of quotes, comments,
-    /// `case ... in ... esac` patterns, nested `$((...))`, and heredocs.
-    fn scan_proc_or_cmd_subst(&mut self, buf: &mut KVec<u8>, open: u8) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_proc_or_cmd_subst_inner(buf, open))
-    }
-
-    fn scan_proc_or_cmd_subst_inner(&mut self, buf: &mut KVec<u8>, _open: u8) -> Result<(), Error> {
-        self.copy_one(buf)?; // '('
-        let mut paren_depth: u32 = 1;
-        let mut case_depth: u32 = 0;
-        let mut in_case_pat = false;
-        let mut word_start = true;
-        let mut word_buf: [u8; 8] = [0; 8];
-        let mut word_len: usize = 0;
-
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            // Check word completion on delimiter
-            if is_delimiter(b) && word_len > 0 {
-                let w = &word_buf[..word_len];
-                if w == b"case" {
-                    case_depth += 1;
-                } else if w == b"in" && case_depth > 0 {
-                    in_case_pat = true;
-                } else if w == b"esac" && case_depth > 0 {
-                    case_depth -= 1;
-                    in_case_pat = false;
-                }
-                word_len = 0;
-            }
-            match b {
-                b' ' | b'\t' | b'\r' | b'\n' => {
-                    self.copy_one(buf)?;
-                    word_start = true;
-                }
-                b'#' if word_start => {
-                    while let Some(c) = self.peek() {
-                        self.checkpoint()?;
-                        if c == b'\n' {
-                            break;
-                        }
-                        self.copy_one(buf)?;
-                    }
-                }
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
-                    }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(buf)?;
-                    }
-                    word_start = false;
-                    word_len = 0;
-                }
-                b'\'' => {
-                    self.scan_single_quote(buf)?;
-                    word_start = false;
-                    word_len = 0;
-                }
-                b'"' => {
-                    self.scan_double_quote(buf)?;
-                    word_start = false;
-                    word_len = 0;
-                }
-                b'$' => {
-                    word_start = false;
-                    word_len = 0;
-                    match self.peek_at(1) {
-                        Some(b'\'') => {
-                            self.copy_one(buf)?;
-                            self.scan_ansic_quote(buf)?;
-                        }
-                        Some(b'{') => {
-                            self.copy_one(buf)?;
-                            self.scan_brace_expand(buf)?;
-                        }
-                        Some(b'(') => {
-                            self.copy_one(buf)?;
-                            if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
-                                self.scan_arith_subst(buf)?;
-                            } else {
-                                self.scan_proc_or_cmd_subst(buf, b'(')?;
-                            }
-                        }
-                        Some(b'[') => {
-                            self.copy_one(buf)?;
-                            self.scan_legacy_arith(buf)?;
-                        }
-                        _ => {
-                            self.copy_one(buf)?;
-                        }
-                    }
-                }
-                b'`' => {
-                    self.scan_backtick(buf, false)?;
-                    word_start = false;
-                    word_len = 0;
-                }
-                b';' => {
-                    if case_depth > 0 && self.peek_at(1) == Some(b';') {
-                        self.copy_one(buf)?;
-                        self.copy_one(buf)?;
-                        if self.peek() == Some(b'&') {
-                            self.copy_one(buf)?;
-                        }
-                        in_case_pat = true;
-                    } else if case_depth > 0 && self.peek_at(1) == Some(b'&') {
-                        self.copy_one(buf)?;
-                        self.copy_one(buf)?;
-                        in_case_pat = true;
-                    } else {
-                        self.copy_one(buf)?;
-                    }
-                    word_start = true;
-                }
-                b'(' => {
-                    if !in_case_pat {
-                        self.enter_inline_depth()?;
-                        paren_depth += 1;
-                    }
-                    self.copy_one(buf)?;
-                    word_start = true;
-                }
-                b')' => {
-                    self.copy_one(buf)?;
-                    if in_case_pat {
-                        in_case_pat = false;
-                        word_start = true;
-                    } else {
-                        paren_depth -= 1;
-                        if paren_depth == 0 {
-                            return Ok(());
-                        }
-                        self.leave_inline_depth();
-                        word_start = true;
-                    }
-                }
-                _ => {
-                    self.copy_one(buf)?;
-                    if word_start || word_len > 0 {
-                        if word_len < word_buf.len() {
-                            word_buf[word_len] = b;
-                            word_len += 1;
-                        } else {
-                            word_len = 0;
-                            word_start = false;
-                        }
-                    }
-                    if word_start && b.is_ascii_alphabetic() {
-                        word_start = false;
-                    } else if !b.is_ascii_alphabetic() {
-                        word_len = 0;
-                        word_start = false;
-                    }
-                }
-            }
-        }
-        Err(parser_err(
-            self.pos(),
-            self.budget,
-            format_args!("unexpected EOF while looking for matching `)'"),
-        ))
-    }
-
-    fn scan_backtick(&mut self, buf: &mut KVec<u8>, _in_dq: bool) -> Result<(), Error> {
+    fn scan_backtick(&mut self, buf: &mut KVec<u8>) -> LRes {
         self.copy_one(buf)?; // opening '`'
         while let Some(b) = self.peek() {
             self.checkpoint()?;
             if b == b'\\' {
-                if self.peek_at(1) == Some(b'\n') {
-                    self.advance_n(2);
-                    continue;
-                }
-                self.copy_one(buf)?;
-                if self.peek().is_some() {
-                    self.copy_one(buf)?;
-                }
+                self.copy_escaped_in_word(buf)?;
                 continue;
             }
             self.copy_one(buf)?;
@@ -1844,126 +1560,11 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 return Ok(());
             }
         }
-        Err(parser_err(
-            self.pos(),
-            self.budget,
-            format_args!("unexpected EOF while looking for matching ``'"),
-        ))
+        let pos = self.pos();
+        Err(self.fail_eof_parser(pos, "unexpected EOF while looking for matching ``'"))
     }
 
-    fn scan_balanced_parens(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_balanced_parens_inner(buf))
-    }
-
-    fn scan_balanced_parens_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.copy_one(buf)?; // '('
-        let mut depth: u32 = 1;
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            match b {
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
-                    }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(buf)?;
-                    }
-                }
-                b'\'' => self.scan_single_quote(buf)?,
-                b'"' => self.scan_double_quote(buf)?,
-                b'(' => {
-                    self.enter_inline_depth()?;
-                    self.copy_one(buf)?;
-                    depth += 1;
-                }
-                b')' => {
-                    self.copy_one(buf)?;
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                    self.leave_inline_depth();
-                }
-                _ => {
-                    self.copy_one(buf)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn scan_array_literal(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_array_literal_inner(buf))
-    }
-
-    fn scan_array_literal_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.copy_one(buf)?; // '('
-        let mut depth: u32 = 1;
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            match b {
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
-                    }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(buf)?;
-                    }
-                }
-                b'\'' => self.scan_single_quote(buf)?,
-                b'"' => self.scan_double_quote(buf)?,
-                b'$' => match self.peek_at(1) {
-                    Some(b'\'') => {
-                        self.copy_one(buf)?;
-                        self.scan_ansic_quote(buf)?;
-                    }
-                    Some(b'{') => {
-                        self.copy_one(buf)?;
-                        self.scan_brace_expand(buf)?;
-                    }
-                    Some(b'(') => {
-                        self.copy_one(buf)?;
-                        if self.peek_at(1) == Some(b'(') && self.is_arith_subst(self.at)? {
-                            self.scan_arith_subst(buf)?;
-                        } else {
-                            self.scan_proc_or_cmd_subst(buf, b'(')?;
-                        }
-                    }
-                    _ => {
-                        self.copy_one(buf)?;
-                    }
-                },
-                b'`' => self.scan_backtick(buf, false)?,
-                b'(' => {
-                    self.enter_inline_depth()?;
-                    self.copy_one(buf)?;
-                    depth += 1;
-                }
-                b')' => {
-                    self.copy_one(buf)?;
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                    self.leave_inline_depth();
-                }
-                _ => {
-                    self.copy_one(buf)?;
-                }
-            }
-        }
-        Err(parser_err(
-            self.pos(),
-            self.budget,
-            format_args!("Expected RPAREN, got EOF"),
-        ))
-    }
-
-    fn peek_subscript_assign(&mut self, start: usize) -> Result<bool, Error> {
+    fn peek_subscript_assign(&mut self, start: usize) -> LRes<bool> {
         let (total_rbrackets, last_assign) = self.rbracket_stats()?;
         let Some(last_close) = last_assign else {
             return Ok(false);
@@ -1977,41 +1578,13 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
         let mut i = start + 1;
         let mut depth: u32 = 1;
-        let mut in_sq = false;
-        let mut in_dq = false;
         let mut next_charge_at = i + 64;
         while i < self.src.len() && depth > 0 {
             self.charge_scan(i, &mut next_charge_at)?;
-            if i > last_close || (depth as usize) > rem_rbrackets || depth > DEPTH_CAP + 2 {
+            if i > last_close || (depth as usize) > rem_rbrackets || depth > self.depth_cap + 2 {
                 return Ok(false);
             }
-            let b = self.src[i];
-            if in_sq {
-                if b == b'\'' {
-                    in_sq = false;
-                } else if b == b']' {
-                    rem_rbrackets = rem_rbrackets.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
-            if in_dq {
-                if b == b'\\' && i + 1 < self.src.len() {
-                    if self.src[i + 1] == b']' {
-                        rem_rbrackets = rem_rbrackets.saturating_sub(1);
-                    }
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    in_dq = false;
-                } else if b == b']' {
-                    rem_rbrackets = rem_rbrackets.saturating_sub(1);
-                }
-                i += 1;
-                continue;
-            }
-            match b {
+            match self.src[i] {
                 b'\\' if i + 1 < self.src.len() => {
                     if self.src[i + 1] == b']' {
                         rem_rbrackets = rem_rbrackets.saturating_sub(1);
@@ -2019,12 +1592,10 @@ impl<'a, 'w> Lexer<'a, 'w> {
                     i += 2;
                 }
                 b'\'' => {
-                    in_sq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'\'', false, b']', &mut rem_rbrackets);
                 }
                 b'"' => {
-                    in_dq = true;
-                    i += 1;
+                    i = skip_quoted_counting(self.src, i + 1, b'"', true, b']', &mut rem_rbrackets);
                 }
                 b'[' => {
                     depth += 1;
@@ -2039,6 +1610,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 _ => i += 1,
             }
         }
+        self.charge_scan(i, &mut next_charge_at)?;
         if depth != 0 {
             return Ok(false);
         }
@@ -2048,51 +1620,8 @@ impl<'a, 'w> Lexer<'a, 'w> {
         ))
     }
 
-    fn scan_balanced_brackets(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.scan_nested(|lexer| lexer.scan_balanced_brackets_inner(buf))
-    }
-
-    fn scan_balanced_brackets_inner(&mut self, buf: &mut KVec<u8>) -> Result<(), Error> {
-        self.copy_one(buf)?; // '['
-        let mut depth: u32 = 1;
-        while let Some(b) = self.peek() {
-            self.checkpoint()?;
-            match b {
-                b'\\' => {
-                    if self.peek_at(1) == Some(b'\n') {
-                        self.advance_n(2);
-                        continue;
-                    }
-                    self.copy_one(buf)?;
-                    if self.peek().is_some() {
-                        self.copy_one(buf)?;
-                    }
-                }
-                b'\'' => self.scan_single_quote(buf)?,
-                b'"' => self.scan_double_quote(buf)?,
-                b'[' => {
-                    self.enter_inline_depth()?;
-                    self.copy_one(buf)?;
-                    depth += 1;
-                }
-                b']' => {
-                    self.copy_one(buf)?;
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                    self.leave_inline_depth();
-                }
-                _ => {
-                    self.copy_one(buf)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Pre-scan the delimiter after `<<` / `<<-` without consuming it from the token stream.
-    fn prescan_heredoc_delim(&mut self, strip_tabs: bool) -> Result<(), Error> {
+    fn prescan_heredoc_delim(&mut self, strip_tabs: bool) -> LRes {
         let mut i = self.at;
         let mut next_charge = i;
         while i < self.src.len() && matches!(self.src[i], b' ' | b'\t') {
@@ -2107,82 +1636,49 @@ impl<'a, 'w> Lexer<'a, 'w> {
         while i < self.src.len() && !is_delimiter(self.src[i]) {
             if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
             match self.src[i] {
-                b'\'' => {
+                b'\'' | b'$' if self.src[i] == b'\'' || self.src.get(i + 1) == Some(&b'\'') => {
+                    let allow_esc = self.src[i] == b'$';
                     quoted = true;
-                    i += 1;
+                    i += if allow_esc { 2 } else { 1 };
                     let start = i;
                     while i < self.src.len() && self.src[i] != b'\'' {
                         if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
-                        i += 1;
-                    }
-                    if i >= self.src.len() {
-                        return Err(lexer_err(
-                            self.line,
-                            self.budget,
-                            format_args!("unexpected EOF while looking for matching `''"),
-                        ));
-                    }
-                    delim.try_extend_from_slice(&self.src[start..i])?;
-                    i += 1;
-                }
-                b'"' => {
-                    quoted = true;
-                    i += 1;
-                    while i < self.src.len() && self.src[i] != b'"' {
-                        if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
-                        if self.src[i] == b'\\' && i + 1 < self.src.len() {
-                            i += 1;
-                        }
-                        delim.try_push(self.src[i])?;
-                        i += 1;
-                    }
-                    if i >= self.src.len() {
-                        return Err(lexer_err(
-                            self.line,
-                            self.budget,
-                            format_args!("unexpected EOF while looking for matching `\"'"),
-                        ));
-                    }
-                    i += 1;
-                }
-                b'$' if self.src.get(i + 1) == Some(&b'\'') => {
-                    quoted = true;
-                    i += 2;
-                    let start = i;
-                    while i < self.src.len() && self.src[i] != b'\'' {
-                        if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
-                        if self.src[i] == b'\\' && i + 1 < self.src.len() {
+                        if allow_esc && self.src[i] == b'\\' && i + 1 < self.src.len() {
                             i += 2;
                             continue;
                         }
                         i += 1;
                     }
                     if i >= self.src.len() {
-                        return Err(lexer_err(
-                            self.line,
-                            self.budget,
-                            format_args!("unexpected EOF while looking for matching `''"),
+                        let line = self.line;
+                        return Err(self.fail_eof_lexer(
+                            line,
+                            "unexpected EOF while looking for matching `''",
                         ));
                     }
-                    delim.try_extend_from_slice(&self.src[start..i])?;
+                    delim.try_extend_from_slice(self.src.get(start..i).unwrap_or(b"")).map_err(|e| self.fail_mem(e))?;
                     i += 1;
                 }
-                b'$' if self.src.get(i + 1) == Some(&b'"') => {
+                b'"' | b'$' if self.src[i] == b'"' || self.src.get(i + 1) == Some(&b'"') => {
                     quoted = true;
-                    i += 2;
-                    while i < self.src.len() && self.src[i] != b'"' {
+                    i += if self.src[i] == b'"' { 1 } else { 2 };
+                    while let Some(&c) = self.src.get(i) {
+                        if c == b'"' {
+                            break;
+                        }
                         if self.depth_cap < DEPTH_CAP { self.charge_scan(i, &mut next_charge)?; }
-                        if self.src[i] == b'\\' && i + 1 < self.src.len() {
+                        if c == b'\\' && i + 1 < self.src.len() {
                             i += 1;
                         }
-                        delim.try_push(self.src[i])?;
+                        let ch = self.src.get(i).copied().unwrap_or(0);
+                        delim.try_push(ch).map_err(|e| self.fail_mem(e))?;
                         i += 1;
                     }
                     if i >= self.src.len() {
-                        return Err(lexer_err(
-                            self.line,
-                            self.budget,
-                            format_args!("unexpected EOF while looking for matching `\"'"),
+                        let line = self.line;
+                        return Err(self.fail_eof_lexer(
+                            line,
+                            "unexpected EOF while looking for matching `\"'",
                         ));
                     }
                     i += 1;
@@ -2201,39 +1697,41 @@ impl<'a, 'w> Lexer<'a, 'w> {
                         i += 1;
                     }
                     if p != 0 {
-                        return Err(lexer_err(
-                            self.line,
-                            self.budget,
-                            format_args!("unexpected EOF while looking for matching `)'"),
+                        let line = self.line;
+                        return Err(self.fail_eof_lexer(
+                            line,
+                            "unexpected EOF while looking for matching `)'",
                         ));
                     }
-                    delim.try_extend_from_slice(&self.src[start..i])?;
+                    delim.try_extend_from_slice(self.src.get(start..i).unwrap_or(b"")).map_err(|e| self.fail_mem(e))?;
                 }
                 b'\\' => {
                     quoted = true;
                     i += 1;
                     if i < self.src.len() {
-                        delim.try_push(self.src[i])?;
+                        delim.try_push(self.src[i]).map_err(|e| self.fail_mem(e))?;
                         i += 1;
                     }
                 }
                 c => {
-                    delim.try_push(c)?;
+                    delim.try_push(c).map_err(|e| self.fail_mem(e))?;
                     i += 1;
                 }
             }
         }
         let span = self.push_bytes(&delim)?;
-        self.pending_heredocs.try_push(PendingHeredoc {
+        if let Err(e) = self.pending_heredocs.try_push(PendingHeredoc {
             delim: span,
             strip_tabs,
             quoted,
-        })?;
+        }) {
+            return Err(self.fail_mem(e));
+        }
         Ok(())
     }
 
     #[inline(never)]
-    fn read_heredocs(&mut self) -> Result<(), Error> {
+    fn read_heredocs(&mut self) -> LRes {
         let pending = core::mem::replace(&mut self.pending_heredocs, KVec::new_in(self.budget));
         for hd in pending.iter() {
             let src_start = self.at;
@@ -2257,7 +1755,7 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 } else {
                     false
                 };
-                let raw_line = &self.src[line_start..line_end];
+                let raw_line = self.src.get(line_start..line_end).unwrap_or(b"");
                 let check = if hd.strip_tabs {
                     strip_leading_tabs(raw_line)
                 } else {
@@ -2266,29 +1764,18 @@ impl<'a, 'w> Lexer<'a, 'w> {
                 if check == hd.delim.get(&self.bytes) {
                     break;
                 }
-                let content_line = if hd.strip_tabs {
-                    strip_leading_tabs(raw_line)
-                } else {
-                    raw_line
-                };
+                let content_line = check;
                 let joins = !hd.quoted && had_nl && has_odd_trailing_backslashes(content_line);
                 let added = if joins { content_line.len() - 1 } else { content_line.len() + 1 };
                 if (body.len() + added) as u64 > self.max_heredoc_size {
-                    if self.depth_cap < DEPTH_CAP { return Err(Error::Work); }
-                    return Err(lexer_err(
-                        line_num,
-                        self.budget,
-                        format_args!(
-                            "Heredoc size limit exceeded ({} bytes)",
-                            self.max_heredoc_size
-                        ),
-                    ));
+                    if self.depth_cap < DEPTH_CAP { return Err(()); }
+                    return Err(self.fail_heredoc_limit(line_num));
                 }
                 if joins {
-                    body.try_extend_from_slice(&content_line[..added])?;
+                    body.try_extend_from_slice(content_line.get(..added).unwrap_or(b"")).map_err(|e| self.fail_mem(e))?;
                 } else {
-                    body.try_extend_from_slice(content_line)?;
-                    body.try_push(b'\n')?;
+                    body.try_extend_from_slice(content_line).map_err(|e| self.fail_mem(e))?;
+                    body.try_push(b'\n').map_err(|e| self.fail_mem(e))?;
                 }
             }
             let text = self.push_bytes(&body)?;
@@ -2296,6 +1783,108 @@ impl<'a, 'w> Lexer<'a, 'w> {
         }
         Ok(())
     }
+}
+
+struct ScanFrame {
+    outer_depth: u32,
+    kind: ScanKind,
+}
+
+#[derive(Clone, Copy)]
+enum ScanPush {
+    DoubleQuote,
+    BraceExpand,
+    ArithSubst,
+    LegacyArith,
+    ProcOrCmdSubst,
+    BalancedParens,
+    ArrayLiteral,
+    BalancedBrackets,
+}
+
+enum ScanAction {
+    None,
+    Pop,
+    Push(ScanPush),
+}
+
+#[derive(Clone, Copy)]
+enum DelimEof {
+    None,
+    Brace,
+    Bracket,
+    Array,
+}
+
+enum ScanKind {
+    DoubleQuote { open_line: u32 },
+    ArithSubst { depth: u32 },
+    Delim { open: u8, close: u8, eof: DelimEof, allow_subst: bool, depth: u32 },
+    ProcOrCmdSubst {
+        paren_depth: u32,
+        case_depth: u32,
+        in_case_pat: bool,
+        word_start: bool,
+        word_buf: [u8; 4],
+        word_len: u8,
+    },
+}
+
+#[cold]
+#[inline(never)]
+fn make_err_bytes(budget: &Budget, parts: &[&[u8]]) -> Result<KBytes, MemError> {
+    let mut out = KBytes::new_in(budget);
+    for p in parts {
+        out.try_extend_from_slice(p)?;
+    }
+    Ok(out)
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn make_parser_err(pos: Pos, budget: &Budget, parts: &[&[u8]]) -> Error {
+    match make_err_bytes(budget, parts) {
+        Ok(message) => Error::Parser { line: pos.line, col: pos.col, message },
+        Err(e) => Error::Memory(e),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn make_lexer_err(line: u32, budget: &Budget, parts: &[&[u8]]) -> Error {
+    match make_err_bytes(budget, parts) {
+        Ok(message) => Error::Lexer { line, message },
+        Err(e) => Error::Memory(e),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn fmt_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        if let Some(slot) = buf.get_mut(i) {
+            *slot = b'0' + (n % 10) as u8;
+        }
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    buf.get(i..).unwrap_or(b"0")
+}
+
+#[cold]
+#[inline(never)]
+fn err_token_cap(budget: &Budget, total_tokens: usize) -> Error {
+    let mut buf = [0u8; 20];
+    let num = fmt_u64(total_tokens as u64, &mut buf);
+    make_parser_err(
+        Pos { line: 1, col: 1 },
+        budget,
+        &[b"Too many tokens: ", num, b" exceeds limit of 100000"],
+    )
 }
 
 pub fn is_delimiter(b: u8) -> bool {
@@ -2328,8 +1917,35 @@ fn is_assign_lhs(lhs: &[u8]) -> bool {
     lb > 0 && identifier(&lhs[..lb]) && lhs.ends_with(b"]")
 }
 
+fn skip_quoted_counting(
+    src: &[u8],
+    mut i: usize,
+    quote: u8,
+    allow_esc: bool,
+    target: u8,
+    rem: &mut usize,
+) -> usize {
+    while i < src.len() {
+        let b = src[i];
+        if allow_esc && b == b'\\' && i + 1 < src.len() {
+            if src[i + 1] == target {
+                *rem = rem.saturating_sub(1);
+            }
+            i += 2;
+            continue;
+        }
+        if b == quote {
+            return i + 1;
+        }
+        if b == target {
+            *rem = rem.saturating_sub(1);
+        }
+        i += 1;
+    }
+    src.len()
+}
+
 /// Checks if raw token bytes start with an unquoted assignment LHS followed by `=` or `+=`.
-#[inline(never)]
 pub fn is_assignment_word(buf: &[u8]) -> bool {
     let mut i = 0;
     if !buf.first().is_some_and(|&b| ident_start(b)) {
@@ -2341,46 +1957,13 @@ pub fn is_assignment_word(buf: &[u8]) -> bool {
     if buf.get(i) == Some(&b'[') {
         i += 1;
         let mut depth = 1u32;
-        let mut in_sq = false;
-        let mut in_dq = false;
         while i < buf.len() && depth > 0 {
-            let b = buf[i];
-            if in_sq {
-                if b == b'\'' {
-                    in_sq = false;
-                }
-                i += 1;
-                continue;
-            }
-            if in_dq {
-                if b == b'\\' && i + 1 < buf.len() {
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    in_dq = false;
-                }
-                i += 1;
-                continue;
-            }
-            match b {
+            match buf[i] {
                 b'\\' if i + 1 < buf.len() => i += 2,
-                b'\'' => {
-                    in_sq = true;
-                    i += 1;
-                }
-                b'"' => {
-                    in_dq = true;
-                    i += 1;
-                }
-                b'[' => {
-                    depth += 1;
-                    i += 1;
-                }
-                b']' => {
-                    depth -= 1;
-                    i += 1;
-                }
+                b'\'' => i = super::word::skip_quoted(buf, i + 1, b'\'', false),
+                b'"' => i = super::word::skip_quoted(buf, i + 1, b'"', true),
+                b'[' => { depth += 1; i += 1; }
+                b']' => { depth -= 1; i += 1; }
                 _ => i += 1,
             }
         }
@@ -2412,17 +1995,9 @@ pub fn decode_ansic(body: &[u8], out: &mut KVec<u8>, budget: &Budget) -> Result<
             continue;
         };
         if next == b'x' {
-            let rem = &body[i + 2..];
-            let inspect_len = rem.len().min(2);
-            let inspect = &rem[..inspect_len];
-            let hex_len = inspect.iter().take_while(|b| b.is_ascii_hexdigit()).count();
-            if hex_len > 0 {
-                let mut val: u8 = 0;
-                for &d in &inspect[..hex_len] {
-                    val = val * 16 + hex_val(d);
-                }
-                byte_run.try_push(val)?;
-                i += 2 + inspect_len;
+            if let Some((val, used)) = parse_hex_escape(body.get(i + 2..).unwrap_or(b""), 2) {
+                byte_run.try_push(val as u8)?;
+                i += 2 + used;
             } else {
                 flush_byte_run(&mut byte_run, out)?;
                 out.try_extend_from_slice(b"\\x")?;
@@ -2444,34 +2019,26 @@ pub fn decode_ansic(body: &[u8], out: &mut KVec<u8>, budget: &Budget) -> Result<
             b'\'' => { out.try_push(b'\'')?; i += 2; }
             b'"' => { out.try_push(b'"')?; i += 2; }
             b'u' => {
-                let rem = &body[i + 2..];
-                let inspect_len = rem.len().min(4);
-                let inspect = &rem[..inspect_len];
-                let hex_len = inspect.iter().take_while(|b| b.is_ascii_hexdigit()).count();
-                if hex_len > 0 {
-                    let mut val: u32 = 0;
-                    for &d in &inspect[..hex_len] {
-                        val = val * 16 + hex_val(d) as u32;
-                    }
+                if let Some((val, used)) = parse_hex_escape(body.get(i + 2..).unwrap_or(b""), 4) {
                     let ch = char::from_u32(val).unwrap_or(char::REPLACEMENT_CHARACTER);
                     let mut enc = [0u8; 4];
                     out.try_extend_from_slice(ch.encode_utf8(&mut enc).as_bytes())?;
-                    i += 2 + inspect_len;
+                    i += 2 + used;
                 } else {
                     out.try_extend_from_slice(b"\\u")?;
                     i += 2;
                 }
             }
             b'0'..=b'7' => {
-                let rem = &body[i + 1..];
-                let oct_len = rem
-                    .iter()
-                    .take(3)
-                    .take_while(|&&d| matches!(d, b'0'..=b'7'))
-                    .count();
+                let rem = body.get(i + 1..).unwrap_or(b"");
+                let mut oct_len = 0usize;
                 let mut val: u32 = 0;
-                for &d in &rem[..oct_len] {
+                for &d in rem.iter().take(3) {
+                    if !matches!(d, b'0'..=b'7') {
+                        break;
+                    }
                     val = val * 8 + (d - b'0') as u32;
+                    oct_len += 1;
                 }
                 let ch = char::from_u32(val & 0xFF).unwrap_or('\0');
                 if val < 0x80 {
@@ -2519,6 +2086,20 @@ fn flush_byte_run(run: &mut KBytes, out: &mut KVec<u8>) -> Result<(), crate::mem
     Ok(())
 }
 
+fn parse_hex_escape(rem: &[u8], max: usize) -> Option<(u32, usize)> {
+    let inspect_len = rem.len().min(max);
+    let inspect = rem.get(..inspect_len).unwrap_or(b"");
+    let hex_len = inspect.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+    if hex_len == 0 {
+        return None;
+    }
+    let mut val = 0u32;
+    for &d in inspect.iter().take(hex_len) {
+        val = val * 16 + hex_val(d) as u32;
+    }
+    Some((val, inspect_len))
+}
+
 fn hex_val(b: u8) -> u8 {
     match b {
         b'0'..=b'9' => b - b'0',
@@ -2527,6 +2108,3 @@ fn hex_val(b: u8) -> u8 {
         _ => 0,
     }
 }
-
-#[allow(dead_code)]
-fn _unused_write(_: &mut dyn Write) {}

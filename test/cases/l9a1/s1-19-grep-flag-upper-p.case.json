@@ -1,0 +1,27 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-19-grep-flag-upper-p",
+  "steps": [
+    {
+      "script": "grep -P 'fo+\\d' a.txt"
+    },
+    {
+      "script": "grep -P '^\\w+\\s\\w+$' a.txt"
+    },
+    {
+      "script": "grep -P -o '\\bq\\w*' a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -P perl regular expressions (coverage)"
+}

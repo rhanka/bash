@@ -1,0 +1,34 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-32-grep-status",
+  "steps": [
+    {
+      "script": "grep foo a.txt nope.txt; echo $?",
+      "stdin": "foo\n"
+    },
+    {
+      "script": "grep zzz a.txt nope.txt; echo $?",
+      "stdin": "foo\n"
+    },
+    {
+      "script": "grep foo - nope.txt; echo $?",
+      "stdin": "foo\n"
+    },
+    {
+      "script": "grep -q foo nope.txt -; echo $?",
+      "stdin": "foo\n"
+    },
+    {
+      "script": "grep -s foo a.txt; echo $?",
+      "stdin": "foo\n"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep exit status precedence with missing operands and -q"
+}

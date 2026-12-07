@@ -1,0 +1,23 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l9a1/s3-06-sort-flag-h",
+  "steps": [
+    {
+      "script": "sort -h",
+      "stdin": "2K\n1G\n10\n3M\n1K\n900\n"
+    },
+    {
+      "script": "sort -h -r",
+      "stdin": "2K\n1G\n10\n3M\n1K\n900\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort -h human-numeric-sort (coverage)"
+}

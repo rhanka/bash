@@ -1,0 +1,25 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "engine": {
+    "executionLimits": {
+      "maxExecDepth": 5
+    }
+  },
+  "id": "l9b1/64-env-cmd-depth-limit",
+  "steps": [
+    {
+      "script": "env env env env env echo ok"
+    },
+    {
+      "script": "echo pre; env env env env env env echo x"
+    }
+  ],
+  "tags": [
+    "s4",
+    "env",
+    "limits"
+  ],
+  "title": "env COMMAND nested execution depth limit (maxExecDepth: 5)"
+}
