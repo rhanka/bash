@@ -31,3 +31,16 @@ test("l9b1 S1 security: kernel.core.wasm has zero foreign imports (G1)", () => {
   const imports = foreignImports(coreImports(core));
   assert.deepEqual(imports, []);
 });
+
+test("l9b1 S2 security: head & tail refuse outside-volume and empty/NUL paths as typed (S7)", async () => {
+  const b = new Bash();
+  for (const cmd of ["head", "tail"]) {
+    const r1 = await b.exec(`${cmd} /etc/passwd ../secret ''`);
+    assert.equal(r1.exitCode, 1);
+    assert.equal(r1.stdout, "");
+    assert.equal(
+      r1.stderr,
+      `${cmd}: /etc/passwd: No such file or directory\n${cmd}: ../secret: No such file or directory\n${cmd}: : No such file or directory\n`,
+    );
+  }
+});
