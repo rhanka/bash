@@ -1,9 +1,13 @@
 //! Shared support helpers and resumable input acquisition for leaf commands (spec L9b-1 §4.2).
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
-use crate::mem::{KBox, KBytes, MemError};
+use crate::mem::{KBox, KBytes, KChunks, MemError};
 
+pub(crate) mod cut_list;
+pub(crate) mod cut_ops;
 mod inputs;
+pub(crate) mod utf8;
+pub(crate) mod wc_fmt;
 #[allow(unused_imports)]
 pub(crate) use inputs::{Dash, Input, Inputs};
 
@@ -25,6 +29,34 @@ fn flush_slice(ctx: &mut CmdCtx<'_>, data: &[u8], written: &mut usize) -> Result
         *written = end;
     }
     Ok(CmdPoll::Done(0))
+}
+
+/// Flushes `data` to stdout in `BYTE_CHUNK` pieces, yielding on `ctx.should_yield()`.
+pub(crate) fn flush_chunks(ctx: &mut CmdCtx<'_>, data: &KChunks, written: &mut u64) -> Result<CmdPoll, Fail> {
+    let mut buf = [0u8; BYTE_CHUNK];
+    while *written < data.len() {
+        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+        let n = data.read_at(*written, &mut buf);
+        if n == 0 { break; }
+        if let Some(chunk) = buf.get(..n) { ctx.stdout(chunk)?; }
+        *written = written.saturating_add(n as u64);
+    }
+    Ok(CmdPoll::Done(0))
+}
+
+pub(crate) fn slice_loc(args: &[KBytes], loc: Option<(usize, usize)>) -> &[u8] {
+    loc.and_then(|(si, so)| args.get(si).and_then(|a| a.get(so..))).unwrap_or(b"")
+}
+
+pub(crate) fn fmt_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i = i.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(i) { *slot = b'0' + (n % 10) as u8; }
+        n /= 10;
+        if n == 0 { break; }
+    }
+    buf.get(i..).unwrap_or(b"0")
 }
 
 /// Writes a help text of section 5.9 to stdout under rule 5 and returns `CmdPoll::Done(0)`.
@@ -105,3 +137,7 @@ pub(crate) fn limit(ctx: &CmdCtx<'_>, cmd: &str, what: &str, n: u64, bytes: bool
 mod tests;
 #[cfg(test)]
 mod tests_cmds;
+#[cfg(test)]
+mod tests_cut;
+#[cfg(test)]
+mod tests_wc;
