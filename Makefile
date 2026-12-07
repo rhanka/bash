@@ -23,7 +23,8 @@ test: build
 	node tools/run-tests.mjs
 
 bench:
-	@if [ -f bench/run.mjs ]; then node bench/run.mjs; else echo "bench: no bench/run.mjs yet"; fi
+	@if [ "$${GITHUB_ACTIONS}" != "true" ]; then echo "bench: refuses to run outside CI (owner rule SZ 8.1)"; exit 1; fi
+	node bench/run.mjs
 
 check: check-attribution check-no-python check-no-deps build
 	node tools/check.mjs
