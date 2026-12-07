@@ -617,6 +617,8 @@ input model of 4.3 through `kapi`, which G-C0 shows to be independent of the int
 
 ## 11. Owner decisions
 
+**Decided by the owner on 07/12** (native question, with the just-bash comparison): OD1 (a), OD7 (a), OD13 approve, and OD18 (a) (the command pause, decided earlier the same day). The owner also approved starting the measurement-only slices SZ-0a and SZ-0b once this spec merges. The other decisions stay open: OD2 and OD4 at DP1, OD14 on the G-0 baseline table.
+
 | Id | Question | Options | Recommendation |
 |---|---|---|---|
 | OD1 | Confirm what "half" measures (in force from G-0 as (a) until changed) | (a) `P_total` <= 176,000 B over the browser graph and `P_cold` <= 87,500 B, tree of 2.1, Node/agent JS kept under Annex H; (b) same with `P_cold` <= 69,000 B; (c) cold path only | (a); revisit (b) at G3 |
