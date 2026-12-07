@@ -187,60 +187,79 @@ At parity, refusing OD4 costs about 26 KB gz (0.57x, E) and refusing OD2 about 5
 
 ### 4.1 Decision
 
-**A minimal core module plus lazily loaded family modules that share the core's linear memory.** The core
-holds the interpreter, the VFS, the allocator and the in-core builtins. Thirteen family modules hold every
-other command. One source tree links in two modes:
+**A minimal core module plus lazily loaded, first-party family modules sharing the core's linear memory.**
+One source tree, two link modes: `split` (default tarball, flat ABI) and `mono` (separate component package,
+WIT canonical ABI, D15/D16). The decision is confirmed only at DP1, on the numbers of G-B1 (OD3).
 
-- `split` (default package, browser and Node): core + families, flat ABI (5.4).
-- `mono` (component artefact for jco conformance and wasmCloud, D15/D16): the same crates linked into one
-  module with the WIT canonical ABI. It ships as a separate artefact and is outside `P_total`, like the jco
-  tarball in Annex H today.
+### 4.2 Linking model
 
-### 4.2 Linking model (`split`)
+1. **Memory.** Each family is a `no_std` `cdylib` with an imported memory. The build gives it a fixed slot in
+   a module arena placed inside the core's initial memory, between the core's data and its heap base. The
+   arena is not part of the snapshot image and is never reached by `memory.grow` (heap growth is above it).
+   No position-independent code, no relocation at load. Arena total <= 512 KiB.
+2. **`kapi`.** A family imports functions from the namespace `k` (short names): budgeted allocation, erased
+   containers, output, input acquisition, VFS, work charge and yield test, environment, error slot, `getopt`,
+   numbers, regex calls into `re`. Imports are bound directly to the core instance's exports: wasm-to-wasm
+   calls, never a JS function in between. In `mono` the same declarations link statically.
+3. **Entry points.** Each family exports `start`, `resume`, `drop`, all of type `(i32, i32, i32) -> i32`. The
+   host grows the core's function table at load and stores them at the indices the manifest assigns; the core
+   uses `call_indirect` with that one type.
+4. **Loading.** The core's generated directory maps a name to a family id and index. A fiber that needs an
+   absent family returns the host request `load-module(id)`; `id` is a closed enumeration. The driver
+   instantiates the file named by the embedded manifest and resumes through the normal epoch (D4 unchanged).
+5. **Version skew.** Core and families carry one build id. The loader compares it before instantiation and
+   refuses a mismatch with a kernel error. File names carry a content hash.
+6. **Instances.** Each execution store owns fresh memory (D15), so families are instantiated per store, on
+   demand, from cached compiled modules. Their cost is part of M2 and M1c.
 
-1. **Memory.** Each family is a `no_std` `cdylib` linked with an imported memory (the core's). The build
-   assigns every family a fixed data base inside a module arena reserved after the core's data. A slot holds
-   the family's data, bss and a private 16 KiB shadow stack. No position-independent code, no GOT, no
-   relocation at load. Arena total `<= 512 KiB` of address space; untouched pages are not expected to count in
-   RSS (U, verified by M5 in slice B1).
-2. **Core services (`kapi`).** A family imports functions from one namespace `k` with one- or two-character
-   names: budgeted alloc/realloc/free, erased container operations, stdout/stderr/stdin chunks, VFS request,
-   work charge and yield test, environment, error slot, `getopt` table interpreter, number formatting and
-   parsing, module-directory call. In `mono` the same `extern "C"` declarations resolve statically. A family
-   never imports from the host.
-3. **Calls into a family.** A family exports three functions: start `(cmd, ctx) -> poll`, resume
-   `(frame, ctx, outcome) -> poll`, drop `(frame)`. `poll` is a `u32`: done with status, yield, host request,
-   or module needed. The host stores them in the core's function table after instantiation; the core reaches
-   them with `call_indirect`. Frames live in the shared heap and are charged to the fiber's budget.
-4. **Loading.** The core has a generated directory: command name to family id and index (about 1 KB, E). When
-   a fiber resolves a command whose family is absent, `run` returns the host request `load-module(family)`.
-   The driver compiles and instantiates the file, fills the table slots and resumes with the same epoch
-   mechanism as any host call (D4 unchanged: the kernel never calls out). `[[ =~ ]]` loads `re` the same way.
-5. **Re-entrancy rule.** A `kapi` function never calls a family's resume. Nested commands (`xargs`, `find
-   -exec`, `timeout`) stay fiber frames scheduled by the core, so a family is never re-entered on the native
-   stack.
-6. **Security.** Same trust domain as today: first-party code in one memory. New mechanical gate: the import
-   section of every family lists only `k.*` names from the committed allow-list, plus the memory. The module
-   files come from the same package and origin as the core.
-7. **Toolchain facts to verify in slice B1 (U).** Imported memory, fixed global base and per-module stack size
-   through the linker on the pinned toolchain; a second target for families if `wasm32-wasip2` does not accept
-   these options. If one of them fails, B1 stops and returns to the owner with the alternatives of 4.4.
+### 4.3 Concurrency, stacks and suspension
 
-### 4.3 Cost of the split (E)
+- **Run to return.** The kernel is single-threaded. A family function never suspends with a live native or
+  shadow stack: it returns a `poll` value. Two fibers in one family (`grep | grep`, background jobs) are two
+  heap frames; between two calls the family's stack is empty. One shadow stack per family instance is
+  therefore sufficient, and native re-entry (family, core, same family) is ordinary stack discipline.
+- **No mutable statics.** A family has no writable data or bss and no mutable global besides its stack
+  pointer. All state lives in frames charged to the fiber's budget. Gate: writable sections of the linked
+  family are empty.
+- **Stack bound and guard.** The gate computes a worst-case shadow-stack depth per module from the frame
+  constants of function prologues and the call graph; cycles are allowed only through functions with a
+  declared depth cap. The slot's stack is twice that bound. Each stack sits above a guard gap at least as
+  large as the largest single frame (rule: no frame above 2 KiB). The gap holds a pattern that the core checks
+  after family calls in test and fuzz builds and at fiber end in release; a mismatch poisons the instance
+  (kernel error, no further exec). An instrumented stack-check build runs in the fuzz slices (U: availability
+  of the optimizer pass on the pin; G-B1).
+- **Allocator shim.** Families do not link the `alloc` crate and define no global allocator. They use a
+  first-party shim crate whose typed wrappers inline to `k.*` calls. Gate: no `__rust_alloc` symbol in a
+  family. Its residual size is part of P3 and P8.
+- **Waiting on the host.** Only core services wait. A command declares the inputs it needs (operands, stdin)
+  in a non-yielding `start`; the core acquires them, including host mounts and lazy files, with its one
+  resumable implementation; the command then runs over acquired input. Tree walks (`find`, `ls -R`, `cp -r`,
+  `rm -r`, `tar`) use a core walker that calls the family once per entry. The only resumable shape allowed in
+  a family is a loop with a saved cursor for fuel yields. This matches the no-partial-output rule of L9b-1
+  section 4.1 and removes per-command poll machinery (today `VfsAccess::poll` 8,042 B, `GrepFrame::resume`
+  10,519 B, M). G-B1 proves it on `cat` over a host mount and on `grep`.
 
-| Item | Cost |
-|---|---|
-| Per-module sections (types, imports, exports, data header) | 0.4–0.6 KB raw |
-| Duplicated small generics and slice helpers per module | 0.5–1.0 KB raw; `memcpy`/`memset` become bulk-memory instructions |
-| 13 modules | 12–20 KB raw, 5–9 KB gz, 3–5 % of `P_total`, inside the family caps |
-| JS loader and manifest | about 1,200 B gz, inside the JS cap |
-| First use of a family | one fetch + compile + instantiate; metric M1c, section 8.3 |
+### 4.4 Cost and benefit (E unless tagged)
 
-What it buys: `P_cold` at 0.62x of the reference's eager entry instead of 1.28x for a 176 KB monolith (E);
-compile work at start proportional to 160 KB instead of 351 KB; one file per family, so a family cap is a
-file-size check.
+Per module: sections 0.4–0.6 KB raw, duplicated library code 0.5–1.0 KB raw (P3). Thirteen modules: 12–20 KB
+raw, 5–8 KB gz, inside the family caps. Loader and manifest: about 1,200 B gz, in the eager JS. Benefit:
+`P_cold` 87,500 B against 176,000 B for a monolith at the same total; start-up compile of 160 KB instead of
+341 KB; file-size family caps.
 
-### 4.4 Rejected alternatives
+### 4.5 Security position
+
+- **First-party only, forever.** Family modules are built from this repository and shipped in this package.
+  No API loads a third-party wasm module into the kernel's memory; `load-module` accepts only ids of the
+  generated directory. Custom commands stay host-side JS (existing contract). This is a MASTER default-deny
+  statement and is tested: an unknown id and a foreign file are refused.
+- **Not an isolation boundary.** A defect in a family can write any core state (budgets, fd tables, VFS), as
+  a defect in the monolith can today. The import allow-list bounds what a family can call, not what it can
+  write. The sandbox boundary remains wasm to host and is unchanged: a family has no host import.
+- **Gates.** Import allow-list (`k.*` + memory only); no writable statics; stack bound; build-id check.
+- **Fuzz and adversarial slices** (MASTER): F-B (hostile sizes through `kapi` container and input calls, deep
+  recursion in `re`, stack-guard check) and F-C (new parser: depth, statement size, unterminated constructs).
+
+### 4.6 Rejected alternatives
 
 | Alternative | Reason |
 |---|---|
