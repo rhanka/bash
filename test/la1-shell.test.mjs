@@ -415,7 +415,7 @@ test("grep resumes matching a single long line under one-unit fuel", async () =>
 test("grep checks the output cap before streaming a matched line", async () => {
   const bash = new Bash({ executionLimits: { maxOutputSize: 1024 } });
   await expectExec(bash, "grep -n x", [
-    "1:", "bash: pipeline: total output size exceeded (>1024 bytes), increase executionLimits.maxOutputSize\n", 126,
+    "", "bash: pipeline: total output size exceeded (>1024 bytes), increase executionLimits.maxOutputSize\n", 126,
   ], { stdin: "x".repeat(2048) });
 });
 

@@ -312,7 +312,7 @@ test("the image covers a nonzero-to-zero word and stays sorted, bounded and disj
   }
   assert.equal(offset, snap.length);
   assert.ok(covered > 0, "a nonzero-to-zero word survives restoration");
-  assert.equal(manifest.initialPages, 17);
+  assert.equal(manifest.initialPages, 18);
   assert.ok(manifest.finalPages * 65536 <= 268435456);
   assert.equal(manifest.stackPointer, 1048576);
 });

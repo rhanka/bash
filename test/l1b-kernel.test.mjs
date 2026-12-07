@@ -333,7 +333,7 @@ test("shell cwd copies are bounded only when the full ordinary copy is refused",
   const shell = engine.Shell.create(vfs, c);
   assert.deepEqual(shell.cwd(), c.cwd);
   const fill = (path, offset) => vfs.op({ tag: "write-file", val: { path: enc(path), data: new Uint8Array(0), offset, truncate: true } });
-  assert.equal(fill("/fill", ceiling - 445_000n).tag, "ok");
+  assert.equal(fill("/fill", ceiling - 500_000n).tag, "ok");
   assert.equal(fill("/fill2", 95_000n).tag, "ok");
   assert.deepEqual(shell.cwd(), c.cwd.subarray(0, 4096));
 });
