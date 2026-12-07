@@ -479,42 +479,70 @@ must close. At G3 the new VM must also satisfy M3a and M3b <= 1.00x of the old V
 - No slice grows a cap (8.2). During SZ-C the unshipped `sh2` build has a cumulative raw cap per slice.
 - Spikes are not merged.
 
-| Slice | Content | Est. lines | Est. saving |
-|---|---|---:|---|
-| SZ-0a | `size-budget.json`, `tools/size-gate.mjs`, named build, job summary, ratchet and raise checks | 700 | 0; gate in force |
-| SZ-0b | `bench.yml`, pinned reference fetch, ratio caps, base-vs-PR comparison | 800 | 0; speed position measured at today's size |
-| A1 | `wasm-opt` flags; measure `--icf=all` | 30 | 1.4 KB (M) |
-| A2 | Decimal parser in `num`; remove `dec2flt` | 300 | 11.5 KB |
-| A3 | `build-std` profile and pin (if OD2) | 80 | 15–20 KB now, 5–8 KB at target |
-| A4a | Erased `RawVec`; `KVec`, `KBytes`, `KString`, `KBox`, `KRc` shims | 900 | 14–16 KB |
-| A4b | Erased ordered map; `KMap`, insertion map; shared budgets | 900 | 9–11 KB |
-| A5 | R3/R4 sweep: `fmt` and panic sites out of non-test code; unicode residue | 1,000 | 8–12 KB (overlaps A3) |
-| A6a–c | R2: `Fail` and `MemError` as codes, by area (`syntax`; `fiber`; `cmd` and the rest) | 3 x 1,000 | 10–18 KB (U; A6a measures the rate) |
-| A7a | Flat ABI in the kernel: `k_call`, encoder (if OD4) | 1,100 | 18–22 KB |
-| A7b | Driver on the flat ABI; canonical codecs out of the default bundle | 1,000 | 4 KB JS |
-| A7c | `mono` flavour wiring; differential replay of the committed cases through both ABIs | 700 | 0 |
-| A8 | Rule gates of section 7 switched on with today's counts as ceilings | 300 | 0; prevents regrowth |
-| A9 | Snapshot experiment in CI; keep or drop | 150 | 0–4 KB |
-| B1a | `kapi` surface; family crate layout; link with imported memory and fixed bases; manifest; import allow-list gate | 1,100 | 0 |
-| B1b | Host loader, `load-module` request, table wiring; pilot module `dev` | 900 | core −23 KB raw; `P_total` about +1 KB |
-| B2 | `re` module: regex engine, `grep` family, `[[ =~ ]]` through the directory | 1,000 | core −64 KB raw |
-| B3 | `fmt` module: `printf` and formatting | 600 | core −33 KB raw |
-| B4 | `fs`, `txa`, `fmt` (rest), `hash`: the remaining current commands; `VfsAccess` behind `kapi` | 1,100 | core −30 KB raw |
-| B5a–c | Shrink `re`, `fmt` and `grep` to their caps (R6, R7, shared number formatter) | 3 x 900 | 20–25 KB |
-| C0 | Interpreter spike (6.3) | 1,200 | measured rate; gate G-C0 |
-| C1–C2 | Lexer, recursive parser, compiler: full grammar | 2 x 1,200 | — |
-| C3–C4 | VM loop, frames, simple commands, pipelines, compound commands, functions, scopes | 2 x 1,200 | — |
-| C5–C6 | Parameter expansion operators, arrays, arithmetic, brace, split | 2 x 1,200 | — |
-| C7 | Pattern matcher and glob walk (8 KB budget) | 1,000 | glob −26 KB raw |
-| C8 | Redirections, fd table, here-documents, process substitution | 1,200 | — |
-| C9 | `[[ ]]`, `test`, options, `errexit`, `xtrace`, traps | 1,200 | — |
-| C10–C12 | Shell builtins (the content of L6a, written once, on the new VM) | 3 x 1,200 | — |
-| C13 | VFS to budget: table-driven `op` | 900 | vfs −21 KB raw |
-| C14 | Switch the default to `sh2`; then deletion-only PRs for `kernel/src/fiber/` | 200 + deletions | core −360 KB raw at the switch |
-| D* | Command lots resumed under section 10 | per lot | must fit the family caps |
+### 9.2 Spike B1 and gate G-B1 (parallel with C0)
 
-Parallelism: SZ-A slices are independent of each other except A6 after A4. B1 can start after A7a or, if OD4
-is refused, immediately. C0 can start as soon as SZ-0a is merged. Commands of section 10.2 can start after G2.
+Pilot: `dev` (no command) and a `fs` pilot with `cat` plus `grep` in `re`, built from the current sources.
+Exit criteria, all measured in CI:
+
+| Item | Criterion |
+|---|---|
+| Link | imported memory, fixed slot base and per-module stack size on the pinned toolchain; states whether a second Rust target is needed (OD2) |
+| Binding | `k.*` imports bound to core exports with no JS function; table growth and fixed-type `call_indirect` work |
+| Memory | arena inside the initial memory; snapshot restore and `memory.grow` leave slots intact |
+| Bytes | overhead per pilot module <= 1,500 B raw (P3); `kapi` services projected <= 12,000 B (P8); `P_total` of the spike <= monolith + 2,000 B gz |
+| Call cost | M4 `grep -c` in split <= 1.05x of the monolith on the same commit |
+| Start | M2 with two families <= cap; M1c <= 3.0 ms on Node; instantiate per family <= 0.05 ms median (P13) |
+| RSS | M5 <= monolith + 0.5 MB (P12) |
+| Model | `cat` on a host mount and `grep | grep` pass through the input-acquisition model of 4.3; stack bound computed; guard check fires on a forced overflow |
+| Skew | a family with a different build id is refused |
+| Browser | the pilot passes in headless Chrome for Testing; other engines `unverified` (OD9) |
+
+### 9.3 Slice table (savings: gzip on `P_total`, E until measured)
+
+| Slice | Content | Lines (E) | Saving |
+|---|---|---:|---|
+| SZ-0a | `size-budget.json`, `tools/size-gate.mjs`, named build, summary table, ratchet, raise and base-commit rules | 800 | gate in force |
+| SZ-0b | `bench.yml`, pinned fetch, three-part speed rule, M2/M1b harness, reference file sizes | 900 | baseline measured |
+| B1 spike | 9.2 | 1,200 | G-B1 |
+| C0 spike | 6.4 | 1,200 | G-C0 |
+| A1 | `wasm-opt` flags; measure `--icf=all` | 30 | 1.4 KB (M) |
+| A2 | decimal parser in `num`; `dec2flt` removed | 300 | 11.5 KB |
+| A4a | erased vector; `KVec`, `KBytes`, `KString`, `KBox`, `KRc` shims | 900 | 14 KB |
+| A4b | erased ordered map; shared budgets | 900 | 10 KB |
+| A5 | R3/R4 sweep outside `kernel/src/fiber/` | 800 | 6–10 KB |
+| A6a | R2 on `syntax` only: rate probe (P7) | 900 | about 3 KB |
+| A8 | rule gates on, today's counts as ceilings | 300 | prevents regrowth |
+| A9 | snapshot measurement | 150 | 0–4 KB (OD12) |
+| — | **G1, then DP1** | | |
+| A3 | `build-std` profile (if OD2) | 80 | 8 KB beyond A5 |
+| A7a–c | flat ABI: kernel; driver and removal of canonical codecs; `mono` wiring and differential replay (if OD4) | 3 x 1,000 | 20 KB + 4 KB JS |
+| B1a | `kapi`, shim crate, family layout, link, manifest, allow-list and static gates | 1,100 | 0 (unshipped until B1b) |
+| B1b | loader, `load-module`, table wiring, `dev` family; merges after A7b or carries its own offset | 900 | <= 0 by rule |
+| B2a | regex engine into `re`; `[[ =~ ]]` through the directory | 900 | core −38 KB raw |
+| B2b | `grep` family into `re` on the input model | 900 | — |
+| B3 | `fmt`: `printf` and formatting | 700 | core −33 KB raw |
+| B4a | `fs`: `cat`, `ls` | 600 | — |
+| B4b | `txa`: `head`, `tail`, `wc`, `cut` and the slice/count support | 800 | — |
+| B4c | `fmt` rest (`basename`, `env`), `hash` (`hash.rs`, `base64.rs`), in-core `echo`, `pwd` | 700 | — |
+| B5a–c | `re`, `fmt`, `grep` to their caps (R6, R7) | 3 x 900 | 20–25 KB |
+| F-B | fuzz and adversarial tests of `kapi`, `re` recursion, stack guard | 700 | 0 |
+| — | **G2** | | |
+| C1–C2 | front end, full grammar; cumulative `sh2` cap 26,000 B | 2 x 1,200 | — |
+| F-C | parser fuzz: depth, statement size, unterminated input; worst-case parse time | 700 | 0 |
+| C3–C4 | VM loop, commands, pipelines, compound commands, functions, scopes; cap 46,000 B | 2 x 1,200 | — |
+| C5–C6 | parameter operators, arrays, arithmetic, brace, split; cap 76,000 B | 2 x 1,200 | — |
+| C7 | pattern matcher and glob walk; own cap 8,000 B | 1,000 | glob −27 KB raw |
+| C8 | redirections, fd table, here-documents, process substitution; cap 83,000 B | 1,200 | — |
+| C9 | `[[ ]]`, `test`, options, `errexit`, `xtrace`, traps; cap 89,000 B | 1,200 | — |
+| C10–C12 | shell builtins (L6a content, written once); cap 101,000 B | 3 x 1,200 | — |
+| C13 | VFS to 13,000 B | 900 | vfs −22 KB raw |
+| C14 | default switch; up to three deletion PRs | 200 | core −360 KB raw |
+| — | **G3** | | |
+| D* | command lots, each with its own spec and slice table (section 10) | per lot | inside family caps |
+
+The C rows describe path R; their count is fixed after C0 (16–20, section 6.2). Under path I they are
+replaced by about six de-framing slices and G3/G4 are re-planned with the owner. B2–B5 port commands to the
+input model of 4.3 through `kapi`, which G-C0 shows to be independent of the interpreter.
 
 ## 10. Command lots from now on
 
