@@ -43,6 +43,10 @@ const CASES = [
   ["<> snapshot exceeding maxInputBytes", "printf '0123456789abcdef' >/big; exec 3<>/big; echo unreachable", { maxInputBytes: 8 }, 126, "maxInputBytes", "bash: stdin size limit exceeded (8 bytes)\n", ""],
   ["{v}> loop hitting maxFileDescriptors", "exec {a}>/a; exec {b}>/b; echo unreachable", { maxFileDescriptors: 1 }, 126, "maxFileDescriptors", "bash: too many open file descriptors (max 1)\n", ""],
   ["FUNCNAME exceeding maxArrayElements", 'f(){ local n=$1; if [ $n -gt 0 ]; then f $((n-1)); else echo "${FUNCNAME[@]}"; fi; }; f 6', { maxCallDepth: 20, maxArrayElements: 5 }, 126, "maxArrayElements", "bash: array element limit exceeded (5)\n"],
+  ["PIPESTATUS stage count exceeding maxArrayElements", "true | true | true | true", { maxArrayElements: 3 }, 126, "maxArrayElements", "bash: array element limit exceeded (3)\n", ""],
+  ["PS4 expansion hitting maxSubstitutionDepth", "PS4='$(echo $(echo deep)) '; set -x; echo hi", { maxSubstitutionDepth: 1 }, 126, "maxSubstitutionDepth", undefined, ""],
+  ["PS4 expansion hitting maxWorkUnits", `PS4='$((${"1+".repeat(500)}0)) '; set -x; echo hi`, { maxWorkUnits: 200 }, 126, "maxWorkUnits", undefined, ""],
+  ["set -- exceeding maxArrayElements", "set -- a b c d", { maxArrayElements: 3 }, 126, "maxArrayElements", "bash: expanded argument element limit exceeded (3)\n", ""],
 ];
 
 for (const [label, script, limits, exitCode, limit, stderr, stdout] of CASES) {
