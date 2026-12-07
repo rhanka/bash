@@ -9,7 +9,8 @@ import { repoRoot } from "../tools/lib.mjs";
 export const JB = Object.freeze({ TOTAL: 353000, EAGER: 138000 });
 
 /** Reference values recorded for validity bands (Annex H; SZ §8.3). Null means the
- * G-0 baseline of this slice is the first record; validity applies from the next run. */
+ * G-0 run has not frozen the value yet (OD14); the runner publishes the measured
+ * proposal in results.json, and validity applies from the run after the freeze. */
 export const RECORDED = Object.freeze({ M1: 118.8, M2: 0.37, M3a: 0.35, M1c: null, M1b: null, M1d: null });
 
 /** Per-metric speed rule inputs. absolute null = provisional: recorded at G-0, never fails. */
@@ -26,9 +27,22 @@ export const METRICS = Object.freeze({
 export const M1_SOURCE = "echo hi";
 export const M1_EXPECT = Object.freeze({ stdout: "hi\n", stderr: "", exitCode: 0 });
 
-/** M1c probe: first exec of a command in a warm shell, load included. */
-export const M1C_SOURCE = "echo m1c-probe";
-export const M1C_EXPECT = Object.freeze({ stdout: "m1c-probe\n", stderr: "", exitCode: 0 });
+/** M1c probe: first exec of a not-yet-run command in a warm shell, load included
+ * (SZ §8.3). Every command still ships in the monolith, so no family is unloaded
+ * yet; the closest measurable analog is the first exec of a builtin-family command
+ * (`wc`) in a shell warmed by `echo` runs. Revisit at G-B1 when families split. */
+export const M1C_WARM_SOURCE = "echo m1c-warm";
+export const M1C_WARM_EXPECT = "m1c-warm\n";
+export const M1C_SOURCE = "echo m1c-probe | wc -c";
+/** Byte count of "m1c-probe\n". wc padding differs across engines, so the M1c oracle
+ * asserts exit 0 and this count modulo padding, not exact bytes. */
+export const M1C_BYTES = 10;
+
+export function assertM1cOracle(result, engine) {
+  if (result?.exitCode !== 0 || !new RegExp(`^\\s*${M1C_BYTES}\\s*$`).test(result?.stdout ?? "")) {
+    throw new Error(`${engine} oracle mismatch on ${JSON.stringify(result)}`);
+  }
+}
 
 export function assertOracle(result, expect, engine) {
   if (result?.stdout !== expect.stdout || result?.stderr !== expect.stderr || result?.exitCode !== expect.exitCode) {
@@ -56,20 +70,26 @@ export function referencePin(root = repoRoot) {
 }
 
 // Same protocol as tools/measure-l2.mjs: 20 discarded iterations, then at least
-// 1,000 samples over 2 s (M1c: 300 first-execs of a fresh shell). M_host is not
-// assumed of the reference public API, so warm sampling covers M2/M3a/M1c only.
+// 1,000 samples over 2 s (M1c: 300 first execs of a not-yet-run command, each in a
+// fresh shell warmed by echo runs). M_host is not assumed of the reference public
+// API, so warm sampling covers M2/M3a/M1c only.
 export function warmProgram(url, kind) {
+  if (kind === "M1c") return [
+    `const { Bash } = await import(${url});`,
+    `const bash = new Bash();`,
+    `for (let i = 0; i < 20; i++) { const r = await bash.exec(${JSON.stringify(M1C_WARM_SOURCE)}); if (r.stdout !== ${JSON.stringify(M1C_WARM_EXPECT)} || r.exitCode !== 0) throw new Error("oracle mismatch"); }`,
+    "if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }",
+    "const samples = [];",
+    `while (samples.length < 300) { const b = new Bash(); for (let i = 0; i < 5; i++) await b.exec(${JSON.stringify(M1C_WARM_SOURCE)}); const s = performance.now(); const r = await b.exec(${JSON.stringify(M1C_SOURCE)}); samples.push([performance.now() - s, r.exitCode === 0 && /^\\s*${M1C_BYTES}\\s*$/.test(r.stdout)]); }`,
+    'if (samples.some((s) => !s[1])) throw new Error("oracle mismatch"); console.log(JSON.stringify(samples.map((s) => s[0])));',
+  ].join("\n");
   const setup = kind === "M3a"
     ? `const { Bash } = await import(${url}); const bash = new Bash(); { const r = await bash.exec("echo hi"); if (r.stdout !== "hi\\n" || r.exitCode !== 0) throw new Error("oracle mismatch"); }`
     : `const { Bash } = await import(${url});`;
-  const op = kind === "M2" ? "new Bash()" : kind === "M3a" ? 'await bash.exec("echo hi")'
-    : `{ const b = new Bash(); const s = performance.now(); const r = await b.exec(${JSON.stringify(M1C_SOURCE)}); samples.push([performance.now() - s, r.stdout === ${JSON.stringify(M1C_EXPECT.stdout)} && r.exitCode === 0]); }`;
-  const discard = kind === "M1c" ? `{ const b = new Bash(); await b.exec(${JSON.stringify(M1C_SOURCE)}); }` : `${op};`;
-  return [setup, `for (let i = 0; i < 20; i++) { ${discard} }`,
+  const op = kind === "M2" ? "new Bash()" : 'await bash.exec("echo hi")';
+  return [setup, `for (let i = 0; i < 20; i++) { ${op}; }`,
     "if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }",
     "const samples = [];",
-    kind === "M1c" ? `while (samples.length < 300) ${op}`
-      : `const t0 = performance.now(); while (samples.length < 1000 || performance.now() - t0 < 2000) { const f = performance.now(); ${op}; samples.push(performance.now() - f); }`,
-    kind === "M1c" ? 'if (samples.some((s) => !s[1])) throw new Error("oracle mismatch"); console.log(JSON.stringify(samples.map((s) => s[0])));'
-      : "console.log(JSON.stringify(samples));"].join("\n");
+    `const t0 = performance.now(); while (samples.length < 1000 || performance.now() - t0 < 2000) { const f = performance.now(); ${op}; samples.push(performance.now() - f); }`,
+    "console.log(JSON.stringify(samples));"].join("\n");
 }

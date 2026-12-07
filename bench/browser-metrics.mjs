@@ -14,10 +14,10 @@ import { assertCI } from "./fetch-engines.mjs";
 
 export const LATENCY_MS = 20, RATE_BPS = 625000;
 
-export function findChrome(env = process.env) {
+export function findChrome(env = process.env, exists = existsSync) {
   const cands = [env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].filter(Boolean);
-  return cands.find((p) => existsSync(p)) ?? null;
+  return cands.find((p) => { try { return exists(p); } catch { return false; } }) ?? null;
 }
 
 /** Serves root with a fixed latency then a throttled body; logs {path, bytes}. */
