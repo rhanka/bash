@@ -71,71 +71,81 @@ Identity (every node is a cap in `size-budget.json`; the gate checks the sum):
 
 | Node | Gzip cap | Raw (indicative) | Today (M) |
 |---|---:|---:|---:|
-| **P_total** | — | **176,000 B** | 438,986 B at 12 commands |
-| JS browser closure (eager + `ext.js` + module loader) | 76,000 B | 29,000 B | 31,920 B |
-| — of which eager (`browser.js` + `shared.js`) | 52,000 B | 20,000 B | 22,374 B |
-| Core wasm (always loaded) | 160,000 B | 65,500 B | about 380,000 B (E) |
-| Family modules, 13 files (section 2.2) | 191,000 B | 78,500 B | 12 commands inside the monolith |
-| Reserve, released only by the owner | — | 3,000 B | — |
-| **P_cold** = eager JS + core wasm | — | **86,000 B** (0.62x of 138,000 B) | 429,440 B |
+| JS browser graph | 29,000 | 76,000 | 31,920 |
+| — eager (`browser.js` + `shared.js`, loader and manifest included) | 20,000 | 52,000 | 22,374 |
+| — lazy (`core/ext.js`) | 9,000 | 24,000 | 9,546 |
+| Core wasm | 67,500 | 160,000 + snapshot | about 380,000 (E) |
+| Family modules, 13 files (2.3) | 74,500 | 181,000 | 12 commands in the monolith |
+| Reserve, released only by the owner | 5,000 | — | — |
+| **`P_total`** = 29,000 + 67,500 + 74,500 + 5,000 | **176,000** | — | 438,986 |
+| **`P_cold`** = 20,000 + 67,500 | **87,500** (0.63x of `JB_EAGER`, indicative) | — | 429,440 |
 
-The tree is an allocation, not a forecast. Its two largest risks are the core at 160 KB raw (5.9x smaller than
-today's core, E) and the command total at 191 KB raw for 70 commands not yet written. Section 8 puts a
-measured checkpoint before each of them.
+The gzip caps bind. Raw values use the ratio 0.41 (plan dependency P1). The tree is an allocation. Its risks
+are isolated in section 3.2 and each has a measuring gate.
 
-### 2.1 Core wasm, 160,000 B raw
+### 2.2 Core wasm: derivation from measured bytes
 
-| Part | Today, code B (M) | Target raw B | How |
-|---|---:|---:|---|
-| Lexer, parser, bytecode compiler | 98,523 | 26,000 | section 6 |
-| Expansion (parameter, arithmetic, brace, split, glob walk) | 115,491 | 30,000 | section 6 |
-| VM, redirections, fd table, shell builtins, `[[ ]]`, `test` | 252,115 | 48,000 | section 6 |
-| Glob and pattern matcher | 34,518 | 8,000 | one matcher, no compile stage for plain globs |
-| VFS | 34,081 | 13,000 | table-driven `op`, shared path walker |
-| `mem` containers and allocator | 87,588 | 8,000 | type erasure (5.2) |
-| ABI, glue, module directory and loader hooks | 69,117 | 8,000 | flat ABI (5.4) |
-| `num`, `util`, `shell`, `limits`, `core`/`alloc` residue | 69,000 (E) | 8,000 | 5.1, 5.3 |
-| Data: strings, tables, snapshot delta | 86,029 | 11,000 | 5.1, 5.3, 5.5 |
-| In-core commands: `echo true false pwd test bash sh time timeout alias unalias history help clear` | — | included above | builtins of the VM |
+"Today" is code plus the data the audit attributes to the area (M for code, E for the data split). Together
+with the parts that leave the core (regex 37.9 KB, `format` 27.8 KB, analysis and coverage 23.0 KB, the 12
+commands 53.0 KB) the column sums to 1,009 KB of the 1,010 KB file.
 
-### 2.2 Family modules, 191,000 B raw
+| Part | Today raw | Target raw | Factor | Basis |
+|---|---:|---:|---:|---|
+| Lexer, parser, compiler | 101,000 | 26,000 | 3.9x | section 6; P2 |
+| Expansion | 118,500 | 30,000 | 4.0x | section 6; P2 |
+| VM, redirections, fd table, builtins, `[[ ]]`, `test` | 264,100 | 45,000 | 5.9x | section 6; P2 |
+| Glob and pattern matcher | 35,000 | 8,000 | 4.4x | one matcher; P9 |
+| VFS | 35,100 | 13,000 | 2.7x | table-driven `op`; P9 |
+| `mem`: allocator, budgets, erased containers | 88,100 | 12,000 | 7.3x | 5.2; P4. Call-site shims are counted in their callers |
+| ABI, glue, wasm sections, module directory | 63,500 | 9,000 | 7.1x | 5.4; P5 |
+| `kapi` services: VFS access for commands, input acquisition, `getopt`, number format and parse, export thunks | 37,800 | 12,000 | 3.2x | today `cmd/core` 9,267 + `support` 13,190 + `num` 15,371; P8 |
+| Library residue (`core`, `alloc`, `util`, `shell`, `limits`, panic, unicode, `dec2flt`) | 99,800 | 5,000 | 20x | 5.1, 5.3; P6 |
+| **Sum without snapshot** | 842,900 | **160,000** | 5.3x | 65,500 B gz at 0.41 |
+| Snapshot segment (compresses to 17 %, M) | 24,804 | <= 12,000 | — | 2,000 B gz, or dropped (OD12) |
 
-| Module | Commands | Raw cap | Gzip cap |
-|---|---|---:|---:|
-| `fs` | `cat ls mkdir rmdir rm cp mv ln touch chmod stat readlink mktemp tree du file` | 19,000 | 7,800 |
-| `txa` | `head tail wc tee cut tr paste rev tac nl uniq sort seq yes` | 16,000 | 6,600 |
-| `txb` | `fold expand unexpand column comm join split strings od diff` | 13,000 | 5,300 |
-| `re` | regex engine (also serves `[[ =~ ]]`, `sed`, `awk`, `expr`, `find`), `grep egrep fgrep rg` | 25,000 | 10,300 |
-| `sed` | `sed` | 10,000 | 4,100 |
-| `awk` | `awk` | 23,000 | 9,400 |
-| `jq` | `jq` | 22,000 | 9,000 |
-| `yq` | `yq`, six formats; reuses the `jq` evaluator through the module directory | 18,000 | 7,400 |
-| `find` | `find xargs` | 8,000 | 3,300 |
-| `arch` | `gzip gunzip zcat tar` | 12,000 | 4,900 |
-| `hash` | `md5sum sha1sum sha256sum base64` | 6,000 | 2,500 |
-| `fmt` | `printf date expr basename dirname env printenv which whoami hostname sleep` | 12,000 | 4,900 |
-| `dev` | no command: `analyzeSites`, coverage feature tables | 7,000 | 2,900 |
-| **Sum** | 83 names with the 14 in-core ones (study 3.1 list; the registry test is the authority) | 191,000 | 78,400 |
+In-core commands: `echo true false pwd test bash sh time timeout alias unalias history help clear`.
 
-Today's equivalents (M): `regex` 37,442 + `grep` 26,754 = 64,196 B for `re`; `format` 27,759 + `printf` 4,810
-= 32,569 B for the `printf` part of `fmt`; `__analyze_sites` 13,475 + coverage 9,569 = 23,044 B for `dev`.
-Each of the three needs a 2.5x–3.3x reduction; they are measured checkpoints at G2.
+### 2.3 Family modules: allocations with a re-plan trigger
 
-## 3. Trajectory
+The family node is what the identity leaves: 181,000 B raw for 70 names, about 2.6 KB per name, against 5,352
+B per name measured today (M, audit 5). The caps below are **allocations**: none has a measured basis except
+where "today" is given.
 
-Size columns are gzip-9. Estimates are derived in section 5 and are rounded to 5 KB. The speed cap applies at
-every gate, on the CI runner, as a ratio to just-bash measured in the same job (section 8).
+| Module | Content | Raw | Gzip cap | Today (M) |
+|---|---|---:|---:|---:|
+| `fs` | `cat ls mkdir rmdir rm cp mv ln touch chmod stat readlink mktemp tree du file` | 17,000 | 7,000 | `cat` 2,803, `ls` 5,832 |
+| `txa` | `head tail wc tee cut tr paste rev tac nl uniq sort seq yes` | 14,000 | 5,750 | — |
+| `txb` | `fold expand unexpand column comm join split strings od diff` | 12,000 | 4,950 | — |
+| `re` | regex engine (library for `[[ =~ ]]`, `sed`, `awk`, `expr`, `find`), `grep egrep fgrep rg` | 25,000 | 10,250 | 64,196 (regex 37,442 + grep 26,754) |
+| `sed` | `sed` | 9,000 | 3,700 | — |
+| `awk` | `awk` | 21,000 | 8,650 | — |
+| `jq` | `jq` and `yq` (six formats) in one module | 37,000 | 15,200 | — |
+| `find` | `find xargs` | 8,000 | 3,300 | — |
+| `arch` | `gzip gunzip zcat tar` | 11,000 | 4,500 | — |
+| `hash` | `md5sum sha1sum sha256sum base64` | 5,000 | 2,050 | `unmeasured` |
+| `fmt` | `printf date expr basename dirname env printenv which whoami hostname sleep` | 13,000 | 5,450 | 32,569 for `printf` + `format`; `basename` 4,144; `env` 3,254 |
+| `net` | kernel side of `curl` (opt-in name, `@sentropic/net`) | 3,000 | 1,250 | — |
+| `dev` | no command: `analyzeSites`, coverage tables | 6,000 | 2,450 | 23,044 |
+| **Sum** | 70 names in families + 14 in core | 181,000 | **74,500** | — |
 
-| Gate | Content | P_total | vs 353 KB | P_cold | vs 138 KB | Speed position |
-|---|---|---:|---:|---:|---:|---|
-| G0 | today, 12 commands | 438,986 (M) | 1.24x | 429,440 (M) | 3.11x | L2: 0.19x / 0.13x / 0.12x (M); today `unknown` |
-| G1 | SZ-0 gates, SZ-A levers, monolith | 350,000 (E) | 0.99x | 340,000 (E) | 2.46x | caps hold; M1 expected lower (E: fewer bytes to compile) |
-| G2 | SZ-B split, 12 commands in families | 350,000 (E) | 0.99x | 280,000 (E) | 2.03x | caps hold; new metric M1c recorded |
-| G3 | SZ-C new interpreter, 12 commands | 120,000 (E) | 0.34x | 86,000 (cap) | 0.62x | caps hold; M3a/M3b on the new VM not above G2 by more than the Annex H floor |
-| G4 | SZ-D, every kernel-tier command | **<= 176,000** | **<= 0.50x** | <= 86,000 | 0.62x | caps hold; M4 per command at Annex H targets |
+- **Independence.** A family imports only `k.*`. One library family exists: `re`. The manifest declares which
+  families need it; the loader loads it first. No other family-to-family edge is allowed (`yq` shares a module
+  with `jq` for that reason).
+- **Parity count.** Target of D13: 85 reference names = the kernel-tier names + `xan`, `sqlite3`,
+  `html-to-markdown`, which stay absent. The study states 82 kernel-tier names; its tier lists give 83 with
+  `test` (M, study 3.1). The registry test is the authority; OD10 confirms the denominator.
+- **Re-plan trigger T1 (at G2).** The 12 existing commands, ported and brought under rules R1–R13, must
+  measure at most 50 % of their bytes of today, and `re`, `fmt`, `dev` must be at or under their caps. If
+  not, no D lot starts and the tree returns to the owner with the measured rates.
+- **Re-plan trigger T2 (every command PR).** The projection of section 8.2 uses measured per-class rates as
+  soon as three commands of a class exist. A projection above 176,000 B stops the lot.
 
-Caps in force between gates: the measured value of the last merged slice plus 0.5 % (ratchet, section 8.2).
-No gate may be declared passed on an estimate.
+## 3. Trajectory and plan dependencies
+
+### 3.1 Trajectory (gzip-9; E, rounded; each gate records the measured value)
+
+| Gate | Content | `P_total` | vs `JB_TOTAL` | `P_cold` | Speed position |
+|---|---|---:|---:|---:|---|
 
 ## 4. Architecture
 
