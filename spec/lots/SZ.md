@@ -278,3 +278,143 @@ Budget inside the core data line: 2,500 B gz.
 The remaining 450 KB is the interpreter. Hence section 6.
 
 ## 6. Interpreter restructuring
+
+### 6.1 Diagnosis (M unless tagged)
+
+- The parser is an explicit-frame state machine (`ParseCtx::step_one_frame`, 35,193 B, 23 frame kinds;
+  `step_word_dollar` 6,580 B). Parsing never waits on the host. The frames buy depth immunity only.
+- Arithmetic evaluation is one resumable function (`eval_arith_core`, 18,964 B) although its input is already
+  expanded text.
+- The VM hand-codes a continuation per construct (`step_redirs` 11,674 B, `step_cold_ctrl` 10,636 B,
+  `step_simple_cmd` 9,587 B, `step_conditional` 9,248 B, `Fiber::advance` 8,294 B, `run_assigns` 7,919 B,
+  `apply_op` 13,772 B, `run_tasks` 7,274 B). Each saves and restores its own partial state.
+- `Fail` is an enum with owned payloads (`KBytes`, `u64`, structs). Every `?` moves it through a return
+  pointer and every scope that holds one carries drop code (E for the byte share; verified in slice A6).
+
+### 6.2 Target design
+
+1. **Recursive-descent front end with a depth counter.** The parser, the arithmetic parser and the pattern
+   compilers recurse natively and return a limit result at a fixed depth cap. The cap is chosen from the
+   reference's observable limits through oracle cases (U: the reference's behaviour on deep nesting is
+   recorded before the cap is frozen). Parse work is charged per token; a parse does not yield.
+2. **Compile to a compact bytecode.** The parser emits bytecode chunks into one arena per script and per
+   function body: no tree of boxed nodes, no per-node drop code. Source spans are kept for diagnostics and for
+   `declare -f` style output (U: the exact printed form is checked against the L5 parity cases).
+3. **One resumable loop.** The VM is a single dispatch loop over opcodes with an operand stack and a frame
+   stack held in the fiber. Suspension for fuel, a host call or a module load is "save the program counter
+   and return". No construct has a continuation of its own. Word expansion is a sequence of opcodes (literal,
+   parameter with operator, arithmetic, command substitution as a nested chunk, split, glob), so expansion is
+   resumable for free.
+4. **Opcode handlers are small functions in a table**, grouped hot and cold. Rule R6 caps their size.
+5. **Arena values.** Words, fields and variable values are byte ranges in a per-fiber arena with bulk release
+   at command boundaries, plus reference-counted buffers for values that outlive a command.
+6. **Errors by code.** Rule R2.
+
+Budgets: section 2.1 (26 + 30 + 48 = 104 KB raw). D4 holds unchanged at the WIT/flat-ABI level: fibers,
+epochs, fuel, inverted control. Its acceptance tests are replayed as written.
+
+### 6.3 Migration
+
+The new interpreter grows in `kernel/src/sh/` behind the cargo feature `sh2`, next to the current one. CI
+builds and measures both. The committed parity corpus and the L5 unit tests are the acceptance of every
+slice: a slice lists the case ids it turns green. `main` ships the current interpreter until the corpus is
+green on `sh2`; then one PR switches the default and deletion-only PRs remove `kernel/src/fiber/`.
+
+**Spike first (slice C0).** One PR, not shipped: lexer, parser, compiler and VM for a fixed subset (simple
+commands, pipelines, lists, `if`/`while`/`for`, assignments, `$name`/`${name}`, quoting, `$(...)`,
+redirections to VFS files, exit status). Acceptance: the subset's parity cases pass; the subset measures
+`<= 30,000 B` raw; the PR reports bytes per feature group and an extrapolation to the full feature list of
+L5/L6a. The owner receives that table at gate G-C0 (OD5) before any further interpreter slice starts.
+
+## 7. Rust-to-Wasm patterns that inflate code, and the rules that prevent them
+
+Evidence column: M from the audit or from `kernel/src` counts of 07/12. The rules become gate checks on the
+named build (`tools/size-gate.mjs`, section 8) and apply to every later lot.
+
+| Rule | Pattern found | Evidence | Rule and gate |
+|---|---|---|---|
+| R1 | Generic containers and helpers instantiated per element type | `mem`: 682 functions, 87,588 B | Generics are shims over erased code. Gate: a generic with more than 4 instances whose bodies exceed 64 B fails. |
+| R2 | Error enum with owned payloads returned by value | `Fail`: 30+ variants, several own `KBytes` | `Fail` is a 16-bit code; detail text goes to one error slot of the fiber. `MemError` shares the code space. Gate: `size_of::<Result<(), Fail>>() <= 4` as a const assertion. |
+| R3 | `core::fmt` | 8,153 B + 66 call sites; pulls unicode tables | No `write!`, `format_args!`, `{:?}` or `Debug` derive outside `cfg(test)`. Gate: syntactic check and no `core::fmt` symbol in the named build. |
+| R4 | Panic sites with messages and locations | 1,701 `unwrap/expect/assert/panic` matches in source (tests included); 789 `Location`s, 15,095 B data | No `expect`, `unwrap`, `panic!` or `assert!` in non-test code; use `debug_assert!`, checked access and `Fail::Internal`. Gate: the count of panic call sites in the named build only decreases. |
+| R5 | Float parsing/printing from `core` | `dec2flt` 14.6 KB with tables | Floats go through `num`. Gate: no `dec2flt` or `flt2dec` symbol. |
+| R6 | Hand-written resumable state machines and giant functions | 18 functions above 6.5 KB; `step_one_frame` 35,193 B | Only the VM loop is resumable. Code that cannot wait on the host recurses with a depth cap. Gate: no function above 6,000 B without an entry in a reviewed exception list. |
+| R7 | Option parsing written per command | `cmd_grep::parse_args` 6,387 B | One table interpreter in the core; a command supplies a byte table. Usage and error texts are data. |
+| R8 | Large values moved by value; `Option`/`Result` of wide structs | wide return paths in `vm` and `param` (E) | Values above 16 B travel by reference or arena index. Reviewed through the function-size report. |
+| R9 | String comparison chains for dispatch | command, builtin and option lookup | One sorted-table lookup returns an id; dispatch is a `match` on a small integer or a function table. |
+| R10 | Drop code for trees of owned nodes | AST, frames, `KBox<dyn CmdFrame>` | Arenas with bulk release; handle types are `Copy`. Gate: the count of `drop_in_place` instances only decreases. |
+| R11 | Static tables of `&'static str` | 8 B of pointer and length per entry, plus the text | Packed blobs with 16-bit offsets, generated by `build.rs`. |
+| R12 | Iterator adaptor chains and closures in cold code | part of the 390 `core`/`alloc` functions | Plain loops in the kernel; covered by the R1 gate. |
+| R13 | Long import/export names | export section 3,943 B | One- and two-character names inside the package; the manifest maps them for tools. |
+
+Report in every PR that touches `kernel/`: bytes per area, the 15 largest functions, and bytes per non-test
+source line of the changed modules. A changed module above 14 B per line needs a reviewer note.
+
+## 8. Gates
+
+### 8.1 Where they run
+
+Only in GitHub CI, on `pull_request` and on `main`. The owner's machine runs no benchmark: `make bench`
+refuses to start unless `CI=true`. Both engines run in the same job, on the same runner, interleaved.
+
+The reference engine is fetched in CI by `tools/fetch-tools.mjs` from a pinned tarball (version 3.6.0, hash in
+`tools/pins.json`) into the git-ignored `tmp/bench-engines/`. It is a test-tooling input, executed as a black
+box; no builder reads it (D20 unchanged). Justification under the zero-dependency rule: it is the measurement
+authority of D22 and never ships.
+
+### 8.2 Size gate (job `size`, part of `make check`)
+
+- `size-budget.json` (committed) holds the caps: `P_total`, `P_cold`, JS eager, JS total, core wasm raw and
+  gzip, each family raw and gzip, the reserve, and the reference constants.
+- `tools/size-gate.mjs` (the audit's section parser, promoted) measures every shipped file and the named
+  build, applies the caps and the rule gates of section 7, and writes a table to the job summary: this PR,
+  the base branch, the cap, and the ratio to just-bash for `P_total` and `P_cold`.
+- **Ratchet.** A PR whose measurement is more than 0.5 % under a cap must lower that cap in the same PR. Caps
+  therefore follow the measured trajectory downwards.
+- **No silent raise.** The gate compares `size-budget.json` with the base branch. Any cap that increases
+  fails unless the file carries a `raise` record for it: date, Track decision id, old value, new value, and
+  the resulting ratio to just-bash. A raise PR changes only `size-budget.json` and Annex H.
+- **Raise procedure.** The conductor presents the raise to the owner as a decision dossier containing: the
+  bytes asked and why, the alternatives that fit the cap, the ratio to just-bash before and after for
+  `P_total` and `P_cold`, and the speed table of the same commit. Moving bytes between two nodes of the tree
+  with an unchanged `P_total` follows the same procedure. The reserve is released the same way.
+- **Projection line.** The table prints `P_total` projected at parity: measured core + JS + measured families
+  + the caps of the families not yet filled. The gate fails when the projection exceeds 176,000 B.
+
+### 8.3 Speed gate (workflow `bench.yml`, per PR)
+
+Protocol: Annex H (30 interleaved fresh processes for cold metrics, warm metrics after 20 discarded
+iterations, medians and p95, output equality with the oracle snapshot before timing). The job builds the base
+commit and the PR commit and runs both against the reference.
+
+| Metric | Hard cap, ratio to just-bash on the runner | L2 measurement (M) |
+|---|---:|---:|
+| M1 Node cold start | <= 0.25x | 0.19x |
+| M3a warm `echo hi` | <= 0.20x | 0.13x |
+| M3b 1,000-iteration loop | <= 0.25x | Annex H target 1.5 ms / 7.4 ms = 0.20x |
+| M5 RSS delta | <= 0.30x | 0.12x |
+| M4 `grep -c`, `sed`, `awk`, `sort` on 10k lines | <= 0.20x / 0.12x / 0.14x / 0.45x (Annex H targets over reference) | not measured |
+| M1c first exec of a command from an unloaded family (new) | <= 0.50x of the reference's first exec of the same command in a fresh process | not measured |
+
+A PR also fails when a metric regresses against the base commit by more than the Annex H rule (`max(10 %,
+floor)` and beyond the base's p95 spread). The absolute Annex H targets stay as release criteria. The summary
+table always shows ours, base, just-bash and the ratio, so each PR states its position on speed and size.
+
+### 8.4 Gate sequence
+
+| Gate | Condition | On a miss |
+|---|---|---|
+| G1 | SZ-0 merged; SZ-A merged; caps ratcheted | owner dossier with measured savings per lever against the estimates of section 5 |
+| G-C0 | spike measured (6.3) | OD5: continue, adjust the tree, or stop |
+| G2 | split merged; `re`, `fmt`, `dev` at or under their caps; M1c recorded | owner dossier |
+| G3 | `sh2` default; core `<= 160,000 B` raw and `<= 65,500 B` gz; `P_cold <= 86,000 B` | no command lot beyond the pilot families resumes without an owner decision |
+| G4 | every kernel-tier command; `P_total <= 176,000 B`; speed caps | release blocked |
+
+## 9. Slices
+
+Each slice is one PR of at most 1,200 changed lines with commits of at most 150 lines, states its measured
+size delta from the CI table, and ratchets the caps. Order: bytes saved per effort, enabling work first.
+Savings are gzip-9 on `P_total` unless stated; all are E until the slice measures them. Deletion-only PRs are
+counted by added lines (scope exception to request in the branch file).
+
+| Slice | Content | Est. lines | Est. saving |
