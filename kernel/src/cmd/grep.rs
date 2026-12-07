@@ -838,3 +838,143 @@ impl CmdFrame for GrepFrame {
                         return Ok(poll);
                     }
                     if matches!(self.phase, Phase::Compile) { self.phase = Phase::Scan(scan); }
+                }
+                Phase::Flush { mut out_charged, mut err_pos, exit_code } => {
+                    if !out_charged {
+                        if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
+                        ctx.charge_work(self.out_buf.len().div_ceil(BYTE_CHUNK as u64))?;
+                        out_charged = true;
+                    }
+                    let mut buf = [0u8; BYTE_CHUNK];
+                    while !self.out_buf.is_empty() {
+                        if ctx.should_yield() { self.phase = Phase::Flush { out_charged, err_pos, exit_code }; return Ok(CmdPoll::Yield); }
+                        let n = self.out_buf.read_at(0, &mut buf);
+                        if n == 0 { break; }
+                        self.out_buf.drain_front(n, |_| {});
+                        if let Some(s) = buf.get(..n) { ctx.stdout(s)?; }
+                    }
+                    while err_pos < self.err_buf.len() {
+                        if ctx.should_yield() { self.phase = Phase::Flush { out_charged, err_pos, exit_code }; return Ok(CmdPoll::Yield); }
+                        let end = (err_pos + BYTE_CHUNK).min(self.err_buf.len());
+                        if let Some(s) = self.err_buf.get(err_pos..end) { ctx.stderr(s)?; }
+                        err_pos = end;
+                    }
+                    return Ok(CmdPoll::Done(exit_code));
+                }
+            }
+        }
+    }
+}
+
+impl GrepFrame {
+    fn step_scan(&mut self, ctx: &mut CmdCtx<'_>, scan: &mut InputScan, b: &Budget) -> Result<Option<CmdPoll>, Fail> {
+        let (max_arr, work_cap) = (self.max_array(ctx), self.work_cap(ctx));
+        match &mut scan.stage {
+            ScanStage::Prefilter { chunk_idx, offset, tail } => {
+                let (overlap, icase) = (self.matcher.prefilter_overlap, self.opts.ignore_case);
+                let Some(needles) = self.matcher.prefilter.as_deref() else {
+                    scan.stage = ScanStage::CountNewlines { chunk_idx: 0, offset: 0, newlines: 0 };
+                    return Ok(None);
+                };
+                if let Some(chunk) = scan.data.chunks().nth(*chunk_idx) {
+                    if *offset == 0 && !tail.is_empty() && overlap > 0 {
+                        let take = chunk.len().min(overlap);
+                        let mut bridge = KBytes::with_capacity_in(tail.len() + take, b)?;
+                        bridge.try_extend_from_slice(tail)?;
+                        if let Some(h) = chunk.get(..take) { bridge.try_extend_from_slice(h)?; }
+                        if slice_has_any_needle(&bridge, needles, icase) {
+                            scan.stage = ScanStage::CountNewlines { chunk_idx: 0, offset: 0, newlines: 0 };
+                            return Ok(None);
+                        }
+                    }
+                    let (start, end) = ((*offset).saturating_sub(overlap), (*offset + SCAN_STEP).min(chunk.len()));
+                    if chunk.get(start..end).is_some_and(|w| slice_has_any_needle(w, needles, icase)) {
+                        scan.stage = ScanStage::CountNewlines { chunk_idx: 0, offset: 0, newlines: 0 };
+                        return Ok(None);
+                    }
+                    if end >= chunk.len() {
+                        tail.clear();
+                        if overlap > 0 {
+                            if let Some(t) = chunk.get(chunk.len().saturating_sub(overlap)..) { tail.try_extend_from_slice(t)?; }
+                        }
+                        *chunk_idx += 1; *offset = 0;
+                    } else { *offset = end; }
+                    return Ok(None);
+                }
+                self.finish_input(ctx, &scan.name, 0, 0, scan.idx)?;
+                return Ok(None);
+            }
+            ScanStage::CountNewlines { chunk_idx, offset, newlines } => {
+                if let Some(chunk) = scan.data.chunks().nth(*chunk_idx) {
+                    let end = (*offset + SCAN_STEP).min(chunk.len());
+                    if let Some(s) = chunk.get(*offset..end) {
+                        for &c in s {
+                            if c == b'\n' {
+                                *newlines += 1;
+                                if *newlines >= max_arr {
+                                    return Err(cmd_limit(b, b"search: ", b"line", max_arr, "maxArrayElements"));
+                                }
+                            }
+                        }
+                    }
+                    if end >= chunk.len() { *chunk_idx += 1; *offset = 0; } else { *offset = end; }
+                    return Ok(None);
+                }
+                scan.match_work = scan.match_work.saturating_add(scan.data.len().div_ceil(1024));
+                if scan.match_work > work_cap {
+                    return Err(cmd_limit(b, b"search: ", b"matching work", work_cap, "maxLoopIterations"));
+                }
+                scan.stage = ScanStage::Lines;
+                return Ok(None);
+            }
+            ScanStage::Lines => {}
+        }
+
+        if let Some(mut win) = scan.window.take() {
+            let mut charge = |u| ctx.fiber.charge_work(u).map_err(|_| ());
+            let res = self.matcher.regexes.as_mut_slice().get_mut(win.pat_idx)
+                .map_or(Ok(Some(false)), |re| re.is_match_window(&scan.line_buf, &mut win.search, BYTE_CHUNK, b, &mut charge))
+                .map_err(map_match_err)?;
+            return match res {
+                None => { scan.window = Some(win); Ok(None) }
+                Some(true) => self.on_line_matched(ctx, scan, win.line_num, true, max_arr, b),
+                Some(false) => {
+                    if let Some(re) = self.matcher.regexes.as_slice().get(win.pat_idx + 1) {
+                        win.pat_idx += 1;
+                        win.search = re.start_match(b)?;
+                        scan.window = Some(win);
+                        Ok(None)
+                    } else { self.on_line_matched(ctx, scan, win.line_num, false, max_arr, b) }
+                }
+            };
+        }
+
+        if let Some(om) = scan.only_match.take() {
+            return self.step_only_matching(ctx, scan, om, max_arr, work_cap, b);
+        }
+
+        if !scan.reading_line { scan.line_buf.clear(); }
+        let line_num = scan.line_num;
+        let (mut borrowed, mut has_line) = (None, scan.reading_line);
+        while let Some(chunk) = scan.data.chunks().nth(scan.chunk_idx) {
+            if scan.chunk_off >= chunk.len() { scan.chunk_idx += 1; scan.chunk_off = 0; continue; }
+            let rem = chunk.get(scan.chunk_off..).unwrap_or(b"");
+            if let Some(rel) = rem.iter().position(|&c| c == b'\n') {
+                if !scan.reading_line && scan.line_buf.is_empty() {
+                    borrowed = Some((scan.chunk_idx, scan.chunk_off, scan.chunk_off + rel));
+                } else if let Some(p) = rem.get(..rel) { scan.line_buf.try_extend_from_slice(p)?; }
+                scan.chunk_off += rel + 1;
+                if scan.chunk_off >= chunk.len() { scan.chunk_idx += 1; scan.chunk_off = 0; }
+                scan.reading_line = false;
+                has_line = true;
+                break;
+            }
+            scan.line_buf.try_extend_from_slice(rem)?;
+            scan.chunk_idx += 1; scan.chunk_off = 0; has_line = true;
+            if scan.data.chunks().nth(scan.chunk_idx).is_some() && ctx.should_yield() {
+                scan.reading_line = true;
+                return Ok(Some(CmdPoll::Yield));
+            }
+        }
+        scan.reading_line = false;
+        if !has_line {
