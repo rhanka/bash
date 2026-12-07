@@ -18,9 +18,9 @@ test("the probe lives exclusively in the test build", () => {
 test("the generated registry sorts standard commands and filters each shell", async () => {
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "echo", "env", "grep", "ls", "printf", "pwd"]);
+  assert.deepEqual(getCommandNames(), ["basename", "cat", "echo", "egrep", "env", "fgrep", "grep", "ls", "printf", "pwd"]);
   const bash = new Bash();
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "echo", "env", "grep", "ls", "printf", "pwd"]);
+  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "echo", "egrep", "env", "fgrep", "grep", "ls", "printf", "pwd"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -71,17 +71,18 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [189, 189]);
+  assert.deepEqual([names.length, new Set(names).size], [209, 209]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
-    "cmd:flag:basename:-a",
-    "cmd:flag:basename:-s",
-    "cmd:flag:echo:-n",
-    "cmd:flag:echo:-e",
-    "cmd:flag:echo:-E",
-    "cmd:flag:env:-i",
-    "cmd:flag:env:-u",
-    "cmd:flag:grep:-n",
+    "cmd:flag:basename:-a", "cmd:flag:basename:-s",
+    "cmd:flag:echo:-n", "cmd:flag:echo:-e", "cmd:flag:echo:-E",
+    "cmd:flag:env:-i", "cmd:flag:env:-u",
+    "cmd:flag:grep:-E", "cmd:flag:grep:-F", "cmd:flag:grep:-P", "cmd:flag:grep:-i",
+    "cmd:flag:grep:-v", "cmd:flag:grep:-w", "cmd:flag:grep:-x", "cmd:flag:grep:-c",
+    "cmd:flag:grep:-l", "cmd:flag:grep:-L", "cmd:flag:grep:-n", "cmd:flag:grep:-h",
+    "cmd:flag:grep:-o", "cmd:flag:grep:-q", "cmd:flag:grep:-r", "cmd:flag:grep:-m",
+    "cmd:flag:grep:-A", "cmd:flag:grep:-B", "cmd:flag:grep:-C", "cmd:flag:grep:-e",
+    "cmd:flag:grep:-f",
   ]);
   const fs = engine.Vfs.create(128n << 20n);
   const shell = engine.Shell.create(fs, {
