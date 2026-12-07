@@ -138,3 +138,105 @@ function demangleV0(s) {
       while (i < n && s[i] !== "E") type(depth + 1);
       if (s[i] === "E") i++;
       return `fn(_) -> ${type(depth + 1)}`;
+    }
+    if (tag === "D") {
+      if (s[i] === "G") { i++; base62(); }
+      const traits = [];
+      while (i < n && s[i] !== "E") {
+        traits.push(path(depth + 1));
+        while (i < n && s[i] === "p") { i++; ident(); type(depth + 1); }
+      }
+      if (s[i] === "E") i++;
+      if (s[i] === "L") { i++; base62(); }
+      return `dyn ${traits.join(" + ")}`;
+    }
+    return "?";
+  }
+  try { return path(0); } catch { return s; }
+}
+
+export function demangle(name) {
+  if (!name) return "";
+  if (name.startsWith("_R")) return demangleV0(name) ?? name;
+  return demangleLegacy(name) ?? name;
+}
+
+// Grouping key for R1: generic arguments removed (one entry per monomorphized
+// instance maps to its generic); `<T as Trait>`-leading names kept whole.
+export function genericKey(name) {
+  const h = name.replace(/::h[0-9a-f]{16}$/, "");
+  return h.startsWith("<") ? h : h.split("<")[0];
+}
+
+export function parseWasm(buf) {
+  if (buf.length < 8 || buf[0] !== 0x00 || buf[1] !== 0x61 || buf[2] !== 0x73 || buf[3] !== 0x6d) {
+    throw new Error("not a wasm binary");
+  }
+  const r = new Reader(buf, 8, buf.length);
+  const sections = [];
+  const funcNames = new Map();
+  const exportNames = new Map();
+  const functions = [];
+  let numFuncImports = 0;
+  while (!r.eof()) {
+    const start = r.p;
+    const id = r.u8();
+    const size = r.uleb();
+    const body = r.p;
+    const end = body + size;
+    if (id === 0) {
+      const c = new Reader(buf, body, end);
+      if (c.str() === "name") {
+        while (!c.eof()) {
+          const sub = c.u8();
+          const subSize = c.uleb();
+          const subEnd = c.p + subSize;
+          if (sub === 1) {
+            const count = c.uleb();
+            for (let k = 0; k < count; k++) funcNames.set(c.uleb(), c.str());
+          } else c.p = subEnd;
+        }
+      }
+    } else if (id === 2) {
+      const c = new Reader(buf, body, end);
+      const count = c.uleb();
+      for (let k = 0; k < count; k++) {
+        c.str(); c.str();
+        const kind = c.u8();
+        if (kind === 0) { numFuncImports++; c.uleb(); }
+        else if (kind === 1) { c.u8(); const f = c.uleb(); c.uleb(); if (f & 1) c.uleb(); }
+        else if (kind === 2) { const f = c.uleb(); c.uleb(); if (f & 1) c.uleb(); }
+        else if (kind === 3) { c.u8(); c.u8(); }
+        else if (kind === 4) { c.u8(); c.uleb(); }
+      }
+    } else if (id === 7) {
+      const c = new Reader(buf, body, end);
+      const count = c.uleb();
+      for (let k = 0; k < count; k++) {
+        const name = c.str();
+        if (c.u8() === 0) {
+          const idx = c.uleb();
+          exportNames.set(idx, exportNames.has(idx) ? `${exportNames.get(idx)}, ${name}` : name);
+        } else c.uleb();
+      }
+    } else if (id === 10) {
+      const d = new Reader(buf, body, end);
+      const count = d.uleb();
+      for (let k = 0; k < count; k++) {
+        const entry = d.p;
+        const entrySize = d.uleb();
+        const codeStart = d.p;
+        d.p = codeStart + entrySize;
+        functions.push({ index: numFuncImports + k, entry, entrySize, bodyStart: codeStart, bodyEnd: codeStart + entrySize, bodySize: entrySize });
+      }
+    }
+    sections.push({ id, name: SECTION[id] ?? `id_${id}`, size, total: end - start });
+    r.p = end;
+  }
+  for (const f of functions) {
+    const raw = funcNames.get(f.index) ?? null;
+    f.rawName = raw;
+    f.name = raw ? demangle(raw) : (exportNames.get(f.index) ? `[export] ${exportNames.get(f.index)}` : `func_${f.index}`);
+  }
+  return { fileSize: buf.length, gzip9: gzipSync(buf, { level: 9 }).length, sections, functions, hasNameSection: funcNames.size > 0 };
+}
