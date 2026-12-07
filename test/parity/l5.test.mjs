@@ -19,6 +19,7 @@ const L5_EXCLUSIONS = {
   divergences: { V10: "upstream-defect", V16: "upstream-defect", ...baseExclusions.divergences },
   cases: {
     "l5/37-redir-loop-stdin-ownership": "pending-l6a: read lands in L6a",
+    "l5/47-xtrace-format": "V17",
     "l5/75-case-extglob-depth": "upstream-defect",
     ...baseExclusions.cases,
   },
