@@ -1,4 +1,4 @@
-.PHONY: hooks check-attribution check-no-python check-no-deps build test bench check check-quick commit
+.PHONY: hooks check-attribution check-no-python check-no-deps build test bench size check check-quick commit
 
 ATTRIBUTION_RANGE ?= --all
 
@@ -25,7 +25,13 @@ test: build
 bench:
 	@if [ -f bench/run.mjs ]; then node bench/run.mjs; else echo "bench: no bench/run.mjs yet"; fi
 
-check: check-attribution check-no-python check-no-deps build
+size: build
+	mkdir -p dist/size-named
+	RUSTFLAGS="-C link-self-contained=no -C link-arg=--no-entry -C link-arg=--skip-wit-component --remap-path-prefix=$(CURDIR)=. -C strip=none" CARGO_TARGET_DIR=$(CURDIR)/dist/target cargo build --release --locked --offline --target wasm32-wasip2 -p sentropic-bash-kernel
+	cp dist/target/wasm32-wasip2/release/sentropic_bash_kernel.wasm dist/size-named/kernel.core.wasm
+	node tools/size-gate.mjs
+
+check: check-attribution check-no-python check-no-deps size
 	node tools/check.mjs
 
 check-quick: check-attribution check-no-python check-no-deps build
