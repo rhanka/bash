@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+// SZ-0b baseline bench (SZ §8.3, §9 row SZ-0b, G-0). CI only: ours at the PR,
+// ours at the base and pinned just-bash 3.6.0 run interleaved in one job.
+// Gate scripts, workloads and pins come from --base-root when present.
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { repoRoot } from "../tools/lib.mjs";
+import * as localGate from "./speed-gate.mjs";
+import * as localWork from "./workloads.mjs";
+import { assertCI, installOurs, installReference, referenceFileSizes, resolveNodeEntry } from "./fetch-engines.mjs";
+
+const args = process.argv.slice(2);
+const opt = (n) => args.includes(n) ? args[args.indexOf(n) + 1] : null;
+const baseRoot = opt("--base-root") ? resolve(opt("--base-root")) : null;
+const outDir = resolve(opt("--out") ?? join(repoRoot, "tmp", "bench-results"));
+const childEnv = () => ({ ...process.env, LC_ALL: "C", TZ: "UTC", TMPDIR: join(repoRoot, "tmp", "bench-tmp") });
+const run = (src, flags = []) => execFileSync(process.execPath, [...flags, "--input-type=module", "--eval", src],
+  { cwd: repoRoot, env: childEnv(), encoding: "utf8", maxBuffer: 64 << 20 });
+
+async function judges() {
+  const fallback = { gate: localGate, work: localWork, from: "G-0 bootstrap: PR files judge" };
+  if (!baseRoot) return fallback;
+  try {
+    const [gate, work] = await Promise.all([
+      import(pathToFileURL(join(baseRoot, "bench", "speed-gate.mjs")).href),
+      import(pathToFileURL(join(baseRoot, "bench", "workloads.mjs")).href),
+    ]);
+    JSON.parse(readFileSync(join(baseRoot, "bench", "pins.json"), "utf8"));
+    return { gate, work, from: `base root ${baseRoot}` };
+  } catch { return fallback; }
+}
+
+// 3 seeds x 30 shuffled interleaved rounds per attempt (Annex H).
+function measureCold(labels, work, gate) {
+  const samples = Object.fromEntries(labels.map(([n]) => [n, []]));
+  for (const seed of [1, 2, 3]) {
+    let s = seed;
+    const next = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0);
+    for (let r = 0; r < 30; r++) {
+      const order = labels.slice();
+      for (let i = order.length - 1; i > 0; i--) { const j = next() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
+      for (const [name, url] of order) samples[name].push(JSON.parse(run(work.coldProgram(url))).tCold);
+    }
+  }
+  return samples;
+}
+
+const dist = (xs, gate) => ({ median: gate.median(xs), p95: gate.p95(xs), n: xs.length });
+
+async function main() {
+  assertCI();
+  mkdirSync(outDir, { recursive: true });
+  mkdirSync(join(repoRoot, "tmp", "bench-tmp"), { recursive: true });
+  const { gate, work, from } = await judges();
+  const pin = JSON.parse(readFileSync(join(repoRoot, "bench", "pins.json"), "utf8")).reference;
+  const engines = join(repoRoot, "tmp", "bench-engines");
+  const refRoot = installReference(pin, join(engines, "ref"));
+  const refPkg = JSON.parse(readFileSync(join(refRoot, "package.json"), "utf8"));
+  if (refPkg.version !== pin.version) throw new Error(`reference ${refPkg.version} != pinned ${pin.version}`);
+  const refEntry = resolveNodeEntry(refPkg);
+  if (!refEntry) throw new Error("reference package.json names no node entry");
+  const refUrl = JSON.stringify(pathToFileURL(join(refRoot, refEntry)).href);
+  const stage = (src, tag) => pathToFileURL(join(installOurs(src, join(engines, tag)), "dist", "js", "index.js")).href;
+  const oursUrl = JSON.stringify(stage(repoRoot, "ours"));
+  let baseUrl = null;
+  try { if (baseRoot) baseUrl = JSON.stringify(stage(baseRoot, "base")); } catch { baseUrl = null; }
+  const labels = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]].filter(([, u]) => u);
+  for (const [name, url] of labels) // smoke: oracle output before anything is timed
+    run(`const { Bash } = await import(${url}); const r = await new Bash().exec("echo hi"); if (r.stdout !== "hi\\n" || r.exitCode !== 0) throw new Error(${JSON.stringify(name)} + " oracle mismatch");`);
+  let pass, attempt = 0;
+  do {
+    attempt++;
+    const cold = measureCold(labels, work, gate);
+    const byName = {}, m1c = {};
+    for (const [name, url] of labels) {
+      const w = (k) => JSON.parse(run(work.warmProgram(url, k), ["--expose-gc"]));
+      byName[name] = { M2: dist(w("M2"), gate), M3a: dist(w("M3a"), gate) };
+      m1c[name] = dist(w("M1c"), gate);
+    }
+    const C = Object.fromEntries(Object.entries(cold).map(([k, v]) => [k, dist(v, gate)]));
+    pass = {
+      M1: { ours: C.ours.median, ref: C.ref.median, base: C.base?.median ?? null, baseP95: C.base?.p95 },
+      M2: { ours: byName.ours.M2.median, ref: byName.ref.M2.median, base: byName.base?.M2.median ?? null, baseP95: byName.base?.M2.p95 },
+      M3a: { ours: byName.ours.M3a.median, ref: byName.ref.M3a.median, base: byName.base?.M3a.median ?? null, baseP95: byName.base?.M3a.p95 },
+      M1c: { ours: m1c.ours.median, ref: m1c.ref.median, base: m1c.base?.median ?? null, baseP95: m1c.base?.p95 },
+      M2_fam2: { ours: null }, M1b: { ours: null }, M1d: { ours: null },
+    };
+    pass.decision = gate.decideSpeed(pass, { ...work.METRICS, M2_fam2: {} });
+    Object.assign(pass.decision.metrics, {
+      M2_fam2: { verdict: "na", reason: "no families before B1; harness records zero-family M2 only" },
+      M1b: { verdict: "follow-up", reason: "browser harness: bench/browser-metrics.mjs" },
+      M1d: { verdict: "follow-up", reason: "monolith extra fetch is zero; split fetch from G-B1" },
+    });
+  } while (pass.decision.verdict === "void" && attempt < 3);
+  const sizes = referenceFileSizes(refRoot);
+  const ownerNotices = [];
+  if (Math.abs(sizes.gzip - work.JB.TOTAL) / work.JB.TOTAL > 0.01) ownerNotices.push(`reference total JS gzip ${sizes.gzip} differs >1% from JB_TOTAL ${work.JB.TOTAL} (OD1: caps do not move without a decision)`);
+  const names = {};
+  for (const [name, url] of [["ours", oursUrl], ["ref", refUrl]]) {
+    try {
+      const mod = await import(JSON.parse(url));
+      names[name] = typeof mod.getCommandNames === "function" ? { via: "getCommandNames()", names: (await mod.getCommandNames()).slice().sort() }
+        : Array.isArray(mod.COMMAND_NAMES) ? { via: "COMMAND_NAMES", names: mod.COMMAND_NAMES.slice().sort() }
+        : { via: null, names: null, note: "no command-name list on the public API" };
+    } catch (e) { names[name] = { via: null, names: null, note: String(e.message).slice(0, 160) }; }
+  }
+  const result = {
+    version: 1, slice: "SZ-0b", judgesFrom: from, attempt, verdict: pass.decision.verdict,
+    baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
+    metrics: pass, decision: pass.decision,
+    sizes: { totalRaw: sizes.raw, totalGzip: sizes.gzip, files: sizes.files.length },
+    ownerNotices, names: Object.fromEntries(Object.entries(names).map(([k, v]) => [k, { via: v.via, count: v.names?.length ?? null, note: v.note ?? null }])),
+    commandNames: names,
+  };
+  writeFileSync(join(outDir, "results.json"), JSON.stringify(result, null, 2) + "\n");
+  const md = renderMarkdown(result, work);
+  writeFileSync(join(outDir, "summary.md"), md + "\n");
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + "\n");
+  console.log(md);
+  if (result.verdict !== "pass") process.exit(1);
+}
+
+function renderMarkdown(r, work) {
+  const fmt = (x, d = 3) => x === null || x === undefined ? "n/a" : typeof x === "number" ? x.toFixed(d) : x;
+  const row = (m) => {
+    const v = r.metrics[m] ?? {}, d = r.decision.metrics[m], cap = work.METRICS[m];
+    return `| ${m} | ${fmt(v.ours, m === "M1" ? 1 : 3)} | ${fmt(v.base, m === "M1" ? 1 : 3)} | ${fmt(v.ref, m === "M1" ? 1 : 3)} | ${d.ratio === undefined ? "n/a" : d.ratio.toFixed(3)} (cap ${cap.ratioCap}) | ${cap.absolute ?? "set at G-0"} | ${d.verdict} |`;
+  };
+  return ["## SZ-0b speed baseline (G-0)", ``,
+    `Judges: ${r.judgesFrom}. Attempts: ${r.attempt}. Verdict: **${r.verdict}**.`,
+    "M2 covers zero loaded families; two-family M2, M1b and M1d are follow-up/provisional (OD14 freezes M1b/M1d at G-0).", ``,
+    "| Metric | Ours (PR) | Base | Reference | Ratio PR/ref | Absolute target | Verdict |",
+    "|---|---|---|---|---|---|---|",
+    ...["M1", "M2", "M3a", "M1c"].map(row),
+    "| M2 (2 families) | n/a | n/a | n/a | — | 0.20 ms | na |",
+    "| M1b | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |",
+    "| M1d | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |", ``,
+    `Reference just-bash@3.6.0: ${r.sizes.files} shipped files, total JS ${r.sizes.totalRaw} B raw / ${r.sizes.totalGzip} B gzip.`,
+    `Command names: ours via ${r.names.ours?.via ?? "?"} (${r.names.ours?.count ?? "?"}), ref via ${r.names.ref?.via ?? "?"} (${r.names.ref?.count ?? "?"}).`,
+    ...r.ownerNotices.map((n) => `Owner notice: ${n}`)].join("\n");
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main().catch((e) => { console.error(`bench failed: ${e.message}`); process.exit(1); });
