@@ -558,3 +558,143 @@ struct GrepFrame {
 impl GrepFrame {
     fn new(p: ParsedArgs, b: &Budget) -> Self {
         let phase = if p.pattern_files.is_empty() { Phase::Compile } else { Phase::LoadPatternFile { pf_idx: 0, vfs: None } };
+        Self {
+            opts: p.opts, patterns: p.patterns, pattern_files: p.pattern_files, operands: p.operands,
+            matcher: Matcher::empty(b), stdin_cache: None, stdin_loaded: false,
+            stdin_used_by_pfile: false, stdin_used_by_operand: false,
+            any_selected: false, had_error: false, out_buf: KChunks::new_in(b), err_buf: KBytes::new_in(b), phase,
+        }
+    }
+
+    fn flush_only(out_buf: KChunks, err_buf: KBytes, exit_code: i32, b: &Budget) -> Self {
+        Self {
+            opts: GrepOpts {
+                mode: Mode::Basic, ignore_case: false, invert_match: false, whole_word: false,
+                line_regexp: false, line_number: false, no_filename: false, only_matching: false,
+                output: OutputMode::Lines, max_count: None,
+            },
+            patterns: KVec::new_in(b), pattern_files: KVec::new_in(b), operands: KVec::new_in(b),
+            matcher: Matcher::empty(b), stdin_cache: None, stdin_loaded: false,
+            stdin_used_by_pfile: false, stdin_used_by_operand: false,
+            any_selected: false, had_error: false, out_buf, err_buf,
+            phase: Phase::Flush { out_charged: false, err_pos: 0, exit_code },
+        }
+    }
+
+    fn show_filename(&self) -> bool { !self.opts.no_filename && self.operands.len() > 1 }
+    fn max_array(&self, ctx: &CmdCtx<'_>) -> u64 { ctx.limits().vals[I_ARRAY_ELEMENTS] }
+    fn work_cap(&self, ctx: &CmdCtx<'_>) -> u64 {
+        let max_arr = self.max_array(ctx);
+        let max_loop = limits::index_of("maxLoopIterations").and_then(|i| ctx.limits().vals.get(i).copied()).unwrap_or(u64::MAX);
+        max_loop.max(max_arr.min(max_loop.saturating_mul(10)))
+    }
+
+    fn enter_error(&mut self, parts: &[&[u8]], status: i32) -> Result<(), Fail> {
+        self.out_buf.clear();
+        self.err_buf.clear();
+        push_diag(&mut self.err_buf, parts)?;
+        self.phase = Phase::Flush { out_charged: false, err_pos: 0, exit_code: status };
+        Ok(())
+    }
+
+    fn append_out(&mut self, ctx: &CmdCtx<'_>, data: &[u8]) -> Result<(), Fail> {
+        self.out_buf.try_append(data)?;
+        if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
+        Ok(())
+    }
+
+    fn append_line(&mut self, ctx: &CmdCtx<'_>, name: &[u8], line_num: u64, content: &[u8]) -> Result<(), Fail> {
+        if self.show_filename() { self.out_buf.try_append(name)?; self.out_buf.try_append(b":")?; }
+        if self.opts.line_number {
+            let mut num = [0u8; 20];
+            self.out_buf.try_append(fmt_u64(line_num, &mut num))?;
+            self.out_buf.try_append(b":")?;
+        }
+        self.out_buf.try_append(content)?;
+        self.append_out(ctx, b"\n")
+    }
+
+    fn ensure_stdin(&mut self, ctx: &mut CmdCtx<'_>) -> Result<bool, Fail> {
+        if self.stdin_loaded { return Ok(true); }
+        let b = ctx.live_budget().clone();
+        let cache = self.stdin_cache.get_or_insert_with(|| KChunks::new_in(&b));
+        let mut buf = [0u8; BYTE_CHUNK];
+        let mut copied = 0;
+        while !ctx.stdin().is_empty() && copied < SCAN_STEP {
+            let n = ctx.stdin().read_at(0, &mut buf);
+            if n == 0 { break; }
+            ctx.stdin().drain_front(n, |_| {});
+            if let Some(s) = buf.get(..n) { cache.try_append(s)?; }
+            ctx.charge_work(1)?;
+            copied += n;
+        }
+        if ctx.stdin().is_empty() { self.stdin_loaded = true; Ok(true) } else { Ok(false) }
+    }
+
+    fn add_patterns_from_chunks(&mut self, ctx: &CmdCtx<'_>, chunks: &KChunks) -> Result<(), Fail> {
+        if chunks.is_empty() { return Ok(()); }
+        let b = ctx.live_budget().clone();
+        let max_arr = self.max_array(ctx);
+        let mut cur = KBytes::new_in(&b);
+        for slice in chunks.chunks() {
+            for &c in slice {
+                if c == b'\n' {
+                    self.patterns.try_push(core::mem::replace(&mut cur, KBytes::new_in(&b)))?;
+                    if self.patterns.len() as u64 > max_arr {
+                        return Err(cmd_limit(&b, b"grep: ", b"array element", max_arr, "maxArrayElements"));
+                    }
+                } else { cur.try_push(c)?; }
+            }
+        }
+        if chunks.chunks().last().and_then(|s| s.last().copied()) != Some(b'\n') {
+            self.patterns.try_push(cur)?;
+            if self.patterns.len() as u64 > max_arr {
+                return Err(cmd_limit(&b, b"grep: ", b"array element", max_arr, "maxArrayElements"));
+            }
+        }
+        Ok(())
+    }
+
+    fn start_scan(&self, ctx: &CmdCtx<'_>, idx: usize, name: KBytes, data: KChunks) -> InputScan {
+        let b = ctx.live_budget();
+        let stage = if !self.operands.is_empty() && self.matcher.prefilter.is_some() {
+            ScanStage::Prefilter { chunk_idx: 0, offset: 0, tail: KBytes::new_in(b) }
+        } else {
+            ScanStage::CountNewlines { chunk_idx: 0, offset: 0, newlines: 0 }
+        };
+        InputScan {
+            idx, name, data, stage, chunk_idx: 0, chunk_off: 0, line_buf: KBytes::new_in(b),
+            reading_line: false, line_num: 1, selected_count: 0, match_count: 0, records: 0,
+            match_work: 0, window: None, only_match: None,
+        }
+    }
+
+    fn finish_input(&mut self, ctx: &CmdCtx<'_>, name: &[u8], selected: u64, count: u64, idx: usize) -> Result<(), Fail> {
+        match self.opts.output {
+            OutputMode::FilesNoMatch if selected == 0 => { self.out_buf.try_append(name)?; self.append_out(ctx, b"\n")?; }
+            OutputMode::Count => {
+                if self.show_filename() { self.out_buf.try_append(name)?; self.out_buf.try_append(b":")?; }
+                let mut num = [0u8; 20];
+                self.out_buf.try_append(fmt_u64(count, &mut num))?;
+                self.append_out(ctx, b"\n")?;
+            }
+            _ => {}
+        }
+        self.phase = Phase::NextInput { idx: idx + 1 };
+        Ok(())
+    }
+
+    fn done_phase(&self) -> Phase {
+        let code = if self.had_error { 2 } else if self.any_selected { 0 } else { 1 };
+        Phase::Flush { out_charged: false, err_pos: 0, exit_code: code }
+    }
+}
+
+impl CmdFrame for GrepFrame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let b = ctx.live_budget().clone();
+        loop {
+            if outcome.is_none() && ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            match core::mem::replace(&mut self.phase, Phase::Compile) {
+                Phase::LoadPatternFile { pf_idx, vfs } => {
+                    let Some(pf_name) = self.pattern_files.get(pf_idx) else { self.phase = Phase::Compile; continue; };
