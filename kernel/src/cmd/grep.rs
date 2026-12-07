@@ -1118,3 +1118,143 @@ mod tests {
     }
     fn parse_err(list: &[&[u8]], forced: Mode) -> (std::string::String, i32) {
         let b = budget();
+        match parse_args(&mk_args(&b, list), forced, &b).unwrap() {
+            ParseOutcome::Error(e, c) => (std::string::String::from_utf8(e.to_vec()).unwrap(), c),
+            _ => panic!("expected Error"),
+        }
+    }
+    fn make_shell(files: &[(&[u8], &[u8])], overrides: &[(&str, u64)], host: Option<&[u8]>) -> KRc<Shell> {
+        crate::mem::testing::reset(CEIL);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        let vfs = Vfs::create(8 << 20, LimitId(30)).unwrap();
+        vfs.op(Op::Mkdir { path: b"/w", recursive: true, mode: None }).unwrap();
+        for &(p, data) in files {
+            vfs.op(Op::WriteFile { path: p, data, offset: Some(0), truncate: true, mode: None, mtime_ms: None }).unwrap();
+        }
+        let grants = if let Some(mp) = host { vfs.mount_host(mp, 1).unwrap(); G_HOST_FS } else { 0 };
+        let vfs = KRc::try_new_in(vfs, &meta).ok().unwrap();
+        let cfg = Config { profile: 1, overrides, grants, cwd: Some(b"/w"), ..Config::default() };
+        KRc::try_new_in(Shell::create(vfs, &cfg, CEIL).unwrap(), &meta).ok().unwrap()
+    }
+    fn drain(f: &mut Fiber, stderr: bool) -> std::vec::Vec<u8> {
+        let mut out = std::vec::Vec::new();
+        f.drain_output(stderr, usize::MAX, |s| out.extend_from_slice(s));
+        out
+    }
+    fn run(sh: &KRc<Shell>, script: &str, stdin: &[u8], fuel: u64) -> (ExecResult, std::vec::Vec<u8>, std::vec::Vec<u8>, usize) {
+        let mut f = Fiber::spawn(sh.clone(), None, &Opts { script: script.as_bytes(), ..Opts::default() }).unwrap();
+        if !stdin.is_empty() { f.write_stdin(stdin, true).unwrap(); }
+        let (mut out, mut err, mut yields) = (std::vec::Vec::new(), std::vec::Vec::new(), 0);
+        let r = loop {
+            match f.run(fuel) {
+                Step::Done(r) => { out.extend_from_slice(&drain(&mut f, false)); err.extend_from_slice(&drain(&mut f, true)); break r; }
+                Step::OutOfFuel => { yields += 1; out.extend_from_slice(&drain(&mut f, false)); err.extend_from_slice(&drain(&mut f, true)); }
+                Step::Host { .. } => panic!("unexpected host"),
+            }
+        };
+        (r, out, err, yields)
+    }
+
+    #[test]
+    fn max_count_and_option_scan_rules() {
+        for (s, w) in [(b"1".as_slice(), Some(1)), (b"1x", Some(1)), (b"+1", Some(1)), (b" \t2z", Some(2)),
+            (b"0", None), (b"0x2", None), (b"-1", None), (b"x", None), (b"", None)] {
+            assert_eq!(parse_max_count(s), w);
+        }
+        let p = parse_ok(&[b"-in", b"-ifpats.txt", b"-m2", b"--max-count=5", b"a.txt"], Mode::Basic);
+        assert!(p.opts.ignore_case && p.opts.line_number && p.opts.max_count == Some(5));
+        assert_eq!(p.pattern_files[0].as_slice(), b"pats.txt");
+        assert_eq!(parse_ok(&[b"-E", b"-F", b"x"], Mode::Basic).opts.mode, Mode::Fixed);
+        assert_eq!(parse_ok(&[b"-P", b"-E", b"x"], Mode::Basic).opts.mode, Mode::Extended);
+        assert_eq!(parse_ok(&[b"-E", b"x"], Mode::Fixed).opts.mode, Mode::Fixed);
+        assert_eq!(parse_ok(&[b"-qlLc", b"x"], Mode::Basic).opts.output, OutputMode::Quiet);
+        assert_eq!(parse_ok(&[b"-lLc", b"x"], Mode::Basic).opts.output, OutputMode::FilesMatch);
+        assert_eq!(parse_ok(&[b"-Lc", b"x"], Mode::Basic).opts.output, OutputMode::FilesNoMatch);
+        assert_eq!(parse_ok(&[b"--", b"-v", b"-"], Mode::Basic).operands[0].as_slice(), b"-");
+        assert_eq!(parse_err(&[], Mode::Basic), ("grep: missing pattern\n".into(), 2));
+        for (argv, msg, code) in [
+            (vec![b"-e".as_slice()], "grep: invalid option -- 'e'\n", 1),
+            (vec![b"-m".as_slice()], "grep: invalid option -- 'm'\n", 1),
+            (vec![b"-m1x".as_slice(), b"a"], "grep: invalid option -- 'm'\n", 1),
+            (vec![b"-ie".as_slice(), b"a"], "grep: invalid option -- 'e'\n", 1),
+            (vec![b"-f".as_slice()], "grep: option requires an argument -- 'f'\n", 2),
+            (vec![b"--file".as_slice()], "grep: option '--file' requires an argument\n", 2),
+            (vec![b"--bogus".as_slice(), b"a"], "grep: unrecognized option '--bogus'\n", 1),
+            (vec![b"-r".as_slice(), b"a"], "grep: invalid option -- 'r'\n", 1),
+            (vec![b"-A".as_slice(), b"1", b"a"], "grep: invalid option -- 'A'\n", 1),
+            (vec![b"--include=*.txt".as_slice(), b"a"], "grep: unrecognized option '--include=*.txt'\n", 1),
+        ] { assert_eq!(parse_err(&argv, Mode::Basic), (msg.into(), code)); }
+        let b = budget();
+        assert!(matches!(parse_args(&mk_args(&b, &[b"-i", b"--help", b"x"]), Mode::Basic, &b).unwrap(), ParseOutcome::Help));
+        assert_eq!(parse_ok(&[b"--", b"--help"], Mode::Basic).patterns[0].as_slice(), b"--help");
+    }
+
+    #[test]
+    fn prefilter_and_divergences() {
+        let b = budget();
+        assert!(extract_prefilter(&mk_args(&b, &[b"foo"]), Mode::Fixed, &b).unwrap().is_some());
+        assert!(extract_prefilter(&mk_args(&b, &[b""]), Mode::Fixed, &b).unwrap().is_none());
+        assert_eq!(extract_prefilter(&mk_args(&b, &[b"^foo\\|bar$"]), Mode::Basic, &b).unwrap().unwrap().len(), 2);
+        assert!(extract_prefilter(&mk_args(&b, &[b"[z]"]), Mode::Basic, &b).unwrap().is_none());
+        assert!(extract_prefilter(&mk_args(&b, &[b"a\\Kb"]), Mode::Perl, &b).unwrap().is_none());
+        assert!(slice_has_any_needle("été".as_bytes(), &mk_args(&b, &["ÉTÉ".as_bytes()]), true));
+
+        let sh = make_shell(&[(b"/w/bin.txt", b"\xffa\n\xfeb\n")], &[], None);
+        assert_eq!(run(&sh, "grep -o 'b*'", b"abbc\nxyz\n", 100_000).1, b"bb\n");
+        assert_eq!(run(&sh, "grep -n -w -- -y", b"x-y\n -y\n-y z\nab\n\n", 100_000).1, b"2: -y\n3:-y z\n");
+        assert_eq!(run(&sh, "grep -n -w ''", b"x-y\n -y\n-y z\nab\n\n", 100_000).1, b"2: -y\n3:-y z\n5:\n");
+        assert_eq!(run(&sh, "grep a bin.txt", b"", 100_000).1, b"\xffa\n");
+        assert_eq!(run(&sh, "grep -v a bin.txt", b"", 100_000).1, b"\xfeb\n");
+    }
+
+    #[test]
+    fn each_s1_option_and_egrep_fgrep() {
+        let sh = make_shell(&[
+            (b"/w/a.txt", b"foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"),
+            (b"/w/b.txt", b"bar\nfoo\n"),
+            (b"/w/p.txt", b"^bar\nqux$\n"),
+        ], &[], None);
+        for (cmd, want_exit, want_out) in [
+            ("grep -E 'fo+2|qux' a.txt", 0, "baz qux\nfoo2\n"),
+            ("grep -F 'foo bar' a.txt", 0, "foo bar\n"),
+            ("grep -P 'fo+\\d' a.txt", 0, "foo2\n"),
+            ("grep -i foo2 a.txt", 0, "foo2\n"),
+            ("grep -v foo b.txt", 0, "bar\n"),
+            ("grep -w foo a.txt", 0, "foo\nfoo bar\n"),
+            ("grep -x foo a.txt", 0, "foo\n"),
+            ("grep -c foo a.txt", 0, "3\n"),
+            ("grep -l foo a.txt b.txt", 0, "a.txt\nb.txt\n"),
+            ("grep -L qux a.txt b.txt", 0, "b.txt\n"),
+            ("grep -n bar b.txt", 0, "1:bar\n"),
+            ("grep -h bar a.txt b.txt", 0, "bar\nfoo bar\nbar\n"),
+            ("grep -o 'o' b.txt", 0, "o\no\n"),
+            ("grep -q foo a.txt", 0, ""),
+            ("grep -m 1 foo a.txt", 0, "foo\n"),
+            ("grep -e foo2 -e qux a.txt", 0, "baz qux\nfoo2\n"),
+            ("grep -f p.txt a.txt", 0, "bar\nbaz qux\n"),
+            ("egrep 'fo+2|qux' a.txt", 0, "baz qux\nfoo2\n"),
+            ("fgrep '.' a.txt", 1, ""),
+        ] {
+            let (r, out, err, _) = run(&sh, cmd, b"", 100_000);
+            assert_eq!((r.exit, out.as_slice(), err.as_slice()), (want_exit, want_out.as_bytes(), b"".as_slice()), "{cmd}");
+        }
+        let (r, out, err, _) = run(&sh, "grep --help", b"", 100_000);
+        assert_eq!((r.exit, err.as_slice(), out.len()), (0, b"".as_slice(), 1687));
+        assert!(out.starts_with(b"grep - print lines that match patterns\n\nUsage: grep [OPTION]... PATTERN [FILE]...\n\nDescription:\n  Search for PATTERN in each FILE.\n"));
+        assert!(out.ends_with(b"      --help               display this help and exit\n"));
+    }
+
+    #[test]
+    fn empty_and_nul_paths_rejected_before_vfs() {
+        let sh = make_shell(&[], &[], Some(b"/m"));
+        for s in ["grep foo ''", "grep -f '' /m/x", "grep foo $'a\\0b'", "grep -f $'a\\0b' /m/x"] {
+            let mut f = Fiber::spawn(sh.clone(), None, &Opts { script: s.as_bytes(), cwd: Some(b"/m"), ..Opts::default() }).unwrap();
+            loop {
+                match f.run(100_000) {
+                    Step::Done(r) => { assert_eq!(r.exit, 2, "{s}"); break; }
+                    Step::OutOfFuel => {}
+                    Step::Host { .. } => panic!("reached VfsAccess: {s}"),
+                }
+            }
+        }
+    }
