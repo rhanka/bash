@@ -1,6 +1,6 @@
 use super::{
-    dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks,
-    KVec, Outcome, VfsAccess, VfsPoll, VfsReply,
+    dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes,
+    KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply,
 };
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::Code;
@@ -25,6 +25,8 @@ pub const SPEC: &[CommandSpec] = &[
     CommandSpec { name: "egrep", kind: CommandKind::Standard, flags: &[], start: start_egrep },
     CommandSpec { name: "fgrep", kind: CommandKind::Standard, flags: &[], start: start_fgrep },
 ];
+
+const HELP: &str = "grep - print lines that match patterns\n\nUsage: grep [OPTION]... PATTERN [FILE]...\n\nDescription:\n  Search for PATTERN in each FILE.\n  With no FILE, or when FILE is -, read standard input.\n\nOptions:\n  -E, --extended-regexp    PATTERN is an extended regular expression\n  -P, --perl-regexp        PATTERN is a Perl regular expression\n  -F, --fixed-strings      PATTERN is a set of newline-separated strings\n  -i, --ignore-case        ignore case distinctions\n  -v, --invert-match       select non-matching lines\n  -w, --word-regexp        match only whole words\n  -x, --line-regexp        match only whole lines\n  -c, --count              print only a count of matching lines\n  -l, --files-with-matches print only names of files with matches\n  -L, --files-without-match print names of files with no matches\n  -m NUM, --max-count=NUM  stop after NUM matches\n  -n, --line-number        print line number with output lines\n  -h, --no-filename        suppress the file name prefix on output\n  -o, --only-matching      show only nonempty parts of lines that match\n  -q, --quiet, --silent    suppress all normal output\n  -r, -R, --recursive      search directories recursively\n  -A NUM                   print NUM lines of trailing context\n  -B NUM                   print NUM lines of leading context\n  -C NUM                   print NUM lines of context\n  -e PATTERN               use PATTERN for matching\n  -f FILE, --file=FILE     obtain patterns from FILE, one per line\n      --include=GLOB       search only files matching GLOB\n      --exclude=GLOB       skip files matching GLOB\n      --exclude-dir=DIR    skip directories matching DIR\n      --help               display this help and exit\n";
 
 const SCAN_STEP: usize = 16_384;
 const LONG_LINE: usize = 1024;
@@ -57,76 +59,17 @@ struct ParsedArgs {
     operands: KVec<KBytes>,
 }
 
-enum ParseOutcome { Help, Error(KBytes, i32), Ok(ParsedArgs) }
-
 fn start_grep(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> { start_mode(ctx, args, Mode::Basic) }
 fn start_egrep(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> { start_mode(ctx, args, Mode::Extended) }
 fn start_fgrep(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> { start_mode(ctx, args, Mode::Fixed) }
 
 #[inline(never)]
-fn build_help(b: &Budget) -> MemResult<KChunks> {
-    #[inline(never)]
-    fn w(z: &mut KBytes, a: u64, b: u64, c: u64, d: u64) -> MemResult<()> {
-        for v in [a, b, c, d] { z.try_extend_from_slice(&v.to_le_bytes())?; }
-        Ok(())
-    }
-    let mut z = KBytes::with_capacity_in(832, b)?;
-    w(&mut z, 0x70202d2070657267u64, 0x6e696c20746e6972u64, 0x2074616874207365u64, 0x617020686374616du64)?;
-    w(&mut z, 0xa0a736e72657474u64, 0x88203a6567617355u64, 0x4e4f4954504f5b2eu64, 0x544150202e2e2e5du64)?;
-    w(&mut z, 0x49465b204e524554u64, 0x65440a0a1184454cu64, 0x6f69747069726373u64, 0x61655320200a3a6eu64)?;
-    w(&mut z, 0x2c98726f664a8072u64, 0x8413806165206e69u64, 0x6874695722802e33u64, 0x80202c0f886f6e20u64)?;
-    w(&mut z, 0x200d886e65687728u64, 0x6572202c2d207369u64, 0x646e617473206461u64, 0x7475703e80647261u64)?;
-    w(&mut z, 0x64847363884f6880u64, 0x7478652d2d37802du64, 0x65722d6465646e65u64, 0x9800802070786567u64)?;
-    w(&mut z, 0x2090758061207372u64, 0x8072616c75675080u64, 0x4680737365727010u64, 0x7265704484504484u64)?;
-    w(&mut z, 0x80502044b440a06cu64, 0x69663f84463fd01fu64, 0x6751817473818078u64, 0x6f207465733fc073u64)?;
-    w(&mut z, 0x2d6e8577656e2066u64, 0x8074617261706573u64, 0x4884694884329093u64, 0x632d65726f6e6769u64)?;
-    w(&mut z, 0x20128c8894657361u64, 0x6e69747369641288u64, 0x3388763384028963u64, 0xbd8d2d747265766eu64)?;
-    w(&mut z, 0x7463656c6573008cu64, 0x8d6380168c6e5e81u64, 0x6f773484773484e8u64, 0x6f408c008432a572u64)?;
-    w(&mut z, 0x656c6f8b81796c6eu64, 0x3184783188238420u64, 0x8463639831f0b988u64, 0xa86082756f6331u64)?;
-    w(&mut z, 0x1f8c20613188738eu64, 0x6c558d6ca3bc1781u64, 0xc58c2882772d7365u64, 0x806d616e3fa0a782u64)?;
-    w(&mut z, 0x26842026883d8010u64, 0x6f41ac4c418c488cu64, 0x823dc4428c219575u64, 0x4d554e206d40a08du64)?;
-    w(&mut z, 0x3dca8c78616d4484u64, 0x20706f745b811080u64, 0x31a4208423836661u64, 0x80626d756e26996eu64)?;
-    w(&mut z, 0x1890201884f4a81fu64, 0xf39cd38292806e88u64, 0x84b4886f6e3e8468u64, 0x708a7075733e949eu64)?;
-    w(&mut z, 0x80bc88ae8865a483u64, 0x48900b8176826555u64, 0x9d1d8542846f4284u64, 0x3591776f68428cf6u64)?;
-    w(&mut z, 0x837974706d656e6fu64, 0x807f8800897472e6u64, 0x714784cb8c74615bu64, 0x8474656975714784u64)?;
-    w(&mut z, 0x8a98c88990847308u64, 0x616d724a806c6c61u64, 0x84522c80727da06cu64, 0x6973727563657230u64)?;
-    w(&mut z, 0x8172616573c29076u64, 0x726f741780696478u64, 0x84796c21986e8069u64, 0x398d00bc4a894139u64)?;
-    w(&mut z, 0x7274ae80a58c1b84u64, 0x6e3d82670c806961u64, 0x3efc423e84db8374u64, 0x3db06461656c3e94u64)?;
-    w(&mut z, 0x6535a03d943dfc43u64, 0x94a6837500ace19bu64, 0x3384db9a726f6619u64, 0x9896454c49462066u64)?;
-    w(&mut z, 0x74626f33880c843du64, 0x55827492816e6961u64, 0x906d6f726620736eu64, 0x8431827020ae812au64)?;
-    w(&mut z, 0x63f1870084428082u64, 0x4f4c473d6564756cu64, 0x8ee3896389f19b42u64, 0x653a982584019ad2u64)?;
-    w(&mut z, 0x33fc70696b3abc78u64, 0x49443dc0812d6564u64, 0x803998d0a5339852u64, 0xb1706c6568389820u64)?;
-    w(&mut z, 0x79616c707369641eu64, 0x611f882073696f82u64, 0xa7469786520646eu64, 0)?;
-    z.truncate(824);
-    let mut dec = KBytes::with_capacity_in(1688, b)?;
-    let mut i = 0;
-    while let Some(&c) = z.get(i) {
-        i += 1;
-        if c < 0x80 {
-            dec.try_push(c)?;
-        } else if let Some(&lo) = z.get(i) {
-            i += 1;
-            let len = usize::from((c & 0x7f) >> 2) + 3;
-            let dist = ((usize::from(c & 3) << 8) | usize::from(lo)) + 1;
-            for _ in 0..len {
-                let src = dec.len().saturating_sub(dist);
-                if let Some(&v) = dec.get(src) { dec.try_push(v)?; }
-            }
-        }
-    }
-    let mut out = KChunks::new_in(b);
-    out.try_append(&dec)?;
-    Ok(out)
-}
-
-#[inline(never)]
 fn start_mode(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, forced: Mode) -> Result<CmdPoll, Fail> {
-    let b = ctx.live_budget().clone();
-    let mut frame = match parse_args(&args, forced, &b)? {
-        ParseOutcome::Help => GrepFrame::flush_only(build_help(&b)?, KBytes::new_in(&b), 0, &b),
-        ParseOutcome::Error(msg, code) => GrepFrame::flush_only(KChunks::new_in(&b), msg, code, &b),
-        ParseOutcome::Ok(p) => GrepFrame::new(p, &b),
+    let parsed = match parse_args(ctx, &args, forced)? {
+        Ok(p) => p,
+        Err(poll) => return Ok(poll),
     };
+    let mut frame = GrepFrame::new(parsed, ctx.live_budget());
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
@@ -146,31 +89,16 @@ fn fmt_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
     buf.get(i..).unwrap_or(b"0")
 }
 
-#[inline(never)]
-fn cmd_limit(b: &Budget, cmd: &[u8], kind: &[u8], val: u64, limit: &'static str) -> Fail {
-    let mut num = [0u8; 20];
-    let mut text = KBytes::new_in(b);
-    if text.try_extend_from_slice(cmd).is_err()
-        || text.try_extend_from_slice(kind).is_err()
-        || text.try_extend_from_slice(b" limit exceeded (").is_err()
-        || text.try_extend_from_slice(fmt_u64(val, &mut num)).is_err()
-        || text.try_push(b')').is_err()
-    {
-        return Fail::Mem(MemError::Ceiling);
-    }
-    Fail::CmdLimit { text, limit }
-}
-
 fn push_diag(out: &mut KBytes, parts: &[&[u8]]) -> MemResult<()> {
     out.try_extend_from_slice(b"grep: ")?;
     for p in parts { out.try_extend_from_slice(p)?; }
     out.try_push(b'\n')
 }
 
-fn make_diag(b: &Budget, parts: &[&[u8]]) -> MemResult<KBytes> {
-    let mut buf = KBytes::new_in(b);
-    push_diag(&mut buf, parts)?;
-    Ok(buf)
+fn diag_usage(ctx: &mut CmdCtx<'_>, parts: &[&[u8]], status: i32) -> Result<CmdPoll, Fail> {
+    let mut msg = KBytes::new_in(ctx.live_budget());
+    for p in parts { msg.try_extend_from_slice(p)?; }
+    support::usage_error(ctx, "grep", &msg, status)
 }
 
 fn parse_max_count(s: &[u8]) -> Option<u64> {
@@ -188,26 +116,27 @@ fn parse_max_count(s: &[u8]) -> Option<u64> {
 }
 
 #[inline(never)]
-fn parse_args(args: &[KBytes], forced: Mode, b: &Budget) -> MemResult<ParseOutcome> {
+fn parse_args(ctx: &mut CmdCtx<'_>, args: &[KBytes], forced: Mode) -> Result<Result<ParsedArgs, CmdPoll>, Fail> {
+    let b = ctx.live_budget().clone();
     let (mut has_e, mut has_f, mut has_p) = (forced == Mode::Extended, forced == Mode::Fixed, forced == Mode::Perl);
     let (mut ignore_case, mut invert_match, mut whole_word, mut line_regexp) = (false, false, false, false);
     let (mut count, mut files_match, mut files_nomatch, mut line_number) = (false, false, false, false);
     let (mut no_filename, mut only_matching, mut quiet) = (false, false, false);
     let mut max_count = None;
-    let (mut e_args, mut pattern_files, mut operands) = (KVec::new_in(b), KVec::new_in(b), KVec::new_in(b));
+    let (mut e_args, mut pattern_files, mut operands) = (KVec::new_in(&b), KVec::new_in(&b), KVec::new_in(&b));
     let (mut ended, mut idx) = (false, 0usize);
 
     while let Some(arg_buf) = args.get(idx) {
         let arg = arg_buf.as_slice();
         if ended || !arg.starts_with(b"-") || arg == b"-" {
-            operands.try_push(bytes_in(arg, b)?)?;
+            operands.try_push(bytes_in(arg, &b)?)?;
             idx += 1;
             continue;
         }
         if arg == b"--" { ended = true; idx += 1; continue; }
         if arg.starts_with(b"--") {
             match arg {
-                b"--help" => return Ok(ParseOutcome::Help),
+                b"--help" => return Ok(Err(support::help(ctx, HELP)?)),
                 b"--extended-regexp" => has_e = true,
                 b"--fixed-strings" => has_f = true,
                 b"--perl-regexp" => has_p = true,
@@ -224,33 +153,25 @@ fn parse_args(args: &[KBytes], forced: Mode, b: &Budget) -> MemResult<ParseOutco
                 b"--quiet" | b"--silent" => quiet = true,
                 b"--file" => {
                     let Some(next) = args.get(idx + 1) else {
-                        return Ok(ParseOutcome::Error(make_diag(b, &[b"option '--file' requires an argument"])?, 2));
+                        return Ok(Err(support::usage_error(ctx, "grep", b"option '--file' requires an argument", 2)?));
                     };
                     idx += 1;
-                    pattern_files.try_push(bytes_in(next, b)?)?;
+                    pattern_files.try_push(bytes_in(next, &b)?)?;
                 }
                 _ => {
-                    if let Some(v) = arg.strip_prefix(b"--file=") { pattern_files.try_push(bytes_in(v, b)?)?; }
+                    if let Some(v) = arg.strip_prefix(b"--file=") { pattern_files.try_push(bytes_in(v, &b)?)?; }
                     else if let Some(v) = arg.strip_prefix(b"--max-count=") { max_count = parse_max_count(v); }
-                    else { return Ok(ParseOutcome::Error(make_diag(b, &[b"unrecognized option '", arg, b"'"])?, 1)); }
+                    else { return Ok(Err(support::unknown_option(ctx, "grep", arg)?)); }
                 }
             }
             idx += 1;
             continue;
         }
-        if arg == b"-e" {
+        if arg == b"-e" || arg == b"-m" {
             let Some(next) = args.get(idx + 1) else {
-                return Ok(ParseOutcome::Error(make_diag(b, &[b"invalid option -- '", b"e", b"'"])?, 1));
+                return Ok(Err(support::unknown_option(ctx, "grep", arg)?));
             };
-            e_args.try_push(bytes_in(next, b)?)?;
-            idx += 2;
-            continue;
-        }
-        if arg == b"-m" {
-            let Some(next) = args.get(idx + 1) else {
-                return Ok(ParseOutcome::Error(make_diag(b, &[b"invalid option -- '", b"m", b"'"])?, 1));
-            };
-            max_count = parse_max_count(next);
+            if arg == b"-e" { e_args.try_push(bytes_in(next, &b)?)?; } else { max_count = parse_max_count(next); }
             idx += 2;
             continue;
         }
@@ -272,33 +193,27 @@ fn parse_args(args: &[KBytes], forced: Mode, b: &Budget) -> MemResult<ParseOutco
                 b'o' => only_matching = true, b'q' => quiet = true,
                 b'f' => {
                     let tail = rest.get(j + 1..).unwrap_or(b"");
-                    if !tail.is_empty() { pattern_files.try_push(bytes_in(tail, b)?)?; }
-                    else if let Some(next) = args.get(idx + 1) { idx += 1; pattern_files.try_push(bytes_in(next, b)?)?; }
-                    else { return Ok(ParseOutcome::Error(make_diag(b, &[b"option requires an argument -- 'f'"])?, 2)); }
+                    if !tail.is_empty() { pattern_files.try_push(bytes_in(tail, &b)?)?; }
+                    else if let Some(next) = args.get(idx + 1) { idx += 1; pattern_files.try_push(bytes_in(next, &b)?)?; }
+                    else { return Ok(Err(support::usage_error(ctx, "grep", b"option requires an argument -- 'f'", 2)?)); }
                     break;
                 }
-                _ => {
-                    let slice = rest.get(j..).unwrap_or(b"");
-                    let len = if slice.is_empty() { 0 } else { decode_scalar(slice, 0).1 };
-                    return Ok(ParseOutcome::Error(make_diag(b, &[b"invalid option -- '", slice.get(..len).unwrap_or(slice), b"'"])?, 1));
-                }
+                _ => return Ok(Err(support::invalid_bundle_opt(ctx, "grep", rest.get(j..).unwrap_or(b""))?)),
             }
             j += 1;
         }
         idx += 1;
     }
 
-    let mut patterns = KVec::new_in(b);
+    let mut patterns = KVec::new_in(&b);
     if e_args.is_empty() && pattern_files.is_empty() {
         if operands.is_empty() {
-            return Ok(ParseOutcome::Error(make_diag(b, &[b"missing pattern"])?, 2));
+            return Ok(Err(support::usage_error(ctx, "grep", b"missing pattern", 2)?));
         }
-        let first = operands.remove(0);
-        for p in first.split(|&c| c == b'\n') { patterns.try_push(bytes_in(p, b)?)?; }
-    } else {
-        for a in e_args.as_slice() {
-            for p in a.split(|&c| c == b'\n') { patterns.try_push(bytes_in(p, b)?)?; }
-        }
+        e_args.try_push(operands.remove(0))?;
+    }
+    for a in e_args.as_slice() {
+        for p in a.split(|&c| c == b'\n') { patterns.try_push(bytes_in(p, &b)?)?; }
     }
     let mode = if has_f { Mode::Fixed } else if has_e { Mode::Extended } else if has_p { Mode::Perl } else { Mode::Basic };
     let output = if quiet { OutputMode::Quiet }
@@ -306,7 +221,7 @@ fn parse_args(args: &[KBytes], forced: Mode, b: &Budget) -> MemResult<ParseOutco
         else if files_nomatch { OutputMode::FilesNoMatch }
         else if count { OutputMode::Count }
         else { OutputMode::Lines };
-    Ok(ParseOutcome::Ok(ParsedArgs {
+    Ok(Ok(ParsedArgs {
         opts: GrepOpts { mode, ignore_case, invert_match, whole_word, line_regexp, line_number, no_filename, only_matching, output, max_count },
         patterns, pattern_files, operands,
     }))
@@ -353,7 +268,7 @@ impl Matcher {
             if flags.ignore_case { max_len.saturating_mul(2).max(4) } else { max_len.saturating_sub(1) }
         });
         let exact_ascii = if allow_exact && !flags.ignore_case && !flags.whole_word && !flags.line_regexp && patterns.len() == 1 {
-            extract_exact_ascii(patterns.first().map_or(b"".as_slice(), |p| p.as_slice()), mode, b)?
+            extract_exact_ascii(patterns.first().map_or(b"".as_slice(), KBytes::as_slice), mode, b)?
         } else { None };
         Ok(Ok(Self { regexes, prefilter, prefilter_overlap, exact_ascii }))
     }
@@ -432,29 +347,23 @@ fn extract_exact_ascii(pat: &[u8], mode: Mode, b: &Budget) -> MemResult<Option<K
     if mode == Mode::Fixed { return Ok(pat.is_ascii().then(|| bytes_in(pat, b)).transpose()?); }
     let mut out = KVec::new_in(b);
     if !parse_literal_branches(pat, mode == Mode::Basic, false, &mut out, b)? { return Ok(None); }
-    let lit = out.pop();
-    Ok(lit.filter(|v| v.is_ascii()))
+    Ok(out.pop().filter(|v| v.is_ascii()))
 }
 
 fn extract_prefilter(patterns: &[KBytes], mode: Mode, b: &Budget) -> MemResult<Option<KVec<KBytes>>> {
     if patterns.is_empty() { return Ok(None); }
     let mut needles = KVec::new_in(b);
-    match mode {
-        Mode::Fixed => {
-            if patterns.len() != 1 { return Ok(None); }
-            let pat = patterns.first().map_or(b"".as_slice(), |p| p.as_slice());
+    if mode == Mode::Basic {
+        for pat in patterns {
+            if !parse_literal_branches(pat, true, true, &mut needles, b)? { return Ok(None); }
+        }
+    } else {
+        let Some(pat) = (patterns.len() == 1).then(|| patterns.first().map(KBytes::as_slice)).flatten() else { return Ok(None); };
+        if mode == Mode::Fixed {
             if pat.is_empty() || pat.len() > MAX_NEEDLE { return Ok(None); }
             needles.try_push(bytes_in(pat, b)?)?;
-        }
-        Mode::Basic => {
-            for pat in patterns {
-                if !parse_literal_branches(pat, true, true, &mut needles, b)? { return Ok(None); }
-            }
-        }
-        Mode::Extended | Mode::Perl => {
-            if patterns.len() != 1 { return Ok(None); }
-            let pat = patterns.first().map_or(b"".as_slice(), |p| p.as_slice());
-            if !parse_literal_branches(pat, false, true, &mut needles, b)? { return Ok(None); }
+        } else if !parse_literal_branches(pat, false, true, &mut needles, b)? {
+            return Ok(None);
         }
     }
     Ok((!needles.is_empty()).then_some(needles))
@@ -463,8 +372,7 @@ fn extract_prefilter(patterns: &[KBytes], mode: Mode, b: &Budget) -> MemResult<O
 fn find_bytes(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
     let Some(&first) = needle.first() else { return Some(start) };
     if needle.len() > haystack.len().saturating_sub(start) { return None; }
-    let last = haystack.len() - needle.len();
-    let mut i = start;
+    let (last, mut i) = (haystack.len() - needle.len(), start);
     while i <= last {
         if haystack.get(i) == Some(&first) && haystack.get(i..i + needle.len()) == Some(needle) { return Some(i); }
         i += 1;
@@ -538,6 +446,33 @@ struct InputScan {
     window: Option<WindowState>, only_match: Option<OnlyMatchState>,
 }
 
+impl InputScan {
+    fn materialize_line(&mut self, borrowed: Option<(usize, usize, usize)>) -> MemResult<()> {
+        if let Some((ci, s, e)) = borrowed {
+            if let Some(sl) = self.data.chunks().nth(ci).and_then(|c| c.get(s..e)) {
+                self.line_buf.try_extend_from_slice(sl)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn bump_work(&mut self, ctx: &CmdCtx<'_>, delta: u64, cap: u64) -> Result<(), Fail> {
+        self.match_work = self.match_work.saturating_add(delta);
+        if self.match_work > cap {
+            return Err(support::limit(ctx, "search", "matching work", cap, false, "maxLoopIterations"));
+        }
+        Ok(())
+    }
+
+    fn bump_record(&mut self, ctx: &CmdCtx<'_>, cap: u64) -> Result<(), Fail> {
+        self.records += 1;
+        if self.records > cap {
+            return Err(support::limit(ctx, "search", "result", cap, false, "maxArrayElements"));
+        }
+        Ok(())
+    }
+}
+
 struct GrepFrame {
     opts: GrepOpts,
     patterns: KVec<KBytes>,
@@ -566,35 +501,12 @@ impl GrepFrame {
         }
     }
 
-    fn flush_only(out_buf: KChunks, err_buf: KBytes, exit_code: i32, b: &Budget) -> Self {
-        Self {
-            opts: GrepOpts {
-                mode: Mode::Basic, ignore_case: false, invert_match: false, whole_word: false,
-                line_regexp: false, line_number: false, no_filename: false, only_matching: false,
-                output: OutputMode::Lines, max_count: None,
-            },
-            patterns: KVec::new_in(b), pattern_files: KVec::new_in(b), operands: KVec::new_in(b),
-            matcher: Matcher::empty(b), stdin_cache: None, stdin_loaded: false,
-            stdin_used_by_pfile: false, stdin_used_by_operand: false,
-            any_selected: false, had_error: false, out_buf, err_buf,
-            phase: Phase::Flush { out_charged: false, err_pos: 0, exit_code },
-        }
-    }
-
     fn show_filename(&self) -> bool { !self.opts.no_filename && self.operands.len() > 1 }
     fn max_array(&self, ctx: &CmdCtx<'_>) -> u64 { ctx.limits().vals[I_ARRAY_ELEMENTS] }
     fn work_cap(&self, ctx: &CmdCtx<'_>) -> u64 {
         let max_arr = self.max_array(ctx);
         let max_loop = limits::index_of("maxLoopIterations").and_then(|i| ctx.limits().vals.get(i).copied()).unwrap_or(u64::MAX);
         max_loop.max(max_arr.min(max_loop.saturating_mul(10)))
-    }
-
-    fn enter_error(&mut self, parts: &[&[u8]], status: i32) -> Result<(), Fail> {
-        self.out_buf.clear();
-        self.err_buf.clear();
-        push_diag(&mut self.err_buf, parts)?;
-        self.phase = Phase::Flush { out_charged: false, err_pos: 0, exit_code: status };
-        Ok(())
     }
 
     fn append_out(&mut self, ctx: &CmdCtx<'_>, data: &[u8]) -> Result<(), Fail> {
@@ -631,26 +543,26 @@ impl GrepFrame {
         if ctx.stdin().is_empty() { self.stdin_loaded = true; Ok(true) } else { Ok(false) }
     }
 
+    fn push_pattern(&mut self, ctx: &CmdCtx<'_>, pat: KBytes, max_arr: u64) -> Result<(), Fail> {
+        self.patterns.try_push(pat)?;
+        if self.patterns.len() as u64 > max_arr {
+            return Err(support::limit(ctx, "grep", "array element", max_arr, false, "maxArrayElements"));
+        }
+        Ok(())
+    }
+
     fn add_patterns_from_chunks(&mut self, ctx: &CmdCtx<'_>, chunks: &KChunks) -> Result<(), Fail> {
         if chunks.is_empty() { return Ok(()); }
-        let b = ctx.live_budget().clone();
-        let max_arr = self.max_array(ctx);
+        let (b, max_arr) = (ctx.live_budget().clone(), self.max_array(ctx));
         let mut cur = KBytes::new_in(&b);
         for slice in chunks.chunks() {
             for &c in slice {
-                if c == b'\n' {
-                    self.patterns.try_push(core::mem::replace(&mut cur, KBytes::new_in(&b)))?;
-                    if self.patterns.len() as u64 > max_arr {
-                        return Err(cmd_limit(&b, b"grep: ", b"array element", max_arr, "maxArrayElements"));
-                    }
-                } else { cur.try_push(c)?; }
+                if c == b'\n' { self.push_pattern(ctx, core::mem::replace(&mut cur, KBytes::new_in(&b)), max_arr)?; }
+                else { cur.try_push(c)?; }
             }
         }
         if chunks.chunks().last().and_then(|s| s.last().copied()) != Some(b'\n') {
-            self.patterns.try_push(cur)?;
-            if self.patterns.len() as u64 > max_arr {
-                return Err(cmd_limit(&b, b"grep: ", b"array element", max_arr, "maxArrayElements"));
-            }
+            self.push_pattern(ctx, cur, max_arr)?;
         }
         Ok(())
     }
@@ -685,8 +597,14 @@ impl GrepFrame {
     }
 
     fn done_phase(&self) -> Phase {
-        let code = if self.had_error { 2 } else if self.any_selected { 0 } else { 1 };
-        Phase::Flush { out_charged: false, err_pos: 0, exit_code: code }
+        let exit_code = if self.had_error { 2 } else if self.any_selected { 0 } else { 1 };
+        Phase::Flush { out_charged: false, err_pos: 0, exit_code }
+    }
+
+    fn maybe_stop_input(&mut self, scan: &InputScan) {
+        if matches!(self.opts.output, OutputMode::Lines) && self.opts.max_count.is_some_and(|m| scan.selected_count >= m) {
+            self.phase = Phase::NextInput { idx: scan.idx + 1 };
+        }
     }
 }
 
@@ -722,9 +640,7 @@ impl CmdFrame for GrepFrame {
                         None => {
                             let path = pf_name.as_slice();
                             if path.is_empty() || path.contains(&0) {
-                                let name = bytes_in(path, &b)?;
-                                self.enter_error(&[&name, b": No such file or directory"], 2)?;
-                                continue;
+                                return diag_usage(ctx, &[path, b": No such file or directory"], 2);
                             }
                             ctx.charge_work((path.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
                             VfsAccess::read_all(ctx, path, u64::MAX)?
@@ -738,14 +654,10 @@ impl CmdFrame for GrepFrame {
                             self.phase = next_phase;
                         }
                         VfsPoll::Ready(Err(Code::NoSpace)) => return Err(Fail::Mem(MemError::Ceiling)),
-                        VfsPoll::Ready(Err(c)) => {
-                            let name = bytes_in(self.pattern_files.get(pf_idx).map_or(b"".as_slice(), |p| p.as_slice()), &b)?;
-                            let msg = if c == Code::IsDirectory { b": Is a directory".as_slice() } else { b": No such file or directory".as_slice() };
-                            self.enter_error(&[&name, msg], 2)?;
-                        }
-                        VfsPoll::Ready(_) => {
-                            let name = bytes_in(self.pattern_files.get(pf_idx).map_or(b"".as_slice(), |p| p.as_slice()), &b)?;
-                            self.enter_error(&[&name, b": No such file or directory"], 2)?;
+                        VfsPoll::Ready(res) => {
+                            let path = self.pattern_files.get(pf_idx).map_or(b"".as_slice(), KBytes::as_slice);
+                            let msg = if matches!(res, Err(Code::IsDirectory)) { b": Is a directory".as_slice() } else { b": No such file or directory".as_slice() };
+                            return diag_usage(ctx, &[path, msg], 2);
                         }
                     }
                 }
@@ -754,10 +666,9 @@ impl CmdFrame for GrepFrame {
                         return Ok(CmdPoll::Done(1));
                     }
                     if self.opts.mode == Mode::Perl && self.patterns.len() > 1 {
-                        let first = self.patterns.first().map_or(b"".as_slice(), |p| p.as_slice());
+                        let first = self.patterns.first().map_or(b"".as_slice(), KBytes::as_slice);
                         if self.patterns.as_slice().iter().any(|p| p.as_slice() != first) {
-                            self.enter_error(&[b"the -P option only supports a single pattern"], 2)?;
-                            continue;
+                            return support::usage_error(ctx, "grep", b"the -P option only supports a single pattern", 2);
                         }
                         self.patterns.truncate(1);
                     }
@@ -768,31 +679,26 @@ impl CmdFrame for GrepFrame {
                     let allow_pf = !self.operands.is_empty() && !self.opts.invert_match && !self.opts.line_regexp;
                     match Matcher::compile(self.patterns.as_slice(), self.opts.mode, flags, allow_pf, !self.opts.only_matching, &b)? {
                         Ok(m) => self.matcher = m,
-                        Err(bad) => { self.enter_error(&[b"invalid regular expression: ", &bad], 2)?; continue; }
+                        Err(bad) => return diag_usage(ctx, &[b"invalid regular expression: ", &bad], 2),
                     }
                     let max_arr = self.max_array(ctx);
                     if self.operands.len() as u64 > max_arr {
-                        return Err(cmd_limit(&b, b"grep: ", b"array element", max_arr, "maxArrayElements"));
+                        return Err(support::limit(ctx, "grep", "array element", max_arr, false, "maxArrayElements"));
                     }
                     self.phase = Phase::NextInput { idx: 0 };
                 }
                 Phase::NextInput { idx } => {
-                    if self.operands.is_empty() {
-                        if idx > 0 { self.phase = self.done_phase(); continue; }
-                        let data = if self.stdin_used_by_pfile { KChunks::new_in(&b) } else {
-                            if !self.ensure_stdin(ctx)? { self.phase = Phase::NextInput { idx }; return Ok(CmdPoll::Yield); }
-                            self.stdin_cache.take().unwrap_or_else(|| KChunks::new_in(&b))
-                        };
-                        let scan = self.start_scan(ctx, idx, bytes_in(b"(standard input)", &b)?, data);
-                        self.phase = Phase::Scan(scan);
-                        continue;
-                    }
-                    let Some(op) = self.operands.get(idx) else { self.phase = self.done_phase(); continue; };
-                    let op_bytes = op.as_slice();
+                    let is_default = self.operands.is_empty();
+                    if is_default && idx > 0 { self.phase = self.done_phase(); continue; }
+                    let op_bytes = if is_default { b"-".as_slice() } else {
+                        let Some(op) = self.operands.get(idx) else { self.phase = self.done_phase(); continue; };
+                        op.as_slice()
+                    };
                     if op_bytes == b"-" {
-                        let data = if self.stdin_used_by_operand { KChunks::new_in(&b) } else {
+                        let used = if is_default { self.stdin_used_by_pfile } else { self.stdin_used_by_operand };
+                        let data = if used { KChunks::new_in(&b) } else {
                             if !self.ensure_stdin(ctx)? { self.phase = Phase::NextInput { idx }; return Ok(CmdPoll::Yield); }
-                            self.stdin_used_by_operand = true;
+                            if !is_default { self.stdin_used_by_operand = true; }
                             self.stdin_cache.take().unwrap_or_else(|| KChunks::new_in(&b))
                         };
                         let scan = self.start_scan(ctx, idx, bytes_in(b"(standard input)", &b)?, data);
@@ -821,13 +727,13 @@ impl CmdFrame for GrepFrame {
                             self.phase = Phase::Scan(scan);
                         }
                         VfsPoll::Ready(Err(Code::NoSpace)) => return Err(Fail::Mem(MemError::Ceiling)),
-                        VfsPoll::Ready(Err(Code::IsDirectory)) => {
-                            if !matches!(self.opts.output, OutputMode::Quiet) { push_diag(&mut self.err_buf, &[&name, b": Is a directory"])?; }
-                            self.phase = Phase::NextInput { idx: idx + 1 };
-                        }
-                        VfsPoll::Ready(_) => {
-                            self.had_error = true;
-                            if !matches!(self.opts.output, OutputMode::Quiet) { push_diag(&mut self.err_buf, &[&name, b": No such file or directory"])?; }
+                        VfsPoll::Ready(res) => {
+                            let is_dir = matches!(res, Err(Code::IsDirectory));
+                            if !is_dir { self.had_error = true; }
+                            if !matches!(self.opts.output, OutputMode::Quiet) {
+                                let msg = if is_dir { b": Is a directory".as_slice() } else { b": No such file or directory".as_slice() };
+                                push_diag(&mut self.err_buf, &[&name, msg])?;
+                            }
                             self.phase = Phase::NextInput { idx: idx + 1 };
                         }
                     }
@@ -912,7 +818,7 @@ impl GrepFrame {
                             if c == b'\n' {
                                 *newlines += 1;
                                 if *newlines >= max_arr {
-                                    return Err(cmd_limit(b, b"search: ", b"line", max_arr, "maxArrayElements"));
+                                    return Err(support::limit(ctx, "search", "line", max_arr, false, "maxArrayElements"));
                                 }
                             }
                         }
@@ -920,10 +826,7 @@ impl GrepFrame {
                     if end >= chunk.len() { *chunk_idx += 1; *offset = 0; } else { *offset = end; }
                     return Ok(None);
                 }
-                scan.match_work = scan.match_work.saturating_add(scan.data.len().div_ceil(1024));
-                if scan.match_work > work_cap {
-                    return Err(cmd_limit(b, b"search: ", b"matching work", work_cap, "maxLoopIterations"));
-                }
+                scan.bump_work(ctx, scan.data.len().div_ceil(1024), work_cap)?;
                 scan.stage = ScanStage::Lines;
                 return Ok(None);
             }
@@ -937,14 +840,14 @@ impl GrepFrame {
                 .map_err(map_match_err)?;
             return match res {
                 None => { scan.window = Some(win); Ok(None) }
-                Some(true) => self.on_line_matched(ctx, scan, win.line_num, true, max_arr, b),
+                Some(true) => self.on_line_matched(ctx, scan, win.line_num, true, max_arr),
                 Some(false) => {
                     if let Some(re) = self.matcher.regexes.as_slice().get(win.pat_idx + 1) {
                         win.pat_idx += 1;
                         win.search = re.start_match(b)?;
                         scan.window = Some(win);
                         Ok(None)
-                    } else { self.on_line_matched(ctx, scan, win.line_num, false, max_arr, b) }
+                    } else { self.on_line_matched(ctx, scan, win.line_num, false, max_arr) }
                 }
             };
         }
@@ -984,17 +887,12 @@ impl GrepFrame {
 
         scan.line_num += 1;
         ctx.charge_work(1)?;
-        scan.match_work = scan.match_work.saturating_add(1);
-        if scan.match_work > work_cap {
-            return Err(cmd_limit(b, b"search: ", b"matching work", work_cap, "maxLoopIterations"));
-        }
+        scan.bump_work(ctx, 1, work_cap)?;
 
         let only_mode = self.opts.only_matching && !self.opts.invert_match && matches!(self.opts.output, OutputMode::Lines | OutputMode::Count);
         let line_len = borrowed.map_or(scan.line_buf.len(), |(_, s, e)| e.saturating_sub(s));
         if only_mode || (line_len > LONG_LINE && !self.matcher.regexes.is_empty()) {
-            if let Some((ci, s, e)) = borrowed {
-                if let Some(sl) = scan.data.chunks().nth(ci).and_then(|c| c.get(s..e)) { scan.line_buf.try_extend_from_slice(sl)?; }
-            }
+            scan.materialize_line(borrowed)?;
             if only_mode {
                 return self.step_only_matching(ctx, scan, OnlyMatchState { pos: 0, matched_any: false, line_num }, max_arr, work_cap, b);
             }
@@ -1013,16 +911,14 @@ impl GrepFrame {
         };
         if matched ^ self.opts.invert_match {
             if matches!(self.opts.output, OutputMode::Lines) && !self.opts.only_matching {
-                if let Some((ci, s, e)) = borrowed {
-                    if let Some(sl) = scan.data.chunks().nth(ci).and_then(|c| c.get(s..e)) { scan.line_buf.try_extend_from_slice(sl)?; }
-                }
+                scan.materialize_line(borrowed)?;
             }
-            return self.on_line_matched(ctx, scan, line_num, matched, max_arr, b);
+            return self.on_line_matched(ctx, scan, line_num, matched, max_arr);
         }
         Ok(None)
     }
 
-    fn on_line_matched(&mut self, ctx: &CmdCtx<'_>, scan: &mut InputScan, line_num: u64, matched: bool, max_arr: u64, b: &Budget) -> Result<Option<CmdPoll>, Fail> {
+    fn on_line_matched(&mut self, ctx: &CmdCtx<'_>, scan: &mut InputScan, line_num: u64, matched: bool, max_arr: u64) -> Result<Option<CmdPoll>, Fail> {
         if !(matched ^ self.opts.invert_match) { return Ok(None); }
         self.any_selected = true;
         scan.selected_count += 1;
@@ -1037,15 +933,10 @@ impl GrepFrame {
             OutputMode::Count => scan.match_count += 1,
             OutputMode::Lines => {
                 if !self.opts.only_matching {
-                    scan.records += 1;
-                    if scan.records > max_arr {
-                        return Err(cmd_limit(b, b"search: ", b"result", max_arr, "maxArrayElements"));
-                    }
+                    scan.bump_record(ctx, max_arr)?;
                     self.append_line(ctx, &scan.name, line_num, &scan.line_buf)?;
                 }
-                if self.opts.max_count.is_some_and(|m| scan.selected_count >= m) {
-                    self.phase = Phase::NextInput { idx: scan.idx + 1 };
-                }
+                self.maybe_stop_input(scan);
             }
         }
         Ok(None)
@@ -1065,18 +956,12 @@ impl GrepFrame {
             };
             let Some(span) = span else { break };
             om.matched_any = true;
-            scan.match_work = scan.match_work.saturating_add(1);
-            if scan.match_work > work_cap {
-                return Err(cmd_limit(b, b"search: ", b"matching work", work_cap, "maxLoopIterations"));
-            }
+            scan.bump_work(ctx, 1, work_cap)?;
             if span.end > span.start {
                 match self.opts.output {
                     OutputMode::Count => scan.match_count += 1,
                     OutputMode::Lines => {
-                        scan.records += 1;
-                        if scan.records > max_arr {
-                            return Err(cmd_limit(b, b"search: ", b"result", max_arr, "maxArrayElements"));
-                        }
+                        scan.bump_record(ctx, max_arr)?;
                         self.append_line(ctx, &scan.name, om.line_num, scan.line_buf.get(span.start..span.end).unwrap_or(b""))?;
                     }
                     _ => {}
@@ -1089,9 +974,7 @@ impl GrepFrame {
         if om.matched_any {
             self.any_selected = true;
             scan.selected_count += 1;
-            if matches!(self.opts.output, OutputMode::Lines) && self.opts.max_count.is_some_and(|m| scan.selected_count >= m) {
-                self.phase = Phase::NextInput { idx: scan.idx + 1 };
-            }
+            self.maybe_stop_input(scan);
         }
         Ok(None)
     }
@@ -1111,17 +994,6 @@ mod tests {
         let mut out = KVec::new_in(b);
         for s in list { out.try_push(bytes_in(s, b).unwrap()).unwrap(); }
         out
-    }
-    fn parse_ok(list: &[&[u8]], forced: Mode) -> ParsedArgs {
-        let b = budget();
-        match parse_args(&mk_args(&b, list), forced, &b).unwrap() { ParseOutcome::Ok(p) => p, _ => panic!("expected Ok") }
-    }
-    fn parse_err(list: &[&[u8]], forced: Mode) -> (std::string::String, i32) {
-        let b = budget();
-        match parse_args(&mk_args(&b, list), forced, &b).unwrap() {
-            ParseOutcome::Error(e, c) => (std::string::String::from_utf8(e.to_vec()).unwrap(), c),
-            _ => panic!("expected Error"),
-        }
     }
     fn make_shell(files: &[(&[u8], &[u8])], overrides: &[(&str, u64)], host: Option<&[u8]>) -> KRc<Shell> {
         crate::mem::testing::reset(CEIL);
@@ -1161,32 +1033,32 @@ mod tests {
             (b"0", None), (b"0x2", None), (b"-1", None), (b"x", None), (b"", None)] {
             assert_eq!(parse_max_count(s), w);
         }
-        let p = parse_ok(&[b"-in", b"-ifpats.txt", b"-m2", b"--max-count=5", b"a.txt"], Mode::Basic);
-        assert!(p.opts.ignore_case && p.opts.line_number && p.opts.max_count == Some(5));
-        assert_eq!(p.pattern_files[0].as_slice(), b"pats.txt");
-        assert_eq!(parse_ok(&[b"-E", b"-F", b"x"], Mode::Basic).opts.mode, Mode::Fixed);
-        assert_eq!(parse_ok(&[b"-P", b"-E", b"x"], Mode::Basic).opts.mode, Mode::Extended);
-        assert_eq!(parse_ok(&[b"-E", b"x"], Mode::Fixed).opts.mode, Mode::Fixed);
-        assert_eq!(parse_ok(&[b"-qlLc", b"x"], Mode::Basic).opts.output, OutputMode::Quiet);
-        assert_eq!(parse_ok(&[b"-lLc", b"x"], Mode::Basic).opts.output, OutputMode::FilesMatch);
-        assert_eq!(parse_ok(&[b"-Lc", b"x"], Mode::Basic).opts.output, OutputMode::FilesNoMatch);
-        assert_eq!(parse_ok(&[b"--", b"-v", b"-"], Mode::Basic).operands[0].as_slice(), b"-");
-        assert_eq!(parse_err(&[], Mode::Basic), ("grep: missing pattern\n".into(), 2));
-        for (argv, msg, code) in [
-            (vec![b"-e".as_slice()], "grep: invalid option -- 'e'\n", 1),
-            (vec![b"-m".as_slice()], "grep: invalid option -- 'm'\n", 1),
-            (vec![b"-m1x".as_slice(), b"a"], "grep: invalid option -- 'm'\n", 1),
-            (vec![b"-ie".as_slice(), b"a"], "grep: invalid option -- 'e'\n", 1),
-            (vec![b"-f".as_slice()], "grep: option requires an argument -- 'f'\n", 2),
-            (vec![b"--file".as_slice()], "grep: option '--file' requires an argument\n", 2),
-            (vec![b"--bogus".as_slice(), b"a"], "grep: unrecognized option '--bogus'\n", 1),
-            (vec![b"-r".as_slice(), b"a"], "grep: invalid option -- 'r'\n", 1),
-            (vec![b"-A".as_slice(), b"1", b"a"], "grep: invalid option -- 'A'\n", 1),
-            (vec![b"--include=*.txt".as_slice(), b"a"], "grep: unrecognized option '--include=*.txt'\n", 1),
-        ] { assert_eq!(parse_err(&argv, Mode::Basic), (msg.into(), code)); }
-        let b = budget();
-        assert!(matches!(parse_args(&mk_args(&b, &[b"-i", b"--help", b"x"]), Mode::Basic, &b).unwrap(), ParseOutcome::Help));
-        assert_eq!(parse_ok(&[b"--", b"--help"], Mode::Basic).patterns[0].as_slice(), b"--help");
+        let sh = make_shell(&[(b"/w/a.txt", b"a+\nfoo\nFOO\nbar\n"), (b"/w/p.txt", b"foo\n")], &[], None);
+        for (cmd, code, out, err) in [
+            ("grep -in -ifp.txt -m2 --max-count=1 a.txt", 0, "2:foo\n", ""),
+            ("grep -E -F 'a+' a.txt", 0, "a+\n", ""),
+            ("fgrep -E 'a+' a.txt", 0, "a+\n", ""),
+            ("grep -P -E 'fo+|bar' a.txt", 0, "foo\nbar\n", ""),
+            ("grep -qlLc foo a.txt", 0, "", ""),
+            ("grep -lLc foo a.txt", 0, "a.txt\n", ""),
+            ("grep -Lc zzz a.txt", 1, "a.txt\n", ""),
+            ("grep -- --help", 0, "--help\n", ""),
+            ("grep", 2, "", "grep: missing pattern\n"),
+            ("grep -e", 1, "", "grep: invalid option -- 'e'\n"),
+            ("grep -m", 1, "", "grep: invalid option -- 'm'\n"),
+            ("grep -m1x a", 1, "", "grep: invalid option -- 'm'\n"),
+            ("grep -ie a", 1, "", "grep: invalid option -- 'e'\n"),
+            ("grep -f", 2, "", "grep: option requires an argument -- 'f'\n"),
+            ("grep --file", 2, "", "grep: option '--file' requires an argument\n"),
+            ("grep --bogus a", 1, "", "grep: unrecognized option '--bogus'\n"),
+            ("grep -r a", 1, "", "grep: invalid option -- 'r'\n"),
+            ("grep -A 1 a", 1, "", "grep: invalid option -- 'A'\n"),
+            ("grep --include=*.txt a", 1, "", "grep: unrecognized option '--include=*.txt'\n"),
+            ("grep -i --help", 0, HELP, ""),
+        ] {
+            let (r, o, e, _) = run(&sh, cmd, b"--help\n", 100_000);
+            assert_eq!((r.exit, o.as_slice(), e.as_slice()), (code, out.as_bytes(), err.as_bytes()), "{cmd}");
+        }
     }
 
     #[test]
@@ -1240,8 +1112,6 @@ mod tests {
         }
         let (r, out, err, _) = run(&sh, "grep --help", b"", 100_000);
         assert_eq!((r.exit, err.as_slice(), out.len()), (0, b"".as_slice(), 1687));
-        assert!(out.starts_with(b"grep - print lines that match patterns\n\nUsage: grep [OPTION]... PATTERN [FILE]...\n\nDescription:\n  Search for PATTERN in each FILE.\n"));
-        assert!(out.ends_with(b"      --help               display this help and exit\n"));
     }
 
     #[test]
