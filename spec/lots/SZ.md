@@ -263,85 +263,68 @@ raw, 5–8 KB gz, inside the family caps. Loader and manifest: about 1,200 B gz,
 
 | Alternative | Reason |
 |---|---|
-| Monolith, tuned | Meets the total only with the same rewrite, and its cold path equals its total: 176 KB against the reference's 138 KB eager entry. Per-command caps need symbol attribution instead of file sizes. Kept as the `mono` flavour only. |
-| One module per command (about 70 files) | Overhead 70–110 KB raw (E, 1.0–1.6 KB each): more than half of the family budget. |
-| Host-mediated ABI, one memory per module | Every stdin/stdout chunk and VFS payload is copied through JS; each module carries its own allocator and containers (E: 8–10 KB each). D13 rejected the copy cost already. |
-| Component-model split (one component per family) | Needs a component runtime in the browser package and canonical-ABI copies on every call; adds bytes on both sides. |
-| Position-independent side modules | Dynamic-linking support on the pinned stable toolchain is `unverified`; adds GOT indirection and relocation code. Fixed bases give the same result for a closed module set. |
-| JSPI so the kernel can call out and stay recursive | Not available on every target runtime of D15 (U); D4 chose inverted control for that reason. |
-| Commands written in JS on the host | Contradicts WASM-first; the reference pays about 4 KB gz per command this way (353 KB / 85, E). |
-| Commands interpreted from a compact bytecode DSL | Needs a first-party language, compiler and debugger; inner loops would run interpreted, which puts M4 at risk (E). |
-| Keep the explicit-frame interpreter and shrink it | Floor estimated at 245 KB gz for the core (section 5.6): `P_total` at parity would stay near 1.0x. |
+| Monolith in the default tarball | Same total only with the same interpreter work; cold path equals total. Kept as `mono` and as the fallback of P3. |
+| One module per command | 70 modules at P3 cost: 70–105 KB raw (E), over half of the family node. |
+| One memory per module, host-mediated ABI | Copies every chunk through JS; one allocator and container set per module (E: 8–10 KB each); rejected by D13 already. |
+| Component per family | Needs a component runtime and canonical-ABI copies in the browser package. |
+| Position-independent side modules | Dynamic-linking support on the pin is `unverified`; adds indirection. Fixed slots suffice for a closed set. |
+| JSPI, recursive kernel calling out | Not available on every runtime of D15 (U); D4 chose inverted control. |
+| Commands in host JS | Contradicts WASM-first. |
+| Commands in a bytecode DSL | A first-party language and compiler; interpreted inner loops put M4 at risk (E). |
 
-## 5. Shrinking the core: levers with derivations
+## 5. Shrinking the core: levers
 
 ### 5.1 Build levers
 
-| Lever | Saving | Source | Decision |
+| Lever | Saving | Tag | Decision |
 |---|---|---|---|
-| `wasm-opt --converge --low-memory-unused --zero-filled-memory --strip-producers` | 2.9 KB raw / 1.4 KB gz | M, audit 6 | apply |
-| Keep `--no-inline=*` | removing it costs +7.9 KB gz | M, audit 6 | keep |
-| `build-std=core,alloc`, immediate-abort panics, `location-detail=none`, `fmt-debug=none` | 30–40 KB raw / 15–20 KB gz at today's size; about 5–8 KB gz at target size once 5.3 is applied | E, audit 6 | OD2 |
-| `--icf=all` at link | `unmeasured` | — | measure in A1 |
+| `wasm-opt --converge --low-memory-unused --zero-filled-memory --strip-producers` | 1.4 KB gz | M, audit 6 | apply (A1) |
+| Keep `--no-inline=*` | removing it costs 7.9 KB gz | M, audit 6 | keep |
+| `--icf=all` | `unmeasured` | — | measure in A1 |
+| `build-std=core,alloc`, immediate-abort panics, no location detail | P6 | E, audit 6 | OD2 |
 
-Trade-off of the `build-std` lever: the flags are unstable. They need either a pinned nightly toolchain or the
-pinned stable compiler run with its unstable switches enabled, plus the `rust-src` component. Both keep one
-pinned compiler binary; both can break on a toolchain bump, and the exact flag spellings on the pin are `U`.
-Without it, 789 panic `Location`s (12,624 B) and 71 path strings (2,471 B) stay until rule R4 removes their
-sources (M, audit 3).
+Trade-off of the last lever: the flags are unstable and need the `rust-src` component. They run either on the
+pinned stable compiler with its unstable switches enabled or on a pinned nightly. Flag spellings on the pin
+are (U). Without it, 789 panic `Location`s and 71 path strings (15,095 B, M) remain until R4 removes their
+sources.
 
-### 5.2 `mem`: type-erased containers
+### 5.2 `mem`: type-erased containers (P4)
 
-Measured: 682 functions, 87,588 B; `KVec::try_push` 63 instances (8,981 B), `KMap::try_insert` 13 (10,714 B),
-`KVec::grow_amortized` 32 (5,696 B). Each `KVec` also carries a `Budget` handle.
+Measured: 682 functions, 87,588 B; `KVec::try_push` x63, `KMap::try_insert` x13, `KVec::grow_amortized` x32;
+every `KVec` holds a `Budget` handle. Design: one erased vector (grow, push slot, insert, drop take element
+size and alignment); `KVec<T>` is an inlined shim emitting one call; one erased ordered map with a comparator
+pointer, or a sorted vector under 32 entries; containers of one owner share its budget.
 
-Design: one erased `RawVec` (pointer, length, capacity) whose grow, push-slot, insert and drop paths take the
-element size and alignment as arguments; `KVec<T>` becomes an `#[inline(always)]` shim that emits one call.
-`KMap` becomes one erased ordered map (key and value sizes, comparator function pointer), or a sorted vector
-for maps bounded below 32 entries. Containers of one owner share the owner's budget instead of holding a
-handle each. Target 8,000 B: saving 55–65 KB raw (E: the generic instances disappear; shims add call-site
-bytes).
+### 5.3 Library residue (P6)
 
-### 5.3 Library residue
+| Item | Today (M) | Action |
+|---|---:|---|
+| `dec2flt` + power-of-five table | 4,305 B code + 10,309 B data (10.3 KB gz) | bounded decimal parser in `num` (A2) |
+| `core::fmt` | 8,153 B; 66 `write!`/`format_args!` sites outside tests | R3 (A5) |
+| Unicode tables | 2,919 B + 8,329 B data | pulled by `Debug` escapes and panics; gone with R3/R4. Tables that commands need live in their family |
+| Panic machinery | 1,830 B + 15,095 B data | R4, then 5.1 |
+| Analysis and coverage tables | 13,475 B + 9,569 B | `dev` family |
+| `printf` formatting | 27,759 B + 4,810 B | `fmt` family, sharing the number formatter |
 
-| Item | Today (M) | Action | Saving (E) |
-|---|---:|---|---:|
-| `dec2flt` code + `POWER_OF_FIVE_128` | 4,305 B code + 10,309 B data (10.3 KB gz, incompressible) | replace the two `f64::from_str` calls by a bounded decimal parser in `num` | 14 KB raw / 11.5 KB gz |
-| `core::fmt` | 8,153 B + 66 `write!`/`format_args!` sites in non-test source | rule R3 | 8–10 KB raw |
-| Unicode tables | 2,919 B code + 8,329 B data (6.2 KB gz) | pulled by `Debug` string escapes and panics; gone with R3/R4. Case and width tables needed by commands live in `txa`/`re`, compact | 10 KB raw |
-| Panic machinery | 1,830 B code + 15,095 B data | R4, then 5.1 | 15 KB raw |
-| `__analyze_sites` + coverage tables | 13,475 B + 9,569 B | move to the `dev` module | 23 KB out of the core |
-| `printf` formatting | 27,759 B + 4,810 B | move to `fmt`; share the number formatter of `num`; target 7 KB | 33 KB out of the core |
-| `hash.rs`, `base64.rs` | `unmeasured` in the audit | move to `hash` | measure in B4 |
+### 5.4 Flat ABI in the default package (OD4, P5)
 
-### 5.4 Flat ABI in the default package (OD4)
+Measured: `abi/exports` 26,255 B without analysis, `glue` 29,387 B, about 7.9 KB of wasm sections; and 52,453
+B of `host/core/abi/*.js` source in the browser graph. Design: a few plain exports (`k_call(op, ptr, len)`
+and the take functions) and one compact byte encoding with a single encoder and decoder per side. The WIT
+remains the contract of `mono`; a differential test replays the committed cases through both.
 
-Measured: `abi/exports` 39,730 B (26,255 B without `__analyze_sites`) and `glue` 29,387 B in the kernel;
-`host/core/abi/*.js` is 52,453 B of source inside the browser closure. That is the canonical ABI of the frozen
-WIT (D3, D16): lifting and lowering of nested records on both sides.
+### 5.5 Snapshot
 
-Design: the `split` build exports a handful of plain functions (`k_call(op, ptr, len) -> ptr` and the take
-functions). Requests and outcomes are a compact byte encoding written by one encoder and one decoder on each
-side. The WIT stays the contract of the `mono` component; a differential test replays the committed cases
-through both ABIs. Target: 8,000 B in the kernel (saving 45–55 KB raw / 18–22 KB gz, E) and about 4 KB gz
-less JS (E: codecs, descriptors and layout tables replaced by one decoder).
+24,804 B raw / 4,250 B gz (M). A9 measures M1 with and without it. The keep/drop rule is OD12.
 
-### 5.5 Snapshot segment
-
-24,804 B raw / 4,250 B gz (M). It exists for cold start (L2c). Slice A9 measures M1 with and without it in CI.
-Keep it only if it saves at least 1 ms of M1 per 2 KB gz; its size shrinks with the core's initial state.
-Budget inside the core data line: 2,500 B gz.
-
-### 5.6 What the levers give without a new interpreter (E)
+### 5.6 Without interpreter work (E; recomputed from measurements at G1, P11)
 
 | Step | Core raw | Core gz |
 |---|---:|---:|
 | Today, without the 12 commands | 944 KB | 380 KB |
-| After 5.1–5.3 (build, `mem`, residue), 5.4 (flat ABI) and the error type of R2 | about 735 KB | about 300 KB |
-| After moving `re`, `fmt`, `dev` out and shrinking glob and VFS to budget | about 610 KB | about 245 KB |
-| Target | 160 KB | 65.5 KB |
-
-The remaining 450 KB is the interpreter. Hence section 6.
+| After 5.1–5.4 and R2 | about 735 KB | about 300 KB |
+| After `re`, `fmt`, `dev` leave and glob, VFS reach budget | about 610 KB | about 245 KB |
+| Target | 160 KB + snapshot | 67.5 KB |
 
 ## 6. Interpreter restructuring
 
