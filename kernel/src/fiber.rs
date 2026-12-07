@@ -310,35 +310,46 @@ impl Diagnostic {
         }
     }
     fn bytes(&self) -> &[u8] {
-        &self.bytes[..self.len]
+        self.bytes.get(..self.len).unwrap_or(&[])
     }
     pub(crate) fn push(&mut self, s: &[u8]) {
-        let take = s.len().min(self.bytes.len() - self.len);
-        self.bytes[self.len..self.len + take].copy_from_slice(&s[..take]);
+        let take = s.len().min(self.bytes.len().saturating_sub(self.len));
+        for (dst, &src) in self.bytes.get_mut(self.len..).unwrap_or(&mut []).iter_mut().zip(s.iter().take(take)) {
+            *dst = src;
+        }
         self.len += take;
     }
     #[inline(never)]
     pub(crate) fn push_u64(&mut self, mut n: u64) {
         let mut tmp = [0u8; 20];
-        let mut i = 20;
+        let mut i = 20usize;
         loop {
-            i -= 1;
-            tmp[i] = b'0' + (n % 10) as u8;
+            i = i.saturating_sub(1);
+            if let Some(slot) = tmp.get_mut(i) {
+                *slot = b'0' + (n % 10) as u8;
+            }
             n /= 10;
             if n == 0 { break; }
         }
-        self.push(&tmp[i..]);
+        self.push(tmp.get(i..).unwrap_or(b"0"));
+    }
+    #[inline(never)]
+    fn push_lim(&mut self, prefix: &[u8], n: u64, suffix: &[u8]) {
+        self.push(b"bash: ");
+        self.push(prefix);
+        self.push(b" limit exceeded (");
+        self.push_u64(n);
+        self.push(suffix);
+        self.push(b"\n");
     }
 }
 
 impl Write for Diagnostic {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let end = self.len + s.len();
-        self.bytes
-            .get_mut(self.len..end)
-            .ok_or(core::fmt::Error)?
-            .copy_from_slice(s.as_bytes());
-        self.len = end;
+        if s.len() > self.bytes.len().saturating_sub(self.len) {
+            return Err(core::fmt::Error);
+        }
+        self.push(s.as_bytes());
         Ok(())
     }
 }
@@ -678,12 +689,17 @@ impl Fiber {
         }
         let drained = self.stderr.drain_front(n, &mut sink);
         let tail = (n - drained).min(self.stderr_tail.len());
-        sink(&self.stderr_tail[..tail]);
+        sink(self.stderr_tail.get(..tail).unwrap_or(&[]));
         if tail == self.stderr_tail.len() {
             self.stderr_tail = KBytes::new_in(&self.scratch);
         } else if tail != 0 {
-            let remain = self.stderr_tail.len() - tail;
-            self.stderr_tail.as_mut_slice().copy_within(tail.., 0);
+            let remain = self.stderr_tail.len().saturating_sub(tail);
+            let sl = self.stderr_tail.as_mut_slice();
+            for i in 0..remain {
+                if let Some(&v) = sl.get(tail + i) {
+                    if let Some(d) = sl.get_mut(i) { *d = v; }
+                }
+            }
             self.stderr_tail.truncate(remain);
         }
     }
@@ -761,8 +777,14 @@ impl Fiber {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn consume_coverage(&mut self, n: usize) {
-        let remain = self.coverage.len() - n;
-        self.coverage.as_mut_slice().copy_within(n.., 0);
+        let n = n.min(self.coverage.len());
+        let remain = self.coverage.len().saturating_sub(n);
+        let sl = self.coverage.as_mut_slice();
+        for i in 0..remain {
+            if let Some(&v) = sl.get(n + i) {
+                if let Some(d) = sl.get_mut(i) { *d = v; }
+            }
+        }
         self.coverage.truncate(remain);
     }
 
@@ -1075,7 +1097,7 @@ impl Fiber {
     /// KMap uses at most five comparisons per node, with at least eight
     /// keys per non-root node. An insertion can traverse the tree twice.
     fn name_work(len: usize, entries: usize, traversals: usize) -> usize {
-        let comparisons = if entries == 0 { 0 } else { 5 * (1 + entries.ilog2() as usize / 3) };
+        let comparisons = entries.checked_ilog2().map_or(0, |l| 5 * (1 + l as usize / 3));
         len.max(1).saturating_mul(1 + traversals * comparisons)
     }
 
@@ -1100,12 +1122,13 @@ impl Fiber {
             return Ok(self.end_fail(fail));
         }
         if let Outcome::LimitExceeded(name) = outcome {
-            let name = &name[..name.floor_char_boundary(128)];
-            self.finish_early(
+            let name = name.get(..name.floor_char_boundary(128)).unwrap_or(name);
+            self.finish_msg(
                 126,
                 Status::LimitExceeded,
                 Some(name),
-                Some(format_args!("bash: {name} exceeded\n")),
+                true,
+                &[b"bash: ", name.as_bytes(), b" exceeded\n"],
             );
             return Ok(self.done_step());
         }
@@ -1254,7 +1277,8 @@ impl Fiber {
             return Some(self.finish_prepare_err(1, units, None));
         }
         let max_heredoc = limits::index_of("maxHeredocSize")
-            .map_or(u64::MAX, |i| self.shell.lim.vals[i]);
+            .and_then(|i| self.shell.lim.vals.get(i).copied())
+            .unwrap_or(u64::MAX);
         let work_cell = self.work.clone();
         let work_cap = self.shell.lim.vals[I_WORK_UNITS];
         let mut charge = |units: u64| -> Result<(), ()> {
@@ -1319,9 +1343,19 @@ impl Fiber {
 
     #[inline(never)]
     fn finish_prepare_err(&mut self, kind: u8, n: u64, err: Option<syntax::Error>) -> Step {
-        if kind == 0 { self.finish_early(126, Status::LimitExceeded, Some("maxSourceBytes"), Some(format_args!("bash: script input size limit exceeded ({n} bytes)\n"))); }
-        else if kind == 1 { self.finish_early(2, Status::Completed, None, Some(format_args!("bash: syntax error: Parse error at 1:1: Input too large: {n} bytes exceeds limit of 1000000\n"))); }
-        else { self.finish_early(2, Status::Completed, None, Some(format_args!("{}", err.unwrap()))); }
+        let mut t = Diagnostic::new();
+        if kind == 0 {
+            t.push_lim(b"script input size", n, b" bytes)");
+            self.finish_msg(126, Status::LimitExceeded, Some("maxSourceBytes"), true, &[t.bytes()]);
+        } else if kind == 1 {
+            t.push(b"bash: syntax error: Parse error at 1:1: ");
+            t.push(b"Input too large: ");
+            t.push_u64(n);
+            t.push(b" bytes exceeds limit of 1000000\n");
+            self.finish_msg(2, Status::Completed, None, true, &[t.bytes()]);
+        } else if let Some(e) = err {
+            self.finish_early(2, Status::Completed, None, Some(format_args!("{e}")));
+        }
         self.done_step()
     }
 
@@ -1393,7 +1427,7 @@ impl Fiber {
             }
             return Ok(self.command_poll(poll));
         }
-        let mut frame = self.active.take().expect("resumable command has a frame");
+        let Some(mut frame) = self.active.take() else { return Ok(None); };
         let poll = match frame.resume(&mut CmdCtx { fiber: self, xpg_echo: false }, outcome) {
             Ok(poll) => poll,
             Err(fail) => {
@@ -1489,47 +1523,39 @@ impl Fiber {
         let mut text = Diagnostic::new();
         let label = match fail {
             Fail::Output => {
-                let _ = writeln!(text, "bash: pipeline: total output size exceeded (>{} bytes), increase executionLimits.maxOutputSize", self.out_cap);
+                text.push(b"bash: ");
+                text.push(b"pipeline: total output size exceeded (>");
+                text.push_u64(self.out_cap);
+                text.push(b" bytes)");
+                text.push(b", increase executionLimits.");
+                text.push(b"maxOutputSize");
+                text.push(b"\n");
                 "maxOutputSize"
             }
             Fail::Input => {
-                let _ = writeln!(
-                    text,
-                    "bash: stdin size limit exceeded ({} bytes)",
-                    self.in_cap
-                );
-                if lim[I_INPUT_BYTES] <= lim[I_STRING_LENGTH] {
-                    "maxInputBytes"
-                } else {
-                    "maxStringLength"
-                }
+                text.push_lim(b"stdin size", self.in_cap, b" bytes)");
+                if lim[I_INPUT_BYTES] <= lim[I_STRING_LENGTH] { "maxInputBytes" } else { "maxStringLength" }
             }
             Fail::StringLength => {
-                let _ = writeln!(
-                    text,
-                    "bash: word expansion: string length limit exceeded ({} bytes)",
-                    lim[I_STRING_LENGTH]
-                );
+                text.push_lim(b"word expansion: string length", lim[I_STRING_LENGTH], b" bytes)");
                 "maxStringLength"
             }
             Fail::TargetLength => {
-                let _ = writeln!(text, "bash: redirection target: length limit exceeded (1024 bytes)");
+                text.push_lim(b"redirection target: length", 1024, b" bytes)");
                 "maxStringLength"
             }
             Fail::FdLimit(cap) => {
-                let _ = writeln!(text, "bash: too many open file descriptors (max {cap})");
+                text.push(b"bash: ");
+                text.push(b"too many open file descriptors (max ");
+                text.push_u64(cap);
+                text.push(b")\n");
                 "maxFileDescriptors"
             }
             Fail::Elements | Fail::Arguments => {
-                let kind = if matches!(fail, Fail::Elements) {
-                    "array"
-                } else {
-                    "expanded argument"
-                };
-                let _ = writeln!(
-                    text,
-                    "bash: {kind} element limit exceeded ({})",
-                    lim[I_ARRAY_ELEMENTS]
+                text.push_lim(
+                    if matches!(fail, Fail::Elements) { b"array element" } else { b"expanded argument element" },
+                    lim[I_ARRAY_ELEMENTS],
+                    b")",
                 );
                 "maxArrayElements"
             }
