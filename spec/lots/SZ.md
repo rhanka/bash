@@ -401,70 +401,83 @@ the changed modules; above 14 B per line needs a reviewer note.
 
 ## 8. Gates
 
-### 8.1 Where they run
+### 8.1 Integrity of the gates
 
-Only in GitHub CI, on `pull_request` and on `main`. The owner's machine runs no benchmark: `make bench`
-refuses to start unless `CI=true`. Both engines run in the same job, on the same runner, interleaved.
+- **CI only.** Size and speed gates run in GitHub CI. The bench refuses to run outside a GitHub-hosted runner
+  (`GITHUB_ACTIONS` and runner-environment checks). Gate evidence is a CI run, never a number typed in a PR.
+- **Base-commit judges.** The workflow takes `size-budget.json`, the gate scripts, the bench workloads with
+  their expected outputs, and `tools/pins.json` from the **base** commit. A PR cannot weaken the gate, edit
+  the oracle outputs or change the reference pin that judge it; such changes take effect for later PRs only.
+- **Protected paths.** `size-budget.json`, `tools/size-gate.mjs`, `tools/pins.json`,
+  `tools/fetch-tools.mjs`, `bench/**`, `.github/workflows/**` and the bench oracle outputs require owner
+  review (OD13).
+- **Reference tooling.** The pinned 3.6.0 tarball is fetched in CI into the git-ignored `tmp/bench-engines/`
+  by hash. It is test tooling under the zero-dependency rule (measurement authority of D22), executed as a
+  black box; no lane reads it (D20).
 
-The reference engine is fetched in CI by `tools/fetch-tools.mjs` from a pinned tarball (version 3.6.0, hash in
-`tools/pins.json`) into the git-ignored `tmp/bench-engines/`. It is a test-tooling input, executed as a black
-box; no builder reads it (D20 unchanged). Justification under the zero-dependency rule: it is the measurement
-authority of D22 and never ships.
+### 8.2 Size gate (job `size`, in `make check`)
 
-### 8.2 Size gate (job `size`, part of `make check`)
+- **Initial caps (SZ-0a).** Existing artefacts: the value measured on the base commit. Nodes not yet built:
+  the caps of section 2.
+- **Ratchet.** A PR more than 0.5 % under a cap lowers it in the same PR.
+- **No growth.** A slice that increases `P_total`, `P_cold` or any node fails. Infrastructure that adds bytes
+  merges in the same PR as a saving that offsets it.
+- **Raise.** A cap increases only if `size-budget.json` carries a `raise` record whose Track decision id
+  resolves, through the `track` CLI, to an owner decision **already present on the base branch**. The decision
+  is recorded outside and before the PR. A raise PR changes only `size-budget.json` and Annex H. Moving bytes
+  between nodes and releasing the reserve follow the same rule.
+- **Dossier for a raise.** Bytes asked and why; alternatives that fit; ratios to `JB_TOTAL` and `JB_EAGER`
+  before and after; the speed table of the same commit.
+- **Projection.** `P_total` at parity = measured JS + measured core + for each family: measured bytes + for
+  each name not yet merged, the measured mean of its class (simple, medium, heavy) once three samples exist,
+  otherwise its allocated share. The table marks every allocated share as "allocation, no measurement". A
+  projection above 176,000 B fails.
+- **Rule gates** of section 7 and of 4.5, on the named build.
 
-- `size-budget.json` (committed) holds the caps: `P_total`, `P_cold`, JS eager, JS total, core wasm raw and
-  gzip, each family raw and gzip, the reserve, and the reference constants.
-- `tools/size-gate.mjs` (the audit's section parser, promoted) measures every shipped file and the named
-  build, applies the caps and the rule gates of section 7, and writes a table to the job summary: this PR,
-  the base branch, the cap, and the ratio to just-bash for `P_total` and `P_cold`.
-- **Ratchet.** A PR whose measurement is more than 0.5 % under a cap must lower that cap in the same PR. Caps
-  therefore follow the measured trajectory downwards.
-- **No silent raise.** The gate compares `size-budget.json` with the base branch. Any cap that increases
-  fails unless the file carries a `raise` record for it: date, Track decision id, old value, new value, and
-  the resulting ratio to just-bash. A raise PR changes only `size-budget.json` and Annex H.
-- **Raise procedure.** The conductor presents the raise to the owner as a decision dossier containing: the
-  bytes asked and why, the alternatives that fit the cap, the ratio to just-bash before and after for
-  `P_total` and `P_cold`, and the speed table of the same commit. Moving bytes between two nodes of the tree
-  with an unchanged `P_total` follows the same procedure. The reserve is released the same way.
-- **Projection line.** The table prints `P_total` projected at parity: measured core + JS + measured families
-  + the caps of the families not yet filled. The gate fails when the projection exceeds 176,000 B.
+### 8.3 Speed gate (workflow `bench.yml`, every PR touching `kernel/`, `host/`, `tools/` or manifests)
 
-### 8.3 Speed gate (workflow `bench.yml`, per PR)
+Annex H protocol; ours at the PR, ours at the base and the reference run interleaved in one job. A metric
+passes only if **all three** hold: (a) ratio to the reference on the runner <= ratio cap; (b) when the
+reference on that runner is at least as fast as its Annex H value, ours <= the Annex H absolute target; (c)
+no regression against the base beyond the Annex H rule. A run whose reference M1 is outside 0.6x–1.6x of
+118.8 ms is void and rerun.
 
-Protocol: Annex H (30 interleaved fresh processes for cold metrics, warm metrics after 20 discarded
-iterations, medians and p95, output equality with the oracle snapshot before timing). The job builds the base
-commit and the PR commit and runs both against the reference.
+| Metric | Ratio cap (Annex H target / reference) | Absolute target | L2 (M) |
+|---|---:|---:|---:|
+| M1 Node cold start | 0.21x | 25 ms | 0.19x |
+| M2 warm `new Bash()`, with zero and with two families loaded | 0.54x | 0.20 ms | not in L2 table |
+| M3a `echo hi` | 0.20x | 0.070 ms | 0.13x |
+| M3b 1,000-iteration loop | 0.20x | 1.5 ms | — |
+| M4 `grep -c` / `sed` / `awk` / `sort`, 10k lines | 0.18x / 0.11x / 0.13x / 0.43x | 2 / 8 / 8 / 4 ms | — |
+| M5 RSS delta | 0.28x | 10 MB | 0.12x |
+| M1c: first exec of a command from an unloaded family minus its warm exec, same shell (new) | 0.50x of the reference's same delta | 3.0 ms on Node | — |
+| M1b: browser, headless Chrome for Testing, local server: time to first exec; bytes transferred = `P_cold` (new) | provisional 0.50x (OD14) | — | — |
 
-| Metric | Hard cap, ratio to just-bash on the runner | L2 measurement (M) |
-|---|---:|---:|
-| M1 Node cold start | <= 0.25x | 0.19x |
-| M3a warm `echo hi` | <= 0.20x | 0.13x |
-| M3b 1,000-iteration loop | <= 0.25x | Annex H target 1.5 ms / 7.4 ms = 0.20x |
-| M5 RSS delta | <= 0.30x | 0.12x |
-| M4 `grep -c`, `sed`, `awk`, `sort` on 10k lines | <= 0.20x / 0.12x / 0.14x / 0.45x (Annex H targets over reference) | not measured |
-| M1c first exec of a command from an unloaded family (new) | <= 0.50x of the reference's first exec of the same command in a fresh process | not measured |
+SZ-0b records today's values first. A cap already breached at 1,010 KB is listed as an open breach that G1
+must close. At G3 the new VM must also satisfy M3a and M3b <= 1.00x of the old VM on the same commit.
 
-A PR also fails when a metric regresses against the base commit by more than the Annex H rule (`max(10 %,
-floor)` and beyond the base's p95 spread). The absolute Annex H targets stay as release criteria. The summary
-table always shows ours, base, just-bash and the ratio, so each PR states its position on speed and size.
+### 8.4 Gate sequence (a miss stops the next stage; only an owner decision restarts it)
 
-### 8.4 Gate sequence
-
-| Gate | Condition | On a miss |
-|---|---|---|
-| G1 | SZ-0 merged; SZ-A merged; caps ratcheted | owner dossier with measured savings per lever against the estimates of section 5 |
-| G-C0 | spike measured (6.3) | OD5: continue, adjust the tree, or stop |
-| G2 | split merged; `re`, `fmt`, `dev` at or under their caps; M1c recorded | owner dossier |
-| G3 | `sh2` default; core `<= 160,000 B` raw and `<= 65,500 B` gz; `P_cold <= 86,000 B` | no command lot beyond the pilot families resumes without an owner decision |
-| G4 | every kernel-tier command; `P_total <= 176,000 B`; speed caps | release blocked |
+| Gate | Condition |
+|---|---|
+| G-0 | SZ-0a and SZ-0b merged; baseline table published |
+| G-B1 | link spike exit criteria (9.2) |
+| G-C0 | interpreter spike exit criteria (6.4) |
+| G1 | SZ-A neutral levers merged and ratcheted; open speed breaches closed |
+| DP1 | owner decides OD3, OD4, OD5 on the tables of G1, G-B1, G-C0 |
+| G2 | split merged; trigger T1 satisfied; M1c and M2 under cap |
+| G3 | new interpreter default; core <= 67,500 B gz; `P_cold` <= 87,500 B; rule end values reached |
+| G4 | every kernel-tier command; `P_total` <= 176,000 B; all speed caps |
 
 ## 9. Slices
 
-Each slice is one PR of at most 1,200 changed lines with commits of at most 150 lines, states its measured
-size delta from the CI table, and ratchets the caps. Order: bytes saved per effort, enabling work first.
-Savings are gzip-9 on `P_total` unless stated; all are E until the slice measures them. Deletion-only PRs are
-counted by added lines (scope exception to request in the branch file).
+### 9.1 Rules
+
+- One PR per slice, at most 1,200 changed lines, commits of at most 150 lines, measured delta from CI.
+- Counting rule (OD15): a file moved with less than 5 % content change counts its changed lines only;
+  deletion of whole files is not counted, in at most three deletion PRs, for `kernel/src/fiber/` only.
+- No slice grows a cap (8.2). During SZ-C the unshipped `sh2` build has a cumulative raw cap per slice.
+- Spikes are not merged.
 
 | Slice | Content | Est. lines | Est. saving |
 |---|---|---:|---|
