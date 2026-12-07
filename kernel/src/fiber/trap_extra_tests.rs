@@ -119,3 +119,18 @@ fn trap_nested_subshell_inside_exit_trap_runs_own_exit() {
     let (r, o, e) = run_with("trap '( trap \"echo inner:\\$?\" EXIT; exit 5 ); echo outer:$?' EXIT; exit 2", &[], &[]);
     assert_eq!((r.exit, o.as_str(), e.as_str()), (2, "inner:5\nouter:5\n", ""));
 }
+
+#[test]
+fn trap_clone_state_cost_charges_action_bytes() {
+    crate::mem::testing::reset(CEIL);
+    let live = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+    let mut traps = super::super::trap::Traps::new_in(&live);
+    assert_eq!(traps.state_cost(), 0);
+    traps.set_trap(super::super::trap::SIG_EXIT, Some(b"hi"), 0, &live).unwrap();
+    assert_eq!(traps.state_cost(), 1);
+    let big = [b'x'; 600];
+    traps.set_trap(super::super::trap::SIG_ERR, Some(&big), 0, &live).unwrap();
+    assert_eq!(traps.state_cost(), 1 + (1 + 600 / super::super::BYTE_CHUNK as u64));
+    let (r, _, _) = run_with("trap 'echo hi' EXIT; ( : )", &[], &[]);
+    assert_eq!(r.exit, 0);
+}

@@ -1,4 +1,5 @@
 //! Per-fiber trap table using compact `[sig, action...]` `KVec<KBytes>` (L5-7, §4.5, §5.8.5).
+use super::expand::BYTE_CHUNK;
 use crate::mem::{Budget, KBytes, KVec, MemError};
 use crate::util::bytes_in;
 
@@ -41,7 +42,14 @@ impl Traps {
         if u64::from(self.err_depth) > call_depth { self.err_depth = call_depth as u32; }
     }
 
-    pub(crate) fn state_cost(&self) -> u64 { self.slots.len() as u64 }
+    #[inline(never)]
+    pub(crate) fn state_cost(&self) -> u64 {
+        let mut cost = 0u64;
+        for e in &self.slots {
+            cost = cost.wrapping_add(1 + (e.len().wrapping_sub(1) / BYTE_CHUNK) as u64);
+        }
+        cost
+    }
 
     fn find(&self, sig: u8) -> Option<usize> {
         let mut i = 0;

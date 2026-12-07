@@ -458,6 +458,26 @@ impl Fiber {
         }
     }
 
+    #[inline(never)]
+    fn exit_fire_for(&self, frame: &Frame) -> bool {
+        if !self.traps.can_fire_exit() {
+            return false;
+        }
+        match frame {
+            Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
+            Frame::StageEnd(e) => !e.abort,
+            Frame::FdRestore(_) => match self.vm.frames.last() {
+                Some(Frame::StageEnd(e)) => !e.abort,
+                Some(Frame::SubshellEnd(_)) => true,
+                Some(Frame::BodyCatch) if self.vm.frames.len() >= 2 => {
+                    matches!(self.vm.frames[self.vm.frames.len() - 2], Frame::SubshellEnd(_))
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn run_frames(&mut self, program: &Program) -> Result<Option<Step>, Fail> {
         let ast = &program.ast;
         loop {
@@ -472,11 +492,7 @@ impl Fiber {
                 self.vm.frames.try_push(frame)?;
                 break;
             }
-            if self.traps.can_fire_exit() && match &frame {
-                Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
-                Frame::StageEnd(e) => !e.abort,
-                _ => false,
-            } {
+            if self.exit_fire_for(&frame) {
                 self.vm.frames.try_push(frame)?;
                 self.fire_trap(false, false)?;
                 continue;

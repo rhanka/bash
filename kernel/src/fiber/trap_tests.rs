@@ -126,3 +126,19 @@ fn trap_pipeline_pipefail_and_errexit_ordering() {
     let (r2, o2, e2) = run("set -e; trap 'echo err:$?' ERR; trap 'echo bye:$?' EXIT; false; echo no");
     assert_eq!((r2.exit, o2.as_str(), e2.as_str()), (1, "err:1\nbye:1\n", ""));
 }
+
+#[test]
+fn trap_exit_redirected_subshell_runs_under_redirs() {
+    let (r, o, e) = run("(trap 'echo T' EXIT; echo B) >/f; cat /f");
+    assert_eq!((r.exit, o.as_str(), e.as_str()), (0, "B\nT\n", ""));
+    let (r2, o2, e2) = run("(trap 'echo T' EXIT; echo B; exit 2) >/g; echo s:$?; cat /g");
+    assert_eq!((r2.exit, o2.as_str(), e2.as_str()), (0, "s:2\nB\nT\n", ""));
+}
+
+#[test]
+fn trap_exit_redirected_stage_runs_under_redirs() {
+    let (r, o, e) = run("{ trap 'echo T' EXIT; echo B; } >/f | cat; cat /f");
+    assert_eq!((r.exit, o.as_str(), e.as_str()), (0, "B\nT\n", ""));
+    let (r2, o2, e2) = run("(trap 'echo T' EXIT; echo B) 2>&1 >/g | cat; echo ---; cat /g");
+    assert_eq!((r2.exit, o2.as_str(), e2.as_str()), (0, "---\nB\nT\n", ""));
+}
