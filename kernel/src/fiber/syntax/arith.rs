@@ -1,10 +1,10 @@
-//! Full bash arithmetic expression parser (`$((...))`, `$[...]`, `((...))`, `for ((;;))`).
-use super::ast::{ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Ast, Pos, Span};
-use super::parser::ParseCtx;
+//! Explicit-stack bash arithmetic expression parser (`$((...))`, `$[...]`, `((...))`, `for ((;;))`).
+use super::ast::{ArithAssignOp, ArithBinOp, ArithExpr, ArithId, ArithUnaryOp, Pos, Span};
+use super::parser::{opt_u32, OriginInfo, PRes, ParseCtx, ParseFrame, SliceRef, NONE_U32};
 use super::{ident_byte, ident_start, Error};
-use crate::mem::KVec;
+use crate::mem::{KBytes, KVec};
 
-/// Parse an arithmetic expression string into `Ast::arith_nodes`.
+/// Parse a standalone arithmetic expression string into `Ast::arith_nodes`.
 /// Depth-cap, memory, and work errors propagate as `Err`; arithmetic syntax errors
 /// produce `Ok(ArithExpr::SyntaxError { .. })` for runtime reporting.
 pub fn parse_arith(
@@ -12,891 +12,1182 @@ pub fn parse_arith(
     err_pos: Pos,
     ctx: &mut ParseCtx<'_, '_>,
 ) -> Result<ArithId, Error> {
-    let mut p = ArithParser {
-        src,
-        at: 0,
-        err_pos,
-        ctx,
-    };
-    p.skip_ws();
-    if p.at >= p.src.len() {
-        return Ok(p.ctx.ast.push_arith(ArithExpr::Number(0))?);
-    }
-    let expr = p.parse_comma()?;
-    p.skip_ws();
-    if p.at < p.src.len() {
-        let rest = &p.src[p.at..];
-        return p.syntax_error(b"syntax error in expression", rest);
-    }
-    Ok(expr)
+    let mut buf = KBytes::new_in(ctx.budget);
+    buf.try_extend_from_slice(src)?;
+    let slice = ctx.push_temp_raw(buf).map_err(|()| ctx.take_err())?;
+    let res = (|| {
+        ctx.start_arith(slice, err_pos, OriginInfo::NONE).map_err(|()| ctx.take_err())?;
+        ctx.run_parse_loop(&[])?;
+        Ok(ctx.ret_arith())
+    })();
+    ctx.bufs.pop();
+    res
 }
 
-struct ArithParser<'a, 'b, 'w> {
-    src: &'a [u8],
-    at: usize,
-    err_pos: Pos,
-    ctx: &'a mut ParseCtx<'b, 'w>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArithMode {
+    Root,
+    Group,
+    TernaryCons,
 }
 
-impl<'a, 'b, 'w> ArithParser<'a, 'b, 'w> {
-    fn skip_ws(&mut self) {
-        while self.at < self.src.len() {
-            match self.src[self.at] {
-                b' ' | b'\t' | b'\r' | b'\n' => self.at += 1,
-                b'\\' if self.src.get(self.at + 1) == Some(&b'\n') => self.at += 2,
-                _ => break,
+#[derive(Clone, Copy)]
+enum ArithPhase {
+    ParseUnary,
+    AfterGroup,
+    AfterDoubleQuote,
+    AfterBacktickFirst,
+    AfterDollarNestedFirst,
+    AfterDollarCmdFirst,
+    AfterSubscript1,
+    AfterSubscript2,
+    InConcat,
+    AfterConcatNested,
+    AfterConcatCmd { backtick: bool },
+    AfterTernaryCons,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ArithExprFrame {
+    mode: ArithMode,
+    src: SliceRef,
+    at: u32,
+    comma_left: u32,
+    /// Index of 10-u32 `[assign, ternary, bin, unary, concat, err_line, err_col, orig, enc_s, enc_e]` in `ctx.tmp_aux`.
+    save_idx: u32,
+    phase: ArithPhase,
+}
+
+const SAVE_ASSIGN: usize = 0;
+const SAVE_TERNARY: usize = 1;
+const SAVE_BIN: usize = 2;
+const SAVE_UNARY: usize = 3;
+const SAVE_CONCAT: usize = 4;
+const SAVE_META: u32 = 5;
+
+const UNARY_TOKS: &[u8] = b"-\0+\0!\0~\0++\0--";
+const BIN_TOKS: &[u8] = b"+\0-\0*\0/\0%\0**\0<<\0>>\0&\0|\0^\0<\0<=\0>\0>=\0==\0!=\0&&\0||\0,";
+const ASSIGN_TOKS: &[u8] = b"=\0+=\0-=\0*=\0/=\0%=\0<<=\0>>=\0&=\0|=\0^=";
+
+fn nth_tok(table: &'static [u8], idx: usize) -> &'static [u8] {
+    table.split(|&b| b == 0).nth(idx).unwrap_or(b"")
+}
+
+fn unary_from_u8(v: u8) -> ArithUnaryOp {
+    match v {
+        0 => ArithUnaryOp::Neg,
+        1 => ArithUnaryOp::Pos,
+        2 => ArithUnaryOp::LogNot,
+        3 => ArithUnaryOp::BitNot,
+        4 => ArithUnaryOp::Inc,
+        _ => ArithUnaryOp::Dec,
+    }
+}
+
+fn bin_from_u8(v: u8) -> ArithBinOp {
+    match v {
+        0 => ArithBinOp::Add,
+        1 => ArithBinOp::Sub,
+        2 => ArithBinOp::Mul,
+        3 => ArithBinOp::Div,
+        4 => ArithBinOp::Mod,
+        5 => ArithBinOp::Pow,
+        6 => ArithBinOp::Shl,
+        7 => ArithBinOp::Shr,
+        8 => ArithBinOp::BitAnd,
+        9 => ArithBinOp::BitOr,
+        10 => ArithBinOp::BitXor,
+        11 => ArithBinOp::Lt,
+        12 => ArithBinOp::Le,
+        13 => ArithBinOp::Gt,
+        14 => ArithBinOp::Ge,
+        15 => ArithBinOp::Eq,
+        16 => ArithBinOp::Ne,
+        17 => ArithBinOp::LogAnd,
+        18 => ArithBinOp::LogOr,
+        _ => ArithBinOp::Comma,
+    }
+}
+
+enum Reduction {
+    Continue,
+    Done,
+    Suspended,
+}
+
+impl ParseCtx<'_, '_> {
+    fn arith_push_frame(
+        &mut self,
+        mode: ArithMode,
+        src: SliceRef,
+        at: usize,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> PRes {
+        let enc = origin.raw_enclosing();
+        let save_idx = self.push_tmp_aux_slice(&[
+            self.arith_assign.len() as u32,
+            self.arith_ternary.len() as u32,
+            self.arith_bin.len() as u32,
+            self.arith_unary.len() as u32,
+            self.arith_concat.len() as u32,
+            err_pos.line,
+            err_pos.col,
+            origin.raw_origin(),
+            enc.start,
+            enc.end,
+        ])?;
+        self.push_frame(ParseFrame::ArithExpr(ArithExprFrame {
+            mode,
+            src,
+            at: at as u32,
+            comma_left: NONE_U32,
+            save_idx,
+            phase: ArithPhase::ParseUnary,
+        }))
+    }
+
+    pub(super) fn start_arith(
+        &mut self,
+        src: SliceRef,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> PRes {
+        let mut at = 0;
+        skip_ws(self.slice(src), &mut at);
+        if at >= src.len() {
+            let id = self.push_arith(ArithExpr::Number(0))?;
+            self.set_u32(id.0);
+            return Ok(());
+        }
+        self.arith_push_frame(ArithMode::Root, src, at, err_pos, origin)
+    }
+
+    pub(super) fn step_arith_expr(&mut self, mut f: ArithExprFrame) -> PRes {
+        let (err_pos, origin) = self.load_origin(f.save_idx + SAVE_META);
+        loop {
+            let mut try_concat = false;
+            let primary: ArithId = match f.phase {
+                ArithPhase::ParseUnary => {
+                    loop {
+                        let mut at = f.at as usize;
+                        skip_ws(self.slice(f.src), &mut at);
+                        f.at = at as u32;
+                        let Some((op, len)) = peek_unary_op(self.slice(f.src).get(at..).unwrap_or(b"")) else {
+                            break;
+                        };
+                        self.step(err_pos)?;
+                        f.at += len as u32;
+                        self.arith_unary.try_push(op as u8).map_err(|e| self.fail_mem(e))?;
+                    }
+                    let mut at = f.at as usize;
+                    skip_ws(self.slice(f.src), &mut at);
+                    f.at = at as u32;
+                    self.step(err_pos)?;
+                    let Some(&b) = self.slice(f.src).get(at) else {
+                        let err = self.arith_syntax_error(b"operand expected", b"")?;
+                        match self.arith_finish_primary(&mut f, err, err_pos)? {
+                            Reduction::Continue => continue,
+                            Reduction::Done => return Ok(()),
+                            Reduction::Suspended => return self.arith_push_ternary_cons(f, err_pos, origin),
+                        }
+                    };
+                    match b {
+                        b'(' => {
+                            f.at += 1;
+                            self.enter_depth(err_pos)?;
+                            let (src, next_at) = (f.src, f.at as usize);
+                            f.phase = ArithPhase::AfterGroup;
+                            self.push_frame(ParseFrame::ArithExpr(f))?;
+                            return self.arith_push_frame(ArithMode::Group, src, next_at, err_pos, origin);
+                        }
+                        b'\'' => self.arith_parse_single_quote(&mut f)?,
+                        b'"' => {
+                            let (inner, inner_origin) = self.arith_scan_escaped_delim(&mut f, origin, b'"');
+                            return self.arith_push_sub_arith(f, ArithPhase::AfterDoubleQuote, inner, err_pos, inner_origin);
+                        }
+                        b'`' => {
+                            let (inner, inner_origin) = self.arith_scan_escaped_delim(&mut f, origin, b'`');
+                            f.phase = ArithPhase::AfterBacktickFirst;
+                            self.push_frame(ParseFrame::ArithExpr(f))?;
+                            return self.start_sub_script(inner, err_pos, inner_origin);
+                        }
+                        b'$' => {
+                            if self.arith_try_dollar_compound(
+                                &mut f,
+                                err_pos,
+                                origin,
+                                ArithPhase::AfterDollarNestedFirst,
+                                ArithPhase::AfterDollarCmdFirst,
+                            )? {
+                                return Ok(());
+                            }
+                            let first = self.arith_parse_dollar_leaf(&mut f, origin)?;
+                            if self.slice(f.src).get(f.at as usize) == Some(&b'#') {
+                                if let Some(base_span) = self.extract_dynamic_base_span(first) {
+                                    f.at += 1;
+                                    let val_start = f.at as usize;
+                                    let bytes = self.slice(f.src);
+                                    while bytes
+                                        .get(f.at as usize)
+                                        .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'@' || c == b'_')
+                                    {
+                                        f.at += 1;
+                                    }
+                                    let value = self.push_slice_bytes(f.src.sub(val_start, f.at as usize))?;
+                                    self.push_arith(ArithExpr::DynamicBase {
+                                        base_expr: base_span,
+                                        value,
+                                    })?
+                                } else {
+                                    try_concat = true;
+                                    first
+                                }
+                            } else {
+                                try_concat = true;
+                                first
+                            }
+                        }
+                        b'0'..=b'9' => self.arith_parse_number(&mut f)?,
+                        c if ident_start(c) => {
+                            let Some(id) = self.arith_parse_ident(&mut f, err_pos, origin, &mut try_concat)? else {
+                                return Ok(());
+                            };
+                            id
+                        }
+                        _ => {
+                            let rest = f.src.sub(f.at as usize, f.src.len());
+                            self.arith_syntax_error_slice(b"operand expected", rest)?
+                        }
+                    }
+                }
+                ArithPhase::AfterGroup => {
+                    let (inner, new_at) = self.ret_arith_at();
+                    f.at = new_at as u32;
+                    self.leave_depth();
+                    if self.arith_is_syntax_error(inner) {
+                        inner
+                    } else {
+                        let mut at = f.at as usize;
+                        skip_ws(self.slice(f.src), &mut at);
+                        f.at = at as u32;
+                        if self.slice(f.src).get(at) != Some(&b')') {
+                            let rest = f.src.sub(at, f.src.len());
+                            self.arith_syntax_error_slice(b"missing `)'", rest)?
+                        } else {
+                            f.at += 1;
+                            self.push_arith(ArithExpr::Group(inner))?
+                        }
+                    }
+                }
+                ArithPhase::AfterDoubleQuote => {
+                    let res = self.ret_arith();
+                    self.leave_depth();
+                    res
+                }
+                ArithPhase::AfterBacktickFirst | ArithPhase::AfterDollarCmdFirst => {
+                    let backtick = matches!(f.phase, ArithPhase::AfterBacktickFirst);
+                    let body = self.ret_span();
+                    try_concat = true;
+                    self.push_arith(ArithExpr::CommandSubst { body, backtick })?
+                }
+                ArithPhase::AfterDollarNestedFirst => {
+                    let nested = self.ret_arith();
+                    self.leave_depth();
+                    try_concat = true;
+                    self.push_arith(ArithExpr::Nested(nested))?
+                }
+                ArithPhase::AfterSubscript1 => {
+                    let idx = self.ret_arith();
+                    self.leave_depth();
+                    let end = self.tmp_aux.pop().unwrap_or(0);
+                    let start = self.tmp_aux.pop().unwrap_or(0);
+                    let array = Span { start, end };
+                    let Some(id) = self.arith_finish_subscript(&mut f, err_pos, origin, array, Some(idx), None)? else {
+                        return Ok(());
+                    };
+                    id
+                }
+                ArithPhase::AfterSubscript2 => {
+                    self.leave_depth();
+                    let idx1 = self.tmp_aux.pop().unwrap_or(NONE_U32);
+                    let end = self.tmp_aux.pop().unwrap_or(0);
+                    let start = self.tmp_aux.pop().unwrap_or(0);
+                    let array = Span { start, end };
+                    let index = match opt_u32(idx1) {
+                        Some(id) => ArithId(id),
+                        None => self.push_arith(ArithExpr::Number(0))?,
+                    };
+                    self.push_arith(ArithExpr::DoubleSubscript { array, index })?
+                }
+                ArithPhase::InConcat => {
+                    while let Some(&c) = self.slice(f.src).get(f.at as usize) {
+                        if c == b'$' {
+                            self.step(err_pos)?;
+                            if self.arith_try_dollar_compound(
+                                &mut f,
+                                err_pos,
+                                origin,
+                                ArithPhase::AfterConcatNested,
+                                ArithPhase::AfterConcatCmd { backtick: false },
+                            )? {
+                                return Ok(());
+                            }
+                            let piece = self.arith_parse_dollar_leaf(&mut f, origin)?;
+                            self.push_arith_concat(piece)?;
+                        } else if c == b'`' {
+                            self.step(err_pos)?;
+                            let (inner, inner_origin) = self.arith_scan_escaped_delim(&mut f, origin, b'`');
+                            f.phase = ArithPhase::AfterConcatCmd { backtick: true };
+                            self.push_frame(ParseFrame::ArithExpr(f))?;
+                            return self.start_sub_script(inner, err_pos, inner_origin);
+                        } else if ident_byte(c) {
+                            self.step(err_pos)?;
+                            let s = f.at as usize;
+                            let bytes = self.slice(f.src);
+                            while bytes.get(f.at as usize).is_some_and(|&x| ident_byte(x)) {
+                                f.at += 1;
+                            }
+                            let sp = self.push_slice_bytes(f.src.sub(s, f.at as usize))?;
+                            let node = self.push_arith(ArithExpr::Var {
+                                name: sp,
+                                has_dollar: false,
+                            })?;
+                            self.push_arith_concat(node)?;
+                        } else {
+                            break;
+                        }
+                    }
+                    let list_start = self.ast.arith_lists.len();
+                    let base = self.aux(f.save_idx as usize + SAVE_CONCAT);
+                    for &id in self.arith_concat.get(base..).unwrap_or(&[]) {
+                        if let Err(e) = self.ast.arith_lists.try_push(ArithId(id)) {
+                            return Err(self.fail_mem(e));
+                        }
+                    }
+                    self.arith_concat.truncate(base);
+                    let span = Span::new(list_start, self.ast.arith_lists.len());
+                    self.push_arith(ArithExpr::Concat(span))?
+                }
+                ArithPhase::AfterConcatNested => {
+                    let nested = self.ret_arith();
+                    self.leave_depth();
+                    let node = self.push_arith(ArithExpr::Nested(nested))?;
+                    self.push_arith_concat(node)?;
+                    f.phase = ArithPhase::InConcat;
+                    continue;
+                }
+                ArithPhase::AfterConcatCmd { backtick } => {
+                    let body = self.ret_span();
+                    let node = self.push_arith(ArithExpr::CommandSubst { body, backtick })?;
+                    self.push_arith_concat(node)?;
+                    f.phase = ArithPhase::InConcat;
+                    continue;
+                }
+                ArithPhase::AfterTernaryCons => {
+                    let (consequent, new_at) = self.ret_arith_at();
+                    f.at = new_at as u32;
+                    self.leave_depth();
+                    let err_opt = if self.arith_is_syntax_error(consequent) {
+                        Some(consequent)
+                    } else {
+                        let mut at = f.at as usize;
+                        skip_ws(self.slice(f.src), &mut at);
+                        f.at = at as u32;
+                        if self.slice(f.src).get(at) != Some(&b':') {
+                            let rest = f.src.sub(at, f.src.len());
+                            Some(self.arith_syntax_error_slice(
+                                b"`:' expected for conditional expression",
+                                rest,
+                            )?)
+                        } else {
+                            f.at += 1;
+                            self.arith_ternary.try_push(consequent.0).map_err(|e| self.fail_mem(e))?;
+                            f.phase = ArithPhase::ParseUnary;
+                            None
+                        }
+                    };
+                    if let Some(err) = err_opt {
+                        let tbase = self.aux(f.save_idx as usize + SAVE_TERNARY);
+                        self.arith_ternary.truncate(tbase);
+                        match self.arith_finish_ternary(&mut f, err, err_pos)? {
+                            Reduction::Continue => {}
+                            Reduction::Done => return Ok(()),
+                            Reduction::Suspended => return self.arith_push_ternary_cons(f, err_pos, origin),
+                        }
+                    }
+                    continue;
+                }
+            };
+            if try_concat && self.arith_starts_concat(&f) {
+                self.push_arith_concat(primary)?;
+                f.phase = ArithPhase::InConcat;
+                continue;
+            }
+            match self.arith_finish_primary(&mut f, primary, err_pos)? {
+                Reduction::Continue => {}
+                Reduction::Done => return Ok(()),
+                Reduction::Suspended => return self.arith_push_ternary_cons(f, err_pos, origin),
             }
         }
     }
 
-    fn rest(&self) -> &'a [u8] {
-        &self.src[self.at..]
+    fn arith_try_dollar_compound(
+        &mut self,
+        f: &mut ArithExprFrame,
+        err_pos: Pos,
+        origin: OriginInfo,
+        nested_phase: ArithPhase,
+        cmd_phase: ArithPhase,
+    ) -> PRes<bool> {
+        let mut at = f.at as usize;
+        let next1 = self.slice(f.src).get(at + 1).copied();
+        let next2 = self.slice(f.src).get(at + 2).copied();
+        match next1 {
+            Some(b'(') if next2 == Some(b'(') => {
+                at += 1;
+                let (start, end) = scan_nested_dparen(self.slice(f.src), &mut at);
+                f.at = at as u32;
+                let (inner, inner_origin) = (f.src.sub(start, end), origin.sub(start, end));
+                self.arith_push_sub_arith(*f, nested_phase, inner, err_pos, inner_origin)?;
+                Ok(true)
+            }
+            Some(b'[') => {
+                at += 1;
+                let (start, end) = scan_delimited(self.slice(f.src), &mut at, b'[', b']');
+                f.at = at as u32;
+                let (inner, inner_origin) = (f.src.sub(start, end), origin.sub(start, end));
+                self.arith_push_sub_arith(*f, nested_phase, inner, err_pos, inner_origin)?;
+                Ok(true)
+            }
+            Some(b'(') => {
+                at += 1;
+                let (start, end) = scan_delimited(self.slice(f.src), &mut at, b'(', b')');
+                f.at = at as u32;
+                let (inner, inner_origin) = (f.src.sub(start, end), origin.sub(start, end));
+                f.phase = cmd_phase;
+                self.push_frame(ParseFrame::ArithExpr(*f))?;
+                self.start_sub_script(inner, err_pos, inner_origin)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
-    fn syntax_error(&mut self, msg: &[u8], tok: &[u8]) -> Result<ArithId, Error> {
-        let message = self.ctx.ast.push_bytes(msg)?;
-        let error_token = self.ctx.ast.push_bytes(tok)?;
-        Ok(self
-            .ctx
-            .ast
-            .push_arith(ArithExpr::SyntaxError { message, error_token })?)
+    fn arith_push_sub_arith(
+        &mut self,
+        mut f: ArithExprFrame,
+        phase: ArithPhase,
+        inner: SliceRef,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> PRes {
+        self.enter_depth(err_pos)?;
+        f.phase = phase;
+        self.push_frame(ParseFrame::ArithExpr(f))?;
+        self.start_arith(inner, err_pos, origin)
     }
 
-    fn is_syntax_error(&self, id: ArithId) -> bool {
-        matches!(
-            self.ctx.ast.arith_nodes[id.0 as usize],
-            ArithExpr::SyntaxError { .. }
-        )
+    fn arith_push_ternary_cons(
+        &mut self,
+        f: ArithExprFrame,
+        err_pos: Pos,
+        origin: OriginInfo,
+    ) -> PRes {
+        let (src, at) = (f.src, f.at as usize);
+        self.push_frame(ParseFrame::ArithExpr(f))?;
+        self.arith_push_frame(ArithMode::TernaryCons, src, at, err_pos, origin)
     }
 
-    fn patch_err_tok(&mut self, id: ArithId, tok: &[u8]) -> Result<(), Error> {
-        if let ArithExpr::SyntaxError { message, error_token } =
-            self.ctx.ast.arith_nodes[id.0 as usize]
-        {
-            if error_token.is_empty() && self.ctx.ast.bytes(message) == b"operand expected" {
-                let sp = self.ctx.ast.push_bytes(tok)?;
-                self.ctx.ast.arith_nodes[id.0 as usize] = ArithExpr::SyntaxError {
-                    message,
-                    error_token: sp,
-                };
+    fn arith_parse_ident(
+        &mut self,
+        f: &mut ArithExprFrame,
+        err_pos: Pos,
+        origin: OriginInfo,
+        try_concat: &mut bool,
+    ) -> PRes<Option<ArithId>> {
+        let start = f.at as usize;
+        let bytes = self.slice(f.src);
+        let mut at = start;
+        while bytes.get(at).is_some_and(|&x| ident_byte(x)) {
+            at += 1;
+        }
+        f.at = at as u32;
+        let ident_slice = f.src.sub(start, at);
+        if self.slice(f.src).get(at) != Some(&b'[') {
+            let name = self.push_slice_bytes(ident_slice)?;
+            *try_concat = true;
+            return Ok(Some(self.push_arith(ArithExpr::Var { name, has_dollar: false })?));
+        }
+        let array = self.push_slice_bytes(ident_slice)?;
+        let (sub_start, sub_end) = scan_delimited(self.slice(f.src), &mut at, b'[', b']');
+        f.at = at as u32;
+        let (ts, te) = trim_ascii_bounds(self.slice(f.src), sub_start, sub_end);
+        let trimmed = self.slice(f.src).get(ts..te).unwrap_or(b"");
+        if trimmed.is_empty() || is_quoted_key(trimmed) {
+            let string_key = if trimmed.is_empty() {
+                None
+            } else {
+                Some(self.push_slice_bytes(f.src.sub(ts + 1, te - 1))?)
+            };
+            self.arith_finish_subscript(f, err_pos, origin, array, None, string_key)
+        } else {
+            let (sub_ref, sub_origin) = (f.src.sub(ts, te), origin.sub(ts, te));
+            self.push_tmp_aux_slice(&[array.start, array.end])?;
+            self.arith_push_sub_arith(*f, ArithPhase::AfterSubscript1, sub_ref, err_pos, sub_origin)?;
+            Ok(None)
+        }
+    }
+
+    fn arith_finish_subscript(
+        &mut self,
+        f: &mut ArithExprFrame,
+        err_pos: Pos,
+        origin: OriginInfo,
+        array: Span,
+        idx1: Option<ArithId>,
+        string_key: Option<Span>,
+    ) -> PRes<Option<ArithId>> {
+        if self.slice(f.src).get(f.at as usize) == Some(&b'[') {
+            if let Some((sub_ref, sub_origin)) = self.arith_scan_second_subscript(f, origin) {
+                self.push_tmp_aux_slice(&[array.start, array.end, idx1.map_or(NONE_U32, |id| id.0)])?;
+                self.arith_push_sub_arith(
+                    *f,
+                    ArithPhase::AfterSubscript2,
+                    sub_ref,
+                    err_pos,
+                    sub_origin,
+                )?;
+                return Ok(None);
+            }
+            let index = match idx1 {
+                Some(id) => id,
+                None => self.push_arith(ArithExpr::Number(0))?,
+            };
+            return Ok(Some(self.push_arith(ArithExpr::DoubleSubscript { array, index })?));
+        }
+        Ok(Some(self.push_arith(ArithExpr::ArrayElement {
+            array,
+            index: idx1,
+            string_key,
+        })?))
+    }
+
+    fn arith_scan_second_subscript(
+        &self,
+        f: &mut ArithExprFrame,
+        origin: OriginInfo,
+    ) -> Option<(SliceRef, OriginInfo)> {
+        let mut at = f.at as usize;
+        let (sub_start, sub_end) = scan_delimited(self.slice(f.src), &mut at, b'[', b']');
+        f.at = at as u32;
+        let (ts, te) = trim_ascii_bounds(self.slice(f.src), sub_start, sub_end);
+        let trimmed = self.slice(f.src).get(ts..te).unwrap_or(b"");
+        if trimmed.is_empty() || is_quoted_key(trimmed) {
+            return None;
+        }
+        Some((f.src.sub(ts, te), origin.sub(ts, te)))
+    }
+
+    fn arith_starts_concat(&self, f: &ArithExprFrame) -> bool {
+        let next = self.slice(f.src).get(f.at as usize);
+        matches!(next, Some(b'$' | b'`')) || next.is_some_and(|&c| ident_byte(c))
+    }
+
+    fn arith_reduce_bin(&mut self, bbase: usize, min_prec: u8, right_assoc: bool, expr: &mut ArithId) -> PRes {
+        while self.arith_bin.len() > bbase {
+            let Some(&packed) = self.arith_bin.last() else { break; };
+            let top_op = bin_from_u8((packed & 0xff) as u8);
+            let top_prec = (packed >> 8) as u8;
+            if top_prec > min_prec || (top_prec == min_prec && !right_assoc) {
+                self.arith_bin.pop();
+                let left = ArithId(self.arith_bin.pop().unwrap_or(0));
+                *expr = self.push_arith(ArithExpr::Binary { op: top_op, left, right: *expr })?;
+            } else {
+                break;
             }
         }
         Ok(())
     }
 
-    fn step(&mut self) -> Result<(), Error> {
-        self.ctx.step(self.err_pos)
-    }
-
-    fn parse_comma(&mut self) -> Result<ArithId, Error> {
-        let left = self.parse_assign()?;
-        if self.is_syntax_error(left) {
-            return Ok(left);
-        }
-        self.skip_ws();
-        if self.src.get(self.at) != Some(&b',') {
-            return Ok(left);
-        }
-        self.parse_comma_tail(left)
-    }
-
-    #[inline(never)]
-    fn parse_comma_tail(&mut self, mut left: ArithId) -> Result<ArithId, Error> {
-        while self.src.get(self.at) == Some(&b',') {
-            self.step()?;
-            self.at += 1;
-            let right = self.parse_assign()?;
-            if self.is_syntax_error(right) {
-                self.patch_err_tok(right, b",")?;
-                return Ok(right);
-            }
-            left = self.ctx.ast.push_arith(ArithExpr::Binary {
-                op: ArithBinOp::Comma,
-                left,
-                right,
-            })?;
-            self.skip_ws();
-        }
-        Ok(left)
-    }
-
-    fn parse_assign(&mut self) -> Result<ArithId, Error> {
-        let left = self.parse_ternary()?;
-        if self.is_syntax_error(left) {
-            return Ok(left);
-        }
-        self.skip_ws();
-        let Some((op, len)) = self.peek_assign_op() else {
-            return Ok(left);
-        };
-        self.parse_assign_tail(left, op, len)
-    }
-
-    #[inline(never)]
-    fn parse_assign_tail(
+    fn arith_finish_primary(
         &mut self,
-        first_left: ArithId,
-        first_op: ArithAssignOp,
-        first_len: usize,
-    ) -> Result<ArithId, Error> {
-        let mut chain = KVec::new_in(self.ctx.budget);
-        let mut cur_left = first_left;
-        let mut cur_op = first_op;
-        let mut cur_len = first_len;
-        let value = loop {
-            let target = self.ctx.ast.arith_nodes[cur_left.0 as usize];
-            let (var, subscript, string_key) = match target {
-                ArithExpr::Var { name, has_dollar: false } => (name, None, None),
-                ArithExpr::ArrayElement {
-                    array,
-                    index,
-                    string_key,
-                } => (array, index, string_key),
-                _ => {
-                    let tok = &self.src[self.at..];
-                    return self.syntax_error(b"attempted assignment to non-variable", tok);
+        f: &mut ArithExprFrame,
+        mut expr: ArithId,
+        err_pos: Pos,
+    ) -> PRes<Reduction> {
+        // Postfix ++/--
+        if !self.arith_is_syntax_error(expr) {
+            let mut at = f.at as usize;
+            skip_ws(self.slice(f.src), &mut at);
+            f.at = at as u32;
+            let post_op = match self.slice(f.src).get(at..).unwrap_or(b"") {
+                [b'+', b'+', ..] => Some(ArithUnaryOp::Inc),
+                [b'-', b'-', ..] => Some(ArithUnaryOp::Dec),
+                _ => None,
+            };
+            if let Some(op) = post_op {
+                self.step(err_pos)?;
+                f.at += 2;
+                expr = self.push_arith(ArithExpr::Unary {
+                    op,
+                    operand: expr,
+                    prefix: false,
+                })?;
+            }
+        }
+
+        // Prefix unary chain
+        let si = f.save_idx as usize;
+        let ubase = self.aux(si + SAVE_UNARY);
+        if self.arith_unary.len() > ubase {
+            if self.arith_is_syntax_error(expr) {
+                if let Some(&op_idx) = self.arith_unary.last() {
+                    self.arith_patch_err_tok(expr, nth_tok(UNARY_TOKS, op_idx as usize))?;
                 }
-            };
-            self.step()?;
-            let op_slice = &self.src[self.at..self.at + cur_len];
-            self.at += cur_len;
-            chain.try_push((cur_op, var, subscript, string_key))?;
-            let next = self.parse_ternary()?;
-            if self.is_syntax_error(next) {
-                self.patch_err_tok(next, op_slice)?;
-                return Ok(next);
+                self.arith_unary.truncate(ubase);
+            } else {
+                while self.arith_unary.len() > ubase {
+                    let Some(op_u8) = self.arith_unary.pop() else { break; };
+                    expr = self.push_arith(ArithExpr::Unary {
+                        op: unary_from_u8(op_u8),
+                        operand: expr,
+                        prefix: true,
+                    })?;
+                }
             }
-            self.skip_ws();
-            let Some((op, len)) = self.peek_assign_op() else {
-                break next;
-            };
-            cur_left = next;
-            cur_op = op;
-            cur_len = len;
-        };
-        let mut acc = value;
-        for &(op, var, subscript, string_key) in chain.iter().rev() {
-            acc = self.ctx.ast.push_arith(ArithExpr::Assign {
-                op,
-                var,
-                subscript,
-                string_key,
-                value: acc,
-            })?;
         }
-        Ok(acc)
+
+        // Binary shunting-yard
+        let bbase = self.aux(si + SAVE_BIN);
+        if self.arith_is_syntax_error(expr) {
+            if self.arith_bin.len() > bbase {
+                if let Some(&packed) = self.arith_bin.last() {
+                    self.arith_patch_err_tok(expr, nth_tok(BIN_TOKS, (packed & 0xff) as usize))?;
+                }
+                self.arith_bin.truncate(bbase);
+            }
+            return self.arith_finish_bin(f, expr, err_pos);
+        }
+
+        let mut at = f.at as usize;
+        skip_ws(self.slice(f.src), &mut at);
+        f.at = at as u32;
+        if let Some((op, prec, len)) = peek_bin_op(self.slice(f.src).get(at..).unwrap_or(b"")) {
+            self.arith_reduce_bin(bbase, prec, op == ArithBinOp::Pow, &mut expr)?;
+            self.step(err_pos)?;
+            f.at += len as u32;
+            self.arith_bin
+                .try_extend_from_slice(&[expr.0, (op as u32) | ((prec as u32) << 8)])
+                .map_err(|e| self.fail_mem(e))?;
+            f.phase = ArithPhase::ParseUnary;
+            return Ok(Reduction::Continue);
+        }
+
+        if self.arith_bin.len() > bbase {
+            self.arith_reduce_bin(bbase, 0, false, &mut expr)?;
+        }
+
+        self.arith_finish_bin(f, expr, err_pos)
     }
 
-    fn peek_assign_op(&self) -> Option<(ArithAssignOp, usize)> {
-        match self.rest() {
-            [b'<', b'<', b'=', ..] => Some((ArithAssignOp::Shl, 3)),
-            [b'>', b'>', b'=', ..] => Some((ArithAssignOp::Shr, 3)),
-            [b'+', b'=', ..] => Some((ArithAssignOp::Add, 2)),
-            [b'-', b'=', ..] => Some((ArithAssignOp::Sub, 2)),
-            [b'*', b'=', ..] => Some((ArithAssignOp::Mul, 2)),
-            [b'/', b'=', ..] => Some((ArithAssignOp::Div, 2)),
-            [b'%', b'=', ..] => Some((ArithAssignOp::Mod, 2)),
-            [b'&', b'=', ..] => Some((ArithAssignOp::BitAnd, 2)),
-            [b'|', b'=', ..] => Some((ArithAssignOp::BitOr, 2)),
-            [b'^', b'=', ..] => Some((ArithAssignOp::BitXor, 2)),
-            [b'=', next, ..] if *next != b'=' => Some((ArithAssignOp::Assign, 1)),
-            [b'='] => Some((ArithAssignOp::Assign, 1)),
-            _ => None,
+    fn arith_finish_bin(
+        &mut self,
+        f: &mut ArithExprFrame,
+        mut expr: ArithId,
+        err_pos: Pos,
+    ) -> PRes<Reduction> {
+        let tbase = self.aux(f.save_idx as usize + SAVE_TERNARY);
+        if self.arith_is_syntax_error(expr) {
+            self.arith_ternary.truncate(tbase);
+            return self.arith_finish_ternary(f, expr, err_pos);
         }
-    }
-
-    fn parse_ternary(&mut self) -> Result<ArithId, Error> {
-        let cond = self.parse_bin_expr()?;
-        if self.is_syntax_error(cond) {
-            return Ok(cond);
+        let mut at = f.at as usize;
+        skip_ws(self.slice(f.src), &mut at);
+        f.at = at as u32;
+        if self.slice(f.src).get(at) == Some(&b'?') {
+            self.step(err_pos)?;
+            f.at += 1;
+            self.enter_depth(err_pos)?;
+            self.arith_ternary.try_push(expr.0).map_err(|e| self.fail_mem(e))?;
+            f.phase = ArithPhase::AfterTernaryCons;
+            return Ok(Reduction::Suspended);
         }
-        self.skip_ws();
-        if self.src.get(self.at) != Some(&b'?') {
-            return Ok(cond);
-        }
-        self.parse_ternary_tail(cond)
-    }
-
-    #[inline(never)]
-    fn parse_ternary_tail(&mut self, first_cond: ArithId) -> Result<ArithId, Error> {
-        let mut chain = KVec::new_in(self.ctx.budget);
-        let mut cur_cond = first_cond;
-        let alternate = loop {
-            self.step()?;
-            self.at += 1;
-            self.ctx.enter_depth(self.err_pos)?;
-            let consequent = self.parse_comma();
-            self.ctx.leave_depth();
-            let consequent = consequent?;
-            if self.is_syntax_error(consequent) {
-                return Ok(consequent);
-            }
-            self.skip_ws();
-            if self.src.get(self.at) != Some(&b':') {
-                return self.syntax_error(b"`:' expected for conditional expression", self.rest());
-            }
-            self.at += 1;
-            chain.try_push((cur_cond, consequent))?;
-            let next = self.parse_bin_expr()?;
-            if self.is_syntax_error(next) {
-                return Ok(next);
-            }
-            self.skip_ws();
-            if self.src.get(self.at) != Some(&b'?') {
-                break next;
-            }
-            cur_cond = next;
-        };
-        let mut acc = alternate;
-        for &(cond, consequent) in chain.iter().rev() {
-            acc = self.ctx.ast.push_arith(ArithExpr::Ternary {
+        while self.arith_ternary.len() > tbase {
+            let consequent = ArithId(self.arith_ternary.pop().unwrap_or(0));
+            let cond = ArithId(self.arith_ternary.pop().unwrap_or(0));
+            expr = self.push_arith(ArithExpr::Ternary {
                 cond,
                 consequent,
-                alternate: acc,
+                alternate: expr,
             })?;
         }
-        Ok(acc)
+        self.arith_finish_ternary(f, expr, err_pos)
     }
 
-    fn peek_bin_op(&self) -> Option<(ArithBinOp, u8, usize)> {
-        match self.rest() {
-            [b'|', b'|', ..] => Some((ArithBinOp::LogOr, 1, 2)),
-            [b'&', b'&', ..] => Some((ArithBinOp::LogAnd, 2, 2)),
-            [b'|', b'=', ..] => None,
-            [b'|', ..] => Some((ArithBinOp::BitOr, 3, 1)),
-            [b'^', b'=', ..] => None,
-            [b'^', ..] => Some((ArithBinOp::BitXor, 4, 1)),
-            [b'&', b'=', ..] => None,
-            [b'&', ..] => Some((ArithBinOp::BitAnd, 5, 1)),
-            [b'=', b'=', ..] => Some((ArithBinOp::Eq, 6, 2)),
-            [b'!', b'=', ..] => Some((ArithBinOp::Ne, 6, 2)),
-            [b'<', b'<', b'=', ..] => None,
-            [b'>', b'>', b'=', ..] => None,
-            [b'<', b'<', ..] => Some((ArithBinOp::Shl, 8, 2)),
-            [b'>', b'>', ..] => Some((ArithBinOp::Shr, 8, 2)),
-            [b'<', b'=', ..] => Some((ArithBinOp::Le, 7, 2)),
-            [b'>', b'=', ..] => Some((ArithBinOp::Ge, 7, 2)),
-            [b'<', ..] => Some((ArithBinOp::Lt, 7, 1)),
-            [b'>', ..] => Some((ArithBinOp::Gt, 7, 1)),
-            [b'+', b'+' | b'=', ..] => None,
-            [b'+', ..] => Some((ArithBinOp::Add, 9, 1)),
-            [b'-', b'-' | b'=', ..] => None,
-            [b'-', ..] => Some((ArithBinOp::Sub, 9, 1)),
-            [b'*', b'*', ..] => Some((ArithBinOp::Pow, 11, 2)),
-            [b'*', b'=', ..] => None,
-            [b'*', ..] => Some((ArithBinOp::Mul, 10, 1)),
-            [b'/', b'=', ..] => None,
-            [b'/', ..] => Some((ArithBinOp::Div, 10, 1)),
-            [b'%', b'=', ..] => None,
-            [b'%', ..] => Some((ArithBinOp::Mod, 10, 1)),
-            _ => None,
-        }
-    }
-
-    /// Iterative shunting-yard parser for all binary operators (`||` through `**`),
-    /// avoiding an 11-deep Rust call-stack chain per nesting level.
-    fn parse_bin_expr(&mut self) -> Result<ArithId, Error> {
-        let first = self.parse_unary()?;
-        if self.is_syntax_error(first) {
-            return Ok(first);
-        }
-        self.skip_ws();
-        let Some((first_op, first_prec, first_len)) = self.peek_bin_op() else {
-            return Ok(first);
-        };
-        self.parse_bin_expr_tail(first, first_op, first_prec, first_len)
-    }
-
-    #[inline(never)]
-    fn parse_bin_expr_tail(
+    fn arith_finish_ternary(
         &mut self,
-        first: ArithId,
-        first_op: ArithBinOp,
-        first_prec: u8,
-        first_len: usize,
-    ) -> Result<ArithId, Error> {
-        let mut vals = KVec::new_in(self.ctx.budget);
-        let mut ops: KVec<(ArithBinOp, u8)> = KVec::new_in(self.ctx.budget);
-        vals.try_push(first)?;
-        self.step()?;
-        let mut last_op = &self.src[self.at..self.at + first_len];
-        self.at += first_len;
-        ops.try_push((first_op, first_prec))?;
-        loop {
-            let rhs = self.parse_unary()?;
-            if self.is_syntax_error(rhs) {
-                self.patch_err_tok(rhs, last_op)?;
-                return Ok(rhs);
+        f: &mut ArithExprFrame,
+        mut expr: ArithId,
+        err_pos: Pos,
+    ) -> PRes<Reduction> {
+        let abase = self.aux(f.save_idx as usize + SAVE_ASSIGN);
+        if self.arith_is_syntax_error(expr) {
+            if self.arith_assign.len() > abase {
+                if let Some(&ArithExpr::Assign { op, .. }) = self.arith_assign.last() {
+                    self.arith_patch_err_tok(expr, nth_tok(ASSIGN_TOKS, op as usize))?;
+                }
+                self.arith_assign.truncate(abase);
             }
-            vals.try_push(rhs)?;
-            self.skip_ws();
-            let Some((op, prec, len)) = self.peek_bin_op() else {
-                break;
+            return self.arith_finish_assign(f, expr, err_pos);
+        }
+        let mut at = f.at as usize;
+        skip_ws(self.slice(f.src), &mut at);
+        f.at = at as u32;
+        if let Some((op, len)) = peek_assign_op(self.slice(f.src).get(at..).unwrap_or(b"")) {
+            let target = self.ast.arith_nodes.get(expr.0 as usize).copied();
+            let (var, subscript, string_key) = match target {
+                Some(ArithExpr::Var { name, has_dollar: false }) => (name, None, None),
+                Some(ArithExpr::ArrayElement { array, index, string_key }) => (array, index, string_key),
+                _ => {
+                    let rest = f.src.sub(at, f.src.len());
+                    let err = self.arith_syntax_error_slice(
+                        b"attempted assignment to non-variable",
+                        rest,
+                    )?;
+                    self.arith_assign.truncate(abase);
+                    return self.arith_finish_assign(f, err, err_pos);
+                }
             };
-            while let Some(&(top_op, top_prec)) = ops.last() {
-                if top_prec > prec || (top_prec == prec && op != ArithBinOp::Pow) {
-                    ops.pop();
-                    let right = vals.pop().unwrap();
-                    let left = vals.pop().unwrap();
-                    let node = self.ctx.ast.push_arith(ArithExpr::Binary {
-                        op: top_op,
-                        left,
-                        right,
-                    })?;
-                    vals.try_push(node)?;
-                } else {
-                    break;
-                }
+            self.step(err_pos)?;
+            f.at += len as u32;
+            self.arith_assign
+                .try_push(ArithExpr::Assign {
+                    op,
+                    var,
+                    subscript,
+                    string_key,
+                    value: ArithId(0),
+                })
+                .map_err(|e| self.fail_mem(e))?;
+            f.phase = ArithPhase::ParseUnary;
+            return Ok(Reduction::Continue);
+        }
+        while self.arith_assign.len() > abase {
+            if let Some(ArithExpr::Assign { op, var, subscript, string_key, .. }) =
+                self.arith_assign.pop()
+            {
+                expr = self.push_arith(ArithExpr::Assign {
+                    op,
+                    var,
+                    subscript,
+                    string_key,
+                    value: expr,
+                })?;
             }
-            self.step()?;
-            last_op = &self.src[self.at..self.at + len];
-            self.at += len;
-            ops.try_push((op, prec))?;
         }
-        while let Some((top_op, _)) = ops.pop() {
-            let right = vals.pop().unwrap();
-            let left = vals.pop().unwrap();
-            let node = self.ctx.ast.push_arith(ArithExpr::Binary {
-                op: top_op,
-                left,
-                right,
-            })?;
-            vals.try_push(node)?;
-        }
-        Ok(vals.pop().unwrap())
+        self.arith_finish_assign(f, expr, err_pos)
     }
 
-    fn peek_unary_op(&self) -> Option<(ArithUnaryOp, usize)> {
-        match self.rest() {
-            [b'+', b'+', ..] => Some((ArithUnaryOp::Inc, 2)),
-            [b'-', b'-', ..] => Some((ArithUnaryOp::Dec, 2)),
-            [b'+', ..] => Some((ArithUnaryOp::Pos, 1)),
-            [b'-', ..] => Some((ArithUnaryOp::Neg, 1)),
-            [b'!', ..] => Some((ArithUnaryOp::LogNot, 1)),
-            [b'~', ..] => Some((ArithUnaryOp::BitNot, 1)),
-            _ => None,
+    fn arith_finish_assign(
+        &mut self,
+        f: &mut ArithExprFrame,
+        mut expr: ArithId,
+        err_pos: Pos,
+    ) -> PRes<Reduction> {
+        if self.arith_is_syntax_error(expr) {
+            if f.comma_left != NONE_U32 {
+                self.arith_patch_err_tok(expr, b",")?;
+            }
+            return self.arith_finish_frame(f, expr);
         }
-    }
-
-    fn parse_unary(&mut self) -> Result<ArithId, Error> {
-        self.skip_ws();
-        if self.peek_unary_op().is_some() {
-            return self.parse_unary_chain();
-        }
-        self.parse_postfix()
-    }
-
-    #[inline(never)]
-    fn parse_unary_chain(&mut self) -> Result<ArithId, Error> {
-        let mut ops = KVec::new_in(self.ctx.budget);
-        let mut last_op: &[u8] = b"";
-        while let Some((op, len)) = self.peek_unary_op() {
-            self.step()?;
-            last_op = &self.src[self.at..self.at + len];
-            self.at += len;
-            ops.try_push(op)?;
-            self.skip_ws();
-        }
-        let mut expr = self.parse_postfix()?;
-        if self.is_syntax_error(expr) {
-            self.patch_err_tok(expr, last_op)?;
-            return Ok(expr);
-        }
-        for &op in ops.iter().rev() {
-            expr = self.ctx.ast.push_arith(ArithExpr::Unary {
-                op,
-                operand: expr,
-                prefix: true,
+        if let Some(left) = opt_u32(f.comma_left) {
+            f.comma_left = NONE_U32;
+            expr = self.push_arith(ArithExpr::Binary {
+                op: ArithBinOp::Comma,
+                left: ArithId(left),
+                right: expr,
             })?;
         }
-        Ok(expr)
-    }
-
-    fn parse_postfix(&mut self) -> Result<ArithId, Error> {
-        let expr = self.parse_primary()?;
-        if self.is_syntax_error(expr) {
-            return Ok(expr);
+        let mut at = f.at as usize;
+        skip_ws(self.slice(f.src), &mut at);
+        f.at = at as u32;
+        if self.slice(f.src).get(at) == Some(&b',') {
+            self.step(err_pos)?;
+            f.at += 1;
+            f.comma_left = expr.0;
+            f.phase = ArithPhase::ParseUnary;
+            return Ok(Reduction::Continue);
         }
-        self.skip_ws();
-        let op = match self.rest() {
-            [b'+', b'+', ..] => ArithUnaryOp::Inc,
-            [b'-', b'-', ..] => ArithUnaryOp::Dec,
-            _ => return Ok(expr),
-        };
-        self.step()?;
-        self.at += 2;
-        Ok(self.ctx.ast.push_arith(ArithExpr::Unary {
-            op,
-            operand: expr,
-            prefix: false,
-        })?)
+        self.arith_finish_frame(f, expr)
     }
 
-    fn parse_primary(&mut self) -> Result<ArithId, Error> {
-        self.skip_ws();
-        self.step()?;
-        let Some(&b) = self.src.get(self.at) else {
-            return self.syntax_error(b"operand expected", b"");
-        };
-        match b {
-            b'(' => self.parse_primary_group(),
-            b'\'' => self.parse_primary_single_quote(),
-            b'"' => self.parse_primary_double_quote(),
-            b'`' => self.parse_primary_backtick(),
-            b'$' => self.parse_primary_dollar(),
-            b'0'..=b'9' => self.parse_number(),
-            c if ident_start(c) => self.parse_primary_ident(),
-            _ => {
-                let tok = &self.src[self.at..];
-                self.syntax_error(b"operand expected", tok)
+    fn arith_finish_frame(
+        &mut self,
+        f: &mut ArithExprFrame,
+        mut expr: ArithId,
+    ) -> PRes<Reduction> {
+        self.tmp_aux.truncate(f.save_idx as usize);
+        if f.mode == ArithMode::Root {
+            let mut at = f.at as usize;
+            skip_ws(self.slice(f.src), &mut at);
+            f.at = at as u32;
+            if at < f.src.len() {
+                let rest = f.src.sub(at, f.src.len());
+                expr = self.arith_syntax_error_slice(b"syntax error in expression", rest)?;
             }
+            self.set_u32(expr.0);
+        } else {
+            self.set_u32_pair(expr.0, f.at);
         }
+        Ok(Reduction::Done)
     }
 
-    #[inline(never)]
-    fn parse_primary_group(&mut self) -> Result<ArithId, Error> {
-        self.at += 1;
-        self.ctx.enter_depth(self.err_pos)?;
-        let inner = self.parse_comma();
-        self.ctx.leave_depth();
-        let inner = inner?;
-        if self.is_syntax_error(inner) {
-            return Ok(inner);
-        }
-        self.skip_ws();
-        if self.src.get(self.at) != Some(&b')') {
-            return self.syntax_error(b"missing `)'", self.rest());
-        }
-        self.at += 1;
-        Ok(self.ctx.ast.push_arith(ArithExpr::Group(inner))?)
-    }
-
-    #[inline(never)]
-    fn parse_primary_single_quote(&mut self) -> Result<ArithId, Error> {
-        let start = self.at + 1;
-        if let Some(rel_end) = self.src[start..].iter().position(|&c| c == b'\'') {
-            let content_slice = &self.src[start..start + rel_end];
-            let val = parse_signed_base10_prefix(content_slice);
-            let content = self.ctx.ast.push_bytes(content_slice)?;
-            self.at = start + rel_end + 1;
-            return Ok(self
-                .ctx
-                .ast
-                .push_arith(ArithExpr::SingleQuote { content, value: val })?);
-        }
-        self.syntax_error(b"unclosed single quote", self.rest())
-    }
-
-    #[inline(never)]
-    fn parse_primary_double_quote(&mut self) -> Result<ArithId, Error> {
-        let start = self.at + 1;
-        let mut end = start;
-        while end < self.src.len() && self.src[end] != b'"' {
-            if self.src[end] == b'\\' && end + 1 < self.src.len() {
-                end += 2;
+    fn arith_scan_escaped_delim(
+        &self,
+        f: &mut ArithExprFrame,
+        origin: OriginInfo,
+        delim: u8,
+    ) -> (SliceRef, OriginInfo) {
+        let mut at = f.at as usize + 1;
+        let start = at;
+        let bytes = self.slice(f.src);
+        while at < bytes.len() && bytes.get(at) != Some(&delim) {
+            if bytes.get(at) == Some(&b'\\') && at + 1 < bytes.len() {
+                at += 2;
             } else {
-                end += 1;
+                at += 1;
             }
         }
-        let inner = &self.src[start..end];
-        self.at = if end < self.src.len() { end + 1 } else { end };
-        self.ctx.enter_depth(self.err_pos)?;
-        let res = parse_arith(inner, self.err_pos, self.ctx);
-        self.ctx.leave_depth();
-        res
+        let end = at;
+        if at < bytes.len() {
+            at += 1;
+        }
+        f.at = at as u32;
+        (f.src.sub(start, end), origin.sub(start, end))
     }
 
-    #[inline(never)]
-    fn parse_primary_backtick(&mut self) -> Result<ArithId, Error> {
-        let first = self.parse_backtick_piece()?;
-        self.maybe_concat(first)
+    fn arith_parse_single_quote(&mut self, f: &mut ArithExprFrame) -> PRes<ArithId> {
+        let start = f.at as usize + 1;
+        let rel_end = self.slice(f.src).get(start..).unwrap_or(b"").iter().position(|&c| c == b'\'');
+        if let Some(rel_end) = rel_end {
+            let val = parse_signed_base10_prefix(
+                self.slice(f.src).get(start..start + rel_end).unwrap_or(b""),
+            );
+            let content = self.push_slice_bytes(f.src.sub(start, start + rel_end))?;
+            f.at = (start + rel_end + 1) as u32;
+            return self.push_arith(ArithExpr::SingleQuote { content, value: val });
+        }
+        let rest = f.src.sub(f.at as usize, f.src.len());
+        self.arith_syntax_error_slice(b"unclosed single quote", rest)
     }
 
-    #[inline(never)]
-    fn parse_primary_dollar(&mut self) -> Result<ArithId, Error> {
-        let first = self.parse_dollar_piece()?;
-        if self.src.get(self.at) == Some(&b'#') {
-            if let Some(base_span) = self.extract_dynamic_base_span(first) {
-                self.at += 1;
-                let val_start = self.at;
-                while self
-                    .src
-                    .get(self.at)
-                    .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'@' || c == b'_')
-                {
-                    self.at += 1;
-                }
-                let value = self.ctx.ast.push_bytes(&self.src[val_start..self.at])?;
-                return Ok(self.ctx.ast.push_arith(ArithExpr::DynamicBase {
-                    base_expr: base_span,
-                    value,
-                })?);
-            }
-        }
-        self.maybe_concat(first)
-    }
-
-    #[inline(never)]
-    fn parse_primary_ident(&mut self) -> Result<ArithId, Error> {
-        let start = self.at;
-        while self.src.get(self.at).is_some_and(|&c| ident_byte(c)) {
-            self.at += 1;
-        }
-        let ident_slice = &self.src[start..self.at];
-        if self.src.get(self.at) == Some(&b'[') {
-            let array = self.ctx.ast.push_bytes(ident_slice)?;
-            let (index, string_key) = self.parse_subscript()?;
-            if self.src.get(self.at) == Some(&b'[') {
-                let _ = self.parse_subscript()?;
-                let idx_id = match index {
-                    Some(id) => id,
-                    None => self.ctx.ast.push_arith(ArithExpr::Number(0))?,
-                };
-                return Ok(self
-                    .ctx
-                    .ast
-                    .push_arith(ArithExpr::DoubleSubscript { array, index: idx_id })?);
-            }
-            return Ok(self.ctx.ast.push_arith(ArithExpr::ArrayElement {
-                array,
-                index,
-                string_key,
-            })?);
-        }
-        let name = self.ctx.ast.push_bytes(ident_slice)?;
-        let first = self.ctx.ast.push_arith(ArithExpr::Var {
-            name,
-            has_dollar: false,
-        })?;
-        self.maybe_concat(first)
-    }
-
-    fn extract_dynamic_base_span(&mut self, id: ArithId) -> Option<Span> {
-        match self.ctx.ast.arith_nodes[id.0 as usize] {
-            ArithExpr::Var { name, .. } => Some(name),
-            ArithExpr::BracedExp(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    fn maybe_concat(&mut self, first: ArithId) -> Result<ArithId, Error> {
-        if !matches!(self.src.get(self.at), Some(b'$' | b'`'))
-            && !self.src.get(self.at).is_some_and(|&c| ident_byte(c))
-        {
-            return Ok(first);
-        }
-        let mut items = KVec::new_in(self.ctx.budget);
-        items.try_push(first)?;
-        while let Some(&c) = self.src.get(self.at) {
-            if c == b'$' {
-                self.step()?;
-                items.try_push(self.parse_dollar_piece()?)?;
-            } else if c == b'`' {
-                self.step()?;
-                items.try_push(self.parse_backtick_piece()?)?;
-            } else if ident_byte(c) {
-                self.step()?;
-                let s = self.at;
-                while self.src.get(self.at).is_some_and(|&x| ident_byte(x)) {
-                    self.at += 1;
-                }
-                let sp = self.ctx.ast.push_bytes(&self.src[s..self.at])?;
-                items.try_push(self.ctx.ast.push_arith(ArithExpr::Var {
-                    name: sp,
-                    has_dollar: false,
-                })?)?;
-            } else {
-                break;
-            }
-        }
-        let list_start = self.ctx.ast.arith_lists.len();
-        self.ctx.ast.arith_lists.try_extend_from_slice(&items)?;
-        let span = Span::new(list_start, self.ctx.ast.arith_lists.len());
-        Ok(self.ctx.ast.push_arith(ArithExpr::Concat(span))?)
-    }
-
-    fn parse_dollar_piece(&mut self) -> Result<ArithId, Error> {
-        self.at += 1; // skip '$'
-        match self.src.get(self.at).copied() {
-            Some(b'(') if self.src.get(self.at + 1) == Some(&b'(') => {
-                // Nested `$((...))`
-                let inner = self.scan_nested_dparen()?;
-                self.ctx.enter_depth(self.err_pos)?;
-                let nested = parse_arith(inner, self.err_pos, self.ctx);
-                self.ctx.leave_depth();
-                let nested = nested?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::Nested(nested))?)
-            }
-            Some(b'[') => {
-                // Nested `$[...]`
-                let inner = self.scan_delimited(b'[', b']')?;
-                self.ctx.enter_depth(self.err_pos)?;
-                let nested = parse_arith(inner, self.err_pos, self.ctx);
-                self.ctx.leave_depth();
-                let nested = nested?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::Nested(nested))?)
-            }
-            Some(b'(') => {
-                // Command substitution `$(...)`
-                let inner = self.scan_delimited(b'(', b')')?;
-                let body = super::parser::parse_sub_script(inner, self.err_pos, self.ctx)?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::CommandSubst {
-                    body,
-                    backtick: false,
-                })?)
-            }
+    fn arith_parse_dollar_leaf(&mut self, f: &mut ArithExprFrame, origin: OriginInfo) -> PRes<ArithId> {
+        let mut at = f.at as usize + 1; // skip '$'
+        f.at = at as u32;
+        match self.slice(f.src).get(at).copied() {
             Some(b'{') => {
-                let inner = self.scan_delimited(b'{', b'}')?;
-                let span = self.ctx.ast.push_bytes(inner)?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::BracedExp(span))?)
+                let (start, end) = scan_delimited(self.slice(f.src), &mut at, b'{', b'}');
+                f.at = at as u32;
+                let span = self.push_slice_bytes(f.src.sub(start, end))?;
+                self.push_arith(ArithExpr::BracedExp(span))
             }
             Some(c) if ident_start(c) => {
-                let start = self.at;
-                while self.src.get(self.at).is_some_and(|&x| ident_byte(x)) {
-                    self.at += 1;
+                let start = at;
+                let bytes = self.slice(f.src);
+                while bytes.get(at).is_some_and(|&x| ident_byte(x)) {
+                    at += 1;
                 }
-                let name = self.ctx.ast.push_bytes(&self.src[start..self.at])?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::Var {
-                    name,
-                    has_dollar: true,
-                })?)
+                f.at = at as u32;
+                let name = self.push_slice_bytes(f.src.sub(start, at))?;
+                self.push_arith(ArithExpr::Var { name, has_dollar: true })
             }
             Some(b'?' | b'$' | b'!' | b'#' | b'@' | b'*' | b'-' | b'0'..=b'9') => {
-                let start = self.at;
-                self.at += 1;
-                let name = self.ctx.ast.push_bytes(&self.src[start..self.at])?;
-                Ok(self.ctx.ast.push_arith(ArithExpr::SpecialVar { name })?)
+                let start = at;
+                f.at = (at + 1) as u32;
+                let name = self.push_slice_bytes(f.src.sub(start, start + 1))?;
+                self.push_arith(ArithExpr::SpecialVar { name })
             }
             Some(b'\'') => {
-                self.at += 1;
-                let mut decoded = KVec::new_in(self.ctx.budget);
-                while self.at < self.src.len() && self.src[self.at] != b'\'' {
-                    if self.src[self.at] == b'\\' && self.at + 1 < self.src.len() {
-                        let esc = match self.src[self.at + 1] {
+                at += 1;
+                let mut decoded = KVec::new_in(self.budget);
+                let bytes = self.slice(f.src);
+                while let Some(&c) = bytes.get(at) {
+                    if c == b'\'' {
+                        break;
+                    }
+                    if c == b'\\' && at + 1 < bytes.len() {
+                        let esc = match bytes.get(at + 1).copied().unwrap_or(0) {
                             b'n' => b'\n',
                             b't' => b'\t',
                             b'r' => b'\r',
                             other => other,
                         };
-                        decoded.try_push(esc)?;
-                        self.at += 2;
+                        if let Err(e) = decoded.try_push(esc) {
+                            return Err(self.fail_mem(e));
+                        }
+                        at += 2;
                     } else {
-                        decoded.try_push(self.src[self.at])?;
-                        self.at += 1;
+                        if let Err(e) = decoded.try_push(c) {
+                            return Err(self.fail_mem(e));
+                        }
+                        at += 1;
                     }
                 }
-                if self.at < self.src.len() {
-                    self.at += 1;
+                if at < bytes.len() {
+                    at += 1;
                 }
+                f.at = at as u32;
                 let val = parse_signed_base10_prefix(&decoded);
-                Ok(self.ctx.ast.push_arith(ArithExpr::Number(val))?)
+                self.push_arith(ArithExpr::Number(val))
             }
             Some(b'"') => {
-                self.at += 1;
-                while self.at < self.src.len() && self.src[self.at] != b'"' {
-                    if self.src[self.at] == b'\\' && self.at + 1 < self.src.len() {
-                        self.at += 2;
-                    } else {
-                        self.at += 1;
-                    }
-                }
-                if self.at < self.src.len() {
-                    self.at += 1;
-                }
-                Ok(self.ctx.ast.push_arith(ArithExpr::Number(0))?)
+                let _ = self.arith_scan_escaped_delim(f, origin, b'"');
+                self.push_arith(ArithExpr::Number(0))
             }
-            _ => self.syntax_error(b"operand expected", b"$"),
+            _ => self.arith_syntax_error(b"operand expected", b"$"),
         }
     }
 
-    fn parse_backtick_piece(&mut self) -> Result<ArithId, Error> {
-        self.at += 1; // skip '`'
-        let start = self.at;
-        while self.at < self.src.len() && self.src[self.at] != b'`' {
-            if self.src[self.at] == b'\\' && self.at + 1 < self.src.len() {
-                self.at += 2;
-            } else {
-                self.at += 1;
-            }
+    fn arith_parse_number(&mut self, f: &mut ArithExprFrame) -> PRes<ArithId> {
+        let start = f.at as usize;
+        let mut at = start;
+        let bytes = self.slice(f.src);
+        while bytes.get(at).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_') {
+            at += 1;
         }
-        let inner = &self.src[start..self.at];
-        if self.at < self.src.len() {
-            self.at += 1;
-        }
-        let body = super::parser::parse_sub_script(inner, self.err_pos, self.ctx)?;
-        Ok(self.ctx.ast.push_arith(ArithExpr::CommandSubst {
-            body,
-            backtick: true,
-        })?)
-    }
-
-    fn scan_nested_dparen(&mut self) -> Result<&'a [u8], Error> {
-        self.at += 2; // skip '(('
-        let start = self.at;
-        let mut depth = 2u32;
-        while self.at < self.src.len() {
-            match self.src[self.at] {
-                b'(' => {
-                    depth += 1;
-                    self.at += 1;
-                }
-                b')' => {
-                    if depth == 2 && self.src.get(self.at + 1) == Some(&b')') {
-                        let end = self.at;
-                        self.at += 2;
-                        return Ok(&self.src[start..end]);
-                    }
-                    depth = depth.saturating_sub(1);
-                    self.at += 1;
-                }
-                _ => self.at += 1,
-            }
-        }
-        Ok(&self.src[start..self.at])
-    }
-
-    fn scan_delimited(&mut self, open: u8, close: u8) -> Result<&'a [u8], Error> {
-        self.at += 1; // skip open
-        let start = self.at;
-        let mut depth = 1u32;
-        while self.at < self.src.len() && depth > 0 {
-            let c = self.src[self.at];
-            if c == b'\\' && self.at + 1 < self.src.len() {
-                self.at += 2;
-                continue;
-            }
-            if c == open {
-                depth += 1;
-            } else if c == close {
-                depth -= 1;
-                if depth == 0 {
-                    let end = self.at;
-                    self.at += 1;
-                    return Ok(&self.src[start..end]);
-                }
-            }
-            self.at += 1;
-        }
-        Ok(&self.src[start..self.at])
-    }
-
-    fn parse_subscript(&mut self) -> Result<(Option<ArithId>, Option<Span>), Error> {
-        let inner = self.scan_delimited(b'[', b']')?;
-        let trimmed = trim_ascii(inner);
-        if trimmed.is_empty() {
-            return Ok((None, None));
-        }
-        // Quoted or non-arith string keys (for associative arrays) vs arithmetic index
-        if (trimmed.starts_with(b"'") && trimmed.ends_with(b"'") && trimmed.len() >= 2)
-            || (trimmed.starts_with(b"\"") && trimmed.ends_with(b"\"") && trimmed.len() >= 2)
-        {
-            let key = self.ctx.ast.push_bytes(&trimmed[1..trimmed.len() - 1])?;
-            return Ok((None, Some(key)));
-        }
-        self.ctx.enter_depth(self.err_pos)?;
-        let idx = parse_arith(trimmed, self.err_pos, self.ctx);
-        self.ctx.leave_depth();
-        let idx = idx?;
-        Ok((Some(idx), None))
-    }
-
-    fn parse_number(&mut self) -> Result<ArithId, Error> {
-        let start = self.at;
-        // Scan prefix digits / hex / base#digits
-        while self
-            .src
-            .get(self.at)
-            .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
-        {
-            self.at += 1;
-        }
-        // Check `base#digits`
-        if self.src.get(self.at) == Some(&b'#') {
-            let base_bytes = &self.src[start..self.at];
-            self.at += 1; // skip '#'
-            let digits_start = self.at;
-            while self
-                .src
-                .get(self.at)
+        let (base, digits_ref, err_msg, err_ref) = if bytes.get(at) == Some(&b'#') {
+            let base_end = at;
+            at += 1;
+            let digits_start = at;
+            while bytes
+                .get(at)
                 .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'@' || c == b'_')
             {
-                self.at += 1;
+                at += 1;
             }
-            let digits = &self.src[digits_start..self.at];
-            if let Some(base) = parse_decimal_u32(base_bytes) {
-                if (2..=64).contains(&base) && !digits.is_empty() {
-                    return match parse_base_digits(base, digits) {
-                        BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
-                        BaseResult::InvalidDigit => {
-                            self.syntax_error(b"value too great for base", &self.src[start..self.at])
-                        }
-                    };
-                }
-                return self.syntax_error(b"invalid arithmetic base", &self.src[start..self.at]);
-            }
-            return self.syntax_error(b"invalid arithmetic base", &self.src[start..self.at]);
-        }
-
-        let token = &self.src[start..self.at];
-
-        // Dynamic number suffix like `12$x` or `0x$h`
-        if self.src.get(self.at) == Some(&b'$') {
-            let suffix_start = self.at;
-            while self
-                .src
-                .get(self.at)
-                .is_some_and(|&c| c == b'$' || c == b'{' || c == b'}' || ident_byte(c))
-            {
-                self.at += 1;
-            }
-            let prefix = self.ctx.ast.push_bytes(token)?;
-            let suffix = self.ctx.ast.push_bytes(&self.src[suffix_start..self.at])?;
-            return Ok(self
-                .ctx
-                .ast
-                .push_arith(ArithExpr::DynamicNumber { prefix, suffix })?);
-        }
-
-        // Number subscript `1[2]` -> deferred `NumberSubscript`
-        if self.src.get(self.at) == Some(&b'[') {
-            let err_start = self.at;
-            let _ = self.scan_delimited(b'[', b']')?;
-            let number = self.ctx.ast.push_bytes(token)?;
-            let error_token = self.ctx.ast.push_bytes(&self.src[err_start..self.at])?;
-            return Ok(self.ctx.ast.push_arith(ArithExpr::NumberSubscript {
-                number,
-                error_token,
-            })?);
-        }
-
-        // Hex `0x...` / `0X...`
-        if token.len() >= 2 && token[0] == b'0' && matches!(token[1], b'x' | b'X') {
-            let digits = &token[2..];
-            if digits.is_empty() {
-                return self.syntax_error(b"invalid hex constant", token);
-            }
-            return match parse_base_digits(16, digits) {
-                BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
-                BaseResult::InvalidDigit => self.syntax_error(b"invalid hex constant", token),
+            f.at = at as u32;
+            let full = f.src.sub(start, at);
+            let Some(base) = parse_decimal_u32(bytes.get(start..base_end).unwrap_or(b"")) else {
+                return self.arith_syntax_error_slice(b"invalid arithmetic base", full);
             };
-        }
+            if !(2..=64).contains(&base) || digits_start == at {
+                return self.arith_syntax_error_slice(b"invalid arithmetic base", full);
+            }
+            (base, f.src.sub(digits_start, at), b"value too great for base".as_slice(), full)
+        } else {
+            let tok_end = at;
+            let tok_ref = f.src.sub(start, tok_end);
 
-        // Octal `0...`
-        if token.len() >= 2 && token[0] == b'0' {
-            return match parse_base_digits(8, &token[1..]) {
-                BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
-                BaseResult::InvalidDigit => {
-                    self.syntax_error(b"value too great for base", token)
+            if bytes.get(at) == Some(&b'$') {
+                let suffix_start = at;
+                while bytes
+                    .get(at)
+                    .is_some_and(|&c| c == b'$' || c == b'{' || c == b'}' || ident_byte(c))
+                {
+                    at += 1;
                 }
-            };
-        }
+                f.at = at as u32;
+                let prefix = self.push_slice_bytes(tok_ref)?;
+                let suffix = self.push_slice_bytes(f.src.sub(suffix_start, at))?;
+                return self.push_arith(ArithExpr::DynamicNumber { prefix, suffix });
+            }
 
-        // Decimal
-        match parse_base_digits(10, token) {
-            BaseResult::Ok(n) => Ok(self.ctx.ast.push_arith(ArithExpr::Number(n))?),
-            BaseResult::InvalidDigit => self.syntax_error(b"invalid number", token),
+            if bytes.get(at) == Some(&b'[') {
+                let err_start = at;
+                let _ = scan_delimited(bytes, &mut at, b'[', b']');
+                f.at = at as u32;
+                let number = self.push_slice_bytes(tok_ref)?;
+                let error_token = self.push_slice_bytes(f.src.sub(err_start, at))?;
+                return self.push_arith(ArithExpr::NumberSubscript { number, error_token });
+            }
+
+            f.at = at as u32;
+            let token = bytes.get(start..tok_end).unwrap_or(b"");
+            if let [b'0', b'x' | b'X', rest @ ..] = token {
+                if rest.is_empty() {
+                    return self.arith_syntax_error_slice(b"invalid hex constant", tok_ref);
+                }
+                (16, f.src.sub(start + 2, tok_end), b"invalid hex constant".as_slice(), tok_ref)
+            } else if token.len() >= 2 && token.first() == Some(&b'0') {
+                (8, f.src.sub(start + 1, tok_end), b"value too great for base".as_slice(), tok_ref)
+            } else {
+                (10, tok_ref, b"invalid number".as_slice(), tok_ref)
+            }
+        };
+        match parse_base_digits(base, self.slice(digits_ref)) {
+            BaseResult::Ok(n) => self.push_arith(ArithExpr::Number(n)),
+            BaseResult::InvalidDigit => self.arith_syntax_error_slice(err_msg, err_ref),
         }
     }
+
+    fn extract_dynamic_base_span(&self, id: ArithId) -> Option<Span> {
+        match self.ast.arith_nodes.get(id.0 as usize).copied() {
+            Some(ArithExpr::Var { name, .. }) => Some(name),
+            Some(ArithExpr::BracedExp(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn arith_syntax_error(&mut self, msg: &[u8], tok: &[u8]) -> PRes<ArithId> {
+        let message = self.push_bytes(msg)?;
+        let error_token = self.push_bytes(tok)?;
+        self.push_arith(ArithExpr::SyntaxError { message, error_token })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn arith_syntax_error_slice(&mut self, msg: &[u8], tok: SliceRef) -> PRes<ArithId> {
+        let message = self.push_bytes(msg)?;
+        let error_token = self.push_slice_bytes(tok)?;
+        self.push_arith(ArithExpr::SyntaxError { message, error_token })
+    }
+
+    fn arith_is_syntax_error(&self, id: ArithId) -> bool {
+        matches!(self.ast.arith_nodes.get(id.0 as usize), Some(ArithExpr::SyntaxError { .. }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn arith_patch_err_tok(&mut self, id: ArithId, tok: &[u8]) -> PRes {
+        if let Some(&ArithExpr::SyntaxError { message, error_token }) =
+            self.ast.arith_nodes.get(id.0 as usize)
+        {
+            if error_token.is_empty() && self.ast.bytes(message) == b"operand expected" {
+                let sp = self.push_bytes(tok)?;
+                if let Some(slot) = self.ast.arith_nodes.as_mut_slice().get_mut(id.0 as usize) {
+                    *slot = ArithExpr::SyntaxError {
+                        message,
+                        error_token: sp,
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn skip_ws(src: &[u8], at: &mut usize) {
+    while *at < src.len() {
+        match src[*at] {
+            b' ' | b'\t' | b'\r' | b'\n' => *at += 1,
+            b'\\' if src.get(*at + 1) == Some(&b'\n') => *at += 2,
+            _ => break,
+        }
+    }
+}
+
+fn peek_assign_op(rest: &[u8]) -> Option<(ArithAssignOp, usize)> {
+    const OPS: [ArithAssignOp; 11] = [
+        ArithAssignOp::Assign, ArithAssignOp::Add, ArithAssignOp::Sub, ArithAssignOp::Mul,
+        ArithAssignOp::Div, ArithAssignOp::Mod, ArithAssignOp::Shl, ArithAssignOp::Shr,
+        ArithAssignOp::BitAnd, ArithAssignOp::BitOr, ArithAssignOp::BitXor,
+    ];
+    for (i, tok) in ASSIGN_TOKS.split(|&b| b == 0).enumerate() {
+        if rest.starts_with(tok) && (i != 0 || rest.get(1) != Some(&b'=')) {
+            return OPS.get(i).map(|&op| (op, tok.len()));
+        }
+    }
+    None
+}
+
+fn peek_bin_op(rest: &[u8]) -> Option<(ArithBinOp, u8, usize)> {
+    const TOKS: &[u8] = b"**\0<<\0>>\0<=\0>=\0==\0!=\0&&\0||\0+\0-\0*\0/\0%\0<\0>\0&\0|\0^";
+    const OPS: [ArithBinOp; 19] = [
+        ArithBinOp::Pow, ArithBinOp::Shl, ArithBinOp::Shr, ArithBinOp::Le, ArithBinOp::Ge,
+        ArithBinOp::Eq, ArithBinOp::Ne, ArithBinOp::LogAnd, ArithBinOp::LogOr,
+        ArithBinOp::Add, ArithBinOp::Sub, ArithBinOp::Mul, ArithBinOp::Div, ArithBinOp::Mod,
+        ArithBinOp::Lt, ArithBinOp::Gt, ArithBinOp::BitAnd, ArithBinOp::BitOr, ArithBinOp::BitXor,
+    ];
+    const PRECS: [u8; 19] = [11, 8, 8, 7, 7, 6, 6, 2, 1, 9, 9, 10, 10, 10, 7, 7, 5, 3, 4];
+    if peek_assign_op(rest).is_some() || rest.starts_with(b"++") || rest.starts_with(b"--") {
+        return None;
+    }
+    for (i, tok) in TOKS.split(|&b| b == 0).enumerate() {
+        if rest.starts_with(tok) {
+            return Some((OPS.get(i).copied()?, PRECS.get(i).copied()?, tok.len()));
+        }
+    }
+    None
+}
+
+fn peek_unary_op(rest: &[u8]) -> Option<(ArithUnaryOp, usize)> {
+    match rest {
+        [b'+', b'+', ..] => Some((ArithUnaryOp::Inc, 2)),
+        [b'-', b'-', ..] => Some((ArithUnaryOp::Dec, 2)),
+        [b'+', ..] => Some((ArithUnaryOp::Pos, 1)),
+        [b'-', ..] => Some((ArithUnaryOp::Neg, 1)),
+        [b'!', ..] => Some((ArithUnaryOp::LogNot, 1)),
+        [b'~', ..] => Some((ArithUnaryOp::BitNot, 1)),
+        _ => None,
+    }
+}
+
+fn scan_nested_dparen(src: &[u8], at: &mut usize) -> (usize, usize) {
+    *at += 2; // skip '(('
+    let start = *at;
+    let mut depth = 2u32;
+    while *at < src.len() {
+        match src[*at] {
+            b'(' => {
+                depth += 1;
+                *at += 1;
+            }
+            b')' => {
+                if depth == 2 && src.get(*at + 1) == Some(&b')') {
+                    let end = *at;
+                    *at += 2;
+                    return (start, end);
+                }
+                depth = depth.saturating_sub(1);
+                *at += 1;
+            }
+            _ => *at += 1,
+        }
+    }
+    (start, *at)
+}
+
+fn scan_delimited(src: &[u8], at: &mut usize, open: u8, close: u8) -> (usize, usize) {
+    *at += 1; // skip open
+    let start = *at;
+    let mut depth = 1u32;
+    while *at < src.len() && depth > 0 {
+        let c = src[*at];
+        if c == b'\\' && *at + 1 < src.len() {
+            *at += 2;
+            continue;
+        }
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                let end = *at;
+                *at += 1;
+                return (start, end);
+            }
+        }
+        *at += 1;
+    }
+    (start, *at)
+}
+
+fn trim_ascii_bounds(src: &[u8], mut s: usize, mut e: usize) -> (usize, usize) {
+    while s < e && src.get(s).is_some_and(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+        s += 1;
+    }
+    while e > s && src.get(e - 1).is_some_and(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+        e -= 1;
+    }
+    (s, e)
+}
+
+fn is_quoted_key(trimmed: &[u8]) -> bool {
+    (trimmed.starts_with(b"'") && trimmed.ends_with(b"'") && trimmed.len() >= 2)
+        || (trimmed.starts_with(b"\"") && trimmed.ends_with(b"\"") && trimmed.len() >= 2)
 }
 
 enum BaseResult {
@@ -937,20 +1228,20 @@ fn digit_value(base: u32, b: u8) -> Option<u32> {
 }
 
 fn parse_signed_base10_prefix(mut s: &[u8]) -> i64 {
-    while let Some(&b) = s.first() {
+    while let Some((&b, rest)) = s.split_first() {
         if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c) {
-            s = &s[1..];
+            s = rest;
         } else {
             break;
         }
     }
-    let neg = match s.first() {
-        Some(b'-') => {
-            s = &s[1..];
+    let neg = match s.split_first() {
+        Some((b'-', rest)) => {
+            s = rest;
             true
         }
-        Some(b'+') => {
-            s = &s[1..];
+        Some((b'+', rest)) => {
+            s = rest;
             false
         }
         _ => false,
@@ -983,24 +1274,3 @@ fn parse_base_digits(base: u32, digits: &[u8]) -> BaseResult {
     }
     BaseResult::Ok(acc as i64)
 }
-
-fn trim_ascii(mut s: &[u8]) -> &[u8] {
-    while let Some(&b) = s.first() {
-        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-            s = &s[1..];
-        } else {
-            break;
-        }
-    }
-    while let Some(&b) = s.last() {
-        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-            s = &s[..s.len() - 1];
-        } else {
-            break;
-        }
-    }
-    s
-}
-
-#[allow(dead_code)]
-fn _touch_ast(_: &Ast) {}
