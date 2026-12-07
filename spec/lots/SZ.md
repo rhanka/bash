@@ -146,6 +146,42 @@ where "today" is given.
 
 | Gate | Content | `P_total` | vs `JB_TOTAL` | `P_cold` | Speed position |
 |---|---|---:|---:|---:|---|
+| G0 | today, 12 commands | 438,986 (M) | 1.24x | 429,440 (M) | L2 values (M); today `unknown` |
+| G1 | SZ-0 + SZ-A, monolith | 357,000–389,000 (table below) | 1.01x–1.10x | `P_total` − 9,500 | caps of 8.3 hold |
+| G2 | split, 12 commands in families, `re`/`fmt`/`dev` at cap | about 337,000 | 0.95x | about 291,000 | caps hold; M1c, M2 recorded |
+| G3 | new interpreter, 12 commands | about 120,000 | 0.34x | <= 87,500 | new VM not slower than the old one (8.3) |
+| G4 | every kernel-tier command | **<= 176,000** | **<= 0.50x** | <= 87,500 | caps hold; M4 per command |
+
+G1 under each combination of OD2 (unstable build flags) and OD4 (flat ABI). Components, counted once (E):
+`wasm-opt` flags 1.4 KB (M); `dec2flt` 11.5; `mem` 24; `fmt`/panic/unicode sweep 10 on stable or 18 with
+OD2 (the two overlap; 18 is their union); error-code probe on `syntax` 3; flat ABI 20 wasm + 4 JS.
+
+| G1 `P_total` | OD4 refused | OD4 accepted |
+|---|---:|---:|
+| OD2 refused | 389,000 (1.10x) | 365,000 (1.03x) |
+| OD2 accepted | 381,000 (1.08x) | 357,000 (1.01x) |
+
+At parity, refusing OD4 costs about 26 KB gz (0.57x, E) and refusing OD2 about 5–8 KB gz (the reserve).
+
+### 3.2 Plan dependencies (every load-bearing estimate)
+
+| Id | Estimate | Used in | Measured by | Trigger |
+|---|---|---|---|---|
+| P1 | wasm gzip ratio 0.41 (today 0.403, M) | raw columns | every PR, per file | a family above 0.45 is re-planned on gzip |
+| P2 | new interpreter at about 11 B per line, 101,000 B | 2.2 | G-C0 projection formula (6.4) | projection > 101,000 B: OD5 options |
+| P3 | split overhead <= 1,500 B raw per module, including duplicated `core`/`compiler_builtins` code | 2.3, 4.4 | G-B1 on two pilots | > 1,500 B: fewer families or monolith (OD3) |
+| P4 | `mem` to 12,000 B (saving 24 KB gz) | 2.2 | A4a, A4b | `mem` > 20,000 B after A4b: owner table |
+| P5 | flat ABI to 9,000 B (saving 20 KB gz + 4 KB JS) | 2.2, JS cap | A7a, A7b | saving < 12 KB gz: owner table |
+| P6 | `build-std` saving 15–20 KB gz now, 5–8 KB at target | 2.2 | A3 | — |
+| P7 | error codes (R2) save 10–18 KB gz over the whole kernel | 5.6 | A6a on `syntax` only (rate per `?` site) | rate reported at DP1 |
+| P8 | `kapi` services 12,000 B; family shim near zero | 2.2 | G-B1 | > 16,000 B projected: owner table |
+| P9 | glob 8,000 B, VFS 13,000 B | 2.2 | C7, C13 | miss: stop, dossier |
+| P10 | commands at <= 50 % of today's bytes | 2.3 | G2 (T1) | T1 |
+| P11 | core floor 245 KB gz without interpreter work | 1.3, OD5 | recomputed at G1 from measured levers | reported at DP1 |
+| P12 | arena pages cost at most +0.5 MB RSS | 4.3 | G-B1 (M5) | > +0.5 MB: smaller stacks or fewer families |
+| P13 | first use of a family <= 3 ms on Node | 8.3 | G-B1 (M1c) | miss: preload by default (OD3) |
+| P14 | bytecode VM not slower than the frame VM | 8.3 | G-C0 (M3a, M3b) | miss: OD5 options |
+| P15 | JS graph to 29,000 B with the loader | 2.1 | A7b, B1 | only reachable with OD4 (E) |
 
 ## 4. Architecture
 
