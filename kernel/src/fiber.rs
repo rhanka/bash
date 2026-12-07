@@ -32,12 +32,14 @@ mod subst_tests;
 mod prompt;
 mod split;
 mod syntax;
+mod trap;
 mod vars;
 mod vm;
 mod words;
 mod xform;
 use array::{ArrayStore, ShellOpts, ShoptOpts, VarAttrs};
 use fdtab::{FdEntry, FdTable};
+use trap::Traps;
 pub(crate) use expand::BYTE_CHUNK;
 use syntax::{utf16_len, Ast};
 use vm::{ResolveOutcome, Vm};
@@ -419,6 +421,7 @@ pub struct Fiber {
     pub(crate) shopt: ShoptOpts,
     pub(crate) arrays: ArrayStore,
     pub(crate) fds: FdTable,
+    pub(crate) traps: Traps,
     pub(crate) current_line: u32,
     pub(crate) bash_pid: u32,
     /// `RANDOM=seed` / `SECONDS=n` state: the assigned value (held, so a new assignment is a
@@ -565,6 +568,7 @@ impl Fiber {
             shopt,
             arrays,
             fds: FdTable::new_in(&live),
+            traps: Traps::new_in(&live),
             current_line: 1,
             bash_pid: shell.process_info.pid,
             dyn_vars: core::cell::RefCell::new([None, None]),
@@ -1835,6 +1839,7 @@ impl Fiber {
         }
         self.vm = Vm::new(&self.live);
         self.fds = FdTable::new_in(&self.live);
+        self.traps = Traps::new_in(&self.live);
         self.arrays = ArrayStore::new_in(&self.live);
         self.opts = ShellOpts::default();
         self.shopt = ShoptOpts::default();

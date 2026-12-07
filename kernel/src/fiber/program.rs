@@ -11,6 +11,7 @@ pub(super) struct SavedSourceParams {
 pub(super) enum ProgKind {
     Eval,
     Source { prior_source: Option<KRc<KBytes>>, saved_pos: Option<SavedSourceParams> },
+    Trap { flags: u8, saved_exit: i32 },
 }
 
 pub(super) struct ProgEnd {
@@ -59,9 +60,17 @@ impl Fiber {
     }
 
     /// Pre-charges work, normalizes, parses on L5-5's explicit-stack parser, and pushes `ProgEnd`.
-    #[inline(never)]
+    #[inline]
     pub(super) fn parse_and_enter(
-        &mut self, mut source: KBytes, label: &[u8], source_name: Option<KBytes>, extra_args: Option<KVec<KBytes>>,
+        &mut self, source: KBytes, label: &[u8], source_name: Option<KBytes>, extra_args: Option<KVec<KBytes>>,
+    ) -> Result<(), Fail> {
+        self.parse_and_enter_kind(source, label, source_name, extra_args, 0, 0)
+    }
+
+    #[inline(never)]
+    pub(super) fn parse_and_enter_kind(
+        &mut self, mut source: KBytes, label: &[u8], source_name: Option<KBytes>,
+        extra_args: Option<KVec<KBytes>>, trap_flags: u8, trap_exit: i32,
     ) -> Result<(), Fail> {
         self.charge_work(1 + (source.len() as u64) / (BYTE_CHUNK as u64))?;
         if is_blank_bytes(&source) { self.last_exit = 0; return Ok(()); }
@@ -98,14 +107,15 @@ impl Fiber {
         let prog_source = src_rc.clone().or_else(|| self.vm.cur_source.clone());
         let prog = KRc::try_new_in(Program { source, ast, source_name: prog_source }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
         self.vm.frames.try_reserve(2)?;
-        let in_cond = self.cur_in_cond();
-        let kind = if let Some(rc) = src_rc {
+        let (kind, in_cond) = if trap_flags != 0 {
+            (ProgKind::Trap { flags: trap_flags, saved_exit: trap_exit }, false)
+        } else if let Some(rc) = src_rc {
             let saved_pos = match extra_args { Some(a) if !a.is_empty() => Some(self.enter_source_params(a)?), _ => None };
             let prior_source = self.vm.cur_source.replace(rc);
             self.vm.source_frames = self.vm.source_frames.saturating_add(1);
-            ProgKind::Source { prior_source, saved_pos }
+            (ProgKind::Source { prior_source, saved_pos }, self.cur_in_cond())
         } else {
-            ProgKind::Eval
+            (ProgKind::Eval, self.cur_in_cond())
         };
         let prior = self.switch_program(prog);
         self.vm.source_depth = self.vm.source_depth.saturating_add(1);
@@ -120,11 +130,19 @@ impl Fiber {
         let ProgEnd { prior, kind } = KBox::into_inner(frame);
         self.switch_program(prior);
         self.vm.source_depth = self.vm.source_depth.saturating_sub(1);
-        if let ProgKind::Source { prior_source, saved_pos } = kind {
-            self.vm.source_frames = self.vm.source_frames.saturating_sub(1);
-            self.vm.cur_source = prior_source;
-            if let Some(sp) = saved_pos {
-                let res = self.exit_source_params(sp);
+        match kind {
+            ProgKind::Eval => {}
+            ProgKind::Source { prior_source, saved_pos } => {
+                self.vm.source_frames = self.vm.source_frames.saturating_sub(1);
+                self.vm.cur_source = prior_source;
+                if let Some(sp) = saved_pos {
+                    let res = self.exit_source_params(sp);
+                    if check_budget { res?; }
+                }
+            }
+            ProgKind::Trap { flags, saved_exit } => {
+                let f = if check_budget { flags } else { (flags & !trap_exec::TRAP_ERREXIT) | trap_exec::TRAP_UNWIND };
+                let res = self.finish_trap_prog(f, saved_exit);
                 if check_budget { res?; }
             }
         }

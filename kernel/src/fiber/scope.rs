@@ -186,6 +186,7 @@ impl Fiber {
         let old_params = core::mem::replace(&mut self.params, prior_params).len();
         self.switch_program(prior_prog);
         self.vm.call_depth -= 1;
+        self.traps.clamp_err_depth(self.vm.call_depth);
         if self.vm.saved_source_tails.last().is_some_and(|(d, _)| *d == self.vm.call_depth) {
             if let Some((_, tail)) = self.vm.saved_source_tails.pop() {
                 self.vm.source_tail = tail;
