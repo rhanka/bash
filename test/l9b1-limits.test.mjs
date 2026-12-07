@@ -50,3 +50,59 @@ test("case 59 & S1 limits: output, work, and live budgets fail without partial o
   assert.deepEqual([rLive.exitCode, live.last.limit, rLive.stdout], [126, "maxLiveBytes", "pre\n"]);
   assert.equal((await live.bash.exec("echo ok")).stdout, "ok\n");
 });
+
+test("cases 49, 50 & S3 limits: cut/wc output, input, list, work, and live limits", async () => {
+  const nTxt = Array.from({ length: 1000 }, (_, i) => `${i + 1}\n`).join("");
+  const files = { "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n", "/home/user/b.txt": "b1\nb2\nb3", "/home/user/n.txt": nTxt };
+  const capOut = probed({ maxOutputSize: 8 });
+  await capOut.bash.fs.writeFile("/home/user/a.txt", files["/home/user/a.txt"]);
+  await capOut.bash.fs.writeFile("/home/user/b.txt", files["/home/user/b.txt"]);
+  for (const [script, pre] of [["cut -c 1 a.txt", ""], ["echo pre; cut -c 1-2 b.txt", "pre\n"]]) {
+    const r = await capOut.bash.exec(script);
+    assert.deepEqual([r.exitCode, capOut.last.limit, r.stdout, r.stderr], [126, "maxOutputSize", pre, "bash: cut: output size limit exceeded (8 bytes)\n"], script);
+    assert.equal((await capOut.bash.exec("echo ok")).stdout, "ok\n");
+  }
+  assert.equal((await capOut.bash.exec("cut -c 1 b.txt")).stdout, "b\nb\nb\n");
+
+  const capStr = probed({ maxStringLength: 8 });
+  await capStr.bash.fs.writeFile("/b", files["/home/user/b.txt"]);
+  const rs = await capStr.bash.exec("cut -c 1-2 /b");
+  assert.deepEqual([rs.exitCode, capStr.last.limit, rs.stderr], [126, "maxStringLength", "bash: cut: output size limit exceeded (8 bytes)\n"]);
+  assert.equal((await capStr.bash.exec("echo ok")).stdout, "ok\n");
+
+  const lst = probed({ maxArrayElements: 4, maxLoopIterations: 6 });
+  await lst.bash.fs.writeFile("/home/user/a.txt", files["/home/user/a.txt"]);
+  await lst.bash.fs.writeFile("/home/user/b.txt", files["/home/user/b.txt"]);
+  for (const [script, lim, msg] of [
+    ["cut -c 1,2,3,4,5 b.txt", "maxArrayElements", "bash: cut: range count limit exceeded (4)\n"],
+    ["echo pre; cut -c 1-2,1-2 b.txt", "maxLoopIterations", "bash: cut: range expansion limit exceeded (6)\n"],
+  ]) {
+    const r = await lst.bash.exec(script);
+    assert.deepEqual([r.exitCode, lst.last.limit, r.stderr], [126, lim, msg], script);
+    assert.equal((await lst.bash.exec("echo ok")).stdout, "ok\n");
+  }
+  assert.equal((await lst.bash.exec("cut -c 1,2,3,4 b.txt")).stdout, "b1\nb2\nb3\n");
+  assert.equal((await lst.bash.exec("cut -c 1-2 b.txt")).stdout, "b1\nb2\nb3\n");
+
+  for (const [limits, script, lim] of [
+    [{ maxWorkUnits: 20 }, "echo pre; wc n.txt", "maxWorkUnits"],
+    [{ maxWorkUnits: 20 }, "echo pre; cut -c 1 n.txt", "maxWorkUnits"],
+    [{ maxLiveBytes: 3_000 }, "echo pre; wc n.txt", "maxLiveBytes"],
+    [{ maxLiveBytes: 3_000 }, "echo pre; cut -c 1 n.txt", "maxLiveBytes"],
+  ]) {
+    const p = probed(limits);
+    await p.bash.fs.writeFile("/home/user/n.txt", nTxt);
+    const r = await p.bash.exec(script);
+    assert.deepEqual([r.exitCode, p.last.limit, r.stdout], [126, lim, "pre\n"], script);
+    assert.equal((await p.bash.exec("echo ok")).stdout, "ok\n");
+  }
+  const capIn = probed({ maxInputBytes: 40 });
+  await capIn.bash.fs.writeFile("/home/user/a.txt", files["/home/user/a.txt"]);
+  await capIn.bash.fs.writeFile("/home/user/b.txt", files["/home/user/b.txt"]);
+  for (const [script, cmd] of [["echo pre; wc a.txt b.txt", "wc"], ["echo pre; cut -c 1 a.txt b.txt", "cut"]]) {
+    const r = await capIn.bash.exec(script);
+    assert.deepEqual([r.exitCode, capIn.last.limit, r.stdout, r.stderr], [126, "maxInputBytes", "pre\n", `bash: ${cmd}: aggregate input size limit exceeded (40 bytes)\n`], script);
+    assert.equal((await capIn.bash.exec("echo ok")).stdout, "ok\n");
+  }
+  assert.equal((await capIn.bash.exec("wc a.txt")).stdout, "12 12 39 a.txt\n");
+});
