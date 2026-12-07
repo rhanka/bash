@@ -307,8 +307,7 @@ impl VfsAccess {
                 }
             },
             Req::Write { append, auto_parents, mode, mtime_ms } => {
-                let p = a.iter().rposition(|&c| c == b'/').unwrap_or(0).max(1);
-                let parent = a.get(..p).unwrap_or(a);
+                let parent = &a[..a.iter().rposition(|&c| c == b'/').unwrap_or(0).max(1)];
                 if !auto_parents && matches!(vfs.op(Op::Exists(parent)), Ok(Ok_::Flag(false))) {
                     return Ok(err(Code::NotFound));
                 }
@@ -340,7 +339,7 @@ impl VfsAccess {
                 let end = (start + VFS_CHUNK - HOST_REQ_FIXED - rel.len()).min(self.data.len());
                 self.next = end as u64;
                 let offset = if append { None } else { Some(self.pos) };
-                BatchOp::WriteFile { path: p(rel)?, data: p(self.data.get(start..end).unwrap_or(b""))?, offset, truncate: !append && start == 0, mode, mtime_ms }
+                BatchOp::WriteFile { path: p(rel)?, data: p(&self.data[start..end])?, offset, truncate: !append && start == 0, mode, mtime_ms }
             }
             Req::Excl(mode, directory) => BatchOp::CreateExclusive { path: p(rel)?, mode, directory },
             Req::Mkdir(recursive, mode) => BatchOp::Mkdir { path: p(rel)?, recursive, mode },
