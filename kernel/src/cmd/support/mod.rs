@@ -3,9 +3,16 @@ use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::mem::{KBox, KBytes, MemError};
 
+mod count;
 mod inputs;
+mod slice;
+mod slice_opts;
+mod slice_scan;
+#[allow(unused_imports)]
+pub(crate) use count::{parse_count, Count};
 #[allow(unused_imports)]
 pub(crate) use inputs::{Dash, Input, Inputs};
+pub(crate) use slice::run_slice;
 
 /// `true` when one argument is exactly `--help`.
 pub(crate) fn wants_help(args: &[KBytes]) -> bool {
@@ -105,3 +112,7 @@ pub(crate) fn limit(ctx: &CmdCtx<'_>, cmd: &str, what: &str, n: u64, bytes: bool
 mod tests;
 #[cfg(test)]
 mod tests_cmds;
+#[cfg(test)]
+mod tests_count;
+#[cfg(test)]
+mod tests_slice;
