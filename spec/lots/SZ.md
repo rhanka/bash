@@ -138,3 +138,143 @@ No gate may be declared passed on an estimate.
 
 ## 4. Architecture
 
+### 4.1 Decision
+
+**A minimal core module plus lazily loaded family modules that share the core's linear memory.** The core
+holds the interpreter, the VFS, the allocator and the in-core builtins. Thirteen family modules hold every
+other command. One source tree links in two modes:
+
+- `split` (default package, browser and Node): core + families, flat ABI (5.4).
+- `mono` (component artefact for jco conformance and wasmCloud, D15/D16): the same crates linked into one
+  module with the WIT canonical ABI. It ships as a separate artefact and is outside `P_total`, like the jco
+  tarball in Annex H today.
+
+### 4.2 Linking model (`split`)
+
+1. **Memory.** Each family is a `no_std` `cdylib` linked with an imported memory (the core's). The build
+   assigns every family a fixed data base inside a module arena reserved after the core's data. A slot holds
+   the family's data, bss and a private 16 KiB shadow stack. No position-independent code, no GOT, no
+   relocation at load. Arena total `<= 512 KiB` of address space; untouched pages are not expected to count in
+   RSS (U, verified by M5 in slice B1).
+2. **Core services (`kapi`).** A family imports functions from one namespace `k` with one- or two-character
+   names: budgeted alloc/realloc/free, erased container operations, stdout/stderr/stdin chunks, VFS request,
+   work charge and yield test, environment, error slot, `getopt` table interpreter, number formatting and
+   parsing, module-directory call. In `mono` the same `extern "C"` declarations resolve statically. A family
+   never imports from the host.
+3. **Calls into a family.** A family exports three functions: start `(cmd, ctx) -> poll`, resume
+   `(frame, ctx, outcome) -> poll`, drop `(frame)`. `poll` is a `u32`: done with status, yield, host request,
+   or module needed. The host stores them in the core's function table after instantiation; the core reaches
+   them with `call_indirect`. Frames live in the shared heap and are charged to the fiber's budget.
+4. **Loading.** The core has a generated directory: command name to family id and index (about 1 KB, E). When
+   a fiber resolves a command whose family is absent, `run` returns the host request `load-module(family)`.
+   The driver compiles and instantiates the file, fills the table slots and resumes with the same epoch
+   mechanism as any host call (D4 unchanged: the kernel never calls out). `[[ =~ ]]` loads `re` the same way.
+5. **Re-entrancy rule.** A `kapi` function never calls a family's resume. Nested commands (`xargs`, `find
+   -exec`, `timeout`) stay fiber frames scheduled by the core, so a family is never re-entered on the native
+   stack.
+6. **Security.** Same trust domain as today: first-party code in one memory. New mechanical gate: the import
+   section of every family lists only `k.*` names from the committed allow-list, plus the memory. The module
+   files come from the same package and origin as the core.
+7. **Toolchain facts to verify in slice B1 (U).** Imported memory, fixed global base and per-module stack size
+   through the linker on the pinned toolchain; a second target for families if `wasm32-wasip2` does not accept
+   these options. If one of them fails, B1 stops and returns to the owner with the alternatives of 4.4.
+
+### 4.3 Cost of the split (E)
+
+| Item | Cost |
+|---|---|
+| Per-module sections (types, imports, exports, data header) | 0.4–0.6 KB raw |
+| Duplicated small generics and slice helpers per module | 0.5–1.0 KB raw; `memcpy`/`memset` become bulk-memory instructions |
+| 13 modules | 12–20 KB raw, 5–9 KB gz, 3–5 % of `P_total`, inside the family caps |
+| JS loader and manifest | about 1,200 B gz, inside the JS cap |
+| First use of a family | one fetch + compile + instantiate; metric M1c, section 8.3 |
+
+What it buys: `P_cold` at 0.62x of the reference's eager entry instead of 1.28x for a 176 KB monolith (E);
+compile work at start proportional to 160 KB instead of 351 KB; one file per family, so a family cap is a
+file-size check.
+
+### 4.4 Rejected alternatives
+
+| Alternative | Reason |
+|---|---|
+| Monolith, tuned | Meets the total only with the same rewrite, and its cold path equals its total: 176 KB against the reference's 138 KB eager entry. Per-command caps need symbol attribution instead of file sizes. Kept as the `mono` flavour only. |
+| One module per command (about 70 files) | Overhead 70–110 KB raw (E, 1.0–1.6 KB each): more than half of the family budget. |
+| Host-mediated ABI, one memory per module | Every stdin/stdout chunk and VFS payload is copied through JS; each module carries its own allocator and containers (E: 8–10 KB each). D13 rejected the copy cost already. |
+| Component-model split (one component per family) | Needs a component runtime in the browser package and canonical-ABI copies on every call; adds bytes on both sides. |
+| Position-independent side modules | Dynamic-linking support on the pinned stable toolchain is `unverified`; adds GOT indirection and relocation code. Fixed bases give the same result for a closed module set. |
+| JSPI so the kernel can call out and stay recursive | Not available on every target runtime of D15 (U); D4 chose inverted control for that reason. |
+| Commands written in JS on the host | Contradicts WASM-first; the reference pays about 4 KB gz per command this way (353 KB / 85, E). |
+| Commands interpreted from a compact bytecode DSL | Needs a first-party language, compiler and debugger; inner loops would run interpreted, which puts M4 at risk (E). |
+| Keep the explicit-frame interpreter and shrink it | Floor estimated at 245 KB gz for the core (section 5.6): `P_total` at parity would stay near 1.0x. |
+
+## 5. Shrinking the core: levers with derivations
+
+### 5.1 Build levers
+
+| Lever | Saving | Source | Decision |
+|---|---|---|---|
+| `wasm-opt --converge --low-memory-unused --zero-filled-memory --strip-producers` | 2.9 KB raw / 1.4 KB gz | M, audit 6 | apply |
+| Keep `--no-inline=*` | removing it costs +7.9 KB gz | M, audit 6 | keep |
+| `build-std=core,alloc`, immediate-abort panics, `location-detail=none`, `fmt-debug=none` | 30–40 KB raw / 15–20 KB gz at today's size; about 5–8 KB gz at target size once 5.3 is applied | E, audit 6 | OD2 |
+| `--icf=all` at link | `unmeasured` | — | measure in A1 |
+
+Trade-off of the `build-std` lever: the flags are unstable. They need either a pinned nightly toolchain or the
+pinned stable compiler run with its unstable switches enabled, plus the `rust-src` component. Both keep one
+pinned compiler binary; both can break on a toolchain bump, and the exact flag spellings on the pin are `U`.
+Without it, 789 panic `Location`s (12,624 B) and 71 path strings (2,471 B) stay until rule R4 removes their
+sources (M, audit 3).
+
+### 5.2 `mem`: type-erased containers
+
+Measured: 682 functions, 87,588 B; `KVec::try_push` 63 instances (8,981 B), `KMap::try_insert` 13 (10,714 B),
+`KVec::grow_amortized` 32 (5,696 B). Each `KVec` also carries a `Budget` handle.
+
+Design: one erased `RawVec` (pointer, length, capacity) whose grow, push-slot, insert and drop paths take the
+element size and alignment as arguments; `KVec<T>` becomes an `#[inline(always)]` shim that emits one call.
+`KMap` becomes one erased ordered map (key and value sizes, comparator function pointer), or a sorted vector
+for maps bounded below 32 entries. Containers of one owner share the owner's budget instead of holding a
+handle each. Target 8,000 B: saving 55–65 KB raw (E: the generic instances disappear; shims add call-site
+bytes).
+
+### 5.3 Library residue
+
+| Item | Today (M) | Action | Saving (E) |
+|---|---:|---|---:|
+| `dec2flt` code + `POWER_OF_FIVE_128` | 4,305 B code + 10,309 B data (10.3 KB gz, incompressible) | replace the two `f64::from_str` calls by a bounded decimal parser in `num` | 14 KB raw / 11.5 KB gz |
+| `core::fmt` | 8,153 B + 66 `write!`/`format_args!` sites in non-test source | rule R3 | 8–10 KB raw |
+| Unicode tables | 2,919 B code + 8,329 B data (6.2 KB gz) | pulled by `Debug` string escapes and panics; gone with R3/R4. Case and width tables needed by commands live in `txa`/`re`, compact | 10 KB raw |
+| Panic machinery | 1,830 B code + 15,095 B data | R4, then 5.1 | 15 KB raw |
+| `__analyze_sites` + coverage tables | 13,475 B + 9,569 B | move to the `dev` module | 23 KB out of the core |
+| `printf` formatting | 27,759 B + 4,810 B | move to `fmt`; share the number formatter of `num`; target 7 KB | 33 KB out of the core |
+| `hash.rs`, `base64.rs` | `unmeasured` in the audit | move to `hash` | measure in B4 |
+
+### 5.4 Flat ABI in the default package (OD4)
+
+Measured: `abi/exports` 39,730 B (26,255 B without `__analyze_sites`) and `glue` 29,387 B in the kernel;
+`host/core/abi/*.js` is 52,453 B of source inside the browser closure. That is the canonical ABI of the frozen
+WIT (D3, D16): lifting and lowering of nested records on both sides.
+
+Design: the `split` build exports a handful of plain functions (`k_call(op, ptr, len) -> ptr` and the take
+functions). Requests and outcomes are a compact byte encoding written by one encoder and one decoder on each
+side. The WIT stays the contract of the `mono` component; a differential test replays the committed cases
+through both ABIs. Target: 8,000 B in the kernel (saving 45–55 KB raw / 18–22 KB gz, E) and about 4 KB gz
+less JS (E: codecs, descriptors and layout tables replaced by one decoder).
+
+### 5.5 Snapshot segment
+
+24,804 B raw / 4,250 B gz (M). It exists for cold start (L2c). Slice A9 measures M1 with and without it in CI.
+Keep it only if it saves at least 1 ms of M1 per 2 KB gz; its size shrinks with the core's initial state.
+Budget inside the core data line: 2,500 B gz.
+
+### 5.6 What the levers give without a new interpreter (E)
+
+| Step | Core raw | Core gz |
+|---|---:|---:|
+| Today, without the 12 commands | 944 KB | 380 KB |
+| After 5.1–5.3 (build, `mem`, residue), 5.4 (flat ABI) and the error type of R2 | about 735 KB | about 300 KB |
+| After moving `re`, `fmt`, `dev` out and shrinking glob and VFS to budget | about 610 KB | about 245 KB |
+| Target | 160 KB | 65.5 KB |
+
+The remaining 450 KB is the interpreter. Hence section 6.
+
+## 6. Interpreter restructuring
