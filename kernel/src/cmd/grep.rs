@@ -698,3 +698,143 @@ impl CmdFrame for GrepFrame {
             match core::mem::replace(&mut self.phase, Phase::Compile) {
                 Phase::LoadPatternFile { pf_idx, vfs } => {
                     let Some(pf_name) = self.pattern_files.get(pf_idx) else { self.phase = Phase::Compile; continue; };
+                    let next_phase = if pf_idx + 1 < self.pattern_files.len() {
+                        Phase::LoadPatternFile { pf_idx: pf_idx + 1, vfs: None }
+                    } else { Phase::Compile };
+                    if pf_name.as_slice() == b"-" {
+                        if !self.stdin_used_by_pfile {
+                            if !self.ensure_stdin(ctx)? {
+                                self.phase = Phase::LoadPatternFile { pf_idx, vfs: None };
+                                return Ok(CmdPoll::Yield);
+                            }
+                            self.stdin_used_by_pfile = true;
+                            if let Some(cache) = self.stdin_cache.take() {
+                                let res = self.add_patterns_from_chunks(ctx, &cache);
+                                self.stdin_cache = Some(cache);
+                                res?;
+                            }
+                        }
+                        self.phase = next_phase;
+                        continue;
+                    }
+                    let mut access = match vfs {
+                        Some(v) => v,
+                        None => {
+                            let path = pf_name.as_slice();
+                            if path.is_empty() || path.contains(&0) {
+                                let name = bytes_in(path, &b)?;
+                                self.enter_error(&[&name, b": No such file or directory"], 2)?;
+                                continue;
+                            }
+                            ctx.charge_work((path.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                            VfsAccess::read_all(ctx, path, u64::MAX)?
+                        }
+                    };
+                    match access.poll(ctx, outcome.take())? {
+                        VfsPoll::Pending(poll) => { self.phase = Phase::LoadPatternFile { pf_idx, vfs: Some(access) }; return Ok(poll); }
+                        VfsPoll::Ready(Ok(VfsReply::Bytes(chunks))) => {
+                            ctx.charge_work(chunks.len().div_ceil(BYTE_CHUNK as u64))?;
+                            self.add_patterns_from_chunks(ctx, &chunks)?;
+                            self.phase = next_phase;
+                        }
+                        VfsPoll::Ready(Err(Code::NoSpace)) => return Err(Fail::Mem(MemError::Ceiling)),
+                        VfsPoll::Ready(Err(c)) => {
+                            let name = bytes_in(self.pattern_files.get(pf_idx).map_or(b"".as_slice(), |p| p.as_slice()), &b)?;
+                            let msg = if c == Code::IsDirectory { b": Is a directory".as_slice() } else { b": No such file or directory".as_slice() };
+                            self.enter_error(&[&name, msg], 2)?;
+                        }
+                        VfsPoll::Ready(_) => {
+                            let name = bytes_in(self.pattern_files.get(pf_idx).map_or(b"".as_slice(), |p| p.as_slice()), &b)?;
+                            self.enter_error(&[&name, b": No such file or directory"], 2)?;
+                        }
+                    }
+                }
+                Phase::Compile => {
+                    if self.patterns.is_empty() && !self.opts.invert_match && !matches!(self.opts.output, OutputMode::FilesNoMatch) {
+                        return Ok(CmdPoll::Done(1));
+                    }
+                    if self.opts.mode == Mode::Perl && self.patterns.len() > 1 {
+                        let first = self.patterns.first().map_or(b"".as_slice(), |p| p.as_slice());
+                        if self.patterns.as_slice().iter().any(|p| p.as_slice() != first) {
+                            self.enter_error(&[b"the -P option only supports a single pattern"], 2)?;
+                            continue;
+                        }
+                        self.patterns.truncate(1);
+                    }
+                    let flags = RegexFlags {
+                        ignore_case: self.opts.ignore_case, whole_word: self.opts.whole_word,
+                        line_regexp: self.opts.line_regexp, ..Default::default()
+                    };
+                    let allow_pf = !self.operands.is_empty() && !self.opts.invert_match && !self.opts.line_regexp;
+                    match Matcher::compile(self.patterns.as_slice(), self.opts.mode, flags, allow_pf, !self.opts.only_matching, &b)? {
+                        Ok(m) => self.matcher = m,
+                        Err(bad) => { self.enter_error(&[b"invalid regular expression: ", &bad], 2)?; continue; }
+                    }
+                    let max_arr = self.max_array(ctx);
+                    if self.operands.len() as u64 > max_arr {
+                        return Err(cmd_limit(&b, b"grep: ", b"array element", max_arr, "maxArrayElements"));
+                    }
+                    self.phase = Phase::NextInput { idx: 0 };
+                }
+                Phase::NextInput { idx } => {
+                    if self.operands.is_empty() {
+                        if idx > 0 { self.phase = self.done_phase(); continue; }
+                        let data = if self.stdin_used_by_pfile { KChunks::new_in(&b) } else {
+                            if !self.ensure_stdin(ctx)? { self.phase = Phase::NextInput { idx }; return Ok(CmdPoll::Yield); }
+                            self.stdin_cache.take().unwrap_or_else(|| KChunks::new_in(&b))
+                        };
+                        let scan = self.start_scan(ctx, idx, bytes_in(b"(standard input)", &b)?, data);
+                        self.phase = Phase::Scan(scan);
+                        continue;
+                    }
+                    let Some(op) = self.operands.get(idx) else { self.phase = self.done_phase(); continue; };
+                    let op_bytes = op.as_slice();
+                    if op_bytes == b"-" {
+                        let data = if self.stdin_used_by_operand { KChunks::new_in(&b) } else {
+                            if !self.ensure_stdin(ctx)? { self.phase = Phase::NextInput { idx }; return Ok(CmdPoll::Yield); }
+                            self.stdin_used_by_operand = true;
+                            self.stdin_cache.take().unwrap_or_else(|| KChunks::new_in(&b))
+                        };
+                        let scan = self.start_scan(ctx, idx, bytes_in(b"(standard input)", &b)?, data);
+                        self.phase = Phase::Scan(scan);
+                        continue;
+                    }
+                    if op_bytes.is_empty() || op_bytes.contains(&0) {
+                        self.had_error = true;
+                        if !matches!(self.opts.output, OutputMode::Quiet) {
+                            push_diag(&mut self.err_buf, &[op_bytes, b": No such file or directory"])?;
+                        }
+                        self.phase = Phase::NextInput { idx: idx + 1 };
+                        continue;
+                    }
+                    let name = bytes_in(op_bytes, &b)?;
+                    ctx.charge_work((name.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
+                    let vfs = VfsAccess::read_all(ctx, &name, u64::MAX)?;
+                    self.phase = Phase::ReadInput { idx, name, vfs };
+                }
+                Phase::ReadInput { idx, name, mut vfs } => {
+                    match vfs.poll(ctx, outcome.take())? {
+                        VfsPoll::Pending(poll) => { self.phase = Phase::ReadInput { idx, name, vfs }; return Ok(poll); }
+                        VfsPoll::Ready(Ok(VfsReply::Bytes(chunks))) => {
+                            ctx.charge_work(chunks.len().div_ceil(BYTE_CHUNK as u64))?;
+                            let scan = self.start_scan(ctx, idx, name, chunks);
+                            self.phase = Phase::Scan(scan);
+                        }
+                        VfsPoll::Ready(Err(Code::NoSpace)) => return Err(Fail::Mem(MemError::Ceiling)),
+                        VfsPoll::Ready(Err(Code::IsDirectory)) => {
+                            if !matches!(self.opts.output, OutputMode::Quiet) { push_diag(&mut self.err_buf, &[&name, b": Is a directory"])?; }
+                            self.phase = Phase::NextInput { idx: idx + 1 };
+                        }
+                        VfsPoll::Ready(_) => {
+                            self.had_error = true;
+                            if !matches!(self.opts.output, OutputMode::Quiet) { push_diag(&mut self.err_buf, &[&name, b": No such file or directory"])?; }
+                            self.phase = Phase::NextInput { idx: idx + 1 };
+                        }
+                    }
+                }
+                Phase::Scan(mut scan) => {
+                    if let Some(poll) = self.step_scan(ctx, &mut scan, &b)? {
+                        self.phase = Phase::Scan(scan);
+                        return Ok(poll);
+                    }
+                    if matches!(self.phase, Phase::Compile) { self.phase = Phase::Scan(scan); }
