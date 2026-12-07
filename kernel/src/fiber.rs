@@ -1455,7 +1455,7 @@ impl Fiber {
             }
             Pending::ResolveStat => return self.complete_resolve(o),
             Pending::Glob => return self.complete_glob(o).map_err(CompleteError::Fail),
-            Pending::RedirRead => self.complete_read(o),
+            Pending::RedirRead => self.complete_read(o).map_err(CompleteError::Fail)?,
             Pending::Kernel | Pending::Redirect => return Err(CompleteError::BadOutcome),
             Pending::Test(code, aux) => return self.complete_test(code, aux, o),
         }

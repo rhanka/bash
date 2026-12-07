@@ -1,4 +1,4 @@
-// L5 parity replay (slices l5-1, l5-2, l5-3a) + direct Group F divergence assertions (V17-V20).
+// L5 parity replay (slices l5-1, l5-2, l5-3a, l5-3b) + direct Group F divergence assertions.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -11,18 +11,16 @@ import { loadCases } from "../../harness/parity/validate.mjs";
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const casesDir = path("../cases/l5");
 const reportPath = path("../../tmp/parity-report-l5.json");
-const ACTIVE_SLICES = new Set(["l5-1", "l5-2", "l5-3a"]);
+const ACTIVE_SLICES = new Set(["l5-1", "l5-2", "l5-3a", "l5-3b"]);
 
-// Registered divergences from test/parity/exclusions.json (V17-V23) plus L5-2 Group F rows.
+// Registered divergences from test/parity/exclusions.json (V17-V27) plus pending slice exclusions.
 const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"));
 const L5_EXCLUSIONS = {
   divergences: { V10: "upstream-defect", V16: "upstream-defect", ...baseExclusions.divergences },
   cases: {
     "l5/24-cond-var-and-option-tests": "pending-l5-4: set -x (xtrace) lands in L5-4",
-    "l5/68a-div-case-quoting": "upstream-defect",
-    "l5/68b-div-case-brackets": "upstream-defect",
+    "l5/37-redir-loop-stdin-ownership": "pending-l6a: read lands in L6a",
     "l5/75-case-extglob-depth": "upstream-defect",
-    "l5/81-div-rematch-array-cap": "sandbox",
     ...baseExclusions.cases,
   },
 };
@@ -40,7 +38,7 @@ if (existsSync(casesDir)) {
       else if (o.status === "not-covered") t.skip("not covered");
     });
   }
-  test("l5 parity report (l5-1, l5-2, l5-3a)", () => {
+  test("l5 parity report (l5-1, l5-2, l5-3a, l5-3b)", () => {
     const report = buildReport(outcomes, invalid);
     writeReport(report, reportPath);
     assert.equal(report.failed, 0);
@@ -75,4 +73,24 @@ test("l5/78-redir-dual-open-same-file (V20): independent per-open offsets from 0
     "{ printf E >&2; printf O; } >/h1 2>/h1; cat /h1; echo --; { printf OOOOO; printf E >&2; } >/h2 2>/h2; cat /h2; echo --; { printf OOOOO; } >/h3 2>/h3; cat /h3",
   );
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["O--\nEOOOO--\nOOOOO", "", 0]);
+});
+
+test("l5/33-redir-readwrite (V17): shared ReadWrite sink writes in production order without truncating", async () => {
+  const bash = new Bash({ executionLimitProfile: "normal" });
+  const r = await bash.exec(
+    "printf abcdef >f; { echo X; echo Y >&2; } 1<>f 2>&1; cat f; : <>new; [[ -e new ]] && echo created; exec 3<>f; cat <&3; exec 3>&-",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["X\nY\nefcreated\nX\nY\nef", "", 0]);
+  assert.equal(await bash.fs.readFile("/home/user/f"), "X\nY\nef");
+  assert.equal(await bash.fs.readFile("/home/user/new"), "");
+});
+
+test("l5/79-redir-subshell-and-unlink-identity (V22): subshell shares inherited offsets without creating /dev/null", async () => {
+  const bash = new Bash({ executionLimitProfile: "normal" });
+  const r = await bash.exec(
+    "exec 3>/subf; (printf sub >&3; exec 3>&-); printf par >&3; exec 3>&-; cat /subf; echo; printf 'keep\\n' >/unl; exec 4</unl; cat <&4 | :; exec 4</unl; (cat <&4 >/dev/null); cat <&4",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["subpar\n", "", 0]);
+  assert.equal(await bash.fs.readFile("/subf"), "subpar");
+  assert.equal(await bash.fs.readFile("/dev/null"), "");
 });

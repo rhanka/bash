@@ -1,13 +1,12 @@
-//! Fd-backed output routing, host-mount write flushing, and command stdin leasing (L5-3a).
-use super::fdtab::{FdEntry, OutFile};
+//! Fd-backed output routing, host-mount write flushing, and command stdin leasing (L5-3a/L5-3b).
+use super::fdtab::{FdEntry, OpenFile};
 use super::{Chan, Fail, Fiber, BYTE_CHUNK};
 use crate::fs::Op;
 use crate::mem::{Budget, KBytes, KChunks, KRc, KVec};
 use crate::util::bytes_in;
-use core::cell::Cell;
 
-pub(super) struct HostWrite { pub out: KRc<OutFile>, pub offset: Option<u64>, pub data: KBytes, pub is_err: bool }
-pub(super) struct StdinLease { prior: KChunks, pos: Option<(KRc<Cell<u64>>, u64)> }
+pub(super) struct HostWrite { pub out: KRc<OpenFile>, pub offset: Option<u64>, pub data: KBytes, pub is_err: bool }
+pub(super) struct StdinLease { prior: KChunks, pos: Option<(KRc<OpenFile>, u64)> }
 pub(super) enum ActiveCmd { None, Static(&'static [u8]), Owned(KBytes) }
 
 impl ActiveCmd {
@@ -42,12 +41,12 @@ impl FdIo {
 }
 
 impl Fiber {
-    /// Slow path of `write_out`: handles pipes, files, `/dev/null`, and closed/input fds.
+    /// Slow path of `write_out`: handles pipes, files, `<>` read-write, `/dev/null`, and closed/input fds.
     #[inline(never)]
     pub(super) fn write_fd_slow(&mut self, channel: Chan, data: &[u8]) -> Result<(), Fail> {
         let is_err = channel == Chan::Stderr;
         let idx = usize::from(is_err) + 1;
-        if matches!(self.fds.std[idx], FdEntry::Closed | FdEntry::Input { .. } | FdEntry::Stdin) {
+        if matches!(self.fds.std[idx], FdEntry::Closed | FdEntry::Input(_) | FdEntry::Stdin) {
             if !data.is_empty() {
                 if is_err { self.vm.io.stderr_write_err = true; }
                 else if !self.vm.io.stdout_write_err {
@@ -68,18 +67,21 @@ impl Fiber {
             FdEntry::Stderr => self.stderr.try_append(data)?,
             &FdEntry::Pipe(pipe) => self.vm.pipes.as_mut_slice()[pipe].try_append(data)?,
             FdEntry::Null => {}
-            FdEntry::Output(out) => {
-                if data.is_empty() || (is_err && self.vm.io.stderr_write_err) || (!is_err && self.vm.io.stdout_write_err) { return Ok(()); }
+            FdEntry::Output(out) | FdEntry::ReadWrite(out) => {
+                let is_rw = matches!(self.fds.std[idx], FdEntry::ReadWrite(_));
+                if data.is_empty() || out.device || (is_err && self.vm.io.stderr_write_err) || (!is_err && self.vm.io.stdout_write_err) { return Ok(()); }
                 let out = out.clone();
                 self.charge_work(1 + ((out.path.len() + data.len()) as u64) / BYTE_CHUNK as u64)?;
                 self.burn_ticks(data.len().div_ceil(BYTE_CHUNK) as u64);
-                let offset = if out.append || (out.host_mount && !out.explicit_offset.get()) { None } else { Some(out.pos.get()) };
+                let pos = out.pos.get();
+                if is_rw { out.buf.borrow_mut().try_write_at(pos, data)?; }
+                let offset = if !is_rw && (out.append || (out.host_mount && !out.explicit_offset.get())) { None } else { Some(pos) };
                 if out.host_mount {
-                    if !out.append { out.pos.set(out.pos.get().saturating_add(data.len() as u64)); }
+                    if !out.append { out.pos.set(pos.saturating_add(data.len() as u64)); }
                     self.queue_host_write(out, offset, data, is_err)?;
                 } else {
                     match self.shell.root.op(Op::WriteFile { path: &out.path, data, offset, truncate: false, mode: None, mtime_ms: None }) {
-                        Ok(_) => if !out.append { out.pos.set(out.pos.get().saturating_add(data.len() as u64)); },
+                        Ok(_) => if !out.append { out.pos.set(pos.saturating_add(data.len() as u64)); },
                         Err(_) if is_err => self.vm.io.stderr_write_err = true,
                         Err(code) => { self.vm.io.stdout_write_err = true; self.redirect_error(&out.path, code)?; }
                     }
@@ -90,7 +92,7 @@ impl Fiber {
         Ok(())
     }
 
-    fn queue_host_write(&mut self, out: KRc<OutFile>, offset: Option<u64>, data: &[u8], is_err: bool) -> Result<(), Fail> {
+    fn queue_host_write(&mut self, out: KRc<OpenFile>, offset: Option<u64>, data: &[u8], is_err: bool) -> Result<(), Fail> {
         if self.vm.io.host_writes.len() > self.vm.io.host_write_idx {
             if let Some(last) = self.vm.io.host_writes.as_mut_slice().last_mut() {
                 let same = last.is_err == is_err && KRc::ptr_eq(&last.out, &out) && match (last.offset, offset) {
@@ -107,14 +109,17 @@ impl Fiber {
         if matches!(self.fds.std[0], FdEntry::Stdin) { return Ok(()); }
         let mut buf = KChunks::new_in(&self.live);
         let pos_info = match self.fds.std[0].clone() {
-            FdEntry::Input { data, pos, .. } => {
-                let (mut at, total, mut scratch) = (pos.get(), data.len(), [0u8; BYTE_CHUNK]);
-                while at < total {
-                    let n = data.read_at(at, &mut scratch);
-                    if n == 0 { break; }
-                    self.charge_work(1)?; buf.try_append(&scratch[..n])?; at += n as u64;
+            FdEntry::Input(f) | FdEntry::ReadWrite(f) => {
+                if !f.device {
+                    let data = f.buf.borrow();
+                    let (mut at, total, mut scratch) = (f.pos.get(), data.len(), [0u8; BYTE_CHUNK]);
+                    while at < total {
+                        let n = data.read_at(at, &mut scratch);
+                        if n == 0 { break; }
+                        self.charge_work(1)?; buf.try_append(&scratch[..n])?; at += n as u64;
+                    }
                 }
-                Some((pos, buf.len()))
+                Some((f, buf.len()))
             }
             _ => None,
         };
@@ -126,7 +131,7 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn unmount_stdin(&mut self) {
         if let Some(lease) = self.vm.io.stdin_lease.take() {
-            if let Some((pos, loaded)) = lease.pos { pos.set(pos.get().saturating_add(loaded.saturating_sub(self.stdin.len()))); }
+            if let Some((f, loaded)) = lease.pos { f.pos.set(f.pos.get().saturating_add(loaded.saturating_sub(self.stdin.len()))); }
             self.stdin = lease.prior;
         }
     }
