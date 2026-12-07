@@ -1258,3 +1258,62 @@ mod tests {
             }
         }
     }
+
+    struct DataReply<'a>(&'a [u8]);
+    impl<'a> BatchList<'a, BatchResult<'a>> for DataReply<'a> {
+        fn len(&self) -> usize { 1 }
+        fn at(&'a self, i: usize) -> Option<BatchResult<'a>> { (i == 0).then_some(Ok(BatchOk::Data(self.0))) }
+    }
+
+    #[test]
+    fn resumption_fuel_and_pending_vfs_and_limits() {
+        let mut big = std::vec::Vec::new();
+        for i in 0..1100 {
+            big.extend_from_slice(if i % 64 == 0 { b"needle_0123456789_0123456789_0123456789_0123456789_01234567890\n" }
+                else { b"normal_0123456789_0123456789_0123456789_0123456789_01234567890\n" });
+        }
+        assert!(big.len() > 65_536);
+        let sh = make_shell(&[(b"/w/a", &big), (b"/w/b", b"needle\nother\n")], &[], None);
+        let (r1, o1, e1, _) = run(&sh, "grep -n needle a b", b"", 1_000_000);
+        let (r2, o2, e2, yields) = run(&sh, "grep -n needle a b", b"", 1);
+        assert!(yields > 10 && (r1.exit, o1, e1) == (r2.exit, o2, e2));
+
+        let sh_h = make_shell(&[], &[], Some(b"/m"));
+        let mut f = Fiber::spawn(sh_h, None, &Opts { script: b"grep -n -f /m/p /m/a /m/b", ..Opts::default() }).unwrap();
+        let (mut calls, mut step) = (0usize, f.run(100_000));
+        let rh = loop {
+            match step {
+                Step::Done(r) => break r,
+                Step::OutOfFuel => step = f.run(100_000),
+                Step::Host { epoch, req } => {
+                    calls += 1;
+                    let data: &[u8] = match req {
+                        HostReq::FsBatch { ops, .. } => match ops.as_slice() {
+                            [BatchOp::ReadFile { path, .. }] => match path.as_slice() {
+                                b"/p" => b"foo\n", b"/a" => b"foo\nbar\n", b"/b" => b"baz\nfoo\n", _ => panic!(),
+                            },
+                            _ => panic!(),
+                        },
+                        _ => panic!(),
+                    };
+                    step = f.resume(epoch, Outcome::Fs(&DataReply(data))).unwrap();
+                }
+            }
+        };
+        assert_eq!((calls, rh.exit, drain(&mut f, false)), (3, 0, b"/m/a:1:foo\n/m/b:2:foo\n".to_vec()));
+
+        let small_big = b"ab ab\n".repeat(40);
+        let sh_l = make_shell(&[(b"/w/big.txt", &small_big), (b"/w/a.txt", b"foo\n")], &[("maxArrayElements", 12)], None);
+        let (r, o, e, _) = run(&sh_l, "echo before; grep ab big.txt; echo after", b"", 100_000);
+        assert_eq!((r.exit, r.status, r.limit_name.as_deref(), o.as_slice(), e.as_slice()),
+            (126, Status::LimitExceeded, Some("maxArrayElements"), b"before\n".as_slice(), b"bash: search: line limit exceeded (12)\n".as_slice()));
+        let (r, _, e, _) = run(&sh_l, "grep -f big.txt a.txt", b"", 100_000);
+        assert_eq!((r.exit, r.limit_name.as_deref(), e.as_slice()), (126, Some("maxArrayElements"), b"bash: grep: array element limit exceeded (12)\n".as_slice()));
+        let sh_r = make_shell(&[(b"/w/big.txt", &small_big)], &[("maxArrayElements", 80), ("maxLoopIterations", 1000)], None);
+        let (r, _, e, _) = run(&sh_r, "grep -o '[ab]' big.txt", b"", 100_000);
+        assert_eq!((r.exit, r.limit_name.as_deref(), e.as_slice()), (126, Some("maxArrayElements"), b"bash: search: result limit exceeded (80)\n".as_slice()));
+        let sh_w = make_shell(&[(b"/w/big.txt", &small_big)], &[("maxLoopIterations", 2), ("maxArrayElements", 1000)], None);
+        let (r, _, e, _) = run(&sh_w, "grep ab big.txt", b"", 100_000);
+        assert_eq!((r.exit, r.limit_name.as_deref(), e.as_slice()), (126, Some("maxLoopIterations"), b"bash: search: matching work limit exceeded (20)\n".as_slice()));
+    }
+}
