@@ -459,24 +459,30 @@ the changed modules; above 14 B per line needs a reviewer note.
 - **No growth.** A slice that increases `P_total`, `P_cold` or any node fails. Infrastructure that adds bytes
   merges in the same PR as a saving that offsets it.
 - **Raise.** A cap increases only if `size-budget.json` carries a `raise` record whose Track decision id
-  resolves, through the `track` CLI, to an owner decision **already present on the base branch**. The decision
-  is recorded outside and before the PR. A raise PR changes only `size-budget.json` and Annex H. Moving bytes
-  between nodes and releasing the reserve follow the same rule.
+  resolves, through the `track` CLI, to an owner decision **already present on the base branch**, recorded
+  outside and before the PR. The decision carries the node id, the old cap and the new cap in bytes; the gate
+  requires exact equality with the diff, and an id authorizes one raise only (it fails if the id is already
+  in the raise history). A raise PR changes only `size-budget.json` and Annex H. Moving bytes between nodes
+  and releasing the reserve follow the same rule.
 - **Dossier for a raise.** Bytes asked and why; alternatives that fit; ratios to `JB_TOTAL` and `JB_EAGER`
   before and after; the speed table of the same commit.
-- **Projection.** `P_total` at parity = measured JS + measured core + for each family: measured bytes + for
-  each name not yet merged, the measured mean of its class (simple, medium, heavy) once three samples exist,
-  otherwise its allocated share. The table marks every allocated share as "allocation, no measurement". A
-  projection above 176,000 B fails.
+- **Projection, three states.** `P_total` at parity = measured JS + measured core + for each family: measured
+  bytes + for each name not yet merged, the larger of its allocated share and the measured mean of its class
+  (simple, medium, heavy; classes fixed in `size-budget.json`). `fail`: above 176,000 B. `pass`: at or under
+  it **and** every class has three merged samples or no name left. Otherwise `unproven`: the table lists the
+  names still on an allocated share. `unproven` never satisfies a gate of 8.4; before G2 the projection is
+  reported only, since no command is yet measured under the new rules.
 - **Rule gates** of section 7 and of 4.5, on the named build.
 
 ### 8.3 Speed gate (workflow `bench.yml`, every PR touching `kernel/`, `host/`, `tools/` or manifests)
 
 Annex H protocol; ours at the PR, ours at the base and the reference run interleaved in one job. A metric
-passes only if **all three** hold: (a) ratio to the reference on the runner <= ratio cap; (b) when the
-reference on that runner is at least as fast as its Annex H value, ours <= the Annex H absolute target; (c)
-no regression against the base beyond the Annex H rule. A run whose reference M1 is outside 0.6x–1.6x of
-118.8 ms is void and rerun.
+passes only if **all three** hold: (a) ratio to the reference on the runner <= ratio cap; (b) ours <= the
+absolute target, unconditionally; (c) no regression against the base beyond the Annex H rule. Validity is
+per metric: the reference's value for that metric on the runner must be within 0.6x–1.25x of its recorded
+value (Annex H; for M1b, M1c and M1d the G-0 baseline). An invalid metric voids the run; a void run is
+rerun, at most three times, and is never a pass. Runners persistently outside the band go to the owner
+(OD7); the absolute targets are not waived.
 
 | Metric | Ratio cap (Annex H target / reference) | Absolute target | L2 (M) |
 |---|---:|---:|---:|
@@ -486,21 +492,25 @@ no regression against the base beyond the Annex H rule. A run whose reference M1
 | M3b 1,000-iteration loop | 0.20x | 1.5 ms | — |
 | M4 `grep -c` / `sed` / `awk` / `sort`, 10k lines | 0.18x / 0.11x / 0.13x / 0.43x | 2 / 8 / 8 / 4 ms | — |
 | M5 RSS delta | 0.28x | 10 MB | 0.12x |
-| M1c: first exec of a command from an unloaded family minus its warm exec, same shell (new) | 0.50x of the reference's same delta | 3.0 ms on Node | — |
-| M1b: browser, headless Chrome for Testing, local server: time to first exec; bytes transferred = `P_cold` (new) | provisional 0.50x (OD14) | — | — |
+| M1c: Node, first exec of a command from an unloaded family in a warm shell, load included (new) | 0.50x of max(reference's first exec of that command in a warm shell, 6.0 ms) | 3.0 ms | — |
+| M1b: browser cold start, headless Chrome for Testing: time to first `echo`; bytes transferred must equal `P_cold` (new) | 0.50x, provisional | set at G-0 (OD14) | — |
+| M1d: browser, first `grep` in a started shell: fetch + compile of `re`; bytes transferred must equal the family file (new) | 0.50x of max(reference, floor set at G-0), provisional | set at G-0 (OD14) | — |
 
-SZ-0b records today's values first. A cap already breached at 1,010 KB is listed as an open breach that G1
-must close. At G3 the new VM must also satisfy M3a and M3b <= 1.00x of the old VM on the same commit.
+The browser metrics use a first-party local server (Node built-ins) with a fixed 20 ms latency per request
+and a 5 Mbit/s rate, so fetch time follows bytes. M1d is measured on the monolith until B1 exists (zero extra
+fetch) and on the split from G-B1. OD14 freezes the absolute values and floors on the G-0 baseline before
+either spike is judged. SZ-0b records today's values first. A cap already breached at 1,010 KB is listed as
+an open breach that G1 must close. At G3 the new VM must also satisfy M3a and M3b <= 1.00x of the old VM on the same commit.
 
 ### 8.4 Gate sequence (a miss stops the next stage; only an owner decision restarts it)
 
 | Gate | Condition |
 |---|---|
-| G-0 | SZ-0a and SZ-0b merged; baseline table published |
+| G-0 | SZ-0a and SZ-0b merged; baseline table published; reference name list recorded; OD14 values frozen |
 | G-B1 | link spike exit criteria (9.2) |
 | G-C0 | interpreter spike exit criteria (6.4) |
-| G1 | SZ-A neutral levers merged and ratcheted; open speed breaches closed |
-| DP1 | owner decides OD3, OD4, OD5 on the tables of G1, G-B1, G-C0 |
+| G1 | SZ-A neutral levers merged and ratcheted; probes A3p and A7p measured; residue check P16; open speed breaches closed |
+| DP1 | owner decides OD2, OD3, OD4, OD5 on measured tables only: G1, A3p, A7p, G-B1, G-C0 |
 | G2 | split merged; trigger T1 satisfied; M1c and M2 under cap |
 | G3 | new interpreter default; core <= 67,500 B gz; `P_cold` <= 87,500 B; rule end values reached |
 | G4 | every kernel-tier command; `P_total` <= 176,000 B; all speed caps |
@@ -517,19 +527,24 @@ must close. At G3 the new VM must also satisfy M3a and M3b <= 1.00x of the old V
 
 ### 9.2 Spike B1 and gate G-B1 (parallel with C0)
 
-Pilot: `dev` (no command) and a `fs` pilot with `cat` plus `grep` in `re`, built from the current sources.
-Exit criteria, all measured in CI:
+Pilots, built from the current sources: `dev`; `re` with the regex engine and `grep`, also serving
+`[[ =~ ]]` from the core through the directory; `fs` with `cat` and `ls -R` (walker callback); and a
+test-only family `tp`, never shipped, that calls `re` as a library from another family and every `k.*`
+function the other pilots do not use. Exit criteria, all measured in CI:
 
 | Item | Criterion |
 |---|---|
-| Link | imported memory, fixed slot base and per-module stack size on the pinned toolchain; states whether a second Rust target is needed (OD2) |
+| Link | imported memory, fixed slot base and per-module stack size on the pinned 1.96.0 toolchain. If a second Rust target is needed, it is named in `rust-toolchain.toml` of the spike, installs and builds in the GitHub job from an empty cache, and two CI builds give byte-identical family files; otherwise the criterion fails |
+| Coverage | every name of the `k.*` allow-list is imported by a pilot and executed by a test; the gate lists any name that is not |
 | Binding | `k.*` imports bound to core exports with no JS function; table growth and fixed-type `call_indirect` work |
 | Memory | arena inside the initial memory; snapshot restore and `memory.grow` leave slots intact |
-| Bytes | overhead per pilot module <= 1,500 B raw (P3); `kapi` services projected <= 12,000 B (P8); `P_total` of the spike <= monolith + 2,000 B gz |
+| Bytes: overhead | for each shipped pilot `m`: `overhead(m) = file(m) − A(m)` <= 1,500 B raw (P3), where `A(m)` is the code and attributed data, in the monolith named build of the same commit, of the functions `m` contains; functions that exist only in the split count as overhead |
+| Bytes: `kapi` | `kapi_proj = B + rho x 37,800` <= 12,000 B (P8). `B` = split core file − monolith file + sum of `A(m)` (export thunks, sections, lost inlining). `rho` = bytes of the spike's input-acquisition and `getopt` services, written under R1–R13, over today's bytes of the frozen list of functions they replace (`VfsAccess`, `support/inputs`, `cmd_grep::parse_args`) |
+| Bytes: total | `P_total` of the spike <= monolith + 2,000 B gz |
 | Call cost | M4 `grep -c` in split <= 1.05x of the monolith on the same commit |
 | Start | M2 with two families <= cap; M1c <= 3.0 ms on Node; instantiate per family <= 0.05 ms median (P13) |
 | RSS | M5 <= monolith + 0.5 MB (P12) |
-| Model | `cat` on a host mount and `grep | grep` pass through the input-acquisition model of 4.3; stack bound computed; guard check fires on a forced overflow |
+| Model | `cat` on a host mount, `grep | grep`, `ls -R` and `[[ =~ ]]` pass through the models of 4.3; stack bound computed with the callback edge; guard check fires on a forced overflow |
 | Skew | a family with a different build id is refused |
 | Browser | the pilot passes in headless Chrome for Testing; other engines `unverified` (OD9) |
 
@@ -549,6 +564,7 @@ Exit criteria, all measured in CI:
 | A6a | R2 on `syntax` only: rate probe (P7) | 900 | about 3 KB |
 | A8 | rule gates on, today's counts as ceilings | 300 | prevents regrowth |
 | A9 | snapshot measurement | 150 | 0–4 KB (OD12) |
+| A3p, A7p | unmerged probes for OD2 and OD4 (3.1) | 80; 1,200 | measured evidence for DP1 |
 | — | **G1, then DP1** | | |
 | A3 | `build-std` profile (if OD2) | 80 | 8 KB beyond A5 |
 | A7a–c | flat ABI: kernel; driver and removal of canonical codecs; `mono` wiring and differential replay (if OD4) | 3 x 1,000 | 20 KB + 4 KB JS |
@@ -571,7 +587,7 @@ Exit criteria, all measured in CI:
 | C8 | redirections, fd table, here-documents, process substitution; cap 83,000 B | 1,200 | — |
 | C9 | `[[ ]]`, `test`, options, `errexit`, `xtrace`, traps; cap 89,000 B | 1,200 | — |
 | C10–C12 | shell builtins (L6a content, written once); cap 101,000 B | 3 x 1,200 | — |
-| C13 | VFS to 13,000 B | 900 | vfs −22 KB raw |
+| C13 | VFS to 12,000 B | 900 | vfs −23 KB raw |
 | C14 | default switch; up to three deletion PRs | 200 | core −360 KB raw |
 | — | **G3** | | |
 | D* | command lots, each with its own spec and slice table (section 10) | per lot | inside family caps |
@@ -603,20 +619,20 @@ input model of 4.3 through `kapi`, which G-C0 shows to be independent of the int
 
 | Id | Question | Options | Recommendation |
 |---|---|---|---|
-| OD1 | What does "half" measure? | (a) `P_total` <= 176,000 B over the browser graph and `P_cold` <= 87,500 B, tree of 2.1, Node/agent JS kept under Annex H; (b) same with `P_cold` <= 69,000 B; (c) cold path only | (a); revisit (b) at G3 |
-| OD2 | Toolchain additions: unstable build flags with `rust-src`, and a second Rust target for families if G-B1 needs it | (a) none: +5–8 KB gz at target; (b) pinned stable compiler with unstable switches; (c) pinned nightly; second target: yes / no (no = monolith) | (b) and the second target if required; decided at DP1 on A5 and G-B1 numbers |
+| OD1 | Confirm what "half" measures (in force from G-0 as (a) until changed) | (a) `P_total` <= 176,000 B over the browser graph and `P_cold` <= 87,500 B, tree of 2.1, Node/agent JS kept under Annex H; (b) same with `P_cold` <= 69,000 B; (c) cold path only | (a); revisit (b) at G3 |
+| OD2 | Toolchain additions: unstable build flags with `rust-src`, and a second Rust target for families if G-B1 needs it | (a) none: +5–8 KB gz at target; (b) pinned stable compiler with unstable switches; (c) pinned nightly; second target: yes / no (no = monolith) | (b) and the second target if required; decided at DP1 on A3p and G-B1 measurements |
 | OD3 | Split with lazy loading, or monolith? | (a) families loaded on first use; (b) families, all preloaded in the background; (c) monolith: `P_cold` = `P_total` | (a) if G-B1 passes, with `preload([...])` and `preloadAll()` |
-| OD4 | Flat ABI in the default package; WIT component as a separate `mono` package (amends D2, D3, D13, D16)? | (a) yes; (b) yes, and suspend the component until parity; (c) keep the canonical ABI: about +26 KB gz, 0.57x at parity (E) | (a) |
+| OD4 | Flat ABI in the default package; WIT component as a separate `mono` package (amends D2, D3, D13, D16)? Asked at DP1 with the A7p measurement | (a) yes; (b) yes, and suspend the component until parity; (c) keep the canonical ABI: about +26 KB gz, 0.57x at parity (E) | (a) |
 | OD5 | Interpreter: rewrite or de-frame? Asked at DP1 with G1 rates and the C0 projection | (R) bytecode rewrite: 16–20 slices, 0.50x if P2 holds; (I) incremental: about 6 slices, about 0.75x (E); (c) relax the target | none before DP1; (R) if `projected <= 101,000 B` and the speed criteria pass |
 | OD6 | What counts in the 176 KB? | (a) everything in 2.3, including `dev`, `net` and `yq` with six formats; (b) `dev` in a separate package (−2,450 B); (c) fewer `yq` formats in the default package | (a) until G3 |
 | OD7 | CI spend: size job on every PR, speed job on every PR touching kernel, host, tools or manifests, with the pinned reference tarball | (a) approve; (b) owner supplies another runner | (a) |
 | OD8 | Annex H: replace only the M6 kernel line by `size-budget.json` and add the ratio caps of 8.3; JS budgets stay | accept / amend | accept with OD1 |
 | OD9 | Which runtimes gate the split (imported memory, table mutation)? | (a) Node >= 22 and Chrome for Testing gated, others documented `unverified`; (b) add a second browser engine to CI | (a) now; (b) before release |
-| OD10 | Parity denominator: 85 reference names = kernel-tier names (82 stated, 83 listed) + 3 absent (`xan`, `sqlite3`, `html-to-markdown`); `curl` kernel side counted in `net` | confirm / change | confirm; the registry test settles 82 vs 83 |
+| OD10 | Parity denominator: we ship 84 names (83 listed + `curl`); the reference's 85 = kernel-tier names + 3 absent (`xan`, `sqlite3`, `html-to-markdown`); the study's 82 vs 83 is settled by the black-box name list at G-0 | confirm / change | confirm; all 84 stay inside the 176 KB |
 | OD11 | Parser caps (nesting depth, single-statement work) may differ from the reference: allowed as Annex I entries? | (a) yes, values from F-C and oracle cases; (b) no: path R must match the reference on deep input | (a) |
 | OD12 | Snapshot segment (4,250 B gz today) | (a) drop it whenever M1 stays under its cap without it; (b) keep it if it saves at least 1 ms of M1 | (a) |
 | OD13 | Gate protection: owner review required on the protected paths of 8.1, and raises only by a Track decision already on the base branch | approve / amend | approve |
-| OD14 | Browser cold-start cap M1b: provisional 0.50x of the reference | freeze after the SZ-0b measurement | owner sets the value on the baseline table |
+| OD14 | Browser caps M1b and M1d and the M1d floor: provisional 0.50x of the reference | freeze ratios, absolute values and floor on the G-0 baseline, before either spike is judged | owner sets the values on the baseline table |
 | OD15 | Line-counting rule of 9.1 for moves and whole-file deletions | approve / every PR counts all lines (B2–B4 and C14 split further) | approve |
 | OD16 | `execSync` with lazy families: it fails with a typed error unless the family was preloaded | (a) accept this behaviour change; (b) `precompile()` preloads every family, so `execSync` never changes | (b) |
 | OD17 | Module integrity | (a) build-id equality and content-hashed names; (b) add a SHA-256 check per module at load (JS bytes and time); (c) leave to the bundler | (a) |
