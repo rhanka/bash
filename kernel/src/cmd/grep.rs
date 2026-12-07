@@ -978,3 +978,143 @@ impl GrepFrame {
         }
         scan.reading_line = false;
         if !has_line {
+            self.finish_input(ctx, &scan.name, scan.selected_count, scan.match_count, scan.idx)?;
+            return Ok(None);
+        }
+
+        scan.line_num += 1;
+        ctx.charge_work(1)?;
+        scan.match_work = scan.match_work.saturating_add(1);
+        if scan.match_work > work_cap {
+            return Err(cmd_limit(b, b"search: ", b"matching work", work_cap, "maxLoopIterations"));
+        }
+
+        let only_mode = self.opts.only_matching && !self.opts.invert_match && matches!(self.opts.output, OutputMode::Lines | OutputMode::Count);
+        let line_len = borrowed.map_or(scan.line_buf.len(), |(_, s, e)| e.saturating_sub(s));
+        if only_mode || (line_len > LONG_LINE && !self.matcher.regexes.is_empty()) {
+            if let Some((ci, s, e)) = borrowed {
+                if let Some(sl) = scan.data.chunks().nth(ci).and_then(|c| c.get(s..e)) { scan.line_buf.try_extend_from_slice(sl)?; }
+            }
+            if only_mode {
+                return self.step_only_matching(ctx, scan, OnlyMatchState { pos: 0, matched_any: false, line_num }, max_arr, work_cap, b);
+            }
+            if let Some(re) = self.matcher.regexes.first() {
+                scan.window = Some(WindowState { pat_idx: 0, search: re.start_match(b)?, line_num });
+                return Ok(None);
+            }
+        }
+
+        let matched = if self.matcher.regexes.is_empty() { false } else {
+            let line = borrowed.map_or(scan.line_buf.as_slice(), |(ci, s, e)| {
+                scan.data.chunks().nth(ci).and_then(|c| c.get(s..e)).unwrap_or(b"")
+            });
+            let mut charge = |u| ctx.fiber.charge_work(u).map_err(|_| ());
+            self.matcher.is_match_short(line, b, &mut charge).map_err(map_match_err)?
+        };
+        if matched ^ self.opts.invert_match {
+            if matches!(self.opts.output, OutputMode::Lines) && !self.opts.only_matching {
+                if let Some((ci, s, e)) = borrowed {
+                    if let Some(sl) = scan.data.chunks().nth(ci).and_then(|c| c.get(s..e)) { scan.line_buf.try_extend_from_slice(sl)?; }
+                }
+            }
+            return self.on_line_matched(ctx, scan, line_num, matched, max_arr, b);
+        }
+        Ok(None)
+    }
+
+    fn on_line_matched(&mut self, ctx: &CmdCtx<'_>, scan: &mut InputScan, line_num: u64, matched: bool, max_arr: u64, b: &Budget) -> Result<Option<CmdPoll>, Fail> {
+        if !(matched ^ self.opts.invert_match) { return Ok(None); }
+        self.any_selected = true;
+        scan.selected_count += 1;
+        match self.opts.output {
+            OutputMode::Quiet => return Ok(Some(CmdPoll::Done(0))),
+            OutputMode::FilesMatch => {
+                self.out_buf.try_append(&scan.name)?;
+                self.append_out(ctx, b"\n")?;
+                self.phase = Phase::NextInput { idx: scan.idx + 1 };
+            }
+            OutputMode::FilesNoMatch => self.phase = Phase::NextInput { idx: scan.idx + 1 },
+            OutputMode::Count => scan.match_count += 1,
+            OutputMode::Lines => {
+                if !self.opts.only_matching {
+                    scan.records += 1;
+                    if scan.records > max_arr {
+                        return Err(cmd_limit(b, b"search: ", b"result", max_arr, "maxArrayElements"));
+                    }
+                    self.append_line(ctx, &scan.name, line_num, &scan.line_buf)?;
+                }
+                if self.opts.max_count.is_some_and(|m| scan.selected_count >= m) {
+                    self.phase = Phase::NextInput { idx: scan.idx + 1 };
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn step_only_matching(
+        &mut self, ctx: &mut CmdCtx<'_>, scan: &mut InputScan, mut om: OnlyMatchState,
+        max_arr: u64, work_cap: u64, b: &Budget,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        let mut steps = 0usize;
+        while om.pos <= scan.line_buf.len() {
+            if steps > 0 && ctx.should_yield() { scan.only_match = Some(om); return Ok(Some(CmdPoll::Yield)); }
+            steps += 1;
+            let span = if self.matcher.regexes.is_empty() { None } else {
+                let mut charge = |u| ctx.fiber.charge_work(u).map_err(|_| ());
+                self.matcher.find_next_part(&scan.line_buf, om.pos, b, &mut charge).map_err(map_match_err)?
+            };
+            let Some(span) = span else { break };
+            om.matched_any = true;
+            scan.match_work = scan.match_work.saturating_add(1);
+            if scan.match_work > work_cap {
+                return Err(cmd_limit(b, b"search: ", b"matching work", work_cap, "maxLoopIterations"));
+            }
+            if span.end > span.start {
+                match self.opts.output {
+                    OutputMode::Count => scan.match_count += 1,
+                    OutputMode::Lines => {
+                        scan.records += 1;
+                        if scan.records > max_arr {
+                            return Err(cmd_limit(b, b"search: ", b"result", max_arr, "maxArrayElements"));
+                        }
+                        self.append_line(ctx, &scan.name, om.line_num, scan.line_buf.get(span.start..span.end).unwrap_or(b""))?;
+                    }
+                    _ => {}
+                }
+            }
+            if span.end > om.pos { om.pos = span.end; }
+            else if om.pos >= scan.line_buf.len() { break; }
+            else { om.pos += decode_scalar(&scan.line_buf, om.pos).1; }
+        }
+        if om.matched_any {
+            self.any_selected = true;
+            scan.selected_count += 1;
+            if matches!(self.opts.output, OutputMode::Lines) && self.opts.max_count.is_some_and(|m| scan.selected_count >= m) {
+                self.phase = Phase::NextInput { idx: scan.idx + 1 };
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fiber::{ExecResult, Fiber, HostReq, Opts, Status, Step};
+    use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, Op, Vfs};
+    use crate::mem::{KRc, LimitId};
+    use crate::shell::{Config, Shell, G_HOST_FS};
+
+    const CEIL: u64 = 1 << 30;
+    fn budget() -> Budget { crate::mem::testing::reset(CEIL); Budget::root(LimitId::HEADROOM, u64::MAX).unwrap() }
+    fn mk_args(b: &Budget, list: &[&[u8]]) -> KVec<KBytes> {
+        let mut out = KVec::new_in(b);
+        for s in list { out.try_push(bytes_in(s, b).unwrap()).unwrap(); }
+        out
+    }
+    fn parse_ok(list: &[&[u8]], forced: Mode) -> ParsedArgs {
+        let b = budget();
+        match parse_args(&mk_args(&b, list), forced, &b).unwrap() { ParseOutcome::Ok(p) => p, _ => panic!("expected Ok") }
+    }
+    fn parse_err(list: &[&[u8]], forced: Mode) -> (std::string::String, i32) {
+        let b = budget();
