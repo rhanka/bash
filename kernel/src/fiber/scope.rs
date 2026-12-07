@@ -11,6 +11,10 @@ pub(super) struct FuncFrame {
     call_line: u32,
     /// The program active at the call site (§4.3).
     prior_prog: KRc<Program>,
+    /// `BASH_SOURCE[0]` for this function (`None` = `"main"`, §5.9.2).
+    source: Option<KRc<KBytes>>,
+    /// Saved `vm.source_tail` while inside the function body.
+    prior_tail: KVec<KBytes>,
     /// Locals declared in this frame, in declaration order, indexed by name for O(log N) lookup.
     cells: OrderedNames<SavedCell>,
 }
@@ -144,6 +148,8 @@ impl Fiber {
             name: bytes_in(name, &self.live)?,
             call_line: self.vm.call_line,
             prior_prog: self.switch_program(func.prog),
+            source: func.source,
+            prior_tail: core::mem::replace(&mut self.vm.source_tail, KVec::new_in(&self.live)),
             cells: OrderedNames::new_in(&self.live),
         };
         self.vm.call_depth += 1;
@@ -174,8 +180,9 @@ impl Fiber {
 
     #[inline(never)]
     fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Result<(), Fail> {
-        let FuncFrame { prior_params, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
+        let FuncFrame { prior_params, name, prior_prog, prior_tail, mut cells, .. } = KBox::into_inner(frame);
         let old_params = core::mem::replace(&mut self.params, prior_params).len();
+        self.vm.source_tail = prior_tail;
         self.switch_program(prior_prog);
         self.vm.call_depth -= 1;
         drop(name);
@@ -247,6 +254,7 @@ impl Fiber {
             while let Some(frame) = self.vm.frames.pop() {
                 let saved = match frame {
                     Frame::Func(f) => { let _ = self.restore_frame(f, false); continue; }
+                    Frame::ProgEnd(pe) => { let _ = self.end_program(pe, false); continue; }
                     Frame::Restore { undo, mut credit, .. } => {
                         credit.release_all();
                         self.restore_undo(undo);
@@ -372,7 +380,7 @@ impl Fiber {
             let item: &[u8] = match var {
                 b"FUNCNAME" => &f.name,
                 b"BASH_LINENO" => line.bytes(),
-                _ => b"main",
+                _ => f.source.as_deref().map_or(b"main".as_slice(), KBytes::as_slice),
             };
             out.try_push(self.copy_charged(item)?)?;
         }
@@ -481,11 +489,45 @@ pub(super) fn parse_loop_count(mut s: &[u8]) -> Option<usize> {
 
 /// POSIX special builtins: a function of that name is fatal in posix mode (§5.1 item 1).
 pub(super) fn is_special_builtin(name: &[u8]) -> bool {
-    matches!(
-        name,
-        b":" | b"." | b"break" | b"continue" | b"eval" | b"exec" | b"exit" | b"export" | b"readonly" | b"return"
-            | b"set" | b"shift" | b"trap" | b"unset"
-    )
+    super::builtins::is_posix_special(name)
+}
+
+impl Fiber {
+    /// Saves `$1..$9`, `$#`, `$@` for `source f.sh a1 ...`, leaving `${10}+` and `$*` untouched (§5.9.2).
+    pub(super) fn enter_source_params(&mut self, args: KVec<KBytes>) -> Result<super::program::SavedSourceParams, Fail> {
+        let mut next_tail = KVec::new_in(&self.live);
+        let tail_src = self.params.get(9..).unwrap_or(self.vm.source_tail.as_slice());
+        next_tail.try_reserve_exact(tail_src.len())?;
+        for p in tail_src { next_tail.try_push(bytes_in(p, &self.live)?)?; }
+        let prior_tail = core::mem::replace(&mut self.vm.source_tail, next_tail);
+        let prior_params = core::mem::replace(&mut self.params, args);
+        self.sync_source_pos_env()?;
+        Ok(super::program::SavedSourceParams { prior_params, prior_tail })
+    }
+
+    pub(super) fn exit_source_params(&mut self, sp: super::program::SavedSourceParams) -> Result<(), Fail> {
+        self.params = sp.prior_params;
+        self.vm.source_tail = sp.prior_tail;
+        self.sync_source_pos_env()
+    }
+
+    fn sync_source_pos_env(&mut self) -> Result<(), Fail> {
+        if self.env.get(b"#").is_none() && self.env.get(b"@").is_none() && self.env.get(b"1").is_none() {
+            return Ok(());
+        }
+        for i in 1..=9usize {
+            let key = super::super::expand::number(i as i64);
+            if let Some(p) = self.params.get(i - 1) { self.env.set(key.bytes(), p, false)?; }
+            else if let Some(pos) = self.env.position(key.bytes()) { drop(self.env.remove_at(pos)); }
+        }
+        let mut all = KBytes::new_in(&self.live);
+        for (i, p) in self.params.iter().enumerate() {
+            if i > 0 { all.try_push(b' ')?; }
+            all.try_extend_from_slice(p)?;
+        }
+        self.env.set(b"#", super::super::expand::number(self.params.len() as i64).bytes(), false)?;
+        Ok(self.env.set(b"@", &all, false)?)
+    }
 }
 
 impl Fiber {
