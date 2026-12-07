@@ -278,3 +278,143 @@ fn parse_args(args: &[KBytes], forced: Mode, b: &Budget) -> MemResult<ParseOutco
                     break;
                 }
                 _ => {
+                    let slice = rest.get(j..).unwrap_or(b"");
+                    let len = if slice.is_empty() { 0 } else { decode_scalar(slice, 0).1 };
+                    return Ok(ParseOutcome::Error(make_diag(b, &[b"invalid option -- '", slice.get(..len).unwrap_or(slice), b"'"])?, 1));
+                }
+            }
+            j += 1;
+        }
+        idx += 1;
+    }
+
+    let mut patterns = KVec::new_in(b);
+    if e_args.is_empty() && pattern_files.is_empty() {
+        if operands.is_empty() {
+            return Ok(ParseOutcome::Error(make_diag(b, &[b"missing pattern"])?, 2));
+        }
+        let first = operands.remove(0);
+        for p in first.split(|&c| c == b'\n') { patterns.try_push(bytes_in(p, b)?)?; }
+    } else {
+        for a in e_args.as_slice() {
+            for p in a.split(|&c| c == b'\n') { patterns.try_push(bytes_in(p, b)?)?; }
+        }
+    }
+    let mode = if has_f { Mode::Fixed } else if has_e { Mode::Extended } else if has_p { Mode::Perl } else { Mode::Basic };
+    let output = if quiet { OutputMode::Quiet }
+        else if files_match { OutputMode::FilesMatch }
+        else if files_nomatch { OutputMode::FilesNoMatch }
+        else if count { OutputMode::Count }
+        else { OutputMode::Lines };
+    Ok(ParseOutcome::Ok(ParsedArgs {
+        opts: GrepOpts { mode, ignore_case, invert_match, whole_word, line_regexp, line_number, no_filename, only_matching, output, max_count },
+        patterns, pattern_files, operands,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Matcher & literal prefilter (independent of option scan for S2 & L16d `rg`)
+
+struct Matcher {
+    regexes: KVec<CompiledRegex>,
+    prefilter: Option<KVec<KBytes>>,
+    prefilter_overlap: usize,
+    exact_ascii: Option<KBytes>,
+}
+
+impl Matcher {
+    fn empty(b: &Budget) -> Self {
+        Self { regexes: KVec::new_in(b), prefilter: None, prefilter_overlap: 0, exact_ascii: None }
+    }
+
+    #[inline(never)]
+    fn compile(
+        patterns: &[KBytes], mode: Mode, flags: RegexFlags,
+        allow_prefilter: bool, allow_exact: bool, b: &Budget,
+    ) -> Result<Result<Self, KBytes>, Fail> {
+        let rmode = match mode {
+            Mode::Basic => RegexMode::Basic(BreDialect::Grep),
+            Mode::Extended => RegexMode::Extended,
+            Mode::Fixed => RegexMode::Fixed,
+            Mode::Perl => RegexMode::Perl,
+        };
+        let mut regexes = KVec::new_in(b);
+        regexes.try_reserve(patterns.len())?;
+        for pat in patterns {
+            match CompiledRegex::compile(pat, rmode, flags, CompileLimits::default(), b) {
+                Ok(re) => regexes.try_push(re)?,
+                Err(RegexError::Mem(e)) => return Err(Fail::Mem(e)),
+                Err(_) => return Ok(Err(bytes_in(pat, b)?)),
+            }
+        }
+        let prefilter = if allow_prefilter { extract_prefilter(patterns, mode, b)? } else { None };
+        let prefilter_overlap = prefilter.as_ref().map_or(0, |ns| {
+            let max_len = ns.as_slice().iter().map(|n| n.len()).max().unwrap_or(0);
+            if flags.ignore_case { max_len.saturating_mul(2).max(4) } else { max_len.saturating_sub(1) }
+        });
+        let exact_ascii = if allow_exact && !flags.ignore_case && !flags.whole_word && !flags.line_regexp && patterns.len() == 1 {
+            extract_exact_ascii(patterns.first().map_or(b"".as_slice(), |p| p.as_slice()), mode, b)?
+        } else { None };
+        Ok(Ok(Self { regexes, prefilter, prefilter_overlap, exact_ascii }))
+    }
+
+    fn is_match_short(&mut self, line: &[u8], b: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<bool, MatchError> {
+        if let Some(lit) = &self.exact_ascii { return Ok(find_bytes(line, 0, lit).is_some()); }
+        for re in self.regexes.as_mut_slice() {
+            if re.is_match(line, b, work)? { return Ok(true); }
+        }
+        Ok(false)
+    }
+
+    fn find_next_part(&mut self, line: &[u8], at: usize, b: &Budget, work: &mut dyn FnMut(u64) -> Result<(), ()>) -> Result<Option<Span>, MatchError> {
+        let mut best: Option<Span> = None;
+        for re in self.regexes.as_mut_slice() {
+            if let Some(span) = re.find_at(line, at, b, work)? {
+                if best.is_none_or(|p| span.start < p.start) {
+                    best = Some(span);
+                    if span.start == at { break; }
+                }
+            }
+        }
+        Ok(best)
+    }
+}
+
+fn is_lit_esc(c: u8, bre: bool) -> bool {
+    c.is_ascii_punctuation() && !(bre && matches!(c, b'(' | b')' | b'{' | b'}' | b'<' | b'>' | b'|'))
+}
+
+fn is_meta(c: u8, bre: bool) -> bool {
+    if bre { matches!(c, b'.' | b'*' | b'[') }
+    else { matches!(c, b'.' | b'*' | b'+' | b'?' | b'[' | b'(' | b')' | b'{' | b'}' | b'|') }
+}
+
+fn parse_literal_branches(pat: &[u8], bre: bool, allow_alt_anchor: bool, out: &mut KVec<KBytes>, b: &Budget) -> MemResult<bool> {
+    let mut cur = KBytes::new_in(b);
+    let (mut at_start, mut i) = (true, 0usize);
+    while let Some(&c) = pat.get(i) {
+        let is_alt = allow_alt_anchor && ((bre && c == b'\\' && pat.get(i + 1) == Some(&b'|')) || (!bre && c == b'|'));
+        if is_alt {
+            if cur.is_empty() || cur.len() > MAX_NEEDLE { return Ok(false); }
+            out.try_push(core::mem::replace(&mut cur, KBytes::new_in(b)))?;
+            at_start = true;
+            i += if bre { 2 } else { 1 };
+            continue;
+        }
+        if allow_alt_anchor && at_start && c == b'^' { at_start = false; i += 1; continue; }
+        at_start = false;
+        if c == b'$' {
+            let at_end = allow_alt_anchor && (i + 1 == pat.len()
+                || (bre && pat.get(i + 1) == Some(&b'\\') && pat.get(i + 2) == Some(&b'|'))
+                || (!bre && pat.get(i + 1) == Some(&b'|')));
+            if at_end { i += 1; continue; }
+            return Ok(false);
+        }
+        if c == b'^' { return Ok(false); }
+        if c == b'\\' {
+            let Some(&next) = pat.get(i + 1) else { return Ok(false) };
+            if !is_lit_esc(next, bre) { return Ok(false); }
+            cur.try_push(next)?;
+            i += 2;
+            continue;
+        }
