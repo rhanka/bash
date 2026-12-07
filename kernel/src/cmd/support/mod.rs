@@ -12,36 +12,95 @@ pub(crate) fn wants_help(args: &[KBytes]) -> bool {
     args.iter().any(|arg| arg.as_slice() == b"--help")
 }
 
-struct HelpFrame { text: &'static [u8], written: usize }
+const HELP_DICT: &[u8] = b"\n\nUsage: \0\n\nOptions:\n  -\0\n      --help\0display this help and exit\n\0environment\0OPTION\0basename\0SUFFIX\0remove \0NAME\0 from \0        \0";
+
+struct HelpFrame { data: &'static [u8], packed: bool, pos: usize, tok_off: usize }
 
 impl CmdFrame for HelpFrame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        flush_slice(ctx, self.text, &mut self.written)
+        flush_help(ctx, self.data, self.packed, &mut self.pos, &mut self.tok_off)
     }
 }
 
-fn flush_slice(ctx: &mut CmdCtx<'_>, data: &[u8], written: &mut usize) -> Result<CmdPoll, Fail> {
-    while *written < data.len() {
+fn dict_entry(idx: u8) -> &'static [u8] {
+    let mut cur = 0u8;
+    let mut start = 0usize;
+    for (i, &b) in HELP_DICT.iter().enumerate() {
+        if b == 0 {
+            if cur == idx { return HELP_DICT.get(start..i).unwrap_or(b""); }
+            cur = cur.saturating_add(1);
+            start = i.saturating_add(1);
+        }
+    }
+    b""
+}
+
+fn help_len(data: &[u8], packed: bool) -> u64 {
+    if !packed { return data.len() as u64; }
+    let mut total = 0u64;
+    for &b in data {
+        let add = if b >= 0x80 { dict_entry(b & 0x7f).len() } else { 1 };
+        total = total.saturating_add(add as u64);
+    }
+    total
+}
+
+fn flush_help(ctx: &mut CmdCtx<'_>, data: &[u8], packed: bool, pos: &mut usize, tok_off: &mut usize) -> Result<CmdPoll, Fail> {
+    let mut chunk = [0u8; BYTE_CHUNK];
+    while *pos < data.len() {
         if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-        let end = (*written + BYTE_CHUNK).min(data.len());
-        ctx.stdout(&data[*written..end])?;
-        *written = end;
+        let mut n = 0usize;
+        while n < BYTE_CHUNK {
+            let Some(&b) = data.get(*pos) else { break; };
+            if packed && b >= 0x80 {
+                let tok = dict_entry(b & 0x7f);
+                let rest = tok.get(*tok_off..).unwrap_or(b"");
+                let Some(dst) = chunk.get_mut(n..) else { break; };
+                let mut copied = 0usize;
+                for (d, s) in dst.iter_mut().zip(rest.iter()) {
+                    *d = *s;
+                    copied = copied.saturating_add(1);
+                }
+                n = n.saturating_add(copied);
+                *tok_off = tok_off.saturating_add(copied);
+                if *tok_off >= tok.len() {
+                    *pos = pos.saturating_add(1);
+                    *tok_off = 0;
+                }
+            } else {
+                if let Some(slot) = chunk.get_mut(n) { *slot = b; }
+                n = n.saturating_add(1);
+                *pos = pos.saturating_add(1);
+            }
+        }
+        if n == 0 { break; }
+        if let Some(out) = chunk.get(..n) { ctx.stdout(out)?; }
     }
     Ok(CmdPoll::Done(0))
 }
 
-/// Writes a help text of section 5.9 to stdout under rule 5 and returns `CmdPoll::Done(0)`.
-pub(crate) fn help(ctx: &mut CmdCtx<'_>, text: &'static str) -> Result<CmdPoll, Fail> {
-    let bytes = text.as_bytes();
-    ctx.charge_work((bytes.len() as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
-    if !ctx.fiber.out_len_ok(bytes.len() as u64) { return Err(Fail::Output); }
-    let mut written = 0;
-    let poll = flush_slice(ctx, bytes, &mut written)?;
+fn emit_help(ctx: &mut CmdCtx<'_>, data: &'static [u8], packed: bool) -> Result<CmdPoll, Fail> {
+    let total = help_len(data, packed);
+    ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64).max(1))?;
+    if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
+    if total == 0 { return Ok(CmdPoll::Done(0)); }
+    let (mut pos, mut tok_off) = (0usize, 0usize);
+    let poll = flush_help(ctx, data, packed, &mut pos, &mut tok_off)?;
     if !matches!(poll, CmdPoll::Done(_)) {
-        let frame = KBox::try_new_in(HelpFrame { text: bytes, written }, ctx.live_budget()).map_err(|(_, e)| e)?;
+        let frame = KBox::try_new_in(HelpFrame { data, packed, pos, tok_off }, ctx.live_budget()).map_err(|(_, e)| e)?;
         ctx.suspend(dyn_frame(frame));
     }
     Ok(poll)
+}
+
+/// Writes a help text of section 5.9 to stdout under rule 5 and returns `CmdPoll::Done(0)`.
+pub(crate) fn help(ctx: &mut CmdCtx<'_>, text: &'static str) -> Result<CmdPoll, Fail> {
+    emit_help(ctx, text.as_bytes(), false)
+}
+
+/// Writes a dictionary-packed help byte slice to stdout under rule 5 and returns `CmdPoll::Done(0)`.
+pub(crate) fn help_packed(ctx: &mut CmdCtx<'_>, packed: &'static [u8]) -> Result<CmdPoll, Fail> {
+    emit_help(ctx, packed, true)
 }
 
 pub(super) fn write_stderr_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
@@ -77,7 +136,7 @@ pub(crate) fn invalid_bundle_opt(ctx: &mut CmdCtx<'_>, cmd: &str, rest: &[u8]) -
         Some(chunk) if !chunk.valid().is_empty() => chunk.valid().chars().next().map_or(1, char::len_utf8),
         _ => 1.min(rest.len()),
     };
-    invalid_short(ctx, cmd, &rest[..len])
+    invalid_short(ctx, cmd, rest.get(..len).unwrap_or(rest))
 }
 
 /// Status `status` with `<cmd>: <text>\n` on stderr.
