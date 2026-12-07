@@ -1690,16 +1690,24 @@ impl Fiber {
             _ => "memory-ceiling",
         };
         if text.len == 0 {
-            let _ = writeln!(text, "bash: {label} exceeded");
+            text.push(b"bash: ");
+            text.push(label.as_bytes());
+            text.push(b" exceeded\n");
         }
-        let message = core::str::from_utf8(text.bytes()).expect("formatted diagnostic is UTF-8");
-        self.finish_early(
-            126,
-            Status::LimitExceeded,
-            Some(label),
-            Some(format_args!("{message}")),
-        );
+        self.finish_msg(126, Status::LimitExceeded, Some(label), true, &[text.bytes()]);
         self.done_step()
+    }
+
+    #[inline(never)]
+    fn finish_msg(&mut self, exit: i32, status: Status, limit: Option<&str>, early: bool, parts: &[&[u8]]) {
+        self.finish(exit, status, limit, early, None);
+        self.stderr_tail = reserve_scope(|| {
+            let mut out = KBytes::new_in(&self.scratch);
+            for p in parts {
+                if out.try_extend_from_slice(p).is_err() { break; }
+            }
+            out
+        });
     }
 
     #[inline(never)]
@@ -1820,17 +1828,12 @@ impl Fiber {
                 CancelReason::Deadline => (Status::Deadline, 124, None),
                 CancelReason::Limit => (Status::LimitExceeded, 126, Some("limit")),
             };
-            self.finish_early(
-                exit,
-                status,
-                name,
-                Some(format_args!("bash: execution aborted\n")),
-            );
+            self.finish_msg(exit, status, name, true, &[b"bash: ", b"execution aborted\n"]);
         }
-        let Step::Done(result) = self.done_step() else {
-            unreachable!()
-        };
-        result
+        match self.done_step() {
+            Step::Done(result) => result,
+            _ => self.result.clone(),
+        }
     }
 }
 
@@ -1838,7 +1841,7 @@ static NEXT_FD_NS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32
 
 fn first_chunk(buf: &KChunks, max: usize) -> &[u8] {
     let first = buf.chunks().next().unwrap_or_default();
-    &first[..first.len().min(max)]
+    first.get(..first.len().min(max)).unwrap_or_default()
 }
 
 fn readonly(name: &[u8]) -> bool {
