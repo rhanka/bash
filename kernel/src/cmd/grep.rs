@@ -418,3 +418,143 @@ fn parse_literal_branches(pat: &[u8], bre: bool, allow_alt_anchor: bool, out: &m
             i += 2;
             continue;
         }
+        if is_meta(c, bre) { return Ok(false); }
+        cur.try_push(c)?;
+        i += 1;
+    }
+    if cur.is_empty() || cur.len() > MAX_NEEDLE { return Ok(false); }
+    out.try_push(cur)?;
+    Ok(true)
+}
+
+fn extract_exact_ascii(pat: &[u8], mode: Mode, b: &Budget) -> MemResult<Option<KBytes>> {
+    if pat.is_empty() { return Ok(None); }
+    if mode == Mode::Fixed { return Ok(pat.is_ascii().then(|| bytes_in(pat, b)).transpose()?); }
+    let mut out = KVec::new_in(b);
+    if !parse_literal_branches(pat, mode == Mode::Basic, false, &mut out, b)? { return Ok(None); }
+    let lit = out.pop();
+    Ok(lit.filter(|v| v.is_ascii()))
+}
+
+fn extract_prefilter(patterns: &[KBytes], mode: Mode, b: &Budget) -> MemResult<Option<KVec<KBytes>>> {
+    if patterns.is_empty() { return Ok(None); }
+    let mut needles = KVec::new_in(b);
+    match mode {
+        Mode::Fixed => {
+            if patterns.len() != 1 { return Ok(None); }
+            let pat = patterns.first().map_or(b"".as_slice(), |p| p.as_slice());
+            if pat.is_empty() || pat.len() > MAX_NEEDLE { return Ok(None); }
+            needles.try_push(bytes_in(pat, b)?)?;
+        }
+        Mode::Basic => {
+            for pat in patterns {
+                if !parse_literal_branches(pat, true, true, &mut needles, b)? { return Ok(None); }
+            }
+        }
+        Mode::Extended | Mode::Perl => {
+            if patterns.len() != 1 { return Ok(None); }
+            let pat = patterns.first().map_or(b"".as_slice(), |p| p.as_slice());
+            if !parse_literal_branches(pat, false, true, &mut needles, b)? { return Ok(None); }
+        }
+    }
+    Ok((!needles.is_empty()).then_some(needles))
+}
+
+fn find_bytes(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
+    let Some(&first) = needle.first() else { return Some(start) };
+    if needle.len() > haystack.len().saturating_sub(start) { return None; }
+    let last = haystack.len() - needle.len();
+    let mut i = start;
+    while i <= last {
+        if haystack.get(i) == Some(&first) && haystack.get(i..i + needle.len()) == Some(needle) { return Some(i); }
+        i += 1;
+    }
+    None
+}
+
+fn contains_icase(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some(&first) = needle.first() else { return true };
+    if needle.is_ascii() {
+        if needle.len() > haystack.len() { return false; }
+        let (lo, hi, last) = (first.to_ascii_lowercase(), first.to_ascii_uppercase(), haystack.len() - needle.len());
+        let mut i = 0;
+        while i <= last {
+            let Some(&c) = haystack.get(i) else { break };
+            if (c == lo || c == hi) && haystack.get(i..i + needle.len()).is_some_and(|s| s.eq_ignore_ascii_case(needle)) {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+    let mut h_pos = 0;
+    while h_pos < haystack.len() {
+        let (mut hi, mut ni, mut ok) = (h_pos, 0, true);
+        while ni < needle.len() {
+            if hi >= haystack.len() { ok = false; break; }
+            let ((nc, nl), (hc, hl)) = (decode_scalar(needle, ni), decode_scalar(haystack, hi));
+            if !char_matches_icase(nc, hc) { ok = false; break; }
+            ni += nl; hi += hl;
+        }
+        if ok { return true; }
+        h_pos += decode_scalar(haystack, h_pos).1;
+    }
+    false
+}
+
+fn slice_has_any_needle(haystack: &[u8], needles: &[KBytes], icase: bool) -> bool {
+    needles.iter().any(|n| if icase { contains_icase(haystack, n) } else { find_bytes(haystack, 0, n).is_some() })
+}
+
+fn map_match_err(e: MatchError) -> Fail {
+    match e { MatchError::Mem(m) => Fail::Mem(m), _ => Fail::Work }
+}
+
+// ---------------------------------------------------------------------------
+// Resumable frame state machine
+
+enum Phase {
+    LoadPatternFile { pf_idx: usize, vfs: Option<VfsAccess> },
+    Compile,
+    NextInput { idx: usize },
+    ReadInput { idx: usize, name: KBytes, vfs: VfsAccess },
+    Scan(InputScan),
+    Flush { out_charged: bool, err_pos: usize, exit_code: i32 },
+}
+
+enum ScanStage {
+    Prefilter { chunk_idx: usize, offset: usize, tail: KBytes },
+    CountNewlines { chunk_idx: usize, offset: usize, newlines: u64 },
+    Lines,
+}
+
+struct WindowState { pat_idx: usize, search: PikeSearch, line_num: u64 }
+struct OnlyMatchState { pos: usize, matched_any: bool, line_num: u64 }
+
+struct InputScan {
+    idx: usize, name: KBytes, data: KChunks, stage: ScanStage,
+    chunk_idx: usize, chunk_off: usize, line_buf: KBytes, reading_line: bool,
+    line_num: u64, selected_count: u64, match_count: u64, records: u64, match_work: u64,
+    window: Option<WindowState>, only_match: Option<OnlyMatchState>,
+}
+
+struct GrepFrame {
+    opts: GrepOpts,
+    patterns: KVec<KBytes>,
+    pattern_files: KVec<KBytes>,
+    operands: KVec<KBytes>,
+    matcher: Matcher,
+    stdin_cache: Option<KChunks>,
+    stdin_loaded: bool,
+    stdin_used_by_pfile: bool,
+    stdin_used_by_operand: bool,
+    any_selected: bool,
+    had_error: bool,
+    out_buf: KChunks,
+    err_buf: KBytes,
+    phase: Phase,
+}
+
+impl GrepFrame {
+    fn new(p: ParsedArgs, b: &Budget) -> Self {
+        let phase = if p.pattern_files.is_empty() { Phase::Compile } else { Phase::LoadPatternFile { pf_idx: 0, vfs: None } };
