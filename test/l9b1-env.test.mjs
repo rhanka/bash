@@ -3,6 +3,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Bash } from "../host/index.js";
 
+const WANT_HELP =
+  "env - run a program in a modified environment\n\n" +
+  "Usage: env [OPTION]... [NAME=VALUE]... [COMMAND [ARG]...]\n\n" +
+  "Options:\n" +
+  "  -i, --ignore-environment  start with an empty environment\n" +
+  "  -u NAME, --unset=NAME     remove NAME from the environment\n" +
+  "      --help                display this help and exit\n";
+
 test("env cases 1-3: ignore, pair forms, and unset forms", async () => {
   const b = new Bash();
   for (const [script, want] of [
@@ -39,7 +47,7 @@ test("env cases 4-5, 7-8: errors, --help, redirections, and stdin", async () => 
   }
   assert.equal((await b.exec("env -i -iu A=1")).stdout, "A=1\n");
   const helpOut = (await b.exec("env --help")).stdout;
-  assert.match(helpOut, /^env - .+\n\nUsage: env .+\n\nOptions:\n  -i/m);
+  assert.equal(helpOut, WANT_HELP);
   for (const s of ["env -i --help", "env --bogus --help", "env -u --help"]) assert.equal((await b.exec(s)).stdout, helpOut, s);
   assert.equal((await b.exec('env -i A=1 > out.txt; echo "[$?]"; cat out.txt')).stdout, "[0]\nA=1\n");
   assert.equal((await b.exec("env -i A=1 >&2")).stderr, "A=1\n");
@@ -67,5 +75,5 @@ test("env case 51 & gate 5: exported-only listing, lone dash, and interim comman
   assert.deepEqual([(await b.exec("env --bogus echo")).stderr, (await b.exec("env --bogus echo")).exitCode], ["env: unrecognized option '--bogus'\n", 1]);
   const helpBefore = await b.exec("env --help echo");
   assert.equal(helpBefore.exitCode, 0);
-  assert.match(helpBefore.stdout, /^env - /);
+  assert.equal(helpBefore.stdout, WANT_HELP);
 });
