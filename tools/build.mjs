@@ -135,7 +135,9 @@ function stageEngineBinding(jsDir, name, withCommands) {
     "  return instantiateEngine(getCoreModule, instantiateCore, options, " + JSON.stringify(coreName) + ");\n}\n");
   if (withCommands) {
     const commands = scanCommandFiles(join(repoRoot, "kernel", "src", "cmd"));
-    writeFileSync(join(jsDir, "commands.js"), "export const COMMAND_NAMES = Object.freeze(" + JSON.stringify(commands) + ");\n");
+    // One space-joined string costs about 2 bytes less per name than a JSON array in the cold browser closure.
+    const list = commands.length ? JSON.stringify(commands.join(" ")) + ".split(\" \")" : "[]";
+    writeFileSync(join(jsDir, "commands.js"), "export const COMMAND_NAMES = Object.freeze(" + list + ");\n");
   }
 }
 
