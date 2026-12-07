@@ -32,6 +32,7 @@ Land the SZ-0b slice: a CI-only speed bench (`bench.yml`) that runs M1, M1c, M2 
 ## Feedback Loop
 - `BR76-EX1` (forbidden `.github/workflows/bench.yml`, new file): SZ-0b deliverable; the speed gate has no other home. Impact: new CI job only, no local effect. Rollback: delete the file.
 - `BR76-EX2` (forbidden `Makefile`, bench target): the owner forbids benchmarks off CI (SZ §8.1), so `make bench` must refuse locally. Impact: local `make bench` exits 1; CI path unchanged apart from calling `bench/run.mjs`. Rollback: restore the previous two-line target.
+- `BR76-EX3` (new root `CODEOWNERS`, outside the allowed paths): OD13 requires owner review on the §8.1 protected paths; GitHub enforces it only via CODEOWNERS. Impact: review request only, no CI effect. Rollback: delete the file.
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
