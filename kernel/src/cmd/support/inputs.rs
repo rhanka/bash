@@ -1,0 +1,118 @@
+//! Resumable input acquisition for leaf commands (spec L9b-1 §4.2, §5.2).
+use super::super::{CmdCtx, CmdPoll, VfsAccess, VfsPoll, VfsReply};
+use super::{limit, write_stderr_parts};
+use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
+use crate::fs::Code;
+use crate::limits::I_INPUT_BYTES;
+use crate::mem::{KBytes, KChunks, KVec, MemError};
+
+/// Meaning of the operand `-` for a command.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dash { Stdin, Path }
+
+/// One acquired input. `operand` is `None` for standard input read because there is no operand.
+#[allow(dead_code)]
+pub(crate) struct Input { pub operand: Option<usize>, pub data: KChunks }
+
+/// Resumable acquisition of every input of a command, in operand order (section 5.2).
+pub(crate) struct Inputs {
+    cmd: &'static str,
+    operands: KVec<KBytes>,
+    dash: Dash,
+    cursor: usize,
+    in_flight: Option<VfsAccess>,
+    aggregate: u64,
+    inputs: KVec<Input>,
+    failed: KVec<usize>,
+    stdin_done: bool,
+}
+
+impl Inputs {
+    /// `cmd` prefixes diagnostics and limit texts. No operand means "standard input, once".
+    pub(crate) fn new(ctx: &CmdCtx<'_>, cmd: &'static str, operands: KVec<KBytes>, dash: Dash) -> Result<Self, Fail> {
+        let budget = ctx.live_budget();
+        Ok(Self {
+            cmd, operands, dash, cursor: 0, in_flight: None, aggregate: 0,
+            inputs: KVec::new_in(budget), failed: KVec::new_in(budget), stdin_done: false,
+        })
+    }
+
+    fn take_stdin(&mut self, ctx: &mut CmdCtx<'_>, operand: Option<usize>) -> Result<(), Fail> {
+        let budget = ctx.live_budget().clone();
+        let data = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
+        let units = data.len().div_ceil(BYTE_CHUNK as u64);
+        ctx.charge_work(if operand.is_none() { units.max(1) } else { units })?;
+        self.inputs.try_push(Input { operand, data })?;
+        Ok(())
+    }
+
+    /// `Ok(None)`: every operand is settled. `Ok(Some(poll))`: the frame returns `poll` to the VM and
+    /// calls `poll` again from its next `resume`, passing the `outcome` it received.
+    pub(crate) fn poll(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+        if self.operands.is_empty() {
+            if self.stdin_done { return Ok(None); }
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            self.take_stdin(ctx, None)?;
+            self.stdin_done = true;
+            return Ok(None);
+        }
+        while self.cursor < self.operands.len() {
+            if let Some(vfs) = self.in_flight.as_mut() {
+                match vfs.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => return Ok(Some(poll)),
+                    VfsPoll::Ready(reply) => {
+                        self.in_flight = None;
+                        match reply {
+                            Ok(VfsReply::Bytes(data)) => {
+                                ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64))?;
+                                self.aggregate = self.aggregate.saturating_add(data.len());
+                                self.inputs.try_push(Input { operand: Some(self.cursor), data })?;
+                            }
+                            Ok(_) => self.failed.try_push(self.cursor)?,
+                            Err(Code::TooLarge) => {
+                                let max = ctx.limits().vals[I_INPUT_BYTES];
+                                return Err(limit(ctx, self.cmd, "aggregate input size", max, true, "maxInputBytes"));
+                            }
+                            Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
+                            Err(_) => self.failed.try_push(self.cursor)?,
+                        }
+                        self.cursor += 1;
+                    }
+                }
+                continue;
+            }
+            if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            let op = self.operands[self.cursor].as_slice();
+            if self.dash == Dash::Stdin && op == b"-" {
+                self.take_stdin(ctx, Some(self.cursor))?;
+                self.cursor += 1;
+                continue;
+            }
+            // Reject empty and NUL-containing operands before VfsAccess::read_all (spec §4.2, S7).
+            if op.is_empty() || op.contains(&0) {
+                self.failed.try_push(self.cursor)?;
+                self.cursor += 1;
+                continue;
+            }
+            let max = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(self.aggregate);
+            self.in_flight = Some(VfsAccess::read_all(ctx, op, max)?);
+        }
+        Ok(None)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn operands(&self) -> &[KBytes] { &self.operands }
+    /// Inputs that were read, in operand order. Unreadable operands are absent.
+    pub(crate) fn inputs(&self) -> &[Input] { &self.inputs }
+    pub(crate) fn any_failed(&self) -> bool { !self.failed.is_empty() }
+
+    /// Writes `<cmd>: <operand>: No such file or directory\n` to stderr for each unreadable operand.
+    pub(crate) fn write_failures(&self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        for &idx in self.failed.iter() {
+            let op = self.operands[idx].as_slice();
+            write_stderr_parts(ctx, &[self.cmd.as_bytes(), b": ", op, b": No such file or directory\n"])?;
+        }
+        Ok(())
+    }
+}
