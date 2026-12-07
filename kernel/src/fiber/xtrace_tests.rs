@@ -133,3 +133,17 @@ fn unwind_matrix_posix_special_fndef_stops_at_subshell() {
     assert_eq!((c, o.as_str()), (0, "sub:2\n"));
     assert!(e.contains("`eval': is a special builtin\n"));
 }
+
+#[test]
+fn xtrace_literal_assign_builtins_and_prefix_assigns() {
+    let s = "set -x; export E='a b'; readonly R=\"it's\"; typeset T=1; P=1 declare -i N=2+3; f(){ local L=ok; }; f; set +x; echo \"$E|$R|$T|$N|${P-u}\"";
+    assert_eq!(run(s), (0, "a b|it's|1|5|u\n".into(), "+ export 'E=a b'\n+ readonly \"R=it's\"\n+ typeset 'T=1'\n+ P=1\n+ declare -i 'N=2+3'\n+ f\n+ local 'L=ok'\n+ set +x\n".into()));
+    assert_eq!(run("set -x; export A=1 2>/dev/null; export B=2 2>&1; export C=3 </nosuch; set +x; echo \"${C-u}\""), (0, "+ export 'B=2'\nu\n".into(), "bash: /nosuch: No such file or directory\n+ set +x\n".into()));
+    assert_eq!(run("PS4='$(echo pfx) '; set -x; n=0; P=1 declare X=$(echo hi) Y=$((n+=1)); declare -a arr=(1 'a b'); set +x; echo \"$X|$Y|$n|${arr[1]}\""), (0, "hi|1|1|a b\n".into(), "pfx n=0\npfx echo hi\npfx P=1\npfx declare 'X=hi' 'Y=1'\npfx declare -a 'arr=(1 a b)'\npfx set +x\n".into()));
+}
+
+#[test]
+fn xtrace_elided_command_word_traces_prefix_assigns() {
+    assert_eq!(run("empty=''; set -x; x=1 $empty; y=2 $empty 2>/dev/null; z=3 $empty 2>&1; $empty; set +x"), (0, "+ z=3\n".into(), "+ x=1\n+ set +x\n".into()));
+    assert_eq!(run("empty=''; PS4='$(echo pfx) '; set -x; x=1 $empty; set +x"), (0, "".into(), "pfx x=1\npfx set +x\n".into()));
+}
