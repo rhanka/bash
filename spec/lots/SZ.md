@@ -546,78 +546,69 @@ input model of 4.3 through `kapi`, which G-C0 shows to be independent of the int
 
 ## 10. Command lots from now on
 
-### 10.1 Status
-
-- L9a-1 and L9b-1 (done: `grep`, `head`, `tail`, `wc`, `cut` and the earlier commands): their code moves to
-  families in B2–B4 without behaviour change; their oracle cases are the acceptance.
-- L5: the slice in review may merge for its parity cases, which become acceptance for SZ-C. No further
-  feature lands on `kernel/src/fiber/`.
-- L6a (builtins): not started on the current VM; delivered as C10–C12.
-- Later command lots (L9a-2, L9b groups, tier 2, tier 3): paused until G2, then resumed per 10.2.
-
-### 10.2 How a command is written
-
-1. It lives in its family crate and calls only `kapi`. It does not name interpreter types. This is what lets
-   command lots run in parallel with SZ-C after G2.
-2. Options are a `getopt` byte table (R7). Usage, help and diagnostics are packed text (R11).
-3. Its state is one frame struct in the shared heap; resume returns a `u32` poll. Rules of L9b-1 section 4.1
-   on yielding, work charging, output order and limits stay as written.
-4. Rules R1–R13 apply. Helpers used by two families or more move to the core only when the PR shows a net
-   saving on `P_total`.
-5. Every command PR shows, from the CI table: the command's measured bytes (named build), the family's
-   measured size against its cap, the remaining headroom divided by the commands still to write in that
-   family, `P_total` projected at parity, and M4 or a command-specific timing against just-bash.
-
-### 10.3 Per-command budget
-
-The family cap is the hard limit. Indicative shares inside a family (raw, E): a filter of `txa`/`txb` 0.8–1.5
-KB (`sort`, `diff` up to 4 KB); an `fs` command 0.8–1.5 KB (`ls` 3 KB); `find` 5 KB; `tar` 4 KB with the
-inflate/deflate pair at 6 KB. Today's measured commands for comparison (M): `ls` 5,832 B, `basename` 4,144 B,
-`env` 3,254 B, `echo` 2,860 B, `cat` 2,803 B, average 5,352 B per command name. The budget therefore asks for
-about 3x–4x fewer bytes per simple command than today, which rests on R7 (shared option parsing), R2 and the
-`kapi` helpers; G2 measures it on the 12 existing commands before any new command is written.
-
-A command that cannot fit is not merged over the cap. The lot stops and the conductor presents the dossier of
-8.2. Each lot spec written after this one carries a "Size and speed position" section with its family cap,
-its per-command shares and its speed metric against just-bash.
+- **Status.** L9a-1/L9b-1 commands move to families in B2–B4; their oracle cases are the acceptance. The L5
+  slice in review may merge for its parity cases; no further feature lands on `kernel/src/fiber/`. L6a is
+  delivered inside SZ-C. Later command lots resume after G2 (families whose dependencies exist) and G3.
+- **How a command is written.** In its family crate; `kapi` only; no interpreter type; no writable static;
+  inputs declared in `start`; options as a `getopt` table; texts packed; state in one heap frame; at most one
+  cursor loop for fuel; rules R1–R13 and the L9b-1 section 4.1 rules on work, output order and limits.
+- **What each command PR shows** (from the CI table): its bytes in the named build; its family against the
+  cap; the remaining headroom per name still to write; `P_total` projected at parity; its timing against
+  just-bash (M4 or a command-specific workload).
+- **Per-command budget.** The family cap is the hard limit. Indicative shares (E): a text filter or `fs`
+  command 0.8–1.5 KB raw; `ls` 3 KB; `sort`, `diff` up to 4 KB; `find` 5 KB; `tar` 4 KB plus 6 KB for
+  inflate/deflate. Measured today (M): `ls` 5,832, `basename` 4,144, `env` 3,254, `echo` 2,860, `cat` 2,803.
+  The shares assume trigger T1 (at most 50 % of today's bytes). `sed`, `awk`, `jq`, `yq` have no measured
+  basis; each of their lots starts with a one-slice measurement on a subset before the rest is scheduled.
+- **A command that cannot fit** is not merged. The lot stops; the conductor presents the dossier of 8.2. Every
+  later lot spec carries a "Size and speed position" section: family cap, shares, speed metric.
 
 ## 11. Owner decisions
 
-| Id | Decision | Options | Recommendation |
+| Id | Question | Options | Recommendation |
 |---|---|---|---|
-| OD1 | What the cap measures, and the split | (a) `P_total <= 176,000 B` over every shipped browser file, plus `P_cold <= 86,000 B`, with the tree of section 2; (b) same total, `P_cold <= 69,000 B` (half of the reference's eager entry): needs a further 17 KB gz moved out of the core into lazy interpreter extensions; (c) cap on the cold path only | (a); (b) as a stretch reviewed at G3 with measurements |
-| OD2 | Unstable build flags (`build-std`, immediate-abort panics, no location detail) | (a) none, stable only: about 15–20 KB gz more at G1, 5–8 KB gz at target (E); (b) the pinned stable compiler with its unstable switches enabled; (c) a pinned nightly | (b) if the owner accepts unstable switches on the validated compiler; otherwise (a) with A5 done first. (c) changes the compiler binary |
-| OD3 | Lazy-loading behaviour | (a) load a family on first use: the first call of a command awaits one fetch and compile; `execSync` needs `await Bash.preload([...])` for the families it uses; (b) eager background preload of every family after construction: no first-call wait, cold transfer equals the total; (c) monolith | (a), plus `preload` and `preloadAll()` options and M1c as a gate |
-| OD4 | Amend D2, D3, D13 and D16: flat ABI and split modules in the default package; WIT component kept as the separate `mono` artefact | (a) as described; (b) drop the component artefact until parity; (c) keep the canonical ABI in the default package: about 22–26 KB gz, 13–15 % of the cap (E) | (a) |
-| OD5 | Replace the merged L5 interpreter (about 23,100 non-test lines) by the bytecode VM of section 6 | (a) spike C0, then decide at G-C0 on measured bytes; (b) shrink the current interpreter only: core floor about 245 KB gz, `P_total` near 1.0x at parity (E); (c) relax the 0.5x target | (a) |
-| OD6 | Content counted in the 176 KB | (a) everything in the tree, including `dev` (analysis, coverage) and `yq` with six formats; (b) ship `dev` in a separate package: frees 2,900 B; (c) reduce the `yq` formats in the default package | (a) until G3; revisit with measurements |
-| OD7 | CI benchmark against the pinned reference tarball on GitHub runners, per PR | (a) per PR; (b) nightly and on PRs that touch `kernel/` or `host/`; (c) on `main` only | (a) for the size job, (b) for the speed job if runner minutes matter |
-| OD8 | Annex H rewrite | Replace the M6 lines (kernel `<= 1.5 MB` / `700 KB` gz and the five JS budgets) by `size-budget.json` and the ratios of 8.3 | accept with OD1 |
-| OD9 | Paused lots | (a) section 10.1 as written; (b) keep delivering commands on the monolith during SZ-A/B | (a): commands written before `kapi` exist would be ported twice |
+| OD1 | What does "half" measure? | (a) `P_total` <= 176,000 B over the browser graph and `P_cold` <= 87,500 B, tree of 2.1, Node/agent JS kept under Annex H; (b) same with `P_cold` <= 69,000 B; (c) cold path only | (a); revisit (b) at G3 |
+| OD2 | Toolchain additions: unstable build flags with `rust-src`, and a second Rust target for families if G-B1 needs it | (a) none: +5–8 KB gz at target; (b) pinned stable compiler with unstable switches; (c) pinned nightly; second target: yes / no (no = monolith) | (b) and the second target if required; decided at DP1 on A5 and G-B1 numbers |
+| OD3 | Split with lazy loading, or monolith? | (a) families loaded on first use; (b) families, all preloaded in the background; (c) monolith: `P_cold` = `P_total` | (a) if G-B1 passes, with `preload([...])` and `preloadAll()` |
+| OD4 | Flat ABI in the default package; WIT component as a separate `mono` package (amends D2, D3, D13, D16)? | (a) yes; (b) yes, and suspend the component until parity; (c) keep the canonical ABI: about +26 KB gz, 0.57x at parity (E) | (a) |
+| OD5 | Interpreter: rewrite or de-frame? Asked at DP1 with G1 rates and the C0 projection | (R) bytecode rewrite: 16–20 slices, 0.50x if P2 holds; (I) incremental: about 6 slices, about 0.75x (E); (c) relax the target | none before DP1; (R) if `projected <= 101,000 B` and the speed criteria pass |
+| OD6 | What counts in the 176 KB? | (a) everything in 2.3, including `dev`, `net` and `yq` with six formats; (b) `dev` in a separate package (−2,450 B); (c) fewer `yq` formats in the default package | (a) until G3 |
+| OD7 | CI spend: size job on every PR, speed job on every PR touching kernel, host, tools or manifests, with the pinned reference tarball | (a) approve; (b) owner supplies another runner | (a) |
+| OD8 | Annex H: replace only the M6 kernel line by `size-budget.json` and add the ratio caps of 8.3; JS budgets stay | accept / amend | accept with OD1 |
+| OD9 | Which runtimes gate the split (imported memory, table mutation)? | (a) Node >= 22 and Chrome for Testing gated, others documented `unverified`; (b) add a second browser engine to CI | (a) now; (b) before release |
+| OD10 | Parity denominator: 85 reference names = kernel-tier names (82 stated, 83 listed) + 3 absent (`xan`, `sqlite3`, `html-to-markdown`); `curl` kernel side counted in `net` | confirm / change | confirm; the registry test settles 82 vs 83 |
+| OD11 | Parser caps (nesting depth, single-statement work) may differ from the reference: allowed as Annex I entries? | (a) yes, values from F-C and oracle cases; (b) no: path R must match the reference on deep input | (a) |
+| OD12 | Snapshot segment (4,250 B gz today) | (a) drop it whenever M1 stays under its cap without it; (b) keep it if it saves at least 1 ms of M1 | (a) |
+| OD13 | Gate protection: owner review required on the protected paths of 8.1, and raises only by a Track decision already on the base branch | approve / amend | approve |
+| OD14 | Browser cold-start cap M1b: provisional 0.50x of the reference | freeze after the SZ-0b measurement | owner sets the value on the baseline table |
+| OD15 | Line-counting rule of 9.1 for moves and whole-file deletions | approve / every PR counts all lines (B2–B4 and C14 split further) | approve |
+| OD16 | `execSync` with lazy families: it fails with a typed error unless the family was preloaded | (a) accept this behaviour change; (b) `precompile()` preloads every family, so `execSync` never changes | (b) |
+| OD17 | Module integrity | (a) build-id equality and content-hashed names; (b) add a SHA-256 check per module at load (JS bytes and time); (c) leave to the bundler | (a) |
+| OD18 | Paused lots | (a) as in section 10; (b) keep writing commands on the monolith now | (a): commands written before `kapi` are ported twice |
 
-## 12. Amendments this lot applies once decided
+## 12. Amendments applied once decided
 
-- **D13.** "One kernel component contains every command" becomes: one source tree, two link modes; the default
-  package is a core plus family modules sharing one memory. The rationale kept from D13: no copy across
-  memories.
-- **D2 / D3 / D16.** The WIT contract describes the `mono` component. The default package uses the flat ABI;
-  a differential test binds the two.
-- **D4.** Unchanged. One host request is added: `load-module`.
-- **D6.** Unchanged in substance; `kernel::mem` keeps the single-module rule, with erased internals. Family
-  modules allocate only through `kapi`.
-- **D22 / Annex H.** Size budgets move to `size-budget.json`; ratio caps of 8.3 are added; the absolute
-  targets stay.
-- **G6 (syntactic gate).** Extended with R3 and R4.
+- **D13.** One source tree, two link modes; default tarball = core + first-party families in one memory.
+- **D2 / D3 / D16.** The WIT contract describes `mono`; the default package uses the flat ABI; a differential
+  test binds them.
+- **D4.** Unchanged; one host request added (`load-module`, closed id set).
+- **D6.** `kernel::mem` keeps the single-module rule with erased internals; families allocate through `kapi`.
+- **D15.** `precompile()` semantics per OD16; families instantiated per store.
+- **D22 / Annex H.** M6 kernel line replaced by `size-budget.json`; ratio caps, M1b, M1c added; JS budgets and
+  absolute targets stay.
+- **Annex I.** Parser caps, if OD11 (a).
+- **G6.** Extended with R3 and R4.
 
 ## 13. Risks
 
-| Risk | Tag | Mitigation |
+| Risk | Tag | Control |
 |---|---|---|
-| The interpreter does not reach 104 KB raw | E | spike C0 with a 30 KB subset criterion; gate G-C0 before any further spend |
-| Family caps too small for `awk`, `jq`, `yq` | E | G2 measures the achievable rate on `re`, `fmt`, `grep`; the projection line of 8.2 shows any overshoot at the first PR of each family; OD6 options |
-| Linker options for shared-memory families unavailable on the pin | U | verified in B1a before any command moves |
-| Bytecode VM slower on M3a/M3b than the current VM | U | measured in C0 and every C slice by the ratio gate |
-| First-use latency of a family | U | M1c gate; `preload` options |
-| Two ABIs to keep in step | E | differential replay in `make check` (A7c) |
-| Depth cap of the recursive parser differs from the reference's behaviour | U | oracle cases recorded before the cap is frozen |
-| Help and usage text volume at 83 names | `unknown` | counted inside the family caps; packed text; measured at G2 |
+| Interpreter above 101,000 B | E (P2) | G-C0 formula; cumulative caps in C; OD5 |
+| Family allocations too small (`awk`, `jq`, `yq`, `sed` unmeasured) | E (P10) | T1 at G2; T2 projection; subset measurement first; OD6 |
+| Shared-memory link or its costs fail | U (P3, P8, P12, P13) | G-B1 before any production split slice; fallback monolith |
+| A family defect corrupts core state | M (design property) | first-party only; static gates; stack bound and guard; fuzz F-B |
+| New VM slower | U (P14) | G-C0 and G3 criteria against the old VM |
+| Speed already regressed at 1,010 KB | `unknown` | SZ-0b baseline; open breaches block G1 |
+| Two ABIs drift | E | differential replay in `make check` |
+| Long single-statement parse exceeds a fuel slice | U | statement work cap; F-C |
+| Help and usage text volume | `unknown` | inside family caps; measured at G2 |
