@@ -418,3 +418,116 @@ Savings are gzip-9 on `P_total` unless stated; all are E until the slice measure
 counted by added lines (scope exception to request in the branch file).
 
 | Slice | Content | Est. lines | Est. saving |
+|---|---|---:|---|
+| SZ-0a | `size-budget.json`, `tools/size-gate.mjs`, named build, job summary, ratchet and raise checks | 700 | 0; gate in force |
+| SZ-0b | `bench.yml`, pinned reference fetch, ratio caps, base-vs-PR comparison | 800 | 0; speed position measured at today's size |
+| A1 | `wasm-opt` flags; measure `--icf=all` | 30 | 1.4 KB (M) |
+| A2 | Decimal parser in `num`; remove `dec2flt` | 300 | 11.5 KB |
+| A3 | `build-std` profile and pin (if OD2) | 80 | 15–20 KB now, 5–8 KB at target |
+| A4a | Erased `RawVec`; `KVec`, `KBytes`, `KString`, `KBox`, `KRc` shims | 900 | 14–16 KB |
+| A4b | Erased ordered map; `KMap`, insertion map; shared budgets | 900 | 9–11 KB |
+| A5 | R3/R4 sweep: `fmt` and panic sites out of non-test code; unicode residue | 1,000 | 8–12 KB (overlaps A3) |
+| A6a–c | R2: `Fail` and `MemError` as codes, by area (`syntax`; `fiber`; `cmd` and the rest) | 3 x 1,000 | 10–18 KB (U; A6a measures the rate) |
+| A7a | Flat ABI in the kernel: `k_call`, encoder (if OD4) | 1,100 | 18–22 KB |
+| A7b | Driver on the flat ABI; canonical codecs out of the default bundle | 1,000 | 4 KB JS |
+| A7c | `mono` flavour wiring; differential replay of the committed cases through both ABIs | 700 | 0 |
+| A8 | Rule gates of section 7 switched on with today's counts as ceilings | 300 | 0; prevents regrowth |
+| A9 | Snapshot experiment in CI; keep or drop | 150 | 0–4 KB |
+| B1a | `kapi` surface; family crate layout; link with imported memory and fixed bases; manifest; import allow-list gate | 1,100 | 0 |
+| B1b | Host loader, `load-module` request, table wiring; pilot module `dev` | 900 | core −23 KB raw; `P_total` about +1 KB |
+| B2 | `re` module: regex engine, `grep` family, `[[ =~ ]]` through the directory | 1,000 | core −64 KB raw |
+| B3 | `fmt` module: `printf` and formatting | 600 | core −33 KB raw |
+| B4 | `fs`, `txa`, `fmt` (rest), `hash`: the remaining current commands; `VfsAccess` behind `kapi` | 1,100 | core −30 KB raw |
+| B5a–c | Shrink `re`, `fmt` and `grep` to their caps (R6, R7, shared number formatter) | 3 x 900 | 20–25 KB |
+| C0 | Interpreter spike (6.3) | 1,200 | measured rate; gate G-C0 |
+| C1–C2 | Lexer, recursive parser, compiler: full grammar | 2 x 1,200 | — |
+| C3–C4 | VM loop, frames, simple commands, pipelines, compound commands, functions, scopes | 2 x 1,200 | — |
+| C5–C6 | Parameter expansion operators, arrays, arithmetic, brace, split | 2 x 1,200 | — |
+| C7 | Pattern matcher and glob walk (8 KB budget) | 1,000 | glob −26 KB raw |
+| C8 | Redirections, fd table, here-documents, process substitution | 1,200 | — |
+| C9 | `[[ ]]`, `test`, options, `errexit`, `xtrace`, traps | 1,200 | — |
+| C10–C12 | Shell builtins (the content of L6a, written once, on the new VM) | 3 x 1,200 | — |
+| C13 | VFS to budget: table-driven `op` | 900 | vfs −21 KB raw |
+| C14 | Switch the default to `sh2`; then deletion-only PRs for `kernel/src/fiber/` | 200 + deletions | core −360 KB raw at the switch |
+| D* | Command lots resumed under section 10 | per lot | must fit the family caps |
+
+Parallelism: SZ-A slices are independent of each other except A6 after A4. B1 can start after A7a or, if OD4
+is refused, immediately. C0 can start as soon as SZ-0a is merged. Commands of section 10.2 can start after G2.
+
+## 10. Command lots from now on
+
+### 10.1 Status
+
+- L9a-1 and L9b-1 (done: `grep`, `head`, `tail`, `wc`, `cut` and the earlier commands): their code moves to
+  families in B2–B4 without behaviour change; their oracle cases are the acceptance.
+- L5: the slice in review may merge for its parity cases, which become acceptance for SZ-C. No further
+  feature lands on `kernel/src/fiber/`.
+- L6a (builtins): not started on the current VM; delivered as C10–C12.
+- Later command lots (L9a-2, L9b groups, tier 2, tier 3): paused until G2, then resumed per 10.2.
+
+### 10.2 How a command is written
+
+1. It lives in its family crate and calls only `kapi`. It does not name interpreter types. This is what lets
+   command lots run in parallel with SZ-C after G2.
+2. Options are a `getopt` byte table (R7). Usage, help and diagnostics are packed text (R11).
+3. Its state is one frame struct in the shared heap; resume returns a `u32` poll. Rules of L9b-1 section 4.1
+   on yielding, work charging, output order and limits stay as written.
+4. Rules R1–R13 apply. Helpers used by two families or more move to the core only when the PR shows a net
+   saving on `P_total`.
+5. Every command PR shows, from the CI table: the command's measured bytes (named build), the family's
+   measured size against its cap, the remaining headroom divided by the commands still to write in that
+   family, `P_total` projected at parity, and M4 or a command-specific timing against just-bash.
+
+### 10.3 Per-command budget
+
+The family cap is the hard limit. Indicative shares inside a family (raw, E): a filter of `txa`/`txb` 0.8–1.5
+KB (`sort`, `diff` up to 4 KB); an `fs` command 0.8–1.5 KB (`ls` 3 KB); `find` 5 KB; `tar` 4 KB with the
+inflate/deflate pair at 6 KB. Today's measured commands for comparison (M): `ls` 5,832 B, `basename` 4,144 B,
+`env` 3,254 B, `echo` 2,860 B, `cat` 2,803 B, average 5,352 B per command name. The budget therefore asks for
+about 3x–4x fewer bytes per simple command than today, which rests on R7 (shared option parsing), R2 and the
+`kapi` helpers; G2 measures it on the 12 existing commands before any new command is written.
+
+A command that cannot fit is not merged over the cap. The lot stops and the conductor presents the dossier of
+8.2. Each lot spec written after this one carries a "Size and speed position" section with its family cap,
+its per-command shares and its speed metric against just-bash.
+
+## 11. Owner decisions
+
+| Id | Decision | Options | Recommendation |
+|---|---|---|---|
+| OD1 | What the cap measures, and the split | (a) `P_total <= 176,000 B` over every shipped browser file, plus `P_cold <= 86,000 B`, with the tree of section 2; (b) same total, `P_cold <= 69,000 B` (half of the reference's eager entry): needs a further 17 KB gz moved out of the core into lazy interpreter extensions; (c) cap on the cold path only | (a); (b) as a stretch reviewed at G3 with measurements |
+| OD2 | Unstable build flags (`build-std`, immediate-abort panics, no location detail) | (a) none, stable only: about 15–20 KB gz more at G1, 5–8 KB gz at target (E); (b) the pinned stable compiler with its unstable switches enabled; (c) a pinned nightly | (b) if the owner accepts unstable switches on the validated compiler; otherwise (a) with A5 done first. (c) changes the compiler binary |
+| OD3 | Lazy-loading behaviour | (a) load a family on first use: the first call of a command awaits one fetch and compile; `execSync` needs `await Bash.preload([...])` for the families it uses; (b) eager background preload of every family after construction: no first-call wait, cold transfer equals the total; (c) monolith | (a), plus `preload` and `preloadAll()` options and M1c as a gate |
+| OD4 | Amend D2, D3, D13 and D16: flat ABI and split modules in the default package; WIT component kept as the separate `mono` artefact | (a) as described; (b) drop the component artefact until parity; (c) keep the canonical ABI in the default package: about 22–26 KB gz, 13–15 % of the cap (E) | (a) |
+| OD5 | Replace the merged L5 interpreter (about 23,100 non-test lines) by the bytecode VM of section 6 | (a) spike C0, then decide at G-C0 on measured bytes; (b) shrink the current interpreter only: core floor about 245 KB gz, `P_total` near 1.0x at parity (E); (c) relax the 0.5x target | (a) |
+| OD6 | Content counted in the 176 KB | (a) everything in the tree, including `dev` (analysis, coverage) and `yq` with six formats; (b) ship `dev` in a separate package: frees 2,900 B; (c) reduce the `yq` formats in the default package | (a) until G3; revisit with measurements |
+| OD7 | CI benchmark against the pinned reference tarball on GitHub runners, per PR | (a) per PR; (b) nightly and on PRs that touch `kernel/` or `host/`; (c) on `main` only | (a) for the size job, (b) for the speed job if runner minutes matter |
+| OD8 | Annex H rewrite | Replace the M6 lines (kernel `<= 1.5 MB` / `700 KB` gz and the five JS budgets) by `size-budget.json` and the ratios of 8.3 | accept with OD1 |
+| OD9 | Paused lots | (a) section 10.1 as written; (b) keep delivering commands on the monolith during SZ-A/B | (a): commands written before `kapi` exist would be ported twice |
+
+## 12. Amendments this lot applies once decided
+
+- **D13.** "One kernel component contains every command" becomes: one source tree, two link modes; the default
+  package is a core plus family modules sharing one memory. The rationale kept from D13: no copy across
+  memories.
+- **D2 / D3 / D16.** The WIT contract describes the `mono` component. The default package uses the flat ABI;
+  a differential test binds the two.
+- **D4.** Unchanged. One host request is added: `load-module`.
+- **D6.** Unchanged in substance; `kernel::mem` keeps the single-module rule, with erased internals. Family
+  modules allocate only through `kapi`.
+- **D22 / Annex H.** Size budgets move to `size-budget.json`; ratio caps of 8.3 are added; the absolute
+  targets stay.
+- **G6 (syntactic gate).** Extended with R3 and R4.
+
+## 13. Risks
+
+| Risk | Tag | Mitigation |
+|---|---|---|
+| The interpreter does not reach 104 KB raw | E | spike C0 with a 30 KB subset criterion; gate G-C0 before any further spend |
+| Family caps too small for `awk`, `jq`, `yq` | E | G2 measures the achievable rate on `re`, `fmt`, `grep`; the projection line of 8.2 shows any overshoot at the first PR of each family; OD6 options |
+| Linker options for shared-memory families unavailable on the pin | U | verified in B1a before any command moves |
+| Bytecode VM slower on M3a/M3b than the current VM | U | measured in C0 and every C slice by the ratio gate |
+| First-use latency of a family | U | M1c gate; `preload` options |
+| Two ABIs to keep in step | E | differential replay in `make check` (A7c) |
+| Depth cap of the recursive parser differs from the reference's behaviour | U | oracle cases recorded before the cap is frozen |
+| Help and usage text volume at 83 names | `unknown` | counted inside the family caps; packed text; measured at G2 |
