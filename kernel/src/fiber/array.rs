@@ -8,6 +8,7 @@ use crate::util::bytes_in;
 // Reserved for the L4-3 substitution, glob and descriptor caps.
 #[allow(dead_code)]
 pub(crate) const I_SUBST_DEPTH: usize = 3;
+pub(crate) const I_SOURCE_DEPTH: usize = 4;
 pub(crate) const I_LOOP_ITER: usize = 6;
 #[allow(dead_code)]
 pub(crate) const I_GLOB_OPS: usize = 22;

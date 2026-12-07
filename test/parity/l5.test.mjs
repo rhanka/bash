@@ -1,9 +1,9 @@
-// L5 parity replay (slices l5-1, l5-2, l5-3a, l5-3b, l5-4) + direct Group F divergence assertions.
+// L5 parity replay (slices l5-1..l5-6) + direct Group F divergence assertions.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Bash } from "@sentropic/bash";
+import { Bash, defineCommand } from "@sentropic/bash";
 import { buildReport, evaluateCase, writeReport } from "../../harness/parity/replay.mjs";
 import sentropic from "../../harness/parity/sentropic-adapter.mjs";
 import { loadCases } from "../../harness/parity/validate.mjs";
@@ -11,16 +11,32 @@ import { loadCases } from "../../harness/parity/validate.mjs";
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const casesDir = path("../cases/l5");
 const reportPath = path("../../tmp/parity-report-l5.json");
-const ACTIVE_SLICES = new Set(["l5-1", "l5-2", "l5-3a", "l5-3b", "l5-4"]);
+const ACTIVE_SLICES = new Set(["l5-1", "l5-2", "l5-3a", "l5-3b", "l5-4", "l5-6"]);
 
-// Registered divergences from test/parity/exclusions.json (V17-V27) plus pending slice exclusions.
+const l5Adapter = {
+  ...sentropic,
+  async create(init) {
+    const customExec = init.engine?.customExecCommands;
+    if (!customExec) return sentropic.create(init);
+    const { customExecCommands: _, ...rest } = init.engine;
+    const customCommands = Object.entries(customExec).map(([name, script]) =>
+      defineCommand(name, (_args, ctx) => ctx.exec(script)),
+    );
+    return sentropic.create({ ...init, engine: { ...rest, customCommands } });
+  },
+};
+
+// Registered divergences from test/parity/exclusions.json (V17-V27) plus L5-6 / pending exclusions.
 const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"));
 const L5_EXCLUSIONS = {
-  divergences: { V10: "upstream-defect", V16: "upstream-defect", ...baseExclusions.divergences },
+  divergences: { V10: "upstream-defect", V16: "upstream-defect", V28: "sandbox", ...baseExclusions.divergences },
   cases: {
     "l5/37-redir-loop-stdin-ownership": "pending-l6a: read lands in L6a",
     "l5/47-xtrace-format": "V17",
+    "l5/62-dispatch-prefix-assign-special": "V22",
+    "l5/73-div-eval-depth": "V28",
     "l5/75-case-extglob-depth": "upstream-defect",
+    "l5/77-dispatch-command-builtin": "pending-l6a: command, builtin and read land in L6a",
     ...baseExclusions.cases,
   },
 };
@@ -31,14 +47,14 @@ if (existsSync(casesDir)) {
   const outcomes = [];
   for (const entry of selected) {
     test(entry.id, async (t) => {
-      const o = await evaluateCase({ adapter: sentropic, entry, snapshotsDir: casesDir, exclusions: L5_EXCLUSIONS });
+      const o = await evaluateCase({ adapter: l5Adapter, entry, snapshotsDir: casesDir, exclusions: L5_EXCLUSIONS });
       outcomes.push(o);
       if (o.status === "failed") throw new Error(o.message);
       if (o.status === "excluded") t.skip(`excluded: ${o.reason}`);
       else if (o.status === "not-covered") t.skip("not covered");
     });
   }
-  test("l5 parity report (l5-1, l5-2, l5-3a, l5-3b, l5-4)", () => {
+  test("l5 parity report (l5-1..l5-6)", () => {
     const report = buildReport(outcomes, invalid);
     writeReport(report, reportPath);
     assert.equal(report.failed, 0);
@@ -105,4 +121,32 @@ test("l5/47-xtrace-format (V17): xtrace quoting, PS4, and write-through order on
     r.stderr,
     "+ echo a 'b c' '' \"it's\" $'t\\tx' $'q\\\\x'\n+ x=v w\n+ f arg\n+ :\n+ PS4=>> \n>> echo ps4\n>> PS4=\necho bare_ps4\nset +x\n",
   );
+});
+
+test("l5/62-dispatch-prefix-assign-special (V22): POSIX special-builtin prefix assignment rules without /dev/null leak", async () => {
+  const bash = new Bash({ executionLimitProfile: "normal" });
+  const r1 = await bash.exec('x=1 :; echo "[${x-unset}]"; y=2 eval \'echo in:$y\'; echo "[${y-unset}]"');
+  assert.deepEqual([r1.stdout, r1.stderr, r1.exitCode], ["[unset]\nin:2\n[unset]\n", "", 0]);
+  const r2 = await bash.exec(
+    'eval(){ echo F-eval; }; eval \'echo nonposix\'; set -o posix; eval \'echo posix_real\'; x=1 :; echo "[${x-unset}]"; y=2 eval \'echo in:$y\'; echo "[${y-unset}]"; z=3 exec >/dev/null; echo "[${z-unset}]"',
+  );
+  assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["F-eval\nposix_real\n[1]\nin:2\n[unset]\n", "", 0]);
+  assert.equal(r2.env.x, "1");
+});
+
+test("l5/71-div-pipeline-isolation (V16): pipeline stages and command substitutions isolate cwd, functions, options and BASHPID", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "cd /tmp | true; pwd; f(){ :; } | true; f 2>/dev/null; echo f:$?; x=$(g(){ :; }; set -e); g 2>/dev/null; echo g:$?; echo $-; echo $BASHPID | cat",
+  );
+  assert.deepEqual([r.stderr, r.exitCode], ["", 0]);
+  const lines = r.stdout.trimEnd().split("\n");
+  assert.deepEqual(lines.slice(0, 4), ["/home/user", "f:127", "g:127", "hBs"]);
+  assert.notEqual(lines[4], "1");
+});
+
+test("l5/73-div-eval-depth (V28): recursive eval bounded by maxSourceDepth with exit 126", async () => {
+  const bash = new Bash({ executionLimitProfile: "normal", executionLimits: { maxSourceDepth: 10 } });
+  const r = await bash.exec("s='eval \"$s\"'; eval \"$s\"");
+  assert.equal(r.exitCode, 126);
+  assert.equal(r.stderr, "bash: eval: maximum nesting depth (10) exceeded, increase executionLimits.maxSourceDepth\n");
 });

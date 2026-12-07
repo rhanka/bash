@@ -137,6 +137,9 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn call_function(&mut self, name: &[u8], args: KVec<KBytes>, func: FuncBody) -> Result<(), Fail> {
         self.vm.frames.try_reserve(2)?;
+        if !self.vm.source_tail.is_empty() {
+            self.vm.saved_source_tails.try_reserve(1)?;
+        }
         let in_cond = self.cur_in_cond();
         let prog = func.prog.clone();
         let frame = FuncFrame {
@@ -146,8 +149,13 @@ impl Fiber {
             prior_prog: self.switch_program(func.prog),
             cells: OrderedNames::new_in(&self.live),
         };
+        let boxed = KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?;
+        if !self.vm.source_tail.is_empty() {
+            let tail = core::mem::replace(&mut self.vm.source_tail, KVec::new_in(&self.live));
+            self.vm.saved_source_tails.try_push((self.vm.call_depth, tail))?;
+        }
         self.vm.call_depth += 1;
-        self.vm.frames.try_push(Frame::Func(KBox::try_new_in(frame, &self.live).map_err(|(_, e)| e)?))?;
+        self.vm.frames.try_push(Frame::Func(boxed))?;
         if !func.redirs.is_empty() {
             self.vm.frames.try_push(Frame::ExecCmd { cmd: func.body, in_cond })?;
             self.push_redir_setup(func.redirs, RedirPolicy::Scoped, false)?;
@@ -178,6 +186,11 @@ impl Fiber {
         let old_params = core::mem::replace(&mut self.params, prior_params).len();
         self.switch_program(prior_prog);
         self.vm.call_depth -= 1;
+        if self.vm.saved_source_tails.last().is_some_and(|(d, _)| *d == self.vm.call_depth) {
+            if let Some((_, tail)) = self.vm.saved_source_tails.pop() {
+                self.vm.source_tail = tail;
+            }
+        }
         drop(name);
         let mut err = None;
         reserve_scope(|| {
@@ -247,6 +260,7 @@ impl Fiber {
             while let Some(frame) = self.vm.frames.pop() {
                 let saved = match frame {
                     Frame::Func(f) => { let _ = self.restore_frame(f, false); continue; }
+                    Frame::ProgEnd(pe) => { let _ = self.end_program(pe, false); continue; }
                     Frame::Restore { undo, mut credit, .. } => {
                         credit.release_all();
                         self.restore_undo(undo);
@@ -366,15 +380,23 @@ impl Fiber {
         }
         self.charge_work(1 + self.vm.frames.len() as u64 / 64)?;
         let mut out = KVec::with_capacity_in(self.vm.call_depth as usize, &self.live)?;
+        let mut prog = self.vm.cur.as_deref();
         for frame in self.vm.frames.iter().rev() {
-            let Frame::Func(f) = frame else { continue };
-            let line = super::super::expand::number(i64::from(f.call_line));
-            let item: &[u8] = match var {
-                b"FUNCNAME" => &f.name,
-                b"BASH_LINENO" => line.bytes(),
-                _ => b"main",
-            };
-            out.try_push(self.copy_charged(item)?)?;
+            match frame {
+                Frame::ProgEnd(pe) => prog = Some(&pe.prior),
+                Frame::Xtrace(st) => prog = Some(&st.prior_prog),
+                Frame::Func(f) => {
+                    let line = super::super::expand::number(i64::from(f.call_line));
+                    let item: &[u8] = match var {
+                        b"FUNCNAME" => &f.name,
+                        b"BASH_LINENO" => line.bytes(),
+                        _ => prog.and_then(|p| p.source_name.as_deref()).map_or(b"main".as_slice(), KBytes::as_slice),
+                    };
+                    out.try_push(self.copy_charged(item)?)?;
+                    prog = Some(&f.prior_prog);
+                }
+                _ => {}
+            }
         }
         Ok(Some(out))
     }
@@ -481,11 +503,45 @@ pub(super) fn parse_loop_count(mut s: &[u8]) -> Option<usize> {
 
 /// POSIX special builtins: a function of that name is fatal in posix mode (§5.1 item 1).
 pub(super) fn is_special_builtin(name: &[u8]) -> bool {
-    matches!(
-        name,
-        b":" | b"." | b"break" | b"continue" | b"eval" | b"exec" | b"exit" | b"export" | b"readonly" | b"return"
-            | b"set" | b"shift" | b"trap" | b"unset"
-    )
+    super::builtins::is_posix_special(name)
+}
+
+impl Fiber {
+    /// Saves `$1..$9`, `$#`, `$@` for `source f.sh a1 ...`, leaving `${10}+` and `$*` untouched (§5.9.2).
+    pub(super) fn enter_source_params(&mut self, args: KVec<KBytes>) -> Result<super::program::SavedSourceParams, Fail> {
+        let mut next_tail = KVec::new_in(&self.live);
+        let tail_src = self.params.get(9..).unwrap_or(self.vm.source_tail.as_slice());
+        next_tail.try_reserve_exact(tail_src.len())?;
+        for p in tail_src { next_tail.try_push(bytes_in(p, &self.live)?)?; }
+        let prior_tail = core::mem::replace(&mut self.vm.source_tail, next_tail);
+        let prior_params = core::mem::replace(&mut self.params, args);
+        self.sync_source_pos_env()?;
+        Ok(super::program::SavedSourceParams { prior_params, prior_tail })
+    }
+
+    pub(super) fn exit_source_params(&mut self, sp: super::program::SavedSourceParams) -> Result<(), Fail> {
+        self.params = sp.prior_params;
+        self.vm.source_tail = sp.prior_tail;
+        self.sync_source_pos_env()
+    }
+
+    fn sync_source_pos_env(&mut self) -> Result<(), Fail> {
+        if self.env.get(b"#").is_none() && self.env.get(b"@").is_none() && self.env.get(b"1").is_none() {
+            return Ok(());
+        }
+        for i in 1..=9usize {
+            let key = super::super::expand::number(i as i64);
+            if let Some(p) = self.params.get(i - 1) { self.env.set(key.bytes(), p, false)?; }
+            else if let Some(pos) = self.env.position(key.bytes()) { drop(self.env.remove_at(pos)); }
+        }
+        let mut all = KBytes::new_in(&self.live);
+        for (i, p) in self.params.iter().enumerate() {
+            if i > 0 { all.try_push(b' ')?; }
+            all.try_extend_from_slice(p)?;
+        }
+        self.env.set(b"#", super::super::expand::number(self.params.len() as i64).bytes(), false)?;
+        Ok(self.env.set(b"@", &all, false)?)
+    }
 }
 
 impl Fiber {

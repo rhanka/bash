@@ -61,7 +61,7 @@ impl<'a> Expander<'a> {
                 }
                 match parse_u64(name) {
                     Some(0) => Value::Text(b"bash"),
-                    Some(n) if n <= f.params.len() as u64 => Value::Arg(n as usize - 1),
+                    Some(n) if f.positional_arg(n).is_some() => Value::Arg(n as usize - 1),
                     _ => Value::Text(b""),
                 }
             }
@@ -83,9 +83,7 @@ impl<'a> Expander<'a> {
                 .is_some_and(|e| !check_empty || !e.value.is_empty()),
             _ => match parse_u64(name) {
                 Some(0) => true,
-                Some(n) if n <= f.params.len() as u64 => {
-                    !check_empty || !f.params[n as usize - 1].is_empty()
-                }
+                Some(n) => f.positional_arg(n).is_some_and(|v| !check_empty || !v.is_empty()),
                 _ => false,
             },
         }
@@ -106,7 +104,7 @@ impl<'a> Expander<'a> {
             }
             Value::LastArg => f.last_arg.as_deref().map_or(0, |v| utf16_len(v)),
             Value::Env(i) => utf16_len(&f.env.entry(i).expect("env stable").1.value),
-            Value::Arg(i) => utf16_len(&f.params[i]),
+            Value::Arg(i) => utf16_len(f.positional_arg(i as u64 + 1).unwrap_or_default()),
             Value::Number(n) => number(n).bytes().len() as u64,
             Value::Positional(_) => f.params.len() as u64,
             Value::Temp => 0,
@@ -213,7 +211,7 @@ impl<'a> Expander<'a> {
                 .as_deref()
                 .map_or(b"".as_slice(), KBytes::as_slice),
             Value::Env(i) => &self.fiber.env.entry(i).expect("env stable").1.value,
-            Value::Arg(i) => &self.fiber.params[i],
+            Value::Arg(i) => self.fiber.positional_arg(i as u64 + 1).unwrap_or_default(),
             Value::Number(n) => {
                 let d = number(n);
                 out.try_extend_from_slice(d.bytes())?;
@@ -545,7 +543,7 @@ impl Cursor {
                             visit,
                         )?,
                         Value::Arg(i) => {
-                            self.visit_dyn(&ex.fiber.params[i], quoted, eligible, false, visit)?
+                            self.visit_dyn(ex.fiber.positional_arg(i as u64 + 1).unwrap_or_default(), quoted, eligible, false, visit)?
                         }
                         Value::Number(n) => {
                             self.visit_dyn(number(n).bytes(), quoted, eligible, false, visit)?
@@ -1158,7 +1156,7 @@ impl Fiber {
             WordPart::ParamExpand(idx) if !self.opts.noglob => {
                 let name = ast.bytes(ast.param_expands[idx as usize].parameter);
                 let value = match parse_u64(name) {
-                    Some(n) if n >= 1 => self.params.get(n as usize - 1).map(KBytes::as_slice),
+                    Some(n) if n >= 1 => self.positional_arg(n),
                     _ => self.env.get(name).map(|e| e.value.as_slice()),
                 };
                 value.is_some_and(|v| v.iter().any(|c| b"*?[".contains(c)))

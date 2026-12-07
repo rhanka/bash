@@ -60,6 +60,48 @@ test("l9b1 S1 fuzz: >= 2000 env and >= 2000 basename cases end with 0, 1 or 126 
   assert.deepEqual([ok.stdout, ok.stderr, ok.exitCode], ["healthy\n", "", 0]);
 });
 
+test("l9b1 S2 fuzz: >= 2000 head and >= 2000 tail cases end with 0, 1 or 126 in < 2 s", async () => {
+  const b = new Bash({
+    executionLimitProfile: "normal",
+    files: { "/home/user/a.txt": "l1\nl2\nl3\n", "/home/user/b.txt": "x\ny" },
+    cwd: "/home/user",
+  });
+  await b.exec("echo warm");
+  let state = 0x4c39_6231_5332_4655n;
+  const nextU32 = () => {
+    state = (state * 6364136223846793005n + 1442695040888963407n) & 0xffffffffffffffffn;
+    return Number((state >> 32n) & 0xffffffffn);
+  };
+  const pick = (arr) => arr[nextU32() % arr.length];
+  const tokens = [
+    "-n", "-n2", "-n0", "-n+2", "--lines=2", "--lines=+1", "-c", "-c3", "--bytes=2", "--bytes=+2",
+    "-q", "--quiet", "--silent", "-v", "--verbose", "-1", "-0", "+2", "+1K", "1b", "-2", "abc",
+    "--", "--bogus", "-x", "-qv", "-5k", "--help", "a.txt", "b.txt", "nope", "",
+  ];
+  const t0 = performance.now();
+  const batch = [];
+  const flush = async () => {
+    if (batch.length === 0) return;
+    const script = batch.join("\n");
+    batch.length = 0;
+    const r = await b.exec(script);
+    assert.ok(r.exitCode === 0 || r.exitCode === 1 || r.exitCode === 126, `unexpected exitCode ${r.exitCode}: ${r.stderr}`);
+  };
+  for (const cmd of ["head", "tail"]) {
+    for (let i = 0; i < 2000; i++) {
+      const argc = nextU32() % 5;
+      const args = [];
+      for (let j = 0; j < argc; j++) args.push(sq(pick(tokens)));
+      batch.push(`${cmd} ${args.join(" ")}`);
+      if (batch.length >= 250) await flush();
+    }
+  }
+  await flush();
+  const dt = performance.now() - t0;
+  assert.ok(dt < 2000, `l9b1 S2 fuzz took ${dt.toFixed(1)} ms (limit 2000 ms)`);
+  assert.deepEqual((await b.exec("echo healthy")).stdout, "healthy\n");
+});
+
 test("l9b1 S3 fuzz: >= 2000 wc and >= 2000 cut cases end with 0, 1 or 126 in < 2 s", async () => {
   const b = new Bash({ executionLimitProfile: "normal", files: { "/home/user/f": "a\tb\tc\n1\t2\t3\n", "/home/user/e": "" } });
   await b.exec("echo warm");

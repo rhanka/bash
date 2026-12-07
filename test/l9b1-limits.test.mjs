@@ -51,6 +51,37 @@ test("case 59 & S1 limits: output, work, and live budgets fail without partial o
   assert.equal((await live.bash.exec("echo ok")).stdout, "ok\n");
 });
 
+test("cases 25, 34, 60 & S2 limits: output cap, tie-break, input cap, and work limit", async () => {
+  const files = {
+    "/home/user/a.txt": Array.from({ length: 12 }, (_, i) => `l${i + 1}\n`).join(""),
+    "/home/user/b.txt": "b1\nb2\nb3",
+  };
+  for (const [limits, cmd, wantLim] of [
+    [{ maxOutputSize: 24 }, "head", "maxOutputSize"],
+    [{ maxStringLength: 24 }, "tail", "maxStringLength"],
+    [{ maxOutputSize: 24, maxStringLength: 24 }, "head", "maxOutputSize"],
+  ]) {
+    const { bash, last } = probed(limits);
+    for (const [k, v] of Object.entries(files)) await bash.fs.writeFile(k, v);
+    const r = await bash.exec(`echo pre; ${cmd} -c 25 a.txt`, { cwd: "/home/user" });
+    assert.deepEqual([r.exitCode, last.limit, r.stdout], [126, wantLim, "pre\n"]);
+    assert.equal(r.stderr, `bash: ${cmd}: output size limit exceeded (24 bytes)\n`);
+    assert.equal((await bash.exec("echo ok")).stdout, "ok\n");
+  }
+  const inp = probed({ maxInputBytes: 40 });
+  for (const [k, v] of Object.entries(files)) await inp.bash.fs.writeFile(k, v);
+  const rIn = await inp.bash.exec("echo pre; tail -n 1 b.txt a.txt", { cwd: "/home/user" });
+  assert.deepEqual([rIn.exitCode, inp.last.limit, rIn.stdout], [126, "maxInputBytes", "pre\n"]);
+  assert.equal(rIn.stderr, "bash: tail: aggregate input size limit exceeded (40 bytes)\n");
+  assert.equal((await inp.bash.exec("head -n 1 b.txt b.txt b.txt b.txt b.txt", { cwd: "/home/user" })).exitCode, 0);
+
+  const work = probed({ maxWorkUnits: 60 });
+  await work.bash.fs.writeFile("/home/user/big.txt", "abcdef\n".repeat(4000));
+  const rW = await work.bash.exec("echo pre; head -n 100 big.txt", { cwd: "/home/user" });
+  assert.deepEqual([rW.exitCode, work.last.limit, rW.stdout], [126, "maxWorkUnits", "pre\n"]);
+  assert.equal((await work.bash.exec("echo ok")).stdout, "ok\n");
+});
+
 test("cases 49, 50 & S3 limits: cut/wc output, input, list, work, and live limits", async () => {
   const nTxt = Array.from({ length: 1000 }, (_, i) => `${i + 1}\n`).join("");
   const files = { "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n", "/home/user/b.txt": "b1\nb2\nb3", "/home/user/n.txt": nTxt };

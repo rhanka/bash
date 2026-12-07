@@ -1270,7 +1270,14 @@ impl<'a, 'w> Lexer<'a, 'w> {
                             b'\'' => self.scan_sq(buf, false)?,
                             b'"' => action = ScanAction::Push(ScanPush::DoubleQuote),
                             b'$' if *allow_subst => {
-                                action = self.scan_dollar_in_frame(buf, true, false)?;
+                                if *open == b'{' && self.peek_at(1) == Some(b'{') {
+                                    self.enter_inline_depth()?;
+                                    self.copy_one(buf)?;
+                                    self.copy_one(buf)?;
+                                    *depth += 1;
+                                } else {
+                                    action = self.scan_dollar_in_frame(buf, true, false)?;
+                                }
                             }
                             b'`' if *allow_subst => self.scan_backtick(buf)?,
                             _ => {
