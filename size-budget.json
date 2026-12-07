@@ -1,0 +1,60 @@
+{
+  "$schema": "size-budget",
+  "version": 1,
+  "namedBuild": {
+    "description": "Default release build (node tools/build.mjs): the browser graph in dist/js plus a names-preserving kernel core for the rule gates.",
+    "shipped": {
+      "eager": ["dist/js/browser.js", "dist/js/shared.js"],
+      "lazy": ["dist/js/core/ext.js"],
+      "core": "dist/js/kernel/kernel.core.wasm"
+    },
+    "namedCore": "dist/size-named/kernel.core.wasm",
+    "namedCoreBuild": "RUSTFLAGS=\"-C link-self-contained=no -C link-arg=--no-entry -C link-arg=--skip-wit-component --remap-path-prefix=$PWD=. -C strip=none\" CARGO_TARGET_DIR=$PWD/dist/target cargo build --release --locked --offline --target wasm32-wasip2 -p sentropic-bash-kernel && cp dist/target/wasm32-wasip2/release/sentropic_bash_kernel.wasm dist/size-named/kernel.core.wasm"
+  },
+  "justBash": { "totalGzip": 353000, "eagerGzip": 138000, "note": "Owner-given constants (SZ §1.1); ratios to totalGzip bind." },
+  "targets": { "pTotal": 176000, "pCold": 87500 },
+  "initialCaps": "SZ-0a: existing artefacts carry the value measured on the base commit; nodes not yet built carry the §2 caps. All values are gzip-9 per-file sums; raw is indicative.",
+  "nodes": [
+    { "id": "eager", "label": "Eager JS (browser.js + shared.js)", "files": ["dist/js/browser.js", "dist/js/shared.js"], "cap": 22379, "rawCap": 57999 },
+    { "id": "lazy", "label": "Lazy JS (core/ext.js)", "files": ["dist/js/core/ext.js"], "cap": 9546, "rawCap": 24159 },
+    { "id": "js-graph", "label": "JS browser graph", "derived": ["eager", "lazy"], "cap": 31925, "rawCap": 82158 },
+    { "id": "core", "label": "Core wasm", "files": ["dist/js/kernel/kernel.core.wasm"], "cap": 419572, "rawCap": 1041997 },
+    { "id": "reserve", "label": "Reserve (owner release only)", "files": [], "cap": 5000 },
+    { "id": "p-total", "label": "P_total = js-graph + core + families + reserve", "derived": ["js-graph", "core", "families", "reserve"], "cap": 530997 },
+    { "id": "p-cold", "label": "P_cold = eager + core", "derived": ["eager", "core"], "cap": 441951 }
+  ],
+  "families": [
+    { "id": "fs", "cap": 7000, "rawCap": 17000, "files": [], "unbuilt": true },
+    { "id": "txa", "cap": 5750, "rawCap": 14000, "files": [], "unbuilt": true },
+    { "id": "txb", "cap": 4950, "rawCap": 12000, "files": [], "unbuilt": true },
+    { "id": "re", "cap": 10250, "rawCap": 25000, "files": [], "unbuilt": true },
+    { "id": "sed", "cap": 3700, "rawCap": 9000, "files": [], "unbuilt": true },
+    { "id": "awk", "cap": 8650, "rawCap": 21000, "files": [], "unbuilt": true },
+    { "id": "jq", "cap": 15200, "rawCap": 37000, "files": [], "unbuilt": true },
+    { "id": "find", "cap": 3300, "rawCap": 8000, "files": [], "unbuilt": true },
+    { "id": "arch", "cap": 4500, "rawCap": 11000, "files": [], "unbuilt": true },
+    { "id": "hash", "cap": 2050, "rawCap": 5000, "files": [], "unbuilt": true },
+    { "id": "fmt", "cap": 5450, "rawCap": 13000, "files": [], "unbuilt": true },
+    { "id": "net", "cap": 1250, "rawCap": 3000, "files": [], "unbuilt": true },
+    { "id": "dev", "cap": 2450, "rawCap": 6000, "files": [], "unbuilt": true }
+  ],
+  "familiesNode": { "id": "families", "label": "Family modules, 13 files", "cap": 74500, "rawCap": 181000 },
+  "classes": {
+    "note": "Projection classes for §8.2 (fixed here). A class with three merged command samples uses its measured mean; otherwise the allocated share counts and the projection is unproven.",
+    "simple": { "members": [] },
+    "medium": { "members": [] },
+    "heavy": { "members": [] }
+  },
+  "rules": {
+    "note": "No-growth ceilings measured on the base commit (SZ-0a). Strict end values (R6: no function above 6000 B with at most 3 listed exceptions at G3; R4: at most 10 sites; R10: 20% of the SZ-0a count) arrive with later slices.",
+    "r1": { "ceiling": 49, "method": "generics with more than 4 instances above 64 B body size on the named core (genericKey grouping)" },
+    "r3": { "ceiling": 61, "method": "functions matching /core::fmt|format_args/ on the named core" },
+    "r4": { "ceiling": 3409, "method": "occurrences of unwrap(/expect(/panic!(/assert!(/assert_eq!(/assert_ne!(/debug_assert!(/unreachable!(/todo!(/unimplemented!( in kernel/src, tests included" },
+    "r5": { "ceiling": 6, "method": "functions matching /dec2flt|flt2dec/ on the named core" },
+    "r6": { "ceiling": 21, "method": "functions above 6000 B body size on the named core", "maxBytes": 6000, "exceptions": [] },
+    "r10": { "ceiling": 266, "target": 53, "method": "functions containing drop_in_place on the named core; G3 target is 20% of the SZ-0a count" }
+  },
+  "raise": [],
+  "raiseHistory": [],
+  "projectionEnforced": false
+}
