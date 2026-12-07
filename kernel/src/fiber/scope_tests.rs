@@ -479,3 +479,49 @@ fn credit_is_released_on_failures_and_echo_alive_succeeds_under_tight_max_live_b
     }
     assert_eq!(sh.live.used(), 0);
 }
+
+#[test]
+fn kmap_restore_nodes_matches_split_bounds() {
+    assert_eq!(super::scope::kmap_restore_nodes_for_n(0), 2);
+    assert_eq!(super::scope::kmap_restore_nodes_for_n(1_022), 4);
+    assert_eq!(super::scope::kmap_restore_nodes_for_n(1_023), 5);
+    assert_eq!(super::scope::kmap_restore_nodes_for_n(1_000_000), 8);
+    assert_eq!(super::scope::kmap_restore_nodes_for_n(4_194_303), 9);
+    assert!(super::scope::kmap_restore_nodes_for_n(u64::MAX) <= 22);
+    assert!(super::scope::kmap_restore_nodes::<crate::util::Name, usize>(64 * 1024 * 1024) >= 8);
+}
+
+#[test]
+fn deep_kmap_5000_vars_local_restore_succeeds_at_live_cap() {
+    let sh = shell(&[("maxLiveBytes", 64 * 1024 * 1024), ("maxWorkUnits", 100_000_000)]);
+    let mut f = Fiber::spawn(sh, None, &Opts { script: b"f(){ while :; do :; done; }; f", ..Opts::default() }).unwrap();
+    for i in 0..5_000usize {
+        let name = std::format!("v{i:04}");
+        f.env.set(name.as_bytes(), b"orig", false).unwrap();
+    }
+    while f.vm.call_depth == 0 {
+        assert!(matches!(f.run(1), Step::OutOfFuel));
+    }
+    for i in [0usize, 1_234, 2_500, 4_999] {
+        let name = std::format!("v{i:04}");
+        f.declare_local(name.as_bytes()).unwrap();
+        assert!(f.env.get(name.as_bytes()).is_none());
+    }
+    // Mutate the map after local so reinsertion can split internal nodes, then freeze live at its cap.
+    for i in 5_000..5_100usize {
+        let name = std::format!("v{i:04}");
+        f.env.set(name.as_bytes(), b"extra", false).unwrap();
+    }
+    f.live.set_cap(f.live.used());
+    let func_frame = loop {
+        match f.vm.frames.pop().expect("func frame") {
+            super::Frame::Func(ff) => break ff,
+            _ => {}
+        }
+    };
+    f.return_function(func_frame).expect("deep KMap restore must fit pre-charged restore_credit");
+    for i in [0usize, 1_234, 2_500, 4_999] {
+        let name = std::format!("v{i:04}");
+        assert_eq!(f.env.get(name.as_bytes()).map(|e| e.value.as_slice()), Some(b"orig".as_slice()));
+    }
+}

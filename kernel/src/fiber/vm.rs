@@ -21,8 +21,12 @@ use crate::util::OrderedNames;
 
 #[path = "subst.rs"]
 mod subst;
+#[path = "host_read.rs"]
+mod host_read;
 #[path = "redir.rs"]
 mod redir;
+#[path = "redir_3b.rs"]
+mod redir_3b;
 #[path = "redir_ops.rs"]
 mod redir_ops;
 #[path = "fd_sched.rs"]
@@ -40,6 +44,7 @@ mod cond_ops;
 use super::fdio::FdIo;
 use super::fdtab::{FdTable, FdUndo};
 use fd_sched::is_redir_exec;
+use host_read::{HostRead, HostReadKind, HostReadStep, ReadReply};
 use redir::{RedirPolicy, RedirSetup};
 pub(super) use scope::is_call_var;
 use scope::{is_special_builtin, Credit};
@@ -61,13 +66,18 @@ mod redir_tests;
 #[cfg(test)]
 #[path = "redir_extra_tests.rs"]
 mod redir_extra_tests;
+#[cfg(test)]
+#[path = "redir_3b_tests.rs"]
+mod redir_3b_tests;
+#[cfg(test)]
+#[path = "host_read_tests.rs"]
+mod host_read_tests;
 
 /// A defined function: its body and definition redirections, read against `prog` (§4.3).
 #[derive(Clone)]
 pub(super) struct FuncBody {
     prog: KRc<Program>,
     body: CmdId,
-    #[allow(dead_code)]
     redirs: Span,
 }
 
@@ -101,7 +111,8 @@ pub(super) struct Vm {
     /// Host-mount directory listings read by glob walks during this run, and the one awaited.
     pub(super) glob_cache: KVec<(KBytes, Option<KVec<(KBytes, Kind)>>)>,
     pub(super) glob_miss: Option<KBytes>,
-    pub(super) read_reply: Option<Result<KBytes, Code>>,
+    read_reply: Option<ReadReply>,
+    host_read: Option<HostRead>,
     pub(super) stat_reply: Option<Option<Stat>>,
     pub(super) pred_reply: Option<bool>,
     redir_req: Option<(Span, RedirPolicy)>,
@@ -133,6 +144,7 @@ impl Vm {
             glob_cache: KVec::new_in(live),
             glob_miss: None,
             read_reply: None,
+            host_read: None,
             stat_reply: None,
             pred_reply: None,
             redir_req: None,
@@ -185,8 +197,8 @@ enum Frame {
     RedirSetup(KBox<RedirSetup>),
     FdRestore(KBox<FdUndo>),
     ProcCleanup { fd: u8, path: KBytes, body: Option<Span> },
-    /// `$(<file)` on a host mount, waiting on its read.
-    ShorthandRead(KBytes),
+    /// `$(<file)` on a host mount, waiting on `vm.host_read`.
+    ShorthandRead,
     Define {
         def: CmdId,
         remaining: usize,
@@ -636,7 +648,7 @@ impl Fiber {
                 }
                 Frame::SetLastArg(arg) => self.last_arg = arg,
                 frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
-                | Frame::ShorthandRead(_) | Frame::Define { .. }) => {
+                | Frame::ShorthandRead | Frame::Define { .. }) => {
                     if let Some(step) = self.step_cold_io(program, frame)? { return Ok(Some(step)); }
                 }
                 frame => {
@@ -694,7 +706,7 @@ impl Fiber {
                 Frame::RedirSetup(setup) => return self.step_redirs(ast, setup),
                 Frame::FdRestore(undo) => self.fds.restore(KBox::into_inner(undo)),
                 Frame::ProcCleanup { fd, path, body } => self.proc_cleanup(fd, path, body)?,
-                Frame::ShorthandRead(path) => return self.step_shorthand(path),
+                Frame::ShorthandRead => return self.step_shorthand(),
                 Frame::Define { def, mut remaining } => {
                     if !self.pay_bytes(&mut remaining) {
                         self.vm.frames.try_push(Frame::Define { def, remaining })?;
@@ -781,8 +793,7 @@ impl Fiber {
         if r.is_none() && s.is_none() && h.is_none() { self.vm.simple = Some(simple); self.vm.frames.try_push(Frame::SimpleCmd(cmd_id))?; return Ok(Some(Step::OutOfFuel)); }
         self.vm.frames.try_push(Frame::SimpleResume(cmd_id, KBox::try_new_in(simple, &self.live).map_err(|(_, e)| e)?))?;
         if let Some((redirs, policy)) = r {
-            let setup = KBox::try_new_in(RedirSetup::new(redirs, policy, &self.fds, &self.live), &self.live).map_err(|(_, e)| e)?;
-            self.vm.frames.try_push(Frame::RedirSetup(setup))?; return Ok(None);
+            self.push_redir_setup(redirs, policy, false)?; return Ok(None);
         }
         if let Some(part) = s { self.start_subst(ast, part, 1)?; return Ok(None); }
         Ok(Some(self.host(Pending::Glob, h.expect("host request"))))
@@ -1229,6 +1240,7 @@ impl Fiber {
             Code::IsDirectory => b": Is a directory\n",
             Code::NotDirectory => b": Not a directory\n",
             Code::NotFound => b": No such file or directory\n",
+            Code::ReadOnly => b": Read-only file system\n",
             _ => b": cannot write file\n",
         };
         for bytes in [b"bash: ".as_slice(), operand, message] {

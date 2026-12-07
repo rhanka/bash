@@ -147,8 +147,8 @@ fn redirections_write_append_and_read() {
 fn redirection_errors_fail_closed() {
     let (_, o, err) = run_lim("x='a b'; echo hi > $x; echo s:$?", &[]);
     assert_eq!((o.as_str(), err.as_str()), ("s:1\n", "bash: $x: ambiguous redirect\n"));
-    let (_, o, err) = run_lim("echo a {v}>/x; echo s:$?", &[]);
-    assert_eq!((o.as_str(), err.as_str()), ("s:1\n", "bash: redirection: not supported\n"));
+    let (_, o, err) = run_lim("echo a {v}>/x; echo s:$?:$v", &[]);
+    assert_eq!((o.as_str(), err.as_str()), ("a\ns:0:10\n", ""));
     assert_eq!(out("cat < /nope; echo s:$?"), "s:1\n");
 }
 

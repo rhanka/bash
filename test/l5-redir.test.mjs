@@ -179,3 +179,55 @@ test("l5-3a: break and exit inside a redirected subshell in a loop keep parent l
   const r4 = await bash.exec("for i in 1 2; do (echo e$i; exit 7; echo no) >>/e; echo $i:$?; done; cat /e");
   assert.deepEqual([r4.stdout, r4.stderr, r4.exitCode], ["1:7\n2:7\ne1\ne2\n", "", 0]);
 });
+
+test("l5-3b: case33 ReadWrite <> overwrites in place, creates missing, and shares offset", async () => {
+  const bash = new Bash({ executionLimitProfile: "normal" });
+  const r = await bash.exec(
+    "printf abcdef >f; { echo X; echo Y >&2; } 1<>f 2>&1; cat f; : <>new; [[ -e new ]] && echo created; exec 3<>f; cat <&3; exec 3>&-",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["X\nY\nefcreated\nX\nY\nef", "", 0]);
+  const r2 = await bash.exec("printf abcdef >/rw; exec 3<>/rw; printf Z >&3; cat <&3; printf W >&3; exec 3>&-; echo; cat /rw");
+  assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["bcdef\nZbcdefW", "", 0]);
+});
+
+test("l5-3b: case34 scoped, bare, persistent {var} fd allocation, close, and readonly fatality", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    '{v}>/fv; echo "v=$v"; echo hi >&$v; {w}>/fw; echo "w=$w"; {v}>&-; echo z >&$v; echo s:$?; {b}>/bare; printf \'[%s]\' "$b"; echo; ' +
+      'exec {p}>/pfv; echo "p=$p"; echo persist >&$p; exec {p}>&-; echo gone >&$p; echo ps:$?; cat /fv /pfv; readonly ro=1; {ro}>/ro_out; echo unreachable',
+  );
+  assert.equal(r.exitCode, 1);
+  assert.equal(r.stdout, "v=\nw=\ns:1\n[]\np=10\nps:1\npersist\n");
+  assert.equal(r.stderr, "bash: : Is a directory\nbash: : Is a directory\nbash: 10: Bad file descriptor\nbash: ro: readonly variable\n");
+  const r2 = await new Bash({ executionLimitProfile: "normal" }).exec(
+    ": {s}>/sf; echo $s; echo hi >&$s; : {s}>&-; echo z 2>/dev/null >&$s; echo $?; cat /sf; ( readonly ro=1; {ro}>/ro; echo no ); echo sub:$?",
+  );
+  assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["10\n1\nhi\nsub:1\n", "bash: ro: readonly variable\n", 0]);
+});
+
+test("l5-3b: case38 function-definition redirections reopen per call and unwind on return", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "printf 'f1\\nf2\\n' >/fin; fn() { cat; } </fin; fn; fn; g() { echo out; return 3; } >/gout; g; echo s:$?; cat /gout",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["f1\nf2\nf1\nf2\ns:3\nout\n", "", 0]);
+});
+
+test("l5-3b: case79 subshell fd isolation, shared offsets, and host-mount <> + {var}", async () => {
+  const backing = new InMemoryFs({ "/init": "abcdef" });
+  const hostFs = {
+    readFileBuffer: (p) => backing.readFileBuffer(p),
+    writeFile: (p, d) => backing.writeFile(p, d),
+    appendFile: (p, d) => backing.appendFile(p, d),
+    stat: (p) => backing.stat(p),
+    lstat: (p) => backing.lstat(p),
+    readdir: (p) => backing.readdir(p),
+    exists: (p) => backing.exists(p),
+  };
+  const fs = new MountableFs({ mounts: [{ mountPoint: "/m", filesystem: hostFs }] });
+  const bash = new Bash({ fs, executionLimitProfile: "normal" });
+  const r = await bash.exec(
+    "exec {v}<>/m/init; (printf X >&$v; exec {v}>&-); printf Y >&$v; cat <&$v; exec {v}>&-; echo; cat /m/init; : <>/m/new; [[ -e /m/new ]] && echo created",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["cdef\nXYcdefcreated\n", "", 0]);
+  assert.equal(await backing.readFile("/init"), "XYcdef");
+  assert.equal(await backing.readFile("/new"), "");
+});

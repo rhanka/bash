@@ -1,6 +1,6 @@
 //! Command scheduling with compound redirs, host-write flush, stdin lease, Step-6 `exec` (L5-3a).
 use super::fdio::ActiveCmd;
-use super::fdtab::FdEntry;
+use super::fdtab::{FdEntry, OpenFile};
 use super::redir::{RedirPolicy, RedirSetup};
 use super::*;
 use crate::cmd::{CmdCtx, CmdPoll, CommandSpec};
@@ -45,8 +45,8 @@ impl Fiber {
                     self.vm.frames.try_push(Frame::StmtList { list: body, index: 0, top: false, in_cond })?;
                     RedirPolicy::Scoped
                 };
-                let setup = RedirSetup::new(redirs, policy, &self.fds, &self.live);
-                return Ok(self.vm.frames.try_push(Frame::RedirSetup(KBox::try_new_in(setup, &self.live).map_err(|(_, e)| e)?))?);
+                self.push_redir_setup(redirs, policy, false)?;
+                return Ok(());
             }
             _ => {}
         }
@@ -54,11 +54,16 @@ impl Fiber {
         self.vm.frames.try_push(Frame::ExecCmd { cmd, in_cond })?;
         if !redirs.is_empty() {
             if let Some(feat) = compound_cmd_feature(&ast.commands[cmd.0 as usize]) { self.hit(feat)?; }
-            let mut setup = RedirSetup::new(redirs, RedirPolicy::Scoped, &self.fds, &self.live);
-            setup.skip_cmd_hit = true;
-            self.vm.frames.try_push(Frame::RedirSetup(KBox::try_new_in(setup, &self.live).map_err(|(_, e)| e)?))?;
+            self.push_redir_setup(redirs, RedirPolicy::Scoped, true)?;
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn push_redir_setup(&mut self, redirs: Span, policy: RedirPolicy, skip_cmd_hit: bool) -> Result<(), Fail> {
+        let mut setup = RedirSetup::new(redirs, policy, &self.fds, &self.live);
+        setup.skip_cmd_hit = skip_cmd_hit;
+        Ok(self.vm.frames.try_push(Frame::RedirSetup(KBox::try_new_in(setup, &self.live).map_err(|(_, e)| e)?))?)
     }
 
     #[inline(never)]
@@ -67,8 +72,7 @@ impl Fiber {
             self.last_exit = self.vm.last_subst_exit.unwrap_or(0);
             return Ok(());
         }
-        let setup = RedirSetup::new(redirs, RedirPolicy::Bare, &self.fds, &self.live);
-        Ok(self.vm.frames.try_push(Frame::RedirSetup(KBox::try_new_in(setup, &self.live).map_err(|(_, e)| e)?))?)
+        self.push_redir_setup(redirs, RedirPolicy::Bare, false)
     }
 
     pub(super) fn invoke_kernel_cmd(&mut self, spec: &'static CommandSpec, args: KVec<KBytes>) -> Result<Flow, Fail> {
@@ -113,9 +117,7 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn setup_stage_fds(&mut self, input: Option<KChunks>, next_stage: bool, pipe_both: bool) -> Result<(), Fail> {
         if let Some(chunks) = input {
-            let data = KRc::try_new_in(chunks, &self.live).map_err(|(_, e)| e)?;
-            let pos = KRc::try_new_in(Cell::new(0), &self.live).map_err(|(_, e)| e)?;
-            self.fds.std[0] = FdEntry::Input { data, pos, device: false };
+            self.fds.std[0] = FdEntry::Input(OpenFile::input_in(chunks, false, &self.live)?);
         }
         if next_stage {
             let i = self.vm.pipes.len();
@@ -127,19 +129,32 @@ impl Fiber {
     }
 
     #[inline(never)]
-    pub(super) fn finish_redirs(&mut self, st: RedirSetup) -> Result<(), Fail> {
+    pub(super) fn restore_redir_setup(&mut self, mut st: RedirSetup) {
+        self.fds.restore(st.undo);
+        if st.var_touched { self.fds.next_var_fd = st.prior_next_var_fd; }
+        reserve_scope(|| {
+            st.var_credit.release_all();
+            self.restore_undo(st.var_env);
+        });
+    }
+
+    #[inline(never)]
+    pub(super) fn finish_redirs(&mut self, mut st: RedirSetup) -> Result<(), Fail> {
         if st.skip_cmd_hit { self.vm.io.skip_cmd_hit = true; }
         match st.policy {
             RedirPolicy::Persistent => self.fds.commit_persistent(st.undo),
             RedirPolicy::Bare => {
-                self.fds.restore(st.undo);
-                self.last_exit = if st.fd0_touched { 0 } else { self.vm.last_subst_exit.unwrap_or(0) };
+                let fd0 = st.fd0_touched;
+                self.restore_redir_setup(st);
+                self.last_exit = if fd0 { 0 } else { self.vm.last_subst_exit.unwrap_or(0) };
             }
-            RedirPolicy::Scoped if !st.undo.is_empty() => {
-                let u = KBox::try_new_in(st.undo, &self.live).map_err(|(_, e)| e)?;
-                self.push_undo(Frame::FdRestore(u))?;
+            RedirPolicy::Scoped => {
+                if st.var_touched { self.fds.commit_vars(&mut st.undo); }
+                if !st.undo.is_empty() {
+                    let u = KBox::try_new_in(st.undo, &self.live).map_err(|(_, e)| e)?;
+                    self.push_undo(Frame::FdRestore(u))?;
+                }
             }
-            RedirPolicy::Scoped => {}
         }
         Ok(())
     }
