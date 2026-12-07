@@ -77,7 +77,7 @@ test("l5/cond-regex-rematch", async () => {
 
 test("l5/cond-var-and-option-tests", async () => {
   const script = "a=(1 2); declare -A m=([k]=v); x=; [[ -v x && -v a[1] && ! -v a[5] && -v m[k] && -v a ]] && echo v; [[ -v a[-9] ]]; echo neg:$?; set -euo pipefail -x -C -f; [[ -o errexit && -o e && -o nounset && -o u && -o pipefail && -o xtrace && -o x ]] && echo on7; set +x +e +u; [[ -o noclobber || -o noglob || -o posix || -o unknown ]]; echo off:$?; [[ -R x ]]; echo R:$?";
-  assert.deepEqual(await run(script), ["v\nneg:1\non7\noff:1\nR:1\n", "bash: line 1: a: bad array subscript\n", 0]);
+  assert.deepEqual(await run(script), ["v\nneg:1\non7\noff:1\nR:1\n", "bash: line 1: a: bad array subscript\n+ echo on7\n+ set +x +e +u\n", 0]);
 });
 
 test("l5/cond-nounset-and-errors", async () => {

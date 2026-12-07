@@ -53,6 +53,9 @@ impl Fiber {
     /// The value of a scalar, special or positional parameter or array element (`None`: unset).
     pub(super) fn scalar(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
         let (base, sub) = split_sub(name).unwrap_or((name, b"0"));
+        if base == b"PIPESTATUS" && self.arrays.pipestatus.is_some() {
+            self.materialize_pipestatus()?;
+        }
         if let Some(list) = self.call_stack(base)? {
             let i = crate::num::f64_trunc(self.eval_arith_str(sub)?) as i64;
             let i = if i < 0 { i.saturating_add(list.len() as i64) } else { i };
@@ -144,6 +147,12 @@ impl Fiber {
             return Ok(list);
         }
         let mut out = KVec::new_in(&self.live);
+        if base == b"PIPESTATUS" {
+            if let Some(code) = self.arrays.pipestatus {
+                out.try_push(self.copy_charged(number(i64::from(code)).bytes())?)?;
+                return Ok(out);
+            }
+        }
         match self.arrays.arrays.get(base) {
             Some(ShellArray::Indexed(v)) => {
                 for (_, x) in v.iter() {
@@ -206,6 +215,10 @@ impl Fiber {
     pub(super) fn assign_param(&mut self, name: &[u8], value: KBytes) -> Result<KBytes, Fail> {
         let name = self.deref_name(name)?;
         let base = split_sub(&name).map_or(&name[..], |(b, _)| b);
+        if base == b"PIPESTATUS" {
+            self.materialize_pipestatus()?;
+            self.arrays.pipestatus_dirty = true;
+        }
         if self.is_readonly(base) {
             return Err(Fail::Readonly(bytes_in(base, &self.live)?));
         }
@@ -219,7 +232,9 @@ impl Fiber {
                 ShellArray::Assoc(_) => arr.set_assoc(b"0", &value, false, cap, &self.live)?,
             }
         } else {
-            let exported = self.opts.allexport || self.env.get(&name).is_some_and(|e| e.exported);
+            let exported = self.opts.allexport
+                || self.arrays.has_attr(&name, VarAttrs::EXPORTED)
+                || self.env.get(&name).is_some_and(|e| e.exported);
             self.env.set(&name, &value, exported)?;
         }
         Ok(value)
@@ -236,12 +251,18 @@ impl Fiber {
                 let chars: usize = self.params.iter().map(|p| char_count(p)).sum();
                 chars + self.params.len().saturating_sub(1) * sep
             }
-            Target::Arr(base, _) => match (self.call_stack(base)?, self.arrays.arrays.get(base)) {
-                (Some(list), _) => list.len(),
-                (None, Some(ShellArray::Indexed(v))) => v.len(),
-                (None, Some(ShellArray::Assoc(v))) => v.len(),
-                (None, None) => usize::from(self.env.get(base).is_some()),
-            },
+            Target::Arr(base, _) => {
+                if base == b"PIPESTATUS" && self.arrays.pipestatus.is_some() {
+                    1
+                } else {
+                    match (self.call_stack(base)?, self.arrays.arrays.get(base)) {
+                        (Some(list), _) => list.len(),
+                        (None, Some(ShellArray::Indexed(v))) => v.len(),
+                        (None, Some(ShellArray::Assoc(v))) => v.len(),
+                        (None, None) => usize::from(self.env.get(base).is_some()),
+                    }
+                }
+            }
             Target::Other => match self.pval(&name, true)? {
                 PVal::Str(s) => char_count(&s),
                 PVal::List(..) => 0,
@@ -287,6 +308,9 @@ impl Fiber {
                 Ok(PVal::List(out, star))
             }
             Target::Arr(base, star) => {
+                if base == b"PIPESTATUS" && self.arrays.pipestatus.is_some() {
+                    self.materialize_pipestatus()?;
+                }
                 if self.arrays.is_assoc(base) {
                     return Err(Fail::ParamExit(self.joined(&[b"${", base, b"[@]: 0: 3}: bad substitution"])?));
                 }
@@ -332,6 +356,9 @@ impl Fiber {
 
     /// `${!a[@]}` keys or `${!prefix@}` variable names, sorted.
     pub(super) fn names_list(&mut self, raw: &[u8], star: bool, alone: bool, keys: bool) -> Result<PVal, Fail> {
+        if self.arrays.pipestatus.is_some() {
+            self.materialize_pipestatus()?;
+        }
         if !alone {
             self.hit_coverage(if keys { "bash:expansion:array_keys" } else { "bash:expansion:var_name_prefix" })?;
             if self.opts.nounset {
@@ -362,7 +389,7 @@ impl Fiber {
                 out.try_push(bytes_in(n, &self.live)?)?;
             }
         }
-        out.as_mut_slice().sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
+        Self::sort_kbytes(out.as_mut_slice());
         let mut uniq: KVec<KBytes> = KVec::with_capacity_in(out.len(), &self.live)?;
         for n in out.as_mut_slice() {
             if uniq.last().is_none_or(|u| u.as_slice() != n.as_slice()) {
@@ -370,5 +397,10 @@ impl Fiber {
             }
         }
         Ok(PVal::List(uniq, star))
+    }
+
+    #[inline(never)]
+    pub(super) fn sort_kbytes(s: &mut [KBytes]) {
+        s.sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
     }
 }

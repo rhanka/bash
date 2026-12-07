@@ -210,6 +210,8 @@ pub enum Fail {
     AmbiguousRedirect(KBytes),
     IndirectUnset(KBytes),
     Readonly(KBytes),
+    /// POSIX-mode special-builtin error (contained by compound bodies, §5.8.6).
+    PosixFatal { exit: i32, msg: KBytes },
     /// A construct this sandbox does not run (fails closed, status 1).
     Unsupported(&'static str),
     /// A limit raised by a command with its own text. `end_fail` writes `bash: <text>\n` to stderr, ends the
@@ -253,6 +255,7 @@ impl Fail {
             | Self::AmbiguousRedirect(_)
             | Self::IndirectUnset(_)
             | Self::Readonly(_)
+            | Self::PosixFatal { .. }
             | Self::Unsupported(_) => false,
         }
     }
@@ -1442,7 +1445,8 @@ impl Fiber {
         let Some(mut frame) = self.active.take() else {
             return Err(Fail::Unsupported("command: missing frame"));
         };
-        let poll = match frame.resume(&mut CmdCtx { fiber: self, xpg_echo: false }, outcome) {
+        let xpg_echo = self.shopt.xpg_echo;
+        let poll = match frame.resume(&mut CmdCtx { fiber: self, xpg_echo }, outcome) {
             Ok(poll) => poll,
             Err(fail) => {
                 if self.vm.io.stdin_lease.is_some() { self.unmount_stdin(); }
@@ -1681,6 +1685,11 @@ impl Fiber {
             Fail::Readonly(var) => {
                 let var = core::str::from_utf8(&var).unwrap_or("?");
                 self.finish_msg(1, Status::Completed, None, true, &[b"bash: ", var.as_bytes(), b": readonly variable\n"]);
+                return self.done_step();
+            }
+            Fail::PosixFatal { exit, msg } => {
+                let msg = core::str::from_utf8(&msg).unwrap_or("posix fatal error\n");
+                self.finish_msg(exit, Status::Completed, None, false, &[msg.as_bytes()]);
                 return self.done_step();
             }
             Fail::Unsupported(msg) => {
