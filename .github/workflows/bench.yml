@@ -1,0 +1,66 @@
+name: bench
+
+# SZ-0b speed baseline (SZ §8.3, §9 row SZ-0b, G-0). Runs M1, M1c, M2 and M3a for
+# our packed build at the PR, ours at the base and the pinned just-bash 3.6.0 in
+# one job, plus the reference file sizes. Gate scripts, workloads and pins are
+# taken from the base commit inside bench/run.mjs, so a PR cannot weaken them.
+on:
+  pull_request:
+    paths:
+      - kernel/**
+      - host/**
+      - tools/**
+      - package.json
+      - packages/**/package.json
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - tools/components.json
+      - wit/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the Rust toolchain named by rust-toolchain.toml
+        run: rustup toolchain install && rustup target add wasm32-wasip2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tmp/tools
+          key: tools-${{ hashFiles('tools/pins.json', 'tools/package-lock.json') }}
+      - run: node tools/fetch-tools.mjs
+      - name: Build the PR tree
+        run: node tools/build.mjs
+      - name: Check out and build the base tree
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          sha="${BASE_SHA:-$(git rev-parse origin/main)}"
+          echo "GITHUB_BASE_SHA=$sha" >> "$GITHUB_ENV"
+          git worktree add tmp/bench-base "$sha"
+          cd tmp/bench-base
+          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node tools/build.mjs
+      - name: Run the interleaved baseline bench
+        run: node bench/run.mjs --base-root tmp/bench-base --out tmp/bench-results
+      - name: Probe the browser metrics (best effort; follow-up never fails)
+        run: node bench/browser-metrics.mjs --out tmp/bench-results || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: sz-0b-baseline
+          path: tmp/bench-results/
