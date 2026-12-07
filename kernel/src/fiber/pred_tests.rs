@@ -105,7 +105,7 @@ fn cond_var_and_option_tests() {
              [[ -o errexit && -o e && -o nounset && -o u && -o pipefail && -o xtrace && -o x ]] && echo on7; \
              set +x +e +u; [[ -o noclobber || -o noglob || -o posix || -o unknown ]]; echo off:$?; [[ -R x ]]; echo R:$?";
     let (code, o, e) = run(s);
-    assert_eq!((code, o.as_str(), e.as_str()), (0, "v\nneg:1\non7\noff:1\nR:1\n", "bash: line 1: a: bad array subscript\n"));
+    assert_eq!((code, o.as_str(), e.as_str()), (0, "v\nneg:1\non7\noff:1\nR:1\n", "bash: line 1: a: bad array subscript\n+ echo on7\n+ set +x +e +u\n"));
 }
 
 #[test]
