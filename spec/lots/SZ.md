@@ -328,76 +328,76 @@ remains the contract of `mono`; a differential test replays the committed cases 
 
 ## 6. Interpreter restructuring
 
-### 6.1 Diagnosis (M unless tagged)
+### 6.1 Diagnosis (M)
 
-- The parser is an explicit-frame state machine (`ParseCtx::step_one_frame`, 35,193 B, 23 frame kinds;
-  `step_word_dollar` 6,580 B). Parsing never waits on the host. The frames buy depth immunity only.
-- Arithmetic evaluation is one resumable function (`eval_arith_core`, 18,964 B) although its input is already
-  expanded text.
-- The VM hand-codes a continuation per construct (`step_redirs` 11,674 B, `step_cold_ctrl` 10,636 B,
-  `step_simple_cmd` 9,587 B, `step_conditional` 9,248 B, `Fiber::advance` 8,294 B, `run_assigns` 7,919 B,
-  `apply_op` 13,772 B, `run_tasks` 7,274 B). Each saves and restores its own partial state.
-- `Fail` is an enum with owned payloads (`KBytes`, `u64`, structs). Every `?` moves it through a return
-  pointer and every scope that holds one carries drop code (E for the byte share; verified in slice A6).
+- The parser is an explicit-frame machine (`step_one_frame` 35,193 B, 23 frame kinds; `step_word_dollar` 6,580
+  B) although parsing never waits on the host.
+- Arithmetic is one resumable function (`eval_arith_core`, 18,964 B) over already expanded text.
+- The VM hand-codes one continuation per construct: `step_redirs` 11,674 B, `step_cold_ctrl` 10,636 B,
+  `step_simple_cmd` 9,587 B, `step_conditional` 9,248 B, `advance` 8,294 B, `run_assigns` 7,919 B, `apply_op`
+  13,772 B, `run_tasks` 7,274 B.
+- `Fail` is an enum of 30+ variants with owned payloads, returned by value (byte share: P7).
 
-### 6.2 Target design
+### 6.2 Two paths, costed (decision OD5 at DP1)
 
-1. **Recursive-descent front end with a depth counter.** The parser, the arithmetic parser and the pattern
-   compilers recurse natively and return a limit result at a fixed depth cap. The cap is chosen from the
-   reference's observable limits through oracle cases (U: the reference's behaviour on deep nesting is
-   recorded before the cap is frozen). Parse work is charged per token; a parse does not yield.
-2. **Compile to a compact bytecode.** The parser emits bytecode chunks into one arena per script and per
-   function body: no tree of boxed nodes, no per-node drop code. Source spans are kept for diagnostics and for
-   `declare -f` style output (U: the exact printed form is checked against the L5 parity cases).
-3. **One resumable loop.** The VM is a single dispatch loop over opcodes with an operand stack and a frame
-   stack held in the fiber. Suspension for fuel, a host call or a module load is "save the program counter
-   and return". No construct has a continuation of its own. Word expansion is a sequence of opcodes (literal,
-   parameter with operator, arithmetic, command substitution as a nested chunk, split, glob), so expansion is
-   resumable for free.
-4. **Opcode handlers are small functions in a table**, grouped hot and cold. Rule R6 caps their size.
-5. **Arena values.** Words, fields and variable values are byte ranges in a per-fiber arena with bulk release
-   at command boundaries, plus reference-counted buffers for values that outlive a command.
-6. **Errors by code.** Rule R2.
+| | Path R: bytecode rewrite | Path I: incremental de-framing |
+|---|---|---|
+| Content | recursive front end emitting bytecode; one resumable dispatch loop; arena values; error codes | recursive parser and arithmetic on the current AST and VM; R1, R2, R8 applied to the current frames |
+| Interpreter bytes (E) | 101,000 B if P2 holds | about 330,000 B: parser 55, expansion 85, VM 190 |
+| `P_total` at parity (E) | <= 176,000 B (0.50x) | about 265,000 B (0.75x); `P_cold` about 181,000 B |
+| Work (E) | 16–20 slices: about 9,200 new lines, tests adapted, builtins of L6a included; count fixed after C0 | about 6 slices |
+| Risk | parity regressions across the L5 corpus; P14 | the cap is missed by design |
 
-Budgets: section 2.1 (26 + 30 + 48 = 104 KB raw). D4 holds unchanged at the WIT/flat-ABI level: fibers,
-epochs, fuel, inverted control. Its acceptance tests are replayed as written.
+### 6.3 Path R design
 
-### 6.3 Migration
+1. **Front end.** Recursive descent with a depth counter and a per-statement work cap; both return a limit
+   result. It compiles one top-level statement at a time and can yield between statements (cursor = source
+   offset), so fuel still bounds a `run` slice. A single statement cannot yield mid-parse; its work cap is
+   set so that the worst case stays under the fuel slice time (U; F-C measures it). Cap values that differ
+   from the reference's observable behaviour are Annex I entries (OD11).
+2. **Bytecode.** Chunks in one arena per script and per function; no boxed tree. Source spans are kept for
+   diagnostics and function printing. Memory side: live heap after compiling the bench corpus must not exceed
+   the current AST's (measured in C0).
+3. **One resumable loop.** Operand stack and frame stack in the fiber. Suspension is "save the program
+   counter and return". Word expansion is opcodes, so it is resumable without code of its own.
+4. **Handlers** are small functions in a table, hot and cold groups; R6 caps their size.
+5. **Errors** by code (R2). **D4** is unchanged at the ABI level; its acceptance tests are replayed.
 
-The new interpreter grows in `kernel/src/sh/` behind the cargo feature `sh2`, next to the current one. CI
-builds and measures both. The committed parity corpus and the L5 unit tests are the acceptance of every
-slice: a slice lists the case ids it turns green. `main` ships the current interpreter until the corpus is
-green on `sh2`; then one PR switches the default and deletion-only PRs remove `kernel/src/fiber/`.
+### 6.4 Spike C0 and gate G-C0 (not merged; measurements archived in the PR and in Track)
 
-**Spike first (slice C0).** One PR, not shipped: lexer, parser, compiler and VM for a fixed subset (simple
-commands, pipelines, lists, `if`/`while`/`for`, assignments, `$name`/`${name}`, quoting, `$(...)`,
-redirections to VFS files, exit status). Acceptance: the subset's parity cases pass; the subset measures
-`<= 30,000 B` raw; the PR reports bytes per feature group and an extrapolation to the full feature list of
-L5/L6a. The owner receives that table at gate G-C0 (OD5) before any further interpreter slice starts.
+- **Subset**, frozen in the spike's branch file before coding: simple commands, pipelines, lists, `if`,
+  `while`, `for`, assignments, `$name`/`${name}`, quoting, `$(...)`, redirections to VFS files, exit status.
+  The file also freezes (a) the list of current-interpreter functions that implement the subset and (b) the
+  ids of the committed L5 parity cases it must pass: at least 120, all green.
+- **Attribution.** Build with only the new interpreter. `S` = file bytes of that build minus file bytes of
+  the same build with a stub interpreter (captures new generic instances and data). `F` = bytes of the fixed
+  scaffolding (dispatch loop, frames, arena, emitter), by function list. `W_sub`, `W_full` = bytes in today's
+  named build of the frozen function list and of the whole interpreter (466,129 B).
+- **Projection.** `projected = F + (S − F) × W_full / W_sub`. Validity: `W_sub >= 0.30 × W_full`.
+- **Exit criteria.** `projected <= 101,000 B`; M3a and M3b of the spike <= 1.00x of the current VM on the same
+  commit, interleaved in CI; ratio caps of 8.3 hold; live heap after compile <= 1.00x; one pilot command runs
+  on the spike through the unchanged `kapi` (commands are not ported twice).
 
-## 7. Rust-to-Wasm patterns that inflate code, and the rules that prevent them
+## 7. Coding rules (gates on the named build; they apply to every later lot)
 
-Evidence column: M from the audit or from `kernel/src` counts of 07/12. The rules become gate checks on the
-named build (`tools/size-gate.mjs`, section 8) and apply to every later lot.
+| Rule | Pattern found (M) | Rule and gate |
+|---|---|---|
+| R1 | Generics per element type: `mem` 682 functions | Generics are shims over erased code. Gate: a generic with more than 4 instances above 64 B fails. |
+| R2 | `Fail` with owned payloads returned by value | A 16-bit code; detail text in one fiber slot; `MemError` shares the space. Gate: `size_of::<Result<(), Fail>>() <= 4`. |
+| R3 | `core::fmt`: 8,153 B, 66 sites | No `write!`, `format_args!`, `{:?}`, `Debug` derive outside tests. Gate: no `core::fmt` symbol. |
+| R4 | 1,701 `unwrap/expect/assert/panic` matches (tests included); 789 `Location`s | None in non-test code. Gate: panic call sites only decrease; end value at G3: at most 10, each listed. |
+| R5 | `dec2flt` | Floats through `num`. Gate: no `dec2flt`/`flt2dec` symbol. |
+| R6 | 18 functions above 6.5 KB | Only the VM loop is resumable. Gate: no function above 6,000 B; exception list of at most 3 entries at G3, each with an expiry gate. |
+| R7 | `cmd_grep::parse_args` 6,387 B | One `getopt` interpreter in the core; a command supplies a byte table. |
+| R8 | Wide values moved by value | Above 16 B: by reference or arena index. No shadow-stack frame above 2 KiB (4.3). |
+| R9 | String comparison chains | One sorted-table lookup to an id; dispatch on small integers. |
+| R10 | Drop code for owned trees | Arenas with bulk release. Gate: `drop_in_place` instances only decrease; end value at G3: 20 % of the SZ-0a count. |
+| R11 | Tables of `&'static str` | Packed blobs with 16-bit offsets, generated. |
+| R12 | Iterator chains and closures in cold code | Plain loops; covered by R1. |
+| R13 | Long import/export names (export section 3,943 B) | Short names inside the package. |
 
-| Rule | Pattern found | Evidence | Rule and gate |
-|---|---|---|---|
-| R1 | Generic containers and helpers instantiated per element type | `mem`: 682 functions, 87,588 B | Generics are shims over erased code. Gate: a generic with more than 4 instances whose bodies exceed 64 B fails. |
-| R2 | Error enum with owned payloads returned by value | `Fail`: 30+ variants, several own `KBytes` | `Fail` is a 16-bit code; detail text goes to one error slot of the fiber. `MemError` shares the code space. Gate: `size_of::<Result<(), Fail>>() <= 4` as a const assertion. |
-| R3 | `core::fmt` | 8,153 B + 66 call sites; pulls unicode tables | No `write!`, `format_args!`, `{:?}` or `Debug` derive outside `cfg(test)`. Gate: syntactic check and no `core::fmt` symbol in the named build. |
-| R4 | Panic sites with messages and locations | 1,701 `unwrap/expect/assert/panic` matches in source (tests included); 789 `Location`s, 15,095 B data | No `expect`, `unwrap`, `panic!` or `assert!` in non-test code; use `debug_assert!`, checked access and `Fail::Internal`. Gate: the count of panic call sites in the named build only decreases. |
-| R5 | Float parsing/printing from `core` | `dec2flt` 14.6 KB with tables | Floats go through `num`. Gate: no `dec2flt` or `flt2dec` symbol. |
-| R6 | Hand-written resumable state machines and giant functions | 18 functions above 6.5 KB; `step_one_frame` 35,193 B | Only the VM loop is resumable. Code that cannot wait on the host recurses with a depth cap. Gate: no function above 6,000 B without an entry in a reviewed exception list. |
-| R7 | Option parsing written per command | `cmd_grep::parse_args` 6,387 B | One table interpreter in the core; a command supplies a byte table. Usage and error texts are data. |
-| R8 | Large values moved by value; `Option`/`Result` of wide structs | wide return paths in `vm` and `param` (E) | Values above 16 B travel by reference or arena index. Reviewed through the function-size report. |
-| R9 | String comparison chains for dispatch | command, builtin and option lookup | One sorted-table lookup returns an id; dispatch is a `match` on a small integer or a function table. |
-| R10 | Drop code for trees of owned nodes | AST, frames, `KBox<dyn CmdFrame>` | Arenas with bulk release; handle types are `Copy`. Gate: the count of `drop_in_place` instances only decreases. |
-| R11 | Static tables of `&'static str` | 8 B of pointer and length per entry, plus the text | Packed blobs with 16-bit offsets, generated by `build.rs`. |
-| R12 | Iterator adaptor chains and closures in cold code | part of the 390 `core`/`alloc` functions | Plain loops in the kernel; covered by the R1 gate. |
-| R13 | Long import/export names | export section 3,943 B | One- and two-character names inside the package; the manifest maps them for tools. |
-
-Report in every PR that touches `kernel/`: bytes per area, the 15 largest functions, and bytes per non-test
-source line of the changed modules. A changed module above 14 B per line needs a reviewer note.
+Every PR touching `kernel/` reports bytes per area, the 15 largest functions and bytes per non-test line of
+the changed modules; above 14 B per line needs a reviewer note.
 
 ## 8. Gates
 
