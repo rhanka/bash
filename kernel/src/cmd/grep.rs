@@ -138,3 +138,143 @@ fn start_mode(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, forced: Mode) -> Result<
 fn fmt_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
     let mut i = buf.len();
     loop {
+        i = i.saturating_sub(1);
+        if let Some(s) = buf.get_mut(i) { *s = b'0' + (n % 10) as u8; }
+        n /= 10;
+        if n == 0 { break; }
+    }
+    buf.get(i..).unwrap_or(b"0")
+}
+
+#[inline(never)]
+fn cmd_limit(b: &Budget, cmd: &[u8], kind: &[u8], val: u64, limit: &'static str) -> Fail {
+    let mut num = [0u8; 20];
+    let mut text = KBytes::new_in(b);
+    if text.try_extend_from_slice(cmd).is_err()
+        || text.try_extend_from_slice(kind).is_err()
+        || text.try_extend_from_slice(b" limit exceeded (").is_err()
+        || text.try_extend_from_slice(fmt_u64(val, &mut num)).is_err()
+        || text.try_push(b')').is_err()
+    {
+        return Fail::Mem(MemError::Ceiling);
+    }
+    Fail::CmdLimit { text, limit }
+}
+
+fn push_diag(out: &mut KBytes, parts: &[&[u8]]) -> MemResult<()> {
+    out.try_extend_from_slice(b"grep: ")?;
+    for p in parts { out.try_extend_from_slice(p)?; }
+    out.try_push(b'\n')
+}
+
+fn make_diag(b: &Budget, parts: &[&[u8]]) -> MemResult<KBytes> {
+    let mut buf = KBytes::new_in(b);
+    push_diag(&mut buf, parts)?;
+    Ok(buf)
+}
+
+fn parse_max_count(s: &[u8]) -> Option<u64> {
+    let mut i = 0;
+    while s.get(i).is_some_and(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)) { i += 1; }
+    let neg = match s.get(i) { Some(&b'-') => { i += 1; true } Some(&b'+') => { i += 1; false } _ => false };
+    let (mut any, mut val) = (false, 0u64);
+    while let Some(&b) = s.get(i) {
+        if !b.is_ascii_digit() { break; }
+        any = true;
+        val = val.saturating_mul(10).saturating_add(u64::from(b - b'0'));
+        i += 1;
+    }
+    if !any || neg || val == 0 { None } else { Some(val) }
+}
+
+#[inline(never)]
+fn parse_args(args: &[KBytes], forced: Mode, b: &Budget) -> MemResult<ParseOutcome> {
+    let (mut has_e, mut has_f, mut has_p) = (forced == Mode::Extended, forced == Mode::Fixed, forced == Mode::Perl);
+    let (mut ignore_case, mut invert_match, mut whole_word, mut line_regexp) = (false, false, false, false);
+    let (mut count, mut files_match, mut files_nomatch, mut line_number) = (false, false, false, false);
+    let (mut no_filename, mut only_matching, mut quiet) = (false, false, false);
+    let mut max_count = None;
+    let (mut e_args, mut pattern_files, mut operands) = (KVec::new_in(b), KVec::new_in(b), KVec::new_in(b));
+    let (mut ended, mut idx) = (false, 0usize);
+
+    while let Some(arg_buf) = args.get(idx) {
+        let arg = arg_buf.as_slice();
+        if ended || !arg.starts_with(b"-") || arg == b"-" {
+            operands.try_push(bytes_in(arg, b)?)?;
+            idx += 1;
+            continue;
+        }
+        if arg == b"--" { ended = true; idx += 1; continue; }
+        if arg.starts_with(b"--") {
+            match arg {
+                b"--help" => return Ok(ParseOutcome::Help),
+                b"--extended-regexp" => has_e = true,
+                b"--fixed-strings" => has_f = true,
+                b"--perl-regexp" => has_p = true,
+                b"--ignore-case" => ignore_case = true,
+                b"--invert-match" => invert_match = true,
+                b"--word-regexp" => whole_word = true,
+                b"--line-regexp" => line_regexp = true,
+                b"--count" => count = true,
+                b"--files-with-matches" => files_match = true,
+                b"--files-without-match" => files_nomatch = true,
+                b"--line-number" => line_number = true,
+                b"--no-filename" => no_filename = true,
+                b"--only-matching" => only_matching = true,
+                b"--quiet" | b"--silent" => quiet = true,
+                b"--file" => {
+                    let Some(next) = args.get(idx + 1) else {
+                        return Ok(ParseOutcome::Error(make_diag(b, &[b"option '--file' requires an argument"])?, 2));
+                    };
+                    idx += 1;
+                    pattern_files.try_push(bytes_in(next, b)?)?;
+                }
+                _ => {
+                    if let Some(v) = arg.strip_prefix(b"--file=") { pattern_files.try_push(bytes_in(v, b)?)?; }
+                    else if let Some(v) = arg.strip_prefix(b"--max-count=") { max_count = parse_max_count(v); }
+                    else { return Ok(ParseOutcome::Error(make_diag(b, &[b"unrecognized option '", arg, b"'"])?, 1)); }
+                }
+            }
+            idx += 1;
+            continue;
+        }
+        if arg == b"-e" {
+            let Some(next) = args.get(idx + 1) else {
+                return Ok(ParseOutcome::Error(make_diag(b, &[b"invalid option -- '", b"e", b"'"])?, 1));
+            };
+            e_args.try_push(bytes_in(next, b)?)?;
+            idx += 2;
+            continue;
+        }
+        if arg == b"-m" {
+            let Some(next) = args.get(idx + 1) else {
+                return Ok(ParseOutcome::Error(make_diag(b, &[b"invalid option -- '", b"m", b"'"])?, 1));
+            };
+            max_count = parse_max_count(next);
+            idx += 2;
+            continue;
+        }
+        if let Some(num) = arg.strip_prefix(b"-m") {
+            if !num.is_empty() && num.iter().all(|c| c.is_ascii_digit()) {
+                max_count = parse_max_count(num);
+                idx += 1;
+                continue;
+            }
+        }
+        let rest = arg.get(1..).unwrap_or(b"");
+        let mut j = 0;
+        while let Some(&c) = rest.get(j) {
+            match c {
+                b'E' => has_e = true, b'F' => has_f = true, b'P' => has_p = true,
+                b'i' => ignore_case = true, b'v' => invert_match = true, b'w' => whole_word = true,
+                b'x' => line_regexp = true, b'c' => count = true, b'l' => files_match = true,
+                b'L' => files_nomatch = true, b'n' => line_number = true, b'h' => no_filename = true,
+                b'o' => only_matching = true, b'q' => quiet = true,
+                b'f' => {
+                    let tail = rest.get(j + 1..).unwrap_or(b"");
+                    if !tail.is_empty() { pattern_files.try_push(bytes_in(tail, b)?)?; }
+                    else if let Some(next) = args.get(idx + 1) { idx += 1; pattern_files.try_push(bytes_in(next, b)?)?; }
+                    else { return Ok(ParseOutcome::Error(make_diag(b, &[b"option requires an argument -- 'f'"])?, 2)); }
+                    break;
+                }
+                _ => {
