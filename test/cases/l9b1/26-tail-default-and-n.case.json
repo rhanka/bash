@@ -1,0 +1,35 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"
+  },
+  "id": "l9b1/26-tail-default-and-n",
+  "steps": [
+    {
+      "script": "tail a.txt"
+    },
+    {
+      "script": "tail -n 3 a.txt"
+    },
+    {
+      "script": "tail -n3 a.txt"
+    },
+    {
+      "script": "tail -2 a.txt"
+    },
+    {
+      "script": "tail --lines=1 a.txt"
+    },
+    {
+      "script": "tail -n 0 a.txt; echo \"[$?]\""
+    }
+  ],
+  "tags": [
+    "s2",
+    "tail"
+  ],
+  "title": "tail default and line count forms"
+}

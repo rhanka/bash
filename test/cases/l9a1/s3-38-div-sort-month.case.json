@@ -1,0 +1,21 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s3-38-div-sort-month",
+  "steps": [
+    {
+      "script": "sort -M",
+      "stdin": "March\nJAN\njan\nma\n  feb\ndecember\n3\n\n"
+    },
+    {
+      "script": "sort -M -r",
+      "stdin": "March\nJAN\njan\nma\n  feb\ndecember\n3\n\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "divergence",
+    "P-L9a1-3"
+  ],
+  "title": "Expected divergence (P-L9a1-3): sort -M month parsing and tie-breaking"
+}

@@ -1,0 +1,26 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/c.txt": "1 foo\n2 x\n3 x\n4 foo\n5 x\n6 x\n7 x\n8 foo\n9 x\n10 x\n",
+    "/w/e.txt": "b1 x\nb2 foo\nb3 x\n"
+  },
+  "id": "l9a1/s2-03-grep-flag-upper-c",
+  "steps": [
+    {
+      "script": "grep -C 1 foo c.txt"
+    },
+    {
+      "script": "grep -C 1 -n foo e.txt c.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "context",
+    "coverage"
+  ],
+  "title": "grep -C symmetric context (coverage)"
+}

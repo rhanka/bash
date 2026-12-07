@@ -1,0 +1,40 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"
+  },
+  "id": "l9b1/33-tail-option-errors-help",
+  "steps": [
+    {
+      "script": "tail -f a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "tail --follow a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "tail -x a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "tail -- a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "tail --help"
+    },
+    {
+      "script": "tail -n 2 -c 3 a.txt"
+    },
+    {
+      "script": "tail -n 1 -n +12 a.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "tail",
+    "errors",
+    "help"
+  ],
+  "title": "tail option errors, --help, and mixed options"
+}

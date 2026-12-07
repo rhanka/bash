@@ -1,0 +1,31 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n"
+  },
+  "id": "l9a1/s1-12-grep-flag-o",
+  "steps": [
+    {
+      "script": "grep -o 'fo*' a.txt"
+    },
+    {
+      "script": "grep -o -n o a.txt"
+    },
+    {
+      "script": "grep -o -i foo a.txt b.txt"
+    },
+    {
+      "script": "grep -o -v foo a.txt; echo $?"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -o only-matching (coverage)"
+}

@@ -1,0 +1,44 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-33-expr-operand-tokens",
+  "steps": [
+    {
+      "script": "expr a = =; echo $?"
+    },
+    {
+      "script": "expr a = ')'; echo $?"
+    },
+    {
+      "script": "expr substr + 1 1"
+    },
+    {
+      "script": "expr = = ="
+    },
+    {
+      "script": "expr : : :"
+    },
+    {
+      "script": "expr a '|' '|'"
+    },
+    {
+      "script": "expr 1 + ')'; echo $?"
+    },
+    {
+      "script": "expr 1 \\| +; echo $?"
+    },
+    {
+      "script": "expr '<' '<' a"
+    },
+    {
+      "script": "expr length '('; echo $?"
+    },
+    {
+      "script": "expr match length length; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr operator and keyword tokens in operand positions"
+}

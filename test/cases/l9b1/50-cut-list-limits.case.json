@@ -1,0 +1,53 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "engine": {
+    "executionLimits": {
+      "maxArrayElements": 4,
+      "maxLoopIterations": 6
+    }
+  },
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3"
+  },
+  "id": "l9b1/50-cut-list-limits",
+  "steps": [
+    {
+      "script": "cut -c 1,2,3,4,5 b.txt"
+    },
+    {
+      "script": "cut -c 1,2,3,4 b.txt"
+    },
+    {
+      "script": "cut -c 1,2,3,4,0 b.txt"
+    },
+    {
+      "script": "cut -c 1-2 b.txt"
+    },
+    {
+      "script": "cut -c 1-2 a.txt"
+    },
+    {
+      "script": "echo pre; cut -c 1-2,1-2 b.txt"
+    },
+    {
+      "script": "cut -c 9 a.txt"
+    },
+    {
+      "script": "cut -s -f 1-2 a.txt"
+    },
+    {
+      "script": "cut -f 1,2,3,4,5",
+      "stdin": ""
+    }
+  ],
+  "tags": [
+    "s3",
+    "cut",
+    "limits"
+  ],
+  "title": "cut range count and expansion limits (maxArrayElements: 4, maxLoopIterations: 6)"
+}

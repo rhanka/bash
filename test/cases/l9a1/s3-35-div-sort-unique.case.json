@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s3-35-div-sort-unique",
+  "steps": [
+    {
+      "script": "sort -u -f",
+      "stdin": "B 1\nb 1\na 01\na 1\na 1\n"
+    },
+    {
+      "script": "sort -u -n",
+      "stdin": "B 1\nb 1\na 01\na 1\na 1\n"
+    },
+    {
+      "script": "sort -u -k 2,2",
+      "stdin": "B 1\nb 1\na 01\na 1\na 1\n"
+    },
+    {
+      "script": "printf 'a\\na\\n' | sort -c -u; echo $?",
+      "stdin": "B 1\nb 1\na 01\na 1\na 1\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "divergence",
+    "P-L9a1-3"
+  ],
+  "title": "Expected divergence (P-L9a1-3): sort -u equality and -c -u strict order"
+}

@@ -1,0 +1,45 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/t/.git/e.txt": "foo\n",
+    "/w/t/.hid.txt": "foo\n",
+    "/w/t/a.txt": "foo\n",
+    "/w/t/b.md": "foo\n",
+    "/w/t/sub/c.txt": "foo\nbar\n",
+    "/w/t/sub/d.TXT": "foo\n",
+    "/w/t/sub/deep/f.txt": "nope\n"
+  },
+  "id": "l9a1/s2-15-grep-file-pattern-globstar",
+  "steps": [
+    {
+      "script": "grep -l foo 't/**/*.txt'"
+    },
+    {
+      "script": "grep -l foo '**/b.md'"
+    },
+    {
+      "script": "grep -l foo './t/**/*.md'"
+    },
+    {
+      "script": "grep -l foo '**'; echo $?"
+    },
+    {
+      "script": "grep -l foo 't/**'; echo $?"
+    },
+    {
+      "script": "grep -l foo '**/sub/c.txt'; echo $?"
+    },
+    {
+      "script": "grep -l foo 't/**/**/c.txt'; echo $?"
+    },
+    {
+      "script": "grep -c nope 't/**/f*'"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "glob"
+  ],
+  "title": "grep file-pattern operands with **"
+}

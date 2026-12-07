@@ -1,0 +1,65 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/b.txt": "b1\nb2\nb3",
+    "/home/user/d/k.txt": "k\n",
+    "/home/user/e.txt": "",
+    "/home/user/f.tsv": "a\tb\tc\td\n1\t2\t3\t4\nx\t\tz\t\n",
+    "/home/user/g.csv": "a,b,c,d\n1,2,3,4\n,lead\ntrail,\n",
+    "/home/user/n2.txt": "abc\ndef",
+    "/home/user/nl.txt": "\n\n\n",
+    "/home/user/one.tsv": "a\tb\tc\td\n"
+  },
+  "id": "l9b1/46-cut-line-shapes",
+  "steps": [
+    {
+      "script": "cut -f 1 one.tsv"
+    },
+    {
+      "script": "cut -c 1 b.txt"
+    },
+    {
+      "script": "cut -c 2 n2.txt"
+    },
+    {
+      "script": "cut -c 1 e.txt; echo \"[$?]\""
+    },
+    {
+      "script": "cut -c 1 nl.txt"
+    },
+    {
+      "script": "cut -d , -f 1 g.csv"
+    },
+    {
+      "script": "cut -f 1 f.tsv one.tsv"
+    },
+    {
+      "script": "printf 'a\\tb' | cut -f 2"
+    },
+    {
+      "script": "cut -f 2 < f.tsv"
+    },
+    {
+      "script": "cut -f 2",
+      "stdin": "x\ty\n"
+    },
+    {
+      "script": "cut -f 1",
+      "stdin": ""
+    },
+    {
+      "script": "cut -f 1 nope; echo \"[$?]\""
+    },
+    {
+      "script": "cut -f 1 d; echo \"[$?]\""
+    }
+  ],
+  "tags": [
+    "s3",
+    "cut"
+  ],
+  "title": "cut line shapes, stdin, and unreadable operands"
+}

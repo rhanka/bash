@@ -1,0 +1,28 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxArrayElements": 12
+    }
+  },
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/big.txt": "ab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\nab ab\n",
+    "/w/pats.txt": "^bar\nqux$\n"
+  },
+  "id": "l9a1/s1-49-grep-limit-patterns",
+  "steps": [
+    {
+      "script": "grep -c -f big.txt a.txt"
+    },
+    {
+      "script": "grep -c -f pats.txt a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "limits"
+  ],
+  "title": "grep maxArrayElements pattern count limit with -f"
+}

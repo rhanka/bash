@@ -1,0 +1,29 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s1-53-div-grep-word-regexp",
+  "steps": [
+    {
+      "script": "grep -n -w -- -y",
+      "stdin": "x-y\n -y\n-y z\nab\n\n"
+    },
+    {
+      "script": "grep -n -w ''",
+      "stdin": "x-y\n -y\n-y z\nab\n\n"
+    },
+    {
+      "script": "grep -c -w -F -- -y",
+      "stdin": "x-y\n -y\n-y z\nab\n\n"
+    },
+    {
+      "script": "printf 'ab-\\nb- c\\n' | grep -n -w 'b.'",
+      "stdin": "x-y\n -y\n-y z\nab\n\n"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "divergence",
+    "P-L9a1-10"
+  ],
+  "title": "Expected divergence (P-L9a1-10): grep -w with non-word or empty patterns"
+}

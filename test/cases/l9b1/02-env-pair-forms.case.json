@@ -1,0 +1,34 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/02-env-pair-forms",
+  "steps": [
+    {
+      "script": "env -i =x"
+    },
+    {
+      "script": "env -i 'A B=1'"
+    },
+    {
+      "script": "env -i A==b=c"
+    },
+    {
+      "script": "env -i A="
+    },
+    {
+      "script": "env -i é=ü"
+    },
+    {
+      "script": "env -i \"V=$(printf 'a\\nb')\""
+    },
+    {
+      "script": "env -i 'A=$HOME' 'B=*'"
+    }
+  ],
+  "tags": [
+    "s1",
+    "env"
+  ],
+  "title": "env NAME=VALUE edge forms"
+}

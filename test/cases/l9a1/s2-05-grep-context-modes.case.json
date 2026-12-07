@@ -1,0 +1,37 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/c.txt": "1 foo\n2 x\n3 x\n4 foo\n5 x\n6 x\n7 x\n8 foo\n9 x\n10 x\n",
+    "/w/e.txt": "b1 x\nb2 foo\nb3 x\n"
+  },
+  "id": "l9a1/s2-05-grep-context-modes",
+  "steps": [
+    {
+      "script": "grep -c -A 1 foo c.txt"
+    },
+    {
+      "script": "grep -l -A 1 foo c.txt e.txt"
+    },
+    {
+      "script": "grep -q -A 1 foo c.txt; echo $?"
+    },
+    {
+      "script": "grep -v -A 1 x c.txt"
+    },
+    {
+      "script": "grep -A 1 -m 2 foo c.txt"
+    },
+    {
+      "script": "grep -o -B 1 foo c.txt"
+    },
+    {
+      "script": "grep -n -B 1 -A 1 -i FOO e.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "context"
+  ],
+  "title": "grep context interaction with -c, -l, -q, -v, -m, -o, -n, -i"
+}

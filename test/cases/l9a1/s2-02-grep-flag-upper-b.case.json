@@ -1,0 +1,29 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/c.txt": "1 foo\n2 x\n3 x\n4 foo\n5 x\n6 x\n7 x\n8 foo\n9 x\n10 x\n",
+    "/w/e.txt": "b1 x\nb2 foo\nb3 x\n"
+  },
+  "id": "l9a1/s2-02-grep-flag-upper-b",
+  "steps": [
+    {
+      "script": "grep -B 1 foo c.txt"
+    },
+    {
+      "script": "grep -B 2 -n foo c.txt"
+    },
+    {
+      "script": "grep -B 1 -h foo c.txt e.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "context",
+    "coverage"
+  ],
+  "title": "grep -B leading context (coverage)"
+}

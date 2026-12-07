@@ -1,0 +1,44 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-27-expr-precedence",
+  "steps": [
+    {
+      "script": "expr 2 + 3 \\* 4"
+    },
+    {
+      "script": "expr \\( 2 + 3 \\) \\* 4"
+    },
+    {
+      "script": "expr 1 + 2 = 3"
+    },
+    {
+      "script": "expr 1 \\< 2 + 5"
+    },
+    {
+      "script": "expr 0 \\| 2 = 2"
+    },
+    {
+      "script": "expr 5 \\& 2 \\> 3"
+    },
+    {
+      "script": "expr abc : a.c + 1"
+    },
+    {
+      "script": "expr 2 \\* 3 % 4"
+    },
+    {
+      "script": "expr \\( \\( 1 \\) \\)"
+    },
+    {
+      "script": "expr length abc + 1"
+    },
+    {
+      "script": "expr 1 + length abc"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr operator precedence and parenthesized grouping"
+}

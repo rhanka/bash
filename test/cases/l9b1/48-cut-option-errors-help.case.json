@@ -1,0 +1,62 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/f.tsv": "a\tb\tc\td\n1\t2\t3\t4\nx\t\tz\t\n"
+  },
+  "id": "l9b1/48-cut-option-errors-help",
+  "steps": [
+    {
+      "script": "cut f.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut -f; echo \"[$?]\""
+    },
+    {
+      "script": "cut -c; echo \"[$?]\""
+    },
+    {
+      "script": "cut -x f.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut -sx -f 1 f.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut -b 1 a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "cut --bogus; echo \"[$?]\""
+    },
+    {
+      "script": "cut -- -f 1 f.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut --complement -f 1 f.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut --fields=1 f.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut -f 1 nope -x; echo \"[$?]\""
+    },
+    {
+      "script": "cut --help"
+    },
+    {
+      "script": "cut -f 1 --help"
+    },
+    {
+      "script": "cut -x --help"
+    }
+  ],
+  "tags": [
+    "s3",
+    "cut",
+    "errors",
+    "help"
+  ],
+  "title": "cut option errors and --help"
+}

@@ -1,0 +1,30 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/13-basename-errors-help",
+  "steps": [
+    {
+      "script": "basename; echo \"[$?]\""
+    },
+    {
+      "script": "basename -a; echo \"[$?]\""
+    },
+    {
+      "script": "basename -s .x; echo \"[$?]\""
+    },
+    {
+      "script": "basename --help"
+    },
+    {
+      "script": "basename a --help"
+    }
+  ],
+  "tags": [
+    "s1",
+    "basename",
+    "errors",
+    "help"
+  ],
+  "title": "basename missing operand errors and --help"
+}

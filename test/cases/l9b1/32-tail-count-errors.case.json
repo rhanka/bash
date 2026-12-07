@@ -1,0 +1,42 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"
+  },
+  "id": "l9b1/32-tail-count-errors",
+  "steps": [
+    {
+      "script": "tail -n abc a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "tail -n -2 a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "tail -n; echo \"[$?]\""
+    },
+    {
+      "script": "tail -c; echo \"[$?]\""
+    },
+    {
+      "script": "tail -c x a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "tail -n +x a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "tail -n + a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "tail -n+ a.txt; echo \"[$?]\""
+    }
+  ],
+  "tags": [
+    "s2",
+    "tail",
+    "errors"
+  ],
+  "title": "tail invalid count errors"
+}

@@ -1,0 +1,28 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/12-basename-suffix-option",
+  "steps": [
+    {
+      "script": "basename -s .txt /a/b.txt c.txt d"
+    },
+    {
+      "script": "basename --suffix=.txt x.txt y"
+    },
+    {
+      "script": "basename -a -s .c a.c b.c"
+    },
+    {
+      "script": "basename -s .c -a a.c"
+    },
+    {
+      "script": "basename -s '' a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "basename"
+  ],
+  "title": "basename -s and --suffix="
+}

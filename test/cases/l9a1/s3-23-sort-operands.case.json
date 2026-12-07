@@ -1,0 +1,35 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/s1.txt": "a\nc\ne\n",
+    "/w/s2.txt": "b\nd"
+  },
+  "id": "l9a1/s3-23-sort-operands",
+  "steps": [
+    {
+      "script": "sort s1.txt s1.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort s1.txt s2.txt -r",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort -r s1.txt -u s1.txt",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort -r -",
+      "stdin": "q\np\n"
+    },
+    {
+      "script": "sort -",
+      "stdin": "q\np\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort"
+  ],
+  "title": "sort repeated files, options after operands, and standalone -"
+}

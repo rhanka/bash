@@ -1,0 +1,52 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-15-tr-err-usage",
+  "steps": [
+    {
+      "script": "tr; echo $?",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr a; echo $?",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr -x a b; echo $?",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr --bogus a b; echo $?",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr -dx a; echo $?",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr -d; echo $?",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr -s; echo $?",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr -c a; echo $?",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr -cd; echo $?",
+      "stdin": "abc\n"
+    },
+    {
+      "script": "tr ''; echo $?",
+      "stdin": "abc\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "errors"
+  ],
+  "title": "tr usage errors and missing operands"
+}

@@ -1,0 +1,33 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 100
+    }
+  },
+  "files": {
+    "/w/big.txt": "abcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\nabcabc\n",
+    "/w/in.txt": "Hello, World 123\n"
+  },
+  "id": "l9a1/s4-22-tr-limit-output-size",
+  "steps": [
+    {
+      "script": "tr a b < in.txt"
+    },
+    {
+      "script": "echo before; tr a b < big.txt; echo after"
+    },
+    {
+      "script": "tr -d 'a-c\\n' < big.txt; echo $?"
+    },
+    {
+      "script": "tr a b < big.txt > o.txt"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "limits"
+  ],
+  "title": "tr maxOutputSize limit"
+}

@@ -1,0 +1,31 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s1-01-grep-basic-stdin",
+  "steps": [
+    {
+      "script": "grep foo",
+      "stdin": "foo\nbar\nfoo bar\n"
+    },
+    {
+      "script": "grep zzz; echo $?",
+      "stdin": "foo\nbar\nfoo bar\n"
+    },
+    {
+      "script": "grep ''",
+      "stdin": "foo\nbar\nfoo bar\n"
+    },
+    {
+      "script": "grep -c ''",
+      "stdin": "foo\nbar\nfoo bar\n"
+    },
+    {
+      "script": "grep -c zzz",
+      "stdin": "foo\nbar\nfoo bar\n"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep basic stdin matching, exit codes, empty pattern, and -c"
+}

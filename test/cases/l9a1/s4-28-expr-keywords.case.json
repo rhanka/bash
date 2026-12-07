@@ -1,0 +1,62 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-28-expr-keywords",
+  "steps": [
+    {
+      "script": "expr length hello"
+    },
+    {
+      "script": "expr length ''; echo $?"
+    },
+    {
+      "script": "expr substr hello 2 3"
+    },
+    {
+      "script": "expr substr hello 4 10"
+    },
+    {
+      "script": "expr substr hello 1 1"
+    },
+    {
+      "script": "expr index hello l"
+    },
+    {
+      "script": "expr index hello xyz; echo $?"
+    },
+    {
+      "script": "expr index hello lo"
+    },
+    {
+      "script": "expr substr hello 2 0; echo $?"
+    },
+    {
+      "script": "expr substr hello 9 2; echo $?"
+    },
+    {
+      "script": "expr substr hello -1 2; echo $?"
+    },
+    {
+      "script": "expr match hello 'h.*l'"
+    },
+    {
+      "script": "expr length héllo"
+    },
+    {
+      "script": "expr substr héllo 2 2"
+    },
+    {
+      "script": "expr index héllo l"
+    },
+    {
+      "script": "expr length 'a b'"
+    },
+    {
+      "script": "expr substr hello 2 3 : 'el'"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr length, substr, index, and match keywords"
+}

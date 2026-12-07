@@ -1,0 +1,45 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n"
+  },
+  "id": "l9a1/s1-31-grep-max-count",
+  "steps": [
+    {
+      "script": "grep -m 2 o a.txt"
+    },
+    {
+      "script": "grep -m2 o a.txt"
+    },
+    {
+      "script": "grep --max-count=1 --max-count=3 o a.txt"
+    },
+    {
+      "script": "grep -m 0 foo a.txt; echo $?"
+    },
+    {
+      "script": "grep -m -1 foo a.txt"
+    },
+    {
+      "script": "grep -m x foo a.txt"
+    },
+    {
+      "script": "grep -m 1x foo a.txt"
+    },
+    {
+      "script": "grep -m +1 foo a.txt"
+    },
+    {
+      "script": "grep -m ' 2' o a.txt"
+    },
+    {
+      "script": "grep -m 1 foo a.txt b.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep -m NUM parsing forms and per-file stopping"
+}

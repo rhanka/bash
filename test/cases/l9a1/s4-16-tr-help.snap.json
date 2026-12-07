@@ -1,0 +1,52 @@
+{
+  "case": "l9a1/s4-16-tr-help",
+  "caseHash": "6f9b227220c81bda5adeba570a3f21d984693dc969c96483738c4cff0fa798ab",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "tr - translate or delete characters\n\nUsage: tr [OPTION]... SET1 [SET2]\n\nDescription:\n  SET syntax:\n    a-z         character range\n    [:alnum:]   all letters and digits\n    [:alpha:]   all letters\n    [:digit:]   all digits\n    [:lower:]   all lowercase letters\n    [:upper:]   all uppercase letters\n    [:space:]   all whitespace\n    [:blank:]   horizontal whitespace\n    [:punct:]   all punctuation\n    [:print:]   all printable characters\n    [:graph:]   all printable characters except space\n    [:cntrl:]   all control characters\n    [:xdigit:]  all hexadecimal digits\n    \\n, \\t, \\r  escape sequences\n\nOptions:\n  -c, -C, --complement   use the complement of SET1\n  -d, --delete           delete characters in SET1\n  -s, --squeeze-repeats  squeeze repeated characters\n      --help             display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "tr - translate or delete characters\n\nUsage: tr [OPTION]... SET1 [SET2]\n\nDescription:\n  SET syntax:\n    a-z         character range\n    [:alnum:]   all letters and digits\n    [:alpha:]   all letters\n    [:digit:]   all digits\n    [:lower:]   all lowercase letters\n    [:upper:]   all uppercase letters\n    [:space:]   all whitespace\n    [:blank:]   horizontal whitespace\n    [:punct:]   all punctuation\n    [:print:]   all printable characters\n    [:graph:]   all printable characters except space\n    [:cntrl:]   all control characters\n    [:xdigit:]  all hexadecimal digits\n    \\n, \\t, \\r  escape sequences\n\nOptions:\n  -c, -C, --complement   use the complement of SET1\n  -d, --delete           delete characters in SET1\n  -s, --squeeze-repeats  squeeze repeated characters\n      --help             display this help and exit\n0\n"
+    }
+  ]
+}

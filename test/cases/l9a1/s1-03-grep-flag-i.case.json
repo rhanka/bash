@@ -1,0 +1,25 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n"
+  },
+  "id": "l9a1/s1-03-grep-flag-i",
+  "steps": [
+    {
+      "script": "grep -i foo a.txt"
+    },
+    {
+      "script": "grep -i -c FOO a.txt b.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -i case-insensitive matching (coverage)"
+}

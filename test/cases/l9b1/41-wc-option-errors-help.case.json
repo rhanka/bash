@@ -1,0 +1,52 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/w.txt": "one two\nthree  four five\n\tsix\r\nseven"
+  },
+  "id": "l9b1/41-wc-option-errors-help",
+  "steps": [
+    {
+      "script": "wc -L w.txt; echo \"[$?]\""
+    },
+    {
+      "script": "wc -x w.txt; echo \"[$?]\""
+    },
+    {
+      "script": "wc -lx w.txt; echo \"[$?]\""
+    },
+    {
+      "script": "wc -lé w.txt; echo \"[$?]\""
+    },
+    {
+      "script": "wc --bogus w.txt; echo \"[$?]\""
+    },
+    {
+      "script": "wc --files0-from=x; echo \"[$?]\""
+    },
+    {
+      "script": "wc -l nope -x; echo \"[$?]\""
+    },
+    {
+      "script": "wc --help"
+    },
+    {
+      "script": "wc w.txt --help"
+    },
+    {
+      "script": "wc -- --help"
+    },
+    {
+      "script": "wc -x --help"
+    }
+  ],
+  "tags": [
+    "s3",
+    "wc",
+    "errors",
+    "help"
+  ],
+  "title": "wc option errors and --help"
+}

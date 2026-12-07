@@ -1,0 +1,60 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/f.tsv": "a\tb\tc\td\n1\t2\t3\t4\nx\t\tz\t\n"
+  },
+  "id": "l9b1/47-cut-list-forms",
+  "steps": [
+    {
+      "script": "cut -f 1-2-3 f.tsv"
+    },
+    {
+      "script": "cut -f - f.tsv"
+    },
+    {
+      "script": "cut -f 2-2 f.tsv"
+    },
+    {
+      "script": "cut -f 1.0 f.tsv"
+    },
+    {
+      "script": "cut -f 0x2 f.tsv"
+    },
+    {
+      "script": "cut -f 1e0 f.tsv"
+    },
+    {
+      "script": "cut -f +2 f.tsv"
+    },
+    {
+      "script": "cut -f ' 1' f.tsv"
+    },
+    {
+      "script": "cut -f '2 ' f.tsv"
+    },
+    {
+      "script": "cut -f 9007199254740991 f.tsv"
+    },
+    {
+      "script": "cut -f 1 -f 2 f.tsv"
+    },
+    {
+      "script": "cut -f 2 -c 1 a.txt"
+    },
+    {
+      "script": "cut -c 1 -f 2 a.txt"
+    },
+    {
+      "script": "cut -f 2- -c 9 a.txt"
+    }
+  ],
+  "tags": [
+    "s3",
+    "cut"
+  ],
+  "title": "cut list syntax and mode precedence"
+}

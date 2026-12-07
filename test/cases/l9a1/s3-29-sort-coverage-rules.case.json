@@ -1,0 +1,38 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/k.txt": "bob 30 nyc\namy 25 sfo\ncal 12 atl\ndan 9 nyc\neve 30 atl\n",
+    "/w/n.txt": "10\n9\n-1\n1.5\n100\n\n2\n",
+    "/w/s1.txt": "a\nc\ne\n"
+  },
+  "id": "l9a1/s3-29-sort-coverage-rules",
+  "steps": [
+    {
+      "script": "sort -rn n.txt"
+    },
+    {
+      "script": "sort -k2,2 k.txt"
+    },
+    {
+      "script": "sort --reverse s1.txt"
+    },
+    {
+      "script": "sort -r -r s1.txt"
+    },
+    {
+      "script": "sort -t -k s1.txt"
+    },
+    {
+      "script": "sort -z s1.txt; sort -u nope.txt; echo $?"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort coverage trigger-site rules (coverage)"
+}

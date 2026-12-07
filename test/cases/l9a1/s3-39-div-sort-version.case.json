@@ -1,0 +1,21 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s3-39-div-sort-version",
+  "steps": [
+    {
+      "script": "sort -V",
+      "stdin": "a1\na01\na.b\na~\n1.10\n1.9\n1.9a\nv1.tar.gz\nv1.2.tar.gz\n.hid\n\nfile10\nfile9\n"
+    },
+    {
+      "script": "sort -V -r",
+      "stdin": "a1\na01\na.b\na~\n1.10\n1.9\n1.9a\nv1.tar.gz\nv1.2.tar.gz\n.hid\n\nfile10\nfile9\n"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "divergence",
+    "P-L9a1-3"
+  ],
+  "title": "Expected divergence (P-L9a1-3): sort -V GNU version sort ordering"
+}

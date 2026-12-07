@@ -1,0 +1,20 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/08-env-ignores-stdin",
+  "steps": [
+    {
+      "script": "echo in | env -i A=1"
+    },
+    {
+      "script": "env -i B=2; cat",
+      "stdin": "s\n"
+    }
+  ],
+  "tags": [
+    "s1",
+    "env"
+  ],
+  "title": "env does not read stdin"
+}

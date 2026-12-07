@@ -1,0 +1,56 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/bin.dat": {
+      "base64": "AP8KgMOpCg=="
+    },
+    "/home/user/bom.txt": "﻿ab\n",
+    "/home/user/e.txt": "",
+    "/home/user/u.txt": "héllo wörld ☃\n",
+    "/home/user/u2.txt": "héllo\n☃☃x\nab\n"
+  },
+  "id": "l9b1/40-wc-chars",
+  "steps": [
+    {
+      "script": "wc -m u.txt"
+    },
+    {
+      "script": "wc -c u.txt"
+    },
+    {
+      "script": "wc -lm u.txt"
+    },
+    {
+      "script": "wc -lwm u2.txt"
+    },
+    {
+      "script": "wc -w u.txt"
+    },
+    {
+      "script": "wc -m bom.txt"
+    },
+    {
+      "script": "wc -c bom.txt"
+    },
+    {
+      "script": "wc -m bin.dat"
+    },
+    {
+      "script": "wc bin.dat"
+    },
+    {
+      "script": "wc -m e.txt"
+    },
+    {
+      "script": "wc -m u.txt bin.dat"
+    }
+  ],
+  "tags": [
+    "s3",
+    "wc"
+  ],
+  "title": "wc -m UTF-8 characters, BOM, and binary bytes"
+}

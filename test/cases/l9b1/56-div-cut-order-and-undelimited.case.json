@@ -1,0 +1,45 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/c.csv": "a,b,c,d\n1,2,3,4\nnocomma\n,lead\ntrail,\n",
+    "/home/user/f.tsv": "a\tb\tc\td\n1\t2\t3\t4\nx\t\tz\t\n",
+    "/home/user/n2.txt": "abc\ndef",
+    "/home/user/t.tsv": "a\tb\tc\td\n1\t2\t3\t4\nnotab\n\nx\t\tz\n"
+  },
+  "id": "l9b1/56-div-cut-order-and-undelimited",
+  "steps": [
+    {
+      "script": "cut -f 4,1 f.tsv"
+    },
+    {
+      "script": "cut -f 3-,1 f.tsv"
+    },
+    {
+      "script": "cut -c 2,1 n2.txt"
+    },
+    {
+      "script": "cut -c 1,1,1 n2.txt"
+    },
+    {
+      "script": "cut -c 2-3,1-2 n2.txt"
+    },
+    {
+      "script": "cut -f 2 t.tsv"
+    },
+    {
+      "script": "cut -d , -f 3 c.csv"
+    },
+    {
+      "script": "printf 'abc' | cut -d , -f 2"
+    }
+  ],
+  "tags": [
+    "s3",
+    "cut",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b1-9, P-L9b1-10): cut ascending unique output and undelimited lines"
+}

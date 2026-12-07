@@ -1,0 +1,59 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3"
+  },
+  "id": "l9b1/53-div-head-tail-last-wins",
+  "steps": [
+    {
+      "script": "head -c 4 -n 1 a.txt"
+    },
+    {
+      "script": "head --bytes=4 --lines=1 a.txt"
+    },
+    {
+      "script": "head -v -q -n 1 a.txt"
+    },
+    {
+      "script": "tail -v -q -n 1 b.txt"
+    },
+    {
+      "script": "tail -c 3 -n 1 b.txt"
+    },
+    {
+      "script": "tail --lines=+11 a.txt"
+    },
+    {
+      "script": "tail -c +3 b.txt"
+    },
+    {
+      "script": "tail -c+7 b.txt"
+    },
+    {
+      "script": "tail --bytes=+7 b.txt"
+    },
+    {
+      "script": "tail -c +0 b.txt"
+    },
+    {
+      "script": "tail -c +99 b.txt; echo \"[$?]\""
+    },
+    {
+      "script": "tail -n +2 -n 1 a.txt"
+    },
+    {
+      "script": "tail -n +2 --lines=1 b.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "head",
+    "tail",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b1-3, P-L9b1-4): head/tail last-option-wins and tail +N"
+}

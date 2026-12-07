@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/log.txt": "00003\tERROR\tdb\t17\tmsg=x_01\n00001\tINFO\tapi\t250\tmsg=y_02\n00002\tWARN\tdb\t9\tmsg=z_03\n00000\tINFO\tapi\t250\tmsg=w_04\n"
+  },
+  "id": "l9a1/s3-19-sort-log-keys",
+  "steps": [
+    {
+      "script": "sort -k3,3 -k4,4n log.txt"
+    },
+    {
+      "script": "sort -k 2,2 -k 1,1r log.txt"
+    },
+    {
+      "script": "sort -k4,4n -s log.txt"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort"
+  ],
+  "title": "sort M4 tab-delimited log key combinations"
+}

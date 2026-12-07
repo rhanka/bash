@@ -1,0 +1,34 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n",
+    "/w/empty.txt": ""
+  },
+  "id": "l9a1/s1-02-grep-basic-files",
+  "steps": [
+    {
+      "script": "grep foo a.txt"
+    },
+    {
+      "script": "grep foo a.txt b.txt"
+    },
+    {
+      "script": "grep bar b.txt a.txt"
+    },
+    {
+      "script": "cat a.txt | grep qux"
+    },
+    {
+      "script": "grep foo < b.txt"
+    },
+    {
+      "script": "grep foo empty.txt; echo $?"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep"
+  ],
+  "title": "grep basic file operands, pipeline, stdin redirect, and empty file"
+}

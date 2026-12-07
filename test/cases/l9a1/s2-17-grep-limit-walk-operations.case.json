@@ -1,0 +1,56 @@
+{
+  "cwd": "/w",
+  "engine": {
+    "executionLimits": {
+      "maxGlobOperations": 8
+    }
+  },
+  "files": {
+    "/w/many/f01": "foo\n",
+    "/w/many/f02": "foo\n",
+    "/w/many/f03": "foo\n",
+    "/w/many/f04": "foo\n",
+    "/w/many/f05": "foo\n",
+    "/w/many/f06": "foo\n",
+    "/w/many/f07": "foo\n",
+    "/w/many/f08": "foo\n",
+    "/w/many/f09": "foo\n",
+    "/w/many/f10": "foo\n",
+    "/w/many/f11": "foo\n",
+    "/w/many/f12": "foo\n",
+    "/w/many/f13": "foo\n",
+    "/w/many/f14": "foo\n",
+    "/w/many/f15": "foo\n",
+    "/w/many/f16": "foo\n",
+    "/w/many/f17": "foo\n",
+    "/w/many/f18": "foo\n",
+    "/w/many/f19": "foo\n",
+    "/w/many/f20": "foo\n",
+    "/w/many/f21": "foo\n",
+    "/w/many/f22": "foo\n",
+    "/w/many/f23": "foo\n",
+    "/w/many/f24": "foo\n",
+    "/w/top.txt": "foo\n"
+  },
+  "id": "l9a1/s2-17-grep-limit-walk-operations",
+  "steps": [
+    {
+      "script": "grep -rl foo many"
+    },
+    {
+      "script": "grep -l foo 'many/*'"
+    },
+    {
+      "script": "grep -l foo '**/f0*'"
+    },
+    {
+      "script": "grep -l foo top.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "limits"
+  ],
+  "title": "grep maxGlobOperations limit on recursive walk and file patterns"
+}

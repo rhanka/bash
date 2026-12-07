@@ -1,0 +1,32 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/t/.git/e.txt": "foo\n",
+    "/w/t/.hid.txt": "foo\n",
+    "/w/t/a.txt": "foo\n",
+    "/w/t/b.md": "foo\n",
+    "/w/t/sub/c.txt": "foo\nbar\n",
+    "/w/t/sub/d.TXT": "foo\n",
+    "/w/t/sub/deep/f.txt": "nope\n",
+    "/w/top.txt": "foo\n"
+  },
+  "id": "l9a1/s2-16-grep-file-pattern-recursive",
+  "steps": [
+    {
+      "script": "grep -rl foo 't/s*'"
+    },
+    {
+      "script": "grep -rc foo 't/*.md' top.txt"
+    },
+    {
+      "script": "grep -rl bar 't/*'"
+    }
+  ],
+  "tags": [
+    "s2",
+    "grep",
+    "glob",
+    "recursive"
+  ],
+  "title": "grep file-pattern operands combined with -r"
+}

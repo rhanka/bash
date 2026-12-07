@@ -1,0 +1,51 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-36-grep-err-usage",
+  "steps": [
+    {
+      "script": "grep; echo $?"
+    },
+    {
+      "script": "grep -i; echo $?"
+    },
+    {
+      "script": "grep -z foo a.txt; echo $?"
+    },
+    {
+      "script": "grep -ib foo a.txt"
+    },
+    {
+      "script": "grep --bogus foo a.txt; echo $?"
+    },
+    {
+      "script": "grep --count=1 foo a.txt"
+    },
+    {
+      "script": "grep -i=1 foo a.txt"
+    },
+    {
+      "script": "grep --Ignore-case foo a.txt"
+    },
+    {
+      "script": "grep --bogus -z foo a.txt"
+    },
+    {
+      "script": "grep -z --bogus foo a.txt"
+    },
+    {
+      "script": "grep --version"
+    },
+    {
+      "script": "grep -V"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "errors"
+  ],
+  "title": "grep usage and unknown option diagnostics"
+}

@@ -1,0 +1,37 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/09-basename-plain",
+  "steps": [
+    {
+      "script": "basename /a/b/c.txt"
+    },
+    {
+      "script": "basename c.txt"
+    },
+    {
+      "script": "basename a/b/"
+    },
+    {
+      "script": "basename a//"
+    },
+    {
+      "script": "basename ./a"
+    },
+    {
+      "script": "basename ''"
+    },
+    {
+      "script": "basename 'a b/c d'"
+    },
+    {
+      "script": "basename é/ü.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "basename"
+  ],
+  "title": "basename plain operands"
+}

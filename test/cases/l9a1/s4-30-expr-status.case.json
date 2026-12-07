@@ -1,0 +1,38 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-30-expr-status",
+  "steps": [
+    {
+      "script": "expr 0; echo $?"
+    },
+    {
+      "script": "expr ''; echo $?"
+    },
+    {
+      "script": "expr 1 - 1; echo $?"
+    },
+    {
+      "script": "expr a : b; echo $?"
+    },
+    {
+      "script": "expr 5; echo $?"
+    },
+    {
+      "script": "expr abc; echo $?"
+    },
+    {
+      "script": "expr -1; echo $?"
+    },
+    {
+      "script": "expr ' '; echo $?"
+    },
+    {
+      "script": "expr 0 + 0; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr exit codes for null vs non-null results"
+}

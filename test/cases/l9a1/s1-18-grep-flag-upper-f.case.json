@@ -1,0 +1,30 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n"
+  },
+  "id": "l9a1/s1-18-grep-flag-upper-f",
+  "steps": [
+    {
+      "script": "grep -F 'foo bar' a.txt"
+    },
+    {
+      "script": "grep -F '.' a.txt; echo $?"
+    },
+    {
+      "script": "grep -F -i FOO2 a.txt"
+    },
+    {
+      "script": "grep -F -x foo a.txt"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -F fixed strings (coverage)"
+}

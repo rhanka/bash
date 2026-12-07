@@ -1,0 +1,23 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l9a1/s4-03-tr-flag-upper-c",
+  "steps": [
+    {
+      "script": "tr -C 'a-z\\n' _",
+      "stdin": "Hello, World 123\n"
+    },
+    {
+      "script": "tr -C -d 'a-z\\n'",
+      "stdin": "Hello, World 123\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr",
+    "coverage"
+  ],
+  "title": "tr -C complement (coverage)"
+}

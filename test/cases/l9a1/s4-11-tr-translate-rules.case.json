@@ -1,0 +1,43 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-11-tr-translate-rules",
+  "steps": [
+    {
+      "script": "tr aa xy",
+      "stdin": "aabbcc\n"
+    },
+    {
+      "script": "tr abc xy",
+      "stdin": "aabbcc\n"
+    },
+    {
+      "script": "tr ab xyz",
+      "stdin": "aabbcc\n"
+    },
+    {
+      "script": "tr a ''",
+      "stdin": "aabbcc\n"
+    },
+    {
+      "script": "tr abab xyzw",
+      "stdin": "aabbcc\n"
+    },
+    {
+      "script": "tr -c 'a\\n' xyz",
+      "stdin": "aabbcc\n"
+    },
+    {
+      "script": "tr a-c x-z",
+      "stdin": "aabbcc\n"
+    },
+    {
+      "script": "tr a-c X",
+      "stdin": "aabbcc\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr"
+  ],
+  "title": "tr SET1/SET2 mapping length, duplicates, empty SET2, and -c"
+}

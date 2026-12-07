@@ -1,0 +1,28 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/a.txt": "foo\nFOO\nbar\nfoo bar\nbaz qux\nfoo2\n",
+    "/w/b.txt": "bar\nfoo\n"
+  },
+  "id": "l9a1/s1-15-grep-flag-e",
+  "steps": [
+    {
+      "script": "grep -e foo -e bar b.txt"
+    },
+    {
+      "script": "grep -e '^b' -e 'x$' -c a.txt"
+    },
+    {
+      "script": "grep -e foo a.txt -e baz"
+    }
+  ],
+  "tags": [
+    "s1",
+    "grep",
+    "coverage"
+  ],
+  "title": "grep -e explicit pattern list (coverage)"
+}

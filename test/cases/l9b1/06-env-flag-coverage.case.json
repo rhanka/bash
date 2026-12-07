@@ -1,0 +1,29 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/06-env-flag-coverage",
+  "steps": [
+    {
+      "script": "env -i -u A A=1"
+    },
+    {
+      "script": "env -i -uA"
+    },
+    {
+      "script": "env -i --unset=A"
+    },
+    {
+      "script": "env --ignore-environment -i"
+    },
+    {
+      "script": "env -i -u -i"
+    }
+  ],
+  "tags": [
+    "s1",
+    "env",
+    "coverage"
+  ],
+  "title": "env flag coverage hits"
+}

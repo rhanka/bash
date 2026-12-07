@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3",
+    "/home/user/café.txt": "x\n",
+    "/home/user/d/k.txt": "k\n",
+    "/home/user/e.txt": ""
+  },
+  "id": "l9b1/18-head-headers",
+  "steps": [
+    {
+      "script": "head -n 1 a.txt b.txt"
+    },
+    {
+      "script": "head -n 1 b.txt a.txt"
+    },
+    {
+      "script": "head -n 1 e.txt a.txt"
+    },
+    {
+      "script": "head -c 5 a.txt b.txt"
+    },
+    {
+      "script": "head -n 1 café.txt e.txt"
+    },
+    {
+      "script": "head -n 1 /home/user/a.txt ./b.txt ../user/d/k.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "head"
+  ],
+  "title": "head multiple-file headers"
+}

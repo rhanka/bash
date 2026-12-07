@@ -1,0 +1,44 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-26-expr-logic",
+  "steps": [
+    {
+      "script": "expr 5 \\| 0"
+    },
+    {
+      "script": "expr 0 \\| 7"
+    },
+    {
+      "script": "expr '' \\| x"
+    },
+    {
+      "script": "expr a \\| b"
+    },
+    {
+      "script": "expr 5 \\& 3"
+    },
+    {
+      "script": "expr 0 \\& 3; echo $?"
+    },
+    {
+      "script": "expr 5 \\& ''; echo $?"
+    },
+    {
+      "script": "expr a \\| b \\& 0"
+    },
+    {
+      "script": "expr 0 \\| 0 \\| 3"
+    },
+    {
+      "script": "expr 0 \\| 0; echo $?"
+    },
+    {
+      "script": "expr 1 \\& 2 \\& 3"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr | and & logical operators"
+}

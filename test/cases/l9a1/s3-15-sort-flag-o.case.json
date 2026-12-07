@@ -1,0 +1,28 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/s1.txt": "a\nc\ne\n",
+    "/w/w.txt": "pear\napple\nfig\napple\nbanana\n"
+  },
+  "id": "l9a1/s3-15-sort-flag-o",
+  "steps": [
+    {
+      "script": "sort -o out.txt w.txt; echo $?; cat out.txt"
+    },
+    {
+      "script": "sort -o w.txt w.txt; cat w.txt"
+    },
+    {
+      "script": "sort -o new/dir/o.txt s1.txt; cat new/dir/o.txt"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort -o output file including in-place and auto-parents (coverage)"
+}

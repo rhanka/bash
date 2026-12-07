@@ -1,0 +1,51 @@
+{
+  "cwd": "/w",
+  "files": {
+    "/w/c.csv": "bob,30,nyc\namy,25,sfo\ncal,12,atl\ndan,9,nyc\neve,30,atl\n",
+    "/w/k.txt": "bob 30 nyc\namy 25 sfo\ncal 12 atl\ndan 9 nyc\neve 30 atl\n"
+  },
+  "id": "l9a1/s3-18-sort-key-forms",
+  "steps": [
+    {
+      "script": "sort -k 2,2 -k 1,1 k.txt"
+    },
+    {
+      "script": "sort -k 2n k.txt"
+    },
+    {
+      "script": "sort -k 2,2nr k.txt"
+    },
+    {
+      "script": "sort -k 2,2n -k 1,1r k.txt"
+    },
+    {
+      "script": "sort -n -k 2,2 -k 3,3 k.txt"
+    },
+    {
+      "script": "sort -t , -k 2.1,2.1 -k 1 c.csv"
+    },
+    {
+      "script": "sort -t , -k 1.2 c.csv"
+    },
+    {
+      "script": "sort -k 9 k.txt"
+    },
+    {
+      "script": "sort -t , -k 3,2 c.csv"
+    },
+    {
+      "script": "sort -k 3,3 -k 2,2 k.txt"
+    },
+    {
+      "script": "sort -r -k 3,3 k.txt"
+    },
+    {
+      "script": "sort -k 3,3 -r k.txt"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort"
+  ],
+  "title": "sort key span, options, out-of-range fields, and reversed end"
+}

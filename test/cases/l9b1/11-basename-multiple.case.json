@@ -1,0 +1,25 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l9b1/11-basename-multiple",
+  "steps": [
+    {
+      "script": "basename -a a/b c/d e"
+    },
+    {
+      "script": "basename --multiple /p/q /r/s"
+    },
+    {
+      "script": "basename -a x"
+    },
+    {
+      "script": "basename -a a '' b"
+    }
+  ],
+  "tags": [
+    "s1",
+    "basename"
+  ],
+  "title": "basename -a and --multiple"
+}

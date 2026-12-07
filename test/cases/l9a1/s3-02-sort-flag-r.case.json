@@ -1,0 +1,25 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/n.txt": "10\n9\n-1\n1.5\n100\n\n2\n",
+    "/w/w.txt": "pear\napple\nfig\napple\nbanana\n"
+  },
+  "id": "l9a1/s3-02-sort-flag-r",
+  "steps": [
+    {
+      "script": "sort -r w.txt"
+    },
+    {
+      "script": "sort -r -n n.txt"
+    }
+  ],
+  "tags": [
+    "s3",
+    "sort",
+    "coverage"
+  ],
+  "title": "sort -r reverse (coverage)"
+}

@@ -1,0 +1,41 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"
+  },
+  "id": "l9b1/22-head-count-forms",
+  "steps": [
+    {
+      "script": "head -n 2x a.txt"
+    },
+    {
+      "script": "head -n 1.9 a.txt"
+    },
+    {
+      "script": "head -n ' 2' a.txt"
+    },
+    {
+      "script": "head -n +2 a.txt"
+    },
+    {
+      "script": "head -n -0 a.txt"
+    },
+    {
+      "script": "head -c 2x a.txt"
+    },
+    {
+      "script": "head -n 1 -n 2 a.txt"
+    },
+    {
+      "script": "head -n 2 -c 1 a.txt"
+    }
+  ],
+  "tags": [
+    "s2",
+    "head"
+  ],
+  "title": "head lenient count forms and overriding"
+}

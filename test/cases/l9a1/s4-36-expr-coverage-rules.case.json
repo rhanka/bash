@@ -1,0 +1,18 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l9a1/s4-36-expr-coverage-rules",
+  "steps": [
+    {
+      "script": "expr 1 - 1; expr 5 \\> 3; expr -d : -d"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr",
+    "coverage"
+  ],
+  "title": "expr emits zero command-flag coverage hits (coverage)"
+}

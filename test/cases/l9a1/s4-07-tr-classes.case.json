@@ -1,0 +1,59 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-07-tr-classes",
+  "steps": [
+    {
+      "script": "tr '[:lower:]' '[:upper:]'",
+      "stdin": "Hello, World 123\t!\n"
+    },
+    {
+      "script": "tr '[:upper:]' '[:lower:]'",
+      "stdin": "Hello, World 123\t!\n"
+    },
+    {
+      "script": "tr -d '[:digit:]'",
+      "stdin": "Hello, World 123\t!\n"
+    },
+    {
+      "script": "tr -d '[:punct:]'",
+      "stdin": "Hello, World 123\t!\n"
+    },
+    {
+      "script": "tr -d '[:alpha:]'",
+      "stdin": "Hello, World 123\t!\n"
+    },
+    {
+      "script": "tr -d '[:blank:]'",
+      "stdin": "Hello, World 123\t!\n"
+    },
+    {
+      "script": "tr -s '[:space:]'",
+      "stdin": "Hello, World 123\t!\n"
+    },
+    {
+      "script": "tr -cd '[:alnum:]'",
+      "stdin": "Hello, World 123\t!\n"
+    },
+    {
+      "script": "tr -cd '[:xdigit:]'",
+      "stdin": "Hello, World 123\t!\n"
+    },
+    {
+      "script": "tr -cd '[:graph:]'",
+      "stdin": "Hello, World 123\t!\n"
+    },
+    {
+      "script": "tr -cd '[:print:]'",
+      "stdin": "Hello, World 123\t!\n"
+    },
+    {
+      "script": "tr -d '[:cntrl:]'",
+      "stdin": "Hello, World 123\t!\n"
+    }
+  ],
+  "tags": [
+    "s4",
+    "tr"
+  ],
+  "title": "tr all 12 POSIX character classes"
+}

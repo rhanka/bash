@@ -1,0 +1,51 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n",
+    "/home/user/b.txt": "b1\nb2\nb3",
+    "/home/user/f.tsv": "a\tb\tc\td\n1\t2\t3\t4\nx\t\tz\t\n",
+    "/home/user/n2.txt": "abc\ndef"
+  },
+  "id": "l9b1/57-div-cut-operands-and-invalid-list",
+  "steps": [
+    {
+      "script": "cut -c 1 b.txt n2.txt"
+    },
+    {
+      "script": "cut -c 1 b.txt nope n2.txt; echo \"[$?]\""
+    },
+    {
+      "script": "echo xy | cut -c 1 b.txt -"
+    },
+    {
+      "script": "echo xy | cut -c 2 - b.txt"
+    },
+    {
+      "script": "echo pre; cut -f 0 f.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut -c 3-2 a.txt; echo \"[$?]\""
+    },
+    {
+      "script": "cut -f a f.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut -f 1,,2 f.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut -f 1, f.tsv; echo \"[$?]\""
+    },
+    {
+      "script": "cut -f 0 nope; echo \"[$?]\""
+    }
+  ],
+  "tags": [
+    "s3",
+    "cut",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b1-11, P-L9b1-12): cut per-operand processing, -, and invalid range exit 1"
+}
