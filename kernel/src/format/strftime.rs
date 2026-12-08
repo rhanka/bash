@@ -2,7 +2,6 @@
 
 use super::FormatLimitKind;
 use crate::mem::{Budget, KVec};
-use core::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TzSpec {
@@ -337,17 +336,123 @@ impl SmallBuf {
     fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
-}
-
-impl Write for SmallBuf {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let end = self.len.checked_add(s.len()).ok_or(core::fmt::Error)?;
-        self.bytes
-            .get_mut(self.len..end)
-            .ok_or(core::fmt::Error)?
-            .copy_from_slice(s.as_bytes());
-        self.len = end;
-        Ok(())
+    fn push_bytes(&mut self, b: &[u8]) {
+        let end = self.len.saturating_add(b.len());
+        if end > self.bytes.len() {
+            return;
+        }
+        if let Some(slot) = self.bytes.get_mut(self.len..end) {
+            slot.copy_from_slice(b);
+            self.len = end;
+        }
+    }
+    fn push_str(&mut self, s: &str) {
+        self.push_bytes(s.as_bytes());
+    }
+    fn push_byte(&mut self, b: u8) {
+        self.push_bytes(&[b]);
+    }
+    fn push_u64_digits(&mut self, mut v: u64) {
+        let mut tmp = [0u8; 20];
+        let mut i = tmp.len();
+        loop {
+            i = i.saturating_sub(1);
+            if let Some(slot) = tmp.get_mut(i) {
+                *slot = b'0' + (v % 10) as u8;
+            }
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        if let Some(digits) = tmp.get(i..) {
+            self.push_bytes(digits);
+        }
+    }
+    fn push_i64(&mut self, v: i64) {
+        if v < 0 {
+            self.push_byte(b'-');
+            self.push_u64_digits(v.unsigned_abs());
+        } else {
+            self.push_u64_digits(v as u64);
+        }
+    }
+    fn push_zero_pad_i64(&mut self, v: i64, width: usize) {
+        let abs = v.unsigned_abs();
+        let mut digits = [0u8; 20];
+        let mut i = digits.len();
+        let mut t = abs;
+        loop {
+            i = i.saturating_sub(1);
+            if let Some(slot) = digits.get_mut(i) {
+                *slot = b'0' + (t % 10) as u8;
+            }
+            t /= 10;
+            if t == 0 {
+                break;
+            }
+        }
+        let digits = match digits.get(i..) {
+            Some(d) => d,
+            None => return,
+        };
+        let total = digits.len() + usize::from(v < 0);
+        if v < 0 {
+            self.push_byte(b'-');
+        }
+        let pads = width.saturating_sub(total);
+        for _ in 0..pads {
+            self.push_byte(b'0');
+        }
+        self.push_bytes(digits);
+    }
+    fn push_zero_pad_u64(&mut self, v: u64, width: usize) {
+        let mut digits = [0u8; 20];
+        let mut i = digits.len();
+        let mut t = v;
+        loop {
+            i = i.saturating_sub(1);
+            if let Some(slot) = digits.get_mut(i) {
+                *slot = b'0' + (t % 10) as u8;
+            }
+            t /= 10;
+            if t == 0 {
+                break;
+            }
+        }
+        let digits = match digits.get(i..) {
+            Some(d) => d,
+            None => return,
+        };
+        let pads = width.saturating_sub(digits.len());
+        for _ in 0..pads {
+            self.push_byte(b'0');
+        }
+        self.push_bytes(digits);
+    }
+    fn push_space_pad_u64(&mut self, v: u64, width: usize) {
+        let mut digits = [0u8; 20];
+        let mut i = digits.len();
+        let mut t = v;
+        loop {
+            i = i.saturating_sub(1);
+            if let Some(slot) = digits.get_mut(i) {
+                *slot = b'0' + (t % 10) as u8;
+            }
+            t /= 10;
+            if t == 0 {
+                break;
+            }
+        }
+        let digits = match digits.get(i..) {
+            Some(d) => d,
+            None => return,
+        };
+        let pads = width.saturating_sub(digits.len());
+        for _ in 0..pads {
+            self.push_byte(b' ');
+        }
+        self.push_bytes(digits);
     }
 }
 
@@ -373,7 +478,10 @@ pub fn format_strftime(
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<KVec<u8>, FormatLimitKind> {
     let mut state = StrftimeState::new(epoch_sec, parse_tz_spec(tz), b);
-    Ok(resume_strftime(format, max_operations, max_output_bytes, b, work, &mut state, || true)?.unwrap())
+    match resume_strftime(format, max_operations, max_output_bytes, b, work, &mut state, || true)? {
+        Some(v) => Ok(v),
+        None => Err(FormatLimitKind::StrftimeIterations { max_ops: max_operations }),
+    }
 }
 
 pub(super) struct StrftimeState {
@@ -438,13 +546,13 @@ pub(super) fn resume_strftime(
 
         match spec {
             b'%' => {
-                let _ = buf.write_str("%");
+                buf.push_str("%");
             }
             b'a' => {
-                let _ = buf.write_str(ABBR_DAYS[dt.weekday as usize]);
+                buf.push_str(ABBR_DAYS[dt.weekday as usize]);
             }
             b'A' => {
-                let _ = buf.write_str(FULL_DAYS[dt.weekday as usize]);
+                buf.push_str(FULL_DAYS[dt.weekday as usize]);
             }
             b'b' | b'h' => {
                 let _ = buf.write_str(ABBR_MONTHS[(dt.month - 1) as usize]);
