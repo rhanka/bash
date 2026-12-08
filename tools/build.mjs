@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { join, relative, resolve, sep } from "node:path";
 import { repoRoot, components, coreImports, foreignImports, run, tryRun, sha256File, toolBin, walk } from "./lib.mjs";
 import { bindingsProblems } from "./bindings.mjs";
+import { auditLowMemory } from "./low-memory-audit.mjs";
 import { transpileComponent, JCO_VERSION } from "./transpile.mjs";
 import { verifyEngineAbi } from "./abi-check.mjs";
 
@@ -184,6 +185,8 @@ async function main() {
   for (const c of names) {
     cores[c] = buildCore(c, all[c]);
     if (all[c].wasmOpt && wasmOpt) optimizeCore(c, all[c], cores[c]);
+    // The low-memory assumption must hold on the exact bytes the snapshot captures.
+    if (all[c].wasmOpt?.args.includes("--low-memory-unused") && wasmOpt) auditLowMemory(cores[c]);
   }
   // The snapshot image is captured from the exact linked layout and registered as an internal
   // export before final component embed/new (spec L2c section 4.7).
