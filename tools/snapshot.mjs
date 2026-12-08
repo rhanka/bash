@@ -8,6 +8,10 @@
 // its latch global to the core module, in place. The image is installed before final component
 // embed/new; capture and augmentation are byte-deterministic, so G3 stays green.
 //
+// OD12 (a): the shipped build carries no segment (`"snapshot": false` in tools/components.json).
+// `SZ_SNAPSHOT=1 node tools/build.mjs` still captures one into `tmp/snapshot-build` for the
+// keep/drop measurement; the host cold path works without it.
+//
 // No reference source, no dependency, no Python. Node built-ins only.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";

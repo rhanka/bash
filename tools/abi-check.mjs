@@ -37,7 +37,16 @@ const signature = (line) => {
 const id = /\$"[^"]+"|\$[^\s()]+|\d+/;
 const coreFunc = new RegExp("\\(func(?: (" + id.source + "))? \\(;(\\d+);\\)");
 
-export function checkLoaderCore(wat, { requireRestore = true } = {}) {
+const RESTORE_EXPORT = "__restore_default";
+const RESTORE_EXPORT_BYTES = Buffer.from(RESTORE_EXPORT, "utf8");
+
+/** Whether a core module carries the appended snapshot restore entry, without decoding the module.
+ * OD12 (a): the shipped kernel has none, and the ABI check then requires no `__restore_default`. */
+export function hasRestore(coreBytes) {
+  return Buffer.from(coreBytes).includes(RESTORE_EXPORT_BYTES);
+}
+
+export function checkLoaderCore(wat, { requireRestore = false } = {}) {
   const imports = Object.create(null);
   const exports = Object.create(null);
   const funcs = new Map();
@@ -86,8 +95,8 @@ export function checkLoaderCore(wat, { requireRestore = true } = {}) {
     cabi_realloc: wasmSignature(["i32", "i32", "i32", "i32"], ["i32"]),
     memcmp: wasmSignature(["i32", "i32", "i32"], ["i32"]),
     // L2c snapshot restore: Wasm-internal exports, invisible to the WIT. The generator appends
-    // `__restore_default`; the other two are hand-written glue helpers it calls by index.
-    // SZ-A9 / OD12: the snapshot-less kernel omits only `__restore_default`.
+    // `__restore_default` only in a snapshot build; the other two are hand-written glue helpers.
+    // OD12 (a): the shipped kernel omits the segment, so the entry matters only when it is present.
     __restore_preflight: wasmSignature(["i32"], ["i32"]),
     __restore_grow: wasmSignature(["i32"], ["i32"]),
     __snapshot_probe: wasmSignature([], ["i64"]),
@@ -98,7 +107,7 @@ export function checkLoaderCore(wat, { requireRestore = true } = {}) {
     __analyze_sites: wasmSignature(Array(7).fill("i32"), ["i32"]),
     __analysis_release: wasmSignature(),
   };
-  if (requireRestore) expectedExports.__restore_default = wasmSignature([], ["i64"]);
+  if (requireRestore) expectedExports[RESTORE_EXPORT] = wasmSignature([], ["i64"]);
   if (memories.length !== 1 || !/^  \(memory \(;0;\) \d+\)$/.test(memories[0])) {
     throw new Error("ABI core must have one unshared wasm32 memory without a maximum");
   }
@@ -152,7 +161,7 @@ export function checkCanonicalLifts(wat) {
   assertAbiEqual(mapping, expected, "ABI component canonical lift");
 }
 
-export function verifyEngineAbi(root, componentPath, corePath, wasmTools, { requireRestore = true } = {}) {
+export function verifyEngineAbi(root, componentPath, corePath, wasmTools, { requireRestore = false } = {}) {
   const witPath = join(root, "wit", "sentropic-bash.wit");
   checkWit(readWit(witPath, wasmTools), readWit(componentPath, wasmTools));
   const skeleton = (path) => run(wasmTools, ["print", "--skeleton", path], { maxBuffer: 1 << 24 });
