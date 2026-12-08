@@ -24,10 +24,10 @@ test: build
 
 bench:
 	@if [ "$${GITHUB_ACTIONS}" != "true" ]; then echo "bench: refuses to run outside CI (owner rule SZ 8.1)"; exit 1; fi
-	# BENCH_BASE_ROOT is required in CI: run.mjs fails closed without the base
-	# worktree instead of judging the PR with PR judges (SZ 8.1). The declared
-	# one-time G-0 bootstrap passes BENCH_ARGS=--allow-g0-bootstrap via the workflow.
-	node bench/run.mjs --base-root "$${BENCH_BASE_ROOT}" $(BENCH_ARGS)
+	# BENCH_BASE_ROOT is required in CI: the base runner judges the PR tree
+	# (SZ 8.1). The one-time G-0 bootstrap is impossible once the base has
+	# bench/ (run.mjs fails if the flag is set against a base with judges).
+	node "$${BENCH_BASE_ROOT}/bench/run.mjs" --base-root "$${BENCH_BASE_ROOT}" --pr-root . --out tmp/bench-results $(BENCH_ARGS)
 
 check: check-attribution check-no-python check-no-deps build
 	node tools/check.mjs
