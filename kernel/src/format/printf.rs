@@ -1334,3 +1334,47 @@ pub fn format_awk_printf(
 
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LeadingInt;
+
+    fn parse_leading(raw: &[u8]) -> f64 {
+        let mut s = LeadingInt::default();
+        loop {
+            if let Some(v) = s.step(raw) {
+                return v;
+            }
+        }
+    }
+
+    #[test]
+    fn leading_int_parity_309_310_digits_and_signs() {
+        fn exp(s: &str) -> f64 { s.trim().parse::<f64>().unwrap() }
+        let cases = [
+            "1".to_owned() + &"0".repeat(308),
+            "1".to_owned() + &"0".repeat(309),
+            "-".to_owned() + &"1" + &"0".repeat(308),
+            "-".to_owned() + &"1" + &"0".repeat(309),
+            "9".repeat(309),
+            "9".repeat(310),
+            "-".to_owned() + &"9".repeat(309),
+            "-".to_owned() + &"9".repeat(310),
+            "+42".to_owned(),
+            "-42".to_owned(),
+            "   -12345".to_owned(),
+            "00042".to_owned(),
+        ];
+        for raw in cases {
+            assert_eq!(
+                parse_leading(raw.as_bytes()).to_bits(),
+                exp(&raw).to_bits(),
+                "LeadingInt raw={raw}"
+            );
+        }
+        assert_eq!(parse_leading(b"-42"), -42.0);
+        assert_eq!(parse_leading(b"   42"), 42.0);
+        assert_eq!(parse_leading(("9".repeat(310)).as_bytes()), f64::INFINITY);
+        assert_eq!(parse_leading(("-".to_owned() + &"9".repeat(310)).as_bytes()), f64::NEG_INFINITY);
+    }
+}
