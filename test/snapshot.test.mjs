@@ -142,82 +142,37 @@ test("a trap in one default test store leaves the other usable", async () => {
   assert.equal((await other.bash.exec("echo ok")).stdout, "ok\n");
 });
 
-test("a second restore and a restore after ordinary setup refuse cleanly", async () => {
-  const { testConfig } = await import("./abi/support.mjs");
-  const fresh = () => {
-    let seen = null;
-    const store = linkEngine((imports) => new WebAssembly.Instance(prodCore(), imports).exports,
-      { inspect: (s) => { seen = s; } });
-    return { store, seen: () => seen };
-  };
-  {
-    const { store, seen } = fresh();
-    assert.ok(typeof store._util.restoreDefault() === "object");
-    const before = Buffer.from(seen().exports.memory.buffer);
-    const pages = before.length / 65536;
-    const handles = seen().handles().map(({ id, kind }) => [id, kind]);
-    assert.equal(store._util.restoreDefault(), 0n);
-    assert.deepEqual(Buffer.from(seen().exports.memory.buffer), before);
-    assert.equal(seen().exports.memory.buffer.byteLength / 65536, pages);
-    assert.deepEqual(seen().handles().map(({ id, kind }) => [id, kind]), handles);
-  }
-  {
-    // Refusal immediately after configure, while USED is still zero.
-    const { store } = fresh();
-    store.engine.configure(268435456n);
-    assert.equal(store.engine.usage().used, 0n);
-    assert.equal(store._util.restoreDefault(), 0n);
-    assert.equal(store.engine.usage().ceiling, 268435456n);
-  }
-  {
-    // Restore after ordinary setup refuses, and the next ordinary call succeeds.
-    const { store } = fresh();
-    store.engine.configure(268435456n);
-    const vfs = store.engine.Vfs.create(134217728n);
-    store.engine.Shell.create(vfs, testConfig());
-    assert.equal(store._util.restoreDefault(), 0n);
-    assert.equal(store.engine.usage().ceiling, 268435456n);
-    vfs[Symbol.dispose]();
-  }
-});
-
-test("a refused growth writes nothing and registers nothing", async () => {
+test("a restore on a snapshot-less store is a clean refusal, not a state change", async () => {
   let seen = null;
   const store = linkEngine((imports) => new WebAssembly.Instance(prodCore(), imports).exports,
     { inspect: (s) => { seen = s; } });
-  const raw = seen.exports;
-  const before = Buffer.from(raw.memory.buffer);
-  assert.equal(raw.__restore_grow(1 << 20), 0);
-  assert.deepEqual(Buffer.from(raw.memory.buffer), before);
-  assert.deepEqual(seen.handles(), []);
-  // The helper leaves the latch untouched, so the restore still succeeds once...
-  assert.ok(typeof store._util.restoreDefault() === "object");
-  // ...and a retry on that core attempts no growth.
-  const pages = raw.memory.buffer.byteLength / 65536;
-  const bytes = Buffer.from(raw.memory.buffer);
-  assert.equal(store._util.restoreDefault(), 0n);
-  assert.equal(raw.memory.buffer.byteLength / 65536, pages);
-  assert.deepEqual(Buffer.from(raw.memory.buffer), bytes);
-});
-
-test("post-return and explicit disposal of both restored owners", async () => {
-  let seen = null;
-  const store = linkEngine((imports) => new WebAssembly.Instance(prodCore(), imports).exports,
-    { inspect: (s) => { seen = s; } });
-  const { vfs, shell } = store._util.restoreDefault();
-  assert.equal(seen.handles().length, 2);
-  vfs[Symbol.dispose]();
-  shell[Symbol.dispose]();
-  assert.deepEqual(seen.handles(), []);
+  // `binding.js` installs `restoreDefault` only when the core exports the entry, so there is no
+  // call to make and no latch to trip; OD12 (a) is exactly this absence in the shipped kernel.
+  assert.equal(store._util.restoreDefault, undefined);
+  store.engine.configure(268435456n);
+  const vfs = store.engine.Vfs.create(134217728n);
+  assert.ok(vfs);
   assert.equal(store.engine.usage().ceiling, 268435456n);
-  const replacement = store.engine.Vfs.create(134217728n);
-  assert.equal(seen.handles().length, 1);
-  replacement[Symbol.dispose]();
+  // The ordinary setup leaves the bootstrap memory alone: only the dropped image ever wrote it.
+  assert.ok(seen.exports.memory.buffer.byteLength > 0);
+  vfs[Symbol.dispose]();
 });
 
-test("a staged default shell restores at attach on the packaged browser entry", async () => {
+test("a core without the restore entry never installs the restore util", async () => {
+  const { watModule } = await import("./abi/support.mjs");
+  const stub = watModule(`(module
+    (memory (export "memory") 1)
+    (func (export "f") (param i32) (result i32) (local.get 0)))`);
+  assert.ok(WebAssembly.Module.exports(stub).some((entry) => entry.name === "memory"));
+  // `binding.js` keys the util off the core's exports, so a core that declares no entry has none,
+  // whatever the loader claims; this is the shipped case above, pinned at the binding level.
+  const store = linkEngine((imports) => new WebAssembly.Instance(stub, imports).exports);
+  assert.equal(store._util.restoreDefault, undefined);
+});
+
+test("a staged default shell configures at attach on the packaged browser entry", async () => {
   // The shell is constructed before compilation, so construction, queued writes and the
-  // registration all wait for attach; the restore runs first, exactly once.
+  // registration all wait for attach; the ordinary setup runs first, exactly once.
   const coreBytes = readFileSync(join(repoRoot, "dist/js/kernel/kernel.core.wasm"));
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
@@ -231,29 +186,29 @@ test("a staged default shell restores at attach on the packaged browser entry", 
     staged.registerCommand({ name: "late", execute: () => ({ stdout: "late\n", stderr: "", exitCode: 0 }) });
     await browser.Bash.precompile();
     assert.equal((await staged.exec("late")).stdout, "late\n");
-    assert.deepEqual(setupNames(seen.calls), ["__restore_default"]);
+    assert.deepEqual(setupNames(seen.calls), ORDINARY);
   } finally {
     globalThis.fetch = realFetch;
   }
 });
 
-test("precompiled browser shells restore and support synchronous access", async () => {
+test("precompiled browser shells configure and support synchronous access", async () => {
   const browser = await import("../dist/js/browser.js");
   let seen = null;
   const shell = new browser.Bash({ [INTERNAL]: { inspect: (s) => { seen = s; } } });
-  assert.deepEqual(setupNames(seen.calls), ["__restore_default"]);
+  assert.deepEqual(setupNames(seen.calls), ORDINARY);
   assert.equal(shell.execSync("echo hi").stdout, "hi\n");
   assert.equal((await shell.exec("echo hi")).stdout, "hi\n");
 });
 
-test("precompile with a caller-supplied module never restores", async () => {
+test("precompile with a caller-supplied module keeps the ordinary setup", async () => {
   // Runs last among the browser tests: the custom call taints the shared loader.
   const browser = await import("../dist/js/browser.js");
   await browser.Bash.precompile(new WebAssembly.Module(readFileSync(
     join(repoRoot, "dist/test/js/kernel-test/kernel-test.core.wasm"))));
   let seen = null;
   const shell = new browser.Bash({ [INTERNAL]: { inspect: (s) => { seen = s; } } });
-  assert.deepEqual(setupNames(seen.calls), ["configure", "[static]vfs.create", "[static]shell.create"]);
+  assert.deepEqual(setupNames(seen.calls), ORDINARY);
   assert.equal((await shell.exec("echo hi")).stdout, "hi\n");
   assert.equal(shell.execSync("echo hi").stdout, "hi\n");
 });
@@ -281,39 +236,12 @@ test("the jco binding uses ordinary initialization over the same component", asy
   assert.equal(probe.execSync("echo hi").stdout, "hi\n");
 });
 
-test("loggers are delivered on the restored path", async () => {
+test("loggers are delivered on the ordinary path", async () => {
   const lines = [];
   const { bash } = await build({ logger: { info: (...a) => lines.push(["info", ...a]), debug: (...a) => lines.push(["debug", ...a]) } });
   assert.equal((await bash.exec("echo hi")).exitCode, 0);
   assert.ok(lines.some(([level, event]) => level === "info" && event === "exec"));
   assert.ok(lines.some(([level, event]) => level === "info" && event === "exit"));
-});
-
-test("the image covers a nonzero-to-zero word and stays sorted, bounded and disjoint", async () => {
-  const { sectionBodies, parseSections, initialImage } = await import("../tools/snapshot.mjs");
-  const coreBytes = readFileSync(join(repoRoot, "dist/js/kernel/kernel.core.wasm"));
-  const sections = sectionBodies(coreBytes, parseSections(coreBytes));
-  const { image } = initialImage(sections);
-  const manifest = JSON.parse(readFileSync(join(repoRoot, "tmp", "snapshot-kernel.json"), "utf8"));
-  const snap = Buffer.from(manifest.image, "base64");
-  assert.equal(snap.length, manifest.imageBytes);
-  let covered = 0;
-  let offset = 0;
-  let prev = -1;
-  assert.ok(manifest.ranges.length > 0 && manifest.ranges.length <= 8192);
-  for (const { dst, len } of manifest.ranges) {
-    assert.ok(dst > prev, "ranges are sorted and disjoint");
-    prev = dst;
-    for (let i = 0; i < len; i++) {
-      if (image[dst + i] !== 0 && snap[offset + i] === 0) covered++;
-    }
-    offset += len;
-  }
-  assert.equal(offset, snap.length);
-  assert.ok(covered > 0, "a nonzero-to-zero word survives restoration");
-  assert.equal(manifest.initialPages, 17);
-  assert.ok(manifest.finalPages * 65536 <= 268435456);
-  assert.equal(manifest.stackPointer, 1048576);
 });
 
 test("the constructor reads each option once, so a hostile second read cannot slip past the predicate", async () => {
