@@ -32,30 +32,77 @@ export function enginesDir(root = repoRoot) {
   return join(root, "tmp", "bench-engines");
 }
 
-function npmEnv(root) {
-  return {
+function npmEnv(root, offline = true) {
+  const env = {
     ...process.env, LC_ALL: "C", TZ: "UTC", TMPDIR: join(root, "tmp", "bench-tmp"),
-    npm_config_cache: join(root, "tmp", "npmcache"), npm_config_offline: "true",
+    npm_config_cache: join(root, "tmp", "npmcache"),
   };
+  if (offline) env.npm_config_offline = "true"; // ours stays offline: zero runtime deps
+  return env;
 }
 
-/** Downloads the pinned tarball, verifies its integrity, and installs it offline
- * into a fresh consumer. Returns the installed package root. */
-export function installReference(pin, dest, root = repoRoot) {
+/** Committed reference-consumer template (a base judge path, bench/**). */
+export function refConsumerDir(root = repoRoot) {
+  return join(root, "bench", "ref-consumer");
+}
+
+/** True once the owner has committed the first-run package-lock.json. */
+export function hasRefLockfile(root = repoRoot) {
+  return existsSync(join(refConsumerDir(root), "package-lock.json"));
+}
+
+/** npm ci args for the reference: online (CI has network), reproducible, no scripts. */
+export function referenceInstallArgs() {
+  return ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
+}
+
+/** First-run args: resolve the reference tree from the registry into a lockfile. */
+export function referenceLockOnlyArgs() {
+  return ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"];
+}
+
+/** Fail closed unless the lockfile pins the exact tarball pins.json names. */
+export function assertRefLockfilePin(lockText, pin) {
+  let lock;
+  try {
+    lock = JSON.parse(lockText);
+  } catch {
+    throw new Error("reference lockfile is not JSON");
+  }
+  const entry = lock.packages?.[`node_modules/${pin.name}`];
+  if (entry?.version !== pin.version) throw new Error(`reference lockfile pins ${entry?.version} != ${pin.version}`);
+  if (entry?.integrity !== pin.integrity) throw new Error("reference lockfile integrity != pinned tarball integrity");
+  return true;
+}
+
+/** Verifies the pinned tarball (sha512), then installs the reference WITH its
+ * dependency tree from the registry: `npm ci` from the committed lockfile, or
+ * first-run generation (`npm install --package-lock-only`, uploaded for the
+ * owner to commit). Returns the installed package root. */
+export function installReference(pin, dest, root = repoRoot, opts = {}) {
   assertCI();
   rmSync(dest, { recursive: true, force: true });
   mkdirSync(dest, { recursive: true });
   mkdirSync(join(root, "tmp", "bench-tmp"), { recursive: true });
-  const res = fetchSync(pin.tarball);
-  const buf = Buffer.from(res);
+  const buf = Buffer.from(fetchSync(pin.tarball));
   if (!verifyIntegrity(buf, pin.integrity)) throw new Error(`reference tarball integrity mismatch for ${pin.name}@${pin.version}`);
-  const tarball = join(dest, `${pin.name}-${pin.version}.tgz`);
-  writeFileSync(tarball, buf);
   const consumer = join(dest, "consumer");
   mkdirSync(consumer, { recursive: true });
-  writeFileSync(join(consumer, "package.json"), JSON.stringify({ name: "bench-consumer", version: "0.0.0", private: true, type: "module" }));
-  execFileSync("npm", ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", tarball],
-    { cwd: consumer, env: npmEnv(root), stdio: "pipe" });
+  writeFileSync(join(consumer, "package.json"), readFileSync(join(refConsumerDir(root), "package.json")));
+  const templateLock = join(refConsumerDir(root), "package-lock.json");
+  if (existsSync(templateLock)) {
+    const lock = readFileSync(templateLock, "utf8");
+    assertRefLockfilePin(lock, pin);
+    writeFileSync(join(consumer, "package-lock.json"), lock);
+  } else {
+    execFileSync("npm", referenceLockOnlyArgs(), { cwd: consumer, env: npmEnv(root, false), stdio: "pipe" });
+    const generated = readFileSync(join(consumer, "package-lock.json"), "utf8");
+    assertRefLockfilePin(generated, pin);
+    const outDir = opts.resultsDir ?? join(root, "tmp", "bench-results");
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, "ref-consumer-package-lock.json"), generated);
+  }
+  execFileSync("npm", referenceInstallArgs(), { cwd: consumer, env: npmEnv(root, false), stdio: "pipe" });
   return join(consumer, "node_modules", pin.name);
 }
 

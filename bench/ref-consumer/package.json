@@ -1,0 +1,9 @@
+{
+  "name": "bench-ref-consumer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "just-bash": "3.6.0"
+  }
+}

@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { repoRoot, scratch } from "./helpers.mjs";
-import { assertCI, resolveNodeEntry, verifyIntegrity } from "../bench/fetch-engines.mjs";
+import { assertCI, assertRefLockfilePin, hasRefLockfile, refConsumerDir, referenceInstallArgs, referenceLockOnlyArgs, resolveNodeEntry, verifyIntegrity } from "../bench/fetch-engines.mjs";
 import { findChrome, runBrowserMetrics } from "../bench/browser-metrics.mjs";
 import { g0BaselineProposal, loadJudges, parseBenchArgs, renderMarkdown } from "../bench/run.mjs";
 import { assertM1cOracle, assertOracle, coldProgram, M1_EXPECT, M1C_BYTES, M1C_SOURCE, M1C_WARM_SOURCE, METRICS, referencePin, warmProgram } from "../bench/workloads.mjs";
@@ -83,6 +83,39 @@ test("integrity verification accepts the pinned bytes and rejects tampering", ()
   assert.equal(verifyIntegrity(buf, good), true);
   assert.equal(verifyIntegrity(Buffer.from("just-bash-3.6.1"), good), false);
   assert.equal(verifyIntegrity(buf, "sha512-!!!"), false);
+});
+
+test("the reference stages with npm ci from a committed lockfile, else first-run generation", () => {
+  assert.deepEqual(referenceInstallArgs(), ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]);
+  assert.ok(!referenceInstallArgs().includes("--offline")); // the tree comes from the registry (CI has network)
+  assert.ok(referenceLockOnlyArgs().includes("--package-lock-only"));
+  const src = readFileSync(join(repoRoot, "bench", "fetch-engines.mjs"), "utf8");
+  assert.match(src, /ref-consumer-package-lock\.json/); // first-run lockfile reaches the uploaded results
+  assert.match(src, /verifyIntegrity\(buf, pin\.integrity\)/); // the tarball sha512 check stays
+  const ours = src.slice(src.indexOf("export function installOurs"));
+  assert.match(ours, /--offline/); // ours stays offline
+});
+
+test("the ref-consumer template pins just-bash exactly and the lockfile gate is fail-closed", () => {
+  const tpl = JSON.parse(readFileSync(join(refConsumerDir(), "package.json"), "utf8"));
+  assert.equal(tpl.dependencies["just-bash"], "3.6.0"); // exact, matches bench/pins.json
+  assert.equal(hasRefLockfile(join(repoRoot, "tools")), false);
+  const pin = referencePin();
+  const good = JSON.stringify({ packages: { "node_modules/just-bash": { version: "3.6.0", integrity: pin.integrity } } });
+  assert.equal(assertRefLockfilePin(good, pin), true);
+  assert.throws(() => assertRefLockfilePin("not json", pin), /not JSON/);
+  assert.throws(() => assertRefLockfilePin(JSON.stringify({ packages: {} }), pin), /!= 3\.6\.0/);
+  assert.throws(() => assertRefLockfilePin(JSON.stringify({ packages: { "node_modules/just-bash": { version: "3.6.0", integrity: "sha512-bad" } } }), pin), /integrity/);
+});
+
+test("the runner uploads the first-run lockfile and flags the commit follow-up", () => {
+  const src = readFileSync(join(repoRoot, "bench", "run.mjs"), "utf8");
+  assert.match(src, /resultsDir: outDir/);
+  assert.match(src, /bench\/ref-consumer\/package-lock\.json/);
+});
+
+test("our own package has zero runtime dependencies, so its install stays offline", () => {
+  assert.deepEqual(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).dependencies, {});
 });
 
 test("entry resolution reads package metadata only", () => {

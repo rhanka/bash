@@ -35,6 +35,7 @@ Land the SZ-0b slice: a CI-only speed bench (`bench.yml`) that runs M1, M1c, M2 
 - `BR76-EX3` (new root `CODEOWNERS`, outside the allowed paths): OD13 requires owner review on the §8.1 protected paths; GitHub enforces it only via CODEOWNERS. Impact: review request only, no CI effect. Rollback: delete the file.
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
+- `BR76-FIX2` (Room 2: reference needs its dep tree; npm cache here holds only the just-bash packument, so no offline pin): CI installs the reference online with `npm ci` from `bench/ref-consumer/package-lock.json`; the first run generates it (`npm install --package-lock-only`) and uploads it with the `sz-0b-baseline` artifact. Follow-up: owner/conductor commits it to `bench/ref-consumer/` after the first green run. Rollback: delete `bench/ref-consumer/`.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline & constraints**

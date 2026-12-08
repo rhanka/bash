@@ -88,7 +88,9 @@ async function main(argv = process.argv.slice(2)) {
   const { gate, work, fetch, pin, from, bootstrap: isBootstrap } = await loadJudges(baseRoot, { bootstrap });
   const ownerNotices = [];
   const engines = join(repoRoot, "tmp", "bench-engines");
-  const refRoot = fetch.installReference(pin, join(engines, "ref"));
+  const refRoot = fetch.installReference(pin, join(engines, "ref"), repoRoot, { resultsDir: outDir });
+  if (existsSync(join(outDir, "ref-consumer-package-lock.json")))
+    ownerNotices.push("first-run reference lockfile generated (no network here to pin it); commit tmp/bench-results/ref-consumer-package-lock.json to bench/ref-consumer/package-lock.json as a follow-up");
   const refPkg = JSON.parse(readFileSync(join(refRoot, "package.json"), "utf8"));
   if (refPkg.version !== pin.version) throw new Error(`reference ${refPkg.version} != pinned ${pin.version}`);
   const refEntry = fetch.resolveNodeEntry(refPkg);
