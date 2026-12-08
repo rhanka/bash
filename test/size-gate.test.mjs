@@ -447,3 +447,110 @@ test("the track CLI resolves raises in the base checkout, never the PR tree", ()
   assert.deepEqual(seen, { id: "D-1", cwd: "base-root" });
   assert.equal(gate.defaultRunCli("D-1", undefined), null);
 });
+
+test("ceilings must be finite non-negative integers or the gate fails closed", () => {
+  const bad = fixtureBudget();
+  bad.rules.r1.ceiling = "many";
+  assert.match(validateCeilings(bad).join(), /r1\.ceiling/);
+  const frac = fixtureBudget();
+  frac.rules.r6.maxBytes = 1.5;
+  assert.match(validateCeilings(frac).join(), /maxBytes/);
+  assert.throws(() => ruleCounts(tinyWasm([["big", 6001]]), { maxBytes: 1.5 }), /finite non-negative/);
+  assert.equal(ruleCounts(tinyWasm([["big", 6001]]), { maxBytes: 6000, exceptions: ["big"] }).r6, 0);
+});
+
+test("compareBase fails closed on a missing base artefact and grants cap headroom", (t) => {
+  const root = fixtureRoot(t, {});
+  const pr = join(root, "pr"), emptyBase = join(root, "empty");
+  mkdirSync(join(pr, "js"), { recursive: true });
+  mkdirSync(emptyBase, { recursive: true });
+  writeFileSync(join(pr, "js", "eager.js"), Buffer.from("x".repeat(100)));
+  writeFileSync(join(pr, "js", "core.wasm"), tinyWasm([["a", 2]]));
+  const m = evalBudget(fixtureBudget(), pr);
+  assert.match(compareBase(m, emptyBase, fixtureBudget(), fixtureBudget(), []).problems.map((p) => p.fail).join(), /base build is missing/);
+  const grown = fixtureBudget();
+  grown.nodes.find((n) => n.id === "eager").cap = 100000;
+  assert.equal(compareBase(evalBudget(grown, pr), pr, grown, grown, []).problems.length, 0);
+});
+
+test("structure pins namedBuild, projection, history, merged and reserve caps", () => {
+  const base = { ...fixtureBudget(), namedBuild: { namedCore: "tmp/size-named/kernel.core.wasm", namedCoreBuild: "rc" }, projectionEnforced: false };
+  const flipped = { ...base, projectionEnforced: true };
+  assert.match(checkStructure(flipped, base, []).map((p) => p.fail).join(), /projectionEnforced/);
+  const hist = fixtureBudget();
+  hist.raiseHistory = [];
+  assert.match(checkStructure(hist, { ...fixtureBudget(), raiseHistory: ["D1"] }, []).map((p) => p.fail).join(), /raiseHistory/);
+  const merged = fixtureBudget();
+  merged.families[0].merged = [{ name: "cat", gz: 0 }];
+  assert.match(checkStructure(merged, fixtureBudget(), []).map((p) => p.fail).join(), /merged/);
+  const lowReserve = fixtureBudget();
+  lowReserve.nodes.find((n) => n.id === "reserve").cap = 0;
+  assert.match(checkStructure(lowReserve, fixtureBudget(), []).map((p) => p.fail).join(), /reserve/);
+  const lowUnbuilt = fixtureBudget();
+  lowUnbuilt.families[0].cap = 0;
+  assert.match(checkStructure(lowUnbuilt, fixtureBudget(), []).map((p) => p.fail).join(), /fs/);
+});
+
+test("decision flow: last event wins, reject clears, actor must be the owner, corrupt lines fail", (t) => {
+  const track = fixtureRoot(t, {});
+  const raise = { node: "core", oldCap: 1000, newCap: 1001 };
+  const ev = (type, payload, by = "human:owner") => JSON.stringify({ aggregate: "decision", aggregateId: "D1", by, type, payload }) + "\n";
+  const created = ev("decision.created", { accountable: "owner", sizeRaise: raise, dossier: { options: [{ id: "approve", sizeRaise: raise }, { id: "reject" }] } });
+  const approve = ev("decision.option-selected", { optionId: "approve" });
+  const reject = ev("decision.option-selected", { optionId: "reject" });
+  const go = ev("decision.outcome", { to: "go" });
+  const blocked = ev("decision.outcome", { to: "blocked" });
+  const run = (lines) => { writeFileSync(join(track, "events.jsonl"), lines); return resolveRaiseDecision(track, "D1", { runCli: () => null }); };
+  assert.deepEqual(run(created + approve + go + blocked), null);
+  assert.deepEqual(run(created + approve + reject + go), null);
+  assert.deepEqual(run(created + reject + approve + go), { ...raise, via: "file" });
+  assert.deepEqual(run(created + approve + ev("decision.outcome", { to: "go" }, "human:intruder")), null);
+  assert.deepEqual(run(created + ev("decision.option-selected", { optionId: "approve" }, "human:intruder") + go), null);
+  assert.deepEqual(run(created + "{ not json\n" + approve + go), null);
+});
+
+test("raise flow end to end: one decision covers the leaf and its ancestors, the follow-up code PR lands within the cap", (t) => {
+  const root = fixtureRoot(t, {});
+  const dir = join(root, "pr"), track = join(root, ".track"), grownDir = join(root, "grown");
+  mkdirSync(join(dir, "js"), { recursive: true });
+  mkdirSync(track, { recursive: true });
+  mkdirSync(join(grownDir, "js"), { recursive: true });
+  writeFileSync(join(dir, "js", "eager.js"), Buffer.from("x".repeat(100)));
+  writeFileSync(join(dir, "js", "core.wasm"), tinyWasm([["a", 2]]));
+  writeFileSync(join(grownDir, "js", "eager.js"), Buffer.from("x".repeat(200)));
+  writeFileSync(join(grownDir, "js", "core.wasm"), tinyWasm([["a", 2]]));
+  const base = fixtureBudget();
+  base.familiesNode.cap = base.families.reduce((s, f) => s + f.cap, 0);
+  base.nodes.find((n) => n.id === "p-total").cap = 1500 + 1000 + 7000 + 5000;
+  const pr = fixtureBudget({ raise: [{ decision: "D1", node: "core", oldCap: 1000, newCap: 1010 }], raiseHistory: ["D1"] });
+  pr.nodes.find((n) => n.id === "core").cap = 1010;
+  pr.familiesNode.cap = pr.families.reduce((s, f) => s + f.cap, 0);
+  const capById = new Map([...pr.nodes.map((n) => [n.id, n.cap]), ["families", pr.familiesNode.cap], ...pr.families.map((f) => [f.id, f.cap])]);
+  for (const n of pr.nodes.filter((n) => n.derived)) { n.cap = n.derived.reduce((s, id) => s + (capById.get(id) ?? 0), 0); capById.set(n.id, n.cap); }
+  assert.deepEqual(checkIdentity(pr), []);
+  assert.ok(impliedDerivedIds(pr, base).has("p-total") && impliedDerivedIds(pr, base).has("p-cold"));
+  const raise = { node: "core", oldCap: 1000, newCap: 1010 };
+  const ev = (type, payload) => JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type, payload }) + "\n";
+  writeFileSync(join(track, "events.jsonl"), ev("decision.created", { accountable: "owner", sizeRaise: raise }) + ev("decision.option-selected", { optionId: "approve", sizeRaise: raise }) + ev("decision.outcome", { to: "go" }));
+  const { problems, authorized } = checkRaise(pr, base, (id) => resolveRaiseDecision(track, id, { runCli: () => null }));
+  assert.deepEqual(problems, []);
+  assert.ok(authorized.includes("core") && authorized.includes("p-total") && authorized.includes("p-cold"));
+  assert.equal(compareBase(evalBudget(pr, dir), dir, pr, base, authorized).problems.length, 0);
+  assert.equal(compareBase(evalBudget(pr, grownDir), dir, pr, pr, []).problems.length, 0);
+});
+
+test("wasm parser fails closed on truncated input and groups impl methods", () => {
+  assert.throws(() => parseWasm(Buffer.from([0x00, 0x61, 0x73, 0x6d])), /not a wasm binary/);
+  assert.throws(() => parseWasm(tinyWasm([["a", 2]]).subarray(0, 20)), /truncated wasm/);
+  assert.equal(genericKey("<crate::Foo<u8> as Bar<u16>>::method<x>"), "<crate::Foo as Bar>::method");
+  assert.equal(genericKey("crate::<impl alloc::vec::Vec<u8>>::push"), "crate::<impl alloc::vec::Vec>::push");
+  assert.deepEqual(ruleCounts(tinyWasm([["big", 6001]]), { maxBytes: 6000, exceptions: [] }).r6, 1);
+});
+
+test("R4 counts sources behind in-tree symlinks and fails on escaping ones", (t) => {
+  const dir = fixtureRoot(t, { "kernel/src/a.rs": "fn f() { x.unwrap(); }\n", "kernel/src/sub/b.rs": "fn g() { panic!(\"p\"); }\n", "kernel/src/real.rs": "fn h() {}\n" });
+  symlinkSync(join(dir, "kernel", "src", "real.rs"), join(dir, "kernel", "src", "link.rs"));
+  assert.equal(countPanicSites(join(dir, "kernel", "src")), 2);
+  symlinkSync("/etc/hostname", join(dir, "kernel", "src", "escape.rs"));
+  assert.throws(() => countPanicSites(join(dir, "kernel", "src")), /escapes the tree/);
+});
