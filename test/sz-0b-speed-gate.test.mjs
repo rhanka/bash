@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkValidity, decideMetric, decideSpeed, isOpenBreachExcess, isRegression, median, p95 } from "../bench/speed-gate.mjs";
-import { METRICS } from "../bench/workloads.mjs";
+import { METRICS, OPEN_BREACH_CEILING } from "../bench/workloads.mjs";
 
 test("median and nearest-rank p95 match the L2 harness convention", () => {
   assert.equal(median([3, 1, 2]), 2);
@@ -61,7 +61,7 @@ test("a cap breached on both base and PR with no regression is an open breach, n
   assert.equal(out.openBreaches.length, 1);
   assert.deepEqual(
     { ...out.openBreaches[0], ratio: Number(out.openBreaches[0].ratio.toFixed(3)) },
-    { metric: "M2", ours: 0.236, base: 0.237, ref: 0.314, ratio: 0.752, ratioCap: 0.54, absolute: 0.2 },
+    { metric: "M2", ours: 0.236, base: 0.237, ref: 0.314, ceiling: null, ratio: 0.752, ratioCap: 0.54, absolute: 0.2 },
   ); // machine-readable for the G1 gate, ratio to just-bash included
 });
 
@@ -159,4 +159,62 @@ test("the shipped caps match SZ §8.3", () => {
   assert.deepEqual([METRICS.M1c.ratioCap, METRICS.M1c.absolute, METRICS.M1c.floorRef], [0.50, 3.0, 6.0]);
   assert.equal(METRICS.M1b.absolute, null);
   assert.equal(METRICS.M1d.absolute, null);
+});
+
+test("open-breach ratchet pins the ceiling: growth past ceiling + floor fails", () => {
+  // M2 fits the shipped caps (ratioCap 0.54, absolute 0.20, FLOOR subMs 0.02).
+  const ceil = OPEN_BREACH_CEILING.M2 ?? 0.237;
+  assert.equal(isOpenBreachExcess(ceil + 0.019, ceil, "subMs", ceil), false); // within the floor
+  assert.equal(isOpenBreachExcess(ceil + 0.021, ceil, "subMs", ceil), true); // past the floor
+  assert.equal(isOpenBreachExcess(0.236, 0.237, "subMs", ceil), false); // improvement
+  // A non-finite ours fails closed, whatever the base or ceiling says.
+  for (const bad of [NaN, null, undefined, Infinity, "0.2"]) {
+    assert.equal(isOpenBreachExcess(bad, ceil, "subMs", ceil), true, String(bad));
+  }
+  assert.equal(isOpenBreachExcess(0.25, NaN, "subMs", null), true); // no usable limit
+  assert.equal(isOpenBreachExcess(0.30, 0.29, "subMs", ceil), true); // the ceiling governs, not the moved base
+});
+
+test("a non-finite ours fails the gate instead of passing open", () => {
+  const out = decideSpeed({ M2: { ours: NaN, ref: 0.314, base: 0.237, baseP95: 0.24 } }, METRICS, { M2: 0.237 });
+  assert.equal(out.metrics.M2.verdict, "fail");
+  assert.equal(out.verdict, "fail");
+});
+
+test("three sequential +7% PRs fail at the latest at the second (pinned ceiling)", () => {
+  // C3's ratio cap (2.0) is clear and nothing else can fail, so the sequence
+  // exercises only the open-breach ratchet: both sides breach (3.0 > 2.0).
+  const caps = { C3: { ratioCap: 2.0, absolute: null, floor: "subMs" } };
+  const ref = 10, ceiling = 30; // pinned base value when the breach first appeared
+  const seq = [];
+  let base = 30;
+  for (let i = 0; i < 3; i++) {
+    const ours = base * 1.07;
+    const out = decideSpeed({ C3: { ours, ref, base, baseP95: base + 0.002 } }, caps, { C3: ceiling });
+    seq.push(out.metrics.C3.verdict);
+    base = ours;
+  }
+  assert.deepEqual(seq, ["fail", "fail", "fail"]); // each step is +2.1, past the 0.02 floor
+  // Unpinned, the moving base lets the same growth through: the compounding the
+  // ceiling exists to stop.
+  const loose = decideMetric({ ours: 32.1, ref, base: 30 + 2.1 - 0.01, baseP95: 32, cap: caps.C3, ceiling: null });
+  assert.equal(loose.verdict, "open breach");
+});
+
+test("a +7% step over the floor passes once, the second one over the ceiling fails", () => {
+  // Small numbers keep the reference inside the recorded band (not voided).
+  // The ratio cap (0.829) sits above both ratios, so only the ratchet judges:
+  // 0.237 -> 0.2574 passes; 0.2745 is +0.0375 over the pinned ceiling and fails.
+  const caps = { C4: { ratioCap: 0.829, absolute: null, floor: "subMs", recorded: 0.314 } };
+  const ref = 0.314, ceiling = 0.237;
+  const first = decideSpeed({ C4: { ours: 0.2574, ref, base: 0.237, baseP95: 0.24 } }, caps, { C4: ceiling });
+  assert.equal(first.metrics.C4.verdict, "pass");
+  const second = decideSpeed({ C4: { ours: 0.2745, ref, base: 0.2574, baseP95: 0.259 } }, caps, { C4: ceiling });
+  assert.equal(second.metrics.C4.verdict, "fail");
+  assert.equal(second.metrics.C4.checks.regression, true); // the ratchet, not rule (c)
+});
+
+test("the open-breach ceiling is exported and pinned per metric", () => {
+  assert.deepEqual(Object.keys(OPEN_BREACH_CEILING).sort(), Object.keys(METRICS).sort());
+  for (const v of Object.values(OPEN_BREACH_CEILING)) assert.ok(v === null || Number.isFinite(v), String(v));
 });

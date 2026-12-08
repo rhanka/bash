@@ -30,13 +30,18 @@ export function isRegression(ours, baseMedian, baseP95, floor) {
   return growth > Math.max(0.1 * baseMedian, FLOOR[floor]);
 }
 
-/** Open-breach ratchet: while a metric already breaches on both base and PR,
- * the PR median may not grow beyond the measurement floor alone (no 10%
- * allowance), else sequential PRs could compound up to 10% per merge. Fails
- * closed on a missing base or floor. */
-export function isOpenBreachExcess(ours, base, floor) {
-  if (!Number.isFinite(base) || !(floor in FLOOR)) return true;
-  const growth = ours - base;
+/** Open-breach ratchet against a PINNED ceiling: the base value recorded in
+ * OPEN_BREACH_CEILING when the breach first appeared (a null ceiling falls back
+ * to the moving base, so an unpinned breach stays at floor-only growth).
+ * Comparing against a moving base lets sequential PRs each grow by less than the
+ * measurement floor and compound without bound; a pinned ceiling stops that at
+ * the second one. Equality is not an excess. Fails closed on a non-finite
+ * `ours` (NaN, null, undefined), a missing fallback base or an unknown floor. */
+export function isOpenBreachExcess(ours, base, floor, ceiling = null) {
+  if (!Number.isFinite(ours) || !(floor in FLOOR)) return true;
+  const limit = Number.isFinite(ceiling) ? ceiling : base;
+  if (!Number.isFinite(limit)) return true;
+  const growth = ours - limit;
   if (growth <= 0) return false;
   return growth > FLOOR[floor];
 }
@@ -54,7 +59,7 @@ export function checkValidity(ref, recorded) {
  * voids the run on the caller. An open breach (SZ §8.3: a cap already breached
  * at 1,010 KB) is breached on BOTH the base and the PR with no part-(c)
  * regression: it is listed for G1 to close and does not fail the job. */
-export function decideMetric({ ours, ref, base, baseP95, cap }) {
+export function decideMetric({ ours, ref, base, baseP95, cap, ceiling = null }) {
   if (ours === null || ours === undefined) return { verdict: "na", reason: cap.naReason ?? "not measured in this slice" };
   if (cap.provisional) return { verdict: "provisional", reason: "provisional 0.50x; absolute frozen at G-0 (OD14)" };
   const validity = checkValidity(ref, cap.recorded);
@@ -83,9 +88,9 @@ export function decideMetric({ ours, ref, base, baseP95, cap }) {
   // absolute while the base only breached ratio is a new breach, not open.
   const sameBreach = (!oursRatioBreach || baseRatioBreach) && (!oursAbsBreach || baseAbsBreach);
   const oursCapBreach = oursRatioBreach || oursAbsBreach;
-  // Ratchet: an open breach must not grow. Growth beyond FLOOR alone (no 10%
-  // allowance) is a regression even when the normal 10% gate would pass.
-  const openExcess = hasBase && oursCapBreach && sameBreach && isOpenBreachExcess(ours, base, cap.floor);
+  // Ratchet: an open breach must not grow past the pinned ceiling + FLOOR (no
+  // 10% allowance, no moving-base compounding).
+  const openExcess = hasBase && oursCapBreach && sameBreach && isOpenBreachExcess(ours, base, cap.floor, ceiling);
   if (oursCapBreach && hasBase && sameBreach && checks.regression && !openExcess) {
     return {
       verdict: "open breach", ratio, checks, openBreach: true,
@@ -93,9 +98,10 @@ export function decideMetric({ ours, ref, base, baseP95, cap }) {
     };
   }
   if (oursCapBreach && hasBase && sameBreach && openExcess && checks.regression) {
+    const limit = Number.isFinite(ceiling) ? `pinned ceiling ${ceiling}` : `base ${base} (ceiling unpinned)`;
     return {
       verdict: "fail", ratio, checks,
-      reason: `open breach growing: ours ${ours} exceeds base ${base} beyond FLOOR[${cap.floor}] (floor-only ratchet; no 10% allowance)`,
+      reason: `open breach growing: ours ${ours} exceeds ${limit} beyond FLOOR[${cap.floor}] (floor-only ratchet; no 10% allowance)`,
     };
   }
   return {
@@ -107,15 +113,17 @@ export function decideMetric({ ours, ref, base, baseP95, cap }) {
 /** Whole-table verdict: any fail -> fail; else any void -> void (never a pass);
  * else pass. Open breaches never fail the job; they are listed in
  * `openBreaches` (machine-readable, so a later G1 gate can require it empty).
- * Provisional and na metrics do not affect the verdict. */
-export function decideSpeed(results, caps) {
+ * Provisional and na metrics do not affect the verdict. `ceilings` is the
+ * OPEN_BREACH_CEILING table (per metric, null = unpinned). */
+export function decideSpeed(results, caps, ceilings = {}) {
   const metrics = Object.fromEntries(Object.entries(results).map(([name, r]) =>
-    [name, decideMetric({ ...r, cap: caps[name] })]));
+    [name, decideMetric({ ...r, cap: caps[name], ceiling: ceilings[name] ?? null })]));
   const openBreaches = Object.entries(results)
     .filter(([name]) => metrics[name].verdict === "open breach")
     .map(([name, r]) => ({
       metric: name, ours: r.ours ?? null, base: r.base ?? null, ref: r.ref ?? null,
-      ratio: metrics[name].ratio ?? null, ratioCap: caps[name].ratioCap, absolute: caps[name].absolute,
+      ceiling: ceilings[name] ?? null, ratio: metrics[name].ratio ?? null,
+      ratioCap: caps[name].ratioCap, absolute: caps[name].absolute,
     }));
   const verdicts = Object.values(metrics).map((m) => m.verdict);
   // Void before fail: a void reference must trigger the retry loop even when
