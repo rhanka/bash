@@ -943,19 +943,21 @@ fn first_utf16_unit(cp: u32) -> u16 {
 /// kept digits verbatim, and any longer tail can only make the value strictly greater than that
 /// integer, so it feeds the sticky bit alone.
 ///
-/// `768` is the number of digits the longest rounding midpoint needs. A binary64 midpoint is
+/// `770` is two digits above the number the longest rounding midpoint needs. A binary64 midpoint is
 /// `(2 * m + 1) * 2^(e - 1)` with at most 54 significant bits and at most `1075` binary places in
-/// the smallest binade, so its exact decimal form is `(2 * m + 1) * 5^1075 / 10^1075`, and the
-/// longest case, the midpoint between the two smallest subnormals (`3 * 2^-1075`), is 768
-/// significant digits: exactly `3 * 5^1075`, 768 digits long (`5^1075` is 2,497 bits).
-/// The midpoint between `0` and `2^-1074` is shorter, 752 digits, and the one between `2^-1022` and
-/// `2^-1021` is 768. Keeping every one of them separates an exact midpoint from a value one digit
-/// above it, and the sticky bit decides what follows; the two digits of margin above `768` leave the
-/// trimmed-zero adjustment room.
+/// the smallest binade, so its exact decimal form is `(2 * m + 1) * 5^1075 / 10^1075`. The longest
+/// case is the midpoint between the two smallest subnormals (`3 * 2^-1075`): its numerator is
+/// `3 * 5^1075`, and since `5^1075 = 2,497 bits` while `2^2497` has 752 digits, that numerator has
+/// 752 decimal digits. The midpoint between `0` and `2^-1074` is shorter. The widest 54-bit factor
+/// `2 * m + 1 < 2^55` at the same binary exponent would give at most `1 + 1,650 = 1,651` digits
+/// (`5^1075 = 10^751.6`, `2^55 < 10^16.6`), so every midpoint, including the subnormal ties that
+/// matter, stays under `770`. Keeping all of them lets the sticky bit decide what follows, and the
+/// two digits of margin above the 752 digits of `3 * 2^-1075` leave the trimmed-zero adjustment
+/// room.
 const EXACT_DIGIT_LIMIT: usize = 770;
 
 /// Significant decimal digits of the longest binary64 rounding midpoint; see [`EXACT_DIGIT_LIMIT`].
-const ROUNDING_MIDPOINT_DIGITS: usize = 768;
+const ROUNDING_MIDPOINT_DIGITS: usize = 752;
 
 /// The largest decimal power the exact path will scale by. The digit limit keeps at most
 /// `EXACT_DIGIT_LIMIT` significant digits, and anything whose decimal exponent leaves
@@ -2162,12 +2164,13 @@ mod tests {
     /// The generator is a seeded xorshift64*; the exponent is drawn mostly uniformly over
     /// `[-344, 409]` with extra weight on the subnormal range (`[-345, -290]`), its lower edge
     /// (`[-324, -320]`) and the overflow edge (`[300, 310]`); the mantissa digit count spans 1-20,
-    /// 20-60, 60-400 and 60-800. A mantissa of 60 or more digits puts the decimal exponent at
-    /// `power + digits`, so it clears `10^309` and overflows for a high power; that is the correct
-    /// answer and the reference agrees on it. A case whose decimal exponent would fall below
-    /// `10^-324` is kept by capping its digit count, so both regressions of the last two rounds (a
-    /// numerator lifted from a constant, and the 770-digit powers that left before dividing) are
-    /// inside the sweep and not only in the named list.
+    /// 20-60, 60-400 and 60-800. When the drawn exponent is below `-324`, a drawn digit count of 60
+    /// or more is replaced by a digit-relative exponent: the power becomes
+    /// `digits - 1 - 324 - band`, which puts the decimal exponent `power + digits` one to
+    /// `band + 1` places below `10^-324`, so the value lands near or under the smallest subnormal.
+    /// `band` spans `0..=776`, which reaches `power` down to `-1100` for a 1-digit mantissa and
+    /// `-1100 + 735 + 776 = -1100` for the widest kept mantissa, so a regression in the subnormal
+    /// range and in the 770-digit powers that leave before dividing stays inside the sweep.
     struct XorShift(u64);
 
     impl XorShift {
@@ -2195,19 +2198,20 @@ mod tests {
         }
     }
 
-    /// Mantissa digit count of a sweep case, across the four bands.
-    fn sweep_digits(rng: &mut XorShift, power: i64) -> usize {
+    /// Mantissa digit count of a sweep case, with a digit-relative exponent past the subnormal edge.
+    /// Returns the count and the power the case actually uses.
+    fn sweep_digits(rng: &mut XorShift, power: i64) -> (usize, i64) {
         let drawn = match rng.below(20) {
             0..=3 => 1 + rng.below(20) as usize,
             4..=9 => 20 + rng.below(41) as usize,
             10..=13 => 60 + rng.below(341) as usize,
             _ => 60 + rng.below(741) as usize,
         };
-        if power < -324 {
-            drawn.min(usize::try_from(power + 731).unwrap_or(1).max(1))
-        } else {
-            drawn
+        if drawn >= 60 && power < -324 {
+            let band = rng.below(777) as i64;
+            return (drawn, drawn as i64 - 1 - 324 - band);
         }
+        (drawn, power)
     }
 
     /// `count` digit characters: uniform digits, all nines, or a value near one power of ten
@@ -2234,26 +2238,47 @@ mod tests {
     }
 
     /// One case: the parser on `digits * 10^power` and `core` on the same spelling must agree bit for
-    /// bit, through both the exact entry point and the strict scanner.
+    /// bit, through both the exact entry point and the strict scanner, and the leading `-` must flip
+    /// exactly the sign bit of the positive result.
     fn sweep_case(digits: &str, power: i64) -> f64 {
         let raw = std::format!("{}e{}", digits, power);
         let expected = raw.parse::<f64>().expect("core parses the sweep input");
         let got = decimal_binary64(digits.as_bytes(), power, false).unwrap_or_else(|| {
-            panic!("capacity failure on {} digits at {}", digits.len(), power)
+            panic!("capacity failure on {} digits at {}\n{}", digits.len(), power, raw)
         });
         assert_eq!(
             got.to_bits(),
             expected.to_bits(),
-            "{} digits at {}: got {:?}, want {:?}",
+            "{} digits at {}: got {:?}, want {:?}\n{}",
             digits.len(),
             power,
             got,
-            expected
+            expected,
+            raw
         );
         assert_eq!(
             parse_f64_strict(raw.as_bytes()).expect("strict parse").to_bits(),
             expected.to_bits(),
             "{raw}"
+        );
+        // The sign is the sign bit and nothing else, including `-0.0` for a value under half the
+        // smallest subnormal.
+        let negative = std::format!("-{raw}");
+        let expected_negative = negative.parse::<f64>().expect("core parses the negated input");
+        assert_eq!(
+            expected_negative.to_bits(),
+            expected.to_bits() ^ (1u64 << 63),
+            "the reference agrees on the sign of {negative}"
+        );
+        assert_eq!(
+            decimal_binary64(digits.as_bytes(), power, false).map(|v| (-v).to_bits()),
+            Some(expected_negative.to_bits()),
+            "{negative}"
+        );
+        assert_eq!(
+            parse_f64_strict(negative.as_bytes()).expect("strict parse").to_bits(),
+            expected_negative.to_bits(),
+            "{negative}"
         );
         got
     }
@@ -2262,17 +2287,10 @@ mod tests {
     fn sweep_run(cases: u64, seed: u64) {
         let mut rng = XorShift(seed);
         for _ in 0..cases {
-            let power = sweep_power(&mut rng);
-            let count = sweep_digits(&mut rng, power);
+            let drawn = sweep_power(&mut rng);
+            let (count, power) = sweep_digits(&mut rng, drawn);
             let digits = sweep_mantissa(&mut rng, count);
-            let value = sweep_case(&digits, power);
-            // The sign is applied by the caller: the sign bit must be the only difference.
-            assert_eq!(
-                (-value).to_bits(),
-                value.to_bits() ^ (1u64 << 63),
-                "{} digits at {power}",
-                digits.len()
-            );
+            sweep_case(&digits, power);
         }
     }
 
@@ -2313,7 +2331,9 @@ mod tests {
         }
         // Truncation past the digit limit: `9` 771 times with exponent `-770` is `9.99...e0`.
         sweep_case(&"9".repeat(EXACT_DIGIT_LIMIT + 1), -770);
-        // Exact midpoints spelled digit for digit, one decimal unit either side of each.
+        // Exact midpoints spelled digit for digit, one decimal unit either side of each: above
+        // (last digit `+1`), below (the same spelling with the final digit replaced by `...9`),
+        // and the spelled midpoint itself, which ties to even.
         const SUB_MID: &str = "74109846876186981626485318930233205854758970392148714663837852375101326090531312779794975454245398856969484704316857659638998506553390969459816219401617281718945106978546710679176872575177347315553307795408549809608457500958111373034747658096871009590975442271004757307809711118935784838675653998783503015228055934046593739791790738723868299395818481660169122019456499931289798411362062484498678713572180352209017023903285791732520220528974020802906854021606612375549983402671300035812486479041385743401875520901590172592547146296175134159774938718574737870961645638908718119841271673056017045493004705269590165763776884908267986972573366521765567941072508764337560846003984904972149117463085539556354188641513168478436313080237596295773983001708984375";
         const NORMAL_MID: &str = "222507385850720163012305563795567615250361241457301801308322872404958664760675944619203679411688695321398552054903200090343478188441232557218436756334761702051817599892294139362996674259828589999483014897143355557856769327930601597818316214242506796246078529588519927249357768832073249247992481686923224716596493432925878395010225097395757951057160073834364573849432419299709217920738991976169431413149717326525502008499797367678374315520581880443916381057236779117517775622749741380425338708447819365553307386742083452616251302946202273010905482006765402020154711200202813970014157525912344017736224427371246815175018974555997865323425588621961151633592416795802960447706494647018477736093430045142168360701364747951396213837722826145437693412532098591327667236328125";
         for (mid, power) in [(SUB_MID, -1075i64), (NORMAL_MID, -1075)] {
@@ -2323,7 +2343,11 @@ mod tests {
             bytes[last] += 1;
             let above = std::string::String::from_utf8(bytes).unwrap();
             sweep_case(&above, power);
-            sweep_case(&std::format!("{}9", &mid[..mid.len() - 1]), power);
+            // One decimal unit below the midpoint: the same digits with the last one dropped to a
+            // `9`, so the next spelling down is reachable without arithmetic.
+            let below = std::format!("{}9", &mid[..mid.len() - 1]);
+            let below_value = sweep_case(&below, power);
+            assert!(below_value < mid.parse::<f64>().expect("the midpoint parses"), "{below}");
         }
         // The overflow midpoint `2^1024 - 2^970` ties to even and overflows.
         const MAX_MID: &str = "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792";
@@ -2334,6 +2358,46 @@ mod tests {
         for power in [-22i64, -1, 0, 22] {
             sweep_case("1234567890123456", power);
         }
+    }
+
+    /// The sign is the sign bit and nothing else: `"-x"` must be `-(parse "x")` bit for bit, down to
+    /// `-0.0` for a value under half the smallest subnormal and `-Infinity` past the top.
+    #[test]
+    fn signed_input_negates_the_unsigned_result() {
+        let zeros = "0".repeat(400);
+        let long = std::format!("9{}", "1".repeat(EXACT_DIGIT_LIMIT));
+        for raw in [
+            std::string::String::from("0"),
+            std::string::String::from("1"),
+            std::string::String::from("2.5"),
+            std::string::String::from("5e-324"),
+            std::string::String::from("1e-323"),
+            std::string::String::from("1.7976931348623157e308"),
+            std::string::String::from("1e309"),
+            std::string::String::from("4.9e-325"),
+            std::string::String::from("0.0"),
+            std::format!("0.{zeros}4e-324"),
+            std::format!("{long}e-330"),
+            std::format!("{long}e100"),
+            std::format!("{zeros}1"),
+        ] {
+            let positive = parse_f64_strict(raw.as_bytes()).expect("strict parse");
+            let negative = std::format!("-{raw}");
+            let negated = parse_f64_strict(negative.as_bytes()).expect("strict parse");
+            assert_eq!(
+                negated.to_bits(),
+                positive.to_bits() ^ (1u64 << 63),
+                "{negative} must be the negated bits of {raw}"
+            );
+            assert_eq!(
+                negated.to_bits(),
+                negative.parse::<f64>().expect("core parses the negated spelling").to_bits(),
+                "{negative}"
+            );
+        }
+        let zero = parse_f64_strict(b"-0").expect("strict parse");
+        assert_eq!(zero.to_bits(), (-0.0f64).to_bits(), "-0 is negative zero");
+        assert!(zero.is_sign_negative());
     }
 
     /// Fewer than 53 quotient bits: a short mantissa divided by a far wider fifth power leaves a
