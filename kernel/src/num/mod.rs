@@ -1632,6 +1632,66 @@ mod tests {
         assert_eq!(parse_f64_prefix(b"+.25e2"), Some(25.0));
     }
 
+    /// Every binary64 midpoint is exactly representable in decimal, so a tie is decided by the digit
+    /// after it. These spell the midpoints of `1.0`, of the largest subnormal and of the smallest
+    /// subnormal, where the exponent sweep and the `2^-1074` step both matter.
+    #[test]
+    fn parse_f64_rounds_ties_to_even() {
+        let ties = [
+            "1.00000000000000011102230246251565404236316680908203125",
+            "1.000000000000000111022302462515654042363166809082031250000000001",
+            "2.2250738585072011e-308",
+            "2.4703282292062327208828439643411068618252990130716238221279284125033775363510437593264991818081799618989828234772285886546332835517796989819938739800539093906315035659515570226392290858392449105184435931802849936536152500319370457678249219365623669863658480757001585769269903706311928279558551332927834338409351978015531246597263579574622766465272827220056374006485499977096599470454020828166226237857393450736339007967761930577506740176324673600968951340535537458516661134223766678604162159680461914467291840300530057530849048765391711386591646239524912623653881879636239373280423891018672348497668235089863388587925628302755995657524455507255189313690836254779186948667994968324049705821028513185451396213837722826145437693412532098591327667236328124e-324",
+            "2.47032822920623272088284396434110686182529901307162382212792841250337753635104375932649918180817996189898282347722858865463328355177969898199387398005390939063150356595155702263922908583924491051844359318028499365361525003193704576782492193656236698636584807570015857692699037063119282795585513329278343384093519780155312465972635795746227664652728272200563740064854999770965994704540208281662262378573934507363390079677619305775067401763246736009689513405355374585166611342237666786041621596804619144672918403005300575308490487653917113865916462395249126236538818796362393732804238910186723484976682350898633885879256283027559956575244555072551893136908362547791869486679949683240497058210285131854513962138377228261454376934125320985913276672363281251",
+        ];
+        for raw in ties {
+            let expected = raw.parse::<f64>().unwrap().to_bits();
+            assert_eq!(parse_f64_strict(raw.as_bytes()).unwrap().to_bits(), expected, "{raw}");
+            assert_eq!(parse_f64_prefix(raw.as_bytes()).unwrap().to_bits(), expected, "{raw}");
+        }
+    }
+
+    /// A seeded sweep of random decimal strings, exponents included, against the reference parser:
+    /// it covers the normal range, the subnormals and both ends of the exponent range.
+    #[test]
+    fn parse_f64_matches_reference_corpus() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..2000 {
+            let digits = 1 + (next() % 60) as usize;
+            let mut text = String::new();
+            if next() % 2 == 0 {
+                text.push('-');
+            }
+            for index in 0..digits {
+                let digit = (next() % 10) as u8;
+                if index == 0 && digit == 0 {
+                    text.push('7');
+                } else {
+                    text.push((b'0' + digit) as char);
+                }
+            }
+            let point = (next() % (digits as u64 + 1)) as usize;
+            if point < digits {
+                text.insert(point + usize::from(text.starts_with('-')), '.');
+            }
+            // Exponents reach past both ends of the binary64 range on purpose.
+            if round % 3 != 0 {
+                text.push('e');
+                text.push(if next() % 2 == 0 { '-' } else { '+' });
+                text.push_str(&std::format!("{}", next() % 800));
+            }
+            let expected = text.parse::<f64>().unwrap().to_bits();
+            assert_eq!(parse_f64_strict(text.as_bytes()).unwrap().to_bits(), expected, "{text}");
+            assert_eq!(parse_f64_prefix(text.as_bytes()).unwrap().to_bits(), expected, "{text}");
+        }
+    }
+
     #[test]
     fn printf_float_rounds_long_mantissas_and_exponents() {
         let midpoint = "1.00000000000000011102230246251565404236316680908203125";
@@ -1648,8 +1708,8 @@ mod tests {
             std::format!("-1e-9{zeros}"),
         ] {
             let expected = raw.parse::<f64>().unwrap().to_bits();
-            assert_eq!(parse_f64_prefix(raw.as_bytes()).unwrap().to_bits(), expected);
-            assert_eq!(parse_f64_strict(raw.as_bytes()).unwrap().to_bits(), expected);
+            assert_eq!(parse_f64_prefix(raw.as_bytes()).unwrap().to_bits(), expected, "{raw}");
+            assert_eq!(parse_f64_strict(raw.as_bytes()).unwrap().to_bits(), expected, "{raw}");
         }
     }
 }
