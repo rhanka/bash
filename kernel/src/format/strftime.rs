@@ -2,7 +2,6 @@
 
 use super::FormatLimitKind;
 use crate::mem::{Budget, KVec};
-use core::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TzSpec {
@@ -337,17 +336,123 @@ impl SmallBuf {
     fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
-}
-
-impl Write for SmallBuf {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let end = self.len.checked_add(s.len()).ok_or(core::fmt::Error)?;
-        self.bytes
-            .get_mut(self.len..end)
-            .ok_or(core::fmt::Error)?
-            .copy_from_slice(s.as_bytes());
-        self.len = end;
-        Ok(())
+    fn push_bytes(&mut self, b: &[u8]) {
+        let end = self.len.saturating_add(b.len());
+        if end > self.bytes.len() {
+            return;
+        }
+        if let Some(slot) = self.bytes.get_mut(self.len..end) {
+            slot.copy_from_slice(b);
+            self.len = end;
+        }
+    }
+    fn push_str(&mut self, s: &str) {
+        self.push_bytes(s.as_bytes());
+    }
+    fn push_byte(&mut self, b: u8) {
+        self.push_bytes(&[b]);
+    }
+    fn push_u64_digits(&mut self, mut v: u64) {
+        let mut tmp = [0u8; 20];
+        let mut i = tmp.len();
+        loop {
+            i = i.saturating_sub(1);
+            if let Some(slot) = tmp.get_mut(i) {
+                *slot = b'0' + (v % 10) as u8;
+            }
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        if let Some(digits) = tmp.get(i..) {
+            self.push_bytes(digits);
+        }
+    }
+    fn push_i64(&mut self, v: i64) {
+        if v < 0 {
+            self.push_byte(b'-');
+            self.push_u64_digits(v.unsigned_abs());
+        } else {
+            self.push_u64_digits(v as u64);
+        }
+    }
+    fn push_zero_pad_i64(&mut self, v: i64, width: usize) {
+        let abs = v.unsigned_abs();
+        let mut digits = [0u8; 20];
+        let mut i = digits.len();
+        let mut t = abs;
+        loop {
+            i = i.saturating_sub(1);
+            if let Some(slot) = digits.get_mut(i) {
+                *slot = b'0' + (t % 10) as u8;
+            }
+            t /= 10;
+            if t == 0 {
+                break;
+            }
+        }
+        let digits = match digits.get(i..) {
+            Some(d) => d,
+            None => return,
+        };
+        let total = digits.len() + usize::from(v < 0);
+        if v < 0 {
+            self.push_byte(b'-');
+        }
+        let pads = width.saturating_sub(total);
+        for _ in 0..pads {
+            self.push_byte(b'0');
+        }
+        self.push_bytes(digits);
+    }
+    fn push_zero_pad_u64(&mut self, v: u64, width: usize) {
+        let mut digits = [0u8; 20];
+        let mut i = digits.len();
+        let mut t = v;
+        loop {
+            i = i.saturating_sub(1);
+            if let Some(slot) = digits.get_mut(i) {
+                *slot = b'0' + (t % 10) as u8;
+            }
+            t /= 10;
+            if t == 0 {
+                break;
+            }
+        }
+        let digits = match digits.get(i..) {
+            Some(d) => d,
+            None => return,
+        };
+        let pads = width.saturating_sub(digits.len());
+        for _ in 0..pads {
+            self.push_byte(b'0');
+        }
+        self.push_bytes(digits);
+    }
+    fn push_space_pad_u64(&mut self, v: u64, width: usize) {
+        let mut digits = [0u8; 20];
+        let mut i = digits.len();
+        let mut t = v;
+        loop {
+            i = i.saturating_sub(1);
+            if let Some(slot) = digits.get_mut(i) {
+                *slot = b'0' + (t % 10) as u8;
+            }
+            t /= 10;
+            if t == 0 {
+                break;
+            }
+        }
+        let digits = match digits.get(i..) {
+            Some(d) => d,
+            None => return,
+        };
+        let pads = width.saturating_sub(digits.len());
+        for _ in 0..pads {
+            self.push_byte(b' ');
+        }
+        self.push_bytes(digits);
     }
 }
 
@@ -373,7 +478,10 @@ pub fn format_strftime(
     work: &mut dyn FnMut(u64) -> Result<(), ()>,
 ) -> Result<KVec<u8>, FormatLimitKind> {
     let mut state = StrftimeState::new(epoch_sec, parse_tz_spec(tz), b);
-    Ok(resume_strftime(format, max_operations, max_output_bytes, b, work, &mut state, || true)?.unwrap())
+    match resume_strftime(format, max_operations, max_output_bytes, b, work, &mut state, || true)? {
+        Some(v) => Ok(v),
+        None => Err(FormatLimitKind::StrftimeIterations { max_ops: max_operations }),
+    }
 }
 
 pub(super) struct StrftimeState {
@@ -438,102 +546,106 @@ pub(super) fn resume_strftime(
 
         match spec {
             b'%' => {
-                let _ = buf.write_str("%");
+                buf.push_str("%");
             }
             b'a' => {
-                let _ = buf.write_str(ABBR_DAYS[dt.weekday as usize]);
+                buf.push_str(ABBR_DAYS[dt.weekday as usize]);
             }
             b'A' => {
-                let _ = buf.write_str(FULL_DAYS[dt.weekday as usize]);
+                buf.push_str(FULL_DAYS[dt.weekday as usize]);
             }
             b'b' | b'h' => {
-                let _ = buf.write_str(ABBR_MONTHS[(dt.month - 1) as usize]);
+                buf.push_str(ABBR_MONTHS[(dt.month - 1) as usize]);
             }
             b'B' => {
-                let _ = buf.write_str(FULL_MONTHS[(dt.month - 1) as usize]);
+                buf.push_str(FULL_MONTHS[(dt.month - 1) as usize]);
             }
             b'c' => {
-                let _ = write!(
-                    buf,
-                    "{} {} {:2} {:02}:{:02}:{:02} {}",
-                    ABBR_DAYS[dt.weekday as usize],
-                    ABBR_MONTHS[(dt.month - 1) as usize],
-                    dt.day,
-                    dt.hour,
-                    dt.minute,
-                    dt.second,
-                    dt.year
-                );
+                buf.push_str(ABBR_DAYS[dt.weekday as usize]);
+                buf.push_str(" ");
+                buf.push_str(ABBR_MONTHS[(dt.month - 1) as usize]);
+                buf.push_str(" ");
+                buf.push_space_pad_u64(u64::from(dt.day), 2);
+                buf.push_str(" ");
+                buf.push_zero_pad_u64(u64::from(dt.hour), 2);
+                buf.push_str(":");
+                buf.push_zero_pad_u64(u64::from(dt.minute), 2);
+                buf.push_str(":");
+                buf.push_zero_pad_u64(u64::from(dt.second), 2);
+                buf.push_str(" ");
+                buf.push_i64(dt.year);
             }
             b'C' => {
-                let _ = write!(buf, "{:02}", dt.year.div_euclid(100));
+                buf.push_zero_pad_i64(dt.year.div_euclid(100), 2);
             }
             b'd' => {
-                let _ = write!(buf, "{:02}", dt.day);
+                buf.push_zero_pad_u64(u64::from(dt.day), 2);
             }
             b'D' | b'x' => {
-                let _ = write!(
-                    buf,
-                    "{:02}/{:02}/{:02}",
-                    dt.month,
-                    dt.day,
-                    dt.year.rem_euclid(100)
-                );
+                buf.push_zero_pad_u64(u64::from(dt.month), 2);
+                buf.push_str("/");
+                buf.push_zero_pad_u64(u64::from(dt.day), 2);
+                buf.push_str("/");
+                buf.push_zero_pad_i64(dt.year.rem_euclid(100), 2);
             }
             b'e' => {
-                let _ = write!(buf, "{:2}", dt.day);
+                buf.push_space_pad_u64(u64::from(dt.day), 2);
             }
             b'F' => {
-                let _ = write!(buf, "{}-{:02}-{:02}", dt.year, dt.month, dt.day);
+                buf.push_i64(dt.year);
+                buf.push_str("-");
+                buf.push_zero_pad_u64(u64::from(dt.month), 2);
+                buf.push_str("-");
+                buf.push_zero_pad_u64(u64::from(dt.day), 2);
             }
             b'G' => {
                 let (iso_y, _) = iso_week_and_year(&dt);
-                let _ = write!(buf, "{iso_y}");
+                buf.push_i64(iso_y);
             }
             b'g' => {
                 let (iso_y, _) = iso_week_and_year(&dt);
-                let _ = write!(buf, "{:02}", iso_y.rem_euclid(100));
+                buf.push_zero_pad_i64(iso_y.rem_euclid(100), 2);
             }
             b'H' => {
-                let _ = write!(buf, "{:02}", dt.hour);
+                buf.push_zero_pad_u64(u64::from(dt.hour), 2);
             }
             b'I' => {
                 let h12 = match dt.hour % 12 {
                     0 => 12,
                     h => h,
                 };
-                let _ = write!(buf, "{h12:02}");
+                buf.push_zero_pad_u64(u64::from(h12), 2);
             }
             b'j' => {
-                let _ = write!(buf, "{:03}", dt.yday);
+                buf.push_zero_pad_u64(u64::from(dt.yday), 3);
             }
             b'k' => {
-                let _ = write!(buf, "{:2}", dt.hour);
+                buf.push_space_pad_u64(u64::from(dt.hour), 2);
             }
             b'l' => {
                 let h12 = match dt.hour % 12 {
                     0 => 12,
                     h => h,
                 };
-                let _ = write!(buf, "{h12:2}");
+                buf.push_space_pad_u64(u64::from(h12), 2);
             }
             b'm' => {
-                let _ = write!(buf, "{:02}", dt.month);
+                buf.push_zero_pad_u64(u64::from(dt.month), 2);
             }
             b'M' => {
-                let _ = write!(buf, "{:02}", dt.minute);
+                buf.push_zero_pad_u64(u64::from(dt.minute), 2);
             }
             b'n' => {
-                let _ = buf.write_str("\n");
+                buf.push_str("\n");
             }
             b'N' => {
-                let _ = buf.write_str("000000000");
+                buf.push_str("000000000");
             }
             b'p' => {
-                let _ = buf.write_str(if dt.hour < 12 { "AM" } else { "PM" });
+                buf.push_str(if dt.hour < 12 { "AM" } else { "PM" });
             }
             b'P' => {
-                let _ = buf.write_str(if dt.hour < 12 { "am" } else { "pm" });
+                buf.push_str(if dt.hour < 12 { "am" } else { "pm" });
             }
             b'r' => {
                 let h12 = match dt.hour % 12 {
@@ -541,26 +653,38 @@ pub(super) fn resume_strftime(
                     h => h,
                 };
                 let ampm = if dt.hour < 12 { "AM" } else { "PM" };
-                let _ = write!(buf, "{h12:02}:{:02}:{:02} {ampm}", dt.minute, dt.second);
+                buf.push_zero_pad_u64(u64::from(h12), 2);
+                buf.push_str(":");
+                buf.push_zero_pad_u64(u64::from(dt.minute), 2);
+                buf.push_str(":");
+                buf.push_zero_pad_u64(u64::from(dt.second), 2);
+                buf.push_str(" ");
+                buf.push_str(ampm);
             }
             b'R' => {
-                let _ = write!(buf, "{:02}:{:02}", dt.hour, dt.minute);
+                buf.push_zero_pad_u64(u64::from(dt.hour), 2);
+                buf.push_str(":");
+                buf.push_zero_pad_u64(u64::from(dt.minute), 2);
             }
             b's' => {
-                let _ = write!(buf, "{epoch_sec}");
+                buf.push_i64(*epoch_sec);
             }
             b'S' => {
-                let _ = write!(buf, "{:02}", dt.second);
+                buf.push_zero_pad_u64(u64::from(dt.second), 2);
             }
             b't' => {
-                let _ = buf.write_str("\t");
+                buf.push_str("\t");
             }
             b'T' | b'X' => {
-                let _ = write!(buf, "{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
+                buf.push_zero_pad_u64(u64::from(dt.hour), 2);
+                buf.push_str(":");
+                buf.push_zero_pad_u64(u64::from(dt.minute), 2);
+                buf.push_str(":");
+                buf.push_zero_pad_u64(u64::from(dt.second), 2);
             }
             b'u' => {
                 let iso_w = if dt.weekday == 0 { 7 } else { dt.weekday };
-                let _ = write!(buf, "{iso_w}");
+                buf.push_u64_digits(u64::from(iso_w));
             }
             b'U' => {
                 let u = if (dt.yday as i32) - 1 < first_sun {
@@ -568,14 +692,14 @@ pub(super) fn resume_strftime(
                 } else {
                     1 + ((dt.yday as i32) - 1 - first_sun) / 7
                 };
-                let _ = write!(buf, "{u:02}");
+                buf.push_zero_pad_i64(i64::from(u), 2);
             }
             b'V' => {
                 let (_, week) = iso_week_and_year(&dt);
-                let _ = write!(buf, "{week:02}");
+                buf.push_zero_pad_u64(u64::from(week), 2);
             }
             b'w' => {
-                let _ = write!(buf, "{}", dt.weekday);
+                buf.push_u64_digits(u64::from(dt.weekday));
             }
             b'W' => {
                 let w = if (dt.yday as i32) - 1 < first_mon {
@@ -583,16 +707,16 @@ pub(super) fn resume_strftime(
                 } else {
                     1 + ((dt.yday as i32) - 1 - first_mon) / 7
                 };
-                let _ = write!(buf, "{w:02}");
+                buf.push_zero_pad_i64(i64::from(w), 2);
             }
             b'y' => {
-                let _ = write!(buf, "{:02}", dt.year.rem_euclid(100));
+                buf.push_zero_pad_i64(dt.year.rem_euclid(100), 2);
             }
             b'Y' => {
                 if dt.year >= 0 && dt.year < 1000 {
-                    let _ = write!(buf, "{:04}", dt.year);
+                    buf.push_zero_pad_i64(dt.year, 4);
                 } else {
-                    let _ = write!(buf, "{}", dt.year);
+                    buf.push_i64(dt.year);
                 }
             }
             b'z' => {
@@ -601,10 +725,12 @@ pub(super) fn resume_strftime(
                 let abs = off.unsigned_abs();
                 let hh = abs / 3600;
                 let mm = (abs % 3600) / 60;
-                let _ = write!(buf, "{sign}{hh:02}{mm:02}");
+                buf.push_byte(sign as u8);
+                buf.push_zero_pad_u64(u64::from(hh), 2);
+                buf.push_zero_pad_u64(u64::from(mm), 2);
             }
             b'Z' => {
-                let _ = buf.write_str(tz_spec.abbr_str());
+                buf.push_str(tz_spec.abbr_str());
             }
             _ => {
                 handled = false;

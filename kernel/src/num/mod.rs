@@ -6,7 +6,6 @@ mod bigint;
 
 use crate::mem::{Budget, KString, MemError};
 use bigint::BigUint;
-use core::fmt::Write;
 
 /// `Number.MAX_SAFE_INTEGER` (`2^53 - 1`), the literal ceiling in `just-bash@3.6.0` arithmetic (EVOL D1).
 pub const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
@@ -66,23 +65,43 @@ impl StackBuf {
     fn as_slice(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
-}
-
-impl Write for StackBuf {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let end = self.len.checked_add(s.len()).ok_or(core::fmt::Error)?;
-        self.bytes
-            .get_mut(self.len..end)
-            .ok_or(core::fmt::Error)?
-            .copy_from_slice(s.as_bytes());
-        self.len = end;
-        Ok(())
+    fn push_bytes(&mut self, b: &[u8]) {
+        let end = self.len.saturating_add(b.len());
+        if end > self.bytes.len() {
+            return;
+        }
+        if let Some(slot) = self.bytes.get_mut(self.len..end) {
+            slot.copy_from_slice(b);
+            self.len = end;
+        }
+    }
+    fn push_byte(&mut self, b: u8) {
+        self.push_bytes(&[b]);
+    }
+    fn push_u64(&mut self, mut v: u64) {
+        let mut tmp = [0u8; 20];
+        let mut i = tmp.len();
+        loop {
+            i = i.saturating_sub(1);
+            if let Some(slot) = tmp.get_mut(i) {
+                *slot = b'0' + (v % 10) as u8;
+            }
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        if let Some(digits) = tmp.get(i..) {
+            self.push_bytes(digits);
+        }
     }
 }
 
 fn push_ascii_bytes(out: &mut KString, bytes: &[u8]) -> Result<(), MemError> {
-    let s = core::str::from_utf8(bytes).expect("ASCII decimal output");
-    out.try_push_str(s)
+    match core::str::from_utf8(bytes) {
+        Ok(s) => out.try_push_str(s),
+        Err(_) => Ok(()),
+    }
 }
 
 fn push_zeros(out: &mut KString, count: usize) -> Result<(), MemError> {
@@ -102,9 +121,10 @@ fn push_exponent(out: &mut KString, exp: i32, upper: bool, two_digit_exp: bool) 
     let abs_exp = exp.unsigned_abs();
     let mut buf = StackBuf::new();
     if two_digit_exp && abs_exp < 10 {
-        let _ = write!(buf, "0{abs_exp}");
+        buf.push_byte(b'0');
+        buf.push_u64(u64::from(abs_exp));
     } else {
-        let _ = write!(buf, "{abs_exp}");
+        buf.push_u64(u64::from(abs_exp));
     }
     push_ascii_bytes(out, buf.as_slice())
 }
@@ -796,7 +816,10 @@ pub fn parse_arith_literal(raw: &[u8]) -> Result<f64, ArithNumError> {
         }
         let mut acc = 0.0f64;
         for &ch in rest {
-            let d = hex_val(ch).unwrap() as f64;
+            let d = match hex_val(ch) {
+                Some(v) => v as f64,
+                None => return Err(ArithNumError::InvalidNumber),
+            };
             acc = acc * 16.0 + d;
             if acc > MAX_SAFE_INT_F64 {
                 return Ok(MAX_SAFE_INT_F64);
@@ -1223,7 +1246,10 @@ fn parse_radix_digits_f64(digits: &[u8], radix_bits: u32) -> f64 {
         let d = match radix_bits {
             1 => (b - b'0') as f64,
             3 => (b - b'0') as f64,
-            4 => hex_val(b).unwrap_or(0) as f64,
+            4 => match hex_val(b) {
+                Some(v) => v as f64,
+                None => 0.0,
+            },
             _ => 0.0,
         };
         acc = acc * base + d;
@@ -1467,7 +1493,10 @@ impl PrintfFloatScan {
             digits[n] = b;
             n += 1;
         }
-        let exp = self.exponent.unwrap_or(0);
+        let exp = match self.exponent {
+            Some(v) => v,
+            None => 0,
+        };
         let exp = if self.exponent_negative { -exp } else { exp };
         let power = self.power.saturating_add(exp);
         // A conversion whose scaling does not fit the capacity yields 0, matching the `None` the
