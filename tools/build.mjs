@@ -8,7 +8,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { repoRoot, components, coreImports, foreignImports, run, tryRun, sha256File, toolBin, walk } from "./lib.mjs";
 import { bindingsProblems } from "./bindings.mjs";
 import { transpileComponent, JCO_VERSION } from "./transpile.mjs";
-import { verifyEngineAbi, hasRestore } from "./abi-check.mjs";
+import { verifyEngineAbi } from "./abi-check.mjs";
 
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -16,13 +16,11 @@ const opt = (name, dflt) => {
   return i >= 0 ? argv[i + 1] : dflt;
 };
 const only = opt("--component", "all");
-// OD12 (a): the shipped build carries no snapshot segment; `tools/components.json` has
-// `"snapshot": false` for the kernel and kernel-test. SZ_SNAPSHOT=1 re-enables the image for
-// the measurement builds (SZ-A9 keep/drop evidence), written under tmp/snapshot-build, never dist/.
-const withSnapshot = process.env.SZ_SNAPSHOT === "1";
+// The shipped kernel builds its default shell in the kernel (`__restore_default`); no snapshot
+// image is captured or appended at build time.
 // SZ_NO_SNAPSHOT=1 (the SZ-A9 bench variant) keeps its tmp/no-snapshot output so the bench never
-// rebuilds dist/; since OD12 it builds the same snapshot-less kernel as dist/.
-const out = resolve(repoRoot, opt("--out", withSnapshot ? "tmp/snapshot-build" : process.env.SZ_NO_SNAPSHOT === "1" ? "tmp/no-snapshot" : "dist"));
+// rebuilds dist/; it builds exactly the same kernel as dist/.
+const out = resolve(repoRoot, opt("--out", process.env.SZ_NO_SNAPSHOT === "1" ? "tmp/no-snapshot" : "dist"));
 const checkBindings = argv.includes("--check-bindings");
 const wasmOpt = !argv.includes("--no-wasm-opt");
 const all = components();
@@ -111,7 +109,7 @@ async function buildEngineBinding(name, component, jsDir) {
     const modules = readdirSync(scratch).filter((file) => file.startsWith("unbundled-module"));
     if (modules.length !== 1) throw new Error(name + " does not have exactly one loader core");
     const core = join(scratch, modules[0]);
-    verifyEngineAbi(repoRoot, component, core, wasmTools, { requireRestore: hasRestore(readFileSync(core)) });
+    verifyEngineAbi(repoRoot, component, core, wasmTools);
     const hash = sha256File(core);
     if (hash !== sha256File(join(oracle, coreName))) throw new Error(name + " oracle loader core hash differs");
 
@@ -185,16 +183,9 @@ async function main() {
     cores[c] = buildCore(c, all[c]);
     if (all[c].wasmOpt && wasmOpt) optimizeCore(c, all[c], cores[c]);
   }
-  // The snapshot image is captured from the exact linked layout and registered as an internal
-  // export before final component embed/new (spec L2c section 4.7). OD12 (a) ships no image, so
-  // only the SZ_SNAPSHOT measurement build takes this branch; the flag, not the component table,
-  // decides it, since `"snapshot": false` is the shipped default.
+  // The default setup is a kernel export, not an appended image: nothing is captured or
+  // augmented between the optimized core and the component embed.
   if (names.includes("kernel")) stageEngineBinding(join(out, "js", "kernel"), "kernel", true);
-  if (withSnapshot) {
-    // `"snapshot": false` is the shipped default, so the flag alone selects the measurement build.
-    const { snapshotCore } = await import("./snapshot.mjs");
-    for (const c of names) if (c === "kernel" || c === "kernel-test") await snapshotCore(cores[c], c);
-  }
   for (const c of names) {
     const def = all[c];
     const comp = buildComponent(c, def, cores[c]);
@@ -209,18 +200,6 @@ async function main() {
     const { bundlePackage } = await import("./bundle.mjs");
     await bundleDefault(bundlePackage);
     await stageJcoPackage(bundlePackage);
-    if (!withSnapshot) await assertNoRestoreProbe(join(out, "js"));
-  }
-}
-
-/** OD12 (a): with no snapshot in the shipped build the facade's restore predicate folds to `false`,
- * so the restore probe and its entry name leave the shipped closure. `binding.js` keeps its own name
- * lookup, so a snapshot build still recognises a restore entry. */
-async function assertNoRestoreProbe(jsDir) {
-  for (const p of walk(jsDir, (file) => file.endsWith(".js"))) {
-    if (readFileSync(p, "utf8").includes("__restore_default`)}")) {
-      throw new Error(`${relative(repoRoot, p)} keeps the restore probe in a snapshot-less build`);
-    }
   }
 }
 

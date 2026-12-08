@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// OD12: unused since the kernel builds the default shell itself (glue/restore.rs); removal is a follow-up.
 // Deterministic Wasm-owned default snapshot (spec/lots/L2c.md section 4).
 //
 // Usage: node tools/snapshot.mjs <core.wasm> [<name>]
