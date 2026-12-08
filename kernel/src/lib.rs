@@ -13,6 +13,7 @@ pub mod format;
 pub mod fs;
 pub mod glob;
 pub mod hash;
+pub mod kapi;
 pub mod limits;
 pub mod mem;
 pub mod num;
