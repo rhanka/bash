@@ -21,6 +21,7 @@ package (-1.4 % of just-bash's 353 KB); expected cost: about +1.3 ms of M1 (0.17
   - `kernel/src/**` except the snapshot-only export, `bench/**`, `.github/**`, `size-budget.json`
 - **Conditional Paths (allowed only with explicit exception)**:
   - `kernel/src/**` snapshot restore export: `BR-OD12-EX1` if removing it is needed.
+  - `kernel/src/**` ordinary setup path (configure, Vfs.create, Shell.create): `BR-OD12-EX2`, owner decision of 08/12 (merge only once new Bash() is under 0.54x just-bash without the snapshot). Rollback: revert the kernel commits; the snapshot stays dropped.
 
 ## Feedback Loop
 - CI check (size, tests) and the CI bench (M1, M1c vs just-bash) on the PR.
