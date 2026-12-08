@@ -66,13 +66,18 @@ const REGISTRY_RE = /^https:\/\/registry\.npmjs\.org\//;
 
 /** Fail closed unless the lockfile pins the exact tarball pins.json names AND
  * every package resolves over the npm registry with a sha512 integrity. The
- * reference entry must resolve to the pinned tarball URL itself. */
+ * reference entry must resolve to the pinned tarball URL itself. Requires
+ * lockfileVersion 2 or 3 (v1 installs from lock.dependencies, which this
+ * function does not audit). */
 export function assertRefLockfilePin(lockText, pin) {
   let lock;
   try {
     lock = JSON.parse(lockText);
   } catch {
     throw new Error("reference lockfile is not JSON");
+  }
+  if (lock.lockfileVersion !== 2 && lock.lockfileVersion !== 3) {
+    throw new Error(`reference lockfileVersion ${lock.lockfileVersion ?? "missing"} != 2 or 3`);
   }
   const entry = lock.packages?.[`node_modules/${pin.name}`];
   if (entry?.version !== pin.version) throw new Error(`reference lockfile pins ${entry?.version} != ${pin.version}`);
@@ -87,8 +92,10 @@ export function assertRefLockfilePin(lockText, pin) {
   return true;
 }
 
-/** Verifies the pinned tarball (sha512), checks the committed lockfile pins
- * every package against the registry, then installs via `npm ci`. A missing
+/** Checks the committed lockfile pins every package against the registry,
+ * then installs via `npm ci` (the single download; npm verifies the tarball
+ * sha512 against the lockfile, which assertRefLockfilePin already pinned to
+ * pins.json, so no separate pre-fetch download is needed). A missing
  * lockfile fails closed; there is no live fallback install. Returns the
  * installed package root. */
 export function installReference(pin, dest, root = repoRoot, opts = {}) {
@@ -96,8 +103,6 @@ export function installReference(pin, dest, root = repoRoot, opts = {}) {
   rmSync(dest, { recursive: true, force: true });
   mkdirSync(dest, { recursive: true });
   mkdirSync(join(root, "tmp", "bench-tmp"), { recursive: true });
-  const buf = Buffer.from(fetchSync(pin.tarball));
-  if (!verifyIntegrity(buf, pin.integrity)) throw new Error(`reference tarball integrity mismatch for ${pin.name}@${pin.version}`);
   const consumer = join(dest, "consumer");
   mkdirSync(consumer, { recursive: true });
   writeFileSync(join(consumer, "package.json"), readFileSync(join(refConsumerDir(root), "package.json")));
@@ -109,12 +114,10 @@ export function installReference(pin, dest, root = repoRoot, opts = {}) {
   assertRefLockfilePin(lock, pin);
   writeFileSync(join(consumer, "package-lock.json"), lock);
   execFileSync("npm", referenceInstallArgs(), { cwd: consumer, env: npmEnv(root, false), stdio: "pipe" });
+  // npm ci verifies the tarball integrity against the lockfile pin (which
+  // already equals pins.json), so the install is verified without a second
+  // download.
   return join(consumer, "node_modules", pin.name);
-}
-
-function fetchSync(url) {
-  // One curl process: no dependency, no partial reads.
-  return execFileSync("curl", ["--fail", "--silent", "--show-error", "--location", "--max-time", "120", url], { maxBuffer: 256 << 20 });
 }
 
 /** Packs our tree and installs it offline next to the reference. */

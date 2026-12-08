@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repoRoot } from "../tools/lib.mjs";
-import { assertCI } from "./fetch-engines.mjs";
+import { assertCI, resolveBrowserEntry } from "./fetch-engines.mjs";
 
 export const LATENCY_MS = 20, RATE_BPS = 625000;
 
@@ -120,9 +120,10 @@ export async function runBrowserMetrics({ root, entryPath, expectedBytes, comman
   try {
     const title = await cdpTitle(chrome, `${server.url}/__page.html`);
     const m = JSON.parse(title);
-    const bytes = server.requests.reduce((a, r) => a + r.bytes, 0);
+    // /__page.html is synthetic harness HTML, not asset transfer: exclude it.
+    const bytes = server.requests.filter((r) => r.path !== "/__page.html").reduce((a, r) => a + r.bytes, 0);
     if (!m.ok) return { status: "follow-up", reason: "oracle mismatch in the browser page" };
-    return { ...m, bytes, bytesEqual: bytes === expectedBytes, requests: server.requests.length };
+    return { ...m, bytes, bytesEqual: bytes === expectedBytes, requests: server.requests.filter((r) => r.path !== "/__page.html").length };
   } catch (e) {
     return { status: "follow-up", reason: `chrome run failed: ${e.message.slice(0, 160)}` };
   } finally { server.close(); }
@@ -134,15 +135,28 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const outDir = outFlag >= 0 ? resolve(process.argv[outFlag + 1]) : null;
   // `ours` is staged under the workspace (PR root), not the base repoRoot,
   // so check the cwd (workspace) first; fall back to repoRoot for standalone runs.
+  // Entry resolves through resolveBrowserEntry (package metadata), not a
+  // hardcoded js/browser.js.
   const workspaceRoot = resolve(process.cwd?.() ?? repoRoot);
-  const candidates = [
-    join(workspaceRoot, "tmp", "bench-engines", "ours", "consumer", "node_modules", "@sentropic/bash", "dist"),
-    join(repoRoot, "tmp", "bench-engines", "ours", "consumer", "node_modules", "@sentropic/bash", "dist"),
+  const pkgRoots = [
+    join(workspaceRoot, "tmp", "bench-engines", "ours", "consumer", "node_modules", "@sentropic/bash"),
+    join(repoRoot, "tmp", "bench-engines", "ours", "consumer", "node_modules", "@sentropic/bash"),
   ];
-  const distRoot = candidates.find((c) => existsSync(join(c, "js", "browser.js"))) ?? candidates[0];
-  const entry = join(distRoot, "js", "browser.js");
-  const out = existsSync(entry)
-    ? await runBrowserMetrics({ root: distRoot, entryPath: "js/browser.js", expectedBytes: readFileSync(entry).length })
+  const found = (() => {
+    for (const pkgRoot of pkgRoots) {
+      const pkgFile = join(pkgRoot, "package.json");
+      if (!existsSync(pkgFile)) continue;
+      const pkg = JSON.parse(readFileSync(pkgFile, "utf8"));
+      const browser = resolveBrowserEntry(pkg);
+      if (!browser) continue;
+      const entryPath = browser.replace(/^\.\//, "");
+      const entryFile = resolve(join(pkgRoot, browser));
+      if (existsSync(entryFile)) return { pkgRoot, entryPath, entryFile };
+    }
+    return null;
+  })();
+  const out = found
+    ? await runBrowserMetrics({ root: found.pkgRoot, entryPath: found.entryPath, expectedBytes: readFileSync(found.entryFile).length })
     : { status: "follow-up", reason: "packed browser entry not staged on this runner" };
   console.log(JSON.stringify(out));
   if (outDir) {
