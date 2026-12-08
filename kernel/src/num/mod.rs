@@ -2156,6 +2156,146 @@ mod tests {
         assert!(try_fast_decimal(b"1", 30, false).is_none());
     }
 
+    /// Broad differential sweep against `core`'s `f64::from_str`, which native tests have and a wasm
+    /// build does not. Every case must be bit-identical, signs included.
+    ///
+    /// The generator is a seeded xorshift64*; the exponent is drawn mostly uniformly over
+    /// `[-344, 409]` with extra weight on the subnormal range (`[-345, -290]`), its lower edge
+    /// (`[-324, -320]`) and the overflow edge (`[300, 310]`); the mantissa digit count spans 1-20,
+    /// 20-60, 60-400 and 60-800. A mantissa of 60 or more digits puts the decimal exponent at
+    /// `power + digits`, so it clears `10^309` and overflows for a high power; that is the correct
+    /// answer and the reference agrees on it. A case whose decimal exponent would fall below
+    /// `10^-324` is kept by capping its digit count, so both regressions of the last two rounds (a
+    /// numerator lifted from a constant, and the 770-digit powers that left before dividing) are
+    /// inside the sweep and not only in the named list.
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        /// Uniform in `0..bound`, `bound > 0`.
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+    }
+
+    /// Decimal exponent of a sweep case.
+    fn sweep_power(rng: &mut XorShift) -> i64 {
+        match rng.below(20) {
+            0..=3 => -290 - rng.below(56) as i64,
+            4 => -324 + rng.below(5) as i64,
+            5..=6 => 300 + rng.below(11) as i64,
+            7..=8 => -14 - rng.below(325) as i64,
+            _ => -344 + rng.below(754) as i64,
+        }
+    }
+
+    /// Mantissa digit count of a sweep case, across the four bands.
+    fn sweep_digits(rng: &mut XorShift, power: i64) -> usize {
+        let drawn = match rng.below(20) {
+            0..=3 => 1 + rng.below(20) as usize,
+            4..=9 => 20 + rng.below(41) as usize,
+            10..=13 => 60 + rng.below(341) as usize,
+            _ => 60 + rng.below(741) as usize,
+        };
+        if power < -324 {
+            drawn.min(usize::try_from(power + 731).unwrap_or(1).max(1))
+        } else {
+            drawn
+        }
+    }
+
+    /// `count` digit characters: uniform digits, all nines, or a value near one power of ten
+    /// (`1000...`, `1000...1`), which puts the kept prefix on a rounding boundary.
+    fn sweep_mantissa(rng: &mut XorShift, count: usize) -> std::string::String {
+        let shape = rng.below(10);
+        let mut text = std::string::String::with_capacity(count);
+        for position in 0..count {
+            let digit = match shape {
+                0..=4 => rng.below(10) as u8,
+                5 | 6 => 9,
+                7 => u8::from(position == 0),
+                _ => {
+                    if position == 0 || (position + 1 == count && count > 1) {
+                        1
+                    } else {
+                        0
+                    }
+                }
+            };
+            text.push(char::from(b'0' + digit));
+        }
+        text
+    }
+
+    /// One case: the parser on `digits * 10^power` and `core` on the same spelling must agree bit for
+    /// bit, through both the exact entry point and the strict scanner.
+    fn sweep_case(digits: &str, power: i64) -> f64 {
+        let raw = std::format!("{}e{}", digits, power);
+        let expected = raw.parse::<f64>().expect("core parses the sweep input");
+        let got = decimal_binary64(digits.as_bytes(), power, false).unwrap_or_else(|| {
+            panic!("capacity failure on {} digits at {}", digits.len(), power)
+        });
+        assert_eq!(
+            got.to_bits(),
+            expected.to_bits(),
+            "{} digits at {}: got {:?}, want {:?}",
+            digits.len(),
+            power,
+            got,
+            expected
+        );
+        assert_eq!(
+            parse_f64_strict(raw.as_bytes()).expect("strict parse").to_bits(),
+            expected.to_bits(),
+            "{raw}"
+        );
+        got
+    }
+
+    /// The sweep shared by the fast and the long run.
+    fn sweep_run(cases: u64, seed: u64) {
+        let mut rng = XorShift(seed);
+        for _ in 0..cases {
+            let power = sweep_power(&mut rng);
+            let count = sweep_digits(&mut rng, power);
+            let digits = sweep_mantissa(&mut rng, count);
+            let value = sweep_case(&digits, power);
+            // The sign is applied by the caller: the sign bit must be the only difference.
+            assert_eq!(
+                (-value).to_bits(),
+                value.to_bits() ^ (1u64 << 63),
+                "{} digits at {power}",
+                digits.len()
+            );
+        }
+    }
+
+    const DIFFERENTIAL_SEED: u64 = 0x5a17_2b3c_4d5e_6f70;
+
+    /// The always-on sweep: 5,000 cases plus the named cases of every round of review.
+    #[test]
+    fn differential_against_core_is_bit_identical() {
+        sweep_run(5_000, DIFFERENTIAL_SEED);
+        differential_explicit_cases();
+    }
+
+    /// The long sweep, 50,000 cases: `cargo test --lib num -- --ignored`.
+    #[test]
+    #[ignore = "50,000-case sweep; run with --ignored"]
+    fn differential_against_core_is_bit_identical_long() {
+        sweep_run(50_000, DIFFERENTIAL_SEED ^ 0x9e37_79b9);
+    }
+
+    /// The named cases each round of review has produced.
+    fn differential_explicit_cases() {
+        // A 400-digit mantissa against `5^600`: the numerator is narrower than the divisor, so a
+
     #[test]
     fn printf_float_rounds_long_mantissas_and_exponents() {
         let midpoint = "1.00000000000000011102230246251565404236316680908203125";
