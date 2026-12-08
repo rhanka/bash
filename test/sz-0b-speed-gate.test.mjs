@@ -27,10 +27,10 @@ test("validity pins the reference to 0.6x-1.25x of the recorded value", () => {
 });
 
 test("M1c floors the reference at 6.0 ms before the 0.50x ratio", () => {
-  const pass = decideMetric({ ours: 2.0, ref: 4.0, base: null, baseP95: null, cap: METRICS.M1c });
-  assert.equal(pass.verdict, "pass"); // 2.0 / max(4.0, 6.0) = 0.33
-  const fail = decideMetric({ ours: 4.0, ref: 4.0, base: null, baseP95: null, cap: METRICS.M1c });
-  assert.equal(fail.verdict, "fail"); // 4.0 / 6.0 = 0.67 > 0.50
+  const pass = decideMetric({ ours: 2.0, ref: 0.7, base: null, baseP95: null, cap: METRICS.M1c });
+  assert.equal(pass.verdict, "pass"); // 2.0 / max(0.7, 6.0) = 0.33 (ref inside the recorded validity band)
+  const fail = decideMetric({ ours: 3.2, ref: 0.7, base: null, baseP95: null, cap: METRICS.M1c });
+  assert.equal(fail.verdict, "fail"); // 3.2 / 6.0 = 0.53 > 0.50
 });
 
 test("a new cap breach fails the gate even when the ratio passes", () => {

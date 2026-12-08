@@ -11,7 +11,10 @@ export const JB = Object.freeze({ TOTAL: 353000, EAGER: 138000 });
 /** Reference values recorded for validity bands (Annex H; SZ §8.3). Null means the
  * G-0 run has not frozen the value yet (OD14); the runner publishes the measured
  * proposal in results.json, and validity applies from the run after the freeze. */
-export const RECORDED = Object.freeze({ M1: 118.8, M2: 0.37, M3a: 0.35, M1c: null, M1b: null, M1d: null });
+// Reference values recorded on the GitHub runner at G-0 (the midpoint of the first two CI runs of PR #84:
+// M1 128.3/166.1, M2 0.314/0.417, M3a 0.377/0.524, M1c 0.588/0.776 ms). The Annex H values (118.8, 0.37, 0.35)
+// were taken on another machine; validity (0.6x-1.25x) must compare like with like. M1b/M1d stay at OD14.
+export const RECORDED = Object.freeze({ M1: 146, M2: 0.36, M3a: 0.44, M1c: 0.68, M1b: null, M1d: null });
 
 /** Per-metric speed rule inputs. absolute null = provisional: recorded at G-0, never fails. */
 export const METRICS = Object.freeze({
