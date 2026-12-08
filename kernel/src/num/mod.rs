@@ -326,13 +326,14 @@ pub fn f64_to_js_string(val: f64, b: &Budget) -> Result<KString, FloatFmtError> 
     Ok(out)
 }
 
-/// `f64_to_js_string` for the callers that treat a formatting failure as a programming error class:
-/// a failure is only reachable for an input the capacity cannot hold, which a binary64 never is.
+/// `f64_to_js_string` for the callers whose error type carries only [`MemError`]. A capacity failure
+/// has no text to emit, so it is reported as the refused size rather than written out as an empty
+/// string: a caller that cannot hold the number must not end up storing nothing.
 pub(crate) fn f64_to_js_text(val: f64, b: &Budget) -> Result<KString, MemError> {
     match f64_to_js_string(val, b) {
         Ok(text) => Ok(text),
         Err(FloatFmtError::Mem(e)) => Err(e),
-        Err(FloatFmtError::Capacity | FloatFmtError::PrecisionRange) => Ok(KString::new_in(b)),
+        Err(e @ (FloatFmtError::Capacity | FloatFmtError::PrecisionRange)) => Err(e.into_mem_error()),
     }
 }
 
@@ -942,13 +943,15 @@ fn first_utf16_unit(cp: u32) -> u16 {
 /// kept digits verbatim, and any longer tail can only make the value strictly greater than that
 /// integer, so it feeds the sticky bit alone.
 ///
-/// `768` is the number of digits a rounding midpoint needs. A binary64 midpoint is
+/// `768` is the number of digits the longest rounding midpoint needs. A binary64 midpoint is
 /// `(2 * m + 1) * 2^(e - 1)` with at most 54 significant bits and at most `1075` binary places in
-/// the subnormal range, so its exact decimal form is `(2 * m + 1) * 5^1075 / 10^1075`. The longest
-/// case, the midpoint between `0` and `2^-1074`, needs 768 significant digits and nothing less:
-/// exactly `(2^53 - 1) * 5^1075`, 768 digits long (2,497 bits of `5^1075`). Keeping all of them
-/// separates an exact midpoint from a value one digit above it, and the sticky bit decides what
-/// follows; the margin above `768` leaves the trimmed-zero adjustment room.
+/// the smallest binade, so its exact decimal form is `(2 * m + 1) * 5^1075 / 10^1075`, and the
+/// longest case, the midpoint between the two smallest subnormals (`3 * 2^-1075`), is 768
+/// significant digits: exactly `3 * 5^1075`, 768 digits long (`5^1075` is 2,497 bits).
+/// The midpoint between `0` and `2^-1074` is shorter, 752 digits, and the one between `2^-1022` and
+/// `2^-1021` is 768. Keeping every one of them separates an exact midpoint from a value one digit
+/// above it, and the sticky bit decides what follows; the two digits of margin above `768` leave the
+/// trimmed-zero adjustment room.
 const EXACT_DIGIT_LIMIT: usize = 770;
 
 /// Significant decimal digits of the longest binary64 rounding midpoint; see [`EXACT_DIGIT_LIMIT`].
@@ -957,8 +960,10 @@ const ROUNDING_MIDPOINT_DIGITS: usize = 768;
 /// The largest decimal power the exact path will scale by. The digit limit keeps at most
 /// `EXACT_DIGIT_LIMIT` significant digits, and anything whose decimal exponent leaves
 /// `[-324, 309]` is settled as 0 or INF before the scaling runs, so a real operand carries
-/// `|exp| <= 1093 + 768 + 770 = 2631` decimal places; `1700` covers that with margin and keeps
-/// `5^1700` (`2^3948`) inside the capacity. A power beyond it is a parse failure, not a wrong value.
+/// `|exp| <= 1093 + 770 = 1863` decimal places. `1700` is below that, so this ceiling is not what
+/// bounds a real parse: the digit limit is, and a power past this one is refused (reported as a
+/// parse failure, never a wrong value) instead of being scaled into the capacity. `5^1700` alone
+/// would be 3,948 bits, over the 3,456-bit capacity, which `mul_pow5` reports rather than fits.
 const BOUNDED_POWER: u64 = 1700;
 
 const _: () = assert!(
@@ -1153,10 +1158,10 @@ fn times_power_of_ten(mantissa: &BigUint, power: i64, sticky: bool) -> Option<f6
     }
 
     // `mantissa / (5^k * 2^k)`: lifting the numerator by `k` binary places and by `lift` more leaves
-    // the value unchanged and gives the quotient at least 54 bits to round, because the numerator is
-    // at least `2^1093` wide while the divisor is a fifth power of a bounded decimal power. The
-    // exponent carries both halves: `power` for the `2^-k` and `-lift` for the shift.
-    let lift = numerator_lift(mantissa.bits());
+    // the value unchanged and gives the quotient at least 54 bits to round. The lift is relative to
+    // the divisor, not to a constant: the numerator must reach `54 + bits(5^k)` bits, so a fifth
+    // power wider than the mantissa still leaves the quotient to round.
+    let lift = numerator_lift(mantissa.bits(), fifth.bits());
     let numerator = mantissa.shl_to(lift)?;
     let (quotient, remainder) = numerator.div_rem(&fifth)?;
     round_binary64(
@@ -1167,9 +1172,15 @@ fn times_power_of_ten(mantissa: &BigUint, power: i64, sticky: bool) -> Option<f6
     )
 }
 
-/// The scale-up that makes one division keep at least 54 bits of a mantissa of `bits` bits.
-fn numerator_lift(bits: u32) -> u32 {
-    u32::try_from(1093i64.saturating_sub(i64::from(bits)).max(0)).unwrap_or(0)
+/// The scale-up that makes one division keep at least 54 bits of the quotient: the numerator is
+/// lifted to `56` bits above the divisor, so the quotient keeps `56` bits, two more than the `53`
+/// the rounding needs and enough for the truncation to leave a middle bit and a remainder behind.
+/// It is the divisor that fixes what the numerator must reach, so a mantissa narrower than the
+/// divisor (`9` four hundred times against `5^600`) still gets the lift; a zero lift would truncate
+/// that quotient to zero and report `0.0` for `1e-200`.
+fn numerator_lift(mantissa_bits: u32, divisor_bits: u32) -> u32 {
+    let target = u64::from(divisor_bits) + 56;
+    u32::try_from(target.saturating_sub(u64::from(mantissa_bits))).unwrap_or(u32::MAX)
 }
 
 /// Correctly rounded binary64 for a non-empty ASCII decimal digit string, scaled by `10^exp`.
