@@ -1,0 +1,9 @@
+{
+  "reference": {
+    "name": "just-bash",
+    "version": "3.6.0",
+    "tarball": "https://registry.npmjs.org/just-bash/-/just-bash-3.6.0.tgz",
+    "integrity": "sha512-2COjEgcHdqKXeQSiNfPAHmpwQx4S8wATaIwog83g2t645U5tom6FED4CBBdr3M+0ioX4xZ26eODw3/nD6RQ6xw==",
+    "source": "npm registry metadata for just-bash@3.6.0"
+  }
+}
