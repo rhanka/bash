@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Size gate (lot SZ-0a, spec SZ §8.1-§8.2): measures the §2 budget tree on the
 // named build, prints the summary table with raw/gzip-9 bytes and the ratio to
-// just-bash, and fails on any cap breach, ratchet due, raise violation, or
-// rule-count regression. Base-commit judges (SZ §8.1): the budget, this script
-// and wasm-sections.mjs are executed from a base worktree (--base-root); the PR
+// just-bash, and fails on any cap breach, raise violation, or rule-count
+// regression. Base-commit judges (SZ §8.1): the budget, this script and
+// wasm-sections.mjs are executed from a base worktree (--base-root); the PR
 // tree (--pr-root) is only data. Any failure to obtain the base judges fails
 // the gate. The one declared exception is the G-0 bootstrap
 // (--allow-g0-bootstrap), used only when the base has no size-budget.json yet.
@@ -11,13 +11,15 @@
 // be a ratchet lowering or an authorized raise. The named core wasm is rebuilt
 // here (base copy) from PR sources at the base budget's path, so a dummy wasm
 // in the PR tree is never used; --named is a test hook CI never passes.
-// Raise flow: an owner Track decision authorizes one leaf cap raise plus the
-// derived-ancestor recomputation it implies. The raise PR changes only the
-// budget (new cap, recomputed ancestors, decision in raiseHistory) and the
-// ratchet is suppressed for the raised nodes. A later code PR may fill the
-// headroom the merged raise left open on the base (while the ratchet holds,
-// slack above 0.5% exists only because a decision raised the cap); growth
-// without a backing decision fails even below the cap.
+// Simplified model: no growth over base for every budgeted node (PR gz <= base
+// gz on the same runner) except a node authorized by a Track decision consumed
+// in this same PR; a raise travels with the code that needs it as
+// budget.raise = {decision, node, bytes}, checked against the base .track,
+// growing the node and its derived ancestors by at most bytes and raising the
+// cap by exactly bytes, with the decision appended to raiseHistory and single-use;
+// the ratchet only reports suggested lower caps and never fails; shipping an
+// unbuilt family flips it from unbuilt to built with its cap set to measured gz
+// plus the spec headroom, where a null base gz counts as a new node.
 // Threat model (owner decision 07/12): the gate guards against ERRORS, not
 // FRAUD; it must reliably catch accidental size growth and rule regressions. A
 // PR crafted to tamper with the gate through build hooks (kernel/build.rs,
@@ -63,9 +65,8 @@ function walkRs(dir, out = [], rootReal = null, seen = new Set()) {
       const target = realpathSync(p);
       if (target !== root && !target.startsWith(root + "/")) throw new Error(`R4: symlink ${p} escapes the tree; refusing to guess`);
       if (seen.has(target)) continue;
-      seen.add(target);
-      if (lstatSync(target).isDirectory()) walkRs(target, out, root, seen);
-      else if (p.endsWith(".rs")) out.push(target);
+      if (lstatSync(target).isDirectory()) { seen.add(target); walkRs(target, out, root, seen); }
+      else if (p.endsWith(".rs")) { seen.add(target); out.push(target); }
     } else if (st.isDirectory()) {
       const rp = realpathSync(p);
       if (seen.has(rp)) continue;
@@ -286,6 +287,7 @@ function decideFromEvents(events, decisionId) {
       created = e.payload.sizeRaise;
       dossier = e.payload?.dossier ?? null;
       creatorBy = typeof e.by === "string" && e.by.startsWith("human:") ? e.by : null;
+      selected = null; selectedRaise = null; lastOutcome = null; selActorOk = false; outActorOk = false;
     }
     if (e.type === "decision.option-selected" && typeof e.payload?.optionId === "string") {
       selected = e.payload.optionId;
@@ -368,70 +370,55 @@ export function impliedDerivedIds(budget, base) {
   return ids;
 }
 
-// The raise-PR scope rule (B3): a PR that raises a cap may change only
-// size-budget.json, plus BRANCH.md and the Track reference (.track/). Any
-// other changed file fails. changedFiles lists repo-relative paths; when it
-// is unknown (not an array) and a raise exists, the gate fails closed.
-export const RAISE_SCOPE_ALLOW = Object.freeze(["size-budget.json", "BRANCH.md"]);
-const inRaiseScope = (f) => {
-  const p = String(f).replace(/^\.\//, "");
-  return RAISE_SCOPE_ALLOW.includes(p) || p === ".track" || p.startsWith(".track/");
-};
-
-export function checkRaiseScope(budget, base, changedFiles) {
-  const inBaseHistory = new Set(base?.raiseHistory ?? []);
-  const claimed = (budget.raise ?? []).some((r) => !inBaseHistory.has(r.decision));
-  const raised = raisedCaps(budget, base);
-  if (!claimed && raised.length === 0) return [];
-  if (!Array.isArray(changedFiles)) return [{ fail: `raise: cannot verify the raise-PR scope (changed files unknown); run in a git checkout or pass --changed` }];
-  const bad = changedFiles.filter((f) => !inRaiseScope(f));
-  if (bad.length > 0) return [{ fail: `raise: the PR raises a cap but also changes ${bad.join(", ")}; a raise PR may change only size-budget.json, BRANCH.md and the Track reference (.track/)` }];
-  return [];
-}
-
-// Read-only discovery of PR-changed files for the raise scope rule: the base
-// worktree HEAD diffed against the PR HEAD, plus untracked PR files. Returns
-// null when git cannot tell (non-git roots); the scope rule then fails closed
-// only when a raise exists.
-export function discoverChangedFiles(baseRoot, prRoot) {
-  try {
-    const b = spawnSync("git", ["-C", baseRoot, "rev-parse", "HEAD"], { encoding: "utf8" });
-    if (b.status !== 0 || !b.stdout.trim()) return null;
-    const d = spawnSync("git", ["-C", prRoot, "diff", "--name-only", b.stdout.trim(), "HEAD", "--"], { encoding: "utf8" });
-    if (d.status !== 0) return null;
-    const u = spawnSync("git", ["-C", prRoot, "ls-files", "--others", "--exclude-standard"], { encoding: "utf8" });
-    return `${d.stdout}\n${u.status === 0 ? u.stdout : ""}`.split("\n").map((s) => s.trim()).filter(Boolean);
-  } catch { return null; }
+export function normalizeRaise(budget) {
+  const r = budget?.raise;
+  if (!r) return [];
+  return Array.isArray(r) ? r : [r];
 }
 
 export function checkRaise(budget, base, resolve) {
-  if (!base) return { problems: [{ notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a" }], authorized: [] };
-  const problems = [], authorized = [];
+  if (!base) return { problems: [{ notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a" }], authorized: [], bytesById: new Map() };
+  const problems = [], authorized = [], bytesById = new Map();
   const raised = raisedCaps(budget, base);
   const implied = impliedDerivedIds(budget, base);
   const baseHist = new Set(base.raiseHistory ?? []);
-  for (const rec of (budget.raise ?? [])) {
-    // A record whose decision is already in the base raise history is residue
-    // of a merged raise: it must not fail later PRs. Single-use is enforced
-    // below when the cap actually moves again.
-    if (baseHist.has(rec.decision)) continue;
-    if (!raised.some((r) => r.id === rec.node && r.oldCap === rec.oldCap && r.newCap === rec.newCap)) {
-      problems.push({ fail: `${rec.node}: raise record ${rec.decision} matches no cap increase; a record authorizes one node change only` });
+  const prHist = budget.raiseHistory ?? [];
+  const recs = normalizeRaise(budget);
+  for (const rec of recs) {
+    if (!rec || typeof rec.decision !== "string" || typeof rec.node !== "string" || !Number.isInteger(rec.bytes) || rec.bytes <= 0) {
+      problems.push({ fail: `${rec?.node ?? "raise"}: record must carry decision, node and positive integer bytes, got ${JSON.stringify(rec)}` });
+      continue;
     }
+    if (baseHist.has(rec.decision)) { problems.push({ fail: `${rec.node}: decision ${rec.decision} is already in the raise history` }); continue; }
+    if (!prHist.includes(rec.decision)) problems.push({ fail: `${rec.node}: decision ${rec.decision} must be appended to raiseHistory in the same PR` });
+    const r = raised.find((x) => x.id === rec.node);
+    if (!r || (r.newCap - r.oldCap) !== rec.bytes) {
+      problems.push({ fail: `${rec.node}: raise record ${rec.decision} (bytes ${rec.bytes}) matches no cap increase of exactly bytes; a raise travels with its cap change in the same PR` });
+      continue;
+    }
+    if (recs.filter((x) => x.decision === rec.decision).length > 1 || recs.filter((x) => x.node === rec.node).length > 1) {
+      problems.push({ fail: `${rec.node}: decision ${rec.decision} authorizes one node change only` });
+      continue;
+    }
+    const d = resolve(rec.decision);
+    if (!d || d.node !== rec.node || (d.newCap - d.oldCap) !== rec.bytes) {
+      problems.push({ fail: `${rec.node}: decision ${rec.decision} does not resolve to a base owner decision naming ${rec.node} with delta ${rec.bytes} B` });
+      continue;
+    }
+    if (!authorized.includes(rec.node)) authorized.push(rec.node);
+    bytesById.set(rec.node, rec.bytes);
   }
   for (const r of raised) {
-    if (implied.has(r.id)) { authorized.push(r.id); continue; }
-    const recs = (budget.raise ?? []).filter((x) => x.node === r.id);
-    const rec = recs.find((x) => x.oldCap === r.oldCap && x.newCap === r.newCap);
-    if (!rec) { problems.push({ fail: `${r.id}: cap raised ${r.oldCap} -> ${r.newCap} B without an exact raise record` }); continue; }
-    if (recs.length > 1 || (budget.raise ?? []).filter((x) => x.decision === rec.decision).length > 1) { problems.push({ fail: `${r.id}: decision ${rec.decision} authorizes one node change only` }); continue; }
-    if ((base.raiseHistory ?? []).includes(rec.decision)) { problems.push({ fail: `${r.id}: decision ${rec.decision} is already in the raise history` }); continue; }
-    if (!(budget.raiseHistory ?? []).includes(rec.decision)) { problems.push({ fail: `${r.id}: decision ${rec.decision} must be appended to raiseHistory in the same PR` }); continue; }
-    const d = resolve(rec.decision);
-    if (!d || d.node !== r.id || d.oldCap !== r.oldCap || d.newCap !== r.newCap) { problems.push({ fail: `${r.id}: decision ${rec.decision} does not resolve to a base owner decision naming ${r.id} ${r.oldCap} -> ${r.newCap} B` }); continue; }
-    authorized.push(r.id);
+    if (implied.has(r.id)) {
+      if (!authorized.includes(r.id)) authorized.push(r.id);
+      if (!bytesById.has(r.id)) bytesById.set(r.id, r.newCap - r.oldCap);
+      continue;
+    }
+    if (!recs.some((x) => x.node === r.id && x.bytes === r.newCap - r.oldCap)) {
+      problems.push({ fail: `${r.id}: cap raised ${r.oldCap} -> ${r.newCap} B without an exact raise record (decision, node, bytes)` });
+    }
   }
-  return { problems, authorized };
+  return { problems, authorized, bytesById };
 }
 
 // The §2 cap-sum identity (B5): the targets are owner constants, every
@@ -503,7 +490,7 @@ export function checkStructure(budget, base, authorized = []) {
   if ((budget.projectionEnforced ?? false) !== (base.projectionEnforced ?? false)) problems.push({ fail: `projectionEnforced changed ${base.projectionEnforced ?? false} -> ${budget.projectionEnforced ?? false} without an authorized raise` });
   const baseHist = base.raiseHistory ?? [], prHist = budget.raiseHistory ?? [];
   if (!baseHist.every((d, i) => prHist[i] === d)) problems.push({ fail: `raiseHistory cleared or reordered; appended decisions only` });
-  if (!prHist.every((d) => baseHist.includes(d) || (budget.raise ?? []).some((r) => r.decision === d))) problems.push({ fail: `raiseHistory names a decision with no raise record` });
+  if (!prHist.every((d) => baseHist.includes(d) || normalizeRaise(budget).some((r) => r.decision === d))) problems.push({ fail: `raiseHistory names a decision with no raise record` });
   for (const k of Object.keys(base.targets ?? {})) {
     if (!(k in (budget.targets ?? {}))) problems.push({ fail: `target ${k} removed; removing a node fails` });
     else if (budget.targets[k] !== base.targets[k]) problems.push({ fail: `target ${k} changed ${base.targets[k]} -> ${budget.targets[k]} without an authorized raise` });
@@ -552,9 +539,9 @@ export function checkStructure(budget, base, authorized = []) {
     if (baseBuilt && ((c.files ?? []).length === 0 || c.unbuilt)) problems.push({ fail: `family ${f.id} was shipped and lost its files; unlisting a shipped file evades every cap` });
     if (!sameList(c.names, f.names)) problems.push({ fail: `family ${f.id} names changed; an authorized raise covers only the exact cap` });
     if (JSON.stringify(c.merged ?? []) !== JSON.stringify(f.merged ?? []) && !auth(f.id) && !ships) problems.push({ fail: `family ${f.id} merged entries changed without an authorized raise` });
-    if (ships) for (const e of (c.merged ?? [])) {
-      if (!e || typeof e.name !== "string" || !Number.isInteger(e.gz) || e.gz <= 0) {
-        problems.push({ fail: `family ${f.id} merged entry must carry a positive integer gz; shipping must not inject zero or negative bytes into the projection` });
+    if (JSON.stringify(c.merged ?? []) !== JSON.stringify(f.merged ?? [])) for (const e of (c.merged ?? [])) {
+      if (!e || typeof e.name !== "string" || !(c.names ?? []).includes(e.name) || !Number.isInteger(e.gz) || e.gz <= 0) {
+        problems.push({ fail: `family ${f.id} merged entry must carry a name from its names and a positive integer gz; invalid merged bytes corrupt the projection` });
         break;
       }
     }
