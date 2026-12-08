@@ -248,16 +248,12 @@ function seedVolumeStubs(vfs, inst, names) {
 }
 
 /**
- * The default snapshot is gone from the shipped build (OD12 (a)), so the restore eligibility is a
- * compile-time `false`: `RESTORE_SNAPSHOT` is read once at the call site below, oxc-minify folds the
- * conjunct away, and the probe with its entry name leaves the shipped closure. A snapshot
- * measurement build (`SZ_SNAPSHOT=1`) flips the flag and keeps the L2c path.
+ * The one-call default setup: the kernel's `__restore_default` builds the volume and the shell with
+ * the values it holds for a default `new Bash()` and registers both handles (spec L2c 4.4-4.6).
+ * Every core exports it, so eligibility is the provenance check plus `isDefaultSnapshotConfig`.
+ * A loader that cannot vouch for its core being the package's own only takes the ordinary path.
  */
-const RESTORE_SNAPSHOT = false;
-const RESTORE = "__restore_default";
-/** Whether the loader's compiled core exports `__restore_default`. A loader that cannot answer
- * offline reports `true`; the ordinary store then decides on its own exports. */
-const hasRestore = g => { const e = new WebAssembly.Module(g()); return WebAssembly.Module.exports(e).some(x => x.name === RESTORE); };
+const provenance = (loader) => loader.defaultBinding !== true || loader.customized === true;
 
 /**
  * Builds the facade classes for one loader.
@@ -335,12 +331,12 @@ export function createFacade(loader, { browser = false } = {}) {
           envEntries.length * 20 + commands.length * 8 + Object.keys(overrides).length * 16);
       if (limit) throw new RangeError(`shell configuration: ${limit} exceeded`);
 
-      // Provenance and predicate for the Wasm-owned default snapshot (spec L2c 4.5-4.6): only
-      // the default binding with the package's own production loader core may restore, and only
-      // for a validated ordinary `contain` default. Any `fs`, explicit `isolation`, or host
-      // mount takes the ordinary path. Eligibility is decided before any heavy work; the
-      // restorable path defers the shellConfig encoding to the fallback.
-      const bindingRestore = RESTORE_SNAPSHOT && loader.defaultBinding === true && loader.customized !== true && hasRestore(loader);
+      // Provenance and predicate for the one-call default setup (spec L2c 4.5-4.6): only the
+      // default binding with the package's own production loader core may restore, and only for a
+      // validated ordinary `contain` default. Any `fs`, explicit `isolation` or host mount takes
+      // the ordinary path. Eligibility is decided before any heavy work; the restorable path
+      // defers the shellConfig encoding to the fallback.
+      const bindingRestore = !provenance(loader);
       const restorable = bindingRestore && given === undefined && userFs === null && !separate && !branded && isDefaultSnapshotConfig({
         profile,
         overridesEmpty: Object.keys(overrides).length === 0,
@@ -435,11 +431,11 @@ export function createFacade(loader, { browser = false } = {}) {
         st.holder.stage((volInst) => seedVolumeLayout(st.vfs, volInst, layout));
       }
       if (restorable) {
-        // One restore call replaces configure, Vfs.create and Shell.create. A `0n` refusal is
-        // a normal return and falls back to the ordinary setup in the same staged step.
-        // OD12 (a): `restorable` already requires a core that exports `__restore_default`.
-        // Restorable implies no branded volume, no separate store, and no host mount,
-        // so the fallback needs no volume layout and no mountHost.
+        // One restore call replaces configure, Vfs.create and Shell.create. A `0n` refusal is a
+        // normal return and falls back to the ordinary setup in the same staged step, which is
+        // also what a core without the entry takes (the binding installs no util for it).
+        // Restorable implies no branded volume, no separate store and no host mount, so the
+        // fallback needs no volume layout and no mountHost.
         const restoreFirst = (inst) => {
           const restored = inst.util.restoreDefault?.();
           if (restored) {

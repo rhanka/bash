@@ -234,8 +234,8 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
     return runGuest(() => {
       if (calls) calls.push("__restore_default");
       const packed = restoreExport();
-      if (packed === 0n) return 0n;
       if (typeof packed !== "bigint") throw trap("restore returned a non-i64 value");
+      if (packed === 0n) return 0n;
       const vfsId = Number(packed & 0xffffffffn), shellId = Number((packed >> 32n) & 0xffffffffn);
       if (!vfsId || !shellId || vfsId === shellId) throw trap("restore returned invalid handles");
       const vfs = liftOwner("vfs", vfsId), shell = liftOwner("shell", shellId);
