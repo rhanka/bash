@@ -137,16 +137,16 @@ for (const entry of ["exec", "execSync"]) {
   });
 }
 
-test("journaling takes the ordinary setup while the default keeps the passive snapshot", async () => {
+test("journaling and the default both take the ordinary setup (OD12: no snapshot in the shipped kernel)", async () => {
   const { createFacade } = await import("../host/core/facade.js");
   const { nodeLoader } = await import("../host/node/load.js");
   const { readFileSync } = await import("node:fs");
   const mod = new WebAssembly.Module(readFileSync(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url)));
   const { Bash: B } = createFacade({ ...nodeLoader, syncModule: () => mod, asyncModule: async () => mod, precompile: async () => {} });
-  for (const [options, restored] of [[{}, true], [{ journal: true }, false], [{ journal: false }, false]]) {
+  for (const options of [{}, { journal: true }, { journal: false }]) {
     let seen;
     const b = new B({ ...options, [INTERNAL]: { inspect: (s) => { seen = s; } } });
-    assert.equal(seen.calls.includes("__restore_default"), restored, JSON.stringify(options));
+    assert.deepEqual(seen.calls.filter((c) => c === "__restore_default" || c === "configure"), ["configure"], JSON.stringify(options));
     assert.equal((await b.exec("echo hi")).stdout, "hi\n");
   }
 });
