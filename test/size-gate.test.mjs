@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as gate from "../tools/size-gate.mjs";
-import { checkIdentity, checkRaise, checkStructure, classOf, compareBase, countPanicSites, evalBudget, loadBaseJudges, loadBudget, projection, resolveRaiseDecision, ruleCounts } from "../tools/size-gate.mjs";
+import { budgetCaps, checkIdentity, checkRaise, checkRaiseScope, checkStructure, classOf, compareBase, countPanicSites, discoverChangedFiles, evalBudget, loadBaseJudges, loadBudget, projection, raisedCaps, resolveRaiseDecision, ruleCounts } from "../tools/size-gate.mjs";
 import { demangle, genericKey, parseWasm } from "../tools/wasm-sections.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -124,10 +124,10 @@ test("a shrink of more than 0.5% is a ratchet due", (t) => {
 test("raise needs an exact single-use Track decision, not a commit substring", (t) => {
   assert.equal(typeof gate.isRecordedOnBase, "undefined");
   const track = fixtureRoot(t, {});
-  const decision = (id, sizeRaise, outcome = { to: "go" }) => JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.created", payload: { accountable: "owner", sizeRaise } }) + "\n" + JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.outcome", payload: outcome }) + "\n";
+  const decision = (id, sizeRaise, outcome = { to: "go" }, selected = "approve") => JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.created", payload: { accountable: "owner", sizeRaise, dossier: { options: [{ id: "approve", sizeRaise }, { id: "reject" }], recommendation: { optionId: "approve" } } } }) + "\n" + JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.option-selected", payload: { optionId: selected, ...(selected === "approve" ? { sizeRaise } : {}) } }) + "\n" + JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.outcome", payload: outcome }) + "\n";
   writeFileSync(join(track, "events.jsonl"), decision("D1", { node: "core", oldCap: 1000, newCap: 1001 }) + decision("D2", { node: "core", oldCap: 1000, newCap: 1002 }));
-  const resolve = (id) => resolveRaiseDecision(track, id);
-  assert.deepEqual(resolve("D1"), { node: "core", oldCap: 1000, newCap: 1001 });
+  const resolve = (id) => resolveRaiseDecision(track, id, { runCli: () => null });
+  assert.deepEqual(resolve("D1"), { node: "core", oldCap: 1000, newCap: 1001, via: "file" });
   assert.equal(resolve("D0"), null);
   const base = fixtureBudget();
   const raised = (recs, hist, cap = 1001) => {
@@ -157,7 +157,8 @@ test("projection counts the larger of share and class mean, partly built include
   withMean.families[0].merged = [{ name: "cat", gz: 6000 }];
   const pm = projection(withMean, evalBudget(withMean, dir));
   assert.equal(pm.names.find((n) => n.name === "ls").counted, 6000);
-  const passAll = fixtureBudget({ budget: { classes: { simple: { members: [] }, medium: { members: [] }, heavy: { members: [] } }, targets: { pTotal: 1000000, pCold: 1 } } });
+  const passAll = fixtureBudget({ budget: { targets: { pTotal: 1000000, pCold: 1 } } });
+  passAll.families[0].merged = [{ name: "cat", gz: 10 }, { name: "ls", gz: 10 }];
   assert.equal(projection(passAll, evalBudget(passAll, dir)).status, "pass");
 });
 
@@ -181,6 +182,12 @@ test("the CLI fails on a cap breach and passes when clean", (t) => {
     if (cap === "exact") cap = gzipSync(eager, { level: 9 }).length;
     const coreCap = cap === 1 ? 1000 : gzipSync(core, { level: 9 }).length;
     const budget = { ...fixtureBudget(), nodes: fixtureBudget().nodes.map((n) => (n.id === "eager" ? { ...n, cap } : n.id === "core" ? { ...n, cap: coreCap } : n)) };
+    budget.familiesNode.cap = budget.families.reduce((s, f) => s + f.cap, 0);
+    const capById = new Map([...budget.nodes.map((n) => [n.id, n.cap]), ["families", budget.familiesNode.cap], ...budget.families.map((f) => [f.id, f.cap])]);
+    for (const n of budget.nodes.filter((n) => n.derived)) {
+      n.cap = n.derived.reduce((s, id) => s + (capById.get(id) ?? 0), 0);
+      capById.set(n.id, n.cap);
+    }
     budget.rules = { r1: { ceiling: 0 }, r3: { ceiling: 0 }, r5: { ceiling: 0 }, r6: { ceiling: 0 }, r10: { ceiling: 0 }, r4: { ceiling: 0 } };
     writeFileSync(join(dir, "size-budget.json"), JSON.stringify(budget));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
