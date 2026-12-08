@@ -1,5 +1,7 @@
 //! Kapi spike directory. Closed ids, arena constants, service stubs.
-//! All functions are iterative, unsafe-free, return codes, no panic.
+//! All functions are iterative, return codes, no panic; no unsafe code here (the arena
+//! holder is in mem/karena.rs).
+
 
 pub const BUILD_ID: u32 = 0xB1_5EED_01;
 pub const FAMILY_DEV: u8 = 0;
@@ -54,26 +56,15 @@ pub const ALLOW_LIST: &[&str] = &[
     "alloc", "free", "out", "inp", "vfs", "work",
     "ytest", "env", "err", "opt", "num", "re", "walk",
 ];
-// Bump arena for k_alloc spike: core-side allocation backing for families.
-// Families share linear memory; returned pointers are inside this arena.
-static mut KARENA: [u8; 64 * 1024] = [0; 64 * 1024];
-static mut KARENA_OFF: usize = 0;
+// The k.* bump arena lives in mem/karena.rs (its interior mutability is unsafe code).
+pub use crate::mem::karena::{arena_base, arena_len, arena_lin, arena_read, arena_write, ARENA_LEN};
+use crate::mem::karena::{bump, ARENA_ALIGN};
 #[no_mangle]
 pub extern "C" fn k_alloc(len: u32, align: u32, budget: u32) -> u32 {
     if len == 0 || align == 0 || budget == 0 { return 0; }
     if len > 1_048_576 { return 0; }
-    if !align.is_power_of_two() { return 0; }
-    // SAFETY: bump pointer arithmetic is bounded by the arena size; alignment is checked above.
-    unsafe {
-        let base = KARENA.as_mut_ptr() as usize;
-        let off = KARENA_OFF;
-        let cur = base + off;
-        let aligned = (cur + align as usize - 1) & !(align as usize - 1);
-        let new_off = aligned - base + len as usize;
-        if new_off > KARENA.len() { return 0; }
-        KARENA_OFF = new_off;
-        aligned as u32
-    }
+    if !align.is_power_of_two() || align as usize > ARENA_ALIGN { return 0; }
+    bump(len, align)
 }
 #[no_mangle]
 pub extern "C" fn k_free(ptr: u32, len: u32, align: u32) -> u32 { let _ = (ptr, len, align); 0 }
