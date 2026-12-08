@@ -190,7 +190,30 @@ export function evalBudget(budget, root) {
     rows.push(row);
     byId.set(n.id, row);
   }
-  return { rows, failures, ratchets };
+  return { rows, failures, ratchets, merged: mergedSamples(budget, rows, root) };
+}
+
+// The measured gz behind every merged[] entry the gate can resolve, read at the
+// same index from the family's files (merged[i] describes files[i]): an entry
+// whose file is measured on disk carries that measurement, so a recorded gz is
+// checked against bytes rather than trusted (SZ §8.2); an entry with no
+// measured file of its own keeps the recorded value. Rows come from the caller's
+// evalBudget, or from `root` when it is given.
+export function mergedSamples(budget, rows = null, root = null) {
+  const gzOf = new Map(rows ? rows.map((r) => [r.id, r.gz]) : []);
+  const out = [];
+  for (const f of budget.families ?? []) {
+    const files = f.files ?? [];
+    const entries = Array.isArray(f.merged) ? f.merged : [];
+    entries.forEach((e, i) => {
+      if (!e || typeof e !== "object" || Array.isArray(e)) return;
+      if (typeof files[i] !== "string") { out.push({ family: f.id, name: e.name, recorded: e.gz, measured: undefined }); return; }
+      let measured = gzOf.get(files[i]);
+      if (measured === undefined && root !== null && existsSync(join(root, files[i]))) measured = measureFile(root, files[i]).gz;
+      out.push({ family: f.id, name: e.name, recorded: e.gz, measured });
+    });
+  }
+  return out;
 }
 
 export function classOf(budget, name) {
@@ -205,12 +228,18 @@ export function classOf(budget, name) {
 // measured bytes plus, for each name not yet merged, the larger of its
 // allocated share (family cap over family names) and the measured mean of its
 // class. A partly built family contributes its measured bytes plus the shares
-// of its names still on an allocated share. `names` lists the names still on
-// an allocated share for the table; `perClass` carries samples and means.
+// of its names still on an allocated share. A merged[] entry whose bytes the
+// gate measured counts at its MEASURED gz, not the gz the PR recorded: a
+// recorded sample that differs from measured bytes may never move a class mean.
+// `names` lists the names still on an allocated share for the table;
+// `perClass` carries samples and means.
 export function projection(budget, measured) {
   const m = new Map(measured.rows.map((r) => [r.id, r]));
   const merged = new Map();
-  for (const f of budget.families) for (const e of (f.merged ?? [])) merged.set(e.name, e.gz);
+  for (const e of (measured.merged ?? mergedSamples(budget))) {
+    if (!e || typeof e !== "object") continue;
+    merged.set(e.name, Number.isInteger(e.measured) ? e.measured : e.recorded);
+  }
   const meanOf = (cls) => {
     const vs = [...merged].filter(([n]) => classOf(budget, n) === cls).map(([, gz]) => gz);
     return vs.length >= 3 ? vs.reduce((s, v) => s + v, 0) / vs.length : null;
@@ -631,18 +660,31 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
     if (!c) { problems.push({ fail: `family ${f.id} removed; removing a node fails` }); continue; }
     const baseBuilt = (f.files ?? []).length > 0 && !f.unbuilt;
     const ships = !baseBuilt && (c.files ?? []).length > 0;
-    if ((!baseBuilt && !ships && !sameList(c.files, f.files)) || (baseBuilt && !sameList(c.files, f.files)) || (ships && c.unbuilt)) {
+    // A family already shipping is incremental: it may add artefacts and update
+    // merged[] in a later PR, through the same-PR single raise when that grows
+    // it, and freely when it does not (the cap still binds, and every entry is
+    // checked against the measured bytes below).
+    const grows = baseBuilt && !sameList(c.files, f.files);
+    if (baseBuilt && ((c.files ?? []).length === 0 || c.unbuilt)) {
+      problems.push({ fail: `family ${f.id} was shipped and lost its files; unlisting a shipped file evades every cap` });
+    } else if (grows && auth(f.id)) {
+      if ((c.files ?? []).some((x) => (claimedFiles.get(x) ?? 0) > 1)) problems.push({ fail: `family ${f.id} raise adds a file already counted elsewhere` });
+    } else if (grows) {
+      problems.push({ fail: `family ${f.id} files changed; a shipping family adds artefacts only under a single raise in the same PR` });
+    } else if (!baseBuilt && !ships && !sameList(c.files, f.files)) {
       problems.push({ fail: `family ${f.id} files changed; shipping clears unbuilt and keeps names pinned` });
     }
     if (!ships && (c.unbuilt ?? false) !== (f.unbuilt ?? false)) problems.push({ fail: `family ${f.id} unbuilt changed; the unbuilt flag is pinned (shipping clears it once)` });
     if (ships && (c.files ?? []).some((x) => (claimedFiles.get(x) ?? 0) > 1)) problems.push({ fail: `family ${f.id} shipped against a file already counted elsewhere` });
-    if (baseBuilt && ((c.files ?? []).length === 0 || c.unbuilt)) problems.push({ fail: `family ${f.id} was shipped and lost its files; unlisting a shipped file evades every cap` });
     if (!sameList(c.names, f.names)) problems.push({ fail: `family ${f.id} names changed; an authorized raise covers only the exact cap` });
     const merged = c.merged ?? [];
+    const mergedChanged = JSON.stringify(merged) !== JSON.stringify(f.merged ?? []);
     if (!Array.isArray(c.merged)) problems.push({ fail: `family ${f.id} merged must be an array; invalid merged bytes corrupt the projection` });
-    else if (JSON.stringify(merged) !== JSON.stringify(f.merged ?? []) && !auth(f.id) && !ships) problems.push({ fail: `family ${f.id} merged entries changed without an authorized raise` });
-    if (Array.isArray(c.merged) && (JSON.stringify(merged) !== JSON.stringify(f.merged ?? []) || ships)) for (const e of merged) {
-      if (!e || typeof e.name !== "string" || !(c.names ?? []).includes(e.name) || !Number.isInteger(e.gz) || e.gz <= 0) {
+    // An already shipping family updates merged[] freely: without growth the
+    // measured check below still binds; with growth the raise above is required.
+    else if (mergedChanged && !auth(f.id) && !ships && !baseBuilt) problems.push({ fail: `family ${f.id} merged entries changed without an authorized raise` });
+    if (Array.isArray(c.merged) && (mergedChanged || ships)) for (const e of merged) {
+      if (!e || typeof e !== "object" || Array.isArray(e) || typeof e.name !== "string" || !(c.names ?? []).includes(e.name) || !Number.isInteger(e.gz) || e.gz <= 0) {
         problems.push({ fail: `family ${f.id} merged entry must carry a name from its names and a positive integer gz; invalid merged bytes corrupt the projection` });
         break;
       }
@@ -661,6 +703,13 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
     } else if (ships) {
       if (shipRow.status !== "ok") problems.push({ fail: `family ${f.id} ships but its artefacts are not measured (${shipRow.status}); shipping needs a built family` });
       else if (c.cap !== shipRow.gz) problems.push({ fail: `family ${f.id} ships at cap ${c.cap} B but its measured gz is ${shipRow.gz} B; a shipping cap equals the measured gz exactly (the ${f.cap} B allocation is not kept)` });
+    } else if (baseBuilt && Array.isArray(c.merged) && shipRow?.status === "ok") {
+      // A recorded gz is a measurement the PR copies, never one it may adjust:
+      // a later artefact under the same family is not in measured.rows yet, so
+      // only the rows the gate measured are compared (the projection uses them).
+      if (shipRow.gz > c.cap) problems.push({ fail: `family ${f.id} measures ${shipRow.gz} B gz above its cap ${c.cap} B; an added artefact that grows the family needs the single raise of this PR` });
+      const wrong = (measured?.merged ?? []).find((e) => e.family === f.id && e.measured !== e.recorded);
+      if (wrong) problems.push({ fail: `family ${f.id} records ${wrong.recorded} B gz for ${wrong.name} but the measured gz is ${wrong.measured} B; a recorded gz is the measured gz` });
     }
     capChange(f.id, f.cap, c.cap, { unbuilt: Boolean(f.unbuilt) && !ships });
   }
@@ -863,6 +912,14 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   for (const p of raiseProblems) fails.push(`raise: ${p.fail}`);
   for (const r of measured.ratchets) console.log(`ratchet (report-only): ${r}`);
   for (const p of checkStructure(budget, base, authorized, measured)) fails.push(`structure: ${p.fail}`);
+  // A structure error means the budget cannot be read as intended, so the
+  // projection is refused rather than computed from a model the gate rejected:
+  // a malformed or null merged[] entry must never reach it. Every error found
+  // so far is printed first, so one run still reports the whole picture.
+  if (fails.length > 0) {
+    for (const f of fails) console.log(`FAIL ${f}`);
+    process.exit(1);
+  }
   const cmp = compareBase(measured, baseDir, budget, base, authorized, bytesById);
   for (const p of (cmp.problems ?? [])) fails.push(`base: ${p.fail}`);
   if (cmp.skipped) console.log(`note: no-growth check skipped for ${cmp.skipped} row(s) without a base build (CI builds both)`);
