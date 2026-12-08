@@ -2,17 +2,55 @@
 // M1b/M1d harness (SZ §8.3): a first-party throttled server (20 ms per request,
 // 5 Mbit/s) serves the packed browser entry; headless Chrome times the first
 // echo (M1b) and the first grep (M1d, zero extra fetch on the monolith). Bytes
-// transferred must equal the measured file bytes. No Chrome, no measurement:
-// the metric is recorded as follow-up and never fails the gate.
+// transferred must equal the bytes of the package assets the page loads. No
+// Chrome or no staged package: follow-up. A staged package with a broken
+// browser entry: fail.
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repoRoot } from "../tools/lib.mjs";
 import { assertCI, resolveBrowserEntry } from "./fetch-engines.mjs";
+import { scanImports } from "../tools/gates.mjs";
+import { assertEntryInside } from "./run.mjs";
 
 export const LATENCY_MS = 20, RATE_BPS = 625000;
+
+/** Paths a browser may request that are not package assets: the synthetic
+ * harness page and the implicit favicon probe. Neither counts as transfer. */
+export const EXCLUDED_PATHS = Object.freeze(new Set(["/__page.html", "/favicon.ico"]));
+
+/** Package-file sum for the byte check: every chunk a JS entry can reach
+ * (entry + imported chunks, resolved literally and via the extensionless
+ * specifier a browser also accepts) plus every `.wasm` URL the reachable chunks
+ * name. Node-side only, no module is imported; the byte sum is compared with
+ * what the page actually pulled over the wire (runBrowserMetrics.bytes). */
+export function packageAssets(pkgRoot, entryPath, read = readFileSync, realpath = realpathSync) {
+  const root = realpath(pkgRoot);
+  const assets = new Set();
+  const inside = (file) => {
+    let real;
+    try { real = realpath(file); } catch { return false; }
+    if (real === root || !real.startsWith(root + "/")) throw new Error(`${file} escapes ${pkgRoot}`);
+    return true;
+  };
+  const add = (rel) => { if (inside(resolve(join(root, rel)))) assets.add(resolve(join(root, rel))); };
+  add(entryPath);
+  const wasm = new Set();
+  for (const file of assets) {
+    const text = file.endsWith(".wasm") ? "" : read(file, "utf8");
+    for (const spec of scanImports(text, { dynamic: true }).specifiers) {
+      if (spec.split("?")[0].endsWith(".wasm")) { add(spec.split("?")[0]); continue; }
+      const base = resolve(dirname(file), spec.split("?")[0]);
+      for (const candidate of [base, `${base}.js`, join(base, "index.js")]) if (inside(candidate)) { assets.add(candidate); break; }
+    }
+    for (const m of text.matchAll(/["'`]([^"'`]*\.wasm)["'`]/g)) { wasm.add(resolve(dirname(file), m[1])); }
+  }
+  let bytes = 0;
+  for (const file of [...assets, ...wasm]) if (existsSync(file)) bytes += read(file).length;
+  return { bytes, assets: [...assets, ...wasm].filter((f) => f.startsWith(root + "/") && existsSync(f)).map((f) => f.slice(root.length + 1)).sort() };
+}
 
 export function findChrome(env = process.env, exists = existsSync) {
   const cands = [env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
@@ -120,13 +158,39 @@ export async function runBrowserMetrics({ root, entryPath, expectedBytes, comman
   try {
     const title = await cdpTitle(chrome, `${server.url}/__page.html`);
     const m = JSON.parse(title);
-    // /__page.html is synthetic harness HTML, not asset transfer: exclude it.
-    const bytes = server.requests.filter((r) => r.path !== "/__page.html").reduce((a, r) => a + r.bytes, 0);
+    // Only the assets the page loads from the package are transfer: the
+    // synthetic page and the favicon probe are excluded (EXCLUDED_PATHS).
+    const served = server.requests.filter((r) => !EXCLUDED_PATHS.has(r.path) && existsSync(resolve(join(root, decodeURIComponent(r.path)))));
+    const bytes = served.reduce((a, r) => a + r.bytes, 0);
     if (!m.ok) return { status: "follow-up", reason: "oracle mismatch in the browser page" };
-    return { ...m, bytes, bytesEqual: bytes === expectedBytes, requests: server.requests.filter((r) => r.path !== "/__page.html").length };
+    return { ...m, bytes, expectedBytes, bytesEqual: bytes === expectedBytes, requests: served.length };
   } catch (e) {
     return { status: "follow-up", reason: `chrome run failed: ${e.message.slice(0, 160)}` };
   } finally { server.close(); }
+}
+
+/** Locates the staged `ours` browser entry. A staged package must carry a
+ * working browser entry: once `ours/package.json` exists, a missing or
+ * unmapped browser entry and an entry that does not open as a package module
+ * are all `fail`, never `follow-up`. `follow-up` is reserved for "not staged"
+ * (the runner never installed ours) and for a missing headless Chrome.
+ * `assertEntryInside` (from the runner, so containment rules cannot drift)
+ * rejects an entry escaping the package root. */
+export function locateOurs(pkgRoots, { exists = existsSync, read = readFileSync, realpath = realpathSync, assertInside = assertEntryInside } = {}) {
+  const staged = (pkgRoots ?? []).filter((root) => exists(join(root, "package.json")));
+  if (staged.length === 0) return { status: "follow-up", reason: "packed browser entry not staged on this runner" };
+  for (const pkgRoot of staged) {
+    let pkg;
+    try { pkg = JSON.parse(read(join(pkgRoot, "package.json"), "utf8")); }
+    catch (e) { return { status: "fail", reason: `ours is staged but its package.json is unreadable: ${String(e.message).slice(0, 120)}` }; }
+    const browser = resolveBrowserEntry(pkg);
+    if (!browser) return { status: "fail", reason: "ours is staged but package.json names no browser entry" };
+    let entryFile;
+    try { entryFile = assertInside(pkgRoot, browser, { exists, realpath }); }
+    catch (e) { return { status: "fail", reason: `ours browser entry ${browser} is unusable: ${e.message.slice(0, 120)}` }; }
+    return { status: "staged", pkgRoot, entryPath: browser.replace(/^\.\//, ""), entryFile };
+  }
+  return { status: "fail", reason: "ours is staged but no package root is readable" };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
@@ -138,30 +202,20 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   // Entry resolves through resolveBrowserEntry (package metadata), not a
   // hardcoded js/browser.js.
   const workspaceRoot = resolve(process.cwd?.() ?? repoRoot);
-  const pkgRoots = [
+  const found = locateOurs([
     join(workspaceRoot, "tmp", "bench-engines", "ours", "consumer", "node_modules", "@sentropic/bash"),
     join(repoRoot, "tmp", "bench-engines", "ours", "consumer", "node_modules", "@sentropic/bash"),
-  ];
-  const found = (() => {
-    for (const pkgRoot of pkgRoots) {
-      const pkgFile = join(pkgRoot, "package.json");
-      if (!existsSync(pkgFile)) continue;
-      const pkg = JSON.parse(readFileSync(pkgFile, "utf8"));
-      const browser = resolveBrowserEntry(pkg);
-      if (!browser) continue;
-      const entryPath = browser.replace(/^\.\//, "");
-      const entryFile = resolve(join(pkgRoot, browser));
-      if (existsSync(entryFile)) return { pkgRoot, entryPath, entryFile };
-    }
-    return null;
-  })();
-  const out = found
-    ? await runBrowserMetrics({ root: found.pkgRoot, entryPath: found.entryPath, expectedBytes: readFileSync(found.entryFile).length })
-    : { status: "follow-up", reason: "packed browser entry not staged on this runner" };
+  ]);
+  const out = found.status !== "staged" ? found
+    : await runBrowserMetrics({ root: found.pkgRoot, entryPath: found.entryPath,
+      expectedBytes: packageAssets(found.pkgRoot, found.entryPath).bytes });
   console.log(JSON.stringify(out));
   if (outDir) {
     const { mkdirSync, writeFileSync } = await import("node:fs");
     mkdirSync(outDir, { recursive: true });
     writeFileSync(join(outDir, "browser.json"), JSON.stringify({ M1b: out, M1d: { status: "follow-up", reason: "first-grep fetch on the split; monolith extra fetch is zero" } }, null, 2) + "\n");
   }
+  // A staged `ours` with a broken browser entry fails the gate; an unstaged
+  // package or a Chrome-less runner stays follow-up.
+  if (out.status === "fail") { console.error(`browser metrics failed: ${out.reason}`); process.exit(1); }
 }
