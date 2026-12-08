@@ -75,15 +75,16 @@ export function referencePin(root = repoRoot) {
 // Same protocol as tools/measure-l2.mjs: 20 discarded iterations, then at least
 // 1,000 samples over 2 s (M1c: 300 first execs of a not-yet-run command, each in a
 // fresh shell warmed by echo runs). M_host is not assumed of the reference public
-// API, so warm sampling covers M2/M3a/M1c only.
+// API, so warm sampling covers M2/M3a/M1c only. Sample arrays are preallocated
+// so the timed loop never resizes.
 export function warmProgram(url, kind) {
   if (kind === "M1c") return [
     `const { Bash } = await import(${url});`,
     `const bash = new Bash();`,
     `for (let i = 0; i < 20; i++) { const r = await bash.exec(${JSON.stringify(M1C_WARM_SOURCE)}); if (r.stdout !== ${JSON.stringify(M1C_WARM_EXPECT)} || r.exitCode !== 0) throw new Error("oracle mismatch"); }`,
     "if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }",
-    "const samples = [];",
-    `while (samples.length < 300) { const b = new Bash(); for (let i = 0; i < 5; i++) await b.exec(${JSON.stringify(M1C_WARM_SOURCE)}); const s = performance.now(); const r = await b.exec(${JSON.stringify(M1C_SOURCE)}); samples.push([performance.now() - s, r.exitCode === 0 && /^\\s*${M1C_BYTES}\\s*$/.test(r.stdout)]); }`,
+    "const samples = new Array(300); let n = 0;",
+    `while (n < 300) { const b = new Bash(); for (let i = 0; i < 5; i++) await b.exec(${JSON.stringify(M1C_WARM_SOURCE)}); const s = performance.now(); const r = await b.exec(${JSON.stringify(M1C_SOURCE)}); samples[n++] = [performance.now() - s, r.exitCode === 0 && /^\\s*${M1C_BYTES}\\s*$/.test(r.stdout)]; }`,
     'if (samples.some((s) => !s[1])) throw new Error("oracle mismatch"); console.log(JSON.stringify(samples.map((s) => s[0])));',
   ].join("\n");
   const setup = kind === "M3a"
@@ -92,7 +93,33 @@ export function warmProgram(url, kind) {
   const op = kind === "M2" ? "new Bash()" : 'await bash.exec("echo hi")';
   return [setup, `for (let i = 0; i < 20; i++) { ${op}; }`,
     "if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }",
-    "const samples = [];",
-    `const t0 = performance.now(); while (samples.length < 1000 || performance.now() - t0 < 2000) { const f = performance.now(); ${op}; samples.push(performance.now() - f); }`,
-    "console.log(JSON.stringify(samples));"].join("\n");
+    "const samples = new Array(1000); let n = 0;",
+    `const t0 = performance.now(); while (n < 1000 || performance.now() - t0 < 2000) { if (n === samples.length) samples.length = Math.min(samples.length * 2, 100000); const f = performance.now(); ${op}; samples[n++] = performance.now() - f; }`,
+    "console.log(JSON.stringify(samples.slice(0, n)));"].join("\n");
+}
+
+/** Single M2/M3a sample in a fresh child process: warmup then one timed op.
+ * The caller interleaves ours/base/ref across rounds so no engine gets fresh
+ * thermal/turbo headroom. Prints one JSON number. */
+export function warmSingleProgram(url, kind) {
+  const setup = kind === "M3a"
+    ? `const { Bash } = await import(${url}); const bash = new Bash(); { const r = await bash.exec("echo hi"); if (r.stdout !== "hi\\n" || r.exitCode !== 0) throw new Error("oracle mismatch"); }`
+    : `const { Bash } = await import(${url});`;
+  const op = kind === "M2" ? "new Bash()" : 'await bash.exec("echo hi")';
+  return [setup, `for (let i = 0; i < 20; i++) { ${op}; }`,
+    "if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }",
+    `const f = performance.now(); ${op}; console.log(JSON.stringify(performance.now() - f));`].join("\n");
+}
+
+/** Single M1c sample in a fresh isolate: module/Wasm load plus the first exec
+ * of a not-yet-run command in a warmed shell. Called once per sample round so
+ * loading is timed every sample, not only on sample 0. Prints one JSON number. */
+export function m1cSingleProgram(url) {
+  return [
+    `const { Bash } = await import(${url});`,
+    `const bash = new Bash();`,
+    `for (let i = 0; i < 5; i++) { const r = await bash.exec(${JSON.stringify(M1C_WARM_SOURCE)}); if (r.stdout !== ${JSON.stringify(M1C_WARM_EXPECT)} || r.exitCode !== 0) throw new Error("oracle mismatch"); }`,
+    `const s = performance.now(); const r = await bash.exec(${JSON.stringify(M1C_SOURCE)}); const t = performance.now() - s;`,
+    `if (r.exitCode !== 0 || !/^\\s*${M1C_BYTES}\\s*$/.test(r.stdout)) throw new Error("oracle mismatch"); console.log(JSON.stringify(t));`,
+  ].join("\n");
 }
