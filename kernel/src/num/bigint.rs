@@ -4,9 +4,10 @@
 //! Zero heap allocations. Every operation that can grow a value is checked against the capacity and
 //! reports the overflow instead of panicking or saturating: `shl` returns `false` and
 //! `shl_to`/`add`/`mul`/`mul_u32`/`mul_pow5`/`mul_pow10`/`div_rem` report the failure, which the
-//! caller turns into INF or 0 for a parse and a formatting failure for a format. The checks measure
-//! the bit length the result needs, never the limb count, so a value that needs a new zero limb
-//! still fits.
+//! caller turns into INF or 0 for a parse and a formatting failure for a format. Each check is the
+//! operation's own overflow: `add`, `mul_u32` and `mul` run limb by limb and fail only on a carry or
+//! a partial product that would land beyond the `CAP` limbs. A value that still fits is never
+//! refused, and one that needs a limb past `CAP` is never accepted.
 //!
 //! Capacity. Both algorithms scale by a decimal power, and the worst operand follows from the
 //! algorithm, not from taste:
@@ -179,38 +180,37 @@ impl BigUint {
         self.len == 0
     }
 
-    /// Multiplies by `rhs`, returning `false` and leaving `self` unchanged when the product needs
-    /// more than `CAP_BITS` bits. The check is the exact product bit length, `bits() + bits(rhs)`,
-    /// so a product that needs one more limb but still fits is accepted.
+    /// Multiplies by `rhs`, returning `false` and leaving `self` unchanged when the product does not
+    /// fit the capacity. The operation runs limb by limb and fails only on a carry that would land
+    /// beyond the `CAP` limbs, so `2^3454 * 2` succeeds and `2^3455 * 3` is refused: no bit-length
+    /// estimate is involved, and a product narrower than `bits() + bits(rhs)` is never refused.
     #[must_use]
     pub(crate) fn mul_u32(&mut self, rhs: u32) -> bool {
-        if rhs == 1 {
+        if rhs == 1 || self.len == 0 {
             return true;
         }
-        if rhs == 0 || self.len == 0 {
+        if rhs == 0 {
             self.len = 0;
             return true;
         }
-        // The exact product is at most `self + rhs` bits: a bit only reaches `b + c` when the top
-        // bits of the two operands both carry. Testing that sum instead of the largest reachable
-        // limb refuses a wide operand times a small one that fits, `2^3454 * 2` against 3,456 bits.
-        let rhs_bits = 32 - rhs.leading_zeros();
-        if u64::from(self.bits()) + u64::from(rhs_bits) > CAP_BITS {
-            return false;
-        }
+        let mut out = self.clone();
         let mut carry = 0u64;
         let rhs = rhs as u64;
-        for i in 0..self.len {
-            let prod = (self.limbs[i] as u64) * rhs + carry;
-            self.limbs[i] = prod as u32;
+        for i in 0..out.len {
+            let prod = (out.limbs[i] as u64) * rhs + carry;
+            out.limbs[i] = prod as u32;
             carry = prod >> 32;
         }
-        // The one limb the product can add on top carries the overflow test above.
-        if carry != 0 && self.len < CAP {
-            self.limbs[self.len] = carry as u32;
-            self.len += 1;
+        // The one limb the product can add on top decides the overflow: it must have a slot.
+        if carry != 0 {
+            if out.len == CAP {
+                return false;
+            }
+            out.limbs[out.len] = carry as u32;
+            out.len += 1;
         }
-        self.trim();
+        out.trim();
+        *self = out;
         true
     }
 
@@ -246,19 +246,14 @@ impl BigUint {
         core::cmp::Ordering::Equal
     }
 
-    /// Checked addition: returns `None` when the sum needs more than `CAP_BITS` bits. A carry can
-    /// only leave the widest operand past its own bit length, so the bound is the exact worst case
-    /// and adding to a value that already fills the capacity still succeeds.
+    /// Checked addition: returns `None` when the sum needs a carry limb beyond the `CAP` limbs. The
+    /// operation runs limb by limb and fails on the final carry alone, so `2^3455 + 0` and
+    /// `2^3455 + 1` succeed while `2^(CAP_BITS) + 2^(CAP_BITS)` is refused.
     #[must_use]
     pub(crate) fn add(&self, other: &Self) -> Option<Self> {
         let max_len = self.len.max(other.len);
         if max_len == 0 {
             return Some(Self::from_u64(0));
-        }
-        // A carry can only leave the widest operand past its own bit length, so `max + 1` is the
-        // exact bound: the largest reachable limb is the widest operand's own top limb plus one.
-        if u64::from(self.bits().max(other.bits())) + 1 > CAP_BITS {
-            return None;
         }
         let mut out = Self { limbs: [0u32; CAP], len: max_len };
         let mut carry = 0u64;
@@ -269,7 +264,11 @@ impl BigUint {
             out.limbs[i] = sum as u32;
             carry = sum >> 32;
         }
-        if carry != 0 && max_len < CAP {
+        // The one limb the sum can add on top decides the overflow: it must have a slot.
+        if carry != 0 {
+            if max_len == CAP {
+                return None;
+            }
             out.limbs[max_len] = carry as u32;
             out.len = max_len + 1;
         }
@@ -370,36 +369,43 @@ impl BigUint {
         Some((quotient, rem))
     }
 
-    /// Checked multiplication: returns `None` when the product needs more than `CAP_BITS` bits,
-    /// estimated as `bits(a) + bits(b)` before any work, so no limb is read or written out of range.
+    /// Checked multiplication: returns `None` when a partial product or a carry would land beyond the
+    /// `CAP` limbs. The schoolbook loop writes every slice into `out[..CAP]` and fails on the first
+    /// carry with no slot, so the predicate is the operation's own overflow test, not a bit-length
+    /// estimate: `2^3398 * 3` succeeds and `2^3455 * 3` is refused.
     #[must_use]
     pub(crate) fn mul(&self, other: &Self) -> Option<Self> {
         if self.is_zero() || other.is_zero() {
             return Some(Self::from_u64(0));
         }
-        if self.len + other.len > CAP + 1 || u64::from(self.bits()) + u64::from(other.bits()) > CAP_BITS {
-            return None;
-        }
         let mut out = Self::from_u64(0);
         for j in 0..other.len {
             let mut carry = 0u64;
             let rhs = other.limbs[j] as u64;
-            let mut i = 0;
-            while i < self.len {
+            for i in 0..self.len {
                 let target = i + j;
-                let current = out.limbs.get(target).copied().unwrap_or(0) as u64;
+                let current = match out.limbs.get(target) {
+                    Some(&limb) => limb as u64,
+                    None => return None,
+                };
                 let prod = (self.limbs[i] as u64) * rhs + current + carry;
                 if let Some(slot) = out.limbs.get_mut(target) {
                     *slot = prod as u32;
                     out.len = out.len.max(target + 1);
+                } else {
+                    return None;
                 }
                 carry = prod >> 32;
-                i += 1;
             }
             let target = self.len + j;
-            if carry != 0 && target < CAP {
-                out.limbs[target] = carry as u32;
-                out.len = out.len.max(target + 1);
+            if carry != 0 {
+                match out.limbs.get_mut(target) {
+                    Some(slot) => {
+                        *slot = carry as u32;
+                        out.len = out.len.max(target + 1);
+                    }
+                    None => return None,
+                }
             }
         }
         out.trim();
@@ -478,16 +484,20 @@ mod parser_support_tests {
         assert_eq!(r.to_u64(), 1_000_000_007_123_456_789 % 9_876_543_211);
     }
 
-    /// Capacity checks measure the bit length, not the limb count: the last addressable bit fits and
-    /// adding to a value that already holds it is refused before any limb is written.
+    /// Capacity is the limb array: the last addressable bit fits, adding zero or one to it still
+    /// fits, and only a sum that needs a limb past `CAP` is refused.
     #[test]
-    fn capacity_checks_follow_bit_length() {
+    fn capacity_checks_follow_the_limbs() {
         let last = CAP_BITS as u32 - 1;
         let mut power = BigUint::from_u64(1);
         assert!(power.shl(last), "the last addressable bit fits");
         assert_eq!(power.bits(), CAP_BITS as u32);
-        assert!(power.add(&BigUint::from_u64(0)).is_none(), "a carry would need bit 3,456");
-        assert!(power.add(&BigUint::from_u64(1)).is_none(), "a carry would need bit 3,456");
+        assert_eq!(power.add(&BigUint::from_u64(0)).map(|v| v.bits()), Some(CAP_BITS as u32));
+        let plus_one = power.add(&BigUint::from_u64(1)).expect("2^3455 + 1 fits");
+        // The sum is two bits wide at the top: bit 3,455 and bit 0, both inside `CAP`.
+        assert_eq!(plus_one.bits(), CAP_BITS as u32);
+        assert_eq!(plus_one.to_u64(), 1, "the low limb took the carry");
+        assert!(power.add(&power).is_none(), "2^3456 needs a limb past CAP");
         assert!(!power.shl(1), "one bit past the capacity does not fit");
         assert!(BigUint::from_u64(1).shl_to(last + 1).is_none());
         assert!(BigUint::from_u64(1).shl_to(last).is_some());
@@ -540,20 +550,30 @@ mod parser_support_tests {
         assert!(!fifth.mul_pow5(1490), "5^1490 needs 3,460 bits");
     }
 
-    /// The capacity is the exact product width, not the sum of the operand widths. `2^3422 * 32` is
-    /// `2^3427` and fits; `2^3452 * 32` is `2^3457` and does not.
+    /// `mul_u32` fails on the carry alone: `2^3454 * 2` is `2^3455` and fits, while `2^3455 * 2`
+    /// would need bit 3,456 and is refused. A refusal leaves the value untouched.
     #[test]
-    fn mul_u32_measures_the_product_not_the_limbs() {
+    fn mul_u32_fails_only_on_the_carry() {
+        let mut fits = BigUint::from_u64(1);
+        assert!(fits.shl(3454));
+        assert!(fits.mul_u32(2), "2^3454 * 2 = 2^3455 fits");
+        assert_eq!(fits.bits(), CAP_BITS as u32);
+        let mut over = BigUint::from_u64(1);
+        assert!(over.shl(3455));
+        assert!(!over.mul_u32(2), "2^3455 * 2 needs bit 3,456");
+        assert_eq!(over.bits(), CAP_BITS as u32, "a refused multiply leaves the value unchanged");
+        assert!(over.mul_u32(1), "multiplying by one always fits");
+        assert!(over.mul_u32(0));
+        assert!(over.is_zero());
+        // `2^3422 * 32` keeps every bit, and `2^3452 * 32` is refused by the same carry test.
         let mut wide = BigUint::from_u64(1);
         assert!(wide.shl(3422));
-        assert_eq!(wide.bits(), 3423);
-        assert!(wide.mul_u32(32), "2^3423 * 32 = 2^3428 fits");
+        assert!(wide.mul_u32(32), "2^3422 * 32 = 2^3427 fits");
         assert_eq!(wide.bits(), 3428);
-        assert_eq!(wide.high(64), 1u64 << 63, "the multiply kept every bit");
-        let mut over = BigUint::from_u64(1);
-        assert!(over.shl(3452));
-        assert_eq!(over.bits(), 3453);
-        assert!(!over.mul_u32(32), "2^3453 * 32 = 2^3458 does not fit");
+        assert_eq!(wide.high(64), 1u64 << 63, "the power of two sits at the top of the window");
+        let mut far = BigUint::from_u64(1);
+        assert!(far.shl(3452));
+        assert!(!far.mul_u32(32), "2^3452 * 32 = 2^3457 does not fit");
     }
 
     /// `mul` likewise: two operands whose limb counts sum past the capacity still multiply when the
