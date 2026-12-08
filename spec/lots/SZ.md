@@ -458,14 +458,20 @@ the changed modules; above 14 B per line needs a reviewer note.
 - **Ratchet (report only).** The gate prints the lower cap for any node more than 0.5 % under it; lowering it is
   optional. The no-growth rule below already blocks silent use of cap slack (amended 07/12 by the SZ-0a review).
 - **No growth.** A slice that increases `P_total`, `P_cold` or any node fails. Infrastructure that adds bytes
-  merges in the same PR as a saving that offsets it.
-- **Raise.** A cap increases only if `size-budget.json` carries a `raise` record whose Track decision id
-  resolves, through the `track` CLI, to an owner decision **already present on the base branch**, recorded
-  outside and before the PR. The decision carries the node id, the old cap and the new cap in bytes; the gate
-  requires exact equality with the diff, and an id authorizes one raise only (it fails if the id is already
-  in the raise history). The raise travels in the PR whose code needs it: that PR may grow the named node and its derived
-  ancestors by at most the decided bytes (amended 07/12: a raise-only PR deadlocked the follow-up code PR). Moving bytes between nodes
-  and releasing the reserve follow the same rule.
+  merges in the same PR as a saving that offsets it. One exception, not a growth allowance: a family that flips
+  from unbuilt to built is a new node, and the growth it adds to its derived ancestors (families, `P_cold`,
+  `P_total`) by exactly its measured gz is allowed without a decision, provided every node stays within its cap.
+- **Raise.** A cap increases only if `size-budget.json` carries a `raise` record `{decision, node, bytes}`
+  whose Track decision id resolves, through the `track` CLI, to an owner decision **already present on the
+  base branch**, recorded outside and before the PR. The decision carries the node id and the bytes; the gate
+  requires exact equality with the record and with the cap increase of that node, and an id authorizes one
+  raise only. A raise record whose decision is already in the base raise history was consumed by the PR that
+  merged it: it is reported and ignored, never validated, so an ordinary PR neither clears it nor fails on it,
+  and only a new record is checked. The raise travels in the PR whose code needs it: that PR may grow the
+  named node and every derived ancestor of it by at most the decided bytes, and may raise each such cap by at
+  most those bytes (amended 07/12: a raise-only PR deadlocked the follow-up code PR; amended fix6: the bytes
+  propagate up the budget DAG instead of net cap deltas). Moving bytes between nodes and releasing the reserve
+  follow the same rule.
 - **Dossier for a raise.** Bytes asked and why; alternatives that fit; ratios to `JB_TOTAL` and `JB_EAGER`
   before and after; the speed table of the same commit.
 - **Projection, three states.** `P_total` at parity = measured JS + measured core + for each family: measured
