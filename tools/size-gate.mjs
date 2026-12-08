@@ -120,8 +120,11 @@ export function ruleCounts(namedWasmBuf, { maxBytes = 6000, exceptions = [] } = 
 // Every rule ceiling (and rules.r6.maxBytes) must be a finite non-negative
 // integer; anything else fails closed because NaN comparisons would silently
 // disable the rule gates.
+const isPlainObject = (x) => Boolean(x) && typeof x === "object" && !Array.isArray(x);
+
 export function validateCeilings(budget) {
   const problems = [];
+  if (budget.rules !== undefined && !isPlainObject(budget.rules)) return [`rules must be an object, got ${JSON.stringify(budget.rules)}`];
   for (const [k, v] of Object.entries(budget.rules ?? {})) {
     if (k === "note") continue;
     if (!v || typeof v !== "object" || Array.isArray(v)) { problems.push(`rules.${k} must be an object, got ${JSON.stringify(v)}`); continue; }
@@ -582,7 +585,9 @@ export function checkIdentity(budget) {
   return problems;
 }
 
-const sameList = (a, b) => JSON.stringify([...(a ?? [])].sort()) === JSON.stringify([...(b ?? [])].sort());
+// Non-array values compare by JSON, never spread: a malformed list fails the equality, not the gate.
+const sortedList = (x) => (Array.isArray(x) ? [...x].sort() : (x ?? []));
+const sameList = (a, b) => JSON.stringify(sortedList(a)) === JSON.stringify(sortedList(b));
 
 // Budget structure pinned against the base (B2): namedBuild, projectionEnforced,
 // raiseHistory, merged entries, every cap and all structure must be present and
@@ -755,19 +760,21 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
     if (mergedOwner.has(name)) problems.push({ fail: `family ${f.id} merged name ${name} is already merged by family ${mergedOwner.get(name)}; a merged name is unique` });
     else mergedOwner.set(name, f.id);
   }
-  for (const k of Object.keys(base.rules ?? {})) {
-    if (!(k in (budget.rules ?? {}))) { problems.push({ fail: `rule ${k} removed; removing a node fails` }); continue; }
+  const prRules = isPlainObject(budget.rules) ? budget.rules : {};
+  if (budget.rules !== undefined && !isPlainObject(budget.rules)) problems.push({ fail: "rules must be an object; the rule ceilings come from the base budget" });
+  for (const k of Object.keys(isPlainObject(base.rules) ? base.rules : {})) {
+    if (!(k in prRules)) { problems.push({ fail: `rule ${k} removed; removing a node fails` }); continue; }
     if (k === "note") continue;
-    const br = base.rules[k], pr = budget.rules[k];
+    const br = base.rules[k], pr = prRules[k];
     if (!br || typeof br !== "object" || !pr || typeof pr !== "object") { problems.push({ fail: `rule ${k} must be an object in the base and the PR budget` }); continue; }
     const o = br.ceiling, n2 = pr.ceiling;
     if (n2 !== o) {
       if (!(auth(`rules.${k}`) && n2 > o) && !(typeof n2 === "number" && n2 < o)) problems.push({ fail: `rule ${k} ceiling changed ${o} -> ${n2} without an authorized raise` });
     }
-    if (base.rules[k].maxBytes !== undefined && budget.rules[k].maxBytes !== base.rules[k].maxBytes) problems.push({ fail: `rule ${k} maxBytes changed; the R6 threshold comes from the base budget` });
-    if (base.rules[k].exceptions !== undefined && !sameList(budget.rules[k].exceptions, base.rules[k].exceptions)) problems.push({ fail: `rule ${k} exceptions changed; the R6 exception list comes from the base budget` });
+    if (br.maxBytes !== undefined && pr.maxBytes !== br.maxBytes) problems.push({ fail: `rule ${k} maxBytes changed; the R6 threshold comes from the base budget` });
+    if (br.exceptions !== undefined && !sameList(pr.exceptions, br.exceptions)) problems.push({ fail: `rule ${k} exceptions changed; the R6 exception list comes from the base budget` });
   }
-  for (const k of Object.keys(budget.rules ?? {})) {
+  for (const k of Object.keys(prRules)) {
     if (!(k in (base.rules ?? {}))) problems.push({ fail: `rule ${k} added without an authorized raise` });
   }
   for (const k of Object.keys(base.classes ?? {})) {
@@ -905,6 +912,11 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   const measured = evalBudget(budget, root);
   const fails = [...measured.failures];
   for (const f of validateCeilings(budget)) fails.push(`ceilings: ${f}`);
+  // Invalid ceilings stop the gate before any rule or structure comparison reads them.
+  if (fails.some((f) => f.startsWith("ceilings: "))) {
+    for (const f of fails) console.log(`FAIL ${f}`);
+    process.exit(1);
+  }
   // Rule gates on the named build (§7 counts; strict end values arrive later).
   let rules = null;
   try {

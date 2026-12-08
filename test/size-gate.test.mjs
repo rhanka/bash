@@ -276,15 +276,15 @@ test("the CLI fails on a cap breach and passes when clean", (t) => {
   assert.notEqual(noBase.status, 0);
   assert.match(noBase.stdout, /missing --base-root/);
   // A removed or null rule object fails with a message, never a TypeError.
-  for (const [label, mutate] of [["removed", (r) => { delete r.r3; }], ["null", (r) => { r.r3 = null; }]]) {
+  for (const [label, mutate] of [["removed", (b) => { delete b.rules.r3; }], ["null", (b) => { b.rules.r3 = null; }], ["false", (b) => { b.rules = false; }], ["string", (b) => { b.rules = ""; }], ["exceptions object", (b) => { b.rules.r6.exceptions = { a: 1 }; }]]) {
     const dir = make("exact");
     const b = JSON.parse(readFileSync(join(dir, "size-budget.json"), "utf8"));
-    mutate(b.rules);
+    mutate(b);
     writeFileSync(join(dir, "size-budget.json"), JSON.stringify(b));
     const r = run(dir);
     assert.notEqual(r.status, 0, label);
     assert.doesNotMatch(r.stderr, /TypeError/, label);
-    assert.match(r.stdout, /rules\.r3|rule r3/, label);
+    assert.match(r.stdout, /FAIL .*rules/, label);
   }
 });
 
@@ -1207,4 +1207,17 @@ test("null merged entries are reported, never crash the duplicate check", () => 
   pr.families[0].merged = [null, null];
   const fails = checkStructure(pr, base, []).map((p) => p.fail).join("\n");
   assert.match(fails, /family fs merged entry must carry a name/);
+});
+
+test("structure survives a non-object rules container and a non-array exception list", () => {
+  const base = fixtureBudget();
+  base.rules = { r6: { ceiling: 1, maxBytes: 10, exceptions: ["a"] } };
+  for (const rules of [false, "", [1]]) {
+    const pr = JSON.parse(JSON.stringify(base));
+    pr.rules = rules;
+    assert.match(checkStructure(pr, base, []).map((p) => p.fail).join("\n"), /rules must be an object/);
+  }
+  const pr = JSON.parse(JSON.stringify(base));
+  pr.rules.r6.exceptions = { a: 1 };
+  assert.match(checkStructure(pr, base, []).map((p) => p.fail).join("\n"), /rule r6 exceptions changed/);
 });
