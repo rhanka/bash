@@ -671,14 +671,16 @@ export function compareBase(measured, baseRoot, budget, base, authorized = [], b
       } else { skipped++; }
       continue;
     }
-    if (r.gz > b.gz) {
-      if (!auth.has(r.id)) {
-        problems.push({ fail: `${r.id}: ${r.gz} B gz exceeds the base CI build ${b.gz} B (no growth, §8.2; needs a raise in this PR)` });
-      } else {
-        const bytes = bytesById instanceof Map ? (bytesById.get(r.id) ?? ((caps.get(r.id) ?? 0) - (baseCaps.get(r.id) ?? 0))) : ((caps.get(r.id) ?? 0) - (baseCaps.get(r.id) ?? 0));
-        if (r.gz > b.gz + bytes) problems.push({ fail: `${r.id}: ${r.gz} B gz exceeds the base ${b.gz} B plus raise ${bytes} B` });
-      }
+    if (r.gz <= b.gz) continue;
+    const raiseBytes = auth.has(r.id) ? bytes(r.id) : 0;
+    const shipBytes = shippedBy.get(r.id) ?? 0;
+    if (r.gz <= b.gz + raiseBytes + shipBytes) {
+      if (shipBytes > 0 && r.gz > (caps.get(r.id) ?? 0)) problems.push({ fail: `${r.id}: ${r.gz} B gz exceeds cap ${caps.get(r.id)} B while a shipping family grows it` });
+      continue;
     }
+    const allow = raiseBytes + shipBytes;
+    if (allow === 0) problems.push({ fail: `${r.id}: ${r.gz} B gz exceeds the base CI build ${b.gz} B (no growth, §8.2; needs a raise in this PR)` });
+    else problems.push({ fail: `${r.id}: ${r.gz} B gz exceeds the base ${b.gz} B plus allowed growth ${allow} B` });
   }
   return { problems, skipped };
 }
@@ -782,20 +784,22 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
     if (r) vias.add(r.via);
     return r;
   };
-  if (normalizeRaise(budget).length > 0 && !existsSync(join(baseDir, ".track", "events.jsonl"))) {
+  // The base Track store is required only when the PR carries a NEW raise; a
+  // consumed record (decision already in the base history) is inert.
+  const newRaises = normalizeRaise(budget).filter((r) => !(base?.raiseHistory ?? []).includes(r?.decision));
+  if (newRaises.length > 0 && !existsSync(join(baseDir, ".track", "events.jsonl"))) {
     fails.push(`raise: raises claimed but the base Track store is unreadable; failing closed`);
   }
-  const { problems: raiseProblems, authorized, bytesById } = checkRaise(budget, base, resolveDecision);
-  if (normalizeRaise(budget).length > 0) {
+  const { problems: raiseProblems, notice, consumed, authorized, bytesById } = checkRaise(budget, base, resolveDecision);
+  if (notice) console.log(`note: ${notice}`);
+  for (const c of consumed) console.log(`note: raise ${c.decision} on ${c.node} (${c.bytes} B) is consumed (already in the base raise history); ignored`);
+  if (newRaises.length > 0) {
     console.log(`note: raise decisions resolved via ${vias.size > 0 ? [...vias].join(", ") : "no resolved decision"} (track CLI when on PATH, else the base .track events)`);
   }
-  for (const p of raiseProblems) {
-    if (p.fail) fails.push(`raise: ${p.fail}`);
-    else console.log(`note: ${p.notice}`);
-  }
+  for (const p of raiseProblems) fails.push(`raise: ${p.fail}`);
   for (const r of measured.ratchets) console.log(`ratchet (report-only): ${r}`);
   for (const p of checkStructure(budget, base, authorized)) fails.push(`structure: ${p.fail}`);
-  const cmp = compareBase(measured, opt("--base-root"), budget, base, authorized, bytesById);
+  const cmp = compareBase(measured, baseDir, budget, base, authorized, bytesById);
   for (const p of (cmp.problems ?? [])) fails.push(`base: ${p.fail}`);
   if (cmp.skipped) console.log(`note: no-growth check skipped for ${cmp.skipped} row(s) without a base build (CI builds both)`);
   const proj = projection(budget, measured);
