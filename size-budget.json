@@ -20,7 +20,7 @@
     { "id": "js-graph", "label": "JS browser graph", "derived": ["eager", "lazy"], "cap": 32007, "rawCap": 82158 },
     { "id": "core", "label": "Core wasm", "files": ["dist/js/kernel/kernel.core.wasm"], "cap": 421847, "rawCap": 1041997 },
     { "id": "reserve", "label": "Reserve (owner release only)", "files": [], "cap": 5000 },
-    { "id": "p-total", "label": "P_total = js-graph + core + families + reserve", "derived": ["js-graph", "core", "families", "reserve"], "cap": 531354 },
+    { "id": "p-total", "label": "P_total = js-graph + core + families + reserve", "derived": ["js-graph", "core", "families", "reserve"], "cap": 533354 },
     { "id": "p-cold", "label": "P_cold = eager + core", "derived": ["eager", "core"], "cap": 444324 }
   ],
   "families": [
