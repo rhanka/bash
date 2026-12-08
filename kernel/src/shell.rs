@@ -1,11 +1,37 @@
 //! The `shell` resource: immutable configuration plus the persistent state read by `env()` and `cwd()`.
 use crate::cmd::{CommandKind, CommandSpec, ALL_COMMANDS};
-use crate::fs::{Code, Kind, Ok_, Op, Vfs};
+use crate::fs::{Code, Kind, LayoutEntry, Vfs};
 use crate::limits::{self, Resolved};
 use crate::mem::{Budget, KBytes, KMap, KRc, KString, KVec, LimitId, MemError, MemResult};
 use crate::util::{bytes_in, fmt_in, str_in, Env};
 use core::cell::{Cell, RefCell};
 use core::fmt::Write;
+
+/// The system layout every shell gets, parents before children. `Shell::layout` writes the files, so the
+/// status file, which depends on the process info, is not here.
+const LAYOUT: [LayoutEntry<'static>; 21] = [
+    LayoutEntry::Dir(b"/", b"bin"),
+    LayoutEntry::Dir(b"/", b"usr"),
+    LayoutEntry::Dir(b"/usr", b"bin"),
+    LayoutEntry::Dir(b"/", b"dev"),
+    LayoutEntry::Dir(b"/dev", b"fd"),
+    LayoutEntry::File(b"/dev", b"null", b""),
+    LayoutEntry::File(b"/dev", b"zero", b""),
+    LayoutEntry::File(b"/dev", b"stdin", b""),
+    LayoutEntry::File(b"/dev", b"stdout", b""),
+    LayoutEntry::File(b"/dev", b"stderr", b""),
+    LayoutEntry::Dir(b"/", b"proc"),
+    LayoutEntry::Dir(b"/proc", b"self"),
+    LayoutEntry::Dir(b"/proc/self", b"fd"),
+    LayoutEntry::File(b"/proc", b"version", b"Linux version 5.15.0-generic (just-bash) #1 SMP PREEMPT\n"),
+    LayoutEntry::File(b"/proc/self", b"exe", b"/bin/bash"),
+    LayoutEntry::File(b"/proc/self", b"cmdline", b"bash\0"),
+    LayoutEntry::File(b"/proc/self", b"comm", b"bash\n"),
+    LayoutEntry::File(b"/proc/self/fd", b"0", b"/dev/stdin"),
+    LayoutEntry::File(b"/proc/self/fd", b"1", b"/dev/stdout"),
+    LayoutEntry::File(b"/proc/self/fd", b"2", b"/dev/stderr"),
+    LayoutEntry::Dir(b"/", b"home"),
+];
 
 pub const G_HOST_FS: u8 = 1;
 pub const G_NETWORK: u8 = 2;
@@ -139,29 +165,23 @@ impl Shell {
             return Ok(());
         }
         c.try_push(str_in(name, &self.meta)?)?;
-        self.stub(name);
+        self.stubs(&[name]);
         Ok(())
     }
 
-    fn stub(&self, name: &str) {
-        if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
-            return;
-        }
-        if let Ok(data) = fmt_in(&self.meta, |s| write!(s, "#!/bin/bash\n# Built-in command: {name}\n")) {
-            for dir in ["/bin", "/usr/bin"] {
-                if let Ok(path) = fmt_in(&self.meta, |s| write!(s, "{dir}/{name}")) {
-                    let _ = self.file(path.as_str().as_bytes(), data.as_str().as_bytes());
-                }
+    /// Writes the `/bin` and `/usr/bin` stub of each name: one parent lookup and one insert per file, no
+    /// path resolution and no formatted path. Refusals stay silent, as the stubs were.
+    fn stubs(&self, names: &[&str]) {
+        let stub = |name: &str| fmt_in(&self.meta, |s| write!(s, "#!/bin/bash\n# Built-in command: {name}\n"));
+        for name in names {
+            if name.is_empty() || name.contains('/') || matches!(*name, "." | "..") {
+                continue;
+            }
+            let Ok(data) = stub(name) else { continue };
+            for dir in [b"/bin".as_slice(), b"/usr/bin"] {
+                let _ = self.root.layout_file(dir, name.as_bytes(), data.as_str().as_bytes(), 0o644);
             }
         }
-    }
-
-    fn file(&self, path: &[u8], data: &[u8]) -> Result<Ok_, Code> {
-        self.root.op(Op::WriteFile { path, data, offset: Some(0), truncate: true, mode: Some(0o644), mtime_ms: None })
-    }
-
-    fn mkdir(&self, path: &[u8]) -> Result<Ok_, Code> {
-        self.root.op(Op::Mkdir { path, recursive: true, mode: Some(0o755) })
     }
 
     fn layout(&self, default_layout: bool) -> Result<(), CreateError> {
@@ -169,49 +189,68 @@ impl Shell {
         if self.root.resolve_host_mount(b"/").is_some() {
             return Ok(());
         }
-        let dirs: [&[u8]; 8] = [b"/bin", b"/usr", b"/usr/bin", b"/dev", b"/dev/fd", b"/proc", b"/proc/self", b"/proc/self/fd"];
         let invalid = |_| CreateError::Invalid("cannot initialize system filesystem layout");
-        for dir in dirs {
-            if matches!(self.root.stat_normalized(dir), Ok(s) if s.kind == Kind::File) {
-                return Err(CreateError::Invalid("system directory is a file"));
-            }
-        }
-        self.mkdir(b"/bin").map_err(invalid)?;
-        self.mkdir(b"/usr/bin").map_err(invalid)?;
-        if default_layout {
-            self.mkdir(b"/home/user").map_err(invalid)?;
-            self.mkdir(b"/tmp").map_err(invalid)?;
-        }
-        self.mkdir(b"/dev/fd").map_err(invalid)?;
-        for path in [b"/dev/null".as_slice(), b"/dev/zero", b"/dev/stdin", b"/dev/stdout", b"/dev/stderr"] {
-            self.file(path, b"").map_err(invalid)?;
-        }
-        self.mkdir(b"/proc/self/fd").map_err(invalid)?;
         let ProcessInfo { pid, ppid, uid, gid } = self.process_info;
         let status = fmt_in(&self.meta, |s| write!(s,
             "Name:\tbash\nState:\tR (running)\nPid:\t{pid}\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n"))?;
-        let proc: [(&[u8], &[u8]); 8] = [
-            (b"/proc/version", b"Linux version 5.15.0-generic (just-bash) #1 SMP PREEMPT\n"),
-            (b"/proc/self/exe", b"/bin/bash"),
-            (b"/proc/self/cmdline", b"bash\0"),
-            (b"/proc/self/comm", b"bash\n"),
-            (b"/proc/self/status", status.as_str().as_bytes()),
-            (b"/proc/self/fd/0", b"/dev/stdin"),
-            (b"/proc/self/fd/1", b"/dev/stdout"),
-            (b"/proc/self/fd/2", b"/dev/stderr"),
-        ];
-        for (path, data) in proc {
-            self.file(path, data).map_err(invalid)?;
+        // The system entries, each after its parent; `/home/user` and `/tmp` follow a default layout. The
+        // cwd comes in as the caller spelled it (`//tmp` included), so it is normalized once to name its
+        // components: a name holds no `/`, and each of them is created under the last directory before
+        // it, or under the root.
+        let cwd = self.root.norm(&self.cwd).map_err(invalid)?;
+        let mut order = KVec::with_capacity_in(LAYOUT.len() + 4, &self.meta)?;
+        for &entry in &LAYOUT {
+            order.try_push(entry)?;
         }
-        if self.cwd.as_slice() != b"/" {
-            let _ = self.mkdir(&self.cwd);
+        if default_layout {
+            order.try_push(LayoutEntry::Dir(b"/home", b"user"))?;
+            order.try_push(LayoutEntry::Dir(b"/", b"tmp"))?;
         }
+        let path = cwd.as_slice();
+        let mut at = 0;
+        while at < path.len() {
+            let component = &path[at + 1..];
+            let name = &component[..component.iter().position(|&c| c == b'/').unwrap_or(component.len())];
+            let parent = if at == 0 { b"/".as_slice() } else { &path[..at] };
+            order.try_push(LayoutEntry::Dir(parent, name))?;
+            at += name.len() + 1;
+        }
+        order.try_push(LayoutEntry::File(b"/proc/self", b"status", status.as_str().as_bytes()))?;
+        // A system directory that a file took is the invalid layout, refusal included: a directory with a
+        // file among its normalized ancestors, or a directory entry path that is not a plain path.
+        let system = if default_layout { LAYOUT.len() } else { LAYOUT.len() - 3 };
+        for entry in &order.as_slice()[..system] {
+            let normalized = self.root.norm(entry.parent()).map_err(invalid)?;
+            // Each normalized ancestor, the root included; a normalized path is `/` or `/a/b`, so
+            // dropping the last component always shortens it and the walk ends.
+            let mut at = normalized.as_slice();
+            loop {
+                if matches!(self.root.stat_normalized(at), Ok(s) if s.kind == Kind::File) {
+                    return Err(invalid(Code::Exists));
+                }
+                let Some(cut) = at.iter().rposition(|&c| c == b'/') else { break };
+                if cut == 0 {
+                    break;
+                }
+                at = &at[..cut];
+            }
+        }
+        for entry in order.iter() {
+            match *entry {
+                LayoutEntry::Dir(parent, name) => self.root.layout_dir(parent, name),
+                LayoutEntry::File(parent, name, data) => self.root.layout_file(parent, name, data, 0o644),
+            }
+            .map_err(invalid)?;
+        }
+        let custom = self.custom.borrow();
+        let mut names = KVec::with_capacity_in(self.commands.len() + custom.len(), &self.meta)?;
         for command in self.commands.iter() {
-            self.stub(command.name);
+            names.try_push(command.name)?;
         }
-        for name in self.custom.borrow().iter() {
-            self.stub(name.as_str());
+        for name in custom.iter() {
+            names.try_push(name.as_str())?;
         }
+        self.stubs(names.as_slice());
         Ok(())
     }
 
