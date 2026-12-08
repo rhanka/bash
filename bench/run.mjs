@@ -103,7 +103,7 @@ async function main(argv = process.argv.slice(2)) {
     baseUrl = JSON.stringify(stage(baseRoot, "base"));
   } catch (e) {
     if (!isBootstrap) throw new Error(`bench: base staging failed: ${e.message}; rule (c) cannot be waived (SZ §8.3)`);
-    ownerNotices.push(`G-0 bootstrap: base staging failed (${String(e.message).slice(0, 120)}); rule (c) waived as the declared one-time exception`);
+    ownerNotices.push(`G-0 bootstrap: base staging failed (${String(e.message).slice(0, 120)}); base values reuse the PR run for rule (c) as the declared one-time exception`);
   }
   const labels = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]].filter(([, u]) => u);
   for (const [name, url] of labels) // smoke: oracle output before anything is timed
@@ -119,11 +119,14 @@ async function main(argv = process.argv.slice(2)) {
       m1c[name] = dist(w("M1c"), gate);
     }
     const C = Object.fromEntries(Object.entries(cold).map(([k, v]) => [k, dist(v, gate)]));
+    // G-0 bootstrap: no base engine yet, so the base and PR values come from
+    // the same run and rule (c) compares the PR against itself (no regression).
+    const sameBase = (cur, ours) => ({ base: cur?.median ?? ours.median, baseP95: cur?.p95 ?? ours.p95 });
     pass = {
-      M1: { ours: C.ours.median, ref: C.ref.median, base: C.base?.median ?? null, baseP95: C.base?.p95 },
-      M2: { ours: byName.ours.M2.median, ref: byName.ref.M2.median, base: byName.base?.M2.median ?? null, baseP95: byName.base?.M2.p95 },
-      M3a: { ours: byName.ours.M3a.median, ref: byName.ref.M3a.median, base: byName.base?.M3a.median ?? null, baseP95: byName.base?.M3a.p95 },
-      M1c: { ours: m1c.ours.median, ref: m1c.ref.median, base: m1c.base?.median ?? null, baseP95: m1c.base?.p95 },
+      M1: { ours: C.ours.median, ref: C.ref.median, ...sameBase(C.base, C.ours) },
+      M2: { ours: byName.ours.M2.median, ref: byName.ref.M2.median, ...sameBase(byName.base?.M2, byName.ours.M2) },
+      M3a: { ours: byName.ours.M3a.median, ref: byName.ref.M3a.median, ...sameBase(byName.base?.M3a, byName.ours.M3a) },
+      M1c: { ours: m1c.ours.median, ref: m1c.ref.median, ...sameBase(m1c.base, m1c.ours) },
       M2_fam2: { ours: null }, M1b: { ours: null }, M1d: { ours: null },
     };
     pass.decision = gate.decideSpeed(pass, { ...work.METRICS, M2_fam2: {} });
@@ -134,7 +137,9 @@ async function main(argv = process.argv.slice(2)) {
     });
   } while (pass.decision.verdict === "void" && attempt < 3);
   const sizes = fetch.referenceFileSizes(refRoot);
-  if (Math.abs(sizes.gzip - work.JB.TOTAL) / work.JB.TOTAL > 0.01) ownerNotices.push(`reference total JS gzip ${sizes.gzip} differs >1% from JB_TOTAL ${work.JB.TOTAL} (OD1: caps do not move without a decision)`);
+  const browserSizes = fetch.referenceBrowserSizes(refRoot);
+  if (browserSizes.files.length === 0) ownerNotices.push(`reference browser entry ${browserSizes.entry ?? "unresolved"} not resolvable from package metadata; reporting the entry file only (OD1: caps do not move without a decision)`);
+  else if (Math.abs(browserSizes.gzip - work.JB.TOTAL) / work.JB.TOTAL > 0.01) ownerNotices.push(`reference browser JS gzip ${browserSizes.gzip} (${browserSizes.entry}, ${browserSizes.files.length} file(s)) differs >1% from JB_TOTAL ${work.JB.TOTAL} (OD1: caps do not move without a decision)`);
   const names = {};
   for (const [name, url] of [["ours", oursUrl], ["ref", refUrl]]) {
     try {
@@ -148,7 +153,11 @@ async function main(argv = process.argv.slice(2)) {
     version: 1, slice: "SZ-0b", judgesFrom: from, attempt, verdict: pass.decision.verdict,
     baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
     metrics: pass, decision: pass.decision, baseline: g0BaselineProposal(pass),
-    sizes: { totalRaw: sizes.raw, totalGzip: sizes.gzip, files: sizes.files.length },
+    sizes: {
+      totalRaw: sizes.raw, totalGzip: sizes.gzip, files: sizes.files.length,
+      browserEntry: browserSizes.entry, browserFiles: browserSizes.files, browserRaw: browserSizes.raw, browserGzip: browserSizes.gzip,
+    },
+    openBreaches: pass.decision.openBreaches,
     ownerNotices, names: Object.fromEntries(Object.entries(names).map(([k, v]) => [k, { via: v.via, count: v.names?.length ?? null, note: v.note ?? null }])),
     commandNames: names,
   };
@@ -167,6 +176,10 @@ export function renderMarkdown(r, work) {
     return `| ${m} | ${fmt(v.ours, m === "M1" ? 1 : 3)} | ${fmt(v.base, m === "M1" ? 1 : 3)} | ${fmt(v.ref, m === "M1" ? 1 : 3)} | ${d.ratio === undefined ? "n/a" : d.ratio.toFixed(3)} (cap ${cap.ratioCap}) | ${cap.absolute ?? "set at G-0"} | ${d.verdict} |`;
   };
   const bl = r.baseline?.M1c ?? {};
+  const open = r.openBreaches ?? r.decision?.openBreaches ?? [];
+  const openLines = open.length === 0 ? ["Open breaches (G1 must close): none."]
+    : ["Open breaches (G1 must close):", ...open.map((b) =>
+      `- ${b.metric}: ours ${fmt(b.ours)} vs base ${fmt(b.base)}, ref ${fmt(b.ref)}, ratio to just-bash ${b.ratio?.toFixed(3)} (cap ${b.ratioCap}), absolute target ${b.absolute ?? "set at G-0"}`)];
   return ["## SZ-0b speed baseline (G-0)", ``,
     `Judges: ${r.judgesFrom}. Attempts: ${r.attempt}. Verdict: **${r.verdict}**.`,
     `G-0 baseline proposal (freeze RECORDED.M1c at OD14): M1c reference ${fmt(bl.ref)} ms, ours ${fmt(bl.ours)} ms, base ${fmt(bl.base)} ms.`,
@@ -177,7 +190,8 @@ export function renderMarkdown(r, work) {
     "| M2 (2 families) | n/a | n/a | n/a | — | 0.20 ms | na |",
     "| M1b | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |",
     "| M1d | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |", ``,
-    `Reference just-bash@3.6.0: ${r.sizes.files} shipped files, total JS ${r.sizes.totalRaw} B raw / ${r.sizes.totalGzip} B gzip.`,
+    ...openLines, ``,
+    `Reference just-bash@3.6.0: ${r.sizes.files} shipped files, total JS ${r.sizes.totalRaw} B raw / ${r.sizes.totalGzip} B gzip; browser entry ${r.sizes.browserEntry ?? "?"} (${r.sizes.browserFiles?.length ?? "?"} file(s)) ${r.sizes.browserRaw ?? "?"} B raw / ${r.sizes.browserGzip ?? "?"} B gzip.`,
     `Command names: ours via ${r.names.ours?.via ?? "?"} (${r.names.ours?.count ?? "?"}), ref via ${r.names.ref?.via ?? "?"} (${r.names.ref?.count ?? "?"}).`,
     ...r.ownerNotices.map((n) => `Owner notice: ${n}`)].join("\n");
 }

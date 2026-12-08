@@ -127,6 +127,69 @@ export function installOurs(source, dest, root = repoRoot) {
   return join(consumer, "node_modules", JSON.parse(readFileSync(join(source, "package.json"), "utf8")).name);
 }
 
+/** Browser entry from package metadata only: the `./browser` subpath export, then
+ * the `browser` field, then a `browser` condition on `.`, else the node entry. */
+export function resolveBrowserEntry(pkg) {
+  const named = pkg.exports?.["./browser"];
+  if (typeof named === "string") return named;
+  if (named && typeof named === "object") return named.browser ?? named.default ?? null;
+  if (typeof pkg.browser === "string") return pkg.browser;
+  const dot = pkg.exports?.["."];
+  if (dot && typeof dot === "object") return dot.browser ?? dot.default ?? null;
+  if (typeof dot === "string") return dot;
+  return pkg.main ?? pkg.module ?? null;
+}
+
+/** Static `import`/`export ... from` specifiers of one file, paths only. Clean
+ * room: only the specifier strings are read; nothing else of the contents. */
+function staticImportSpecifiers(text) {
+  const specs = new Set();
+  for (const re of [/import\s+(?:[^'"]*?\sfrom\s+)?['"]([^'"]+)['"]/g, /export\s+[^'"]*?\sfrom\s+['"]([^'"]+)['"]/g]) {
+    let m;
+    while ((m = re.exec(text)) !== null) specs.add(m[1]);
+  }
+  return specs;
+}
+
+/** Resolves a relative specifier to a shipped file, or null when it cannot be
+ * resolved from file paths alone (bare, absolute and URL imports excluded). */
+function resolveRelativeImport(spec, fromDir, refRoot) {
+  if (!spec.startsWith(".")) return null;
+  const base = join(refRoot, fromDir, spec);
+  const candidates = [base, `${base}.js`, `${base}.mjs`, `${base}.cjs`, join(base, "index.js")];
+  return candidates.find((c) => existsSync(c)) ?? null;
+}
+
+/** Browser-entry sizes, separate from the whole-package total: the package's
+ * `browser` entry plus its static-import closure, resolved from package
+ * metadata and file paths only. Falls back to the entry file alone when the
+ * closure cannot be resolved. Clean room: file sizes and metadata only; file
+ * contents are never inspected beyond the import specifiers above. */
+export function referenceBrowserSizes(refRoot) {
+  const pkg = JSON.parse(readFileSync(join(refRoot, "package.json"), "utf8"));
+  const entry = resolveBrowserEntry(pkg);
+  if (!entry || !existsSync(join(refRoot, entry))) return { entry, files: [], raw: 0, gzip: 0 };
+  const seen = new Set(), queue = [join(refRoot, entry)], perFile = {};
+  let raw = 0, gzip = 0;
+  while (queue.length) {
+    const full = queue.pop();
+    if (seen.has(full)) continue;
+    seen.add(full);
+    const bytes = readFileSync(full);
+    const gz = gzipSync(bytes, { level: 9 }).length;
+    perFile[full] = { raw: bytes.length, gzip: gz };
+    raw += bytes.length;
+    gzip += gz;
+    const dir = full.slice(0, full.lastIndexOf("/"));
+    for (const spec of staticImportSpecifiers(bytes.toString("utf8"))) {
+      const hit = resolveRelativeImport(spec, dir.slice(refRoot.length + 1), refRoot);
+      if (hit && !seen.has(hit)) queue.push(hit);
+    }
+  }
+  const files = [...seen].map((f) => f.slice(refRoot.length + 1)).sort();
+  return { entry, files, raw, gzip, perFile };
+}
+
 /** Sizes only, black box: shipped file list from pack metadata, raw + gzip bytes. */
 export function referenceFileSizes(refRoot) {
   const out = execFileSync("npm", ["pack", "--offline", "--dry-run", "--json", "--ignore-scripts"],

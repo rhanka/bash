@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { repoRoot, scratch } from "./helpers.mjs";
-import { assertCI, assertRefLockfilePin, hasRefLockfile, refConsumerDir, referenceInstallArgs, referenceLockOnlyArgs, resolveNodeEntry, verifyIntegrity } from "../bench/fetch-engines.mjs";
+import { assertCI, assertRefLockfilePin, hasRefLockfile, refConsumerDir, referenceBrowserSizes, referenceInstallArgs, referenceLockOnlyArgs, resolveBrowserEntry, resolveNodeEntry, verifyIntegrity } from "../bench/fetch-engines.mjs";
 import { findChrome, runBrowserMetrics } from "../bench/browser-metrics.mjs";
 import { g0BaselineProposal, loadJudges, parseBenchArgs, renderMarkdown } from "../bench/run.mjs";
 import { assertM1cOracle, assertOracle, coldProgram, M1_EXPECT, M1C_BYTES, M1C_SOURCE, M1C_WARM_SOURCE, METRICS, referencePin, warmProgram } from "../bench/workloads.mjs";
@@ -123,6 +123,43 @@ test("entry resolution reads package metadata only", () => {
   assert.equal(resolveNodeEntry({ exports: { ".": "./a.js" } }), "./a.js");
   assert.equal(resolveNodeEntry({ main: "./b.js" }), "./b.js");
   assert.equal(resolveNodeEntry({}), null);
+});
+
+test("the browser entry resolves from metadata: ./browser export, then the browser field", () => {
+  assert.equal(resolveBrowserEntry({ exports: { "./browser": "./b.js" }, browser: "./c.js" }), "./b.js");
+  assert.equal(resolveBrowserEntry({ exports: { "./browser": { browser: "./b.js", default: "./d.js" } } }), "./b.js");
+  assert.equal(resolveBrowserEntry({ browser: "./c.js", main: "./b.js" }), "./c.js");
+  assert.equal(resolveBrowserEntry({ exports: { ".": { browser: "./e.js", default: "./a.js" } } }), "./e.js");
+  assert.equal(resolveBrowserEntry({ main: "./b.js" }), "./b.js");
+  assert.equal(resolveBrowserEntry({}), null);
+});
+
+test("the browser sizes cover the entry plus its relative static imports only", () => {
+  const root = scratch("sz-0b-browser");
+  writeFileSync(join(root, "package.json"), JSON.stringify({ exports: { "./browser": "./browser.js" } }));
+  const entry = "import { x } from './shared.js';\nimport dep from 'some-dep';\nconsole.log(x, dep);\n";
+  const shared = "export const x = 1;\n";
+  writeFileSync(join(root, "browser.js"), entry);
+  writeFileSync(join(root, "shared.js"), shared);
+  const out = referenceBrowserSizes(root);
+  assert.equal(out.entry, "./browser.js");
+  assert.deepEqual(out.files, ["browser.js", "shared.js"]); // bare dep not followed
+  assert.equal(out.raw, entry.length + shared.length);
+  assert.ok(out.gzip > 0); // tiny fixtures gain weight under gzip; the inequality is not asserted here
+});
+
+test("the summary lists open breaches with values and the ratio to just-bash", () => {
+  const at = { M1: { ours: 20, base: 20, ref: 118.8 }, M2: { ours: 0.236, base: 0.237, ref: 0.314 }, M3a: { ours: 0.03, base: 0.03, ref: 0.35 }, M1c: { ours: 1.1, base: 1.0, ref: 8.2 } };
+  const verdict = (v, ratio) => ({ verdict: v, ratio });
+  const openBreaches = [{ metric: "M2", ours: 0.236, base: 0.237, ref: 0.314, ratio: 0.236 / 0.314, ratioCap: 0.54, absolute: 0.2 }];
+  const md = renderMarkdown({ judgesFrom: "base judges x", attempt: 1, verdict: "pass", metrics: at,
+    decision: { metrics: { M1: verdict("pass", 0.17), M2: verdict("open breach", 0.752), M3a: verdict("pass", 0.09), M1c: verdict("pass", 0.18) } },
+    openBreaches, sizes: { totalRaw: 1, totalGzip: 1, files: 1, browserEntry: "./b.js", browserFiles: ["b.js"], browserRaw: 10, browserGzip: 8 },
+    names: { ours: { via: "getCommandNames()", count: 12 }, ref: { via: "getCommandNames()", count: 85 } },
+    ownerNotices: [], baseline: { M1c: {} } }, { METRICS });
+  assert.match(md, /Open breaches \(G1 must close\):/);
+  assert.match(md, /M2: ours 0\.236 vs base 0\.237, ref 0\.314, ratio to just-bash 0\.752/);
+  assert.match(md, /browser entry \.\/b\.js \(1 file\(s\)\)/);
 });
 
 test("the oracle asserts the M1 and M1c outputs and the cold program carries them", () => {
