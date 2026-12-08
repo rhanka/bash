@@ -375,27 +375,41 @@ export function impliedDerivedIds(budget, base) {
   return ids;
 }
 
-export function normalizeRaise(budget) {
-  const r = budget?.raise;
-  if (!r) return [];
-  return Array.isArray(r) ? r : [r];
-}
-
 // A raise entry is `{decision: string, node: string, bytes: positive integer}`.
-// Anything else (null, a number, an array, a missing or wrong-typed field) is a
-// shape problem, reported by checkRaise as a clean failure rather than a crash.
-export function validRaiseRecord(rec) {
-  return rec !== null && typeof rec === "object" && !Array.isArray(rec) &&
-    typeof rec.decision === "string" && typeof rec.node === "string" &&
-    Number.isInteger(rec.bytes) && rec.bytes > 0;
+// Anything else (null, a number, a boolean, a string, an array, a missing or
+// wrong-typed field) is a shape problem, reported by checkRaise as a clean
+// failure rather than a crash.
+const isRaiseRecord = (r) => r !== null && typeof r === "object" && !Array.isArray(r) &&
+  typeof r.decision === "string" && r.decision.length > 0 &&
+  typeof r.node === "string" && r.node.length > 0 &&
+  Number.isInteger(r.bytes) && r.bytes > 0;
+
+// budget.raise is normalized ONCE, here, into the list every later function
+// consumes: a single record or an array of them, each entry either a validated
+// record ({decision, node, bytes}) or a shape problem ({bad, shape}). A scalar
+// in any position is a bad entry, never a silent no-op; a non-string scalar as
+// the whole value is a bad entry too (a bare `raise: "D1"` names no node).
+// `problems` is [] exactly when every entry in `list` is a record.
+export function normalizeRaise(budget) {
+  const v = budget?.raise;
+  const items = Array.isArray(v) ? v : v == null ? [] : [v];
+  const list = [], problems = [];
+  for (const it of items) {
+    if (isRaiseRecord(it)) { list.push({ decision: it.decision, node: it.node, bytes: it.bytes }); continue; }
+    const shape = JSON.stringify(it) ?? String(it);
+    list.push({ bad: true, shape });
+    problems.push({ fail: `raise record must be an object carrying a non-empty string decision, a non-empty string node and positive integer bytes, got ${shape}` });
+  }
+  return { list, problems, valid: problems.length === 0 };
 }
 
 // Fresh records are the ones the base raise history does not carry yet: a
 // consumed record (already in that history) never blocks a new raise on the
-// same node, so only fresh records are validated and counted.
+// same node, so only fresh records are validated and counted. A malformed
+// entry carries no decision, so it is always fresh: it fails on its shape.
 export function freshRaises(budget, base) {
   const baseHist = new Set(base?.raiseHistory ?? []);
-  return normalizeRaise(budget).filter((r) => !baseHist.has(r?.decision));
+  return normalizeRaise(budget).list.filter((r) => r.bad || !baseHist.has(r.decision));
 }
 
 // Raise records (SZ §8.2): {decision, node, bytes}, validated only when they
@@ -413,25 +427,22 @@ export function freshRaises(budget, base) {
 // its cap may rise at most that much, independent of which other caps moved or
 // of a ratchet lowering.
 export function checkRaise(budget, base, resolve, measured = null, baseRoot = null) {
-  if (!base) return { notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a", problems: [], consumed: [], authorized: [], bytesById: new Map() };
-  const problems = [], consumed = [], authorized = [], bytesById = new Map();
+  const { list, problems: shapeProblems } = normalizeRaise(budget);
+  if (!base) return { notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a", problems: shapeProblems, consumed: [], authorized: [], bytesById: new Map() };
+  const problems = [...shapeProblems], consumed = [], authorized = [], bytesById = new Map();
   const raised = raisedCaps(budget, base);
   const implied = impliedDerivedIds(budget, base);
   const baseHist = new Set(base.raiseHistory ?? []);
   const prHist = budget.raiseHistory ?? [];
-  const recs = normalizeRaise(budget);
-  for (const rec of recs) if (rec !== null && typeof rec === "object" && baseHist.has(rec.decision)) consumed.push(rec);
+  for (const rec of list) if (!rec.bad && baseHist.has(rec.decision)) consumed.push(rec);
   // Only fresh records are validated; a malformed one carries no usable
   // decision, and an entry that is not distinguishable from a consumed one is
   // judged fresh so it fails on its shape.
-  const fresh = recs.filter((r) => !consumed.includes(r));
-  const keys = fresh.map((r) => (validRaiseRecord(r) ? `${r.decision} -> ${r.node}` : JSON.stringify(r) ?? String(r)));
+  const fresh = list.filter((r) => r.bad || !baseHist.has(r.decision));
+  const keys = fresh.map((r) => (r.bad ? r.shape : `${r.decision} -> ${r.node}`));
   if (new Set(keys).size !== keys.length) problems.push({ fail: `raise carries the same record twice (${keys.join(", ")}); one raise, one record` });
   for (const rec of fresh) {
-    if (!validRaiseRecord(rec)) {
-      problems.push({ fail: `raise record must be an object carrying a string decision, a string node and positive integer bytes, got ${JSON.stringify(rec) ?? String(rec)}` });
-      continue;
-    }
+    if (rec.bad) continue;
     if (fresh.length > 1) {
       problems.push({ fail: `${rec.node}: raise carries ${fresh.length} fresh records; a PR carries one raise (one decision, one node) only` });
       continue;
@@ -465,7 +476,7 @@ export function checkRaise(budget, base, resolve, measured = null, baseRoot = nu
       if (!bytesById.has(r.id)) bytesById.set(r.id, r.newCap - r.oldCap);
       continue;
     }
-    if (!fresh.some((x) => x?.node === r.id && x?.bytes === r.newCap - r.oldCap)) {
+    if (!fresh.some((x) => !x.bad && x.node === r.id && x.bytes === r.newCap - r.oldCap)) {
       problems.push({ fail: `${r.id}: cap raised ${r.oldCap} -> ${r.newCap} B without an exact raise record (decision, node, bytes)` });
     }
   }
@@ -552,8 +563,10 @@ const sameList = (a, b) => JSON.stringify([...(a ?? [])].sort()) === JSON.string
 // lowering of a built node and the derived-ancestor recomputation it implies
 // (or a leaf raise implies) are allowed. An unbuilt family gaining files
 // (shipping) is planned progress and needs no raise, but the names stay
-// pinned and the shipped files must not reuse another node's files.
-export function checkStructure(budget, base, authorized = []) {
+// pinned, the shipped files must not reuse another node's files, and the
+// shipping cap is compared with the measured bytes (pass `measured` from
+// evalBudget on the PR tree), never with the merged[] the PR declares.
+export function checkStructure(budget, base, authorized = [], measured = null) {
   if (!base) return [];
   const problems = [];
   const auth = (id) => authorized.includes(id);
@@ -573,9 +586,11 @@ export function checkStructure(budget, base, authorized = []) {
   // Records whose decision the base history already carries are consumed and
   // may stay, be dropped or be replaced: only a NEW record is bound to a
   // history append.
-  const newRecs = normalizeRaise(budget).filter((r) => !baseHist.includes(r?.decision));
+  const { list: raiseList, problems: raiseShape } = normalizeRaise(budget);
+  const newRecs = raiseList.filter((r) => r.bad || !baseHist.includes(r.decision));
+  problems.push(...raiseShape);
   if (!baseHist.every((d, i) => prHist[i] === d)) problems.push({ fail: `raiseHistory cleared or reordered; appended decisions only` });
-  if (!prHist.every((d) => baseHist.includes(d) || newRecs.some((r) => r.decision === d))) problems.push({ fail: `raiseHistory names a decision with no raise record` });
+  if (!prHist.every((d) => baseHist.includes(d) || newRecs.some((r) => !r.bad && r.decision === d))) problems.push({ fail: `raiseHistory names a decision with no raise record` });
   for (const k of Object.keys(base.targets ?? {})) {
     if (!(k in (budget.targets ?? {}))) problems.push({ fail: `target ${k} removed; removing a node fails` });
     else if (budget.targets[k] !== base.targets[k]) problems.push({ fail: `target ${k} changed ${base.targets[k]} -> ${budget.targets[k]} without an authorized raise` });
@@ -632,14 +647,20 @@ export function checkStructure(budget, base, authorized = []) {
         break;
       }
     }
-    // SZ §8.2: the first PR that ships a family lowers its cap to the measured
-    // gz (no headroom), so a ship is exempt from the unbuilt lowering ban. The
-    // allocation is spent, not kept: keeping part of it fails.
-    if (ships && (c.unbuilt || !Array.isArray(c.merged) || c.merged.length === 0)) {
+    // SZ §8.2: the first PR that ships a family lowers its cap to the MEASURED
+    // gz of its artefacts (no headroom), so a ship is exempt from the unbuilt
+    // lowering ban. The allocation is spent, not kept: keeping part of it
+    // fails. The comparison is against measured.rows, the bytes actually on
+    // disk: merged[] is a declaration the PR writes, so a cap matching it would
+    // only prove the PR agrees with itself.
+    const shipRow = (measured?.rows ?? []).find((r) => r.id === f.id);
+    if (ships && !shipRow) {
+      problems.push({ fail: `family ${f.id} ships without a measured gz; shipping is judged against the measured artefacts, not merged[]` });
+    } else if (ships && (c.unbuilt || !Array.isArray(c.merged) || c.merged.length === 0)) {
       problems.push({ fail: `family ${f.id} ships without a merged byte count; shipping needs the measured gz (a raise travels with the code that needs it)` });
     } else if (ships) {
-      const measuredGz = c.merged.reduce((s, e) => s + (Number.isInteger(e?.gz) ? e.gz : 0), 0);
-      if (c.cap !== measuredGz) problems.push({ fail: `family ${f.id} ships at cap ${c.cap} B but its measured gz is ${measuredGz} B; a shipping cap equals the measured gz exactly (the ${f.cap} B allocation is not kept)` });
+      if (shipRow.status !== "ok") problems.push({ fail: `family ${f.id} ships but its artefacts are not measured (${shipRow.status}); shipping needs a built family` });
+      else if (c.cap !== shipRow.gz) problems.push({ fail: `family ${f.id} ships at cap ${c.cap} B but its measured gz is ${shipRow.gz} B; a shipping cap equals the measured gz exactly (the ${f.cap} B allocation is not kept)` });
     }
     capChange(f.id, f.cap, c.cap, { unbuilt: Boolean(f.unbuilt) && !ships });
   }
@@ -841,7 +862,7 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   }
   for (const p of raiseProblems) fails.push(`raise: ${p.fail}`);
   for (const r of measured.ratchets) console.log(`ratchet (report-only): ${r}`);
-  for (const p of checkStructure(budget, base, authorized)) fails.push(`structure: ${p.fail}`);
+  for (const p of checkStructure(budget, base, authorized, measured)) fails.push(`structure: ${p.fail}`);
   const cmp = compareBase(measured, baseDir, budget, base, authorized, bytesById);
   for (const p of (cmp.problems ?? [])) fails.push(`base: ${p.fail}`);
   if (cmp.skipped) console.log(`note: no-growth check skipped for ${cmp.skipped} row(s) without a base build (CI builds both)`);
