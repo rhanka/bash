@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { repoRoot, scratch } from "./helpers.mjs";
 import { assertCI, assertRefLockfilePin, hasRefLockfile, installReference, refConsumerDir, referenceBrowserSizes, referenceInstallArgs, resolveBrowserEntry, resolveNodeEntry, verifyIntegrity } from "../bench/fetch-engines.mjs";
-import { findChrome, runBrowserMetrics, startThrottledServer } from "../bench/browser-metrics.mjs";
+import { EXCLUDED_PATHS, findChrome, locateOurs, packageAssets, runBrowserMetrics, startThrottledServer } from "../bench/browser-metrics.mjs";
 import { assertEntryInside, g0BaselineProposal, loadJudges, parseBenchArgs, renderMarkdown } from "../bench/run.mjs";
-import { assertM1cOracle, assertOracle, coldProgram, M1_EXPECT, M1C_BYTES, M1C_SOURCE, M1C_WARM_SOURCE, METRICS, m1cSingleProgram, referencePin, warmInterleavedProgram } from "../bench/workloads.mjs";
+import { assertM1cOracle, assertOracle, coldProgram, M1_EXPECT, M1C_BYTES, M1C_SOURCE, METRICS, m1cSingleProgram, MIN_ROUNDS, OPEN_BREACH_CEILING, referencePin, warmInterleavedProgram, WARM_CALLS, WARM_MS } from "../bench/workloads.mjs";
 
 test("the bench refuses outside CI and runs on a GitHub-hosted runner", () => {
   assert.throws(() => assertCI({}), /outside CI/);
@@ -46,7 +46,7 @@ test("the bench triggers on bench, workflow and Makefile changes, not only sourc
 
 test("the bench refuses to judge the PR without the base worktree", () => {
   assert.throws(() => parseBenchArgs([]), /missing --base-root/);
-  assert.throws(() => parseBenchArgs(["--base-root", ""]), /missing --base-root/);
+  assert.throws(() => parseBenchArgs(["--base-root", ""]), /requires a value/); // empty value = missing
   const makefile = readFileSync(join(repoRoot, "Makefile"), "utf8");
   assert.match(makefile, /BENCH_BASE_ROOT/); // make bench in CI forwards the base root
   assert.match(makefile, /\$\$\{BENCH_BASE_ROOT\}\/bench\/run\.mjs/); // base copy of the runner
@@ -54,11 +54,23 @@ test("the bench refuses to judge the PR without the base worktree", () => {
 
 test("BENCH_ARGS is validated: unknown flags fail", () => {
   assert.throws(() => parseBenchArgs(["--base-root", "x", "--evil"]), /unknown argument/);
-  assert.throws(() => parseBenchArgs(["--base-root", "x", "--allow-g0-bootstrap", "--allow-g0-bootstrap"]), /duplicate/);
   assert.throws(() => parseBenchArgs(["--base-root"]), /requires a value/);
   // Known flags still parse.
   const p = parseBenchArgs(["--base-root", "x", "--pr-root", "y", "--out", "z"]);
   assert.ok(p.baseRoot.endsWith("x") && p.prRoot.endsWith("y") && p.outDir.endsWith("z"));
+});
+
+test("BENCH_ARGS rejects bare tokens, flag-as-value, unknown flags and keeps the last value", () => {
+  assert.throws(() => parseBenchArgs(["-base-root", "x"]), /unexpected token/);
+  assert.throws(() => parseBenchArgs(["--base-root", "x", "typo"]), /unexpected token/);
+  assert.throws(() => parseBenchArgs(["--base-root", "x", "--out=z"]), /unknown argument/);
+  assert.throws(() => parseBenchArgs(["--out", "--allow-g0-bootstrap", "--base-root", "x"]), /--out requires a value/);
+  assert.throws(() => parseBenchArgs(["--base-root", "x", "--pr-root", ""]), /--pr-root requires a value/); // empty = missing
+  // A repeated flag keeps the last value, so `make bench BENCH_ARGS="--out d"`
+  // overrides the `--out tmp/bench-results` the Makefile prepends.
+  const twice = parseBenchArgs(["--base-root", "b1", "--base-root", "b2", "--out", "d1", "--out", "d2"]);
+  assert.ok(twice.baseRoot.endsWith("b2") && twice.outDir.endsWith("d2"), JSON.stringify(twice));
+  assert.equal(parseBenchArgs(["--base-root", "x", "--allow-g0-bootstrap"]).bootstrap, true);
 });
 
 test("missing base judges fail closed; only the declared G-0 bootstrap proceeds", async () => {
@@ -74,11 +86,12 @@ test("--allow-g0-bootstrap is impossible once the base has bench", async () => {
   await assert.rejects(loadJudges(repoRoot, { bootstrap: true }), /--allow-g0-bootstrap refused/);
 });
 
-test("bootstrap is refused whenever ANY base judge file exists", async () => {
+test("bootstrap is refused whenever ANY base judge file exists, naming that file", async () => {
   const base = scratch("sz-0b-partial");
   mkdirSync(join(base, "bench"), { recursive: true });
-  writeFileSync(join(base, "bench", "pins.json"), JSON.stringify({ reference: { version: "3.6.0" } }));
-  await assert.rejects(loadJudges(base, { bootstrap: true }), /--allow-g0-bootstrap refused/);
+  writeFileSync(join(base, "bench", "workloads.mjs"), "export const METRICS = {};\n");
+  // The refusal names the judge that is actually there, not JUDGE_FILES[0].
+  await assert.rejects(loadJudges(base, { bootstrap: true }), /already has bench\/workloads\.mjs/);
 });
 
 test("a base import error fails closed instead of falling back to PR judges", async () => {
@@ -241,18 +254,30 @@ test("the oracle asserts the M1 and M1c outputs and the cold program carries the
   assert.ok(METRICS.M1c && METRICS.M1b && METRICS.M1d);
 });
 
-test("M1c times the first exec of a not-yet-run command in a warmed shell", () => {
+test("M1c times the FIRST exec: after import and new Bash(), after zero prior execs", () => {
   const m1cSingle = m1cSingleProgram(JSON.stringify("file:///entry.js"));
-  assert.ok(m1cSingle.includes(JSON.stringify(M1C_WARM_SOURCE)));
   assert.ok(m1cSingle.includes(JSON.stringify(M1C_SOURCE)));
   assert.ok(m1cSingle.includes("globalThis.gc")); // GC before timing
   assert.ok(m1cSingle.indexOf("globalThis.gc") < m1cSingle.indexOf(JSON.stringify(M1C_SOURCE)));
+  // The RECORDED.M1c method: no exec runs before the timed one, so the timed
+  // exec is the first (an echo warm-up would move just-bash into tiered code).
+  assert.equal(m1cSingle.match(/\.exec\(/g).length, 1, m1cSingle);
+  assert.ok(m1cSingle.indexOf("new Bash()") < m1cSingle.indexOf(".exec("));
   assert.equal(M1C_BYTES, 10);
-  // M2/M3a: single in-isolate interleaved program (RECORDED comparable).
-  const m2 = warmInterleavedProgram([["ours", JSON.stringify("file:///ours.js")], ["ref", JSON.stringify("file:///ref.js")]], "M2", 90);
+  // M2/M3a: one in-isolate program warmed to the measure-l2 steady state.
+  const m2 = warmInterleavedProgram([["ours", JSON.stringify("file:///ours.js")], ["ref", JSON.stringify("file:///ref.js")]], "M2");
   assert.ok(m2.includes("Bash_ours") && m2.includes("Bash_ref"));
   assert.ok(m2.includes("globalThis.gc"));
-  assert.ok(m2.includes("new Array(90)"));
+  assert.ok(m2.includes(`new Array(${MIN_ROUNDS})`) && MIN_ROUNDS >= 300);
+  // Warm-up runs until BOTH 2 s and 1,000 calls are reached, per engine.
+  assert.ok(m2.includes(`n < ${WARM_CALLS} || performance.now() - w < ${WARM_MS}`), m2);
+  assert.equal((m2.match(/n < 1000/g) ?? []).length, 2); // once per engine
+  assert.equal([WARM_MS, WARM_CALLS].join(), "2000,1000");
+  // The seed is forwarded, so a retry does not replay the same order.
+  const seeded = warmInterleavedProgram([["ours", JSON.stringify("file:///ours.js")]], "M3a", MIN_ROUNDS, 77);
+  assert.ok(seeded.includes("let s = 77;"), seeded);
+  assert.ok(!seeded.includes("let s = 1;"));
+  assert.throws(() => warmInterleavedProgram([["ours", JSON.stringify("file:///o.js")]], "M2", 90), /rounds 90 < 300/);
   const m3a = warmInterleavedProgram([["ours", JSON.stringify("file:///ours.js")]], "M3a");
   assert.ok(m3a.includes('.exec("echo hi")'));
   // Dead code removed: no subprocess-per-sample helpers remain.
@@ -308,7 +333,7 @@ test("the throttled server serves wasm with its content type and blocks traversa
   assert.ok(src.includes("Content-Type"));
   assert.ok(src.includes("__page.html")); // same-origin page, no data: URL
   assert.ok(!src.includes("data:text/html"));
-  assert.ok(src.includes('path !== "/__page.html"')); // excluded from bytes
+  assert.ok(src.includes("EXCLUDED_PATHS")); // page and favicon excluded from bytes
   assert.ok(src.includes("resolveBrowserEntry")); // no hardcoded js/browser.js
   assert.ok(!src.includes('entryPath: "js/browser.js"'));
 });
@@ -329,9 +354,18 @@ test("entry containment blocks escapes and allows inside", () => {
   const root = scratch("sz-0b-entry");
   mkdirSync(join(root, "pkg"), { recursive: true });
   writeFileSync(join(root, "pkg", "a.js"), "x");
+  writeFileSync(join(root, "escape.js"), "x");
   assert.doesNotThrow(() => assertEntryInside(join(root, "pkg"), "./a.js"));
-  assert.throws(() => assertEntryInside(join(root, "pkg"), "../escape.js"), /escapes/);
+  assert.throws(() => assertEntryInside(join(root, "pkg"), "../escape.js"), /does not resolve|escapes/);
   assert.throws(() => assertEntryInside(join(root, "pkg"), "/etc/passwd"), /escapes/);
+  // A missing entry has no lexical fallback: it fails instead of matching a prefix.
+  assert.throws(() => assertEntryInside(join(root, "pkg"), "./missing.js"), /does not resolve/);
+  // `.` resolves to the installed root itself, which is not a file.
+  assert.throws(() => assertEntryInside(join(root, "pkg"), "."), /not a file/);
+  // A dangling symlink pointing outside the package is not accepted either.
+  symlinkSync(join(root, "nowhere.js"), join(root, "pkg", "dangling.js"));
+  assert.throws(() => assertEntryInside(join(root, "pkg"), "./dangling.js"), /does not resolve/);
+  assert.throws(() => assertEntryInside(join(root, "no-such-pkg"), "./a.js"), /does not exist/);
 });
 
 test("the bench header documents the errors-not-fraud threat model", () => {
@@ -339,7 +373,60 @@ test("the bench header documents the errors-not-fraud threat model", () => {
   assert.match(yml, /ERRORS, not FRAUD/);
   assert.ok(yml.includes("build.rs") && yml.includes("Cargo.toml") && yml.includes(".cargo"));
   assert.ok(yml.includes("CODEOWNERS"));
-  const branch = readFileSync(join(repoRoot, "BRANCH.md"), "utf8");
+  // BRANCH.md is worktree metadata removed before merge: check it only if present.
+  const branchPath = join(repoRoot, "BRANCH.md");
+  if (!existsSync(branchPath)) return;
+  const branch = readFileSync(branchPath, "utf8");
   assert.ok(!branch.includes("Carbon") && !branch.includes("subagent") && !branch.includes("agent"), "no model names");
   assert.match(branch, /external review/);
+});
+
+test("a staged ours with a missing or broken browser entry fails instead of following up", () => {
+  const root = scratch("sz-0b-locate");
+  const pkgRoot = join(root, "node_modules", "@sentropic", "bash");
+  assert.equal(locateOurs([pkgRoot]).status, "follow-up"); // not staged is never a failure
+  mkdirSync(pkgRoot, { recursive: true });
+  writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ name: "@sentropic/bash" }));
+  assert.match(locateOurs([pkgRoot]).reason, /names no browser entry/);
+  // Metadata names the entry but the tarball did not ship it: fail.
+  writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ exports: { "./browser": "./browser.js" } }));
+  assert.match(locateOurs([pkgRoot]).reason, /unusable/);
+  // A working entry resolves; one escaping the package root does not.
+  writeFileSync(join(pkgRoot, "browser.js"), "export const Bash = 1;\n");
+  assert.equal(locateOurs([pkgRoot]).entryPath, "browser.js");
+  writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ exports: { "./browser": "../../outside.js" } }));
+  writeFileSync(join(root, "outside.js"), "x");
+  assert.match(locateOurs([pkgRoot]).reason, /unusable/);
+  writeFileSync(join(pkgRoot, "package.json"), "{not json"); // unreadable metadata fails closed
+  assert.match(locateOurs([pkgRoot]).reason, /unreadable/);
+});
+
+test("expectedBytes sums every package asset the page loads, minus page and favicon", async () => {
+  const root = scratch("sz-0b-assets");
+  const entry = "export const Bash = 1;\nimport('./chunk.js');\nconst u = './kernel.wasm';\n";
+  writeFileSync(join(root, "browser.js"), entry);
+  writeFileSync(join(root, "chunk.js"), "export const x = '.wasm';\n");
+  writeFileSync(join(root, "kernel.wasm"), Buffer.from([0, 0x61, 0x73, 0x6d, 0, 0]));
+  const sizes = ["browser.js", "chunk.js", "kernel.wasm"].map((f) => readFileSync(join(root, f)).length);
+  const assets = packageAssets(root, "browser.js");
+  assert.deepEqual(assets.assets, ["browser.js", "chunk.js", "kernel.wasm"]);
+  assert.equal(assets.bytes, sizes.reduce((a, b) => a + b, 0)); // entry + chunk + wasm
+  assert.ok(assets.bytes > sizes[0]); // not the entry alone
+  // The served set is what the page pulled from the package: page and favicon
+  // are excluded, and a 404 (not a package file) contributes zero.
+  const requests = [
+    { path: "/__page.html", bytes: 999 }, { path: "/favicon.ico", bytes: 888 },
+    { path: "/browser.js", bytes: sizes[0] }, { path: "/chunk.js", bytes: sizes[1] },
+    { path: "/kernel.wasm", bytes: sizes[2] },
+  ];
+  const served = requests.filter((r) => !EXCLUDED_PATHS.has(r.path));
+  assert.equal(served.length, 3); // page and favicon dropped, the three assets kept
+  assert.equal(served.reduce((a, r) => a + r.bytes, 0), assets.bytes);
+});
+
+test("the browser metrics read the byte count from every package asset", () => {
+  const src = readFileSync(join(repoRoot, "bench", "browser-metrics.mjs"), "utf8");
+  assert.match(src, /assertInside\(pkgRoot, browser/); // containment, same rule as the runner
+  assert.match(src, /!EXCLUDED_PATHS\.has\(r\.path\)/); // page and favicon excluded
+  assert.ok(!src.includes("readFileSync(found.entryFile).length")); // not the entry alone
 });
