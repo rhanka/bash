@@ -16,13 +16,17 @@
 // in this same PR; a raise travels with the code that needs it as
 // budget.raise = {decision, node, bytes}, checked against the base .track,
 // growing the node and every derived ancestor of it by at most bytes and
-// raising the cap by exactly bytes, with the decision appended to raiseHistory
-// and single-use. A raise record whose decision the base raiseHistory already
-// carries is consumed: it is reported and ignored, never validated. The
-// ratchet only reports suggested lower caps and never fails. Shipping an
-// unbuilt family flips it from unbuilt to built with its cap set to the
-// measured gz, where a null base gz counts as a new node and the growth it adds
-// to its derived ancestors is allowed without a decision within their caps.
+// raising the cap by exactly bytes, with the decision appended to raiseHistory.
+// A raise record whose decision the base raiseHistory already carries is
+// consumed: it is reported and ignored, never validated. A PR carries at most
+// ONE fresh record (a decision absent from the base history), it must raise a
+// node that also grew in the PR (PR gz > base gz: a raise travels with the code
+// that needs it), and it is the only entry a duplicate check sees. The ratchet
+// only reports suggested lower caps and never fails. Shipping an unbuilt family
+// flips it from unbuilt to built with its cap set to the measured gz exactly
+// (the allocation is spent, not kept), where a null base gz counts as a new
+// node and the growth it adds to its derived ancestors is allowed without a
+// decision within their caps.
 // Threat model (owner decision 07/12): the gate guards against ERRORS, not
 // FRAUD; it must reliably catch accidental size growth and rule regressions. A
 // PR crafted to tamper with the gate through build hooks (kernel/build.rs,
@@ -377,17 +381,38 @@ export function normalizeRaise(budget) {
   return Array.isArray(r) ? r : [r];
 }
 
-// Raise records (SZ §8.2): {decision, node, bytes}, validated when they are
-// NEW, i.e. when their decision is absent from the BASE raiseHistory. A record
-// whose decision the base history already carries was consumed by the PR that
-// merged it: it is inert (reported, never validated), so an ordinary PR never
-// clears it and never fails on it. A new record needs the decision appended to
-// the PR raiseHistory, the cap of its node raised by exactly bytes, and a base
-// owner decision naming the node with the same bytes. The raise travels with
-// its code: rec.bytes propagates up the budget DAG, so every ancestor of the
-// raised node may grow by at most rec.bytes and its cap may rise at most that
-// much, independent of which other caps moved or of a ratchet lowering.
-export function checkRaise(budget, base, resolve) {
+// A raise entry is `{decision: string, node: string, bytes: positive integer}`.
+// Anything else (null, a number, an array, a missing or wrong-typed field) is a
+// shape problem, reported by checkRaise as a clean failure rather than a crash.
+export function validRaiseRecord(rec) {
+  return rec !== null && typeof rec === "object" && !Array.isArray(rec) &&
+    typeof rec.decision === "string" && typeof rec.node === "string" &&
+    Number.isInteger(rec.bytes) && rec.bytes > 0;
+}
+
+// Fresh records are the ones the base raise history does not carry yet: a
+// consumed record (already in that history) never blocks a new raise on the
+// same node, so only fresh records are validated and counted.
+export function freshRaises(budget, base) {
+  const baseHist = new Set(base?.raiseHistory ?? []);
+  return normalizeRaise(budget).filter((r) => !baseHist.has(r?.decision));
+}
+
+// Raise records (SZ §8.2): {decision, node, bytes}, validated only when they
+// are FRESH (decision absent from the base raiseHistory). A record whose
+// decision the base history already carries was consumed by the PR that merged
+// it: it is inert (reported, never validated), so an ordinary PR never clears it
+// and never fails on it, and it never blocks a fresh raise on the same node.
+// A PR carries at most ONE fresh record: several would sum on a shared ancestor
+// and make the allowance unauditable, so two or more fail. A fresh record needs
+// a well-formed shape, the decision appended to the PR raiseHistory, the cap of
+// its node raised by exactly bytes, and a base owner decision naming the node
+// with the same bytes. A raise travels with its code: the raised node must also
+// grow in this PR (PR gz > base gz). rec.bytes then propagates up the budget
+// DAG, so every ancestor of the raised node may grow by at most rec.bytes and
+// its cap may rise at most that much, independent of which other caps moved or
+// of a ratchet lowering.
+export function checkRaise(budget, base, resolve, measured = null, baseRoot = null) {
   if (!base) return { notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a", problems: [], consumed: [], authorized: [], bytesById: new Map() };
   const problems = [], consumed = [], authorized = [], bytesById = new Map();
   const raised = raisedCaps(budget, base);
@@ -395,14 +420,20 @@ export function checkRaise(budget, base, resolve) {
   const baseHist = new Set(base.raiseHistory ?? []);
   const prHist = budget.raiseHistory ?? [];
   const recs = normalizeRaise(budget);
-  for (const rec of recs) {
-    if (!rec || typeof rec.decision !== "string" || typeof rec.node !== "string") {
-      problems.push({ fail: `raise record must carry decision, node and bytes, got ${JSON.stringify(rec)}` });
+  for (const rec of recs) if (rec !== null && typeof rec === "object" && baseHist.has(rec.decision)) consumed.push(rec);
+  // Only fresh records are validated; a malformed one carries no usable
+  // decision, and an entry that is not distinguishable from a consumed one is
+  // judged fresh so it fails on its shape.
+  const fresh = recs.filter((r) => !consumed.includes(r));
+  const keys = fresh.map((r) => (validRaiseRecord(r) ? `${r.decision} -> ${r.node}` : JSON.stringify(r) ?? String(r)));
+  if (new Set(keys).size !== keys.length) problems.push({ fail: `raise carries the same record twice (${keys.join(", ")}); one raise, one record` });
+  for (const rec of fresh) {
+    if (!validRaiseRecord(rec)) {
+      problems.push({ fail: `raise record must be an object carrying a string decision, a string node and positive integer bytes, got ${JSON.stringify(rec) ?? String(rec)}` });
       continue;
     }
-    if (baseHist.has(rec.decision)) { consumed.push(rec); continue; }
-    if (!Number.isInteger(rec.bytes) || rec.bytes <= 0) {
-      problems.push({ fail: `${rec.node}: record must carry decision, node and positive integer bytes, got ${JSON.stringify(rec)}` });
+    if (fresh.length > 1) {
+      problems.push({ fail: `${rec.node}: raise carries ${fresh.length} fresh records; a PR carries one raise (one decision, one node) only` });
       continue;
     }
     if (!prHist.includes(rec.decision)) problems.push({ fail: `${rec.node}: decision ${rec.decision} must be appended to raiseHistory in the same PR` });
@@ -411,13 +442,18 @@ export function checkRaise(budget, base, resolve) {
       problems.push({ fail: `${rec.node}: raise record ${rec.decision} (bytes ${rec.bytes}) matches no cap increase of exactly bytes; a raise travels with its cap change in the same PR` });
       continue;
     }
-    if (recs.filter((x) => x.decision === rec.decision).length > 1 || recs.filter((x) => x.node === rec.node).length > 1) {
-      problems.push({ fail: `${rec.node}: decision ${rec.decision} authorizes one node change only` });
-      continue;
-    }
     const d = resolve(rec.decision);
     if (!d || d.node !== rec.node || d.bytes !== rec.bytes) {
       problems.push({ fail: `${rec.node}: decision ${rec.decision} does not resolve to a base owner decision naming ${rec.node} with bytes ${rec.bytes}` });
+      continue;
+    }
+    // The raise travels with the code that needs it: without a measured PR
+    // build the node growth cannot be shown, so the gate fails closed.
+    const grown = measured && baseRoot
+      ? (measured.rows.find((x) => x.id === rec.node)?.gz ?? 0) > (evalBudget(base, baseRoot).rows.find((x) => x.id === rec.node)?.gz ?? 0)
+      : false;
+    if (!grown) {
+      problems.push({ fail: `${rec.node}: raise ${rec.decision} finds ${measured && baseRoot ? `no growth of ${rec.node} in this PR` : "no measured build to show growth"}; a raise travels with the code that needs it` });
       continue;
     }
     if (!authorized.includes(rec.node)) authorized.push(rec.node);
@@ -429,7 +465,7 @@ export function checkRaise(budget, base, resolve) {
       if (!bytesById.has(r.id)) bytesById.set(r.id, r.newCap - r.oldCap);
       continue;
     }
-    if (!recs.some((x) => x.node === r.id && x.bytes === r.newCap - r.oldCap)) {
+    if (!fresh.some((x) => x?.node === r.id && x?.bytes === r.newCap - r.oldCap)) {
       problems.push({ fail: `${r.id}: cap raised ${r.oldCap} -> ${r.newCap} B without an exact raise record (decision, node, bytes)` });
     }
   }
@@ -597,7 +633,14 @@ export function checkStructure(budget, base, authorized = []) {
       }
     }
     // SZ §8.2: the first PR that ships a family lowers its cap to the measured
-    // gz (no headroom), so a ship is exempt from the unbuilt lowering ban.
+    // gz (no headroom), so a ship is exempt from the unbuilt lowering ban. The
+    // allocation is spent, not kept: keeping part of it fails.
+    if (ships && (c.unbuilt || !Array.isArray(c.merged) || c.merged.length === 0)) {
+      problems.push({ fail: `family ${f.id} ships without a merged byte count; shipping needs the measured gz (a raise travels with the code that needs it)` });
+    } else if (ships) {
+      const measuredGz = c.merged.reduce((s, e) => s + (Number.isInteger(e?.gz) ? e.gz : 0), 0);
+      if (c.cap !== measuredGz) problems.push({ fail: `family ${f.id} ships at cap ${c.cap} B but its measured gz is ${measuredGz} B; a shipping cap equals the measured gz exactly (the ${f.cap} B allocation is not kept)` });
+    }
     capChange(f.id, f.cap, c.cap, { unbuilt: Boolean(f.unbuilt) && !ships });
   }
   for (const f of budget.families) {
@@ -784,13 +827,13 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
     if (r) vias.add(r.via);
     return r;
   };
-  // The base Track store is required only when the PR carries a NEW raise; a
+  // The base Track store is required only when the PR carries a FRESH raise; a
   // consumed record (decision already in the base history) is inert.
-  const newRaises = normalizeRaise(budget).filter((r) => !(base?.raiseHistory ?? []).includes(r?.decision));
+  const newRaises = freshRaises(budget, base);
   if (newRaises.length > 0 && !existsSync(join(baseDir, ".track", "events.jsonl"))) {
     fails.push(`raise: raises claimed but the base Track store is unreadable; failing closed`);
   }
-  const { problems: raiseProblems, notice, consumed, authorized, bytesById } = checkRaise(budget, base, resolveDecision);
+  const { problems: raiseProblems, notice, consumed, authorized, bytesById } = checkRaise(budget, base, resolveDecision, measured, baseDir);
   if (notice) console.log(`note: ${notice}`);
   for (const c of consumed) console.log(`note: raise ${c.decision} on ${c.node} (${c.bytes} B) is consumed (already in the base raise history); ignored`);
   if (newRaises.length > 0) {

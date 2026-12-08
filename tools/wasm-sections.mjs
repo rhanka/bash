@@ -177,9 +177,12 @@ export function demangle(name) {
 // it directly follows a path segment (with or without `::` written out, so
 // turbofish `f::<T>` and legacy `f<T>` both strip) and is dropped. It is kept
 // only as a qualified-self heading of a path: `<T as Trait>::` and `<Type>::`
-// at the start of the name, where the bracket replaces the first segment. A
-// kept bracket is stripped recursively, so every monomorphized impl method
-// groups under its generic impl.
+// at the start of the name, where the bracket replaces the first segment, or
+// right after the impl's module in the rustc `<a::Impl>::m` / `<a::<impl ...>>`
+// forms. A kept bracket is stripped recursively, so every monomorphized impl
+// method groups under its generic impl. An inherent-impl heading (`<impl ...>`)
+// carries the module that owns the impl, so `a::Impl::m` and `b::Impl::m` stay
+// distinct.
 const stripGenerics = (s) => {
   let out = "", i = 0;
   while (i < s.length) {
@@ -193,9 +196,15 @@ const stripGenerics = (s) => {
     // s[j] is the matching ">" when the list is closed; an unclosed list runs
     // to the end of the name and is treated the same way.
     const closed = j < s.length;
-    const keep = i === 0 && closed && /^<(?:[^<]|<[^]*>)*>::/.test(s);
+    // A bracket is a qualified-self heading when it opens the name; after
+    // `mod::` it keeps only an inherent impl, whose `<impl ...>` carries the
+    // module path; any other bracketed heading drops, as before.
+    const keep = closed && /^<(?:[^<]|<[^]*>)*>::/.test(s.slice(i)) &&
+      (out === "" || (/^impl\s/.test(inner) && s.slice(0, i).endsWith("::")));
     if (!keep) { i = closed ? j + 1 : s.length; continue; }
-    out += "<" + stripGenerics(inner) + ">";
+    // `<impl a::Impl<u8>>` groups as `<impl a::Impl>`: the heading keeps the
+    // module path, only its generic arguments go.
+    out += /^impl\s/.test(inner) ? `<impl ${stripGenerics(inner.replace(/^impl\s+/, ""))}>` : "<" + stripGenerics(inner) + ">";
     i = j + 1;
   }
   return out;
