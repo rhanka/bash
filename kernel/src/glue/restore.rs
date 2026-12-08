@@ -1,34 +1,75 @@
-//! Snapshot restore preflight, growth and capture probe (spec L2c section 4).
+//! The default shell built in one call (`__restore_default`) and the snapshot capture probe.
 //!
-//! The Wasm-owned default image is installed by a tool-generated `__restore_default` export that
-//! calls the two helpers below by index. They are invisible to the WIT: ordinary guests never call
-//! them, and the component's world is unchanged. `__snapshot_probe` is read-only support for the
-//! offline capture tool; it never changes state.
+//! For a validated default configuration the facade takes this entry instead of `configure`,
+//! `Vfs.create` and `Shell.create`: the kernel configures the store, creates the volume and creates
+//! the shell through the same adapter the ordinary calls use, then registers both resource handles
+//! itself. Only the values the facade passes for a default `new Bash()` are baked in here (see
+//! `buildShellConfig`, `host/core/limits.js` and `host/core/snapshot.js`), so the result is the same
+//! shell without lowering a whole shell configuration through the canonical ABI.
+use super::adapt::{self, Kernel};
+use super::kernel::exports::sentropic::bash::engine as E;
+use super::rt;
 use crate::mem;
+use E::Guest as _;
 
-/// Preflight of `__restore_default`: 1 when this store is fresh enough to restore, else 0.
-/// Requires no configuration yet, no allocated byte, a pristine high-water and exactly
-/// `expected_pages` of linear memory. Never changes state: a failed preflight leaves memory,
-/// handles and any latch untouched.
+/// The explicit default memory ceiling (spec L2c 4.5): the `contain` ceiling.
+const DEFAULT_CEILING: u64 = 268_435_456;
+/// `maxFileSystemBytes` of the `contain` profile: the cap the default volume is created with.
+const DEFAULT_FS_BYTES: u64 = 134_217_728;
+
+/// Builds the default volume and shell in one call and packs the two handles like the
+/// tool-generated restore did: Vfs in the low 32 bits, Shell in the high 32 bits, `0` when refused.
+///
+/// A refusal leaves the store untouched: a second call, a store that is not fresh (configured,
+/// allocated, prepared or holding a registered handle), or a volume or shell that cannot be created.
+/// A store that refuses once keeps refusing: its setup cannot be retried.
 ///
 /// # Safety
-/// Exported with a stable Wasm name for the tool-generated restore; the signature is plain data.
-#[unsafe(export_name = "__restore_preflight")]
-pub extern "C" fn restore_preflight(expected_pages: u32) -> u32 {
-    let pages = core::arch::wasm32::memory_size(0);
-    u32::from(mem::is_pristine() && pages == expected_pages as usize)
+/// Exported with a stable Wasm name for the facade's restore path. Calling it mutates the single
+/// store exactly like the three ordinary calls it replaces.
+#[unsafe(export_name = "__restore_default")]
+pub extern "C" fn restore_default() -> i64 {
+    if !rt::restore_begin() {
+        return 0;
+    }
+    match build() {
+        Some(packed) => {
+            rt::restore_settled();
+            packed
+        }
+        None => {
+            rt::restore_refused();
+            0
+        }
+    }
 }
 
-/// Allocator-owned page growth of `__restore_default`: 1 after growing exactly `pages`, else 0.
-/// The final linear-memory size is checked against the explicit 268,435,456 B default cap; on
-/// refusal nothing is grown, written or registered. The heap metadata comes from the image
-/// itself, so no free block is inserted.
-///
-/// # Safety
-/// Exported with a stable Wasm name for the tool-generated restore; the signature is plain data.
-#[unsafe(export_name = "__restore_grow")]
-pub extern "C" fn restore_grow(pages: u32) -> u32 {
-    u32::from(mem::restore_grow(pages as usize))
+/// Whether the store is still the untouched one the ordinary path starts from: nothing configured,
+/// nothing allocated, no lowering held, a pristine allocator, a closed reserve and no registered
+/// handle. The ceiling itself starts at the bootstrap value, so it says nothing about freshness.
+/// Reads only: a refusal changes no state.
+fn fresh() -> bool {
+    mem::is_pristine() && !mem::is_open() && rt::lowering_clean() && rt::held_handles() == 0
+}
+
+/// Configures, creates the volume and the shell, then registers both handles. `None` when a step
+/// refuses; nothing stays registered then.
+fn build() -> Option<i64> {
+    if !fresh() {
+        return None;
+    }
+    Kernel::configure(DEFAULT_CEILING).ok()?;
+    let volume = adapt::create_volume(DEFAULT_FS_BYTES).ok()?;
+    let shell = adapt::create_default_shell(volume.clone()).ok()?;
+    // Both handles are registered last, from the representations the store already owns: a
+    // registration never leaks a half-built pair.
+    let vfs_handle = adapt::register_volume(volume)?;
+    let shell_handle = adapt::register_shell(shell)?;
+    let packed = rt::repack(vfs_handle, shell_handle);
+    if packed != 0 {
+        rt::hold_handles(2);
+    }
+    Some(packed)
 }
 
 /// Read-only capture probe for the offline snapshot tool: bit 0 is set when the transfer headroom
@@ -46,7 +87,7 @@ pub extern "C" fn snapshot_probe() -> u64 {
     if !mem::is_open() {
         probe |= 1 << 1;
     }
-    if super::rt::lowering_clean() {
+    if rt::lowering_clean() {
         probe |= 1 << 2;
     }
     probe
