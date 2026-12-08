@@ -8,9 +8,17 @@
 // the gate. The one declared exception is the G-0 bootstrap
 // (--allow-g0-bootstrap), used only when the base has no size-budget.json yet.
 // Caps under test come from the PR budget; every value must equal the base or
-// be a ratchet lowering or an authorized raise. Node built-ins only.
+// be a ratchet lowering or an authorized raise. The named core wasm is rebuilt
+// here (base copy) from PR sources at the base budget's path, so a dummy wasm
+// in the PR tree is never used; --named is a test hook CI never passes.
+// Raise flow: an owner Track decision authorizes one leaf cap raise plus the
+// derived-ancestor recomputation it implies. The raise PR changes only the
+// budget (new cap, recomputed ancestors, decision in raiseHistory) and the
+// ratchet is suppressed for the raised nodes; the follow-up code PR grows the
+// artefacts within the raised cap, so compareBase passes up to the cap.
+// Node built-ins only.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,12 +41,25 @@ export function measureFile(root, rel) {
   return { raw: buf.length, gz: gzipSync(buf, { level: 9 }).length };
 }
 
-function walkRs(dir, out = []) {
+// R4 walks kernel/src including symlinks that stay inside the tree, so sources
+// behind an in-tree symlink are counted; a symlink escaping the tree (or a
+// broken one) fails closed instead of hiding panic sites.
+function walkRs(dir, out = [], rootReal = null, seen = new Set()) {
+  const root = rootReal ?? realpathSync(dir);
   for (const n of readdirSync(dir).sort()) {
     const p = join(dir, n);
-    if (lstatSync(p).isSymbolicLink()) continue;
-    if (lstatSync(p).isDirectory()) walkRs(p, out);
-    else if (p.endsWith(".rs")) out.push(p);
+    const st = lstatSync(p);
+    if (st.isSymbolicLink()) {
+      const target = realpathSync(p);
+      if (target !== root && !target.startsWith(root + "/")) throw new Error(`R4: symlink ${p} escapes the tree; refusing to guess`);
+      if (seen.has(target)) continue;
+      seen.add(target);
+      if (lstatSync(target).isDirectory()) walkRs(target, out, root, seen);
+      else if (target.endsWith(".rs")) out.push(target);
+    } else if (st.isDirectory()) {
+      seen.add(realpathSync(p));
+      walkRs(p, out, root, seen);
+    } else if (p.endsWith(".rs")) out.push(p);
   }
   return out;
 }
@@ -49,7 +70,10 @@ export function countPanicSites(srcDir) {
   return total;
 }
 
-export function ruleCounts(namedWasmBuf) {
+// R6 counts functions above rules.r6.maxBytes, excluding the listed exceptions.
+export function ruleCounts(namedWasmBuf, { maxBytes = 6000, exceptions = [] } = {}) {
+  if (!Number.isInteger(maxBytes) || maxBytes < 0) throw new Error(`rules.r6.maxBytes must be a finite non-negative integer, got ${maxBytes}`);
+  const ex = new Set(exceptions ?? []);
   const w = parseWasm(namedWasmBuf);
   if (!w.hasNameSection) throw new Error("named core has no name section; rebuild it with -C strip=none");
   const groups = new Map();
@@ -57,7 +81,7 @@ export function ruleCounts(namedWasmBuf) {
   for (const f of w.functions) {
     if (/core::fmt|format_args/.test(f.name)) r3++;
     if (/dec2flt|flt2dec/.test(f.name)) r5++;
-    if (f.bodySize > 6000) r6++;
+    if (f.bodySize > maxBytes && !ex.has(f.name) && !ex.has(f.rawName ?? "")) r6++;
     if (f.name.includes("drop_in_place")) r10++;
     if (f.bodySize > 64) {
       const k = genericKey(f.name);
@@ -65,6 +89,20 @@ export function ruleCounts(namedWasmBuf) {
     }
   }
   return { r1: [...groups.values()].filter((n) => n > 4).length, r3, r5, r6, r10 };
+}
+
+// Every rule ceiling (and rules.r6.maxBytes) must be a finite non-negative
+// integer; anything else fails closed because NaN comparisons would silently
+// disable the rule gates.
+export function validateCeilings(budget) {
+  const problems = [];
+  for (const [k, v] of Object.entries(budget.rules ?? {})) {
+    if (k === "note" || !v || typeof v !== "object") continue;
+    if (!Number.isInteger(v?.ceiling) || v.ceiling < 0) problems.push(`rules.${k}.ceiling must be a finite non-negative integer, got ${JSON.stringify(v?.ceiling)}`);
+    if (v && "maxBytes" in v && (!Number.isInteger(v.maxBytes) || v.maxBytes < 0)) problems.push(`rules.${k}.maxBytes must be a finite non-negative integer, got ${JSON.stringify(v.maxBytes)}`);
+    if (v && "exceptions" in v && !Array.isArray(v.exceptions)) problems.push(`rules.${k}.exceptions must be an array`);
+  }
+  return problems;
 }
 
 // Measures every node. Returns { rows, failures, ratchets } where rows carry
@@ -148,7 +186,7 @@ export function projection(budget, measured) {
   for (const f of budget.families) for (const e of (f.merged ?? [])) merged.set(e.name, e.gz);
   const meanOf = (cls) => {
     const vs = [...merged].filter(([n]) => classOf(budget, n) === cls).map(([, gz]) => gz);
-    return vs.length ? vs.reduce((s, v) => s + v, 0) / vs.length : null;
+    return vs.length >= 3 ? vs.reduce((s, v) => s + v, 0) / vs.length : null;
   };
   const means = Object.fromEntries(Object.keys(budget.classes).filter((k) => k !== "note").map((c) => [c, meanOf(c)]));
   const names = [];
@@ -160,7 +198,7 @@ export function projection(budget, measured) {
     const share = f.cap / f.names.length;
     let sub = built ? r.gz : 0;
     for (const n of f.names) {
-      if (merged.has(n)) continue;
+      if (merged.has(n)) { if (!built) sub += merged.get(n); continue; }
       const cls = classOf(budget, n);
       const counted = Math.max(share, cls && means[cls] != null ? means[cls] : share);
       sub += counted;
@@ -168,7 +206,7 @@ export function projection(budget, measured) {
     }
     famProj += sub;
   }
-  const total = Math.round((m.get("js-graph")?.gz ?? 0) + (m.get("core")?.gz ?? 0) + famProj);
+  const total = Math.round((m.get("js-graph")?.gz ?? 0) + (m.get("core")?.gz ?? 0) + famProj + (m.get("reserve")?.gz ?? 0));
   const unmergedIn = (cls) => names.filter((n) => n.class === cls).length;
   const samplesIn = (cls) => [...merged].filter(([n]) => classOf(budget, n) === cls).length;
   const perClass = Object.fromEntries(Object.keys(means).map((c) => [c, { samples: samplesIn(c), mean: means[c], unmerged: unmergedIn(c) }]));
@@ -220,21 +258,27 @@ export function defaultRunCli(decisionId, baseDir) {
 const withVia = (r, via) => (r ? { ...r, via } : null);
 
 function decideFromEvents(events, decisionId) {
-  let created = null, dossier = null, selected = null, selectedRaise;
-  let outcomeGo = false;
+  let created = null, dossier = null, creatorBy = null;
+  let selected = null, selectedRaise = null, lastOutcome = null, selActorOk = false, outActorOk = false;
+  const isOwner = (e) => creatorBy !== null && e.by === creatorBy && e.prov?.proposed !== true;
   for (const e of events) {
     if (!e || e.aggregate !== "decision" || e.aggregateId !== decisionId) continue;
     if (e.type === "decision.created" && e.payload?.accountable === "owner" && e.payload?.sizeRaise) {
       created = e.payload.sizeRaise;
       dossier = e.payload?.dossier ?? null;
+      creatorBy = typeof e.by === "string" && e.by.startsWith("human:") ? e.by : null;
     }
     if (e.type === "decision.option-selected" && typeof e.payload?.optionId === "string") {
       selected = e.payload.optionId;
-      if (e.payload?.sizeRaise) selectedRaise = e.payload.sizeRaise;
+      selectedRaise = e.payload?.sizeRaise ?? null;
+      selActorOk = isOwner(e);
     }
-    if (e.type === "decision.outcome" && e.payload?.to === "go") outcomeGo = true;
+    if (e.type === "decision.outcome") {
+      lastOutcome = e.payload?.to;
+      outActorOk = isOwner(e);
+    }
   }
-  if (!created || !selected || !outcomeGo) return null;
+  if (!created || !selected || lastOutcome !== "go" || !selActorOk || !outActorOk) return null;
   const { node, oldCap, newCap } = created;
   if (typeof node !== "string" || typeof oldCap !== "number" || typeof newCap !== "number") return null;
   const same = (r) => r && r.node === node && r.oldCap === oldCap && r.newCap === newCap;
@@ -264,7 +308,7 @@ export function resolveRaiseDecision(trackDir, decisionId, { runCli = defaultRun
   const events = [];
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    try { events.push(JSON.parse(line)); } catch { continue; }
+    try { events.push(JSON.parse(line)); } catch { return null; }
   }
   return withVia(decideFromEvents(events, decisionId), "file");
 }
@@ -281,6 +325,28 @@ export function raisedCaps(budget, base) {
     if ((before.get(id) ?? cap) < cap) raised.push({ id, oldCap: before.get(id), newCap: cap });
   }
   return raised;
+}
+
+const capOf = (b, id) => [...(b.nodes ?? []).map((n) => [n.id, n.cap]), ...(b.families ?? []).map((f) => [f.id, f.cap]), ["families", b.familiesNode?.cap]].find(([k]) => k === id)?.[1];
+
+// A derived-ancestor cap change that exactly recomputes from its components'
+// caps is implied by the leaf change under it; one owner decision for the leaf
+// authorizes the recomputation too, so the ancestor needs no record of its own.
+export function impliedDerivedIds(budget, base) {
+  if (!base) return new Set();
+  const ids = new Set();
+  for (const n of (base.nodes ?? []).filter((n) => n.derived)) {
+    const pr = budget.nodes?.find((x) => x.id === n.id);
+    const bSum = n.derived.reduce((s, id) => s + (capOf(base, id) ?? NaN), 0);
+    const pSum = (pr?.derived ?? []).reduce((s, id) => s + (capOf(budget, id) ?? NaN), 0);
+    if (capOf(budget, n.id) !== capOf(base, n.id) && capOf(budget, n.id) === pSum && capOf(base, n.id) === bSum) ids.add(n.id);
+  }
+  if (base.familiesNode) {
+    const bSum = (base.families ?? []).reduce((s, f) => s + f.cap, 0);
+    const pSum = (budget.families ?? []).reduce((s, f) => s + f.cap, 0);
+    if (capOf(budget, "families") !== capOf(base, "families") && capOf(budget, "families") === pSum && capOf(base, "families") === bSum) ids.add("families");
+  }
+  return ids;
 }
 
 // The raise-PR scope rule (B3): a PR that raises a cap may change only
@@ -320,15 +386,16 @@ export function discoverChangedFiles(baseRoot, prRoot) {
 
 export function checkRaise(budget, base, resolve) {
   if (!base) return { problems: [{ notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a" }], authorized: [] };
-  const before = budgetCaps(base);
   const problems = [], authorized = [];
   const raised = raisedCaps(budget, base);
+  const implied = impliedDerivedIds(budget, base);
   for (const rec of (budget.raise ?? [])) {
     if (!raised.some((r) => r.id === rec.node && r.oldCap === rec.oldCap && r.newCap === rec.newCap)) {
       problems.push({ fail: `${rec.node}: raise record ${rec.decision} matches no cap increase; a record authorizes one node change only` });
     }
   }
   for (const r of raised) {
+    if (implied.has(r.id)) { authorized.push(r.id); continue; }
     const recs = (budget.raise ?? []).filter((x) => x.node === r.id);
     const rec = recs.find((x) => x.oldCap === r.oldCap && x.newCap === r.newCap);
     if (!rec) { problems.push({ fail: `${r.id}: cap raised ${r.oldCap} -> ${r.newCap} B without an exact raise record` }); continue; }
@@ -384,18 +451,40 @@ export function checkIdentity(budget) {
 
 const sameList = (a, b) => JSON.stringify([...(a ?? [])].sort()) === JSON.stringify([...(b ?? [])].sort());
 
-// Budget structure pinned against the base (B2): every node, family, target
-// and familiesNode must be present and unchanged unless a valid raise
-// authorizes the change; removing a node always fails. An unbuilt family
-// gaining files (shipping) is planned progress and needs no raise.
+// Budget structure pinned against the base (B2): namedBuild, projectionEnforced,
+// raiseHistory, merged entries, every cap and all structure must be present and
+// unchanged unless an authorized raise covers the exact cap increase; removing
+// a node always fails. An authorized node stays pinned except for that cap.
+// Lowering the reserve or an unbuilt family cap always fails. A ratchet
+// lowering of a built node and the derived-ancestor recomputation it implies
+// (or a leaf raise implies) are allowed. An unbuilt family gaining files
+// (shipping) is planned progress and needs no raise, but the names stay
+// pinned and the shipped files must not reuse another node's files.
 export function checkStructure(budget, base, authorized = []) {
   if (!base) return [];
   const problems = [];
   const auth = (id) => authorized.includes(id);
+  const implied = impliedDerivedIds(budget, base);
+  if (budget.namedBuild?.namedCore !== base.namedBuild?.namedCore) problems.push({ fail: `namedBuild.namedCore changed ${base.namedBuild?.namedCore} -> ${budget.namedBuild?.namedCore}; the named build path comes from the base budget` });
+  if ((budget.namedBuild?.namedCoreBuild ?? "") !== (base.namedBuild?.namedCoreBuild ?? "")) problems.push({ fail: `namedBuild.namedCoreBuild changed; the named build recipe comes from the base budget` });
+  if ((budget.projectionEnforced ?? false) !== (base.projectionEnforced ?? false)) problems.push({ fail: `projectionEnforced changed ${base.projectionEnforced ?? false} -> ${budget.projectionEnforced ?? false} without an authorized raise` });
+  const baseHist = base.raiseHistory ?? [], prHist = budget.raiseHistory ?? [];
+  if (!baseHist.every((d, i) => prHist[i] === d)) problems.push({ fail: `raiseHistory cleared or reordered; appended decisions only` });
+  if (!prHist.every((d) => baseHist.includes(d) || (budget.raise ?? []).some((r) => r.decision === d))) problems.push({ fail: `raiseHistory names a decision with no raise record` });
   for (const k of Object.keys(base.targets ?? {})) {
     if (!(k in (budget.targets ?? {}))) problems.push({ fail: `target ${k} removed; removing a node fails` });
-    else if (budget.targets[k] !== base.targets[k] && !auth(`targets.${k}`)) problems.push({ fail: `target ${k} changed ${base.targets[k]} -> ${budget.targets[k]} without an authorized raise` });
+    else if (budget.targets[k] !== base.targets[k]) problems.push({ fail: `target ${k} changed ${base.targets[k]} -> ${budget.targets[k]} without an authorized raise` });
   }
+  const capChange = (id, oldCap, newCap, { reserve = false, unbuilt = false } = {}) => {
+    if (newCap === oldCap) return;
+    if (auth(id) && newCap > oldCap) return;
+    if (implied.has(id)) return;
+    if (newCap < oldCap) {
+      if (reserve || unbuilt) problems.push({ fail: `${id}: cap lowering ${oldCap} -> ${newCap} needs a decision; reserve and unbuilt caps never shrink silently` });
+      return;
+    }
+    problems.push({ fail: `${id}: cap raised ${oldCap} -> ${newCap} B without an authorized raise` });
+  };
   for (const n of base.nodes) {
     const c = budget.nodes.find((x) => x.id === n.id);
     if (!c) { problems.push({ fail: `node ${n.id} removed; removing a node fails` }); continue; }
