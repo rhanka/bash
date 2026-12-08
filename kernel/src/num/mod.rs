@@ -972,7 +972,52 @@ fn round_binary64(value: &BigUint, exact: Option<(&BigUint, &BigUint)>, exponent
     if rounded == 0 {
         return 0.0;
     }
-    0.0
+    // Normalize the counted units into the 53-bit mantissa the assembly step expects.
+    let lift = 53u32.saturating_sub(64 - rounded.leading_zeros());
+    assemble_binary64(rounded.checked_shl(lift).unwrap_or(rounded), scale.saturating_sub(i64::from(lift)))
+}
+
+/// Rounds the exact value `mantissa * 10^power`, `mantissa` non-zero and of a bounded magnitude, to
+/// the nearest binary64.
+fn times_power_of_ten(mantissa: &BigUint, power: i64, sticky: bool) -> f64 {
+    let mut fifth = BigUint::from_u64(1);
+    fifth.mul_pow5(power.unsigned_abs().min(u64::from(u32::MAX)) as u32);
+    // `10^power` is `5^power * 2^power`: the `2^power` half only moves the exponent, so a positive
+    // power is one multiplication and a negative power is one division by the fifth power.
+    if power >= 0 {
+        return round_binary64(&mantissa.mul(&fifth), None, power, sticky);
+    }
+    // Scaling the numerator up to a few bits more than the 53 of a binary64 keeps the quotient small
+    // when it can be; otherwise the wide quotient is rounded exactly like any other value. Only the
+    // scaling actually applied moves the exponent.
+    let shift = 56i64.saturating_add(fifth.bits() as i64).saturating_sub(mantissa.bits() as i64);
+    let (numerator, applied) = match u32::try_from(shift) {
+        Ok(bits) if bits > 0 => (mantissa.shl_to(bits), i64::from(bits)),
+        _ => (mantissa.clone(), 0),
+    };
+    let (quotient, remainder) = numerator.div_rem(&fifth);
+    round_binary64(&quotient, Some((&remainder, &fifth)), power.saturating_sub(applied), sticky)
+}
+
+/// Correctly rounded binary64 for a non-empty ASCII decimal digit string, scaled by `10^exp`.
+/// `sticky` reports whether the caller dropped non-zero digits past `digits`.
+pub(crate) fn decimal_binary64(digits: &[u8], exp: i64, sticky: bool) -> f64 {
+    let (mantissa, power, significant, sticky) = exact_decimal(digits, exp, sticky);
+    if mantissa.is_zero() {
+        return 0.0;
+    }
+    // The value lies in `[10^(power + significant - 1), 10^(power + significant))`, which settles the
+    // two ends of the binary64 range before any arithmetic runs: everything at or above `10^309`
+    // overflows, and everything below `10^-324` is under half the smallest subnormal. The band just
+    // above that still rounds either way, so it takes the exact path.
+    let decimal_exponent = power.saturating_add(significant);
+    if decimal_exponent >= 310 {
+        return f64::INFINITY;
+    }
+    if decimal_exponent <= -324 {
+        return 0.0;
+    }
+    times_power_of_ten(&mantissa, power, sticky)
 }
 
 fn parse_radix_digits_f64(digits: &[u8], radix_bits: u32) -> f64 {
@@ -1092,7 +1137,7 @@ impl IntDigits {
             let magnitude = if self.cursor - start > 309 {
                 f64::INFINITY
             } else {
-                parse_dec_ascii_f64(&s[start..self.cursor])
+                decimal_binary64(&s[start..self.cursor], 0, false)
             };
             if s[0] == b'-' { -magnitude } else { magnitude }
         } else {
@@ -1167,8 +1212,11 @@ impl PrintfFloatScan {
                     if digit != b'0' {
                         self.first.get_or_insert(self.offset);
                     }
-                    if self.kept < FLOAT_DIGITS {
-                        self.kept += usize::from(self.first.is_some());
+                    if self.first.is_none() {
+                        // A zero before the first significant digit only weighs once past the point.
+                        self.power -= i64::from(self.dot);
+                    } else if self.kept < FLOAT_DIGITS {
+                        self.kept += 1;
                         self.power -= i64::from(self.dot);
                     } else {
                         self.sticky |= digit != b'0';
@@ -1202,27 +1250,25 @@ impl PrintfFloatScan {
         let Some(start) = self.first else {
             return self.saw_digit.then_some(if self.negative { -0.0 } else { 0.0 });
         };
-        let mut digits = [0u8; FLOAT_DIGITS + 24];
+        // `kept` significant digits are kept verbatim: the first one is `first`, then the following
+        // characters of `raw` skipping the decimal point. `power` already carries the dropped decimal
+        // places, and the sticky flag makes the value a lower bound (an exact midpoint moves up).
+        let mut digits = [0u8; FLOAT_DIGITS];
         let mut n = 0;
-        for &b in raw[start..].iter().take(self.kept + 1) {
-            if b != b'.' {
-                digits[n] = b;
-                n += 1;
-                if n == self.kept { break }
+        for &b in raw[start..].iter() {
+            if b == b'.' {
+                continue;
             }
-        }
-        if self.sticky {
-            digits[n] = b'1';
+            if !b.is_ascii_digit() || n == self.kept {
+                break;
+            }
+            digits[n] = b;
             n += 1;
         }
         let exp = self.exponent.unwrap_or(0);
         let exp = if self.exponent_negative { -exp } else { exp };
-        let power = self.power.saturating_add(exp).saturating_sub(i64::from(self.sticky));
-        let mut suffix = StackBuf::new();
-        write!(suffix, "e{power}").ok()?;
-        let suffix = suffix.as_slice();
-        digits[n..n + suffix.len()].copy_from_slice(suffix);
-        let value: f64 = core::str::from_utf8(&digits[..n + suffix.len()]).ok()?.parse().ok()?;
+        let power = self.power.saturating_add(exp);
+        let value = decimal_binary64(&digits[..n], power, self.sticky);
         Some(if self.negative { -value } else { value })
     }
 }
