@@ -1,0 +1,39 @@
+# TEMPORARY (PR #94, removed before merge): profile `new Bash()` on the PR and on main,
+# with names kept (no wasm-opt, no strip), to locate the M2 cost of the image-free setup.
+name: profile-m2
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/profile-m2.yml
+      - tools/profile-m2.mjs
+      - kernel/**
+      - host/**
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the Rust toolchain named by rust-toolchain.toml
+        run: rustup toolchain install && rustup target add wasm32-wasip2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: node tools/fetch-tools.mjs
+      - name: Build the PR with names
+        run: CARGO_PROFILE_RELEASE_STRIP=false node tools/build.mjs --no-wasm-opt
+      - name: Build main with names
+        run: |
+          git worktree add tmp/main origin/main
+          cd tmp/main && SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" CARGO_PROFILE_RELEASE_STRIP=false node tools/build.mjs --no-wasm-opt
+      - name: Profile new Bash()
+        run: |
+          node tools/profile-m2.mjs tmp/main main
+          node tools/profile-m2.mjs . pr
