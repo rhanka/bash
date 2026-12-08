@@ -92,13 +92,13 @@ test("genericKey ignores return arrows and strips generic argument lists", () =>
   assert.equal(genericKey("crate::Wrapper<fn(u8) -> u8>::call"), "crate::Wrapper::call");
   assert.equal(genericKey("crate::Wrapper<fn(u8) -> u16>::call"), "crate::Wrapper::call");
   // A bracket after a path segment is a generic argument list (turbofish
-  // included) and is stripped: it is not a qualified-self heading.
-  assert.equal(genericKey("crate::mod::<crate::Foo<u8> as Bar<u16>>::method"), "crate::mod::::method");
-  assert.equal(genericKey("core::ptr::drop_in_place::<T>"), "core::ptr::drop_in_place::");
-  assert.equal(genericKey("crate::f::<u8>"), "crate::f::");
+  // included) and is stripped with its `::`: it is not a qualified-self heading.
+  assert.equal(genericKey("crate::mod::<crate::Foo<u8> as Bar<u16>>::method"), "crate::mod::method");
+  assert.equal(genericKey("core::ptr::drop_in_place::<T>"), "core::ptr::drop_in_place");
+  assert.equal(genericKey("crate::f::<u8>"), "crate::f");
   // Only a heading keeps its bracket, recursively stripped.
   assert.equal(genericKey("<Vec<T> as Drop>::drop"), "<Vec as Drop>::drop");
-  assert.equal(genericKey("<Vec<T> as Drop>::drop::<u8>"), "<Vec as Drop>::drop::");
+  assert.equal(genericKey("<Vec<T> as Drop>::drop::<u8>"), "<Vec as Drop>::drop");
   assert.equal(genericKey("crate::KVec<alloc::vec::Vec<u8>>"), "crate::KVec");
 });
 
@@ -429,10 +429,20 @@ test("only the selected option approving the raise resolves (B3)", (t) => {
   assert.equal(resolve("D-nooutcome"), null);
 });
 
-test("normalizeRaise accepts a single record or an array", () => {
-  assert.deepEqual(normalizeRaise({ raise: [] }), []);
-  assert.deepEqual(normalizeRaise({ raise: { decision: "D1", node: "core", bytes: 5 } }), [{ decision: "D1", node: "core", bytes: 5 }]);
-  assert.deepEqual(normalizeRaise({ raise: [{ decision: "D1", node: "core", bytes: 5 }] }), [{ decision: "D1", node: "core", bytes: 5 }]);
+test("normalizeRaise accepts a single record or an array and rejects every scalar", () => {
+  assert.deepEqual(normalizeRaise({ raise: [] }), { list: [], problems: [], valid: true });
+  assert.deepEqual(normalizeRaise({ raise: { decision: "D1", node: "core", bytes: 5 } }), { list: [{ decision: "D1", node: "core", bytes: 5 }], problems: [], valid: true });
+  assert.deepEqual(normalizeRaise({ raise: [{ decision: "D1", node: "core", bytes: 5 }] }).list, [{ decision: "D1", node: "core", bytes: 5 }]);
+  assert.deepEqual(normalizeRaise({}), { list: [], problems: [], valid: true });
+  // A scalar is never a silent no-op: false, 0 and "" are bad entries, not an
+  // absent raise, so the shape check sees them.
+  for (const scalar of [false, 0, "", 7, "raise", true]) {
+    const r = normalizeRaise({ raise: [scalar] });
+    assert.equal(r.valid, false, JSON.stringify(scalar));
+    assert.equal(r.list.length, 1);
+    assert.equal(r.list[0].bad, true);
+    assert.match(r.problems[0].fail, /raise record must be an object/, JSON.stringify(scalar));
+  }
 });
 
 test("the track CLI resolves raises in the base checkout, never the PR tree", () => {
@@ -651,7 +661,7 @@ test("a family shipping counts as a new node and grows its ancestors within caps
   pr.familiesNode.cap = pr.families.reduce((s, f) => s + f.cap, 0);
   const capById = new Map([...pr.nodes.map((n) => [n.id, n.cap]), ["families", pr.familiesNode.cap], ...pr.families.map((f) => [f.id, f.cap])]);
   for (const n of pr.nodes.filter((n) => n.derived)) { n.cap = n.derived.reduce((s, id) => s + (capById.get(id) ?? 0), 0); capById.set(n.id, n.cap); }
-  assert.deepEqual(checkStructure(pr, base, []), []);
+  assert.deepEqual(checkStructure(pr, base, [], evalBudget(pr, prDir)), []);
   assert.deepEqual(evalBudget(pr, prDir).failures, []);
   const baseTotal = evalBudget(base, baseDir).rows.find((r) => r.id === "p-total").gz;
   const prTotal = evalBudget(pr, prDir).rows.find((r) => r.id === "p-total").gz;
@@ -676,27 +686,34 @@ test("the ratchet only reports and never fails", (t) => {
   assert.deepEqual(ratchetFails(m, null, new Set()), []);
 });
 
-test("shipping an unbuilt family lowers its cap to measured gz exactly, allocation dropped", () => {
+test("shipping an unbuilt family lowers its cap to measured gz exactly, allocation dropped", (t) => {
+  const root = fixtureRoot(t, {});
   const base = fixtureBudget();
-  const pr = fixtureBudget();
-  pr.families[0].files = ["dist/js/fs.wasm"];
-  delete pr.families[0].unbuilt;
-  pr.families[0].merged = [{ name: "cat", gz: 6000 }];
-  pr.families[0].cap = 6000;
-  assert.deepEqual(checkStructure(pr, base, []), []);
-  // Keeping part of the 7000 B allocation fails: a shipping cap is the gz.
-  const kept = fixtureBudget();
-  kept.families[0].files = ["dist/js/fs.wasm"];
-  delete kept.families[0].unbuilt;
-  kept.families[0].merged = [{ name: "cat", gz: 6000 }];
-  kept.families[0].cap = 7000;
-  assert.match(checkStructure(kept, base, []).map((p) => p.fail).join(), /ships at cap 7000 B but its measured gz is 6000 B/);
-  const over = fixtureBudget();
-  over.families[0].files = ["dist/js/fs.wasm"];
-  delete over.families[0].unbuilt;
-  over.families[0].merged = [{ name: "cat", gz: 6000 }];
-  over.families[0].cap = 7001;
-  assert.match(checkStructure(over, base, []).map((p) => p.fail).join(), /without an authorized raise|ships at cap/);
+  const prDir = join(root, "pr");
+  mkdirSync(join(prDir, "dist", "js"), { recursive: true });
+  writeFileSync(join(prDir, "dist", "js", "fs.wasm"), rnd(6000));
+  const ship = (cap) => {
+    const b = fixtureBudget();
+    b.families[0].files = ["dist/js/fs.wasm"];
+    delete b.families[0].unbuilt;
+    b.families[0].merged = [{ name: "cat", gz: 6000 }];
+    b.families[0].cap = cap;
+    return b;
+  };
+  const fails = (b, measured) => checkStructure(b, base, [], measured).map((p) => p.fail).join("\n");
+  // SZ §8.2: the cap equals the MEASURED gz. merged[] is a declaration the PR
+  // writes itself, so a 6,000 B artefact under a 7,000 B cap fails even when
+  // merged[] records 6,000 B: the declaration never stands in for the bytes.
+  assert.match(fails(ship(7000), { rows: [{ id: "fs", gz: 6000, status: "ok" }] }), /family fs ships at cap 7000 B but its measured gz is 6000 B/);
+  assert.deepEqual(checkStructure(ship(6000), base, [], { rows: [{ id: "fs", gz: 6000, status: "ok" }] }), []);
+  // Without measured rows the ship cannot be judged at all.
+  assert.match(fails(ship(6000)), /family fs ships without a measured gz/);
+  assert.match(fails(ship(6000), { rows: [{ id: "fs", gz: 0, status: "missing" }] }), /not measured \(missing\)/);
+  // Against the PR tree, the cap must equal the bytes actually on disk.
+  const gz = evalBudget({ ...fixtureBudget(), families: [{ ...fixtureBudget().families[0], files: ["dist/js/fs.wasm"], unbuilt: false }] }, prDir).rows.find((r) => r.id === "fs").gz;
+  assert.ok(gz > 0 && gz !== 6000);
+  assert.match(checkStructure(ship(6000), base, [], { rows: [{ id: "fs", gz, status: "ok" }] }).map((p) => p.fail).join(), /ships at cap 6000 B/);
+  assert.deepEqual(checkStructure(ship(gz), base, [], { rows: [{ id: "fs", gz, status: "ok" }] }), []);
 });
 
 test("structure pins unbuilt, ids, dist/ prefix, claimed files and merged bytes", () => {
@@ -790,10 +807,10 @@ test("R4 counts sources behind in-tree symlinks and fails on escaping ones", (t)
   assert.throws(() => countPanicSites(join(dir, "kernel", "src")), /escapes the tree/);
 });
 
-test("stripGenerics keeps only qualified-self headings and strips turbofish lists", () => {
+test("stripGenerics keeps only qualified-self headings and keys turbofish as legacy", () => {
   // A bracket after a path segment is a generic argument list, turbofish too.
-  assert.equal(genericKey("core::ptr::drop_in_place::<T>"), "core::ptr::drop_in_place::");
-  assert.equal(genericKey("crate::f::<u8>"), "crate::f::");
+  assert.equal(genericKey("core::ptr::drop_in_place::<T>"), "core::ptr::drop_in_place");
+  assert.equal(genericKey("crate::f::<u8>"), "crate::f");
   assert.equal(genericKey("crate::f<u8>"), "crate::f");
   // At the start of a path the bracket is a qualified self: kept, and its
   // arguments stripped recursively.
@@ -802,7 +819,23 @@ test("stripGenerics keeps only qualified-self headings and strips turbofish list
   // Every concrete instantiation of one generic maps to one R1 key.
   const keys = new Set(["crate::f::<u8>", "crate::f::<u64>"].map(genericKey));
   assert.equal(keys.size, 1);
-  assert.ok(keys.has("crate::f::"));
+  assert.ok(keys.has("crate::f"));
+  // The turbofish and the legacy list of one call produce the same key.
+  for (const [fish, legacy] of [["crate::KVec::<alloc::vec::Vec<u8>>::push", "crate::KVec<alloc::vec::Vec<u8>>::push"], ["m::S::<u8>::f", "m::S<u8>::f"], ["crate::f::<<T as Trait>::Item>", "crate::f<<T as Trait>::Item>"]]) {
+    assert.equal(genericKey(fish), genericKey(legacy), `${fish} vs ${legacy}`);
+  }
+});
+
+test("stripGenerics is linear: a 200-element nested generic tuple stays under 50 ms", () => {
+  // Both shapes that used to backtrack: one deep nest and one wide list of
+  // nested tuples, 200 elements each.
+  const deep = `crate::f::<${"Option<".repeat(200)}u8${">".repeat(200)}>`;
+  const wide = `crate::g::<${Array.from({ length: 200 }, (_, i) => `(Option<u8>, Result<u${i % 32}, ()>)`).join(", ")}>`;
+  const t0 = performance.now();
+  assert.equal(genericKey(deep), "crate::f");
+  assert.equal(genericKey(wide), "crate::g");
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 50, `stripGenerics took ${elapsed.toFixed(1)} ms for 200-element generic tuples`);
 });
 
 test("genericKey keeps the module path of an inherent impl", () => {
@@ -929,18 +962,36 @@ test("a raise on a node that did not grow fails: a raise travels with its code",
 test("every raise entry shape is validated without a crash", (t) => {
   const { baseDir, prDir, resolve } = growingCore(t);
   const base = fixtureBudget();
+  // The whole value as a scalar (no array around it) is a shape problem too.
+  for (const whole of [false, 0, "", 7, "raise", true]) {
+    const pr = fixtureBudget({ raise: whole, raiseHistory: ["D1"] });
+    assert.match(checkRaise(pr, base, resolve, evalBudget(pr, prDir), baseDir).problems.map((p) => p.fail).join(), /raise record must be an object carrying a non-empty string decision/, JSON.stringify(whole));
+    assert.match(checkStructure(pr, base, [], evalBudget(pr, prDir)).map((p) => p.fail).join(), /raise record must be an object/, JSON.stringify(whole));
+  }
   const shapes = [null, 7, true, "raise", [], {}, { decision: 1, node: "core", bytes: 1 }, { decision: "D1", node: 2, bytes: 1 }, { decision: "D1", node: "core", bytes: 0 }, { decision: "D1", node: "core", bytes: 1.5 }, { decision: "D1", node: "core" }];
   for (const bad of shapes) {
     const pr = fixtureBudget({ raise: [bad], raiseHistory: ["D1"] });
     pr.nodes.find((n) => n.id === "core").cap = 1001;
     const r = checkRaise(pr, base, resolve, evalBudget(pr, prDir), baseDir);
-    assert.match(r.problems.map((p) => p.fail).join(), /raise record must be an object carrying a string decision, a string node and positive integer bytes/, JSON.stringify(bad));
+    assert.match(r.problems.map((p) => p.fail).join(), /raise record must be an object carrying a non-empty string decision, a non-empty string node and positive integer bytes/, JSON.stringify(bad));
   }
-  // A malformed entry beside a valid one does not crash the valid check.
+  // A malformed entry beside a valid one does not crash the valid check, and
+  // checkStructure sees the same shape problem without touching r.decision.
   const mixed = fixtureBudget({ raise: [null, { decision: "D1", node: "core", bytes: 1 }], raiseHistory: ["D1"] });
   mixed.nodes.find((n) => n.id === "core").cap = 1001;
   const r = checkRaise(mixed, base, resolve, evalBudget(mixed, prDir), baseDir);
   assert.equal(r.problems.length, 2);
   assert.ok(r.problems.some((p) => /must be an object/.test(p.fail)));
   assert.ok(r.problems.some((p) => /carries 2 fresh records/.test(p.fail)));
+  assert.match(checkStructure(mixed, base, [], evalBudget(mixed, prDir)).map((p) => p.fail).join(), /raise record must be an object/);
+  // A scalar is never a silently absent raise: the whole value and an entry
+  // alike fail on their shape, in checkRaise and in checkStructure.
+  for (const scalar of [false, 0, "", 7, true]) {
+    for (const raise of [scalar, [scalar]]) {
+      const pr = fixtureBudget({ raise, raiseHistory: [] });
+      pr.nodes.find((n) => n.id === "core").cap = 1001;
+      assert.match(checkRaise(pr, base, resolve, evalBudget(pr, prDir), baseDir).problems.map((p) => p.fail).join(), /raise record must be an object carrying a non-empty string decision/, JSON.stringify(raise));
+      assert.match(checkStructure(pr, base, [], evalBudget(pr, prDir)).map((p) => p.fail).join(), /raise record must be an object/, JSON.stringify(raise));
+    }
+  }
 });
