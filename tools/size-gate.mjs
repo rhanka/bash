@@ -672,7 +672,7 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
     if (baseBuilt && ((c.files ?? []).length === 0 || c.unbuilt)) {
       problems.push({ fail: `family ${f.id} was shipped and lost its files; unlisting a shipped file evades every cap` });
     } else if (grows && auth(f.id)) {
-      if ((c.files ?? []).some((x) => (claimedFiles.get(x) ?? 0) > 1)) problems.push({ fail: `family ${f.id} raise adds a file already counted elsewhere` });
+      // Ownership is checked below for every growth, authorized or not.
     } else if (grows && grew && grew.status !== "ok" && grew.status !== "breach") {
       problems.push({ fail: `family ${f.id} adds artefacts without a measured gz (${grew.status}); the family total decides whether a raise is due` });
     } else if (grows && grew && grew.gz > c.cap) {
@@ -681,7 +681,7 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
       problems.push({ fail: `family ${f.id} files changed; shipping clears unbuilt and keeps names pinned` });
     }
     if (!ships && (c.unbuilt ?? false) !== (f.unbuilt ?? false)) problems.push({ fail: `family ${f.id} unbuilt changed; the unbuilt flag is pinned (shipping clears it once)` });
-    if (ships && (c.files ?? []).some((x) => (claimedFiles.get(x) ?? 0) > 1)) problems.push({ fail: `family ${f.id} shipped against a file already counted elsewhere` });
+    if ((ships || grows) && (c.files ?? []).some((x) => (claimedFiles.get(x) ?? 0) > 1)) problems.push({ fail: `family ${f.id} ${ships ? "shipped against" : "adds"} a file already counted elsewhere` });
     if (!sameList(c.names, f.names)) problems.push({ fail: `family ${f.id} names changed; an authorized raise covers only the exact cap` });
     const merged = c.merged ?? [];
     const mergedChanged = JSON.stringify(merged) !== JSON.stringify(f.merged ?? []);
@@ -701,8 +701,9 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
     if (Array.isArray(c.merged)) {
       const seenMerged = new Set();
       for (const e of merged) {
-        if (seenMerged.has(e?.name)) { problems.push({ fail: `family ${f.id} merged names ${e.name} twice; a merged name is unique` }); break; }
-        seenMerged.add(e?.name);
+        if (!e || typeof e !== "object" || typeof e.name !== "string") continue; // shape errors are reported above
+        if (seenMerged.has(e.name)) { problems.push({ fail: `family ${f.id} merged names ${e.name} twice; a merged name is unique` }); break; }
+        seenMerged.add(e.name);
       }
     }
     // SZ §8.2: the first PR that ships a family lowers its cap to the MEASURED
@@ -722,7 +723,7 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
       else if (Array.isArray(c.merged)) {
         // First shipping validates merged[].gz exactly as a later PR does: a
         // record that disagrees with the bytes would only fail the next PR.
-        const wrong = (measured?.merged ?? []).find((e) => e.family === f.id && e.measured !== undefined && e.measured !== e.recorded);
+        const wrong = (measured?.merged ?? []).find((e) => e.family === f.id && e.measured !== e.recorded);
         if (wrong) problems.push({ fail: `family ${f.id} records ${wrong.recorded} B gz for ${wrong.name} but the measured gz is ${wrong.measured} B; a recorded gz is the measured gz` });
       }
     } else if (baseBuilt && Array.isArray(c.merged) && shipRow?.status === "ok") {

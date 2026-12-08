@@ -1160,3 +1160,40 @@ test("a duplicate merged name is a structure error within and across families", 
   // One entry per name stays clean.
   assert.deepEqual(checkStructure(JSON.parse(JSON.stringify(base)), base, []), []);
 });
+
+test("first shipping rejects a merged entry with no measured artefact, like a later PR", (t) => {
+  const root = fixtureRoot(t, {});
+  const prDir = join(root, "pr");
+  mkdirSync(join(prDir, "dist", "js"), { recursive: true });
+  writeFileSync(join(prDir, "dist", "js", "fs.wasm"), rnd(6000));
+  const base = fixtureBudget();
+  const ship = fixtureBudget();
+  ship.families[0].files = ["dist/js/fs.wasm"];
+  delete ship.families[0].unbuilt;
+  const measured = evalBudget({ ...ship, families: [{ ...ship.families[0], cap: 0 }] }, prDir);
+  const gz = measured.rows.find((r) => r.id === "fs").gz;
+  ship.families[0].cap = gz;
+  // Two entries for one file: the second has no artefact, so it is never measured.
+  ship.families[0].merged = [{ name: "cat", gz }, { name: "ls", gz: 5 }];
+  const rows = measured.rows.map((r) => (r.id === "fs" ? { ...r, cap: gz, status: "ok" } : r));
+  const fails = checkStructure(ship, base, [], { ...measured, rows, merged: mergedSamples(ship, null, prDir) }).map((p) => p.fail).join("\n");
+  assert.match(fails, /family fs records 5 B gz for ls but the measured gz is undefined B/);
+});
+
+test("an added artefact already owned elsewhere fails even without a raise", () => {
+  const base = shippedFamily();
+  base.nodes.push({ id: "other", cap: 10, files: ["dist/js/other.wasm"] });
+  const pr = JSON.parse(JSON.stringify(base));
+  pr.families[0].files = ["dist/js/fs.wasm", "dist/js/other.wasm"];
+  const samples = [{ family: "fs", name: "cat", recorded: 38, measured: 38 }];
+  const fails = checkStructure(pr, base, [], { rows: [{ id: "fs", gz: 38, status: "ok" }], merged: samples }).map((p) => p.fail).join("\n");
+  assert.match(fails, /family fs adds a file already counted elsewhere/);
+});
+
+test("null merged entries are reported, never crash the duplicate check", () => {
+  const base = shippedFamily();
+  const pr = JSON.parse(JSON.stringify(base));
+  pr.families[0].merged = [null, null];
+  const fails = checkStructure(pr, base, []).map((p) => p.fail).join("\n");
+  assert.match(fails, /family fs merged entry must carry a name/);
+});
