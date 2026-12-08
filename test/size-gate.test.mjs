@@ -3,12 +3,13 @@
 // node --test test/size-gate.test.mjs
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkRaise, countPanicSites, evalBudget, loadBudget, projection, ruleCounts } from "../tools/size-gate.mjs";
+import * as gate from "../tools/size-gate.mjs";
+import { checkIdentity, checkRaise, checkStructure, classOf, compareBase, countPanicSites, evalBudget, loadBaseJudges, loadBudget, projection, resolveRaiseDecision, ruleCounts } from "../tools/size-gate.mjs";
 import { demangle, genericKey, parseWasm } from "../tools/wasm-sections.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -48,7 +49,8 @@ const fixtureBudget = (over = {}) => ({
     ...(over.nodes ?? []),
   ],
   familiesNode: { id: "families", cap: 74500 },
-  families: [{ id: "fs", cap: 7000, files: [], unbuilt: true }],
+  families: [{ id: "fs", cap: 7000, files: [], unbuilt: true, names: ["cat", "ls"], merged: [] }, ...(over.families ?? [])],
+  classes: { simple: { members: ["cat"] }, medium: { members: ["ls"] }, heavy: { members: [] } },
   rules: { r1: { ceiling: 49 }, r3: { ceiling: 61 }, r5: { ceiling: 6 }, r6: { ceiling: 21 }, r10: { ceiling: 266 }, r4: { ceiling: 3409 } },
   raise: over.raise ?? [],
   raiseHistory: over.raiseHistory ?? [],
@@ -58,6 +60,7 @@ const fixtureBudget = (over = {}) => ({
 function fixtureRoot(t, files) {
   const dir = join(TMP, t.name.replaceAll(/\W+/g, "-"));
   rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
   for (const [rel, content] of Object.entries(files)) {
     mkdirSync(join(dir, dirname(rel)), { recursive: true });
     writeFileSync(join(dir, rel), content);
@@ -118,27 +121,44 @@ test("a shrink of more than 0.5% is a ratchet due", (t) => {
   assert.ok(m.ratchets.some((r) => r.startsWith("eager:")), m.ratchets.join("\n"));
 });
 
-test("raise without an exact record fails; an exact recorded decision passes", () => {
+test("raise needs an exact single-use Track decision, not a commit substring", (t) => {
+  assert.equal(typeof gate.isRecordedOnBase, "undefined");
+  const track = fixtureRoot(t, {});
+  const decision = (id, sizeRaise, outcome = { to: "go" }) => JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.created", payload: { accountable: "owner", sizeRaise } }) + "\n" + JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.outcome", payload: outcome }) + "\n";
+  writeFileSync(join(track, "events.jsonl"), decision("D1", { node: "core", oldCap: 1000, newCap: 1001 }) + decision("D2", { node: "core", oldCap: 1000, newCap: 1002 }));
+  const resolve = (id) => resolveRaiseDecision(track, id);
+  assert.deepEqual(resolve("D1"), { node: "core", oldCap: 1000, newCap: 1001 });
+  assert.equal(resolve("D0"), null);
   const base = fixtureBudget();
-  const raised = fixtureBudget();
-  raised.nodes.find((n) => n.id === "core").cap = 1001;
-  assert.match(checkRaise(raised, base, () => true).map((p) => p.fail).join(), /without an exact raise record/);
-  const ok = fixtureBudget({ raise: [{ decision: "OD1x", node: "core", oldCap: 1000, newCap: 1001 }], raiseHistory: ["OD1x"] });
-  ok.nodes.find((n) => n.id === "core").cap = 1001;
-  assert.deepEqual(checkRaise(ok, base, () => true), []);
-  const reused = fixtureBudget({ raise: [{ decision: "OD1x", node: "core", oldCap: 1000, newCap: 1001 }], raiseHistory: ["OD1x"] });
+  const raised = (recs, hist, cap = 1001) => {
+    const b = fixtureBudget({ raise: recs, raiseHistory: hist });
+    b.nodes.find((n) => n.id === "core").cap = cap;
+    return checkRaise(b, base, resolve);
+  };
+  assert.match(raised([], []).problems.map((p) => p.fail).join(), /without an exact raise record/);
+  assert.deepEqual(raised([{ decision: "D1", node: "core", oldCap: 1000, newCap: 1001 }], ["D1"]).problems, []);
+  assert.match(raised([{ decision: "D2", node: "core", oldCap: 1000, newCap: 1001 }], ["D2"]).problems.map((p) => p.fail).join(), /does not resolve/);
+  assert.match(raised([{ decision: "D1", node: "core", oldCap: 1000, newCap: 1001 }, { decision: "D1", node: "eager", oldCap: 1000, newCap: 1001 }], ["D1"]).problems.map((p) => p.fail).join(), /one node change only/);
+  const reused = fixtureBudget({ raise: [{ decision: "D1", node: "core", oldCap: 1000, newCap: 1001 }], raiseHistory: ["D1"] });
   reused.nodes.find((n) => n.id === "core").cap = 1001;
-  assert.match(checkRaise(reused, { ...base, raiseHistory: ["OD1x"] }, () => true).map((p) => p.fail).join(), /already in the raise history/);
-  assert.equal(checkRaise(ok, null, () => false)[0].notice.includes("initial caps"), true);
+  assert.match(checkRaise(reused, { ...base, raiseHistory: ["D1"] }, resolve).problems.map((p) => p.fail).join(), /already in the raise history/);
+  assert.equal(checkRaise(raised([], []).problems && fixtureBudget(), null, resolve).problems[0].notice.includes("initial caps"), true);
 });
 
-test("projection is unproven before G2 and fails above target", (t) => {
+test("projection counts the larger of share and class mean, partly built included", (t) => {
   const dir = fixtureRoot(t, { "js/eager.js": Buffer.from("x"), "js/core.wasm": tinyWasm([["a", 2]]) });
   const m = evalBudget(fixtureBudget(), dir);
   const p = projection(fixtureBudget(), m);
   assert.equal(p.status, "unproven");
+  assert.ok(p.names.some((n) => n.name === "cat"), p.names.map((n) => n.name).join(","));
   const tiny = fixtureBudget({ budget: { targets: { pTotal: 1, pCold: 1 } } });
   assert.equal(projection(tiny, evalBudget(tiny, dir)).status, "fail");
+  const withMean = fixtureBudget({ budget: { classes: { simple: { members: ["cat", "ls"] }, medium: { members: [] }, heavy: { members: [] } } } });
+  withMean.families[0].merged = [{ name: "cat", gz: 6000 }];
+  const pm = projection(withMean, evalBudget(withMean, dir));
+  assert.equal(pm.names.find((n) => n.name === "ls").counted, 6000);
+  const passAll = fixtureBudget({ budget: { classes: { simple: { members: [] }, medium: { members: [] }, heavy: { members: [] } }, targets: { pTotal: 1000000, pCold: 1 } } });
+  assert.equal(projection(passAll, evalBudget(passAll, dir)).status, "pass");
 });
 
 test("countPanicSites counts documented occurrences", (t) => {
@@ -166,14 +186,28 @@ test("the CLI fails on a cap breach and passes when clean", (t) => {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
   };
+  const baseOf = (dir) => {
+    const base = join(TMP, `cli-base-${dir.split("/").pop()}`);
+    rmSync(base, { recursive: true, force: true });
+    mkdirSync(join(base, "tools"), { recursive: true });
+    writeFileSync(join(base, "size-budget.json"), JSON.stringify(fixtureBudget()));
+    writeFileSync(join(base, "tools", "size-gate.mjs"), "// base judge\n");
+    writeFileSync(join(base, "tools", "wasm-sections.mjs"), "// base parser\n");
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+    return base;
+  };
+  const run = (dir) => spawnSync("node", [join(ROOT, "tools", "size-gate.mjs"), "--base-root", baseOf(dir), "--pr-root", dir, "--budget", join(dir, "size-budget.json"), "--named", join(dir, "named.wasm")], { encoding: "utf8" });
   const breachDir = make(1);
-  const breached = spawnSync("node", [join(ROOT, "tools", "size-gate.mjs"), "--root", breachDir, "--budget", join(breachDir, "size-budget.json"), "--named", join(breachDir, "named.wasm"), "--no-base"], { encoding: "utf8" });
+  const breached = run(breachDir);
   assert.notEqual(breached.status, 0);
   assert.match(breached.stdout, /FAIL eager: \d+ B gz exceeds cap 1 B/);
   const cleanDir = make("exact");
-  const clean = spawnSync("node", [join(ROOT, "tools", "size-gate.mjs"), "--root", cleanDir, "--budget", join(cleanDir, "size-budget.json"), "--named", join(cleanDir, "named.wasm"), "--no-base"], { encoding: "utf8" });
+  const clean = run(cleanDir);
   assert.equal(clean.status, 0, clean.stdout + clean.stderr);
   assert.match(clean.stdout, /size gate: OK/);
+  const noBase = spawnSync("node", [join(ROOT, "tools", "size-gate.mjs"), "--pr-root", cleanDir], { encoding: "utf8" });
+  assert.notEqual(noBase.status, 0);
+  assert.match(noBase.stdout, /missing --base-root/);
 });
 
 test("repo budget loads and the real kernel tree matches the R4 ceiling", () => {
@@ -181,4 +215,65 @@ test("repo budget loads and the real kernel tree matches the R4 ceiling", () => 
   assert.equal(budget.targets.pTotal, 176000);
   assert.equal(budget.families.length, 13);
   assert.ok(countPanicSites(join(ROOT, "kernel", "src")) <= budget.rules.r4.ceiling);
+  const names = budget.families.flatMap((f) => f.names);
+  const members = Object.values(budget.classes).filter((c) => c.members).flatMap((c) => c.members);
+  assert.deepEqual([...names].sort(), [...members].sort());
+  assert.deepEqual(checkIdentity(budget), []);
+  assert.deepEqual(checkStructure(budget, budget, []), []);
+});
+
+test("base judges fail closed; only the G-0 bootstrap proceeds without them", (t) => {
+  assert.throws(() => loadBaseJudges(join(TMP, "no-such-base")), /missing --base-root/);
+  const pre = fixtureRoot(t, {});
+  assert.throws(() => loadBaseJudges(pre), /base judges missing/);
+  mkdirSync(join(pre, "tools"), { recursive: true });
+  writeFileSync(join(pre, "size-budget.json"), "{}");
+  writeFileSync(join(pre, "tools", "size-gate.mjs"), "x");
+  writeFileSync(join(pre, "tools", "wasm-sections.mjs"), "x");
+  const ok = loadBaseJudges(pre);
+  assert.equal(ok.bootstrap, false);
+  assert.match(ok.from, /base judges/);
+  const boot = loadBaseJudges(fixtureRoot(t, {}), { bootstrap: true });
+  assert.equal(boot.bootstrap, true);
+  assert.equal(boot.baseBudget, null);
+  const makefile = readFileSync(join(ROOT, "Makefile"), "utf8");
+  assert.match(makefile, /SIZE_BASE_ROOT/);
+  assert.match(makefile, /--base-root/);
+  assert.match(makefile, /--allow-g0-bootstrap/);
+  const yml = readFileSync(join(ROOT, ".github", "workflows", "check.yml"), "utf8");
+  assert.match(yml, /tmp\/size-base/);
+  assert.match(yml, /--allow-g0-bootstrap/);
+});
+
+test("structure pins nodes and files; removal and unlisting fail", () => {
+  const base = fixtureBudget();
+  assert.deepEqual(checkStructure(base, base, []), []);
+  const removed = fixtureBudget();
+  removed.families = [];
+  assert.match(checkStructure(removed, base, []).map((p) => p.fail).join(), /removed/);
+  const unlisted = fixtureBudget();
+  unlisted.nodes.find((n) => n.id === "core").files = ["js/other.wasm"];
+  assert.match(checkStructure(unlisted, base, []).map((p) => p.fail).join(), /structure changed/);
+  assert.deepEqual(checkStructure(unlisted, base, ["core"]), []);
+  const shipped = fixtureBudget();
+  shipped.nodes.find((n) => n.id === "eager").files = [];
+  const dir = join(TMP, "struct-empty");
+  assert.match(evalBudget(shipped, dir).failures.join(), /no files entry/);
+});
+
+test("measured totals include unbuilt families and the reserve at their caps", (t) => {
+  const dir = fixtureRoot(t, { "js/eager.js": Buffer.from("x"), "js/core.wasm": tinyWasm([["a", 2]]) });
+  const b = fixtureBudget();
+  const m = evalBudget(b, dir);
+  const row = (id) => m.rows.find((r) => r.id === id);
+  assert.equal(row("reserve").gz, 5000);
+  assert.equal(row("fs").gz, 7000);
+  assert.equal(row("families").gz, 7000);
+  assert.equal(row("p-total").gz, row("eager").gz + row("core").gz + 7000 + 5000);
+  assert.match(checkIdentity({ targets: { pTotal: 176001, pCold: 87500 } }).map((p) => p.fail).join(), /176000/);
+  const grown = fixtureBudget();
+  grown.nodes.find((n) => n.id === "eager").cap = 100000;
+  const cmp = compareBase(m, dir, grown, grown, []);
+  assert.equal(cmp.problems.length, 0);
+  assert.equal(cmp.skipped, 0);
 });
