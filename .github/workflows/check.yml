@@ -26,4 +26,9 @@ jobs:
           path: tmp/tools
           key: tools-${{ hashFiles('tools/pins.json', 'tools/package-lock.json') }}
       - run: node tools/fetch-tools.mjs
+      # Spike B1 families (kernel/families/*), best effort: the loader tests that need
+      # tmp/spike-b1/<family>.wasm skip when the build fails, so this step never fails the job.
+      - run: |
+          rustup target add wasm32-unknown-unknown
+          CARGO_BUILD_JOBS=4 node tools/spike-b1-build.mjs || echo "::warning::spike families not built"
       - run: make check
