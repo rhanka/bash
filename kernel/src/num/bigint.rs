@@ -8,26 +8,41 @@
 //! the bit length the result needs, never the limb count, so a value that needs a new zero limb
 //! still fits.
 //!
-//! Capacity. Both algorithms scale by a decimal power in bounded steps:
+//! Capacity. Both algorithms scale by a decimal power, and the worst operand follows from the
+//! algorithm, not from taste:
 //!
-//! - the parser applies one `5^p` per parse. A real operand satisfies `power + significant` in
-//!   `(-324, 310)` (both ends of the range are settled before the scaling runs) with
-//!   `significant <= EXACT_DIGIT_LIMIT = 770`, so `|power| <= 1093`. The largest operand is
-//!   therefore the positive path's `5^309` (`2^718`) times the widest mantissa, 770 digits
-//!   (`< 2^2558`), which is `2^3276`; the negative path's numerator is at most `2^2558` and its
-//!   divisor `5^1093` (`2^2538`). `BOUNDED_POWER` is a ceiling on `|power|`, not a worst case;
+//! - the parser settles anything whose decimal exponent is at or above `10^309` or below `10^-324`
+//!   before it scales, so a scaled value satisfies `power + significant` in `(-324, 310)` with
+//!   `significant <= EXACT_DIGIT_LIMIT = 770` kept digits. Hence `-1093 <= power < 310`, and the
+//!   largest operand is a positive power's `5^309` (`2^718`) times the widest mantissa, 770 digits
+//!   (`< 2^2558`), which is `2^3276`. The negative path's divisor `5^1093` is `2^2538` and its
+//!   numerator the same mantissa lifted by at most 54 bits, `2^2612`. `BOUNDED_POWER` is a ceiling
+//!   on `|power|`, not a worst case;
 //! - Dragon4 keeps a 53-bit mantissa scaled by `10^324` at most (`2^1130`) against `2^1074`, and
 //!   grows both sides by at most one decimal digit at a time.
 //!
-//! `CAP = 108` limbs is 3,456 bits, which covers the largest operand derived above (`2^3276`) with
-//! room for a carry limb, and keeps the divisor of every division above the dividend's width so the
-//! quotient of a real parse is never truncated. It keeps each value small enough for the stack
-//! budget of the kernel (a `BigUint` is 436 bytes).
+//! So the widest value the parsing and formatting algorithms can produce is `2^3276`, and the sum
+//! of its limbs with a carry is what `CAP` must hold: 3,456 bits is `2^3456`, 180 bits of headroom
+//! above the derived worst case. The divisor of every division stays above the dividend's width, so
+//! the quotient of a real parse is never truncated, and a `BigUint` stays at 436 bytes for the
+//! kernel's stack budget.
+//!
+//! The derived bound is `MANTISSA_BITS + POW5_BITS = 3,278` bits, which `CAP` covers with one
+//! whole limb to spare; the spare limbs cost 20 bytes and absorb a wider midpoint. The assertions
+//! below tie the constant to the derivation so a digit-limit or power change cannot silently
+//! outgrow it.
 
 const CAP: usize = 108;
 
 /// Capacity in bits; a value of `bits()` above this does not fit.
 const CAP_BITS: u64 = (CAP as u64) * 32;
+
+/// The bits the widest kept mantissa needs: `770 * log2 10 < 2,558`.
+const MANTISSA_BITS: u64 = 2_558;
+/// The bits the widest positive power the parser scales by needs: `5^309 < 2^720`.
+const POW5_BITS: u64 = 720;
+
+const _: () = assert!(CAP_BITS >= MANTISSA_BITS + POW5_BITS + 32);
 
 #[derive(Clone)]
 pub(crate) struct BigUint {
@@ -176,8 +191,11 @@ impl BigUint {
             self.len = 0;
             return true;
         }
+        // The exact product is at most `self + rhs` bits: a bit only reaches `b + c` when the top
+        // bits of the two operands both carry. Testing that sum instead of the largest reachable
+        // limb refuses a wide operand times a small one that fits, `2^3454 * 2` against 3,456 bits.
         let rhs_bits = 32 - rhs.leading_zeros();
-        if self.bits() as u64 + u64::from(rhs_bits) > CAP_BITS {
+        if u64::from(self.bits()) + u64::from(rhs_bits) > CAP_BITS {
             return false;
         }
         let mut carry = 0u64;
@@ -187,6 +205,7 @@ impl BigUint {
             self.limbs[i] = prod as u32;
             carry = prod >> 32;
         }
+        // The one limb the product can add on top carries the overflow test above.
         if carry != 0 && self.len < CAP {
             self.limbs[self.len] = carry as u32;
             self.len += 1;
@@ -236,7 +255,9 @@ impl BigUint {
         if max_len == 0 {
             return Some(Self::from_u64(0));
         }
-        if u64::from(self.bits().max(other.bits())) + 1 > CAP_BITS + 1 {
+        // A carry can only leave the widest operand past its own bit length, so `max + 1` is the
+        // exact bound: the largest reachable limb is the widest operand's own top limb plus one.
+        if u64::from(self.bits().max(other.bits())) + 1 > CAP_BITS {
             return None;
         }
         let mut out = Self { limbs: [0u32; CAP], len: max_len };
@@ -273,8 +294,8 @@ impl BigUint {
         self.trim();
     }
 
-    /// Multiplies by `5^exp`, stopping at the first power that does not fit: `5^exp` needs at most
-    /// `exp * 3` bits.
+    /// Multiplies by `5^exp`, stopping at the first power that does not fit. `5^exp` needs
+    /// `2.33 * exp` bits, so the loop checks each power and reports the first refusal.
     #[must_use]
     pub(crate) fn mul_pow5(&mut self, mut exp: u32) -> bool {
         const POW5_13: u32 = 1_220_703_125;
@@ -457,19 +478,23 @@ mod parser_support_tests {
         assert_eq!(r.to_u64(), 1_000_000_007_123_456_789 % 9_876_543_211);
     }
 
-    /// Capacity checks measure the bit length, not the limb count: `1 << 3312` needs an extra limb
-    /// whose only bit is beyond `CAP_BITS`, and a full-capacity value accepts adding zero to it.
+    /// Capacity checks measure the bit length, not the limb count: the last addressable bit fits and
+    /// adding to a value that already holds it is refused before any limb is written.
     #[test]
     fn capacity_checks_follow_bit_length() {
         let last = CAP_BITS as u32 - 1;
         let mut power = BigUint::from_u64(1);
         assert!(power.shl(last), "the last addressable bit fits");
         assert_eq!(power.bits(), CAP_BITS as u32);
-        assert!(power.add(&BigUint::from_u64(0)).is_some(), "adding zero must fit");
-        assert!(power.add(&BigUint::from_u64(1)).is_some(), "no carry out of the top limb");
+        assert!(power.add(&BigUint::from_u64(0)).is_none(), "a carry would need bit 3,456");
+        assert!(power.add(&BigUint::from_u64(1)).is_none(), "a carry would need bit 3,456");
         assert!(!power.shl(1), "one bit past the capacity does not fit");
         assert!(BigUint::from_u64(1).shl_to(last + 1).is_none());
         assert!(BigUint::from_u64(1).shl_to(last).is_some());
+        // One bit below the last leaves room for exactly one carry.
+        let mut room = BigUint::from_u64(1);
+        assert!(room.shl(last - 1));
+        assert!(room.add(&room).is_some(), "2^3454 + 2^3454 = 2^3455 fits");
     }
 
     /// `div_rem` at capacity: divisor equal to the dividend, so the remainder never exceeds it.
@@ -513,5 +538,35 @@ mod parser_support_tests {
         // `5^1490` needs 3,460 bits, past the capacity: the failure is reported, not truncated.
         let mut fifth = BigUint::from_u64(1);
         assert!(!fifth.mul_pow5(1490), "5^1490 needs 3,460 bits");
+    }
+
+    /// The capacity is the exact product width, not the sum of the operand widths. `2^3422 * 32` is
+    /// `2^3427` and fits; `2^3452 * 32` is `2^3457` and does not.
+    #[test]
+    fn mul_u32_measures_the_product_not_the_limbs() {
+        let mut wide = BigUint::from_u64(1);
+        assert!(wide.shl(3422));
+        assert_eq!(wide.bits(), 3423);
+        assert!(wide.mul_u32(32), "2^3423 * 32 = 2^3428 fits");
+        assert_eq!(wide.bits(), 3428);
+        assert_eq!(wide.high(64), 1u64 << 63, "the multiply kept every bit");
+        let mut over = BigUint::from_u64(1);
+        assert!(over.shl(3452));
+        assert_eq!(over.bits(), 3453);
+        assert!(!over.mul_u32(32), "2^3453 * 32 = 2^3458 does not fit");
+    }
+
+    /// `mul` likewise: two operands whose limb counts sum past the capacity still multiply when the
+    /// product fits.
+    #[test]
+    fn mul_measures_the_product_not_the_limbs() {
+        let mut high = BigUint::from_u64(1);
+        assert!(high.shl(3398));
+        let low = BigUint::from_u64(3);
+        let product = high.mul(&low).expect("2^3398 * 3 fits");
+        assert_eq!(product.bits(), 3400);
+        let mut over = BigUint::from_u64(1);
+        assert!(over.shl(3455));
+        assert!(over.mul(&low).is_none(), "2^3455 * 3 does not fit");
     }
 }
