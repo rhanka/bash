@@ -1143,50 +1143,51 @@ fn times_power_of_ten(mantissa: &BigUint, power: i64, sticky: bool) -> Option<f6
         return None;
     }
     let mut fifth = BigUint::from_u64(1);
-    fifth.mul_pow5(power.unsigned_abs().min(u64::from(u32::MAX)) as u32);
-    // `10^power` is `5^power * 2^power`: the `2^power` half only moves the exponent, so a positive
-    // power is one multiplication and a negative power is one division by the fifth power.
-    if power >= 0 {
-        match mantissa.mul(&fifth) {
-            Some(product) => return round_binary64(&product, None, power, sticky),
-            None => {
-                debug_assert!(false, "BigUint mul overflow");
-                return f64::INFINITY;
-            }
-        }
+    if !fifth.mul_pow5(u32::try_from(magnitude).unwrap_or(u32::MAX)) {
+        return None;
     }
-    // Scaling the numerator up to a few bits more than the 53 of a binary64 keeps the quotient small
-    // when it can be; otherwise the wide quotient is rounded exactly like any other value. Only the
-    // scaling actually applied moves the exponent.
-    let shift = 56i64.saturating_add(fifth.bits() as i64).saturating_sub(mantissa.bits() as i64);
-    let (numerator, applied) = match u32::try_from(shift) {
-        Ok(bits) if bits > 0 => match mantissa.shl_to(bits) {
-            Some(n) => (n, i64::from(bits)),
-            None => {
-                debug_assert!(false, "BigUint numerator shift overflow");
-                return f64::INFINITY;
-            }
-        },
-        _ => (mantissa.clone(), 0),
-    };
-    let (quotient, remainder) = numerator.div_rem(&fifth);
-    round_binary64(&quotient, Some((&remainder, &fifth)), power.saturating_sub(applied), sticky)
+    if power >= 0 {
+        // `mantissa * 5^k * 2^k`: one exact product, then a single rounding of the whole thing.
+        let product = mantissa.mul(&fifth)?;
+        return round_binary64(&product, None, power, sticky);
+    }
+
+    // `mantissa / (5^k * 2^k)`: lifting the numerator by `k` binary places and by `lift` more leaves
+    // the value unchanged and gives the quotient at least 54 bits to round, because the numerator is
+    // at least `2^1093` wide while the divisor is a fifth power of a bounded decimal power. The
+    // exponent carries both halves: `power` for the `2^-k` and `-lift` for the shift.
+    let lift = numerator_lift(mantissa.bits());
+    let numerator = mantissa.shl_to(lift)?;
+    let (quotient, remainder) = numerator.div_rem(&fifth)?;
+    round_binary64(
+        &quotient,
+        Some((&remainder, &fifth)),
+        power.saturating_sub(i64::from(lift)),
+        sticky,
+    )
+}
+
+/// The scale-up that makes one division keep at least 54 bits of a mantissa of `bits` bits.
+fn numerator_lift(bits: u32) -> u32 {
+    u32::try_from(1093i64.saturating_sub(i64::from(bits)).max(0)).unwrap_or(0)
 }
 
 /// Correctly rounded binary64 for a non-empty ASCII decimal digit string, scaled by `10^exp`.
-/// `sticky` reports whether the caller dropped non-zero digits past `digits`.
-pub(crate) fn decimal_binary64(digits: &[u8], exp: i64, sticky: bool) -> f64 {
+/// `sticky` reports whether the caller dropped non-zero digits past `digits`. `None` reports a
+/// scaling that did not fit the capacity, which every caller turns into a parse failure: INF for a
+/// format and 0 for a conversion, never a truncated value.
+pub(crate) fn decimal_binary64(digits: &[u8], exp: i64, sticky: bool) -> Option<f64> {
     if let Some(v) = try_fast_decimal(digits, exp, sticky) {
-        return v;
+        return Some(v);
     }
     slow_decimal_binary64(digits, exp, sticky)
 }
 
 /// Exact slow path (BigUint) used when the fast path does not apply.
-fn slow_decimal_binary64(digits: &[u8], exp: i64, sticky: bool) -> f64 {
-    let (mantissa, power, significant, sticky) = exact_decimal(digits, exp, sticky);
+fn slow_decimal_binary64(digits: &[u8], exp: i64, sticky: bool) -> Option<f64> {
+    let (mantissa, power, significant, sticky) = exact_decimal(digits, exp, sticky)?;
     if mantissa.is_zero() {
-        return 0.0;
+        return Some(0.0);
     }
     // The value lies in `[10^(power + significant - 1), 10^(power + significant))`, which settles the
     // two ends of the binary64 range before any arithmetic runs: everything at or above `10^309`
@@ -1194,10 +1195,10 @@ fn slow_decimal_binary64(digits: &[u8], exp: i64, sticky: bool) -> f64 {
     // above that still rounds either way, so it takes the exact path.
     let decimal_exponent = power.saturating_add(significant);
     if decimal_exponent >= 310 {
-        return f64::INFINITY;
+        return Some(f64::INFINITY);
     }
     if decimal_exponent <= -324 {
-        return 0.0;
+        return Some(0.0);
     }
     times_power_of_ten(&mantissa, power, sticky)
 }
@@ -1316,10 +1317,12 @@ impl IntDigits {
         let value = if self.octal && self.cursor == s.len() {
             self.radix_value
         } else if let Some(start) = self.significant {
+            // A magnitude whose scaling does not fit the capacity is a parse failure, which a format
+            // reports as INF: a decimal integer this long is far past the largest finite binary64.
             let magnitude = if self.cursor - start > 309 {
                 f64::INFINITY
             } else {
-                decimal_binary64(&s[start..self.cursor], 0, false)
+                decimal_binary64(&s[start..self.cursor], 0, false).unwrap_or(f64::INFINITY)
             };
             if s[0] == b'-' { -magnitude } else { magnitude }
         } else {
@@ -1354,9 +1357,13 @@ pub(crate) struct PrintfFloatScan {
     exponent_negative: bool,
 }
 
-// Binary64 rounding midpoints have up to 768 significant decimal digits
-// (a <= 54-bit integer times 5^1075 in the longest case). Keep extra digits
-// and a sticky bit to distinguish an exact midpoint from values above it.
+/// Significant digits the float scanner keeps, fed straight to [`decimal_binary64`].
+///
+/// A binary64 rounding midpoint `(2 * m + 1) * 2^(e - 1)` has at most 54 significant bits and at
+/// most `1075` binary places, so its exact decimal expansion `(2 * m + 1) * 5^1075 / 10^1075` needs
+/// at most 768 significant digits, 768 being the longest case, the midpoint between `0` and
+/// `2^-1074`. A parser that keeps fewer cannot tell a midpoint from a value one unit above it;
+/// anything after the kept prefix only feeds the sticky bit.
 const FLOAT_DIGITS: usize = 769;
 
 impl PrintfFloatScan {
@@ -1450,7 +1457,9 @@ impl PrintfFloatScan {
         let exp = self.exponent.unwrap_or(0);
         let exp = if self.exponent_negative { -exp } else { exp };
         let power = self.power.saturating_add(exp);
-        let value = decimal_binary64(&digits[..n], power, self.sticky);
+        // A conversion whose scaling does not fit the capacity yields 0, matching the `None` the
+        // prefix parser reports for an input it cannot read.
+        let value = decimal_binary64(&digits[..n], power, self.sticky).unwrap_or(0.0);
         Some(if self.negative { -value } else { value })
     }
 }
