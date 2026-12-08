@@ -56,12 +56,17 @@ export function referenceInstallArgs() {
   return ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
 }
 
-/** First-run args: resolve the reference tree from the registry into a lockfile. */
+/** Legacy first-run lockfile generation args. No longer used: a missing
+ * lockfile fails closed (no live install). Kept for diagnostics only. */
 export function referenceLockOnlyArgs() {
   return ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"];
 }
 
-/** Fail closed unless the lockfile pins the exact tarball pins.json names. */
+const REGISTRY_RE = /^https:\/\/registry\.npmjs\.org\//;
+
+/** Fail closed unless the lockfile pins the exact tarball pins.json names AND
+ * every package resolves over the npm registry with a sha512 integrity. The
+ * reference entry must resolve to the pinned tarball URL itself. */
 export function assertRefLockfilePin(lockText, pin) {
   let lock;
   try {
@@ -72,13 +77,20 @@ export function assertRefLockfilePin(lockText, pin) {
   const entry = lock.packages?.[`node_modules/${pin.name}`];
   if (entry?.version !== pin.version) throw new Error(`reference lockfile pins ${entry?.version} != ${pin.version}`);
   if (entry?.integrity !== pin.integrity) throw new Error("reference lockfile integrity != pinned tarball integrity");
+  if (entry?.resolved !== pin.tarball) throw new Error(`reference lockfile resolved != pinned tarball (${entry?.resolved ?? "missing"})`);
+  for (const [key, p] of Object.entries(lock.packages ?? {})) {
+    if (key === "") continue;
+    if (!p || typeof p.version !== "string") throw new Error(`reference lockfile package ${key} has no version`);
+    if (!/^sha512-[A-Za-z0-9+/]+={0,2}$/.test(p.integrity ?? "")) throw new Error(`reference lockfile package ${key} has no sha512 integrity`);
+    if (!REGISTRY_RE.test(p.resolved ?? "")) throw new Error(`reference lockfile package ${key} is not resolved from the registry: ${p.resolved ?? "missing"}`);
+  }
   return true;
 }
 
-/** Verifies the pinned tarball (sha512), then installs the reference WITH its
- * dependency tree from the registry: `npm ci` from the committed lockfile, or
- * first-run generation (`npm install --package-lock-only`, uploaded for the
- * owner to commit). Returns the installed package root. */
+/** Verifies the pinned tarball (sha512), checks the committed lockfile pins
+ * every package against the registry, then installs via `npm ci`. A missing
+ * lockfile fails closed; there is no live fallback install. Returns the
+ * installed package root. */
 export function installReference(pin, dest, root = repoRoot, opts = {}) {
   assertCI();
   rmSync(dest, { recursive: true, force: true });
@@ -90,18 +102,12 @@ export function installReference(pin, dest, root = repoRoot, opts = {}) {
   mkdirSync(consumer, { recursive: true });
   writeFileSync(join(consumer, "package.json"), readFileSync(join(refConsumerDir(root), "package.json")));
   const templateLock = join(refConsumerDir(root), "package-lock.json");
-  if (existsSync(templateLock)) {
-    const lock = readFileSync(templateLock, "utf8");
-    assertRefLockfilePin(lock, pin);
-    writeFileSync(join(consumer, "package-lock.json"), lock);
-  } else {
-    execFileSync("npm", referenceLockOnlyArgs(), { cwd: consumer, env: npmEnv(root, false), stdio: "pipe" });
-    const generated = readFileSync(join(consumer, "package-lock.json"), "utf8");
-    assertRefLockfilePin(generated, pin);
-    const outDir = opts.resultsDir ?? join(root, "tmp", "bench-results");
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(join(outDir, "ref-consumer-package-lock.json"), generated);
+  if (!existsSync(templateLock)) {
+    throw new Error("reference lockfile missing (bench/ref-consumer/package-lock.json); refusing live unpinned install (SZ §8.1)");
   }
+  const lock = readFileSync(templateLock, "utf8");
+  assertRefLockfilePin(lock, pin);
+  writeFileSync(join(consumer, "package-lock.json"), lock);
   execFileSync("npm", referenceInstallArgs(), { cwd: consumer, env: npmEnv(root, false), stdio: "pipe" });
   return join(consumer, "node_modules", pin.name);
 }
@@ -140,54 +146,15 @@ export function resolveBrowserEntry(pkg) {
   return pkg.main ?? pkg.module ?? null;
 }
 
-/** Static `import`/`export ... from` specifiers of one file, paths only. Clean
- * room: only the specifier strings are read; nothing else of the contents. */
-function staticImportSpecifiers(text) {
-  const specs = new Set();
-  for (const re of [/import\s+(?:[^'"]*?\sfrom\s+)?['"]([^'"]+)['"]/g, /export\s+[^'"]*?\sfrom\s+['"]([^'"]+)['"]/g]) {
-    let m;
-    while ((m = re.exec(text)) !== null) specs.add(m[1]);
-  }
-  return specs;
-}
-
-/** Resolves a relative specifier to a shipped file, or null when it cannot be
- * resolved from file paths alone (bare, absolute and URL imports excluded). */
-function resolveRelativeImport(spec, fromDir, refRoot) {
-  if (!spec.startsWith(".")) return null;
-  const base = join(refRoot, fromDir, spec);
-  const candidates = [base, `${base}.js`, `${base}.mjs`, `${base}.cjs`, join(base, "index.js")];
-  return candidates.find((c) => existsSync(c)) ?? null;
-}
-
-/** Browser-entry sizes, separate from the whole-package total: the package's
- * `browser` entry plus its static-import closure, resolved from package
- * metadata and file paths only. Falls back to the entry file alone when the
- * closure cannot be resolved. Clean room: file sizes and metadata only; file
- * contents are never inspected beyond the import specifiers above. */
-export function referenceBrowserSizes(refRoot) {
-  const pkg = JSON.parse(readFileSync(join(refRoot, "package.json"), "utf8"));
-  const entry = resolveBrowserEntry(pkg);
-  if (!entry || !existsSync(join(refRoot, entry))) return { entry, files: [], raw: 0, gzip: 0 };
-  const seen = new Set(), queue = [join(refRoot, entry)], perFile = {};
-  let raw = 0, gzip = 0;
-  while (queue.length) {
-    const full = queue.pop();
-    if (seen.has(full)) continue;
-    seen.add(full);
-    const bytes = readFileSync(full);
-    const gz = gzipSync(bytes, { level: 9 }).length;
-    perFile[full] = { raw: bytes.length, gzip: gz };
-    raw += bytes.length;
-    gzip += gz;
-    const dir = full.slice(0, full.lastIndexOf("/"));
-    for (const spec of staticImportSpecifiers(bytes.toString("utf8"))) {
-      const hit = resolveRelativeImport(spec, dir.slice(refRoot.length + 1), refRoot);
-      if (hit && !seen.has(hit)) queue.push(hit);
-    }
-  }
-  const files = [...seen].map((f) => f.slice(refRoot.length + 1)).sort();
-  return { entry, files, raw, gzip, perFile };
+/** Browser entry name from package.json metadata only (clean room): the
+ * `./browser` export, `browser` field, `.` browser condition, else node entry.
+ * No just-bash file content is decoded or parsed; only package.json metadata
+ * plus, by the caller, whole-package raw/gzip byte totals are used. The
+ * injectable reader exists so tests can prove only package.json is read. */
+export function referenceBrowserSizes(refRoot, readImpl = (p) => readFileSync(p, "utf8")) {
+  const text = readImpl(join(refRoot, "package.json"));
+  const pkg = JSON.parse(typeof text === "string" ? text : String(text));
+  return { entry: resolveBrowserEntry(pkg) };
 }
 
 /** Sizes only, black box: shipped file list from pack metadata, raw + gzip bytes. */
