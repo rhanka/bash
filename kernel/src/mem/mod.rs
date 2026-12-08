@@ -51,6 +51,7 @@ pub(crate) mod abi {
 }
 
 mod boxed;
+pub(crate) mod karena;
 mod budget;
 mod ceiling;
 mod chunks;
