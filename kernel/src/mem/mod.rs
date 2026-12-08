@@ -116,15 +116,6 @@ pub mod testing {
     }
 }
 
-/// Grows linear memory by exactly `pages` for a snapshot restore, through the allocator that
-/// owns growth. The restored image carries the heap metadata itself, so no free block is
-/// inserted. Fails (growing nothing) when the final size would exceed the explicit 268,435,456 B
-/// default cap or the engine refuses the growth. Restore-only: ordinary allocations never call it.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn restore_grow(pages: usize) -> bool {
-    ALLOCATOR.0.restore_grow(pages)
-}
-
 /// Bytes of memory managed by the allocator (on the native target: equal to `usage().used`).
 pub fn footprint() -> u64 {
     #[cfg(target_arch = "wasm32")]
