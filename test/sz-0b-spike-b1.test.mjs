@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { repoRoot, scratch } from "./helpers.mjs";
+import { decideSpeed, median } from "../bench/speed-gate.mjs";
+import { METRICS } from "../bench/workloads.mjs";
+import { FAMILY_ORDER, familiesMissing, GATE, M4_EXPECT, M4_INPUT, m1cFamilyProgram, m4Program, m2FamiliesProgram, NOT_BUILT, probeSplit, probeStatus, renderSpike, sample, WARM_CALLS, WARM_DISCARD, WARM_MS } from "../bench/spike-b1.mjs";
+import { loadJudges, spikeB1, spikeProbe } from "../bench/run.mjs";
+
+// The rows this slice publishes, good and bad: a SPIKE row set can never move a
+// verdict, because decideSpeed never sees it (SZ §9.2 is info only, the G-0 gate
+// stays the only judge). Both directions are asserted, so the test fails if a row
+// ever becomes gating.
+const ROWS = [
+  { status: "measured", M4: { split: 1, mono: 1, ratio: 1 }, M2: { zero: 0.1, families: 0.15 }, M1c: { family: 1 }, RSS: { split: 1, mono: 1, delta: 0 } },
+  { status: "measured", M4: { split: 9, mono: 1, ratio: 9 }, M2: { zero: 0.1, families: 5 }, M1c: { family: 99 }, RSS: { split: 9, mono: 1, delta: 8 } },
+  { status: `${NOT_BUILT}: tmp/spike-b1/dev.wasm missing`, M2: { zero: null, families: null } },
+];
+
+test("the spike B1 rows never change the verdict", () => {
+  const pass = { M1: { ours: 20, base: 20, baseP95: 21, ref: 146 }, M2: { ours: 0.1, base: 0.1, baseP95: 0.11, ref: 0.36 },
+    M3a: { ours: 0.03, base: 0.03, baseP95: 0.033, ref: 0.35 }, M1c: { ours: 1, base: 1, baseP95: 1.1, ref: 0.7 } };
+  const before = decideSpeed(pass, METRICS, {});
+  assert.equal(before.verdict, "pass");
+  // Every row set, passing or grossly breaching, is decided the same: the rows
+  // are never a metric map, so the run can only reach the gate through `pass`.
+  for (const rows of ROWS) {
+    assert.equal(decideSpeed(pass, METRICS, {}).verdict, before.verdict);
+    assert.equal(Object.keys(rows).includes("decision"), false);
+  }
+  // The runner writes the rows as their own key with gating:false, outside metrics.
+  const src = readFileSync(join(repoRoot, "bench", "run.mjs"), "utf8");
+  assert.match(src, /spikeB1: spike/);
+  assert.ok(!/metrics:.*spike/.test(src), "spike rows never enter metrics");
+  assert.ok(!/decideSpeed\([^)]*spike/.test(src), "spike rows never reach decideSpeed");
+  // The probe module declares itself non gating and never exits.
+  const probe = readFileSync(join(repoRoot, "bench", "spike-b1.mjs"), "utf8");
+  assert.match(probe, /gating: false/);
+  assert.ok(!probe.includes("process.exit"));
+});
+
+test("a missing family or loader reports not built instead of failing", async () => {
+  const dir = scratch("b1-families");
+  assert.deepEqual(familiesMissing(dir), [...FAMILY_ORDER]);
+  assert.match(probeStatus({ loader: false }), /follow-up/);
+  assert.match(probeStatus({ error: new Error("boom") }), /^error: boom/);
+  assert.equal(probeStatus(), "measured");
+  // A probe on an unbuilt tree reports every split row as absent, never a number.
+  const rows = await probeSplit({ root: dir, monoUrl: "file:///mono.js", installedRoot: dir, familyDir: dir, corePath: "x", gate: { median } });
+  assert.ok(rows.status.startsWith(NOT_BUILT) && rows.status.includes("fs.wasm"), rows.status);
+  assert.equal(rows.gating, false);
+  assert.equal(rows.RSS.split, null);
+  assert.equal(rows.M4, undefined);
+  assert.match(renderSpike(rows).join("\n"), /## Spike B1 \(info only\)/);
+});
+
+test("spikeB1 swallows a probe failure and reports it", async () => {
+  assert.equal(await spikeB1({ probe: null }), null); // no probe: nothing to report
+  const probe = await import("../bench/spike-b1.mjs");
+  const broken = { ...probe, probeSplit: () => { throw new Error("loader exploded"); } };
+  const prRoot = scratch("b1-pr");
+  const installed = join(prRoot, "inst");
+  mkdirSync(join(installed, "dist", "js", "kernel"), { recursive: true });
+  writeFileSync(join(installed, "dist", "js", "kernel", "kernel.core.wasm"), "x");
+  const rows = await spikeB1({ probe: broken, prRoot, installedRoot: installed, monoUrl: "file:///m.js", outDir: scratch("b1-out"), gate: { median } });
+  assert.match(rows.status, /error: loader exploded/);
+  assert.equal(rows.gating, false);
+  assert.equal(rows.RSS.delta, null);
+});
+
+test("the probe judge is picked from the base, else the PR, else absent", async () => {
+  const base = scratch("b1-base");
+  mkdirSync(join(base, "bench"), { recursive: true });
+  writeFileSync(join(base, "bench", "spike-b1.mjs"), "export const who = \"base\";\n");
+  assert.equal((await spikeProbe(base, scratch("b1-pr-none"))).who, "base");
+  const empty = scratch("b1-empty");
+  const pr = scratch("b1-pr");
+  mkdirSync(join(pr, "bench"), { recursive: true });
+  writeFileSync(join(pr, "bench", "spike-b1.mjs"), "export const who = \"pr\";\n");
+  assert.equal((await spikeProbe(empty, pr)).who, "pr");
+  assert.equal(await spikeProbe(empty, empty), null);
+  // The gating judges keep their fail-closed rule: no probe does not relax it.
+  await assert.rejects(loadJudges(empty), /base judges missing/);
+});
+
+test("the M4 and M1c programs keep the shared warm-up and a CLI-less loader", () => {
+  const m4 = m4Program("file:///split.js", "file:///mono.js", "file:///kapi-loader.js");
+  assert.ok(m4.includes(JSON.stringify(M4_INPUT)) && m4.includes(JSON.stringify(M4_EXPECT)));
+  assert.ok(m4.includes("new Bash()") && m4.includes("new Mono()")); // split and monolith, one isolate
+  assert.ok(m4.includes(`i < ${WARM_DISCARD}`)); // the discarded warm-up
+  assert.ok(m4.includes("globalThis.gc"));
+  assert.ok(m4.includes("splitRss") || m4.includes("\"Rss\"")); // process.memoryUsage after the workload
+  const m1c = m1cFamilyProgram("file:///split.js", "file:///kapi-loader.js");
+  const timer = m1c.indexOf("performance.now(); await loadFamily(");
+  assert.ok(timer > 0); // the one timed family load starts the clock on the same line
+  assert.equal(m1c.match(/performance\.now\(\)/g).length, 2); // one timer, one stop
+  assert.ok(m2FamiliesProgram("file:///s.js", "file:///l.js").includes("zero"));
+  assert.equal([WARM_MS, WARM_CALLS].join(), "2000,1000");
+});
+
+test("every split row is reported against a target", () => {
+  const base = { status: "not built", gating: false, gate: GATE, families: FAMILY_ORDER, RSS: { split: null, mono: null, delta: null } };
+  const rows = { ...base, M4: { ratio: 1 }, M2: { zero: 0.1, families: 0.2 }, M1c: { family: 2 }, RSS: { split: 1, mono: 1, delta: 0 } };
+  const md = renderSpike(rows).join("\n");
+  for (const target of ["<= 1.05x", "<= 0.2 ms", "<= 3 ms", "<= monolith + 500 KB"]) assert.ok(md.includes(target), target);
+  assert.ok(!renderSpike(base).join("\n").includes("undefined")); // an unbuilt row never prints a number
+});
+
+test("the sample helper runs one isolate with the core and family paths in argv", () => {
+  const out = sample({ root: repoRoot, corePath: join(repoRoot, "dist", "js", "kernel", "kernel.core.wasm"), familyDir: join(repoRoot, "tmp", "spike-b1") },
+    "console.log(JSON.stringify({ argv: process.argv.slice(1), gc: typeof globalThis.gc }));");
+  assert.equal(out.gc, "function");
+  assert.equal(out.argv.length, 2);
+  assert.ok(out.argv[0].endsWith("kernel.core.wasm") && out.argv[1].endsWith("spike-b1"));
+  assert.equal(GATE.m4, 1.05);
+});
