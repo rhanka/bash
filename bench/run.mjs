@@ -6,7 +6,7 @@
 // only data: the package under test. There is no fallback to PR judges, except
 // the declared one-time G-0 bootstrap (--allow-g0-bootstrap, base has no bench/).
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repoRoot } from "../tools/lib.mjs";
@@ -15,8 +15,15 @@ import * as localWork from "./workloads.mjs";
 import * as localFetch from "./fetch-engines.mjs";
 
 /** Parsed CLI. --base-root is required: without the base tree nothing is judgeable,
- * and judging the PR with PR modules would let a PR weaken its own gate. */
+ * and judging the PR with PR modules would let a PR weaken its own gate.
+ * BENCH_ARGS is validated: only the four known flags are accepted. */
 export function parseBenchArgs(argv) {
+  const allowed = new Set(["--base-root", "--pr-root", "--out", "--allow-g0-bootstrap"]);
+  for (const a of argv) if (a.startsWith("--") && !allowed.has(a)) throw new Error(`bench: unknown argument ${a} (allowed: ${[...allowed].join(", ")})`);
+  if (argv.includes("--allow-g0-bootstrap") && argv.indexOf("--allow-g0-bootstrap") !== argv.lastIndexOf("--allow-g0-bootstrap")) throw new Error("bench: duplicate --allow-g0-bootstrap");
+  if (argv.includes("--base-root") && argv.indexOf("--base-root") === argv.length - 1) throw new Error("bench: --base-root requires a value");
+  if (argv.includes("--pr-root") && argv.indexOf("--pr-root") === argv.length - 1) throw new Error("bench: --pr-root requires a value");
+  if (argv.includes("--out") && argv.indexOf("--out") === argv.length - 1) throw new Error("bench: --out requires a value");
   const at = (v) => (v === null || v === undefined || v === "" ? null : v);
   const opt = (n) => at(argv.includes(n) ? argv[argv.indexOf(n) + 1] : null);
   const base = opt("--base-root"), pr = opt("--pr-root"), out = opt("--out");
@@ -30,11 +37,12 @@ const JUDGE_FILES = ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "pi
 /** Base-commit judges (SZ §8.1). Throws when the base root or any judge module is
  * missing, or when a judge fails to import: a PR must never fall back to judging
  * itself. The declared one-time G-0 bootstrap (--allow-g0-bootstrap, base has no
- * bench/ yet) is the only exception, and it is impossible once the base has bench/. */
+ * bench/ yet) is the only exception, and it is impossible once the base has bench/.
+ * Bootstrap is refused whenever ANY base judge file exists (not only when all do). */
 export async function loadJudges(baseRoot, { bootstrap = false } = {}) {
   if (!existsSync(baseRoot)) throw new Error(`bench: base root ${baseRoot} is missing; no fallback to PR judges (SZ §8.1)`);
   const missing = JUDGE_FILES.filter((f) => !existsSync(join(baseRoot, "bench", f)));
-  if (bootstrap && !missing.length) {
+  if (bootstrap && missing.length < JUDGE_FILES.length) {
     throw new Error(`bench: --allow-g0-bootstrap refused: base ${baseRoot} already has bench/${JUDGE_FILES[0]} (bootstrap is one-time; run base judges) (SZ §8.1)`);
   }
   if (missing.length && !bootstrap) {
@@ -63,6 +71,20 @@ export function g0BaselineProposal(pass) {
     note: "G-0 proposal: freeze workloads RECORDED.M1c to the reference value (OD14)" };
 }
 
+/** Entry containment: the resolved package entry must stay inside installedRoot
+ * (realpath prefix check), else fail. A PR setting exports["."] or main to a
+ * ../ path escaping the staged package must not benchmark unpacked PR files. */
+export function assertEntryInside(installedRoot, entry) {
+  const abs = resolve(installedRoot, entry);
+  const realRoot = realpathSync(installedRoot);
+  let realEntry;
+  try { realEntry = realpathSync(abs); } catch { realEntry = resolve(abs); }
+  if (!(realEntry === realRoot || realEntry.startsWith(realRoot + "/"))) {
+    throw new Error(`bench: package entry ${entry} escapes installed root ${installedRoot}`);
+  }
+  return realEntry;
+}
+
 const childEnv = (workspace = repoRoot) => ({ ...process.env, LC_ALL: "C", TZ: "UTC", TMPDIR: join(workspace, "tmp", "bench-tmp") });
 const run = (src, flags = [], workspace = repoRoot) => execFileSync(process.execPath, [...flags, "--input-type=module", "--eval", src],
   { cwd: workspace, env: childEnv(workspace), encoding: "utf8", maxBuffer: 64 << 20 });
@@ -85,23 +107,29 @@ function measureCold(labels, work, gate, workspace) {
   return samples;
 }
 
-// Interleaved warm measurement (SZ §8.3): one sample per engine per shuffled
-// round, so ours/base/ref share thermal and turbo conditions. M2/M3a use the
-// single-sample warmup program; M1c uses a fresh isolate per sample (module
-// and Wasm load included every sample). Sample arrays are preallocated.
+// Interleaved warm measurement (SZ §8.3): M2/M3a run in one process with
+// round-robin shuffled rounds (ours/base/ref alternate per round; 20 warmups +
+// GC before timing) so RECORDED stays comparable and the 0.6x–1.25x validity
+// band stays meaningful. M1c uses a fresh isolate per sample (GC before
+// timing; module/Wasm load timed every sample), also round-robin shuffled.
 export function measureWarmInterleaved(labels, work, gate, workspace, { rounds = 90, seed = 1, kind } = {}) {
-  const samples = Object.fromEntries(labels.map(([n]) => [n, new Array(rounds)]));
-  let s = seed;
-  const next = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0);
-  for (let r = 0; r < rounds; r++) {
-    const order = labels.slice();
-    for (let i = order.length - 1; i > 0; i--) { const j = next() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
-    for (const [name, url] of order) {
-      const prog = kind === "M1c" ? work.m1cSingleProgram(url) : work.warmSingleProgram(url, kind);
-      samples[name][r] = JSON.parse(run(prog, ["--expose-gc"], workspace));
+  if (kind === "M1c") {
+    const samples = Object.fromEntries(labels.map(([n]) => [n, new Array(rounds)]));
+    let s = seed;
+    const next = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0);
+    for (let r = 0; r < rounds; r++) {
+      const order = labels.slice();
+      for (let i = order.length - 1; i > 0; i--) { const j = next() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
+      for (const [name, url] of order) {
+        const prog = work.m1cSingleProgram(url);
+        samples[name][r] = JSON.parse(run(prog, ["--expose-gc"], workspace));
+      }
     }
+    return samples;
   }
-  return samples;
+  // M2/M3a: one process, round-robin interleaved.
+  const prog = work.warmInterleavedProgram(labels, kind, rounds);
+  return JSON.parse(run(prog, ["--expose-gc"], workspace));
 }
 
 const dist = (xs, gate) => ({ median: gate.median(xs), p95: gate.p95(xs), n: xs.length });
@@ -123,14 +151,19 @@ async function main(argv = process.argv.slice(2)) {
   if (refPkg.version !== pin.version) throw new Error(`reference ${refPkg.version} != pinned ${pin.version}`);
   const refEntry = fetch.resolveNodeEntry(refPkg);
   if (!refEntry) throw new Error("reference package.json names no node entry");
+  assertEntryInside(refRoot, refEntry);
   const refUrl = JSON.stringify(pathToFileURL(join(refRoot, refEntry)).href);
   // Package entry resolved through `exports` (resolveNodeEntry), not a
   // hardcoded dist/js/index.js, so the timed entry cannot diverge from metadata.
+  // Entry containment is enforced: the resolved entry must stay inside the
+  // staged package root (realpath prefix check), else fail.
   const stage = (src, tag) => {
     const pkg = JSON.parse(readFileSync(join(src, "package.json"), "utf8"));
     const entry = fetch.resolveNodeEntry(pkg);
     if (!entry) throw new Error(`${src}/package.json names no node entry`);
-    return pathToFileURL(join(fetch.installOurs(src, join(engines, tag), prRoot), entry)).href;
+    const installedRoot = fetch.installOurs(src, join(engines, tag), prRoot);
+    assertEntryInside(installedRoot, entry);
+    return pathToFileURL(join(installedRoot, entry)).href;
   };
   const oursUrl = JSON.stringify(stage(prRoot, "ours"));
   let baseUrl = null;
