@@ -26,4 +26,18 @@ jobs:
           path: tmp/tools
           key: tools-${{ hashFiles('tools/pins.json', 'tools/package-lock.json') }}
       - run: node tools/fetch-tools.mjs
+      - name: Check out the base commit for base-commit judges
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          sha="${BASE_SHA:-${{ github.event.before }}}"
+          if [ -z "$sha" ] || [ "$sha" = "0000000000000000000000000000000000000000" ]; then sha="$(git rev-parse HEAD~1)"; fi
+          git worktree add tmp/size-base "$sha"
+      - name: Build the base tree on the same runner
+        run: |
+          cd tmp/size-base
+          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node tools/build.mjs
+      - name: Select the G-0 bootstrap flag when the base predates the size budget
+        run: |
+          if [ ! -f tmp/size-base/size-budget.json ]; then echo "SIZE_BOOTSTRAP=--allow-g0-bootstrap" >> "$GITHUB_ENV"; fi
       - run: make check

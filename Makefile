@@ -25,11 +25,20 @@ test: build
 bench:
 	@if [ -f bench/run.mjs ]; then node bench/run.mjs; else echo "bench: no bench/run.mjs yet"; fi
 
+SIZE_BASE_ROOT ?= tmp/size-base
+SIZE_BOOTSTRAP ?=
 size: build
 	mkdir -p dist/size-named
 	RUSTFLAGS="-C link-self-contained=no -C link-arg=--no-entry -C link-arg=--skip-wit-component --remap-path-prefix=$(CURDIR)=. -C strip=none" CARGO_TARGET_DIR=$(CURDIR)/dist/target cargo build --release --locked --offline --target wasm32-wasip2 -p sentropic-bash-kernel
 	cp dist/target/wasm32-wasip2/release/sentropic_bash_kernel.wasm dist/size-named/kernel.core.wasm
-	node tools/size-gate.mjs
+	@if [ -f "$(SIZE_BASE_ROOT)/tools/size-gate.mjs" ]; then \
+		node "$(SIZE_BASE_ROOT)/tools/size-gate.mjs" --base-root "$(SIZE_BASE_ROOT)" --pr-root "$(CURDIR)" $(SIZE_BOOTSTRAP); \
+	elif [ "$(SIZE_BOOTSTRAP)" = "--allow-g0-bootstrap" ]; then \
+		echo "size: G-0 bootstrap: base has no size judges yet; PR judges as the declared one-time exception"; \
+		node tools/size-gate.mjs --base-root "$(SIZE_BASE_ROOT)" --pr-root "$(CURDIR)" --allow-g0-bootstrap; \
+	else \
+		echo "size: base judges missing at $(SIZE_BASE_ROOT) (SZ §8.1): create the base worktree first, e.g. git worktree add tmp/size-base <base-sha>; failing closed"; exit 1; \
+	fi
 
 check: check-attribution check-no-python check-no-deps size
 	node tools/check.mjs
