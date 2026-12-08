@@ -24,7 +24,7 @@ impl KArena {
 }
 #[repr(align(16))]
 struct KArenaHolder(KArena);
-// The kernel runs one shell execution at a time in one linear memory (spec L1a-1
+// SAFETY: the kernel runs one shell execution at a time in one linear memory (spec L1a-1
 // section 4): `k_alloc` and `arena_write` only ever run inside that single execution,
 // so the holder is never accessed concurrently.
 unsafe impl Sync for KArenaHolder {}

@@ -1,5 +1,5 @@
 //! Kapi spike directory. Closed ids, arena constants, service stubs.
-//! All functions are iterative, return codes, no panic; no unsafe code here (the arena
+//! All functions are iterative, return codes, no panic; no raw-memory code here (the arena
 //! holder is in mem/karena.rs).
 
 
@@ -56,7 +56,7 @@ pub const ALLOW_LIST: &[&str] = &[
     "alloc", "free", "out", "inp", "vfs", "work",
     "ytest", "env", "err", "opt", "num", "re", "walk",
 ];
-// The k.* bump arena lives in mem/karena.rs (its interior mutability is unsafe code).
+// The k.* bump arena lives in mem/karena.rs (its interior mutability needs raw access).
 pub use crate::mem::karena::{arena_base, arena_len, arena_lin, arena_read, arena_write, ARENA_LEN};
 use crate::mem::karena::{bump, ARENA_ALIGN};
 #[no_mangle]
