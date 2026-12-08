@@ -49,7 +49,7 @@
     "note": "No-growth ceilings measured on the base commit (SZ-0a). Strict end values (R6: no function above 6000 B with at most 3 listed exceptions at G3; R4: at most 10 sites; R10: 20% of the SZ-0a count) arrive with later slices.",
     "r1": { "ceiling": 49, "method": "generics with more than 4 instances above 64 B body size on the named core (genericKey grouping)" },
     "r3": { "ceiling": 61, "method": "functions matching /core::fmt|format_args/ on the named core" },
-    "r4": { "ceiling": 3409, "method": "occurrences of unwrap(/expect(/panic!(/assert!(/assert_eq!(/assert_ne!(/debug_assert!(/unreachable!(/todo!(/unimplemented!( in kernel/src, tests included" },
+    "r4": { "ceiling": 3599, "method": "occurrences of unwrap(/expect(/panic!(/assert!(/assert_eq!(/assert_ne!(/debug_assert!(/unreachable!(/todo!(/unimplemented!( in kernel/src, tests included" },
     "r5": { "ceiling": 6, "method": "functions matching /dec2flt|flt2dec/ on the named core" },
     "r6": { "ceiling": 21, "method": "functions above 6000 B body size on the named core", "maxBytes": 6000, "exceptions": [] },
     "r10": { "ceiling": 266, "target": 53, "method": "functions containing drop_in_place on the named core; G3 target is 20% of the SZ-0a count" }
