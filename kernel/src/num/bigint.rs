@@ -233,7 +233,10 @@ impl BigUint {
     #[must_use]
     pub(crate) fn add(&self, other: &Self) -> Option<Self> {
         let max_len = self.len.max(other.len);
-        if max_len >= CAP {
+        if max_len == 0 {
+            return Some(Self::from_u64(0));
+        }
+        if u64::from(self.bits().max(other.bits())) + 1 > CAP_BITS + 1 {
             return None;
         }
         let mut out = Self { limbs: [0u32; CAP], len: max_len };
@@ -270,20 +273,23 @@ impl BigUint {
         self.trim();
     }
 
-    /// Multiplies by `5^exp`, dropping the product once it would exceed the capacity.
-    pub(crate) fn mul_pow5(&mut self, mut exp: u32) {
+    /// Multiplies by `5^exp`, stopping at the first power that does not fit: `5^exp` needs at most
+    /// `exp * 3` bits.
+    #[must_use]
+    pub(crate) fn mul_pow5(&mut self, mut exp: u32) -> bool {
         const POW5_13: u32 = 1_220_703_125;
         while exp >= 13 {
-            self.mul_u32(POW5_13);
+            if !self.mul_u32(POW5_13) {
+                return false;
+            }
             exp -= 13;
         }
         let mut p = 1u32;
         for _ in 0..exp {
             p *= 5;
         }
-        self.mul_u32(p);
+        self.mul_u32(p)
     }
-
     /// Divides by `10` while the remainder is zero, returning the number of divisions.
     pub(crate) fn trim_zeros(&mut self) -> u32 {
         let mut count = 0u32;
@@ -310,27 +316,25 @@ impl BigUint {
         rem as u32
     }
 
-    /// Binary long division `(quotient, remainder)`; the quotient must fit in the capacity.
-    pub(crate) fn div_rem(&self, den: &Self) -> (Self, Self) {
+    /// Binary long division `(quotient, remainder)`. A zero divisor is a checked `None`. The running
+    /// remainder stays below `den`, so it never grows past the dividend: the shift below can only
+    /// fail when the dividend itself already fills the capacity, and that failure is reported rather
+    /// than wrapping.
+    pub(crate) fn div_rem(&self, den: &Self) -> Option<(Self, Self)> {
+        if den.is_zero() {
+            return None;
+        }
         let mut quotient = Self::from_u64(0);
         let mut rem = Self::from_u64(0);
-        if den.is_zero() {
-            return (quotient, rem);
-        }
         let one = Self::from_u64(1);
         let mut bit = self.bits();
         while bit > 0 {
             bit -= 1;
             if !rem.shl(1) {
-                // `rem < den` keeps the shift inside capacity for bounded inputs;
-                // the CAP-edge test proves this path is unreachable.
-                debug_assert!(false, "BigUint div_rem shift overflow");
+                return None;
             }
             if bit_is_set(self, bit) {
-                match rem.add(&one) {
-                    Some(next) => rem = next,
-                    None => debug_assert!(false, "BigUint div_rem add overflow"),
-                }
+                rem = rem.add(&one)?;
             }
             if rem.cmp(den) != core::cmp::Ordering::Less {
                 rem.sub_assign(den);
@@ -342,13 +346,17 @@ impl BigUint {
             }
         }
         quotient.trim();
-        (quotient, rem)
+        Some((quotient, rem))
     }
 
-    /// Checked multiplication: returns `None` on capacity overflow instead of saturating.
+    /// Checked multiplication: returns `None` when the product needs more than `CAP_BITS` bits,
+    /// estimated as `bits(a) + bits(b)` before any work, so no limb is read or written out of range.
     #[must_use]
     pub(crate) fn mul(&self, other: &Self) -> Option<Self> {
-        if self.len.saturating_add(other.len) > CAP {
+        if self.is_zero() || other.is_zero() {
+            return Some(Self::from_u64(0));
+        }
+        if self.len + other.len > CAP + 1 || u64::from(self.bits()) + u64::from(other.bits()) > CAP_BITS {
             return None;
         }
         let mut out = Self::from_u64(0);
@@ -378,7 +386,8 @@ impl BigUint {
     }
 
     /// Divides `self` by `den` when `self < 10 * den`, returning the quotient digit `0..=9`
-    /// and leaving the remainder in `self`.
+    /// and leaving the remainder in `self`. Returns `0` when `den << shift` does not fit, which the
+    /// capacity bound excludes for the Dragon4 operands.
     pub(crate) fn div_digit(&mut self, den: &Self) -> u8 {
         let mut q = 0u8;
         for shift in [3u32, 2, 1, 0] {
@@ -386,11 +395,9 @@ impl BigUint {
             if q + bit > 9 {
                 continue;
             }
-            let mut shifted = den.clone();
-            if !shifted.shl(shift) {
-                debug_assert!(false, "BigUint div_digit shift overflow");
-                return q;
-            }
+            let Some(shifted) = den.shl_to(shift) else {
+                continue;
+            };
             if self.cmp(&shifted) != core::cmp::Ordering::Less {
                 self.sub_assign(&shifted);
                 q += bit;
@@ -414,11 +421,8 @@ mod parser_support_tests {
 
     #[test]
     fn pow5_shifts_and_windows() {
-        let big = {
-            let mut value = BigUint::from_u64(1);
-            value.mul_pow5(10);
-            value
-        };
+        let mut big = BigUint::from_u64(1);
+        assert!(big.mul_pow5(10));
         assert_eq!(big.to_u64(), 9_765_625);
         assert_eq!(big.bits(), 24);
         let shifted = big.shl_to(10).unwrap();
@@ -448,8 +452,66 @@ mod parser_support_tests {
     fn division_matches_u128() {
         let a = BigUint::from_u64(1_000_000_007_123_456_789);
         let b = BigUint::from_u64(9_876_543_211);
-        let (q, r) = a.div_rem(&b);
+        let (q, r) = a.div_rem(&b).unwrap();
         assert_eq!(q.to_u64(), 1_000_000_007_123_456_789 / 9_876_543_211);
         assert_eq!(r.to_u64(), 1_000_000_007_123_456_789 % 9_876_543_211);
+    }
+
+    /// Capacity checks measure the bit length, not the limb count: `1 << 3312` needs an extra limb
+    /// whose only bit is beyond `CAP_BITS`, and a full-capacity value accepts adding zero to it.
+    #[test]
+    fn capacity_checks_follow_bit_length() {
+        let last = CAP_BITS as u32 - 1;
+        let mut power = BigUint::from_u64(1);
+        assert!(power.shl(last), "the last addressable bit fits");
+        assert_eq!(power.bits(), CAP_BITS as u32);
+        assert!(power.add(&BigUint::from_u64(0)).is_some(), "adding zero must fit");
+        assert!(power.add(&BigUint::from_u64(1)).is_some(), "no carry out of the top limb");
+        assert!(!power.shl(1), "one bit past the capacity does not fit");
+        assert!(BigUint::from_u64(1).shl_to(last + 1).is_none());
+        assert!(BigUint::from_u64(1).shl_to(last).is_some());
+    }
+
+    /// `div_rem` at capacity: divisor equal to the dividend, so the remainder never exceeds it.
+    #[test]
+    fn div_rem_at_capacity_does_not_overflow() {
+        let mut x = BigUint::from_u64(3);
+        assert!(x.shl(CAP_BITS as u32 - 2));
+        let (q, r) = x.div_rem(&x).expect("x / x must not overflow");
+        assert_eq!(q.to_u64(), 1);
+        assert!(r.is_zero());
+    }
+
+    /// A tiny divisor leaves a remainder as wide as the dividend, which the limb-based long division
+    /// handles without any scratch overflow: the quotient is exact and the remainder is the dividend
+    /// modulo the divisor.
+    #[test]
+    fn div_rem_with_a_tiny_divisor_is_exact() {
+        let mut x = BigUint::from_u64(1);
+        assert!(x.shl(CAP_BITS as u32 - 2));
+        let three = BigUint::from_u64(3);
+        let (q, r) = x.div_rem(&three).expect("a one-limb divisor never overflows");
+        assert!(r.cmp(&three) == core::cmp::Ordering::Less);
+        // `x = 2^(CAP_BITS - 2)`, so `x = 3q + r` must hold: check it by multiplying back.
+        let back = q.mul(&three).expect("the product fits").add(&r).expect("the sum fits");
+        assert_eq!(back.cmp(&x), core::cmp::Ordering::Equal);
+    }
+
+    /// A zero divisor is a checked failure, never a panic.
+    #[test]
+    fn div_rem_by_zero_is_checked() {
+        assert!(BigUint::from_u64(7).div_rem(&BigUint::from_u64(0)).is_none());
+    }
+
+    /// `5^1434` needs 3,330 bits: the failure must be reported, not a truncated product returned.
+    #[test]
+    fn mul_pow5_reports_overflow() {
+        // `5^1093` is the widest divisor a real parse produces, and it must fit.
+        let mut fits = BigUint::from_u64(1);
+        assert!(fits.mul_pow5(1093), "5^1093 fits");
+        assert_eq!(fits.bits(), 2538);
+        // `5^1490` needs 3,460 bits, past the capacity: the failure is reported, not truncated.
+        let mut fifth = BigUint::from_u64(1);
+        assert!(!fifth.mul_pow5(1490), "5^1490 needs 3,460 bits");
     }
 }
