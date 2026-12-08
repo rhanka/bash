@@ -173,8 +173,13 @@ export function demangle(name) {
 }
 
 // Grouping key for R1: generic arguments removed (one entry per monomorphized
-// instance maps to its generic). Impl brackets are kept with their generics
-// stripped, so every monomorphized impl method groups under its generic impl.
+// instance maps to its generic). A bracket list is a generic argument list when
+// it directly follows a path segment (with or without `::` written out, so
+// turbofish `f::<T>` and legacy `f<T>` both strip) and is dropped. It is kept
+// only as a qualified-self heading of a path: `<T as Trait>::` and `<Type>::`
+// at the start of the name, where the bracket replaces the first segment. A
+// kept bracket is stripped recursively, so every monomorphized impl method
+// groups under its generic impl.
 const stripGenerics = (s) => {
   let out = "", i = 0;
   while (i < s.length) {
@@ -185,8 +190,11 @@ const stripGenerics = (s) => {
       else if (s[j] === ">" && s[j - 1] !== "-") { depth--; if (depth === 0) break; }
     }
     const inner = s.slice(i + 1, j);
-    const keep = j < s.length && (i === 0 || (i >= 2 && s[i - 2] === ":" && s[i - 1] === ":"));
-    if (!keep) { i = j + 1; continue; }
+    // s[j] is the matching ">" when the list is closed; an unclosed list runs
+    // to the end of the name and is treated the same way.
+    const closed = j < s.length;
+    const keep = i === 0 && closed && /^<(?:[^<]|<[^]*>)*>::/.test(s);
+    if (!keep) { i = closed ? j + 1 : s.length; continue; }
     out += "<" + stripGenerics(inner) + ">";
     i = j + 1;
   }
