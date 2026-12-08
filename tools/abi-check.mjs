@@ -85,6 +85,20 @@ export function checkLoaderCore(wat) {
     memory: ["memory", "0"],
     cabi_realloc: wasmSignature(["i32", "i32", "i32", "i32"], ["i32"]),
     memcmp: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    // B1 spike (BR78-EX1): flat k.* services, plain wasm, no JS shim.
+    k_alloc: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_free: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_out: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_inp: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_vfs: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_work: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_ytest: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_env: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_err: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_opt: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_num: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_re: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_walk: wasmSignature(["i32", "i32", "i32"], ["i32"]),
     // L2c snapshot restore: Wasm-internal exports, invisible to the WIT. The generator appends
     // `__restore_default`; the other two are hand-written glue helpers it calls by index.
     __restore_preflight: wasmSignature(["i32"], ["i32"]),
