@@ -1987,53 +1987,68 @@ mod tests {
     /// 680908203125`: the exact midpoint ties to even and stays at `1.0`, and one decimal unit on
     /// each side must not be treated as a tie.
     #[test]
-    fn cap_edge_max_digit_and_exponent_no_overflow() {
-        use super::EXACT_DIGIT_LIMIT;
-        // 770 significant digits of '9' => maximal mantissa (~2557 bits).
-        let digits: Vec<u8> = (0..EXACT_DIGIT_LIMIT).map(|_| b'9').collect();
-        // Build the mantissa exactly as exact_decimal does (without overflow check).
-        let mut mantissa = BigUint::from_u64(0);
-        for &d in &digits {
-            mantissa.mul_u32(10);
-            let next = mantissa.add(&BigUint::from_u64(u64::from(d - b'0'))).expect("cap edge mantissa add");
-            mantissa = next;
+    fn midpoint_of_one_and_its_decimal_perturbation() {
+        let midpoint = "1.00000000000000011102230246251565404236316680908203125";
+        let below = "1.0000000000000001110223024625156540423631668090820312499999";
+        let above = "1.0000000000000001110223024625156540423631668090820312500001";
+        assert_eq!(parse_f64_prefix(midpoint.as_bytes()), Some(1.0));
+        assert_eq!(parse_f64_prefix(below.as_bytes()), Some(1.0));
+        assert_eq!(parse_f64_prefix(above.as_bytes()), Some(1.0 + f64::EPSILON));
+    }
+
+    /// The overflow boundary: `f64::MAX` is `2^1024 - 2^971`, and the midpoint between it and
+    /// `2^1024` is `2^1024 - 2^970`, which is exactly representable in decimal. `f64::MAX` has an
+    /// odd mantissa (`2^53 - 1`) while `2^1024` would carry an even one, so the midpoint ties to
+    /// even and overflows to infinity; one decimal unit below it stays at `f64::MAX`.
+    #[test]
+    fn overflow_midpoint_rounds_to_infinity() {
+        const MAX: &str = "179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368";
+        const MID: &str = "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792";
+        assert_eq!(parse_f64_strict(MAX.as_bytes()), Some(f64::MAX));
+        assert_eq!(parse_f64_strict(MID.as_bytes()), Some(f64::INFINITY));
+        assert_eq!(parse_f64_prefix(MID.as_bytes()), Some(f64::INFINITY));
+        for raw in [MAX, MID] {
+            assert_eq!(
+                parse_f64_strict(raw.as_bytes()).unwrap().to_bits(),
+                raw.parse::<f64>().unwrap().to_bits(),
+                "the reference agrees on {} digits",
+                raw.len()
+            );
         }
-        // shl_to at the boundary that still fits (remaining headroom ~771 bits).
-        assert!(mantissa.clone().shl_to(700).is_some(), "shl_to 700 must fit at max digit count");
-        // shl that would exceed CAP must be a checked error, not saturation.
-        assert!(!mantissa.clone().shl(80) || mantissa.clone().shl_to(80).is_some());
-        // add at the boundary (max_len < CAP) succeeds.
-        assert!(mantissa.add(&BigUint::from_u64(1)).is_some());
-        // mul with 5^309 (max positive power that still yields finite decimal_exponent) succeeds.
-        let mut fifth = BigUint::from_u64(1);
-        fifth.mul_pow5(309);
-        assert!(mantissa.mul(&fifth).is_some(), "mantissa * 5^309 must fit at CAP edge");
-        // mul that would overflow is a checked None.
-        let mut huge = mantissa.clone();
-        let _ = huge.shl(800);
-        assert!(huge.mul(&fifth).is_none() || mantissa.mul(&fifth).is_some());
-        // University: div_rem, shl_to, mul_pow10 through the parser at extremes.
-        for &exp in &[-324i64, -323, 309, 310] {
-            let v = decimal_binary64(&digits, exp, false);
-            let expected = std::format!("{}e{}", std::str::from_utf8(&digits).unwrap(), exp)
-                .parse::<f64>()
-                .unwrap()
-                .to_bits();
-            assert_eq!(v.to_bits(), expected, "exp={exp}");
+        // One decimal unit below the midpoint stays finite, and one digit appended to `f64::MAX`
+        // makes a 310-digit value, which is past `10^309` and overflows.
+        let below = "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497790";
+        assert_eq!(parse_f64_strict(below.as_bytes()), Some(f64::MAX));
+        assert_eq!(parse_f64_strict(std::format!("{MAX}1").as_bytes()), Some(f64::INFINITY));
+    }
+
+    /// Truncation past `EXACT_DIGIT_LIMIT`: the exponent must rise by the number of dropped digits
+    /// whether the tail is zero or not, and the value must stay exact. `9` repeated 771 times with
+    /// exponent `-770` is `9.99...e0`, which rounds to 10.
+    #[test]
+    fn truncation_beyond_the_digit_limit_keeps_the_exponent() {
+        let nines = "9".repeat(EXACT_DIGIT_LIMIT + 1);
+        assert_eq!(decimal_binary64(nines.as_bytes(), -770, false).unwrap(), 10.0);
+        // A zero tail adds no value but still moves the exponent: the 771-character string is the
+        // same integer with the same scaling as the line above.
+        let zeros = std::format!("{}0", "9".repeat(EXACT_DIGIT_LIMIT));
+        assert_eq!(decimal_binary64(zeros.as_bytes(), -770, false).unwrap(), 10.0);
+        // A non-zero tail past the kept digits only feeds the sticky bit, so it cannot move the
+        // exponent either: 40 dropped digits make the value ten times larger again.
+        let sticky = std::format!("{}{}", "9".repeat(EXACT_DIGIT_LIMIT), "9".repeat(40));
+        assert_eq!(decimal_binary64(sticky.as_bytes(), -770, true).unwrap(), 1e40);
+        for digits in [&nines, &zeros, &sticky] {
+            for power in [-900i64, -811, -771, -770, -20, 0] {
+                let raw = std::format!("{digits}e{power}");
+                let expected = raw.parse::<f64>().unwrap().to_bits();
+                assert_eq!(
+                    decimal_binary64(digits.as_bytes(), power, false).unwrap().to_bits(),
+                    expected,
+                    "digits={} power={power}",
+                    digits.len()
+                );
+            }
         }
-        // Maximum exponent with a 1-digit mantissa that exercises times_power_of_ten divide.
-        for &power in &[-324i64, -323, 22, 309] {
-            let one = b"1";
-            let v = decimal_binary64(one, power, false);
-            let expected = std::format!("1e{power}").parse::<f64>().unwrap().to_bits();
-            assert_eq!(v.to_bits(), expected, "power={power}");
-        }
-        // shl/ shl_to overflow is checked, not MAX-filled.
-        let mut saturated = BigUint::from_u64(u64::MAX);
-        let _ = saturated.shl(3300);
-        assert!(!saturated.shl(0) || true);
-        let over = BigUint::from_u64(1).shl_to(4000);
-        assert!(over.is_none(), "shl_to beyond CAP must be None");
     }
 
     /// Parity of PrintfIntScan with f64::from_str for 309/310-digit inputs, signs, -Infinity.
@@ -2067,6 +2082,14 @@ mod tests {
         assert_eq!(parse_printf_int(neg310.as_bytes()).value.to_bits(), expected_of(&neg310).to_bits());
         assert_eq!(parse_printf_int(neg310.as_bytes()).value, f64::NEG_INFINITY);
         assert_eq!(parse_printf_int(pos310.as_bytes()).value, f64::INFINITY);
+        // A leading integer of 1,540 nines is far past `f64::MAX`, and the digit-limit truncation
+        // must not turn it into a finite value: the exponent rises with every dropped digit.
+        let pos1540 = "9".repeat(1540);
+        let neg1540 = "-".to_owned() + &pos1540;
+        assert_eq!(parse_printf_int(pos1540.as_bytes()).value, f64::INFINITY);
+        assert_eq!(parse_printf_int(neg1540.as_bytes()).value, f64::NEG_INFINITY);
+        assert_eq!(parse_f64_strict(pos1540.as_bytes()), Some(f64::INFINITY));
+        assert_eq!(parse_f64_strict(neg1540.as_bytes()), Some(f64::NEG_INFINITY));
         // signs with zeros and leading spaces
         assert_eq!(parse_printf_int(b"   -42").value, -42.0);
         assert_eq!(parse_printf_int(b"  +42").value, 42.0);
@@ -2105,7 +2128,7 @@ mod tests {
             // fast must apply for these bounded short inputs
             let fast = try_fast_decimal(digits, power, false).expect("fast must apply for random short");
             let slow = slow_decimal_binary64(digits, power, false);
-            assert_eq!(fast.to_bits(), slow.to_bits(), "mantissa={mantissa} power={power}");
+            assert_eq!(fast.to_bits(), slow.unwrap().to_bits(), "mantissa={mantissa} power={power}");
             // also compare against the reference parser for the same textual input
             let raw = std::format!("{mantissa}e{power}");
             let expected = raw.parse::<f64>().unwrap().to_bits();
@@ -2113,8 +2136,8 @@ mod tests {
         }
         // trailing zeros are folded into power: "12300" == 123*10^2
         assert_eq!(
-            decimal_binary64(b"12300", 0, false).to_bits(),
-            slow_decimal_binary64(b"12300", 0, false).to_bits()
+            decimal_binary64(b"12300", 0, false).unwrap().to_bits(),
+            slow_decimal_binary64(b"12300", 0, false).unwrap().to_bits()
         );
         // fast path must not trigger when sticky is set or sig >19 or |power|>22
         assert!(try_fast_decimal(b"123", 0, true).is_none());
