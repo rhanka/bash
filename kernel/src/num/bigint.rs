@@ -352,3 +352,57 @@ impl BigUint {
         q
     }
 }
+
+fn bit_is_set(value: &BigUint, bit: u32) -> bool {
+    let index = (bit / 32) as usize;
+    match value.limbs.get(index) {
+        Some(&limb) => limb & (1u32 << (bit.wrapping_sub(index as u32 * 32) % 32)) != 0,
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod parser_support_tests {
+    use super::*;
+
+    #[test]
+    fn pow5_shifts_and_windows() {
+        let big = {
+            let mut value = BigUint::from_u64(1);
+            value.mul_pow5(10);
+            value
+        };
+        assert_eq!(big.to_u64(), 9_765_625);
+        assert_eq!(big.bits(), 24);
+        let shifted = big.shl_to(10);
+        assert_eq!(shifted.to_u64(), 9_765_625 << 10);
+        assert_eq!(shifted.high(24), 9_765_625);
+        let mut wide = BigUint::from_u64(1);
+        wide.shl(100);
+        wide = wide.add(&BigUint::from_u64(7));
+        assert_eq!(wide.bits(), 101);
+        assert_eq!(wide.high(53), 1u64 << 52);
+        assert_eq!(wide.high(62), 1u64 << 61);
+    }
+
+    #[test]
+    fn multiplication_matches_u128() {
+        let a = BigUint::from_u64(0x1234_5678_9abc);
+        let b = BigUint::from_u64(0xdef0_1234);
+        let product = a.mul(&b);
+        let expected = 0x1234_5678_9abcu128 * 0xdef0_1234u128;
+        let low = (expected & 0xffff_ffff_ffff_ffff) as u64;
+        assert_eq!(product.to_u64(), low);
+        assert_eq!(product.bits(), 128 - expected.leading_zeros());
+        assert_eq!(product.high(32), 0xfda7_5590);
+    }
+
+    #[test]
+    fn division_matches_u128() {
+        let a = BigUint::from_u64(1_000_000_007_123_456_789);
+        let b = BigUint::from_u64(9_876_543_211);
+        let (q, r) = a.div_rem(&b);
+        assert_eq!(q.to_u64(), 1_000_000_007_123_456_789 / 9_876_543_211);
+        assert_eq!(r.to_u64(), 1_000_000_007_123_456_789 % 9_876_543_211);
+    }
+}
