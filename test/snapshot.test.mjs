@@ -1,4 +1,8 @@
-// Gate L2 exit gates 1-3: the Wasm-owned default snapshot (spec/lots/L2c.md section 7).
+// Gate L2 exit gates 1-3 and OD12 (a): the Wasm-owned default snapshot (spec/lots/L2c.md section 7)
+// is no longer in the shipped build (`"snapshot": false` in tools/components.json). These tests pin
+// the cold path of the shipped kernel: the facade takes the ordinary `configure`/`Vfs.create`/
+// `Shell.create` setup on every eligible default, nothing probes for a restore entry it cannot find,
+// and the restore machinery still behaves when a core does carry `__restore_default`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -31,13 +35,25 @@ async function build(options = {}, mod = prodCore(), hooks = {}) {
 const setupNames = (calls) => calls.filter((c) => c === "__restore_default" || c === "configure" ||
   c === "[static]vfs.create" || c === "[static]shell.create");
 
-test("the predicate restores eligible defaults and keeps the ordinary setup otherwise", async () => {
+const ORDINARY = ["configure", "[static]vfs.create", "[static]shell.create"];
+
+test("the shipped kernel carries no restore entry and configures the ordinary store", () => {
+  const exports = WebAssembly.Module.exports(prodCore()).map((entry) => entry.name);
+  assert.ok(!exports.includes("__restore_default"), "the shipped kernel must not export __restore_default");
+  // The hand-written helpers it would call stay: only the appended entry and its image are gone.
+  for (const name of ["__restore_preflight", "__restore_grow", "__snapshot_probe"]) assert.ok(exports.includes(name), name);
+});
+
+test("the default shell takes the ordinary setup on every eligible configuration", async () => {
   for (const options of [{}, { logger: { info() {}, debug() {} } },
     { executionLimitProfile: "contain" }, { executionLimitProfile: "contain", executionLimits: {} }]) {
     const { bash, seen } = await build(options);
-    assert.deepEqual(setupNames(seen().calls), ["__restore_default"]);
+    assert.deepEqual(setupNames(seen().calls), ORDINARY, JSON.stringify(options));
     assert.equal((await bash.exec("echo hi")).stdout, "hi\n");
   }
+});
+
+test("the ordinary path stays correct for the disqualified and host-supplied configurations", async () => {
   const disqualified = [
     { files: {} }, { env: {} }, { cwd: "/" }, { fs: {} }, { commands: [] }, { commands: ["echo"] },
     { customCommands: [] }, { processInfo: {} }, { sleep() {} }, { fetch() {} }, { network: {} },
@@ -48,10 +64,7 @@ test("the predicate restores eligible defaults and keeps the ordinary setup othe
   ];
   for (const options of disqualified) {
     const { bash, seen } = await build(options);
-    const setup = setupNames(seen().calls);
-    assert.deepEqual(setup, ["configure", "[static]vfs.create", "[static]shell.create"],
-      JSON.stringify(options));
-    assert.ok(!seen().calls.includes("__restore_default"), JSON.stringify(options));
+    assert.deepEqual(setupNames(seen().calls), ORDINARY, JSON.stringify(options));
     // `{ commands: [] }` registers nothing, so even echo is absent; the rest behave by default.
     const result = await bash.exec("echo hi");
     assert.equal(result.stdout, options.commands?.length === 0 ? "" : "hi\n", JSON.stringify(options));
@@ -63,12 +76,12 @@ test("the predicate restores eligible defaults and keeps the ordinary setup othe
 
 test("internal overrides and caller-supplied modules use the ordinary path", async () => {
   const { seen } = await build({}, prodCore(), { ceilingBytes: 1 << 28 });
-  assert.deepEqual(setupNames(seen().calls), ["configure", "[static]vfs.create", "[static]shell.create"]);
+  assert.deepEqual(setupNames(seen().calls), ORDINARY);
   const kernel = await import("../dist/js/kernel/kernel.js");
   const forModule = async (mod) => build({}, prodCore(), { kernel: { instantiate: kernel.instantiate, module: mod } });
   for (const mod of [prodCore(), testCore()]) {
     const { bash, seen: seenModule } = await forModule(mod);
-    assert.ok(!seenModule().calls.includes("__restore_default"));
+    assert.deepEqual(setupNames(seenModule().calls), ORDINARY);
     assert.equal((await bash.exec("echo hi")).stdout, "hi\n");
   }
   const { Bash } = createFacade(loaderFor(prodCore()));
@@ -76,55 +89,41 @@ test("internal overrides and caller-supplied modules use the ordinary path", asy
   assert.equal((await provider.exec("echo hi")).stdout, "hi\n");
 });
 
-test("a restored shell matches ordinary setup on every observable", async () => {
-  const ordinary = await build({}, prodCore(), { snapshotCapture: true });
-  const restored = await build({});
-  assert.deepEqual(setupNames(ordinary.seen().calls),
-    ["configure", "[static]vfs.create", "[static]shell.create"]);
-  assert.deepEqual(setupNames(restored.seen().calls), ["__restore_default"]);
-  const [o, r] = [ordinary.bash, restored.bash];
-  assert.deepEqual(Object.keys(o.getEnv()), Object.keys(r.getEnv()));
-  assert.deepEqual(o.getEnv(), r.getEnv());
-  assert.equal(o.getCwd(), r.getCwd());
-  assert.deepEqual(o.getCommandNames(), r.getCommandNames());
+test("a snapshot-less default shell matches the explicit ordinary setup on every observable", async () => {
+  const plain = await build({});
+  const captured = await build({}, prodCore(), { snapshotCapture: true });
+  assert.deepEqual(setupNames(plain.seen().calls), ORDINARY);
+  assert.deepEqual(setupNames(captured.seen().calls), ORDINARY);
+  const [p, c] = [plain.bash, captured.bash];
+  assert.deepEqual(Object.keys(p.getEnv()), Object.keys(c.getEnv()));
+  assert.deepEqual(p.getEnv(), c.getEnv());
+  assert.equal(p.getCwd(), c.getCwd());
+  assert.deepEqual(p.getCommandNames(), c.getCommandNames());
   for (const dir of ["/bin", "/usr/bin"]) {
-    assert.deepEqual(await o.fs.readdir(dir), await r.fs.readdir(dir));
-    for (const name of await o.fs.readdir(dir)) {
-      const [a, b] = [await o.fs.stat(dir + "/" + name), await r.fs.stat(dir + "/" + name)];
+    assert.deepEqual(await p.fs.readdir(dir), await c.fs.readdir(dir));
+    for (const name of await p.fs.readdir(dir)) {
+      const [a, b] = [await p.fs.stat(dir + "/" + name), await c.fs.stat(dir + "/" + name)];
       assert.deepEqual(a, b, dir + "/" + name);
     }
   }
-  assert.equal(await o.fs.exists("/home/user"), await r.fs.exists("/home/user"));
-  await o.fs.writeFile("/first.txt", "first");
-  await r.fs.writeFile("/first.txt", "first");
-  assert.equal(await o.readFile("/first.txt"), await r.readFile("/first.txt"));
-  await o.fs.rm("/first.txt");
-  await r.fs.rm("/first.txt");
-  assert.equal(await o.fs.exists("/first.txt"), await r.fs.exists("/first.txt"));
-  assert.deepEqual(await o.exec("echo hi"), await r.exec("echo hi"));
+  assert.equal(await p.fs.exists("/home/user"), await c.fs.exists("/home/user"));
+  await p.fs.writeFile("/first.txt", "first");
+  await c.fs.writeFile("/first.txt", "first");
+  assert.equal(await p.readFile("/first.txt"), await c.readFile("/first.txt"));
+  await p.fs.rm("/first.txt");
+  await c.fs.rm("/first.txt");
+  assert.equal(await p.fs.exists("/first.txt"), await c.fs.exists("/first.txt"));
+  assert.deepEqual(await p.exec("echo hi"), await c.exec("echo hi"));
 });
 
-test("usage, ceiling and high-water agree between restored and ordinary setup", async () => {
-  const usages = {};
-  for (const [name, extra] of [["ordinary", { snapshotCapture: true }], ["restored", {}]]) {
-    let engine = null;
-    const { Bash } = createFacade(loaderFor(prodCore()));
-    const bash = new Bash({ [INTERNAL]: { inspect() {}, onEngine: (e) => { engine = e; }, ...extra } });
-    await bash.exec("echo hi");
-    usages[name] = engine.usage();
-  }
-  assert.deepEqual(usages.restored, usages.ordinary);
-  assert.equal(usages.restored.ceiling, 268435456n);
-});
-
-test("two restores are isolated and grow past the bootstrap ceiling", async () => {
+test("two default stores are isolated and grow past the bootstrap ceiling", async () => {
   const first = await build({});
   const second = await build({});
   await first.bash.fs.writeFile("/only-first.txt", "x");
   assert.equal(await first.bash.readFile("/only-first.txt"), "x");
   assert.equal(await second.bash.fs.exists("/only-first.txt"), false);
   assert.equal((await second.bash.exec("echo ok")).stdout, "ok\n");
-  // The restored ceiling is the full default cap, and the volume grows past 1 MiB.
+  // The configured ceiling is the full default cap, and the volume grows past 1 MiB.
   let engine = null;
   const { Bash } = createFacade(loaderFor(prodCore()));
   const big = new Bash({ [INTERNAL]: { onEngine: (e) => { engine = e; } } });
@@ -133,7 +132,7 @@ test("two restores are isolated and grow past the bootstrap ceiling", async () =
   assert.equal((await big.fs.stat("/big.bin")).size, 3200000);
 });
 
-test("a trap in one restored test store leaves the other usable", async () => {
+test("a trap in one default test store leaves the other usable", async () => {
   const trapped = await build({}, testCore());
   const other = await build({}, testCore());
   const dead = await trapped.bash.exec("__trap");
