@@ -1,15 +1,33 @@
 //! Fixed-capacity stack big-unsigned-integer arithmetic for exact Dragon4 IEEE-754 formatting and
 //! for the correctly rounded decimal parser.
 //!
-//! Zero heap allocations; 104 x `u32` limbs = 3,328 bits, covering all IEEE-754 `f64` values
-//! (`|x| < 2^1024` and `10^324` scaling with headroom for intermediate `x10` / `x8` shifts) and the
-//! parser's exact `mantissa * 5^power` products, where `mantissa` may hold 770 decimal digits.
-//! Every checked operation returns an error on capacity overflow instead of panicking or
-//! saturating: `shl` returns `false` and `add`/`mul`/`shl_to` return `None`. The caller
-//! bounds its operands first and propagates the error as a parse failure (INF/0); the
-//! CAP-edge test proves the error is unreachable for bounded inputs.
+//! Zero heap allocations. Every operation that can grow a value is checked against the capacity and
+//! reports the overflow instead of panicking or saturating: `shl` returns `false` and
+//! `shl_to`/`add`/`mul`/`mul_u32`/`mul_pow5`/`mul_pow10`/`div_rem` report the failure, which the
+//! caller turns into INF or 0 for a parse and a formatting failure for a format. The checks measure
+//! the bit length the result needs, never the limb count, so a value that needs a new zero limb
+//! still fits.
+//!
+//! Capacity. Both algorithms scale by a decimal power in bounded steps:
+//!
+//! - the parser applies one `5^p` per parse. A real operand satisfies `power + significant` in
+//!   `(-324, 310)` (both ends of the range are settled before the scaling runs) with
+//!   `significant <= EXACT_DIGIT_LIMIT = 770`, so `|power| <= 1093`. The largest operand is
+//!   therefore the positive path's `5^309` (`2^718`) times the widest mantissa, 770 digits
+//!   (`< 2^2558`), which is `2^3276`; the negative path's numerator is at most `2^2558` and its
+//!   divisor `5^1093` (`2^2538`). `BOUNDED_POWER` is a ceiling on `|power|`, not a worst case;
+//! - Dragon4 keeps a 53-bit mantissa scaled by `10^324` at most (`2^1130`) against `2^1074`, and
+//!   grows both sides by at most one decimal digit at a time.
+//!
+//! `CAP = 108` limbs is 3,456 bits, which covers the largest operand derived above (`2^3276`) with
+//! room for a carry limb, and keeps the divisor of every division above the dividend's width so the
+//! quotient of a real parse is never truncated. It keeps each value small enough for the stack
+//! budget of the kernel (a `BigUint` is 436 bytes).
 
-const CAP: usize = 104;
+const CAP: usize = 108;
+
+/// Capacity in bits; a value of `bits()` above this does not fit.
+const CAP_BITS: u64 = (CAP as u64) * 32;
 
 #[derive(Clone)]
 pub(crate) struct BigUint {
@@ -41,20 +59,20 @@ impl BigUint {
         }
     }
 
-    /// Checked left shift: returns `false` and leaves `self` unchanged on capacity overflow
-    /// instead of saturating to `MAX`. The caller must propagate the failure; the parser
-    /// maps it to a parse failure (INF/0) and the CAP-edge proof shows it is unreachable
-    /// for bounded inputs.
+    /// Checked left shift: returns `false` and leaves `self` unchanged when the result needs more
+    /// than `CAP_BITS` bits. The caller must propagate the failure; the parser maps it to a parse
+    /// failure (INF/0) and the formatter to a formatting failure.
     #[must_use]
     pub(crate) fn shl(&mut self, bits: u32) -> bool {
         if self.len == 0 || bits == 0 {
             return true;
         }
-        let word_shift = (bits / 32) as usize;
-        let bit_shift = bits % 32;
-        if self.len.saturating_add(word_shift) >= CAP {
+        let total = self.bits() as u64 + u64::from(bits);
+        if total > CAP_BITS {
             return false;
         }
+        let word_shift = (bits / 32) as usize;
+        let bit_shift = bits % 32;
         if bit_shift == 0 {
             for i in (0..self.len).rev() {
                 self.limbs[i + word_shift] = self.limbs[i];
@@ -63,23 +81,19 @@ impl BigUint {
             self.len += word_shift;
         } else {
             let new_len = self.len + word_shift;
-            let mut carry = 0u32;
+            let top = self.limbs[self.len - 1] >> (32 - bit_shift);
             for i in (0..self.len).rev() {
                 let cur = self.limbs[i];
-                if i == self.len - 1 {
-                    let top = cur >> (32 - bit_shift);
-                    if top != 0 {
-                        self.limbs[new_len] = top;
-                        self.len = new_len + 1;
-                    } else {
-                        self.len = new_len;
-                    }
-                }
                 let next_lo = if i > 0 { self.limbs[i - 1] >> (32 - bit_shift) } else { 0 };
-                carry = (cur << bit_shift) | next_lo;
-                self.limbs[i + word_shift] = carry;
+                self.limbs[i + word_shift] = (cur << bit_shift) | next_lo;
             }
             self.limbs[..word_shift].fill(0);
+            if top != 0 {
+                self.limbs[new_len] = top;
+                self.len = new_len + 1;
+            } else {
+                self.len = new_len;
+            }
         }
         true
     }
@@ -104,7 +118,7 @@ impl BigUint {
         }
     }
 
-    /// The `count` most significant bits (the remaining ones are dropped) in one `u64`.
+    /// The `count` (`1..=64`) most significant bits (the remaining ones are dropped) in one `u64`.
     pub(crate) fn high(&self, count: u32) -> u64 {
         if self.len == 0 || count == 0 {
             return 0;
@@ -113,32 +127,33 @@ impl BigUint {
         if count >= top {
             return self.to_u64();
         }
-        let shift = top - count;
-        let first = (shift / 32) as usize;
-        let last = (((shift + count).saturating_sub(1)) / 32).min(self.len as u32 - 1) as usize;
+        // `drop_bits` is `floor(top - count)` times eight, so a limb moves at most 63 places, and
+        // the limbs below the kept window are skipped instead of shifted.
+        let drop_bits = top - count;
         let mut value = 0u64;
-        let mut index = first;
-        loop {
-            let limb = self.limbs.get(index).copied().unwrap_or(0) as u64;
-            let position = index as u32 * 32;
-            value |= if position >= shift {
-                limb << (position - shift)
+        let mut index = (drop_bits / 32) as usize;
+        while index < self.len && index as u32 * 32 < top {
+            let low = index as u32 * 32;
+            let limb = self.limbs[index] as u64;
+            value |= if low >= drop_bits {
+                limb << (low - drop_bits)
             } else {
-                limb >> (shift - position)
+                limb >> (drop_bits - low)
             };
-            if index >= last {
+            index += 1;
+            if index as u32 * 32 >= drop_bits + 64 {
                 break;
             }
-            index += 1;
         }
         if count < 64 {
-            return value & ((1u64 << count) - 1);
+            value & ((1u64 << count) - 1)
+        } else {
+            value
         }
-        value
     }
 
-    /// This value shifted left by `bits`, in a new value. Returns `None` on capacity overflow,
-    /// propagated as a parse failure.
+    /// This value shifted left by `bits`, in a new value. Returns `None` when the result does not
+    /// fit, propagated as a parse or formatting failure.
     #[must_use]
     pub(crate) fn shl_to(&self, bits: u32) -> Option<Self> {
         let mut out = self.clone();
@@ -149,14 +164,21 @@ impl BigUint {
         self.len == 0
     }
 
-    /// Multiplies by `rhs`, dropping the product once it would exceed the capacity.
-    pub(crate) fn mul_u32(&mut self, rhs: u32) {
-        if self.len == 0 || rhs == 1 {
-            return;
+    /// Multiplies by `rhs`, returning `false` and leaving `self` unchanged when the product needs
+    /// more than `CAP_BITS` bits. The check is the exact product bit length, `bits() + bits(rhs)`,
+    /// so a product that needs one more limb but still fits is accepted.
+    #[must_use]
+    pub(crate) fn mul_u32(&mut self, rhs: u32) -> bool {
+        if rhs == 1 {
+            return true;
         }
-        if rhs == 0 {
+        if rhs == 0 || self.len == 0 {
             self.len = 0;
-            return;
+            return true;
+        }
+        let rhs_bits = 32 - rhs.leading_zeros();
+        if self.bits() as u64 + u64::from(rhs_bits) > CAP_BITS {
+            return false;
         }
         let mut carry = 0u64;
         let rhs = rhs as u64;
@@ -169,12 +191,18 @@ impl BigUint {
             self.limbs[self.len] = carry as u32;
             self.len += 1;
         }
+        self.trim();
+        true
     }
 
-    pub(crate) fn mul_pow10(&mut self, mut exp: u32) {
+    /// Multiplies by `10^exp`, stopping at the first power that does not fit.
+    #[must_use]
+    pub(crate) fn mul_pow10(&mut self, mut exp: u32) -> bool {
         // Multiply by 10^9 chunks while possible, then smaller powers of 10.
         while exp >= 9 {
-            self.mul_u32(1_000_000_000);
+            if !self.mul_u32(1_000_000_000) {
+                return false;
+            }
             exp -= 9;
         }
         if exp > 0 {
@@ -182,8 +210,9 @@ impl BigUint {
             for _ in 0..exp {
                 p *= 10;
             }
-            self.mul_u32(p);
+            return self.mul_u32(p);
         }
+        true
     }
 
     pub(crate) fn cmp(&self, other: &Self) -> core::cmp::Ordering {
@@ -198,7 +227,9 @@ impl BigUint {
         core::cmp::Ordering::Equal
     }
 
-    /// Checked addition: returns `None` on capacity overflow instead of saturating.
+    /// Checked addition: returns `None` when the sum needs more than `CAP_BITS` bits. A carry can
+    /// only leave the widest operand past its own bit length, so the bound is the exact worst case
+    /// and adding to a value that already fills the capacity still succeeds.
     #[must_use]
     pub(crate) fn add(&self, other: &Self) -> Option<Self> {
         let max_len = self.len.max(other.len);
