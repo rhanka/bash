@@ -7,8 +7,8 @@ use super::strftime::{parse_tz_spec, resume_strftime, StrftimeState, TzSpec};
 use super::FormatLimitKind;
 use crate::mem::{Budget, KString, KVec};
 use crate::num::{
-    exact_decimal_exp, f64_floor, f64_to_js_string, f64_trunc, fmt_f64_abs_radix, fmt_f64_exp,
-    fmt_f64_fixed, fmt_f64_prec, next_utf8_recovery, parse_f64_strict,
+    decimal_binary64, exact_decimal_exp, f64_floor, f64_to_js_string, f64_trunc, fmt_f64_abs_radix,
+    fmt_f64_exp, fmt_f64_fixed, fmt_f64_prec, next_utf8_recovery, parse_f64_strict,
     FloatFmtError, PrintfFloatScan, PrintfIntScan, MAX_SAFE_INT_F64,
 };
 
@@ -80,8 +80,7 @@ impl LeadingInt {
         }
 
         let Some(start) = self.significant else { return Some(0.0) };
-        let value = core::str::from_utf8(&raw[start..self.offset]).ok()
-            .and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+        let value = decimal_binary64(&raw[start..self.offset], 0, false);
         Some(if self.negative { -value } else { value })
     }
 }
