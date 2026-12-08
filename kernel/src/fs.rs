@@ -283,6 +283,23 @@ fn op_paths<'a>(op: &Op<'a>) -> (Option<&'a [u8]>, Option<&'a [u8]>) {
     }
 }
 
+/// One entry of a default layout, named by its parent's full key and its own name. The names are
+/// components, so no entry is a `.`/`..` path and the key is always the parent key joined by `/`.
+#[derive(Clone, Copy)]
+pub enum LayoutEntry<'a> {
+    Dir(&'a [u8], &'a [u8]),
+    File(&'a [u8], &'a [u8], &'a [u8]),
+}
+
+impl LayoutEntry<'_> {
+    /// The full key of the parent the entry is created under.
+    pub fn parent(&self) -> &[u8] {
+        match *self {
+            Self::Dir(parent, _) | Self::File(parent, _, _) => parent,
+        }
+    }
+}
+
 /// The operation with its caller paths replaced by `a` and `b`.
 fn remap<'c>(op: &Op<'c>, a: &'c [u8], b: &'c [u8]) -> Op<'c> {
     match *op {
@@ -495,7 +512,7 @@ impl Vfs {
         self.norm(&full)
     }
 
-    pub(crate) fn norm(&self, path: &[u8]) -> Result<KBytes, Code> {
+    pub fn norm(&self, path: &[u8]) -> Result<KBytes, Code> {
         let mut out = KBytes::new_in(&self.scratch);
         for comp in path.split(|&c| c == b'/') {
             if comp.is_empty() || comp == b"." {
@@ -980,6 +997,54 @@ impl Vfs {
 
     pub(crate) fn stat_normalized(&self, path: &[u8]) -> Result<Stat, Code> {
         self.inner.borrow().map.get(path).map(|n| stat_of(n, self.dev)).ok_or(Code::NotFound)
+    }
+
+    /// The one-frame key of a regular entry named `name` under `parent`: the parent key, `/` unless the
+    /// parent is the root, then the name. Fails like `bytes_in`.
+    fn child_key(&self, parent: &[u8], name: &[u8], budget: &Budget) -> Result<KBytes, Code> {
+        let mut key = KBytes::with_capacity_in(parent.len() + name.len() + 1, budget).map_err(map_mem)?;
+        key.try_extend_from_slice(parent).map_err(map_mem)?;
+        if parent != b"/" {
+            key.try_push(b'/').map_err(map_mem)?;
+        }
+        key.try_extend_from_slice(name).map_err(map_mem)?;
+        Ok(key)
+    }
+
+    /// Refuses a default-layout entry whose parent is not a directory of this volume.
+    fn layout_parent(inner: &Inner, parent: &[u8]) -> Result<(), Code> {
+        match inner.map.get(parent) {
+            Some(n) if n.kind() == Kind::Dir => Ok(()),
+            Some(_) => Err(Code::NotDirectory),
+            None => Err(Code::NotFound),
+        }
+    }
+
+    /// Creates the directory `name` under the full key `parent`. The parent is looked up, never
+    /// re-resolved from the root; an existing directory is kept, and any other entry there is refused.
+    pub fn layout_dir(&self, parent: &[u8], name: &[u8]) -> Result<(), Code> {
+        let key = self.child_key(parent, name, &self.budget)?;
+        let mut inner = self.inner.borrow_mut();
+        Self::layout_parent(&inner, parent)?;
+        if let Some(n) = inner.map.get(key.as_slice()) {
+            return if n.kind() == Kind::Dir { Ok(()) } else { Err(Code::Exists) };
+        }
+        self.insert_dir(&mut inner, &key, 0o755)
+    }
+
+    /// Creates the file `name` under the full key `parent` holding `data`, as a whole write with `mode`
+    /// does: the mark is the constant path `name`, and the entry gets the identity of a new file. The
+    /// caller states the target entries: a missing name, or a plain file that is replaced.
+    pub fn layout_file(&self, parent: &[u8], name: &[u8], data: &[u8], mode: u32) -> Result<(), Code> {
+        let key = self.child_key(parent, name, &self.budget)?;
+        let mut inner = self.inner.borrow_mut();
+        Self::layout_parent(&inner, parent)?;
+        let body = new_body(&self.budget)?;
+        body.borrow_mut().try_append(data).map_err(map_mem)?;
+        let ino = inner.next_ino;
+        inner.map.try_insert(key, Node { content: Content::File(body), mode, mtime_ms: 0, ino }).map_err(map_mem)?;
+        inner.next_ino += 1;
+        self.mark(name, false)
     }
 
     pub fn op(&self, op: Op<'_>) -> Result<Ok_, Code> {
