@@ -12,6 +12,12 @@ use crate::num::{
     FloatFmtError, PrintfFloatScan, PrintfIntScan, MAX_SAFE_INT_F64,
 };
 
+/// `f64_to_js_string` for the `printf`/`awk` paths, whose errors are limits: a formatting failure
+/// has no limit of its own here, and only an input past the fixed capacity can raise one.
+fn js_text(val: f64, b: &Budget) -> Result<KString, FormatLimitKind> {
+    f64_to_js_string(val, b).map_err(|e| FormatLimitKind::Mem(e.into_mem_error()))
+}
+
 pub struct PrintfOpts<'a> {
     /// Value of `$TZ` from the fiber environment (`None` when unset -> UTC).
     pub tz: Option<&'a [u8]>,
@@ -80,7 +86,9 @@ impl LeadingInt {
         }
 
         let Some(start) = self.significant else { return Some(0.0) };
-        let value = decimal_binary64(&raw[start..self.offset], 0, false);
+        // A magnitude whose scaling does not fit the parser capacity is a parse failure, which a
+        // numeric conversion reports as INF: no decimal integer of 309 digits is beyond f64::MAX.
+        let value = decimal_binary64(&raw[start..self.offset], 0, false).unwrap_or(f64::INFINITY);
         Some(if self.negative { -value } else { value })
     }
 }
@@ -713,7 +721,7 @@ pub(crate) fn resume_printf(
                     } else {
                         b""
                     };
-                    let abs_str = f64_to_js_string(val.abs(), b)?;
+                    let abs_str = js_text(val.abs(), b)?;
                     field = Some(push_padded_numeric(
                         prefix,
                         precision.unwrap_or(0),
@@ -740,7 +748,7 @@ pub(crate) fn resume_printf(
                     } else {
                         b""
                     };
-                    let abs_str = f64_to_js_string(val, b)?;
+                    let abs_str = js_text(val, b)?;
                     field = Some(push_padded_numeric(
                         prefix,
                         precision.unwrap_or(0),
@@ -825,6 +833,9 @@ pub(crate) fn resume_printf(
                         Ok(s) => s,
                         Err(FloatFmtError::Mem(e)) => return Err(FormatLimitKind::Mem(e)),
                         Err(FloatFmtError::PrecisionRange) => unreachable!(),
+                        Err(e @ FloatFmtError::Capacity) => {
+                            return Err(FormatLimitKind::Mem(e.into_mem_error()))
+                        }
                     };
                     if matches!(spec, b'f' | b'F') && flag_hash && prec == 0 && val.is_finite() {
                         body.try_push('.')?;
@@ -920,7 +931,7 @@ fn awk_str(
     let mut raw = match arg {
         Some(AwkArg::Str(raw)) => *raw,
         Some(AwkArg::Num(n)) => {
-            number = f64_to_js_string(*n, b)?;
+            number = js_text(*n, b)?;
             number.as_bytes()
         }
         None => b"",
@@ -1235,7 +1246,7 @@ pub fn format_awk_printf(
                 } else {
                     b""
                 };
-                let abs_str = f64_to_js_string(val.abs(), b)?;
+                let abs_str = js_text(val.abs(), b)?;
                 push_padded_numeric(
                     prefix,
                     precision.unwrap_or(0),
@@ -1289,10 +1300,12 @@ pub fn format_awk_printf(
                     b'f' => fmt_f64_fixed(val.abs(), prec, b).map_err(|e| match e {
                         FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
                         FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
+                        FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
                     })?,
                     b'e' | b'E' => fmt_f64_exp(val.abs(), prec, spec == b'E', false, b).map_err(|e| match e {
                         FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
                         FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
+                        FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
                     })?,
                     _ => {
                         if val == 0.0 {
@@ -1308,6 +1321,7 @@ pub fn format_awk_printf(
                             .map_err(|e| match e {
                                 FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
                                 FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
+                                FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
                             })?;
                             strip_awk_g_zeros(raw_s.as_str(), b)?
                         }
@@ -1375,6 +1389,14 @@ mod tests {
         assert_eq!(parse_leading(b"-42"), -42.0);
         assert_eq!(parse_leading(b"   42"), 42.0);
         assert_eq!(parse_leading(("9".repeat(310)).as_bytes()), f64::INFINITY);
-        assert_eq!(parse_leading(("-".to_owned() + &"9".repeat(310)).as_bytes()), f64::NEG_INFINITY);
+        assert_eq!(parse_leading(("9".repeat(1540)).as_bytes()), f64::INFINITY);
+        assert_eq!(
+            parse_leading(("-".to_owned() + &"9".repeat(1540)).as_bytes()),
+            f64::NEG_INFINITY
+        );
+        assert_eq!(
+            parse_leading(("-".to_owned() + &"9".repeat(310)).as_bytes()),
+            f64::NEG_INFINITY
+        );
     }
 }

@@ -1016,8 +1016,8 @@ impl Fiber {
                     return self.t_bad(name);
                 };
                 let mut s = KString::new_in(&self.scratch);
-                if let Err(e) = fmt_f64_js(val, &mut s).and_then(|()| s.try_push('\n')) {
-                    return Flow::Fail(Fail::Mem(e));
+                if let Err(e) = fmt_f64_js(val, &mut s).and_then(|()| s.try_push('\n').map_err(FloatFmtError::Mem)) {
+                    return Flow::Fail(Fail::Mem(e.into_mem_error()));
                 }
                 self.emit_exit(0, Chan::Stdout, s.as_str().as_bytes())
             }
@@ -1046,6 +1046,9 @@ impl Fiber {
                         self.emit_exit(2, Chan::Stderr, b"__num: precision range\n")
                     }
                     Err(FloatFmtError::Mem(e)) => Flow::Fail(Fail::Mem(e)),
+                    Err(FloatFmtError::Capacity) => {
+                        Flow::Fail(Fail::Mem(FloatFmtError::Capacity.into_mem_error()))
+                    }
                 }
             }
             b"exp" => {
@@ -1082,6 +1085,9 @@ impl Fiber {
                         self.emit_exit(2, Chan::Stderr, b"__num: precision range\n")
                     }
                     Err(FloatFmtError::Mem(e)) => Flow::Fail(Fail::Mem(e)),
+                    Err(FloatFmtError::Capacity) => {
+                        Flow::Fail(Fail::Mem(FloatFmtError::Capacity.into_mem_error()))
+                    }
                 }
             }
             b"prec" => {
@@ -1119,13 +1125,16 @@ impl Fiber {
                         self.emit_exit(2, Chan::Stderr, b"__num: precision range\n")
                     }
                     Err(FloatFmtError::Mem(e)) => Flow::Fail(Fail::Mem(e)),
+                    Err(FloatFmtError::Capacity) => {
+                        Flow::Fail(Fail::Mem(FloatFmtError::Capacity.into_mem_error()))
+                    }
                 }
             }
             b"arith" => match parse_arith_literal(arg1) {
                 Ok(val) => {
                     let mut s = KString::new_in(&self.scratch);
-                    if let Err(e) = fmt_f64_js(val, &mut s).and_then(|()| s.try_push('\n')) {
-                        return Flow::Fail(Fail::Mem(e));
+                    if let Err(e) = fmt_f64_js(val, &mut s).and_then(|()| s.try_push('\n').map_err(FloatFmtError::Mem)) {
+                        return Flow::Fail(Fail::Mem(e.into_mem_error()));
                     }
                     self.emit_exit(0, Chan::Stdout, s.as_str().as_bytes())
                 }
@@ -1140,11 +1149,11 @@ impl Fiber {
                 let r = parse_printf_int(arg1);
                 let mut s = KString::new_in(&self.scratch);
                 if let Err(e) = fmt_f64_js(r.value, &mut s)
-                    .and_then(|()| s.try_push('|'))
-                    .and_then(|()| s.try_push(if r.invalid { '1' } else { '0' }))
-                    .and_then(|()| s.try_push('\n'))
+                    .and_then(|()| s.try_push('|').map_err(FloatFmtError::Mem))
+                    .and_then(|()| s.try_push(if r.invalid { '1' } else { '0' }).map_err(FloatFmtError::Mem))
+                    .and_then(|()| s.try_push('\n').map_err(FloatFmtError::Mem))
                 {
-                    return Flow::Fail(Fail::Mem(e));
+                    return Flow::Fail(Fail::Mem(e.into_mem_error()));
                 }
                 self.emit_exit(0, Chan::Stdout, s.as_str().as_bytes())
             }
@@ -1157,8 +1166,8 @@ impl Fiber {
                 match parsed {
                     Some(v) => {
                         let mut s = KString::new_in(&self.scratch);
-                        if let Err(e) = fmt_f64_js(v, &mut s).and_then(|()| s.try_push('\n')) {
-                            return Flow::Fail(Fail::Mem(e));
+                        if let Err(e) = fmt_f64_js(v, &mut s).and_then(|()| s.try_push('\n').map_err(FloatFmtError::Mem)) {
+                            return Flow::Fail(Fail::Mem(e.into_mem_error()));
                         }
                         self.emit_exit(0, Chan::Stdout, s.as_str().as_bytes())
                     }
