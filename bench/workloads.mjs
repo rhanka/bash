@@ -30,6 +30,17 @@ export const METRICS = Object.freeze({
 export const M1_SOURCE = "echo hi";
 export const M1_EXPECT = Object.freeze({ stdout: "hi\n", stderr: "", exitCode: 0 });
 
+/** SZ-A9 snapshot comparison (OD12): the same M1/M1c workloads run against the
+ * plain kernel (`SZ_NO_SNAPSHOT=1`, artefacts under `tmp/no-snapshot/`) and the
+ * snapshot kernel (`dist/`) and the reference. The snapshot is dropped whenever
+ * M1 stays under its absolute cap (25 ms) without it, regardless of the delta. */
+export const SNAPSHOT = Object.freeze({
+  env: "SZ_NO_SNAPSHOT",
+  build: "tools/build.mjs",
+  plainOut: "tmp/no-snapshot",
+  snapshotOut: "dist",
+});
+
 /** M1c probe: first exec of a not-yet-run command in a warm shell, load included
  * (SZ §8.3). Every command still ships in the monolith, so no family is unloaded
  * yet; the closest measurable analog is the first exec of a builtin-family command
