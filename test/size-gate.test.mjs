@@ -3,13 +3,13 @@
 // node --test test/size-gate.test.mjs
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as gate from "../tools/size-gate.mjs";
-import { budgetCaps, checkIdentity, checkRaise, checkRaiseScope, checkStructure, classOf, compareBase, countPanicSites, discoverChangedFiles, evalBudget, loadBaseJudges, loadBudget, projection, raisedCaps, resolveRaiseDecision, ruleCounts } from "../tools/size-gate.mjs";
+import { budgetCaps, checkIdentity, checkRaise, checkRaiseScope, checkStructure, classOf, compareBase, countPanicSites, discoverChangedFiles, evalBudget, impliedDerivedIds, loadBaseJudges, loadBudget, projection, raisedCaps, resolveRaiseDecision, ruleCounts, validateCeilings } from "../tools/size-gate.mjs";
 import { demangle, genericKey, parseWasm } from "../tools/wasm-sections.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -43,9 +43,12 @@ const fixtureBudget = (over = {}) => ({
   targets: { pTotal: 176000, pCold: 87500 },
   nodes: [
     { id: "eager", files: ["js/eager.js"], cap: 1000 },
+    { id: "lazy", files: ["js/eager.js"], cap: 500 },
+    { id: "js-graph", derived: ["eager", "lazy"], cap: 1500 },
     { id: "core", files: ["js/core.wasm"], cap: 1000 },
     { id: "reserve", files: [], cap: 5000 },
-    { id: "p-total", derived: ["eager", "core", "families", "reserve"], cap: 100000 },
+    { id: "p-total", derived: ["js-graph", "core", "families", "reserve"], cap: 82000 },
+    { id: "p-cold", derived: ["eager", "core"], cap: 2000 },
     ...(over.nodes ?? []),
   ],
   familiesNode: { id: "families", cap: 74500 },
@@ -124,7 +127,7 @@ test("a shrink of more than 0.5% is a ratchet due", (t) => {
 test("raise needs an exact single-use Track decision, not a commit substring", (t) => {
   assert.equal(typeof gate.isRecordedOnBase, "undefined");
   const track = fixtureRoot(t, {});
-  const decision = (id, sizeRaise, outcome = { to: "go" }, selected = "approve") => JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.created", payload: { accountable: "owner", sizeRaise, dossier: { options: [{ id: "approve", sizeRaise }, { id: "reject" }], recommendation: { optionId: "approve" } } } }) + "\n" + JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.option-selected", payload: { optionId: selected, ...(selected === "approve" ? { sizeRaise } : {}) } }) + "\n" + JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.outcome", payload: outcome }) + "\n";
+  const decision = (id, sizeRaise, outcome = { to: "go" }, selected = "approve") => JSON.stringify({ aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.created", payload: { accountable: "owner", sizeRaise, dossier: { options: [{ id: "approve", sizeRaise }, { id: "reject" }], recommendation: { optionId: "approve" } } } }) + "\n" + JSON.stringify({ aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.option-selected", payload: { optionId: selected, ...(selected === "approve" ? { sizeRaise } : {}) } }) + "\n" + JSON.stringify({ aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.outcome", payload: outcome }) + "\n";
   writeFileSync(join(track, "events.jsonl"), decision("D1", { node: "core", oldCap: 1000, newCap: 1001 }) + decision("D2", { node: "core", oldCap: 1000, newCap: 1002 }));
   const resolve = (id) => resolveRaiseDecision(track, id, { runCli: () => null });
   assert.deepEqual(resolve("D1"), { node: "core", oldCap: 1000, newCap: 1001, via: "file" });
@@ -151,10 +154,14 @@ test("projection counts the larger of share and class mean, partly built include
   const p = projection(fixtureBudget(), m);
   assert.equal(p.status, "unproven");
   assert.ok(p.names.some((n) => n.name === "cat"), p.names.map((n) => n.name).join(","));
+  assert.equal(p.total, Math.round(m.rows.find((r) => r.id === "js-graph").gz + m.rows.find((r) => r.id === "core").gz + 7000 + 5000));
   const tiny = fixtureBudget({ budget: { targets: { pTotal: 1, pCold: 1 } } });
   assert.equal(projection(tiny, evalBudget(tiny, dir)).status, "fail");
-  const withMean = fixtureBudget({ budget: { classes: { simple: { members: ["cat", "ls"] }, medium: { members: [] }, heavy: { members: [] } } } });
-  withMean.families[0].merged = [{ name: "cat", gz: 6000 }];
+  const oneSample = fixtureBudget({ budget: { classes: { simple: { members: ["cat", "ls"] }, medium: { members: [] }, heavy: { members: [] } } } });
+  oneSample.families[0].merged = [{ name: "cat", gz: 6000 }];
+  assert.equal(projection(oneSample, evalBudget(oneSample, dir)).names.find((n) => n.name === "ls").counted, 3500);
+  const withMean = fixtureBudget({ budget: { classes: { simple: { members: ["cat", "ls", "c2", "c3"] }, medium: { members: [] }, heavy: { members: [] } } } });
+  withMean.families[0].merged = [{ name: "cat", gz: 6000 }, { name: "c2", gz: 6000 }, { name: "c3", gz: 6000 }];
   const pm = projection(withMean, evalBudget(withMean, dir));
   assert.equal(pm.names.find((n) => n.name === "ls").counted, 6000);
   const passAll = fixtureBudget({ budget: { targets: { pTotal: 1000000, pCold: 1 } } });
@@ -181,7 +188,7 @@ test("the CLI fails on a cap breach and passes when clean", (t) => {
     writeFileSync(join(dir, "named.wasm"), tinyWasm([["a", 2]]));
     if (cap === "exact") cap = gzipSync(eager, { level: 9 }).length;
     const coreCap = cap === 1 ? 1000 : gzipSync(core, { level: 9 }).length;
-    const budget = { ...fixtureBudget(), nodes: fixtureBudget().nodes.map((n) => (n.id === "eager" ? { ...n, cap } : n.id === "core" ? { ...n, cap: coreCap } : n)) };
+    const budget = { ...fixtureBudget(), nodes: fixtureBudget().nodes.map((n) => (n.id === "eager" ? { ...n, cap } : n.id === "lazy" ? { ...n, cap: gzipSync(eager, { level: 9 }).length } : n.id === "core" ? { ...n, cap: coreCap } : n)) };
     budget.familiesNode.cap = budget.families.reduce((s, f) => s + f.cap, 0);
     const capById = new Map([...budget.nodes.map((n) => [n.id, n.cap]), ["families", budget.familiesNode.cap], ...budget.families.map((f) => [f.id, f.cap])]);
     for (const n of budget.nodes.filter((n) => n.derived)) {
@@ -197,9 +204,12 @@ test("the CLI fails on a cap breach and passes when clean", (t) => {
     const base = join(TMP, `cli-base-${dir.split("/").pop()}`);
     rmSync(base, { recursive: true, force: true });
     mkdirSync(join(base, "tools"), { recursive: true });
+    mkdirSync(join(base, "js"), { recursive: true });
     writeFileSync(join(base, "size-budget.json"), JSON.stringify(fixtureBudget()));
     writeFileSync(join(base, "tools", "size-gate.mjs"), "// base judge\n");
     writeFileSync(join(base, "tools", "wasm-sections.mjs"), "// base parser\n");
+    writeFileSync(join(base, "js", "eager.js"), Buffer.from("x".repeat(100)));
+    writeFileSync(join(base, "js", "core.wasm"), tinyWasm([["a", 2]]));
     t.after(() => rmSync(base, { recursive: true, force: true }));
     return base;
   };
@@ -227,6 +237,8 @@ test("repo budget loads and the real kernel tree matches the R4 ceiling", () => 
   assert.deepEqual([...names].sort(), [...members].sort());
   assert.deepEqual(checkIdentity(budget), []);
   assert.deepEqual(checkStructure(budget, budget, []), []);
+  assert.deepEqual(validateCeilings(budget), []);
+  assert.ok(budget.namedBuild.namedCoreBuild.includes("cp tmp/size-target/"), budget.namedBuild.namedCoreBuild);
 });
 
 test("base judges fail closed; only the G-0 bootstrap proceeds without them", (t) => {
@@ -250,6 +262,8 @@ test("base judges fail closed; only the G-0 bootstrap proceeds without them", (t
   const yml = readFileSync(join(ROOT, ".github", "workflows", "check.yml"), "utf8");
   assert.match(yml, /tmp\/size-base/);
   assert.match(yml, /--allow-g0-bootstrap/);
+  assert.match(yml, /tmp\/size-base\/tools\/fetch-tools\.mjs/);
+  assert.match(yml, /tools\/size-gate\.mjs --base-root/);
 });
 
 test("structure pins nodes and files; removal and unlisting fail", () => {
@@ -261,7 +275,11 @@ test("structure pins nodes and files; removal and unlisting fail", () => {
   const unlisted = fixtureBudget();
   unlisted.nodes.find((n) => n.id === "core").files = ["js/other.wasm"];
   assert.match(checkStructure(unlisted, base, []).map((p) => p.fail).join(), /structure changed/);
-  assert.deepEqual(checkStructure(unlisted, base, ["core"]), []);
+  assert.match(checkStructure(unlisted, base, ["core"]).map((p) => p.fail).join(), /structure changed/);
+  const raisedCap = fixtureBudget();
+  raisedCap.nodes.find((n) => n.id === "core").cap = 1001;
+  assert.match(checkStructure(raisedCap, base, []).map((p) => p.fail).join(), /cap raised 1000 -> 1001/);
+  assert.deepEqual(checkStructure(raisedCap, base, ["core"]), []);
   const shipped = fixtureBudget();
   shipped.nodes.find((n) => n.id === "eager").files = [];
   const dir = join(TMP, "struct-empty");
@@ -276,7 +294,7 @@ test("measured totals include unbuilt families and the reserve at their caps", (
   assert.equal(row("reserve").gz, 5000);
   assert.equal(row("fs").gz, 7000);
   assert.equal(row("families").gz, 7000);
-  assert.equal(row("p-total").gz, row("eager").gz + row("core").gz + 7000 + 5000);
+  assert.equal(row("p-total").gz, row("js-graph").gz + row("core").gz + 7000 + 5000);
   assert.match(checkIdentity({ targets: { pTotal: 176001, pCold: 87500 } }).map((p) => p.fail).join(), /176000/);
   const grown = fixtureBudget();
   grown.nodes.find((n) => n.id === "eager").cap = 100000;
@@ -325,9 +343,9 @@ test("raises resolve through the track CLI when present, else the base file (B3)
   const track = fixtureRoot(t, {});
   const raise = { node: "core", oldCap: 1000, newCap: 1001 };
   const evts = (id) => [
-    { aggregate: "decision", aggregateId: id, type: "decision.created", payload: { accountable: "owner", sizeRaise: raise, dossier: { options: [{ id: "approve", sizeRaise: raise }, { id: "reject" }] } } },
-    { aggregate: "decision", aggregateId: id, type: "decision.option-selected", payload: { optionId: "approve" } },
-    { aggregate: "decision", aggregateId: id, type: "decision.outcome", payload: { to: "go" } },
+    { aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.created", payload: { accountable: "owner", sizeRaise: raise, dossier: { options: [{ id: "approve", sizeRaise: raise }, { id: "reject" }] } } },
+    { aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.option-selected", payload: { optionId: "approve" } },
+    { aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.outcome", payload: { to: "go" } },
   ];
   writeFileSync(join(track, "events.jsonl"), evts("D9").map((e) => JSON.stringify(e)).join("\n") + "\n");
   const fileOnly = (id) => resolveRaiseDecision(track, id, { runCli: () => null });
@@ -343,9 +361,9 @@ test("only the selected option approving the raise resolves (B3)", (t) => {
   const raise = { node: "core", oldCap: 1000, newCap: 1001 };
   const other = { node: "core", oldCap: 1000, newCap: 1002 };
   const write = (id, { selected, outcome, createdRaise = raise, dossier = true }) => {
-    const lines = [JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.created", payload: { accountable: "owner", sizeRaise: createdRaise, ...(dossier ? { dossier: { options: [{ id: "approve", sizeRaise: raise }, { id: "reject", sizeRaise: other }] } } : {}) } })];
-    if (selected) lines.push(JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.option-selected", payload: { optionId: selected } }));
-    if (outcome) lines.push(JSON.stringify({ aggregate: "decision", aggregateId: id, type: "decision.outcome", payload: outcome }));
+    const lines = [JSON.stringify({ aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.created", payload: { accountable: "owner", sizeRaise: createdRaise, ...(dossier ? { dossier: { options: [{ id: "approve", sizeRaise: raise }, { id: "reject", sizeRaise: other }] } } : {}) } })];
+    if (selected) lines.push(JSON.stringify({ aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.option-selected", payload: { optionId: selected } }));
+    if (outcome) lines.push(JSON.stringify({ aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.outcome", payload: outcome }));
     return lines.join("\n") + "\n";
   };
   writeFileSync(join(track, "events.jsonl"),
@@ -386,6 +404,7 @@ test("the CLI enforces the raise-PR scope (B3)", (t) => {
   writeFileSync(join(dir, "named.wasm"), tinyWasm([["a", 2]]));
   const budget = fixtureBudget({ raise: [{ decision: "D1", node: "core", oldCap: 1, newCap: 1000 }], raiseHistory: ["D1"] });
   budget.nodes.find((n) => n.id === "eager").cap = gzipSync(eager, { level: 9 }).length;
+  budget.nodes.find((n) => n.id === "lazy").cap = gzipSync(eager, { level: 9 }).length;
   budget.nodes.find((n) => n.id === "core").cap = 1000;
   budget.familiesNode.cap = budget.families.reduce((s, f) => s + f.cap, 0);
   const capById = new Map([...budget.nodes.map((n) => [n.id, n.cap]), ["families", budget.familiesNode.cap], ...budget.families.map((f) => [f.id, f.cap])]);
@@ -401,14 +420,17 @@ test("the CLI enforces the raise-PR scope (B3)", (t) => {
   mkdirSync(join(base, ".track"), { recursive: true });
   const baseBudget = fixtureBudget();
   baseBudget.nodes.find((n) => n.id === "core").cap = 1;
+  mkdirSync(join(base, "js"), { recursive: true });
   writeFileSync(join(base, "size-budget.json"), JSON.stringify(baseBudget));
   writeFileSync(join(base, "tools", "size-gate.mjs"), "// base judge\n");
   writeFileSync(join(base, "tools", "wasm-sections.mjs"), "// base parser\n");
+  writeFileSync(join(base, "js", "eager.js"), eager);
+  writeFileSync(join(base, "js", "core.wasm"), core);
   const approve = { node: "core", oldCap: 1, newCap: 1000 };
   writeFileSync(join(base, ".track", "events.jsonl"),
-    JSON.stringify({ aggregate: "decision", aggregateId: "D1", type: "decision.created", payload: { accountable: "owner", sizeRaise: approve, dossier: { options: [{ id: "approve", sizeRaise: approve }, { id: "reject" }] } } }) + "\n" +
-    JSON.stringify({ aggregate: "decision", aggregateId: "D1", type: "decision.option-selected", payload: { optionId: "approve", sizeRaise: approve } }) + "\n" +
-    JSON.stringify({ aggregate: "decision", aggregateId: "D1", type: "decision.outcome", payload: { to: "go" } }) + "\n");
+    JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type: "decision.created", payload: { accountable: "owner", sizeRaise: approve, dossier: { options: [{ id: "approve", sizeRaise: approve }, { id: "reject" }] } } }) + "\n" +
+    JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type: "decision.option-selected", payload: { optionId: "approve", sizeRaise: approve } }) + "\n" +
+    JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type: "decision.outcome", payload: { to: "go" } }) + "\n");
   t.after(() => { rmSync(dir, { recursive: true, force: true }); rmSync(base, { recursive: true, force: true }); });
   const run = (...extra) => spawnSync("node", [join(ROOT, "tools", "size-gate.mjs"), "--base-root", base, "--pr-root", dir, "--budget", join(dir, "size-budget.json"), "--named", join(dir, "named.wasm"), ...extra], { encoding: "utf8" });
   const wide = run("--changed", "size-budget.json,tools/size-gate.mjs");
