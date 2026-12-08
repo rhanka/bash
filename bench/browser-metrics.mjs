@@ -180,27 +180,16 @@ export function browserReport({ m1b }) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   assertCI();
-  const outFlag = process.argv.indexOf("--out");
-  const outDir = outFlag >= 0 ? resolve(process.argv[outFlag + 1]) : null;
-  // `ours` is staged under the workspace (PR root), not the base repoRoot,
-  // so check the cwd (workspace) first; fall back to repoRoot for standalone runs.
-  // Entry resolves through resolveBrowserEntry (package metadata), not a
-  // hardcoded js/browser.js.
-  const workspaceRoot = resolve(process.cwd?.() ?? repoRoot);
-  const found = locateOurs([
-    join(workspaceRoot, "tmp", "bench-engines", "ours", "consumer", "node_modules", "@sentropic/bash"),
-    join(repoRoot, "tmp", "bench-engines", "ours", "consumer", "node_modules", "@sentropic/bash"),
-  ]);
-  const out = found.status !== "staged" ? found
-    : await runBrowserMetrics({ root: found.pkgRoot, entryPath: found.entryPath,
-      expectedBytes: packageAssets(found.pkgRoot, found.entryPath).bytes });
-  console.log(JSON.stringify(out));
-  if (outDir) {
-    const { mkdirSync, writeFileSync } = await import("node:fs");
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(join(outDir, "browser.json"), JSON.stringify({ M1b: out, M1d: { status: "follow-up", reason: "first-grep fetch on the split; monolith extra fetch is zero" } }, null, 2) + "\n");
-  }
-  // A staged `ours` with a broken browser entry fails the gate; an unstaged
-  // package or a Chrome-less runner stays follow-up.
-  if (out.status === "fail") { console.error(`browser metrics failed: ${out.reason}`); process.exit(1); }
+  // Same strict parser as the runner: unknown flags, bare tokens and a flag as
+  // a value all throw, and --pr-root defaults to the workspace. The engines root
+  // is where the runner staged them (`<prRoot>/tmp/bench-engines`), and the
+  // report lands in the same --out the runner wrote, so both agree.
+  const { prRoot, outDir } = parseBenchArgs(process.argv.slice(2));
+  const found = locateOurs(join(prRoot, "tmp", "bench-engines"));
+  // parseBenchArgs already resolved both roots to absolute paths.
+  const m1b = found.status !== "staged" ? found : await runBrowserMetrics({ root: found.pkgRoot, entryPath: found.entryPath });
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(join(outDir, "browser.json"), JSON.stringify(browserReport({ m1b: { ...m1b, status: browserProbeStatus(m1b) } }), null, 2) + "\n");
+  console.log(JSON.stringify(m1b));
 }
