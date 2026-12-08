@@ -57,18 +57,27 @@ function demangleLegacy(s) {
   return parts.join("::");
 }
 
+// Rust v0 base-62 digit: 0-9 are 0-9, a-z are 10-35, A-Z are 36-61; -1 is not
+// a digit. The uppercase range is the one an ASCII-fold shortcut gets wrong.
+export function base62Digit(c) {
+  if (c >= "0" && c <= "9") return c.charCodeAt(0) - 48;
+  if (c >= "a" && c <= "z") return c.charCodeAt(0) - 97 + 10;
+  if (c >= "A" && c <= "Z") return c.charCodeAt(0) - 65 + 36;
+  return -1;
+}
+
 // Rust v0 (`_R...`) demangle: extracts the path for classification and grouping.
 function demangleV0(s) {
   if (!s.startsWith("_R")) return null;
   let i = 2;
   const n = s.length;
+  // A bare `_` is 0; otherwise the base-62 number ended by `_` is n+1, which
+  // makes `0_` the shortest one-character number and keeps the offset 0 off
+  // the wire. Uppercase digits carry 36-61: `BA_` is 37*62+36+1.
   const base62 = () => {
     if (s[i] === "_") { i++; return 0; }
-    let v = 0;
-    while (i < n && s[i] !== "_") {
-      const c = s.charCodeAt(i++);
-      v = v * 62 + (c <= 57 ? c - 48 : c <= 122 ? c - 97 + 10 : c - 65 + 36);
-    }
+    let v = 0, d = 0;
+    while (i < n && s[i] !== "_" && (d = base62Digit(s[i])) >= 0) { v = v * 62 + d; i++; }
     if (s[i] === "_") i++;
     return v + 1;
   };
@@ -84,6 +93,15 @@ function demangleV0(s) {
   };
   const BASIC = { a: "i8", b: "bool", c: "char", d: "f64", e: "str", f: "f32", h: "u8", i: "isize", j: "usize", l: "i32", m: "u32", n: "i128", o: "u128", s: "i16", t: "u16", u: "()", v: "...", x: "i64", y: "u64", z: "!", p: "_" };
   const backref = (fn) => { const off = base62(); const saved = i; i = 2 + off; const r = fn(); i = saved; return r; };
+  // A plain decimal constant (a value ended by `_`) is erased, as before; one
+  // carrying a letter digit is shown as an unread tag, where the descent depth
+  // instead of the rustc depth check catches deep inputs.
+  const constant = () => {
+    const from = i;
+    base62();
+    const num = s.slice(from, i);
+    return /^[0-9]*_$/.test(num) ? "_" : `?(${num})`;
+  };
   function path(depth = 0) {
     if (depth > 40) throw new Error("demangle: path too deep");
     if (i >= n) return "?";
@@ -105,7 +123,7 @@ function demangleV0(s) {
       const args = [];
       while (i < n && s[i] !== "E") {
         if (s[i] === "K") { i++; cnst(depth + 1); args.push("_"); }
-        else if (s[i] === "L") { i++; base62(); }
+        else if (s[i] === "L") { i++; args.push(constant()); }
         else args.push(type(depth + 1));
       }
       if (s[i] === "E") i++;
@@ -119,6 +137,8 @@ function demangleV0(s) {
     if (i >= n) return "_";
     const tag = s[i++];
     if (tag === "B") return backref(() => cnst(depth + 1));
+    // A constant literal is read through the same range as everywhere else.
+    if (tag === "L") return constant();
     if (tag === "p" || BASIC[tag]) { while (i < n && s[i] !== "_") i++; if (s[i] === "_") i++; return "_"; }
     return "_";
   }
