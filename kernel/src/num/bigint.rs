@@ -576,17 +576,20 @@ mod parser_support_tests {
         assert!(!far.mul_u32(32), "2^3452 * 32 = 2^3457 does not fit");
     }
 
-    /// `mul` likewise: two operands whose limb counts sum past the capacity still multiply when the
-    /// product fits.
+    /// `mul` fails on the schoolbook carry alone: a product that fits is returned even when the
+    /// operands' widths sum past the capacity.
     #[test]
-    fn mul_measures_the_product_not_the_limbs() {
+    fn mul_fails_only_on_the_carry() {
         let mut high = BigUint::from_u64(1);
         assert!(high.shl(3398));
         let low = BigUint::from_u64(3);
         let product = high.mul(&low).expect("2^3398 * 3 fits");
         assert_eq!(product.bits(), 3400);
+        assert_eq!(product.high(3), 0b110, "2^3398 * 3 = 0b11 << 3398");
         let mut over = BigUint::from_u64(1);
         assert!(over.shl(3455));
         assert!(over.mul(&low).is_none(), "2^3455 * 3 does not fit");
+        assert!(over.mul(&BigUint::from_u64(1)).is_some(), "multiplying by one fits");
+        assert_eq!(over.bits(), CAP_BITS as u32);
     }
 }
