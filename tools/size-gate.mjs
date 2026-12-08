@@ -2,16 +2,24 @@
 // Size gate (lot SZ-0a, spec SZ §8.1-§8.2): measures the §2 budget tree on the
 // named build, prints the summary table with raw/gzip-9 bytes and the ratio to
 // just-bash, and fails on any cap breach, ratchet due, raise violation, or
-// rule-count regression. Base-commit judges: caps come from size-budget.json and
-// a PR can only raise them with a `raise` record (see §8.2). Node built-ins only.
+// rule-count regression. Base-commit judges (SZ §8.1): the budget, this script
+// and wasm-sections.mjs are executed from a base worktree (--base-root); the PR
+// tree (--pr-root) is only data. Any failure to obtain the base judges fails
+// the gate. The one declared exception is the G-0 bootstrap
+// (--allow-g0-bootstrap), used only when the base has no size-budget.json yet.
+// Caps under test come from the PR budget; every value must equal the base or
+// be a ratchet lowering or an authorized raise. Node built-ins only.
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
-import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { genericKey, parseWasm } from "./wasm-sections.mjs";
 
 export const JB_RATIO_BASE = 353000;
+// §2 cap-sum identity: the targets are spec constants, not allocations.
+export const IDENTITY = Object.freeze({ pTotal: 176000, pCold: 87500 });
+// Base-commit judges (SZ §8.1): these files must be obtained from the base.
+export const JUDGE_FILES = ["size-budget.json", "tools/size-gate.mjs", "tools/wasm-sections.mjs"];
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PANIC_RE = /\b(?:unwrap|expect)\s*\(|\b(?:panic|assert|assert_eq|assert_ne|debug_assert|unreachable|todo|unimplemented)!\s*\(/g;
 
@@ -66,12 +74,19 @@ export function evalBudget(budget, root) {
   const ratchets = [];
   const byId = new Map();
   const measureLeaf = (node) => {
-    if (!node.files || node.files.length === 0) return { raw: 0, gz: 0, status: "na" };
+    // The reserve is an allocation, never a file: it counts at its cap (B5).
+    if (node.id === "reserve") return { raw: 0, gz: node.cap, status: "na" };
+    // An empty or missing files entry for a shipped artefact fails (B2): only
+    // an unbuilt family may carry no files yet.
+    if (!node.files || node.files.length === 0) {
+      if (node.unbuilt) return { raw: 0, gz: node.cap, status: "unbuilt" };
+      return { raw: 0, gz: 0, status: "missing", missingFile: "(no files entry)" };
+    }
     let raw = 0, gz = 0;
     for (const f of node.files) {
       if (!existsSync(join(root, f))) {
-        if (node.unbuilt) return { raw: 0, gz: 0, status: "unbuilt" };
-        return { raw: 0, gz: 0, status: "missing" };
+        if (node.unbuilt) return { raw: 0, gz: node.cap, status: "unbuilt" };
+        return { raw: 0, gz: 0, status: "missing", missingFile: f };
       }
       const m = measureFile(root, f);
       raw += m.raw; gz += m.gz;
@@ -81,23 +96,29 @@ export function evalBudget(budget, root) {
   for (const n of [...budget.nodes.filter((n) => !n.derived), ...budget.families.map((f) => ({ ...f, label: `family ${f.id}` }))]) {
     const m = measureLeaf(n);
     const row = { id: n.id, label: n.label ?? n.id, ...m, cap: n.cap };
-    if (m.status === "missing") failures.push(`${n.id}: ${n.files.find((f) => !existsSync(join(root, f)))} is missing; run make build first`);
+    if (m.status === "missing") failures.push(`${n.id}: ${m.missingFile} is missing; run make build first`);
     else if (m.status === "ok" && m.gz > n.cap) { row.status = "breach"; failures.push(`${n.id}: ${m.gz} B gz exceeds cap ${n.cap} B`); }
     else if (m.status === "ok" && m.gz < n.cap * 0.995) ratchets.push(`${n.id}: ${m.gz} B gz is more than 0.5% under cap ${n.cap} B; lower the cap in this PR`);
+    else if (m.status === "unbuilt" && m.gz > n.cap) { row.status = "breach"; failures.push(`${n.id}: unbuilt at cap ${m.gz} B gz exceeds cap ${n.cap} B`); }
     rows.push(row);
     byId.set(n.id, row);
   }
-  // The families aggregate exists for the table once family files ship.
+  // The families aggregate counts built families measured and unbuilt families
+  // and the reserve at their caps, so the measured P_total stays consistent
+  // with a cap that includes them (B5); the aggregate sum is gated (breach and
+  // ratchet once any family ships).
   const famRows = budget.families.map((f) => byId.get(f.id));
   const famBuilt = famRows.some((r) => r.status === "ok" || r.status === "breach");
   const famRow = { id: "families", label: budget.familiesNode.label, raw: famRows.reduce((s, r) => s + r.raw, 0), gz: famRows.reduce((s, r) => s + r.gz, 0), cap: budget.familiesNode.cap, status: famBuilt ? (famRows.some((r) => r.status === "breach") ? "breach" : "ok") : "unbuilt" };
-  if (famRow.status === "breach") failures.push(`families: ${famRow.gz} B gz exceeds cap ${famRow.cap} B`);
+  if (famRow.gz > famRow.cap) { famRow.status = "breach"; failures.push(`families: ${famRow.gz} B gz exceeds cap ${famRow.cap} B`); }
+  else if (famBuilt && famRow.gz < famRow.cap * 0.995) ratchets.push(`families: ${famRow.gz} B gz is more than 0.5% under cap ${famRow.cap} B; lower the cap in this PR`);
   rows.push(famRow);
   byId.set("families", famRow);
   for (const n of budget.nodes.filter((n) => n.derived)) {
     const kids = n.derived.map((id) => byId.get(id));
     const row = { id: n.id, label: n.label, raw: kids.reduce((s, r) => s + (r?.raw ?? 0), 0), gz: kids.reduce((s, r) => s + (r?.gz ?? 0), 0), cap: n.cap, status: "ok" };
-    if (kids.some((r) => !r || r.status === "missing")) { row.status = "missing"; failures.push(`${n.id}: a component is missing; run make build first`); }
+    if (kids.some((r) => !r)) { row.status = "missing"; failures.push(`${n.id}: unknown component in derived list; the budget structure is corrupt`); }
+    else if (kids.some((r) => r.status === "missing")) { row.status = "missing"; failures.push(`${n.id}: a component is missing; run make build first`); }
     else if (row.gz > n.cap) { row.status = "breach"; failures.push(`${n.id}: ${row.gz} B gz exceeds cap ${n.cap} B`); }
     else if (row.gz > 0 && row.gz < n.cap * 0.995 && !kids.some((r) => r.status === "unbuilt")) ratchets.push(`${n.id}: ${row.gz} B gz is more than 0.5% under cap ${n.cap} B; lower the cap in this PR`);
     rows.push(row);
@@ -106,30 +127,97 @@ export function evalBudget(budget, root) {
   return { rows, failures, ratchets };
 }
 
+export function classOf(budget, name) {
+  for (const [cls, c] of Object.entries(budget.classes)) {
+    if (cls === "note") continue;
+    if ((c.members ?? []).includes(name)) return cls;
+  }
+  return null;
+}
+
+// P_total at parity (§8.2): measured JS + measured core + for each family the
+// measured bytes plus, for each name not yet merged, the larger of its
+// allocated share (family cap over family names) and the measured mean of its
+// class. A partly built family contributes its measured bytes plus the shares
+// of its names still on an allocated share. `names` lists the names still on
+// an allocated share for the table; `perClass` carries samples and means.
 export function projection(budget, measured) {
   const m = new Map(measured.rows.map((r) => [r.id, r]));
-  const famProj = budget.families.map((f) => {
+  const merged = new Map();
+  for (const f of budget.families) for (const e of (f.merged ?? [])) merged.set(e.name, e.gz);
+  const meanOf = (cls) => {
+    const vs = [...merged].filter(([n]) => classOf(budget, n) === cls).map(([, gz]) => gz);
+    return vs.length ? vs.reduce((s, v) => s + v, 0) / vs.length : null;
+  };
+  const means = Object.fromEntries(Object.keys(budget.classes).filter((k) => k !== "note").map((c) => [c, meanOf(c)]));
+  const names = [];
+  let famProj = 0;
+  for (const f of budget.families) {
     const r = m.get(f.id);
-    return r.status === "ok" || r.status === "breach" ? r.gz : f.cap;
-  }).reduce((s, v) => s + v, 0);
-  const reserve = budget.nodes.find((n) => n.id === "reserve")?.cap ?? 0;
-  const total = (m.get("js-graph")?.gz ?? 0) + (m.get("core")?.gz ?? 0) + famProj + reserve;
-  const allBuilt = budget.families.every((f) => ["ok", "breach"].includes(m.get(f.id).status));
-  const status = total > budget.targets.pTotal ? "fail" : allBuilt ? "pass" : "unproven";
-  return { total, target: budget.targets.pTotal, status };
+    const built = r && (r.status === "ok" || r.status === "breach");
+    if (!(f.names ?? []).length) { famProj += built ? r.gz : f.cap; continue; }
+    const share = f.cap / f.names.length;
+    let sub = built ? r.gz : 0;
+    for (const n of f.names) {
+      if (merged.has(n)) continue;
+      const cls = classOf(budget, n);
+      const counted = Math.max(share, cls && means[cls] != null ? means[cls] : share);
+      sub += counted;
+      names.push({ name: n, family: f.id, class: cls, counted: Math.round(counted) });
+    }
+    famProj += sub;
+  }
+  const total = Math.round((m.get("js-graph")?.gz ?? 0) + (m.get("core")?.gz ?? 0) + famProj);
+  const unmergedIn = (cls) => names.filter((n) => n.class === cls).length;
+  const samplesIn = (cls) => [...merged].filter(([n]) => classOf(budget, n) === cls).length;
+  const perClass = Object.fromEntries(Object.keys(means).map((c) => [c, { samples: samplesIn(c), mean: means[c], unmerged: unmergedIn(c) }]));
+  // pass: at or under target AND every class has three merged samples or no
+  // name left on an allocated share; fail: above target; else unproven.
+  const proven = Object.keys(means).every((c) => perClass[c].samples >= 3 || perClass[c].unmerged === 0);
+  const status = total > budget.targets.pTotal ? "fail" : proven ? "pass" : "unproven";
+  return { total, target: budget.targets.pTotal, status, names, perClass };
 }
 
-export function baseBudget(ref) {
-  const r = spawnSync("git", ["show", `${ref}:size-budget.json`], { encoding: "utf8" });
-  if (r.status !== 0) return null;
-  return JSON.parse(r.stdout);
+export function loadBaseJudges(baseRoot, { bootstrap = false } = {}) {
+  if (!baseRoot || !existsSync(baseRoot)) throw new Error(`size gate: missing --base-root (base worktree); refusing to judge the PR with PR judges (SZ §8.1)`);
+  const missing = JUDGE_FILES.filter((f) => !existsSync(join(baseRoot, f)));
+  if (missing.length && !bootstrap) {
+    throw new Error(`size gate: base judges missing (${missing.join(", ")}); declare the one-time G-0 bootstrap or run base judges (SZ §8.1)`);
+  }
+  if (missing.length) {
+    return { baseBudget: null, bootstrap: true, from: `G-0 bootstrap (--allow-g0-bootstrap): base ${baseRoot} has no size judges yet; PR judges as the declared one-time exception` };
+  }
+  return { baseBudget: JSON.parse(readFileSync(join(baseRoot, "size-budget.json"), "utf8")), bootstrap: false, from: `base judges ${baseRoot}` };
 }
 
-export function checkRaise(budget, base, isRecorded) {
-  const problems = [];
-  if (!base) return [{ notice: "no base size-budget.json; initial caps recorded by SZ-0a" }];
-  const capsOf = (b) => new Map([...b.nodes.map((n) => [n.id, n.cap]), ...b.families.map((f) => [f.id, f.cap]), ...Object.entries(b.rules).map(([k, v]) => [`rules.${k}`, v.ceiling])]);
+// Raise decisions resolve through the base branch Track store (SZ §8.2): the
+// base .track/events.jsonl is parsed read-only (no `track` CLI here) for a
+// decision.created with accountable owner carrying an exact sizeRaise record
+// {node, oldCap, newCap} plus a decision.outcome. Anything else — including a
+// commit-message substring — does not resolve.
+export function resolveRaiseDecision(trackDir, decisionId) {
+  let text;
+  try { text = readFileSync(join(trackDir, "events.jsonl"), "utf8"); } catch { return null; }
+  let created = null, decided = false;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    if (e.aggregate !== "decision" || e.aggregateId !== decisionId) continue;
+    if (e.type === "decision.created" && e.payload?.accountable === "owner" && e.payload?.sizeRaise) created = e.payload.sizeRaise;
+    if (e.type === "decision.outcome" && (e.payload?.to === "go" || typeof e.payload?.optionId === "string")) decided = true;
+  }
+  if (!created || !decided) return null;
+  const { node, oldCap, newCap } = created;
+  if (typeof node !== "string" || typeof oldCap !== "number" || typeof newCap !== "number") return null;
+  return { node, oldCap, newCap };
+}
+
+export function checkRaise(budget, base, resolve) {
+  if (!base) return { problems: [{ notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a" }], authorized: [] };
+  const capsOf = (b) => new Map([...b.nodes.map((n) => [n.id, n.cap]), ...b.families.map((f) => [f.id, f.cap]), ["families", b.familiesNode.cap], ...Object.entries(b.rules).map(([k, v]) => [`rules.${k}`, v.ceiling])]);
   const before = capsOf(base);
+  const problems = [], authorized = [];
   const raised = [];
   for (const [id, cap] of capsOf(budget)) {
     if ((before.get(id) ?? cap) < cap) raised.push({ id, oldCap: before.get(id), newCap: cap });
