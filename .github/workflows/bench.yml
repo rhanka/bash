@@ -75,12 +75,30 @@ jobs:
         run: |
           SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-pr" node tools/fetch-tools.mjs
           SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-pr" node tools/build.mjs
+      - name: Detect a change to the bench judges
+        run: |
+          if git diff --quiet "$GITHUB_BASE_SHA" HEAD -- bench/; then echo "JUDGES_CHANGED=0" >> "$GITHUB_ENV"; else echo "JUDGES_CHANGED=1" >> "$GITHUB_ENV"; fi
+      # Base judges always run. When the PR changes bench/ itself, the base
+      # judges cannot validate their own replacement (a broken base would block
+      # its fix), so the PR judges below become authoritative and the base run
+      # is reported only. bench/** is owner-reviewed (CODEOWNERS).
       - name: Run the interleaved baseline bench (base judges the PR tree)
-        run: node tmp/bench-base/bench/run.mjs --base-root tmp/bench-base --pr-root . --out tmp/bench-results
+        run: |
+          node tmp/bench-base/bench/run.mjs --base-root tmp/bench-base --pr-root . --out tmp/bench-results && exit 0
+          if [ "$JUDGES_CHANGED" = "1" ]; then echo "::warning::base judges did not pass; this PR changes bench/, so the PR-judge self-check decides"; exit 0; fi
+          exit 1
+      - name: Self-check the PR judges (only when bench/ changes; must pass)
+        if: env.JUDGES_CHANGED == '1'
+        run: |
+          cp -a tmp/bench-base tmp/bench-cand
+          rm -rf tmp/bench-cand/bench && cp -a bench tmp/bench-cand/bench
+          node tmp/bench-cand/bench/run.mjs --base-root tmp/bench-cand --pr-root . --out tmp/bench-self
       - name: Probe the browser metrics (report only, info only, never gating)
         run: node tmp/bench-base/bench/browser-metrics.mjs --base-root tmp/bench-base --pr-root . --out tmp/bench-results || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: sz-0b-baseline
-          path: tmp/bench-results/
+          path: |
+            tmp/bench-results/
+            tmp/bench-self/

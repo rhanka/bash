@@ -499,3 +499,13 @@ test("the served bytes are what the page pulled, minus page and favicon", () => 
   assert.match(src, /parseBenchArgs/); // the runner's strict parser, not a bespoke loop
   assert.ok(!src.includes('indexOf("--out")'));
 });
+
+test("a PR that changes bench/ must also pass with its own judges", () => {
+  const yml = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
+  assert.match(yml, /git diff --quiet "\$GITHUB_BASE_SHA" HEAD -- bench\//);
+  assert.match(yml, /if: env\.JUDGES_CHANGED == '1'/);
+  assert.match(yml, /cp -a bench tmp\/bench-cand\/bench/);
+  assert.match(yml, /node tmp\/bench-cand\/bench\/run\.mjs --base-root tmp\/bench-cand --pr-root \. --out tmp\/bench-self/);
+  // Without a judge change, a failing base-judge run still fails the job.
+  assert.match(yml, /if \[ "\$JUDGES_CHANGED" = "1" \]; then [^\n]*exit 0; fi\n\s*exit 1/);
+});
