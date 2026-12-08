@@ -7,11 +7,9 @@ CODEOWNERS @rhanka
 .github/** @rhanka
 .github/workflows/** @rhanka
 Makefile @rhanka
-tools/build.mjs @rhanka
-tools/lib.mjs @rhanka
-tools/fetch-tools.mjs @rhanka
-tools/pins.json @rhanka
-tools/size-gate.mjs @rhanka
-tools/wasm-sections.mjs @rhanka
+tools/** @rhanka
+.cargo/** @rhanka
+kernel/Cargo.toml @rhanka
+kernel/build.rs @rhanka
 size-budget.json @rhanka
 bench/** @rhanka
