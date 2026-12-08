@@ -130,3 +130,11 @@ test("the spike programs instantiate the core with stubbed imports", async () =>
   assert.match(src, /WebAssembly\.instantiate\(coreMod, stubs\)/);
   assert.doesNotMatch(src, /WebAssembly\.instantiate\(readFileSync\(corePath\)\)/);
 });
+
+test("a valid loader yields the measured status, not an error", async () => {
+  const { loaderState, probeStatus } = await import("../bench/spike-b1.mjs");
+  const st = loaderState("l.js", { loadModule() {}, loaded() {} });
+  assert.deepEqual(st, { ok: true, reason: null });
+  assert.equal(probeStatus({ loader: st.ok, error: st.reason }), "measured");
+  assert.match(loaderState("l.js", {}).reason, /exports no loadModule/);
+});

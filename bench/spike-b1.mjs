@@ -136,8 +136,9 @@ export function sample({ root, corePath, familyDir }, source) {
 /** The loader is importable from the packed tree and exports the two APIs the
  * programs call; anything else is a declared state, not an error. */
 export function loaderState(loader, mod) {
-  return { ok: typeof mod?.[LOADER_API.load] === "function" && typeof mod?.[LOADER_API.list] === "function",
-    reason: `${loader} exports no ${LOADER_API.load}()/${LOADER_API.list}()` };
+  const ok = typeof mod?.[LOADER_API.load] === "function" && typeof mod?.[LOADER_API.list] === "function";
+  // A valid loader carries no reason: probeStatus reports any reason as an error.
+  return { ok, reason: ok ? null : `${loader} exports no ${LOADER_API.load}()/${LOADER_API.list}()` };
 }
 
 /** A record with no measurement at all: the state alone, for a split step that
