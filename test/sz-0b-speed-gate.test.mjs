@@ -9,12 +9,21 @@ test("median and nearest-rank p95 match the L2 harness convention", () => {
   assert.equal(p95([1, 2, 3, 4]), 4);
 });
 
-test("the Annex H regression gate fails only past both max(10%, floor) and the p95 spread", () => {
-  assert.equal(isRegression(11, 10, 12, "ms"), false); // +1.0: past 10% but inside the spread
-  assert.equal(isRegression(12, 10, 10.5, "ms"), true); // +2.0: past both
+test("the Annex H regression gate judges the median against max(10%, floor) (SZ §8.3)", () => {
+  // Median with a fixed relative floor: the p95 tail spread is tail noise, not
+  // a median-shift gate, so it never masks a regression.
+  assert.equal(isRegression(11, 10, 12, "ms"), false); // +1.0: at the 10% bound
+  assert.equal(isRegression(12, 10, 100, "ms"), true); // +2.0: past the floor despite a huge tail spread
   assert.equal(isRegression(10.5, 10, 12, "ms"), false); // exactly max(10%, 0.5): not exceeding
-  assert.equal(isRegression(0.075, 0.05, 0.055, "subMs"), true); // +0.025 past the 0.02 sub-ms floor and the spread
+  assert.equal(isRegression(0.075, 0.05, 0.055, "subMs"), true); // +0.025 past the 0.02 sub-ms floor
   assert.equal(isRegression(9, 10, 12, "ms"), false); // improvement is never a regression
+});
+
+test("isRegression fails closed when baseP95 or the floor is missing", () => {
+  assert.equal(isRegression(11, 10, null, "ms"), true);
+  assert.equal(isRegression(11, 10, undefined, "ms"), true);
+  assert.equal(isRegression(11, 10, 12, "unknown"), true);
+  assert.equal(isRegression(11, null, 12, "ms"), true);
 });
 
 test("validity pins the reference to 0.6x-1.25x of the recorded value", () => {
@@ -57,12 +66,43 @@ test("a cap breached on both base and PR with no regression is an open breach, n
 });
 
 test("a regression on top of an open breach fails the gate", () => {
-  const regressed = { M2: { ours: 0.3, ref: 0.314, base: 0.237, baseP95: 0.24 } }; // both breach, PR grows past max(10%, floor) and the spread
+  const regressed = { M2: { ours: 0.3, ref: 0.314, base: 0.237, baseP95: 0.24 } }; // both breach, PR grows past max(10%, floor)
   const out = decideSpeed(regressed, METRICS);
   assert.equal(out.metrics.M2.verdict, "fail");
   assert.equal(out.metrics.M2.checks.regression, false);
   assert.equal(out.verdict, "fail");
   assert.deepEqual(out.openBreaches, []);
+});
+
+test("an open breach requires the SAME breached check on the base", () => {
+  // Base breached only ratio (0.237/0.314 > 0.54 false? use clearer numbers):
+  // Base ratio-breached but absolute-clean, PR absolute-breached but ratio-clean
+  // must be a new fail, not an open breach.
+  // M3a: ratioCap 0.20, absolute 0.070. Base 0.03/0.10 = 0.30 (ratio breach), 0.03 <= 0.070 (absolute clean).
+  // PR 0.08/0.42 = 0.19 (ratio clean), 0.08 > 0.070 (absolute breach). Same-check fails -> fail.
+  const mismatch = decideMetric({ ours: 0.08, ref: 0.42, base: 0.03, baseP95: 0.031, cap: METRICS.M3a });
+  assert.equal(mismatch.verdict, "fail");
+  // Same check on the base (absolute breach on both, ratio clean) is an open breach.
+  const same = decideMetric({ ours: 0.08, ref: 0.42, base: 0.09, baseP95: 0.091, cap: METRICS.M3a });
+  // Base 0.09/0.42 = 0.21 > 0.20 also ratio-breaches; PR ratio is clean so ratio side is trivially same,
+  // and both breach absolute, so open breach when no regression. PR 0.08 vs base 0.09 is an improvement.
+  assert.equal(same.verdict, "open breach");
+});
+
+test("a null base never yields an open breach (fail closed)", () => {
+  const out = decideSpeed({ M2: { ours: 0.236, ref: 0.314, base: null, baseP95: null } }, METRICS);
+  assert.equal(out.metrics.M2.verdict, "fail");
+  assert.equal(out.verdict, "fail");
+});
+
+test("void is evaluated before fail so the retry loop runs", () => {
+  const out = decideSpeed({
+    M1: { ours: 24, ref: 100, base: null, baseP95: null }, // fail (ratio)
+    M2: { ours: 0.1, ref: 5.0, base: null, baseP95: null }, // void (reference out of band)
+  }, METRICS);
+  assert.equal(out.metrics.M1.verdict, "fail");
+  assert.equal(out.metrics.M2.verdict, "void");
+  assert.equal(out.verdict, "void");
 });
 
 test("a ratio breach fails the gate even when the absolute passes", () => {

@@ -16,12 +16,18 @@ export function p95(xs) {
 
 const FLOOR = Object.freeze({ subMs: 0.02, ms: 0.5, mem: 1000000 });
 
-/** Annex H regression gate: fails only if the regression exceeds BOTH max(10%, floor)
- * and the baseline p95 spread. Equality on either bound is not a regression. */
+/** Annex H / SZ §8.3 regression gate: the median shift must exceed a fixed
+ * relative floor max(10% of baseMedian, FLOOR[floor]). The p95-minus-median
+ * tail spread is NOT a gate term (it measures tail noise and GC spikes, not a
+ * median shift, and would mask real regressions). Fails closed: a missing
+ * baseMedian, baseP95 or floor counts as a regression. Equality is not a
+ * regression. SZ §8.3: rule (c) judges base-to-PR median growth against the
+ * agreed budget; validity bands already pin the reference runner. */
 export function isRegression(ours, baseMedian, baseP95, floor) {
+  if (!Number.isFinite(baseMedian) || !Number.isFinite(baseP95) || !(floor in FLOOR)) return true;
   const growth = ours - baseMedian;
   if (growth <= 0) return false;
-  return growth > Math.max(0.1 * baseMedian, FLOOR[floor]) && growth > (baseP95 - baseMedian);
+  return growth > Math.max(0.1 * baseMedian, FLOOR[floor]);
 }
 
 export function checkValidity(ref, recorded) {
@@ -56,10 +62,17 @@ export function decideMetric({ ours, ref, base, baseP95, cap }) {
       reason: `ratio ${ratio.toFixed(3)} <= ${cap.ratioCap}, ours ${ours} <= ${cap.absolute}, no base regression`,
     };
   }
-  const baseCapBreach = base !== null && base !== undefined
-    && (base / refEff > cap.ratioCap || (cap.absolute !== null && cap.absolute !== undefined && base > cap.absolute));
-  const oursCapBreach = !checks.ratio || !checks.absolute;
-  if (oursCapBreach && baseCapBreach && checks.regression) {
+  const oursRatioBreach = !checks.ratio;
+  const oursAbsBreach = !checks.absolute;
+  const hasBase = base !== null && base !== undefined;
+  const baseRatioBreach = hasBase && Number.isFinite(base) && base / refEff > cap.ratioCap;
+  const baseAbsBreach = hasBase && Number.isFinite(base)
+    && cap.absolute !== null && cap.absolute !== undefined && base > cap.absolute;
+  // Open breach requires the SAME breached check on the base: a PR breaching
+  // absolute while the base only breached ratio is a new breach, not open.
+  const sameBreach = (!oursRatioBreach || baseRatioBreach) && (!oursAbsBreach || baseAbsBreach);
+  const oursCapBreach = oursRatioBreach || oursAbsBreach;
+  if (oursCapBreach && hasBase && sameBreach && checks.regression) {
     return {
       verdict: "open breach", ratio, checks, openBreach: true,
       reason: `open breach (G1 must close): ours ${ours} and base ${base} breach the cap (ref ${ref}, ratio ${ratio.toFixed(3)} vs ${cap.ratioCap}, absolute ${cap.absolute}), no base regression`,
@@ -85,6 +98,8 @@ export function decideSpeed(results, caps) {
       ratio: metrics[name].ratio ?? null, ratioCap: caps[name].ratioCap, absolute: caps[name].absolute,
     }));
   const verdicts = Object.values(metrics).map((m) => m.verdict);
-  const verdict = verdicts.includes("fail") ? "fail" : verdicts.includes("void") ? "void" : "pass";
+  // Void before fail: a void reference must trigger the retry loop even when
+  // another metric already fails this attempt.
+  const verdict = verdicts.includes("void") ? "void" : verdicts.includes("fail") ? "fail" : "pass";
   return { verdict, metrics, openBreaches };
 }
