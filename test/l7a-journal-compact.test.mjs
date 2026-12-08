@@ -137,16 +137,20 @@ for (const entry of ["exec", "execSync"]) {
   });
 }
 
-test("journaling and the default both take the ordinary setup (OD12: no snapshot in the shipped kernel)", async () => {
+test("journaling stays off the one-call setup, and the default takes it", async () => {
   const { createFacade } = await import("../host/core/facade.js");
   const { nodeLoader } = await import("../host/node/load.js");
   const { readFileSync } = await import("node:fs");
   const mod = new WebAssembly.Module(readFileSync(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url)));
   const { Bash: B } = createFacade({ ...nodeLoader, syncModule: () => mod, asyncModule: async () => mod, precompile: async () => {} });
-  for (const options of [{}, { journal: true }, { journal: false }]) {
+  // `journal` is a classified option, so supplying it disqualifies the one call; the bare default
+  // is the case the one call exists for.
+  for (const [options, setup] of [[{}, "__restore_default"], [{ journal: true }, "configure"],
+    [{ journal: false }, "configure"]]) {
     let seen;
     const b = new B({ ...options, [INTERNAL]: { inspect: (s) => { seen = s; } } });
-    assert.deepEqual(seen.calls.filter((c) => c === "__restore_default" || c === "configure"), ["configure"], JSON.stringify(options));
+    assert.deepEqual(seen.calls.filter((c) => c === "__restore_default" || c === "configure"), [setup],
+      JSON.stringify(options));
     assert.equal((await b.exec("echo hi")).stdout, "hi\n");
   }
 });
