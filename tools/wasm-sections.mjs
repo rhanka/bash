@@ -185,7 +185,7 @@ const stripGenerics = (s) => {
       else if (s[j] === ">" && s[j - 1] !== "-") { depth--; if (depth === 0) break; }
     }
     const inner = s.slice(i + 1, j);
-    const keep = j < s.length && (i === 0 || inner.startsWith("impl ") || inner.includes(" as "));
+    const keep = j < s.length && (i === 0 || (i >= 2 && s[i - 2] === ":" && s[i - 1] === ":"));
     if (!keep) { i = j + 1; continue; }
     out += "<" + stripGenerics(inner) + ">";
     i = j + 1;

@@ -15,6 +15,9 @@ build, the summary table, the ratchet, and the raise and base-commit rules (spec
 ## Threat model (owner decision 07/12)
 The size gate guards against ERRORS, not FRAUD: it must reliably catch accidental size growth and rule regressions. A PR crafted to tamper with the gate through build hooks (`kernel/build.rs`, `kernel/Cargo.toml`, `.cargo/**`, `tools/build.mjs` rewriting `tmp/` or `dist/`) is out of scope and is covered by owner CODEOWNERS review of the protected paths (`tools/**`, `.cargo/**`, `kernel/Cargo.toml`, `kernel/build.rs`); the gate runs base-copy judges over the PR tree as data but claims no CI job isolation against a hostile build.
 
+## Simplified model (conductor decision, fix5)
+The gate no longer carries headroom or a ratchet failure: every budgeted node must satisfy PR gz ≤ base gz on the same runner with no tolerance, except a node authorized by a Track decision consumed in that same PR as `budget.raise = {decision, node, bytes}` where the decision (owner actor, last event wins, go outcome, selected option delta equal to bytes) resolves from the base `.track`, the node and its derived ancestors may grow by at most `bytes` with the cap raised by exactly `bytes`, and the decision is appended to `raiseHistory` once and never reused; the ratchet only prints suggested lower caps; a shipping family flips from unbuilt to built with its cap set to measured gz plus the spec headroom, with a null base gz counting as a new node.
+
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `size-budget.json`
@@ -24,6 +27,7 @@ The size gate guards against ERRORS, not FRAUD: it must reliably catch accidenta
   - `BRANCH.md`
   - `tmp/sz-0a-report.md`
   - `tmp/REPORT-fix4.md`
+  - `tmp/REPORT-fix5.md`
   - `CODEOWNERS` (BR77-EX3)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
