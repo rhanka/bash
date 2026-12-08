@@ -162,7 +162,8 @@ export function createInMemoryFs(loader) {
       // (L7c separate mode); otherwise the volume owns a fresh VFS-only store.
       // `deferVfs` (L2c restorable default) propagates to the holder so the first
       // attach skips the eager `configure`; the restore-first staged function owns
-      // store creation instead.
+      // store creation instead. OD12 (a): the shipped kernel carries no snapshot, so
+      // `createFacade` sets it only when the loaded core exports `__restore_default`.
       const holder = internal?.holder ?? new Holder(loader, hooks, ceiling, { expectRestore: internal?.deferVfs === true });
       const st = {
         holder, vfs: null, owner: internal?.owner ?? null,

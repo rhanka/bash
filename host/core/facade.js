@@ -248,6 +248,18 @@ function seedVolumeStubs(vfs, inst, names) {
 }
 
 /**
+ * The default snapshot is gone from the shipped build (OD12 (a)), so the restore eligibility is a
+ * compile-time `false`: `RESTORE_SNAPSHOT` is read once at the call site below, oxc-minify folds the
+ * conjunct away, and the probe with its entry name leaves the shipped closure. A snapshot
+ * measurement build (`SZ_SNAPSHOT=1`) flips the flag and keeps the L2c path.
+ */
+const RESTORE_SNAPSHOT = false;
+const RESTORE = "__restore_default";
+/** Whether the loader's compiled core exports `__restore_default`. A loader that cannot answer
+ * offline reports `true`; the ordinary store then decides on its own exports. */
+const hasRestore = g => { const e = new WebAssembly.Module(g()); return WebAssembly.Module.exports(e).some(x => x.name === RESTORE); };
+
+/**
  * Builds the facade classes for one loader.
  * @param {{ syncModule(): any, asyncModule(): Promise<any>, precompile(source?: unknown): Promise<void> }} loader
  */
@@ -328,7 +340,7 @@ export function createFacade(loader, { browser = false } = {}) {
       // for a validated ordinary `contain` default. Any `fs`, explicit `isolation`, or host
       // mount takes the ordinary path. Eligibility is decided before any heavy work; the
       // restorable path defers the shellConfig encoding to the fallback.
-      const bindingRestore = loader.defaultBinding === true && loader.customized !== true;
+      const bindingRestore = RESTORE_SNAPSHOT && loader.defaultBinding === true && loader.customized !== true && hasRestore(loader);
       const restorable = bindingRestore && given === undefined && userFs === null && !separate && !branded && isDefaultSnapshotConfig({
         profile,
         overridesEmpty: Object.keys(overrides).length === 0,
@@ -425,6 +437,7 @@ export function createFacade(loader, { browser = false } = {}) {
       if (restorable) {
         // One restore call replaces configure, Vfs.create and Shell.create. A `0n` refusal is
         // a normal return and falls back to the ordinary setup in the same staged step.
+        // OD12 (a): `restorable` already requires a core that exports `__restore_default`.
         // Restorable implies no branded volume, no separate store, and no host mount,
         // so the fallback needs no volume layout and no mountHost.
         const restoreFirst = (inst) => {
