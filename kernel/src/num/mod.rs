@@ -1883,8 +1883,109 @@ mod tests {
         }
     }
 
-    /// CAP-edge: drives the maximum digit count (770) and exponent extremes through every
-    /// BigUint op, proving the checked-error overflow path is unreachable for bounded inputs.
+    /// The longest significant prefixes a caller can hand the parser (770 digits, `FLOAT_DIGITS`)
+    /// at the extreme powers, checked against `core`'s parser: the whole exact path fits the
+    /// capacity there, and no checked step fails on the way.
+    #[test]
+    fn cap_edge_max_digit_and_exponent_matches_reference() {
+        let nines = "9".repeat(EXACT_DIGIT_LIMIT);
+        let mut mixed = String::new();
+        for index in 0..EXACT_DIGIT_LIMIT {
+            mixed.push((b'1' + (index % 9) as u8) as char);
+        }
+        for digits in [&nines, &mixed] {
+            for power in [-1093i64, -1075, -1074, -400, -324, -323, 0, 22, 290, 308, 309] {
+                let raw = std::format!("{digits}e{power}");
+                let expected = raw.parse::<f64>().unwrap().to_bits();
+                let got = decimal_binary64(digits.as_bytes(), power, false)
+                    .expect("a bounded operand must fit the capacity");
+                assert_eq!(got.to_bits(), expected, "digits={} power={power}", digits.len());
+            }
+        }
+        // The digit limit itself is what bounds the operands: one digit past it is folded into the
+        // sticky bit and into the exponent, so the result still matches the full-length reference.
+        let over_digits = "9".repeat(EXACT_DIGIT_LIMIT + 1);
+        for power in [-700i64, 0] {
+            let raw = std::format!("{over_digits}e{power}");
+            let expected = raw.parse::<f64>().unwrap().to_bits();
+            let got = decimal_binary64(over_digits.as_bytes(), power, false)
+                .expect("the kept prefix plus the folded digit must fit the capacity");
+            assert_eq!(got.to_bits(), expected, "power={power}");
+        }
+    }
+
+    /// `2^-1093` and `2^-1092`: two decimal powers far below half the smallest subnormal, so both
+    /// round to zero, yet they still reach the exact path with a numerator far narrower than the
+    /// divisor, which has to report a zero quotient without losing the remainder.
+    #[test]
+    fn powers_just_below_the_smallest_subnormal() {
+        let halves = ["1e-1092", "1e-1093", "1e-1094", "9e-1075"];
+        for raw in halves {
+            let (digits, exp) = raw.split_once('e').unwrap();
+            let power: i64 = exp.parse().unwrap();
+            let got = decimal_binary64(digits.as_bytes(), power, false).unwrap();
+            assert_eq!(got.to_bits(), 0.0f64.to_bits(), "{raw}");
+            assert_eq!(got.to_bits(), raw.parse::<f64>().unwrap().to_bits(), "{raw}");
+        }
+        // `2^-1074` is the smallest subnormal and `2^-1075` is its half, which ties to even at zero.
+        assert_eq!(parse_f64_strict(b"4.9406564584124654e-324"), Some(f64::from_bits(1)));
+        assert_eq!(parse_f64_strict(b"2.4703282292062327e-324"), Some(0.0));
+    }
+
+    /// Exact midpoints, in the normal range and in the subnormal range, spelled with 752 and 768
+    /// significant digits: the exact midpoint rounds to even, and one digit more at the end moves it
+    /// up to the next value. Both the `e-1075` form and the `0.000...` form are covered.
+    #[test]
+    fn exact_midpoints_and_one_digit_perturbation() {
+        // (2^-1074 + 2^-1073) / 2, 752 significant digits.
+        const SUB_MID: &str = "74109846876186981626485318930233205854758970392148714663837852375101326090531312779794975454245398856969484704316857659638998506553390969459816219401617281718945106978546710679176872575177347315553307795408549809608457500958111373034747658096871009590975442271004757307809711118935784838675653998783503015228055934046593739791790738723868299395818481660169122019456499931289798411362062484498678713572180352209017023903285791732520220528974020802906854021606612375549983402671300035812486479041385743401875520901590172592547146296175134159774938718574737870961645638908718119841271673056017045493004705269590165763776884908267986972573366521765567941072508764337560846003984904972149117463085539556354188641513168478436313080237596295773983001708984375";
+        // (2^-1022 + 2^-1074 / 2), 768 significant digits, the longest midpoint.
+        const NORMAL_MID: &str = "222507385850720163012305563795567615250361241457301801308322872404958664760675944619203679411688695321398552054903200090343478188441232557218436756334761702051817599892294139362996674259828589999483014897143355557856769327930601597818316214242506796246078529588519927249357768832073249247992481686923224716596493432925878395010225097395757951057160073834364573849432419299709217920738991976169431413149717326525502008499797367678374315520581880443916381057236779117517775622749741380425338708447819365553307386742083452616251302946202273010905482006765402020154711200202813970014157525912344017736224427371246815175018974555997865323425588621961151633592416795802960447706494647018477736093430045142168360701364747951396213837722826145437693412532098591327667236328125";
+
+        for (mid, exact) in [
+            // `3 * 2^-1075` sits between the two smallest subnormals, and the even one is the upper,
+            // so the tie rounds up to `f64::from_bits(2)`.
+            (SUB_MID, f64::from_bits(2)),
+            // `(2^53 + 1) * 2^-1075` sits between the smallest normal and its successor; the smallest
+            // normal has an even mantissa, so the tie stays there.
+            (NORMAL_MID, f64::MIN_POSITIVE),
+        ] {
+            let form = std::format!("{mid}e-1075");
+            let expected = form.parse::<f64>().unwrap();
+            assert_eq!(expected.to_bits(), exact.to_bits(), "core agrees on the tie");
+            assert_eq!(
+                decimal_binary64(mid.as_bytes(), -1075, false).unwrap().to_bits(),
+                exact.to_bits(),
+                "the exact midpoint must tie to even"
+            );
+            assert_eq!(
+                parse_f64_strict(form.as_bytes()).unwrap().to_bits(),
+                exact.to_bits(),
+                "{form}"
+            );
+            // One decimal unit past the midpoint is no longer a tie; whichever way it falls, the
+            // exact digits and `core` must agree.
+            let mut neighbour = mid.as_bytes().to_vec();
+            let last = neighbour.len() - 1;
+            neighbour[last] += 1;
+            let above_digits = std::string::String::from_utf8(neighbour).unwrap();
+            let above = std::format!("{above_digits}e-1075");
+            assert_eq!(
+                decimal_binary64(above_digits.as_bytes(), -1075, false).unwrap().to_bits(),
+                above.parse::<f64>().unwrap().to_bits(),
+                "one unit past the midpoint must match the reference"
+            );
+            assert_eq!(
+                parse_f64_strict(above.as_bytes()).unwrap().to_bits(),
+                above.parse::<f64>().unwrap().to_bits(),
+                "{above}"
+            );
+        }
+    }
+
+    /// The midpoint between `1.0` and its successor, `1.00000000000000011102230246251565404236316
+    /// 680908203125`: the exact midpoint ties to even and stays at `1.0`, and one decimal unit on
+    /// each side must not be treated as a tie.
     #[test]
     fn cap_edge_max_digit_and_exponent_no_overflow() {
         use super::EXACT_DIGIT_LIMIT;
