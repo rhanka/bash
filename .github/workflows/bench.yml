@@ -77,7 +77,10 @@ jobs:
           SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-pr" node tools/build.mjs
       - name: Detect a change to the bench judges
         run: |
-          if git diff --quiet "$GITHUB_BASE_SHA" HEAD -- bench/; then echo "JUDGES_CHANGED=0" >> "$GITHUB_ENV"; else echo "JUDGES_CHANGED=1" >> "$GITHUB_ENV"; fi
+          # Merge-base diff (three dots): only the PR's own changes count, not base drift.
+          # Any git error (exit > 1) fails closed instead of reading as "changed".
+          rc=0; git diff --quiet "$GITHUB_BASE_SHA...HEAD" -- bench/ || rc=$?
+          case "$rc" in 0) echo "JUDGES_CHANGED=0" >> "$GITHUB_ENV" ;; 1) echo "JUDGES_CHANGED=1" >> "$GITHUB_ENV" ;; *) echo "judge-change detection failed (git rc=$rc)"; exit "$rc" ;; esac
       # Base judges always run. When the PR changes bench/ itself, the base
       # judges cannot validate their own replacement (a broken base would block
       # its fix), so the PR judges below become authoritative and the base run
@@ -90,6 +93,7 @@ jobs:
       - name: Self-check the PR judges (only when bench/ changes; must pass)
         if: env.JUDGES_CHANGED == '1'
         run: |
+          rm -rf tmp/bench-cand
           cp -a tmp/bench-base tmp/bench-cand
           rm -rf tmp/bench-cand/bench && cp -a bench tmp/bench-cand/bench
           node tmp/bench-cand/bench/run.mjs --base-root tmp/bench-cand --pr-root . --out tmp/bench-self

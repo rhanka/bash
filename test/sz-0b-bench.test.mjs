@@ -502,7 +502,8 @@ test("the served bytes are what the page pulled, minus page and favicon", () => 
 
 test("a PR that changes bench/ must also pass with its own judges", () => {
   const yml = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
-  assert.match(yml, /git diff --quiet "\$GITHUB_BASE_SHA" HEAD -- bench\//);
+  assert.match(yml, /git diff --quiet "\$GITHUB_BASE_SHA\.\.\.HEAD" -- bench\/ \|\| rc=\$\?/);
+  assert.match(yml, /\*\) echo "judge-change detection failed[^\n]*exit "\$rc"/);
   assert.match(yml, /if: env\.JUDGES_CHANGED == '1'/);
   assert.match(yml, /cp -a bench tmp\/bench-cand\/bench/);
   assert.match(yml, /node tmp\/bench-cand\/bench\/run\.mjs --base-root tmp\/bench-cand --pr-root \. --out tmp\/bench-self/);
