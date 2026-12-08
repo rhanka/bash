@@ -21,7 +21,8 @@ export function parseBenchArgs(argv) {
   const opt = (n) => at(argv.includes(n) ? argv[argv.indexOf(n) + 1] : null);
   const base = opt("--base-root"), pr = opt("--pr-root"), out = opt("--out");
   if (!base) throw new Error("bench: missing --base-root (base worktree); refusing to judge the PR with PR judges (SZ §8.1)");
-  return { baseRoot: resolve(base), prRoot: pr ? resolve(pr) : repoRoot, outDir: resolve(out ?? join(repoRoot, "tmp", "bench-results")), bootstrap: argv.includes("--allow-g0-bootstrap") };
+  const prRoot = pr ? resolve(pr) : repoRoot;
+  return { baseRoot: resolve(base), prRoot, outDir: resolve(out ?? join(prRoot, "tmp", "bench-results")), bootstrap: argv.includes("--allow-g0-bootstrap") };
 }
 
 const JUDGE_FILES = ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "pins.json"];
@@ -29,10 +30,13 @@ const JUDGE_FILES = ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "pi
 /** Base-commit judges (SZ §8.1). Throws when the base root or any judge module is
  * missing, or when a judge fails to import: a PR must never fall back to judging
  * itself. The declared one-time G-0 bootstrap (--allow-g0-bootstrap, base has no
- * bench/ yet) is the only exception. */
+ * bench/ yet) is the only exception, and it is impossible once the base has bench/. */
 export async function loadJudges(baseRoot, { bootstrap = false } = {}) {
   if (!existsSync(baseRoot)) throw new Error(`bench: base root ${baseRoot} is missing; no fallback to PR judges (SZ §8.1)`);
   const missing = JUDGE_FILES.filter((f) => !existsSync(join(baseRoot, "bench", f)));
+  if (bootstrap && !missing.length) {
+    throw new Error(`bench: --allow-g0-bootstrap refused: base ${baseRoot} already has bench/${JUDGE_FILES[0]} (bootstrap is one-time; run base judges) (SZ §8.1)`);
+  }
   if (missing.length && !bootstrap) {
     throw new Error(`bench: base judges missing (${missing.join(", ")}); declare the one-time G-0 bootstrap or run base judges (SZ §8.1)`);
   }
@@ -59,20 +63,42 @@ export function g0BaselineProposal(pass) {
     note: "G-0 proposal: freeze workloads RECORDED.M1c to the reference value (OD14)" };
 }
 
-const childEnv = () => ({ ...process.env, LC_ALL: "C", TZ: "UTC", TMPDIR: join(repoRoot, "tmp", "bench-tmp") });
-const run = (src, flags = []) => execFileSync(process.execPath, [...flags, "--input-type=module", "--eval", src],
-  { cwd: repoRoot, env: childEnv(), encoding: "utf8", maxBuffer: 64 << 20 });
+const childEnv = (workspace = repoRoot) => ({ ...process.env, LC_ALL: "C", TZ: "UTC", TMPDIR: join(workspace, "tmp", "bench-tmp") });
+const run = (src, flags = [], workspace = repoRoot) => execFileSync(process.execPath, [...flags, "--input-type=module", "--eval", src],
+  { cwd: workspace, env: childEnv(workspace), encoding: "utf8", maxBuffer: 64 << 20 });
 
-// 3 seeds x 30 shuffled interleaved rounds per attempt (Annex H).
-function measureCold(labels, work, gate) {
-  const samples = Object.fromEntries(labels.map(([n]) => [n, []]));
+// 3 seeds x 30 shuffled interleaved rounds per attempt (Annex H). Sample
+// arrays are preallocated (90 slots per label) so the timed loop never resizes.
+function measureCold(labels, work, gate, workspace) {
+  const total = 90;
+  const samples = Object.fromEntries(labels.map(([n]) => [n, new Array(total)]));
+  const counters = Object.fromEntries(labels.map(([n]) => [n, 0]));
   for (const seed of [1, 2, 3]) {
     let s = seed;
     const next = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0);
     for (let r = 0; r < 30; r++) {
       const order = labels.slice();
       for (let i = order.length - 1; i > 0; i--) { const j = next() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
-      for (const [name, url] of order) samples[name].push(JSON.parse(run(work.coldProgram(url))).tCold);
+      for (const [name, url] of order) samples[name][counters[name]++] = JSON.parse(run(work.coldProgram(url), [], workspace)).tCold;
+    }
+  }
+  return samples;
+}
+
+// Interleaved warm measurement (SZ §8.3): one sample per engine per shuffled
+// round, so ours/base/ref share thermal and turbo conditions. M2/M3a use the
+// single-sample warmup program; M1c uses a fresh isolate per sample (module
+// and Wasm load included every sample). Sample arrays are preallocated.
+export function measureWarmInterleaved(labels, work, gate, workspace, { rounds = 90, seed = 1, kind } = {}) {
+  const samples = Object.fromEntries(labels.map(([n]) => [n, new Array(rounds)]));
+  let s = seed;
+  const next = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0);
+  for (let r = 0; r < rounds; r++) {
+    const order = labels.slice();
+    for (let i = order.length - 1; i > 0; i--) { const j = next() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
+    for (const [name, url] of order) {
+      const prog = kind === "M1c" ? work.m1cSingleProgram(url) : work.warmSingleProgram(url, kind);
+      samples[name][r] = JSON.parse(run(prog, ["--expose-gc"], workspace));
     }
   }
   return samples;
@@ -84,49 +110,62 @@ async function main(argv = process.argv.slice(2)) {
   localFetch.assertCI();
   const { baseRoot, prRoot, outDir, bootstrap } = parseBenchArgs(argv);
   mkdirSync(outDir, { recursive: true });
-  mkdirSync(join(repoRoot, "tmp", "bench-tmp"), { recursive: true });
+  mkdirSync(join(prRoot, "tmp", "bench-tmp"), { recursive: true });
   const { gate, work, fetch, pin, from, bootstrap: isBootstrap } = await loadJudges(baseRoot, { bootstrap });
   const ownerNotices = [];
-  const engines = join(repoRoot, "tmp", "bench-engines");
-  const refRoot = fetch.installReference(pin, join(engines, "ref"), repoRoot, { resultsDir: outDir });
-  if (existsSync(join(outDir, "ref-consumer-package-lock.json")))
-    ownerNotices.push("first-run reference lockfile generated (no network here to pin it); commit tmp/bench-results/ref-consumer-package-lock.json to bench/ref-consumer/package-lock.json as a follow-up");
+  // Engines live under the workspace (PR tree), not the base worktree, so base
+  // staging cannot pollute the PR tree and browser-metrics finds `ours` at
+  // workspace tmp/bench-engines. The consumer template comes from the base
+  // judges (fetch root = baseRoot).
+  const engines = join(prRoot, "tmp", "bench-engines");
+  const refRoot = fetch.installReference(pin, join(engines, "ref"), baseRoot);
   const refPkg = JSON.parse(readFileSync(join(refRoot, "package.json"), "utf8"));
   if (refPkg.version !== pin.version) throw new Error(`reference ${refPkg.version} != pinned ${pin.version}`);
   const refEntry = fetch.resolveNodeEntry(refPkg);
   if (!refEntry) throw new Error("reference package.json names no node entry");
   const refUrl = JSON.stringify(pathToFileURL(join(refRoot, refEntry)).href);
-  const stage = (src, tag) => pathToFileURL(join(fetch.installOurs(src, join(engines, tag)), "dist", "js", "index.js")).href;
+  // Package entry resolved through `exports` (resolveNodeEntry), not a
+  // hardcoded dist/js/index.js, so the timed entry cannot diverge from metadata.
+  const stage = (src, tag) => {
+    const pkg = JSON.parse(readFileSync(join(src, "package.json"), "utf8"));
+    const entry = fetch.resolveNodeEntry(pkg);
+    if (!entry) throw new Error(`${src}/package.json names no node entry`);
+    return pathToFileURL(join(fetch.installOurs(src, join(engines, tag), prRoot), entry)).href;
+  };
   const oursUrl = JSON.stringify(stage(prRoot, "ours"));
   let baseUrl = null;
   try {
     baseUrl = JSON.stringify(stage(baseRoot, "base"));
   } catch (e) {
     if (!isBootstrap) throw new Error(`bench: base staging failed: ${e.message}; rule (c) cannot be waived (SZ §8.3)`);
-    ownerNotices.push(`G-0 bootstrap: base staging failed (${String(e.message).slice(0, 120)}); base values reuse the PR run for rule (c) as the declared one-time exception`);
+    // Fail closed under bootstrap: base stays null so a new cap breach fails
+    // rather than passing as an open breach against the PR value itself.
+    ownerNotices.push(`G-0 bootstrap: base staging failed (${String(e.message).slice(0, 120)}); base = null (fail closed)`);
   }
   const labels = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]].filter(([, u]) => u);
   for (const [name, url] of labels) // smoke: oracle output before anything is timed
-    run(`const { Bash } = await import(${url}); const r = await new Bash().exec("echo hi"); if (r.stdout !== "hi\\n" || r.exitCode !== 0) throw new Error(${JSON.stringify(name)} + " oracle mismatch");`);
+    run(`const { Bash } = await import(${url}); const r = await new Bash().exec("echo hi"); if (r.stdout !== "hi\\n" || r.exitCode !== 0) throw new Error(${JSON.stringify(name)} + " oracle mismatch");`, [], prRoot);
   let pass, attempt = 0;
   do {
     attempt++;
-    const cold = measureCold(labels, work, gate);
-    const byName = {}, m1c = {};
-    for (const [name, url] of labels) {
-      const w = (k) => JSON.parse(run(work.warmProgram(url, k), ["--expose-gc"]));
-      byName[name] = { M2: dist(w("M2"), gate), M3a: dist(w("M3a"), gate) };
-      m1c[name] = dist(w("M1c"), gate);
+    const cold = measureCold(labels, work, gate, prRoot);
+    // Interleaved warm sampling: one sample per engine per shuffled round.
+    const m2Samples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: 90, seed: 11 + attempt, kind: "M2" });
+    const m3aSamples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: 90, seed: 21 + attempt, kind: "M3a" });
+    const m1cSamples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: 90, seed: 31 + attempt, kind: "M1c" });
+    const byName = {};
+    for (const name of labels.map(([n]) => n)) {
+      byName[name] = { M2: dist(m2Samples[name], gate), M3a: dist(m3aSamples[name], gate) };
     }
+    const m1c = Object.fromEntries(Object.entries(m1cSamples).map(([k, v]) => [k, dist(v, gate)]));
     const C = Object.fromEntries(Object.entries(cold).map(([k, v]) => [k, dist(v, gate)]));
-    // G-0 bootstrap: no base engine yet, so the base and PR values come from
-    // the same run and rule (c) compares the PR against itself (no regression).
-    const sameBase = (cur, ours) => ({ base: cur?.median ?? ours.median, baseP95: cur?.p95 ?? ours.p95 });
+    // Missing base fails closed as null (never the PR value).
+    const withBase = (cur) => ({ base: cur?.median ?? null, baseP95: cur?.p95 ?? null });
     pass = {
-      M1: { ours: C.ours.median, ref: C.ref.median, ...sameBase(C.base, C.ours) },
-      M2: { ours: byName.ours.M2.median, ref: byName.ref.M2.median, ...sameBase(byName.base?.M2, byName.ours.M2) },
-      M3a: { ours: byName.ours.M3a.median, ref: byName.ref.M3a.median, ...sameBase(byName.base?.M3a, byName.ours.M3a) },
-      M1c: { ours: m1c.ours.median, ref: m1c.ref.median, ...sameBase(m1c.base, m1c.ours) },
+      M1: { ours: C.ours.median, ref: C.ref.median, ...withBase(C.base) },
+      M2: { ours: byName.ours.M2.median, ref: byName.ref.M2.median, ...withBase(byName.base?.M2) },
+      M3a: { ours: byName.ours.M3a.median, ref: byName.ref.M3a.median, ...withBase(byName.base?.M3a) },
+      M1c: { ours: m1c.ours.median, ref: m1c.ref.median, ...withBase(m1c.base) },
       M2_fam2: { ours: null }, M1b: { ours: null }, M1d: { ours: null },
     };
     pass.decision = gate.decideSpeed(pass, { ...work.METRICS, M2_fam2: {} });
@@ -138,8 +177,7 @@ async function main(argv = process.argv.slice(2)) {
   } while (pass.decision.verdict === "void" && attempt < 3);
   const sizes = fetch.referenceFileSizes(refRoot);
   const browserSizes = fetch.referenceBrowserSizes(refRoot);
-  if (browserSizes.files.length === 0) ownerNotices.push(`reference browser entry ${browserSizes.entry ?? "unresolved"} not resolvable from package metadata; reporting the entry file only (OD1: caps do not move without a decision)`);
-  else if (Math.abs(browserSizes.gzip - work.JB.TOTAL) / work.JB.TOTAL > 0.01) ownerNotices.push(`reference browser JS gzip ${browserSizes.gzip} (${browserSizes.entry}, ${browserSizes.files.length} file(s)) differs >1% from JB_TOTAL ${work.JB.TOTAL} (OD1: caps do not move without a decision)`);
+  if (!browserSizes.entry) ownerNotices.push(`reference browser entry unresolved from package metadata; reporting the whole-package total only (OD1: caps do not move without a decision)`);
   const names = {};
   for (const [name, url] of [["ours", oursUrl], ["ref", refUrl]]) {
     try {
@@ -155,7 +193,7 @@ async function main(argv = process.argv.slice(2)) {
     metrics: pass, decision: pass.decision, baseline: g0BaselineProposal(pass),
     sizes: {
       totalRaw: sizes.raw, totalGzip: sizes.gzip, files: sizes.files.length,
-      browserEntry: browserSizes.entry, browserFiles: browserSizes.files, browserRaw: browserSizes.raw, browserGzip: browserSizes.gzip,
+      browserEntry: browserSizes.entry,
     },
     openBreaches: pass.decision.openBreaches,
     ownerNotices, names: Object.fromEntries(Object.entries(names).map(([k, v]) => [k, { via: v.via, count: v.names?.length ?? null, note: v.note ?? null }])),
@@ -191,7 +229,7 @@ export function renderMarkdown(r, work) {
     "| M1b | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |",
     "| M1d | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |", ``,
     ...openLines, ``,
-    `Reference just-bash@3.6.0: ${r.sizes.files} shipped files, total JS ${r.sizes.totalRaw} B raw / ${r.sizes.totalGzip} B gzip; browser entry ${r.sizes.browserEntry ?? "?"} (${r.sizes.browserFiles?.length ?? "?"} file(s)) ${r.sizes.browserRaw ?? "?"} B raw / ${r.sizes.browserGzip ?? "?"} B gzip.`,
+    `Reference just-bash@3.6.0: ${r.sizes.files} shipped files, total JS ${r.sizes.totalRaw} B raw / ${r.sizes.totalGzip} B gzip; browser entry ${r.sizes.browserEntry ?? "?"} (from package.json metadata only).`,
     `Command names: ours via ${r.names.ours?.via ?? "?"} (${r.names.ours?.count ?? "?"}), ref via ${r.names.ref?.via ?? "?"} (${r.names.ref?.count ?? "?"}).`,
     ...r.ownerNotices.map((n) => `Owner notice: ${n}`)].join("\n");
 }
