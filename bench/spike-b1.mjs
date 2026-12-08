@@ -36,7 +36,8 @@ export function familiesMissing(dir, names = FAMILY_ORDER) {
 export function probeStatus({ missing = [], loader = true, error = null } = {}) {
   if (missing.length) return `${NOT_BUILT}: tmp/spike-b1/${missing.join(".wasm, ")}.wasm missing`;
   if (!loader) return "follow-up: package ships no host/node/kapi-loader.js";
-  if (error) return `error: ${String(error.message ?? error).slice(0, 160)}`;
+  // A child failure carries the command line in its message: report the stderr tail instead.
+  if (error) return `error: ${String(error.stderr?.toString().trim() || error.message || error).slice(-300)}`;
   return "measured";
 }
 
