@@ -275,6 +275,17 @@ test("the CLI fails on a cap breach and passes when clean", (t) => {
   const noBase = spawnSync("node", [join(ROOT, "tools", "size-gate.mjs"), "--pr-root", cleanDir], { encoding: "utf8" });
   assert.notEqual(noBase.status, 0);
   assert.match(noBase.stdout, /missing --base-root/);
+  // A removed or null rule object fails with a message, never a TypeError.
+  for (const [label, mutate] of [["removed", (r) => { delete r.r3; }], ["null", (r) => { r.r3 = null; }]]) {
+    const dir = make("exact");
+    const b = JSON.parse(readFileSync(join(dir, "size-budget.json"), "utf8"));
+    mutate(b.rules);
+    writeFileSync(join(dir, "size-budget.json"), JSON.stringify(b));
+    const r = run(dir);
+    assert.notEqual(r.status, 0, label);
+    assert.doesNotMatch(r.stderr, /TypeError/, label);
+    assert.match(r.stdout, /rules\.r3|rule r3/, label);
+  }
 });
 
 test("repo budget loads and the real kernel tree matches the R4 ceiling", () => {

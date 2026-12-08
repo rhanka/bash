@@ -369,7 +369,7 @@ export function resolveRaiseDecision(trackDir, decisionId, { runCli = defaultRun
 }
 
 export function budgetCaps(b) {
-  return new Map([...b.nodes.map((n) => [n.id, n.cap]), ...b.families.map((f) => [f.id, f.cap]), ["families", b.familiesNode.cap], ...Object.entries(b.rules).map(([k, v]) => [`rules.${k}`, v.ceiling])]);
+  return new Map([...b.nodes.map((n) => [n.id, n.cap]), ...b.families.map((f) => [f.id, f.cap]), ["families", b.familiesNode.cap], ...Object.entries(b.rules ?? {}).map(([k, v]) => [`rules.${k}`, v?.ceiling])]);
 }
 
 export function raisedCaps(budget, base) {
@@ -757,7 +757,10 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
   }
   for (const k of Object.keys(base.rules ?? {})) {
     if (!(k in (budget.rules ?? {}))) { problems.push({ fail: `rule ${k} removed; removing a node fails` }); continue; }
-    const o = base.rules[k].ceiling, n2 = budget.rules[k].ceiling;
+    if (k === "note") continue;
+    const br = base.rules[k], pr = budget.rules[k];
+    if (!br || typeof br !== "object" || !pr || typeof pr !== "object") { problems.push({ fail: `rule ${k} must be an object in the base and the PR budget` }); continue; }
+    const o = br.ceiling, n2 = pr.ceiling;
     if (n2 !== o) {
       if (!(auth(`rules.${k}`) && n2 > o) && !(typeof n2 === "number" && n2 < o)) problems.push({ fail: `rule ${k} ceiling changed ${o} -> ${n2} without an authorized raise` });
     }
@@ -911,13 +914,17 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   }
   if (rules) {
     for (const [k, v] of Object.entries(rules)) {
-      if (v > budget.rules[k].ceiling) fails.push(`rules.${k}: ${v} exceeds ceiling ${budget.rules[k].ceiling}`);
+      const c = budget.rules?.[k]?.ceiling;
+      if (!Number.isInteger(c)) fails.push(`rules.${k}: no ceiling in the budget; a measured rule needs one`);
+      else if (v > c) fails.push(`rules.${k}: ${v} exceeds ceiling ${c}`);
     }
   }
   let panicSites = null;
   try { panicSites = countPanicSites(join(root, "kernel", "src")); }
   catch (e) { fails.push(`rules.r4: ${e.message}`); }
-  if (panicSites !== null && panicSites > budget.rules.r4.ceiling) fails.push(`rules.r4: ${panicSites} panic sites exceed ceiling ${budget.rules.r4.ceiling}`);
+  const r4c = budget.rules?.r4?.ceiling;
+  if (panicSites !== null && !Number.isInteger(r4c)) fails.push("rules.r4: no ceiling in the budget; a measured rule needs one");
+  else if (panicSites !== null && panicSites > r4c) fails.push(`rules.r4: ${panicSites} panic sites exceed ceiling ${r4c}`);
   for (const p of checkIdentity(budget)) fails.push(`identity: ${p.fail}`);
   // Raise, structure and no-growth rules against the base (§8.1-§8.2).
   const baseDir = resolve(opt("--base-root"));
@@ -956,8 +963,8 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   const proj = projection(budget, measured);
   if (budget.projectionEnforced && proj.status === "fail") fails.push(`projection: ${proj.total} B exceeds ${proj.target} B at parity`);
   console.log(formatTable(budget, measured, proj));
-  console.log(`panic sites (R4): ${panicSites ?? "n/a"} / ${budget.rules.r4.ceiling}`);
-  if (rules) console.log(`named core rules: ${Object.entries(rules).map(([k, v]) => `${k}=${v}/${budget.rules[k].ceiling}`).join(" ")}`);
+  console.log(`panic sites (R4): ${panicSites ?? "n/a"} / ${budget.rules?.r4?.ceiling ?? "n/a"}`);
+  if (rules) console.log(`named core rules: ${Object.entries(rules).map(([k, v]) => `${k}=${v}/${budget.rules?.[k]?.ceiling ?? "n/a"}`).join(" ")}`);
   if (fails.length > 0) {
     for (const f of fails) console.log(`FAIL ${f}`);
     process.exit(1);
