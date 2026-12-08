@@ -6,6 +6,10 @@ name: bench
 # pins.json come from the base commit; the PR tree is only data (SZ §8.1).
 # The base worktree is created and built BEFORE any PR code runs, with separate
 # tool dirs so the PR build cannot write into the base tree or its tools.
+# Threat model (owner decision 07/12 22:55): ERRORS, not FRAUD. Tampering by
+# PR build hooks (build.rs, Cargo.toml, .cargo, tools/build.mjs writing into
+# tmp/bench-base) is OUT of scope and is covered by the owner's CODEOWNERS
+# review; no job isolation is attempted here.
 on:
   pull_request:
     paths:

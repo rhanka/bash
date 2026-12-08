@@ -6,8 +6,8 @@ import { test } from "node:test";
 import { repoRoot, scratch } from "./helpers.mjs";
 import { assertCI, assertRefLockfilePin, hasRefLockfile, installReference, refConsumerDir, referenceBrowserSizes, referenceInstallArgs, resolveBrowserEntry, resolveNodeEntry, verifyIntegrity } from "../bench/fetch-engines.mjs";
 import { findChrome, runBrowserMetrics, startThrottledServer } from "../bench/browser-metrics.mjs";
-import { g0BaselineProposal, loadJudges, parseBenchArgs, renderMarkdown } from "../bench/run.mjs";
-import { assertM1cOracle, assertOracle, coldProgram, M1_EXPECT, M1C_BYTES, M1C_SOURCE, M1C_WARM_SOURCE, METRICS, m1cSingleProgram, referencePin, warmProgram, warmSingleProgram } from "../bench/workloads.mjs";
+import { assertEntryInside, g0BaselineProposal, loadJudges, parseBenchArgs, renderMarkdown } from "../bench/run.mjs";
+import { assertM1cOracle, assertOracle, coldProgram, M1_EXPECT, M1C_BYTES, M1C_SOURCE, M1C_WARM_SOURCE, METRICS, m1cSingleProgram, referencePin, warmInterleavedProgram } from "../bench/workloads.mjs";
 
 test("the bench refuses outside CI and runs on a GitHub-hosted runner", () => {
   assert.throws(() => assertCI({}), /outside CI/);
@@ -52,6 +52,15 @@ test("the bench refuses to judge the PR without the base worktree", () => {
   assert.match(makefile, /\$\$\{BENCH_BASE_ROOT\}\/bench\/run\.mjs/); // base copy of the runner
 });
 
+test("BENCH_ARGS is validated: unknown flags fail", () => {
+  assert.throws(() => parseBenchArgs(["--base-root", "x", "--evil"]), /unknown argument/);
+  assert.throws(() => parseBenchArgs(["--base-root", "x", "--allow-g0-bootstrap", "--allow-g0-bootstrap"]), /duplicate/);
+  assert.throws(() => parseBenchArgs(["--base-root"]), /requires a value/);
+  // Known flags still parse.
+  const p = parseBenchArgs(["--base-root", "x", "--pr-root", "y", "--out", "z"]);
+  assert.ok(p.baseRoot.endsWith("x") && p.prRoot.endsWith("y") && p.outDir.endsWith("z"));
+});
+
 test("missing base judges fail closed; only the declared G-0 bootstrap proceeds", async () => {
   await assert.rejects(loadJudges(join(repoRoot, "tmp", "bench-no-such-base")), /is missing/);
   await assert.rejects(loadJudges(join(repoRoot, "tools")), /base judges missing/); // base predates bench/
@@ -63,6 +72,13 @@ test("missing base judges fail closed; only the declared G-0 bootstrap proceeds"
 
 test("--allow-g0-bootstrap is impossible once the base has bench", async () => {
   await assert.rejects(loadJudges(repoRoot, { bootstrap: true }), /--allow-g0-bootstrap refused/);
+});
+
+test("bootstrap is refused whenever ANY base judge file exists", async () => {
+  const base = scratch("sz-0b-partial");
+  mkdirSync(join(base, "bench"), { recursive: true });
+  writeFileSync(join(base, "bench", "pins.json"), JSON.stringify({ reference: { version: "3.6.0" } }));
+  await assert.rejects(loadJudges(base, { bootstrap: true }), /--allow-g0-bootstrap refused/);
 });
 
 test("a base import error fails closed instead of falling back to PR judges", async () => {
@@ -84,9 +100,13 @@ test("the judges load from a base that already has bench", async () => {
 
 test("owner review covers the §8.1 protected paths", () => {
   const owners = readFileSync(join(repoRoot, ".github", "CODEOWNERS"), "utf8");
-  for (const p of ["CODEOWNERS", ".github/**", "Makefile", "tools/build.mjs", "tools/lib.mjs",
-    "tools/fetch-tools.mjs", "tools/pins.json", "bench/**", "size-budget.json",
-    "tools/size-gate.mjs", "tools/wasm-sections.mjs", ".github/workflows/**"]) assert.ok(owners.includes(p), p);
+  for (const p of ["CODEOWNERS", ".github/**", "Makefile", ".github/workflows/**", "bench/**", "size-budget.json"]) assert.ok(owners.includes(p), p);
+  assert.ok(owners.includes("tools/**"), "tools/**");
+  assert.ok(owners.includes(".cargo/**"), ".cargo/**");
+  assert.ok(owners.includes("kernel/Cargo.toml"), "kernel/Cargo.toml");
+  assert.ok(owners.includes("kernel/build.rs"), "kernel/build.rs");
+  // No stale single-file tools/* entries (widened to tools/**).
+  assert.ok(!owners.includes("tools/build.mjs @"), "must be tools/**");
   assert.match(owners, /@rhanka/);
 });
 
@@ -109,7 +129,7 @@ test("the reference stages with npm ci from a committed lockfile", () => {
   assert.deepEqual(referenceInstallArgs(), ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]);
   assert.ok(!referenceInstallArgs().includes("--offline")); // the tree comes from the registry (CI has network)
   const src = readFileSync(join(repoRoot, "bench", "fetch-engines.mjs"), "utf8");
-  assert.match(src, /verifyIntegrity\(buf, pin\.integrity\)/); // the tarball sha512 check stays
+  assert.ok(!src.includes("verifyIntegrity(buf, pin.integrity)"), "no pre-fetch double download");
   assert.ok(!src.includes("ref-consumer-package-lock.json")); // no first-run generation
   assert.match(src, /reference lockfile missing/); // missing lockfile fails closed
   const ours = src.slice(src.indexOf("export function installOurs"));
@@ -121,23 +141,24 @@ test("the ref-consumer template pins just-bash exactly and the lockfile gate is 
   assert.equal(tpl.devDependencies["just-bash"], "3.6.0"); // exact; devDependencies keeps check-no-deps green
   assert.equal(hasRefLockfile(join(repoRoot, "tools")), false);
   const pin = referencePin();
-  const good = JSON.stringify({ packages: {
+  const good = JSON.stringify({ lockfileVersion: 3, packages: {
     "": { name: "x", version: "0.0.0" },
     "node_modules/just-bash": { version: "3.6.0", integrity: pin.integrity, resolved: pin.tarball },
   } });
   assert.equal(assertRefLockfilePin(good, pin), true);
   assert.throws(() => assertRefLockfilePin("not json", pin), /not JSON/);
-  assert.throws(() => assertRefLockfilePin(JSON.stringify({ packages: {} }), pin), /!= 3\.6\.0/);
-  assert.throws(() => assertRefLockfilePin(JSON.stringify({ packages: { "node_modules/just-bash": { version: "3.6.0", integrity: "sha512-bad", resolved: pin.tarball } } }), pin), /integrity/);
+  assert.throws(() => assertRefLockfilePin(JSON.stringify({ lockfileVersion: 1, packages: {} }), pin), /lockfileVersion/);
+  assert.throws(() => assertRefLockfilePin(JSON.stringify({ lockfileVersion: 3, packages: {} }), pin), /!= 3\.6\.0/);
+  assert.throws(() => assertRefLockfilePin(JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/just-bash": { version: "3.6.0", integrity: "sha512-bad", resolved: pin.tarball } } }), pin), /integrity/);
   // Resolved must be the pinned tarball.
-  assert.throws(() => assertRefLockfilePin(JSON.stringify({ packages: { "node_modules/just-bash": { version: "3.6.0", integrity: pin.integrity, resolved: "https://evil.example/a.tgz" } } }), pin), /resolved/);
+  assert.throws(() => assertRefLockfilePin(JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/just-bash": { version: "3.6.0", integrity: pin.integrity, resolved: "https://evil.example/a.tgz" } } }), pin), /resolved/);
   // Every package must resolve from the registry with a sha512 integrity.
-  const badOrigin = JSON.stringify({ packages: {
+  const badOrigin = JSON.stringify({ lockfileVersion: 3, packages: {
     "node_modules/just-bash": { version: "3.6.0", integrity: pin.integrity, resolved: pin.tarball },
     "node_modules/evil": { version: "1.0.0", integrity: "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==", resolved: "https://evil.example/a.tgz" },
   } });
   assert.throws(() => assertRefLockfilePin(badOrigin, pin), /not resolved from the registry/);
-  const badIntegrity = JSON.stringify({ packages: {
+  const badIntegrity = JSON.stringify({ lockfileVersion: 3, packages: {
     "node_modules/just-bash": { version: "3.6.0", integrity: pin.integrity, resolved: pin.tarball },
     "node_modules/evil": { version: "1.0.0", integrity: "sha256-short", resolved: "https://registry.npmjs.org/evil/-/evil-1.0.0.tgz" },
   } });
@@ -221,22 +242,23 @@ test("the oracle asserts the M1 and M1c outputs and the cold program carries the
 });
 
 test("M1c times the first exec of a not-yet-run command in a warmed shell", () => {
-  const prog = warmProgram(JSON.stringify("file:///entry.js"), "M1c");
-  assert.ok(prog.includes(JSON.stringify(M1C_WARM_SOURCE))); // shells warm on echo runs
-  assert.ok(prog.includes(JSON.stringify(M1C_SOURCE))); // then the first exec of wc
-  assert.ok(prog.indexOf(M1C_WARM_SOURCE) < prog.indexOf(M1C_SOURCE));
-  assert.equal(M1C_BYTES, 10);
-  // Sample arrays are preallocated (no push in the timed loop).
-  assert.ok(!prog.includes("samples.push"));
-  assert.ok(prog.includes("new Array(300)"));
-  const m2 = warmProgram(JSON.stringify("file:///entry.js"), "M2");
-  assert.ok(!m2.includes("samples.push"));
-  assert.ok(m2.includes("new Array(1000)"));
-  // Interleaved single-sample programs: fresh isolate per sample for M1c.
-  const single = warmSingleProgram(JSON.stringify("file:///entry.js"), "M2");
-  assert.ok(single.includes("hello") || single.includes("echo hi") || single.includes("new Bash"));
   const m1cSingle = m1cSingleProgram(JSON.stringify("file:///entry.js"));
+  assert.ok(m1cSingle.includes(JSON.stringify(M1C_WARM_SOURCE)));
   assert.ok(m1cSingle.includes(JSON.stringify(M1C_SOURCE)));
+  assert.ok(m1cSingle.includes("globalThis.gc")); // GC before timing
+  assert.ok(m1cSingle.indexOf("globalThis.gc") < m1cSingle.indexOf(JSON.stringify(M1C_SOURCE)));
+  assert.equal(M1C_BYTES, 10);
+  // M2/M3a: single in-isolate interleaved program (RECORDED comparable).
+  const m2 = warmInterleavedProgram([["ours", JSON.stringify("file:///ours.js")], ["ref", JSON.stringify("file:///ref.js")]], "M2", 90);
+  assert.ok(m2.includes("Bash_ours") && m2.includes("Bash_ref"));
+  assert.ok(m2.includes("globalThis.gc"));
+  assert.ok(m2.includes("new Array(90)"));
+  const m3a = warmInterleavedProgram([["ours", JSON.stringify("file:///ours.js")]], "M3a");
+  assert.ok(m3a.includes('.exec("echo hi")'));
+  // Dead code removed: no subprocess-per-sample helpers remain.
+  const workSrc = readFileSync(join(repoRoot, "bench", "workloads.mjs"), "utf8");
+  assert.ok(!workSrc.includes("warmSingleProgram"));
+  assert.ok(!workSrc.includes("export function warmProgram"));
 });
 
 test("the G-0 run records the M1c baseline proposal and logs it in the summary", () => {
@@ -286,6 +308,9 @@ test("the throttled server serves wasm with its content type and blocks traversa
   assert.ok(src.includes("Content-Type"));
   assert.ok(src.includes("__page.html")); // same-origin page, no data: URL
   assert.ok(!src.includes("data:text/html"));
+  assert.ok(src.includes('path !== "/__page.html"')); // excluded from bytes
+  assert.ok(src.includes("resolveBrowserEntry")); // no hardcoded js/browser.js
+  assert.ok(!src.includes('entryPath: "js/browser.js"'));
 });
 
 test("the runner stages entries through exports and interleaves warm sampling", () => {
@@ -295,4 +320,26 @@ test("the runner stages entries through exports and interleaves warm sampling", 
   assert.ok(src.includes("measureWarmInterleaved"));
   assert.ok(src.includes("base = null") || src.includes("base: cur?.median ?? null"));
   assert.ok(!src.includes("browserFiles"));
+  assert.ok(src.includes("assertEntryInside")); // containment
+  assert.ok(src.includes("warmInterleavedProgram"));
+  assert.ok(!src.includes("warmSingleProgram"));
+});
+
+test("entry containment blocks escapes and allows inside", () => {
+  const root = scratch("sz-0b-entry");
+  mkdirSync(join(root, "pkg"), { recursive: true });
+  writeFileSync(join(root, "pkg", "a.js"), "x");
+  assert.doesNotThrow(() => assertEntryInside(join(root, "pkg"), "./a.js"));
+  assert.throws(() => assertEntryInside(join(root, "pkg"), "../escape.js"), /escapes/);
+  assert.throws(() => assertEntryInside(join(root, "pkg"), "/etc/passwd"), /escapes/);
+});
+
+test("the bench header documents the errors-not-fraud threat model", () => {
+  const yml = readFileSync(join(repoRoot, ".github", "workflows", "bench.yml"), "utf8");
+  assert.match(yml, /ERRORS, not FRAUD/);
+  assert.ok(yml.includes("build.rs") && yml.includes("Cargo.toml") && yml.includes(".cargo"));
+  assert.ok(yml.includes("CODEOWNERS"));
+  const branch = readFileSync(join(repoRoot, "BRANCH.md"), "utf8");
+  assert.ok(!branch.includes("Carbon") && !branch.includes("subagent") && !branch.includes("agent"), "no model names");
+  assert.match(branch, /external review/);
 });

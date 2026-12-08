@@ -1,14 +1,18 @@
-# Fix: SZ-0b bench harden (Carbon CHANGES-REQUIRED)
+# Fix: SZ-0b bench harden (external review CHANGES-REQUIRED)
 
 ## Objective
-Address every blocking finding from tmp/carbon-review.md for PR #84 on branch fix/sz-0b-harden (Room 2 BUILD lane, BR80).
+Address every blocking finding from the second external review for PR #89 on branch fix/sz-0b-harden.
+
+## Threat model (owner decision 07/12 22:55)
+ERRORS, not FRAUD. Tampering by PR build hooks (build.rs, Cargo.toml, .cargo, tools/build.mjs writing into tmp/bench-base) is out of scope and is covered by the owner's CODEOWNERS review. No job isolation is attempted.
 
 ## Scope / Guardrails
-- Scope limited to bench/**, .github/workflows/bench.yml, .github/CODEOWNERS (move from CODEOWNERS), Makefile bench target, and test/sz-0b-*.test.mjs.
+- Scope limited to bench/**, .github/workflows/bench.yml, .github/CODEOWNERS, Makefile bench target, and test/sz-0b-*.test.mjs.
 - Make-only workflow; branch work in worktree tmp/sz-0b-h.
-- Commits via `make commit`; no AI/agent attribution (hook + CI).
+- Commits via `make commit`; no AI attribution (hook + CI).
 - Zero Python. All new text in English.
 - No new dependency. Never write under /tmp. Never read tmp/refs/ or tmp/bench-engines/.
+- Diff budget: round diff <= 600 lines; commits <= 150 lines.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -20,6 +24,7 @@ Address every blocking finding from tmp/carbon-review.md for PR #84 on branch fi
   - `test/sz-0b-speed-gate.test.mjs`
   - `BRANCH.md`
   - `tmp/REPORT.md`
+  - `tmp/REPORT-fix2.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `package.json`
   - `LICENSE`
@@ -33,7 +38,7 @@ Address every blocking finding from tmp/carbon-review.md for PR #84 on branch fi
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
+- external review: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 - BR80-EX1: Makefile + .github/workflows/bench.yml are forbidden defaults (harness.profile.json) but required by task items 2-3 (base-first build, base judges, paths extension). Impact: bench gate hardening only; no runtime behavior change. Rollback: revert those two files.
 
@@ -41,13 +46,13 @@ Address every blocking finding from tmp/carbon-review.md for PR #84 on branch fi
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree tmp/sz-0b-h and branch fix/sz-0b-harden from main.
   - [x] Confirm scope boundaries and declare BR80-EX1 exception.
-- [ ] **Lot 1 — Clean room + CODEOWNERS + speed-gate**
-  - [ ] Items 1, 2, 5, 6, 8, 9 fixes + tests.
-  - [ ] Lot gate: node --test test/sz-0b-*.test.mjs
-- [ ] **Lot 2 — Bench workflow + measurement**
-  - [ ] Items 3, 4, 7 fixes + tests.
-  - [ ] Lot gate: node --test test/sz-0b-*.test.mjs
-- [ ] **Lot N — Final validation**
-  - [ ] node --test test/sz-0b-*.test.mjs
-  - [ ] tmp/REPORT.md (<=15 lines, findings, files, tests, commit plan JSON)
+- [x] **Lot 1 — Clean room + CODEOWNERS + speed-gate**
+  - [x] Items 1, 2, 5, 6, 8, 9 fixes + tests.
+  - [x] Lot gate: node --test test/sz-0b-*.test.mjs
+- [x] **Lot 2 — Bench workflow + measurement**
+  - [x] Items 3, 4, 7 fixes + tests.
+  - [x] Lot gate: node --test test/sz-0b-*.test.mjs
+- [x] **Lot N — Final validation**
+  - [x] node --test test/sz-0b-*.test.mjs
+  - [x] tmp/REPORT-fix2.md (<=12 lines, findings, files, tests, commit plan JSON)
   - [ ] Owner sign-off; remove BRANCH.md in the last commit before merge.
