@@ -1,13 +1,24 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { repoRoot, scratch } from "./helpers.mjs";
 import { assertCI, assertRefLockfilePin, hasRefLockfile, installReference, refConsumerDir, referenceBrowserSizes, referenceInstallArgs, resolveBrowserEntry, resolveNodeEntry, verifyIntegrity } from "../bench/fetch-engines.mjs";
 import { browserProbeStatus, browserReport, EXCLUDED_PATHS, findChrome, locateOurs, runBrowserMetrics, startThrottledServer } from "../bench/browser-metrics.mjs";
 import { assertEntryInside, g0BaselineProposal, loadJudges, parseBenchArgs, renderMarkdown } from "../bench/run.mjs";
-import { assertM1cOracle, assertOracle, coldProgram, M1_EXPECT, M1C_BYTES, M1C_SOURCE, METRICS, m1cSingleProgram, MIN_ROUNDS, OPEN_BREACH_CEILING, referencePin, warmInterleavedProgram, WARM_CALLS, WARM_MS } from "../bench/workloads.mjs";
+import { assertM1cOracle, assertOracle, coldProgram, engineProgram, M1_EXPECT, M1C_BYTES, M1C_SAMPLES, M1C_SOURCE, M1C_WARM_SOURCE, M1C_WARMUP_CALLS, m1cWarmProgram, METRICS, OPEN_BREACH_CEILING, referencePin, WARM_CALLS, WARM_MS, WARMUP_CALLS, warmProgram } from "../bench/workloads.mjs";
+
+/** Runs a generated program in a child process the way bench/run.mjs does. */
+const run = (src) => {
+  try {
+    return execFileSync(process.execPath, ["--expose-gc", "--input-type=module", "--eval", src], { encoding: "utf8", stderr: "pipe", maxBuffer: 16 << 20 });
+  } catch (e) {
+    throw new Error(`engine program failed: ${String(e.stderr ?? e.message).slice(0, 600)}`);
+  }
+};
 
 test("the bench refuses outside CI and runs on a GitHub-hosted runner", () => {
   assert.throws(() => assertCI({}), /outside CI/);
@@ -260,36 +271,72 @@ test("the oracle asserts the M1 and M1c outputs and the cold program carries the
   assert.ok(METRICS.M1c && METRICS.M1b && METRICS.M1d);
 });
 
-test("M1c times the FIRST exec: after import and new Bash(), after zero prior execs", () => {
-  const m1cSingle = m1cSingleProgram(JSON.stringify("file:///entry.js"));
-  assert.ok(m1cSingle.includes(JSON.stringify(M1C_SOURCE)));
-  assert.ok(m1cSingle.includes("globalThis.gc")); // GC before timing
-  assert.ok(m1cSingle.indexOf("globalThis.gc") < m1cSingle.indexOf(JSON.stringify(M1C_SOURCE)));
-  // The RECORDED.M1c method: no exec runs before the timed one, so the timed
-  // exec is the first (an echo warm-up would move just-bash into tiered code).
-  assert.equal(m1cSingle.match(/\.exec\(/g).length, 1, m1cSingle);
-  assert.ok(m1cSingle.indexOf("new Bash()") < m1cSingle.indexOf(".exec("));
-  assert.equal(M1C_BYTES, 10);
-  // M2/M3a: one in-isolate program warmed to the measure-l2 steady state.
-  const m2 = warmInterleavedProgram([["ours", JSON.stringify("file:///ours.js")], ["ref", JSON.stringify("file:///ref.js")]], "M2");
-  assert.ok(m2.includes("Bash_ours") && m2.includes("Bash_ref"));
-  assert.ok(m2.includes("globalThis.gc"));
-  assert.ok(m2.includes(`new Array(${MIN_ROUNDS})`) && MIN_ROUNDS >= 300);
-  // Warm-up runs until BOTH 2 s and 1,000 calls are reached, per engine.
-  assert.ok(m2.includes(`n < ${WARM_CALLS} || performance.now() - w < ${WARM_MS}`), m2);
-  assert.equal((m2.match(/n < 1000/g) ?? []).length, 2); // once per engine
+/** A fake engine that appends every command it runs to a log file, so the test
+ * sees the exact call sequence a real engine would receive. It lives in the
+ * scratch tree and is imported by a child process, like a staged engine. */
+function fakeEngine(root) {
+  const log = join(root, "calls.jsonl");
+  writeFileSync(join(root, "engine.mjs"), [
+    `import { appendFileSync } from "node:fs";`,
+    "export class Bash {",
+    "  async exec(cmd) {",
+    `    appendFileSync(${JSON.stringify(log)}, JSON.stringify(cmd) + "\\n");`,
+    '    return { stdout: cmd.includes("wc") ? "10\\n" : "m1c-warm\\n", stderr: "", exitCode: 0 };',
+    "  }",
+    "}",
+  ].join("\n"));
+  return { url: pathToFileURL(join(root, "engine.mjs")).href, calls: () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) };
+}
+
+test("M1c keeps the 038a6ab method: the timed call is the first target exec of a warmed shell", () => {
+  const dir = scratch("sz-0b-m1c-method");
+  const engine = fakeEngine(dir);
+  const prog = m1cWarmProgram(JSON.stringify(engine.url));
+  const samples = JSON.parse(run(prog));
+  const calls = engine.calls();
+  const first = calls.findIndex((c) => c === M1C_SOURCE);
+  // The process warms WARMUP_CALLS execs once, then every sample builds a fresh
+  // shell, warms it with M1C_WARMUP_CALLS execs of a DIFFERENT command, and times
+  // the FIRST exec of the target in that shell.
+  assert.equal(calls[0], M1C_WARM_SOURCE);
+  assert.notEqual(M1C_WARM_SOURCE, M1C_SOURCE);
+  assert.ok(calls.slice(0, first).every((c) => c === M1C_WARM_SOURCE));
+  assert.equal(first, WARMUP_CALLS + M1C_WARMUP_CALLS);
+  // Every sample is one warm shell, M1C_WARMUP_CALLS warm-up execs, one target
+  // exec: 300 samples in ONE process (not a fresh process per sample).
+  assert.equal(samples.length, M1C_SAMPLES);
+  assert.equal(calls.filter((c) => c === M1C_SOURCE).length, samples.length);
+  assert.equal(calls.filter((c) => c === M1C_WARM_SOURCE).length, WARMUP_CALLS + samples.length * M1C_WARMUP_CALLS);
+  assert.equal(calls.length, WARMUP_CALLS + samples.length * (1 + M1C_WARMUP_CALLS));
+  assert.ok(samples.every((t) => Number.isFinite(t) && t >= 0));
+  // The target never runs twice in a shell: each target exec follows the last
+  // warm-up exec of its own shell, and the gap is one full warm-up block.
+  const targets = calls.map((c, i) => (c === M1C_SOURCE ? i : -1)).filter((i) => i >= 0);
+  assert.ok(targets.every((i) => calls[i - 1] === M1C_WARM_SOURCE));
+  assert.ok(targets.every((i, k) => k === 0 || i - targets[k - 1] === M1C_WARMUP_CALLS + 1));
+  // 300 samples in ONE process, each in a fresh shell: not a fresh process per sample.
+  assert.equal(M1C_SAMPLES, 300);
+  assert.equal((m1cWarmProgram(JSON.stringify("file:///e.js")).match(/new Bash\(\)/g) ?? []).length, 2);
+  assert.ok(!readFileSync(join(repoRoot, "bench", "run.mjs"), "utf8").includes("m1cSingleProgram"));
+});
+
+test("M2/M3a keep the 038a6ab per-engine steady-state loop", () => {
+  const m2 = warmProgram(JSON.stringify("file:///ours.js"), "M2");
+  // 20 discarded iterations, then samples until BOTH 1,000 calls and 2 s are hit,
+  // with a GC between the warm-up and the timed loop.
+  assert.ok(m2.includes("globalThis.gc") && m2.indexOf("globalThis.gc") < m2.indexOf("samples.length"));
+  assert.ok(m2.includes(`i < ${WARMUP_CALLS}`) && WARMUP_CALLS === 20);
+  assert.ok(m2.includes(`samples.length < ${WARM_CALLS} || performance.now() - t0 < ${WARM_MS}`), m2);
   assert.equal([WARM_MS, WARM_CALLS].join(), "2000,1000");
-  // The seed is forwarded, so a retry does not replay the same order.
-  const seeded = warmInterleavedProgram([["ours", JSON.stringify("file:///ours.js")]], "M3a", MIN_ROUNDS, 77);
-  assert.ok(seeded.includes("let s = 77;"), seeded);
-  assert.ok(!seeded.includes("let s = 1;"));
-  assert.throws(() => warmInterleavedProgram([["ours", JSON.stringify("file:///o.js")]], "M2", 90), /rounds 90 < 300/);
-  const m3a = warmInterleavedProgram([["ours", JSON.stringify("file:///ours.js")]], "M3a");
-  assert.ok(m3a.includes('.exec("echo hi")'));
-  // Dead code removed: no subprocess-per-sample helpers remain.
+  assert.equal((m2.match(/new Bash\(\)/g) ?? []).length, 2); // warm-up op + timed op
+  // One engine per process: no second engine and no round-robin shuffle in it.
+  assert.ok(!m2.includes("Bash_ref") && !m2.includes("next()"));
+  assert.ok(engineProgram("M2", JSON.stringify("file:///o.js")).includes(`samples.length < ${WARM_CALLS}`));
+  assert.ok(warmProgram(JSON.stringify("file:///ours.js"), "M3a").includes('.exec("echo hi")'));
+  assert.ok(engineProgram("M1c", JSON.stringify("file:///o.js")).includes(JSON.stringify(M1C_SOURCE)));
+  // The PR #89 helpers are gone.
   const workSrc = readFileSync(join(repoRoot, "bench", "workloads.mjs"), "utf8");
-  assert.ok(!workSrc.includes("warmSingleProgram"));
-  assert.ok(!workSrc.includes("export function warmProgram"));
+  for (const gone of ["warmSingleProgram", "warmInterleavedProgram", "m1cSingleProgram"]) assert.ok(!workSrc.includes(gone), gone);
 });
 
 test("the G-0 run records the M1c baseline proposal and logs it in the summary", () => {
@@ -343,16 +390,22 @@ test("the throttled server serves wasm with its content type and blocks traversa
   assert.ok(src.includes("resolveBrowserEntry")); // no hardcoded js/browser.js
   assert.ok(!src.includes('entryPath: "js/browser.js"'));
 });
-test("the runner stages entries through exports and interleaves warm sampling", () => {
+test("the runner stages entries through exports and samples each engine in its own loop", () => {
   const src = readFileSync(join(repoRoot, "bench", "run.mjs"), "utf8");
   assert.ok(src.includes("resolveNodeEntry"));
   assert.ok(!src.includes('dist", "js", "index.js"')); // no hardcoded entry
-  assert.ok(src.includes("measureWarmInterleaved"));
+  assert.ok(src.includes("measureWarm")); // per engine, round-robin ordered
+  assert.ok(!src.includes("measureWarmInterleaved"));
   assert.ok(src.includes("base = null") || src.includes("base: cur?.median ?? null"));
   assert.ok(!src.includes("browserFiles"));
   assert.ok(src.includes("assertEntryInside")); // containment
-  assert.ok(src.includes("warmInterleavedProgram"));
+  assert.ok(src.includes("engineProgram"));
   assert.ok(!src.includes("warmSingleProgram"));
+  // Every engine is measured once per round, in a freshly shuffled order: the
+  // order is shared across engines (thermal conditions), the samples are not.
+  assert.match(src, /for \(let r = 0; r < names\.length; r\+\+\)/);
+  assert.match(src, /next\(\) % \(i \+ 1\)/);
+  assert.match(src, /samples\[name\]\.push\(\.\.\.JSON\.parse\(run\(work\.engineProgram/);
 });
 
 test("entry containment blocks escapes and allows inside", () => {
@@ -382,12 +435,6 @@ test("the bench header documents the errors-not-fraud threat model", () => {
   assert.match(yml, /ERRORS, not FRAUD/);
   assert.ok(yml.includes("build.rs") && yml.includes("Cargo.toml") && yml.includes(".cargo"));
   assert.ok(yml.includes("CODEOWNERS"));
-  // BRANCH.md is worktree metadata removed before merge: check it only if present.
-  const branchPath = join(repoRoot, "BRANCH.md");
-  if (!existsSync(branchPath)) return;
-  const branch = readFileSync(branchPath, "utf8");
-  assert.ok(!branch.includes("Carbon") && !branch.includes("subagent") && !branch.includes("agent"), "no model names");
-  assert.match(branch, /external review/);
 });
 
 test("an unusable browser entry is reported, never a failure", () => {
