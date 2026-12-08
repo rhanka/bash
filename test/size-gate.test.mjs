@@ -1049,10 +1049,11 @@ test("a shipping family adds artefacts under a raise and updates merged[] freely
   grown.families[0].files = ["dist/js/fs.wasm", "dist/js/fs2.wasm"];
   grown.families[0].merged = [{ name: "cat", gz: 38 }, { name: "ls", gz: 20 }];
   const measured = { rows: [{ id: "fs", gz: 58, status: "ok" }], merged: [{ family: "fs", name: "cat", recorded: 38, measured: 38 }, { family: "fs", name: "ls", recorded: 20, measured: 20 }] };
-  // Without a raise the added artefact is a growth of the family: refused.
-  const noRaise = JSON.parse(JSON.stringify(grown));
-  noRaise.raiseHistory = [];
-  assert.match(checkStructure(noRaise, base, [], null).map((p) => p.fail).join(), /fs files changed; a shipping family adds artefacts only under a single raise/);
+  // An added artefact that pushes the family total past its cap is a growth: refused.
+  const noRaise = JSON.parse(JSON.stringify(base));
+  noRaise.families[0].files = ["dist/js/fs.wasm", "dist/js/fs2.wasm"];
+  noRaise.families[0].merged = [{ name: "cat", gz: 38 }, { name: "ls", gz: 20 }];
+  assert.match(checkStructure(noRaise, base, [], { rows: [{ id: "fs", gz: 58, status: "ok" }] }).map((p) => p.fail).join(), /fs adds artefacts and measures 58 B gz above its cap 38 B/);
   // With the single raise of the same PR and every entry measured, it passes.
   assert.deepEqual(checkStructure(grown, base, ["fs"], measured), []);
   // Without growth a merged[] update needs no raise at all.
@@ -1098,4 +1099,64 @@ test("the CLI stops before the projection on a structure error and survives a nu
   assert.match(`${r.stdout}${r.stderr}`, /FAIL structure: family fs merged entry must carry a name from its names/);
   assert.doesNotMatch(r.stdout, /projection P_total at parity/);
   assert.equal(r.status, 1);
+});
+
+// A family already shipping on the base, with one measured artefact.
+const shippedFamily = () => {
+  const b = fixtureBudget();
+  b.families[0] = { id: "fs", cap: 38, files: ["dist/js/fs.wasm"], names: ["cat", "ls"], merged: [{ name: "cat", gz: 38 }] };
+  return b;
+};
+
+test("an added artefact inside the cap needs no raise; a total above the cap does", () => {
+  const base = shippedFamily();
+  const split = JSON.parse(JSON.stringify(base));
+  split.families[0].files = ["dist/js/fs.wasm", "dist/js/fs2.wasm"];
+  split.families[0].merged = [{ name: "cat", gz: 38 }, { name: "ls", gz: 1 }];
+  const samples = [{ family: "fs", name: "cat", recorded: 38, measured: 38 }, { family: "fs", name: "ls", recorded: 1, measured: 1 }];
+  // Splitting one file into two keeps the family total, so no raise is due.
+  assert.deepEqual(checkStructure(split, base, [], { rows: [{ id: "fs", gz: 38, status: "ok" }], merged: samples }), []);
+  // The same added artefact above the cap is a growth: the single raise of the PR is due.
+  const over = checkStructure(split, base, [], { rows: [{ id: "fs", gz: 58, status: "ok" }], merged: samples }).map((p) => p.fail).join("\n");
+  assert.match(over, /family fs adds artefacts and measures 58 B gz above its cap 38 B/);
+  // Unmeasured added artefacts are never paid by the cap alone.
+  const blind = checkStructure(split, base, [], { rows: [{ id: "fs", gz: 0, status: "missing" }], merged: samples }).map((p) => p.fail).join("\n");
+  assert.match(blind, /family fs adds artefacts without a measured gz \(missing\)/);
+});
+
+test("first shipping validates merged[].gz against measured bytes, like a later PR", (t) => {
+  const root = fixtureRoot(t, {});
+  const prDir = join(root, "pr");
+  mkdirSync(join(prDir, "dist", "js"), { recursive: true });
+  writeFileSync(join(prDir, "dist", "js", "fs.wasm"), rnd(6000));
+  const base = fixtureBudget();
+  const ship = () => {
+    const b = fixtureBudget();
+    b.families[0].files = ["dist/js/fs.wasm"];
+    delete b.families[0].unbuilt;
+    return b;
+  };
+  const measured = evalBudget({ ...ship(), families: [{ ...ship().families[0], cap: 0 }] }, prDir);
+  const gz = measured.rows.find((r) => r.id === "fs").gz;
+  const ok = ship();
+  ok.families[0].cap = gz;
+  ok.families[0].merged = [{ name: "cat", gz }];
+  const rows = measured.rows.map((r) => (r.id === "fs" ? { ...r, cap: gz, status: "ok" } : r));
+  // The cap and every merged gz agree with the bytes on disk.
+  assert.deepEqual(checkStructure(ok, base, [], { ...measured, rows, merged: mergedSamples(ok, null, prDir) }), []);
+  const wrong = JSON.parse(JSON.stringify(ok));
+  wrong.families[0].merged = [{ name: "cat", gz: 1 }];
+  assert.match(checkStructure(wrong, base, [], { ...measured, rows, merged: mergedSamples(wrong, null, prDir) }).map((p) => p.fail).join("\n"), new RegExp(`family fs records 1 B gz for cat but the measured gz is ${gz} B`));
+});
+
+test("a duplicate merged name is a structure error within and across families", () => {
+  const base = shippedFamily();
+  const twice = JSON.parse(JSON.stringify(base));
+  twice.families[0].merged = [{ name: "cat", gz: 20 }, { name: "cat", gz: 18 }];
+  assert.match(checkStructure(twice, base, []).map((p) => p.fail).join("\n"), /family fs merged names cat twice/);
+  const across = JSON.parse(JSON.stringify(base));
+  across.families.push({ id: "txa", cap: 100, files: [], unbuilt: true, names: ["wc"], merged: [{ name: "cat", gz: 10 }] });
+  assert.match(checkStructure(across, base, []).map((p) => p.fail).join("\n"), /family txa merged name cat is already merged by family fs/);
+  // One entry per name stays clean.
+  assert.deepEqual(checkStructure(JSON.parse(JSON.stringify(base)), base, []), []);
 });
