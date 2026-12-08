@@ -22,10 +22,14 @@ Build spike B1 exactly as spec/lots/SZ.md §9.2 (G-B1) with §4 sharing the core
   - `host/core/kapi-loader.js`
   - `tools/spike-b1-measure.mjs`
   - `test/spike-b1-*.test.mjs`
+  - `test/sz-0b-spike-b1.test.mjs`
   - `tmp/REPORT.md`
+  - `tmp/REPORT-bench.md`
   - `tmp/spike-b1/**`
   - `rust-toolchain.toml`
   - `bench/README.md`
+  - `bench/spike-b1.mjs`
+  - `bench/run.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -39,6 +43,7 @@ Build spike B1 exactly as spec/lots/SZ.md §9.2 (G-B1) with §4 sharing the core
   - Include reason, impact, and rollback strategy.
   - Next free id after BR77 is BR78.
 - `BR79-EX1` (`tools/spike-b1-generate.mjs`): deleted. Reason: Rust families under kernel/families replace the JS generator per lane instruction. Impact: no JS stub generation; families are now compiled by rustc for wasm32-unknown-unknown with imported memory and per-slot global-base. Rollback: restore file from base commit.
+- `BR80-EX1` (`bench/spike-b1.mjs`, `bench/run.mjs`, `test/sz-0b-spike-b1.test.mjs`): the CI bench publishes the G-B1 rows the SZ-0b baseline cannot reach (M4 call cost, M2 with dev/re/fs loaded, M1c of a first family call, peak RSS), info only. Reason: §9.2 asks for these criteria measured in CI; the base judges do not know them yet. Impact: one extra result key and one summary section; no gate, no verdict and no exit status changes, and a missing family tree reports not built. The probe is the one judge with a fallback (base copy, else PR copy) because it decides nothing, so a PR adding its own rows can still be measured. Rollback: drop the `probe`/`spikeB1` wiring from run.mjs and delete the two new files; the SZ-0b gate is untouched.
 
 ## Unsafe justification (wasm FFI requires it)
 
