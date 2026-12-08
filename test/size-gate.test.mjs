@@ -9,8 +9,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as gate from "../tools/size-gate.mjs";
-import { budgetCaps, checkIdentity, checkRaise, checkStructure, classOf, compareBase, countPanicSites, evalBudget, freshRaises, impliedDerivedIds, loadBaseJudges, loadBudget, namedCoreFlags, normalizeRaise, projection, raisedCaps, ratchetFails, resolveRaiseDecision, ruleCounts, validateCeilings } from "../tools/size-gate.mjs";
-import { demangle, genericKey, parseWasm } from "../tools/wasm-sections.mjs";
+import { budgetCaps, checkIdentity, checkRaise, checkStructure, classOf, compareBase, countPanicSites, evalBudget, freshRaises, impliedDerivedIds, loadBaseJudges, loadBudget, mergedSamples, namedCoreFlags, normalizeRaise, projection, raisedCaps, ratchetFails, resolveRaiseDecision, ruleCounts, validateCeilings } from "../tools/size-gate.mjs";
+import { base62Digit, demangle, genericKey, parseWasm } from "../tools/wasm-sections.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TMP = join(ROOT, "tmp", "size-gate-fixtures");
@@ -665,10 +665,12 @@ test("a family shipping counts as a new node and grows its ancestors within caps
   assert.deepEqual(evalBudget(pr, prDir).failures, []);
   const baseTotal = evalBudget(base, baseDir).rows.find((r) => r.id === "p-total").gz;
   const prTotal = evalBudget(pr, prDir).rows.find((r) => r.id === "p-total").gz;
-  const fam = gzipSync(fs, { level: 9 }).length;
+  const fam = pr.families[0].cap;
+  assert.equal(pr.families[0].merged[0].gz, fam);
   const baseFam = evalBudget(base, baseDir).rows.find((r) => r.id === "fs").gz;
   assert.equal(prTotal - baseTotal, fam - baseFam);
-  assert.equal(fam, 38);
+  // A new shipping family = a new node whose cap equals the measured gz.
+  assert.equal(fam, gzipSync(fs, { level: 9 }).length);
   assert.deepEqual(compareBase(evalBudget(pr, prDir), baseDir, pr, base, []).problems, []);
   // The shipping growth is never free above a cap: an ancestor cap that does
   // not absorb it fails, and the shipping allowance stays bounded by gz. The
@@ -714,6 +716,19 @@ test("shipping an unbuilt family lowers its cap to measured gz exactly, allocati
   assert.ok(gz > 0 && gz !== 6000);
   assert.match(checkStructure(ship(6000), base, [], { rows: [{ id: "fs", gz, status: "ok" }] }).map((p) => p.fail).join(), /ships at cap 6000 B/);
   assert.deepEqual(checkStructure(ship(gz), base, [], { rows: [{ id: "fs", gz, status: "ok" }] }), []);
+  // A recorded merged[] gz is the measurement the gate made, never one the PR
+  // picks: the same bytes recorded as 1 B or as 7000 B are structure errors.
+  // The family already ships on the base, so only the record can be at fault.
+  const shipped = JSON.parse(JSON.stringify(base));
+  shipped.families[0] = { id: "fs", cap: gz, files: ["dist/js/fs.wasm"], names: ["cat", "ls"], merged: [{ name: "cat", gz }] };
+  for (const wrong of [1, 7000]) {
+    const b = ship(gz);
+    b.families[0].merged = [{ name: "cat", gz: wrong }];
+    const rows = mergedSamples(b, null, prDir);
+    assert.deepEqual(rows.map((e) => e.measured), [gz]);
+    const shippedFails = checkStructure(b, shipped, [], { rows: [{ id: "fs", gz, status: "ok" }], merged: rows }).map((p) => p.fail).join("\n");
+    assert.match(shippedFails, new RegExp(`family fs records ${wrong} B gz for cat but the measured gz is ${gz} B`));
+  }
 });
 
 test("structure pins unbuilt, ids, dist/ prefix, claimed files and merged bytes", () => {
