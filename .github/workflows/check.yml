@@ -43,11 +43,6 @@ jobs:
       - name: Select the G-0 bootstrap flag when the base predates the size budget
         run: |
           if [ ! -f tmp/size-base/size-budget.json ]; then echo "SIZE_BOOTSTRAP=--allow-g0-bootstrap" >> "$GITHUB_ENV"; fi
-      - name: Run the size gate from base judges (PR tree is data only)
-        run: |
-          if [ -f tmp/size-base/tools/size-gate.mjs ]; then
-            node tmp/size-base/tools/size-gate.mjs --base-root tmp/size-base --pr-root "$GITHUB_WORKSPACE" ${SIZE_BOOTSTRAP}
-          else
-            node tools/size-gate.mjs --base-root tmp/size-base --pr-root "$GITHUB_WORKSPACE" --allow-g0-bootstrap
-          fi
+      # The size gate runs inside `make check` (Makefile `size` target, base
+      # judges); no separate gate step, so the named core builds only once.
       - run: make check

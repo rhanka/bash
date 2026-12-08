@@ -12,6 +12,9 @@ build, the summary table, the ratchet, and the raise and base-commit rules (spec
 - Zero Python. All new text in English.
 - Zero new dependency (`dependencies` stays empty; no `devDependencies` added).
 
+## Threat model (owner decision 07/12)
+The size gate guards against ERRORS, not FRAUD: it must reliably catch accidental size growth and rule regressions. A PR crafted to tamper with the gate through build hooks (`kernel/build.rs`, `kernel/Cargo.toml`, `.cargo/**`, `tools/build.mjs` rewriting `tmp/` or `dist/`) is out of scope and is covered by owner CODEOWNERS review of the protected paths (`tools/**`, `.cargo/**`, `kernel/Cargo.toml`, `kernel/build.rs`); the gate runs base-copy judges over the PR tree as data but claims no CI job isolation against a hostile build.
+
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `size-budget.json`
@@ -20,6 +23,8 @@ build, the summary table, the ratchet, and the raise and base-commit rules (spec
   - `test/size-gate.test.mjs`
   - `BRANCH.md`
   - `tmp/sz-0a-report.md`
+  - `tmp/REPORT-fix4.md`
+  - `CODEOWNERS` (BR77-EX3)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -42,8 +47,15 @@ build, the summary table, the ratchet, and the raise and base-commit rules (spec
 - `BR77-EX2` (Makefile + `.github/workflows/check.yml`, forbidden): run the gate
   from base-commit judges (`tmp/size-base` worktree, base built on the same
   runner, base `size-gate.mjs` with `--base-root/--pr-root`); missing judges fail
-  closed. One-time `--allow-g0-bootstrap` is logged, removed after G-0. Reason:
-  SZ §8.1. Rollback: revert to the PR-tree gate.
+  closed. One-time `--allow-g0-bootstrap` is logged, removed after G-0. The
+  duplicate explicit gate step in `check.yml` is removed because `make check`
+  already runs it (single named-core build). Reason: SZ §8.1. Rollback: revert
+  to the PR-tree gate.
+- `BR77-EX3` (CODEOWNERS, conditional): extend CODEOWNERS to `tools/**`,
+  `.cargo/**`, `kernel/Cargo.toml` and `kernel/build.rs` per the owner threat
+  model (errors, not fraud: build-hook tampering is covered by owner review,
+  not by job isolation). Reason: owner decision 07/12 22:55. Impact: build-hook
+  edits need owner review. Rollback: drop the four CODEOWNERS lines.
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
