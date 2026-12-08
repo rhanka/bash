@@ -2295,6 +2295,59 @@ mod tests {
     /// The named cases each round of review has produced.
     fn differential_explicit_cases() {
         // A 400-digit mantissa against `5^600`: the numerator is narrower than the divisor, so a
+        // lift measured from a constant truncated the quotient to `0.0` instead of `1e-200`.
+        assert_eq!(
+            sweep_case(&"9".repeat(400), -600).to_bits(),
+            1e-200f64.to_bits()
+        );
+        // The widest kept mantissa at the two powers at the bottom of the range: a quotient at the
+        // very bottom of the subnormal range, still one division.
+        for power in [-1092i64, -1093] {
+            let nines = "9".repeat(EXACT_DIGIT_LIMIT);
+            let value = sweep_case(&nines, power);
+            assert!(value != 0.0 && value < f64::MIN_POSITIVE, "770 nines at {power}: {value:e}");
+            let mut leading = std::string::String::from("1");
+            leading.push_str(&"0".repeat(EXACT_DIGIT_LIMIT - 2));
+            leading.push('1');
+            sweep_case(&leading, power + 1);
+        }
+        // Truncation past the digit limit: `9` 771 times with exponent `-770` is `9.99...e0`.
+        sweep_case(&"9".repeat(EXACT_DIGIT_LIMIT + 1), -770);
+        // Exact midpoints spelled digit for digit, one decimal unit either side of each.
+        const SUB_MID: &str = "74109846876186981626485318930233205854758970392148714663837852375101326090531312779794975454245398856969484704316857659638998506553390969459816219401617281718945106978546710679176872575177347315553307795408549809608457500958111373034747658096871009590975442271004757307809711118935784838675653998783503015228055934046593739791790738723868299395818481660169122019456499931289798411362062484498678713572180352209017023903285791732520220528974020802906854021606612375549983402671300035812486479041385743401875520901590172592547146296175134159774938718574737870961645638908718119841271673056017045493004705269590165763776884908267986972573366521765567941072508764337560846003984904972149117463085539556354188641513168478436313080237596295773983001708984375";
+        const NORMAL_MID: &str = "222507385850720163012305563795567615250361241457301801308322872404958664760675944619203679411688695321398552054903200090343478188441232557218436756334761702051817599892294139362996674259828589999483014897143355557856769327930601597818316214242506796246078529588519927249357768832073249247992481686923224716596493432925878395010225097395757951057160073834364573849432419299709217920738991976169431413149717326525502008499797367678374315520581880443916381057236779117517775622749741380425338708447819365553307386742083452616251302946202273010905482006765402020154711200202813970014157525912344017736224427371246815175018974555997865323425588621961151633592416795802960447706494647018477736093430045142168360701364747951396213837722826145437693412532098591327667236328125";
+        for (mid, power) in [(SUB_MID, -1075i64), (NORMAL_MID, -1075)] {
+            sweep_case(mid, power);
+            let mut bytes = mid.as_bytes().to_vec();
+            let last = bytes.len() - 1;
+            bytes[last] += 1;
+            let above = std::string::String::from_utf8(bytes).unwrap();
+            sweep_case(&above, power);
+            sweep_case(&std::format!("{}9", &mid[..mid.len() - 1]), power);
+        }
+        // The overflow midpoint `2^1024 - 2^970` ties to even and overflows.
+        const MAX_MID: &str = "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792";
+        assert_eq!(sweep_case(MAX_MID, 0), f64::INFINITY);
+        // The review's inputs, both ends of the kept-digit window, and the fast path's neighbours.
+        sweep_case(&"9".repeat(EXACT_DIGIT_LIMIT), -323);
+        sweep_case(&"1".repeat(EXACT_DIGIT_LIMIT), -323);
+        for power in [-22i64, -1, 0, 22] {
+            sweep_case("1234567890123456", power);
+        }
+    }
+
+    /// Fewer than 53 quotient bits: a short mantissa divided by a far wider fifth power leaves a
+    /// quotient narrower than the rounding width, which a constant lift truncated to zero.
+    #[test]
+    fn short_quotients_still_round() {
+        for power in [-350i64, -290, -280, -20, -1] {
+            for digits in ["1", "9", "12", "150000000009"] {
+                let got = decimal_binary64(digits.as_bytes(), power, false).unwrap();
+                let expected: f64 = std::format!("{}e{}", digits, power).parse().unwrap();
+                assert_eq!(got.to_bits(), expected.to_bits(), "{digits}e{power}");
+            }
+        }
+    }
 
     #[test]
     fn printf_float_rounds_long_mantissas_and_exponents() {
