@@ -508,15 +508,92 @@ test("ordinary PR shrink passes no-growth", (t) => {
   assert.equal(compareBase(evalBudget(pr, prDir), baseDir, pr, base, []).problems.length, 0);
 });
 
-test("a merged raise record left in the budget does not fail later PRs", () => {
+test("ordinary PR growth with no decision fails even under the cap", (t) => {
+  const root = fixtureRoot(t, {});
+  const baseDir = join(root, "base"), prDir = join(root, "pr");
+  const rnd = (n) => { const b = Buffer.alloc(n); let x = 7; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) & 0x7fffffff; b[i] = x % 251; } return b; };
+  const baseBuf = rnd(1000), prBuf = rnd(2000);
+  const core = tinyWasm([["a", 2]]);
+  for (const [d, b] of [[baseDir, baseBuf], [prDir, prBuf]]) {
+    mkdirSync(join(d, "js"), { recursive: true });
+    writeFileSync(join(d, "js", "eager.js"), b);
+    writeFileSync(join(d, "js", "core.wasm"), core);
+  }
+  const base = fixtureBudget(), pr = fixtureBudget();
+  for (const n of pr.nodes) if (n.id !== "reserve") n.cap = 1000000;
+  pr.familiesNode.cap = 1000000;
+  assert.match(compareBase(evalBudget(pr, prDir), baseDir, pr, base, []).problems.map((p) => p.fail).join(), /exceeds the base CI build/);
+});
+
+test("a raise PR with code within bytes passes", (t) => {
+  const root = fixtureRoot(t, {});
+  const baseDir = join(root, "base"), prDir = join(root, "pr"), track = join(root, ".track");
+  const rnd = (n) => { const b = Buffer.alloc(n); let x = 7; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) & 0x7fffffff; b[i] = x % 251; } return b; };
+  const baseBuf = rnd(1000), prBuf = rnd(1500);
+  const core = tinyWasm([["a", 2]]);
+  for (const [d, b] of [[baseDir, baseBuf], [prDir, prBuf]]) {
+    mkdirSync(join(d, "js"), { recursive: true });
+    writeFileSync(join(d, "js", "eager.js"), b);
+    writeFileSync(join(d, "js", "core.wasm"), core);
+  }
+  mkdirSync(track, { recursive: true });
+  const growth = gzipSync(prBuf, { level: 9 }).length - gzipSync(baseBuf, { level: 9 }).length;
+  const base = fixtureBudget();
+  base.nodes.find((n) => n.id === "eager").cap = gzipSync(baseBuf, { level: 9 }).length;
+  const pr = fixtureBudget({ raise: [{ decision: "D1", node: "eager", bytes: growth }], raiseHistory: ["D1"] });
+  pr.nodes.find((n) => n.id === "eager").cap = gzipSync(baseBuf, { level: 9 }).length + growth;
+  const raise = { node: "eager", oldCap: gzipSync(baseBuf, { level: 9 }).length, newCap: gzipSync(baseBuf, { level: 9 }).length + growth };
+  const ev = (type, payload) => JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type, payload }) + "\n";
+  writeFileSync(join(track, "events.jsonl"), ev("decision.created", { accountable: "owner", sizeRaise: raise }) + ev("decision.option-selected", { optionId: "approve", sizeRaise: raise }) + ev("decision.outcome", { to: "go" }));
+  const { problems, authorized, bytesById } = checkRaise(pr, base, (id) => resolveRaiseDecision(track, id, { runCli: () => null }));
+  assert.deepEqual(problems, []);
+  assert.ok(authorized.includes("eager"));
+  assert.equal(compareBase(evalBudget(pr, prDir), baseDir, pr, base, authorized, bytesById).problems.filter((p) => p.fail.startsWith("eager:")).length, 0);
+});
+
+test("the same decision reused in a later PR fails", (t) => {
+  const root = fixtureRoot(t, {});
+  const track = join(root, ".track");
+  mkdirSync(track, { recursive: true });
+  const raise = { node: "core", oldCap: 1000, newCap: 1001 };
+  const ev = (type, payload) => JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type, payload }) + "\n";
+  writeFileSync(join(track, "events.jsonl"), ev("decision.created", { accountable: "owner", sizeRaise: raise }) + ev("decision.option-selected", { optionId: "approve", sizeRaise: raise }) + ev("decision.outcome", { to: "go" }));
   const base = fixtureBudget({ raiseHistory: ["D1"] });
-  base.nodes.find((n) => n.id === "core").cap = 1010;
-  const pr = fixtureBudget({ raise: [{ decision: "D1", node: "core", oldCap: 1000, newCap: 1010 }], raiseHistory: ["D1"] });
-  pr.nodes.find((n) => n.id === "core").cap = 1010;
-  assert.deepEqual(checkRaise(pr, base, () => null).problems, []);
-  assert.deepEqual(checkRaiseScope(pr, base, ["kernel/src/x.rs"]), []);
-  // A fresh record still fails without a matching cap increase.
-  assert.match(checkRaise(fixtureBudget({ raise: [{ decision: "DX", node: "core", oldCap: 1000, newCap: 1001 }] }), fixtureBudget(), () => null).problems.map((p) => p.fail).join(), /matches no cap increase/);
+  base.nodes.find((n) => n.id === "core").cap = 1001;
+  const pr = fixtureBudget({ raise: [{ decision: "D1", node: "core", bytes: 1 }], raiseHistory: ["D1"] });
+  pr.nodes.find((n) => n.id === "core").cap = 1002;
+  assert.match(checkRaise(pr, base, (id) => resolveRaiseDecision(track, id, { runCli: () => null })).problems.map((p) => p.fail).join(), /already in the raise history/);
+});
+
+test("a family shipping counts as a new node", (t) => {
+  const root = fixtureRoot(t, {});
+  const baseDir = join(root, "base"), prDir = join(root, "pr");
+  const eager = Buffer.from("x".repeat(100)), core = tinyWasm([["a", 2]]), fs = Buffer.from("fs-family-artefact");
+  for (const d of [baseDir, prDir]) {
+    mkdirSync(join(d, "js"), { recursive: true });
+    writeFileSync(join(d, "js", "eager.js"), eager);
+    writeFileSync(join(d, "js", "core.wasm"), core);
+  }
+  mkdirSync(join(prDir, "dist", "js"), { recursive: true });
+  writeFileSync(join(prDir, "dist", "js", "fs.wasm"), fs);
+  const base = fixtureBudget();
+  const pr = fixtureBudget();
+  pr.families[0].files = ["dist/js/fs.wasm"];
+  delete pr.families[0].unbuilt;
+  pr.families[0].cap = Math.ceil(gzipSync(fs, { level: 9 }).length * 1.005);
+  pr.familiesNode.cap = pr.families.reduce((s, f) => s + f.cap, 0);
+  const capById = new Map([...pr.nodes.map((n) => [n.id, n.cap]), ["families", pr.familiesNode.cap], ...pr.families.map((f) => [f.id, f.cap])]);
+  for (const n of pr.nodes.filter((n) => n.derived)) { n.cap = n.derived.reduce((s, id) => s + (capById.get(id) ?? 0), 0); capById.set(n.id, n.cap); }
+  assert.deepEqual(checkStructure(pr, base, []), []);
+  const cmp = compareBase(evalBudget(pr, prDir), baseDir, pr, base, []);
+  assert.equal(cmp.problems.filter((p) => p.fail.startsWith("fs:")).length, 0);
+});
+
+test("the ratchet only reports and never fails", (t) => {
+  const dir = fixtureRoot(t, { "js/eager.js": Buffer.from("x".repeat(100)), "js/core.wasm": tinyWasm([["a", 2]]) });
+  const m = evalBudget(fixtureBudget(), dir);
+  assert.ok(m.ratchets.length > 0);
+  assert.deepEqual(ratchetFails(m, null, new Set()), []);
 });
 
 test("shipping an unbuilt family ratchets its cap without a raise", () => {
@@ -597,34 +674,10 @@ test("decision flow: last event wins, reject clears, actor must be the owner, co
   assert.deepEqual(run(created + "{ not json\n" + approve + go), null);
 });
 
-test("raise flow end to end: one decision covers the leaf and its ancestors, the follow-up code PR lands within the cap", (t) => {
-  const root = fixtureRoot(t, {});
-  const dir = join(root, "pr"), track = join(root, ".track"), grownDir = join(root, "grown");
-  mkdirSync(join(dir, "js"), { recursive: true });
-  mkdirSync(track, { recursive: true });
-  mkdirSync(join(grownDir, "js"), { recursive: true });
-  writeFileSync(join(dir, "js", "eager.js"), Buffer.from("x".repeat(100)));
-  writeFileSync(join(dir, "js", "core.wasm"), tinyWasm([["a", 2]]));
-  writeFileSync(join(grownDir, "js", "eager.js"), Buffer.from("x".repeat(200)));
-  writeFileSync(join(grownDir, "js", "core.wasm"), tinyWasm([["a", 2]]));
-  const base = fixtureBudget();
-  base.familiesNode.cap = base.families.reduce((s, f) => s + f.cap, 0);
-  base.nodes.find((n) => n.id === "p-total").cap = 1500 + 1000 + 7000 + 5000;
-  const pr = fixtureBudget({ raise: [{ decision: "D1", node: "core", oldCap: 1000, newCap: 1010 }], raiseHistory: ["D1"] });
-  pr.nodes.find((n) => n.id === "core").cap = 1010;
-  pr.familiesNode.cap = pr.families.reduce((s, f) => s + f.cap, 0);
-  const capById = new Map([...pr.nodes.map((n) => [n.id, n.cap]), ["families", pr.familiesNode.cap], ...pr.families.map((f) => [f.id, f.cap])]);
-  for (const n of pr.nodes.filter((n) => n.derived)) { n.cap = n.derived.reduce((s, id) => s + (capById.get(id) ?? 0), 0); capById.set(n.id, n.cap); }
-  assert.deepEqual(checkIdentity(pr), []);
-  assert.ok(impliedDerivedIds(pr, base).has("p-total") && impliedDerivedIds(pr, base).has("p-cold"));
-  const raise = { node: "core", oldCap: 1000, newCap: 1010 };
-  const ev = (type, payload) => JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type, payload }) + "\n";
-  writeFileSync(join(track, "events.jsonl"), ev("decision.created", { accountable: "owner", sizeRaise: raise }) + ev("decision.option-selected", { optionId: "approve", sizeRaise: raise }) + ev("decision.outcome", { to: "go" }));
-  const { problems, authorized } = checkRaise(pr, base, (id) => resolveRaiseDecision(track, id, { runCli: () => null }));
-  assert.deepEqual(problems, []);
-  assert.ok(authorized.includes("core") && authorized.includes("p-total") && authorized.includes("p-cold"));
-  assert.equal(compareBase(evalBudget(pr, dir), dir, pr, base, authorized).problems.length, 0);
-  assert.equal(compareBase(evalBudget(pr, grownDir), dir, pr, pr, []).problems.length, 0);
+test("stripGenerics strips associated-type projections inside generic args", () => {
+  assert.equal(genericKey("crate::KVec<<T as Trait>::Item>"), "crate::KVec");
+  assert.equal(genericKey("crate::Wrapper<<T as Trait>::Item, u8>"), "crate::Wrapper");
+  assert.equal(genericKey("<T as Trait>::Item"), "<T as Trait>::Item");
 });
 
 test("wasm parser fails closed on truncated input and groups impl methods", () => {
