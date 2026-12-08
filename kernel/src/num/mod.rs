@@ -2209,7 +2209,7 @@ mod tests {
         };
         if drawn >= 60 && power < -324 {
             let band = rng.below(777) as i64;
-            return (drawn, drawn as i64 - 1 - 324 - band);
+            return (drawn, 1 - drawn as i64 - 324 - band);
         }
         (drawn, power)
     }
