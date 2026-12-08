@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { loadModule, ALLOW_LIST, BUILD_ID, FAMILIES, idToName, nameToId, buildOk, checkGuard } from "../host/core/kapi-loader.js";
+import { loadModule, ALLOW_LIST, BUILD_ID, FAMILIES, idToName, nameToId, buildOk, checkGuard } from "../host/node/kapi-loader.js";
 
 const stubImports = {
   "[export]sentropic:bash/engine@0.1.0-draft": {

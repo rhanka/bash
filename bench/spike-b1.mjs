@@ -35,7 +35,7 @@ export function familiesMissing(dir, names = FAMILY_ORDER) {
 /** The reported state, so a partial measurement is never read as a full one. */
 export function probeStatus({ missing = [], loader = true, error = null } = {}) {
   if (missing.length) return `${NOT_BUILT}: tmp/spike-b1/${missing.join(".wasm, ")}.wasm missing`;
-  if (!loader) return "follow-up: package ships no host/core/kapi-loader.js";
+  if (!loader) return "follow-up: package ships no host/node/kapi-loader.js";
   if (error) return `error: ${String(error.message ?? error).slice(0, 160)}`;
   return "measured";
 }
@@ -44,7 +44,7 @@ export function probeStatus({ missing = [], loader = true, error = null } = {}) 
 export function probeUrls(installedRoot) {
   const entry = resolveNodeEntry(JSON.parse(readFileSync(join(installedRoot, "package.json"), "utf8")));
   return { url: pathToFileURL(join(installedRoot, entry)).href,
-    loader: pathToFileURL(join(installedRoot, "host", "core", "kapi-loader.js")).href };
+    loader: pathToFileURL(join(installedRoot, "host", "node", "kapi-loader.js")).href };
 }
 
 /** Child preamble: the packed entry, the loader next to it, and the core instance

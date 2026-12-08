@@ -19,7 +19,7 @@ Build spike B1 exactly as spec/lots/SZ.md §9.2 (G-B1) with §4 sharing the core
   - `kernel/src/lib.rs`
   - `kernel/src/kapi/**`
   - `kernel/families/**`
-  - `host/core/kapi-loader.js`
+  - `host/node/kapi-loader.js`
   - `tools/spike-b1-measure.mjs`
   - `test/spike-b1-*.test.mjs`
   - `test/sz-0b-spike-b1.test.mjs`

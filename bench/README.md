@@ -7,6 +7,6 @@ Workloads hook families:
 - M1c first exec of unloaded family.
 - RSS delta via process.memoryUsage.
 
-See tools/spike-b1-measure.mjs and host/core/kapi-loader.js.
+See tools/spike-b1-measure.mjs and host/node/kapi-loader.js.
 
 Planned CI values: see tmp/REPORT.md.
