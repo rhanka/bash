@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as gate from "../tools/size-gate.mjs";
-import { budgetCaps, checkIdentity, checkRaise, checkStructure, classOf, compareBase, countPanicSites, evalBudget, impliedDerivedIds, loadBaseJudges, loadBudget, namedCoreFlags, normalizeRaise, projection, raisedCaps, ratchetFails, resolveRaiseDecision, ruleCounts, validateCeilings } from "../tools/size-gate.mjs";
+import { budgetCaps, checkIdentity, checkRaise, checkStructure, classOf, compareBase, countPanicSites, evalBudget, freshRaises, impliedDerivedIds, loadBaseJudges, loadBudget, namedCoreFlags, normalizeRaise, projection, raisedCaps, ratchetFails, resolveRaiseDecision, ruleCounts, validateCeilings } from "../tools/size-gate.mjs";
 import { demangle, genericKey, parseWasm } from "../tools/wasm-sections.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -156,26 +156,40 @@ test("a shrink of more than 0.5% is a ratchet due", (t) => {
 
 test("raise needs an exact single-use Track decision, not a commit substring", (t) => {
   assert.equal(typeof gate.isRecordedOnBase, "undefined");
-  const track = fixtureRoot(t, {});
+  const root = fixtureRoot(t, {});
+  const track = join(root, ".track");
+  mkdirSync(track, { recursive: true });
   const decision = (id, sizeRaise, outcome = { to: "go" }, selected = "approve") => JSON.stringify({ aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.created", payload: { accountable: "owner", sizeRaise, dossier: { options: [{ id: "approve", sizeRaise }, { id: "reject" }], recommendation: { optionId: "approve" } } } }) + "\n" + JSON.stringify({ aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.option-selected", payload: { optionId: selected, ...(selected === "approve" ? { sizeRaise } : {}) } }) + "\n" + JSON.stringify({ aggregate: "decision", aggregateId: id, by: "human:owner", type: "decision.outcome", payload: outcome }) + "\n";
   writeFileSync(join(track, "events.jsonl"), decision("D1", { node: "core", bytes: 1 }) + decision("D2", { node: "core", bytes: 2 }));
   const resolve = (id) => resolveRaiseDecision(track, id, { runCli: () => null });
   assert.deepEqual(resolve("D1"), { node: "core", bytes: 1, via: "file" });
   assert.equal(resolve("D0"), null);
+  // A raise travels with the code that needs it: the base and PR trees differ
+  // on js/core.wasm, which grows by 3 B.
+  const baseDir = join(root, "base"), prDir = join(root, "pr");
+  for (const d of [baseDir, prDir]) mkdirSync(join(d, "js"), { recursive: true });
+  writeFileSync(join(baseDir, "js", "core.wasm"), tinyWasm([["a", 2]]));
+  writeFileSync(join(prDir, "js", "core.wasm"), tinyWasm([["a", 5]]));
   const base = fixtureBudget();
+  const prMeasured = (b, dir) => evalBudget(b, dir);
   const raised = (recs, hist, cap = 1001) => {
     const b = fixtureBudget({ raise: recs, raiseHistory: hist });
     b.nodes.find((n) => n.id === "core").cap = cap;
-    return checkRaise(b, base, resolve);
+    return checkRaise(b, base, resolve, evalBudget(b, prDir), baseDir);
   };
   assert.match(raised([], []).problems.map((p) => p.fail).join(), /without an exact raise record/);
   assert.deepEqual(raised([{ decision: "D1", node: "core", bytes: 1 }], ["D1"]).problems, []);
   assert.match(raised([{ decision: "D2", node: "core", bytes: 1 }], ["D2"]).problems.map((p) => p.fail).join(), /does not resolve/);
-  assert.match(raised([{ decision: "D1", node: "core", bytes: 1 }, { decision: "D1", node: "core", bytes: 1 }], ["D1"]).problems.map((p) => p.fail).join(), /one node change only/);
+  // Two fresh records are rejected: a PR carries one raise, whatever the nodes.
+  const two = fixtureBudget({ raise: [{ decision: "D1", node: "core", bytes: 1 }, { decision: "D2", node: "core", bytes: 1 }], raiseHistory: ["D1", "D2"] });
+  two.nodes.find((n) => n.id === "core").cap = 1002;
+  assert.match(checkRaise(two, base, resolve, evalBudget(two, prDir), baseDir).problems.map((p) => p.fail).join(), /one raise \(one decision, one node\) only/);
+  const same = raised([{ decision: "D1", node: "core", bytes: 1 }, { decision: "D1", node: "core", bytes: 1 }], ["D1"]);
+  assert.match(same.problems.map((p) => p.fail).join(), /same record twice/);
   // A NEW record reusing a decision already in the base raise history is inert:
-  // it is reported as consumed and never validated (SZ §8.2 single use).
+  // it is reported as consumed and never validated (SZ §8.2 single use), so it
+  // authorizes no cap change.
   const reused = fixtureBudget({ raise: [{ decision: "D1", node: "core", bytes: 1 }], raiseHistory: ["D1"] });
-  reused.nodes.find((n) => n.id === "core").cap = 1001;
   const again = checkRaise(reused, { ...base, raiseHistory: ["D1"] }, resolve);
   assert.deepEqual(again.problems, []);
   assert.deepEqual(again.consumed.map((c) => c.decision), ["D1"]);
@@ -557,15 +571,17 @@ test("a raise PR with code within bytes passes", (t) => {
   const growth = gzipSync(prBuf, { level: 9 }).length - gzipSync(baseBuf, { level: 9 }).length;
   const base = fixtureBudget();
   base.nodes.find((n) => n.id === "eager").cap = gzipSync(baseBuf, { level: 9 }).length;
+  // `eager` owns the grown file alone: the fixture's `lazy` normally shares it.
   const pr = fixtureBudget({ raise: [{ decision: "D1", node: "eager", bytes: growth }], raiseHistory: ["D1"] });
+  pr.nodes.find((n) => n.id === "lazy").files = [];
   pr.nodes.find((n) => n.id === "eager").cap = gzipSync(baseBuf, { level: 9 }).length + growth;
   const raise = { node: "eager", bytes: growth };
   const ev = (type, payload) => JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type, payload }) + "\n";
   writeFileSync(join(track, "events.jsonl"), ev("decision.created", { accountable: "owner", sizeRaise: raise }) + ev("decision.option-selected", { optionId: "approve", sizeRaise: raise }) + ev("decision.outcome", { to: "go" }));
-  const { problems, authorized, bytesById } = checkRaise(pr, base, (id) => resolveRaiseDecision(track, id, { runCli: () => null }));
+  const { problems, authorized, bytesById } = checkRaise(pr, base, (id) => resolveRaiseDecision(track, id, { runCli: () => null }), evalBudget(pr, prDir), baseDir);
   assert.deepEqual(problems, []);
   assert.ok(authorized.includes("eager"));
-  assert.equal(compareBase(evalBudget(pr, prDir), baseDir, pr, base, authorized, bytesById).problems.filter((p) => p.fail.startsWith("eager:")).length, 0);
+  assert.deepEqual(compareBase(evalBudget(pr, prDir), baseDir, pr, base, authorized, bytesById).problems, []);
 });
 
 test("a merged raise record is consumed: ordinary PRs pass and the gate ignores it", (t) => {
@@ -629,7 +645,9 @@ test("a family shipping counts as a new node and grows its ancestors within caps
   const pr = JSON.parse(JSON.stringify(base));
   pr.families[0].files = ["dist/js/fs.wasm"];
   delete pr.families[0].unbuilt;
+  // The shipping cap equals the measured gz exactly, recorded in merged.
   pr.families[0].cap = gzipSync(fs, { level: 9 }).length;
+  pr.families[0].merged = [{ name: "cat", gz: gzipSync(fs, { level: 9 }).length }];
   pr.familiesNode.cap = pr.families.reduce((s, f) => s + f.cap, 0);
   const capById = new Map([...pr.nodes.map((n) => [n.id, n.cap]), ["families", pr.familiesNode.cap], ...pr.families.map((f) => [f.id, f.cap])]);
   for (const n of pr.nodes.filter((n) => n.derived)) { n.cap = n.derived.reduce((s, id) => s + (capById.get(id) ?? 0), 0); capById.set(n.id, n.cap); }
@@ -658,15 +676,27 @@ test("the ratchet only reports and never fails", (t) => {
   assert.deepEqual(ratchetFails(m, null, new Set()), []);
 });
 
-test("shipping an unbuilt family lowers its cap to measured gz without a raise", () => {
+test("shipping an unbuilt family lowers its cap to measured gz exactly, allocation dropped", () => {
   const base = fixtureBudget();
   const pr = fixtureBudget();
   pr.families[0].files = ["dist/js/fs.wasm"];
   delete pr.families[0].unbuilt;
+  pr.families[0].merged = [{ name: "cat", gz: 6000 }];
   pr.families[0].cap = 6000;
   assert.deepEqual(checkStructure(pr, base, []), []);
-  pr.families[0].cap = 7001;
-  assert.match(checkStructure(pr, base, []).map((p) => p.fail).join(), /without an authorized raise/);
+  // Keeping part of the 7000 B allocation fails: a shipping cap is the gz.
+  const kept = fixtureBudget();
+  kept.families[0].files = ["dist/js/fs.wasm"];
+  delete kept.families[0].unbuilt;
+  kept.families[0].merged = [{ name: "cat", gz: 6000 }];
+  kept.families[0].cap = 7000;
+  assert.match(checkStructure(kept, base, []).map((p) => p.fail).join(), /ships at cap 7000 B but its measured gz is 6000 B/);
+  const over = fixtureBudget();
+  over.families[0].files = ["dist/js/fs.wasm"];
+  delete over.families[0].unbuilt;
+  over.families[0].merged = [{ name: "cat", gz: 6000 }];
+  over.families[0].cap = 7001;
+  assert.match(checkStructure(over, base, []).map((p) => p.fail).join(), /without an authorized raise|ships at cap/);
 });
 
 test("structure pins unbuilt, ids, dist/ prefix, claimed files and merged bytes", () => {
@@ -748,7 +778,7 @@ test("wasm parser fails closed on truncated input and groups impl methods", () =
   assert.throws(() => parseWasm(Buffer.from([0x00, 0x61, 0x73, 0x6d])), /not a wasm binary/);
   assert.throws(() => parseWasm(tinyWasm([["a", 2]]).subarray(0, 20)), /truncated wasm/);
   assert.equal(genericKey("<crate::Foo<u8> as Bar<u16>>::method<x>"), "<crate::Foo as Bar>::method");
-  assert.equal(genericKey("crate::<impl alloc::vec::Vec<u8>>::push"), "crate::::push");
+  assert.equal(genericKey("crate::<impl alloc::vec::Vec<u8>>::push"), "crate::<impl alloc::vec::Vec>::push");
   assert.deepEqual(ruleCounts(tinyWasm([["big", 6001]]), { maxBytes: 6000, exceptions: [] }).r6, 1);
 });
 
@@ -770,13 +800,32 @@ test("stripGenerics keeps only qualified-self headings and strips turbofish list
   assert.equal(genericKey("<Vec<T> as Drop>::drop"), "<Vec as Drop>::drop");
   assert.equal(genericKey("<alloc::vec::Vec<u8>>::push"), "<alloc::vec::Vec>::push");
   // Every concrete instantiation of one generic maps to one R1 key.
-  const keys = new Set(["crate::f::<u8>", "crate::f::<u64>", "crate::f<u8>"].map(genericKey));
+  const keys = new Set(["crate::f::<u8>", "crate::f::<u64>"].map(genericKey));
+  assert.equal(keys.size, 1);
+  assert.ok(keys.has("crate::f::"));
+});
+
+test("genericKey keeps the module path of an inherent impl", () => {
+  // An inherent-impl heading keeps the module owning the impl, so unrelated
+  // `a::Impl::m` and `b::Impl::m` never collapse into one R1 key.
+  assert.equal(genericKey("a::<impl a::Impl<u8>>::m"), "a::<impl a::Impl>::m");
+  assert.equal(genericKey("b::<impl b::Impl<u16>>::m"), "b::<impl b::Impl>::m");
+  const keys = new Set(["a::<impl a::Impl<u8>>::m", "b::<impl b::Impl<u16>>::m"].map(genericKey));
   assert.equal(keys.size, 2);
-  assert.ok(keys.has("crate::f"));
+  // One impl and its instances still group under a single key.
+  assert.equal(new Set(["a::<impl a::Impl<u8>>::m", "a::<impl a::Impl<u16>>::m"].map(genericKey)).size, 1);
 });
 
 test("raise bytes propagate up the budget DAG, not through net cap deltas", (t) => {
-  const track = fixtureRoot(t, {});
+  const root = fixtureRoot(t, {});
+  const track = join(root, ".track");
+  mkdirSync(track, { recursive: true });
+  // A raise travels with the code that needs it: `eager` grows in the PR.
+  const baseDir = join(root, "base"), prDir = join(root, "pr");
+  for (const [d, buf] of [[baseDir, rnd(1000)], [prDir, rnd(1500)]]) {
+    mkdirSync(join(d, "js"), { recursive: true });
+    writeFileSync(join(d, "js", "eager.js"), buf);
+  }
   const ev = (type, payload) => JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type, payload }) + "\n";
   const raise = { node: "eager", bytes: 500 };
   writeFileSync(join(track, "events.jsonl"), ev("decision.created", { accountable: "owner", sizeRaise: raise }) + ev("decision.option-selected", { optionId: "approve", sizeRaise: raise }) + ev("decision.outcome", { to: "go" }));
@@ -789,7 +838,7 @@ test("raise bytes propagate up the budget DAG, not through net cap deltas", (t) 
   pr.nodes.find((n) => n.id === "js-graph").cap = 1900;
   pr.nodes.find((n) => n.id === "p-cold").cap = 2500;
   pr.nodes.find((n) => n.id === "p-total").cap = 82400;
-  const { problems, authorized, bytesById } = checkRaise(pr, base, (id) => resolveRaiseDecision(track, id, { runCli: () => null }));
+  const { problems, authorized, bytesById } = checkRaise(pr, base, (id) => resolveRaiseDecision(track, id, { runCli: () => null }), evalBudget(pr, prDir), baseDir);
   assert.deepEqual(problems, []);
   for (const id of ["eager", "js-graph", "p-cold", "p-total"]) {
     assert.ok(authorized.includes(id), `${id} authorized`);
@@ -801,7 +850,7 @@ test("raise bytes propagate up the budget DAG, not through net cap deltas", (t) 
   greedy.nodes.find((n) => n.id === "eager").cap = 1500;
   greedy.nodes.find((n) => n.id === "js-graph").cap = 2100;
   greedy.nodes.find((n) => n.id === "p-cold").cap = 2500;
-  assert.match(checkRaise(greedy, base, () => raise).problems.map((p) => p.fail).join(), /js-graph: cap rose 600 B over the base, above the 500 B raised below it/);
+  assert.match(checkRaise(greedy, base, (id) => resolveRaiseDecision(track, id, { runCli: () => null }), evalBudget(greedy, prDir), baseDir).problems.map((p) => p.fail).join(), /js-graph: cap rose 600 B over the base, above the 500 B raised below it/);
 });
 
 test("structure rejects a non-array merged list and duplicate names", () => {
