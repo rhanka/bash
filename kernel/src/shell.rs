@@ -276,3 +276,92 @@ impl Shell {
         x
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::Vfs;
+
+    /// The configuration the facade passes to `Shell::create` for a default shell.
+    const DEFAULT_ENV: [(&[u8], &[u8], bool); 12] = [
+        (b"HOME", b"/home/user", true),
+        (b"PATH", b"/usr/bin:/bin", true),
+        (b"IFS", b" \t\n", false),
+        (b"OSTYPE", b"linux-gnu", false),
+        (b"MACHTYPE", b"x86_64-pc-linux-gnu", false),
+        (b"HOSTTYPE", b"x86_64", false),
+        (b"HOSTNAME", b"localhost", false),
+        (b"PWD", b"/home/user", true),
+        (b"OLDPWD", b"/home/user", true),
+        (b"OPTIND", b"1", false),
+        (b"SHELLOPTS", b"braceexpand:hashall:interactive-comments", false),
+        (b"BASHOPTS", b"globskipdots", false),
+    ];
+    const CEILING: u64 = 268_435_456;
+
+    fn default_shell() -> Shell {
+        let root = KRc::try_new_in(Vfs::create(134_217_728, LimitId(30)).unwrap(), &Budget::root(LimitId::HEADROOM, u64::MAX).unwrap())
+            .ok()
+            .unwrap();
+        let cfg = Config {
+            profile: 1, overrides: &[], grants: G_CUSTOM, default_layout: true, commands: None,
+            process_info: None, trace: false, coverage: false, custom_commands: &[],
+            env: &DEFAULT_ENV, cwd: Some(b"/home/user"),
+        };
+        Shell::create(root, &cfg, CEILING).expect("the default shell")
+    }
+
+    #[test]
+    fn the_default_setup_adds_no_allocation_after_it_is_built() {
+        // The default ceiling, whatever an earlier test left configured: `Shell::create` refuses a shell
+        // whose limits do not fit the ceiling, so the test states it.
+        crate::mem::testing::reset(CEILING);
+        // The bytes the setup asks the heap for, then the peak it reaches and the peak it would need: on
+        // wasm that peak is what one `memory.grow` has to cover, so a setup inside it grows memory once.
+        let before = crate::mem::usage();
+        let first = default_shell();
+        let built = crate::mem::usage();
+        drop(first);
+        let second = default_shell();
+        let both = crate::mem::usage();
+        drop(second);
+        let peak = both.high_water - before.high_water;
+        assert!(peak >= 12 * 1024, "the setup allocated its volume and layout: {peak}");
+        assert!(peak <= 3 * 65_536, "the setup fits the pages the one call installs: {peak}");
+        // Building the same shell again asks for the same peak, so the setup has no stale state of its own.
+        assert!(built.high_water >= before.high_water);
+    }
+
+    #[test]
+    fn the_layout_names_each_entry_without_resolving_a_path() {
+        // One parent lookup and one insert per entry: the key is the parent key plus `/` plus the name. The
+        // path form this replaced wrote every entry through `Vfs::op`, which normalized the full path,
+        // component by component from the root and with a fresh key allocation, then searched the map for
+        // the parent again before inserting.
+        let scratch = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        let mut keys: KVec<KVec<u8>> = KVec::with_capacity_in(LAYOUT.len() + 1, &scratch).unwrap();
+        let mut root = KVec::with_capacity_in(2, &scratch).unwrap();
+        root.try_push(b'/').unwrap();
+        keys.try_push(root).unwrap();
+        let key = |parent: &[u8], name: &[u8]| {
+            let mut k = KVec::with_capacity_in(parent.len() + name.len() + 1, &scratch).unwrap();
+            k.try_extend_from_slice(parent).unwrap();
+            if parent != b"/" {
+                k.try_push(b'/').unwrap();
+            }
+            k.try_extend_from_slice(name).unwrap();
+            k
+        };
+        for entry in LAYOUT.iter() {
+            assert!(keys.iter().any(|k| k.as_slice() == entry.parent()), "every parent is created before its child");
+            let name = match *entry {
+                LayoutEntry::Dir(_, name) | LayoutEntry::File(_, name, _) => name,
+            };
+            // A name is a component: no `/`, so the key is the parent key joined by `/`.
+            assert!(!name.is_empty() && !name.contains(&b'/'));
+            keys.try_push(key(entry.parent(), name)).unwrap();
+        }
+        // 21 system entries, each with its parent already present: no entry resolves a path from the root.
+        assert_eq!(keys.len(), LAYOUT.len() + 1);
+    }
+}

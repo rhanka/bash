@@ -439,3 +439,43 @@ fn stress_contiguous() {
 fn stress_with_gaps_between_regions() {
     stress(true, 0x1234_5678_9ABC_DEF1, 20_000);
 }
+
+#[test]
+fn one_growth_absorbs_a_whole_setup() {
+    let mut f = Fake::new(64, false);
+    let mut h = Heap::new();
+    // One growth for the whole setup, without amortization. A fresh ordinary region also carries the two
+    // sentinel headers, so a one-page request takes two pages; no request is rounded by amortization, and
+    // the reserve page takes its own growth, made once here.
+    assert!(h.grow_ordinary(&mut f, PAGE as u64, BIG));
+    assert_eq!(h.footprint(), 3 * PAGE as u64, "the reserve page and the new two-page region");
+    assert_eq!(validate(&h, &f), 0);
+    assert_eq!(f.starts.len(), 2, "the reserve page and the region the setup starts in");
+    assert_eq!(f.used, 3, "one memory.grow for the reserve and one for the setup");
+    let grown = h.footprint();
+    // The setup allocates inside that region: a burst of small blocks and one large one. None of it asks
+    // for a page, so the footprint is the one the pre-grow installed.
+    let mut live = Vec::new();
+    for i in 0..200 {
+        let p = h.alloc(&mut f, 16 + i * 2, 8, BIG, false);
+        assert_ne!(p, 0);
+        fill(p, 16 + i * 2, (i % 251) as u8 + 1);
+        live.push((p, 16 + i * 2, (i % 251) as u8 + 1));
+    }
+    let big = h.alloc(&mut f, 30_000, 8, BIG, false);
+    assert_ne!(big, 0);
+    fill(big, 30_000, 7);
+    validate(&h, &f);
+    assert_eq!(h.footprint(), grown, "no second growth during the setup");
+    assert_eq!(f.used, 3, "the whole setup took no page");
+    // The margin stays a free block at the tail, so the next allocation of that size needs no page either.
+    for (p, size, tag) in live {
+        check_fill(p, size, tag);
+        h.dealloc(p);
+    }
+    check_fill(big, 30_000, 7);
+    let p = h.alloc(&mut f, 40_000, 8, BIG, false);
+    assert_ne!(p, 0);
+    assert_eq!(f.used, 3, "a later allocation reuses the margin before growing");
+    validate(&h, &f);
+}
