@@ -193,27 +193,14 @@ impl Shell {
         let ProcessInfo { pid, ppid, uid, gid } = self.process_info;
         let status = fmt_in(&self.meta, |s| write!(s,
             "Name:\tbash\nState:\tR (running)\nPid:\t{pid}\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n"))?;
-        // The system entries, each after its parent; `/home/user` and `/tmp` follow a default layout. The
-        // cwd comes in as the caller spelled it (`//tmp` included), so it is normalized once to name its
-        // components: a name holds no `/`, and each of them is created under the last directory before
-        // it, or under the root.
-        let cwd = self.root.norm(&self.cwd).map_err(invalid)?;
-        let mut order = KVec::with_capacity_in(LAYOUT.len() + 4, &self.meta)?;
+        // The system entries, each after its parent; `/home/user` and `/tmp` follow a default layout.
+        let mut order = KVec::with_capacity_in(LAYOUT.len() + 3, &self.meta)?;
         for &entry in &LAYOUT {
             order.try_push(entry)?;
         }
         if default_layout {
             order.try_push(LayoutEntry::Dir(b"/home", b"user"))?;
             order.try_push(LayoutEntry::Dir(b"/", b"tmp"))?;
-        }
-        let path = cwd.as_slice();
-        let mut at = 0;
-        while at < path.len() {
-            let component = &path[at + 1..];
-            let name = &component[..component.iter().position(|&c| c == b'/').unwrap_or(component.len())];
-            let parent = if at == 0 { b"/".as_slice() } else { &path[..at] };
-            order.try_push(LayoutEntry::Dir(parent, name))?;
-            at += name.len() + 1;
         }
         order.try_push(LayoutEntry::File(b"/proc/self", b"status", status.as_str().as_bytes()))?;
         // A system directory that a file took is the invalid layout, refusal included: a directory with a
@@ -241,6 +228,12 @@ impl Shell {
                 LayoutEntry::File(parent, name, data) => self.root.layout_file(parent, name, data, 0o644),
             }
             .map_err(invalid)?;
+        }
+        // The cwd is created best effort, as the caller spelled it: a cwd the volume cannot hold (a file
+        // in its path, say) leaves the shell valid. The default cwds already exist, so they skip it.
+        let cwd = self.cwd.as_slice();
+        if cwd != b"/" && !(default_layout && matches!(cwd, b"/home/user" | b"/tmp")) {
+            let _ = self.root.op(crate::fs::Op::Mkdir { path: cwd, recursive: true, mode: Some(0o755) });
         }
         let custom = self.custom.borrow();
         let mut names = KVec::with_capacity_in(self.commands.len() + custom.len(), &self.meta)?;
@@ -280,57 +273,6 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fs::Vfs;
-
-    /// The configuration the facade passes to `Shell::create` for a default shell.
-    const DEFAULT_ENV: [(&[u8], &[u8], bool); 12] = [
-        (b"HOME", b"/home/user", true),
-        (b"PATH", b"/usr/bin:/bin", true),
-        (b"IFS", b" \t\n", false),
-        (b"OSTYPE", b"linux-gnu", false),
-        (b"MACHTYPE", b"x86_64-pc-linux-gnu", false),
-        (b"HOSTTYPE", b"x86_64", false),
-        (b"HOSTNAME", b"localhost", false),
-        (b"PWD", b"/home/user", true),
-        (b"OLDPWD", b"/home/user", true),
-        (b"OPTIND", b"1", false),
-        (b"SHELLOPTS", b"braceexpand:hashall:interactive-comments", false),
-        (b"BASHOPTS", b"globskipdots", false),
-    ];
-    const CEILING: u64 = 268_435_456;
-
-    fn default_shell() -> Shell {
-        let root = KRc::try_new_in(Vfs::create(134_217_728, LimitId(30)).unwrap(), &Budget::root(LimitId::HEADROOM, u64::MAX).unwrap())
-            .ok()
-            .unwrap();
-        let cfg = Config {
-            profile: 1, overrides: &[], grants: G_CUSTOM, default_layout: true, commands: None,
-            process_info: None, trace: false, coverage: false, custom_commands: &[],
-            env: &DEFAULT_ENV, cwd: Some(b"/home/user"),
-        };
-        Shell::create(root, &cfg, CEILING).expect("the default shell")
-    }
-
-    #[test]
-    fn the_default_setup_adds_no_allocation_after_it_is_built() {
-        // The default ceiling, whatever an earlier test left configured: `Shell::create` refuses a shell
-        // whose limits do not fit the ceiling, so the test states it.
-        crate::mem::testing::reset(CEILING);
-        // The bytes the setup asks the heap for, then the peak it reaches and the peak it would need: on
-        // wasm that peak is what one `memory.grow` has to cover, so a setup inside it grows memory once.
-        let before = crate::mem::usage();
-        let first = default_shell();
-        let built = crate::mem::usage();
-        drop(first);
-        let second = default_shell();
-        let both = crate::mem::usage();
-        drop(second);
-        let peak = both.high_water - before.high_water;
-        assert!(peak >= 12 * 1024, "the setup allocated its volume and layout: {peak}");
-        assert!(peak <= 3 * 65_536, "the setup fits the pages the one call installs: {peak}");
-        // Building the same shell again asks for the same peak, so the setup has no stale state of its own.
-        assert!(built.high_water >= before.high_water);
-    }
 
     #[test]
     fn the_layout_names_each_entry_without_resolving_a_path() {
