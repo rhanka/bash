@@ -1,55 +1,34 @@
 #!/usr/bin/env node
-// M1b/M1d harness (SZ §8.3): a first-party throttled server (20 ms per request,
-// 5 Mbit/s) serves the packed browser entry; headless Chrome times the first
-// echo (M1b) and the first grep (M1d, zero extra fetch on the monolith). Bytes
-// transferred must equal the bytes of the package assets the page loads. No
-// Chrome or no staged package: follow-up. A staged package with a broken
-// browser entry: fail.
+// M1b/M1d probe (SZ §8.3), REPORT-ONLY until OD14 freezes M1b: a first-party
+// throttled server (20 ms per request, 5 Mbit/s) serves the packed browser entry
+// and headless Chrome times the first echo (M1b) and the first grep (M1d, zero
+// extra fetch on the monolith). The probe never fails or passes the job: it
+// reports `measured`, `mismatch` or `follow-up` plus the numbers, info only.
+// It reports the bytes actually served (never a predicted asset sum), so the
+// clean room holds: no reference content is read, only package.json metadata.
 import { createServer } from "node:http";
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repoRoot } from "../tools/lib.mjs";
 import { assertCI, resolveBrowserEntry } from "./fetch-engines.mjs";
-import { scanImports } from "../tools/gates.mjs";
-import { assertEntryInside } from "./run.mjs";
+import { assertEntryInside, parseBenchArgs } from "./run.mjs";
 
 export const LATENCY_MS = 20, RATE_BPS = 625000;
 
 /** Paths a browser may request that are not package assets: the synthetic
- * harness page and the implicit favicon probe. Neither counts as transfer. */
+ * harness page and the implicit favicon probe. Neither counts as transfer, and
+ * neither is the page's own fetch of the packed browser entry. */
 export const EXCLUDED_PATHS = Object.freeze(new Set(["/__page.html", "/favicon.ico"]));
 
-/** Package-file sum for the byte check: every chunk a JS entry can reach
- * (entry + imported chunks, resolved literally and via the extensionless
- * specifier a browser also accepts) plus every `.wasm` URL the reachable chunks
- * name. Node-side only, no module is imported; the byte sum is compared with
- * what the page actually pulled over the wire (runBrowserMetrics.bytes). */
-export function packageAssets(pkgRoot, entryPath, read = readFileSync, realpath = realpathSync) {
-  const root = realpath(pkgRoot);
-  const assets = new Set();
-  const inside = (file) => {
-    let real;
-    try { real = realpath(file); } catch { return false; }
-    if (real === root || !real.startsWith(root + "/")) throw new Error(`${file} escapes ${pkgRoot}`);
-    return true;
-  };
-  const add = (rel) => { if (inside(resolve(join(root, rel)))) assets.add(resolve(join(root, rel))); };
-  add(entryPath);
-  const wasm = new Set();
-  for (const file of assets) {
-    const text = file.endsWith(".wasm") ? "" : read(file, "utf8");
-    for (const spec of scanImports(text, { dynamic: true }).specifiers) {
-      if (spec.split("?")[0].endsWith(".wasm")) { add(spec.split("?")[0]); continue; }
-      const base = resolve(dirname(file), spec.split("?")[0]);
-      for (const candidate of [base, `${base}.js`, join(base, "index.js")]) if (inside(candidate)) { assets.add(candidate); break; }
-    }
-    for (const m of text.matchAll(/["'`]([^"'`]*\.wasm)["'`]/g)) { wasm.add(resolve(dirname(file), m[1])); }
-  }
-  let bytes = 0;
-  for (const file of [...assets, ...wasm]) if (existsSync(file)) bytes += read(file).length;
-  return { bytes, assets: [...assets, ...wasm].filter((f) => f.startsWith(root + "/") && existsSync(f)).map((f) => f.slice(root.length + 1)).sort() };
+/** Probe status of a finished browser run: `measured` when the page answered
+ * with the expected oracle and the timed numbers, `mismatch` when the page ran
+ * but its oracle disagreed, `follow-up` when the probe could not measure (no
+ * Chrome, no staged package, or a run that threw). No verdict: M1b is
+ * report-only until OD14 freezes it, so none of these fails the job. */
+export function browserProbeStatus(out) {
+  if (out?.ok === true && typeof out?.tCold === "number") return "measured";
+  return out?.status === "mismatch" ? "mismatch" : "follow-up";
 }
 
 export function findChrome(env = process.env, exists = existsSync) {
@@ -152,45 +131,51 @@ async function cdpTitle(chrome, url, timeoutMs = 60000) {
 // import is not a cross-origin opaque data: URL. Content-Type and CORS on the
 // server let Chrome load ES modules; .wasm assets stream as application/wasm.
 // The entry specifier is origin-relative (`/browser.js`), so no port is baked in.
-export async function runBrowserMetrics({ root, entryPath, expectedBytes, command = "echo hi", expect = "hi\n", chrome = findChrome() } = {}) {
+export async function runBrowserMetrics({ root, entryPath, command = "echo hi", expect = "hi\n", chrome = findChrome() } = {}) {
   if (!chrome) return { status: "follow-up", reason: "no headless Chrome on this runner; server harness ready" };
   const server = await startThrottledServer(root, PAGE(`/${entryPath}`, command, expect));
   try {
-    const title = await cdpTitle(chrome, `${server.url}/__page.html`);
-    const m = JSON.parse(title);
-    // Only the assets the page loads from the package are transfer: the
-    // synthetic page and the favicon probe are excluded (EXCLUDED_PATHS).
-    const served = server.requests.filter((r) => !EXCLUDED_PATHS.has(r.path) && existsSync(resolve(join(root, decodeURIComponent(r.path)))));
+    const m = JSON.parse(await cdpTitle(chrome, `${server.url}/__page.html`));
+    // Transfer is what the page pulled: the synthetic page and the favicon
+    // probe are excluded, a 404 or a query URL stays counted (nothing is
+    // predicted from disk, so the probe cannot disagree with the wire).
+    const served = server.requests.filter((r) => !EXCLUDED_PATHS.has(r.path));
     const bytes = served.reduce((a, r) => a + r.bytes, 0);
-    if (!m.ok) return { status: "follow-up", reason: "oracle mismatch in the browser page" };
-    return { ...m, bytes, expectedBytes, bytesEqual: bytes === expectedBytes, requests: served.length };
+    if (!m.ok) return { status: "mismatch", reason: "oracle mismatch in the browser page", bytes, requests: served.length, ...m };
+    return { ...m, status: "measured", bytes, requests: served.length };
   } catch (e) {
     return { status: "follow-up", reason: `chrome run failed: ${e.message.slice(0, 160)}` };
   } finally { server.close(); }
 }
 
-/** Locates the staged `ours` browser entry. A staged package must carry a
- * working browser entry: once `ours/package.json` exists, a missing or
- * unmapped browser entry and an entry that does not open as a package module
- * are all `fail`, never `follow-up`. `follow-up` is reserved for "not staged"
- * (the runner never installed ours) and for a missing headless Chrome.
- * `assertEntryInside` (from the runner, so containment rules cannot drift)
- * rejects an entry escaping the package root. */
-export function locateOurs(pkgRoots, { exists = existsSync, read = readFileSync, realpath = realpathSync, assertInside = assertEntryInside } = {}) {
-  const staged = (pkgRoots ?? []).filter((root) => exists(join(root, "package.json")));
-  if (staged.length === 0) return { status: "follow-up", reason: "packed browser entry not staged on this runner" };
-  for (const pkgRoot of staged) {
-    let pkg;
-    try { pkg = JSON.parse(read(join(pkgRoot, "package.json"), "utf8")); }
-    catch (e) { return { status: "fail", reason: `ours is staged but its package.json is unreadable: ${String(e.message).slice(0, 120)}` }; }
-    const browser = resolveBrowserEntry(pkg);
-    if (!browser) return { status: "fail", reason: "ours is staged but package.json names no browser entry" };
-    let entryFile;
-    try { entryFile = assertInside(pkgRoot, browser, { exists, realpath }); }
-    catch (e) { return { status: "fail", reason: `ours browser entry ${browser} is unusable: ${e.message.slice(0, 120)}` }; }
-    return { status: "staged", pkgRoot, entryPath: browser.replace(/^\.\//, ""), entryFile };
+/** Locates the staged `ours` browser entry under the engines dir the runner
+ * staged into (`<enginesRoot>/ours/consumer/node_modules/@sentropic/bash`).
+ * The entry resolves through package metadata (`resolveBrowserEntry`), never a
+ * hardcoded js/browser.js, and `assertEntryInside` (from the runner, so
+ * containment rules cannot drift) rejects an entry escaping the package root.
+ * Every outcome here is report-only: `staged` when an entry is usable,
+ * `follow-up` when nothing is staged, and a reason when the staged package is
+ * unusable (M1b is not frozen, so none of these fails the job). */
+export function locateOurs(enginesRoot, { exists = existsSync, read = readFileSync, realpath = realpathSync, assertInside = assertEntryInside } = {}) {
+  const pkgRoot = join(enginesRoot, "ours", "consumer", "node_modules", "@sentropic", "bash");
+  if (!exists(join(pkgRoot, "package.json"))) return { status: "follow-up", reason: "packed browser entry not staged on this runner" };
+  let pkg;
+  try { pkg = JSON.parse(read(join(pkgRoot, "package.json"), "utf8")); }
+  catch (e) { return { status: "follow-up", reason: `staged package.json is unreadable: ${String(e.message).slice(0, 120)}` }; }
+  const browser = resolveBrowserEntry(pkg);
+  if (!browser) return { status: "follow-up", reason: "package.json names no browser entry" };
+  try {
+    return { status: "staged", pkgRoot, entryPath: browser.replace(/^\.\//, ""), entryFile: assertInside(pkgRoot, browser, { exists, realpath }) };
+  } catch (e) {
+    return { status: "follow-up", reason: `browser entry ${browser} is unusable: ${e.message.slice(0, 120)}` };
   }
-  return { status: "fail", reason: "ours is staged but no package root is readable" };
+}
+
+/** The probe report: M1b info only, never a verdict. `gating: false` is carried
+ * in the file so a consumer of the artifact cannot mistake it for a gate. */
+export function browserReport({ m1b }) {
+  return { gating: false, note: "info only, not gating: M1b is report-only until OD14 freezes it",
+    M1b: m1b, M1d: { status: "follow-up", reason: "first-grep fetch on the split; monolith extra fetch is zero" } };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
