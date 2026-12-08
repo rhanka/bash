@@ -6,7 +6,7 @@
 // only data: the package under test. There is no fallback to PR judges, except
 // the declared one-time G-0 bootstrap (--allow-g0-bootstrap, base has no bench/).
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repoRoot } from "../tools/lib.mjs";
@@ -35,7 +35,11 @@ export function parseBenchArgs(argv) {
   }
   const base = vals["--base-root"], pr = vals["--pr-root"], out = vals["--out"];
   if (!base) throw new Error("bench: missing --base-root (base worktree); refusing to judge the PR with PR judges (SZ §8.1)");
-  const prRoot = pr ? resolve(pr) : repoRoot;
+  // The PR tree defaults to the workspace the runner was started in (Makefile
+  // and CI both pass --pr-root .), never to the judge's own repoRoot: a base
+  // copy of this runner lives under ${BENCH_BASE_ROOT}/bench/, so repoRoot would
+  // benchmark base against base.
+  const prRoot = pr ? resolve(pr) : resolve(process.cwd());
   return { baseRoot: resolve(base), prRoot, outDir: resolve(out ?? join(prRoot, "tmp", "bench-results")), bootstrap };
 }
 
@@ -84,9 +88,11 @@ export function g0BaselineProposal(pass) {
  * installedRoot, judged on real paths only. There is no lexical fallback: an
  * entry that does not exist, or a dangling symlink, throws instead of matching
  * a prefix; a `.` entry resolving to the root itself throws (an entry is a file,
- * not the package). A PR setting exports["."] or main to a ../ or absolute path,
- * or symlinking out of the packed tree, must not benchmark unpacked PR files. */
-export function assertEntryInside(installedRoot, entry, { exists = existsSync, realpath = realpathSync } = {}) {
+ * not the package), as does any directory an extensionless specifier could
+ * resolve to (a directory import is not a module entry, and reading it throws
+ * EISDIR). A PR setting exports["."] or main to a ../ or absolute path, or
+ * symlinking out of the packed tree, must not benchmark unpacked PR files. */
+export function assertEntryInside(installedRoot, entry, { exists = existsSync, realpath = realpathSync, stat = statSync } = {}) {
   const abs = resolve(installedRoot, entry);
   let realRoot, realEntry;
   try { realRoot = realpath(installedRoot); } catch { throw new Error(`bench: installed root ${installedRoot} does not exist`); }
@@ -94,6 +100,7 @@ export function assertEntryInside(installedRoot, entry, { exists = existsSync, r
   if (realEntry === realRoot) throw new Error(`bench: package entry ${entry} resolves to the installed root ${installedRoot}, not a file`);
   if (!realEntry.startsWith(realRoot + "/")) throw new Error(`bench: package entry ${entry} escapes installed root ${installedRoot}`);
   if (!exists(realEntry)) throw new Error(`bench: package entry ${entry} does not exist`);
+  if (!stat(realEntry)?.isFile()) throw new Error(`bench: package entry ${entry} is not a regular file`);
   return realEntry;
 }
 

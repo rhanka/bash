@@ -14,6 +14,11 @@ ERRORS, not FRAUD. Tampering by PR build hooks (build.rs, Cargo.toml, .cargo, to
 - No new dependency. Never write under /tmp. Never read tmp/refs/ or tmp/bench-engines/.
 - Diff budget: round diff <= 600 lines; commits <= 150 lines.
 
+## Round 4 (conductor decision)
+- The browser probe (bench/browser-metrics.mjs, M1b) is REPORT-ONLY until OD14 freezes M1b: it never fails or passes the job, it reports `measured` / `mismatch` / `follow-up` plus the numbers, labelled "info only, not gating".
+- Byte-equality and the asset scanner are removed: only the bytes actually served are reported (minus /__page.html and /favicon.ico). The reference stays metadata-and-file-sizes only (clean room).
+- Round diff <= 350 lines (net may be negative); commit <= 140 changed lines.
+
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `bench/**`
@@ -25,6 +30,7 @@ ERRORS, not FRAUD. Tampering by PR build hooks (build.rs, Cargo.toml, .cargo, to
   - `BRANCH.md`
   - `tmp/REPORT.md`
   - `tmp/REPORT-fix2.md`
+  - `tmp/REPORT-fix4.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `package.json`
   - `LICENSE`

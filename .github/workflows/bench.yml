@@ -77,8 +77,8 @@ jobs:
           SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-pr" node tools/build.mjs
       - name: Run the interleaved baseline bench (base judges the PR tree)
         run: node tmp/bench-base/bench/run.mjs --base-root tmp/bench-base --pr-root . --out tmp/bench-results
-      - name: Probe the browser metrics (best effort; follow-up never fails)
-        run: node tmp/bench-base/bench/browser-metrics.mjs --out tmp/bench-results || true
+      - name: Probe the browser metrics (report only, info only, never gating)
+        run: node tmp/bench-base/bench/browser-metrics.mjs --base-root tmp/bench-base --pr-root . --out tmp/bench-results || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
