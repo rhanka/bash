@@ -759,3 +759,63 @@ test("R4 counts sources behind in-tree symlinks and fails on escaping ones", (t)
   symlinkSync("/etc/hostname", join(dir, "kernel", "src", "escape.rs"));
   assert.throws(() => countPanicSites(join(dir, "kernel", "src")), /escapes the tree/);
 });
+
+test("stripGenerics keeps only qualified-self headings and strips turbofish lists", () => {
+  // A bracket after a path segment is a generic argument list, turbofish too.
+  assert.equal(genericKey("core::ptr::drop_in_place::<T>"), "core::ptr::drop_in_place::");
+  assert.equal(genericKey("crate::f::<u8>"), "crate::f::");
+  assert.equal(genericKey("crate::f<u8>"), "crate::f");
+  // At the start of a path the bracket is a qualified self: kept, and its
+  // arguments stripped recursively.
+  assert.equal(genericKey("<Vec<T> as Drop>::drop"), "<Vec as Drop>::drop");
+  assert.equal(genericKey("<alloc::vec::Vec<u8>>::push"), "<alloc::vec::Vec>::push");
+  // Every concrete instantiation of one generic maps to one R1 key.
+  const keys = new Set(["crate::f::<u8>", "crate::f::<u64>", "crate::f<u8>"].map(genericKey));
+  assert.equal(keys.size, 2);
+  assert.ok(keys.has("crate::f"));
+});
+
+test("raise bytes propagate up the budget DAG, not through net cap deltas", (t) => {
+  const track = fixtureRoot(t, {});
+  const ev = (type, payload) => JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type, payload }) + "\n";
+  const raise = { node: "eager", bytes: 500 };
+  writeFileSync(join(track, "events.jsonl"), ev("decision.created", { accountable: "owner", sizeRaise: raise }) + ev("decision.option-selected", { optionId: "approve", sizeRaise: raise }) + ev("decision.outcome", { to: "go" }));
+  const base = fixtureBudget();
+  const pr = fixtureBudget({ raise: [{ decision: "D1", node: "eager", bytes: 500 }], raiseHistory: ["D1"] });
+  pr.nodes.find((n) => n.id === "eager").cap = 1500;
+  // A ratchet lowering on a sibling leaf drags js-graph and p-total below base
+  // even though the raised bytes flow up: no net-delta arithmetic is applied.
+  pr.nodes.find((n) => n.id === "lazy").cap = 400;
+  pr.nodes.find((n) => n.id === "js-graph").cap = 1900;
+  pr.nodes.find((n) => n.id === "p-cold").cap = 2500;
+  pr.nodes.find((n) => n.id === "p-total").cap = 82400;
+  const { problems, authorized, bytesById } = checkRaise(pr, base, (id) => resolveRaiseDecision(track, id, { runCli: () => null }));
+  assert.deepEqual(problems, []);
+  for (const id of ["eager", "js-graph", "p-cold", "p-total"]) {
+    assert.ok(authorized.includes(id), `${id} authorized`);
+    assert.equal(bytesById.get(id), 500, `${id} carries the raised bytes`);
+  }
+  assert.ok(!authorized.includes("lazy"));
+  // An ancestor that rises more than the bytes raised below it fails.
+  const greedy = fixtureBudget({ raise: [{ decision: "D1", node: "eager", bytes: 500 }], raiseHistory: ["D1"] });
+  greedy.nodes.find((n) => n.id === "eager").cap = 1500;
+  greedy.nodes.find((n) => n.id === "js-graph").cap = 2100;
+  greedy.nodes.find((n) => n.id === "p-cold").cap = 2500;
+  assert.match(checkRaise(greedy, base, () => raise).problems.map((p) => p.fail).join(), /js-graph: cap rose 600 B over the base, above the 500 B raised below it/);
+});
+
+test("structure rejects a non-array merged list and duplicate names", () => {
+  const base = fixtureBudget();
+  const badMerged = fixtureBudget();
+  badMerged.families[0].merged = { cat: 10 };
+  assert.match(checkStructure(badMerged, base, []).map((p) => p.fail).join(), /merged must be an array/);
+  const twice = fixtureBudget();
+  twice.families[0].names = ["cat", "ls", "cat"];
+  assert.match(checkStructure(twice, base, []).map((p) => p.fail).join(), /family fs names cat twice/);
+  const across = fixtureBudget();
+  across.families.push({ id: "txa", cap: 100, files: [], unbuilt: true, names: ["ls", "wc"], merged: [] });
+  assert.match(checkStructure(across, base, []).map((p) => p.fail).join(), /family txa names ls already listed by family fs/);
+  // The real budget never collides: one name, one family.
+  const real = loadBudget(join(ROOT, "size-budget.json"));
+  assert.deepEqual(checkStructure(real, real, []), []);
+});
