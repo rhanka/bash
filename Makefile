@@ -23,7 +23,11 @@ test: build
 	node tools/run-tests.mjs
 
 bench:
-	@if [ -f bench/run.mjs ]; then node bench/run.mjs; else echo "bench: no bench/run.mjs yet"; fi
+	@if [ "$${GITHUB_ACTIONS}" != "true" ]; then echo "bench: refuses to run outside CI (owner rule SZ 8.1)"; exit 1; fi
+	# BENCH_BASE_ROOT is required in CI: run.mjs fails closed without the base
+	# worktree instead of judging the PR with PR judges (SZ 8.1). The declared
+	# one-time G-0 bootstrap passes BENCH_ARGS=--allow-g0-bootstrap via the workflow.
+	node bench/run.mjs --base-root "$${BENCH_BASE_ROOT}" $(BENCH_ARGS)
 
 check: check-attribution check-no-python check-no-deps build
 	node tools/check.mjs
