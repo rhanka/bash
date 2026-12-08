@@ -232,6 +232,107 @@ impl BigUint {
         self.trim();
     }
 
+    /// Multiplies by `5^exp`, dropping the product once it would exceed the capacity.
+    pub(crate) fn mul_pow5(&mut self, mut exp: u32) {
+        const POW5_13: u32 = 1_220_703_125;
+        while exp >= 13 {
+            self.mul_u32(POW5_13);
+            exp -= 13;
+        }
+        let mut p = 1u32;
+        for _ in 0..exp {
+            p *= 5;
+        }
+        self.mul_u32(p);
+    }
+
+    /// Divides by `10` while the remainder is zero, returning the number of divisions.
+    pub(crate) fn trim_zeros(&mut self) -> u32 {
+        let mut count = 0u32;
+        while !self.is_zero() {
+            let mut quotient = self.clone();
+            if quotient.div_digit_small(10) != 0 {
+                break;
+            }
+            *self = quotient;
+            count += 1;
+        }
+        count
+    }
+
+    /// Divides in place by `den` (`1..=u32::MAX`) and returns the remainder.
+    fn div_digit_small(&mut self, den: u32) -> u32 {
+        let mut rem = 0u64;
+        for i in (0..self.len).rev() {
+            let cur = (rem << 32) | self.limbs[i] as u64;
+            self.limbs[i] = (cur / den as u64) as u32;
+            rem = cur % den as u64;
+        }
+        self.trim();
+        rem as u32
+    }
+
+    /// Binary long division `(quotient, remainder)`; the quotient must fit in the capacity.
+    pub(crate) fn div_rem(&self, den: &Self) -> (Self, Self) {
+        let mut quotient = Self::from_u64(0);
+        let mut rem = Self::from_u64(0);
+        if den.is_zero() {
+            return (quotient, rem);
+        }
+        let one = Self::from_u64(1);
+        let mut bit = self.bits();
+        while bit > 0 {
+            bit -= 1;
+            rem.shl(1);
+            if bit_is_set(self, bit) {
+                rem = rem.add(&one);
+            }
+            if rem.cmp(den) != core::cmp::Ordering::Less {
+                rem.sub_assign(den);
+                let index = (bit / 32) as usize;
+                if let Some(limb) = quotient.limbs.get_mut(index) {
+                    *limb |= 1u32 << (bit % 32);
+                    quotient.len = quotient.len.max(index + 1);
+                }
+            }
+        }
+        quotient.trim();
+        (quotient, rem)
+    }
+
+    /// Multiplies two values, dropping the product once it would exceed the capacity.
+    pub(crate) fn mul(&self, other: &Self) -> Self {
+        let mut out = Self::from_u64(0);
+        if self.len.saturating_add(other.len) > CAP {
+            out.len = CAP;
+            out.limbs.fill(u32::MAX);
+            return out;
+        }
+        for j in 0..other.len {
+            let mut carry = 0u64;
+            let rhs = other.limbs[j] as u64;
+            let mut i = 0;
+            while i < self.len {
+                let target = i + j;
+                let current = out.limbs.get(target).copied().unwrap_or(0) as u64;
+                let prod = (self.limbs[i] as u64) * rhs + current + carry;
+                if let Some(slot) = out.limbs.get_mut(target) {
+                    *slot = prod as u32;
+                    out.len = out.len.max(target + 1);
+                }
+                carry = prod >> 32;
+                i += 1;
+            }
+            let target = self.len + j;
+            if carry != 0 && target < CAP {
+                out.limbs[target] = carry as u32;
+                out.len = out.len.max(target + 1);
+            }
+        }
+        out.trim();
+        out
+    }
+
     /// Divides `self` by `den` when `self < 10 * den`, returning the quotient digit `0..=9`
     /// and leaving the remainder in `self`.
     pub(crate) fn div_digit(&mut self, den: &Self) -> u8 {
