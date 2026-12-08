@@ -108,3 +108,111 @@ export function m4Program(splitUrl, monoUrl, loader) {
     `  for (let i = 0; i < ${WARM_DISCARD}; i++) await shell[a].exec(${run}, { stdin: ${stdin} });`,
     "}",
     "if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }",
+    "const at = {};",
+    "for (const a of [\"split\", \"mono\"]) {",
+    `  const f = performance.now(); await shell[a].exec(${run}, { stdin: ${stdin} }); at[a] = performance.now() - f;`,
+    "  at[a + \"Rss\"] = process.memoryUsage().rss;",
+    "}",
+    "console.log(JSON.stringify(at));",
+  ].join("\n");
+}
+
+const childEnv = (root) => ({ ...process.env, LC_ALL: "C", TZ: "UTC", TMPDIR: join(root, "tmp", "bench-tmp") });
+
+/** One isolate per sample: --expose-gc, argv carries the core and family paths, cwd
+ * is the PR tree so any tmp/ write stays in the worktree. */
+export function sample({ root, corePath, familyDir }, source) {
+  return JSON.parse(execFileSync(process.execPath, ["--expose-gc", "--input-type=module", "--eval", source, corePath, familyDir],
+    { cwd: root, env: childEnv(root), encoding: "utf8", maxBuffer: 8 << 20 }));
+}
+
+/** The loader is importable from the packed tree and exports the two APIs the
+ * programs call; anything else is a declared state, not an error. */
+export function loaderState(loader, mod) {
+  return { ok: typeof mod?.[LOADER_API.load] === "function" && typeof mod?.[LOADER_API.list] === "function",
+    reason: `${loader} exports no ${LOADER_API.load}()/${LOADER_API.list}()` };
+}
+
+/** A record with no measurement at all: the state alone, for a split step that
+ * threw or a family tree that was never built. */
+export function emptyRows(status) {
+  return { status, gating: false, gate: { ...GATE }, families: FAMILY_ORDER, RSS: { split: null, mono: null, delta: null, target: `<= monolith + ${GATE.rssDeltaBytes / 1000} KB` } };
+}
+
+/** Monolith rows alone (not built, or a split step that threw): the zero-family
+ * M2 reference and the reported state, so a failed split row still says what it
+ * failed on. Also info only. */
+export function monoRows({ root, monoUrl, corePath, gate, load = sample, error = null }) {
+  const rows = emptyRows(probeStatus({ missing: familiesMissing(join(root, "tmp", "spike-b1")), error }));
+  try {
+    const m2 = load({ root, corePath }, m2FamiliesProgram(monoUrl, null));
+    rows.M2 = { zero: gate.median(m2.zero), families: null, delta: null, target: `<= ${GATE.m2Families} ms with the families loaded` };
+  } catch (e) { rows.M2 = { zero: null, families: null, delta: null, error: String(e.message).slice(0, 120) }; }
+  return rows;
+}
+
+/** Spike B1 rows, INFO ONLY: never a verdict, never a job status. Each split row
+ * is a split/monolith comparison on the same commit, so a ratio (or a delta for
+ * the additive costs) is the only thing reported. A missing family or loader
+ * reports its state and measures the monolith alone where that still means
+ * something (M2) rather than inventing a split value. */
+export async function probeSplit({ root, monoUrl, installedRoot, familyDir, corePath, gate, load = sample }) {
+  const rows = { status: "measured", gating: false, gate: { ...GATE }, families: FAMILY_ORDER };
+  const missing = familiesMissing(familyDir);
+  if (missing.length) return monoRows({ root, monoUrl, corePath, gate, load });
+  const { url, loader } = probeUrls(installedRoot);
+  const state = await import(loader).then((mod) => loaderState(loader, mod), (e) => ({ ok: false, reason: e.message }));
+  // The core the families bind to is the packed one, staged out of the engine tree.
+  const split = state.ok;
+  rows.status = probeStatus({ loader: split, error: state.reason });
+  const fail = (e) => { rows.status = probeStatus({ loader: true, error: e }); };
+  const once = (src) => load({ root, corePath, familyDir }, src);
+  // M2: `new Bash()` with dev, re and fs loaded, against `new Bash()` alone.
+  try {
+    const m2 = once(m2FamiliesProgram(split ? url : monoUrl, loader));
+    rows.M2 = { zero: gate.median(m2.zero), families: split ? gate.median(m2.families) : null };
+    rows.M2.delta = split ? rows.M2.families - rows.M2.zero : null;
+    rows.M2.target = `<= ${GATE.m2Families} ms with the families loaded`;
+  } catch (e) { fail(e); }
+  // M4 and RSS: one loop, both engines per sample, oracles checked in the child.
+  if (split) {
+    try {
+      const at = []; for (let i = 0; i < M4_ROUNDS; i++) at.push(once(m4Program(url, monoUrl, loader)));
+      const s = gate.median(at.map((x) => x.split)), mo = gate.median(at.map((x) => x.mono));
+      rows.M4 = { split: s, mono: mo, ratio: s / mo, target: `<= ${GATE.m4}x (split/monolith)` };
+      rows.RSS = { split: gate.median(at.map((x) => x.splitRss)), mono: gate.median(at.map((x) => x.monoRss)) };
+    } catch (e) { fail(e); }
+  }
+  // M1c: first family call of a fresh shell, the family load inside the timer.
+  if (split) {
+    try {
+      const xs = []; for (let i = 0; i < ROUNDS; i++) xs.push(once(m1cFamilyProgram(url, loader)));
+      rows.M1c = { family: gate.median(xs), target: `<= ${GATE.m1cFamily} ms, load included` };
+    } catch (e) { fail(e); }
+  }
+  if (!rows.RSS) rows.RSS = { split: null, mono: null };
+  rows.RSS.delta = rows.RSS.split === null || rows.RSS.mono === null ? null : rows.RSS.split - rows.RSS.mono;
+  return commit(rows);
+}
+
+/** Every record carries the RSS target text, so a null prints as its state and
+ * never as a hint that the row passed. */
+function commit(rows) {
+  rows.RSS.target = `<= monolith + ${GATE.rssDeltaBytes / 1000} KB`;
+  return rows;
+}
+
+/** The summary section: INFO ONLY, appended after the gating table. A null prints
+ * as n/a, so an unbuilt spike reads as unbuilt and never as a pass. */
+export function renderSpike(rows) {
+  const n = (x, d = 3) => (x === null || x === undefined ? "n/a" : x.toFixed(d));
+  const kb = (x) => (x === null || x === undefined ? "n/a" : `${Math.round(x / 1024)} KB`);
+  const m = rows.M4, m2 = rows.M2, m1c = rows.M1c, r = rows.RSS;
+  return ["", "## Spike B1 (info only)", "",
+    `Status: ${rows.status}. Gating: no, this section never changes the verdict. Families: ${rows.families.join(", ")}.`, "",
+    "| Row | Criterion | Measured | Target |", "|---|---|---|---|",
+    `| M4 | \`grep -c\` over one fixed in-memory input, split against monolith | ${m ? `${n(m.ratio)}x (split ${n(m.split)} ms, mono ${n(m.mono)} ms)` : "n/a"} | <= ${GATE.m4}x |`,
+    `| M2 | \`new Bash()\` with dev, re and fs loaded | ${m2?.families === null || m2?.families === undefined ? "n/a" : `${n(m2.families, 4)} ms (zero-family ${n(m2.zero, 4)} ms, delta ${n(m2.delta, 4)} ms)`} | <= ${GATE.m2Families} ms |`,
+    `| M1c | first family call of a fresh shell, load included | ${m1c ? `${n(m1c.family)} ms` : "n/a"} | <= ${GATE.m1cFamily} ms |`,
+    `| RSS | \`process.memoryUsage().rss\`, split against monolith | ${r?.delta === null || r?.delta === undefined ? `n/a (monolith ${kb(r?.mono)})` : `${kb(r.delta)} (split ${kb(r.split)}, monolith ${kb(r.mono)})`} | <= monolith + ${GATE.rssDeltaBytes / 1000} KB |`];
+}
