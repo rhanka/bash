@@ -455,14 +455,16 @@ the changed modules; above 14 B per line needs a reviewer note.
 
 - **Initial caps (SZ-0a).** Existing artefacts: the value measured on the base commit. Nodes not yet built:
   the caps of section 2.
-- **Ratchet.** A PR more than 0.5 % under a cap lowers it in the same PR.
+- **Ratchet (report only).** The gate prints the lower cap for any node more than 0.5 % under it; lowering it is
+  optional. The no-growth rule below already blocks silent use of cap slack (amended 07/12 by the SZ-0a review).
 - **No growth.** A slice that increases `P_total`, `P_cold` or any node fails. Infrastructure that adds bytes
   merges in the same PR as a saving that offsets it.
 - **Raise.** A cap increases only if `size-budget.json` carries a `raise` record whose Track decision id
   resolves, through the `track` CLI, to an owner decision **already present on the base branch**, recorded
   outside and before the PR. The decision carries the node id, the old cap and the new cap in bytes; the gate
   requires exact equality with the diff, and an id authorizes one raise only (it fails if the id is already
-  in the raise history). A raise PR changes only `size-budget.json` and Annex H. Moving bytes between nodes
+  in the raise history). The raise travels in the PR whose code needs it: that PR may grow the named node and its derived
+  ancestors by at most the decided bytes (amended 07/12: a raise-only PR deadlocked the follow-up code PR). Moving bytes between nodes
   and releasing the reserve follow the same rule.
 - **Dossier for a raise.** Bytes asked and why; alternatives that fit; ratios to `JB_TOTAL` and `JB_EAGER`
   before and after; the speed table of the same commit.
