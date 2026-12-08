@@ -665,12 +665,18 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
     // it, and freely when it does not (the cap still binds, and every entry is
     // checked against the measured bytes below).
     const grows = baseBuilt && !sameList(c.files, f.files);
+    // A shipping family may add artefacts WITHOUT a raise while its measured
+    // total stays within its cap; a raise is required only when that total
+    // exceeds the cap, and the same-PR single-raise rule then applies.
+    const grew = (measured?.rows ?? []).find((r) => r.id === f.id);
     if (baseBuilt && ((c.files ?? []).length === 0 || c.unbuilt)) {
       problems.push({ fail: `family ${f.id} was shipped and lost its files; unlisting a shipped file evades every cap` });
     } else if (grows && auth(f.id)) {
       if ((c.files ?? []).some((x) => (claimedFiles.get(x) ?? 0) > 1)) problems.push({ fail: `family ${f.id} raise adds a file already counted elsewhere` });
-    } else if (grows) {
-      problems.push({ fail: `family ${f.id} files changed; a shipping family adds artefacts only under a single raise in the same PR` });
+    } else if (grows && grew && grew.status !== "ok" && grew.status !== "breach") {
+      problems.push({ fail: `family ${f.id} adds artefacts without a measured gz (${grew.status}); the family total decides whether a raise is due` });
+    } else if (grows && grew && grew.gz > c.cap) {
+      problems.push({ fail: `family ${f.id} adds artefacts and measures ${grew.gz} B gz above its cap ${c.cap} B; an added artefact that grows the family past its cap needs the single raise of this PR` });
     } else if (!baseBuilt && !ships && !sameList(c.files, f.files)) {
       problems.push({ fail: `family ${f.id} files changed; shipping clears unbuilt and keeps names pinned` });
     }
@@ -689,6 +695,16 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
         break;
       }
     }
+    // A merged[] name is unique, within its family and across families: the
+    // projection keys entries by name, so a duplicate would silently overwrite
+    // samples and corrupt the class means and the projected total.
+    if (Array.isArray(c.merged)) {
+      const seenMerged = new Set();
+      for (const e of merged) {
+        if (seenMerged.has(e?.name)) { problems.push({ fail: `family ${f.id} merged names ${e.name} twice; a merged name is unique` }); break; }
+        seenMerged.add(e?.name);
+      }
+    }
     // SZ §8.2: the first PR that ships a family lowers its cap to the MEASURED
     // gz of its artefacts (no headroom), so a ship is exempt from the unbuilt
     // lowering ban. The allocation is spent, not kept: keeping part of it
@@ -703,6 +719,12 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
     } else if (ships) {
       if (shipRow.status !== "ok") problems.push({ fail: `family ${f.id} ships but its artefacts are not measured (${shipRow.status}); shipping needs a built family` });
       else if (c.cap !== shipRow.gz) problems.push({ fail: `family ${f.id} ships at cap ${c.cap} B but its measured gz is ${shipRow.gz} B; a shipping cap equals the measured gz exactly (the ${f.cap} B allocation is not kept)` });
+      else if (Array.isArray(c.merged)) {
+        // First shipping validates merged[].gz exactly as a later PR does: a
+        // record that disagrees with the bytes would only fail the next PR.
+        const wrong = (measured?.merged ?? []).find((e) => e.family === f.id && e.measured !== undefined && e.measured !== e.recorded);
+        if (wrong) problems.push({ fail: `family ${f.id} records ${wrong.recorded} B gz for ${wrong.name} but the measured gz is ${wrong.measured} B; a recorded gz is the measured gz` });
+      }
     } else if (baseBuilt && Array.isArray(c.merged) && shipRow?.status === "ok") {
       // A recorded gz is a measurement the PR copies, never one it may adjust:
       // a later artefact under the same family is not in measured.rows yet, so
@@ -724,6 +746,13 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
     if (owner === f.id) problems.push({ fail: `family ${f.id} names ${n} twice; a name belongs to one family once` });
     else if (owner !== undefined) problems.push({ fail: `family ${f.id} names ${n} already listed by family ${owner}; a name belongs to one family once` });
     else nameOwner.set(n, f.id);
+  }
+  const mergedOwner = new Map();
+  for (const f of budget.families ?? []) for (const e of (Array.isArray(f.merged) ? f.merged : [])) {
+    const name = e?.name;
+    if (typeof name !== "string") continue;
+    if (mergedOwner.has(name)) problems.push({ fail: `family ${f.id} merged name ${name} is already merged by family ${mergedOwner.get(name)}; a merged name is unique` });
+    else mergedOwner.set(name, f.id);
   }
   for (const k of Object.keys(base.rules ?? {})) {
     if (!(k in (budget.rules ?? {}))) { problems.push({ fail: `rule ${k} removed; removing a node fails` }); continue; }
