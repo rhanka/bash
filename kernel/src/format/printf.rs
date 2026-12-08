@@ -7,10 +7,16 @@ use super::strftime::{parse_tz_spec, resume_strftime, StrftimeState, TzSpec};
 use super::FormatLimitKind;
 use crate::mem::{Budget, KString, KVec};
 use crate::num::{
-    exact_decimal_exp, f64_floor, f64_to_js_string, f64_trunc, fmt_f64_abs_radix, fmt_f64_exp,
-    fmt_f64_fixed, fmt_f64_prec, next_utf8_recovery, parse_f64_strict,
+    decimal_binary64, exact_decimal_exp, f64_floor, f64_to_js_string, f64_trunc, fmt_f64_abs_radix,
+    fmt_f64_exp, fmt_f64_fixed, fmt_f64_prec, next_utf8_recovery, parse_f64_strict,
     FloatFmtError, PrintfFloatScan, PrintfIntScan, MAX_SAFE_INT_F64,
 };
+
+/// `f64_to_js_string` for the `printf`/`awk` paths, whose errors are limits: a formatting failure
+/// has no limit of its own here, and only an input past the fixed capacity can raise one.
+fn js_text(val: f64, b: &Budget) -> Result<KString, FormatLimitKind> {
+    f64_to_js_string(val, b).map_err(|e| FormatLimitKind::Mem(e.into_mem_error()))
+}
 
 pub struct PrintfOpts<'a> {
     /// Value of `$TZ` from the fiber environment (`None` when unset -> UTC).
@@ -80,8 +86,9 @@ impl LeadingInt {
         }
 
         let Some(start) = self.significant else { return Some(0.0) };
-        let value = core::str::from_utf8(&raw[start..self.offset]).ok()
-            .and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+        // A magnitude whose scaling does not fit the parser capacity is a parse failure, which a
+        // numeric conversion reports as INF: no decimal integer of 309 digits is beyond f64::MAX.
+        let value = decimal_binary64(&raw[start..self.offset], 0, false).unwrap_or(f64::INFINITY);
         Some(if self.negative { -value } else { value })
     }
 }
@@ -714,7 +721,7 @@ pub(crate) fn resume_printf(
                     } else {
                         b""
                     };
-                    let abs_str = f64_to_js_string(val.abs(), b)?;
+                    let abs_str = js_text(val.abs(), b)?;
                     field = Some(push_padded_numeric(
                         prefix,
                         precision.unwrap_or(0),
@@ -741,7 +748,7 @@ pub(crate) fn resume_printf(
                     } else {
                         b""
                     };
-                    let abs_str = f64_to_js_string(val, b)?;
+                    let abs_str = js_text(val, b)?;
                     field = Some(push_padded_numeric(
                         prefix,
                         precision.unwrap_or(0),
@@ -826,6 +833,9 @@ pub(crate) fn resume_printf(
                         Ok(s) => s,
                         Err(FloatFmtError::Mem(e)) => return Err(FormatLimitKind::Mem(e)),
                         Err(FloatFmtError::PrecisionRange) => unreachable!(),
+                        Err(e @ FloatFmtError::Capacity) => {
+                            return Err(FormatLimitKind::Mem(e.into_mem_error()))
+                        }
                     };
                     if matches!(spec, b'f' | b'F') && flag_hash && prec == 0 && val.is_finite() {
                         body.try_push('.')?;
@@ -921,7 +931,7 @@ fn awk_str(
     let mut raw = match arg {
         Some(AwkArg::Str(raw)) => *raw,
         Some(AwkArg::Num(n)) => {
-            number = f64_to_js_string(*n, b)?;
+            number = js_text(*n, b)?;
             number.as_bytes()
         }
         None => b"",
@@ -1236,7 +1246,7 @@ pub fn format_awk_printf(
                 } else {
                     b""
                 };
-                let abs_str = f64_to_js_string(val.abs(), b)?;
+                let abs_str = js_text(val.abs(), b)?;
                 push_padded_numeric(
                     prefix,
                     precision.unwrap_or(0),
@@ -1290,10 +1300,12 @@ pub fn format_awk_printf(
                     b'f' => fmt_f64_fixed(val.abs(), prec, b).map_err(|e| match e {
                         FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
                         FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
+                        FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
                     })?,
                     b'e' | b'E' => fmt_f64_exp(val.abs(), prec, spec == b'E', false, b).map_err(|e| match e {
                         FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
                         FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
+                        FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
                     })?,
                     _ => {
                         if val == 0.0 {
@@ -1309,6 +1321,7 @@ pub fn format_awk_printf(
                             .map_err(|e| match e {
                                 FloatFmtError::PrecisionRange => FormatLimitKind::AwkFloatPrecision,
                                 FloatFmtError::Mem(m) => FormatLimitKind::Mem(m),
+                                FloatFmtError::Capacity => FormatLimitKind::Mem(e.into_mem_error()),
                             })?;
                             strip_awk_g_zeros(raw_s.as_str(), b)?
                         }
@@ -1334,4 +1347,56 @@ pub fn format_awk_printf(
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LeadingInt;
+
+    fn parse_leading(raw: &[u8]) -> f64 {
+        let mut s = LeadingInt::default();
+        loop {
+            if let Some(v) = s.step(raw) {
+                return v;
+            }
+        }
+    }
+
+    #[test]
+    fn leading_int_parity_309_310_digits_and_signs() {
+        fn exp(s: &str) -> f64 { s.trim().parse::<f64>().unwrap() }
+        let cases = [
+            "1".to_owned() + &"0".repeat(308),
+            "1".to_owned() + &"0".repeat(309),
+            "-".to_owned() + &"1" + &"0".repeat(308),
+            "-".to_owned() + &"1" + &"0".repeat(309),
+            "9".repeat(309),
+            "9".repeat(310),
+            "-".to_owned() + &"9".repeat(309),
+            "-".to_owned() + &"9".repeat(310),
+            "+42".to_owned(),
+            "-42".to_owned(),
+            "   -12345".to_owned(),
+            "00042".to_owned(),
+        ];
+        for raw in cases {
+            assert_eq!(
+                parse_leading(raw.as_bytes()).to_bits(),
+                exp(&raw).to_bits(),
+                "LeadingInt raw={raw}"
+            );
+        }
+        assert_eq!(parse_leading(b"-42"), -42.0);
+        assert_eq!(parse_leading(b"   42"), 42.0);
+        assert_eq!(parse_leading(("9".repeat(310)).as_bytes()), f64::INFINITY);
+        assert_eq!(parse_leading(("9".repeat(1540)).as_bytes()), f64::INFINITY);
+        assert_eq!(
+            parse_leading(("-".to_owned() + &"9".repeat(1540)).as_bytes()),
+            f64::NEG_INFINITY
+        );
+        assert_eq!(
+            parse_leading(("-".to_owned() + &"9".repeat(310)).as_bytes()),
+            f64::NEG_INFINITY
+        );
+    }
 }

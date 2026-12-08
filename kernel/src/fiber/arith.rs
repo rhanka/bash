@@ -10,7 +10,7 @@ use super::syntax::{
 use super::{Fail, Fiber};
 use crate::limits::{I_ARRAY_ELEMENTS, I_STRING_LENGTH};
 use crate::mem::{KBytes, KVec};
-use crate::num::{f64_to_js_string, f64_trunc, parse_arith_literal};
+use crate::num::{f64_to_js_text, f64_trunc, parse_arith_literal};
 use crate::util::{bytes_in, fmt_in};
 use core::fmt::Write;
 
@@ -157,7 +157,7 @@ impl Fiber {
         } else {
             self.eval_arith_core(ast, expr, true)?
         };
-        let s = f64_to_js_string(val, &self.live)?;
+        let s = f64_to_js_text(val, &self.live)?;
         Ok(s.into_bytes())
     }
 
@@ -165,7 +165,7 @@ impl Fiber {
     pub(crate) fn eval_arith_text(&mut self, text: &[u8]) -> Result<KBytes, Fail> {
         let (sub_ast, sub_id) = self.parse_arith_scratch(text)?;
         let val = self.eval_arith_core(&sub_ast, sub_id, true)?;
-        Ok(f64_to_js_string(val, &self.live)?.into_bytes())
+        Ok(f64_to_js_text(val, &self.live)?.into_bytes())
     }
 
     /// Evaluates the expanded text of a `(( ... ))` command.
@@ -404,7 +404,7 @@ impl Fiber {
         if self.is_readonly(name) {
             return Err(Fail::Readonly(bytes_in(name, &self.live)?));
         }
-        let text = f64_to_js_string(norm_zero(val), &self.live)?;
+        let text = f64_to_js_text(norm_zero(val), &self.live)?;
         if let Some(arr) = self.arrays.arrays.get_mut(name) {
             let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
             match arr {
@@ -453,7 +453,7 @@ impl Fiber {
             return Ok(KBytes::new_in(&self.scratch));
         }
         if self.arrays.is_assoc(array) {
-            let ks = f64_to_js_string(norm_zero(sub), &self.scratch)?;
+            let ks = f64_to_js_text(norm_zero(sub), &self.scratch)?;
             if let Some(v) = self.arrays.arrays.get(array).and_then(|a| a.get_assoc(ks.as_str().as_bytes())) {
                 return Ok(bytes_in(v, &self.scratch)?);
             }
@@ -484,7 +484,7 @@ impl Fiber {
         if self.is_readonly(array) {
             return Err(Fail::Readonly(bytes_in(array, &self.live)?));
         }
-        let text = f64_to_js_string(norm_zero(val), &self.live)?;
+        let text = f64_to_js_text(norm_zero(val), &self.live)?;
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         if let Some(k) = key {
             if let Some(pos) = self.env.position(array) {
@@ -495,7 +495,7 @@ impl Fiber {
             return Ok(());
         }
         if self.arrays.is_assoc(array) {
-            let ks = f64_to_js_string(norm_zero(sub), &self.scratch)?;
+            let ks = f64_to_js_text(norm_zero(sub), &self.scratch)?;
             let arr = self.arrays.ensure_assoc(array, &self.live)?;
             arr.set_assoc(ks.as_str().as_bytes(), text.as_str().as_bytes(), false, cap, &self.live)?;
             return Ok(());
