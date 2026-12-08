@@ -26,6 +26,12 @@ export const METRICS = Object.freeze({
   M1d: { ratioCap: 0.50, absolute: null, floor: "ms", recorded: RECORDED.M1d, provisional: true },
 });
 
+/** Open-breach ceiling, per metric: the RECORDED/base value at the moment the
+ * breach first appeared. An open breach passes only while ours <= ceiling +
+ * FLOOR[floor]; a moving `base` would let sequential PRs compound. Null = not
+ * pinned yet (OD15): the ratchet then uses the moving base, still fail closed. */
+export const OPEN_BREACH_CEILING = Object.freeze({ M1: null, M2: null, M3a: null, M1c: null, M1b: null, M1d: null });
+
 /** Cold-start probe: import, construct, first exec. Timed only on oracle output. */
 export const M1_SOURCE = "echo hi";
 export const M1_EXPECT = Object.freeze({ stdout: "hi\n", stderr: "", exitCode: 0 });
@@ -33,9 +39,10 @@ export const M1_EXPECT = Object.freeze({ stdout: "hi\n", stderr: "", exitCode: 0
 /** M1c probe: first exec of a not-yet-run command in a warm shell, load included
  * (SZ §8.3). Every command still ships in the monolith, so no family is unloaded
  * yet; the closest measurable analog is the first exec of a builtin-family command
- * (`wc`) in a shell warmed by `echo` runs. Revisit at G-B1 when families split. */
-export const M1C_WARM_SOURCE = "echo m1c-warm";
-export const M1C_WARM_EXPECT = "m1c-warm\n";
+ * (`wc`) in a shell that already exists. The shell counts as warm -- imported and
+ * constructed -- but no exec runs before the timed one: see m1cSingleProgram for
+ * why the RECORDED.M1c method forbids a warm-up exec. Revisit at G-B1 when
+ * families split. */
 export const M1C_SOURCE = "echo m1c-probe | wc -c";
 /** Byte count of "m1c-probe\n". wc padding differs across engines, so the M1c oracle
  * asserts exit 0 and this count modulo padding, not exact bytes. */
@@ -72,35 +79,45 @@ export function referencePin(root = repoRoot) {
   return JSON.parse(readFileSync(join(root, "bench", "pins.json"), "utf8")).reference;
 }
 
+/** Steady-state warm-up shared by every timed workload: warm until BOTH bounds
+ * are reached, 2 s and 1,000 calls (tools/measure-l2.mjs steady process), so the
+ * timed rounds only see V8's tiered code, the same state RECORDED sampled. */
+export const WARM_MS = 2000, WARM_CALLS = 1000;
+/** Timed interleaved rounds; at least 300 (Annex H) per metric. */
+export const MIN_ROUNDS = 300;
+/** M1c samples: one fresh process each, so this is a process count, not a round
+ * count (300 single-sample processes would triple the bench job for a median). */
+export const M1C_SAMPLES = 100;
 /** In-isolate interleaved warm measurement for M2/M3a (SZ §8.3): one process
- * imports every engine, warms 20 discarded iterations per engine, GCs, then
+ * imports every engine, warms each engine to the steady state above, GCs, then
  * samples round-robin with per-round shuffling so ours/base/ref share
  * thermal/turbo conditions. This is what RECORDED measured (TurboFan-warmed
  * in-isolate samples); a subprocess-per-sample cold start shifts just-bash
- * outside the 0.6x–1.25x validity band. Prints one JSON object of sample
- * arrays, one array per engine name. */
-export function warmInterleavedProgram(entries, kind, rounds = 90) {
+ * outside the 0.6x–1.25x validity band. `seed` drives the round shuffle so a
+ * retry explores a different order. Prints one JSON object of sample arrays,
+ * one array per engine name. */
+export function warmInterleavedProgram(entries, kind, rounds = MIN_ROUNDS, seed = 1) {
   if (!Array.isArray(entries) || entries.length === 0) throw new Error("warmInterleavedProgram: entries must be non-empty");
+  if (!Number.isInteger(rounds) || rounds < MIN_ROUNDS) throw new Error(`warmInterleavedProgram: rounds ${rounds} < ${MIN_ROUNDS}`);
   const names = entries.map(([n]) => n);
+  const warmOp = (name) => kind === "M2" ? `new Bash_${name}()` : `await bash_${name}.exec("echo hi")`;
   const lines = [];
   for (const [name, url] of entries) {
     lines.push(`const { Bash: Bash_${name} } = await import(${url});`);
     if (kind === "M3a") lines.push(`const bash_${name} = new Bash_${name}(); { const r = await bash_${name}.exec("echo hi"); if (r.stdout !== "hi\\n" || r.exitCode !== 0) throw new Error(${JSON.stringify(name)} + " oracle mismatch"); }`);
   }
   for (const [name] of entries) {
-    const op = kind === "M2" ? `new Bash_${name}()` : `await bash_${name}.exec("echo hi")`;
-    lines.push(`for (let i = 0; i < 20; i++) { ${op}; }`);
+    lines.push(`{ let n = 0; const w = performance.now(); while (n < ${WARM_CALLS} || performance.now() - w < ${WARM_MS}) { ${warmOp(name)}; n++; } }`);
   }
   lines.push("if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }");
   lines.push(`const samples = Object.fromEntries(${JSON.stringify(names)}.map(n => [n, new Array(${rounds})]));`);
-  lines.push("let s = 1; const next = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0);");
+  lines.push(`let s = ${seed >>> 0}; const next = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0);`);
   lines.push(`for (let r = 0; r < ${rounds}; r++) {`);
   lines.push(`  const order = ${JSON.stringify(names)}.slice();`);
   lines.push("  for (let i = order.length - 1; i > 0; i--) { const j = next() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }");
   lines.push("  for (const name of order) {");
   for (const [name] of entries) {
-    const op = kind === "M2" ? `new Bash_${name}()` : `await bash_${name}.exec("echo hi")`;
-    lines.push(`    if (name === ${JSON.stringify(name)}) { const f = performance.now(); ${op}; samples[${JSON.stringify(name)}][r] = performance.now() - f; }`);
+    lines.push(`    if (name === ${JSON.stringify(name)}) { const f = performance.now(); ${warmOp(name)}; samples[${JSON.stringify(name)}][r] = performance.now() - f; }`);
   }
   lines.push("  }");
   lines.push("}");
@@ -108,15 +125,15 @@ export function warmInterleavedProgram(entries, kind, rounds = 90) {
   return lines.join("\n");
 }
 
-/** Single M1c sample in a fresh isolate: fresh process per sample, GC before
- * timing, so module/Wasm load plus the first exec of a not-yet-run command
- * in a warmed shell is timed every sample, not only on sample 0. Prints one
- * JSON number. */
+/** M1c sample in a fresh isolate: import, `new Bash()`, GC, then time the FIRST
+ * exec only, after zero prior execs. SZ §8.3 defines M1c as the first exec of a
+ * command from an unloaded family in a warm shell: the shell is warm (built) but
+ * unexecuted; the warm-up `echo` used until the third review ran tiered code.
+ * bench/run.mjs measured M1c as fresh-isolate first execs, the protocol here. */
 export function m1cSingleProgram(url) {
   return [
     `const { Bash } = await import(${url});`,
     `const bash = new Bash();`,
-    `for (let i = 0; i < 5; i++) { const r = await bash.exec(${JSON.stringify(M1C_WARM_SOURCE)}); if (r.stdout !== ${JSON.stringify(M1C_WARM_EXPECT)} || r.exitCode !== 0) throw new Error("oracle mismatch"); }`,
     "if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }",
     `const s = performance.now(); const r = await bash.exec(${JSON.stringify(M1C_SOURCE)}); const t = performance.now() - s;`,
     `if (r.exitCode !== 0 || !/^\\s*${M1C_BYTES}\\s*$/.test(r.stdout)) throw new Error("oracle mismatch"); console.log(JSON.stringify(t));`,

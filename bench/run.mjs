@@ -15,21 +15,28 @@ import * as localWork from "./workloads.mjs";
 import * as localFetch from "./fetch-engines.mjs";
 
 /** Parsed CLI. --base-root is required: without the base tree nothing is judgeable,
- * and judging the PR with PR modules would let a PR weaken its own gate.
- * BENCH_ARGS is validated: only the four known flags are accepted. */
+ * and judging the PR with PR modules would let a PR weaken its own gate. Strict:
+ * unknown tokens fail, a flag never takes a flag as its value, and a repeated
+ * flag keeps its LAST value (so BENCH_ARGS overrides the Makefile). */
 export function parseBenchArgs(argv) {
-  const allowed = new Set(["--base-root", "--pr-root", "--out", "--allow-g0-bootstrap"]);
-  for (const a of argv) if (a.startsWith("--") && !allowed.has(a)) throw new Error(`bench: unknown argument ${a} (allowed: ${[...allowed].join(", ")})`);
-  if (argv.includes("--allow-g0-bootstrap") && argv.indexOf("--allow-g0-bootstrap") !== argv.lastIndexOf("--allow-g0-bootstrap")) throw new Error("bench: duplicate --allow-g0-bootstrap");
-  if (argv.includes("--base-root") && argv.indexOf("--base-root") === argv.length - 1) throw new Error("bench: --base-root requires a value");
-  if (argv.includes("--pr-root") && argv.indexOf("--pr-root") === argv.length - 1) throw new Error("bench: --pr-root requires a value");
-  if (argv.includes("--out") && argv.indexOf("--out") === argv.length - 1) throw new Error("bench: --out requires a value");
-  const at = (v) => (v === null || v === undefined || v === "" ? null : v);
-  const opt = (n) => at(argv.includes(n) ? argv[argv.indexOf(n) + 1] : null);
-  const base = opt("--base-root"), pr = opt("--pr-root"), out = opt("--out");
+  const valued = new Set(["--base-root", "--pr-root", "--out"]);
+  const boolean = new Set(["--allow-g0-bootstrap"]);
+  const vals = {};
+  let bootstrap = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith("--")) throw new Error(`bench: unexpected token ${a} (allowed flags: ${[...valued, ...boolean].join(", ")})`);
+    if (boolean.has(a)) { bootstrap = true; continue; }
+    if (!valued.has(a)) throw new Error(`bench: unknown argument ${a} (allowed: ${[...valued, ...boolean].join(", ")})`);
+    const v = argv[i + 1];
+    if (v === undefined || v === "" || v.startsWith("--")) throw new Error(`bench: ${a} requires a value, got ${v ?? "nothing"}`);
+    vals[a] = v;
+    i++;
+  }
+  const base = vals["--base-root"], pr = vals["--pr-root"], out = vals["--out"];
   if (!base) throw new Error("bench: missing --base-root (base worktree); refusing to judge the PR with PR judges (SZ §8.1)");
   const prRoot = pr ? resolve(pr) : repoRoot;
-  return { baseRoot: resolve(base), prRoot, outDir: resolve(out ?? join(prRoot, "tmp", "bench-results")), bootstrap: argv.includes("--allow-g0-bootstrap") };
+  return { baseRoot: resolve(base), prRoot, outDir: resolve(out ?? join(prRoot, "tmp", "bench-results")), bootstrap };
 }
 
 const JUDGE_FILES = ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "pins.json"];
@@ -38,17 +45,19 @@ const JUDGE_FILES = ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "pi
  * missing, or when a judge fails to import: a PR must never fall back to judging
  * itself. The declared one-time G-0 bootstrap (--allow-g0-bootstrap, base has no
  * bench/ yet) is the only exception, and it is impossible once the base has bench/.
- * Bootstrap is refused whenever ANY base judge file exists (not only when all do). */
+ * Bootstrap is refused whenever ANY base judge file exists (not only when all do),
+ * and the refusal names that file. */
 export async function loadJudges(baseRoot, { bootstrap = false } = {}) {
   if (!existsSync(baseRoot)) throw new Error(`bench: base root ${baseRoot} is missing; no fallback to PR judges (SZ §8.1)`);
-  const missing = JUDGE_FILES.filter((f) => !existsSync(join(baseRoot, "bench", f)));
-  if (bootstrap && missing.length < JUDGE_FILES.length) {
-    throw new Error(`bench: --allow-g0-bootstrap refused: base ${baseRoot} already has bench/${JUDGE_FILES[0]} (bootstrap is one-time; run base judges) (SZ §8.1)`);
+  const present = JUDGE_FILES.filter((f) => existsSync(join(baseRoot, "bench", f)));
+  if (bootstrap && present.length) {
+    throw new Error(`bench: --allow-g0-bootstrap refused: base ${baseRoot} already has bench/${present[0]} (bootstrap is one-time; run base judges) (SZ §8.1)`);
   }
-  if (missing.length && !bootstrap) {
+  if (present.length < JUDGE_FILES.length && !bootstrap) {
+    const missing = JUDGE_FILES.filter((f) => !present.includes(f));
     throw new Error(`bench: base judges missing (${missing.join(", ")}); declare the one-time G-0 bootstrap or run base judges (SZ §8.1)`);
   }
-  if (missing.length) {
+  if (present.length < JUDGE_FILES.length) {
     const pin = JSON.parse(readFileSync(join(repoRoot, "bench", "pins.json"), "utf8")).reference;
     return { gate: localGate, work: localWork, fetch: localFetch, pin, bootstrap: true,
       from: `G-0 bootstrap (--allow-g0-bootstrap): base ${baseRoot} has no bench/ yet; PR judges as the declared one-time exception` };
@@ -71,17 +80,20 @@ export function g0BaselineProposal(pass) {
     note: "G-0 proposal: freeze workloads RECORDED.M1c to the reference value (OD14)" };
 }
 
-/** Entry containment: the resolved package entry must stay inside installedRoot
- * (realpath prefix check), else fail. A PR setting exports["."] or main to a
- * ../ path escaping the staged package must not benchmark unpacked PR files. */
-export function assertEntryInside(installedRoot, entry) {
+/** Entry containment: the resolved package entry must stay strictly inside
+ * installedRoot, judged on real paths only. There is no lexical fallback: an
+ * entry that does not exist, or a dangling symlink, throws instead of matching
+ * a prefix; a `.` entry resolving to the root itself throws (an entry is a file,
+ * not the package). A PR setting exports["."] or main to a ../ or absolute path,
+ * or symlinking out of the packed tree, must not benchmark unpacked PR files. */
+export function assertEntryInside(installedRoot, entry, { exists = existsSync, realpath = realpathSync } = {}) {
   const abs = resolve(installedRoot, entry);
-  const realRoot = realpathSync(installedRoot);
-  let realEntry;
-  try { realEntry = realpathSync(abs); } catch { realEntry = resolve(abs); }
-  if (!(realEntry === realRoot || realEntry.startsWith(realRoot + "/"))) {
-    throw new Error(`bench: package entry ${entry} escapes installed root ${installedRoot}`);
-  }
+  let realRoot, realEntry;
+  try { realRoot = realpath(installedRoot); } catch { throw new Error(`bench: installed root ${installedRoot} does not exist`); }
+  try { realEntry = realpath(abs); } catch { throw new Error(`bench: package entry ${entry} does not resolve (missing file or dangling symlink)`); }
+  if (realEntry === realRoot) throw new Error(`bench: package entry ${entry} resolves to the installed root ${installedRoot}, not a file`);
+  if (!realEntry.startsWith(realRoot + "/")) throw new Error(`bench: package entry ${entry} escapes installed root ${installedRoot}`);
+  if (!exists(realEntry)) throw new Error(`bench: package entry ${entry} does not exist`);
   return realEntry;
 }
 
@@ -108,14 +120,17 @@ function measureCold(labels, work, gate, workspace) {
 }
 
 // Interleaved warm measurement (SZ §8.3): M2/M3a run in one process with
-// round-robin shuffled rounds (ours/base/ref alternate per round; 20 warmups +
-// GC before timing) so RECORDED stays comparable and the 0.6x–1.25x validity
-// band stays meaningful. M1c uses a fresh isolate per sample (GC before
-// timing; module/Wasm load timed every sample), also round-robin shuffled.
-export function measureWarmInterleaved(labels, work, gate, workspace, { rounds = 90, seed = 1, kind } = {}) {
+// round-robin shuffled rounds (ours/base/ref alternate per round), each engine
+// warmed to the steady state of tools/measure-l2.mjs (2 s and 1,000 calls, then
+// GC) so RECORDED stays comparable. M1c times the FIRST exec of a fresh isolate
+// per sample (see m1cSingleProgram), also round-robin shuffled. M2/M3a need
+// MIN_ROUNDS rounds or more; `seed` reaches both paths so a retry differs.
+export function measureWarmInterleaved(labels, work, gate, workspace, { rounds = work.MIN_ROUNDS, seed = 1, kind } = {}) {
+  if (!Number.isInteger(rounds) || rounds < 1) throw new Error(`bench: rounds must be a positive integer, got ${rounds}`);
+  if (kind !== "M1c" && rounds < work.MIN_ROUNDS) throw new Error(`bench: ${rounds} rounds is below the ${work.MIN_ROUNDS} Annex H minimum`);
   if (kind === "M1c") {
     const samples = Object.fromEntries(labels.map(([n]) => [n, new Array(rounds)]));
-    let s = seed;
+    let s = seed >>> 0;
     const next = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0);
     for (let r = 0; r < rounds; r++) {
       const order = labels.slice();
@@ -127,8 +142,8 @@ export function measureWarmInterleaved(labels, work, gate, workspace, { rounds =
     }
     return samples;
   }
-  // M2/M3a: one process, round-robin interleaved.
-  const prog = work.warmInterleavedProgram(labels, kind, rounds);
+  // M2/M3a: one process, round-robin interleaved; `seed` reorders the retry.
+  const prog = work.warmInterleavedProgram(labels, kind, rounds, seed);
   return JSON.parse(run(prog, ["--expose-gc"], workspace));
 }
 
@@ -151,19 +166,18 @@ async function main(argv = process.argv.slice(2)) {
   if (refPkg.version !== pin.version) throw new Error(`reference ${refPkg.version} != pinned ${pin.version}`);
   const refEntry = fetch.resolveNodeEntry(refPkg);
   if (!refEntry) throw new Error("reference package.json names no node entry");
-  assertEntryInside(refRoot, refEntry);
-  const refUrl = JSON.stringify(pathToFileURL(join(refRoot, refEntry)).href);
-  // Package entry resolved through `exports` (resolveNodeEntry), not a
-  // hardcoded dist/js/index.js, so the timed entry cannot diverge from metadata.
-  // Entry containment is enforced: the resolved entry must stay inside the
-  // staged package root (realpath prefix check), else fail.
+  const refUrl = JSON.stringify(pathToFileURL(assertEntryInside(refRoot, refEntry)).href);
+  // Package entry resolved through `exports` on the PACKED installed package
+  // (resolveNodeEntry), not a hardcoded dist/js/index.js, so the timed entry
+  // cannot diverge from what the tarball ships and package.json files entries
+  // cannot widen the graph. Entry containment is enforced: the resolved entry
+  // must stay strictly inside the staged package root (realpath check).
   const stage = (src, tag) => {
-    const pkg = JSON.parse(readFileSync(join(src, "package.json"), "utf8"));
-    const entry = fetch.resolveNodeEntry(pkg);
-    if (!entry) throw new Error(`${src}/package.json names no node entry`);
     const installedRoot = fetch.installOurs(src, join(engines, tag), prRoot);
-    assertEntryInside(installedRoot, entry);
-    return pathToFileURL(join(installedRoot, entry)).href;
+    const pkg = JSON.parse(readFileSync(join(installedRoot, "package.json"), "utf8"));
+    const entry = fetch.resolveNodeEntry(pkg);
+    if (!entry) throw new Error(`${installedRoot}/package.json names no node entry`);
+    return pathToFileURL(assertEntryInside(installedRoot, entry)).href;
   };
   const oursUrl = JSON.stringify(stage(prRoot, "ours"));
   let baseUrl = null;
@@ -182,10 +196,14 @@ async function main(argv = process.argv.slice(2)) {
   do {
     attempt++;
     const cold = measureCold(labels, work, gate, prRoot);
-    // Interleaved warm sampling: one sample per engine per shuffled round.
-    const m2Samples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: 90, seed: 11 + attempt, kind: "M2" });
-    const m3aSamples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: 90, seed: 21 + attempt, kind: "M3a" });
-    const m1cSamples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: 90, seed: 31 + attempt, kind: "M1c" });
+    // Interleaved warm sampling: one sample per engine per shuffled round, at
+    // least work.MIN_ROUNDS timed rounds per metric (Annex H).
+    const m2Samples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: work.MIN_ROUNDS, seed: 11 + attempt, kind: "M2" });
+    const m3aSamples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: work.MIN_ROUNDS, seed: 21 + attempt, kind: "M3a" });
+    // M1c is one fresh process per sample, so its default sample count is
+    // M1C_SAMPLES (100: the tool/measure-l2 fresh-first-exec protocol) rather
+    // than the Annex H round minimum, which applies to the in-isolate rounds.
+    const m1cSamples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: work.M1C_SAMPLES, seed: 31 + attempt, kind: "M1c" });
     const byName = {};
     for (const name of labels.map(([n]) => n)) {
       byName[name] = { M2: dist(m2Samples[name], gate), M3a: dist(m3aSamples[name], gate) };
@@ -201,7 +219,7 @@ async function main(argv = process.argv.slice(2)) {
       M1c: { ours: m1c.ours.median, ref: m1c.ref.median, ...withBase(m1c.base) },
       M2_fam2: { ours: null }, M1b: { ours: null }, M1d: { ours: null },
     };
-    pass.decision = gate.decideSpeed(pass, { ...work.METRICS, M2_fam2: {} });
+    pass.decision = gate.decideSpeed(pass, { ...work.METRICS, M2_fam2: {} }, work.OPEN_BREACH_CEILING);
     Object.assign(pass.decision.metrics, {
       M2_fam2: { verdict: "na", reason: "no families before B1; harness records zero-family M2 only" },
       M1b: { verdict: "follow-up", reason: "browser harness: bench/browser-metrics.mjs" },
@@ -250,7 +268,7 @@ export function renderMarkdown(r, work) {
   const open = r.openBreaches ?? r.decision?.openBreaches ?? [];
   const openLines = open.length === 0 ? ["Open breaches (G1 must close): none."]
     : ["Open breaches (G1 must close):", ...open.map((b) =>
-      `- ${b.metric}: ours ${fmt(b.ours)} vs base ${fmt(b.base)}, ref ${fmt(b.ref)}, ratio to just-bash ${b.ratio?.toFixed(3)} (cap ${b.ratioCap}), absolute target ${b.absolute ?? "set at G-0"}`)];
+      `- ${b.metric}: ours ${fmt(b.ours)} vs base ${fmt(b.base)}, ref ${fmt(b.ref)}, ratio to just-bash ${b.ratio?.toFixed(3)} (cap ${b.ratioCap}), absolute target ${b.absolute ?? "set at G-0"}, ceiling ${b.ceiling === undefined || b.ceiling === null ? "unpinned (OD15)" : fmt(b.ceiling)}`)];
   return ["## SZ-0b speed baseline (G-0)", ``,
     `Judges: ${r.judgesFrom}. Attempts: ${r.attempt}. Verdict: **${r.verdict}**.`,
     `G-0 baseline proposal (freeze RECORDED.M1c at OD14): M1c reference ${fmt(bl.ref)} ms, ours ${fmt(bl.ours)} ms, base ${fmt(bl.base)} ms.`,
