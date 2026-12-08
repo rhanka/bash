@@ -9,6 +9,7 @@
 // (--allow-g0-bootstrap), used only when the base has no size-budget.json yet.
 // Caps under test come from the PR budget; every value must equal the base or
 // be a ratchet lowering or an authorized raise. Node built-ins only.
+import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { dirname, join, resolve } from "node:path";
@@ -172,8 +173,11 @@ export function projection(budget, measured) {
   const samplesIn = (cls) => [...merged].filter(([n]) => classOf(budget, n) === cls).length;
   const perClass = Object.fromEntries(Object.keys(means).map((c) => [c, { samples: samplesIn(c), mean: means[c], unmerged: unmergedIn(c) }]));
   // pass: at or under target AND every class has three merged samples or no
-  // name left on an allocated share; fail: above target; else unproven.
-  const proven = Object.keys(means).every((c) => perClass[c].samples >= 3 || perClass[c].unmerged === 0);
+  // name left on an allocated share AND no name left unclassified; fail:
+  // above target; else unproven. An unclassified name is never pass (B4):
+  // without a class it has neither a share-table row nor a class mean.
+  const unclassified = names.filter((n) => !n.class).length;
+  const proven = unclassified === 0 && Object.keys(means).every((c) => perClass[c].samples >= 3 || perClass[c].unmerged === 0);
   const status = total > budget.targets.pTotal ? "fail" : proven ? "pass" : "unproven";
   return { total, target: budget.targets.pTotal, status, names, perClass };
 }
@@ -190,36 +194,87 @@ export function loadBaseJudges(baseRoot, { bootstrap = false } = {}) {
   return { baseBudget: JSON.parse(readFileSync(join(baseRoot, "size-budget.json"), "utf8")), bootstrap: false, from: `base judges ${baseRoot}` };
 }
 
-// Raise decisions resolve through the base branch Track store (SZ §8.2): the
-// base .track/events.jsonl is parsed read-only (no `track` CLI here) for a
-// decision.created with accountable owner carrying an exact sizeRaise record
-// {node, oldCap, newCap} plus a decision.outcome. Anything else — including a
-// commit-message substring — does not resolve.
-export function resolveRaiseDecision(trackDir, decisionId) {
-  let text;
-  try { text = readFileSync(join(trackDir, "events.jsonl"), "utf8"); } catch { return null; }
-  let created = null, decided = false;
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    let e;
-    try { e = JSON.parse(line); } catch { continue; }
-    if (e.aggregate !== "decision" || e.aggregateId !== decisionId) continue;
-    if (e.type === "decision.created" && e.payload?.accountable === "owner" && e.payload?.sizeRaise) created = e.payload.sizeRaise;
-    if (e.type === "decision.outcome" && (e.payload?.to === "go" || typeof e.payload?.optionId === "string")) decided = true;
+// Raise decisions resolve through the base branch Track store (SZ §8.2).
+// Preferred path: the read-only `track` CLI (`track decision show <id>
+// --json`, syntax per `track --help`) when it is on PATH. Fallback: the base
+// .track/events.jsonl parsed read-only, only when the CLI is absent. The
+// record carries `via: "cli" | "file"` so the caller logs which path resolved
+// it. Either path must show: a decision.created with accountable owner
+// carrying an exact sizeRaise {node, oldCap, newCap}, a
+// decision.option-selected whose option approves that exact raise (the
+// selected dossier option or the selection event itself carries the same
+// sizeRaise), and a decision.outcome to go. Anything else — including a
+// commit-message substring, a missing selection, or a selection approving a
+// different option — does not resolve.
+export function defaultRunCli(decisionId) {
+  try {
+    const r = spawnSync("track", ["decision", "show", decisionId, "--json"], { encoding: "utf8", timeout: 15000 });
+    if (r.error || r.status !== 0 || !r.stdout.trim()) return null;
+    return r.stdout;
+  } catch { return null; }
+}
+
+const withVia = (r, via) => (r ? { ...r, via } : null);
+
+function decideFromEvents(events, decisionId) {
+  let created = null, dossier = null, selected = null, selectedRaise;
+  let outcomeGo = false;
+  for (const e of events) {
+    if (!e || e.aggregate !== "decision" || e.aggregateId !== decisionId) continue;
+    if (e.type === "decision.created" && e.payload?.accountable === "owner" && e.payload?.sizeRaise) {
+      created = e.payload.sizeRaise;
+      dossier = e.payload?.dossier ?? null;
+    }
+    if (e.type === "decision.option-selected" && typeof e.payload?.optionId === "string") {
+      selected = e.payload.optionId;
+      if (e.payload?.sizeRaise) selectedRaise = e.payload.sizeRaise;
+    }
+    if (e.type === "decision.outcome" && e.payload?.to === "go") outcomeGo = true;
   }
-  if (!created || !decided) return null;
+  if (!created || !selected || !outcomeGo) return null;
   const { node, oldCap, newCap } = created;
   if (typeof node !== "string" || typeof oldCap !== "number" || typeof newCap !== "number") return null;
+  const same = (r) => r && r.node === node && r.oldCap === oldCap && r.newCap === newCap;
+  const opts = dossier?.options;
+  if (Array.isArray(opts) && opts.length > 0) {
+    const opt = opts.find((o) => o?.id === selected);
+    if (!opt || !same(opt.sizeRaise ?? selectedRaise)) return null;
+  } else if (!same(selectedRaise)) {
+    return null;
+  }
   return { node, oldCap, newCap };
 }
 
-export function checkRaise(budget, base, resolve) {
-  if (!base) return { problems: [{ notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a" }], authorized: [] };
-  const capsOf = (b) => new Map([...b.nodes.map((n) => [n.id, n.cap]), ...b.families.map((f) => [f.id, f.cap]), ["families", b.familiesNode.cap], ...Object.entries(b.rules).map(([k, v]) => [`rules.${k}`, v.ceiling])]);
-  const before = capsOf(base);
-  const problems = [], authorized = [];
+export function resolveRaiseDecision(trackDir, decisionId, { runCli = defaultRunCli } = {}) {
+  const cliOut = runCli(decisionId);
+  if (cliOut != null) {
+    let parsed = null;
+    try {
+      const j = JSON.parse(cliOut);
+      parsed = Array.isArray(j) ? j : Array.isArray(j?.events) ? j.events : null;
+    } catch { parsed = null; }
+    if (!parsed) return null; // CLI present but unreadable: fail closed, no file fallback
+    return withVia(decideFromEvents(parsed, decisionId), "cli");
+  }
+  let text;
+  try { text = readFileSync(join(trackDir, "events.jsonl"), "utf8"); } catch { return null; }
+  const events = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try { events.push(JSON.parse(line)); } catch { continue; }
+  }
+  return withVia(decideFromEvents(events, decisionId), "file");
+}
+
+export function budgetCaps(b) {
+  return new Map([...b.nodes.map((n) => [n.id, n.cap]), ...b.families.map((f) => [f.id, f.cap]), ["families", b.familiesNode.cap], ...Object.entries(b.rules).map(([k, v]) => [`rules.${k}`, v.ceiling])]);
+}
+
+export function raisedCaps(budget, base) {
+  if (!base) return [];
+  const before = budgetCaps(base);
   const raised = [];
-  for (const [id, cap] of capsOf(budget)) {
+  for (const [id, cap] of budgetCaps(budget)) {
     if ((before.get(id) ?? cap) < cap) raised.push({ id, oldCap: before.get(id), newCap: cap });
   }
   for (const rec of (budget.raise ?? [])) {
