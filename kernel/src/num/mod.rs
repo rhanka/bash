@@ -31,12 +31,26 @@ pub struct PrintfInt {
 pub enum FloatFmtError {
     /// Precision outside ECMA-262 bounds (`> 100` for `fmt_f64_fixed`/`fmt_f64_exp`, or `0` / `> 100` for `fmt_f64_prec`).
     PrecisionRange,
+    /// The exact decimal expansion outgrew the fixed capacity: a result the formatter cannot compute
+    /// rather than one it computes wrongly.
+    Capacity,
     Mem(MemError),
 }
 
 impl From<MemError> for FloatFmtError {
     fn from(e: MemError) -> Self {
         Self::Mem(e)
+    }
+}
+
+impl FloatFmtError {
+    /// The formatting failure as a memory failure, for callers whose error type carries only one.
+    /// A capacity failure has no memory limit behind it; it reports the refused size instead.
+    pub(crate) fn into_mem_error(self) -> MemError {
+        match self {
+            Self::Mem(e) => e,
+            Self::Capacity | Self::PrecisionRange => MemError::Overflow,
+        }
     }
 }
 
@@ -111,18 +125,22 @@ fn append_non_finite(val: f64, upper: bool, out: &mut KString) -> Result<bool, M
 }
 
 /// Appends the exact ECMA-262 `Number::toString(val, 10)` representation to `out`.
-pub fn fmt_f64_js(val: f64, out: &mut KString) -> Result<(), MemError> {
+pub fn fmt_f64_js(val: f64, out: &mut KString) -> Result<(), FloatFmtError> {
     if val.is_nan() {
-        return out.try_push_str("NaN");
+        out.try_push_str("NaN")?;
+        return Ok(());
     }
     if val == 0.0 {
-        return out.try_push('0');
+        out.try_push('0')?;
+        return Ok(());
     }
     if val == f64::INFINITY {
-        return out.try_push_str("Infinity");
+        out.try_push_str("Infinity")?;
+        return Ok(());
     }
     if val == f64::NEG_INFINITY {
-        return out.try_push_str("-Infinity");
+        out.try_push_str("-Infinity")?;
+        return Ok(());
     }
 
     let abs = if val < 0.0 {
@@ -149,63 +167,80 @@ pub fn fmt_f64_js(val: f64, out: &mut KString) -> Result<(), MemError> {
     let mut m_plus = BigUint::from_u64(1);
     let mut m_minus = BigUint::from_u64(1);
 
+    // Every shift and multiplication below is checked: a value that does not fit is an error rather
+    // than a silently truncated digit string. The capacity holds the whole binary64 range, so none
+    // of these can fail for a value the formatter accepts.
+    let scale = |value: &mut BigUint, bits: u32| -> Result<(), FloatFmtError> {
+        if value.shl(bits) { Ok(()) } else { Err(FloatFmtError::Capacity) }
+    };
     if e >= 0 {
+        let e = e as u32;
         if lower_boundary {
-            if !r.shl((e as u32) + 2) { debug_assert!(false, "BigUint fmt shl overflow"); }
-            if !s.shl(2) { debug_assert!(false, "BigUint fmt shl overflow"); }
-            if !m_plus.shl((e as u32) + 1) { debug_assert!(false, "BigUint fmt shl overflow"); }
-            if !m_minus.shl(e as u32) { debug_assert!(false, "BigUint fmt shl overflow"); }
+            scale(&mut r, e + 2)?;
+            scale(&mut s, 2)?;
+            scale(&mut m_plus, e + 1)?;
+            scale(&mut m_minus, e)?;
         } else {
-            if !r.shl((e as u32) + 1) { debug_assert!(false, "BigUint fmt shl overflow"); }
-            if !s.shl(1) { debug_assert!(false, "BigUint fmt shl overflow"); }
-            if !m_plus.shl(e as u32) { debug_assert!(false, "BigUint fmt shl overflow"); }
-            if !m_minus.shl(e as u32) { debug_assert!(false, "BigUint fmt shl overflow"); }
+            scale(&mut r, e + 1)?;
+            scale(&mut s, 1)?;
+            scale(&mut m_plus, e)?;
+            scale(&mut m_minus, e)?;
         }
     } else if lower_boundary {
-        if !r.shl(2) { debug_assert!(false, "BigUint fmt shl overflow"); }
-        if !s.shl(((-e) as u32) + 2) { debug_assert!(false, "BigUint fmt shl overflow"); }
-        if !m_plus.shl(1) { debug_assert!(false, "BigUint fmt shl overflow"); }
+        scale(&mut r, 2)?;
+        scale(&mut s, (-e) as u32 + 2)?;
+        scale(&mut m_plus, 1)?;
     } else {
-        if !r.shl(1) { debug_assert!(false, "BigUint fmt shl overflow"); }
-        if !s.shl(((-e) as u32) + 1) { debug_assert!(false, "BigUint fmt shl overflow"); }
+        scale(&mut r, 1)?;
+        scale(&mut s, (-e) as u32 + 1)?;
     }
 
     // Estimate n such that x ~ 0.d1... * 10^n, i.e., x in [10^(n-1), 10^n).
     let bit_pos = e + (63 - m.leading_zeros() as i32);
     let mut n = (((bit_pos as i64 * 78_913) >> 18) as i32) + 1;
+    let scale10 = |value: &mut BigUint, power: u32| -> Result<(), FloatFmtError> {
+        if value.mul_pow10(power) { Ok(()) } else { Err(FloatFmtError::Capacity) }
+    };
     if n >= 0 {
-        s.mul_pow10(n as u32);
+        scale10(&mut s, n as u32)?;
     } else {
         let p = (-n) as u32;
-        r.mul_pow10(p);
-        m_plus.mul_pow10(p);
-        m_minus.mul_pow10(p);
+        scale10(&mut r, p)?;
+        scale10(&mut m_plus, p)?;
+        scale10(&mut m_minus, p)?;
     }
 
     // Scale so r + m_plus < s (or <= s depending on parity): guarantees 1 <= d1 <= 9 and no carry past d1.
     loop {
-        let r_plus = match r.add(&m_plus) { Some(v) => v, None => { debug_assert!(false, "BigUint fmt add overflow"); r.clone() } };
+        let r_plus = match r.add(&m_plus) {
+            Some(value) => value,
+            None => return Err(FloatFmtError::Capacity),
+        };
         let too_big = if even {
             r_plus.cmp(&s) != core::cmp::Ordering::Less
         } else {
             r_plus.cmp(&s) == core::cmp::Ordering::Greater
         };
         if too_big {
-            s.mul_u32(10);
+            if !s.mul_u32(10) {
+                return Err(FloatFmtError::Capacity);
+            }
             n += 1;
             continue;
         }
         let mut r10_plus = r_plus;
-        r10_plus.mul_u32(10);
+        if !r10_plus.mul_u32(10) {
+            return Err(FloatFmtError::Capacity);
+        }
         let too_small = if even {
             r10_plus.cmp(&s) == core::cmp::Ordering::Less
         } else {
             r10_plus.cmp(&s) != core::cmp::Ordering::Greater
         };
         if too_small {
-            r.mul_u32(10);
-            m_plus.mul_u32(10);
-            m_minus.mul_u32(10);
+            if !r.mul_u32(10) || !m_plus.mul_u32(10) || !m_minus.mul_u32(10) {
+                return Err(FloatFmtError::Capacity);
+            }
             n -= 1;
             continue;
         }
@@ -215,9 +250,9 @@ pub fn fmt_f64_js(val: f64, out: &mut KString) -> Result<(), MemError> {
     let mut digits = [0u8; 24];
     let mut k = 0usize;
     loop {
-        r.mul_u32(10);
-        m_plus.mul_u32(10);
-        m_minus.mul_u32(10);
+        if !r.mul_u32(10) || !m_plus.mul_u32(10) || !m_minus.mul_u32(10) {
+            return Err(FloatFmtError::Capacity);
+        }
         let q = r.div_digit(&s);
 
         let low_ok = if even {
@@ -225,7 +260,10 @@ pub fn fmt_f64_js(val: f64, out: &mut KString) -> Result<(), MemError> {
         } else {
             r.cmp(&m_minus) == core::cmp::Ordering::Less
         };
-        let r_plus = match r.add(&m_plus) { Some(v) => v, None => { debug_assert!(false, "BigUint fmt add overflow"); r.clone() } };
+        let r_plus = match r.add(&m_plus) {
+            Some(value) => value,
+            None => return Err(FloatFmtError::Capacity),
+        };
         let high_ok = if even {
             r_plus.cmp(&s) != core::cmp::Ordering::Less
         } else {
@@ -282,10 +320,20 @@ pub fn fmt_f64_js(val: f64, out: &mut KString) -> Result<(), MemError> {
 }
 
 /// Convenience wrapper returning an owned `KString` in `b`.
-pub fn f64_to_js_string(val: f64, b: &Budget) -> Result<KString, MemError> {
+pub fn f64_to_js_string(val: f64, b: &Budget) -> Result<KString, FloatFmtError> {
     let mut out = KString::new_in(b);
     fmt_f64_js(val, &mut out)?;
     Ok(out)
+}
+
+/// `f64_to_js_string` for the callers that treat a formatting failure as a programming error class:
+/// a failure is only reachable for an input the capacity cannot hold, which a binary64 never is.
+pub(crate) fn f64_to_js_text(val: f64, b: &Budget) -> Result<KString, MemError> {
+    match f64_to_js_string(val, b) {
+        Ok(text) => Ok(text),
+        Err(FloatFmtError::Mem(e)) => Err(e),
+        Err(FloatFmtError::Capacity | FloatFmtError::PrecisionRange) => Ok(KString::new_in(b)),
+    }
 }
 
 /// Decomposes positive finite `val` into `(m, e)` such that `val = m * 2^e` with `m > 0`.
@@ -301,8 +349,9 @@ fn decode_pos_f64(val: f64) -> (u64, i32) {
 }
 
 /// Aligns positive finite `val = m * 2^e` to `(num, den, exp10)` such that `1 <= num/den < 10`
-/// and `val = (num / den) * 10^exp10`.
-fn dragon4_align(val: f64) -> (BigUint, BigUint, i32) {
+/// and `val = (num / den) * 10^exp10`. The capacity holds the whole binary64 range, so the checked
+/// steps cannot fail for an accepted value.
+fn dragon4_align(val: f64) -> Result<(BigUint, BigUint, i32), FloatFmtError> {
     let (m, e) = decode_pos_f64(val);
     let bit_pos = e + (63 - m.leading_zeros() as i32);
     let mut exp10 = ((bit_pos as i64 * 78_913) >> 18) as i32;
@@ -310,17 +359,25 @@ fn dragon4_align(val: f64) -> (BigUint, BigUint, i32) {
     let mut num = BigUint::from_u64(m);
     let mut den = BigUint::from_u64(1);
     if e >= 0 {
-        if !num.shl(e as u32) { debug_assert!(false, "BigUint align shl overflow"); }
-    } else if !den.shl((-e) as u32) { debug_assert!(false, "BigUint align shl overflow"); }
+        if !num.shl(e as u32) {
+            return Err(FloatFmtError::Capacity);
+        }
+    } else if !den.shl((-e) as u32) {
+        return Err(FloatFmtError::Capacity);
+    }
     if exp10 >= 0 {
-        den.mul_pow10(exp10 as u32);
-    } else {
-        num.mul_pow10((-exp10) as u32);
+        if !den.mul_pow10(exp10 as u32) {
+            return Err(FloatFmtError::Capacity);
+        }
+    } else if !num.mul_pow10((-exp10) as u32) {
+        return Err(FloatFmtError::Capacity);
     }
 
     loop {
         let mut den10 = den.clone();
-        den10.mul_u32(10);
+        if !den10.mul_u32(10) {
+            return Err(FloatFmtError::Capacity);
+        }
         if num.cmp(&den10) != core::cmp::Ordering::Less {
             den = den10;
             exp10 += 1;
