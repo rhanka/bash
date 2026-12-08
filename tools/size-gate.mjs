@@ -15,11 +15,14 @@
 // gz on the same runner) except a node authorized by a Track decision consumed
 // in this same PR; a raise travels with the code that needs it as
 // budget.raise = {decision, node, bytes}, checked against the base .track,
-// growing the node and its derived ancestors by at most bytes and raising the
-// cap by exactly bytes, with the decision appended to raiseHistory and single-use;
-// the ratchet only reports suggested lower caps and never fails; shipping an
-// unbuilt family flips it from unbuilt to built with its cap set to measured gz
-// plus the spec headroom, where a null base gz counts as a new node.
+// growing the node and every derived ancestor of it by at most bytes and
+// raising the cap by exactly bytes, with the decision appended to raiseHistory
+// and single-use. A raise record whose decision the base raiseHistory already
+// carries is consumed: it is reported and ignored, never validated. The
+// ratchet only reports suggested lower caps and never fails. Shipping an
+// unbuilt family flips it from unbuilt to built with its cap set to the
+// measured gz, where a null base gz counts as a new node and the growth it adds
+// to its derived ancestors is allowed without a decision within their caps.
 // Threat model (owner decision 07/12): the gate guards against ERRORS, not
 // FRAUD; it must reliably catch accidental size growth and rule regressions. A
 // PR crafted to tamper with the gate through build hooks (kernel/build.rs,
@@ -258,7 +261,7 @@ export function loadBaseJudges(baseRoot, { bootstrap = false } = {}) {
 // .track/events.jsonl parsed read-only, only when the CLI is absent. The
 // record carries `via: "cli" | "file"` so the caller logs which path resolved
 // it. Either path must show: a decision.created with accountable owner
-// carrying an exact sizeRaise {node, oldCap, newCap}, a
+// carrying an exact sizeRaise {node, bytes} (SZ §8.2 record shape), a
 // decision.option-selected whose option approves that exact raise (the
 // selected dossier option or the selection event itself carries the same
 // sizeRaise), and a decision.outcome to go. Anything else — including a
@@ -300,9 +303,7 @@ function decideFromEvents(events, decisionId) {
     }
   }
   if (!created || !selected || lastOutcome !== "go" || !selActorOk || !outActorOk) return null;
-  const { node, oldCap, newCap } = created;
-  if (typeof node !== "string" || typeof oldCap !== "number" || typeof newCap !== "number") return null;
-  const same = (r) => r && r.node === node && r.oldCap === oldCap && r.newCap === newCap;
+  const same = (r) => r && r.node === created.node && r.bytes === created.bytes;
   const opts = dossier?.options;
   if (Array.isArray(opts) && opts.length > 0) {
     const opt = opts.find((o) => o?.id === selected);
@@ -310,7 +311,7 @@ function decideFromEvents(events, decisionId) {
   } else if (!same(selectedRaise)) {
     return null;
   }
-  return { node, oldCap, newCap };
+  return { node: created.node, bytes: created.bytes };
 }
 
 export function resolveRaiseDecision(trackDir, decisionId, { runCli = defaultRunCli } = {}) {
@@ -376,20 +377,34 @@ export function normalizeRaise(budget) {
   return Array.isArray(r) ? r : [r];
 }
 
+// Raise records (SZ §8.2): {decision, node, bytes}, validated when they are
+// NEW, i.e. when their decision is absent from the BASE raiseHistory. A record
+// whose decision the base history already carries was consumed by the PR that
+// merged it: it is inert (reported, never validated), so an ordinary PR never
+// clears it and never fails on it. A new record needs the decision appended to
+// the PR raiseHistory, the cap of its node raised by exactly bytes, and a base
+// owner decision naming the node with the same bytes. The raise travels with
+// its code: rec.bytes propagates up the budget DAG, so every ancestor of the
+// raised node may grow by at most rec.bytes and its cap may rise at most that
+// much, independent of which other caps moved or of a ratchet lowering.
 export function checkRaise(budget, base, resolve) {
-  if (!base) return { problems: [{ notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a" }], authorized: [], bytesById: new Map() };
-  const problems = [], authorized = [], bytesById = new Map();
+  if (!base) return { notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a", problems: [], consumed: [], authorized: [], bytesById: new Map() };
+  const problems = [], consumed = [], authorized = [], bytesById = new Map();
   const raised = raisedCaps(budget, base);
   const implied = impliedDerivedIds(budget, base);
   const baseHist = new Set(base.raiseHistory ?? []);
   const prHist = budget.raiseHistory ?? [];
   const recs = normalizeRaise(budget);
   for (const rec of recs) {
-    if (!rec || typeof rec.decision !== "string" || typeof rec.node !== "string" || !Number.isInteger(rec.bytes) || rec.bytes <= 0) {
-      problems.push({ fail: `${rec?.node ?? "raise"}: record must carry decision, node and positive integer bytes, got ${JSON.stringify(rec)}` });
+    if (!rec || typeof rec.decision !== "string" || typeof rec.node !== "string") {
+      problems.push({ fail: `raise record must carry decision, node and bytes, got ${JSON.stringify(rec)}` });
       continue;
     }
-    if (baseHist.has(rec.decision)) { problems.push({ fail: `${rec.node}: decision ${rec.decision} is already in the raise history` }); continue; }
+    if (baseHist.has(rec.decision)) { consumed.push(rec); continue; }
+    if (!Number.isInteger(rec.bytes) || rec.bytes <= 0) {
+      problems.push({ fail: `${rec.node}: record must carry decision, node and positive integer bytes, got ${JSON.stringify(rec)}` });
+      continue;
+    }
     if (!prHist.includes(rec.decision)) problems.push({ fail: `${rec.node}: decision ${rec.decision} must be appended to raiseHistory in the same PR` });
     const r = raised.find((x) => x.id === rec.node);
     if (!r || (r.newCap - r.oldCap) !== rec.bytes) {
@@ -401,8 +416,8 @@ export function checkRaise(budget, base, resolve) {
       continue;
     }
     const d = resolve(rec.decision);
-    if (!d || d.node !== rec.node || (d.newCap - d.oldCap) !== rec.bytes) {
-      problems.push({ fail: `${rec.node}: decision ${rec.decision} does not resolve to a base owner decision naming ${rec.node} with delta ${rec.bytes} B` });
+    if (!d || d.node !== rec.node || d.bytes !== rec.bytes) {
+      problems.push({ fail: `${rec.node}: decision ${rec.decision} does not resolve to a base owner decision naming ${rec.node} with bytes ${rec.bytes}` });
       continue;
     }
     if (!authorized.includes(rec.node)) authorized.push(rec.node);
@@ -418,7 +433,37 @@ export function checkRaise(budget, base, resolve) {
       problems.push({ fail: `${r.id}: cap raised ${r.oldCap} -> ${r.newCap} B without an exact raise record (decision, node, bytes)` });
     }
   }
-  return { problems, authorized, bytesById };
+  // Propagate each authorized raise up the DAG: an ancestor may grow by at
+  // most the bytes of the raises below it, and its increase over the base cap
+  // may not exceed them either.
+  const ancestors = ancestorsOf(budget);
+  const baseCaps = budgetCaps(base);
+  for (const [node, bytes] of [...bytesById]) {
+    for (const id of ancestors.get(node) ?? []) {
+      if (!authorized.includes(id)) authorized.push(id);
+      bytesById.set(id, Math.max(bytesById.get(id) ?? 0, bytes));
+      const delta = (budgetCaps(budget).get(id) ?? 0) - (baseCaps.get(id) ?? 0);
+      if (delta > bytes) problems.push({ fail: `${id}: cap rose ${delta} B over the base, above the ${bytes} B raised below it` });
+    }
+  }
+  return { problems, consumed, authorized, bytesById };
+}
+
+// Ancestors of every budget id in the DAG: a derived node or the families
+// aggregate contains its components, so the growth of a component is the
+// growth of every node above it.
+export function ancestorsOf(budget) {
+  const childOf = new Map();
+  for (const n of budget.nodes ?? []) for (const id of n.derived ?? []) childOf.set(id, [...(childOf.get(id) ?? []), n.id]);
+  for (const f of budget.families ?? []) childOf.set(f.id, [...(childOf.get(f.id) ?? []), budget.familiesNode?.id ?? "families"]);
+  const out = new Map();
+  for (const id of [...childOf.keys()]) {
+    const up = new Set();
+    const walk = (x) => { for (const p of childOf.get(x) ?? []) if (!up.has(p)) { up.add(p); walk(p); } };
+    walk(id);
+    out.set(id, [...up]);
+  }
+  return out;
 }
 
 // The §2 cap-sum identity (B5): the targets are owner constants, every
@@ -489,8 +534,12 @@ export function checkStructure(budget, base, authorized = []) {
   if ((budget.namedBuild?.namedCoreBuild ?? "") !== (base.namedBuild?.namedCoreBuild ?? "")) problems.push({ fail: `namedBuild.namedCoreBuild changed; the named build recipe comes from the base budget` });
   if ((budget.projectionEnforced ?? false) !== (base.projectionEnforced ?? false)) problems.push({ fail: `projectionEnforced changed ${base.projectionEnforced ?? false} -> ${budget.projectionEnforced ?? false} without an authorized raise` });
   const baseHist = base.raiseHistory ?? [], prHist = budget.raiseHistory ?? [];
+  // Records whose decision the base history already carries are consumed and
+  // may stay, be dropped or be replaced: only a NEW record is bound to a
+  // history append.
+  const newRecs = normalizeRaise(budget).filter((r) => !baseHist.includes(r?.decision));
   if (!baseHist.every((d, i) => prHist[i] === d)) problems.push({ fail: `raiseHistory cleared or reordered; appended decisions only` });
-  if (!prHist.every((d) => baseHist.includes(d) || normalizeRaise(budget).some((r) => r.decision === d))) problems.push({ fail: `raiseHistory names a decision with no raise record` });
+  if (!prHist.every((d) => baseHist.includes(d) || newRecs.some((r) => r.decision === d))) problems.push({ fail: `raiseHistory names a decision with no raise record` });
   for (const k of Object.keys(base.targets ?? {})) {
     if (!(k in (budget.targets ?? {}))) problems.push({ fail: `target ${k} removed; removing a node fails` });
     else if (budget.targets[k] !== base.targets[k]) problems.push({ fail: `target ${k} changed ${base.targets[k]} -> ${budget.targets[k]} without an authorized raise` });
@@ -538,19 +587,30 @@ export function checkStructure(budget, base, authorized = []) {
     if (ships && (c.files ?? []).some((x) => (claimedFiles.get(x) ?? 0) > 1)) problems.push({ fail: `family ${f.id} shipped against a file already counted elsewhere` });
     if (baseBuilt && ((c.files ?? []).length === 0 || c.unbuilt)) problems.push({ fail: `family ${f.id} was shipped and lost its files; unlisting a shipped file evades every cap` });
     if (!sameList(c.names, f.names)) problems.push({ fail: `family ${f.id} names changed; an authorized raise covers only the exact cap` });
-    if (JSON.stringify(c.merged ?? []) !== JSON.stringify(f.merged ?? []) && !auth(f.id) && !ships) problems.push({ fail: `family ${f.id} merged entries changed without an authorized raise` });
-    if (JSON.stringify(c.merged ?? []) !== JSON.stringify(f.merged ?? [])) for (const e of (c.merged ?? [])) {
+    const merged = c.merged ?? [];
+    if (!Array.isArray(c.merged)) problems.push({ fail: `family ${f.id} merged must be an array; invalid merged bytes corrupt the projection` });
+    else if (JSON.stringify(merged) !== JSON.stringify(f.merged ?? []) && !auth(f.id) && !ships) problems.push({ fail: `family ${f.id} merged entries changed without an authorized raise` });
+    if (Array.isArray(c.merged) && (JSON.stringify(merged) !== JSON.stringify(f.merged ?? []) || ships)) for (const e of merged) {
       if (!e || typeof e.name !== "string" || !(c.names ?? []).includes(e.name) || !Number.isInteger(e.gz) || e.gz <= 0) {
         problems.push({ fail: `family ${f.id} merged entry must carry a name from its names and a positive integer gz; invalid merged bytes corrupt the projection` });
         break;
       }
     }
-    // The first PR that ships a family lowers its cap to measured plus the
-    // ratchet headroom (SZ §8.2): exempt ships from the unbuilt lowering ban.
+    // SZ §8.2: the first PR that ships a family lowers its cap to the measured
+    // gz (no headroom), so a ship is exempt from the unbuilt lowering ban.
     capChange(f.id, f.cap, c.cap, { unbuilt: Boolean(f.unbuilt) && !ships });
   }
   for (const f of budget.families) {
     if (!base.families.some((x) => x.id === f.id)) problems.push({ fail: `family ${f.id} added without an authorized raise` });
+  }
+  // A name belongs to one family once: the projection keys merged entries by
+  // name, so a duplicate would silently overwrite another family's bytes.
+  const nameOwner = new Map();
+  for (const f of budget.families ?? []) for (const n of f.names ?? []) {
+    const owner = nameOwner.get(n);
+    if (owner === f.id) problems.push({ fail: `family ${f.id} names ${n} twice; a name belongs to one family once` });
+    else if (owner !== undefined) problems.push({ fail: `family ${f.id} names ${n} already listed by family ${owner}; a name belongs to one family once` });
+    else nameOwner.set(n, f.id);
   }
   for (const k of Object.keys(base.rules ?? {})) {
     if (!(k in (budget.rules ?? {}))) { problems.push({ fail: `rule ${k} removed; removing a node fails` }); continue; }
@@ -573,17 +633,33 @@ export function checkStructure(budget, base, authorized = []) {
 }
 
 // No growth against the base CI build on the same runner: PR gz <= base gz for
-// every budgeted node, except a node authorized by a Track decision consumed
-// in this same PR, which may grow by at most its raise bytes. A base row that
-// is missing fails closed; unbuilt/na rows are skipped (a shipping family
-// flips from unbuilt to built and counts as a new node).
+// every budgeted node, with two exceptions. (1) A raise authorized by a Track
+// decision consumed in this same PR may grow the raised node and every derived
+// ancestor of it by at most the record bytes. (2) A family that flips from
+// unbuilt to built (SZ §8.2 "new node") adds exactly its measured gz to its
+// derived ancestors with a numeric base gz; that growth is allowed without a
+// decision as long as every node stays within its cap. A base row that is
+// missing fails closed; unbuilt/na rows are skipped.
 export function compareBase(measured, baseRoot, budget, base, authorized = [], bytesById = new Map()) {
   if (!base) return { problems: [], noticed: true };
   const ref = { ...base, rules: budget.rules };
-  const baseRows = new Map(evalBudget(ref, baseRoot).rows.map((r) => [r.id, r]));
-  const baseCaps = budgetCaps(base);
+  const baseMeasured = evalBudget(ref, baseRoot);
+  const baseRows = new Map(baseMeasured.rows.map((r) => [r.id, r]));
+  const baseCapById = budgetCaps(base);
   const caps = budgetCaps(budget);
   const auth = authorized instanceof Set ? authorized : new Set(authorized);
+  const bytes = (id) => (bytesById instanceof Map ? (bytesById.get(id) ?? 0) : 0);
+  const baseBuilt = new Set(baseMeasured.rows.filter((r) => r.status === "ok" || r.status === "breach").map((r) => r.id));
+  // Growth booked to family shipping: the ancestors, by id, of each family
+  // that had no built artefact on the base and has one here.
+  const ancestors = ancestorsOf(budget);
+  const shippedBy = new Map();
+  for (const f of budget.families ?? []) {
+    if (baseBuilt.has(f.id)) continue;
+    const row = measured.rows.find((r) => r.id === f.id);
+    if (!row || (row.status !== "ok" && row.status !== "breach")) continue;
+    for (const a of ancestors.get(f.id) ?? []) shippedBy.set(a, (shippedBy.get(a) ?? 0) + row.gz);
+  }
   const problems = [];
   let skipped = 0;
   for (const r of measured.rows) {
