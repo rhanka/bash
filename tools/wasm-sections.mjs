@@ -174,15 +174,18 @@ export function demangle(name) {
 
 // Grouping key for R1: generic arguments removed (one entry per monomorphized
 // instance maps to its generic). A bracket list is a generic argument list when
-// it directly follows a path segment (with or without `::` written out, so
-// turbofish `f::<T>` and legacy `f<T>` both strip) and is dropped. It is kept
-// only as a qualified-self heading of a path: `<T as Trait>::` and `<Type>::`
-// at the start of the name, where the bracket replaces the first segment, or
-// right after the impl's module in the rustc `<a::Impl>::m` / `<a::<impl ...>>`
-// forms. A kept bracket is stripped recursively, so every monomorphized impl
-// method groups under its generic impl. An inherent-impl heading (`<impl ...>`)
-// carries the module that owns the impl, so `a::Impl::m` and `b::Impl::m` stay
-// distinct.
+// it directly follows a path segment (with or without `::` written out) and is
+// dropped; the `::` a turbofish wrote out goes with it, so `f::<T>` and the
+// legacy `f<T>` produce one key. It is kept only as a qualified-self heading of
+// a path: `<T as Trait>::` and `<Type>::` at the start of the name, where the
+// bracket replaces the first segment, or right after the impl's module in the
+// rustc `<a::Impl>::m` / `<a::<impl ...>>` forms. A kept bracket is stripped
+// recursively, so every monomorphized impl method groups under its generic
+// impl. An inherent-impl heading (`<impl ...>`) carries the module that owns
+// the impl, so `a::Impl::m` and `b::Impl::m` stay distinct. Every scan here is
+// linear (one depth counter and plain index checks): a generic tuple nests as
+// deep as the source allows and no regex may backtrack over it.
+const IMPL_HEADING = "impl ";
 const stripGenerics = (s) => {
   let out = "", i = 0;
   while (i < s.length) {
@@ -199,12 +202,19 @@ const stripGenerics = (s) => {
     // A bracket is a qualified-self heading when it opens the name; after
     // `mod::` it keeps only an inherent impl, whose `<impl ...>` carries the
     // module path; any other bracketed heading drops, as before.
-    const keep = closed && /^<(?:[^<]|<[^]*>)*>::/.test(s.slice(i)) &&
-      (out === "" || (/^impl\s/.test(inner) && s.slice(0, i).endsWith("::")));
-    if (!keep) { i = closed ? j + 1 : s.length; continue; }
+    const impl = inner.startsWith(IMPL_HEADING);
+    const keep = closed && s.startsWith(">::", j) && (out === "" || (impl && out.endsWith("::")));
+    if (!keep) {
+      // A dropped argument list takes the `::` of a turbofish with it, so
+      // `crate::f::<u8>` and `crate::f<u8>` both key as `crate::f`. An impl
+      // heading after its module is kept, `::` included.
+      if (closed && !impl && out.endsWith("::")) out = out.slice(0, -2);
+      i = closed ? j + 1 : s.length;
+      continue;
+    }
     // `<impl a::Impl<u8>>` groups as `<impl a::Impl>`: the heading keeps the
     // module path, only its generic arguments go.
-    out += /^impl\s/.test(inner) ? `<impl ${stripGenerics(inner.replace(/^impl\s+/, ""))}>` : "<" + stripGenerics(inner) + ">";
+    out += impl ? `<impl ${stripGenerics(inner.slice(IMPL_HEADING.length))}>` : `<${stripGenerics(inner)}>`;
     i = j + 1;
   }
   return out;
