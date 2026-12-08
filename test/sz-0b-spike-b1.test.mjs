@@ -115,3 +115,11 @@ test("the sample helper runs one isolate with the core and family paths in argv"
   assert.ok(out.argv[0].endsWith("kernel.core.wasm") && out.argv[1].endsWith("spike-b1"));
   assert.equal(GATE.m4, 1.05);
 });
+
+test("the M2 program never imports a null loader URL", async () => {
+  const { m2FamiliesProgram } = await import("../bench/spike-b1.mjs");
+  const src = m2FamiliesProgram("file:///mono.js", null);
+  assert.doesNotMatch(src, /import\(null\)/);
+  assert.match(src, /const ops = \{ zero: \(\) => new Bash\(\) \};/);
+  assert.match(m2FamiliesProgram("file:///split.js", "file:///kapi-loader.js"), /families: async/);
+});

@@ -40,11 +40,12 @@ export function probeStatus({ missing = [], loader = true, error = null } = {}) 
   return "measured";
 }
 
-/** `file://` URLs of the packed package entry and of the loader next to it. */
-export function probeUrls(installedRoot) {
+/** `file://` URLs of the packed package entry and of the spike loader. The package ships
+ * no host/ tree, so the loader comes from the PR tree that built the families. */
+export function probeUrls(installedRoot, root = installedRoot) {
   const entry = resolveNodeEntry(JSON.parse(readFileSync(join(installedRoot, "package.json"), "utf8")));
   return { url: pathToFileURL(join(installedRoot, entry)).href,
-    loader: pathToFileURL(join(installedRoot, "host", "node", "kapi-loader.js")).href };
+    loader: pathToFileURL(join(root, "host", "node", "kapi-loader.js")).href };
 }
 
 /** Child preamble: the packed entry, the loader next to it, and the core instance
@@ -64,13 +65,14 @@ const preamble = (url, loader, load) => [
  * per op, then interleaved samples, so both read the same V8 state. */
 export function m2FamiliesProgram(url, loader) {
   return [
-    preamble(url, loader, true),
-    "const ops = { zero: () => new Bash(), families: async () => { await loadAll(); return new Bash(); } };",
+    preamble(url, loader, Boolean(loader)),
+    // Without a loader only the zero-family row exists: never import a null URL.
+    loader ? "const ops = { zero: () => new Bash(), families: async () => { await loadAll(); return new Bash(); } };" : "const ops = { zero: () => new Bash() };",
     `for (const k of Object.keys(ops)) { for (let i = 0; i < ${WARM_DISCARD}; i++) await ops[k](); }`,
     "if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }",
-    "const samples = { zero: [], families: [] };",
+    "const samples = Object.fromEntries(Object.keys(ops).map((k) => [k, []]));",
     `for (let r = 0; r < ${ROUNDS}; r++) {`,
-    "  const order = r % 2 ? [\"families\", \"zero\"] : [\"zero\", \"families\"]; // alternate, no shuffle bias",
+    "  const keys = Object.keys(ops); const order = r % 2 ? [...keys].reverse() : keys; // alternate, no shuffle bias",
     "  for (const k of order) { const f = performance.now(); await ops[k](); samples[k].push(performance.now() - f); }",
     "}",
     "console.log(JSON.stringify(samples));",
@@ -160,7 +162,7 @@ export async function probeSplit({ root, monoUrl, installedRoot, familyDir, core
   const rows = { status: "measured", gating: false, gate: { ...GATE }, families: FAMILY_ORDER };
   const missing = familiesMissing(familyDir);
   if (missing.length) return monoRows({ root, monoUrl, corePath, gate, load });
-  const { url, loader } = probeUrls(installedRoot);
+  const { url, loader } = probeUrls(installedRoot, root);
   const state = await import(loader).then((mod) => loaderState(loader, mod), (e) => ({ ok: false, reason: e.message }));
   // The core the families bind to is the packed one, staged out of the engine tree.
   const split = state.ok;
