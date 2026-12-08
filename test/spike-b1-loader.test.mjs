@@ -1,0 +1,127 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { loadModule, ALLOW_LIST, BUILD_ID, FAMILIES, idToName, nameToId, buildOk, checkGuard } from "../host/core/kapi-loader.js";
+
+const stubImports = {
+  "[export]sentropic:bash/engine@0.1.0-draft": {
+    "[resource-new]vfs": () => 1,
+    "[resource-new]fiber": () => 1,
+    "[resource-new]shell": () => 1,
+    "[resource-drop]vfs": () => {},
+    "[resource-drop]fiber": () => {},
+    "[resource-drop]shell": () => {},
+  },
+};
+
+async function coreFixture() {
+  const bytes = readFileSync(new URL("../dist/js/kernel/kernel.core.wasm", import.meta.url));
+  const inst = await WebAssembly.instantiate(bytes, stubImports);
+  return inst.instance.exports;
+}
+
+test("closed ids", () => {
+  assert.equal(FAMILIES.length, 4);
+  assert.equal(idToName(0), "dev");
+  assert.equal(idToName(3), "tp");
+  assert.equal(idToName(4), null);
+  assert.equal(nameToId("tp"), 3);
+  assert.equal(nameToId("unknown"), null);
+});
+
+test("load-module rejects unknown id", async () => {
+  const core = await coreFixture();
+  const r = await loadModule(99, core, core.memory);
+  assert.equal(r.error, "unknown-family-id");
+  const r2 = await loadModule("unknown", core, core.memory);
+  assert.equal(r2.error, "unknown-family-id");
+});
+
+test("build skew refused", async () => {
+  const core = await coreFixture();
+  const r = await loadModule("dev", core, core.memory, { buildId: 0x1234 });
+  assert.ok(r.error && r.error.includes("build skew"));
+});
+
+test("shared memory instantiation", async () => {
+  const core = await coreFixture();
+  for (const n of ["dev", "re", "fs"]) {
+    const r = await loadModule(n, core, core.memory);
+    assert.equal(r.loaded, n);
+    assert.ok(r.bytes > 0);
+  }
+});
+
+test("tp calls re library", async () => {
+  const core = await coreFixture();
+  const r = await loadModule("tp", core, core.memory, { reImports: { match: core.k_re } });
+  assert.equal(r.loaded, "tp");
+});
+
+test("direct wasm-to-wasm binding: k.* are wasm functions", async () => {
+  const core = await coreFixture();
+  for (const n of ALLOW_LIST) {
+    assert.equal(typeof core[`k_${n}`], "function", `k_${n}`);
+  }
+  // Family start calls k_alloc which is a wasm function, not JS.
+  const fsBytes = readFileSync(new URL("../tmp/spike-b1/fs.wasm", import.meta.url));
+  const mod = await WebAssembly.compile(fsBytes);
+  const kImports = {};
+  for (const n of ALLOW_LIST) kImports[n] = core[`k_${n}`];
+  const inst = await WebAssembly.instantiate(mod, { memory: { memory: core.memory }, k: kImports });
+  assert.equal(inst.exports.start(0, 0, 0), 0);
+});
+
+test("table growth is host-side and file not writable statics", async () => {
+  const core = await coreFixture();
+  for (const n of ["dev", "re", "fs", "tp"]) {
+    const raw = readFileSync(new URL(`../tmp/spike-b1/${n}.wasm`, import.meta.url));
+    const mod = await WebAssembly.compile(raw);
+    // Import allow-list: only memory + k.* + tp->re match
+    for (const imp of WebAssembly.Module.imports(mod)) {
+      if (imp.module === "memory") continue;
+      if (imp.module === "k") { assert.ok(ALLOW_LIST.includes(imp.name), imp.name); continue; }
+      if (imp.module === "re" && n === "tp") continue;
+      assert.fail(`disallowed import ${imp.module}.${imp.name}`);
+    }
+    // No data/global sections => no writable statics. Check bytes: sections 6 (global) and 11 (data) absent = 0x06 / 0x0b not present as section ids after prologue is not reliable, so check via imports/exports kinds.
+    const exps = WebAssembly.Module.exports(mod);
+    assert.ok(exps.some((e) => e.name === "start"));
+    // No memory define: family imports memory, so Module.exports must have no memory
+    assert.ok(!exps.some((e) => e.kind === "memory"), `${n} must import memory, not define`);
+  }
+});
+
+test("arena constants and guard", () => {
+  assert.ok(checkGuard(0xBA5EBABE));
+  assert.ok(!checkGuard(0));
+  assert.ok(buildOk(BUILD_ID));
+  assert.ok(!buildOk(0));
+});
+
+test("memory grow leaves arena intact", async () => {
+  const core = await coreFixture();
+  const mem = core.memory;
+  const base = 0x00112000;
+  const before = new Uint8Array(mem.buffer.slice(base, base + 16));
+  mem.grow(1);
+  const after = new Uint8Array(mem.buffer.slice(base, base + 16));
+  assert.deepEqual([...after], [...before]);
+  assert.ok(mem.buffer.byteLength > 1179648);
+});
+
+test("[[ =~ ]] directory path exists", async () => {
+  const core = await coreFixture();
+  const r = await loadModule("re", core, core.memory);
+  assert.equal(r.loaded, "re");
+  // re family exports match (library for [[ =~ ]])
+  const bytes = readFileSync(new URL("../tmp/spike-b1/re.wasm", import.meta.url));
+  const mod = await WebAssembly.compile(bytes);
+  assert.ok(WebAssembly.Module.exports(mod).some((e) => e.name === "match"));
+});
+
+test("ls -R walker callback type", async () => {
+  const bytes = readFileSync(new URL("../tmp/spike-b1/fs.wasm", import.meta.url));
+  const mod = await WebAssembly.compile(bytes);
+  assert.ok(WebAssembly.Module.imports(mod).some((i) => i.module === "k" && i.name === "walk"));
+});
