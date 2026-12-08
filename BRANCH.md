@@ -32,15 +32,19 @@ package (-1.4 % of just-bash's 353 KB); expected cost: about +1.3 ms of M1 (0.17
 - [ ] Record the measured gzip and M1 in the PR body, against just-bash.
 
 ## Result
-- `"snapshot": false` for kernel and kernel-test; `SZ_NO_SNAPSHOT` is gone (the shipped build is the
-  no-snapshot build). `SZ_SNAPSHOT=1 node tools/build.mjs` keeps the measurement build under `tmp/snapshot-build/`.
-- The ABI check requires `__restore_default` only when the core carries it; every other restore helper stays.
-- The facade's restore predicate is `false` at build time, so oxc drops the probe: the shipped closure
-  carries no `__restore_default` scan and no `2 ** 32`. The host cold path (`configure`, `Vfs.create`,
-  `Shell.create`) is unchanged and is what every default shell now takes.
-- Measured on this worktree (gzip-9, per file): kernel core 401,317 B (-4,900 B, -1.2 %) and the
-  `dist/js` graph 448,800 B (-4,900 B); raw 998,831 B (-26,662 B). The image was 26,179 B.
-- `kernel/src/**` untouched, so `BR-OD12-EX1` is not used.
-- Tests: `test/snapshot.test.mjs`, `test/snapshot-less.test.mjs`, `test/l7a-journal-compact.test.mjs`,
-  `test/abi/{drift,parity,lifetime,differential}.test.mjs`, `test/l1d-browser`, `test/l7c-shared-fs`,
-  `test/sz-a9-snapshot-bench`, `test/l1b-*`, `test/l2*`, `test/l7a-vfs-kernel` all pass.
+- M2v (restore without the image): `__restore_default` is a kernel export again. It configures the
+  store, creates the default volume and shell from the values the facade passes for a default
+  `new Bash()`, registers both handles and packs `(shell<<32)|vfs`; `0` is the refusal, latched.
+- `tools/snapshot.mjs` is gone, `SZ_SNAPSHOT` and `RESTORE_SNAPSHOT`/`hasRestore` are gone, and the
+  facade restores whenever `isDefaultSnapshotConfig` holds. `SZ_NO_SNAPSHOT=1` still writes
+  `tmp/no-snapshot/` for the bench. The ABI check requires `__restore_default` again and the
+  image-only `__restore_preflight`/`__restore_grow` entries are removed with their Rust helpers.
+- Measured on this worktree (gzip-9, per file): kernel core 401,782 B, against main's 406,217 B
+  (-4,435 B) and the image build's 401,317 B; raw 999,970 B.
+- Tests: `test/snapshot.test.mjs` (20/20, including the byte-identical default-shell equivalence,
+  the fixed hostile two-read and caller-`precompile` cases), `test/snapshot-less.test.mjs` (4/4),
+  `test/l7a-journal-compact.test.mjs` (9/9), plus `test/abi/{drift,parity,lifetime,differential}`,
+  `test/l1b-*`, `test/l1d-*`, `test/l2*`, `test/l7a-*`, `test/l7c-shared-fs`,
+  `test/sz-a9-snapshot-bench`, `test/sz-0b-bench`, `test/{entries,bindings,gates,pack,bundle-flatten}`,
+  `test/la1-*` all pass. The timing gate is not measured here (no benchmark run).
+
