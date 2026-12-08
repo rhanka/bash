@@ -222,19 +222,107 @@ export function checkRaise(budget, base, resolve) {
   for (const [id, cap] of capsOf(budget)) {
     if ((before.get(id) ?? cap) < cap) raised.push({ id, oldCap: before.get(id), newCap: cap });
   }
+  for (const rec of (budget.raise ?? [])) {
+    if (!raised.some((r) => r.id === rec.node && r.oldCap === rec.oldCap && r.newCap === rec.newCap)) {
+      problems.push({ fail: `${rec.node}: raise record ${rec.decision} matches no cap increase; a record authorizes one node change only` });
+    }
+  }
   for (const r of raised) {
-    const rec = budget.raise.find((x) => x.node === r.id);
-    if (!rec || rec.oldCap !== r.oldCap || rec.newCap !== r.newCap) { problems.push({ fail: `${r.id}: cap raised ${r.oldCap} -> ${r.newCap} B without an exact raise record` }); continue; }
+    const recs = (budget.raise ?? []).filter((x) => x.node === r.id);
+    const rec = recs.find((x) => x.oldCap === r.oldCap && x.newCap === r.newCap);
+    if (!rec) { problems.push({ fail: `${r.id}: cap raised ${r.oldCap} -> ${r.newCap} B without an exact raise record` }); continue; }
+    if (recs.length > 1 || (budget.raise ?? []).filter((x) => x.decision === rec.decision).length > 1) { problems.push({ fail: `${r.id}: decision ${rec.decision} authorizes one node change only` }); continue; }
     if ((base.raiseHistory ?? []).includes(rec.decision)) { problems.push({ fail: `${r.id}: decision ${rec.decision} is already in the raise history` }); continue; }
     if (!(budget.raiseHistory ?? []).includes(rec.decision)) { problems.push({ fail: `${r.id}: decision ${rec.decision} must be appended to raiseHistory in the same PR` }); continue; }
-    if (!isRecorded(rec.decision)) problems.push({ fail: `${r.id}: decision ${rec.decision} does not resolve to an owner decision on the base branch` });
+    const d = resolve(rec.decision);
+    if (!d || d.node !== r.id || d.oldCap !== r.oldCap || d.newCap !== r.newCap) { problems.push({ fail: `${r.id}: decision ${rec.decision} does not resolve to a base owner decision naming ${r.id} ${r.oldCap} -> ${r.newCap} B` }); continue; }
+    authorized.push(r.id);
+  }
+  return { problems, authorized };
+}
+
+// The §2 cap-sum identity: the targets are owner constants (B5).
+export function checkIdentity(budget) {
+  const problems = [];
+  if (budget.targets?.pTotal !== IDENTITY.pTotal) problems.push({ fail: `targets.pTotal is ${budget.targets?.pTotal}; §2 fixes it at ${IDENTITY.pTotal}` });
+  if (budget.targets?.pCold !== IDENTITY.pCold) problems.push({ fail: `targets.pCold is ${budget.targets?.pCold}; §2 fixes it at ${IDENTITY.pCold}` });
+  return problems;
+}
+
+const sameList = (a, b) => JSON.stringify([...(a ?? [])].sort()) === JSON.stringify([...(b ?? [])].sort());
+
+// Budget structure pinned against the base (B2): every node, family, target
+// and familiesNode must be present and unchanged unless a valid raise
+// authorizes the change; removing a node always fails. An unbuilt family
+// gaining files (shipping) is planned progress and needs no raise.
+export function checkStructure(budget, base, authorized = []) {
+  if (!base) return [];
+  const problems = [];
+  const auth = (id) => authorized.includes(id);
+  for (const k of Object.keys(base.targets ?? {})) {
+    if (!(k in (budget.targets ?? {}))) problems.push({ fail: `target ${k} removed; removing a node fails` });
+    else if (budget.targets[k] !== base.targets[k] && !auth(`targets.${k}`)) problems.push({ fail: `target ${k} changed ${base.targets[k]} -> ${budget.targets[k]} without an authorized raise` });
+  }
+  for (const n of base.nodes) {
+    const c = budget.nodes.find((x) => x.id === n.id);
+    if (!c) { problems.push({ fail: `node ${n.id} removed; removing a node fails` }); continue; }
+    if (!sameList(c.files, n.files) || !sameList(c.derived, n.derived)) {
+      if (!auth(n.id)) problems.push({ fail: `node ${n.id} structure changed without an authorized raise` });
+    }
+  }
+  for (const n of budget.nodes) {
+    if (!base.nodes.some((x) => x.id === n.id)) problems.push({ fail: `node ${n.id} added without an authorized raise` });
+  }
+  if (!budget.familiesNode) problems.push({ fail: `familiesNode removed; removing a node fails` });
+  for (const f of base.families) {
+    const c = budget.families.find((x) => x.id === f.id);
+    if (!c) { problems.push({ fail: `family ${f.id} removed; removing a node fails` }); continue; }
+    const baseBuilt = (f.files ?? []).length > 0 && !f.unbuilt;
+    const ships = !baseBuilt && (c.files ?? []).length > 0;
+    if ((!baseBuilt && !ships && !sameList(c.files, f.files)) || (baseBuilt && !sameList(c.files, f.files))) {
+      if (!auth(f.id)) problems.push({ fail: `family ${f.id} files changed without an authorized raise` });
+    }
+    if (baseBuilt && ((c.files ?? []).length === 0 || c.unbuilt)) problems.push({ fail: `family ${f.id} was shipped and lost its files; unlisting a shipped file evades every cap` });
+    if (!sameList(c.names, f.names) && !auth(f.id)) problems.push({ fail: `family ${f.id} names changed without an authorized raise` });
+  }
+  for (const f of budget.families) {
+    if (!base.families.some((x) => x.id === f.id)) problems.push({ fail: `family ${f.id} added without an authorized raise` });
+  }
+  for (const k of Object.keys(base.rules ?? {})) {
+    if (!(k in (budget.rules ?? {}))) problems.push({ fail: `rule ${k} removed; removing a node fails` });
+  }
+  for (const k of Object.keys(budget.rules ?? {})) {
+    if (!(k in (base.rules ?? {}))) problems.push({ fail: `rule ${k} added without an authorized raise` });
+  }
+  for (const k of Object.keys(base.classes ?? {})) {
+    if (k === "note") continue;
+    if (!budget.classes?.[k]) { problems.push({ fail: `projection class ${k} removed; removing a node fails` }); continue; }
+    if (!sameList(budget.classes[k].members, base.classes[k].members) && !auth(`class.${k}`)) {
+      problems.push({ fail: `projection class ${k} members changed without an authorized raise` });
+    }
   }
   return problems;
 }
 
-export function isRecordedOnBase(decision, ref) {
-  const r = spawnSync("git", ["log", ref, "--format=%B"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  return r.status === 0 && r.stdout.includes(decision);
+// No growth against the base CI build on the same runner (B1/B5): the CI job
+// builds the base and the PR on one runner and compares them. Rows the base
+// build does not produce are skipped with a notice; anything else that grows
+// needs an authorized raise.
+export function compareBase(measured, baseRoot, budget, base, authorized = []) {
+  if (!base) return { problems: [], noticed: true };
+  const ref = { ...base, rules: budget.rules };
+  const baseRows = new Map(evalBudget(ref, baseRoot).rows.map((r) => [r.id, r]));
+  const problems = [];
+  let skipped = 0;
+  for (const r of measured.rows) {
+    if (r.status !== "ok" && r.status !== "breach") continue;
+    const b = baseRows.get(r.id);
+    if (!b || (b.status !== "ok" && b.status !== "breach")) { skipped++; continue; }
+    if (r.gz > b.gz && !authorized.includes(r.id)) {
+      problems.push({ fail: `${r.id}: ${r.gz} B gz exceeds the base CI build ${b.gz} B (no growth, §8.2; needs a raise)` });
+    }
+  }
+  return { problems, skipped };
 }
 
 export function formatTable(budget, measured, proj) {
@@ -244,6 +332,8 @@ export function formatTable(budget, measured, proj) {
     lines.push(`${r.id} | ${r.raw} | ${r.gz ?? "-"} | ${r.cap} | ${ratio} | ${r.status}`);
   }
   lines.push(`projection P_total at parity | - | ${proj.total} | ${proj.target} | ${(proj.total / JB_RATIO_BASE).toFixed(2)}x | ${proj.status}${budget.projectionEnforced ? "" : " (reported only before G2)"}`);
+  const still = (proj.names ?? []).map((n) => `${n.name}(${n.family}/${n.class}, ${n.counted}B)`).join(", ");
+  lines.push(`still on allocated shares (${(proj.names ?? []).length}): ${still || "-"}`);
   return lines.join("\n");
 }
 
@@ -255,13 +345,20 @@ const opt = (name, dflt) => {
 const has = (name) => argv.includes(name);
 
 if (argv[0] === "--help") {
-  console.log("usage: node tools/size-gate.mjs [--budget path] [--root dir] [--named path] [--base ref|--no-base]");
+  console.log("usage: node tools/size-gate.mjs --base-root dir [--pr-root dir] [--budget path] [--named path] [--allow-g0-bootstrap]");
   process.exit(0);
 }
 
 if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFileURL(process.argv[1]).href) {
-  const root = resolve(opt("--root", ROOT));
+  const fail = (msg) => { console.log(`FAIL ${msg}`); process.exit(1); };
+  let judges;
+  try {
+    judges = loadBaseJudges(opt("--base-root", null), { bootstrap: has("--allow-g0-bootstrap") });
+  } catch (e) { fail(e.message); }
+  console.log(`judges from: ${judges.from}`);
+  const root = resolve(opt("--pr-root", opt("--root", ROOT)));
   const budget = loadBudget(opt("--budget", join(root, "size-budget.json")));
+  const base = judges.baseBudget;
   const namedPath = opt("--named", join(root, budget.namedBuild?.namedCore ?? "dist/size-named/kernel.core.wasm"));
   const measured = evalBudget(budget, root);
   const fails = [...measured.failures];
@@ -280,15 +377,22 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   }
   const panicSites = countPanicSites(join(root, "kernel", "src"));
   if (panicSites > budget.rules.r4.ceiling) fails.push(`rules.r4: ${panicSites} panic sites exceed ceiling ${budget.rules.r4.ceiling}`);
-  // Raise and base-commit rules (§8.1-§8.2).
-  const noBase = has("--no-base");
-  const baseRef = opt("--base", "origin/main");
-  const base = noBase ? null : baseBudget(baseRef);
-  if (!noBase && !base) console.log(`note: no base size-budget.json at ${baseRef}; treating caps as initial`);
-  for (const p of checkRaise(budget, base, (id) => isRecordedOnBase(id, baseRef))) {
+  for (const p of checkIdentity(budget)) fails.push(`identity: ${p.fail}`);
+  // Raise, structure and no-growth rules against the base (§8.1-§8.2).
+  const baseDir = resolve(opt("--base-root"));
+  const resolveDecision = (id) => resolveRaiseDecision(join(baseDir, ".track"), id);
+  if ((budget.raise ?? []).length > 0 && !existsSync(join(baseDir, ".track", "events.jsonl"))) {
+    fails.push(`raise: raises claimed but the base Track store is unreadable; failing closed`);
+  }
+  const { problems: raiseProblems, authorized } = checkRaise(budget, base, resolveDecision);
+  for (const p of raiseProblems) {
     if (p.fail) fails.push(`raise: ${p.fail}`);
     else console.log(`note: ${p.notice}`);
   }
+  for (const p of checkStructure(budget, base, authorized)) fails.push(`structure: ${p.fail}`);
+  const cmp = compareBase(measured, opt("--base-root"), budget, base, authorized);
+  for (const p of (cmp.problems ?? [])) fails.push(`base: ${p.fail}`);
+  if (cmp.skipped) console.log(`note: no-growth check skipped for ${cmp.skipped} row(s) without a base build (CI builds both)`);
   const proj = projection(budget, measured);
   if (budget.projectionEnforced && proj.status === "fail") fails.push(`projection: ${proj.total} B exceeds ${proj.target} B at parity`);
   console.log(formatTable(budget, measured, proj));
