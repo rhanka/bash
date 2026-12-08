@@ -868,3 +868,79 @@ test("structure rejects a non-array merged list and duplicate names", () => {
   const real = loadBudget(join(ROOT, "size-budget.json"));
   assert.deepEqual(checkStructure(real, real, []), []);
 });
+
+// A base/PR pair where `core` really grows (a raise travels with the code that
+// needs it) and D1 resolves from a base owner decision on `core`.
+function growingCore(t) {
+  const root = fixtureRoot(t, {});
+  const track = join(root, ".track");
+  mkdirSync(track, { recursive: true });
+  const baseDir = join(root, "base"), prDir = join(root, "pr");
+  for (const d of [baseDir, prDir]) mkdirSync(join(d, "js"), { recursive: true });
+  writeFileSync(join(baseDir, "js", "core.wasm"), tinyWasm([["a", 2]]));
+  writeFileSync(join(prDir, "js", "core.wasm"), tinyWasm([["a", 40]]));
+  const raise = { node: "core", bytes: 1 };
+  const ev = (type, payload) => JSON.stringify({ aggregate: "decision", aggregateId: "D1", by: "human:owner", type, payload }) + "\n";
+  writeFileSync(join(track, "events.jsonl"), ev("decision.created", { accountable: "owner", sizeRaise: raise }) + ev("decision.option-selected", { optionId: "approve", sizeRaise: raise }) + ev("decision.outcome", { to: "go" }));
+  const resolve = (id) => resolveRaiseDecision(track, id, { runCli: () => null });
+  return { baseDir, prDir, resolve };
+}
+
+test("a consumed raise never blocks a fresh raise on the same node", (t) => {
+  const { baseDir, prDir, resolve } = growingCore(t);
+  // The base history already consumed D0 on `core`; it stays in the record list
+  // but must not stop D1 from raising `core` again.
+  const base = fixtureBudget({ raiseHistory: ["D0"] });
+  base.nodes.find((n) => n.id === "core").cap = 1001;
+  const pr = fixtureBudget({ raise: [{ decision: "D0", node: "core", bytes: 1 }, { decision: "D1", node: "core", bytes: 1 }], raiseHistory: ["D0", "D1"] });
+  pr.nodes.find((n) => n.id === "core").cap = 1002;
+  const r = checkRaise(pr, base, resolve, evalBudget(pr, prDir), baseDir);
+  assert.deepEqual(r.problems, []);
+  assert.deepEqual(r.consumed.map((c) => c.decision), ["D0"]);
+  assert.ok(r.authorized.includes("core"));
+  assert.equal(r.bytesById.get("core"), 1);
+  assert.deepEqual(freshRaises(pr, base).map((x) => x.decision), ["D1"]);
+});
+
+test("one fresh raise per PR: two fail with a clear message", (t) => {
+  const { baseDir, prDir, resolve } = growingCore(t);
+  const base = fixtureBudget();
+  const two = fixtureBudget({ raise: [{ decision: "D1", node: "core", bytes: 1 }, { decision: "D1", node: "core", bytes: 1 }], raiseHistory: ["D1"] });
+  two.nodes.find((n) => n.id === "core").cap = 1002;
+  assert.match(checkRaise(two, base, resolve, evalBudget(two, prDir), baseDir).problems.map((p) => p.fail).join(), /same record twice/);
+  // Two distinct fresh decisions are rejected too, even on unrelated nodes.
+  const split = fixtureBudget({ raise: [{ decision: "D1", node: "core", bytes: 1 }, { decision: "D2", node: "eager", bytes: 1 }], raiseHistory: ["D1", "D2"] });
+  split.nodes.find((n) => n.id === "core").cap = 1001;
+  split.nodes.find((n) => n.id === "eager").cap = 1001;
+  assert.match(checkRaise(split, base, resolve, evalBudget(split, prDir), baseDir).problems.map((p) => p.fail).join(), /carries 2 fresh records; a PR carries one raise/);
+});
+
+test("a raise on a node that did not grow fails: a raise travels with its code", (t) => {
+  const { baseDir, prDir } = growingCore(t);
+  const base = fixtureBudget();
+  // Raise `eager` while `eager` is byte-identical in the base and PR trees.
+  const same = rnd(400);
+  for (const d of [baseDir, prDir]) writeFileSync(join(d, "js", "eager.js"), same);
+  const pr = fixtureBudget({ raise: [{ decision: "D1", node: "eager", bytes: 1 }], raiseHistory: ["D1"] });
+  pr.nodes.find((n) => n.id === "eager").cap = 1001;
+  assert.match(checkRaise(pr, base, () => ({ node: "eager", bytes: 1, via: "file" }), evalBudget(pr, prDir), baseDir).problems.map((p) => p.fail).join(), /eager: raise D1 finds no growth of eager in this PR; a raise travels with the code that needs it/);
+});
+
+test("every raise entry shape is validated without a crash", (t) => {
+  const { baseDir, prDir, resolve } = growingCore(t);
+  const base = fixtureBudget();
+  const shapes = [null, 7, true, "raise", [], {}, { decision: 1, node: "core", bytes: 1 }, { decision: "D1", node: 2, bytes: 1 }, { decision: "D1", node: "core", bytes: 0 }, { decision: "D1", node: "core", bytes: 1.5 }, { decision: "D1", node: "core" }];
+  for (const bad of shapes) {
+    const pr = fixtureBudget({ raise: [bad], raiseHistory: ["D1"] });
+    pr.nodes.find((n) => n.id === "core").cap = 1001;
+    const r = checkRaise(pr, base, resolve, evalBudget(pr, prDir), baseDir);
+    assert.match(r.problems.map((p) => p.fail).join(), /raise record must be an object carrying a string decision, a string node and positive integer bytes/, JSON.stringify(bad));
+  }
+  // A malformed entry beside a valid one does not crash the valid check.
+  const mixed = fixtureBudget({ raise: [null, { decision: "D1", node: "core", bytes: 1 }], raiseHistory: ["D1"] });
+  mixed.nodes.find((n) => n.id === "core").cap = 1001;
+  const r = checkRaise(mixed, base, resolve, evalBudget(mixed, prDir), baseDir);
+  assert.equal(r.problems.length, 2);
+  assert.ok(r.problems.some((p) => /must be an object/.test(p.fail)));
+  assert.ok(r.problems.some((p) => /carries 2 fresh records/.test(p.fail)));
+});
