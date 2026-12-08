@@ -30,6 +30,17 @@ export function isRegression(ours, baseMedian, baseP95, floor) {
   return growth > Math.max(0.1 * baseMedian, FLOOR[floor]);
 }
 
+/** Open-breach ratchet: while a metric already breaches on both base and PR,
+ * the PR median may not grow beyond the measurement floor alone (no 10%
+ * allowance), else sequential PRs could compound up to 10% per merge. Fails
+ * closed on a missing base or floor. */
+export function isOpenBreachExcess(ours, base, floor) {
+  if (!Number.isFinite(base) || !(floor in FLOOR)) return true;
+  const growth = ours - base;
+  if (growth <= 0) return false;
+  return growth > FLOOR[floor];
+}
+
 export function checkValidity(ref, recorded) {
   if (recorded === null || recorded === undefined) return { valid: true, pending: true, reason: "no recorded value yet; G-0 records the baseline" };
   const lo = 0.6 * recorded, hi = 1.25 * recorded;
@@ -72,10 +83,19 @@ export function decideMetric({ ours, ref, base, baseP95, cap }) {
   // absolute while the base only breached ratio is a new breach, not open.
   const sameBreach = (!oursRatioBreach || baseRatioBreach) && (!oursAbsBreach || baseAbsBreach);
   const oursCapBreach = oursRatioBreach || oursAbsBreach;
-  if (oursCapBreach && hasBase && sameBreach && checks.regression) {
+  // Ratchet: an open breach must not grow. Growth beyond FLOOR alone (no 10%
+  // allowance) is a regression even when the normal 10% gate would pass.
+  const openExcess = hasBase && oursCapBreach && sameBreach && isOpenBreachExcess(ours, base, cap.floor);
+  if (oursCapBreach && hasBase && sameBreach && checks.regression && !openExcess) {
     return {
       verdict: "open breach", ratio, checks, openBreach: true,
       reason: `open breach (G1 must close): ours ${ours} and base ${base} breach the cap (ref ${ref}, ratio ${ratio.toFixed(3)} vs ${cap.ratioCap}, absolute ${cap.absolute}), no base regression`,
+    };
+  }
+  if (oursCapBreach && hasBase && sameBreach && openExcess && checks.regression) {
+    return {
+      verdict: "fail", ratio, checks,
+      reason: `open breach growing: ours ${ours} exceeds base ${base} beyond FLOOR[${cap.floor}] (floor-only ratchet; no 10% allowance)`,
     };
   }
   return {

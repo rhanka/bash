@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkValidity, decideMetric, decideSpeed, isRegression, median, p95 } from "../bench/speed-gate.mjs";
+import { checkValidity, decideMetric, decideSpeed, isOpenBreachExcess, isRegression, median, p95 } from "../bench/speed-gate.mjs";
 import { METRICS } from "../bench/workloads.mjs";
 
 test("median and nearest-rank p95 match the L2 harness convention", () => {
@@ -125,6 +125,31 @@ test("provisional and unmeasured metrics never fail the gate", () => {
   assert.equal(out.metrics.M1d.verdict, "provisional");
   assert.equal(out.metrics.M2_fam2.verdict, "na");
   assert.equal(out.verdict, "pass");
+});
+
+test("open-breach ratchet uses floor only (no 10% allowance)", () => {
+  assert.equal(isOpenBreachExcess(0.256, 0.237, "subMs"), false); // +0.019 < 0.02 floor
+  assert.equal(isOpenBreachExcess(0.260, 0.237, "subMs"), true); // +0.023 > floor
+  assert.equal(isOpenBreachExcess(0.236, 0.237, "subMs"), false); // improvement
+  assert.equal(isOpenBreachExcess(11, null, "subMs"), true); // fail closed
+});
+
+test("three sequential +8% PRs fail at the latest at the second (ratchet)", () => {
+  // M2: ratioCap 0.54, absolute 0.20, FLOOR subMs 0.02, ref 0.314.
+  // Each step the PR median becomes the next base (moving base).
+  let base = 0.237;
+  const ref = 0.314, baseP95 = 0.24;
+  const seq = [];
+  for (let i = 0; i < 3; i++) {
+    const ours = base * 1.08;
+    const out = decideSpeed({ M2: { ours, ref, base, baseP95 } }, METRICS);
+    seq.push(out.metrics.M2.verdict);
+    base = ours; // moving base for the next PR
+  }
+  // First +8% stays within floor (0.019 < 0.02) -> open breach; second +8%
+  // growth (0.0205) exceeds floor -> fail. So the run fails at the second PR.
+  assert.deepEqual(seq.slice(0, 2), ["open breach", "fail"]);
+  assert.equal(seq[2], "fail");
 });
 
 test("the shipped caps match SZ §8.3", () => {
