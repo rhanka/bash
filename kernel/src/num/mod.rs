@@ -151,23 +151,23 @@ pub fn fmt_f64_js(val: f64, out: &mut KString) -> Result<(), MemError> {
 
     if e >= 0 {
         if lower_boundary {
-            r.shl((e as u32) + 2);
-            s.shl(2);
-            m_plus.shl((e as u32) + 1);
-            m_minus.shl(e as u32);
+            if !r.shl((e as u32) + 2) { debug_assert!(false, "BigUint fmt shl overflow"); }
+            if !s.shl(2) { debug_assert!(false, "BigUint fmt shl overflow"); }
+            if !m_plus.shl((e as u32) + 1) { debug_assert!(false, "BigUint fmt shl overflow"); }
+            if !m_minus.shl(e as u32) { debug_assert!(false, "BigUint fmt shl overflow"); }
         } else {
-            r.shl((e as u32) + 1);
-            s.shl(1);
-            m_plus.shl(e as u32);
-            m_minus.shl(e as u32);
+            if !r.shl((e as u32) + 1) { debug_assert!(false, "BigUint fmt shl overflow"); }
+            if !s.shl(1) { debug_assert!(false, "BigUint fmt shl overflow"); }
+            if !m_plus.shl(e as u32) { debug_assert!(false, "BigUint fmt shl overflow"); }
+            if !m_minus.shl(e as u32) { debug_assert!(false, "BigUint fmt shl overflow"); }
         }
     } else if lower_boundary {
-        r.shl(2);
-        s.shl(((-e) as u32) + 2);
-        m_plus.shl(1);
+        if !r.shl(2) { debug_assert!(false, "BigUint fmt shl overflow"); }
+        if !s.shl(((-e) as u32) + 2) { debug_assert!(false, "BigUint fmt shl overflow"); }
+        if !m_plus.shl(1) { debug_assert!(false, "BigUint fmt shl overflow"); }
     } else {
-        r.shl(1);
-        s.shl(((-e) as u32) + 1);
+        if !r.shl(1) { debug_assert!(false, "BigUint fmt shl overflow"); }
+        if !s.shl(((-e) as u32) + 1) { debug_assert!(false, "BigUint fmt shl overflow"); }
     }
 
     // Estimate n such that x ~ 0.d1... * 10^n, i.e., x in [10^(n-1), 10^n).
@@ -184,7 +184,7 @@ pub fn fmt_f64_js(val: f64, out: &mut KString) -> Result<(), MemError> {
 
     // Scale so r + m_plus < s (or <= s depending on parity): guarantees 1 <= d1 <= 9 and no carry past d1.
     loop {
-        let r_plus = r.add(&m_plus);
+        let r_plus = match r.add(&m_plus) { Some(v) => v, None => { debug_assert!(false, "BigUint fmt add overflow"); r.clone() } };
         let too_big = if even {
             r_plus.cmp(&s) != core::cmp::Ordering::Less
         } else {
@@ -225,7 +225,7 @@ pub fn fmt_f64_js(val: f64, out: &mut KString) -> Result<(), MemError> {
         } else {
             r.cmp(&m_minus) == core::cmp::Ordering::Less
         };
-        let r_plus = r.add(&m_plus);
+        let r_plus = match r.add(&m_plus) { Some(v) => v, None => { debug_assert!(false, "BigUint fmt add overflow"); r.clone() } };
         let high_ok = if even {
             r_plus.cmp(&s) != core::cmp::Ordering::Less
         } else {
@@ -242,7 +242,7 @@ pub fn fmt_f64_js(val: f64, out: &mut KString) -> Result<(), MemError> {
             (false, true) => q + 1,
             (true, true) => {
                 let mut r2 = r;
-                r2.shl(1);
+                if !r2.shl(1) { debug_assert!(false, "BigUint fmt shl overflow"); }
                 match r2.cmp(&s) {
                     core::cmp::Ordering::Less => q,
                     core::cmp::Ordering::Greater => q + 1,
@@ -310,10 +310,8 @@ fn dragon4_align(val: f64) -> (BigUint, BigUint, i32) {
     let mut num = BigUint::from_u64(m);
     let mut den = BigUint::from_u64(1);
     if e >= 0 {
-        num.shl(e as u32);
-    } else {
-        den.shl((-e) as u32);
-    }
+        if !num.shl(e as u32) { debug_assert!(false, "BigUint align shl overflow"); }
+    } else if !den.shl((-e) as u32) { debug_assert!(false, "BigUint align shl overflow"); }
     if exp10 >= 0 {
         den.mul_pow10(exp10 as u32);
     } else {
@@ -356,7 +354,7 @@ fn extract_rounded_digits(val: f64, count: usize, digits: &mut [u8; 128]) -> (i3
         }
     }
     // Round half away from zero: check `2 * rem >= den`.
-    num.shl(1);
+    if !num.shl(1) { debug_assert!(false, "BigUint extract shl overflow"); }
     if num.cmp(&den) != core::cmp::Ordering::Less {
         let mut idx = count;
         let mut carry = true;
@@ -880,6 +878,55 @@ fn first_utf16_unit(cp: u32) -> u16 {
 /// strictly greater than the kept integer: it feeds the sticky bit alone.
 const EXACT_DIGIT_LIMIT: usize = 770;
 
+/// Exact powers of ten `10^0..=10^22` as `f64` (all are exactly representable).
+const POW10: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12,
+    1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
+/// Clinger fast path for short decimals: at most 19 significant digits and `|power| <= 22`
+/// with an exactly representable `u64` mantissa (`<= 2^53-1`) and an exact `10^|power|`.
+/// One `f64` multiply/divide is correctly rounded, so no BigUint work is needed. Returns
+/// `None` when the fast path does not apply (sticky, too many digits, power out of range,
+/// mantissa not exactly representable); the caller falls back to the exact path.
+fn try_fast_decimal(digits: &[u8], exp: i64, sticky: bool) -> Option<f64> {
+    if sticky || digits.is_empty() {
+        return None;
+    }
+    let mut start = 0usize;
+    while start < digits.len() && digits[start] == b'0' {
+        start += 1;
+    }
+    if start >= digits.len() {
+        return Some(0.0);
+    }
+    let mut end = digits.len();
+    let mut trailing: i64 = 0;
+    while end > start && digits[end - 1] == b'0' {
+        end -= 1;
+        trailing += 1;
+    }
+    let sig = end - start;
+    if sig == 0 || sig > 19 {
+        return None;
+    }
+    let power = exp.checked_add(trailing)?;
+    if !(-22..=22).contains(&power) {
+        return None;
+    }
+    let mut mantissa: u64 = 0;
+    for &b in &digits[start..end] {
+        let d = u64::from(b - b'0');
+        mantissa = mantissa.checked_mul(10)?.checked_add(d)?;
+    }
+    if mantissa > (1u64 << 53) - 1 {
+        return None;
+    }
+    let m = mantissa as f64;
+    let idx = power.unsigned_abs() as usize;
+    Some(if power >= 0 { m * POW10[idx] } else { m / POW10[idx] })
+}
+
 /// Splits `digits` into `mantissa * 10^power` exactly, keeping at most `EXACT_DIGIT_LIMIT` significant
 /// digits of the mantissa and folding the rest into `power` and the sticky bit (`sticky` reports
 /// whether the caller already dropped non-zero digits past the string). Returns the number of
@@ -894,7 +941,13 @@ fn exact_decimal(digits: &[u8], mut exp: i64, mut sticky: bool) -> (BigUint, i64
         }
         if used > 0 || digit != b'0' {
             mantissa.mul_u32(10);
-            mantissa = mantissa.add(&BigUint::from_u64((digit - b'0') as u64));
+            match mantissa.add(&BigUint::from_u64((digit - b'0') as u64)) {
+                Some(next) => mantissa = next,
+                None => {
+                    debug_assert!(false, "BigUint mantissa add overflow");
+                    break;
+                }
+            }
             used += 1;
         }
         rest = tail;
@@ -955,9 +1008,12 @@ fn round_binary64(value: &BigUint, exact: Option<(&BigUint, &BigUint)>, exponent
         let drop = u32::try_from(drop).unwrap_or(u32::MAX);
         let top = value.high(bits.saturating_sub(drop));
         let mut tail = value.clone();
-        tail.sub_assign(&BigUint::from_u64(top).shl_to(drop));
+        match BigUint::from_u64(top).shl_to(drop) {
+            Some(shifted) => tail.sub_assign(&shifted),
+            None => debug_assert!(false, "BigUint top shift overflow"),
+        }
         let mut half = BigUint::from_u64(1);
-        half.shl(drop - 1);
+        if !half.shl(drop - 1) { debug_assert!(false, "BigUint half shift overflow"); }
         let round_up = match tail.cmp(&half) {
             core::cmp::Ordering::Greater => true,
             core::cmp::Ordering::Less => false,
@@ -985,14 +1041,26 @@ fn times_power_of_ten(mantissa: &BigUint, power: i64, sticky: bool) -> f64 {
     // `10^power` is `5^power * 2^power`: the `2^power` half only moves the exponent, so a positive
     // power is one multiplication and a negative power is one division by the fifth power.
     if power >= 0 {
-        return round_binary64(&mantissa.mul(&fifth), None, power, sticky);
+        match mantissa.mul(&fifth) {
+            Some(product) => return round_binary64(&product, None, power, sticky),
+            None => {
+                debug_assert!(false, "BigUint mul overflow");
+                return f64::INFINITY;
+            }
+        }
     }
     // Scaling the numerator up to a few bits more than the 53 of a binary64 keeps the quotient small
     // when it can be; otherwise the wide quotient is rounded exactly like any other value. Only the
     // scaling actually applied moves the exponent.
     let shift = 56i64.saturating_add(fifth.bits() as i64).saturating_sub(mantissa.bits() as i64);
     let (numerator, applied) = match u32::try_from(shift) {
-        Ok(bits) if bits > 0 => (mantissa.shl_to(bits), i64::from(bits)),
+        Ok(bits) if bits > 0 => match mantissa.shl_to(bits) {
+            Some(n) => (n, i64::from(bits)),
+            None => {
+                debug_assert!(false, "BigUint numerator shift overflow");
+                return f64::INFINITY;
+            }
+        },
         _ => (mantissa.clone(), 0),
     };
     let (quotient, remainder) = numerator.div_rem(&fifth);
@@ -1002,6 +1070,14 @@ fn times_power_of_ten(mantissa: &BigUint, power: i64, sticky: bool) -> f64 {
 /// Correctly rounded binary64 for a non-empty ASCII decimal digit string, scaled by `10^exp`.
 /// `sticky` reports whether the caller dropped non-zero digits past `digits`.
 pub(crate) fn decimal_binary64(digits: &[u8], exp: i64, sticky: bool) -> f64 {
+    if let Some(v) = try_fast_decimal(digits, exp, sticky) {
+        return v;
+    }
+    slow_decimal_binary64(digits, exp, sticky)
+}
+
+/// Exact slow path (BigUint) used when the fast path does not apply.
+fn slow_decimal_binary64(digits: &[u8], exp: i64, sticky: bool) -> f64 {
     let (mantissa, power, significant, sticky) = exact_decimal(digits, exp, sticky);
     if mantissa.is_zero() {
         return 0.0;
