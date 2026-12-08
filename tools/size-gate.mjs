@@ -277,6 +277,49 @@ export function raisedCaps(budget, base) {
   for (const [id, cap] of budgetCaps(budget)) {
     if ((before.get(id) ?? cap) < cap) raised.push({ id, oldCap: before.get(id), newCap: cap });
   }
+  return raised;
+}
+
+// The raise-PR scope rule (B3): a PR that raises a cap may change only
+// size-budget.json, plus BRANCH.md and the Track reference (.track/). Any
+// other changed file fails. changedFiles lists repo-relative paths; when it
+// is unknown (not an array) and a raise exists, the gate fails closed.
+export const RAISE_SCOPE_ALLOW = Object.freeze(["size-budget.json", "BRANCH.md"]);
+const inRaiseScope = (f) => {
+  const p = String(f).replace(/^\.\//, "");
+  return RAISE_SCOPE_ALLOW.includes(p) || p === ".track" || p.startsWith(".track/");
+};
+
+export function checkRaiseScope(budget, base, changedFiles) {
+  const claimed = (budget.raise ?? []).length > 0;
+  const raised = raisedCaps(budget, base);
+  if (!claimed && raised.length === 0) return [];
+  if (!Array.isArray(changedFiles)) return [{ fail: `raise: cannot verify the raise-PR scope (changed files unknown); run in a git checkout or pass --changed` }];
+  const bad = changedFiles.filter((f) => !inRaiseScope(f));
+  if (bad.length > 0) return [{ fail: `raise: the PR raises a cap but also changes ${bad.join(", ")}; a raise PR may change only size-budget.json, BRANCH.md and the Track reference (.track/)` }];
+  return [];
+}
+
+// Read-only discovery of PR-changed files for the raise scope rule: the base
+// worktree HEAD diffed against the PR HEAD, plus untracked PR files. Returns
+// null when git cannot tell (non-git roots); the scope rule then fails closed
+// only when a raise exists.
+export function discoverChangedFiles(baseRoot, prRoot) {
+  try {
+    const b = spawnSync("git", ["-C", baseRoot, "rev-parse", "HEAD"], { encoding: "utf8" });
+    if (b.status !== 0 || !b.stdout.trim()) return null;
+    const d = spawnSync("git", ["-C", prRoot, "diff", "--name-only", b.stdout.trim(), "HEAD", "--"], { encoding: "utf8" });
+    if (d.status !== 0) return null;
+    const u = spawnSync("git", ["-C", prRoot, "ls-files", "--others", "--exclude-standard"], { encoding: "utf8" });
+    return `${d.stdout}\n${u.status === 0 ? u.stdout : ""}`.split("\n").map((s) => s.trim()).filter(Boolean);
+  } catch { return null; }
+}
+
+export function checkRaise(budget, base, resolve) {
+  if (!base) return { problems: [{ notice: "G-0 bootstrap: no base size-budget.json; initial caps recorded by SZ-0a" }], authorized: [] };
+  const before = budgetCaps(base);
+  const problems = [], authorized = [];
+  const raised = raisedCaps(budget, base);
   for (const rec of (budget.raise ?? [])) {
     if (!raised.some((r) => r.id === rec.node && r.oldCap === rec.oldCap && r.newCap === rec.newCap)) {
       problems.push({ fail: `${rec.node}: raise record ${rec.decision} matches no cap increase; a record authorizes one node change only` });
@@ -296,11 +339,43 @@ export function raisedCaps(budget, base) {
   return { problems, authorized };
 }
 
-// The §2 cap-sum identity: the targets are owner constants (B5).
+// The §2 cap-sum identity (B5): the targets are owner constants, every
+// derived cap must equal the sum of its components' caps, and the families
+// aggregate must equal the sum of the family caps. Raw caps must add up too
+// wherever the derived node and every component carry one.
 export function checkIdentity(budget) {
   const problems = [];
   if (budget.targets?.pTotal !== IDENTITY.pTotal) problems.push({ fail: `targets.pTotal is ${budget.targets?.pTotal}; §2 fixes it at ${IDENTITY.pTotal}` });
   if (budget.targets?.pCold !== IDENTITY.pCold) problems.push({ fail: `targets.pCold is ${budget.targets?.pCold}; §2 fixes it at ${IDENTITY.pCold}` });
+  const caps = new Map([
+    ...((budget.nodes ?? []).map((n) => [n.id, n.cap])),
+    ...((budget.families ?? []).map((f) => [f.id, f.cap])),
+  ]);
+  if (budget.familiesNode) caps.set(budget.familiesNode.id ?? "families", budget.familiesNode.cap);
+  const rawCaps = new Map([
+    ...((budget.nodes ?? []).filter((n) => typeof n.rawCap === "number").map((n) => [n.id, n.rawCap])),
+    ...((budget.families ?? []).filter((f) => typeof f.rawCap === "number").map((f) => [f.id, f.rawCap])),
+  ]);
+  if (budget.familiesNode && typeof budget.familiesNode.rawCap === "number") rawCaps.set(budget.familiesNode.id ?? "families", budget.familiesNode.rawCap);
+  for (const n of (budget.nodes ?? []).filter((n) => n.derived)) {
+    const parts = (n.derived ?? []).map((id) => caps.get(id));
+    if (parts.some((v) => typeof v !== "number")) {
+      problems.push({ fail: `${n.id}: unknown component in derived list; the budget structure is corrupt` });
+      continue;
+    }
+    const sum = parts.reduce((s, v) => s + v, 0);
+    if (n.cap !== sum) problems.push({ fail: `${n.id}: cap ${n.cap} B does not equal the sum of its components (${(n.derived ?? []).join(" + ")}) = ${sum} B (B5 cap-sum identity)` });
+    if (typeof n.rawCap === "number") {
+      const rawParts = (n.derived ?? []).map((id) => rawCaps.get(id));
+      if (rawParts.every((v) => typeof v === "number") && n.rawCap !== rawParts.reduce((s, v) => s + v, 0)) {
+        problems.push({ fail: `${n.id}: rawCap ${n.rawCap} B does not equal the sum of its components' rawCaps = ${rawParts.reduce((s, v) => s + v, 0)} B (B5 cap-sum identity)` });
+      }
+    }
+  }
+  if (budget.familiesNode && Array.isArray(budget.families)) {
+    const sum = budget.families.reduce((s, f) => s + f.cap, 0);
+    if (budget.familiesNode.cap !== sum) problems.push({ fail: `families: cap ${budget.familiesNode.cap} B does not equal the sum of the family caps = ${sum} B (B5 cap-sum identity)` });
+  }
   return problems;
 }
 
@@ -400,7 +475,7 @@ const opt = (name, dflt) => {
 const has = (name) => argv.includes(name);
 
 if (argv[0] === "--help") {
-  console.log("usage: node tools/size-gate.mjs --base-root dir [--pr-root dir] [--budget path] [--named path] [--allow-g0-bootstrap]");
+  console.log("usage: node tools/size-gate.mjs --base-root dir [--pr-root dir] [--budget path] [--named path] [--changed a,b] [--allow-g0-bootstrap]");
   process.exit(0);
 }
 
@@ -435,11 +510,25 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   for (const p of checkIdentity(budget)) fails.push(`identity: ${p.fail}`);
   // Raise, structure and no-growth rules against the base (§8.1-§8.2).
   const baseDir = resolve(opt("--base-root"));
-  const resolveDecision = (id) => resolveRaiseDecision(join(baseDir, ".track"), id);
+  const vias = new Set();
+  const resolveDecision = (id) => {
+    const r = resolveRaiseDecision(join(baseDir, ".track"), id);
+    if (r) vias.add(r.via);
+    return r;
+  };
   if ((budget.raise ?? []).length > 0 && !existsSync(join(baseDir, ".track", "events.jsonl"))) {
     fails.push(`raise: raises claimed but the base Track store is unreadable; failing closed`);
   }
+  const changedArg = opt("--changed", null);
+  const changedFiles = changedArg ? changedArg.split(",").map((s) => s.trim()).filter(Boolean) : discoverChangedFiles(baseDir, root);
+  if ((budget.raise ?? []).length > 0) {
+    console.log(`note: raise-PR scope checked against ${changedArg ? "--changed" : changedFiles ? "git diff" : "an unknown file list"}`);
+  }
+  for (const p of checkRaiseScope(budget, base, changedFiles)) fails.push(p.fail);
   const { problems: raiseProblems, authorized } = checkRaise(budget, base, resolveDecision);
+  if ((budget.raise ?? []).length > 0) {
+    console.log(`note: raise decisions resolved via ${vias.size > 0 ? [...vias].join(", ") : "no resolved decision"} (track CLI when on PATH, else the base .track events)`);
+  }
   for (const p of raiseProblems) {
     if (p.fail) fails.push(`raise: ${p.fail}`);
     else console.log(`note: ${p.notice}`);
