@@ -32,8 +32,11 @@ export function checkValidity(ref, recorded) {
     : { valid: false, pending: false, reason: `reference ${ref} outside [${lo}, ${hi}]; void run` };
 }
 
-/** One metric verdict: pass | fail | void | provisional | na. Provisional (M1b/M1d
- * before OD14) and na metrics never fail. A void metric voids the run on the caller. */
+/** One metric verdict: pass | fail | open breach | void | provisional | na.
+ * Provisional (M1b/M1d before OD14) and na metrics never fail. A void metric
+ * voids the run on the caller. An open breach (SZ §8.3: a cap already breached
+ * at 1,010 KB) is breached on BOTH the base and the PR with no part-(c)
+ * regression: it is listed for G1 to close and does not fail the job. */
 export function decideMetric({ ours, ref, base, baseP95, cap }) {
   if (ours === null || ours === undefined) return { verdict: "na", reason: cap.naReason ?? "not measured in this slice" };
   if (cap.provisional) return { verdict: "provisional", reason: "provisional 0.50x; absolute frozen at G-0 (OD14)" };
@@ -43,23 +46,45 @@ export function decideMetric({ ours, ref, base, baseP95, cap }) {
   const ratio = ours / refEff;
   const checks = {
     ratio: ratio <= cap.ratioCap,
-    absolute: ours <= cap.absolute,
+    absolute: cap.absolute === null || cap.absolute === undefined ? true : ours <= cap.absolute,
     regression: base === null || base === undefined ? true : !isRegression(ours, base, baseP95, cap.floor),
   };
   const ok = checks.ratio && checks.absolute && checks.regression;
+  if (ok) {
+    return {
+      verdict: "pass", ratio, checks,
+      reason: `ratio ${ratio.toFixed(3)} <= ${cap.ratioCap}, ours ${ours} <= ${cap.absolute}, no base regression`,
+    };
+  }
+  const baseCapBreach = base !== null && base !== undefined
+    && (base / refEff > cap.ratioCap || (cap.absolute !== null && cap.absolute !== undefined && base > cap.absolute));
+  const oursCapBreach = !checks.ratio || !checks.absolute;
+  if (oursCapBreach && baseCapBreach && checks.regression) {
+    return {
+      verdict: "open breach", ratio, checks, openBreach: true,
+      reason: `open breach (G1 must close): ours ${ours} and base ${base} breach the cap (ref ${ref}, ratio ${ratio.toFixed(3)} vs ${cap.ratioCap}, absolute ${cap.absolute}), no base regression`,
+    };
+  }
   return {
-    verdict: ok ? "pass" : "fail", ratio, checks,
-    reason: ok ? `ratio ${ratio.toFixed(3)} <= ${cap.ratioCap}, ours ${ours} <= ${cap.absolute}, no base regression`
-      : `ratio=${ratio.toFixed(3)} (cap ${cap.ratioCap}) absolute=${checks.absolute} regression=${checks.regression}`,
+    verdict: "fail", ratio, checks,
+    reason: `ratio=${ratio.toFixed(3)} (cap ${cap.ratioCap}) absolute=${checks.absolute} regression=${checks.regression}`,
   };
 }
 
 /** Whole-table verdict: any fail -> fail; else any void -> void (never a pass);
- * else pass. Provisional and na metrics do not affect the verdict. */
+ * else pass. Open breaches never fail the job; they are listed in
+ * `openBreaches` (machine-readable, so a later G1 gate can require it empty).
+ * Provisional and na metrics do not affect the verdict. */
 export function decideSpeed(results, caps) {
   const metrics = Object.fromEntries(Object.entries(results).map(([name, r]) =>
     [name, decideMetric({ ...r, cap: caps[name] })]));
+  const openBreaches = Object.entries(results)
+    .filter(([name]) => metrics[name].verdict === "open breach")
+    .map(([name, r]) => ({
+      metric: name, ours: r.ours ?? null, base: r.base ?? null, ref: r.ref ?? null,
+      ratio: metrics[name].ratio ?? null, ratioCap: caps[name].ratioCap, absolute: caps[name].absolute,
+    }));
   const verdicts = Object.values(metrics).map((m) => m.verdict);
   const verdict = verdicts.includes("fail") ? "fail" : verdicts.includes("void") ? "void" : "pass";
-  return { verdict, metrics };
+  return { verdict, metrics, openBreaches };
 }

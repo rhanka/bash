@@ -33,13 +33,36 @@ test("M1c floors the reference at 6.0 ms before the 0.50x ratio", () => {
   assert.equal(fail.verdict, "fail"); // 4.0 / 6.0 = 0.67 > 0.50
 });
 
-test("a cap breach fails the gate even when the ratio passes", () => {
-  const breach = { M3a: { ours: 0.08, ref: 0.42, base: 0.08, baseP95: 0.085 } }; // ratio 0.19 ok, absolute 0.070 breached
+test("a new cap breach fails the gate even when the ratio passes", () => {
+  const breach = { M3a: { ours: 0.08, ref: 0.42, base: 0.05, baseP95: 0.055 } }; // ratio 0.19 ok, absolute 0.070 breached, base clean
   const out = decideSpeed(breach, METRICS);
   assert.equal(out.verdict, "fail");
   assert.equal(out.metrics.M3a.verdict, "fail");
   assert.equal(out.metrics.M3a.checks.absolute, false);
   assert.equal(out.metrics.M3a.checks.ratio, true);
+  assert.deepEqual(out.openBreaches, []);
+});
+
+test("a cap breached on both base and PR with no regression is an open breach, never a fail", () => {
+  // G-0 M2 row: ratio 0.752 > 0.54 and 0.236 > 0.20 on both, PR below base.
+  const both = { M2: { ours: 0.236, ref: 0.314, base: 0.237, baseP95: 0.24 } };
+  const out = decideSpeed(both, METRICS);
+  assert.equal(out.metrics.M2.verdict, "open breach");
+  assert.equal(out.verdict, "pass");
+  assert.equal(out.openBreaches.length, 1);
+  assert.deepEqual(
+    { ...out.openBreaches[0], ratio: Number(out.openBreaches[0].ratio.toFixed(3)) },
+    { metric: "M2", ours: 0.236, base: 0.237, ref: 0.314, ratio: 0.752, ratioCap: 0.54, absolute: 0.2 },
+  ); // machine-readable for the G1 gate, ratio to just-bash included
+});
+
+test("a regression on top of an open breach fails the gate", () => {
+  const regressed = { M2: { ours: 0.3, ref: 0.314, base: 0.237, baseP95: 0.24 } }; // both breach, PR grows past max(10%, floor) and the spread
+  const out = decideSpeed(regressed, METRICS);
+  assert.equal(out.metrics.M2.verdict, "fail");
+  assert.equal(out.metrics.M2.checks.regression, false);
+  assert.equal(out.verdict, "fail");
+  assert.deepEqual(out.openBreaches, []);
 });
 
 test("a ratio breach fails the gate even when the absolute passes", () => {
