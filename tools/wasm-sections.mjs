@@ -8,16 +8,24 @@ const SECTION = ["custom", "type", "import", "function", "table", "memory",
   "global", "export", "start", "element", "code", "data", "data_count", "tag"];
 
 class Reader {
-  constructor(b, s = 0, e = b.length) { this.b = b; this.p = s; this.e = e; }
+  constructor(b, s = 0, e = b.length) { this.b = b; this.p = s; this.e = Math.min(e, b.length); }
   eof() { return this.p >= this.e; }
-  u8() { return this.b[this.p++]; }
+  u8() {
+    if (this.p >= this.e) throw new Error("truncated wasm: read past end");
+    return this.b[this.p++];
+  }
   uleb() {
-    let r = 0, s = 0, x;
-    do { x = this.b[this.p++]; r |= (x & 0x7f) << s; s += 7; } while (x & 0x80);
+    let r = 0, s = 0, x, count = 0;
+    do {
+      if (this.p >= this.e) throw new Error("truncated wasm: read past end");
+      if (++count > 10) throw new Error("truncated wasm: overlong uleb");
+      x = this.b[this.p++]; r |= (x & 0x7f) << s; s += 7;
+    } while (x & 0x80);
     return r >>> 0;
   }
   str() {
     const n = this.uleb();
+    if (this.p + n > this.e) throw new Error("truncated wasm: string overruns end");
     const s = Buffer.from(this.b.subarray(this.p, this.p + n)).toString("utf8");
     this.p += n;
     return s;
@@ -77,7 +85,7 @@ function demangleV0(s) {
   const BASIC = { a: "i8", b: "bool", c: "char", d: "f64", e: "str", f: "f32", h: "u8", i: "isize", j: "usize", l: "i32", m: "u32", n: "i128", o: "u128", s: "i16", t: "u16", u: "()", v: "...", x: "i64", y: "u64", z: "!", p: "_" };
   const backref = (fn) => { const off = base62(); const saved = i; i = 2 + off; const r = fn(); i = saved; return r; };
   function path(depth = 0) {
-    if (depth > 40 || i >= n) return "?";
+    if (depth > 40 || i >= n) { if (i < n) i++; return "?"; }
     const tag = s[i++];
     if (tag === "C") { if (s[i] === "s") { i++; base62(); } return ident(); }
     if (tag === "M") { if (s[i] === "s") { i++; base62(); } const a = path(depth + 1); const t = type(depth + 1); return `${a}::<impl ${t}>`; }
@@ -106,14 +114,14 @@ function demangleV0(s) {
     return `?(${tag})`;
   }
   function cnst(depth = 0) {
-    if (depth > 40 || i >= n) return "_";
+    if (depth > 40 || i >= n) { if (i < n) i++; return "_"; }
     const tag = s[i++];
     if (tag === "B") return backref(() => cnst(depth + 1));
     if (tag === "p" || BASIC[tag]) { while (i < n && s[i] !== "_") i++; if (s[i] === "_") i++; return "_"; }
     return "_";
   }
   function type(depth = 0) {
-    if (depth > 40 || i >= n) return "?";
+    if (depth > 40 || i >= n) { if (i < n) i++; return "?"; }
     const tag = s[i];
     if (BASIC[tag]) { i++; return BASIC[tag]; }
     if ("CMXYNIB".includes(tag)) return path(depth + 1);
@@ -162,10 +170,27 @@ export function demangle(name) {
 }
 
 // Grouping key for R1: generic arguments removed (one entry per monomorphized
-// instance maps to its generic); `<T as Trait>`-leading names kept whole.
+// instance maps to its generic). Impl brackets are kept with their generics
+// stripped, so every monomorphized impl method groups under its generic impl.
+const stripGenerics = (s) => {
+  let out = "", i = 0;
+  while (i < s.length) {
+    if (s[i] !== "<") { out += s[i++]; continue; }
+    let depth = 0, j = i;
+    for (; j < s.length; j++) {
+      if (s[j] === "<") depth++;
+      else if (s[j] === ">") { depth--; if (depth === 0) break; }
+    }
+    const inner = s.slice(i + 1, j);
+    if (j >= s.length || (!inner.startsWith("impl ") && i !== 0)) { i = j + 1; continue; }
+    out += "<" + stripGenerics(inner) + ">";
+    i = j + 1;
+  }
+  return out;
+};
 export function genericKey(name) {
   const h = name.replace(/::h[0-9a-f]{16}$/, "");
-  return h.startsWith("<") ? h : h.split("<")[0];
+  return stripGenerics(h);
 }
 
 export function parseWasm(buf) {
@@ -184,6 +209,7 @@ export function parseWasm(buf) {
     const size = r.uleb();
     const body = r.p;
     const end = body + size;
+    if (end > buf.length) throw new Error("truncated wasm: section overruns buffer");
     if (id === 0) {
       const c = new Reader(buf, body, end);
       if (c.str() === "name") {
