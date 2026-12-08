@@ -1010,3 +1010,92 @@ test("every raise entry shape is validated without a crash", (t) => {
     }
   }
 });
+
+test("base62 decodes digits and both letter ranges; `_` is 0 and n_ is n+1", () => {
+  // rustc reference: 0-9 are 0-9, a-z are 10-35, A-Z are 36-61. The uppercase
+  // range is what an ASCII-fold shortcut gets wrong: `B` and `A` are 37 and 36.
+  assert.equal(base62Digit("0"), 0);
+  assert.equal(base62Digit("9"), 9);
+  assert.equal(base62Digit("a"), 10);
+  assert.equal(base62Digit("z"), 35);
+  assert.equal(base62Digit("A"), 36);
+  assert.equal(base62Digit("Z"), 61);
+  assert.equal(base62Digit("_"), -1);
+  assert.equal(base62Digit("!"), -1);
+  // `BA_` is 37*62 + 36, then the terminator makes it n+1 = 2331.
+  assert.equal(((base62Digit("B") * 62) + base62Digit("A")) + 1, 2331);
+  // Through the demangler: a bare `_` is 0 and a number closed by `_` is n+1,
+  // so the decimal constants 0, 1, 10 and 11 render identically (erased).
+  const arg = (num) => demangle(`_RINvNtC3foo1fL${num}_E`).split("<")[1].split(",")[0];
+  assert.equal(arg("_"), "_");
+  assert.equal(arg("0_"), "_");
+  assert.equal(arg("9_"), "_");
+  assert.equal(arg("10_"), "_");
+  // A letter digit is reported as read, so the decoder never shifts the offset.
+  assert.equal(arg("BA_"), "?(BA_)");
+  // Simple cases: the plain v0 path, its nested parent and the legacy form.
+  assert.equal(demangle("_RNvC3foo3bar"), "foo::bar");
+  assert.equal(demangle("_RNtC3foo1m"), "foo::m");
+  assert.equal(demangle("_ZN3foo3barE"), "foo::bar");
+});
+
+test("a shipping family adds artefacts under a raise and updates merged[] freely", () => {
+  const base = fixtureBudget();
+  base.families[0] = { id: "fs", cap: 38, files: ["dist/js/fs.wasm"], names: ["cat", "ls"], merged: [{ name: "cat", gz: 38 }] };
+  const grown = JSON.parse(JSON.stringify(base));
+  grown.raise = [{ decision: "D1", node: "fs", bytes: 20 }];
+  grown.raiseHistory = ["D1"];
+  grown.families[0].cap = 58;
+  grown.families[0].files = ["dist/js/fs.wasm", "dist/js/fs2.wasm"];
+  grown.families[0].merged = [{ name: "cat", gz: 38 }, { name: "ls", gz: 20 }];
+  const measured = { rows: [{ id: "fs", gz: 58, status: "ok" }], merged: [{ family: "fs", name: "cat", recorded: 38, measured: 38 }, { family: "fs", name: "ls", recorded: 20, measured: 20 }] };
+  // Without a raise the added artefact is a growth of the family: refused.
+  const noRaise = JSON.parse(JSON.stringify(grown));
+  noRaise.raiseHistory = [];
+  assert.match(checkStructure(noRaise, base, [], null).map((p) => p.fail).join(), /fs files changed; a shipping family adds artefacts only under a single raise/);
+  // With the single raise of the same PR and every entry measured, it passes.
+  assert.deepEqual(checkStructure(grown, base, ["fs"], measured), []);
+  // Without growth a merged[] update needs no raise at all.
+  const free = JSON.parse(JSON.stringify(base));
+  free.families[0].merged = [{ name: "cat", gz: 30 }, { name: "ls", gz: 8 }];
+  const freeMeasured = { rows: [{ id: "fs", gz: 38, status: "ok" }], merged: [{ family: "fs", name: "cat", recorded: 30, measured: 30 }, { family: "fs", name: "ls", recorded: 8, measured: 8 }] };
+  assert.deepEqual(checkStructure(free, base, [], freeMeasured), []);
+  // Re-recording the same entries is not a change and stays silent.
+  assert.deepEqual(checkStructure(JSON.parse(JSON.stringify(base)), base, [], null), []);
+});
+
+test("the projection counts a merged artefact at its measured gz, not the recorded one", (t) => {
+  const dir = fixtureRoot(t, { "js/eager.js": Buffer.from("x"), "js/core.wasm": tinyWasm([["a", 2]]) });
+  const budget = fixtureBudget();
+  // No measured row of its own: the record is the only available sample.
+  budget.families[0].merged = [{ name: "cat", gz: 6000 }, { name: "ls", gz: 6000 }];
+  const rows = evalBudget(budget, dir).rows;
+  const fixed = rows.find((r) => r.id === "js-graph").gz + rows.find((r) => r.id === "core").gz + 5000;
+  assert.equal(projection(budget, { rows }).total, fixed + 12000);
+  // A measured entry counts at MEASURED gz: a distorted record moves nothing.
+  const samples = [{ family: "fs", name: "cat", recorded: 6000, measured: 600 }, { family: "fs", name: "ls", recorded: 6000, measured: 600 }, { family: "txa", name: "tee", recorded: 6000, measured: 600 }];
+  const cls = { classes: { simple: { members: ["cat", "ls", "tee"] }, medium: { members: [] }, heavy: { members: [] } } };
+  const p = projection(fixtureBudget({ budget: cls }), { rows, merged: samples });
+  // Every measured sample is below the 3500 B share, so the share counts: the
+  // 6,000 B the records claim never raises the class mean.
+  assert.equal(p.perClass.simple.mean, 600);
+  assert.equal(p.names.length, 0);
+});
+
+test("the CLI stops before the projection on a structure error and survives a null merged entry", (t) => {
+  const dir = fixtureRoot(t, { "js/eager.js": Buffer.from("x".repeat(100)), "js/core.wasm": tinyWasm([["a", 2]]), "kernel/src/a.rs": "fn f() {}\n", "named.wasm": tinyWasm([["a", 2]]) });
+  const base = join(TMP, "cli-null-base");
+  rmSync(base, { recursive: true, force: true });
+  mkdirSync(join(base, "tools"), { recursive: true });
+  writeFileSync(join(base, "size-budget.json"), JSON.stringify(fixtureBudget()));
+  for (const f of ["size-gate.mjs", "wasm-sections.mjs"]) writeFileSync(join(base, "tools", f), "// base judge\n");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const budget = fixtureBudget({ budget: { classes: { note: "x", simple: { members: ["cat"] }, medium: { members: ["ls"] }, heavy: { members: [] } } } });
+  budget.families[0].merged = [null, { name: "cat", gz: 1 }];
+  // The malformed entry is a structure error, never a crash: no projection row.
+  writeFileSync(join(dir, "size-budget.json"), JSON.stringify(budget));
+  const r = spawnSync("node", [join(ROOT, "tools", "size-gate.mjs"), "--base-root", base, "--pr-root", dir, "--budget", join(dir, "size-budget.json"), "--named", join(dir, "named.wasm")], { encoding: "utf8" });
+  assert.match(`${r.stdout}${r.stderr}`, /FAIL structure: family fs merged entry must carry a name from its names/);
+  assert.doesNotMatch(r.stdout, /projection P_total at parity/);
+  assert.equal(r.status, 1);
+});
