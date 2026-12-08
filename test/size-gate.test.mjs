@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as gate from "../tools/size-gate.mjs";
-import { budgetCaps, checkIdentity, checkRaise, checkRaiseScope, checkStructure, classOf, compareBase, countPanicSites, discoverChangedFiles, evalBudget, impliedDerivedIds, loadBaseJudges, loadBudget, projection, raisedCaps, resolveRaiseDecision, ruleCounts, validateCeilings } from "../tools/size-gate.mjs";
+import { budgetCaps, checkIdentity, checkRaise, checkRaiseScope, checkStructure, classOf, compareBase, countPanicSites, discoverChangedFiles, evalBudget, impliedDerivedIds, loadBaseJudges, loadBudget, namedCoreFlags, projection, raisedCaps, ratchetFails, resolveRaiseDecision, ruleCounts, validateCeilings } from "../tools/size-gate.mjs";
 import { demangle, genericKey, parseWasm } from "../tools/wasm-sections.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -87,6 +87,20 @@ test("demangle handles legacy, v0 and plain names; genericKey strips args", () =
   assert.ok(demangle("_RNvCsGIExRX8pES_7___rustc12___rust_alloc").includes("__rustc"));
 });
 
+test("genericKey ignores return arrows and keeps trait-impl segments", () => {
+  assert.equal(genericKey("crate::Wrapper<fn(u8) -> u8>::call"), "crate::Wrapper::call");
+  assert.equal(genericKey("crate::Wrapper<fn(u8) -> u16>::call"), "crate::Wrapper::call");
+  assert.equal(genericKey("crate::mod::<crate::Foo<u8> as Bar<u16>>::method"), "crate::mod::<crate::Foo as Bar>::method");
+});
+
+test("demangle marks over-deep v0 symbols unparsed instead of corrupting them", () => {
+  let body = "C1x";
+  for (let k = 0; k < 60; k++) body = "Nt" + body + "1m";
+  const name = "_R" + body;
+  assert.equal(demangle(name), name);
+  assert.equal(demangle("_RNtC3foo1m"), "foo::m");
+});
+
 test("ruleCounts groups generics and matches symbols", () => {
   const specs = [...Array(5).fill(["crate::KVec<u8>", 70]), ["other", 70], ["x::drop_in_place::y", 70], ["z::core::fmt::w", 70], ["big", 6001]];
   const r = ruleCounts(tinyWasm(specs));
@@ -94,6 +108,13 @@ test("ruleCounts groups generics and matches symbols", () => {
   assert.equal(r.r10, 1);
   assert.equal(r.r3, 1);
   assert.equal(r.r6, 1);
+});
+
+test("R6 exceptions match the hash-stripped demangled name", () => {
+  const v0name = "_RNtC3foo17h0123456789abcdef";
+  assert.equal(demangle(v0name), "foo::h0123456789abcdef");
+  assert.equal(ruleCounts(tinyWasm([[v0name, 70]]), { maxBytes: 60, exceptions: ["foo"] }).r6, 0);
+  assert.equal(ruleCounts(tinyWasm([[v0name, 70]]), { maxBytes: 60, exceptions: [] }).r6, 1);
 });
 
 test("evalBudget passes within caps and reports unbuilt families", (t) => {
@@ -263,7 +284,8 @@ test("base judges fail closed; only the G-0 bootstrap proceeds without them", (t
   assert.match(yml, /tmp\/size-base/);
   assert.match(yml, /--allow-g0-bootstrap/);
   assert.match(yml, /tmp\/size-base\/tools\/fetch-tools\.mjs/);
-  assert.match(yml, /tools\/size-gate\.mjs --base-root/);
+  assert.match(yml, /make check/);
+  assert.doesNotMatch(yml, /size-gate\.mjs --base-root/);
 });
 
 test("structure pins nodes and files; removal and unlisting fail", () => {
@@ -457,6 +479,21 @@ test("ceilings must be finite non-negative integers or the gate fails closed", (
   assert.match(validateCeilings(frac).join(), /maxBytes/);
   assert.throws(() => ruleCounts(tinyWasm([["big", 6001]]), { maxBytes: 1.5 }), /finite non-negative/);
   assert.equal(ruleCounts(tinyWasm([["big", 6001]]), { maxBytes: 6000, exceptions: ["big"] }).r6, 0);
+  const prim = fixtureBudget();
+  prim.rules.r1 = 49;
+  assert.match(validateCeilings(prim).join(), /rules\.r1 must be an object/);
+  const arr = fixtureBudget();
+  arr.rules.r1 = [];
+  assert.match(validateCeilings(arr).join(), /rules\.r1 must be an object/);
+});
+
+test("the named-core recipe wins over ambient RUSTFLAGS", () => {
+  const f = namedCoreFlags("/work", "-C opt-level=3");
+  assert.ok(f.startsWith("-C opt-level=3 "));
+  assert.ok(f.indexOf("-C opt-level=3") < f.indexOf("-C strip=none"));
+  assert.ok(f.endsWith("-C strip=none"));
+  assert.ok(f.includes("--remap-path-prefix=/work=."));
+  assert.ok(namedCoreFlags("/work", undefined).startsWith("-C link-self-contained=no"));
 });
 
 test("compareBase fails closed on a missing base artefact and grants cap headroom", (t) => {
@@ -471,6 +508,102 @@ test("compareBase fails closed on a missing base artefact and grants cap headroo
   const grown = fixtureBudget();
   grown.nodes.find((n) => n.id === "eager").cap = 100000;
   assert.equal(compareBase(evalBudget(grown, pr), pr, grown, grown, []).problems.length, 0);
+});
+
+test("compareBase fails growth below the cap without a backing decision", (t) => {
+  const root = fixtureRoot(t, {});
+  const baseDir = join(root, "base"), prDir = join(root, "pr");
+  const rnd = (n) => { const b = Buffer.alloc(n); let x = 7; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) & 0x7fffffff; b[i] = x % 251; } return b; };
+  const baseEager = rnd(1000), grownEager = rnd(2000);
+  const core = tinyWasm([["a", 2]]);
+  mkdirSync(join(baseDir, "js"), { recursive: true });
+  mkdirSync(join(prDir, "js"), { recursive: true });
+  writeFileSync(join(baseDir, "js", "eager.js"), baseEager);
+  writeFileSync(join(baseDir, "js", "core.wasm"), core);
+  writeFileSync(join(prDir, "js", "eager.js"), grownEager);
+  writeFileSync(join(prDir, "js", "core.wasm"), core);
+  const baseGz = gzipSync(baseEager, { level: 9 }).length;
+  const grownGz = gzipSync(grownEager, { level: 9 }).length;
+  assert.ok(grownGz > baseGz);
+  const tight = fixtureBudget();
+  tight.nodes.find((n) => n.id === "eager").cap = baseGz;
+  const tightMeasured = evalBudget(tight, prDir);
+  assert.equal(tightMeasured.rows.find((r) => r.id === "eager").status, "breach");
+  assert.match(compareBase(tightMeasured, baseDir, tight, tight, []).problems.map((p) => p.fail).join(), /eager: \d+ B gz exceeds the base CI build/);
+  // With a backing raise (the leaf plus its implied derived ancestors), the
+  // same growth passes.
+  assert.equal(compareBase(evalBudget(tight, prDir), baseDir, tight, tight, ["eager", "lazy", "js-graph", "p-total", "p-cold"]).problems.length, 0);
+  // Growth into headroom a merged raise left open on the base passes.
+  const headroom = fixtureBudget();
+  for (const n of headroom.nodes) if (n.id !== "reserve") n.cap = 1000000;
+  headroom.familiesNode.cap = 1000000;
+  assert.equal(compareBase(evalBudget(headroom, prDir), baseDir, headroom, headroom, []).problems.length, 0);
+});
+
+test("ratchet does not demand immediate filling of merged-raise headroom", () => {
+  const msg = "core: 1000 B gz is more than 0.5% under cap 2000 B; lower the cap in this PR";
+  const measured = { rows: [{ id: "core", gz: 1000, cap: 2000 }], ratchets: [msg] };
+  const baseRows = new Map([["core", { id: "core", gz: 1000, cap: 2000 }]]);
+  assert.deepEqual(ratchetFails(measured, baseRows, new Set()), []);
+  const shrunk = { rows: [{ id: "core", gz: 900, cap: 2000 }], ratchets: [msg] };
+  assert.match(ratchetFails(shrunk, baseRows, new Set()).join(), /ratchet due: core:/);
+  const tightBase = new Map([["core", { id: "core", gz: 1000, cap: 1000 }]]);
+  const tight = { rows: [{ id: "core", gz: 990, cap: 1000 }], ratchets: ["core: 990 B gz is more than 0.5% under cap 1000 B; lower the cap in this PR"] };
+  assert.match(ratchetFails(tight, tightBase, new Set()).join(), /ratchet due: core:/);
+  assert.deepEqual(ratchetFails(measured, baseRows, new Set(["core"])), []);
+});
+
+test("a merged raise record left in the budget does not fail later PRs", () => {
+  const base = fixtureBudget({ raiseHistory: ["D1"] });
+  base.nodes.find((n) => n.id === "core").cap = 1010;
+  const pr = fixtureBudget({ raise: [{ decision: "D1", node: "core", oldCap: 1000, newCap: 1010 }], raiseHistory: ["D1"] });
+  pr.nodes.find((n) => n.id === "core").cap = 1010;
+  assert.deepEqual(checkRaise(pr, base, () => null).problems, []);
+  assert.deepEqual(checkRaiseScope(pr, base, ["kernel/src/x.rs"]), []);
+  // A fresh record still fails without a matching cap increase.
+  assert.match(checkRaise(fixtureBudget({ raise: [{ decision: "DX", node: "core", oldCap: 1000, newCap: 1001 }] }), fixtureBudget(), () => null).problems.map((p) => p.fail).join(), /matches no cap increase/);
+});
+
+test("shipping an unbuilt family ratchets its cap without a raise", () => {
+  const base = fixtureBudget();
+  const pr = fixtureBudget();
+  pr.families[0].files = ["dist/js/fs.wasm"];
+  delete pr.families[0].unbuilt;
+  pr.families[0].cap = 6000;
+  assert.deepEqual(checkStructure(pr, base, []), []);
+});
+
+test("structure pins unbuilt, ids, dist/ prefix, claimed files and merged bytes", () => {
+  const base = fixtureBudget();
+  const dup = fixtureBudget();
+  dup.nodes.push({ id: "core", files: ["js/core.wasm"], cap: 1 });
+  assert.match(checkStructure(dup, base, []).map((p) => p.fail).join(), /node core duplicated/);
+  const dupF = fixtureBudget();
+  dupF.families.push({ id: "fs", cap: 1, files: [], unbuilt: true, names: [], merged: [] });
+  assert.match(checkStructure(dupF, base, []).map((p) => p.fail).join(), /family fs duplicated/);
+  const flip = fixtureBudget();
+  flip.families[0].unbuilt = false;
+  assert.match(checkStructure(flip, base, []).map((p) => p.fail).join(), /unbuilt changed/);
+  const bad = fixtureBudget();
+  bad.families[0].files = ["js/fs.wasm"];
+  delete bad.families[0].unbuilt;
+  assert.match(checkStructure(bad, base, []).map((p) => p.fail).join(), /not under dist\//);
+  const stolen = fixtureBudget();
+  stolen.families[0].files = ["js/eager.js"];
+  delete stolen.families[0].unbuilt;
+  assert.match(checkStructure(stolen, base, []).map((p) => p.fail).join(), /already counted/);
+  const zero = fixtureBudget();
+  zero.families[0].files = ["dist/js/fs.wasm"];
+  delete zero.families[0].unbuilt;
+  zero.families[0].merged = [{ name: "cat", gz: 0 }];
+  assert.match(checkStructure(zero, base, []).map((p) => p.fail).join(), /positive integer/);
+});
+
+test("walkRs counts a symlink by its link name and visits each real path once", (t) => {
+  const dir = fixtureRoot(t, { "kernel/src/real.inc": "fn f() { x.unwrap(); }\n", "kernel/src/real.rs": "fn g() {}\n" });
+  symlinkSync(join(dir, "kernel", "src", "real.inc"), join(dir, "kernel", "src", "link.rs"));
+  symlinkSync(join(dir, "kernel", "src", "real.rs"), join(dir, "kernel", "src", "link2.rs"));
+  assert.equal(countPanicSites(join(dir, "kernel", "src")), 1);
 });
 
 test("structure pins namedBuild, projection, history, merged and reserve caps", () => {
