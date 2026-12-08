@@ -4,8 +4,10 @@
 //! Zero heap allocations; 104 x `u32` limbs = 3,328 bits, covering all IEEE-754 `f64` values
 //! (`|x| < 2^1024` and `10^324` scaling with headroom for intermediate `x10` / `x8` shifts) and the
 //! parser's exact `mantissa * 5^power` products, where `mantissa` may hold 770 decimal digits.
-//! Every operation saturates on capacity instead of panicking: the caller always bounds its
-//! operands first, so saturation never happens on a supported path.
+//! Every checked operation returns an error on capacity overflow instead of panicking or
+//! saturating: `shl` returns `false` and `add`/`mul`/`shl_to` return `None`. The caller
+//! bounds its operands first and propagates the error as a parse failure (INF/0); the
+//! CAP-edge test proves the error is unreachable for bounded inputs.
 
 const CAP: usize = 104;
 
@@ -39,16 +41,19 @@ impl BigUint {
         }
     }
 
-    pub(crate) fn shl(&mut self, bits: u32) {
+    /// Checked left shift: returns `false` and leaves `self` unchanged on capacity overflow
+    /// instead of saturating to `MAX`. The caller must propagate the failure; the parser
+    /// maps it to a parse failure (INF/0) and the CAP-edge proof shows it is unreachable
+    /// for bounded inputs.
+    #[must_use]
+    pub(crate) fn shl(&mut self, bits: u32) -> bool {
         if self.len == 0 || bits == 0 {
-            return;
+            return true;
         }
         let word_shift = (bits / 32) as usize;
         let bit_shift = bits % 32;
         if self.len.saturating_add(word_shift) >= CAP {
-            self.len = CAP;
-            self.limbs.fill(u32::MAX);
-            return;
+            return false;
         }
         if bit_shift == 0 {
             for i in (0..self.len).rev() {
@@ -76,6 +81,7 @@ impl BigUint {
             }
             self.limbs[..word_shift].fill(0);
         }
+        true
     }
 
     /// The `64` least significant bits, which is the whole value when it fits in a word.
@@ -131,11 +137,12 @@ impl BigUint {
         value
     }
 
-    /// This value shifted left by `bits`, in a new value.
-    pub(crate) fn shl_to(&self, bits: u32) -> Self {
+    /// This value shifted left by `bits`, in a new value. Returns `None` on capacity overflow,
+    /// propagated as a parse failure.
+    #[must_use]
+    pub(crate) fn shl_to(&self, bits: u32) -> Option<Self> {
         let mut out = self.clone();
-        out.shl(bits);
-        out
+        if out.shl(bits) { Some(out) } else { None }
     }
 
     pub(crate) fn is_zero(&self) -> bool {
@@ -191,14 +198,14 @@ impl BigUint {
         core::cmp::Ordering::Equal
     }
 
-    pub(crate) fn add(&self, other: &Self) -> Self {
+    /// Checked addition: returns `None` on capacity overflow instead of saturating.
+    #[must_use]
+    pub(crate) fn add(&self, other: &Self) -> Option<Self> {
         let max_len = self.len.max(other.len);
-        let mut out = Self { limbs: [0u32; CAP], len: max_len };
         if max_len >= CAP {
-            out.len = CAP;
-            out.limbs.fill(u32::MAX);
-            return out;
+            return None;
         }
+        let mut out = Self { limbs: [0u32; CAP], len: max_len };
         let mut carry = 0u64;
         for i in 0..max_len {
             let a = if i < self.len { self.limbs[i] as u64 } else { 0 };
@@ -212,7 +219,7 @@ impl BigUint {
             out.len = max_len + 1;
         }
         out.trim();
-        out
+        Some(out)
     }
 
     pub(crate) fn sub_assign(&mut self, other: &Self) {
@@ -283,9 +290,16 @@ impl BigUint {
         let mut bit = self.bits();
         while bit > 0 {
             bit -= 1;
-            rem.shl(1);
+            if !rem.shl(1) {
+                // `rem < den` keeps the shift inside capacity for bounded inputs;
+                // the CAP-edge test proves this path is unreachable.
+                debug_assert!(false, "BigUint div_rem shift overflow");
+            }
             if bit_is_set(self, bit) {
-                rem = rem.add(&one);
+                match rem.add(&one) {
+                    Some(next) => rem = next,
+                    None => debug_assert!(false, "BigUint div_rem add overflow"),
+                }
             }
             if rem.cmp(den) != core::cmp::Ordering::Less {
                 rem.sub_assign(den);
@@ -300,14 +314,13 @@ impl BigUint {
         (quotient, rem)
     }
 
-    /// Multiplies two values, dropping the product once it would exceed the capacity.
-    pub(crate) fn mul(&self, other: &Self) -> Self {
-        let mut out = Self::from_u64(0);
+    /// Checked multiplication: returns `None` on capacity overflow instead of saturating.
+    #[must_use]
+    pub(crate) fn mul(&self, other: &Self) -> Option<Self> {
         if self.len.saturating_add(other.len) > CAP {
-            out.len = CAP;
-            out.limbs.fill(u32::MAX);
-            return out;
+            return None;
         }
+        let mut out = Self::from_u64(0);
         for j in 0..other.len {
             let mut carry = 0u64;
             let rhs = other.limbs[j] as u64;
@@ -330,7 +343,7 @@ impl BigUint {
             }
         }
         out.trim();
-        out
+        Some(out)
     }
 
     /// Divides `self` by `den` when `self < 10 * den`, returning the quotient digit `0..=9`
@@ -343,7 +356,10 @@ impl BigUint {
                 continue;
             }
             let mut shifted = den.clone();
-            shifted.shl(shift);
+            if !shifted.shl(shift) {
+                debug_assert!(false, "BigUint div_digit shift overflow");
+                return q;
+            }
             if self.cmp(&shifted) != core::cmp::Ordering::Less {
                 self.sub_assign(&shifted);
                 q += bit;
@@ -374,12 +390,12 @@ mod parser_support_tests {
         };
         assert_eq!(big.to_u64(), 9_765_625);
         assert_eq!(big.bits(), 24);
-        let shifted = big.shl_to(10);
+        let shifted = big.shl_to(10).unwrap();
         assert_eq!(shifted.to_u64(), 9_765_625 << 10);
         assert_eq!(shifted.high(24), 9_765_625);
         let mut wide = BigUint::from_u64(1);
-        wide.shl(100);
-        wide = wide.add(&BigUint::from_u64(7));
+        assert!(wide.shl(100));
+        wide = wide.add(&BigUint::from_u64(7)).unwrap();
         assert_eq!(wide.bits(), 101);
         assert_eq!(wide.high(53), 1u64 << 52);
         assert_eq!(wide.high(62), 1u64 << 61);
@@ -389,7 +405,7 @@ mod parser_support_tests {
     fn multiplication_matches_u128() {
         let a = BigUint::from_u64(0x1234_5678_9abc);
         let b = BigUint::from_u64(0xdef0_1234);
-        let product = a.mul(&b);
+        let product = a.mul(&b).unwrap();
         let expected = 0x1234_5678_9abcu128 * 0xdef0_1234u128;
         let low = (expected & 0xffff_ffff_ffff_ffff) as u64;
         assert_eq!(product.to_u64(), low);
