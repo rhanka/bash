@@ -423,5 +423,5 @@ test("the track CLI resolves raises in the base checkout, never the PR tree", ()
   let seen = null;
   resolveRaiseDecision(join("base-root", ".track"), "D-1", { runCli: (id, cwd) => { seen = { id, cwd }; return null; } });
   assert.deepEqual(seen, { id: "D-1", cwd: "base-root" });
-  assert.equal(defaultRunCli("D-1", undefined), null);
+  assert.equal(gate.defaultRunCli("D-1", undefined), null);
 });
