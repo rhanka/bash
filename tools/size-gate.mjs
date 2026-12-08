@@ -572,16 +572,18 @@ export function checkStructure(budget, base, authorized = []) {
   return problems;
 }
 
-// No growth against the base CI build on the same runner (B1/B5): the CI job
-// builds the base and the PR on one runner and compares them. Any increase
-// over the base bytes fails without a backing Track decision, even under the
-// cap; filling headroom a merged raise left open on the base is allowed.
-// A base row that is missing fails closed; unbuilt/na rows are skipped.
-export function compareBase(measured, baseRoot, budget, base, authorized = []) {
+// No growth against the base CI build on the same runner: PR gz <= base gz for
+// every budgeted node, except a node authorized by a Track decision consumed
+// in this same PR, which may grow by at most its raise bytes. A base row that
+// is missing fails closed; unbuilt/na rows are skipped (a shipping family
+// flips from unbuilt to built and counts as a new node).
+export function compareBase(measured, baseRoot, budget, base, authorized = [], bytesById = new Map()) {
   if (!base) return { problems: [], noticed: true };
   const ref = { ...base, rules: budget.rules };
   const baseRows = new Map(evalBudget(ref, baseRoot).rows.map((r) => [r.id, r]));
+  const baseCaps = budgetCaps(base);
   const caps = budgetCaps(budget);
+  const auth = authorized instanceof Set ? authorized : new Set(authorized);
   const problems = [];
   let skipped = 0;
   for (const r of measured.rows) {
@@ -593,36 +595,22 @@ export function compareBase(measured, baseRoot, budget, base, authorized = []) {
       } else { skipped++; }
       continue;
     }
-    const cap = caps.get(r.id);
-    // No growth (§8.2): any increase over the base CI build fails, even under
-    // the cap, unless a Track decision backs it: this PR's authorized raise,
-    // or a merged raise whose headroom is still open on the base (while the
-    // ratchet holds, slack above 0.5% exists only because a decision raised
-    // the cap). The 0.5% slack below the cap is not a license to grow.
-    const openHeadroom = typeof cap === "number" && b.gz < cap * 0.995 && r.gz <= cap;
-    if (r.gz > b.gz && !authorized.includes(r.id) && !openHeadroom) {
-      problems.push({ fail: `${r.id}: ${r.gz} B gz exceeds the base CI build ${b.gz} B (no growth, §8.2; needs a raise)` });
+    if (r.gz > b.gz) {
+      if (!auth.has(r.id)) {
+        problems.push({ fail: `${r.id}: ${r.gz} B gz exceeds the base CI build ${b.gz} B (no growth, §8.2; needs a raise in this PR)` });
+      } else {
+        const bytes = bytesById instanceof Map ? (bytesById.get(r.id) ?? ((caps.get(r.id) ?? 0) - (baseCaps.get(r.id) ?? 0))) : ((caps.get(r.id) ?? 0) - (baseCaps.get(r.id) ?? 0));
+        if (r.gz > b.gz + bytes) problems.push({ fail: `${r.id}: ${r.gz} B gz exceeds the base ${b.gz} B plus raise ${bytes} B` });
+      }
     }
   }
   return { problems, skipped };
 }
 
-// Ratchet (§8.2: a PR more than 0.5% under a cap lowers it in the same PR).
-// Slack that already existed on the base (headroom a merged raise left open)
-// does not force immediate filling: only slack the PR itself creates, or
-// widens by shrinking further, is due. noRatchet carries the current raise.
+// Ratchet is report-only: the caller prints measured.ratchets as suggested
+// lower caps; it never fails (with no growth, cap slack cannot be consumed silently).
 export function ratchetFails(measured, baseRows, noRatchet = new Set()) {
-  const out = [];
-  const prRows = new Map(measured.rows.map((r) => [r.id, r]));
-  for (const r of measured.ratchets) {
-    const id = String(r).split(":")[0];
-    if (noRatchet.has(id)) continue;
-    const pr = prRows.get(id);
-    const b = baseRows?.get(id);
-    if (pr && b && b.gz < (pr.cap ?? Infinity) * 0.995 && pr.gz >= b.gz) continue;
-    out.push(`ratchet due: ${r}`);
-  }
-  return out;
+  return [];
 }
 
 export function formatTable(budget, measured, proj) {
@@ -670,7 +658,7 @@ const opt = (name, dflt) => {
 const has = (name) => argv.includes(name);
 
 if (argv[0] === "--help") {
-  console.log("usage: node tools/size-gate.mjs --base-root dir [--pr-root dir] [--budget path] [--named path] [--changed a,b] [--allow-g0-bootstrap]");
+  console.log("usage: node tools/size-gate.mjs --base-root dir [--pr-root dir] [--budget path] [--named path] [--allow-g0-bootstrap]");
   process.exit(0);
 }
 
@@ -718,38 +706,20 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
     if (r) vias.add(r.via);
     return r;
   };
-  if ((budget.raise ?? []).length > 0 && !existsSync(join(baseDir, ".track", "events.jsonl"))) {
+  if (normalizeRaise(budget).length > 0 && !existsSync(join(baseDir, ".track", "events.jsonl"))) {
     fails.push(`raise: raises claimed but the base Track store is unreadable; failing closed`);
   }
-  const changedArg = opt("--changed", null);
-  const changedFiles = changedArg ? changedArg.split(",").map((s) => s.trim()).filter(Boolean) : discoverChangedFiles(baseDir, root);
-  if ((budget.raise ?? []).length > 0) {
-    console.log(`note: raise-PR scope checked against ${changedArg ? "--changed" : changedFiles ? "git diff" : "an unknown file list"}`);
-  }
-  for (const p of checkRaiseScope(budget, base, changedFiles)) fails.push(p.fail);
-  const { problems: raiseProblems, authorized } = checkRaise(budget, base, resolveDecision);
-  if ((budget.raise ?? []).length > 0) {
+  const { problems: raiseProblems, authorized, bytesById } = checkRaise(budget, base, resolveDecision);
+  if (normalizeRaise(budget).length > 0) {
     console.log(`note: raise decisions resolved via ${vias.size > 0 ? [...vias].join(", ") : "no resolved decision"} (track CLI when on PATH, else the base .track events)`);
   }
   for (const p of raiseProblems) {
     if (p.fail) fails.push(`raise: ${p.fail}`);
     else console.log(`note: ${p.notice}`);
   }
-  const noRatchet = new Set([...authorized, ...impliedDerivedIds(budget, base)]);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const n of (budget.nodes ?? []).filter((n) => n.derived)) {
-      if (!noRatchet.has(n.id) && (n.derived ?? []).some((k) => noRatchet.has(k))) { noRatchet.add(n.id); grew = true; }
-    }
-    if ((budget.families ?? []).some((f) => noRatchet.has(f.id))) {
-      if (!noRatchet.has("families")) { noRatchet.add("families"); grew = true; }
-    }
-  }
-  const baseRows = base ? new Map(evalBudget({ ...base, rules: budget.rules }, baseDir).rows.map((r) => [r.id, r])) : null;
-  for (const msg of ratchetFails(measured, baseRows, noRatchet)) fails.push(msg);
+  for (const r of measured.ratchets) console.log(`ratchet (report-only): ${r}`);
   for (const p of checkStructure(budget, base, authorized)) fails.push(`structure: ${p.fail}`);
-  const cmp = compareBase(measured, opt("--base-root"), budget, base, authorized);
+  const cmp = compareBase(measured, opt("--base-root"), budget, base, authorized, bytesById);
   for (const p of (cmp.problems ?? [])) fails.push(`base: ${p.fail}`);
   if (cmp.skipped) console.log(`note: no-growth check skipped for ${cmp.skipped} row(s) without a base build (CI builds both)`);
   const proj = projection(budget, measured);
