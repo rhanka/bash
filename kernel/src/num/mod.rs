@@ -875,11 +875,102 @@ fn first_utf16_unit(cp: u32) -> u16 {
     }
 }
 
-fn parse_dec_ascii_f64(digits: &[u8]) -> f64 {
-    if let Ok(s) = core::str::from_utf8(digits) {
-        if let Ok(v) = s.parse::<f64>() {
-            return if v == 0.0 { 0.0 } else { v };
+/// Significant decimal digits kept exactly. The exact decimal expansion of any binary64 needs at
+/// most 767 significant digits (the smallest subnormal), so a longer tail can only make the value
+/// strictly greater than the kept integer: it feeds the sticky bit alone.
+const EXACT_DIGIT_LIMIT: usize = 770;
+
+/// Splits `digits` into `mantissa * 10^power` exactly, keeping at most `EXACT_DIGIT_LIMIT` significant
+/// digits of the mantissa and folding the rest into `power` and the sticky bit (`sticky` reports
+/// whether the caller already dropped non-zero digits past the string). Returns the number of
+/// significant digits kept, which bounds the decimal exponent of the value.
+fn exact_decimal(digits: &[u8], mut exp: i64, mut sticky: bool) -> (BigUint, i64, i64, bool) {
+    let mut mantissa = BigUint::from_u64(0);
+    let mut used = 0usize;
+    let mut rest = digits;
+    while let Some((&digit, tail)) = rest.split_first() {
+        if used == EXACT_DIGIT_LIMIT {
+            break;
         }
+        if used > 0 || digit != b'0' {
+            mantissa.mul_u32(10);
+            mantissa = mantissa.add(&BigUint::from_u64((digit - b'0') as u64));
+            used += 1;
+        }
+        rest = tail;
+    }
+    let mut dropped = 0i64;
+    for &digit in rest {
+        dropped = dropped.saturating_add(1);
+        sticky |= digit != b'0';
+    }
+    let trimmed = mantissa.trim_zeros() as i64;
+    exp = exp.saturating_add(-dropped).saturating_add(trimmed);
+    (mantissa, exp, used as i64 - trimmed, sticky)
+}
+
+/// Places `mantissa * 2^exponent`, with the mantissa's leading bit at `2^52`, into the binary64
+/// fields. The mantissa is already rounded to the result unit, so nothing is dropped here.
+fn assemble_binary64(mantissa: u64, exponent: i64) -> f64 {
+    let mut value = mantissa;
+    let mut exponent = exponent;
+    if value == 1u64 << 53 {
+        value >>= 1;
+        exponent = exponent.saturating_add(1);
+    }
+    // The mantissa's leading bit sits at `2^52`, so the value is `1.f * 2^(exponent + 52)`.
+    let biased = exponent.saturating_add(1075);
+    if biased >= 2047 {
+        return f64::INFINITY;
+    }
+    if biased >= 1 {
+        return f64::from_bits((biased as u64) << 52 | (value & ((1u64 << 52) - 1)));
+    }
+    // Subnormal: the fraction counts `2^-1074` units, so it is the mantissa shifted down to that
+    // scale, one place more than the exponent says because the mantissa carries its leading bit.
+    match u32::try_from(1i64.saturating_sub(biased)) {
+        Ok(k) if k <= 53 => f64::from_bits(value >> k),
+        _ => 0.0,
+    }
+}
+
+/// Rounds `value * 2^exponent` to the nearest binary64, ties to even. The kept width follows the
+/// result unit in the last place: `53` bits of precision, never finer than the fixed `2^-1074` step
+/// of the subnormal range. `exact` carries the `(remainder, divisor)` of a division the value came
+/// from: a non-zero remainder puts the value strictly above the truncated integer, so a half-unit tie
+/// is broken upward instead of to even.
+fn round_binary64(value: &BigUint, exact: Option<(&BigUint, &BigUint)>, exponent: i64, sticky: bool) -> f64 {
+    let bits = value.bits();
+    if bits == 0 {
+        return 0.0;
+    }
+    let unit = (exponent.saturating_add(i64::from(bits) - 1) - 52).max(-1074);
+    let drop = unit.saturating_sub(exponent);
+    let (top, round_up, scale) = if drop <= 0 {
+        // The value is already a whole number of result units and holds at most `53` bits, so its
+        // own exponent is the unit it counts in.
+        (value.to_u64(), false, exponent)
+    } else {
+        // Every bit may be dropped: a value below one unit in the last place still rounds up to it.
+        let drop = u32::try_from(drop).unwrap_or(u32::MAX);
+        let top = value.high(bits.saturating_sub(drop));
+        let mut tail = value.clone();
+        tail.sub_assign(&BigUint::from_u64(top).shl_to(drop));
+        let mut half = BigUint::from_u64(1);
+        half.shl(drop - 1);
+        let round_up = match tail.cmp(&half) {
+            core::cmp::Ordering::Greater => true,
+            core::cmp::Ordering::Less => false,
+            core::cmp::Ordering::Equal => match exact {
+                Some((remainder, _)) if !remainder.is_zero() => true,
+                _ => sticky || top & 1 == 1,
+            },
+        };
+        (top, round_up, unit)
+    };
+    let rounded = if round_up { top.saturating_add(1) } else { top };
+    if rounded == 0 {
+        return 0.0;
     }
     0.0
 }
