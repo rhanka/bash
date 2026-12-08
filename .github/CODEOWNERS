@@ -1,0 +1,15 @@
+# SZ §8.1 / OD13: owner review required on the gate-protected paths. A PR touching
+# these needs @rhanka review; caps move only by a Track decision on the base branch.
+# Canonical file lives here: GitHub evaluates .github/CODEOWNERS first, so the
+# root CODEOWNERS is deleted to keep a single canonical copy.
+CODEOWNERS @rhanka
+.github/CODEOWNERS @rhanka
+.github/** @rhanka
+.github/workflows/** @rhanka
+Makefile @rhanka
+tools/** @rhanka
+.cargo/** @rhanka
+kernel/Cargo.toml @rhanka
+kernel/build.rs @rhanka
+size-budget.json @rhanka
+bench/** @rhanka
