@@ -15,6 +15,9 @@ import { repoRoot } from "./helpers.mjs";
 
 const plainPath = join(repoRoot, "tmp", "no-snapshot", "js", "kernel", "kernel.core.wasm");
 const snapPath = join(repoRoot, "dist", "js", "kernel", "kernel.core.wasm");
+// make check does not build the plain variant (one extra kernel link); the CI bench builds it. Run
+// SZ_NO_SNAPSHOT=1 node tools/build.mjs first, or set SZ_REQUIRE_PLAIN=1 to fail instead of skipping.
+const skip = !existsSync(plainPath) && !process.env.SZ_REQUIRE_PLAIN && "plain kernel not built (SZ_NO_SNAPSHOT=1 node tools/build.mjs)";
 
 const loaderFor = (mod) => ({ ...nodeLoader, syncModule: () => mod, asyncModule: () => Promise.resolve(mod), precompile: () => Promise.resolve() });
 
@@ -29,7 +32,7 @@ async function runAll(mod, source) {
   return bash.exec(source);
 }
 
-test("plain kernel has no restore export and uses the ordinary setup", async () => {
+test("plain kernel has no restore export and uses the ordinary setup", { skip }, async () => {
   requireBuilt(snapPath, "snapshot kernel");
   const plain = requireBuilt(plainPath, "plain kernel");
   const inst = new WebAssembly.Instance(plain, {
@@ -47,7 +50,7 @@ test("plain kernel has no restore export and uses the ordinary setup", async () 
   assert.deepEqual(calls, ["configure"], "plain kernel goes through configure");
 });
 
-test("echo, function and pipeline are identical between variants", async () => {
+test("echo, function and pipeline are identical between variants", { skip }, async () => {
   const plain = requireBuilt(plainPath, "plain kernel");
   const snap = requireBuilt(snapPath, "snapshot kernel");
   for (const [label, src] of [
@@ -68,7 +71,7 @@ test("echo, function and pipeline are identical between variants", async () => {
   assert.match(pipePlain.stdout, /10/);
 });
 
-test("plain kernel is smaller raw and gzip-9 than the snapshot kernel", () => {
+test("plain kernel is smaller raw and gzip-9 than the snapshot kernel", { skip }, () => {
   const plainBytes = readFileSync(plainPath);
   const snapBytes = readFileSync(snapPath);
   const plainGz = gzipSync(plainBytes, { level: 9 }).length;
