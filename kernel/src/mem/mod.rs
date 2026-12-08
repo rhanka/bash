@@ -139,3 +139,12 @@ pub fn footprint_high_water() -> u64 {
         usage().high_water
     }
 }
+
+/// Grows linear memory once, without amortization, so that the ordinary arena holds `bytes` above the
+/// dedicated reserve: the caller knows the whole footprint of the setup it is about to build, and one
+/// growth copies the linear memory once instead of once per amortized step. Refuses (`false`) only when
+/// the ceiling cannot hold the request. Wasm only: the native target has the system allocator.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn grow_for(bytes: u64, ceiling: u64) -> bool {
+    ALLOCATOR.0.grow_for(bytes, ceiling)
+}

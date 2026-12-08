@@ -13,9 +13,13 @@ use crate::mem;
 use E::Guest as _;
 
 /// The explicit default memory ceiling (spec L2c 4.5): the `contain` ceiling.
-const DEFAULT_CEILING: u64 = 268_435_456;
+pub(crate) const DEFAULT_CEILING: u64 = 268_435_456;
 /// `maxFileSystemBytes` of the `contain` profile: the cap the default volume is created with.
-const DEFAULT_FS_BYTES: u64 = 134_217_728;
+pub(crate) const DEFAULT_FS_BYTES: u64 = 134_217_728;
+/// Footprint of the default setup, with margin: `configure`, the volume and `Shell::create` reach a
+/// high-water of 15,847 B on the image build that measured it (pages 17 -> 19), so two pages cover it
+/// and the next full page is the margin. The entry grows memory to this once, before any of it runs.
+pub(crate) const SETUP_BYTES: u64 = 3 * 65_536;
 
 /// Builds the default volume and shell in one call and packs the two handles like the
 /// tool-generated restore did: Vfs in the low 32 bits, Shell in the high 32 bits, `0` when refused.
@@ -52,13 +56,18 @@ fn fresh() -> bool {
     mem::is_pristine() && !mem::is_open() && rt::lowering_clean() && rt::held_handles() == 0
 }
 
-/// Configures, creates the volume and the shell, then registers both handles. `None` when a step
-/// refuses; nothing stays registered then.
+/// Configures, grows the heap once, creates the volume and the shell, then registers both handles.
+/// `None` when a step refuses; nothing stays registered then.
 fn build() -> Option<i64> {
     if !fresh() {
         return None;
     }
     Kernel::configure(DEFAULT_CEILING).ok()?;
+    // One growth for the whole setup: the same pages the image path installed, without the amortized
+    // steps in between, each of which copies the linear memory.
+    if !mem::grow_for(SETUP_BYTES, DEFAULT_CEILING) {
+        return None;
+    }
     let volume = adapt::create_volume(DEFAULT_FS_BYTES).ok()?;
     let shell = adapt::create_default_shell(volume.clone()).ok()?;
     // Both handles are registered last, from the representations the store already owns: a

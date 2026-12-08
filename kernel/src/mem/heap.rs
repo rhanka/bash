@@ -425,6 +425,29 @@ impl Heap {
         self.footprint()
     }
 
+    /// Makes sure the reserve page exists, growing memory for it when the initial pages do not cover it.
+    pub(crate) fn settle_reserve<P: Pages>(&mut self, pages: &mut P, ceiling: u64) -> bool {
+        self.reserve.tail != 0 || self.reserve.grow(pages, MIN_BLOCK, ceiling.min(RESERVE as u64), false)
+    }
+
+    /// Grows the ordinary arena once, without amortization, to `bytes` above the reserve: the certified
+    /// footprint of a whole setup, so a setup that fits finishes without asking for another page. The
+    /// margin left over stays in the free lists, exactly as an amortized growth would leave it.
+    pub(crate) fn grow_ordinary<P: Pages>(&mut self, pages: &mut P, bytes: u64, ceiling: u64) -> bool {
+        if !self.settle_reserve(pages, ceiling) {
+            return false;
+        }
+        let room = ceiling.saturating_sub(RESERVE as u64);
+        let missing = bytes.min(room).saturating_sub(self.ordinary.footprint);
+        if missing == 0 {
+            return true;
+        }
+        // In pages: `grow` rounds its request up and adds the two sentinel headers of a new region, so
+        // asking for the missing bytes would reserve a page more than the setup needs.
+        let needed = missing.div_ceil(PAGE as u64) as usize;
+        self.ordinary.grow(pages, needed * PAGE, room, false)
+    }
+
     fn in_reserve(&self, addr: usize) -> bool {
         addr < self.reserve.tail && self.reserve.tail - addr < RESERVE
     }
@@ -567,6 +590,11 @@ mod wasm {
 
         pub(crate) fn footprint_high_water(&self) -> u64 {
             self.heap().footprint_high_water()
+        }
+
+        /// Grows linear memory once for a whole default setup, without amortization.
+        pub(crate) fn grow_for(&self, bytes: u64, ceiling: u64) -> bool {
+            self.heap().grow_ordinary(&mut Memory, bytes, ceiling)
         }
 
         /// Sets whether this live block carries a canonical ABI transfer charge.
