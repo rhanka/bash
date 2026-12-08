@@ -97,6 +97,88 @@ export function g0BaselineProposal(pass) {
     note: "G-0 proposal: freeze workloads RECORDED.M1c to the reference value (OD14)" };
 }
 
+/** SZ-A9 snapshot comparison (OD12), info only: no return value here ever reaches
+ * the gate, the verdict or the exit code. Two shapes are possible and the caller
+ * treats them identically:
+ *  - `info`: the plain variant was built and the A9 rows were measured;
+ *  - `error` / `unavailable`: the comparison could not run (`oracle`, `timing`,
+ *    no build), reported in results.json and in the summary, never gating.
+ * The report carries no verdict field on purpose: the keep/drop call belongs to
+ * OD12, so a run of this block cannot pass or fail the job. */
+export function snapshotReport(outcome) {
+  const note = "info only: the A9 rows never change the verdict; OD12 drops the snapshot whenever M1 stays under its cap without it";
+  if (!outcome || outcome.kind === "unavailable") {
+    return { unavailable: true, note: `${outcome?.reason ?? "no snapshot-less build"}; gating metrics unaffected` };
+  }
+  if (outcome.kind === "error") {
+    return { error: String(outcome.error ?? "unknown error").slice(0, 200), stage: outcome.stage ?? null,
+      note: "snapshot-less measurement failed; reported only, gating metrics unaffected" };
+  }
+  const m1 = outcome.M1 ?? {}, m1c = outcome.M1c ?? {};
+  return {
+    plainOut: outcome.plainOut, snapshotOut: outcome.snapshotOut,
+    M1: { plain: m1.plain ?? null, snapshot: m1.snapshot ?? null, ref: m1.ref ?? null,
+      deltaMs: typeof m1.plain === "number" && typeof m1.snapshot === "number" ? m1.plain - m1.snapshot : null,
+      cap: outcome.cap ?? null },
+    M1c: { plain: m1c.plain ?? null, snapshot: m1c.snapshot ?? null, ref: m1c.ref ?? null },
+    note,
+  };
+}
+
+/** Whether the info-only A9 rows measured anything usable. A failure is reported
+ * to the caller and never thrown: `runSnapshotComparison` catches its own stages. */
+export function snapshotMeasured(snapshot) {
+  return typeof snapshot?.M1?.plain === "number";
+}
+
+/** SZ-A9 rows, info only: the M1/M1c workloads re-measured on the plain kernel
+ * (`SZ_NO_SNAPSHOT=1`, artefacts under `tmp/no-snapshot/`) next to the snapshot
+ * kernel and the reference, through the same oracle programs and the same runner
+ * methods the gating metrics use. Every stage is isolated so a failure in the A9
+ * block is reported and never fails the job.
+ *  - build: reuse tmp/no-snapshot/ when present, else one toolchain build;
+ *  - oracle: the plain entry must pass the M1 oracle before anything is timed;
+ *  - timing: measureCold and measureWarm at main's methods (per-engine loops, no
+ *    round-robin over samples), the same ones the gating metrics use.
+ * `deps` injects the runner primitives so the block is testable without a build. */
+export async function runSnapshotComparison({ prRoot, oursUrl, refUrl, work, gate, plainUrl, deps = {} } = {}) {
+  // The build stage is total: `buildPlain` already swallows its own errors, and a
+  // throwing injected builder lands on `unavailable` rather than on the caller.
+  let snapshotUrl = plainUrl;
+  let buildError = null;
+  try { if (deps.buildPlain) snapshotUrl = deps.buildPlain(prRoot); } catch (e) { snapshotUrl = null; buildError = String(e?.message ?? e).slice(-300); }
+  if (!snapshotUrl) return { kind: "unavailable", reason: buildError ? `no snapshot-less build: ${buildError}` : "no snapshot-less build" };
+  const oracleRun = deps.run ?? run;
+  try {
+    oracleRun(`const { Bash } = await import(${snapshotUrl}); const r = await new Bash().exec("echo hi"); if (r.stdout !== "hi\\n" || r.exitCode !== 0) throw new Error("plain oracle mismatch");`, [], prRoot);
+  } catch (e) {
+    return { kind: "error", stage: "oracle", error: e.message };
+  }
+  const measureWarmFn = deps.measureWarm ?? measureWarm;
+  // M1 reuses measureCold, whose only side effect is a `run` spawn per sample: the
+  // injected `run` is what makes the same loop hermetic in a test.
+  const measureColdFn = deps.measureCold ?? ((ls) => measureCold(ls, work, gate, prRoot, oracleRun));
+  const distFn = deps.dist ?? dist;
+  const plainOut = work.SNAPSHOT?.plainOut ?? "tmp/no-snapshot";
+  const snapshotOut = work.SNAPSHOT?.snapshotOut ?? "dist";
+  try {
+    const labels = [["plain", snapshotUrl], ["snapshot", oursUrl], ["ref", refUrl]].filter(([, u]) => u);
+    // Cold first (M1), then the warm M1c loop: both are the M1/M1c methods the
+    // gating metrics use, so the A9 rows are comparable to the table above.
+    const cold = measureColdFn(labels, work, gate, prRoot);
+    const m1cSamples = measureWarmFn(labels, work, gate, prRoot, { kind: "M1c", seed: 41 });
+    const by = Object.fromEntries(Object.entries(cold).map(([k, v]) => [k, distFn(v, gate)]));
+    const m1c = Object.fromEntries(Object.entries(m1cSamples).map(([k, v]) => [k, distFn(v, gate)]));
+    return {
+      kind: "info", plainOut, snapshotOut, cap: work.METRICS?.M1?.absolute ?? null,
+      M1: { plain: by.plain?.median ?? null, snapshot: by.snapshot?.median ?? null, ref: by.ref?.median ?? null },
+      M1c: { plain: m1c.plain?.median ?? null, snapshot: m1c.snapshot?.median ?? null, ref: m1c.ref?.median ?? null },
+    };
+  } catch (e) {
+    return { kind: "error", stage: "timing", error: e.message, plainOut, snapshotOut };
+  }
+}
+
 /** Entry containment: the resolved package entry must stay strictly inside
  * installedRoot, judged on real paths only. There is no lexical fallback: an
  * entry that does not exist, or a dangling symlink, throws instead of matching
@@ -123,7 +205,9 @@ const run = (src, flags = [], workspace = repoRoot) => execFileSync(process.exec
 
 // 3 seeds x 30 shuffled interleaved rounds per attempt (Annex H). Sample
 // arrays are preallocated (90 slots per label) so the timed loop never resizes.
-function measureCold(labels, work, gate, workspace) {
+// `exec` defaults to the module `run`: the SZ-A9 block passes an injected spawn so
+// its comparison is exercisable without a build, the gating call is unchanged.
+function measureCold(labels, work, gate, workspace, exec = run) {
   const total = 90;
   const samples = Object.fromEntries(labels.map(([n]) => [n, new Array(total)]));
   const counters = Object.fromEntries(labels.map(([n]) => [n, 0]));
@@ -133,7 +217,7 @@ function measureCold(labels, work, gate, workspace) {
     for (let r = 0; r < 30; r++) {
       const order = labels.slice();
       for (let i = order.length - 1; i > 0; i--) { const j = next() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
-      for (const [name, url] of order) samples[name][counters[name]++] = JSON.parse(run(work.coldProgram(url), [], workspace)).tCold;
+      for (const [name, url] of order) samples[name][counters[name]++] = JSON.parse(exec(work.coldProgram(url), [], workspace)).tCold;
     }
   }
   return samples;
@@ -173,6 +257,26 @@ export async function spikeB1({ probe, prRoot, installedRoot, monoUrl, outDir, g
   } catch (e) {
     return probe.emptyRows(probe.probeStatus({ error: e }));
   }
+}
+
+/** SZ-A9: the plain kernel entry (`SZ_NO_SNAPSHOT=1`, artefacts under
+ * tmp/no-snapshot/), built once and reused across attempts. When the variant cannot
+ * be produced it throws; the A9 block then reports `unavailable` with the reason,
+ * and the gating run is untouched. */
+function buildPlain(workspace = repoRoot) {
+  // Throws with the build's stderr tail so the report says why the variant is missing;
+  // runSnapshotComparison turns any throw into an "unavailable" row.
+  const entry = join(workspace, "tmp", "no-snapshot", "js", "index.js");
+  if (!existsSync(entry)) {
+    try {
+      execFileSync(process.execPath, [join(workspace, "tools", "build.mjs")],
+        { cwd: workspace, env: { ...childEnv(workspace), SZ_NO_SNAPSHOT: "1" }, stdio: ["ignore", "ignore", "pipe"], maxBuffer: 64 << 20 });
+    } catch (e) {
+      throw new Error(`build failed: ${String(e.stderr ?? e.message).trim().slice(-300)}`);
+    }
+  }
+  if (!existsSync(entry)) throw new Error(`build produced no ${entry}`);
+  return JSON.stringify(pathToFileURL(entry).href);
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -252,6 +356,15 @@ async function main(argv = process.argv.slice(2)) {
       M1d: { verdict: "follow-up", reason: "monolith extra fetch is zero; split fetch from G-B1" },
     });
   } while (pass.decision.verdict === "void" && attempt < 3);
+  // SZ-A9 (OD12), info only: the plain kernel built once under tmp/no-snapshot/ is
+  // measured against the snapshot kernel and the reference through the same
+  // M1/M1c workloads. It runs after the gate so it cannot influence it, and every
+  // failure is reported in results.json and the summary, never as a job failure.
+  const snapshot = snapshotReport(await runSnapshotComparison({
+    prRoot, oursUrl, refUrl, work, gate,
+    deps: { buildPlain, run, measureWarm, dist },
+  }));
+  if (snapshot.error) ownerNotices.push(`SZ-A9 snapshot comparison failed at ${snapshot.stage ?? "unknown stage"}: ${snapshot.error} (info only, gating metrics unaffected)`);
   const sizes = fetch.referenceFileSizes(refRoot);
   const browserSizes = fetch.referenceBrowserSizes(refRoot);
   if (!browserSizes.entry) ownerNotices.push(`reference browser entry unresolved from package metadata; reporting the whole-package total only (OD1: caps do not move without a decision)`);
@@ -271,6 +384,7 @@ async function main(argv = process.argv.slice(2)) {
     metrics: pass, decision: pass.decision, baseline: g0BaselineProposal(pass),
     // INFO ONLY (SZ §9.2 G-B1): its own key, never inside `metrics` or `decision`.
     spikeB1: spike,
+    snapshot,
     sizes: {
       totalRaw: sizes.raw, totalGzip: sizes.gzip, files: sizes.files.length,
       browserEntry: browserSizes.entry,
@@ -299,6 +413,13 @@ export function renderMarkdown(r, work) {
   const openLines = open.length === 0 ? ["Open breaches (G1 must close): none."]
     : ["Open breaches (G1 must close):", ...open.map((b) =>
       `- ${b.metric}: ours ${fmt(b.ours)} vs base ${fmt(b.base)}, ref ${fmt(b.ref)}, ratio to just-bash ${b.ratio?.toFixed(3)} (cap ${b.ratioCap}), absolute target ${b.absolute ?? "set at G-0"}, ceiling ${b.ceiling === undefined || b.ceiling === null ? "unpinned (OD15)" : fmt(b.ceiling)}`)];
+  // SZ-A9 info block: rendered after the table, never inside it and never part of
+  // the verdict. A missing or failed comparison still prints one line.
+  const s = r.snapshot ?? {};
+  const snapLines = snapshotMeasured(s) ? [
+    `Snapshot comparison (SZ-A9, OD12, info only): M1 plain ${fmt(s.M1.plain, 1)} ms vs snapshot ${fmt(s.M1.snapshot, 1)} ms (ref ${fmt(s.M1.ref, 1)} ms), delta ${fmt(s.M1.deltaMs, 1)} ms, cap ${fmt(s.M1.cap, 1)} ms; M1c plain ${fmt(s.M1c?.plain)} ms vs snapshot ${fmt(s.M1c?.snapshot)} ms (ref ${fmt(s.M1c?.ref)} ms).`,
+    `Plain kernel: ${s.plainOut ?? "?"}; snapshot kernel: ${s.snapshotOut ?? "?"}. Keep/drop per OD12.`,
+  ] : [`Snapshot comparison unavailable: ${s.note ?? s.error ?? "no build"}.`];
   return ["## SZ-0b speed baseline (G-0)", ``,
     `Judges: ${r.judgesFrom}. Attempts: ${r.attempt}. Verdict: **${r.verdict}**.`,
     `G-0 baseline proposal (freeze RECORDED.M1c at OD14): M1c reference ${fmt(bl.ref)} ms, ours ${fmt(bl.ours)} ms, base ${fmt(bl.base)} ms.`,
@@ -309,6 +430,7 @@ export function renderMarkdown(r, work) {
     "| M2 (2 families) | n/a | n/a | n/a | — | 0.20 ms | na |",
     "| M1b | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |",
     "| M1d | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |", ``,
+    ...snapLines, ``,
     ...openLines, ``,
     `Reference just-bash@3.6.0: ${r.sizes.files} shipped files, total JS ${r.sizes.totalRaw} B raw / ${r.sizes.totalGzip} B gzip; browser entry ${r.sizes.browserEntry ?? "?"} (from package.json metadata only).`,
     `Command names: ours via ${r.names.ours?.via ?? "?"} (${r.names.ours?.count ?? "?"}), ref via ${r.names.ref?.via ?? "?"} (${r.names.ref?.count ?? "?"}).`,

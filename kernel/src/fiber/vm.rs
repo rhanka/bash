@@ -2718,7 +2718,7 @@ impl Fiber {
         if flags & VarAttrs::INTEGER != 0 {
             // Arithmetic, work and memory failures propagate (the caller reports `Fail::Arith`).
             let n = self.eval_arith_str(&val)?;
-            return Ok(crate::num::f64_to_js_string(n, &self.live)?.into_bytes());
+            return Ok(crate::num::f64_to_js_text(n, &self.live)?.into_bytes());
         }
         if flags & VarAttrs::LOWER != 0 {
             let mut out = KBytes::with_capacity_in(val.len(), &self.live)?;
