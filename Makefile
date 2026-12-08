@@ -28,9 +28,9 @@ bench:
 SIZE_BASE_ROOT ?= tmp/size-base
 SIZE_BOOTSTRAP ?=
 size: build
-	mkdir -p dist/size-named
-	RUSTFLAGS="-C link-self-contained=no -C link-arg=--no-entry -C link-arg=--skip-wit-component --remap-path-prefix=$(CURDIR)=. -C strip=none" CARGO_TARGET_DIR=$(CURDIR)/dist/target cargo build --release --locked --offline --target wasm32-wasip2 -p sentropic-bash-kernel
-	cp dist/target/wasm32-wasip2/release/sentropic_bash_kernel.wasm dist/size-named/kernel.core.wasm
+	mkdir -p tmp/size-named
+	RUSTFLAGS="-C link-self-contained=no -C link-arg=--no-entry -C link-arg=--skip-wit-component --remap-path-prefix=$(CURDIR)=. -C strip=none" CARGO_TARGET_DIR=$(CURDIR)/tmp/size-target cargo build --release --locked --offline --target wasm32-wasip2 -p sentropic-bash-kernel
+	cp tmp/size-target/wasm32-wasip2/release/sentropic_bash_kernel.wasm tmp/size-named/kernel.core.wasm
 	@if [ -f "$(SIZE_BASE_ROOT)/tools/size-gate.mjs" ]; then \
 		node "$(SIZE_BASE_ROOT)/tools/size-gate.mjs" --base-root "$(SIZE_BASE_ROOT)" --pr-root "$(CURDIR)" $(SIZE_BOOTSTRAP); \
 	elif [ "$(SIZE_BOOTSTRAP)" = "--allow-g0-bootstrap" ]; then \

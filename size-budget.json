@@ -8,8 +8,8 @@
       "lazy": ["dist/js/core/ext.js"],
       "core": "dist/js/kernel/kernel.core.wasm"
     },
-    "namedCore": "dist/size-named/kernel.core.wasm",
-    "namedCoreBuild": "RUSTFLAGS=\"-C link-self-contained=no -C link-arg=--no-entry -C link-arg=--skip-wit-component --remap-path-prefix=$PWD=. -C strip=none\" CARGO_TARGET_DIR=$PWD/dist/target cargo build --release --locked --offline --target wasm32-wasip2 -p sentropic-bash-kernel && cp dist/target/wasm32-wasip2/release/sentropic_bash_kernel.wasm dist/size-named/kernel.core.wasm"
+    "namedCore": "tmp/size-named/kernel.core.wasm",
+    "namedCoreBuild": "RUSTFLAGS=\"-C link-self-contained=no -C link-arg=--no-entry -C link-arg=--skip-wit-component --remap-path-prefix=$PWD=. -C strip=none\" CARGO_TARGET_DIR=$PWD/tmp/size-target cargo build --release --locked --offline --target wasm32-wasip2 -p sentropic-bash-kernel && cp dist/target/wasm32-wasip2/release/sentropic_bash_kernel.wasm tmp/size-named/kernel.core.wasm"
   },
   "justBash": { "totalGzip": 353000, "eagerGzip": 138000, "note": "Owner-given constants (SZ §1.1); ratios to totalGzip bind." },
   "targets": { "pTotal": 176000, "pCold": 87500 },

@@ -492,7 +492,7 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   const root = resolve(opt("--pr-root", opt("--root", ROOT)));
   const budget = loadBudget(opt("--budget", join(root, "size-budget.json")));
   const base = judges.baseBudget;
-  const namedPath = opt("--named", join(root, budget.namedBuild?.namedCore ?? "dist/size-named/kernel.core.wasm"));
+  const namedPath = opt("--named", join(root, budget.namedBuild?.namedCore ?? "tmp/size-named/kernel.core.wasm"));
   const measured = evalBudget(budget, root);
   const fails = [...measured.failures];
   for (const r of measured.ratchets) fails.push(`ratchet due: ${r}`);
