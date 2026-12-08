@@ -63,7 +63,13 @@ function buildCore(c, def) {
  * never introduces a proposal the input did not use. The flags come from tools/components.json:
  * `--no-inline=*` runs first because Binaryen inlining folds the cold arms outlined with
  * `#[inline(never)]` back into hot functions, which V8 then compiles lazily on the first exec (+3 ms M1
- * measured with plain `-Oz`, see plan/reports/GATE_L2.md). */
+ * measured with plain `-Oz`, see plan/reports/GATE_L2.md).
+ * Every flag of the SZ A1 audit was measured on one unoptimized core (raw / gzip-9 deltas): `--low-memory-unused`
+ * -2,876 / -1,595 B, `--strip-producers` -73 / -65 B, `--zero-filled-memory` and `--icf=all` (Binaryen 132
+ * spelling: `--pass-arg=irl-icf@all`) nil, `--converge` +0 / +8 B. The snapshotting core keeps only the flag it
+ * benefits from: `--zero-filled-memory` asserts that nothing reads uninitialized memory before writing it, and
+ * moves the data segments, which would break the captured image, while `--converge` and `--strip-producers`
+ * break the determinism the snapshot canonicalizes on. */
 function optimizeCore(c, def, core) {
   const opt = core + ".opt";
   try {
