@@ -56,7 +56,11 @@ const preamble = (url, loader, load) => [
   "const [corePath, familyDir] = process.argv.slice(1);",
   `const { Bash } = await import(${JSON.stringify(url)});`,
   load ? `const L = await import(${JSON.stringify(loader)});` : "const L = null;",
-  "const core = L ? await (await WebAssembly.instantiate(readFileSync(corePath))).instance : null;",
+  // The core's component-model imports are stubbed (resource handles only): the families bind to
+  // its k.* exports and its memory, never to the resource glue.
+  "const coreMod = L ? new WebAssembly.Module(readFileSync(corePath)) : null;",
+  "const stubs = {}; if (coreMod) for (const i of WebAssembly.Module.imports(coreMod)) { if (i.kind === \"function\") (stubs[i.module] ??= {})[i.name] = () => 0; }",
+  "const core = coreMod ? await WebAssembly.instantiate(coreMod, stubs) : null;",
   "const loadFamily = async (n) => { const r = await L.loadModule(n, core.exports, core.exports.memory); if (r.error) throw new Error(n + \": \" + r.error); };",
   `const loadAll = async () => { for (const n of ${JSON.stringify(FAMILY_ORDER)}) await loadFamily(n); };`,
 ].join("\n");

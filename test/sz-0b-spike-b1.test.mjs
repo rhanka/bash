@@ -123,3 +123,10 @@ test("the M2 program never imports a null loader URL", async () => {
   assert.match(src, /const ops = \{ zero: \(\) => new Bash\(\) \};/);
   assert.match(m2FamiliesProgram("file:///split.js", "file:///kapi-loader.js"), /families: async/);
 });
+
+test("the spike programs instantiate the core with stubbed imports", async () => {
+  const { m2FamiliesProgram } = await import("../bench/spike-b1.mjs");
+  const src = m2FamiliesProgram("file:///split.js", "file:///kapi-loader.js");
+  assert.match(src, /WebAssembly\.instantiate\(coreMod, stubs\)/);
+  assert.doesNotMatch(src, /WebAssembly\.instantiate\(readFileSync\(corePath\)\)/);
+});
