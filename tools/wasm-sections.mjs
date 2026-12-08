@@ -85,7 +85,8 @@ function demangleV0(s) {
   const BASIC = { a: "i8", b: "bool", c: "char", d: "f64", e: "str", f: "f32", h: "u8", i: "isize", j: "usize", l: "i32", m: "u32", n: "i128", o: "u128", s: "i16", t: "u16", u: "()", v: "...", x: "i64", y: "u64", z: "!", p: "_" };
   const backref = (fn) => { const off = base62(); const saved = i; i = 2 + off; const r = fn(); i = saved; return r; };
   function path(depth = 0) {
-    if (depth > 40 || i >= n) { if (i < n) i++; return "?"; }
+    if (depth > 40) throw new Error("demangle: path too deep");
+    if (i >= n) return "?";
     const tag = s[i++];
     if (tag === "C") { if (s[i] === "s") { i++; base62(); } return ident(); }
     if (tag === "M") { if (s[i] === "s") { i++; base62(); } const a = path(depth + 1); const t = type(depth + 1); return `${a}::<impl ${t}>`; }
@@ -114,14 +115,16 @@ function demangleV0(s) {
     return `?(${tag})`;
   }
   function cnst(depth = 0) {
-    if (depth > 40 || i >= n) { if (i < n) i++; return "_"; }
+    if (depth > 40) throw new Error("demangle: constant too deep");
+    if (i >= n) return "_";
     const tag = s[i++];
     if (tag === "B") return backref(() => cnst(depth + 1));
     if (tag === "p" || BASIC[tag]) { while (i < n && s[i] !== "_") i++; if (s[i] === "_") i++; return "_"; }
     return "_";
   }
   function type(depth = 0) {
-    if (depth > 40 || i >= n) { if (i < n) i++; return "?"; }
+    if (depth > 40) throw new Error("demangle: type too deep");
+    if (i >= n) return "?";
     const tag = s[i];
     if (BASIC[tag]) { i++; return BASIC[tag]; }
     if ("CMXYNIB".includes(tag)) return path(depth + 1);
@@ -179,10 +182,11 @@ const stripGenerics = (s) => {
     let depth = 0, j = i;
     for (; j < s.length; j++) {
       if (s[j] === "<") depth++;
-      else if (s[j] === ">") { depth--; if (depth === 0) break; }
+      else if (s[j] === ">" && s[j - 1] !== "-") { depth--; if (depth === 0) break; }
     }
     const inner = s.slice(i + 1, j);
-    if (j >= s.length || (!inner.startsWith("impl ") && i !== 0)) { i = j + 1; continue; }
+    const keep = j < s.length && (i === 0 || inner.startsWith("impl ") || inner.includes(" as "));
+    if (!keep) { i = j + 1; continue; }
     out += "<" + stripGenerics(inner) + ">";
     i = j + 1;
   }

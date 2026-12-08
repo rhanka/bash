@@ -14,8 +14,17 @@
 // Raise flow: an owner Track decision authorizes one leaf cap raise plus the
 // derived-ancestor recomputation it implies. The raise PR changes only the
 // budget (new cap, recomputed ancestors, decision in raiseHistory) and the
-// ratchet is suppressed for the raised nodes; the follow-up code PR grows the
-// artefacts within the raised cap, so compareBase passes up to the cap.
+// ratchet is suppressed for the raised nodes. A later code PR may fill the
+// headroom the merged raise left open on the base (while the ratchet holds,
+// slack above 0.5% exists only because a decision raised the cap); growth
+// without a backing decision fails even below the cap.
+// Threat model (owner decision 07/12): the gate guards against ERRORS, not
+// FRAUD; it must reliably catch accidental size growth and rule regressions. A
+// PR crafted to tamper with the gate through build hooks (kernel/build.rs,
+// kernel/Cargo.toml, .cargo, tools/build.mjs rewriting tmp/ or dist/) is out
+// of scope; owner CODEOWNERS review of the protected paths covers it. The gate
+// runs the base-copy judges over the PR tree as data but claims no job
+// isolation against a hostile build.
 // Node built-ins only.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
@@ -46,6 +55,7 @@ export function measureFile(root, rel) {
 // broken one) fails closed instead of hiding panic sites.
 function walkRs(dir, out = [], rootReal = null, seen = new Set()) {
   const root = rootReal ?? realpathSync(dir);
+  seen.add(root);
   for (const n of readdirSync(dir).sort()) {
     const p = join(dir, n);
     const st = lstatSync(p);
@@ -55,11 +65,18 @@ function walkRs(dir, out = [], rootReal = null, seen = new Set()) {
       if (seen.has(target)) continue;
       seen.add(target);
       if (lstatSync(target).isDirectory()) walkRs(target, out, root, seen);
-      else if (target.endsWith(".rs")) out.push(target);
+      else if (p.endsWith(".rs")) out.push(target);
     } else if (st.isDirectory()) {
-      seen.add(realpathSync(p));
+      const rp = realpathSync(p);
+      if (seen.has(rp)) continue;
+      seen.add(rp);
       walkRs(p, out, root, seen);
-    } else if (p.endsWith(".rs")) out.push(p);
+    } else if (p.endsWith(".rs")) {
+      const rp = realpathSync(p);
+      if (seen.has(rp)) continue;
+      seen.add(rp);
+      out.push(p);
+    }
   }
   return out;
 }
@@ -81,7 +98,8 @@ export function ruleCounts(namedWasmBuf, { maxBytes = 6000, exceptions = [] } = 
   for (const f of w.functions) {
     if (/core::fmt|format_args/.test(f.name)) r3++;
     if (/dec2flt|flt2dec/.test(f.name)) r5++;
-    if (f.bodySize > maxBytes && !ex.has(f.name) && !ex.has(f.rawName ?? "")) r6++;
+    const bare = f.name.replace(/::h[0-9a-f]{16}$/, "");
+    if (f.bodySize > maxBytes && !ex.has(f.name) && !ex.has(bare) && !ex.has(f.rawName ?? "")) r6++;
     if (f.name.includes("drop_in_place")) r10++;
     if (f.bodySize > 64) {
       const k = genericKey(f.name);
@@ -97,7 +115,8 @@ export function ruleCounts(namedWasmBuf, { maxBytes = 6000, exceptions = [] } = 
 export function validateCeilings(budget) {
   const problems = [];
   for (const [k, v] of Object.entries(budget.rules ?? {})) {
-    if (k === "note" || !v || typeof v !== "object") continue;
+    if (k === "note") continue;
+    if (!v || typeof v !== "object" || Array.isArray(v)) { problems.push(`rules.${k} must be an object, got ${JSON.stringify(v)}`); continue; }
     if (!Number.isInteger(v?.ceiling) || v.ceiling < 0) problems.push(`rules.${k}.ceiling must be a finite non-negative integer, got ${JSON.stringify(v?.ceiling)}`);
     if (v && "maxBytes" in v && (!Number.isInteger(v.maxBytes) || v.maxBytes < 0)) problems.push(`rules.${k}.maxBytes must be a finite non-negative integer, got ${JSON.stringify(v.maxBytes)}`);
     if (v && "exceptions" in v && !Array.isArray(v.exceptions)) problems.push(`rules.${k}.exceptions must be an array`);
@@ -360,7 +379,8 @@ const inRaiseScope = (f) => {
 };
 
 export function checkRaiseScope(budget, base, changedFiles) {
-  const claimed = (budget.raise ?? []).length > 0;
+  const inBaseHistory = new Set(base?.raiseHistory ?? []);
+  const claimed = (budget.raise ?? []).some((r) => !inBaseHistory.has(r.decision));
   const raised = raisedCaps(budget, base);
   if (!claimed && raised.length === 0) return [];
   if (!Array.isArray(changedFiles)) return [{ fail: `raise: cannot verify the raise-PR scope (changed files unknown); run in a git checkout or pass --changed` }];
@@ -389,7 +409,12 @@ export function checkRaise(budget, base, resolve) {
   const problems = [], authorized = [];
   const raised = raisedCaps(budget, base);
   const implied = impliedDerivedIds(budget, base);
+  const baseHist = new Set(base.raiseHistory ?? []);
   for (const rec of (budget.raise ?? [])) {
+    // A record whose decision is already in the base raise history is residue
+    // of a merged raise: it must not fail later PRs. Single-use is enforced
+    // below when the cap actually moves again.
+    if (baseHist.has(rec.decision)) continue;
     if (!raised.some((r) => r.id === rec.node && r.oldCap === rec.oldCap && r.newCap === rec.newCap)) {
       problems.push({ fail: `${rec.node}: raise record ${rec.decision} matches no cap increase; a record authorizes one node change only` });
     }
@@ -465,6 +490,14 @@ export function checkStructure(budget, base, authorized = []) {
   const problems = [];
   const auth = (id) => authorized.includes(id);
   const implied = impliedDerivedIds(budget, base);
+  const seenIds = new Set();
+  for (const [kind, list] of [["node", budget.nodes ?? []], ["family", budget.families ?? []]]) {
+    for (const x of list) {
+      if (seenIds.has(x.id)) problems.push({ fail: `${kind} ${x.id} duplicated; ids are unique` });
+      else seenIds.add(x.id);
+    }
+  }
+  if (budget.familiesNode && seenIds.has(budget.familiesNode.id ?? "families")) problems.push({ fail: `node ${budget.familiesNode.id ?? "families"} duplicated; ids are unique` });
   if (budget.namedBuild?.namedCore !== base.namedBuild?.namedCore) problems.push({ fail: `namedBuild.namedCore changed ${base.namedBuild?.namedCore} -> ${budget.namedBuild?.namedCore}; the named build path comes from the base budget` });
   if ((budget.namedBuild?.namedCoreBuild ?? "") !== (base.namedBuild?.namedCoreBuild ?? "")) problems.push({ fail: `namedBuild.namedCoreBuild changed; the named build recipe comes from the base budget` });
   if ((budget.projectionEnforced ?? false) !== (base.projectionEnforced ?? false)) problems.push({ fail: `projectionEnforced changed ${base.projectionEnforced ?? false} -> ${budget.projectionEnforced ?? false} without an authorized raise` });
@@ -489,6 +522,7 @@ export function checkStructure(budget, base, authorized = []) {
     const c = budget.nodes.find((x) => x.id === n.id);
     if (!c) { problems.push({ fail: `node ${n.id} removed; removing a node fails` }); continue; }
     if (!sameList(c.files, n.files) || !sameList(c.derived, n.derived)) problems.push({ fail: `node ${n.id} structure changed; an authorized raise covers only the exact cap` });
+    if ((c.unbuilt ?? false) !== (n.unbuilt ?? false)) problems.push({ fail: `node ${n.id} unbuilt changed; the unbuilt flag is pinned` });
     capChange(n.id, n.cap, c.cap, { reserve: n.id === "reserve", unbuilt: Boolean(n.unbuilt) });
   }
   for (const n of budget.nodes) {
@@ -496,7 +530,15 @@ export function checkStructure(budget, base, authorized = []) {
   }
   if (!budget.familiesNode) problems.push({ fail: `familiesNode removed; removing a node fails` });
   else capChange("families", base.familiesNode.cap, budget.familiesNode.cap);
-  const claimedFiles = new Set((budget.nodes ?? []).flatMap((n) => n.files ?? []));
+  // claimedFiles counts every claim, nodes and families alike: a file owned
+  // twice would be measured twice, once per owner cap. Shipped family files
+  // must live under dist/.
+  const claimedFiles = new Map();
+  for (const n of budget.nodes ?? []) for (const x of (n.files ?? [])) claimedFiles.set(x, (claimedFiles.get(x) ?? 0) + 1);
+  for (const f of budget.families ?? []) for (const x of (f.files ?? [])) claimedFiles.set(x, (claimedFiles.get(x) ?? 0) + 1);
+  for (const f of budget.families ?? []) for (const x of (f.files ?? [])) {
+    if (!String(x).startsWith("dist/")) problems.push({ fail: `family ${f.id} file ${x} is not under dist/; family artefacts ship in dist/` });
+  }
   for (const f of base.families) {
     const c = budget.families.find((x) => x.id === f.id);
     if (!c) { problems.push({ fail: `family ${f.id} removed; removing a node fails` }); continue; }
@@ -505,11 +547,20 @@ export function checkStructure(budget, base, authorized = []) {
     if ((!baseBuilt && !ships && !sameList(c.files, f.files)) || (baseBuilt && !sameList(c.files, f.files)) || (ships && c.unbuilt)) {
       problems.push({ fail: `family ${f.id} files changed; shipping clears unbuilt and keeps names pinned` });
     }
-    if (ships && (c.files ?? []).some((x) => claimedFiles.has(x))) problems.push({ fail: `family ${f.id} shipped against a file already counted elsewhere` });
+    if (!ships && (c.unbuilt ?? false) !== (f.unbuilt ?? false)) problems.push({ fail: `family ${f.id} unbuilt changed; the unbuilt flag is pinned (shipping clears it once)` });
+    if (ships && (c.files ?? []).some((x) => (claimedFiles.get(x) ?? 0) > 1)) problems.push({ fail: `family ${f.id} shipped against a file already counted elsewhere` });
     if (baseBuilt && ((c.files ?? []).length === 0 || c.unbuilt)) problems.push({ fail: `family ${f.id} was shipped and lost its files; unlisting a shipped file evades every cap` });
     if (!sameList(c.names, f.names)) problems.push({ fail: `family ${f.id} names changed; an authorized raise covers only the exact cap` });
     if (JSON.stringify(c.merged ?? []) !== JSON.stringify(f.merged ?? []) && !auth(f.id) && !ships) problems.push({ fail: `family ${f.id} merged entries changed without an authorized raise` });
-    capChange(f.id, f.cap, c.cap, { unbuilt: Boolean(f.unbuilt) });
+    if (ships) for (const e of (c.merged ?? [])) {
+      if (!e || typeof e.name !== "string" || !Number.isInteger(e.gz) || e.gz <= 0) {
+        problems.push({ fail: `family ${f.id} merged entry must carry a positive integer gz; shipping must not inject zero or negative bytes into the projection` });
+        break;
+      }
+    }
+    // The first PR that ships a family lowers its cap to measured plus the
+    // ratchet headroom (SZ §8.2): exempt ships from the unbuilt lowering ban.
+    capChange(f.id, f.cap, c.cap, { unbuilt: Boolean(f.unbuilt) && !ships });
   }
   for (const f of budget.families) {
     if (!base.families.some((x) => x.id === f.id)) problems.push({ fail: `family ${f.id} added without an authorized raise` });
@@ -535,9 +586,9 @@ export function checkStructure(budget, base, authorized = []) {
 }
 
 // No growth against the base CI build on the same runner (B1/B5): the CI job
-// builds the base and the PR on one runner and compares them. Growth within
-// the cap is allowed (the follow-up code PR lands inside the raised cap);
-// growth beyond both the base bytes and the cap needs an authorized raise.
+// builds the base and the PR on one runner and compares them. Any increase
+// over the base bytes fails without a backing Track decision, even under the
+// cap; filling headroom a merged raise left open on the base is allowed.
 // A base row that is missing fails closed; unbuilt/na rows are skipped.
 export function compareBase(measured, baseRoot, budget, base, authorized = []) {
   if (!base) return { problems: [], noticed: true };
@@ -556,11 +607,35 @@ export function compareBase(measured, baseRoot, budget, base, authorized = []) {
       continue;
     }
     const cap = caps.get(r.id);
-    if (r.gz > b.gz && !(typeof cap === "number" && r.gz <= cap) && !authorized.includes(r.id)) {
+    // No growth (§8.2): any increase over the base CI build fails, even under
+    // the cap, unless a Track decision backs it: this PR's authorized raise,
+    // or a merged raise whose headroom is still open on the base (while the
+    // ratchet holds, slack above 0.5% exists only because a decision raised
+    // the cap). The 0.5% slack below the cap is not a license to grow.
+    const openHeadroom = typeof cap === "number" && b.gz < cap * 0.995 && r.gz <= cap;
+    if (r.gz > b.gz && !authorized.includes(r.id) && !openHeadroom) {
       problems.push({ fail: `${r.id}: ${r.gz} B gz exceeds the base CI build ${b.gz} B (no growth, §8.2; needs a raise)` });
     }
   }
   return { problems, skipped };
+}
+
+// Ratchet (§8.2: a PR more than 0.5% under a cap lowers it in the same PR).
+// Slack that already existed on the base (headroom a merged raise left open)
+// does not force immediate filling: only slack the PR itself creates, or
+// widens by shrinking further, is due. noRatchet carries the current raise.
+export function ratchetFails(measured, baseRows, noRatchet = new Set()) {
+  const out = [];
+  const prRows = new Map(measured.rows.map((r) => [r.id, r]));
+  for (const r of measured.ratchets) {
+    const id = String(r).split(":")[0];
+    if (noRatchet.has(id)) continue;
+    const pr = prRows.get(id);
+    const b = baseRows?.get(id);
+    if (pr && b && b.gz < (pr.cap ?? Infinity) * 0.995 && pr.gz >= b.gz) continue;
+    out.push(`ratchet due: ${r}`);
+  }
+  return out;
 }
 
 export function formatTable(budget, measured, proj) {
@@ -575,19 +650,25 @@ export function formatTable(budget, measured, proj) {
   return lines.join("\n");
 }
 
+// The base recipe wins over ambient RUSTFLAGS (later rustc flags override
+// earlier ones), but ambient flags are never discarded.
+export function namedCoreFlags(root, ambient = process.env.RUSTFLAGS) {
+  const base = `-C link-self-contained=no -C link-arg=--no-entry -C link-arg=--skip-wit-component --remap-path-prefix=${root}=. -C strip=none`;
+  return (ambient ? ambient + " " : "") + base;
+}
+
 // Rebuilds the named core from PR sources with the base recipe (base copy),
 // so the measured wasm is never a file left in the PR tree. Ambient RUSTFLAGS
-// are appended, never discarded. Fails closed when cargo cannot build it.
+// are kept, but the base recipe wins. Fails closed when cargo cannot build it.
 export function buildNamedCore(root, baseBudget) {
   const relCore = baseBudget?.namedBuild?.namedCore ?? "tmp/size-named/kernel.core.wasm";
   const namedPath = join(root, relCore);
   mkdirSync(dirname(namedPath), { recursive: true });
   const targetDir = join(root, "tmp/size-target");
   mkdirSync(targetDir, { recursive: true });
-  const flags = `-C link-self-contained=no -C link-arg=--no-entry -C link-arg=--skip-wit-component --remap-path-prefix=${root}=. -C strip=none`;
   const r = spawnSync("cargo", ["build", "--release", "--locked", "--offline", "--target", "wasm32-wasip2", "-p", "sentropic-bash-kernel"], {
     cwd: root, encoding: "utf8", timeout: 600000,
-    env: { ...process.env, LC_ALL: "C", TZ: "UTC", RUSTFLAGS: flags + (process.env.RUSTFLAGS ? " " + process.env.RUSTFLAGS : ""), CARGO_TARGET_DIR: targetDir, CARGO_ENCODED_RUSTFLAGS: undefined },
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC", RUSTFLAGS: namedCoreFlags(root), CARGO_TARGET_DIR: targetDir, CARGO_ENCODED_RUSTFLAGS: undefined },
   });
   if (r.error || r.status !== 0) throw new Error(`named core build failed: ${r.error?.message ?? (r.stderr ?? "").slice(0, 500)}`);
   copyFileSync(join(targetDir, "wasm32-wasip2/release/sentropic_bash_kernel.wasm"), namedPath);
@@ -678,9 +759,8 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
       if (!noRatchet.has("families")) { noRatchet.add("families"); grew = true; }
     }
   }
-  for (const r of measured.ratchets) {
-    if (!noRatchet.has(String(r).split(":")[0])) fails.push(`ratchet due: ${r}`);
-  }
+  const baseRows = base ? new Map(evalBudget({ ...base, rules: budget.rules }, baseDir).rows.map((r) => [r.id, r])) : null;
+  for (const msg of ratchetFails(measured, baseRows, noRatchet)) fails.push(msg);
   for (const p of checkStructure(budget, base, authorized)) fails.push(`structure: ${p.fail}`);
   const cmp = compareBase(measured, opt("--base-root"), budget, base, authorized);
   for (const p of (cmp.problems ?? [])) fails.push(`base: ${p.fail}`);
