@@ -98,7 +98,7 @@ test("the reference stages with npm ci from a committed lockfile, else first-run
 
 test("the ref-consumer template pins just-bash exactly and the lockfile gate is fail-closed", () => {
   const tpl = JSON.parse(readFileSync(join(refConsumerDir(), "package.json"), "utf8"));
-  assert.equal(tpl.dependencies["just-bash"], "3.6.0"); // exact, matches bench/pins.json
+  assert.equal(tpl.devDependencies["just-bash"], "3.6.0"); // exact; devDependencies keeps check-no-deps green
   assert.equal(hasRefLockfile(join(repoRoot, "tools")), false);
   const pin = referencePin();
   const good = JSON.stringify({ packages: { "node_modules/just-bash": { version: "3.6.0", integrity: pin.integrity } } });
