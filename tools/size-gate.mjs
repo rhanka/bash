@@ -122,6 +122,28 @@ export function ruleCounts(namedWasmBuf, { maxBytes = 6000, exceptions = [] } = 
 // disable the rule gates.
 const isPlainObject = (x) => Boolean(x) && typeof x === "object" && !Array.isArray(x);
 
+// Container shapes, checked once before any other judge reads the budget: every later
+// function may then dereference these containers without a guard. A wrong shape fails
+// with a message instead of a TypeError (the raise list keeps its own normalizeRaise).
+const SHAPE = {
+  targets: "object", nodes: "array", families: "array", familiesNode: "object",
+  classes: "object", rules: "object", raiseHistory: "array?", namedBuild: "object?",
+};
+export function validateShape(budget, label = "budget") {
+  if (!isPlainObject(budget)) return [`${label} must be an object`];
+  const problems = [];
+  for (const [key, kind] of Object.entries(SHAPE)) {
+    const v = budget[key];
+    if (kind.endsWith("?") && v === undefined) continue;
+    const ok = kind.startsWith("array") ? Array.isArray(v) : isPlainObject(v);
+    if (!ok) { problems.push(`${label}.${key} must be ${kind.startsWith("array") ? "an array" : "an object"}, got ${JSON.stringify(v)}`); continue; }
+    if (Array.isArray(v) && key !== "raiseHistory") {
+      v.forEach((x, i) => { if (!isPlainObject(x)) problems.push(`${label}.${key}[${i}] must be an object, got ${JSON.stringify(x)}`); });
+    }
+  }
+  return problems;
+}
+
 export function validateCeilings(budget) {
   const problems = [];
   if (budget.rules !== undefined && !isPlainObject(budget.rules)) return [`rules must be an object, got ${JSON.stringify(budget.rules)}`];
@@ -602,6 +624,8 @@ const sameList = (a, b) => JSON.stringify(sortedList(a)) === JSON.stringify(sort
 // evalBudget on the PR tree), never with the merged[] the PR declares.
 export function checkStructure(budget, base, authorized = [], measured = null) {
   if (!base) return [];
+  const shape = [...validateShape(budget), ...validateShape(base, "base budget")];
+  if (shape.length) return shape.map((fail) => ({ fail }));
   const problems = [];
   const auth = (id) => authorized.includes(id);
   const implied = impliedDerivedIds(budget, base);
@@ -908,6 +932,12 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   if (!namedPath) {
     try { namedPath = buildNamedCore(root, base ?? budget); }
     catch (e) { fail(`named core: ${e.message}`); }
+  }
+  // Shapes first: every judge below reads these containers without a guard.
+  const shape = [...validateShape(budget), ...(base ? validateShape(base, "base budget") : [])];
+  if (shape.length) {
+    for (const f of shape) console.log(`FAIL shape: ${f}`);
+    process.exit(1);
   }
   const measured = evalBudget(budget, root);
   const fails = [...measured.failures];

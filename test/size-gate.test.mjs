@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as gate from "../tools/size-gate.mjs";
-import { budgetCaps, checkIdentity, checkRaise, checkStructure, classOf, compareBase, countPanicSites, evalBudget, freshRaises, impliedDerivedIds, loadBaseJudges, loadBudget, mergedSamples, namedCoreFlags, normalizeRaise, projection, raisedCaps, ratchetFails, resolveRaiseDecision, ruleCounts, validateCeilings } from "../tools/size-gate.mjs";
+import { budgetCaps, checkIdentity, checkRaise, checkStructure, validateShape, classOf, compareBase, countPanicSites, evalBudget, freshRaises, impliedDerivedIds, loadBaseJudges, loadBudget, mergedSamples, namedCoreFlags, normalizeRaise, projection, raisedCaps, ratchetFails, resolveRaiseDecision, ruleCounts, validateCeilings } from "../tools/size-gate.mjs";
 import { base62Digit, demangle, genericKey, parseWasm } from "../tools/wasm-sections.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1220,4 +1220,15 @@ test("structure survives a non-object rules container and a non-array exception 
   const pr = JSON.parse(JSON.stringify(base));
   pr.rules.r6.exceptions = { a: 1 };
   assert.match(checkStructure(pr, base, []).map((p) => p.fail).join("\n"), /rule r6 exceptions changed/);
+});
+
+test("wrong container shapes fail with a message before any judge reads them", () => {
+  const base = fixtureBudget();
+  for (const [key, value] of [["targets", false], ["raiseHistory", {}], ["nodes", {}], ["families", [null]], ["familiesNode", []], ["classes", ""], ["rules", 0]]) {
+    const pr = JSON.parse(JSON.stringify(base));
+    pr[key] = value;
+    const fails = checkStructure(pr, base, []).map((p) => p.fail).join("\n");
+    assert.match(fails, new RegExp(`budget\\.${key}`), key);
+  }
+  assert.deepEqual(validateShape(base), []);
 });
