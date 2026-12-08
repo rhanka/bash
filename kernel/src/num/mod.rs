@@ -384,34 +384,40 @@ fn dragon4_align(val: f64) -> Result<(BigUint, BigUint, i32), FloatFmtError> {
             continue;
         }
         if num.cmp(&den) == core::cmp::Ordering::Less {
-            num.mul_u32(10);
+            if !num.mul_u32(10) {
+                return Err(FloatFmtError::Capacity);
+            }
             exp10 -= 1;
             continue;
         }
         break;
     }
 
-    (num, den, exp10)
+    Ok((num, den, exp10))
 }
 
 /// Computes the exact decimal exponent `e` with `10^e <= |val| < 10^(e + 1)` for non-zero finite `val`.
 pub(crate) fn exact_decimal_exp(val: f64) -> i32 {
-    let (_, _, exp10) = dragon4_align(val.abs());
-    exp10
+    match dragon4_align(val.abs()) {
+        Ok((_, _, exp10)) => exp10,
+        Err(_) => 0,
+    }
 }
 
 /// Extracts `count` (`1..=128`) exact decimal digits for positive finite `val` with
 /// ECMA-262 ties-away-from-zero rounding, returning `(exp10_after_carry, digits_len)`.
-fn extract_rounded_digits(val: f64, count: usize, digits: &mut [u8; 128]) -> (i32, usize) {
-    let (mut num, den, mut exp10) = dragon4_align(val);
+fn extract_rounded_digits(val: f64, count: usize, digits: &mut [u8; 128]) -> Result<(i32, usize), FloatFmtError> {
+    let (mut num, den, mut exp10) = dragon4_align(val)?;
     for i in 0..count {
         digits[i] = b'0' + num.div_digit(&den);
-        if i + 1 < count {
-            num.mul_u32(10);
+        if i + 1 < count && !num.mul_u32(10) {
+            return Err(FloatFmtError::Capacity);
         }
     }
     // Round half away from zero: check `2 * rem >= den`.
-    if !num.shl(1) { debug_assert!(false, "BigUint extract shl overflow"); }
+    if !num.shl(1) {
+        return Err(FloatFmtError::Capacity);
+    }
     if num.cmp(&den) != core::cmp::Ordering::Less {
         let mut idx = count;
         let mut carry = true;
@@ -430,7 +436,7 @@ fn extract_rounded_digits(val: f64, count: usize, digits: &mut [u8; 128]) -> (i3
             exp10 += 1;
         }
     }
-    (exp10, count)
+    Ok((exp10, count))
 }
 
 /// ECMA-262 `Number.prototype.toFixed(precision)` (`0 <= precision <= 100`).
@@ -461,7 +467,7 @@ pub fn fmt_f64_fixed(val: f64, precision: usize, b: &Budget) -> Result<KString, 
         return Ok(out);
     }
 
-    let (num, den, exp10) = dragon4_align(abs);
+    let (num, den, exp10) = dragon4_align(abs)?;
     let total_sig = exp10 + 1 + precision as i32;
     if total_sig < 0 {
         out.try_push('0')?;
@@ -474,7 +480,9 @@ pub fn fmt_f64_fixed(val: f64, precision: usize, b: &Budget) -> Result<KString, 
     if total_sig == 0 {
         // First non-zero digit is at 10^-(precision + 1): round up iff num >= 5 * den (2 * num >= 10 * den).
         let mut den5 = den;
-        den5.mul_u32(5);
+        if !den5.mul_u32(5) {
+            return Err(FloatFmtError::Capacity);
+        }
         let round_up = num.cmp(&den5) != core::cmp::Ordering::Less;
         if precision == 0 {
             out.try_push(if round_up { '1' } else { '0' })?;
@@ -488,7 +496,7 @@ pub fn fmt_f64_fixed(val: f64, precision: usize, b: &Budget) -> Result<KString, 
 
     let count = total_sig as usize;
     let mut digits = [0u8; 128];
-    let (exp_after, _) = extract_rounded_digits(abs, count, &mut digits);
+    let (exp_after, _) = extract_rounded_digits(abs, count, &mut digits)?;
     if exp_after > exp10 {
         if exp_after >= 0 {
             let int_len = (exp_after + 1) as usize;
@@ -562,7 +570,7 @@ pub fn fmt_f64_exp(
         val
     };
     let mut digits = [0u8; 128];
-    let (exp10, count) = extract_rounded_digits(abs, precision + 1, &mut digits);
+    let (exp10, count) = extract_rounded_digits(abs, precision + 1, &mut digits)?;
     out.try_push(digits[0] as char)?;
     if count > 1 {
         out.try_push('.')?;
@@ -604,7 +612,7 @@ pub fn fmt_f64_prec(
     };
 
     let mut digits = [0u8; 128];
-    let (exp10, count) = extract_rounded_digits(abs, significant, &mut digits);
+    let (exp10, count) = extract_rounded_digits(abs, significant, &mut digits)?;
     let sig_digits = &digits[..count];
 
     if exp10 < -6 || exp10 >= significant as i32 {
@@ -930,10 +938,32 @@ fn first_utf16_unit(cp: u32) -> u16 {
     }
 }
 
-/// Significant decimal digits kept exactly. The exact decimal expansion of any binary64 needs at
-/// most 767 significant digits (the smallest subnormal), so a longer tail can only make the value
-/// strictly greater than the kept integer: it feeds the sticky bit alone.
+/// Significant decimal digits kept exactly: the value is carried as `mantissa * 10^power` with the
+/// kept digits verbatim, and any longer tail can only make the value strictly greater than that
+/// integer, so it feeds the sticky bit alone.
+///
+/// `768` is the number of digits a rounding midpoint needs. A binary64 midpoint is
+/// `(2 * m + 1) * 2^(e - 1)` with at most 54 significant bits and at most `1075` binary places in
+/// the subnormal range, so its exact decimal form is `(2 * m + 1) * 5^1075 / 10^1075`. The longest
+/// case, the midpoint between `0` and `2^-1074`, needs 768 significant digits and nothing less:
+/// exactly `(2^53 - 1) * 5^1075`, 768 digits long (2,497 bits of `5^1075`). Keeping all of them
+/// separates an exact midpoint from a value one digit above it, and the sticky bit decides what
+/// follows; the margin above `768` leaves the trimmed-zero adjustment room.
 const EXACT_DIGIT_LIMIT: usize = 770;
+
+/// Significant decimal digits of the longest binary64 rounding midpoint; see [`EXACT_DIGIT_LIMIT`].
+const ROUNDING_MIDPOINT_DIGITS: usize = 768;
+
+/// The largest decimal power the exact path will scale by. The digit limit keeps at most
+/// `EXACT_DIGIT_LIMIT` significant digits, and anything whose decimal exponent leaves
+/// `[-324, 309]` is settled as 0 or INF before the scaling runs, so a real operand carries
+/// `|exp| <= 1093 + 768 + 770 = 2631` decimal places; `1700` covers that with margin and keeps
+/// `5^1700` (`2^3948`) inside the capacity. A power beyond it is a parse failure, not a wrong value.
+const BOUNDED_POWER: u64 = 1700;
+
+const _: () = assert!(
+    EXACT_DIGIT_LIMIT >= ROUNDING_MIDPOINT_DIGITS && FLOAT_DIGITS >= ROUNDING_MIDPOINT_DIGITS
+);
 
 /// Exact powers of ten `10^0..=10^22` as `f64` (all are exactly representable).
 const POW10: [f64; 23] = [
@@ -987,8 +1017,9 @@ fn try_fast_decimal(digits: &[u8], exp: i64, sticky: bool) -> Option<f64> {
 /// Splits `digits` into `mantissa * 10^power` exactly, keeping at most `EXACT_DIGIT_LIMIT` significant
 /// digits of the mantissa and folding the rest into `power` and the sticky bit (`sticky` reports
 /// whether the caller already dropped non-zero digits past the string). Returns the number of
-/// significant digits kept, which bounds the decimal exponent of the value.
-fn exact_decimal(digits: &[u8], mut exp: i64, mut sticky: bool) -> (BigUint, i64, i64, bool) {
+/// significant digits kept, which bounds the decimal exponent of the value, or `None` when the
+/// mantissa does not fit the capacity, which the caller reads as a parse failure (INF/0).
+fn exact_decimal(digits: &[u8], mut exp: i64, mut sticky: bool) -> Option<(BigUint, i64, i64, bool)> {
     let mut mantissa = BigUint::from_u64(0);
     let mut used = 0usize;
     let mut rest = digits;
@@ -996,15 +1027,17 @@ fn exact_decimal(digits: &[u8], mut exp: i64, mut sticky: bool) -> (BigUint, i64
         if used == EXACT_DIGIT_LIMIT {
             break;
         }
+        if !digit.is_ascii_digit() {
+            rest = tail;
+            continue;
+        }
         if used > 0 || digit != b'0' {
-            mantissa.mul_u32(10);
-            match mantissa.add(&BigUint::from_u64((digit - b'0') as u64)) {
-                Some(next) => mantissa = next,
-                None => {
-                    debug_assert!(false, "BigUint mantissa add overflow");
-                    break;
-                }
+            // 770 digits stay below `10^770` (`2^2558`), so neither step can fail here; a failure
+            // would still be reported rather than truncated.
+            if !mantissa.mul_u32(10) {
+                return None;
             }
+            mantissa = mantissa.add(&BigUint::from_u64((digit - b'0') as u64))?;
             used += 1;
         }
         rest = tail;
@@ -1014,9 +1047,13 @@ fn exact_decimal(digits: &[u8], mut exp: i64, mut sticky: bool) -> (BigUint, i64
         dropped = dropped.saturating_add(1);
         sticky |= digit != b'0';
     }
+    // Both counts only raise the exponent. `dropped` characters of the string are now worth one
+    // power of ten each, because the mantissa stops before them: a longer tail only raises the
+    // exponent. The mantissa's own trailing zeros are divided out of it below, and removing a factor
+    // of ten from the mantissa raises the exponent by the same amount, keeping the value unchanged.
     let trimmed = mantissa.trim_zeros() as i64;
-    exp = exp.saturating_add(-dropped).saturating_add(trimmed);
-    (mantissa, exp, used as i64 - trimmed, sticky)
+    exp = exp.saturating_add(dropped).saturating_add(trimmed);
+    Some((mantissa, exp, used as i64 - trimmed, sticky))
 }
 
 /// Places `mantissa * 2^exponent`, with the mantissa's leading bit at `2^52`, into the binary64
@@ -1048,11 +1085,12 @@ fn assemble_binary64(mantissa: u64, exponent: i64) -> f64 {
 /// result unit in the last place: `53` bits of precision, never finer than the fixed `2^-1074` step
 /// of the subnormal range. `exact` carries the `(remainder, divisor)` of a division the value came
 /// from: a non-zero remainder puts the value strictly above the truncated integer, so a half-unit tie
-/// is broken upward instead of to even.
-fn round_binary64(value: &BigUint, exact: Option<(&BigUint, &BigUint)>, exponent: i64, sticky: bool) -> f64 {
+/// is broken upward instead of to even. Returns `None` when `value` does not fit the capacity, which
+/// only an oversized division divisor reaches.
+fn round_binary64(value: &BigUint, exact: Option<(&BigUint, &BigUint)>, exponent: i64, sticky: bool) -> Option<f64> {
     let bits = value.bits();
     if bits == 0 {
-        return 0.0;
+        return Some(0.0);
     }
     let unit = (exponent.saturating_add(i64::from(bits) - 1) - 52).max(-1074);
     let drop = unit.saturating_sub(exponent);
@@ -1064,13 +1102,11 @@ fn round_binary64(value: &BigUint, exact: Option<(&BigUint, &BigUint)>, exponent
         // Every bit may be dropped: a value below one unit in the last place still rounds up to it.
         let drop = u32::try_from(drop).unwrap_or(u32::MAX);
         let top = value.high(bits.saturating_sub(drop));
+        // The kept high bits fit in `drop + 53` bits because `top` holds at most 53.
+        let shifted = BigUint::from_u64(top).shl_to(drop)?;
         let mut tail = value.clone();
-        match BigUint::from_u64(top).shl_to(drop) {
-            Some(shifted) => tail.sub_assign(&shifted),
-            None => debug_assert!(false, "BigUint top shift overflow"),
-        }
-        let mut half = BigUint::from_u64(1);
-        if !half.shl(drop - 1) { debug_assert!(false, "BigUint half shift overflow"); }
+        tail.sub_assign(&shifted);
+        let half = BigUint::from_u64(1).shl_to(drop - 1)?;
         let round_up = match tail.cmp(&half) {
             core::cmp::Ordering::Greater => true,
             core::cmp::Ordering::Less => false,
@@ -1083,16 +1119,29 @@ fn round_binary64(value: &BigUint, exact: Option<(&BigUint, &BigUint)>, exponent
     };
     let rounded = if round_up { top.saturating_add(1) } else { top };
     if rounded == 0 {
-        return 0.0;
+        return Some(0.0);
     }
     // Normalize the counted units into the 53-bit mantissa the assembly step expects.
     let lift = 53u32.saturating_sub(64 - rounded.leading_zeros());
-    assemble_binary64(rounded.checked_shl(lift).unwrap_or(rounded), scale.saturating_sub(i64::from(lift)))
+    Some(assemble_binary64(
+        rounded.checked_shl(lift).unwrap_or(rounded),
+        scale.saturating_sub(i64::from(lift)),
+    ))
 }
 
 /// Rounds the exact value `mantissa * 10^power`, `mantissa` non-zero and of a bounded magnitude, to
-/// the nearest binary64.
-fn times_power_of_ten(mantissa: &BigUint, power: i64, sticky: bool) -> f64 {
+/// the nearest binary64, or returns `None` when the scaling does not fit the capacity.
+///
+/// `10^k` is `5^k * 2^k`, so the binary half only moves the exponent and the work below is on a
+/// fifth power. A positive power multiplies the mantissa by `5^k`, a negative power divides it by
+/// `5^k`, in one step each: the caller settles both ends of the range first, so `5^|k|` stays under
+/// `2^3948` and every intermediate fits the capacity. A negative power must divide in one step
+/// because only a single division keeps the exact remainder the rounding tie needs.
+fn times_power_of_ten(mantissa: &BigUint, power: i64, sticky: bool) -> Option<f64> {
+    let magnitude = power.unsigned_abs();
+    if magnitude > BOUNDED_POWER as u64 {
+        return None;
+    }
     let mut fifth = BigUint::from_u64(1);
     fifth.mul_pow5(power.unsigned_abs().min(u64::from(u32::MAX)) as u32);
     // `10^power` is `5^power * 2^power`: the `2^power` half only moves the exponent, so a positive
