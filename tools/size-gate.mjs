@@ -488,30 +488,40 @@ export function checkStructure(budget, base, authorized = []) {
   for (const n of base.nodes) {
     const c = budget.nodes.find((x) => x.id === n.id);
     if (!c) { problems.push({ fail: `node ${n.id} removed; removing a node fails` }); continue; }
-    if (!sameList(c.files, n.files) || !sameList(c.derived, n.derived)) {
-      if (!auth(n.id)) problems.push({ fail: `node ${n.id} structure changed without an authorized raise` });
-    }
+    if (!sameList(c.files, n.files) || !sameList(c.derived, n.derived)) problems.push({ fail: `node ${n.id} structure changed; an authorized raise covers only the exact cap` });
+    capChange(n.id, n.cap, c.cap, { reserve: n.id === "reserve", unbuilt: Boolean(n.unbuilt) });
   }
   for (const n of budget.nodes) {
     if (!base.nodes.some((x) => x.id === n.id)) problems.push({ fail: `node ${n.id} added without an authorized raise` });
   }
   if (!budget.familiesNode) problems.push({ fail: `familiesNode removed; removing a node fails` });
+  else capChange("families", base.familiesNode.cap, budget.familiesNode.cap);
+  const claimedFiles = new Set((budget.nodes ?? []).flatMap((n) => n.files ?? []));
   for (const f of base.families) {
     const c = budget.families.find((x) => x.id === f.id);
     if (!c) { problems.push({ fail: `family ${f.id} removed; removing a node fails` }); continue; }
     const baseBuilt = (f.files ?? []).length > 0 && !f.unbuilt;
     const ships = !baseBuilt && (c.files ?? []).length > 0;
-    if ((!baseBuilt && !ships && !sameList(c.files, f.files)) || (baseBuilt && !sameList(c.files, f.files))) {
-      if (!auth(f.id)) problems.push({ fail: `family ${f.id} files changed without an authorized raise` });
+    if ((!baseBuilt && !ships && !sameList(c.files, f.files)) || (baseBuilt && !sameList(c.files, f.files)) || (ships && c.unbuilt)) {
+      problems.push({ fail: `family ${f.id} files changed; shipping clears unbuilt and keeps names pinned` });
     }
+    if (ships && (c.files ?? []).some((x) => claimedFiles.has(x))) problems.push({ fail: `family ${f.id} shipped against a file already counted elsewhere` });
     if (baseBuilt && ((c.files ?? []).length === 0 || c.unbuilt)) problems.push({ fail: `family ${f.id} was shipped and lost its files; unlisting a shipped file evades every cap` });
-    if (!sameList(c.names, f.names) && !auth(f.id)) problems.push({ fail: `family ${f.id} names changed without an authorized raise` });
+    if (!sameList(c.names, f.names)) problems.push({ fail: `family ${f.id} names changed; an authorized raise covers only the exact cap` });
+    if (JSON.stringify(c.merged ?? []) !== JSON.stringify(f.merged ?? []) && !auth(f.id) && !ships) problems.push({ fail: `family ${f.id} merged entries changed without an authorized raise` });
+    capChange(f.id, f.cap, c.cap, { unbuilt: Boolean(f.unbuilt) });
   }
   for (const f of budget.families) {
     if (!base.families.some((x) => x.id === f.id)) problems.push({ fail: `family ${f.id} added without an authorized raise` });
   }
   for (const k of Object.keys(base.rules ?? {})) {
-    if (!(k in (budget.rules ?? {}))) problems.push({ fail: `rule ${k} removed; removing a node fails` });
+    if (!(k in (budget.rules ?? {}))) { problems.push({ fail: `rule ${k} removed; removing a node fails` }); continue; }
+    const o = base.rules[k].ceiling, n2 = budget.rules[k].ceiling;
+    if (n2 !== o) {
+      if (!(auth(`rules.${k}`) && n2 > o) && !(typeof n2 === "number" && n2 < o)) problems.push({ fail: `rule ${k} ceiling changed ${o} -> ${n2} without an authorized raise` });
+    }
+    if (base.rules[k].maxBytes !== undefined && budget.rules[k].maxBytes !== base.rules[k].maxBytes) problems.push({ fail: `rule ${k} maxBytes changed; the R6 threshold comes from the base budget` });
+    if (base.rules[k].exceptions !== undefined && !sameList(budget.rules[k].exceptions, base.rules[k].exceptions)) problems.push({ fail: `rule ${k} exceptions changed; the R6 exception list comes from the base budget` });
   }
   for (const k of Object.keys(budget.rules ?? {})) {
     if (!(k in (base.rules ?? {}))) problems.push({ fail: `rule ${k} added without an authorized raise` });
@@ -519,28 +529,34 @@ export function checkStructure(budget, base, authorized = []) {
   for (const k of Object.keys(base.classes ?? {})) {
     if (k === "note") continue;
     if (!budget.classes?.[k]) { problems.push({ fail: `projection class ${k} removed; removing a node fails` }); continue; }
-    if (!sameList(budget.classes[k].members, base.classes[k].members) && !auth(`class.${k}`)) {
-      problems.push({ fail: `projection class ${k} members changed without an authorized raise` });
-    }
+    if (!sameList(budget.classes[k].members, base.classes[k].members)) problems.push({ fail: `projection class ${k} members changed; an authorized raise covers only the exact cap` });
   }
   return problems;
 }
 
 // No growth against the base CI build on the same runner (B1/B5): the CI job
-// builds the base and the PR on one runner and compares them. Rows the base
-// build does not produce are skipped with a notice; anything else that grows
-// needs an authorized raise.
+// builds the base and the PR on one runner and compares them. Growth within
+// the cap is allowed (the follow-up code PR lands inside the raised cap);
+// growth beyond both the base bytes and the cap needs an authorized raise.
+// A base row that is missing fails closed; unbuilt/na rows are skipped.
 export function compareBase(measured, baseRoot, budget, base, authorized = []) {
   if (!base) return { problems: [], noticed: true };
   const ref = { ...base, rules: budget.rules };
   const baseRows = new Map(evalBudget(ref, baseRoot).rows.map((r) => [r.id, r]));
+  const caps = budgetCaps(budget);
   const problems = [];
   let skipped = 0;
   for (const r of measured.rows) {
     if (r.status !== "ok" && r.status !== "breach") continue;
     const b = baseRows.get(r.id);
-    if (!b || (b.status !== "ok" && b.status !== "breach")) { skipped++; continue; }
-    if (r.gz > b.gz && !authorized.includes(r.id)) {
+    if (!b || (b.status !== "ok" && b.status !== "breach")) {
+      if (b?.status === "missing") {
+        problems.push({ fail: `${r.id}: base build is missing ${b.missingFile ?? "an artefact"}; the base build failed and the gate refuses to guess` });
+      } else { skipped++; }
+      continue;
+    }
+    const cap = caps.get(r.id);
+    if (r.gz > b.gz && !(typeof cap === "number" && r.gz <= cap) && !authorized.includes(r.id)) {
       problems.push({ fail: `${r.id}: ${r.gz} B gz exceeds the base CI build ${b.gz} B (no growth, §8.2; needs a raise)` });
     }
   }
@@ -557,6 +573,25 @@ export function formatTable(budget, measured, proj) {
   const still = (proj.names ?? []).map((n) => `${n.name}(${n.family}/${n.class}, ${n.counted}B)`).join(", ");
   lines.push(`still on allocated shares (${(proj.names ?? []).length}): ${still || "-"}`);
   return lines.join("\n");
+}
+
+// Rebuilds the named core from PR sources with the base recipe (base copy),
+// so the measured wasm is never a file left in the PR tree. Ambient RUSTFLAGS
+// are appended, never discarded. Fails closed when cargo cannot build it.
+export function buildNamedCore(root, baseBudget) {
+  const relCore = baseBudget?.namedBuild?.namedCore ?? "tmp/size-named/kernel.core.wasm";
+  const namedPath = join(root, relCore);
+  mkdirSync(dirname(namedPath), { recursive: true });
+  const targetDir = join(root, "tmp/size-target");
+  mkdirSync(targetDir, { recursive: true });
+  const flags = `-C link-self-contained=no -C link-arg=--no-entry -C link-arg=--skip-wit-component --remap-path-prefix=${root}=. -C strip=none`;
+  const r = spawnSync("cargo", ["build", "--release", "--locked", "--offline", "--target", "wasm32-wasip2", "-p", "sentropic-bash-kernel"], {
+    cwd: root, encoding: "utf8", timeout: 600000,
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC", RUSTFLAGS: flags + (process.env.RUSTFLAGS ? " " + process.env.RUSTFLAGS : ""), CARGO_TARGET_DIR: targetDir, CARGO_ENCODED_RUSTFLAGS: undefined },
+  });
+  if (r.error || r.status !== 0) throw new Error(`named core build failed: ${r.error?.message ?? (r.stderr ?? "").slice(0, 500)}`);
+  copyFileSync(join(targetDir, "wasm32-wasip2/release/sentropic_bash_kernel.wasm"), namedPath);
+  return namedPath;
 }
 
 const argv = process.argv.slice(2);
@@ -581,14 +616,19 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   const root = resolve(opt("--pr-root", opt("--root", ROOT)));
   const budget = loadBudget(opt("--budget", join(root, "size-budget.json")));
   const base = judges.baseBudget;
-  const namedPath = opt("--named", join(root, budget.namedBuild?.namedCore ?? "tmp/size-named/kernel.core.wasm"));
+  const namedArg = opt("--named", null);
+  let namedPath = namedArg;
+  if (!namedPath) {
+    try { namedPath = buildNamedCore(root, base ?? budget); }
+    catch (e) { fail(`named core: ${e.message}`); }
+  }
   const measured = evalBudget(budget, root);
   const fails = [...measured.failures];
-  for (const r of measured.ratchets) fails.push(`ratchet due: ${r}`);
+  for (const f of validateCeilings(budget)) fails.push(`ceilings: ${f}`);
   // Rule gates on the named build (§7 counts; strict end values arrive later).
   let rules = null;
   try {
-    rules = ruleCounts(readFileSync(namedPath));
+    rules = ruleCounts(readFileSync(namedPath), { maxBytes: budget.rules?.r6?.maxBytes, exceptions: budget.rules?.r6?.exceptions });
   } catch (e) {
     fails.push(`rules: cannot read the named core ${namedPath}: ${e.message}; build it with: make size`);
   }
@@ -597,8 +637,10 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
       if (v > budget.rules[k].ceiling) fails.push(`rules.${k}: ${v} exceeds ceiling ${budget.rules[k].ceiling}`);
     }
   }
-  const panicSites = countPanicSites(join(root, "kernel", "src"));
-  if (panicSites > budget.rules.r4.ceiling) fails.push(`rules.r4: ${panicSites} panic sites exceed ceiling ${budget.rules.r4.ceiling}`);
+  let panicSites = null;
+  try { panicSites = countPanicSites(join(root, "kernel", "src")); }
+  catch (e) { fails.push(`rules.r4: ${e.message}`); }
+  if (panicSites !== null && panicSites > budget.rules.r4.ceiling) fails.push(`rules.r4: ${panicSites} panic sites exceed ceiling ${budget.rules.r4.ceiling}`);
   for (const p of checkIdentity(budget)) fails.push(`identity: ${p.fail}`);
   // Raise, structure and no-growth rules against the base (§8.1-§8.2).
   const baseDir = resolve(opt("--base-root"));
@@ -625,6 +667,20 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
     if (p.fail) fails.push(`raise: ${p.fail}`);
     else console.log(`note: ${p.notice}`);
   }
+  const noRatchet = new Set([...authorized, ...impliedDerivedIds(budget, base)]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const n of (budget.nodes ?? []).filter((n) => n.derived)) {
+      if (!noRatchet.has(n.id) && (n.derived ?? []).some((k) => noRatchet.has(k))) { noRatchet.add(n.id); grew = true; }
+    }
+    if ((budget.families ?? []).some((f) => noRatchet.has(f.id))) {
+      if (!noRatchet.has("families")) { noRatchet.add("families"); grew = true; }
+    }
+  }
+  for (const r of measured.ratchets) {
+    if (!noRatchet.has(String(r).split(":")[0])) fails.push(`ratchet due: ${r}`);
+  }
   for (const p of checkStructure(budget, base, authorized)) fails.push(`structure: ${p.fail}`);
   const cmp = compareBase(measured, opt("--base-root"), budget, base, authorized);
   for (const p of (cmp.problems ?? [])) fails.push(`base: ${p.fail}`);
@@ -632,7 +688,7 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   const proj = projection(budget, measured);
   if (budget.projectionEnforced && proj.status === "fail") fails.push(`projection: ${proj.total} B exceeds ${proj.target} B at parity`);
   console.log(formatTable(budget, measured, proj));
-  console.log(`panic sites (R4): ${panicSites} / ${budget.rules.r4.ceiling}`);
+  console.log(`panic sites (R4): ${panicSites ?? "n/a"} / ${budget.rules.r4.ceiling}`);
   if (rules) console.log(`named core rules: ${Object.entries(rules).map(([k, v]) => `${k}=${v}/${budget.rules[k].ceiling}`).join(" ")}`);
   if (fails.length > 0) {
     for (const f of fails) console.log(`FAIL ${f}`);
