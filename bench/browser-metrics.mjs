@@ -20,14 +20,35 @@ export function findChrome(env = process.env, exists = existsSync) {
   return cands.find((p) => { try { return exists(p); } catch { return false; } }) ?? null;
 }
 
-/** Serves root with a fixed latency then a throttled body; logs {path, bytes}. */
-export function startThrottledServer(root) {
+/** Throttled first-party server: fixed latency (20 ms) then a 5 Mbit/s body,
+ * same-origin (no CORS), correct Content-Type for js/wasm/html, .wasm assets
+ * served, and path traversal blocked by normalize + prefix check. */
+export function startThrottledServer(root, pageHtml = null) {
   const requests = [];
+  const rootAbs = resolve(root);
   const server = createServer((req, res) => {
-    const path = new URL(req.url, "http://x").pathname;
+    const rawPath = new URL(req.url, "http://x").pathname;
+    // Same-origin harness page (no data: URL opaque origin).
+    if (rawPath === "/__page.html" && pageHtml !== null) {
+      const body = Buffer.from(pageHtml, "utf8");
+      requests.push({ path: rawPath, bytes: body.length });
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" });
+      res.end(body);
+      return;
+    }
+    let decoded;
+    try { decoded = decodeURIComponent(rawPath); } catch { res.writeHead(400); res.end(); return; }
+    // Normalize, then require the result to stay under rootAbs.
+    const filePath = resolve(join(rootAbs, decoded));
+    if (!(filePath === rootAbs || filePath.startsWith(rootAbs + "/"))) { res.writeHead(403); res.end(); return; }
+    const type = filePath.endsWith(".wasm") ? "application/wasm"
+      : filePath.endsWith(".js") || filePath.endsWith(".mjs") ? "text/javascript"
+      : filePath.endsWith(".html") ? "text/html"
+      : "application/octet-stream";
     let body;
-    try { body = readFileSync(join(root, decodeURIComponent(path))); } catch { res.writeHead(404); res.end(); return; }
-    requests.push({ path, bytes: body.length });
+    try { body = readFileSync(filePath); } catch { res.writeHead(404); res.end(); return; }
+    requests.push({ path: rawPath, bytes: body.length });
+    res.writeHead(200, { "Content-Type": type, "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" });
     const chunk = 16384;
     let off = 0;
     const t0 = Date.now();
@@ -89,11 +110,15 @@ async function cdpTitle(chrome, url, timeoutMs = 60000) {
   } finally { proc.kill(); }
 }
 
+// Same-origin page: served from the throttled origin itself, so the module
+// import is not a cross-origin opaque data: URL. Content-Type and CORS on the
+// server let Chrome load ES modules; .wasm assets stream as application/wasm.
+// The entry specifier is origin-relative (`/browser.js`), so no port is baked in.
 export async function runBrowserMetrics({ root, entryPath, expectedBytes, command = "echo hi", expect = "hi\n", chrome = findChrome() } = {}) {
   if (!chrome) return { status: "follow-up", reason: "no headless Chrome on this runner; server harness ready" };
-  const server = await startThrottledServer(root);
+  const server = await startThrottledServer(root, PAGE(`/${entryPath}`, command, expect));
   try {
-    const title = await cdpTitle(chrome, `data:text/html,${encodeURIComponent(PAGE(`${server.url}/${entryPath}`, command, expect))}`);
+    const title = await cdpTitle(chrome, `${server.url}/__page.html`);
     const m = JSON.parse(title);
     const bytes = server.requests.reduce((a, r) => a + r.bytes, 0);
     if (!m.ok) return { status: "follow-up", reason: "oracle mismatch in the browser page" };
@@ -107,10 +132,17 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   assertCI();
   const outFlag = process.argv.indexOf("--out");
   const outDir = outFlag >= 0 ? resolve(process.argv[outFlag + 1]) : null;
-  const root = join(repoRoot, "tmp", "bench-engines", "ours", "consumer", "node_modules", "@sentropic/bash", "dist", "js");
-  const entry = join(root, "browser.js");
+  // `ours` is staged under the workspace (PR root), not the base repoRoot,
+  // so check the cwd (workspace) first; fall back to repoRoot for standalone runs.
+  const workspaceRoot = resolve(process.cwd?.() ?? repoRoot);
+  const candidates = [
+    join(workspaceRoot, "tmp", "bench-engines", "ours", "consumer", "node_modules", "@sentropic/bash", "dist"),
+    join(repoRoot, "tmp", "bench-engines", "ours", "consumer", "node_modules", "@sentropic/bash", "dist"),
+  ];
+  const distRoot = candidates.find((c) => existsSync(join(c, "js", "browser.js"))) ?? candidates[0];
+  const entry = join(distRoot, "js", "browser.js");
   const out = existsSync(entry)
-    ? await runBrowserMetrics({ root, entryPath: "browser.js", expectedBytes: readFileSync(entry).length })
+    ? await runBrowserMetrics({ root: distRoot, entryPath: "js/browser.js", expectedBytes: readFileSync(entry).length })
     : { status: "follow-up", reason: "packed browser entry not staged on this runner" };
   console.log(JSON.stringify(out));
   if (outDir) {
