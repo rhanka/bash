@@ -2413,6 +2413,30 @@ mod tests {
         }
     }
 
+    /// Decimal exponents below the subnormal edge, at the bottom of the named range: `power` reaches
+    /// `-1100` for a short mantissa and for the widest kept mantissa, and every value below half the
+    /// smallest subnormal must be `+0.0` with a clean sign bit.
+    #[test]
+    fn the_bottom_of_the_range_is_zero_and_keeps_its_sign() {
+        let zeros = "0".repeat(64);
+        let wide = "9".repeat(EXACT_DIGIT_LIMIT);
+        for (digits, power) in [
+            (std::string::String::from("1"), -1100i64),
+            (std::string::String::from("1"), -1094),
+            (std::string::String::from("9"), -1094),
+            (std::string::String::from("12345678901234567890"), -1094),
+            (zeros.clone(), -1100),
+            (wide.clone(), -1100),
+            (wide, -1094),
+        ] {
+            let value = sweep_case(&digits, power);
+            assert_eq!(value, 0.0, "{} digits at {power} underflows to zero", digits.len());
+            let spelled = std::format!("-{}e{}", digits, power);
+            let negative = parse_f64_strict(spelled.as_bytes()).expect("strict parse");
+            assert_eq!(negative.to_bits(), (-0.0f64).to_bits(), "{spelled}");
+        }
+    }
+
     #[test]
     fn printf_float_rounds_long_mantissas_and_exponents() {
         let midpoint = "1.00000000000000011102230246251565404236316680908203125";
