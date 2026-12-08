@@ -206,9 +206,12 @@ export function loadBaseJudges(baseRoot, { bootstrap = false } = {}) {
 // sizeRaise), and a decision.outcome to go. Anything else — including a
 // commit-message substring, a missing selection, or a selection approving a
 // different option — does not resolve.
-export function defaultRunCli(decisionId) {
+// The CLI runs in the BASE checkout (cwd = parent of the base .track), never the
+// PR tree, so a PR cannot authorize its own raise by appending to its .track.
+export function defaultRunCli(decisionId, baseDir) {
+  if (!baseDir) return null;
   try {
-    const r = spawnSync("track", ["decision", "show", decisionId, "--json"], { encoding: "utf8", timeout: 15000 });
+    const r = spawnSync("track", ["decision", "show", decisionId, "--json"], { cwd: baseDir, encoding: "utf8", timeout: 15000 });
     if (r.error || r.status !== 0 || !r.stdout.trim()) return null;
     return r.stdout;
   } catch { return null; }
@@ -246,7 +249,7 @@ function decideFromEvents(events, decisionId) {
 }
 
 export function resolveRaiseDecision(trackDir, decisionId, { runCli = defaultRunCli } = {}) {
-  const cliOut = runCli(decisionId);
+  const cliOut = runCli(decisionId, dirname(trackDir));
   if (cliOut != null) {
     let parsed = null;
     try {

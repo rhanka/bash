@@ -418,3 +418,10 @@ test("the CLI enforces the raise-PR scope (B3)", (t) => {
   assert.ok(!narrow.stdout.includes("may change only size-budget.json"), narrow.stdout);
   assert.match(narrow.stdout, /raise decisions resolved via file/);
 });
+
+test("the track CLI resolves raises in the base checkout, never the PR tree", () => {
+  let seen = null;
+  resolveRaiseDecision(join("base-root", ".track"), "D-1", { runCli: (id, cwd) => { seen = { id, cwd }; return null; } });
+  assert.deepEqual(seen, { id: "D-1", cwd: "base-root" });
+  assert.equal(defaultRunCli("D-1", undefined), null);
+});
