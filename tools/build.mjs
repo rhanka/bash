@@ -67,10 +67,9 @@ function buildCore(c, def) {
  * measured with plain `-Oz`, see plan/reports/GATE_L2.md).
  * Every flag of the SZ A1 audit was measured on one unoptimized core (raw / gzip-9 deltas): `--low-memory-unused`
  * -2,876 / -1,595 B, `--strip-producers` -73 / -65 B, `--zero-filled-memory` and `--icf=all` (Binaryen 132
- * spelling: `--pass-arg=irl-icf@all`) nil, `--converge` +0 / +8 B. The snapshotting core keeps only the flag it
- * benefits from: `--zero-filled-memory` asserts that nothing reads uninitialized memory before writing it, and
- * moves the data segments, which would break the captured image, while `--converge` and `--strip-producers`
- * break the determinism the snapshot canonicalizes on. */
+ * spelling: `--pass-arg=irl-icf@all`) nil, `--converge` +0 / +8 B. None is shipped: `--low-memory-unused` assumes
+ * [0, 1024) is never accessed, which the forced `--stack-first` layout cannot guarantee; tools/low-memory-audit.mjs
+ * and test/low-memory.test.mjs gate any re-landing. */
 function optimizeCore(c, def, core) {
   const opt = core + ".opt";
   try {
@@ -186,7 +185,7 @@ async function main() {
     cores[c] = buildCore(c, all[c]);
     if (all[c].wasmOpt && wasmOpt) optimizeCore(c, all[c], cores[c]);
     // The low-memory assumption must hold on the exact bytes the snapshot captures.
-    if (all[c].wasmOpt?.args.includes("--low-memory-unused") && wasmOpt) auditLowMemory(cores[c]);
+    if (all[c].wasmOpt?.args?.includes("--low-memory-unused") && wasmOpt) auditLowMemory(cores[c]);
   }
   // The snapshot image is captured from the exact linked layout and registered as an internal
   // export before final component embed/new (spec L2c section 4.7).
