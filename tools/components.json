@@ -20,7 +20,6 @@
           "--enable-nontrapping-float-to-int",
           "--enable-reference-types",
           "--no-inline=*",
-          "--low-memory-unused",
           "-Oz"
         ],
         "features": "mvp,floats,mutable-global,sign-extension,bulk-memory,saturating-float-to-int,reference-types"
@@ -53,10 +52,6 @@
           "--enable-nontrapping-float-to-int",
           "--enable-reference-types",
           "--no-inline=*",
-          "--converge",
-          "--low-memory-unused",
-          "--zero-filled-memory",
-          "--strip-producers",
           "-Oz"
         ],
         "features": "mvp,floats,mutable-global,sign-extension,bulk-memory,saturating-float-to-int,reference-types"

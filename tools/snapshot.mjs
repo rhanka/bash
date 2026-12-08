@@ -604,10 +604,13 @@ export async function snapshotCore(corePath, name) {
     const initial = initialImage(sections);
     const globals = globalInits(sections);
     const mutable = globals.filter((g) => g.mut === 1);
+    // The stack pointer is recorded, not pinned: the data-first layout places it above
+    // the static data region, so only its presence as the sole mutable global is modeled.
     if (mutable.length !== 1 || mutable[0].type !== I32 ||
-        mutable[0].values.length !== 1 || mutable[0].values[0][1] !== 1048576) {
-      throw new Error("unmodeled mutable globals: capture requires only the 1048576 stack pointer");
+        mutable[0].values.length !== 1 || !(mutable[0].values[0][1] > 0)) {
+      throw new Error("unmodeled mutable globals: capture requires only the stack pointer");
     }
+    const stackPointer = mutable[0].values[0][1];
     checkNoTableMutation(plainBytes, toolBin("wasm-tools"), scratch);
     const manifest = await capture(root, plainBytes, initial);
     const parts = augment(plainBytes, manifest);
@@ -616,7 +619,7 @@ export async function snapshotCore(corePath, name) {
     const full = { name, ...manifest,
       ranges: manifest.ranges.map(({ dst, bytes }) => ({ dst, len: bytes.length })),
       imageBytes: parts.imageBytes,
-      stackPointer: 1048576,
+      stackPointer,
       coreSha256: null,
     };
     const { sha256 } = await import("./lib.mjs");

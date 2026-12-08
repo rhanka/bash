@@ -23,7 +23,10 @@ Apply the `wasm-opt` size levers of `spec/lots/SZ.md` §5.1 that measurement sho
   - `.githooks/**`
   - `LICENSE`
   - `kernel/**`, `host/**`, `packages/**`
-- **Conditional Paths**: none needed; no `BRxx-EXn` exception is declared.
+- **Conditional Paths**: `BRSZ-EX1` (tools/snapshot.mjs: the snapshot records the stack
+  pointer instead of pinning 1,048,576; layout tolerance, no behavior change),
+  `BRSZ-EX2` (tools/low-memory-audit.mjs: build-time audit of the shipped core), and
+  `BRSZ-EX3` (test/low-memory.test.mjs: canary test on the shipped kernel).
 
 ## Feedback Loop
 - conductor/owner: `acknowledge`
@@ -40,6 +43,14 @@ Apply the `wasm-opt` size levers of `spec/lots/SZ.md` §5.1 that measurement sho
   - [x] `kernel` (snapshot path): `--low-memory-unused` only.
   - [x] `kernel-test` (no snapshot): `--converge --low-memory-unused --zero-filled-memory --strip-producers`.
   - [x] `--converge` and `--strip-producers` stay off `kernel` so G3 stays byte-deterministic.
+  - [ ] **Lot 2-fix — safety review (Gemini CHANGES-REQUIRED): `--low-memory-unused` reverted.**
+    `wasm-component-ld` pins `--stack-first` (no negation spelling accepted) and the
+    kernel forbids `unsafe` (`fiber.rs`), so neither a data-first layout nor an
+    `__stack_pointer` floor check is implementable in this slice: the flag is reverted
+    from `kernel` and `kernel-test` (test codegen back to base, equal to shipped).
+    Scaffolding retained as the re-landing gate: `BRSZ-EX1`–`BRSZ-EX3` above (audit +
+    canary proof the shipped kernel never reaches `[0, 1024)` on depth-guard paths;
+    measured max frame 6,976 B, SP 1,048,576, bottom 0). PR becomes measurement-only.
 - [ ] **Lot 3 — Final validation**
   - [ ] `node --test test/snapshot.test.mjs` and the kernel loading test: green.
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
