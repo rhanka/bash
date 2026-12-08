@@ -214,6 +214,33 @@ test("a +7% step over the floor passes once, the second one over the ceiling fai
   assert.equal(second.metrics.C4.checks.regression, true); // the ratchet, not rule (c)
 });
 
+test("a two-step ratchet: an open breach first, then a pinned-ceiling fail", () => {
+  // M2's shipped caps: ratioCap 0.54, absolute 0.20, FLOOR subMs 0.02, reference
+  // 0.314. The ceiling is the base value pinned when the breach first appeared.
+  const ceiling = 0.237;
+  const ref = 0.314;
+  // Step 1: both sides breach the ratio cap and neither regresses, and the PR
+  // stays inside the pinned ceiling plus the floor (0.241 <= 0.237 + 0.02).
+  const first = decideSpeed({ M2: { ours: 0.241, ref, base: 0.239, baseP95: 0.24 } }, METRICS, { M2: ceiling });
+  assert.equal(first.metrics.M2.verdict, "open breach");
+  assert.equal(first.metrics.M2.openBreach, true);
+  assert.equal(first.verdict, "pass"); // an open breach never fails the job
+  assert.equal(first.openBreaches.length, 1);
+  // Step 2: the same check, breached again, now past ceiling + floor (0.260).
+  const second = decideSpeed({ M2: { ours: 0.26, ref, base: 0.241, baseP95: 0.242 } }, METRICS, { M2: ceiling });
+  assert.equal(second.metrics.M2.verdict, "fail");
+  assert.equal(second.metrics.M2.openBreach, undefined); // not reported as open
+  assert.equal(second.metrics.M2.checks.regression, true); // the ratchet, not rule (c)
+  assert.match(second.metrics.M2.reason, /open breach growing/); // the openExcess branch
+  assert.match(second.metrics.M2.reason, /pinned ceiling 0\.237 beyond FLOOR\[subMs\]/);
+  assert.equal(second.verdict, "fail");
+  assert.deepEqual(second.openBreaches, []);
+  // The same step under an unpinned ceiling rides the moving base instead, and
+  // 0.26 - 0.241 = 0.019 is still inside the floor: proof the ceiling failed it.
+  const unpinned = decideSpeed({ M2: { ours: 0.26, ref, base: 0.241, baseP95: 0.242 } }, METRICS);
+  assert.equal(unpinned.metrics.M2.verdict, "open breach");
+});
+
 test("the open-breach ceiling is exported and pinned per metric", () => {
   assert.deepEqual(Object.keys(OPEN_BREACH_CEILING).sort(), Object.keys(METRICS).sort());
   for (const v of Object.values(OPEN_BREACH_CEILING)) assert.ok(v === null || Number.isFinite(v), String(v));

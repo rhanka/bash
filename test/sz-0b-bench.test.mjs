@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { repoRoot, scratch } from "./helpers.mjs";
 import { assertCI, assertRefLockfilePin, hasRefLockfile, installReference, refConsumerDir, referenceBrowserSizes, referenceInstallArgs, resolveBrowserEntry, resolveNodeEntry, verifyIntegrity } from "../bench/fetch-engines.mjs";
-import { EXCLUDED_PATHS, findChrome, locateOurs, packageAssets, runBrowserMetrics, startThrottledServer } from "../bench/browser-metrics.mjs";
+import { browserProbeStatus, browserReport, EXCLUDED_PATHS, findChrome, locateOurs, runBrowserMetrics, startThrottledServer } from "../bench/browser-metrics.mjs";
 import { assertEntryInside, g0BaselineProposal, loadJudges, parseBenchArgs, renderMarkdown } from "../bench/run.mjs";
 import { assertM1cOracle, assertOracle, coldProgram, M1_EXPECT, M1C_BYTES, M1C_SOURCE, METRICS, m1cSingleProgram, MIN_ROUNDS, OPEN_BREACH_CEILING, referencePin, warmInterleavedProgram, WARM_CALLS, WARM_MS } from "../bench/workloads.mjs";
 
@@ -58,6 +58,12 @@ test("BENCH_ARGS is validated: unknown flags fail", () => {
   // Known flags still parse.
   const p = parseBenchArgs(["--base-root", "x", "--pr-root", "y", "--out", "z"]);
   assert.ok(p.baseRoot.endsWith("x") && p.prRoot.endsWith("y") && p.outDir.endsWith("z"));
+  // Without --pr-root the PR tree is the workspace the runner ran in, never the
+  // judge's own repoRoot: a base copy of the runner lives under the base tree,
+  // so repoRoot would benchmark base against base.
+  const dflt = parseBenchArgs(["--base-root", "x"]);
+  assert.equal(dflt.prRoot, resolve(process.cwd()));
+  assert.ok(!dflt.outDir.includes(`${sep}bench${sep}tmp`), dflt.outDir);
 });
 
 test("BENCH_ARGS rejects bare tokens, flag-as-value, unknown flags and keeps the last value", () => {
@@ -337,7 +343,6 @@ test("the throttled server serves wasm with its content type and blocks traversa
   assert.ok(src.includes("resolveBrowserEntry")); // no hardcoded js/browser.js
   assert.ok(!src.includes('entryPath: "js/browser.js"'));
 });
-
 test("the runner stages entries through exports and interleaves warm sampling", () => {
   const src = readFileSync(join(repoRoot, "bench", "run.mjs"), "utf8");
   assert.ok(src.includes("resolveNodeEntry"));
@@ -362,6 +367,10 @@ test("entry containment blocks escapes and allows inside", () => {
   assert.throws(() => assertEntryInside(join(root, "pkg"), "./missing.js"), /does not resolve/);
   // `.` resolves to the installed root itself, which is not a file.
   assert.throws(() => assertEntryInside(join(root, "pkg"), "."), /not a file/);
+  // A directory is not an entry: an extensionless specifier that resolves to a
+  // directory (`./sub`, or `./foo` next to `foo/`) is rejected before any read.
+  mkdirSync(join(root, "pkg", "sub"), { recursive: true });
+  assert.throws(() => assertEntryInside(join(root, "pkg"), "./sub"), /not a regular file/);
   // A dangling symlink pointing outside the package is not accepted either.
   symlinkSync(join(root, "nowhere.js"), join(root, "pkg", "dangling.js"));
   assert.throws(() => assertEntryInside(join(root, "pkg"), "./dangling.js"), /does not resolve/);
@@ -381,52 +390,65 @@ test("the bench header documents the errors-not-fraud threat model", () => {
   assert.match(branch, /external review/);
 });
 
-test("a staged ours with a missing or broken browser entry fails instead of following up", () => {
+test("an unusable browser entry is reported, never a failure", () => {
   const root = scratch("sz-0b-locate");
-  const pkgRoot = join(root, "node_modules", "@sentropic", "bash");
-  assert.equal(locateOurs([pkgRoot]).status, "follow-up"); // not staged is never a failure
+  const engines = join(root, "engines");
+  const pkgRoot = join(engines, "ours", "consumer", "node_modules", "@sentropic", "bash");
+  assert.equal(locateOurs(engines).status, "follow-up"); // not staged is never a failure
   mkdirSync(pkgRoot, { recursive: true });
   writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ name: "@sentropic/bash" }));
-  assert.match(locateOurs([pkgRoot]).reason, /names no browser entry/);
-  // Metadata names the entry but the tarball did not ship it: fail.
+  assert.match(locateOurs(engines).reason, /names no browser entry/);
+  // Metadata names the entry but the tarball did not ship it.
   writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ exports: { "./browser": "./browser.js" } }));
-  assert.match(locateOurs([pkgRoot]).reason, /unusable/);
+  assert.match(locateOurs(engines).reason, /unusable/);
   // A working entry resolves; one escaping the package root does not.
   writeFileSync(join(pkgRoot, "browser.js"), "export const Bash = 1;\n");
-  assert.equal(locateOurs([pkgRoot]).entryPath, "browser.js");
+  assert.equal(locateOurs(engines).entryPath, "browser.js");
   writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ exports: { "./browser": "../../outside.js" } }));
-  writeFileSync(join(root, "outside.js"), "x");
-  assert.match(locateOurs([pkgRoot]).reason, /unusable/);
-  writeFileSync(join(pkgRoot, "package.json"), "{not json"); // unreadable metadata fails closed
-  assert.match(locateOurs([pkgRoot]).reason, /unreadable/);
+  writeFileSync(join(engines, "outside.js"), "x");
+  assert.match(locateOurs(engines).reason, /unusable/);
+  // A directory is not an entry: it is reported, not read as a module.
+  mkdirSync(join(pkgRoot, "sub"), { recursive: true });
+  writeFileSync(join(pkgRoot, "package.json"), JSON.stringify({ exports: { "./browser": "./sub" } }));
+  assert.match(locateOurs(engines).reason, /not a regular file/);
+  writeFileSync(join(pkgRoot, "package.json"), "{not json"); // unreadable metadata reports a reason
+  assert.match(locateOurs(engines).reason, /unreadable/);
 });
 
-test("expectedBytes sums every package asset the page loads, minus page and favicon", async () => {
-  const root = scratch("sz-0b-assets");
-  const entry = "export const Bash = 1;\nimport('./chunk.js');\nconst u = './kernel.wasm';\n";
-  writeFileSync(join(root, "browser.js"), entry);
-  writeFileSync(join(root, "chunk.js"), "export const x = '.wasm';\n");
-  writeFileSync(join(root, "kernel.wasm"), Buffer.from([0, 0x61, 0x73, 0x6d, 0, 0]));
-  const sizes = ["browser.js", "chunk.js", "kernel.wasm"].map((f) => readFileSync(join(root, f)).length);
-  const assets = packageAssets(root, "browser.js");
-  assert.deepEqual(assets.assets, ["browser.js", "chunk.js", "kernel.wasm"]);
-  assert.equal(assets.bytes, sizes.reduce((a, b) => a + b, 0)); // entry + chunk + wasm
-  assert.ok(assets.bytes > sizes[0]); // not the entry alone
-  // The served set is what the page pulled from the package: page and favicon
-  // are excluded, and a 404 (not a package file) contributes zero.
+test("the browser probe reports measured, mismatch or follow-up and never a verdict", () => {
+  const at = { ok: true, tCold: 42, tImport: 30, tExec: 12 };
+  assert.equal(browserProbeStatus(at), "measured");
+  assert.equal(browserProbeStatus({ ok: false, status: "mismatch" }), "mismatch");
+  assert.equal(browserProbeStatus({ status: "follow-up", reason: "no headless Chrome" }), "follow-up");
+  assert.equal(browserProbeStatus(undefined), "follow-up"); // a run that threw is not a measurement
+  const report = browserReport({ m1b: { ...at, status: "measured" } });
+  assert.equal(report.gating, false);
+  assert.match(report.note, /info only, not gating/);
+  assert.equal(report.M1b.status, "measured");
+  // The CLI can only exit 0: no gate, no exit 1 on a mismatch.
+  const src = readFileSync(join(repoRoot, "bench", "browser-metrics.mjs"), "utf8");
+  assert.ok(!src.includes("process.exit(1)"));
+  assert.match(src, /browserProbeStatus/);
+});
+
+test("the served bytes are what the page pulled, minus page and favicon", () => {
+  // Only the wire counts: the synthetic page and the implicit favicon probe are
+  // dropped; a 404 chunk and a query URL stay in the total (nothing is
+  // predicted from disk, so no asset scan can disagree with the page).
   const requests = [
     { path: "/__page.html", bytes: 999 }, { path: "/favicon.ico", bytes: 888 },
-    { path: "/browser.js", bytes: sizes[0] }, { path: "/chunk.js", bytes: sizes[1] },
-    { path: "/kernel.wasm", bytes: sizes[2] },
+    { path: "/browser.js", bytes: 120 }, { path: "/chunk.js?v=1", bytes: 40 },
   ];
   const served = requests.filter((r) => !EXCLUDED_PATHS.has(r.path));
-  assert.equal(served.length, 3); // page and favicon dropped, the three assets kept
-  assert.equal(served.reduce((a, r) => a + r.bytes, 0), assets.bytes);
-});
-
-test("the browser metrics read the byte count from every package asset", () => {
+  assert.deepEqual(served.map((r) => r.path), ["/browser.js", "/chunk.js?v=1"]);
+  assert.equal(served.reduce((a, r) => a + r.bytes, 0), 160);
   const src = readFileSync(join(repoRoot, "bench", "browser-metrics.mjs"), "utf8");
   assert.match(src, /assertInside\(pkgRoot, browser/); // containment, same rule as the runner
-  assert.match(src, /!EXCLUDED_PATHS\.has\(r\.path\)/); // page and favicon excluded
-  assert.ok(!src.includes("readFileSync(found.entryFile).length")); // not the entry alone
+  assert.match(src, /!EXCLUDED_PATHS\.has\(r\.path\)\);/); // page and favicon excluded
+  // The clean room: no asset scan, no byte prediction, no import parsing.
+  for (const dead of ["packageAssets", "expectedBytes", "bytesEqual", "scanImports", "existsSync(resolve(join(root"]) {
+    assert.ok(!src.includes(dead), dead);
+  }
+  assert.match(src, /parseBenchArgs/); // the runner's strict parser, not a bespoke loop
+  assert.ok(!src.includes('indexOf("--out")'));
 });
