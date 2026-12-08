@@ -453,11 +453,7 @@ impl Fiber {
             return Ok(KBytes::new_in(&self.scratch));
         }
         if self.arrays.is_assoc(array) {
-            // A `scratch` formatting failure carries no `Fail`: a capacity failure has no text to
-            // build the key from, so the lookup reports a miss instead of a wrong empty key.
-            let Ok(ks) = f64_to_js_text(norm_zero(sub), &self.scratch) else {
-                return Ok(KBytes::new_in(&self.scratch));
-            };
+            let ks = f64_to_js_text(norm_zero(sub), &self.scratch)?;
             if let Some(v) = self.arrays.arrays.get(array).and_then(|a| a.get_assoc(ks.as_str().as_bytes())) {
                 return Ok(bytes_in(v, &self.scratch)?);
             }
