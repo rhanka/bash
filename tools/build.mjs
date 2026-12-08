@@ -16,7 +16,10 @@ const opt = (name, dflt) => {
   return i >= 0 ? argv[i + 1] : dflt;
 };
 const only = opt("--component", "all");
-const out = resolve(repoRoot, opt("--out", "dist"));
+// SZ-A9 / OD12: SZ_NO_SNAPSHOT=1 builds the plain kernel (no snapshot image) for
+// cold-start and size measurement; artefacts go under tmp/no-snapshot, never dist/.
+const noSnapshot = process.env.SZ_NO_SNAPSHOT === "1";
+const out = resolve(repoRoot, opt("--out", noSnapshot ? "tmp/no-snapshot" : "dist"));
 const checkBindings = argv.includes("--check-bindings");
 const wasmOpt = !argv.includes("--no-wasm-opt");
 const all = components();
@@ -105,7 +108,7 @@ async function buildEngineBinding(name, component, jsDir) {
     const modules = readdirSync(scratch).filter((file) => file.startsWith("unbundled-module"));
     if (modules.length !== 1) throw new Error(name + " does not have exactly one loader core");
     const core = join(scratch, modules[0]);
-    verifyEngineAbi(repoRoot, component, core, wasmTools);
+    verifyEngineAbi(repoRoot, component, core, wasmTools, { requireRestore: !noSnapshot });
     const hash = sha256File(core);
     if (hash !== sha256File(join(oracle, coreName))) throw new Error(name + " oracle loader core hash differs");
 
@@ -184,7 +187,7 @@ async function main() {
   if (names.includes("kernel")) stageEngineBinding(join(out, "js", "kernel"), "kernel", true);
   const { snapshotCore } = await import("./snapshot.mjs");
   for (const c of names) {
-    if (all[c].snapshot) await snapshotCore(cores[c], c);
+    if (all[c].snapshot && !noSnapshot) await snapshotCore(cores[c], c);
   }
   for (const c of names) {
     const def = all[c];
