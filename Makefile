@@ -31,10 +31,10 @@ bench:
 
 SIZE_BASE_ROOT ?= tmp/size-base
 SIZE_BOOTSTRAP ?=
+# The size recipe runs entirely from base judges: the base gate rebuilds the
+# named core from PR sources at the base budget's path and judges the PR tree
+# as data. Ambient RUSTFLAGS are appended by the gate, never discarded.
 size: build
-	mkdir -p tmp/size-named
-	RUSTFLAGS="-C link-self-contained=no -C link-arg=--no-entry -C link-arg=--skip-wit-component --remap-path-prefix=$(CURDIR)=. -C strip=none" CARGO_TARGET_DIR=$(CURDIR)/tmp/size-target cargo build --release --locked --offline --target wasm32-wasip2 -p sentropic-bash-kernel
-	cp tmp/size-target/wasm32-wasip2/release/sentropic_bash_kernel.wasm tmp/size-named/kernel.core.wasm
 	@if [ -f "$(SIZE_BASE_ROOT)/tools/size-gate.mjs" ]; then \
 		node "$(SIZE_BASE_ROOT)/tools/size-gate.mjs" --base-root "$(SIZE_BASE_ROOT)" --pr-root "$(CURDIR)" $(SIZE_BOOTSTRAP); \
 	elif [ "$(SIZE_BOOTSTRAP)" = "--allow-g0-bootstrap" ]; then \
