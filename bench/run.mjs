@@ -132,8 +132,9 @@ export async function runSnapshotComparison({ prRoot, oursUrl, refUrl, work, gat
   // The build stage is total: `buildPlain` already swallows its own errors, and a
   // throwing injected builder lands on `unavailable` rather than on the caller.
   let snapshotUrl = plainUrl;
-  try { if (deps.buildPlain) snapshotUrl = deps.buildPlain(prRoot); } catch { snapshotUrl = null; }
-  if (!snapshotUrl) return { kind: "unavailable", reason: "no snapshot-less build" };
+  let buildError = null;
+  try { if (deps.buildPlain) snapshotUrl = deps.buildPlain(prRoot); } catch (e) { snapshotUrl = null; buildError = String(e?.message ?? e).slice(-300); }
+  if (!snapshotUrl) return { kind: "unavailable", reason: buildError ? `no snapshot-less build: ${buildError}` : "no snapshot-less build" };
   const oracleRun = deps.run ?? run;
   try {
     oracleRun(`const { Bash } = await import(${snapshotUrl}); const r = await new Bash().exec("echo hi"); if (r.stdout !== "hi\\n" || r.exitCode !== 0) throw new Error("plain oracle mismatch");`, [], prRoot);
@@ -231,19 +232,23 @@ export function measureWarm(labels, work, gate, workspace, { kind, seed = 1 } = 
 const dist = (xs, gate) => ({ median: gate.median(xs), p95: gate.p95(xs), n: xs.length });
 
 /** SZ-A9: the plain kernel entry (`SZ_NO_SNAPSHOT=1`, artefacts under
- * tmp/no-snapshot/), built once and reused across attempts. Returns null when the
- * variant cannot be produced: the A9 block then reports `unavailable` and the
- * gating run is untouched. Never throws, never fails the job. */
+ * tmp/no-snapshot/), built once and reused across attempts. When the variant cannot
+ * be produced it throws; the A9 block then reports `unavailable` with the reason,
+ * and the gating run is untouched. */
 function buildPlain(workspace = repoRoot) {
-  try {
-    const entry = join(workspace, "tmp", "no-snapshot", "js", "index.js");
-    if (!existsSync(entry)) {
+  // Throws with the build's stderr tail so the report says why the variant is missing;
+  // runSnapshotComparison turns any throw into an "unavailable" row.
+  const entry = join(workspace, "tmp", "no-snapshot", "js", "index.js");
+  if (!existsSync(entry)) {
+    try {
       execFileSync(process.execPath, [join(workspace, "tools", "build.mjs")],
-        { cwd: workspace, env: { ...childEnv(workspace), SZ_NO_SNAPSHOT: "1" }, stdio: "ignore" });
+        { cwd: workspace, env: { ...childEnv(workspace), SZ_NO_SNAPSHOT: "1" }, stdio: ["ignore", "ignore", "pipe"], maxBuffer: 64 << 20 });
+    } catch (e) {
+      throw new Error(`build failed: ${String(e.stderr ?? e.message).trim().slice(-300)}`);
     }
-    if (!existsSync(entry)) return null;
-    return JSON.stringify(pathToFileURL(entry).href);
-  } catch { return null; }
+  }
+  if (!existsSync(entry)) throw new Error(`build produced no ${entry}`);
+  return JSON.stringify(pathToFileURL(entry).href);
 }
 
 async function main(argv = process.argv.slice(2)) {
