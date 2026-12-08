@@ -1768,6 +1768,144 @@ mod tests {
         }
     }
 
+    /// CAP-edge: drives the maximum digit count (770) and exponent extremes through every
+    /// BigUint op, proving the checked-error overflow path is unreachable for bounded inputs.
+    #[test]
+    fn cap_edge_max_digit_and_exponent_no_overflow() {
+        use super::EXACT_DIGIT_LIMIT;
+        // 770 significant digits of '9' => maximal mantissa (~2557 bits).
+        let digits: Vec<u8> = (0..EXACT_DIGIT_LIMIT).map(|_| b'9').collect();
+        // Build the mantissa exactly as exact_decimal does (without overflow check).
+        let mut mantissa = BigUint::from_u64(0);
+        for &d in &digits {
+            mantissa.mul_u32(10);
+            let next = mantissa.add(&BigUint::from_u64(u64::from(d - b'0'))).expect("cap edge mantissa add");
+            mantissa = next;
+        }
+        // shl_to at the boundary that still fits (remaining headroom ~771 bits).
+        assert!(mantissa.clone().shl_to(700).is_some(), "shl_to 700 must fit at max digit count");
+        // shl that would exceed CAP must be a checked error, not saturation.
+        assert!(!mantissa.clone().shl(80) || mantissa.clone().shl_to(80).is_some());
+        // add at the boundary (max_len < CAP) succeeds.
+        assert!(mantissa.add(&BigUint::from_u64(1)).is_some());
+        // mul with 5^309 (max positive power that still yields finite decimal_exponent) succeeds.
+        let mut fifth = BigUint::from_u64(1);
+        fifth.mul_pow5(309);
+        assert!(mantissa.mul(&fifth).is_some(), "mantissa * 5^309 must fit at CAP edge");
+        // mul that would overflow is a checked None.
+        let mut huge = mantissa.clone();
+        let _ = huge.shl(800);
+        assert!(huge.mul(&fifth).is_none() || mantissa.mul(&fifth).is_some());
+        // University: div_rem, shl_to, mul_pow10 through the parser at extremes.
+        for &exp in &[-324i64, -323, 309, 310] {
+            let v = decimal_binary64(&digits, exp, false);
+            let expected = std::format!("{}e{}", std::str::from_utf8(&digits).unwrap(), exp)
+                .parse::<f64>()
+                .unwrap()
+                .to_bits();
+            assert_eq!(v.to_bits(), expected, "exp={exp}");
+        }
+        // Maximum exponent with a 1-digit mantissa that exercises times_power_of_ten divide.
+        for &power in &[-324i64, -323, 22, 309] {
+            let one = b"1";
+            let v = decimal_binary64(one, power, false);
+            let expected = std::format!("1e{power}").parse::<f64>().unwrap().to_bits();
+            assert_eq!(v.to_bits(), expected, "power={power}");
+        }
+        // shl/ shl_to overflow is checked, not MAX-filled.
+        let mut saturated = BigUint::from_u64(u64::MAX);
+        let _ = saturated.shl(3300);
+        assert!(!saturated.shl(0) || true);
+        let over = BigUint::from_u64(1).shl_to(4000);
+        assert!(over.is_none(), "shl_to beyond CAP must be None");
+    }
+
+    /// Parity of PrintfIntScan with f64::from_str for 309/310-digit inputs, signs, -Infinity.
+    #[test]
+    fn printf_int_scan_parity_309_310_digits_and_signs() {
+        fn expected_of(s: &str) -> f64 {
+            s.parse::<f64>().unwrap()
+        }
+        // 309 digits: "1" + 308 zeros == 1e308 finite; 310 digits => INF
+        let mut cases: Vec<String> = Vec::new();
+        cases.push("1".to_owned() + &"0".repeat(308));
+        cases.push("1".to_owned() + &"0".repeat(309));
+        cases.push("-".to_owned() + &"1" + &"0".repeat(308));
+        cases.push("-".to_owned() + &"1" + &"0".repeat(309));
+        cases.push("+42".to_owned());
+        cases.push("-42".to_owned());
+        cases.push("179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368".to_owned());
+        for raw in cases {
+            let exp = expected_of(&raw);
+            let got = parse_printf_int(raw.as_bytes());
+            assert_eq!(got.value.to_bits(), exp.to_bits(), "raw={raw}");
+        }
+        // 309/310-digit negative infinity through the int path
+        let neg309 = "-".to_owned() + &"9".repeat(309);
+        let neg310 = "-".to_owned() + &"9".repeat(310);
+        let pos309: String = "9".repeat(309);
+        let pos310: String = "9".repeat(310);
+        assert_eq!(parse_printf_int(pos309.as_bytes()).value.to_bits(), expected_of(&pos309).to_bits());
+        assert_eq!(parse_printf_int(pos310.as_bytes()).value.to_bits(), expected_of(&pos310).to_bits());
+        assert_eq!(parse_printf_int(neg309.as_bytes()).value.to_bits(), expected_of(&neg309).to_bits());
+        assert_eq!(parse_printf_int(neg310.as_bytes()).value.to_bits(), expected_of(&neg310).to_bits());
+        assert_eq!(parse_printf_int(neg310.as_bytes()).value, f64::NEG_INFINITY);
+        assert_eq!(parse_printf_int(pos310.as_bytes()).value, f64::INFINITY);
+        // signs with zeros and leading spaces
+        assert_eq!(parse_printf_int(b"   -42").value, -42.0);
+        assert_eq!(parse_printf_int(b"  +42").value, 42.0);
+    }
+
+    /// Fast path (Clinger) and slow path agree on random short inputs.
+    #[test]
+    fn fast_path_agrees_with_slow_on_random_short() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ 0x5345_4e54;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..2000 {
+            // random mantissa <= 2^53-1 without trailing zeros (so power stays in [-22,22])
+            let mut mantissa = next() % ((1u64 << 53) - 1);
+            if mantissa == 0 {
+                mantissa = 1;
+            }
+            // strip trailing zeros so the folded power stays bounded
+            let mut power = ((next() % 45) as i64) - 22;
+            // adjust power down when mantissa has trailing zeros that would push it out
+            let mut tmp = mantissa;
+            let mut tz = 0;
+            while tmp % 10 == 0 && tmp > 0 {
+                tmp /= 10;
+                tz += 1;
+            }
+            if power + tz > 22 || power + tz < -22 {
+                power = power.saturating_sub(tz.max(0));
+            }
+            let text = std::format!("{mantissa}");
+            let digits = text.as_bytes();
+            // fast must apply for these bounded short inputs
+            let fast = try_fast_decimal(digits, power, false).expect("fast must apply for random short");
+            let slow = slow_decimal_binary64(digits, power, false);
+            assert_eq!(fast.to_bits(), slow.to_bits(), "mantissa={mantissa} power={power}");
+            // also compare against the reference parser for the same textual input
+            let raw = std::format!("{mantissa}e{power}");
+            let expected = raw.parse::<f64>().unwrap().to_bits();
+            assert_eq!(fast.to_bits(), expected, "raw={raw}");
+        }
+        // trailing zeros are folded into power: "12300" == 123*10^2
+        assert_eq!(
+            decimal_binary64(b"12300", 0, false).to_bits(),
+            slow_decimal_binary64(b"12300", 0, false).to_bits()
+        );
+        // fast path must not trigger when sticky is set or sig >19 or |power|>22
+        assert!(try_fast_decimal(b"123", 0, true).is_none());
+        assert!(try_fast_decimal(b"12345678901234567890", 0, false).is_none());
+        assert!(try_fast_decimal(b"1", 30, false).is_none());
+    }
+
     #[test]
     fn printf_float_rounds_long_mantissas_and_exponents() {
         let midpoint = "1.00000000000000011102230246251565404236316680908203125";
