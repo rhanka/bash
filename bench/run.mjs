@@ -139,32 +139,23 @@ function measureCold(labels, work, gate, workspace) {
   return samples;
 }
 
-// Interleaved warm measurement (SZ §8.3): M2/M3a run in one process with
-// round-robin shuffled rounds (ours/base/ref alternate per round), each engine
-// warmed to the steady state of tools/measure-l2.mjs (2 s and 1,000 calls, then
-// GC) so RECORDED stays comparable. M1c times the FIRST exec of a fresh isolate
-// per sample (see m1cSingleProgram), also round-robin shuffled. M2/M3a need
-// MIN_ROUNDS rounds or more; `seed` reaches both paths so a retry differs.
-export function measureWarmInterleaved(labels, work, gate, workspace, { rounds = work.MIN_ROUNDS, seed = 1, kind } = {}) {
-  if (!Number.isInteger(rounds) || rounds < 1) throw new Error(`bench: rounds must be a positive integer, got ${rounds}`);
-  if (kind !== "M1c" && rounds < work.MIN_ROUNDS) throw new Error(`bench: ${rounds} rounds is below the ${work.MIN_ROUNDS} Annex H minimum`);
-  if (kind === "M1c") {
-    const samples = Object.fromEntries(labels.map(([n]) => [n, new Array(rounds)]));
-    let s = seed >>> 0;
-    const next = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0);
-    for (let r = 0; r < rounds; r++) {
-      const order = labels.slice();
-      for (let i = order.length - 1; i > 0; i--) { const j = next() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
-      for (const [name, url] of order) {
-        const prog = work.m1cSingleProgram(url);
-        samples[name][r] = JSON.parse(run(prog, ["--expose-gc"], workspace));
-      }
-    }
-    return samples;
+// Warm sampling at the 038a6ab method (see workloads.engineProgram): each engine
+// runs its own sample loop in its own process, per metric, because that is the
+// method RECORDED was measured with (SZ §8.3 validity, 0.6x-1.25x). Rounds only
+// interleave the ORDER between engines (ours, base, ref per round) so they share
+// thermal/turbo conditions; a round-robin over per-sample engines was PR #89's
+// method change and voided every run. `seed` reorders the retry.
+export function measureWarm(labels, work, gate, workspace, { kind, seed = 1 } = {}) {
+  const names = labels.map(([n]) => n);
+  const samples = Object.fromEntries(names.map((n) => [n, []]));
+  let s = seed >>> 0;
+  const next = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0);
+  for (let r = 0; r < names.length; r++) {
+    const order = names.slice();
+    for (let i = order.length - 1; i > 0; i--) { const j = next() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
+    for (const name of order) samples[name].push(...JSON.parse(run(work.engineProgram(kind, labels.find(([n]) => n === name)[1]), ["--expose-gc"], workspace)));
   }
-  // M2/M3a: one process, round-robin interleaved; `seed` reorders the retry.
-  const prog = work.warmInterleavedProgram(labels, kind, rounds, seed);
-  return JSON.parse(run(prog, ["--expose-gc"], workspace));
+  return samples;
 }
 
 const dist = (xs, gate) => ({ median: gate.median(xs), p95: gate.p95(xs), n: xs.length });
@@ -234,14 +225,11 @@ async function main(argv = process.argv.slice(2)) {
   do {
     attempt++;
     const cold = measureCold(labels, work, gate, prRoot);
-    // Interleaved warm sampling: one sample per engine per shuffled round, at
-    // least work.MIN_ROUNDS timed rounds per metric (Annex H).
-    const m2Samples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: work.MIN_ROUNDS, seed: 11 + attempt, kind: "M2" });
-    const m3aSamples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: work.MIN_ROUNDS, seed: 21 + attempt, kind: "M3a" });
-    // M1c is one fresh process per sample, so its default sample count is
-    // M1C_SAMPLES (100: the tool/measure-l2 fresh-first-exec protocol) rather
-    // than the Annex H round minimum, which applies to the in-isolate rounds.
-    const m1cSamples = measureWarmInterleaved(labels, work, gate, prRoot, { rounds: work.M1C_SAMPLES, seed: 31 + attempt, kind: "M1c" });
+    // Per-engine steady-state loops, round-robin ordered: one process and one
+    // sample array per engine per metric, at the 038a6ab method.
+    const m2Samples = measureWarm(labels, work, gate, prRoot, { kind: "M2", seed: 11 + attempt });
+    const m3aSamples = measureWarm(labels, work, gate, prRoot, { kind: "M3a", seed: 21 + attempt });
+    const m1cSamples = measureWarm(labels, work, gate, prRoot, { kind: "M1c", seed: 31 + attempt });
     const byName = {};
     for (const name of labels.map(([n]) => n)) {
       byName[name] = { M2: dist(m2Samples[name], gate), M3a: dist(m3aSamples[name], gate) };
