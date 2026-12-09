@@ -236,6 +236,8 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
       const packed = restoreExport();
       if (typeof packed !== "bigint") throw trap("restore returned a non-i64 value");
       if (packed === 0n) return 0n;
+      // -1: the kernel configured the store, then a later step failed; never fall back on that store.
+      if (packed === -1n) throw trap("default setup failed after the store was configured");
       const vfsId = Number(packed & 0xffffffffn), shellId = Number((packed >> 32n) & 0xffffffffn);
       if (!vfsId || !shellId || vfsId === shellId) throw trap("restore returned invalid handles");
       const vfs = liftOwner("vfs", vfsId), shell = liftOwner("shell", shellId);

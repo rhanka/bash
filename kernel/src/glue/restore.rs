@@ -22,11 +22,13 @@ pub(crate) const DEFAULT_FS_BYTES: u64 = 134_217_728;
 pub(crate) const SETUP_BYTES: u64 = 3 * 65_536;
 
 /// Builds the default volume and shell in one call and packs the two handles like the
-/// tool-generated restore did: Vfs in the low 32 bits, Shell in the high 32 bits, `0` when refused.
+/// tool-generated restore did: Vfs in the low 32 bits, Shell in the high 32 bits.
 ///
-/// A refusal leaves the store untouched: a second call, a store that is not fresh (configured,
-/// allocated, prepared or holding a registered handle), or a volume or shell that cannot be created.
-/// A store that refuses once keeps refusing: its setup cannot be retried.
+/// `0` is a refusal that leaves the store untouched (a second call, or a store that is not fresh:
+/// configured, allocated, prepared or holding a registered handle), so the host may take the ordinary
+/// path on it. `-1` is a failure after the store was configured (heap growth, volume, shell or handle
+/// registration): the store is no longer fresh, so the host must fail, never fall back on it. A store
+/// that answered once keeps refusing: its setup cannot be retried.
 ///
 /// # Safety
 /// Exported with a stable Wasm name for the facade's restore path. Calling it mutates the single
@@ -37,13 +39,13 @@ pub extern "C" fn restore_default() -> i64 {
         return 0;
     }
     match build() {
-        Some(packed) => {
+        Ok(packed) => {
             rt::restore_settled();
             packed
         }
-        None => {
+        Err(configured) => {
             rt::restore_refused();
-            0
+            if configured { -1 } else { 0 }
         }
     }
 }
@@ -57,12 +59,17 @@ fn fresh() -> bool {
 }
 
 /// Configures, grows the heap once, creates the volume and the shell, then registers both handles.
-/// `None` when a step refuses; nothing stays registered then.
-fn build() -> Option<i64> {
+/// `Err(false)` when refused before any change, `Err(true)` when a step fails after `configure`.
+fn build() -> Result<i64, bool> {
     if !fresh() {
-        return None;
+        return Err(false);
     }
-    Kernel::configure(DEFAULT_CEILING).ok()?;
+    Kernel::configure(DEFAULT_CEILING).map_err(|_| false)?;
+    built().ok_or(true)
+}
+
+/// The steps after `configure`; `None` when one fails (the store is configured by then).
+fn built() -> Option<i64> {
     // One growth for the whole setup: the same pages the image path installed, without the amortized
     // steps in between, each of which copies the linear memory.
     if !mem::grow_for(SETUP_BYTES, DEFAULT_CEILING) {
