@@ -96,7 +96,7 @@ function pushText(x, epoch, channel, text) {
   if (text) pushBytes(x, epoch, channel, utf8(text));
 }
 
-function pushBytes(x, epoch, channel, bytes) {
+export function pushBytes(x, epoch, channel, bytes) {
   for (let pos = 0; pos < bytes.length; pos += CHUNK) {
     const chunk = bytes.subarray(pos, pos + CHUNK);
     x.inst.call(() => x.fiber.pushCallData(epoch, channel, chunk));
@@ -127,20 +127,22 @@ export function* serveExtension(x, start, onError) {
   return { outcome: r.value };
 }
 
+const ENV_READONLY = "ctx.env of an untrusted command is read-only";
+
 class FrozenMap extends Map {
   constructor(entries) {
     super(entries);
     this.frozen = true;
   }
   set(k, v) {
-    if (this.frozen) throw new TypeError("ctx.env of an untrusted command is read-only");
+    if (this.frozen) throw new TypeError(ENV_READONLY);
     return super.set(k, v);
   }
   delete() {
-    throw new TypeError("ctx.env of an untrusted command is read-only");
+    throw new TypeError(ENV_READONLY);
   }
   clear() {
-    throw new TypeError("ctx.env of an untrusted command is read-only");
+    throw new TypeError(ENV_READONLY);
   }
 }
 
@@ -207,7 +209,7 @@ export function* serveCustom(x, epoch, call) {
       if (trusted) ctx.assignShellVariable = async (n, v, subscript) => {
         scope.check();
         if (typeof n !== "string" || typeof v !== "string" || (subscript !== undefined && typeof subscript !== "string")) {
-          throw new TypeError("assignment name, value and subscript must be strings");
+          throw new TypeError("assignment name and value must be strings");
         }
         const limit = stringLimit([n, v, subscript ?? ""], B.limits.maxStringLength, B.headroom);
         if (limit) {
@@ -239,7 +241,7 @@ export function* serveCustom(x, epoch, call) {
       scope.check();
       return { r, env: trusted ? env : null };
     },
-    { failed: "command failed" },
+    { failed: "failed" },
   );
   if (result.cancel) return result;
   if (assignmentLimit) return { outcome: { tag: "limit-exceeded", val: assignmentLimit } };

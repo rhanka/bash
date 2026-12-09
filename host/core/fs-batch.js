@@ -18,7 +18,8 @@ const EMPTY = new Uint8Array(0);
 const failure = (code, path) => ({ tag: "err", val: { code, path } });
 const ok = (tag, val) => ({ tag: "ok", val: tag === "none" ? { tag } : { tag, val } });
 const kind = (info) => info.isDirectory ? "directory" : info.isSymbolicLink ? "symlink" : "file";
-const missing = (error) => (error?.code ?? /^([A-Z_0-9]+):/.exec(String(error?.message))?.[1]) === "ENOENT";
+const errnoOf = (error) => error?.code ?? /^([A-Z_0-9]+):/.exec(String(error?.message))?.[1];
+const missing = (error) => errnoOf(error) === "ENOENT";
 
 function stat(info) {
   return {
@@ -36,10 +37,6 @@ function consume(budget, bytes) {
   if (bytes > budget.remaining) return false;
   budget.remaining -= bytes;
   return true;
-}
-
-function transfer(budget, bytes) {
-  if (bytes > CHUNK || !consume(budget, bytes)) throw new Error("EFBIG:");
 }
 
 function letTimersRun() {
@@ -156,7 +153,7 @@ async function createExclusive(g, path, mode, directory) {
 }
 
 function fileRange(bytes, { offset, len }, budget, exact = false) {
-  const start = Number(offset < BigInt(bytes.length) ? offset : BigInt(bytes.length));
+  const start = Number(offset < BigInt(bytes.length) ? offset : bytes.length);
   const length = Math.min(len, bytes.length - start, CHUNK);
   if (exact && length > budget.remaining) throw new FsLimit("headroom");
   const take = Math.min(length, budget.remaining);
@@ -182,7 +179,7 @@ async function runOp(g, scope, { tag, val }, path, limits, budget) {
     case "real-path": {
       const value = await (tag === "read-link" ? g.readlink(path) : g.realpath(path));
       const bytes = utf8(value);
-      transfer(budget, bytes.length);
+      if (bytes.length > CHUNK || !consume(budget, bytes.length)) throw new Error("EFBIG:");
       return ok("path", bytes);
     }
     case "read-dir": return ok("entries", await directory(g, scope, path, false, limits, budget));
@@ -267,7 +264,7 @@ export function* serveFsBatch(x, batch, serveExtension) {
       } catch (error) {
         scope.check();
         if (error instanceof FsLimit) return { tag: "limit-exceeded", val: error.message };
-        const code = error?.code ?? /^([A-Z_0-9]+):/.exec(String(error?.message))?.[1];
+        const code = errnoOf(error);
         results.push(failure(ERRNO.get(code) ?? "io", path));
       }
     }

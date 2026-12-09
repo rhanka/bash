@@ -5,7 +5,7 @@ import { encodeContent, encodingOf, fsError, fsState, lazyKey, pathBytes, toMs, 
 import { kernelVolumeOf } from "./driver.js";
 import { mountableState, route } from "./mountable-fs.js";
 import { resolvePath } from "./paths.js";
-import { serveExtension } from "./serve-custom.js";
+import { pushBytes, serveExtension } from "./serve-custom.js";
 
 const MIB = 1 << 20;
 
@@ -52,7 +52,7 @@ async function withLazy(st, fn) {
   }
 }
 
-const FAILED = { tag: "failed", val: utf8("lazy file failed") };
+const FAILED = { tag: "failed", val: utf8("lazy failed") };
 const NO_SPACE = { tag: "failed", val: utf8("ENOSPC") };
 
 /**
@@ -73,10 +73,7 @@ export function* serveLazyFile(x, epoch, token) {
     .catch((e) => (e.code === "ENOSPC" ? NO_SPACE : FAILED)));
   const out = r.outcome;
   if (r.cancel || out?.tag) return r;
-  for (let pos = 0; out && pos < out.length; pos += MIB) {
-    const chunk = out.subarray(pos, pos + MIB);
-    x.inst.call(() => x.fiber.pushCallData(epoch, "body", chunk));
-  }
+  if (out) pushBytes(x, epoch, "body", out);
   return { outcome: { tag: "completed" } };
 }
 
@@ -216,7 +213,7 @@ async function copyAcross(a, b, recursive, src) {
   const info = await a.fs.lstat(a.rel);
   if (info.isSymbolicLink) return b.fs.symlink(await a.fs.readlink(a.rel), b.rel);
   if (info.isDirectory) {
-    if (!recursive) throw new Error(`cp: ${src} is a directory (not copied)`);
+    if (!recursive) throw new Error(`cp: ${src} is a directory`);
     await b.fs.mkdir(b.rel, { recursive: true });
     for (const name of await a.fs.readdir(a.rel)) {
       await copyAcross({ fs: a.fs, rel: join(a.rel, name) }, { fs: b.fs, rel: join(b.rel, name) }, true, src);
@@ -264,7 +261,7 @@ export const router = {
   },
   async mkdir(fs, path, o) {
     const [, r, kids, mount] = at(fs, path);
-    if (mount && !o?.recursive) throw coded("EEXIST", `directory already exists, mkdir '${path}'`);
+    if (mount && !o?.recursive) throw coded("EEXIST", `directory exists, mkdir '${path}'`);
     if (!mount && !(o?.recursive && kids.length)) return r.fs.mkdir(r.rel, o);
   },
   async createExclusive(fs, path, o) {
@@ -278,7 +275,7 @@ export const router = {
   },
   async rm(fs, path, o) {
     const [, r, kids, mount] = at(fs, path);
-    if (mount || kids.length) throw coded("EBUSY", `${mount ? "mount point" : "contains mount points"}, cannot remove '${path}'`);
+    if (mount || kids.length) throw coded("EBUSY", `${mount ? "mount point" : "contains mounts"}, cannot remove '${path}'`);
     return r.fs.rm(r.rel, o);
   },
   cp: transfer(false),
@@ -286,7 +283,7 @@ export const router = {
   async link(fs, existing, path) {
     const [st, a] = at(fs, existing);
     const b = route(st, path);
-    if (a.fs !== b.fs) throw coded("EXDEV", `cross-device link not permitted, link '${existing}' -> '${path}'`);
+    if (a.fs !== b.fs) throw coded("EXDEV", `cross-device link '${existing}' -> '${path}'`);
     return a.fs.link(a.rel, b.rel);
   },
   async realpath(fs, path) {
