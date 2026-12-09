@@ -110,3 +110,76 @@ test("registerCommand and defineCommand stage behind the restore-first setup", a
   assert.equal((await own.exec("lazy-tool")).stdout, "tool\n");
 });
 
+test("operations staged before the first need replay in their order", async () => {
+  const lazy = new Bash();
+  const holder = holderOf(lazy);
+  // The constructor stages the restore-first setup; these two follow it and must replay after it.
+  const order = [];
+  holder.stage(() => order.push("first"));
+  holder.stage(() => order.push("second"));
+  assert.equal(holder.instance, null);
+  assert.equal(holder.queue.length, 3);
+  // A first `exec` bypasses execSync's capability refusal and triggers the attach.
+  assert.deepEqual([(await lazy.exec("echo hi")).stdout, holder.instance === null], ["hi\n", false]);
+  assert.deepEqual(order, ["first", "second"], "staged work replays in issue order");
+  // The queue is consumed once: a second need neither replays it nor attaches again.
+  assert.deepEqual(holder.queue, []);
+  assert.equal(holder.attachNow(), holder.instance);
+  assert.deepEqual(order, ["first", "second"]);
+  // A staged function that throws keeps today's semantics: no instance, no stopped store, and the
+  // failure surfaces at the need that triggered the attach.
+  const failing = new Bash();
+  const dead = holderOf(failing);
+  dead.stage(() => { throw new Error("boom"); });
+  await assert.rejects(async () => failing.exec("echo hi"), /boom/);
+  assert.equal(dead.instance, null);
+  // A registerCommand issued on an unattached shell is the other synchronous need: it attaches, then
+  // the registration reaches the shell the attach created.
+  const direct = new Bash();
+  direct.registerCommand({ name: "direct-cmd", execute: () => ({ stdout: "D\n", stderr: "", exitCode: 0 }) });
+  assert.notEqual(holderOf(direct).instance, null);
+  assert.equal((await direct.exec("direct-cmd")).stdout, "D\n");
+});
+
+test("a compaction or a teardown before any use instantiates nothing", async () => {
+  const before = instanceCount();
+  // A default shell creates its volume on the restore, so its own dispose is reachable only after a
+  // first need; what matters is that a shell which was never used instantiates nothing on any entry.
+  const lazy = new Bash();
+  await lazy.compact();
+  assert.equal(instanceCount(), before, "a compaction of an unused shell instantiates nothing");
+  assert.equal(holderOf(lazy).instance, null);
+  // A compaction on a used shell still instantiates: that is today's behaviour, unchanged.
+  await lazy.exec("echo first");
+  assert.equal(instanceCount(), before + 1);
+  await lazy.compact();
+  assert.equal(instanceCount(), before + 2, "a rebuild keeps its own fresh store");
+});
+
+test("ensure() attaches synchronously on a loaded module and returns the same instance", () => {
+  const lazy = new Bash();
+  const holder = holderOf(lazy);
+  assert.equal(holder.instance, null);
+  const first = holder.ensure();
+  assert.notEqual(holder.instance, null, "ensure attached before yielding");
+  assert.equal(holder.attachNow(), holder.instance);
+  return first.then((inst) => assert.equal(inst, holder.instance));
+});
+
+test("the packaged entry keeps the deferral and a first exec still works", async () => {
+  const shell = new PublicBash();
+  assert.equal(bashState(shell).holder.instance, null);
+  assert.deepEqual(await shell.exec("echo hi").then((r) => [r.stdout, r.exitCode]), ["hi\n", 0]);
+});
+
+test("a failed deferred attach rethrows the same error on every later need", async () => {
+  const b = new PublicBash();
+  const holder = bashState(b).holder;
+  assert.equal(holder.instance, null);
+  const boom = new Error("staged failure");
+  holder.stage(() => { throw boom; });
+  assert.throws(() => b.getEnv(), boom);
+  assert.throws(() => b.getEnv(), boom);
+  await assert.rejects(holder.ensure(), boom);
+  assert.equal(holder.instance, null);
+});
