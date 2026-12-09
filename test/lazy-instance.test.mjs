@@ -81,7 +81,10 @@ test("every synchronous accessor answers like an eager shell", async () => {
 test("writeFile and writeFileSync land before the await, as on an eager shell", async () => {
   const lazy = new Bash();
   const now = eager();
-  await lazy.writeFile("/await.txt", "awaited");
+  // The attach happens inside the call, before its promise settles, as the eager shell's store exists.
+  const pending = lazy.writeFile("/await.txt", "awaited");
+  assert.notEqual(holderOf(lazy).instance, null, "writeFile attached synchronously, before its await");
+  await pending;
   lazy.fs.writeFileSync("/sync.txt", "synchronous");
   now.fs.writeFileSync("/sync.txt", "synchronous");
   await now.writeFile("/await.txt", "awaited");
@@ -94,10 +97,12 @@ test("writeFile and writeFileSync land before the await, as on an eager shell", 
   assert.equal(await listing(lazy, "/sync.txt"), await listing(now, "/sync.txt"));
 });
 
-test("registerCommand and defineCommand stage behind the restore-first setup", async () => {
+test("registerCommand attaches a deferred shell at the call; customCommands keep the eager attach", async () => {
   const lazy = new Bash();
+  assert.equal(holderOf(lazy).instance, null);
   let calls = 0;
   lazy.registerCommand({ name: "lazy-cmd", execute: () => { calls++; return { stdout: "ran\n", stderr: "", exitCode: 0 }; } });
+  assert.notEqual(holderOf(lazy).instance, null, "registration attached the shell it registers into");
   assert.equal(calls, 0, "registering runs nothing");
   assert.equal((await lazy.exec("lazy-cmd")).stdout, "ran\n");
   assert.equal(calls, 1);
@@ -141,7 +146,7 @@ test("operations staged before the first need replay in their order", async () =
   assert.equal((await direct.exec("direct-cmd")).stdout, "D\n");
 });
 
-test("a compaction or a teardown before any use instantiates nothing", async () => {
+test("a compaction before any use instantiates nothing", async () => {
   const before = instanceCount();
   // A default shell creates its volume on the restore, so its own dispose is reachable only after a
   // first need; what matters is that a shell which was never used instantiates nothing on any entry.
