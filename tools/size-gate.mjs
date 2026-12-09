@@ -36,7 +36,7 @@
 // isolation against a hostile build.
 // Node built-ins only.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,8 +50,15 @@ export const JUDGE_FILES = ["size-budget.json", "tools/size-gate.mjs", "tools/wa
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PANIC_RE = /\b(?:unwrap|expect)\s*\(|\b(?:panic|assert|assert_eq|assert_ne|debug_assert|unreachable|todo|unimplemented)!\s*\(/g;
 
+// Every gate input is read through this guard: a FIFO, device or directory is refused before the read
+// (a FIFO would block the gate forever, beyond the reach of any exception handler).
+export function readRegular(path, encoding) {
+  if (!statSync(path).isFile()) throw new Error(`size gate: ${path} is not a regular file`);
+  return readFileSync(path, encoding);
+}
+
 export function loadBudget(path) {
-  return JSON.parse(readFileSync(path, "utf8"));
+  return JSON.parse(readRegular(path, "utf8"));
 }
 
 export function measureFile(root, rel) {
@@ -75,13 +82,17 @@ function walkRs(dir, out = [], rootReal = null, seen = new Set()) {
       if (target !== root && !target.startsWith(root + "/")) throw new Error(`R4: symlink ${p} escapes the tree; refusing to guess`);
       if (seen.has(target)) continue;
       if (lstatSync(target).isDirectory()) { seen.add(target); walkRs(target, out, root, seen); }
-      else if (p.endsWith(".rs")) { seen.add(target); out.push(target); }
+      else if (p.endsWith(".rs")) {
+        if (!statSync(target).isFile()) throw new Error(`R4: ${p} is not a regular file; refusing to read it`);
+        seen.add(target); out.push(target);
+      }
     } else if (st.isDirectory()) {
       const rp = realpathSync(p);
       if (seen.has(rp)) continue;
       seen.add(rp);
       walkRs(p, out, root, seen);
     } else if (p.endsWith(".rs")) {
+      if (!st.isFile()) throw new Error(`R4: ${p} is not a regular file; refusing to read it`);
       const rp = realpathSync(p);
       if (seen.has(rp)) continue;
       seen.add(rp);
@@ -93,7 +104,7 @@ function walkRs(dir, out = [], rootReal = null, seen = new Set()) {
 
 export function countPanicSites(srcDir) {
   let total = 0;
-  for (const f of walkRs(srcDir)) total += (readFileSync(f, "utf8").match(PANIC_RE) ?? []).length;
+  for (const f of walkRs(srcDir)) total += (readRegular(f, "utf8").match(PANIC_RE) ?? []).length;
   return total;
 }
 
@@ -332,7 +343,13 @@ export function loadBaseJudges(baseRoot, { bootstrap = false } = {}) {
   if (missing.length) {
     return { baseBudget: null, bootstrap: true, from: `G-0 bootstrap (--allow-g0-bootstrap): base ${baseRoot} has no size judges yet; PR judges as the declared one-time exception` };
   }
-  return { baseBudget: JSON.parse(readFileSync(join(baseRoot, "size-budget.json"), "utf8")), bootstrap: false, from: `base judges ${baseRoot}` };
+  const baseBudget = JSON.parse(readRegular(join(baseRoot, "size-budget.json"), "utf8"));
+  // Only the declared bootstrap above runs without base judges: a base budget that parses to anything
+  // but an object (null included) would skip every base comparison.
+  if (!baseBudget || typeof baseBudget !== "object" || Array.isArray(baseBudget)) {
+    throw new Error(`size gate: base budget ${join(baseRoot, "size-budget.json")} is not a JSON object; refusing to judge without base judges (SZ §8.1)`);
+  }
+  return { baseBudget, bootstrap: false, from: `base judges ${baseRoot}` };
 }
 
 // Raise decisions resolve through the base branch Track store (SZ §8.2).
@@ -406,7 +423,7 @@ export function resolveRaiseDecision(trackDir, decisionId, { runCli = defaultRun
     return withVia(decideFromEvents(parsed, decisionId), "cli");
   }
   let text;
-  try { text = readFileSync(join(trackDir, "events.jsonl"), "utf8"); } catch { return null; }
+  try { text = readRegular(join(trackDir, "events.jsonl"), "utf8"); } catch { return null; }
   const events = [];
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
@@ -720,8 +737,11 @@ export function checkStructure(budget, base, authorized = [], measured = null) {
     // total stays within its cap; a raise is required only when that total
     // exceeds the cap, and the same-PR single-raise rule then applies.
     const grew = (measured?.rows ?? []).find((r) => r.id === f.id);
+    const dropped = baseBuilt ? (f.files ?? []).filter((x) => !(c.files ?? []).includes(x)) : [];
     if (baseBuilt && ((c.files ?? []).length === 0 || c.unbuilt)) {
       problems.push({ fail: `family ${f.id} was shipped and lost its files; unlisting a shipped file evades every cap` });
+    } else if (dropped.length) {
+      problems.push({ fail: `family ${f.id} dropped shipped artefact ${dropped.join(", ")}; unlisting a shipped file evades every cap` });
     } else if (grows && auth(f.id)) {
       // Ownership is checked below for every growth, authorized or not.
     } else if (grows && grew && grew.status !== "ok" && grew.status !== "breach") {
@@ -978,7 +998,7 @@ if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFile
   // Rule gates on the named build (§7 counts; strict end values arrive later).
   let rules = null;
   try {
-    rules = ruleCounts(readFileSync(namedPath), { maxBytes: budget.rules?.r6?.maxBytes, exceptions: budget.rules?.r6?.exceptions });
+    rules = ruleCounts(readRegular(namedPath), { maxBytes: budget.rules?.r6?.maxBytes, exceptions: budget.rules?.r6?.exceptions });
   } catch (e) {
     fails.push(`rules: cannot read the named core ${namedPath}: ${e.message}; build it with: make size`);
   }

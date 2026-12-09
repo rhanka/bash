@@ -1297,3 +1297,52 @@ test("a budget path that is not a regular file is refused before any read", (t) 
   const fifo = spawnSync("mkfifo", [join(dir, "js", "pipe")]);
   if (fifo.status === 0) assert.throws(() => measureFile(dir, "js/pipe"), /is not a regular file/);
 });
+
+test("a base budget that is not a JSON object is refused, null included", (t) => {
+  for (const text of ["null", "[]", "3", "\"x\""]) {
+    const pre = fixtureRoot(t, {});
+    mkdirSync(join(pre, "tools"), { recursive: true });
+    writeFileSync(join(pre, "size-budget.json"), text);
+    writeFileSync(join(pre, "tools", "size-gate.mjs"), "x");
+    writeFileSync(join(pre, "tools", "wasm-sections.mjs"), "x");
+    assert.throws(() => loadBaseJudges(pre), /is not a JSON object/, text);
+  }
+});
+
+test("a shipped family that drops one of several artefacts fails", () => {
+  const base = shippedFamily();
+  base.families[0].files = ["dist/js/fs.wasm", "dist/js/fs2.wasm"];
+  const pr = JSON.parse(JSON.stringify(base));
+  pr.families[0].files = ["dist/js/fs.wasm"];
+  const fails = checkStructure(pr, base, [], { rows: [{ id: "fs", gz: 20, status: "ok" }], merged: [] }).map((p) => p.fail).join("\n");
+  assert.match(fails, /family fs dropped shipped artefact dist\/js\/fs2\.wasm/);
+  // The same drop under an authorized raise still fails: a raise covers a cap, never an unlisting.
+  assert.match(checkStructure(pr, base, ["fs"], { rows: [{ id: "fs", gz: 20, status: "ok" }], merged: [] }).map((p) => p.fail).join("\n"), /dropped shipped artefact/);
+});
+
+test("every gate input refuses a FIFO before reading it", (t) => {
+  const dir = fixtureRoot(t, {});
+  const pipe = join(dir, "pipe");
+  if (spawnSync("mkfifo", [pipe]).status !== 0) { t.skip("mkfifo unavailable"); return; }
+  assert.throws(() => loadBudget(pipe), /is not a regular file/);
+  assert.throws(() => gate.readRegular(pipe), /is not a regular file/);
+  // The base budget path.
+  const base = fixtureRoot(t, {});
+  mkdirSync(join(base, "tools"), { recursive: true });
+  spawnSync("mkfifo", [join(base, "size-budget.json")]);
+  writeFileSync(join(base, "tools", "size-gate.mjs"), "x");
+  writeFileSync(join(base, "tools", "wasm-sections.mjs"), "x");
+  assert.throws(() => loadBaseJudges(base), /is not a regular file/);
+  // R4 sources, directly and behind an in-tree symlink.
+  const src = fixtureRoot(t, {});
+  spawnSync("mkfifo", [join(src, "a.rs")]);
+  assert.throws(() => countPanicSites(src), /a\.rs is not a regular file/);
+  const src2 = fixtureRoot(t, {});
+  spawnSync("mkfifo", [join(src2, "pipe")]);
+  symlinkSync(join(src2, "pipe"), join(src2, "b.rs"));
+  assert.throws(() => countPanicSites(src2), /b\.rs is not a regular file/);
+  // The track log behind a raise decision reads as no decision, never as a hang.
+  const track = fixtureRoot(t, {});
+  spawnSync("mkfifo", [join(track, "events.jsonl")]);
+  assert.equal(resolveRaiseDecision(track, "01ABC", { runCli: () => null }), null);
+});
