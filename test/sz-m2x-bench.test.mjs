@@ -54,7 +54,10 @@ test("a measured M2x block becomes one info row and carries no verdict", () => {
   assert.match(info.note, /info only/);
   const md = renderMarkdown({ ...baseResult(), m2x: info }, work);
   assert.equal(m2xLines(md).length, 1);
-  assert.match(md, /M2x \(deferred instantiation, info only\): new Bash\(\) \+ first exec\("echo hi"\) ours 1\.420 ms, base 1\.500 ms, ref 1\.400 ms \(900 samples\); construction and first exec counted together, no gate\./);
+  assert.match(md, /M2x \(deferred instantiation, info only\): new Bash\(\) \+ first exec\("echo hi"\) ours 1\.420 ms, base 1\.500 ms, ref 1\.400 ms \(samples: 900\); construction and first exec counted together, no gate\./);
+  const counted = m2xReport({ kind: "info", n: 900, counts: { ours: 900, base: 800, ref: 700 }, medians: { ours: 1.42, base: 1.5, ref: 1.4 } });
+  assert.match(renderMarkdown({ ...baseResult(), m2x: counted }, work), /\(samples: ours 900, base 800, ref 700\)/);
+  assert.doesNotMatch(counted.note, /unchanged/);
 });
 
 test("the M2x row never changes a gating line, a metric or the verdict", () => {

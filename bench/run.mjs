@@ -124,7 +124,7 @@ export function snapshotMeasured(snapshot) {
  * The shape mirrors `snapshotReport`: `info` with per-label medians, or `error`/`unavailable` with the
  * reason, and never a verdict field. */
 export function m2xReport(outcome) {
-  const note = "info only: M2x never changes the verdict; the deferral moves work from M2 to the first exec and leaves the total unchanged";
+  const note = "info only: M2x never changes the verdict; it shows the cost the deferral moves from M2 to the first exec, against the base and the reference";
   if (!outcome || outcome.kind === "unavailable") {
     return { unavailable: true, note: `${outcome?.reason ?? "no engine staged"}; gating metrics unaffected` };
   }
@@ -134,7 +134,7 @@ export function m2xReport(outcome) {
   }
   const m = outcome.medians ?? {};
   return { ours: m.ours ?? null, base: m.base ?? null, ref: m.ref ?? null,
-    n: outcome.n ?? null, note };
+    n: outcome.n ?? null, counts: outcome.counts ?? null, note };
 }
 
 /** Whether the info-only M2x row measured anything usable. */
@@ -163,7 +163,8 @@ export async function runM2xComparison({ oursUrl, baseUrl, refUrl, work, gate, p
       }
     }
     const medians = Object.fromEntries(names.map((n) => [n, distFn(samples[n], gate).median]));
-    return { kind: "info", medians, n: samples.ours.length };
+    const counts = Object.fromEntries(names.map((n) => [n, samples[n].length]));
+    return { kind: "info", medians, n: samples.ours.length, counts };
   } catch (e) {
     return { kind: "error", stage: "timing", error: e.message };
   }
@@ -390,10 +391,9 @@ async function main(argv = process.argv.slice(2)) {
   // measured against the snapshot kernel and the reference through the same
   // M1/M1c workloads. It runs after the gate so it cannot influence it, and every
   // failure is reported in results.json and the summary, never as a job failure.
-  const snapshot = snapshotReport(await runSnapshotComparison({
-    prRoot, oursUrl, refUrl, work, gate,
-    deps: { buildPlain, run, measureWarm, dist },
-  }));
+  // OD12 removed the image: the plain build and the shipped build are the same kernel, so the A9
+  // comparison would compare a build with itself. It is retired and says so in the summary.
+  const snapshot = snapshotReport({ kind: "unavailable", reason: "retired by OD12: no snapshot image exists, the plain and shipped builds are the same kernel" });
   if (snapshot.error) ownerNotices.push(`SZ-A9 snapshot comparison failed at ${snapshot.stage ?? "unknown stage"}: ${snapshot.error} (info only, gating metrics unaffected)`);
   // M2x (deferred instantiation), info only: "new Bash() + first exec", after the gate so it cannot
   // influence it. A failure is reported in results.json and in the summary, never as a job failure.
@@ -450,7 +450,7 @@ export function renderMarkdown(r, work) {
   // M2x (deferred instantiation), info only: its own line, never in the table.
   const x = r.m2x ?? {};
   const m2xLines = m2xMeasured(x) ? [
-    `M2x (deferred instantiation, info only): new Bash() + first exec(\"echo hi\") ours ${fmt(x.ours)} ms, base ${fmt(x.base)} ms, ref ${fmt(x.ref)} ms (${x.n ?? "?"} samples); construction and first exec counted together, no gate.`,
+    `M2x (deferred instantiation, info only): new Bash() + first exec(\"echo hi\") ours ${fmt(x.ours)} ms, base ${fmt(x.base)} ms, ref ${fmt(x.ref)} ms (samples: ${x.counts ? Object.entries(x.counts).map(([k, v]) => `${k} ${v}`).join(", ") : x.n ?? "?"}); construction and first exec counted together, no gate.`,
   ] : [`M2x unavailable: ${x.note ?? x.error ?? "no engine staged"}.`];
   const snapLines = snapshotMeasured(s) ? [
     `Snapshot comparison (SZ-A9, OD12, info only): M1 plain ${fmt(s.M1.plain, 1)} ms vs snapshot ${fmt(s.M1.snapshot, 1)} ms (ref ${fmt(s.M1.ref, 1)} ms), delta ${fmt(s.M1.deltaMs, 1)} ms, cap ${fmt(s.M1.cap, 1)} ms; M1c plain ${fmt(s.M1c?.plain)} ms vs snapshot ${fmt(s.M1c?.snapshot)} ms (ref ${fmt(s.M1c?.ref)} ms).`,
