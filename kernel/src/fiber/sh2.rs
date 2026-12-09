@@ -558,3 +558,143 @@ impl<'a> P<'a> {
     fn ex(&mut self, k: u8) -> ShRes<()> { if self.pk() == k { self.pos = nx(self.pos)?; Ok(()) } else { Err(err(E_SYNTAX)) } }
     fn sk(&mut self) -> ShRes<()> {
         loop {
+            let k = self.pk();
+            if k == T_SEMI || k == T_NEWLINE { self.pos = nx(self.pos)?; } else { break; }
+        }
+        Ok(())
+    }
+}
+fn hpk(p: &P, s: &[u8], w: &[u8]) -> bool {
+    if p.pk() != T_WORD { return false; }
+    match p.t.get(p.pos) { Some(t) => match s.get(t.s as usize..t.e as usize) { Some(v) => v == w, None => false }, None => false }
+}
+fn hsr(p: &mut P, k: u8) -> ShRes<()> { if p.pk() == k { p.pos = nx(p.pos)?; Ok(()) } else { Err(err(E_SYNTAX)) } }
+fn patch(c: &mut Chunk, at: usize, v: u32) -> ShRes<()> {
+    // Callers pass opcode offset; operand starts at +1.
+    let b = v.to_le_bytes(); let mut k = 0; let mut q = at.checked_add(1).ok_or(err(E_WORK))?;
+    while k < 4 { *c.code.get_mut(q).ok_or(err(E_SYNTAX))? = b[k]; q = nx(q)?; k = nx(k)?; }
+    Ok(())
+}
+fn emit_all(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize) -> ShRes<()> {
+    if dep > MAX_DEPTH { return Err(err(E_DEPTH)); }
+    p.sk()?;
+    while p.pk() != T_EOF {
+        work_ok(work, 1)?; emit_cmd(p, c, work, dep)?; list_tail(p, c, work, dep)?; p.sk()?;
+    }
+    Ok(())
+}
+fn list_tail(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize) -> ShRes<()> {
+    loop {
+        let k = p.pk();
+        if k == T_AND {
+            p.pos = nx(p.pos)?; p.sk()?;
+            let j = idx32(c.code.len())? as usize;
+            c.u8(OP_JNZ)?; c.u32(0)?; emit_cmd(p, c, work, dep)?; patch(c, j, idx32(c.code.len())?)?;
+        } else if k == T_OR {
+            p.pos = nx(p.pos)?; p.sk()?;
+            let j = idx32(c.code.len())? as usize;
+            c.u8(OP_JZ)?; c.u32(0)?; emit_cmd(p, c, work, dep)?; patch(c, j, idx32(c.code.len())?)?;
+        } else { break; }
+    }
+    Ok(())
+}
+fn emit_until(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize, stops: &[u8]) -> ShRes<()> {
+    p.sk()?;
+    while p.pk() != T_EOF {
+        let mut hit = false; let mut i = 0;
+        while i < stops.len() { if p.pk() == stops[i] { hit = true; break; } i = nx(i)?; }
+        if hit { break; }
+        emit_cmd(p, c, work, dep)?; list_tail(p, c, work, dep)?; p.sk()?;
+    }
+    Ok(())
+}
+fn emit_cmd(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize) -> ShRes<()> {
+    if dep > MAX_DEPTH { return Err(err(E_DEPTH)); }
+    let mut neg = false;
+    if p.pk() == T_BANG { p.pos = nx(p.pos)?; neg = true; }
+    match p.pk() {
+        T_IF => { hsr(p, T_IF)?; emit_until(p, c, work, nx(dep)?, &[T_THEN])?; hsr(p, T_THEN)?; let jz = idx32(c.code.len())? as usize; c.u8(OP_JNZ)?; c.u32(0)?; emit_until(p, c, work, nx(dep)?, &[T_ELIF, T_ELSE, T_FI])?; let je = idx32(c.code.len())? as usize; c.u8(OP_JMP)?; c.u32(0)?; patch(c, jz, idx32(c.code.len())?)?;
+            while p.pk() == T_ELIF { p.pos = nx(p.pos)?; emit_until(p, c, work, nx(dep)?, &[T_THEN])?; hsr(p, T_THEN)?; let j2 = idx32(c.code.len())? as usize; c.u8(OP_JNZ)?; c.u32(0)?; emit_until(p, c, work, nx(dep)?, &[T_ELIF, T_ELSE, T_FI])?; let jj = idx32(c.code.len())? as usize; c.u8(OP_JMP)?; c.u32(0)?; patch(c, j2, idx32(c.code.len())?)?; let _ = jj; }
+            if p.pk() == T_ELSE { p.pos = nx(p.pos)?; emit_until(p, c, work, nx(dep)?, &[T_FI])?; }
+            patch(c, je, idx32(c.code.len())?)?; hsr(p, T_FI)?;
+        }
+        T_WHILE => { hsr(p, T_WHILE)?; let top = idx32(c.code.len())?; emit_until(p, c, work, nx(dep)?, &[T_DO])?; hsr(p, T_DO)?; let jz = idx32(c.code.len())? as usize; c.u8(OP_JNZ)?; c.u32(0)?; emit_until(p, c, work, nx(dep)?, &[T_DONE])?; c.u8(OP_JMP)?; c.u32(top)?; patch(c, jz, idx32(c.code.len())?)?; hsr(p, T_DONE)?; }
+        T_FOR => { hsr(p, T_FOR)?;
+            let vt = p.pt()?; if vt.kind != T_WORD { return Err(err(E_SYNTAX)); }
+            let var = sl(p.src, vt.s as usize, vt.e as usize)?.to_vec(); p.pos = nx(p.pos)?;
+            if p.pk() == T_IN { p.pos = nx(p.pos)?; }
+            let mut ws: KVec<KBytes> = KVec::new_in(&c.code.budget());
+            while p.pk() == T_WORD {
+                let t = p.pt()?; let w = sl(p.src, t.s as usize, t.e as usize)?.to_vec(); p.pos = nx(p.pos)?;
+                let mut kb: KBytes = KVec::new_in(&c.code.budget()); kb.try_extend_from_slice(&w)?; ws.try_push(kb)?;
+            }
+            p.sk()?; hsr(p, T_DO)?;
+            let vid = c.add_str(&var)?;
+            let body_pos = p.pos;
+            if ws.is_empty() {
+                let j = idx32(c.code.len())? as usize;
+                c.u8(OP_JMP)?; c.u32(0)?;
+                p.pos = body_pos;
+                emit_until(p, c, work, nx(dep)?, &[T_DONE])?;
+                patch(c, j, idx32(c.code.len())?)?;
+            } else {
+                let mut i = 0;
+                while i < ws.len() {
+                    let w = match ws.get(i) { Some(v) => v.as_slice().to_vec(), None => return Err(err(E_SYNTAX)) };
+                    eword(&w, c)?; c.u8(OP_SET)?; c.u32(vid)?;
+                    p.pos = body_pos;
+                    emit_until(p, c, work, nx(dep)?, &[T_DONE])?;
+                    i = nx(i)?;
+                }
+            }
+            hsr(p, T_DONE)?;
+        }
+        T_WORD => { emit_pipe(p, c, work)?; }
+        _ => return Err(err(E_SYNTAX)),
+    }
+    if neg { c.u8(OP_NOT)?; }
+    Ok(())
+}
+fn emit_pipe(p: &mut P, c: &mut Chunk, work: &mut u64) -> ShRes<()> {
+    c.u8(OP_PIPE0)?;
+    emit_simple(p, c, work)?;
+    while p.pk() == T_PIPE { p.pos = nx(p.pos)?; emit_simple(p, c, work)?; }
+    Ok(())
+}
+fn emit_simple(p: &mut P, c: &mut Chunk, work: &mut u64) -> ShRes<()> {
+    if hpk(p, p.src, b"[[") {
+        p.pos = nx(p.pos)?;
+        let mut lhs: Vec<u8> = Vec::new(); let mut rhs: Vec<u8> = Vec::new(); let mut seen = false;
+        loop {
+            if p.pk() == T_EOF { return Err(err(E_SYNTAX)); }
+            if hpk(p, p.src, b"]]") { p.pos = nx(p.pos)?; break; }
+            if hpk(p, p.src, b"==") { seen = true; p.pos = nx(p.pos)?; continue; }
+            let t = p.pt()?; if t.kind != T_WORD { return Err(err(E_SYNTAX)); }
+            p.pos = nx(p.pos)?;
+            let w = sl(p.src, t.s as usize, t.e as usize)?.to_vec();
+            if !seen { lhs = w; } else { rhs = w; }
+        }
+        if !seen { return Err(err(E_SYNTAX)); }
+        eword(&lhs, c)?; eword(&rhs, c)?; c.u8(OP_COND_EQ)?;
+        return Ok(());
+    }
+    let mut argc: u32 = 0;
+    loop {
+        work_ok(work, 1)?;
+        if p.pk() != T_WORD { break; }
+        let t = p.pt()?; let w = sl(p.src, t.s as usize, t.e as usize)?.to_vec(); p.pos = nx(p.pos)?;
+        let f = atn(&w, 0);
+        if f == b'>' || f == b'<' {
+            let mut i = 0;
+            while i < w.len() && atn(&w, i).is_ascii_digit() { i = nx(i)?; }
+            let op = at(&w, i)?;
+            let kind: u32 = if op == b'<' { 0 } else if sx(&w, i, 1) == b'>' { 2 } else { 1 };
+            let skip = if kind == 2 { 2 } else { 1 };
+            let tail = sl(&w, i.checked_add(skip).ok_or(err(E_WORK))?, w.len())?.to_vec();
+            let name = if !tail.is_empty() { tail } else {
+                // Spaced form: `> file` — filename is next word.
+                if p.pk() != T_WORD { return Err(err(E_SYNTAX)); }
+                let ft = p.pt()?; let fw = sl(p.src, ft.s as usize, ft.e as usize)?.to_vec(); p.pos = nx(p.pos)?; fw
+            };
+            let nid = c.add_str(&name)?; c.u8(OP_REDIR)?; c.u32(kind)?; c.u32(nid)?; continue;
+        }
