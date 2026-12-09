@@ -195,6 +195,8 @@ export async function compact(bash) {
   const B = bashState(bash);
   // A deferred default shell that was never used has no store to compact and none to rebuild: nothing
   // is instantiated for it. Every other holder, an eager or browser one included, keeps today's path.
+  // A failed deferred attach is reported, never skipped as an unused shell.
+  if (B.holder.failed) throw B.holder.failed[0];
   if (B.holder.deferred && !B.holder.instance && !B.volumeHolder?.instance) return;
   const vs = fsState(B.volumeFs ?? B.rootFs);
   const shells = peers(B, vs);

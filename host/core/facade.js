@@ -456,16 +456,17 @@ export function createFacade(loader, { browser = false } = {}) {
         restoreFirst.restoreFirst = true;
         B.holder.stage(restoreFirst);
       } else {
+        // A non-default shell is eager even when it shares the volume of an unused default shell: the
+        // borrowed store attaches first, so this shell's construction errors stay in its constructor
+        // and never discard the other shell's store. attachNow() only attaches a deferred holder.
+        B.volumeHolder?.attachNow();
+        B.holder.attachNow();
         const shellConfig = buildShellConfig();
         B.holder.stage((inst) => {
           const { vfs } = fsState(rootFs);
           if (userFs !== null || separate) inst.call(() => vfs.mountHost(utf8("/"), 1));
           B.shell = inst.call(() => inst.engine.Shell.create(vfs, shellConfig));
         });
-        // A non-default shell is eager even when it shares the volume of an unused default shell: its
-        // construction errors stay in the constructor. attachNow() only attaches a deferred holder.
-        B.volumeHolder?.attachNow();
-        B.holder.attachNow();
       }
     }
 
