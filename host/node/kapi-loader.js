@@ -1,8 +1,6 @@
-// B1 spike loader: closed ids, shared memory, direct wasm-to-wasm k.* binding,
-// table growth with fixed (i32,i32,i32)->i32 call_indirect, load-module handler.
+// B1 spike loader: closed ids, shared memory, direct wasm-to-wasm k.* binding, load-module handler.
+// The family module comes from the file the caller names, so this file reads no path of its own.
 import { readFileSync, existsSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 
 export const BUILD_ID = 0xB15EED01;
 export const FAMILIES = Object.freeze(["dev", "re", "fs", "tp"]);
@@ -29,19 +27,15 @@ export function buildOk(id) {
   return id === BUILD_ID;
 }
 
-// Registry: family name -> { instance, exports, tableIndex }
+// Registry of the standalone walk below: family name -> { instance, exports, table }. The shells load
+// their families through `familyLoader` instead, whose registry lives on the instance it serves.
 const registry = new Map();
 
-function familyPath(name) {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return join(here, "..", "..", "tmp", "spike-b1", `${name}.wasm`);
-}
-
-async function instantiateFamily(name, coreExports, coreMemory, opts = {}) {
+async function instantiateFamily(name, file, coreExports, coreMemory, opts = {}) {
   const id = nameToId(name);
   if (id === null) throw new Error(`load-module: unknown id ${name}`);
-  if (!existsSync(familyPath(name))) throw new Error(`load-module: missing file ${name}`);
-  const bytes = readFileSync(familyPath(name));
+  if (!existsSync(file)) throw new Error(`load-module: missing file ${name}`);
+  const bytes = readFileSync(file);
   const mod = await WebAssembly.compile(bytes);
   const wantBuild = opts.buildId ?? BUILD_ID;
   if (!buildOk(wantBuild)) throw new Error(`load-module: build skew ${wantBuild.toString(16)}`);
@@ -80,13 +74,20 @@ async function instantiateFamily(name, coreExports, coreMemory, opts = {}) {
   return { instance, exports: ex, table, bytes: bytes.length };
 }
 
+// Builds the file path of a family module named by id or name; the default layout is the spike's
+// build directory, which only `bench/spike-b1.mjs` and the loader tests name explicitly.
+export function familyPath(name, root) {
+  if (root === undefined) throw new Error("load-module: no family directory");
+  return `${root}/${name}.wasm`;
+}
+
 export async function loadModule(idOrName, coreExports, coreMemory, opts = {}) {
   const name = typeof idOrName === "number" ? idToName(idOrName) : idOrName;
   if (!name || nameToId(name) === null) return { error: "unknown-family-id" };
   const hit = registry.get(name);
   if (hit) return { loaded: name, cached: true };
   try {
-    const r = await instantiateFamily(name, coreExports, coreMemory, opts);
+    const r = await instantiateFamily(name, familyPath(name, opts.root), coreExports, coreMemory, opts);
     return { loaded: name, cached: false, bytes: r.bytes };
   } catch (e) {
     return { error: e.message };
@@ -147,4 +148,55 @@ export function pollCode(kind, a, b, c) {
 // Stack guard: pattern check after family calls. Mismatch poisons.
 export function checkGuard(got, expected = 0xBA5EBABE) {
   return got === expected;
+}
+
+/**
+ * B1 family dispatch: loads one family into ONE instance. `instance` is the enabled core the host linked;
+ * the family is instantiated with that instance's memory and with `k.*` imports that are the core's own
+ * wasm functions (wasm to wasm, no JS shim), then its callbacks are handed to the kernel (`family_take`),
+ * which registers them for this instance only. Nothing here is module state: two instances load the same
+ * family independently.
+ */
+export function familyLoader(name, instance, { file, allow = ALLOW_SET, read = readFileSync } = {}) {
+  const load = async () => {
+    const id = nameToId(name);
+    if (id === null) throw new Error(`load-module: unknown family ${name}`);
+    const core = instance._kernel;
+    if (!core) throw new Error("load-module: the instance exposes no kernel exports");
+    const mod = await WebAssembly.compile(read(file));
+    const k = {};
+    for (const imp of WebAssembly.Module.imports(mod)) {
+      if (imp.kind === "memory") continue;
+      if (imp.module !== "k" || !allow.has(imp.name)) throw new Error(`import gate: ${imp.module}.${imp.name}`);
+      const fn = core[`k_${imp.name}`];
+      if (typeof fn !== "function") throw new Error(`kapi bind: missing core export k_${imp.name}`);
+      k[imp.name] = fn;
+    }
+    const { exports } = await WebAssembly.instantiate(mod, { memory: { memory: core.memory }, k });
+    for (const fn of ["start", "resume", "drop", "counter"]) {
+      if (typeof exports[fn] !== "function") throw new Error(`${name}: missing export ${fn}`);
+    }
+    // Dispatch through this instance's exported table (the standard wasm pattern): grow THIS
+    // instance's table, store the family's entry in the new slot, then hand the kernel the slot
+    // index (`family_take`), which records it for dispatch. Index 0 is the null reference, so a
+    // table that starts empty burns its first slot and records the next one.
+    const table = core.__indirect_function_table;
+    if (!(table instanceof WebAssembly.Table)) throw new Error(`${name}: the core exports no function table`);
+    let idx = table.grow(1);
+    if (idx === 0) idx = table.grow(1);
+    table.set(idx, exports.start);
+    const taken = instance.util.guestRef((c) => c.family_take(idx));
+    if (taken !== 1) throw new Error(`${name}: the kernel refused the load`);
+    registry.set(name, { instance, exports, table, index: idx });
+    return { name, exports };
+  };
+  const job = load();
+  job.catch(() => {});
+  return job;
+}
+
+/** The most recently loaded family's exports by name (the spike bench's oracle door: its `counter`
+ * export reads how many runs that family instance completed). Null until one loads. */
+export function peekFamily(name) {
+  return registry.get(name)?.exports ?? null;
 }
