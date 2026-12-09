@@ -1531,6 +1531,73 @@ mod tests {
         v.op(Op::WriteFile { path: p, data: d, offset: Some(0), truncate: true, mode: None, mtime_ms: None })
     }
 
+    /// Every observable of a volume: each entry with its kind, inode, mode, mtime and bytes, the
+    /// content account, the next inode and the changed set.
+    fn state(v: &Vfs) -> std::vec::Vec<std::vec::Vec<u8>> {
+        let inner = v.inner.borrow();
+        let mut out = std::vec::Vec::new();
+        for (k, n) in inner.map.iter() {
+            let mut row = k.as_slice().to_vec();
+            row.extend(format!(" {:?} {} {:o} {}", n.kind(), n.ino, n.mode, n.mtime_ms).bytes());
+            if let Content::File(b) = &n.content {
+                let b = b.borrow();
+                let mut buf = std::vec![0u8; b.len() as usize];
+                b.read_at(0, &mut buf);
+                row.push(b' ');
+                row.extend(buf);
+            }
+            out.push(row);
+        }
+        out.push(format!("content {} next {}", inner.content, inner.next_ino).into_bytes());
+        drop(inner);
+        for e in v.peek_dirty().unwrap().iter() {
+            out.push([b"dirty ".as_slice(), e.path.as_slice(), if e.removed { b" -" } else { b" +" }].concat());
+        }
+        out
+    }
+
+    #[test]
+    fn create_new_file_matches_the_ordinary_whole_write() {
+        let setup = |v: &Vfs| {
+            v.op(Op::Mkdir { path: b"/bin", recursive: true, mode: Some(0o755) }).unwrap();
+            v.op(Op::Mkdir { path: b"/usr/bin", recursive: true, mode: Some(0o755) }).unwrap();
+        };
+        let files: [(&[u8], &[u8]); 4] = [(b"/bin/ls", b"#!/bin/bash\nls\n"), (b"/usr/bin/ls", b"x"), (b"/bin/empty", b""), (b"/top", b"t")];
+        let (fast, slow) = (vol(1 << 20), vol(1 << 20));
+        setup(&fast);
+        setup(&slow);
+        for (path, data) in files {
+            assert_eq!(fast.create_new_file(path, data), Some(Ok(())), "{}", String::from_utf8_lossy(path));
+            write(&slow, path, data).unwrap();
+        }
+        assert_eq!(state(&fast), state(&slow));
+    }
+
+    #[test]
+    fn create_new_file_declines_every_case_the_path_walk_could_change() {
+        let v = vol(1 << 20);
+        v.op(Op::Mkdir { path: b"/d", recursive: true, mode: None }).unwrap();
+        write(&v, b"/f", b"f").unwrap();
+        v.op(Op::Symlink { source: b"/d", target: b"/l" }).unwrap();
+        // An existing entry, a missing parent, a file parent, a link parent, the root, a trailing slash.
+        for key in [b"/f".as_slice(), b"/missing/x", b"/f/x", b"/l/x", b"/", b"/d/"] {
+            assert_eq!(v.create_new_file(key, b"y"), None, "{}", String::from_utf8_lossy(key));
+        }
+        // A pending write total belongs to the ordinary write that consumes it.
+        v.write_total.set(1);
+        assert_eq!(v.create_new_file(b"/d/x", b"y"), None);
+        v.write_total.set(u64::MAX);
+        // A mount anywhere declines: the ordinary walk resolves it.
+        v.mount_host(b"/m", 1).unwrap();
+        assert_eq!(v.create_new_file(b"/d/x", b"y"), None);
+        // The content cap still binds on the fast path.
+        let small = vol(1 << 20);
+        small.content_cap.set(4);
+        small.op(Op::Mkdir { path: b"/d", recursive: true, mode: None }).unwrap();
+        assert_eq!(small.create_new_file(b"/d/x", b"12345"), Some(Err(Code::NoSpace)));
+        assert_eq!(write(&small, b"/d/x", b"12345").err(), Some(Code::NoSpace));
+    }
+
     #[test]
     fn host_view_needs_exactly_one_waiter_with_live_fds() {
         let (a, b, c) = ((3, 1u64 << 63), (4, 1u64 << 62), (5, 0u64));
