@@ -8,12 +8,6 @@ import { KernelPoisonedError } from "./errors.js";
  */
 export const INTERNAL = Symbol.for("@sentropic/bash.internal");
 
-/** Constructions so far: the observation the deferred-instantiation tests count (`instanceCount`). */
-let constructions = 0;
-
-/** How many `Instance` objects this process has constructed (tests only; never read in production). */
-export const instanceCount = () => constructions;
-
 /** Resolves the main core and any shim modules requested by an injected adapter. */
 function coreModules(main, shims) {
   const cache = new Map();
@@ -22,7 +16,7 @@ function coreModules(main, shims) {
     let m = cache.get(path);
     if (!m) {
       const bytes = shims?.[path];
-      if (!bytes) throw new Error(`unknown core module ${path}`);
+      if (!bytes) throw new Error(`unknown module ${path}`);
       m = new WebAssembly.Module(bytes);
       cache.set(path, m);
     }
@@ -35,7 +29,6 @@ export class Instance {
   constructor(mainModule, hooks) {
     const impl = hooks?.kernel;
     const instantiate = impl?.instantiate ?? productionInstantiate;
-    constructions++;
     this.hooks = hooks;
     this.poisoned = false;
     this.waiters = new Set();

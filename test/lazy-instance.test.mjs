@@ -8,10 +8,22 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { bashState, createFacade, defineCommand } from "../host/core/facade.js";
-import { instanceCount, INTERNAL } from "../host/core/instance.js";
+import { INTERNAL } from "../host/core/instance.js";
 import { Bash as PublicBash } from "../host/index.js";
 import { nodeLoader } from "../host/node/load.js";
 import { repoRoot } from "./helpers.mjs";
+
+// Count kernel constructions without a shipped counter: the binding instantiates through the global
+// `WebAssembly.Instance`, so wrapping it here observes every construction this process makes.
+let constructions = 0;
+const RealInstance = globalThis.WebAssembly.Instance;
+globalThis.WebAssembly.Instance = class extends RealInstance {
+  constructor(...args) {
+    constructions++;
+    super(...args);
+  }
+};
+const instanceCount = () => constructions;
 
 const prodCore = () => new WebAssembly.Module(readFileSync(join(repoRoot, "dist/js/kernel/kernel.core.wasm")));
 const loaderFor = (mod) => ({ ...nodeLoader, syncModule: () => mod, asyncModule: () => Promise.resolve(mod), precompile: () => Promise.resolve() });
