@@ -164,7 +164,10 @@ export function createInMemoryFs(loader) {
       // attach skips the eager `configure`; the restore-first staged function owns
       // store creation instead. OD12 (a): the shipped kernel carries no snapshot, so
       // `createFacade` sets it only when the loaded core exports `__restore_default`.
-      const holder = internal?.holder ?? new Holder(loader, hooks, ceiling, { expectRestore: internal?.deferVfs === true });
+      // `deferAttach` makes that holder deferred (owner decision: deferred instantiation):
+      // `new Bash()` builds the layout queue here and instantiates nothing.
+      const holder = internal?.holder ?? new Holder(loader, hooks, ceiling,
+        { expectRestore: internal?.deferVfs === true, deferred: internal?.deferAttach === true });
       const st = {
         holder, vfs: null, owner: internal?.owner ?? null,
         maxStringLength: internal?.maxStringLength ?? limits.maxStringLength,
@@ -179,12 +182,17 @@ export function createInMemoryFs(loader) {
       if (initialFiles !== undefined) addFiles(this, initialFiles);
     }
 
-    /** Runs `fn(instance)` now on a ready store, else staged before compilation. */
+    /**
+     * Runs `fn(instance)`. A lazy holder attaches here first, so a synchronous write lands before the call
+     * returns and a later synchronous read of the same volume sees it; only a holder with no compiled module
+     * yet stages `fn` ahead of compilation.
+     */
     #sync(fn) {
       const holder = STATE.get(this).holder;
-      if (!holder.instance) return holder.stage(fn);
-      holder.instance.check();
-      return fn(holder.instance);
+      const inst = holder.attachNow();
+      if (!inst) return holder.stage(fn);
+      inst.check();
+      return fn(inst);
     }
 
     mkdirSync(path, options) {
@@ -220,7 +228,7 @@ export function createInMemoryFs(loader) {
 
     getAllPaths() {
       const st = STATE.get(this);
-      const inst = st.holder.instance;
+      const inst = st.holder.attachNow();
       if (!inst) throw new TypeError("the kernel module is not compiled yet: call `await Bash.precompile()` before synchronous reads");
       inst.check();
       return volumeOp(st, inst, { tag: "all-paths" }, "readdir", "/").map((p) => decodeUtf8(p));

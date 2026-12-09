@@ -111,7 +111,8 @@ export function runSync(gen) {
  * @param {object} o normalized options: { env: [name, value][], envGiven, replaceEnv, cwd, rawScript, stdin: Uint8Array, args: string[], signal, bypass, parent }
  */
 export function* execLoop(B, script, o) {
-  const inst = B.holder.instance;
+  // Only a lazy holder reaches this point unattached (a first `exec`); the setup has already run.
+  const inst = B.holder.attachNow();
   inst.check();
   const L = B.limits;
   // Pre-checks (7.3 step 1): nothing is lowered, no kernel call is made.
@@ -176,7 +177,10 @@ export function* execLoop(B, script, o) {
         // (spec L7a 7.23). A missing directory or a lost separate volume keeps the request.
         const st = fsState(B.volumeFs ?? B.rootFs);
         try {
-          const r = st.holder.instance.call(() => st.vfs.op({ tag: "real-path", val: utf8(candidate) }));
+          // The fiber's store is attached by now; a lazy holder is taken as it is, never attached here.
+          const target = st.holder.instance;
+          if (!target) throw new KernelPoisonedError();
+          const r = target.call(() => st.vfs.op({ tag: "real-path", val: utf8(candidate) }));
           const path = r.tag === "ok" && decodeUtf8(r.val.val);
           if (path && !stringLimit([path], L.maxStringLength, B.headroom)) cwd = path;
         } catch {
@@ -343,6 +347,8 @@ export function serveKernelVolume(x, pc, volFs) {
   const ops = pc.req.val.ops;
   const bound = Math.min(1 << 20, Math.floor(x.B.headroom / 2));
   const st = fsState(volFs);
+  // A lazy holder behind a mount is never attached from here: an unattached one gives `io` per op, as a
+  // lost one does.
   const target = st.holder.instance;
   const io = (op) => ({ tag: "err", val: { code: "io", path: batchOpPath(op) } });
   if (!target || target.poisoned) return { outcome: { tag: "fs", val: ops.map(io) } };

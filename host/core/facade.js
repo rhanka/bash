@@ -36,7 +36,9 @@ export function deadlineFor(B, timeoutMs, start) {
 const later = (B, f) => (B.seeded = Promise.all([B.seeded, loadExt()]).then(([, { ext }]) => f(ext)));
 
 export async function setupReason(B, control, ready) {
-  if (ready || B.seeded || !B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
+  // A lazy holder is never pre-attached, so emptiness says nothing: the setup is awaited whenever a caller
+  // has something to await (a `ready` workspace, a seeded shell, a second holder).
+  if (ready || B.seeded || B.holder.deferred || !B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
     const early = cancelReason(control);
     if (early) return early;
     const setup = (async () => {
@@ -366,7 +368,7 @@ export function createFacade(loader, { browser = false } = {}) {
         holder = volumeHolder;
         rootFs = branded;
       } else {
-        rootFs = new InMemoryFs(undefined, { [INTERNAL]: { hooks, profile, maxFileSystemBytes: limits.maxFileSystemBytes, maxStringLength: limits.maxStringLength, deferVfs: restorable } });
+        rootFs = new InMemoryFs(undefined, { [INTERNAL]: { hooks, profile, maxFileSystemBytes: limits.maxFileSystemBytes, maxStringLength: limits.maxStringLength, deferVfs: restorable, deferAttach: restorable } });
         holder = fsState(rootFs).holder;
       }
       if (hooks?.ceilingBytes === undefined && isolation === "shared") volumeHolder?.raiseCeiling(effective);
@@ -485,7 +487,9 @@ export function createFacade(loader, { browser = false } = {}) {
     registerCommand(command) {
       const B = STATE.get(this);
       if (B.agentExec) throw fail("invalid agent option");
-      B.holder.instance?.check();
+      // A deferred holder attaches here: registering a command is a synchronous requirement of the
+      // kernel, so the attach happens at this call and the new name reaches the shell it just created.
+      B.holder.attachNow()?.check();
       this.#register(B, command, true);
     }
 
@@ -495,7 +499,7 @@ export function createFacade(loader, { browser = false } = {}) {
 
     getCwd() {
       const B = STATE.get(this);
-      const inst = B.holder.instance;
+      const inst = B.holder.attachNow();
       if (!inst) return B.initialCwd;
       inst.check();
       return decodeUtf8(inst.call(() => B.shell.cwd()));
@@ -503,7 +507,7 @@ export function createFacade(loader, { browser = false } = {}) {
 
     getEnv() {
       const B = STATE.get(this);
-      const inst = B.holder.instance;
+      const inst = B.holder.attachNow();
       if (!inst) return nullObject(Object.entries(B.initialEnv));
       inst.check();
       return envToObject(inst.call(() => B.shell.env()));
@@ -519,7 +523,9 @@ export function createFacade(loader, { browser = false } = {}) {
 
     async #file(method, path, ...rest) {
       const B = STATE.get(this);
-      B.holder.instance?.check();
+      // A lazy holder attaches before the await: a caller's write must be visible to a later synchronous
+      // read of the same shell, exactly as it is on an eager one.
+      B.holder.attachNow()?.check();
       if (B.agentExec) return B.userFs[method](path, ...rest);
       if (B.seeded) await B.seeded;
       return this.fs[method](resolvePath(B.initialCwd, path), ...rest);
@@ -588,13 +594,13 @@ export function createFacade(loader, { browser = false } = {}) {
     execSync(commandLine, options) {
       const B = STATE.get(this);
       if (typeof commandLine !== "string") throw fail("the command line must be a string");
-      B.holder.instance?.check();
+      const inst = B.holder.attachNow();
+      inst?.check();
       if (B.seeded || B.userFs || B.fetch || B.sleep || B.commands.size > 0 || B.network !== undefined) throw new AsyncCapabilityError();
-      if (!B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
+      if (!inst || (B.volumeHolder && !B.volumeHolder.instance)) {
         throw new AsyncCapabilityError("execSync needs the kernel module: call `await Bash.precompile()` first");
       }
       const o = this.#normalize(B, options, true);
-      B.holder.instance.check();
       return this.#runLogged(B, commandLine, o, true);
     }
 

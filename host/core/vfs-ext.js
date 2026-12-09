@@ -26,7 +26,8 @@ async function provide(entry, syscall, path) {
   return encodeContent(data);
 }
 
-/** Publishes provider bytes at the path captured by the token fields `f`, with the stub's metadata. */
+/** Publishes provider bytes at the path captured by the token fields `f`, with the stub's metadata. The
+ * volume is attached: a stub token exists only after its registration ran on that instance. */
 const publish = (st, f, entry, bytes) =>
   writeChunks(st, st.holder.instance, utf8(f[4]), bytes, { mode: entry.mode, mtime: Number(entry.mtimeMs) }, false, f[4]);
 

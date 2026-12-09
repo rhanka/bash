@@ -287,7 +287,8 @@ function admit(B, script, bytes, work, charge) {
   const remaining = work - copy;
   const analysisWork = Math.min(100_000, remaining);
   const meter = { work: 0 };
-  const report = analyzeSites(B.holder.instance, B.limits, script, analysisWork, meter);
+  // The agent entry runs after its workspace is ready, so the store is attached here.
+  const report = analyzeSites(B.holder.attachNow(), B.limits, script, analysisWork, meter);
   if (report === undefined) return analysisWork < remaining ? "shape" : undefined;
   if (charge(meter.work)) return admitAgentScript(report, charge);
 }
