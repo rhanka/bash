@@ -195,7 +195,9 @@ impl Shell {
             "Name:\tbash\nState:\tR (running)\nPid:\t{pid}\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n"))?;
         // The system entries, each after its parent; `/home/user` and `/tmp` follow a default layout.
         let mut order = KVec::with_capacity_in(LAYOUT.len() + 3, &self.meta)?;
-        for &entry in &LAYOUT {
+        // `/home`, the last entry, belongs to the default layout only.
+        let shared = if default_layout { LAYOUT.len() } else { LAYOUT.len() - 1 };
+        for &entry in &LAYOUT[..shared] {
             order.try_push(entry)?;
         }
         if default_layout {

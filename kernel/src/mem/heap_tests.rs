@@ -451,7 +451,7 @@ fn one_growth_absorbs_a_whole_setup() {
     assert_eq!(h.footprint(), 3 * PAGE as u64, "the reserve page and the new two-page region");
     assert_eq!(validate(&h, &f), 0);
     assert_eq!(f.starts.len(), 2, "the reserve page and the region the setup starts in");
-    assert_eq!(f.used, 3, "one memory.grow for the reserve and one for the setup");
+    assert_eq!(f.used, 3, "one page request for the reserve and one for the setup");
     let grown = h.footprint();
     // The setup allocates inside that region: a burst of small blocks and one large one. None of it asks
     // for a page, so the footprint is the one the pre-grow installed.
