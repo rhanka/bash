@@ -1,4 +1,4 @@
-.PHONY: hooks check-attribution check-no-python check-no-deps build test bench check check-quick commit
+.PHONY: hooks check-attribution check-no-python check-no-deps build test bench size check check-quick commit
 
 ATTRIBUTION_RANGE ?= --all
 
@@ -29,7 +29,22 @@ bench:
 	# bench/ (run.mjs fails if the flag is set against a base with judges).
 	node "$${BENCH_BASE_ROOT}/bench/run.mjs" --base-root "$${BENCH_BASE_ROOT}" --pr-root . --out tmp/bench-results $(BENCH_ARGS)
 
-check: check-attribution check-no-python check-no-deps build
+SIZE_BASE_ROOT ?= tmp/size-base
+SIZE_BOOTSTRAP ?=
+# The size recipe runs entirely from base judges: the base gate rebuilds the
+# named core from PR sources at the base budget's path and judges the PR tree
+# as data. Ambient RUSTFLAGS are appended by the gate, never discarded.
+size: build
+	@if [ -f "$(SIZE_BASE_ROOT)/tools/size-gate.mjs" ]; then \
+		node "$(SIZE_BASE_ROOT)/tools/size-gate.mjs" --base-root "$(SIZE_BASE_ROOT)" --pr-root "$(CURDIR)" $(SIZE_BOOTSTRAP); \
+	elif [ "$(SIZE_BOOTSTRAP)" = "--allow-g0-bootstrap" ]; then \
+		echo "size: G-0 bootstrap: base has no size judges yet; PR judges as the declared one-time exception"; \
+		node tools/size-gate.mjs --base-root "$(SIZE_BASE_ROOT)" --pr-root "$(CURDIR)" --allow-g0-bootstrap; \
+	else \
+		echo "size: base judges missing at $(SIZE_BASE_ROOT) (SZ §8.1): create the base worktree first, e.g. git worktree add tmp/size-base <base-sha>; failing closed"; exit 1; \
+	fi
+
+check: check-attribution check-no-python check-no-deps size
 	node tools/check.mjs
 
 check-quick: check-attribution check-no-python check-no-deps build
