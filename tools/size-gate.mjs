@@ -55,6 +55,8 @@ export function loadBudget(path) {
 }
 
 export function measureFile(root, rel) {
+  // A directory, FIFO or device under a budget path is refused before any read (a FIFO would block).
+  if (!lstatSync(join(root, rel)).isFile()) throw new Error(`size gate: ${rel} is not a regular file`);
   const buf = readFileSync(join(root, rel));
   return { raw: buf.length, gz: gzipSync(buf, { level: 9 }).length };
 }
@@ -138,6 +140,14 @@ export function validateShape(budget, label = "budget") {
     if (kind.endsWith("?") && v === undefined) continue;
     const ok = kind.startsWith("array") ? Array.isArray(v) : isPlainObject(v);
     if (!ok) { problems.push(`${label}.${key} must be ${kind.startsWith("array") ? "an array" : "an object"}, got ${JSON.stringify(v)}`); continue; }
+    if (key === "classes") {
+      for (const [k, c] of Object.entries(v)) {
+        if (k === "note") continue;
+        if (!isPlainObject(c) || !Array.isArray(c.members) || c.members.some((m) => typeof m !== "string")) {
+          problems.push(`${label}.classes.${k} must be an object with members: an array of strings, got ${JSON.stringify(c)}`);
+        }
+      }
+    }
     if (Array.isArray(v) && key !== "raiseHistory") {
       v.forEach((x, i) => {
         if (!isPlainObject(x)) { problems.push(`${label}.${key}[${i}] must be an object, got ${JSON.stringify(x)}`); return; }
@@ -931,13 +941,19 @@ if (argv[0] === "--help") {
 
 if (process.argv[1] && import.meta.url === (await import("node:url")).pathToFileURL(process.argv[1]).href) {
   const fail = (msg) => { console.log(`FAIL ${msg}`); process.exit(1); };
+  // Fail closed on anything unexpected (malformed JSON, unreadable paths, pathological nesting): one
+  // FAIL line and exit 1, never a pass and never a raw stack trace.
+  const failClosed = (e) => fail(`size gate: malformed input or internal error: ${e?.name ?? "Error"}: ${String(e?.message ?? e).slice(0, 300)}`);
+  process.on("uncaughtException", failClosed);
+  process.on("unhandledRejection", failClosed);
   let judges;
   try {
     judges = loadBaseJudges(opt("--base-root", null), { bootstrap: has("--allow-g0-bootstrap") });
   } catch (e) { fail(e.message); }
   console.log(`judges from: ${judges.from}`);
   const root = resolve(opt("--pr-root", opt("--root", ROOT)));
-  const budget = loadBudget(opt("--budget", join(root, "size-budget.json")));
+  let budget;
+  try { budget = loadBudget(opt("--budget", join(root, "size-budget.json"))); } catch (e) { failClosed(e); }
   const base = judges.baseBudget;
   const namedArg = opt("--named", null);
   let namedPath = namedArg;

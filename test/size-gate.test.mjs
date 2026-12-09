@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as gate from "../tools/size-gate.mjs";
-import { budgetCaps, checkIdentity, checkRaise, checkStructure, validateShape, classOf, compareBase, countPanicSites, evalBudget, freshRaises, impliedDerivedIds, loadBaseJudges, loadBudget, mergedSamples, namedCoreFlags, normalizeRaise, projection, raisedCaps, ratchetFails, resolveRaiseDecision, ruleCounts, validateCeilings } from "../tools/size-gate.mjs";
+import { budgetCaps, measureFile, checkIdentity, checkRaise, checkStructure, validateShape, classOf, compareBase, countPanicSites, evalBudget, freshRaises, impliedDerivedIds, loadBaseJudges, loadBudget, mergedSamples, namedCoreFlags, normalizeRaise, projection, raisedCaps, ratchetFails, resolveRaiseDecision, ruleCounts, validateCeilings } from "../tools/size-gate.mjs";
 import { base62Digit, demangle, genericKey, parseWasm } from "../tools/wasm-sections.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1262,4 +1262,38 @@ test("the CLI reports malformed nested lists as structure errors and never crash
     assert.doesNotMatch(out, /TypeError|at .*size-gate\.mjs/, `${where}.${field}`);
     assert.equal(r.status, 1, `${where}.${field}`);
   }
+});
+
+test("the CLI fails closed with one FAIL line on malformed input, never a stack trace or a hang", (t) => {
+  const dir = fixtureRoot(t, { "js/eager.js": Buffer.from("x".repeat(100)), "js/core.wasm": tinyWasm([["a", 2]]), "kernel/src/a.rs": "fn f() {}\n", "named.wasm": tinyWasm([["a", 2]]) });
+  const base = join(TMP, "cli-closed-base");
+  rmSync(base, { recursive: true, force: true });
+  mkdirSync(join(base, "tools"), { recursive: true });
+  writeFileSync(join(base, "size-budget.json"), JSON.stringify(fixtureBudget()));
+  for (const f of ["size-gate.mjs", "wasm-sections.mjs"]) writeFileSync(join(base, "tools", f), "// base judge\n");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const cli = () => spawnSync("node", [join(ROOT, "tools", "size-gate.mjs"), "--base-root", base, "--pr-root", dir, "--budget", join(dir, "size-budget.json"), "--named", join(dir, "named.wasm")], { encoding: "utf8", timeout: 20_000 });
+  const cases = [
+    ["malformed JSON", () => writeFileSync(join(dir, "size-budget.json"), "{ not json"), /FAIL size gate: malformed input or internal error: SyntaxError/],
+    ["deep nesting", () => writeFileSync(join(dir, "size-budget.json"), "[".repeat(200_000) + "]".repeat(200_000)), /FAIL /],
+    ["a directory as an artefact, thrown deep in the pipeline", () => { mkdirSync(join(dir, "js", "adir"), { recursive: true }); const b = fixtureBudget(); b.nodes[0].files = ["js/adir"]; writeFileSync(join(dir, "size-budget.json"), JSON.stringify(b)); }, /FAIL size gate: malformed input or internal error: Error: size gate: js\/adir is not a regular file/],
+    ["null class", () => { const b = fixtureBudget(); b.classes.simple = null; writeFileSync(join(dir, "size-budget.json"), JSON.stringify(b)); }, /budget\.classes\.simple must be an object with members/],
+  ];
+  for (const [name, setup, expected] of cases) {
+    setup();
+    const r = cli();
+    const out = `${r.stdout}${r.stderr}`;
+    assert.equal(r.error, undefined, `${name}: no hang`);
+    assert.match(out, expected, name);
+    assert.doesNotMatch(out, /\n\s+at .*\.mjs:\d+/, `${name}: no stack trace`);
+    assert.equal(r.status, 1, name);
+  }
+});
+
+test("a budget path that is not a regular file is refused before any read", (t) => {
+  const dir = fixtureRoot(t, { "js/eager.js": Buffer.from("x") });
+  mkdirSync(join(dir, "js", "adir"), { recursive: true });
+  assert.throws(() => measureFile(dir, "js/adir"), /js\/adir is not a regular file/);
+  const fifo = spawnSync("mkfifo", [join(dir, "js", "pipe")]);
+  if (fifo.status === 0) assert.throws(() => measureFile(dir, "js/pipe"), /is not a regular file/);
 });
