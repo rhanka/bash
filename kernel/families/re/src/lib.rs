@@ -112,62 +112,27 @@ fn internal() -> i32 {
 
 /// The number of runs this instance completed: the dispatch oracle of the spike.
 #[no_mangle]
-pub extern "C" fn r#match(pat_ptr: u32, _pat_len: u32, text_ptr: u32) -> u32 {
-    let pat = slice_bytes(pat_ptr);
-    let text = slice_bytes(text_ptr);
-    let b = match Budget::root(LimitId::CEILING, 64*1024*1024) { Ok(v)=>v, Err(_)=>return 2 };
-    let flags = RegexFlags::default();
-    let mut re = match CompiledRegex::compile(pat, RegexMode::Extended, flags, CompileLimits::default(), &b) {
-        Ok(v)=>v, Err(_)=>return 2,
-    };
-    let mut work = |_: u64| Ok(());
-    match re.is_match(text, &b, &mut work) { Ok(v)=> if v {1} else {0}, Err(_)=>2 }
+pub extern "C" fn counter(_a: i32, _b: i32, _c: i32) -> i32 {
+    RUNS.get() as i32
 }
 
+/// Runs one command: `a` addresses the run tuple. `start` is what the core dispatches to.
 #[no_mangle]
-pub extern "C" fn re_match(pat: u32, text: u32, _x: u32) -> u32 { r#match(pat, 0, text) }
-
-// grep: ERE scan of input for pat, write matching lines to out_fd.
-#[no_mangle]
-pub extern "C" fn grep(pat_ptr: u32, input_ptr: u32, out_fd: u32) -> i32 {
-    let _ = k_num(0, pat_ptr, 0);
-    let input = slice_bytes(input_ptr);
-    let pat = slice_bytes(pat_ptr);
-    let b = match Budget::root(LimitId::CEILING, 64*1024*1024) { Ok(v)=>v, Err(_)=>return 1 };
-    let mut re = match CompiledRegex::compile(pat, RegexMode::Extended, RegexFlags{allow_backrefs:false,..Default::default()}, CompileLimits::default(), &b) {
-        Ok(v)=>v, Err(_)=>return 1,
-    };
-    let mut count = 0i32;
-    // Iterate lines; zero recursion, work-charged.
-    let mut start = 0usize;
-    let mut pos = 0usize;
-    // SAFETY for k_work: input_ptr is a valid slot.
-    let _ = k_work(1, input_ptr, input.len() as u32);
-    while pos < input.len() {
-        if input[pos]==b'\n' {
-            let line = &input[start..pos];
-            let mut work = |_: u64| Ok(());
-            if let Ok(true) = re.is_match(line, &b, &mut work) {
-                let _ = k_out(out_fd, input_ptr.wrapping_add(start as u32), (pos-start) as u32);
-                let _ = k_out(out_fd, input_ptr.wrapping_add(pos as u32), 1);
-                count+=1;
-            }
-            start = pos+1;
-        }
-        pos+=1;
-        if pos>1_000_000 { break; }
-    }
-    // tail without newline
-    if start < input.len() {
-        let mut work=|_:u64|Ok(());
-        if let Ok(true)= re.is_match(&input[start..], &b, &mut work) {
-            let _ = k_out(out_fd, input_ptr.wrapping_add(start as u32), (input.len()-start) as u32);
-            count+=1;
-        }
-    }
-    let _ = data_end_check();
-    if count>0 {0} else {1}
+pub extern "C" fn start(a: i32, _b: i32, _c: i32) -> i32 {
+    family_grep(a as u32)
 }
 
-#[inline]
-fn data_end_check()->u32{ 0 }
+/// A run never suspends: a family call returns its status, so `resume` is `start` and is never reached
+/// twice for the same run.
+#[no_mangle]
+pub extern "C" fn resume(a: i32, _b: i32, _c: i32) -> i32 {
+    family_grep(a as u32)
+}
+
+/// Releases the instance's state. The arena belongs to the core and the run holds nothing across calls, so
+/// this only clears the liveness flag.
+#[no_mangle]
+pub extern "C" fn drop(_a: i32, _b: i32, _c: i32) -> i32 {
+    LIVE.set(0);
+    0
+}
