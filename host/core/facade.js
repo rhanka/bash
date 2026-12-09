@@ -35,6 +35,31 @@ export function deadlineFor(B, timeoutMs, start) {
 /** Runs `f(ext)` once the shell's setup and the lazy chunk are ready; execs and file calls wait on it. */
 const later = (B, f) => (B.seeded = Promise.all([B.seeded, loadExt()]).then(([, { ext }]) => f(ext)));
 
+/**
+ * B1 family dispatch: waits for the families `hooks.families` names, once per holder. The jobs run in
+ * the host's async phase, never inside a kernel call, and a failure is kept on the holder so the first
+ * exec reports it instead of running with a family the test expected.
+ */
+export function familyJobs(B) {
+  const holder = B.holder;
+  if (!B.hooks?.families || holder.familiesLoaded || holder.familiesFailed) return null;
+  const job = holder.loadFamilies();
+  job.catch((error) => { holder.familiesFailed = error; });
+  return job;
+}
+
+/**
+ * B1 family dispatch, internal: the loader of each family name in `hooks.families`, bound to the instance
+ * it is given (the shell's own, or the volume's). The registry lives on the instance, so two shells
+ * loading the same family stay independent.
+ */
+function familyLoaders(hooks, loadFamily, familyFiles) {
+  if (!loadFamily || hooks?.families === undefined) return undefined;
+  const loaders = Object.create(null);
+  for (const name of hooks.families) loaders[name] = (family, instance) => loadFamily(family, instance, { file: familyFiles?.[family] });
+  return loaders;
+}
+
 export async function setupReason(B, control, ready) {
   if (ready || B.seeded || !B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
     const early = cancelReason(control);
@@ -251,7 +276,7 @@ function seedVolumeStubs(vfs, inst, names) {
  * Builds the facade classes for one loader.
  * @param {{ syncModule(): any, asyncModule(): Promise<any>, precompile(source?: unknown): Promise<void> }} loader
  */
-export function createFacade(loader, { browser = false } = {}) {
+export function createFacade(loader, { browser = false, loadFamily } = {}) {
   const InMemoryFs = createInMemoryFs(loader);
 
   class Bash {
@@ -260,7 +285,9 @@ export function createFacade(loader, { browser = false } = {}) {
       must(isObject(options), "options must be an object");
       for (const k of Object.keys(options)) must(OPTION_NAMES.has(k), `unknown option ${k}`);
       const hooks = options[INTERNAL];
-      // Single-read snapshot of every classified option: a hostile getter observes one read
+      // Internal, spike B1: `hooks.families` names families the entry can load into this shell's instance;
+      // `hooks.familyFiles` gives each of them the file to read (the bench and the tests supply it).
+      const familySet = hooks?.families === undefined ? undefined : familyLoaders(hooks, loadFamily, hooks.familyFiles);      // Single-read snapshot of every classified option: a hostile getter observes one read
       // per property. Every later use reads `v`, never `options`, so the predicate classifies
       // exactly the validated configuration (spec L2c 4.5).
       const v = Object.create(null);
@@ -349,7 +376,7 @@ export function createFacade(loader, { browser = false } = {}) {
       let volumeFs = null;
       if (separate) {
         volumeFs = branded;
-        holder = new Holder(loader, hooks, hooks?.ceilingBytes ?? PROFILES[profile].ceiling);
+        holder = new Holder(loader, hooks, hooks?.ceilingBytes ?? PROFILES[profile].ceiling, { families: familySet });
         rootFs = new InMemoryFs(undefined, { [INTERNAL]: {
           hooks, profile, maxFileSystemBytes: limits.maxFileSystemBytes, maxStringLength: limits.maxStringLength, holder, deferVfs: false,
         } });
@@ -358,7 +385,10 @@ export function createFacade(loader, { browser = false } = {}) {
         holder = volumeHolder;
         rootFs = branded;
       } else {
-        rootFs = new InMemoryFs(undefined, { [INTERNAL]: { hooks, profile, maxFileSystemBytes: limits.maxFileSystemBytes, maxStringLength: limits.maxStringLength, deferVfs: restorable } });
+        rootFs = new InMemoryFs(undefined, { [INTERNAL]: {
+          hooks, families: familySet, profile, maxFileSystemBytes: limits.maxFileSystemBytes,
+          maxStringLength: limits.maxStringLength, deferVfs: restorable,
+        } });
         holder = fsState(rootFs).holder;
       }
       if (hooks?.ceilingBytes === undefined && isolation === "shared") volumeHolder?.raiseCeiling(effective);
@@ -570,6 +600,9 @@ export function createFacade(loader, { browser = false } = {}) {
       if (B.agentExec) return B.agentExec(commandLine, options, start);
       const deadline = deadlineFor(B, options?.timeoutMs, start);
       if (typeof commandLine !== "string") throw fail("the command line must be a string");
+      // A family this shell asks for (B1 spike, internal) is in place before the first command runs.
+      await familyJobs(B);
+      if (B.holder.familiesFailed) throw B.holder.familiesFailed;
       const o = this.#normalize(B, options, false);
       o.deadline = deadline;
       const reason = await setupReason(B, o);
