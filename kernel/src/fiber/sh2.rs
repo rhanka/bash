@@ -838,3 +838,34 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 struct Noop;
+impl CmdSvc for Noop {
+    fn exec(&mut self, _a: &[KBytes]) -> ShRes<i32> {
+        Ok(0)
+    }
+    fn write_out(&mut self, _f: u8, _d: &[u8]) -> ShRes<()> {
+        Ok(())
+    }
+    fn file_write(&mut self, _n: &[u8], _d: &[u8], _a: bool) -> ShRes<()> {
+        Ok(())
+    }
+    fn file_read(&mut self, _n: &[u8]) -> ShRes<KBytes> {
+        Err(err(E_UNSUPPORTED))
+    }
+    fn yield_now(&self) -> bool {
+        false
+    }
+}
+#[inline(never)]
+pub fn sh2_keep() -> u32 {
+    let b = match Budget::root(LimitId::HEADROOM, 1 << 20) {
+        Ok(v) => v,
+        Err(_) => return 0,
+    };
+    let mut s = Noop;
+    match sh2_exec(b"echo hi", &b, &mut s) {
+        Ok(0) => 1,
+        Ok(_) => 1,
+        Err(_) => 0,
+    }
+}
+use crate::mem::LimitId;
