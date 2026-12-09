@@ -210,6 +210,11 @@ function commit(rows) {
   return rows;
 }
 
+/** The kernel does not dispatch a command to a loaded family yet: the families bind to a
+ * standalone core, never to the shell's instance. Until it does, M4 compares the PR build
+ * with the base build on the monolith path, and M1c times a family load, not a shell call. */
+export const SHELL_DISPATCH = false;
+
 /** The summary section: INFO ONLY, appended after the gating table. A null prints
  * as n/a, so an unbuilt spike reads as unbuilt and never as a pass. */
 export function renderSpike(rows) {
@@ -219,8 +224,8 @@ export function renderSpike(rows) {
   return ["", "## Spike B1 (info only)", "",
     `Status: ${rows.status}. Gating: no, this section never changes the verdict. Families: ${rows.families.join(", ")}.`, "",
     "| Row | Criterion | Measured | Target |", "|---|---|---|---|",
-    `| M4 | \`grep -c\` over one fixed in-memory input, split against monolith | ${m ? `${n(m.ratio)}x (split ${n(m.split)} ms, mono ${n(m.mono)} ms)` : "n/a"} | <= ${GATE.m4}x |`,
+    `| M4 | \`grep -c\` over one fixed in-memory input, split against monolith | ${!SHELL_DISPATCH ? `not comparable: no shell dispatch yet (PR ${n(m?.split)} ms, base ${n(m?.mono)} ms, both monolith)` : m ? `${n(m.ratio)}x (split ${n(m.split)} ms, mono ${n(m.mono)} ms)` : "n/a"} | <= ${GATE.m4}x |`,
     `| M2 | \`new Bash()\` with dev, re and fs loaded | ${m2?.families === null || m2?.families === undefined ? "n/a" : `${n(m2.families, 4)} ms (zero-family ${n(m2.zero, 4)} ms, delta ${n(m2.delta, 4)} ms)`} | <= ${GATE.m2Families} ms |`,
-    `| M1c | first family call of a fresh shell, load included | ${m1c ? `${n(m1c.family)} ms` : "n/a"} | <= ${GATE.m1cFamily} ms |`,
+    `| M1c | first family call of a fresh shell, load included | ${m1c ? `${n(m1c.family)} ms${SHELL_DISPATCH ? "" : " (family load into a standalone core, not a shell call)"}` : "n/a"} | <= ${GATE.m1cFamily} ms |`,
     `| RSS | \`process.memoryUsage().rss\`, split against monolith | ${r?.delta === null || r?.delta === undefined ? `n/a (monolith ${kb(r?.mono)})` : `${kb(r.delta)} (split ${kb(r.split)}, monolith ${kb(r.mono)})`} | <= monolith + ${GATE.rssDeltaBytes / 1000} KB |`];
 }

@@ -138,3 +138,13 @@ test("a valid loader yields the measured status, not an error", async () => {
   assert.equal(probeStatus({ loader: st.ok, error: st.reason }), "measured");
   assert.match(loaderState("l.js", {}).reason, /exports no loadModule/);
 });
+
+test("without shell dispatch, M4 is reported as not comparable, never as a split ratio", async () => {
+  const { renderSpike, SHELL_DISPATCH } = await import("../bench/spike-b1.mjs");
+  assert.equal(SHELL_DISPATCH, false);
+  const out = renderSpike({ status: "measured", families: ["dev", "re", "fs"], M4: { split: 0.375, mono: 0.241, ratio: 1.553 },
+    M2: { zero: 0.25, families: 0.18, delta: -0.07 }, M1c: { family: 0.478 }, RSS: { split: 1, mono: 1, delta: 0 } }).join("\n");
+  assert.match(out, /\| M4 \| .* \| not comparable: no shell dispatch yet/);
+  assert.doesNotMatch(out, /1\.553x/);
+  assert.match(out, /standalone core, not a shell call/);
+});
