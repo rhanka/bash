@@ -11,7 +11,7 @@ import { PROFILES } from "./limits.js";
 export const SNAPSHOT_CEILING = 268435456;
 
 if (PROFILES.contain.ceiling !== SNAPSHOT_CEILING) {
-  throw new Error("the contain ceiling no longer matches the snapshot default cap");
+  throw new Error("contain ceiling mismatch");
 }
 
 /**
@@ -20,15 +20,9 @@ if (PROFILES.contain.ceiling !== SNAPSHOT_CEILING) {
  *   maps each classified option name to whether it was supplied (not `undefined`).
  */
 export function isDefaultSnapshotConfig(summary) {
-  if (summary.hasHooks) return false;
-  if (summary.ceiling !== SNAPSHOT_CEILING) return false;
-  if (summary.profile !== "contain") return false;
-  if (!summary.overridesEmpty) return false;
-  for (const key of Object.keys(summary.present)) {
-    if (summary.present[key]) return false;
-  }
-  void summary.loggerPresent; // a validated host-only logger may be present
-  return true;
+  // A validated host-only logger may be present, so `loggerPresent` never disqualifies.
+  return !summary.hasHooks && summary.ceiling === SNAPSHOT_CEILING && summary.profile === "contain" &&
+    summary.overridesEmpty && !Object.values(summary.present).includes(true);
 }
 
 /** The option names the predicate classifies; every other own key is rejected upstream. */

@@ -35,20 +35,20 @@ export function createMountableFs(InMemoryFs) {
 
     mount(mountPoint, filesystem) {
       if (mountPoint.split("/").some((s) => s === "." || s === "..")) {
-        throw new Error(`Invalid mount point '${mountPoint}': contains '.' or '..' segments`);
+        throw new Error(`Invalid mount point '${mountPoint}'`);
       }
       const norm = resolvePath("/", mountPoint);
       if (norm === "/") throw new Error("Cannot mount at root '/'");
       const st = STATE.get(this);
       for (const e of st.mounts.keys()) {
-        if (norm.startsWith(e + "/")) throw new Error(`Cannot mount at '${norm}': inside existing mount '${e}'`);
-        if (e.startsWith(norm + "/")) throw new Error(`Cannot mount at '${norm}': would contain existing mount '${e}'`);
+        if (norm.startsWith(e + "/")) throw new Error(`Cannot mount at '${norm}': inside mount '${e}'`);
+        if (e.startsWith(norm + "/")) throw new Error(`Cannot mount at '${norm}': contains mount '${e}'`);
       }
       st.mounts.set(norm, filesystem);
     }
 
     unmount(mountPoint) {
-      if (!STATE.get(this).mounts.delete(resolvePath("/", mountPoint))) throw new Error(`No filesystem mounted at '${mountPoint}'`);
+      if (!STATE.get(this).mounts.delete(resolvePath("/", mountPoint))) throw new Error(`No mount at '${mountPoint}'`);
     }
 
     getMounts() {

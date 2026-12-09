@@ -55,12 +55,12 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
   }
 
   function guestNew(kind, rep) {
-    if (!inGuest || stopped) throw trap("resource creation outside the live guest");
+    if (!inGuest || stopped) throw trap("resource creation outside guest");
     const bits = unsigned32(rep);
     const { reps } = resources.get(kind);
     const id = nextHandle;
     // The generated Rust Resource uses u32::MAX as its taken-handle sentinel.
-    if (id >= 0xffffffff || table.has(id) || reps.has(bits)) throw trap("resource handle table collision or exhaustion");
+    if (id >= 0xffffffff || table.has(id) || reps.has(bits)) throw trap("resource handle collision");
     nextHandle++;
     reps.add(bits);
     table.set(id, { id, kind, rep: bits, hostOwned: false, borrows: 0 });

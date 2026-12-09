@@ -84,7 +84,7 @@ export function resolveLimits(profile, overrides, ceiling) {
     }
   }
   if (byteSum(limits, profile) > ceiling) {
-    throw new RangeError("executionLimits: maxFileSystemBytes + maxLiveBytes + maxOutputSize + headroom exceeds the memory ceiling");
+    throw new RangeError("executionLimits: byte caps exceed the memory ceiling");
   }
   return limits;
 }

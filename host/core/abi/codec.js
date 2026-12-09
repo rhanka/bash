@@ -173,7 +173,7 @@ export class Codec {
         return [index, this.stage(child, field(value, "val", path + ".val"), path + ".val")];
       }
       case "borrow": return this.borrow(type.resource, value, path);
-      default: throw new Error("cannot lower ABI type " + type.kind);
+      default: throw new Error("cannot lower " + type.kind);
     }
   }
 
@@ -190,7 +190,7 @@ export class Codec {
     if (!Number.isInteger(ptr) || ptr < 0 || ptr > U32_MAX || ptr % align !== 0 ||
         !Number.isInteger(count) || count < 0 || count > U32_MAX || ptr > buffer.byteLength ||
         (stride && count > Math.floor((buffer.byteLength - ptr) / stride))) {
-      throw trap("misaligned or out-of-bounds memory span");
+      throw trap("misaligned memory span");
     }
     if (this.data?.buffer !== buffer) this.data = new DataView(buffer);
     return this.data;

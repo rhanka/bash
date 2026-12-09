@@ -229,7 +229,7 @@ export function createInMemoryFs(loader) {
     getAllPaths() {
       const st = STATE.get(this);
       const inst = st.holder.attachNow();
-      if (!inst) throw new TypeError("the kernel module is not compiled yet: call `await Bash.precompile()` before synchronous reads");
+      if (!inst) throw new TypeError("kernel module not compiled yet: call Bash.precompile() first");
       inst.check();
       return volumeOp(st, inst, { tag: "all-paths" }, "readdir", "/").map((p) => decodeUtf8(p));
     }

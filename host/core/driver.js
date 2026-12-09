@@ -53,7 +53,7 @@ export function envToObject(list) {
 }
 
 export function fatalResult(B, meter) {
-  const r = { stdout: "", stderr: FATAL_STDERR, exitCode: 1, env: nullObject(Object.entries(B.initialEnv)) };
+  const r = { stdout: "", stderr: FATAL_STDERR, exitCode: 1, env: earlyEnv(B, []) };
   Object.defineProperty(r, "fatal", { value: true, enumerable: false });
   if (meter) Object.assign(meter, { status: "failed", stderrBytes: r.stderr.length });
   return r;
@@ -302,11 +302,12 @@ function finish(x, er) {
   const env = envToObject(er.env);
   const { meter } = x;
   let stderr = decodeUtf8(concat(x.err), meter && ((bytes) => { meter.stderrBytes = bytes; }));
+  const aborted = er.status === "aborted" || er.status === "deadline";
   if (x.err.length === 0) {
     if (er.status === "limit-exceeded" && er.limitName) {
       stderr = `bash: ${er.limitName} exceeded\n`;
     }
-    if (er.status === "aborted" || er.status === "deadline") stderr = "bash: execution aborted\n";
+    if (aborted) stderr = "bash: execution aborted\n";
     if (meter) meter.stderrBytes = stderr.length;
   }
   const bytes = concat(x.out);
@@ -321,7 +322,7 @@ function finish(x, er) {
   if (er.stdoutKind === "bytes") r.stdoutKind = "bytes";
   if (meter) {
     meter.status = er.status;
-    meter.limitReason = er.status === "aborted" || er.status === "deadline" ? er.status : er.limitName;
+    meter.limitReason = aborted ? er.status : er.limitName;
     if (er.stdoutKind === "bytes") meter.stdoutBytes = bytes.length;
   }
   return r;
