@@ -3,14 +3,29 @@ name = "fam-re"
 version = "0.0.0"
 edition = "2021"
 publish = false
+build = "build.rs"
+# `build.rs` emits `--cfg family_module`, for the staged copy of `kernel/src/mem`.
+lints.rust.unexpected_cfgs = { level = "allow", check-cfg = ["cfg(family_module)"] }
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
+
+# The crate compiled against the kernel's `family` build has no feature of its own beyond the one it names,
+# and `kernel/src/mem` is staged into it: the `family` name must be known here too, or the staged copy's
+# `#[cfg(feature = "family")]` reads as an unknown condition and takes the core path.
+[features]
+default = ["family"]
+family = []
 
 [dependencies]
 kshim = { path = "../kshim" }
+sentropic-bash-kernel = { path = "../../", default-features = false, features = ["family"] }
 
+# The kernel's own files, linked into this crate by `#[path]` staging (`build.rs`): `mem` with the `family`
+# feature above, `util` and `regex` as the core compiles them. Nothing is copied.
 [workspace]
+
+[build-dependencies]
 
 [profile.release]
 opt-level = "z"
