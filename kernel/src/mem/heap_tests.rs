@@ -69,15 +69,12 @@ fn validate_arena(h: &Arena, starts: &[usize]) -> usize {
                 assert_ne!(hdr & IN_USE, 0, "sentinel");
                 break;
             }
-            assert_eq!(size % 16, 0);
-            assert!(size >= MIN_BLOCK);
-            assert_eq!(blk % 16, 8);
+            assert_eq!((size % 16, size >= MIN_BLOCK, blk % 16), (0, true, 8));
             if hdr & IN_USE != 0 {
                 in_use += size;
                 prev_free = false;
             } else {
-                assert!(!prev_free, "two adjacent free blocks at {blk:#x}");
-                assert_eq!(rd64(blk + size - HDR) as usize, size, "footer");
+                assert_eq!((prev_free, rd64(blk + size - HDR) as usize), (false, size), "free block at {blk:#x}");
                 free_total += size;
                 free_count += 1;
                 prev_free = true;
@@ -96,9 +93,7 @@ fn validate_arena(h: &Arena, starts: &[usize]) -> usize {
         let mut prev = 0;
         while at != 0 {
             let size = (rd64(at) & !FLAGS) as usize;
-            assert_eq!(rd64(at) & IN_USE, 0);
-            assert_eq!(mapping(size), (fl, sl));
-            assert_eq!(rdw(at + HDR + W), prev);
+            assert_eq!((rd64(at) & IN_USE, mapping(size), rdw(at + HDR + W)), (0, (fl, sl), prev));
             listed += 1;
             listed_total += size;
             prev = at;
@@ -130,6 +125,14 @@ impl Rng {
 fn fill(addr: usize, len: usize, tag: u8) {
     // SAFETY: the block at `addr` holds at least `len` writable payload bytes (the test allocated it).
     unsafe { ptr::write_bytes(addr as *mut u8, tag, len) };
+}
+
+/// The block size of a request that must fit (the one place this test file panics on it).
+fn bs(size: usize) -> usize {
+    match block_size(size) {
+        Some(s) => s,
+        None => panic!("no block size for {size}"),
+    }
 }
 
 fn check_fill(addr: usize, len: usize, tag: u8) {
@@ -164,12 +167,9 @@ fn alignment_size_and_reuse() {
     let b = h.alloc(&mut f, 24, 8, BIG, false);
     let c = h.alloc(&mut f, 100, 16, BIG, false);
     for p in [a, b, c] {
-        assert_ne!(p, 0);
-        assert_eq!(p % 16, 0);
+        assert_eq!((p != 0, p % 16), (true, 0));
     }
-    assert_eq!(b - a, 32, "a small allocation uses one minimum-size block");
-    assert_eq!(c - b, 32, "a 24-byte payload fits in one minimum-size block");
-    assert_eq!(h.footprint(), 2 * PAGE as u64);
+    assert_eq!((b - a, c - b, h.footprint()), (32, 32, 2 * PAGE as u64));
     validate(&h, &f);
     h.dealloc(b);
     // A freed block of the same class is reused.
@@ -256,11 +256,10 @@ fn large_realloc_prefers_an_exact_adjacent_fit_to_rounded_growth() {
     let a = h.alloc(&mut f, 100, 8, BIG, false);
     fill(a, 100, 23);
     let new_size = PAGE + 1;
-    let neighbour_size = block_size(new_size).unwrap() - block_size(100).unwrap() - HDR;
+    let neighbour_size = bs(new_size) - bs(100) - HDR;
     let neighbour = h.alloc(&mut f, neighbour_size, 8, BIG, false);
     let blocker = h.alloc(&mut f, PAGE, 8, BIG, false);
-    assert_eq!(neighbour, a + block_size(100).unwrap());
-    assert_eq!(blocker, neighbour + block_size(neighbour_size).unwrap());
+    assert_eq!((neighbour, blocker), (a + bs(100), neighbour + bs(neighbour_size)));
     h.dealloc(neighbour);
     let before = h.footprint();
     assert_eq!(h.realloc(&mut f, a, 100, 8, new_size, BIG, false), a);
