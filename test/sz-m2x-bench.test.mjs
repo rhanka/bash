@@ -141,3 +141,11 @@ test("M2x collects many samples without spreading them as arguments", async () =
   assert.equal(out.kind, "info");
   assert.equal(out.n, 300_000);
 });
+
+test("warm samples are appended without a spread, whatever their count", async () => {
+  const { appendSamples } = await import("../bench/run.mjs");
+  const many = JSON.stringify(Array.from({ length: 500_000 }, (_, i) => i));
+  const out = appendSamples([1], many);
+  assert.equal(out.length, 500_001);
+  assert.equal(out[500_000], 499_999);
+});

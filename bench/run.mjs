@@ -267,6 +267,12 @@ function measureCold(labels, work, gate, workspace, exec = run) {
 // interleave the ORDER between engines (ours, base, ref per round) so they share
 // thermal/turbo conditions; a round-robin over per-sample engines was PR #89's
 // method change and voided every run. `seed` reorders the retry.
+/** Appends a child's JSON sample array to `target` one by one (no spread, whatever the count). */
+export function appendSamples(target, json) {
+  for (const x of JSON.parse(json)) target.push(x);
+  return target;
+}
+
 export function measureWarm(labels, work, gate, workspace, { kind, seed = 1 } = {}) {
   const names = labels.map(([n]) => n);
   const samples = Object.fromEntries(names.map((n) => [n, []]));
@@ -275,7 +281,11 @@ export function measureWarm(labels, work, gate, workspace, { kind, seed = 1 } = 
   for (let r = 0; r < names.length; r++) {
     const order = names.slice();
     for (let i = order.length - 1; i > 0; i--) { const j = next() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
-    for (const name of order) samples[name].push(...JSON.parse(run(work.engineProgram(kind, labels.find(([n]) => n === name)[1]), ["--expose-gc"], workspace)));
+    // A loop, not a spread: a cheap operation (a deferred `new Bash()`) fills its time budget with
+    // hundreds of thousands of samples, past the argument limit of a spread call.
+    for (const name of order) {
+      appendSamples(samples[name], run(work.engineProgram(kind, labels.find(([n]) => n === name)[1]), ["--expose-gc"], workspace));
+    }
   }
   return samples;
 }
