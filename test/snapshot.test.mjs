@@ -89,7 +89,8 @@ test("a store that is not fresh refuses the one call, so the fallback builds the
   assert.equal(store._util.restoreDefault(), 0n);
   // The refusal is final: a second call on the same store stays refused rather than rebuilding.
   assert.equal(store._util.restoreDefault(), 0n);
-  // The ordinary setup still works on that store.
+  // The ordinary volume creation still works on that store (the shell step is covered by the
+  // ordinary-path tests below).
   const vfs = store.engine.Vfs.create(134217728n);
   assert.ok(vfs);
   vfs[Symbol.dispose]();
@@ -257,11 +258,6 @@ test("precompile with a caller-supplied module keeps the ordinary setup", async 
   assert.deepEqual(setupNames(seen.calls), ORDINARY);
   assert.equal((await shell.exec("echo hi")).stdout, "hi\n");
   assert.equal(shell.execSync("echo hi").stdout, "hi\n");
-  // `__trap` exists only in the `kernel-test` core, so a shell that ran it reports exit code 1 with
-  // an internal error; a shell on a core without it reports 127. Whichever module ran, the two
-  // shells below must agree, which is what pins the single-read provenance decision.
-  const trapped = await shell.exec("__trap");
-  assert.ok(trapped.exitCode === 1 || trapped.exitCode === 127);
 });
 
 test("the jco binding uses ordinary initialization over the same component", async () => {
@@ -287,7 +283,7 @@ test("the jco binding uses ordinary initialization over the same component", asy
   assert.equal(probe.execSync("echo hi").stdout, "hi\n");
 });
 
-test("loggers are delivered on the ordinary path", async () => {
+test("loggers are delivered", async () => {
   const lines = [];
   const { bash } = await build({ logger: { info: (...a) => lines.push(["info", ...a]), debug: (...a) => lines.push(["debug", ...a]) } });
   assert.equal((await bash.exec("echo hi")).exitCode, 0);

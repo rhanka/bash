@@ -44,8 +44,8 @@ test("echo, a function and a pipeline behave as the snapshot build did", async (
   const bash = new Bash();
   const cases = [
     ["echo", "echo hi", /^hi\n$/],
-    ["function", "f() { echo fn-out; }; f", /fn-out/],
-    ["pipeline", "echo m1c-probe | wc -c", /10/],
+    ["function", "f() { echo fn-out; }; f", /^fn-out\n$/],
+    ["pipeline", "echo m1c-probe | wc -c", /^\s*10\n$/],
   ];
   for (const [label, source, expected] of cases) {
     const result = await bash.exec(source);
