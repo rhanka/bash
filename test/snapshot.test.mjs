@@ -238,8 +238,10 @@ test("precompiled browser shells configure and support synchronous access", asyn
   const browser = await import("../dist/js/browser.js");
   let seen = null;
   const shell = new browser.Bash({ [INTERNAL]: { inspect: (s) => { seen = s; } } });
-  assert.deepEqual(setupNames(seen.calls), RESTORE);
+  // Deferred instantiation: the default shell attaches at its first synchronous need.
+  assert.equal(seen, null);
   assert.equal(shell.execSync("echo hi").stdout, "hi\n");
+  assert.deepEqual(setupNames(seen.calls), RESTORE);
   assert.equal((await shell.exec("echo hi")).stdout, "hi\n");
 });
 

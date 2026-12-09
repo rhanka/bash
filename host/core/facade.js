@@ -36,9 +36,12 @@ export function deadlineFor(B, timeoutMs, start) {
 const later = (B, f) => (B.seeded = Promise.all([B.seeded, loadExt()]).then(([, { ext }]) => f(ext)));
 
 export async function setupReason(B, control, ready) {
-  // A lazy holder is never pre-attached, so emptiness says nothing: the setup is awaited whenever a caller
-  // has something to await (a `ready` workspace, a seeded shell, a second holder).
-  if (ready || B.seeded || B.holder.deferred || !B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
+  // A deferred holder with nothing to await attaches here, synchronously when its module is compiled, so
+  // the cold path stays off `ext.js`; with no compiled module it falls through to the awaited setup.
+  if (!ready && !B.seeded && !B.volumeHolder && !B.holder.instance && B.holder.deferred && !cancelReason(control)) {
+    B.holder.attachNow();
+  }
+  if (ready || B.seeded || !B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
     const early = cancelReason(control);
     if (early) return early;
     const setup = (async () => {
