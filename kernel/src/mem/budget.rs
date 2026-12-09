@@ -1,6 +1,6 @@
 //! Byte budgets (spec 5.3): a logical cap tied to a named limit, nestable.
 use super::error::{LimitId, MemError, MemResult};
-use super::alloc::alloc::{alloc, dealloc, Layout};
+use super::{alloc, dealloc, Layout};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 

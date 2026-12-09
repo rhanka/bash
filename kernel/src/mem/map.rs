@@ -12,7 +12,7 @@
 //! the layout of `Leaf` (height 0) or `Internal` (height > 0, which starts with its `Leaf` part); entries
 //! `0..len` are initialised; an internal node has edges `0..=len` initialised, each pointing to a node one
 //! level lower; the tree owns every node and entry.
-use super::alloc::alloc::{alloc, dealloc, Layout};
+use super::{alloc, dealloc, Layout};
 use super::budget::Budget;
 use super::error::{MemError, MemResult};
 use core::borrow::Borrow;
