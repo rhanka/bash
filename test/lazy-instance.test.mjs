@@ -183,3 +183,21 @@ test("a failed deferred attach rethrows the same error on every later need", asy
   await assert.rejects(holder.ensure(), boom);
   assert.equal(holder.instance, null);
 });
+
+test("a falsy thrown value still makes a failed deferred attach sticky", async () => {
+  const b = new PublicBash();
+  const holder = bashState(b).holder;
+  holder.stage(() => { throw 0; });
+  assert.throws(() => b.getEnv(), (e) => e === 0);
+  assert.throws(() => b.getEnv(), (e) => e === 0);
+  await assert.rejects(holder.ensure(), (e) => e === 0);
+  assert.equal(holder.instance, null);
+});
+
+test("a non-default shell sharing an unused default shell's volume instantiates at construction", () => {
+  const a = new PublicBash();
+  assert.equal(bashState(a).holder.instance, null);
+  const b = new PublicBash({ fs: a.fs, isolation: "shared", cwd: "/tmp" });
+  assert.notEqual(bashState(b).holder.instance, null);
+  assert.equal(bashState(a).holder.instance, bashState(b).holder.instance);
+});

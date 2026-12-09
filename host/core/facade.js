@@ -462,6 +462,10 @@ export function createFacade(loader, { browser = false } = {}) {
           if (userFs !== null || separate) inst.call(() => vfs.mountHost(utf8("/"), 1));
           B.shell = inst.call(() => inst.engine.Shell.create(vfs, shellConfig));
         });
+        // A non-default shell is eager even when it shares the volume of an unused default shell: its
+        // construction errors stay in the constructor. attachNow() only attaches a deferred holder.
+        B.volumeHolder?.attachNow();
+        B.holder.attachNow();
       }
     }
 
