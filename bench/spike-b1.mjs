@@ -96,30 +96,55 @@ export function m1cFamilyProgram(url, loader) {
   ].join("\n");
 }
 
+/** Child lines that build the split shell: the PR-tree Node entry (which wires the family loader),
+ * a shell that asked for the `re` family into its own instance. `familyDir` arrives in argv. */
+const splitShellLines = (loader) => [
+  `const loaderUrl = new URL(${JSON.stringify(loader)});`,
+  "const hostDir = new URL(\"..\", new URL(\".\", loaderUrl));",
+  // Assembled from the PR-tree modules (as the dispatch tests do): the shipped Node entry reaches the
+  // family loader through a bundled adapter file that only exists in the packed tree.
+  "const { createFacade } = await import(new URL(\"core/facade.js\", hostDir));",
+  "const { nodeLoader } = await import(new URL(\"node/load.js\", hostDir));",
+  "const { familyLoader } = await import(new URL(\"node/kapi-loader.js\", hostDir));",
+  "const { Bash: Split } = createFacade(nodeLoader, { browser: false, loadFamily: familyLoader });",
+  "await Split.precompile();",
+  "const { INTERNAL } = await import(new URL(\"core/instance.js\", hostDir));",
+  "const splitShell = () => new Split({ [INTERNAL]: { families: [\"re\"], familyFiles: { re: familyDir + \"/re.wasm\" } } });",
+];
+
 /** One M4 sample (SZ §9.2): both engines share this isolate and the same fixed
- * in-memory input; both oracles run before either is warmed, each is warmed to
- * the 20-iteration discarded state, then one timed `grep -c` each. The RSS of
- * each engine is read after its own workload (M5 in §9.2). */
+ * in-memory input; the split shell is the same build with the `re` family loaded into its own
+ * instance, the monolith shell the same build with no family. Both oracles run before either is
+ * warmed, each is warmed to the 20-iteration discarded state, then timed `grep -c` pairs run
+ * interleaved with alternating order (several per process). The family's own counter, read through
+ * the loader, proves the split shell called it (`splitRuns`); without that proof no dispatch is
+ * claimed. RSS is read after each engine's workload (M5 in §9.2). */
 export function m4Program(splitUrl, monoUrl, loader) {
   const run = JSON.stringify(M4_SOURCE);
   const stdin = JSON.stringify(M4_INPUT);
   return [
     preamble(splitUrl, loader, true),
+    ...splitShellLines(loader),
     `const { Bash: Mono } = await import(${JSON.stringify(monoUrl)});`,
-    `const make = { split: async () => { await loadAll(); return new Bash(); }, mono: () => new Mono() };`,
-    "const shell = {};",
+    "const shell = { split: splitShell(), mono: new Mono() };",
     "for (const a of [\"split\", \"mono\"]) {",
-    "  shell[a] = await make[a]();",
     `  const r = await shell[a].exec(${run}, { stdin: ${stdin} });`,
     `  if (r.exitCode !== 0 || String(r.stdout).trim() !== ${JSON.stringify(M4_EXPECT)}) throw new Error(a + " m4 oracle mismatch " + JSON.stringify(r));`,
     `  for (let i = 0; i < ${WARM_DISCARD}; i++) await shell[a].exec(${run}, { stdin: ${stdin} });`,
     "}",
+    "const fam = typeof L.peekFamily === \"function\" ? L.peekFamily(\"re\") : null;",
+    "const splitRuns = fam && typeof fam.counter === \"function\" ? fam.counter(0, 0, 0) : 0;",
     "if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }",
-    "const at = {};",
-    "for (const a of [\"split\", \"mono\"]) {",
-    `  const f = performance.now(); await shell[a].exec(${run}, { stdin: ${stdin} }); at[a] = performance.now() - f;`,
-    "  at[a + \"Rss\"] = process.memoryUsage().rss;",
+    "const pairs = { split: [], mono: [] }; const rss = {};",
+    "for (let r = 0; r < 3; r++) {",
+    "  const order = r % 2 ? [\"mono\", \"split\"] : [\"split\", \"mono\"];",
+    "  for (const a of order) {",
+    `    const f = performance.now(); await shell[a].exec(${run}, { stdin: ${stdin} }); pairs[a].push(performance.now() - f);`,
+    "    rss[a] = process.memoryUsage().rss;",
+    "  }",
     "}",
+    "const med = (xs) => [...xs].sort((x, y) => x - y)[Math.floor(xs.length / 2)];",
+    "const at = { split: med(pairs.split), mono: med(pairs.mono), splitRss: rss.split, monoRss: rss.mono, splitRuns };",
     "console.log(JSON.stringify(at));",
   ].join("\n");
 }
@@ -187,7 +212,10 @@ export async function probeSplit({ root, monoUrl, installedRoot, familyDir, core
     try {
       const at = []; for (let i = 0; i < M4_ROUNDS; i++) at.push(once(m4Program(url, monoUrl, loader)));
       const s = gate.median(at.map((x) => x.split)), mo = gate.median(at.map((x) => x.mono));
-      rows.M4 = { split: s, mono: mo, ratio: s / mo, target: `<= ${GATE.m4}x (split/monolith)` };
+      // Dispatch is claimed only when every sample's oracle proves the split shell called the family.
+      const proved = at.every((x) => (x.splitRuns ?? 0) > 0);
+      SHELL_DISPATCH = proved;
+      rows.M4 = { split: s, mono: mo, ratio: s / mo, dispatch: proved, target: `<= ${GATE.m4}x (split/monolith)` };
       rows.RSS = { split: gate.median(at.map((x) => x.splitRss)), mono: gate.median(at.map((x) => x.monoRss)) };
     } catch (e) { fail(e); }
   }
@@ -210,10 +238,11 @@ function commit(rows) {
   return rows;
 }
 
-/** The kernel does not dispatch a command to a loaded family yet: the families bind to a
- * standalone core, never to the shell's instance. Until it does, M4 compares the PR build
- * with the base build on the monolith path, and M1c times a family load, not a shell call. */
-export const SHELL_DISPATCH = false;
+/** Shell dispatch (spike B1): the kernel calls a loaded family's entry through its exported table
+ * (`family_take` records the index, `kdispatch::run_re` calls it, `k_family_runs` counts the calls).
+ * This flag starts false and `probeSplit` sets it only when the M4 children's oracle (the family's
+ * own counter) proves every split sample ran the family; until then M4 reads as not comparable. */
+export let SHELL_DISPATCH = false;
 
 /** The summary section: INFO ONLY, appended after the gating table. A null prints
  * as n/a, so an unbuilt spike reads as unbuilt and never as a pass. */
@@ -224,7 +253,7 @@ export function renderSpike(rows) {
   return ["", "## Spike B1 (info only)", "",
     `Status: ${rows.status}. Gating: no, this section never changes the verdict. Families: ${rows.families.join(", ")}.`, "",
     "| Row | Criterion | Measured | Target |", "|---|---|---|---|",
-    `| M4 | \`grep -c\` over one fixed in-memory input, split against monolith | ${!SHELL_DISPATCH ? `not comparable: no shell dispatch yet (PR ${n(m?.split)} ms, base ${n(m?.mono)} ms, both monolith)` : m ? `${n(m.ratio)}x (split ${n(m.split)} ms, mono ${n(m.mono)} ms)` : "n/a"} | <= ${GATE.m4}x |`,
+    `| M4 | \`grep -c\` over one fixed in-memory input, split against monolith | ${!(SHELL_DISPATCH && m?.dispatch) ? `not comparable: no proven shell dispatch (PR ${n(m?.split)} ms, base ${n(m?.mono)} ms)` : m ? `${n(m.ratio)}x (split ${n(m.split)} ms, mono ${n(m.mono)} ms)` : "n/a"} | <= ${GATE.m4}x |`,
     `| M2 | \`new Bash()\` with dev, re and fs loaded | ${m2?.families === null || m2?.families === undefined ? "n/a" : `${n(m2.families, 4)} ms (zero-family ${n(m2.zero, 4)} ms, delta ${n(m2.delta, 4)} ms)`} | <= ${GATE.m2Families} ms |`,
     `| M1c | first family call of a fresh shell, load included | ${m1c ? `${n(m1c.family)} ms${SHELL_DISPATCH ? "" : " (family load into a standalone core, not a shell call)"}` : "n/a"} | <= ${GATE.m1cFamily} ms |`,
     `| RSS | \`process.memoryUsage().rss\`, split against monolith | ${r?.delta === null || r?.delta === undefined ? `n/a (monolith ${kb(r?.mono)})` : `${kb(r.delta)} (split ${kb(r.split)}, monolith ${kb(r.mono)})`} | <= monolith + ${GATE.rssDeltaBytes / 1000} KB |`];
