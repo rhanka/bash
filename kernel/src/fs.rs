@@ -1587,7 +1587,12 @@ mod tests {
         v.write_total.set(1);
         assert_eq!(v.create_new_file(b"/d/x", b"y"), None);
         v.write_total.set(u64::MAX);
-        // A mount anywhere declines: the ordinary walk resolves it.
+        // A mount anywhere, a kernel volume mount or a host mount, declines: the ordinary walk resolves it.
+        let k = vol(1 << 20);
+        k.op(Op::Mkdir { path: b"/d", recursive: true, mode: None }).unwrap();
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        k.mount_vfs(b"/k", KRc::try_new_in(vol(1 << 20), &meta).ok().unwrap()).unwrap();
+        assert_eq!(k.create_new_file(b"/d/x", b"y"), None);
         v.mount_host(b"/m", 1).unwrap();
         assert_eq!(v.create_new_file(b"/d/x", b"y"), None);
         // The content cap still binds on the fast path.

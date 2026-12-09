@@ -82,8 +82,13 @@ test("writeFile attaches inside the call and is observed like an eager shell's, 
   const lazy = new Bash();
   const now = eager();
   // The attach happens inside the call, before its promise settles, as the eager shell's store exists.
+  // Each shell's FIRST write is compared before its await: the lazy one is the attaching write.
   const pending = lazy.writeFile("/await.txt", "awaited");
+  const eagerFirst = now.writeFile("/await.txt", "awaited");
   assert.notEqual(holderOf(lazy).instance, null, "writeFile attached synchronously, before its await");
+  assert.equal(lazy.fs.getAllPaths().includes("/await.txt"), now.fs.getAllPaths().includes("/await.txt"));
+  assert.equal(lazy.execSync("cat /await.txt").stdout, now.execSync("cat /await.txt").stdout);
+  await eagerFirst;
   // Before its await a write is observed exactly as on the eager shell (neither lists it yet), and
   // after it both see it.
   const eagerPending = now.writeFile("/visible.txt", "seen");
