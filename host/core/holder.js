@@ -37,14 +37,16 @@ export class Holder {
    */
   attachNow() {
     if (this.instance) return this.instance;
-    if (this.failed) throw this.failed;
+    if (this.failure) throw this.failure.error;
+    // Only a deferred holder attaches on demand; an eager or browser holder keeps its own timing.
+    if (!this.deferred) return this.instance;
     const mod = this.hooks?.moduleProvider ? null : (this.hooks?.kernel?.module ?? this.loader.syncModule());
     if (mod) this.attach(mod);
     return this.instance;
   }
 
   attach(mod) {
-    const inst = new Instance(mod, this.hooks);
+    let inst = null;
     // A restore-first queue installs the validated default (or its ordinary setup on refusal)
     // instead of the eager `configure`: the first staged function owns store creation.
     // The fresh store commits to `this.instance` only after the whole queue succeeds; a
@@ -54,6 +56,7 @@ export class Holder {
     const queue = this.queue;
     this.queue = [];
     try {
+      inst = new Instance(mod, this.hooks);
       if (!restoreFirst) {
         inst.call(() => inst.engine.configure(BigInt(this.ceiling)));
       }
@@ -61,13 +64,13 @@ export class Holder {
     } catch (error) {
       // A failed construction discards its fresh store as one unit.
       try {
-        inst.util?.stop?.();
+        inst?.util?.stop?.();
       } catch {
         // The store is already stopped or poisoned; the original error decides.
       }
-      // The staged queue is consumed: a deferred holder keeps the error, so every later need rethrows it
-      // instead of attaching a store that never received its shell.
-      this.failed = error;
+      // The staged queue is consumed: the holder keeps the failure (boxed, so a falsy thrown value still
+      // counts), and every later need rethrows it instead of attaching a store that never got its shell.
+      this.failure = { error };
       throw error;
     }
     this.instance = inst;
@@ -94,8 +97,9 @@ export class Holder {
    */
   ensure() {
     if (this.instance) return Promise.resolve(this.instance);
-    if (this.failed) return Promise.reject(this.failed);
-    const ready = this.hooks?.moduleProvider ? null : this.loader.syncModule();
+    if (this.failure) return Promise.reject(this.failure.error);
+    // A deferred holder attaches in the same turn on a compiled module; other holders keep their timing.
+    const ready = this.deferred && !this.hooks?.moduleProvider ? this.loader.syncModule() : null;
     if (ready) {
       try {
         return Promise.resolve(this.attach(ready));
@@ -106,6 +110,7 @@ export class Holder {
     this.pending ??= Promise.resolve().then(
       () => this.hooks?.moduleProvider ? this.hooks.moduleProvider() : this.loader.asyncModule(),
     ).then((mod) => {
+      if (this.failure) throw this.failure.error;
       if (!this.instance) this.attach(mod);
       return this.instance;
     }, (error) => {

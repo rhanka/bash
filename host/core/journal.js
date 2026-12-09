@@ -193,11 +193,9 @@ async function idle(shells) {
  */
 export async function compact(bash) {
   const B = bashState(bash);
-  // A shell that was never used has no store to compact and none to rebuild: nothing is instantiated
-  // for it, and no lock is taken on a volume it has not built. This also covers the eager holder whose
-  // loader had no compiled module yet. A used shell keeps the behaviour it has today, `fresh()`
-  // included.
-  if (!B.holder.instance && !B.volumeHolder?.instance) return;
+  // A deferred default shell that was never used has no store to compact and none to rebuild: nothing
+  // is instantiated for it. Every other holder, an eager or browser one included, keeps today's path.
+  if (B.holder.deferred && !B.holder.instance && !B.volumeHolder?.instance) return;
   const vs = fsState(B.volumeFs ?? B.rootFs);
   const shells = peers(B, vs);
   let open;
