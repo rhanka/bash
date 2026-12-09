@@ -209,7 +209,7 @@ export function* serveCustom(x, epoch, call) {
       if (trusted) ctx.assignShellVariable = async (n, v, subscript) => {
         scope.check();
         if (typeof n !== "string" || typeof v !== "string" || (subscript !== undefined && typeof subscript !== "string")) {
-          throw new TypeError("assignment name and value must be strings");
+          throw new TypeError("assignment name, value and subscript must be strings");
         }
         const limit = stringLimit([n, v, subscript ?? ""], B.limits.maxStringLength, B.headroom);
         if (limit) {
@@ -241,7 +241,7 @@ export function* serveCustom(x, epoch, call) {
       scope.check();
       return { r, env: trusted ? env : null };
     },
-    { failed: "failed" },
+    { failed: "command failed" },
   );
   if (result.cancel) return result;
   if (assignmentLimit) return { outcome: { tag: "limit-exceeded", val: assignmentLimit } };

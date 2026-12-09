@@ -97,7 +97,7 @@ function initialEnvEntries(cwd, home, userEnv) {
 export function checkCommand(c) {
   if (!isObject(c)) throw fail("a custom command must be an object");
   if (typeof c.name !== "string" || c.name === "" || /[\s/]/.test(c.name)) throw fail("a custom command needs a name without spaces or slashes");
-  if (typeof c.execute !== "function" && typeof c.load !== "function") throw fail(`custom command ${c.name} needs execute or load`);
+  if (typeof c.execute !== "function" && typeof c.load !== "function") throw fail(`custom command ${c.name} needs an execute or a load function`);
   if (c.trusted !== undefined && typeof c.trusted !== "boolean") throw fail(`custom command ${c.name}: trusted must be a boolean`);
 }
 
@@ -169,7 +169,7 @@ function seedHostLayout(fs, defaultLayout, cwd, processInfo, commands) {
 function seedUserFiles(fs, files, base) {
   if (!isObject(files)) throw fail("initial files must be an object");
   const entries = Object.entries(files).map(([path, value]) => {
-    if (typeof value === "function") throw fail("files: lazy content not supported on host fs");
+    if (typeof value === "function") throw fail("files: lazy content is not supported on a host fs");
     const content = isObject(value) && !(value instanceof Uint8Array) ? value.content : value;
     if (typeof content !== "string" && !(content instanceof Uint8Array)) throw fail(`files: the content of ${path} must be a string or bytes`);
     return [resolvePath(base, path), content];
@@ -294,7 +294,7 @@ export function createFacade(loader, { browser = false } = {}) {
         must(v[n] === undefined || typeof v[n] === t, `${n} must be a ${t}`);
       }
       must(v.commands === undefined || (Array.isArray(v.commands) && !v.commands.some((c) => typeof c !== "string")), "commands must be an array of strings");
-      must(v.logger === undefined || (isObject(v.logger) && typeof v.logger.info === "function" && typeof v.logger.debug === "function"), "logger needs info and debug");
+      must(v.logger === undefined || (isObject(v.logger) && typeof v.logger.info === "function" && typeof v.logger.debug === "function"), "logger needs info and debug functions");
       must(v.coverage === undefined || (isObject(v.coverage) && typeof v.coverage.hit === "function"), "coverage needs a hit function");
       must(v.customCommands === undefined || Array.isArray(v.customCommands), "customCommands must be an array");
       const customs = v.customCommands ?? [];
@@ -311,7 +311,7 @@ export function createFacade(loader, { browser = false } = {}) {
       // Omitted/undefined means "separate"; any other value (including null) throws.
       const isolation = v.isolation === undefined ? "separate" : v.isolation;
       if (isolation !== "separate" && isolation !== "shared") throw fail('isolation must be "separate" or "shared"');
-      if (isolation === "shared" && given !== undefined && !branded) throw fail('isolation "shared" needs a kernel InMemoryFs');
+      if (isolation === "shared" && given !== undefined && !branded) throw fail('isolation "shared" needs a kernel-backed InMemoryFs');
       const separate = branded && isolation === "separate";
       const volumeHolder = branded ? fsState(branded).holder : null;
       const effective = hooks?.ceilingBytes ?? Math.max(isolation === "shared" && volumeHolder ? volumeHolder.ceiling : 0, PROFILES[profile].ceiling);
@@ -605,7 +605,7 @@ export function createFacade(loader, { browser = false } = {}) {
       inst?.check();
       if (B.seeded || B.userFs || B.fetch || B.sleep || B.commands.size > 0 || B.network !== undefined) throw new AsyncCapabilityError();
       if (!inst || (B.volumeHolder && !B.volumeHolder.instance)) {
-        throw new AsyncCapabilityError("execSync needs the kernel module: call Bash.precompile() first");
+        throw new AsyncCapabilityError("execSync needs the kernel module: call `await Bash.precompile()` first");
       }
       const o = this.#normalize(B, options, true);
       return this.#runLogged(B, commandLine, o, true);

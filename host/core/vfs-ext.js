@@ -52,7 +52,7 @@ async function withLazy(st, fn) {
   }
 }
 
-const FAILED = { tag: "failed", val: utf8("lazy failed") };
+const FAILED = { tag: "failed", val: utf8("lazy file failed") };
 const NO_SPACE = { tag: "failed", val: utf8("ENOSPC") };
 
 /**
@@ -213,7 +213,7 @@ async function copyAcross(a, b, recursive, src) {
   const info = await a.fs.lstat(a.rel);
   if (info.isSymbolicLink) return b.fs.symlink(await a.fs.readlink(a.rel), b.rel);
   if (info.isDirectory) {
-    if (!recursive) throw new Error(`cp: ${src} is a directory`);
+    if (!recursive) throw new Error(`cp: ${src} is a directory (not copied)`);
     await b.fs.mkdir(b.rel, { recursive: true });
     for (const name of await a.fs.readdir(a.rel)) {
       await copyAcross({ fs: a.fs, rel: join(a.rel, name) }, { fs: b.fs, rel: join(b.rel, name) }, true, src);
@@ -261,7 +261,7 @@ export const router = {
   },
   async mkdir(fs, path, o) {
     const [, r, kids, mount] = at(fs, path);
-    if (mount && !o?.recursive) throw coded("EEXIST", `directory exists, mkdir '${path}'`);
+    if (mount && !o?.recursive) throw coded("EEXIST", `directory already exists, mkdir '${path}'`);
     if (!mount && !(o?.recursive && kids.length)) return r.fs.mkdir(r.rel, o);
   },
   async createExclusive(fs, path, o) {
@@ -275,7 +275,7 @@ export const router = {
   },
   async rm(fs, path, o) {
     const [, r, kids, mount] = at(fs, path);
-    if (mount || kids.length) throw coded("EBUSY", `${mount ? "mount point" : "contains mounts"}, cannot remove '${path}'`);
+    if (mount || kids.length) throw coded("EBUSY", `${mount ? "mount point" : "contains mount points"}, cannot remove '${path}'`);
     return r.fs.rm(r.rel, o);
   },
   cp: transfer(false),
@@ -283,7 +283,7 @@ export const router = {
   async link(fs, existing, path) {
     const [st, a] = at(fs, existing);
     const b = route(st, path);
-    if (a.fs !== b.fs) throw coded("EXDEV", `cross-device link '${existing}' -> '${path}'`);
+    if (a.fs !== b.fs) throw coded("EXDEV", `cross-device link not permitted, link '${existing}' -> '${path}'`);
     return a.fs.link(a.rel, b.rel);
   },
   async realpath(fs, path) {
