@@ -1931,54 +1931,54 @@ mod tests {
         let v = vol(1 << 20);
         assert!(v.is_pristine());
         for _ in 0..1000 {
-            write(&v, b"/a", b"x").unwrap();
+            write(&v, b"/a", b"x").expect_ok();
         }
-        assert_eq!(v.take_dirty().unwrap().len(), 1);
-        v.op(Op::Rename { source: b"/a", target: b"/b" }).unwrap();
-        let d = v.take_dirty().unwrap();
+        assert_eq!(v.take_dirty().expect_ok().len(), 1);
+        v.op(Op::Rename { source: b"/a", target: b"/b" }).expect_ok();
+        let d = v.take_dirty().expect_ok();
         let d: std::vec::Vec<_> = d.iter().map(|e| (e.path.as_slice().to_vec(), e.removed)).collect();
         assert_eq!(d, [(b"/a".to_vec(), true), (b"/b".to_vec(), false)]);
-        assert!(v.take_dirty().unwrap().is_empty());
+        assert!(v.take_dirty().expect_ok().is_empty());
     }
 
     #[test]
     fn kernel_mounts_route_guard_and_cross_copy() {
-        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
-        let a = KRc::try_new_in(vol(1 << 20), &meta).ok().unwrap();
-        let b = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).unwrap(), &meta).ok().unwrap();
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
+        let a = KRc::try_new_in(vol(1 << 20), &meta).ok().expect_ok();
+        let b = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).expect_ok(), &meta).ok().expect_ok();
         assert_eq!(a.mount_vfs(b"/", b.clone()), Err(Code::Invalid));
         assert_eq!(a.mount_vfs(b"/self", a.clone()), Err(Code::Invalid));
-        a.mount_vfs(b"/mnt/b", b.clone()).unwrap();
+        a.mount_vfs(b"/mnt/b", b.clone()).expect_ok();
         assert_eq!(b.mount_vfs(b"/a", a.clone()), Err(Code::Invalid));
         assert_eq!(a.mount_vfs(b"/mnt", b.clone()), Err(Code::Invalid));
-        write(&a, b"/mnt/b/f", b"in-b").unwrap();
-        assert_eq!(read(&b, b"/f").unwrap(), b"in-b");
+        write(&a, b"/mnt/b/f", b"in-b").expect_ok();
+        assert_eq!(read(&b, b"/f").expect_ok(), b"in-b");
         assert!(matches!(a.op(Op::Remove { path: b"/mnt/b", recursive: true, force: false }), Err(Code::Busy)));
         assert!(matches!(a.op(Op::Remove { path: b"/mnt", recursive: true, force: false }), Err(Code::Busy)));
         assert!(matches!(a.op(Op::Rename { source: b"/mnt/b", target: b"/x" }), Err(Code::Busy)));
         assert!(matches!(a.op(Op::HardLink { source: b"/mnt/b/f", target: b"/h" }), Err(Code::CrossDevice)));
-        a.op(Op::HardLink { source: b"/mnt/b/f", target: b"/mnt/b/g" }).unwrap();
-        a.op(Op::Copy { source: b"/mnt/b/f", target: b"/c", recursive: false }).unwrap();
-        a.op(Op::Rename { source: b"/c", target: b"/mnt/b/d/c" }).unwrap();
-        assert_eq!(read(&b, b"/d/c").unwrap(), b"in-b");
+        a.op(Op::HardLink { source: b"/mnt/b/f", target: b"/mnt/b/g" }).expect_ok();
+        a.op(Op::Copy { source: b"/mnt/b/f", target: b"/c", recursive: false }).expect_ok();
+        a.op(Op::Rename { source: b"/c", target: b"/mnt/b/d/c" }).expect_ok();
+        assert_eq!(read(&b, b"/d/c").expect_ok(), b"in-b");
         assert!(matches!(a.op(Op::Exists(b"/c")), Ok(Ok_::Flag(false))));
-        let Ok_::Paths(p) = a.op(Op::AllPaths).unwrap() else { panic!() };
+        let Ok_::Paths(p) = a.op(Op::AllPaths).expect_ok() else { panic!() };
         assert!(p.iter().any(|p| p.as_slice() == b"/mnt") && p.iter().any(|p| p.as_slice() == b"/mnt/b/d/c"));
-        a.unmount(b"/mnt/b").unwrap();
+        a.unmount(b"/mnt/b").expect_ok();
         assert!(matches!(a.op(Op::Exists(b"/mnt/b/f")), Ok(Ok_::Flag(false))));
     }
 
     #[test]
     fn write_read_stat_and_paths() {
         let v = vol(1 << 20);
-        write(&v, b"/a.txt", b"hello").unwrap();
-        assert_eq!(read(&v, b"/a.txt").unwrap(), b"hello");
-        assert_eq!(read(&v, b"//x/../a.txt/.").unwrap(), b"hello");
-        match v.op(Op::Stat(b"/a.txt")).unwrap() {
+        write(&v, b"/a.txt", b"hello").expect_ok();
+        assert_eq!(read(&v, b"/a.txt").expect_ok(), b"hello");
+        assert_eq!(read(&v, b"//x/../a.txt/.").expect_ok(), b"hello");
+        match v.op(Op::Stat(b"/a.txt")).expect_ok() {
             Ok_::Info(s) => assert_eq!((s.kind, s.size, s.mode), (Kind::File, 5, 0o644)),
             _ => panic!(),
         }
-        write(&v, b"/no/dir/f", b"x").unwrap();
+        write(&v, b"/no/dir/f", b"x").expect_ok();
         assert!(matches!(v.op(Op::Stat(b"/no/dir")), Ok(Ok_::Info(Stat { kind: Kind::Dir, mode: 0o755, .. }))));
         assert!(matches!(v.op(Op::Stat(b"/zzz")), Err(Code::NotFound)));
         assert!(matches!(v.op(Op::Exists(b"/../..")), Ok(Ok_::Flag(true))));
@@ -1987,24 +1987,24 @@ mod tests {
     #[test]
     fn append_and_offset_and_truncate() {
         let v = vol(1 << 20);
-        write(&v, b"/f", b"abc").unwrap();
-        v.op(Op::WriteFile { path: b"/f", data: b"de", offset: None, truncate: false, mode: None, mtime_ms: None }).unwrap();
-        assert_eq!(read(&v, b"/f").unwrap(), b"abcde");
-        v.op(Op::WriteFile { path: b"/f", data: b"X", offset: Some(7), truncate: false, mode: None, mtime_ms: None }).unwrap();
-        assert_eq!(read(&v, b"/f").unwrap(), b"abcde\0\0X");
-        write(&v, b"/f", b"z").unwrap();
-        assert_eq!(read(&v, b"/f").unwrap(), b"z");
+        write(&v, b"/f", b"abc").expect_ok();
+        v.op(Op::WriteFile { path: b"/f", data: b"de", offset: None, truncate: false, mode: None, mtime_ms: None }).expect_ok();
+        assert_eq!(read(&v, b"/f").expect_ok(), b"abcde");
+        v.op(Op::WriteFile { path: b"/f", data: b"X", offset: Some(7), truncate: false, mode: None, mtime_ms: None }).expect_ok();
+        assert_eq!(read(&v, b"/f").expect_ok(), b"abcde\0\0X");
+        write(&v, b"/f", b"z").expect_ok();
+        assert_eq!(read(&v, b"/f").expect_ok(), b"z");
     }
 
     #[test]
     fn mkdir_read_dir_remove() {
         let v = vol(1 << 20);
-        v.op(Op::Mkdir { path: b"/d/e/f", recursive: true, mode: None }).unwrap();
+        v.op(Op::Mkdir { path: b"/d/e/f", recursive: true, mode: None }).expect_ok();
         assert!(matches!(v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }), Err(Code::Exists)));
         assert!(matches!(v.op(Op::Mkdir { path: b"/x/y", recursive: false, mode: None }), Err(Code::NotFound)));
-        write(&v, b"/d/b", b"1").unwrap();
-        write(&v, b"/d/a", b"1").unwrap();
-        match v.op(Op::ReadDir(b"/d")).unwrap() {
+        write(&v, b"/d/b", b"1").expect_ok();
+        write(&v, b"/d/a", b"1").expect_ok();
+        match v.op(Op::ReadDir(b"/d")).expect_ok() {
             Ok_::Entries(e) => {
                 let names: std::vec::Vec<_> = e.iter().map(|(n, k)| (n.as_slice().to_vec(), *k)).collect();
                 assert_eq!(names, [(b"a".to_vec(), Kind::File), (b"b".to_vec(), Kind::File), (b"e".to_vec(), Kind::Dir)]);
@@ -2012,33 +2012,33 @@ mod tests {
             _ => panic!(),
         }
         assert!(matches!(v.op(Op::Remove { path: b"/d", recursive: false, force: false }), Err(Code::NotEmpty)));
-        v.op(Op::Remove { path: b"/d", recursive: true, force: false }).unwrap();
+        v.op(Op::Remove { path: b"/d", recursive: true, force: false }).expect_ok();
         assert!(matches!(v.op(Op::Stat(b"/d/e")), Err(Code::NotFound)));
         assert!(matches!(v.op(Op::Remove { path: b"/d", recursive: false, force: false }), Err(Code::NotFound)));
-        v.op(Op::Remove { path: b"/d", recursive: false, force: true }).unwrap();
+        v.op(Op::Remove { path: b"/d", recursive: false, force: true }).expect_ok();
     }
 
     #[test]
     fn directory_scan_resumes_at_or_after_its_cursor() {
         let v = vol(1 << 20);
-        v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }).unwrap();
+        v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }).expect_ok();
         let names: std::vec::Vec<_> = (0..128).map(|i| std::format!("/d/{i:03}")).collect();
         for name in &names {
-            write(&v, name.as_bytes(), b"").unwrap();
+            write(&v, name.as_bytes(), b"").expect_ok();
         }
         for (i, name) in names.iter().enumerate() {
             let mut first = None;
             v.scan_dir(b"/d", Some(name.as_bytes()), |key, _| {
                 first = Some(key.to_vec());
                 Ok::<_, Code>(ControlFlow::Break(()))
-            }).unwrap();
+            }).expect_ok();
             assert_eq!(first.as_deref(), Some(name.as_bytes()));
             let after = std::format!("{name}x");
             let mut rest = std::vec::Vec::new();
             v.scan_dir(b"/d", Some(after.as_bytes()), |key, _| {
                 rest.push(key.to_vec());
                 Ok::<_, Code>(ControlFlow::Continue(()))
-            }).unwrap();
+            }).expect_ok();
             assert!(rest.iter().map(|key| key.as_slice()).eq(names[i + 1..].iter().map(|name| name.as_bytes())));
         }
     }
@@ -2047,7 +2047,7 @@ mod tests {
     fn budget_gives_no_space() {
         let v = vol(4096);
         let contents = [42; 64];
-        write(&v, b"/a", &contents).unwrap();
+        write(&v, b"/a", &contents).expect_ok();
         let used = v.used_bytes();
         assert!(matches!(write(&v, b"/b", &[0u8; 4096]), Err(Code::NoSpace)));
         assert!(matches!(v.op(Op::Exists(b"/b")), Ok(Ok_::Flag(false))));
@@ -2055,7 +2055,7 @@ mod tests {
             path: b"/a", data: &[0; 4096], offset: Some(7), truncate: true, mode: Some(0o600), mtime_ms: Some(17),
         }), Err(Code::NoSpace)));
         assert_eq!(v.used_bytes(), used);
-        assert_eq!(read(&v, b"/a").unwrap(), contents);
+        assert_eq!(read(&v, b"/a").expect_ok(), contents);
         assert!(matches!(v.op(Op::Stat(b"/a")), Ok(Ok_::Info(Stat { mode: 0o644, mtime_ms: 0, .. }))));
     }
 
@@ -2064,7 +2064,7 @@ mod tests {
     fn test_file_allocator_charges_the_key_and_preserves_directories() {
         let v = vol(4096);
         assert_eq!(v.allocate_file(b"/", 0), Ok(false));
-        assert_eq!(v.stat_normalized(b"/").unwrap().kind, Kind::Dir);
+        assert_eq!(v.stat_normalized(b"/").expect_ok().kind, Kind::Dir);
         let path = [b"/".as_slice(), &[b'x'; 4096]].concat();
         let used = v.used_bytes();
         assert_eq!(v.allocate_file(&path, 0), Err(MemError::Limit(LimitId(30))));
