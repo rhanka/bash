@@ -138,3 +138,143 @@ pub(crate) fn run_re(ctx: &mut CmdCtx<'_>, args: &[KBytes], basic: bool) -> Opti
             let operand = operands.get(n).expect("operand of this call");
             (operand.as_slice().as_ptr() as u32, operand.len() as u32)
         } else {
+            (0, 0)
+        };
+        tuple.as_mut_slice()[7] = name_ptr;
+        tuple.as_mut_slice()[8] = name_len;
+        RUNS.fetch_add(1, Ordering::Relaxed);
+        let status = crate::mem::call_family(idx, tuple.as_slice().as_ptr() as i32, 0, 0);
+        match status {
+            0 => matched = true,
+            2 => failed = true,
+            _ => {}
+        }
+    }
+    crate::mem::karena::set_out_sink(0);
+    if consume_stdin || operands.is_empty() {
+        ctx.stdin().clear();
+    }
+    let code = if failed {
+        2
+    } else if matched {
+        0
+    } else {
+        1
+    };
+    Some(Ok(CmdPoll::Done(code)))
+}
+
+/// The file operands of a grep command line (the pattern operand excluded), by a small scan that
+/// mirrors what the family itself parses: clusters and glued or separate option arguments, `--` to
+/// end the options, `-e` naming the pattern. A pattern file (`-f`/`--file`) declines: the family
+/// does not read one. `None` also when the scan cannot stage its copies.
+fn scan_operands(ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Option<(KVec<KBytes>, bool)> {
+    let b = ctx.live_budget().clone();
+    let mut operands = KVec::new_in(&b);
+    let (mut ended, mut pattern_named, mut pattern_seen, mut consume_stdin) = (false, false, false, false);
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_slice();
+        if !ended && arg == b"--" {
+            ended = true;
+            i += 1;
+            continue;
+        }
+        if !ended && arg.len() > 1 && arg[0] == b'-' && arg != b"-" {
+            if arg == b"-f" || arg == b"--file" || arg.starts_with(b"-f") || arg.starts_with(b"--file=") {
+                return None;
+            }
+            if arg == b"-e" || arg == b"--regexp" {
+                pattern_named = true;
+                i += 2;
+                continue;
+            }
+            if arg == b"-m" || arg == b"--max-count" {
+                i += 2;
+                continue;
+            }
+            if arg.len() > 2 && arg[0] == b'-' && arg[1] == b'e' {
+                pattern_named = true;
+            }
+            i += 1;
+            continue;
+        }
+        if !pattern_named && !pattern_seen {
+            pattern_seen = true;
+            i += 1;
+            continue;
+        }
+        if arg == b"-" {
+            consume_stdin = true;
+        }
+        let mut copy = KBytes::new_in(&b);
+        if copy.try_extend_from_slice(arg).is_err() || operands.try_push(copy).is_err() {
+            return None;
+        }
+        i += 1;
+    }
+    Some((operands, consume_stdin))
+}
+
+/// The whole content of `path` (resolved against the command's cwd), or `None` when the VFS cannot
+/// stage it whole, which declines the command to the monolith (its own error, its own diagnostic).
+fn read_whole(ctx: &mut CmdCtx<'_>, path: &[u8]) -> Option<KBytes> {
+    let resolved = resolve(ctx.live_budget(), ctx.cwd(), path);
+    let info = match ctx.vfs().op(Op::Stat(&resolved)) {
+        Ok(Ok_::Info(stat)) if stat.kind == crate::fs::Kind::File => stat,
+        _ => return None,
+    };
+    if info.size > INPUT_CAP {
+        return None;
+    }
+    let b = ctx.live_budget().clone();
+    let mut data = KBytes::new_in(&b);
+    let mut offset = 0u64;
+    while offset < info.size {
+        let want = ((info.size - offset).min(READ_CHUNK as u64)) as u32;
+        match ctx.vfs().op(Op::ReadFile { path: &resolved, offset, len: want }) {
+            Ok(Ok_::Data(chunk)) if !chunk.is_empty() => {
+                offset += chunk.len() as u64;
+                data.try_extend_from_slice(chunk.as_slice()).ok()?;
+            }
+            _ => return None,
+        }
+    }
+    Some(data)
+}
+
+/// `path` made absolute against `cwd` and normalized (`.` and `..` folded): the root for an
+/// absolute path, the cwd for a relative one. Splitting on `/` after the join folds the separators
+/// the join itself adds, so `cwd/operand` needs no special case.
+fn resolve(b: &crate::mem::Budget, cwd: &[u8], path: &[u8]) -> KBytes {
+    let mut joined = KBytes::new_in(b);
+    if !path.starts_with(b"/") {
+        let _ = joined.try_extend_from_slice(cwd);
+        if !cwd.ends_with(b"/") {
+            let _ = joined.try_push(b'/');
+        }
+    }
+    let _ = joined.try_extend_from_slice(path);
+    let mut parts: KVec<KBytes> = KVec::new_in(b);
+    for seg in joined.as_slice().split(|&c| c == b'/') {
+        if seg.is_empty() || seg == b"." {
+            continue;
+        }
+        if seg == b".." {
+            parts.pop();
+            continue;
+        }
+        let mut part = KBytes::new_in(b);
+        if part.try_extend_from_slice(seg).is_err() || parts.try_push(part).is_err() {
+            return KBytes::new_in(b);
+        }
+    }
+    let mut out = KBytes::new_in(b);
+    if parts.is_empty() {
+        let _ = out.try_push(b'/');
+        return out;
+    }
+    for part in parts.iter() {
+        let _ = out.try_push(b'/');
+        let _ = out.try_extend_from_slice(part.as_slice());
+    }
