@@ -1647,10 +1647,10 @@ mod tests {
     fn dev_fd_is_private_to_its_namespace() {
         let v = vol(1 << 20);
         v.set_fd_ns(3, 1 << 63);
-        v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).unwrap();
-        write(&v, b"/dev/fd/63", b"A").unwrap();
+        v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).expect_ok();
+        write(&v, b"/dev/fd/63", b"A").expect_ok();
         assert!(matches!(write(&v, b"/dev/fd/a", b"x"), Err(Code::NotFound)));
-        assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
+        assert_eq!(read(&v, b"/dev/fd/63").expect_ok(), b"A");
         v.set_fd_ns(4, 1 << 63);
         assert_eq!(read(&v, b"/dev/fd/63"), Err(Code::NotFound));
         assert_eq!(read(&v, b"/dev/fd\x003/63"), Err(Code::NotFound));
@@ -1659,15 +1659,15 @@ mod tests {
         // Between slices only a fiber waiting on a custom command lends its view to host calls.
         v.set_fd_ns(0, 0);
         v.host_wait(3, 1 << 63, true);
-        assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
+        assert_eq!(read(&v, b"/dev/fd/63").expect_ok(), b"A");
         // A second waiter, even one without live fds, hides it from every host call.
         v.host_wait(4, 0, true);
         assert_eq!(read(&v, b"/dev/fd/63"), Err(Code::NotFound));
         v.host_release(4);
-        assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
+        assert_eq!(read(&v, b"/dev/fd/63").expect_ok(), b"A");
         v.host_release(3);
         assert_eq!(read(&v, b"/dev/fd/63"), Err(Code::NotFound));
-        v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).unwrap();
+        v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).expect_ok();
         // With no live entry a fiber sees the shared, empty `/dev/fd` and nothing below it.
         v.set_fd_ns(4, 0);
         assert!(matches!(v.op(Op::ReadDir(b"/dev/fd")), Ok(Ok_::Entries(l)) if l.is_empty()));
@@ -1702,26 +1702,26 @@ mod tests {
     #[test]
     fn symlinks_resolve_per_component_and_by_whole_key() {
         let v = vol(1 << 20);
-        write(&v, b"/dir/target.txt", b"hello").unwrap();
-        link(&v, b"target.txt", b"/dir/rel.txt").unwrap();
-        link(&v, b"/dir/rel.txt", b"/abs.txt").unwrap();
-        assert_eq!(read(&v, b"/abs.txt").unwrap(), b"hello");
-        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).unwrap().size, 12);
-        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).unwrap().kind, Kind::Symlink);
-        assert_eq!(path_of(&v, Op::RealPath(b"/abs.txt")).unwrap(), b"/dir/target.txt");
-        assert_eq!(path_of(&v, Op::ReadLink(b"/dir/rel.txt")).unwrap(), b"target.txt");
+        write(&v, b"/dir/target.txt", b"hello").expect_ok();
+        link(&v, b"target.txt", b"/dir/rel.txt").expect_ok();
+        link(&v, b"/dir/rel.txt", b"/abs.txt").expect_ok();
+        assert_eq!(read(&v, b"/abs.txt").expect_ok(), b"hello");
+        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).expect_ok().size, 12);
+        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).expect_ok().kind, Kind::Symlink);
+        assert_eq!(path_of(&v, Op::RealPath(b"/abs.txt")).expect_ok(), b"/dir/target.txt");
+        assert_eq!(path_of(&v, Op::ReadLink(b"/dir/rel.txt")).expect_ok(), b"target.txt");
         assert!(matches!(v.op(Op::ReadLink(b"/dir")), Err(Code::Invalid)));
-        link(&v, b"/nope", b"/dangling").unwrap();
+        link(&v, b"/nope", b"/dangling").expect_ok();
         assert!(matches!(v.op(Op::Exists(b"/dangling")), Ok(Ok_::Flag(false))));
         assert!(matches!(link(&v, b"/x", b"/dangling"), Err(Code::Exists)));
         assert!(matches!(v.op(Op::Exists(b"/bad\0")), Ok(Ok_::Flag(false))));
         // A parent alias resolves for reads but not for a literal directory listing.
-        link(&v, b"dir", b"/alias").unwrap();
-        assert_eq!(read(&v, b"/alias/target.txt").unwrap(), b"hello");
+        link(&v, b"dir", b"/alias").expect_ok();
+        assert_eq!(read(&v, b"/alias/target.txt").expect_ok(), b"hello");
         assert!(matches!(v.op(Op::ReadDir(b"/alias")), Ok(Ok_::Entries(_))));
         // A link to the root makes child lookups miss (strict case 006).
-        link(&v, b"/", b"/r").unwrap();
-        write(&v, b"/f", b"present").unwrap();
+        link(&v, b"/", b"/r").expect_ok();
+        write(&v, b"/f", b"present").expect_ok();
         assert!(matches!(v.op(Op::Exists(b"/r/f")), Ok(Ok_::Flag(false))));
         assert!(matches!(v.op(Op::Lstat(b"/r/f")), Err(Code::NotFound)));
     }
@@ -1729,18 +1729,18 @@ mod tests {
     #[test]
     fn link_loops_and_depth() {
         let v = vol(1 << 20);
-        link(&v, b"/b", b"/a").unwrap();
-        link(&v, b"/a", b"/b").unwrap();
+        link(&v, b"/b", b"/a").expect_ok();
+        link(&v, b"/a", b"/b").expect_ok();
         assert!(matches!(v.op(Op::Stat(b"/a")), Err(Code::LinkLoop)));
         assert!(matches!(v.op(Op::ReadDir(b"/a")), Err(Code::LinkLoop)));
         assert!(matches!(v.op(Op::Lstat(b"/a/child")), Err(Code::LinkLoop)));
         assert!(matches!(v.op(Op::Exists(b"/a")), Ok(Ok_::Flag(false))));
-        write(&v, b"/end", b"ok").unwrap();
+        write(&v, b"/end", b"ok").expect_ok();
         for i in 0..42 {
             let next = if i == 41 { std::string::String::from("/end") } else { std::format!("/s{}", i + 1) };
-            link(&v, next.as_bytes(), std::format!("/s{i}").as_bytes()).unwrap();
+            link(&v, next.as_bytes(), std::format!("/s{i}").as_bytes()).expect_ok();
         }
-        assert_eq!(read(&v, b"/s3").unwrap(), b"ok");
+        assert_eq!(read(&v, b"/s3").expect_ok(), b"ok");
         assert!(matches!(v.op(Op::ReadFile { path: b"/s2", offset: 0, len: 9 }), Err(Code::LinkLoop)));
     }
 
@@ -1751,21 +1751,21 @@ mod tests {
         let v = vol(1 << 22);
         let start = |v: &Vfs, cap| v.limit_link_hops(cap);
         // Deep chain: 39 hops resolve, the 40th of one component gives ELOOP.
-        write(&v, b"/end", b"ok").unwrap();
+        write(&v, b"/end", b"ok").expect_ok();
         for i in 0..42 {
             let next = if i == 41 { "/end".into() } else { fmt("/s", i + 1) };
-            link(&v, next.as_bytes(), fmt("/s", i).as_bytes()).unwrap();
+            link(&v, next.as_bytes(), fmt("/s", i).as_bytes()).expect_ok();
         }
         start(&v, u64::MAX);
-        assert_eq!(read(&v, b"/s3").unwrap(), b"ok");
+        assert_eq!(read(&v, b"/s3").expect_ok(), b"ok");
         assert_eq!(v.take_link_hops(), (39, false));
         assert!(matches!(v.op(Op::ReadFile { path: b"/s2", offset: 0, len: 9 }), Err(Code::LinkLoop)));
         assert_eq!(v.take_link_hops(), (40, false));
         // A listing follows a 42-link acyclic chain (no depth cap), within the window.
-        v.op(Op::Mkdir { path: b"/dir", recursive: false, mode: None }).unwrap();
+        v.op(Op::Mkdir { path: b"/dir", recursive: false, mode: None }).expect_ok();
         for i in 0..42 {
             let next = if i == 41 { "/dir".into() } else { fmt("/d", i + 1) };
-            link(&v, next.as_bytes(), fmt("/d", i).as_bytes()).unwrap();
+            link(&v, next.as_bytes(), fmt("/d", i).as_bytes()).expect_ok();
         }
         start(&v, u64::MAX);
         assert!(matches!(v.op(Op::ReadDir(b"/d0")), Ok(Ok_::Entries(_))));
@@ -1776,38 +1776,38 @@ mod tests {
         // Long path: three components of 39 hops each resolve (117 units); a 100-unit window refuses.
         for (j, (from, to)) in [("/a", "/A"), ("/A/b", "/B"), ("/B/c", "/C")].into_iter().enumerate() {
             if j < 2 {
-                v.op(Op::Mkdir { path: to.as_bytes(), recursive: false, mode: None }).unwrap();
+                v.op(Op::Mkdir { path: to.as_bytes(), recursive: false, mode: None }).expect_ok();
             }
             for i in 0..39 {
                 let next = if i == 38 { to.into() } else { fmt(from, i + 1) };
-                link(&v, next.as_bytes(), fmt(from, i).as_bytes()).unwrap();
+                link(&v, next.as_bytes(), fmt(from, i).as_bytes()).expect_ok();
             }
         }
-        write(&v, b"/C", b"ok").unwrap();
+        write(&v, b"/C", b"ok").expect_ok();
         start(&v, u64::MAX);
-        assert_eq!(read(&v, b"/a0/b0/c0").unwrap(), b"ok");
+        assert_eq!(read(&v, b"/a0/b0/c0").expect_ok(), b"ok");
         assert_eq!(v.take_link_hops(), (117, false));
         start(&v, 100);
         assert!(matches!(v.op(Op::Stat(b"/a0/b0/c0")), Err(Code::TooLarge)));
         assert_eq!(v.take_link_hops(), (100, true));
         // A 1000-component path through a link back to its parent repeats at once: ELOOP in 2 hops.
-        link(&v, b"/dir", b"/dir/l").unwrap();
+        link(&v, b"/dir", b"/dir/l").expect_ok();
         let long = std::format!("/dir{}", "/l".repeat(1000));
         start(&v, u64::MAX);
         assert!(matches!(v.op(Op::Stat(long.as_bytes())), Err(Code::LinkLoop)));
         assert_eq!(v.take_link_hops(), (2, false));
         // Loop: the repeat is the third lookup, for resolution and for listings alike.
-        link(&v, b"/y", b"/x").unwrap();
-        link(&v, b"/x", b"/y").unwrap();
+        link(&v, b"/y", b"/x").expect_ok();
+        link(&v, b"/x", b"/y").expect_ok();
         for op in [Op::Stat(b"/x"), Op::ReadDir(b"/x")] {
             start(&v, u64::MAX);
             assert!(matches!(v.op(op), Err(Code::LinkLoop)));
             assert_eq!(v.take_link_hops(), (3, false));
         }
         // A kernel mount charges its hops to the volume that routed the operation.
-        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
         let w = vol(1 << 20);
-        w.mount_vfs(b"/m", KRc::try_new_in(v, &meta).ok().unwrap()).unwrap();
+        w.mount_vfs(b"/m", KRc::try_new_in(v, &meta).ok().expect_ok()).expect_ok();
         start(&w, u64::MAX);
         assert!(matches!(w.op(Op::Stat(b"/m/x")), Err(Code::LinkLoop)));
         assert_eq!(w.take_link_hops(), (3, false));
@@ -1818,15 +1818,15 @@ mod tests {
         let v = vol(1 << 20);
         v.set_content_cap(12);
         // A reserved chunked write that cannot fit fails on its first chunk and keeps the prior bytes.
-        write(&v, b"/r", b"prior").unwrap();
+        write(&v, b"/r", b"prior").expect_ok();
         v.reserve_write(13);
         assert!(matches!(write(&v, b"/r", b"1234"), Err(Code::NoSpace)));
         v.reserve_write(8);
         let append = Op::WriteFile { path: b"/r", data: b"+", offset: None, truncate: false, mode: None, mtime_ms: None };
         assert!(matches!(v.op(append), Err(Code::NoSpace)));
-        assert_eq!(read(&v, b"/r").unwrap(), b"prior");
+        assert_eq!(read(&v, b"/r").expect_ok(), b"prior");
         v.reserve_write(12);
-        write(&v, b"/r", b"123").unwrap();
+        write(&v, b"/r", b"123").expect_ok();
         assert_eq!(v.retained_content_bytes(), 3);
     }
 
@@ -1834,21 +1834,21 @@ mod tests {
     fn hard_links_share_until_written_and_count_once() {
         let v = vol(1 << 20);
         v.set_content_cap(12);
-        write(&v, b"/a", b"12345678").unwrap();
-        v.op(Op::HardLink { source: b"/a", target: b"/sub/b" }).unwrap();
-        assert_eq!(info(&v, Op::Stat(b"/a")).unwrap().ino, info(&v, Op::Stat(b"/sub/b")).unwrap().ino);
+        write(&v, b"/a", b"12345678").expect_ok();
+        v.op(Op::HardLink { source: b"/a", target: b"/sub/b" }).expect_ok();
+        assert_eq!(info(&v, Op::Stat(b"/a")).expect_ok().ino, info(&v, Op::Stat(b"/sub/b")).expect_ok().ino);
         assert_eq!(v.retained_content_bytes(), 8);
-        v.op(Op::Remove { path: b"/a", recursive: false, force: false }).unwrap();
+        v.op(Op::Remove { path: b"/a", recursive: false, force: false }).expect_ok();
         assert!(matches!(write(&v, b"/c", b"12345"), Err(Code::NoSpace)));
-        write(&v, b"/c", b"1234").unwrap();
-        v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }).unwrap();
+        write(&v, b"/c", b"1234").expect_ok();
+        v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }).expect_ok();
         assert!(matches!(v.op(Op::HardLink { source: b"/d", target: b"/d2" }), Err(Code::Permission)));
         let v = vol(1 << 20);
-        write(&v, b"/x", b"old").unwrap();
-        v.op(Op::HardLink { source: b"/x", target: b"/y" }).unwrap();
-        v.op(Op::WriteFile { path: b"/y", data: b"+", offset: None, truncate: false, mode: None, mtime_ms: None }).unwrap();
-        assert_eq!((read(&v, b"/x").unwrap(), read(&v, b"/y").unwrap()), (b"old".to_vec(), b"old+".to_vec()));
-        assert_ne!(info(&v, Op::Stat(b"/x")).unwrap().ino, info(&v, Op::Stat(b"/y")).unwrap().ino);
+        write(&v, b"/x", b"old").expect_ok();
+        v.op(Op::HardLink { source: b"/x", target: b"/y" }).expect_ok();
+        v.op(Op::WriteFile { path: b"/y", data: b"+", offset: None, truncate: false, mode: None, mtime_ms: None }).expect_ok();
+        assert_eq!((read(&v, b"/x").expect_ok(), read(&v, b"/y").expect_ok()), (b"old".to_vec(), b"old+".to_vec()));
+        assert_ne!(info(&v, Op::Stat(b"/x")).expect_ok().ino, info(&v, Op::Stat(b"/y")).expect_ok().ino);
     }
 
     #[test]
