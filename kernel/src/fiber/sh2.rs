@@ -418,3 +418,143 @@ impl Vm {
         Ok(v)
     }
 }
+fn parse_i(s: &[u8]) -> ShRes<i64> {
+    if s.is_empty() { return Ok(0); }
+    let mut i = 0; let neg = atn(s, 0) == b'-' || atn(s, 0) == b'+';
+    if neg { i = 1; }
+    let mut v: i64 = 0;
+    while i < s.len() {
+        let c = at(s, i)?; if c < b'0' || c > b'9' { return Err(err(E_SYNTAX)); }
+        v = v.checked_mul(10).and_then(|x| x.checked_add((c - b'0') as i64)).ok_or(err(E_WORK))?; i = nx(i)?;
+    }
+    if atn(s, 0) == b'-' { v = v.checked_neg().ok_or(err(E_WORK))?; }
+    Ok(v)
+}
+fn int_str(mut v: i64) -> Vec<u8> {
+    if v == 0 { let mut o = Vec::new(); o.push(b'0'); return o; }
+    let neg = v < 0; if neg { v = -v; }
+    let mut rev = [0u8; 32]; let mut n = 0;
+    while v > 0 { rev[n] = b'0' + ((v % 10) as u8); v /= 10; n += 1; if n >= 32 { break; } }
+    let mut o = Vec::new(); if neg { o.push(b'-'); }
+    while n > 0 { n -= 1; o.push(rev[n]); }
+    o
+}
+fn trim(b: &[u8]) -> &[u8] {
+    let mut s = 0usize; let mut e = b.len();
+    while s < e { let c = atn(b, s); if c == b' ' || c == b'\t' { s += 1; } else { break; } }
+    while e > s { let c = atn(b, e - 1); if c == b' ' || c == b'\t' { e -= 1; } else { break; } }
+    match b.get(s..e) { Some(v) => v, None => b"" }
+}
+fn is_ident(w: &[u8]) -> bool {
+    if w.is_empty() { return false; }
+    if !(atn(w, 0).is_ascii_alphabetic() || atn(w, 0) == b'_') { return false; }
+    let mut i = 1;
+    while i < w.len() { let c = atn(w, i); if !(c.is_ascii_alphanumeric() || c == b'_') { return false; } i += 1; }
+    true
+}
+fn dsz(s: &[u8], chunk: &mut Chunk) -> ShRes<usize> {
+    if s.len() < 2 { let id = chunk.add_str(b"$")?; chunk.u8(OP_STR)?; chunk.u32(id)?; return Ok(1); }
+    let c1 = at(s, 1)?;
+    if c1 == b'(' {
+        if s.len() > 2 && atn(s, 2) == b'(' {
+            let mut j: usize = 3; let mut ok = false;
+            while match j.checked_add(1) { Some(v) => v < s.len(), None => false } {
+                if atn(s, j) == b')' && sx(s, j, 1) == b')' { ok = true; break; }
+                j = nx(j)?;
+            }
+            if !ok { return Err(err(E_SYNTAX)); }
+            let body = sl(s, 3, j)?; let mut k: usize = 0; let mut op: u32 = 0; let mut f = false;
+            while k < body.len() {
+                let c = at(body, k)?;
+                if c == b'+' { op = 0; f = true; break; }
+                if c == b'-' { op = 1; f = true; break; }
+                k = nx(k)?;
+            }
+            if !f { return Err(err(E_UNSUPPORTED)); }
+            let a = trim(sl(body, 0, k)?);
+            let b = trim(sl(body, k.checked_add(1).ok_or(err(E_WORK))?, body.len())?);
+            emit_str(chunk, a)?; emit_str(chunk, b)?; chunk.u8(OP_ARITH)?; chunk.u32(op)?;
+            return Ok(j.checked_add(2).ok_or(err(E_WORK))?);
+        }
+        let mut d: usize = 1; let mut j: usize = 2;
+        while j < s.len() && d > 0 {
+            let c = at(s, j)?;
+            if c == b'(' { d = d.checked_add(1).ok_or(err(E_WORK))?; }
+            else if c == b')' { d = d.checked_sub(1).ok_or(err(E_WORK))?; if d == 0 { break; } }
+            j = nx(j)?;
+        }
+        if d != 0 { return Err(err(E_SYNTAX)); }
+        emit_str(chunk, sl(s, 2, j)?)?; chunk.u8(OP_SUBST)?;
+        return Ok(j.checked_add(1).ok_or(err(E_WORK))?);
+    }
+    if c1 == b'{' {
+        let mut j: usize = 2;
+        while j < s.len() && at(s, j)? != b'}' { j = nx(j)?; }
+        if j >= s.len() { return Err(err(E_SYNTAX)); }
+        let body = sl(s, 2, j)?; let mut k: usize = 0; let mut is_def = false;
+        while match k.checked_add(1) { Some(v) => v < body.len(), None => false } {
+            if at(body, k)? == b':' && sx(body, k, 1) == b'-' { is_def = true; break; }
+            k = nx(k)?;
+        }
+        if is_def {
+            let n1 = chunk.add_str(sl(body, 0, k)?)?;
+            let n2 = chunk.add_str(sl(body, k.checked_add(2).ok_or(err(E_WORK))?, body.len())?)?;
+            chunk.u8(OP_PARAM_DEF)?; chunk.u32(n1)?; chunk.u32(n2)?;
+        } else { let id = chunk.add_str(body)?; chunk.u8(OP_VAR)?; chunk.u32(id)?; }
+        return Ok(j.checked_add(1).ok_or(err(E_WORK))?);
+    }
+    let mut j = 1;
+    while j < s.len() {
+        let c = at(s, j)?;
+        let ok = c.is_ascii_alphanumeric() || c == b'_' || c == b'?' || c == b'#' || c == b'$' || c == b'@' || c == b'*';
+        if !ok { break; }
+        j = nx(j)?;
+        if c1 == b'?' || c1 == b'#' || c1 == b'$' || c1 == b'@' || c1 == b'*' { break; }
+    }
+    let id = chunk.add_str(sl(s, 1, j)?)?; chunk.u8(OP_VAR)?; chunk.u32(id)?; Ok(j)
+}
+fn eword(w: &[u8], chunk: &mut Chunk) -> ShRes<()> {
+    if w.is_empty() { emit_str(chunk, b"")?; return Ok(()); }
+    let mut i = 0;
+    while i < w.len() {
+        let c = at(w, i)?;
+        if c == b'\'' {
+            let st = nx(i)?; let mut j = st;
+            while j < w.len() && at(w, j)? != b'\'' { j = nx(j)?; }
+            if j >= w.len() { return Err(err(E_SYNTAX)); }
+            emit_str(chunk, sl(w, st, j)?)?; i = nx(j)?; continue;
+        }
+        if c == b'"' {
+            let mut j = nx(i)?; let mut ls = j;
+            while j < w.len() && at(w, j)? != b'"' {
+                if at(w, j)? == b'$' {
+                    if ls < j { emit_str(chunk, sl(w, ls, j)?)?; }
+                    let n2 = dsz(sl(w, j, w.len())?, chunk)?; j = j.checked_add(n2).ok_or(err(E_WORK))?; ls = j; continue;
+                }
+                if at(w, j)? == b'\\' { j = j.checked_add(2).ok_or(err(E_WORK))?; continue; }
+                j = nx(j)?;
+            }
+            if j >= w.len() { return Err(err(E_SYNTAX)); }
+            if ls < j { emit_str(chunk, sl(w, ls, j)?)?; }
+            i = nx(j)?; continue;
+        }
+        if c == b'$' { let n2 = dsz(sl(w, i, w.len())?, chunk)?; i = i.checked_add(n2).ok_or(err(E_WORK))?; continue; }
+        if c == b'\\' {
+            let nk = nx(i)?;
+            if nk < w.len() { emit_str(chunk, sl(w, nk, nx(nk)?)?)?; }
+            i = i.checked_add(2).ok_or(err(E_WORK))?; continue;
+        }
+        let st = i;
+        while i < w.len() { let d = at(w, i)?; if d == b'\'' || d == b'"' || d == b'$' || d == b'\\' { break; } i = nx(i)?; }
+        if st != i { emit_str(chunk, sl(w, st, i)?)?; } else { i = nx(i)?; }
+    }
+    Ok(())
+}
+struct P<'a> { t: KVec<Tok>, pos: usize, src: &'a [u8] }
+impl<'a> P<'a> {
+    fn pk(&self) -> u8 { match self.t.get(self.pos) { Some(v) => v.kind, None => T_EOF } }
+    fn pt(&self) -> ShRes<Tok> { match self.t.get(self.pos) { Some(v) => Ok(Tok { kind: v.kind, s: v.s, e: v.e }), None => Err(err(E_SYNTAX)) } }
+    fn nx(&mut self) -> ShRes<Tok> { let t = self.pt()?; self.pos = nx(self.pos)?; Ok(t) }
+    fn ex(&mut self, k: u8) -> ShRes<()> { if self.pk() == k { self.pos = nx(self.pos)?; Ok(()) } else { Err(err(E_SYNTAX)) } }
+    fn sk(&mut self) -> ShRes<()> {
+        loop {
