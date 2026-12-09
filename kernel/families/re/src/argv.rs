@@ -138,3 +138,88 @@ pub fn parse(argv: &[KBytes], forced: Mode, b: &Budget) -> Result<Args, i32> {
                 (b"extended-regexp", None) => args.opts.mode = Mode::Extended,
                 (b"fixed-strings", None) => args.opts.mode = Mode::Fixed,
                 (b"perl-regexp", None) => args.opts.mode = Mode::Perl,
+                (b"basic-regexp", None) => args.opts.mode = Mode::Basic,
+                (b"ignore-case", None) => args.opts.ignore_case = true,
+                (b"invert-match", None) => args.opts.invert_match = true,
+                (b"word-regexp", None) => args.opts.whole_word = true,
+                (b"line-regexp", None) => args.opts.line_regexp = true,
+                (b"line-number", None) => args.opts.line_number = true,
+                (b"no-filename", None) => args.opts.no_filename = true,
+                (b"quiet" | b"silent", None) => args.opts.quiet = true,
+                (b"count", None) => args.opts.output = Output::Count,
+                (b"files-with-matches", None) => args.opts.output = Output::FilesMatch,
+                (b"files-without-match", None) => args.opts.output = Output::FilesNoMatch,
+                (b"regexp", Some(p)) => push_copy(&mut args.patterns, p)?,
+                (b"file", Some(f)) => push_copy(&mut args.pattern_files, f)?,
+                (b"regexp" | b"file", None) => {
+                    let Some(next) = argv.get(i) else { return Err(invalid()) };
+                    i += 1;
+                    let target = if name == b"regexp" { &mut args.patterns } else { &mut args.pattern_files };
+                    push_copy(target, next.as_slice())?;
+                }
+                (b"max-count", Some(v)) => args.opts.max_count = Some(parse_max_count(v).ok_or(E_USAGE)?),
+                (b"max-count", None) => {
+                    let Some(next) = argv.get(i) else { return Err(invalid()) };
+                    i += 1;
+                    args.opts.max_count = Some(parse_max_count(next.as_slice()).ok_or(E_USAGE)?);
+                }
+                _ => return Err(invalid()),
+            }
+            continue;
+        }
+        // A cluster of short options: `-ivc`, `-m2`, `-ematcher`.
+        let mut at = 1usize;
+        while let Some(&c) = bytes.get(at) {
+            at += 1;
+            let rest = &bytes[at..];
+            let glued = |i: &mut usize| -> Result<&[u8], i32> {
+                if !rest.is_empty() {
+                    return Ok(rest);
+                }
+                let Some(next) = argv.get(*i) else { return Err(invalid()) };
+                *i += 1;
+                Ok(next.as_slice())
+            };
+            match c {
+                b'E' => args.opts.mode = Mode::Extended,
+                b'F' => args.opts.mode = Mode::Fixed,
+                b'P' => args.opts.mode = Mode::Perl,
+                b'G' => args.opts.mode = Mode::Basic,
+                b'i' | b'y' => args.opts.ignore_case = true,
+                b'v' => args.opts.invert_match = true,
+                b'w' => args.opts.whole_word = true,
+                b'x' => args.opts.line_regexp = true,
+                b'n' => args.opts.line_number = true,
+                b'h' => args.opts.no_filename = true,
+                b'q' => args.opts.quiet = true,
+                b'c' => args.opts.output = Output::Count,
+                b'l' => args.opts.output = Output::FilesMatch,
+                b'L' => args.opts.output = Output::FilesNoMatch,
+                b'e' => {
+                    let value = glued(&mut i)?;
+                    at = bytes.len();
+                    push_copy(&mut args.patterns, value)?;
+                }
+                b'f' => {
+                    let value = glued(&mut i)?;
+                    at = bytes.len();
+                    push_copy(&mut args.pattern_files, value)?;
+                }
+                b'm' => {
+                    let value = glued(&mut i)?;
+                    at = bytes.len();
+                    args.opts.max_count = Some(parse_max_count(value).ok_or(E_USAGE)?);
+                }
+                _ => return Err(invalid()),
+            }
+        }
+    }
+    if !args.has_pattern_source() && !args.operands.is_empty() {
+        let first = &args.operands.as_slice()[0];
+        let mut pattern = KBytes::new_in(b);
+        pattern.try_extend_from_slice(first.as_slice()).map_err(|_| E_USAGE)?;
+        args.operands.remove(0);
+        args.patterns.try_push(pattern).map_err(|_| E_USAGE)?;
+    }
+    Ok(args)
+}
