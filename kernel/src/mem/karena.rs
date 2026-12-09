@@ -30,6 +30,36 @@ struct KArenaHolder(KArena);
 unsafe impl Sync for KArenaHolder {}
 static KARENA: KArenaHolder = KArenaHolder(KArena::new());
 
+// The family slot region (spike B1, spec SZ 4.2): 32 KiB reserved in the core's own data, between
+// its other statics and its heap, holding one 8 KiB slot per family. A family's statics and stack
+// live in its slot (`--global-base` at family link time, from `family_region_base` below), so they
+// can never meet a core heap block; the core heap begins above the region. Only the core build
+// reserves it: a family's staged copy of this module would waste its own slot on it.
+#[cfg(not(feature = "family"))]
+#[repr(align(8192))]
+struct FamilyRegion(UnsafeCell<[u8; 32 * 1024]>);
+
+// SAFETY: same single-execution argument as `KArenaHolder` above; the region bytes are written only
+// by the family whose slot they are, called from that one execution.
+#[cfg(not(feature = "family"))]
+unsafe impl Sync for FamilyRegion {}
+
+#[cfg(not(feature = "family"))]
+static FAMILY_REGION: FamilyRegion = FamilyRegion(UnsafeCell::new([0; 32 * 1024]));
+
+/// The base address of the family slot region, 8 KiB aligned. Zero in a family build, whose staged
+/// copy reserves nothing (the core's region is the only one).
+pub fn family_region_base() -> usize {
+    #[cfg(feature = "family")]
+    {
+        0
+    }
+    #[cfg(not(feature = "family"))]
+    {
+        FAMILY_REGION.0.get() as usize
+    }
+}
+
 /// The arena's address as the kernel sees it, which is also the bump origin.
 pub fn arena_base() -> usize {
     KARENA.0.bytes.get() as usize
@@ -100,4 +130,49 @@ pub fn bump(len: u32, align: u32) -> u32 {
     if end > ARENA_LEN { return 0; }
     KARENA.0.off.set(end);
     aligned as u32
+}
+
+/// The command context a family call writes to (`kdispatch` installs it around the call), as a raw
+/// address because the family reaches it only through the `k.out` entry below. Zero outside a call.
+static OUT_SINK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Installs `sink` (a `CmdCtx` address) for the family `k.out` service, or clears it with 0.
+pub fn set_out_sink(sink: usize) {
+    OUT_SINK.store(sink, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The `k.out` service: writes `[ptr, ptr+len)` of the shared memory to the calling command's
+/// stdout (fd 1) or stderr (fd 2), returning the byte count written (0 on refusal, which the family
+/// reads as its own output error). Outside a family call there is no command to write to and the
+/// historical stub answer (pretend-written) is kept.
+pub fn family_out(fd: u32, ptr: u32, len: u32) -> u32 {
+    // A family's staged copy of this module has no `cmd` module and never serves `k.out` (it calls
+    // the core's): keep the stub answer there.
+    #[cfg(feature = "family")]
+    {
+        let _ = (fd, ptr);
+        len
+    }
+    #[cfg(not(feature = "family"))]
+    {
+        let sink = OUT_SINK.load(core::sync::atomic::Ordering::Relaxed);
+        if sink == 0 {
+            return len;
+        }
+        if fd != 1 && fd != 2 {
+            return 0;
+        }
+        // SAFETY: `ptr`/`len` name a live block of the shared memory the calling family just wrote
+        // (its output buffer), and `sink` is the `CmdCtx` on the stack of the `run_re` call that
+        // dispatched this family call, still live for the call's duration. Read only here.
+        let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
+        // SAFETY: same `sink` liveness as above; `CmdCtx::stdout`/`stderr` are the ordinary
+        // command output paths (budget-charged through the fiber).
+        let ctx = unsafe { &mut *(sink as *mut crate::cmd::CmdCtx<'_>) };
+        let written = if fd == 1 { ctx.stdout(bytes) } else { ctx.stderr(bytes) };
+        match written {
+            Ok(()) => len,
+            Err(_) => 0,
+        }
+    }
 }
