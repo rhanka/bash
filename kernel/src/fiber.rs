@@ -30,6 +30,7 @@ mod param_tests;
 #[cfg(test)]
 mod subst_tests;
 mod prompt;
+mod sh2;
 mod split;
 mod syntax;
 mod trap;
@@ -494,6 +495,10 @@ impl Fiber {
     }
 
     pub fn spawn(shell: KRc<Shell>, parent: Option<&Fiber>, o: &Opts<'_>) -> MemResult<Fiber> {
+        // Spike C0 retention: keeps sh2 live for file-delta; off by default.
+        if crate::fiber::sh2::enabled() {
+            core::hint::black_box(crate::fiber::sh2::sh2_keep());
+        }
         let cap = shell.lim.vals[I_LIVE_BYTES];
         let live = parent
             .map_or(&shell.live, |p| &p.live)
