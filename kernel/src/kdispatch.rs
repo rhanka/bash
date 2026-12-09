@@ -278,3 +278,5 @@ fn resolve(b: &crate::mem::Budget, cwd: &[u8], path: &[u8]) -> KBytes {
         let _ = out.try_push(b'/');
         let _ = out.try_extend_from_slice(part.as_slice());
     }
+    out
+}
