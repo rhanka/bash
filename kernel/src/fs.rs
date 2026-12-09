@@ -1854,21 +1854,21 @@ mod tests {
     #[test]
     fn writes_chmod_and_utimes_follow_links() {
         let v = vol(1 << 20);
-        write(&v, b"/f", b"old").unwrap();
-        link(&v, b"/f", b"/s").unwrap();
-        write(&v, b"/s", b"new").unwrap();
-        assert_eq!(read(&v, b"/f").unwrap(), b"new");
-        v.op(Op::Chmod { path: b"/s", mode: 0o600 }).unwrap();
-        v.op(Op::Utimes { path: b"/s", atime_ms: 0, mtime_ms: 17 }).unwrap();
+        write(&v, b"/f", b"old").expect_ok();
+        link(&v, b"/f", b"/s").expect_ok();
+        write(&v, b"/s", b"new").expect_ok();
+        assert_eq!(read(&v, b"/f").expect_ok(), b"new");
+        v.op(Op::Chmod { path: b"/s", mode: 0o600 }).expect_ok();
+        v.op(Op::Utimes { path: b"/s", atime_ms: 0, mtime_ms: 17 }).expect_ok();
         assert!(matches!(info(&v, Op::Stat(b"/f")), Ok(Stat { mode: 0o600, mtime_ms: 17, .. })));
         assert!(matches!(info(&v, Op::Lstat(b"/s")), Ok(Stat { kind: Kind::Symlink, mode: 0o777, .. })));
-        link(&v, b"/new/file", b"/d").unwrap();
-        write(&v, b"/d", b"created").unwrap();
-        assert_eq!(read(&v, b"/new/file").unwrap(), b"created");
-        v.op(Op::Mkdir { path: b"/tmp", recursive: false, mode: None }).unwrap();
-        link(&v, b"/tmp", b"/tl").unwrap();
-        v.op(Op::CreateExclusive { path: b"/tl/priv", mode: 0o600, directory: false }).unwrap();
-        assert_eq!(info(&v, Op::Stat(b"/tmp/priv")).unwrap().mode, 0o600);
+        link(&v, b"/new/file", b"/d").expect_ok();
+        write(&v, b"/d", b"created").expect_ok();
+        assert_eq!(read(&v, b"/new/file").expect_ok(), b"created");
+        v.op(Op::Mkdir { path: b"/tmp", recursive: false, mode: None }).expect_ok();
+        link(&v, b"/tmp", b"/tl").expect_ok();
+        v.op(Op::CreateExclusive { path: b"/tl/priv", mode: 0o600, directory: false }).expect_ok();
+        assert_eq!(info(&v, Op::Stat(b"/tmp/priv")).expect_ok().mode, 0o600);
         assert!(matches!(v.op(Op::CreateExclusive { path: b"/d", mode: 0, directory: false }), Err(Code::Exists)));
         assert!(matches!(v.op(Op::CreateExclusive { path: b"/no/f", mode: 0, directory: false }), Err(Code::NotFound)));
     }
@@ -1877,20 +1877,20 @@ mod tests {
     fn copy_and_rename() {
         let v = vol(1 << 20);
         v.set_content_cap(10);
-        write(&v, b"/big", b"0123456789").unwrap();
-        v.op(Op::Rename { source: b"/big", target: b"/sub/moved" }).unwrap();
-        assert_eq!(read(&v, b"/sub/moved").unwrap(), b"0123456789");
+        write(&v, b"/big", b"0123456789").expect_ok();
+        v.op(Op::Rename { source: b"/big", target: b"/sub/moved" }).expect_ok();
+        assert_eq!(read(&v, b"/sub/moved").expect_ok(), b"0123456789");
         assert!(matches!(v.op(Op::Copy { source: b"/sub/moved", target: b"/c", recursive: false }), Err(Code::NoSpace)));
         assert!(matches!(v.op(Op::Copy { source: b"/sub", target: b"/s2", recursive: false }), Err(Code::IsDirectory)));
         assert!(matches!(v.op(Op::Rename { source: b"/sub", target: b"/sub/x" }), Err(Code::Invalid)));
-        v.op(Op::Rename { source: b"/sub", target: b"/dst" }).unwrap();
+        v.op(Op::Rename { source: b"/sub", target: b"/dst" }).expect_ok();
         assert!(matches!(v.op(Op::Exists(b"/sub")), Ok(Ok_::Flag(false))));
-        link(&v, b"/target", b"/l").unwrap();
-        v.op(Op::Copy { source: b"/l", target: b"/l2", recursive: false }).unwrap();
-        assert_eq!(path_of(&v, Op::ReadLink(b"/l2")).unwrap(), b"/target");
+        link(&v, b"/target", b"/l").expect_ok();
+        v.op(Op::Copy { source: b"/l", target: b"/l2", recursive: false }).expect_ok();
+        assert_eq!(path_of(&v, Op::ReadLink(b"/l2")).expect_ok(), b"/target");
         v.set_content_cap(100);
-        v.op(Op::Copy { source: b"/dst", target: b"/l", recursive: true }).unwrap();
-        assert_eq!(path_of(&v, Op::ReadLink(b"/l")).unwrap(), b"/target");
+        v.op(Op::Copy { source: b"/dst", target: b"/l", recursive: true }).expect_ok();
+        assert_eq!(path_of(&v, Op::ReadLink(b"/l")).expect_ok(), b"/target");
         assert!(matches!(v.op(Op::Lstat(b"/l/moved")), Err(Code::NotFound)));
     }
 
@@ -1907,19 +1907,19 @@ mod tests {
             _ => panic!(),
         }
         assert!(matches!(v.op_detailed(Op::ReadDirPlus(b"/dir")), Err((Code::Unsupported, _))));
-        v.op(Op::Copy { source: b"/dir/lazy", target: b"/copy", recursive: false }).unwrap();
+        v.op(Op::Copy { source: b"/dir/lazy", target: b"/copy", recursive: false }).expect_ok();
         let mut body = KChunks::new_in(&v.scratch);
-        body.try_append(b"computed").unwrap();
-        v.materialize_lazy(&token, &mut body).unwrap();
-        assert_eq!(read(&v, b"/dir/lazy").unwrap(), b"computed");
+        body.try_append(b"computed").expect_ok();
+        v.materialize_lazy(&token, &mut body).expect_ok();
+        assert_eq!(read(&v, b"/dir/lazy").expect_ok(), b"computed");
         assert!(matches!(info(&v, Op::Stat(b"/dir/lazy")), Ok(Stat { mode: 0o640, mtime_ms: 5, size: 8, .. })));
         assert!(matches!(v.op(Op::ReadFile { path: b"/copy", offset: 0, len: 9 }), Err(Code::Unsupported)));
         match v.op(Op::Walk { root: b"/", max_depth: 2, max_entries: 9 }) {
             Err(Code::Unsupported) => {}
             _ => panic!("the copied stub is still lazy"),
         }
-        write(&v, b"/copy", b"x").unwrap();
-        match v.op(Op::Walk { root: b"/", max_depth: 1, max_entries: 9 }).unwrap() {
+        write(&v, b"/copy", b"x").expect_ok();
+        match v.op(Op::Walk { root: b"/", max_depth: 1, max_entries: 9 }).expect_ok() {
             Ok_::EntriesPlus(e) => assert_eq!(e.iter().map(|(p, _)| p.as_slice().to_vec()).collect::<std::vec::Vec<_>>(), [b"/copy".to_vec(), b"/dir".to_vec()]),
             _ => panic!(),
         }
