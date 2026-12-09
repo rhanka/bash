@@ -1445,6 +1445,37 @@ impl Vfs {
         Ok(Ok_::None)
     }
 
+    /// A whole write of `data` at `key` that creates a new file, taken without the ordinary path's
+    /// normalization and link walk. It applies only when that walk is the identity: `key` is a
+    /// normalized absolute key on a volume with no mount, no pending write total, no entry at `key`
+    /// and a directory at its parent. The result is then the ordinary write's: the same node, inode,
+    /// mode, content account and mark. `None` otherwise, and the caller takes the ordinary write.
+    pub fn create_new_file(&self, key: &[u8], data: &[u8]) -> Option<Result<(), Code>> {
+        if !self.mounts.borrow().is_empty() || !self.vmounts.borrow().is_empty() || self.write_total.get() != u64::MAX {
+            return None;
+        }
+        let parent = self.parent(key).filter(|_| key.len() > 1 && !key.ends_with(b"/"))?;
+        let mut inner = self.inner.borrow_mut();
+        if inner.map.contains_key(key) || !inner.map.get(parent).is_some_and(|n| n.kind() == Kind::Dir) {
+            return None;
+        }
+        Some((|| {
+            let retained = inner.content + data.len() as u64;
+            if retained > self.content_cap.get() {
+                return Err(Code::NoSpace);
+            }
+            let body = new_body(&self.budget)?;
+            body.borrow_mut().try_write_at(0, data).map_err(map_mem)?;
+            let k = bytes_in(key, &self.budget).map_err(map_mem)?;
+            let ino = inner.next_ino;
+            inner.map.try_insert(k, Node { content: Content::File(body), mode: 0o644, mtime_ms: 0, ino }).map_err(map_mem)?;
+            inner.next_ino += 1;
+            inner.content = retained;
+            drop(inner);
+            self.mark(key, false)
+        })())
+    }
+
     fn insert_dir(&self, inner: &mut Inner, path: &[u8], mode: u32) -> Result<(), Code> {
         let key = bytes_in(path, &self.budget).map_err(map_mem)?;
         let ino = inner.next_ino;
