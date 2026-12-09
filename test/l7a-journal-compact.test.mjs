@@ -149,8 +149,9 @@ test("journaling stays off the one-call setup, and the default takes it", async 
     [{ journal: false }, "configure"]]) {
     let seen;
     const b = new B({ ...options, [INTERNAL]: { inspect: (s) => { seen = s; } } });
+    // The bare default is lazy (deferred instantiation): its one call runs at the first need.
+    assert.equal((await b.exec("echo hi")).stdout, "hi\n");
     assert.deepEqual(seen.calls.filter((c) => c === "__restore_default" || c === "configure"), [setup],
       JSON.stringify(options));
-    assert.equal((await b.exec("echo hi")).stdout, "hi\n");
   }
 });

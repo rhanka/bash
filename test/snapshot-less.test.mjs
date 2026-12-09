@@ -34,8 +34,9 @@ test("a default shell on the shipped core takes the one-call setup", async () =>
   const { Bash } = createFacade(loaderFor(mod));
   let seen = null;
   const bash = new Bash({ [INTERNAL]: { inspect: (s) => { seen = s; } } });
-  assert.deepEqual(seen.calls.filter((c) => ONE_CALL.includes(c)), ONE_CALL);
+  // A validated default shell is lazy (deferred instantiation): the one call runs at the first need.
   assert.equal((await bash.exec("echo hi")).stdout, "hi\n");
+  assert.deepEqual(seen.calls.filter((c) => ONE_CALL.includes(c)), ONE_CALL);
 });
 
 test("echo, a function and a pipeline behave as the snapshot build did", async () => {

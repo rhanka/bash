@@ -23,12 +23,13 @@ const loaderFor = (mod) => ({
   precompile: () => Promise.resolve(),
 });
 
-/** Builds a shell, recording the engine calls when `observe` is set. */
+/** Builds a shell, recording the engine calls when `observe` is set. A validated default shell is lazy
+ * (deferred instantiation), so the setup calls appear at the first need; `seen()` triggers it. */
 async function build(options = {}, mod = prodCore(), hooks = {}) {
   let seen = null;
   const { Bash } = createFacade(loaderFor(mod));
   const bash = new Bash({ ...options, [INTERNAL]: { inspect: (s) => { seen = s; }, ...hooks } });
-  return { bash, seen: () => seen ?? assert.fail("the store was never linked") };
+  return { bash, seen: () => seen ?? (bash.getCwd(), seen) ?? assert.fail("the store was never linked") };
 }
 
 const setupNames = (calls) => calls.filter((c) => c === "__restore_default" || c === "configure" ||
@@ -169,6 +170,8 @@ test("two default stores are isolated and grow past the bootstrap ceiling", asyn
   let engine = null;
   const { Bash } = createFacade(loaderFor(prodCore()));
   const big = new Bash({ [INTERNAL]: { onEngine: (e) => { engine = e; } } });
+  // Lazy by default: the store, and the engine observed through `onEngine`, exist at the first need.
+  big.getCwd();
   assert.equal(engine.usage().ceiling, 268435456n);
   await big.fs.writeFile("/big.bin", "0123456789abcdef".repeat(200000));
   assert.equal((await big.fs.stat("/big.bin")).size, 3200000);
@@ -312,8 +315,8 @@ test("the constructor reads each option once, so a hostile second read cannot sl
   options[INTERNAL] = { inspect: (s) => { seen = s; } };
   const bash = new Bash(options);
   // Every option read as `undefined` is exactly the default, so the one call is the valid path.
-  assert.deepEqual(setupNames(seen.calls), RESTORE);
   assert.equal((await bash.exec("echo hi")).stdout, "hi\n");
+  assert.deepEqual(setupNames(seen.calls), RESTORE);
   for (const name of Object.keys(reads)) {
     assert.equal(reads[name], 1, name + " was read " + reads[name] + " times");
   }
@@ -339,8 +342,8 @@ test("a hostile getter returning a value on first read and undefined on second r
   // The constructor must classify the single-read value (a supplied processInfo) as non-default,
   // so the shell takes the ordinary setup and keeps pid 4321 / ppid 1234.
   assert.equal(reads, 1);
-  assert.deepEqual(setupNames(seen.calls), ORDINARY);
   assert.equal((await bash.exec("echo $$ $PPID")).stdout, "4321 1234\n");
+  assert.deepEqual(setupNames(seen.calls), ORDINARY);
 });
 
 test("a default store caps later lifts at the configured ceiling, not at the initial memory size", async () => {
