@@ -1,7 +1,5 @@
-// The holder of one kernel instance. In Node the instance usually exists at construction; a `lazy` holder
-// (owner decision: deferred instantiation) starts empty, like the browser one, so `new Bash()` costs no
-// instantiation and no `Instance` to collect. In both cases operations issued before the instance exists
-// are staged in order (EVOL D15) and replayed by the first attach or `attachNow()`.
+// The holder of one kernel instance. A deferred holder (owner decision) starts empty, like the browser
+// one; operations issued before the instance exists are staged in order (EVOL D15).
 import { Instance } from "./instance.js";
 
 export class Holder {
@@ -11,9 +9,7 @@ export class Holder {
    * @param {number} ceiling memory ceiling in bytes
    * @param {{ expectRestore?: boolean, deferred?: boolean }} [options] `expectRestore`: the first attach
    *   skips the eager `configure`, because a restore-first staged function owns store creation (spec L2c
-   *   4.4-4.6); `deferred`: no attach at construction (the first synchronous need calls `attachNow()` and
-   *   the first asynchronous need goes through `ensure()`). The field is `deferred`, never `lazy`, which
-   *   already names the lazy-file registry of the same object.
+   *   4.4-4.6); `deferred`: no attach at construction (`attachNow()` or `ensure()` attach later).
    */
   constructor(loader, hooks, ceiling, options) {
     this.loader = loader;
@@ -25,21 +21,15 @@ export class Holder {
     this.queue = [];
     this.pending = null;
     // `hooks.kernel.module` is a module chosen by a test (the `kernel-test` component).
-    if (this.deferred) return;
-    const mod = hooks?.moduleProvider ? null : (hooks?.kernel?.module ?? loader.syncModule());
-    if (mod) this.attach(mod);
+    if (!this.deferred) this.attachNow(true);
   }
 
-  /**
-   * The instance, attaching it synchronously when this holder has none and the loader has a compiled
-   * module. The staged queue replays in order with the same failure semantics as an eager attach: a throw
-   * leaves `instance` unset and is kept, so every later call rethrows it.
-   */
-  attachNow() {
+  /** The instance, attached synchronously for a deferred holder (or `now`) with a compiled module. */
+  attachNow(now) {
     if (this.instance) return this.instance;
-    if (this.failure) throw this.failure.error;
+    if (this.failed) throw this.failed[0];
     // Only a deferred holder attaches on demand; an eager or browser holder keeps its own timing.
-    if (!this.deferred) return this.instance;
+    if (!this.deferred && !now) return this.instance;
     const mod = this.hooks?.moduleProvider ? null : (this.hooks?.kernel?.module ?? this.loader.syncModule());
     if (mod) this.attach(mod);
     return this.instance;
@@ -70,7 +60,7 @@ export class Holder {
       }
       // The staged queue is consumed: the holder keeps the failure (boxed, so a falsy thrown value still
       // counts), and every later need rethrows it instead of attaching a store that never got its shell.
-      this.failure = { error };
+      this.failed = [error];
       throw error;
     }
     this.instance = inst;
@@ -90,27 +80,19 @@ export class Holder {
     else this.queue.push(fn);
   }
 
-  /**
-   * Resolves with the instance, creating it (and replaying the staged operations) if needed. A compiled
-   * module is used without yielding first: from inside an exec that module is already ready, so the staged
-   * work replays in the same turn and the caller observes the instance it would have had eagerly.
-   */
+  /** Resolves with the instance, creating it (and replaying the staged operations) if needed. */
   ensure() {
     if (this.instance) return Promise.resolve(this.instance);
-    if (this.failure) return Promise.reject(this.failure.error);
     // A deferred holder attaches in the same turn on a compiled module; other holders keep their timing.
-    const ready = this.deferred && !this.hooks?.moduleProvider ? this.loader.syncModule() : null;
-    if (ready) {
-      try {
-        return Promise.resolve(this.attach(ready));
-      } catch (error) {
-        return Promise.reject(error);
-      }
+    try {
+      if (this.attachNow()) return Promise.resolve(this.instance);
+    } catch (error) {
+      return Promise.reject(error);
     }
     this.pending ??= Promise.resolve().then(
       () => this.hooks?.moduleProvider ? this.hooks.moduleProvider() : this.loader.asyncModule(),
     ).then((mod) => {
-      if (this.failure) throw this.failure.error;
+      if (this.failed) throw this.failed[0];
       if (!this.instance) this.attach(mod);
       return this.instance;
     }, (error) => {
