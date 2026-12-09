@@ -81,7 +81,7 @@ test("a restored default shell and an ordinary one produce byte-identical output
   assert.equal(a.exitCode, b.exitCode);
 });
 
-test("a store that is not fresh refuses the one call, so the fallback builds the shell", async () => {
+test("a store that is not fresh refuses the one call, and ordinary volume creation still works on it", async () => {
   const { linkEngine } = await import("../host/core/abi/binding.js");
   // Configure first: the store is no longer fresh, so `__restore_default` returns 0 and nothing else.
   const store = linkEngine((imports) => new WebAssembly.Instance(prodCore(), imports).exports);

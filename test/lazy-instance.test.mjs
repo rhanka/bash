@@ -78,13 +78,21 @@ test("every synchronous accessor answers like an eager shell", async () => {
   assert.deepEqual(await result(new Bash(), probe), await result(eager(), probe));
 });
 
-test("writeFile and writeFileSync land before the await, as on an eager shell", async () => {
+test("writeFile attaches inside the call and is observed like an eager shell's, before and after its await", async () => {
   const lazy = new Bash();
   const now = eager();
   // The attach happens inside the call, before its promise settles, as the eager shell's store exists.
   const pending = lazy.writeFile("/await.txt", "awaited");
   assert.notEqual(holderOf(lazy).instance, null, "writeFile attached synchronously, before its await");
-  await pending;
+  // Before its await a write is observed exactly as on the eager shell (neither lists it yet), and
+  // after it both see it.
+  const eagerPending = now.writeFile("/visible.txt", "seen");
+  const lazyPending = lazy.writeFile("/visible.txt", "seen");
+  assert.equal(lazy.fs.getAllPaths().includes("/visible.txt"), now.fs.getAllPaths().includes("/visible.txt"));
+  assert.equal(lazy.execSync("cat /visible.txt").stdout, now.execSync("cat /visible.txt").stdout);
+  await Promise.all([pending, eagerPending, lazyPending]);
+  assert.equal(lazy.execSync("cat /visible.txt").stdout, "seen");
+  assert.equal(now.execSync("cat /visible.txt").stdout, "seen");
   lazy.fs.writeFileSync("/sync.txt", "synchronous");
   now.fs.writeFileSync("/sync.txt", "synchronous");
   await now.writeFile("/await.txt", "awaited");
@@ -205,4 +213,29 @@ test("a non-default shell sharing an unused default shell's volume instantiates 
   const b = new PublicBash({ fs: a.fs, isolation: "shared", cwd: "/tmp" });
   assert.notEqual(bashState(b).holder.instance, null);
   assert.equal(bashState(a).holder.instance, bashState(b).holder.instance);
+});
+
+test("a failing shared shell leaves the unused default shell it borrows from usable", async () => {
+  const a = new PublicBash();
+  assert.equal(bashState(a).holder.instance, null);
+  // The second shell's own construction fails on the borrowed store, once that store is attached.
+  const holder = bashState(a).holder;
+  const attach = holder.attach.bind(holder);
+  holder.attach = (mod) => {
+    const inst = attach(mod);
+    const create = inst.engine.Shell.create;
+    inst.engine.Shell.create = () => { inst.engine.Shell.create = create; throw new Error("second shell fails"); };
+    return inst;
+  };
+  assert.throws(() => new PublicBash({ fs: a.fs, isolation: "shared", cwd: "/tmp" }), /second shell fails/);
+  assert.equal(bashState(a).holder.failed, undefined, "the default shell's store is not poisoned");
+  assert.equal((await a.exec("echo still")).stdout, "still\n");
+});
+
+test("a compaction of a failed deferred shell reports its failure instead of skipping it", async () => {
+  const b = new PublicBash();
+  const boom = new Error("boom");
+  bashState(b).holder.stage(() => { throw boom; });
+  assert.throws(() => b.getEnv(), (e) => e === boom);
+  await assert.rejects(b.compact(), (e) => e === boom);
 });
