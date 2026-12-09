@@ -25,11 +25,17 @@ function coreModules(main, shims) {
 }
 
 export class Instance {
-  /** @param {WebAssembly.Module} mainModule @param {object} [hooks] */
-  constructor(mainModule, hooks) {
+  /**
+   * @param {WebAssembly.Module} mainModule
+   * @param {object} [hooks] internal options
+   * @param {Record<string, (name: string, instance: Instance) => Promise<unknown>> | null} [families]
+   *   B1 family dispatch: the loader of each family to load into this instance.
+   */
+  constructor(mainModule, hooks, families = null) {
     const impl = hooks?.kernel;
     const instantiate = impl?.instantiate ?? productionInstantiate;
     this.hooks = hooks;
+    this.familyLoaders = families;
     this.poisoned = false;
     this.waiters = new Set();
     const { engine, _util } = instantiate(coreModules(mainModule, impl?.shims), {}, undefined, {
@@ -79,5 +85,24 @@ export class Instance {
   onPoison(fn) {
     this.waiters.add(fn);
     return () => this.waiters.delete(fn);
+  }
+
+  /**
+   * B1 family dispatch: loads this instance's families, each bound to this instance's `k.*` exports and
+   * its memory. The registry is per instance, never module-global; the promise is kept so a test can
+   * await it before running a command.
+   */
+  loadFamilies() {
+    if (this.families) return Promise.all(this.families);
+    const loaders = this.familyLoaders;
+    if (!loaders) return Promise.resolve([]);
+    // The family loader reaches the core's own exports: its memory and its `k.*` functions.
+    this._kernel ??= this.util.guestRef((core) => core);
+    this.families = [];
+    for (const [name, load] of Object.entries(loaders)) {
+      if (typeof load !== "function") throw new Error(`no loader for family ${name}`);
+      this.families.push(load(name, this));
+    }
+    return Promise.all(this.families);
   }
 }
