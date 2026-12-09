@@ -7,6 +7,8 @@ import { loadModule, ALLOW_LIST, BUILD_ID, FAMILIES, idToName, nameToId, buildOk
 // The families are built by tools/spike-b1-build.mjs, best effort in CI: a test that
 // needs one skips with the reason instead of failing when the build did not happen.
 const missing = FAMILIES.filter((n) => !existsSync(fileURLToPath(new URL(`../tmp/spike-b1/${n}.wasm`, import.meta.url))));
+/** The directory the spike build writes the family modules into; `loadModule` takes it explicitly. */
+const dir = fileURLToPath(new URL("../tmp/spike-b1", import.meta.url));
 const skip = (t, ...names) => {
   const absent = names.filter((n) => missing.includes(n));
   if (absent.length === 0) return false;
@@ -51,7 +53,7 @@ test("load-module rejects unknown id", async () => {
 test("build skew refused", async (t) => {
   if (skip(t, "dev")) return;
   const core = await coreFixture();
-  const r = await loadModule("dev", core, core.memory, { buildId: 0x1234 });
+  const r = await loadModule("dev", core, core.memory, { root: dir, buildId: 0x1234 });
   assert.ok(r.error && r.error.includes("build skew"));
 });
 
@@ -59,7 +61,7 @@ test("shared memory instantiation", async (t) => {
   if (skip(t, "dev", "re", "fs")) return;
   const core = await coreFixture();
   for (const n of ["dev", "re", "fs"]) {
-    const r = await loadModule(n, core, core.memory);
+    const r = await loadModule(n, core, core.memory, { root: dir });
     assert.equal(r.loaded, n);
     assert.ok(r.bytes > 0);
   }
@@ -68,7 +70,7 @@ test("shared memory instantiation", async (t) => {
 test("tp calls re library", async (t) => {
   if (skip(t, "tp")) return;
   const core = await coreFixture();
-  const r = await loadModule("tp", core, core.memory, { reImports: { match: core.k_re } });
+  const r = await loadModule("tp", core, core.memory, { root: dir, reImports: { match: core.k_re } });
   assert.equal(r.loaded, "tp");
 });
 
@@ -126,15 +128,18 @@ test("memory grow leaves arena intact", async () => {
   assert.ok(mem.buffer.byteLength > 1179648);
 });
 
-test("[[ =~ ]] directory path exists", async (t) => {
+test("the re family carries the real grep over the k.* surface", async (t) => {
   if (skip(t, "re")) return;
   const core = await coreFixture();
-  const r = await loadModule("re", core, core.memory);
+  const r = await loadModule("re", core, core.memory, { root: dir });
   assert.equal(r.loaded, "re");
-  // re family exports match (library for [[ =~ ]])
-  const bytes = readFileSync(new URL("../tmp/spike-b1/re.wasm", import.meta.url));
-  const mod = await WebAssembly.compile(bytes);
-  assert.ok(WebAssembly.Module.exports(mod).some((e) => e.name === "match"));
+  // Built from the kernel's own grep and regex sources, the family offers the ABI the loader expects
+  // and reaches the kernel only through the shared memory and three k.* calls.
+  const mod = await WebAssembly.compile(readFileSync(new URL("../tmp/spike-b1/re.wasm", import.meta.url)));
+  const exported = WebAssembly.Module.exports(mod).map((e) => e.name);
+  for (const name of ["start", "resume", "drop", "counter"]) assert.ok(exported.includes(name), name);
+  const imports = WebAssembly.Module.imports(mod).map((i) => `${i.module}.${i.name}`).sort();
+  assert.deepEqual(imports, ["k.alloc", "k.err", "k.out", "memory.memory"]);
 });
 
 test("ls -R walker callback type", async (t) => {

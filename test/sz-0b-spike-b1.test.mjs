@@ -87,7 +87,7 @@ test("the probe judge is picked from the base, else the PR, else absent", async 
 test("the M4 and M1c programs keep the shared warm-up and a CLI-less loader", () => {
   const m4 = m4Program("file:///split.js", "file:///mono.js", "file:///kapi-loader.js");
   assert.ok(m4.includes(JSON.stringify(M4_INPUT)) && m4.includes(JSON.stringify(M4_EXPECT)));
-  assert.ok(m4.includes("new Bash()") && m4.includes("new Mono()")); // split and monolith, one isolate
+  assert.ok(m4.includes("splitShell()") && m4.includes("new Mono()")); // split (family in its own instance) and monolith, one isolate
   assert.ok(m4.includes(`i < ${WARM_DISCARD}`)); // the discarded warm-up
   assert.ok(m4.includes("globalThis.gc"));
   assert.ok(m4.includes("splitRss") || m4.includes("\"Rss\"")); // process.memoryUsage after the workload
@@ -144,7 +144,7 @@ test("without shell dispatch, M4 is reported as not comparable, never as a split
   assert.equal(SHELL_DISPATCH, false);
   const out = renderSpike({ status: "measured", families: ["dev", "re", "fs"], M4: { split: 0.375, mono: 0.241, ratio: 1.553 },
     M2: { zero: 0.25, families: 0.18, delta: -0.07 }, M1c: { family: 0.478 }, RSS: { split: 1, mono: 1, delta: 0 } }).join("\n");
-  assert.match(out, /\| M4 \| .* \| not comparable: no shell dispatch yet/);
+  assert.match(out, /\| M4 \| .* \| not comparable: no proven shell dispatch/);
   assert.doesNotMatch(out, /1\.553x/);
   assert.match(out, /standalone core, not a shell call/);
 });
