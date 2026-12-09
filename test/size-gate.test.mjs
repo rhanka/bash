@@ -1232,3 +1232,34 @@ test("wrong container shapes fail with a message before any judge reads them", (
   }
   assert.deepEqual(validateShape(base), []);
 });
+
+test("nested list fields of nodes and families are validated before any judge iterates them", () => {
+  const base = fixtureBudget();
+  for (const [where, field, value] of [["nodes", "files", {}], ["nodes", "files", [null]], ["nodes", "derived", {}], ["families", "names", {}], ["families", "files", [1]], ["families", "merged", {}]]) {
+    const pr = JSON.parse(JSON.stringify(base));
+    pr[where][0][field] = value;
+    const shape = validateShape(pr).join("\n");
+    assert.match(shape, new RegExp(`budget\\.${where}\\[0\\]\\.${field} must be an array`), `${where}.${field}`);
+  }
+  assert.deepEqual(validateShape(base), []);
+});
+
+test("the CLI reports malformed nested lists as structure errors and never crashes", (t) => {
+  const dir = fixtureRoot(t, { "js/eager.js": Buffer.from("x".repeat(100)), "js/core.wasm": tinyWasm([["a", 2]]), "kernel/src/a.rs": "fn f() {}\n", "named.wasm": tinyWasm([["a", 2]]) });
+  const base = join(TMP, "cli-nested-base");
+  rmSync(base, { recursive: true, force: true });
+  mkdirSync(join(base, "tools"), { recursive: true });
+  writeFileSync(join(base, "size-budget.json"), JSON.stringify(fixtureBudget()));
+  for (const f of ["size-gate.mjs", "wasm-sections.mjs"]) writeFileSync(join(base, "tools", f), "// base judge\n");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  for (const [where, field, value] of [["nodes", "files", {}], ["nodes", "files", [null]], ["nodes", "derived", {}], ["families", "names", {}]]) {
+    const budget = fixtureBudget();
+    budget[where][0][field] = value;
+    writeFileSync(join(dir, "size-budget.json"), JSON.stringify(budget));
+    const r = spawnSync("node", [join(ROOT, "tools", "size-gate.mjs"), "--base-root", base, "--pr-root", dir, "--budget", join(dir, "size-budget.json"), "--named", join(dir, "named.wasm")], { encoding: "utf8" });
+    const out = `${r.stdout}${r.stderr}`;
+    assert.match(out, new RegExp(`budget\\.${where}\\[0\\]\\.${field} must be an array of strings`), `${where}.${field}`);
+    assert.doesNotMatch(out, /TypeError|at .*size-gate\.mjs/, `${where}.${field}`);
+    assert.equal(r.status, 1, `${where}.${field}`);
+  }
+});

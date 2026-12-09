@@ -129,6 +129,7 @@ const SHAPE = {
   targets: "object", nodes: "array", families: "array", familiesNode: "object",
   classes: "object", rules: "object", raiseHistory: "array?", namedBuild: "object?",
 };
+const LIST_FIELDS = ["files", "derived", "names"];
 export function validateShape(budget, label = "budget") {
   if (!isPlainObject(budget)) return [`${label} must be an object`];
   const problems = [];
@@ -138,7 +139,18 @@ export function validateShape(budget, label = "budget") {
     const ok = kind.startsWith("array") ? Array.isArray(v) : isPlainObject(v);
     if (!ok) { problems.push(`${label}.${key} must be ${kind.startsWith("array") ? "an array" : "an object"}, got ${JSON.stringify(v)}`); continue; }
     if (Array.isArray(v) && key !== "raiseHistory") {
-      v.forEach((x, i) => { if (!isPlainObject(x)) problems.push(`${label}.${key}[${i}] must be an object, got ${JSON.stringify(x)}`); });
+      v.forEach((x, i) => {
+        if (!isPlainObject(x)) { problems.push(`${label}.${key}[${i}] must be an object, got ${JSON.stringify(x)}`); return; }
+        // The list fields the judges iterate: absent, or an array of strings.
+        for (const f of LIST_FIELDS) {
+          if (x[f] === undefined) continue;
+          if (!Array.isArray(x[f]) || x[f].some((e) => typeof e !== "string")) {
+            problems.push(`${label}.${key}[${i}].${f} must be an array of strings, got ${JSON.stringify(x[f])}`);
+          }
+        }
+        // `merged` holds { name, gz } entries; the structure check reports bad entries one by one.
+        if (x.merged !== undefined && !Array.isArray(x.merged)) problems.push(`${label}.${key}[${i}].merged must be an array, got ${JSON.stringify(x.merged)}`);
+      });
     }
   }
   return problems;
