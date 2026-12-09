@@ -40,6 +40,10 @@ function buildCore(c, def) {
   const rustflags = [
     "-C link-self-contained=no",
     "-C link-arg=--no-entry",
+    // Spike B1 family dispatch: the instance's function table is exported and growable, so the host
+    // stores a loaded family's entry in it and the kernel calls it by index (`mem::call_family`).
+    "-C link-arg=--export-table",
+    "-C link-arg=--growable-table",
     "-C link-arg=--skip-wit-component",
     `--remap-path-prefix=${repoRoot}=.`,
   ].join(" ");

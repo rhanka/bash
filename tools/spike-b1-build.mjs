@@ -5,13 +5,39 @@
 // memory, so the family shares the core's linear memory, and a per-slot global base, so
 // every family has its own __stack_pointer inside that memory. Node built-ins only.
 // Usage: node tools/spike-b1-build.mjs [family...]
-import { copyFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { repoRoot, tryRun } from "./lib.mjs";
 
-/** Family -> global base: the slots start at the end of the core's 18 initial pages
- * (0x112000 = 1122304) and step 0x2000, so no two families overlap. */
-export const SLOTS = Object.freeze({ dev: 0x112000, re: 0x114000, fs: 0x116000, tp: 0x118000 });
+/** Family names in slot order (dev, re, fs, tp: the kernel's family ids 0..3). */
+export const FAMILY_NAMES = Object.freeze(["dev", "re", "fs", "tp"]);
+/** Bytes per family slot inside the core's reserved family region. */
+export const SLOT_SIZE = 0x2000;
+
+/** The built core's family-region base (`k_family_region_base`, kernel/src/mem/karena.rs): the
+ * 32 KiB the core reserves between its statics and its heap. Slots are read from the built core,
+ * never assumed: where the region sits is a link-layout fact of this build. Throws when the core
+ * is not built yet, so a stale family never links against a guessed base. */
+export function coreRegionBase(root = repoRoot) {
+  const corePath = join(root, "dist", "js", "kernel", "kernel.core.wasm");
+  if (!existsSync(corePath)) throw new Error(`spike-b1-build: no built core at ${corePath}: run node tools/build.mjs --component kernel first`);
+  const mod = new WebAssembly.Module(readFileSync(corePath));
+  const stubs = {};
+  for (const imp of WebAssembly.Module.imports(mod)) {
+    if (imp.kind === "function") (stubs[imp.module] ??= {})[imp.name] = () => 0;
+  }
+  const { exports } = new WebAssembly.Instance(mod, stubs);
+  const base = exports.k_family_region_base();
+  if (typeof base !== "number" || base === 0) throw new Error("spike-b1-build: the built core reports no family region");
+  return base;
+}
+
+/** One family's global base: its slot inside the core's family region. */
+export function slotFor(family, regionBase) {
+  const index = FAMILY_NAMES.indexOf(family);
+  if (index < 0) throw new Error(`unknown family ${family}`);
+  return regionBase + index * SLOT_SIZE;
+}
 
 /** The RUSTFLAGS of the spike: imported memory, per-slot base, 2048-byte stack, no
  * heap (imported memory stays at 18 pages to match the core), no entry point. */
@@ -43,9 +69,8 @@ export const outPath = (root, family) => join(root, "tmp", "spike-b1", `${family
 /** Builds one family and copies its cdylib into the loader tree. Throws with the cargo
  * output when the build fails, so the caller reports a family, never a bare status. */
 export function buildFamily(family, { root = repoRoot, targetDir = join(root, "tmp", "spike-b1-target"),
-  offline = true, jobs = 4, env = process.env, run = tryRun } = {}) {
-  const slot = SLOTS[family];
-  if (slot === undefined) throw new Error(`unknown family ${family}`);
+  offline = true, jobs = 4, env = process.env, run = tryRun, regionBase } = {}) {
+  const slot = slotFor(family, regionBase ?? coreRegionBase(root));
   const r = run("cargo", buildArgs(family, { offline }), {
     cwd: root,
     env: { ...env, LC_ALL: "C", TZ: "UTC", CARGO_TARGET_DIR: targetDir,
@@ -62,7 +87,7 @@ export function buildFamily(family, { root = repoRoot, targetDir = join(root, "t
 
 /** Every family, in load order; a failure is reported per family and never stops the
  * others, so a partial build still yields the families that compiled. */
-export function buildAll({ families = Object.keys(SLOTS), ...opts } = {}) {
+export function buildAll({ families = FAMILY_NAMES, ...opts } = {}) {
   return families.map((family) => {
     try {
       const r = buildFamily(family, opts);
