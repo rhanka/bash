@@ -698,3 +698,143 @@ fn emit_simple(p: &mut P, c: &mut Chunk, work: &mut u64) -> ShRes<()> {
             };
             let nid = c.add_str(&name)?; c.u8(OP_REDIR)?; c.u32(kind)?; c.u32(nid)?; continue;
         }
+        if let Some(eq) = w.iter().position(|&x| x == b'=') {
+            if eq > 0 && is_ident(&w[..eq]) {
+                let nm = &w[..eq]; let vl = &w[eq.checked_add(1).ok_or(err(E_WORK))?..];
+                let vid = c.add_str(nm)?; eword(vl, c)?; c.u8(OP_SET)?; c.u32(vid)?; continue;
+            }
+        }
+        eword(&w, c)?; argc = argc.checked_add(1).ok_or(err(E_WORK))?;
+    }
+    c.u8(OP_CALL)?; c.u32(argc)?; Ok(())
+}
+pub fn compile(src: &[u8], budget: &Budget) -> ShRes<Chunk> {
+    let mut ch = Chunk::new_in(budget); compile_into(&mut ch, src, budget)?; Ok(ch)
+}
+pub fn compile_into(chunk: &mut Chunk, src: &[u8], budget: &Budget) -> ShRes<()> {
+    let mut work: u64 = 0; let toks = lex(src, budget, &mut work)?;
+    let mut p = P { t: toks, pos: 0, src };
+    emit_all(&mut p, chunk, &mut work, 0)?; chunk.u8(OP_HALT)?; Ok(())
+}
+pub fn sh2_exec(src: &[u8], budget: &Budget, svc: &mut dyn CmdSvc) -> ShRes<i32> {
+    let ch = compile(src, budget)?;
+    let mut vm = Vm::new_in(budget); vm.take_chunk(ch); vm.run(svc)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::LimitId;
+    fn bud() -> Budget { Budget::root(LimitId::HEADROOM, u64::MAX).unwrap() }
+    struct Mock { out: KBytes, files: KVec<(KBytes, KBytes)>, b: Budget }
+    impl Mock { fn new(b: &Budget) -> Self { Mock { out: KVec::new_in(b), files: KVec::new_in(b), b: b.clone() } } }
+    impl CmdSvc for Mock {
+        fn exec(&mut self, argv: &[KBytes]) -> ShRes<i32> {
+            if argv.is_empty() { return Ok(0); }
+            let n = argv.get(0).ok_or(err(E_SYNTAX))?.as_slice().to_vec();
+            if n == b"cat" {
+                let mut i = 1;
+                while i < argv.len() {
+                    let f = argv.get(i).ok_or(err(E_SYNTAX))?.as_slice().to_vec();
+                    let d = self.file_read(&f)?; self.out.try_extend_from_slice(&d)?; i = nx(i)?;
+                }
+                return Ok(0);
+            }
+            if n == b"grep" {
+                let pat = argv.get(1).ok_or(err(E_SYNTAX))?.as_slice().to_vec();
+                let f = argv.get(2).ok_or(err(E_SYNTAX))?.as_slice().to_vec();
+                let d = self.file_read(&f)?; let mut s = 0; let mut i = 0; let mut hit = false;
+                while i <= d.len() {
+                    if i == d.len() || d[i] == b'\n' {
+                        let ln = &d[s..i];
+                        if win(ln, &pat) { self.out.try_extend_from_slice(ln)?; if i < d.len() { self.out.try_extend_from_slice(b"\n")?; } hit = true; }
+                        if i == d.len() { break; }
+                        s = i.checked_add(1).ok_or(err(E_WORK))?;
+                    }
+                    i = nx(i)?;
+                }
+                return Ok(if hit { 0 } else { 1 });
+            }
+            Ok(1)
+        }
+        fn write_out(&mut self, fd: u8, d: &[u8]) -> ShRes<()> { if fd == 1 { self.out.try_extend_from_slice(d)?; } Ok(()) }
+        fn file_write(&mut self, n: &[u8], d: &[u8], a: bool) -> ShRes<()> {
+            let mut i = 0;
+            while i < self.files.len() {
+                if self.files.get(i).ok_or(err(E_SYNTAX))?.0.as_slice() == n {
+                    let e = self.files.get_mut(i).ok_or(err(E_SYNTAX))?;
+                    if a { e.1.try_extend_from_slice(d)?; } else { e.1.clear(); e.1.try_extend_from_slice(d)?; }
+                    return Ok(());
+                }
+                i = nx(i)?;
+            }
+            let mut k: KBytes = KVec::new_in(&self.b); k.try_extend_from_slice(n)?;
+            let mut v: KBytes = KVec::new_in(&self.b); v.try_extend_from_slice(d)?;
+            self.files.try_push((k, v))?; Ok(())
+        }
+        fn file_read(&mut self, n: &[u8]) -> ShRes<KBytes> {
+            let mut i = 0;
+            while i < self.files.len() {
+                if self.files.get(i).ok_or(err(E_SYNTAX))?.0.as_slice() == n {
+                    let d = self.files.get(i).ok_or(err(E_SYNTAX))?.1.as_slice().to_vec();
+                    let mut o: KBytes = KVec::new_in(&self.b); o.try_extend_from_slice(&d)?; return Ok(o);
+                }
+                i = nx(i)?;
+            }
+            Err(err(E_UNSUPPORTED))
+        }
+        fn yield_now(&self) -> bool { false }
+    }
+    fn win(h: &[u8], n: &[u8]) -> bool {
+        if n.is_empty() { return true; }
+        let mut i: usize = 0;
+        while i.checked_add(n.len()).unwrap_or(usize::MAX) <= h.len() {
+            if &h[i..i.checked_add(n.len()).unwrap_or(h.len())] == n { return true; }
+            i = i.checked_add(1).unwrap_or(i);
+        }
+        false
+    }
+    fn run(src: &str) -> (Mock, i32) {
+        let b = bud(); let mut m = Mock::new(&b);
+        let c = sh2_exec(src.as_bytes(), &b, &mut m).unwrap_or(999);
+        (m, c)
+    }
+    fn out(m: &Mock) -> Vec<u8> { m.out.as_slice().to_vec() }
+    #[test]
+    fn r2_size() { assert!(core::mem::size_of::<Result<(), ShErr>>() <= 4); }
+    #[test]
+    fn stage_a() {
+        let (m, c) = run("x=hi\necho $x\n"); assert_eq!(c, 0); assert_eq!(out(&m), b"hi\n");
+        let (m, c) = run("echo hi | cat\n"); assert_eq!(c, 0); assert_eq!(out(&m), b"hi\n");
+        let (m, _) = run("if true; then echo t; else echo f; fi\n"); assert_eq!(out(&m), b"t\n");
+        let (m, _) = run("for v in a b; do echo $v; done\n"); assert_eq!(out(&m), b"a\nb\n");
+        let (m, _) = run("echo 'q q' \"d d\"\n"); assert_eq!(out(&m), b"q q d d\n");
+        let (m, _) = run("true && echo yes\n"); assert_eq!(out(&m), b"yes\n");
+    }
+    #[test]
+    fn stage_b() {
+        let (m, _) = run("echo $(echo inner)\n"); assert_eq!(out(&m), b"inner\n");
+        let (m, _) = run("echo ${UNSET_V:-dflt}\n"); assert_eq!(out(&m), b"dflt\n");
+        let (m, _) = run("echo $((2+3))\n"); assert_eq!(out(&m), b"5\n");
+        let (m, _) = run("if [[ a == a ]]; then echo eq; fi\n"); assert_eq!(out(&m), b"eq\n");
+        let (m, _) = run("echo -n hi; echo there\n"); assert_eq!(out(&m), b"hithere\n");
+        let (m, _) = run("echo hello > g.txt\ngrep hello g.txt\n"); assert_eq!(out(&m), b"hello\n");
+    }
+    #[test]
+    fn caps_are_results() {
+        let b = bud(); let mut m = Mock::new(&b);
+        let mut s: KBytes = KVec::new_in(&b);
+        let mut i = 0;
+        while i < 80 { s.try_extend_from_slice(b"if true; then ").unwrap(); i = nx(i).unwrap(); }
+        let mut j = 0;
+        while j < 80 { s.try_extend_from_slice(b"fi ").unwrap(); j = nx(j).unwrap(); }
+        assert!(sh2_exec(s.as_slice(), &b, &mut m).is_err());
+    }
+}
+// Retention for spike file-delta: enabled flag keeps sh2 live without changing behavior when off.
+use core::sync::atomic::{AtomicBool, Ordering};
+pub static ENABLED: AtomicBool = AtomicBool::new(false);
+#[inline(never)]
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+struct Noop;
