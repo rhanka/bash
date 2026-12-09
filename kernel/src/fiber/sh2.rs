@@ -138,3 +138,143 @@ fn lex(src: &[u8], budget: &Budget, work: &mut u64) -> ShRes<KVec<Tok>> {
                     let d = at(src, i)?;
                     if d == b'"' { ok = true; i = nx(i)?; break; }
                     if d == b'\\' { i = i.checked_add(2).ok_or(err(E_WORK))?; continue; }
+                    i = nx(i)?; work_ok(work, 1)?;
+                }
+                if !ok { return Err(err(E_SYNTAX)); }
+                continue;
+            }
+            i = nx(i)?;
+        }
+        if st == i { return Err(err(E_SYNTAX)); }
+        let kind = kw_id(sl(src, st, i)?);
+        t.try_push(Tok { kind, s: idx32(st)?, e: idx32(i)? })?;
+    }
+    let s = idx32(n)?;
+    t.try_push(Tok { kind: T_EOF, s, e: s })?;
+    Ok(t)
+}
+fn sx(s: &[u8], i: usize, k: usize) -> u8 { match i.checked_add(k) { Some(j) => atn(s, j), None => 0 } }
+pub struct Chunk { pub code: KBytes, pub pool: KBytes, pub off: KVec<u32>, pub plen: KVec<u32> }
+impl Chunk {
+    pub fn new_in(b: &Budget) -> Self { Self { code: KVec::new_in(b), pool: KVec::new_in(b), off: KVec::new_in(b), plen: KVec::new_in(b) } }
+    pub fn add_str(&mut self, s: &[u8]) -> ShRes<u32> {
+        let id = idx32(self.off.len())?; let o = idx32(self.pool.len())?;
+        self.pool.try_extend_from_slice(s)?; self.off.try_push(o)?; self.plen.try_push(idx32(s.len())?)?; Ok(id)
+    }
+    pub fn get_str(&self, id: u32) -> ShRes<&[u8]> {
+        let k = id as usize;
+        let o = match self.off.get(k) { Some(v) => *v as usize, None => return Err(err(E_SYNTAX)) };
+        let l = match self.plen.get(k) { Some(v) => *v as usize, None => return Err(err(E_SYNTAX)) };
+        sl(&self.pool, o, o.checked_add(l).ok_or(err(E_WORK))?)
+    }
+    fn u8(&mut self, v: u8) -> ShRes<()> { self.code.try_push(v)?; Ok(()) }
+    fn u32(&mut self, v: u32) -> ShRes<()> {
+        let b = v.to_le_bytes();
+        self.code.try_push(b[0])?; self.code.try_push(b[1])?; self.code.try_push(b[2])?; self.code.try_push(b[3])?; Ok(())
+    }
+}
+#[cfg(test)]
+impl core::fmt::Debug for ShErr {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { write!(f, "ShErr({})", self.0) }
+}
+fn emit_str(c: &mut Chunk, s: &[u8]) -> ShRes<()> {
+    let id = c.add_str(s)?;
+    c.u8(OP_STR)?;
+    c.u32(id)
+}
+pub trait CmdSvc {
+    fn exec(&mut self, argv: &[KBytes]) -> ShRes<i32>;
+    fn write_out(&mut self, fd: u8, data: &[u8]) -> ShRes<()>;
+    fn file_write(&mut self, n: &[u8], d: &[u8], a: bool) -> ShRes<()>;
+    fn file_read(&mut self, n: &[u8]) -> ShRes<KBytes>;
+    fn yield_now(&self) -> bool;
+}
+struct E { k: KBytes, v: KBytes }
+struct V { is_int: bool, ival: i64, sref: u32 }
+pub struct Vm {
+    chunk: Chunk, pc: usize, budget: Budget, vals: KVec<V>, stack: KVec<u32>,
+    env: KVec<E>, last: i32, work: u64, halted: bool, ro: Option<KBytes>, rapp: bool,
+}
+impl Vm {
+    pub fn new_in(b: &Budget) -> Self {
+        Self { chunk: Chunk::new_in(b), pc: 0, budget: b.clone(), vals: KVec::new_in(b), stack: KVec::new_in(b), env: KVec::new_in(b), last: 0, work: 0, halted: false, ro: None, rapp: false }
+    }
+    pub fn take_chunk(&mut self, c: Chunk) { self.chunk = c; }
+    pub fn env_set(&mut self, k: &[u8], v: &[u8]) -> ShRes<()> {
+        let mut i = 0;
+        while i < self.env.len() {
+            let e = match self.env.get(i) { Some(x) => x, None => return Err(err(E_SYNTAX)) };
+            if e.k.as_slice() == k {
+                if let Some(m) = self.env.get_mut(i) { m.v.clear(); m.v.try_extend_from_slice(v)?; }
+                return Ok(());
+            }
+            i = nx(i)?;
+        }
+        let mut ke: KBytes = KVec::new_in(&self.budget); ke.try_extend_from_slice(k)?;
+        let mut ve: KBytes = KVec::new_in(&self.budget); ve.try_extend_from_slice(v)?;
+        self.env.try_push(E { k: ke, v: ve })?; Ok(())
+    }
+    fn env_get(&self, k: &[u8]) -> Option<&[u8]> {
+        let mut i = 0;
+        while i < self.env.len() {
+            if let Some(e) = self.env.get(i) { if e.k.as_slice() == k { return Some(e.v.as_slice()); } }
+            i = match i.checked_add(1) { Some(v) => v, None => break };
+        }
+        None
+    }
+    fn pv_str(&mut self, s: &[u8]) -> ShRes<u32> {
+        let id = self.chunk.add_str(s)?; let vid = idx32(self.vals.len())?;
+        self.vals.try_push(V { is_int: false, ival: 0, sref: id })?; Ok(vid)
+    }
+    fn pv_int(&mut self, v: i64) -> ShRes<u32> {
+        let vid = idx32(self.vals.len())?; self.vals.try_push(V { is_int: true, ival: v, sref: 0 })?; Ok(vid)
+    }
+    pub fn run(&mut self, svc: &mut dyn CmdSvc) -> ShRes<i32> {
+        let mut st: u64 = 0;
+        while !self.halted {
+            work_ok(&mut self.work, 1)?;
+            st = st.checked_add(1).ok_or(err(E_WORK))?;
+            if st > MAX_WORK { return Err(err(E_WORK)); }
+            if svc.yield_now() { return Ok(self.last); }
+            let op = match self.chunk.code.get(self.pc) { Some(v) => *v, None => return Err(err(E_SYNTAX)) };
+            self.pc = nx(self.pc)?;
+            match op {
+                OP_HALT => self.halted = true,
+                OP_JMP | OP_JZ | OP_JNZ | OP_STR | OP_VAR | OP_SET | OP_PARAM_DEF | OP_ARITH | OP_COND_EQ | OP_SUBST | OP_REDIR | OP_PIPE0 | OP_CALL | OP_NOT => self.step(op, svc)?,
+                _ => return Err(err(E_SYNTAX)),
+            }
+        }
+        Ok(self.last)
+    }
+    fn step(&mut self, op: u8, svc: &mut dyn CmdSvc) -> ShRes<()> {
+        match op {
+            OP_JMP => { self.pc = self.imm32()? as usize; Ok(()) }
+            OP_JZ => { let t = self.imm32()?; if self.last == 0 { self.pc = t as usize; } Ok(()) }
+            OP_JNZ => { let t = self.imm32()?; if self.last != 0 { self.pc = t as usize; } Ok(()) }
+            OP_NOT => { self.last = if self.last == 0 { 1 } else { 0 }; Ok(()) }
+            OP_STR => { let id = self.imm32()?; let s = self.chunk.get_str(id)?.to_vec(); let v = self.pv_str(&s)?; self.stack.try_push(v)?; Ok(()) }
+            OP_VAR => { let id = self.imm32()?; let n = self.chunk.get_str(id)?.to_vec(); let v = self.lookup(&n)?; let p = self.pv_str(&v)?; self.stack.try_push(p)?; Ok(()) }
+            OP_SET => { let id = self.imm32()?; let n = self.chunk.get_str(id)?.to_vec(); let v = self.pop()?; let s = self.txt(v)?; self.env_set(&n, &s)?; Ok(()) }
+            OP_PARAM_DEF => {
+                let a = self.imm32()?; let b = self.imm32()?;
+                let n = self.chunk.get_str(a)?.to_vec(); let d = self.chunk.get_str(b)?.to_vec();
+                let cur = match self.env_get(&n) { Some(x) => x.to_vec(), None => Vec::new() };
+                let out = if cur.is_empty() { d } else { cur };
+                let p = self.pv_str(&out)?; self.stack.try_push(p)?; Ok(())
+            }
+            OP_ARITH => {
+                let s = self.imm32()?; let b = self.pop()?; let a = self.pop()?;
+                let x = self.num(a)?; let y = self.num(b)?;
+                let r = if s == 0 { x.checked_add(y).ok_or(err(E_WORK))? } else { x.checked_sub(y).ok_or(err(E_WORK))? };
+                let p = self.pv_int(r)?; self.stack.try_push(p)?; Ok(())
+            }
+            OP_COND_EQ => { let b = self.pop()?; let a = self.pop()?; let x = self.txt(a)?; let y = self.txt(b)?; self.last = if x == y { 0 } else { 1 }; Ok(()) }
+            OP_SUBST => { let v = self.pop()?; let s = self.txt(v)?; let o = self.capture(&s, svc)?; let p = self.pv_str(&o)?; self.stack.try_push(p)?; Ok(()) }
+            OP_REDIR => {
+                let k = self.imm32()?; let nid = self.imm32()?;
+                let name = self.chunk.get_str(nid)?.to_vec();
+                if k == 0 {
+                    // < : spike treats as no-op (input from file not needed for Stage B tests).
+                } else {
+                    let mut kb: KBytes = KVec::new_in(&self.budget); kb.try_extend_from_slice(&name)?;
+                    self.rapp = k == 2; self.ro = Some(kb);
