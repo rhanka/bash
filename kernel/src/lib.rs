@@ -14,6 +14,7 @@ pub mod fs;
 pub mod glob;
 pub mod hash;
 pub mod kapi;
+pub mod kdispatch;
 pub mod limits;
 pub mod mem;
 pub mod num;
@@ -21,8 +22,9 @@ pub mod regex;
 pub mod shell;
 pub mod util;
 
-// The standalone allocator probe is instantiated as a core module without resource imports.
-#[cfg(all(target_arch = "wasm32", not(feature = "mem-test-exports")))]
+// The standalone allocator probe is instantiated as a core module without resource imports. A family
+// build (`feature = "family"`) has no canonical ABI, so it links none of it.
+#[cfg(all(target_arch = "wasm32", not(feature = "mem-test-exports"), not(feature = "family")))]
 mod glue;
 
 #[cfg(all(target_arch = "wasm32", not(test)))]

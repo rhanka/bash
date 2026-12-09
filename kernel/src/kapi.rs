@@ -19,14 +19,18 @@ pub fn family_name(id: u8) -> Option<&'static str> {
         _ => None,
     }
 }
+/// One family's slot: 8 KiB inside the reserved family region (`mem::karena`), in family-id order.
+/// The region base is a link-layout fact of the core build, read at runtime, never a constant here:
+/// the family build tool asks the built core for it (`k_family_region_base`) and links each family
+/// with that slot as its global base.
 pub fn family_slot(id: u8) -> Option<u32> {
-    match id {
-        FAMILY_DEV => Some(0x0011_2000),
-        FAMILY_RE => Some(0x0011_4000),
-        FAMILY_FS => Some(0x0011_6000),
-        FAMILY_TP => Some(0x0011_8000),
-        _ => None,
+    if id >= FAMILY_COUNT {
+        return None;
     }
+    Some(
+        crate::mem::karena::family_region_base()
+            .wrapping_add(id as usize * SLOT_SIZE as usize) as u32,
+    )
 }
 pub const ARENA_BASE: u32 = 0x0011_2000;
 pub const ARENA_TOTAL: u32 = 32 * 1024;
@@ -56,6 +60,15 @@ pub const ALLOW_LIST: &[&str] = &[
     "alloc", "free", "out", "inp", "vfs", "work",
     "ytest", "env", "err", "opt", "num", "re", "walk",
 ];
+// Family dispatch (spike B1): `k_family_runs` is the spike's oracle export, the count of commands a
+// family ran in this instance. Zero until dispatch exists; see `kdispatch`.
+#[no_mangle]
+pub extern "C" fn k_family_runs() -> u32 { crate::kdispatch::family_runs() }
+// Family dispatch (spike B1): where this core build reserved the family slots. The family build
+// tool (`tools/spike-b1-build.mjs`) instantiates the built core, calls this, and links each family
+// with `--global-base` at its slot inside the region.
+#[no_mangle]
+pub extern "C" fn k_family_region_base() -> u32 { crate::mem::karena::family_region_base() as u32 }
 // The k.* bump arena lives in mem/karena.rs (its interior mutability needs raw access).
 pub use crate::mem::karena::{arena_base, arena_len, arena_lin, arena_read, arena_write, ARENA_LEN};
 use crate::mem::karena::{bump, ARENA_ALIGN};
@@ -69,7 +82,7 @@ pub extern "C" fn k_alloc(len: u32, align: u32, budget: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn k_free(ptr: u32, len: u32, align: u32) -> u32 { let _ = (ptr, len, align); 0 }
 #[no_mangle]
-pub extern "C" fn k_out(fd: u32, ptr: u32, len: u32) -> u32 { let _ = (fd, ptr); len }
+pub extern "C" fn k_out(fd: u32, ptr: u32, len: u32) -> u32 { crate::mem::karena::family_out(fd, ptr, len) }
 #[no_mangle]
 pub extern "C" fn k_inp(ptr: u32, len: u32, budget: u32) -> u32 { let _ = (ptr, len, budget); 0 }
 #[no_mangle]
