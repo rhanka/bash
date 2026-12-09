@@ -154,7 +154,7 @@ export function engineProgram(kind, url) {
 /** M2x (deferred instantiation, info only): "new Bash() + first exec". The owner requires the total cost
  * of construction plus the first execution to be reported openly, because `new Bash()` no longer
  * instantiates the kernel: the deferral moves work from M2 to the first `exec` and changes neither total.
- * Every sample builds a fresh shell and times only the first `exec`, after 20 discarded iterations to
+ * Every sample times `new Bash()` and its first `exec` together, after 20 discarded iterations to
  * keep the loop warm and the Wasm instantiation out of the first real sample. Nothing here feeds a gate:
  * this kind is measured by `m2xReport` next to the table, never by `decideSpeed`. */
 export const M2X_WARMUP_CALLS = WARMUP_CALLS;
@@ -166,7 +166,7 @@ export function m2xWarmProgram(url) {
     `for (let i = 0; i < ${M2X_WARMUP_CALLS}; i++) { const b = new Bash(); await b.exec(${source}); }`,
     "if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }",
     "const samples = [];",
-    `const start = performance.now(); while (samples.length < ${WARM_CALLS} || performance.now() - start < ${WARM_MS}) { const b = new Bash(); const f = performance.now(); const r = await b.exec(${source}); const ms = performance.now() - f; if (r.stdout !== ${JSON.stringify(M1_EXPECT.stdout)} || r.exitCode !== 0) throw new Error("oracle mismatch"); samples.push(ms); }`,
+    `const start = performance.now(); while (samples.length < ${WARM_CALLS} || performance.now() - start < ${WARM_MS}) { const f = performance.now(); const b = new Bash(); const r = await b.exec(${source}); const ms = performance.now() - f; if (r.stdout !== ${JSON.stringify(M1_EXPECT.stdout)} || r.exitCode !== 0) throw new Error("oracle mismatch"); samples.push(ms); }`,
     "console.log(JSON.stringify(samples));",
   ].join("\n");
 }

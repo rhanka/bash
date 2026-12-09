@@ -158,7 +158,8 @@ export async function runM2xComparison({ oursUrl, baseUrl, refUrl, work, gate, p
       const order = names.slice(r).concat(names.slice(0, r));
       for (const name of order) {
         const url = labels.find(([n]) => n === name)[1];
-        samples[name].push(...JSON.parse(runFn(work.m2xWarmProgram(url), ["--expose-gc"], prRoot)));
+        // A loop, not a spread: one process returns thousands of samples, past the argument limit.
+        for (const x of JSON.parse(runFn(work.m2xWarmProgram(url), ["--expose-gc"], prRoot))) samples[name].push(x);
       }
     }
     const medians = Object.fromEntries(names.map((n) => [n, distFn(samples[n], gate).median]));

@@ -89,12 +89,12 @@ test("a failed M2x measurement is reported as follow-up, never as a failure", ()
   assert.match(md, /Verdict: \*\*pass\*\*/);
 });
 
-test("the M2x program builds a fresh shell per sample and times only the first exec", () => {
+test("the M2x program builds a fresh shell per sample and times it with its first exec", () => {
   const program = m2xWarmProgram('"ours"');
   assert.match(program, /const \{ Bash \} = await import\("ours"\);/);
   assert.match(program, new RegExp(`for \\(let i = 0; i < ${M2X_WARMUP_CALLS}; i\\+\\+\\) \\{ const b = new Bash\\(\\); await b\\.exec\\("echo hi"\\); \\}`));
-  // `new Bash()` alone is not what is timed: the clock starts before the first exec.
-  assert.match(program, /const b = new Bash\(\); const f = performance\.now\(\); const r = await b\.exec\("echo hi"\); const ms = performance\.now\(\) - f;/);
+  // The clock covers `new Bash()` and the first exec: the deferral moves cost between them.
+  assert.match(program, /const f = performance\.now\(\); const b = new Bash\(\); const r = await b\.exec\("echo hi"\); const ms = performance\.now\(\) - f;/);
   assert.match(program, new RegExp(`while \\(samples\\.length < ${WARM_CALLS} \\|\\| performance\\.now\\(\\) - start < ${WARM_MS}\\)`));
   assert.match(program, /oracle mismatch/);
 });
@@ -127,4 +127,17 @@ test("a broken M2x comparison reports an error stage instead of throwing", async
   const gone = await runM2xComparison({ work, gate, prRoot: "/x" });
   assert.equal(gone.kind, "unavailable");
   assert.match(m2xReport(gone).note, /gating metrics unaffected/);
+});
+
+test("M2x times the construction and the first exec together", () => {
+  const program = m2xWarmProgram('"ours"');
+  assert.match(program, /const f = performance\.now\(\); const b = new Bash\(\); const r = await b\.exec\(/);
+});
+
+test("M2x collects many samples without spreading them as arguments", async () => {
+  const many = JSON.stringify(Array.from({ length: 300_000 }, () => 0.1));
+  const out = await runM2xComparison({ oursUrl: '"ours"', work: { m2xWarmProgram: () => "" }, gate: {}, prRoot: ".",
+    deps: { run: () => many, dist: (xs) => ({ median: xs[0] }) } });
+  assert.equal(out.kind, "info");
+  assert.equal(out.n, 300_000);
 });
