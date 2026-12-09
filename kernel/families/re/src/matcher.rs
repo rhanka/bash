@@ -138,3 +138,99 @@ fn literal_branches(
             allow_alt_anchor && ((bre && c == b'\\' && pat.get(i + 1) == Some(&b'|')) || (!bre && c == b'|'));
         if is_alt {
             if cur.is_empty() || cur.len() > MAX_NEEDLE {
+                return Ok(false);
+            }
+            out.try_push(core::mem::replace(&mut cur, KBytes::new_in(b)))?;
+            at_start = true;
+            i += if bre { 2 } else { 1 };
+            continue;
+        }
+        if allow_alt_anchor && at_start && c == b'^' {
+            at_start = false;
+            i += 1;
+            continue;
+        }
+        at_start = false;
+        if c == b'$' {
+            let at_end = allow_alt_anchor
+                && (i + 1 == pat.len()
+                    || (bre && pat.get(i + 1) == Some(&b'\\') && pat.get(i + 2) == Some(&b'|'))
+                    || (!bre && pat.get(i + 1) == Some(&b'|')));
+            if at_end {
+                i += 1;
+                continue;
+            }
+            return Ok(false);
+        }
+        if c == b'^' {
+            return Ok(false);
+        }
+        if c == b'\\' {
+            let Some(&next) = pat.get(i + 1) else { return Ok(false) };
+            if !is_lit_esc(next, bre) {
+                return Ok(false);
+            }
+            cur.try_push(next)?;
+            i += 2;
+            continue;
+        }
+        if is_meta(c, bre) {
+            return Ok(false);
+        }
+        cur.try_push(c)?;
+        i += 1;
+    }
+    if cur.is_empty() || cur.len() > MAX_NEEDLE {
+        return Ok(false);
+    }
+    out.try_push(cur)?;
+    Ok(true)
+}
+
+fn extract_exact_ascii(pat: &[u8], mode: Mode, b: &Budget) -> MemResult<Option<KBytes>> {
+    if pat.is_empty() {
+        return Ok(None);
+    }
+    if mode == Mode::Fixed {
+        return Ok(pat.is_ascii().then(|| crate::util::bytes_in(pat, b)).transpose()?);
+    }
+    let mut out = KVec::new_in(b);
+    if !literal_branches(pat, mode == Mode::Basic, false, &mut out, b)? {
+        return Ok(None);
+    }
+    Ok(out.pop().filter(|v| v.is_ascii()))
+}
+
+fn extract_prefilter(patterns: &[KBytes], mode: Mode, b: &Budget) -> MemResult<Option<KVec<KBytes>>> {
+    if patterns.is_empty() {
+        return Ok(None);
+    }
+    let mut needles = KVec::new_in(b);
+    if mode == Mode::Basic {
+        for pat in patterns {
+            if !literal_branches(pat, true, true, &mut needles, b)? {
+                return Ok(None);
+            }
+        }
+    } else {
+        let Some(pat) = (patterns.len() == 1).then(|| patterns.first().map(KBytes::as_slice)).flatten() else {
+            return Ok(None);
+        };
+        if mode == Mode::Fixed {
+            if pat.is_empty() || pat.len() > MAX_NEEDLE {
+                return Ok(None);
+            }
+            needles.try_push(crate::util::bytes_in(pat, b)?)?;
+        } else if !literal_branches(pat, false, true, &mut needles, b)? {
+            return Ok(None);
+        }
+    }
+    Ok((!needles.is_empty()).then_some(needles))
+}
+
+/// True when `haystack` holds one of the literals, ignoring case when `icase`.
+pub(crate) fn has_any_needle(haystack: &[u8], needles: &[KBytes], icase: bool) -> bool {
+    needles
+        .iter()
+        .any(|n| if icase { contains_icase(haystack, n) } else { find_bytes(haystack, 0, n).is_some() })
+}
