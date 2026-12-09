@@ -138,3 +138,12 @@ pub fn run(args: &Args, input: Input<'_>, name_override: Option<&[u8]>, b: &Budg
     if scan.selected > 0 {
         0
     } else {
+        E_NOMATCH
+    }
+}
+
+/// Reports `status` as the run's status, and as the kernel error code when it is not a plain no-match.
+fn refused(status: i32) -> i32 {
+    let _ = crate::region::k_err(status as u32);
+    status
+}
