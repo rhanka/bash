@@ -1,4 +1,4 @@
-// L9b S3 parity replay (strict cases) + direct Group D assertions (08, 10, 11, 22).
+// L9b S3 parity replay (strict cases) + direct Group D assertions (08, 10, 11, 18, 22).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -18,6 +18,7 @@ const EXCLUSIONS = {
     "l9b-s3/08-tac-multi": "P-L9b-5",
     "l9b-s3/10-rev-text-vs-bytes": "P-L9b-7",
     "l9b-s3/11-rev-operands": "P-L9b-6",
+    "l9b-s3/18-paste-delims": "P-L9b-8",
     "l9b-s3/22-limits-input": "S-L9b-2 sandbox aggregate input limit",
     ...baseExclusions.cases,
   },
@@ -115,7 +116,80 @@ test("l9b-s3 rev scan rows pinned by probe", async () => {
 test("l9b-s3/22-limits-input (sandbox row)", () => runCaseDirect("22-limits-input.case.json", [
   ["", "bash: tac: aggregate input size limit exceeded (12 bytes)\n", 126],
   ["", "bash: rev: aggregate input size limit exceeded (12 bytes)\n", 126],
+  ["", "bash: paste: aggregate input size limit exceeded (12 bytes)\n", 126],
 ]));
+
+test("l9b-s3/17-paste-parallel", () => runCaseDirect("17-paste-parallel.case.json", [
+  ["f1a\tf2a\nf1b\tf2b\nf1c\t\nf1d\t\n"],
+  ["f3a\tf2a\tf1a\nf3b\tf2b\tf1b\nf3c\t\tf1c\n\t\tf1d\n"],
+  ["\tf1a\n\tf1b\n\tf1c\n\tf1d\n"],
+  ["f1a\t\nf1b\t\nf1c\t\nf1d\t\n"],
+  ["f3a\tf2a\nf3b\tf2b\nf3c\t\n"],
+  ["f1a\nf1b\nf1c\nf1d\n"],
+]));
+
+test("l9b-s3/19-paste-serial", () => runCaseDirect("19-paste-serial.case.json", [
+  ["f1a\tf1b\tf1c\tf1d\n"],
+  ["f1a\tf1b\tf1c\tf1d\nf2a\tf2b\n"],
+  ["f1a,f1b,f1c,f1d\nf2a,f2b\n"],
+  ["f1a,f1b:f1c,f1d\nf2a,f2b\n"],
+]));
+
+test("l9b-s3/20-paste-stdin", () => runCaseDirect("20-paste-stdin.case.json", [
+  ["1\t2\n3\t4\n"],
+  ["1\t2\t3\n4\t5\t\n"],
+  ["1\t3\t5\n2\t4\n"],
+  ["f1a\ts1\nf1b\ts2\nf1c\t\nf1d\t\n"],
+  ["", "usage: paste [-s] [-d delimiters] file ...\n", 1],
+]));
+
+test("l9b-s3/21-paste-errors", () => runCaseDirect("21-paste-errors.case.json", [
+  ["", "paste: nope.txt: No such file or directory\n", 1],
+  ["", "paste: nope.txt: No such file or directory\n", 1],
+  ["", "paste: option requires an argument -- 'd'\n", 1],
+  ["", "paste: unrecognized option '--bogus'\n", 1],
+  ["", "paste: invalid option -- 'x'\n", 1],
+  ["f1a\nf1b\nf1c\nf1d\n"],
+  ["", "paste: option '--delimiters' requires an argument\n", 1],
+]));
+
+// Group D P-L9b-8: our kernel reads the GNU escapes \n, \t, \\ and \0 as one
+// delimiter each (spec 5.17.1); the reference reads raw characters, which is
+// what the recorded snapshot of case 18 pins. The strict replay therefore
+// excludes case 18 and the steps below assert the GNU output directly.
+test("l9b-s3/18-paste-delims (P-L9b-8)", async () => {
+  const obj = JSON.parse(readFileSync(path("../cases/l9b-s3/18-paste-delims.case.json"), "utf8"));
+  const bash = new Bash({ executionLimitProfile: "normal", cwd: "/home/user", files: { "/home/user/f1.txt": "f1a\nf1b\nf1c\nf1d\n", "/home/user/f2.txt": "f2a\nf2b\n" } });
+  const want = [
+    "f1a,f2a\nf1b,f2b\nf1c,\nf1d,\n",
+    "f1a,f2a\nf1b,f2b\nf1c,\nf1d,\n",
+    "f1af2a\nf1bf2b\nf1c\nf1d\n",
+    "f1a,f2a\nf1b,f2b\nf1c,\nf1d,\n",
+    "f1a\nf2a\nf1b\nf2b\nf1c\n\nf1d\n\n",
+    "f1a\tf2a\nf1b\tf2b\nf1c\t\nf1d\t\n",
+    "f1a\\f2a\nf1b\\f2b\nf1c\\\nf1d\\\n",
+    "f1af2a\nf1bf2b\nf1c\nf1d\n",
+    "f1a,f2a:f1a\nf1b,f2b:f1b\nf1c,:f1c\nf1d,:f1d\n",
+    "f1aéf2a\nf1béf2b\nf1cé\nf1dé\n",
+  ];
+  for (let i = 0; i < obj.steps.length; i++) {
+    const r = await bash.exec(obj.steps[i].script);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], [want[i], "", 0], `${obj.id} step ${i}: ${obj.steps[i].script}`);
+  }
+  assert.equal(await bash.fs.readFile("/home/user/f1.txt"), "f1a\nf1b\nf1c\nf1d\n");
+  assert.equal(await bash.fs.readFile("/home/user/f2.txt"), "f2a\nf2b\n");
+});
+
+// Negative controls (spec 7 gate 2): with the divergence rows emptied, both
+// Group D paste cases must fail the strict replay instead of passing.
+test("l9b-s3 Group D paste negative controls", async () => {
+  const { cases } = loadCases(casesDir);
+  for (const id of ["l9b-s3/18-paste-delims", "l9b-s3/22-limits-input"]) {
+    const entry = cases.find((c) => c.id === id);
+    const o = await evaluateCase({ adapter: sentropic, entry, snapshotsDir: casesDir, exclusions: { divergences: {}, cases: {} } });
+    assert.equal(o.status, "failed", id);
+  }
+});
 
 test("l9b-s3 repeated execs incl. failures stay stable in one shell", async () => {
   const bash = new Bash({
@@ -127,6 +201,8 @@ test("l9b-s3 repeated execs incl. failures stay stable in one shell", async () =
     for (const [script, out, err, code] of [
       ["tac f1.txt", "f1b\nf1a\n", "", 0],
       ["rev f1.txt", "a1f\nb1f\n", "", 0],
+      ["paste f1.txt f2.txt", "f1a\tf2a\nf1b\t\n", "", 0],
+      ["paste nope.txt", "", "paste: nope.txt: No such file or directory\n", 1],
       ["tac nope.txt", "", "tac: nope.txt: No such file or directory\n", 1],
     ]) {
       const r = await bash.exec(script);
@@ -150,4 +226,5 @@ test("l9b-s3 repeated execs incl. failures stay stable in one shell", async () =
 test("l9b-s3 restricted shell returns only the granted new name", () => {
   const bash = new Bash({ commands: ["tac"] });
   assert.deepEqual(bash.getCommandNames(), ["tac"]);
+  assert.deepEqual(new Bash({ commands: ["paste"] }).getCommandNames(), ["paste"]);
 });
