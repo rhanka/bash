@@ -190,6 +190,16 @@ test("loadJudges threads the PR root to the spike probe fallback", async () => {
   assert.equal((await loadJudges(base, { prRoot: pr })).probe.who, "pr");
 });
 
+test("the M4 program carries the reference engine info-only", () => {
+  const withRef = m4Program("file:///s.js", "file:///m.js", "file:///l.js", "file:///ref.js");
+  assert.ok(withRef.includes("file:///ref.js") && withRef.includes("shell.ref"));
+  assert.ok(withRef.includes("ref m4 oracle mismatch"));
+  assert.ok(withRef.includes("refOk"));
+  const without = m4Program("file:///s.js", "file:///m.js", "file:///l.js");
+  assert.ok(!without.includes("RefBash"));
+  assert.ok(without.includes("split: med(pairs.split)"));
+});
+
 test("without shell dispatch, M4 is reported as not comparable, never as a split ratio", async () => {
   const { renderSpike, SHELL_DISPATCH } = await import("../bench/spike-b1.mjs");
   assert.equal(SHELL_DISPATCH, false);
@@ -198,4 +208,54 @@ test("without shell dispatch, M4 is reported as not comparable, never as a split
   assert.match(out, /\| M4 \| .* \| not comparable: no proven shell dispatch/);
   assert.doesNotMatch(out, /1\.553x/);
   assert.match(out, /standalone core, not a shell call/);
+});
+
+// Appended after the no-dispatch test above: probeSplit sets the module-level
+// SHELL_DISPATCH flag, and that test pins its initial false value.
+test("probeSplit reports split, mono and ref with the split/ref ratio, info only", async () => {
+  const root = scratch("b1-ref");
+  mkdirSync(join(root, "tmp", "spike-b1"), { recursive: true });
+  for (const n of FAMILY_ORDER) writeFileSync(join(root, "tmp", "spike-b1", `${n}.wasm`), "x");
+  mkdirSync(join(root, "host", "node"), { recursive: true });
+  copyFileSync(join(repoRoot, "host", "node", "kapi-loader.js"), join(root, "host", "node", "kapi-loader.js"));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ main: "dist/js/index.js" }));
+  const seen = [];
+  const load = (_ctx, src) => {
+    seen.push(src);
+    if (src.includes("splitShell()")) return { split: 0.33, mono: 0.27, ref: 0.66, splitRss: 2048, monoRss: 1024, splitRuns: 3 };
+    if (src.includes("const ops")) return { zero: [0.1], families: [0.15] };
+    return 0.5;
+  };
+  const rows = await probeSplit({ root, monoUrl: "file:///mono.js", refUrl: "file:///ref.js", installedRoot: root, familyDir: join(root, "tmp", "spike-b1"), corePath: "x", gate: { median }, load });
+  assert.equal(rows.status, "measured");
+  assert.equal(rows.gating, false);
+  assert.ok(seen.some((s) => s.includes("file:///ref.js")), "the ref entry reaches the M4 child program");
+  assert.equal(rows.M4.split, 0.33);
+  assert.equal(rows.M4.mono, 0.27);
+  assert.equal(rows.M4.ref, 0.66);
+  assert.ok(Math.abs(rows.M4.ratio - 0.33 / 0.27) < 1e-12);
+  assert.ok(Math.abs(rows.M4.refRatio - 0.5) < 1e-12);
+  assert.equal(rows.M4.dispatch, true);
+  const md = renderSpike(rows).join("\n");
+  assert.match(md, /split 0\.330 ms, mono 0\.270 ms, ref 0\.660 ms, split\/ref 0\.500x/);
+});
+
+test("a missing reference sample leaves split and mono measured with ref n/a", async () => {
+  const root = scratch("b1-ref-missing");
+  mkdirSync(join(root, "tmp", "spike-b1"), { recursive: true });
+  for (const n of FAMILY_ORDER) writeFileSync(join(root, "tmp", "spike-b1", `${n}.wasm`), "x");
+  mkdirSync(join(root, "host", "node"), { recursive: true });
+  copyFileSync(join(repoRoot, "host", "node", "kapi-loader.js"), join(root, "host", "node", "kapi-loader.js"));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ main: "dist/js/index.js" }));
+  const load = (_ctx, src) => {
+    if (src.includes("splitShell()")) return { split: 0.33, mono: 0.27, ref: null, splitRss: 2048, monoRss: 1024, splitRuns: 3 };
+    if (src.includes("const ops")) return { zero: [0.1], families: [0.15] };
+    return 0.5;
+  };
+  const rows = await probeSplit({ root, monoUrl: "file:///mono.js", refUrl: "file:///ref.js", installedRoot: root, familyDir: join(root, "tmp", "spike-b1"), corePath: "x", gate: { median }, load });
+  assert.equal(rows.status, "measured");
+  assert.equal(rows.M4.split, 0.33);
+  assert.equal(rows.M4.ref, null);
+  assert.equal(rows.M4.refRatio, null);
+  assert.match(renderSpike(rows).join("\n"), /mono 0\.270 ms, ref n\/a ms/);
 });

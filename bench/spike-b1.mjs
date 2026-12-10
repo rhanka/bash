@@ -122,9 +122,23 @@ const splitShellLines = (loader) => [
  * interleaved with alternating order (several per process). The family's own counter, read through
  * the loader, proves the split shell called it (`splitRuns`); without that proof no dispatch is
  * claimed. RSS is read after each engine's workload (M5 in §9.2). */
-export function m4Program(splitUrl, monoUrl, loader) {
+export function m4Program(splitUrl, monoUrl, loader, refUrl = null) {
   const run = JSON.stringify(M4_SOURCE);
   const stdin = JSON.stringify(M4_INPUT);
+  const refLines = refUrl ? [
+    // The reference engine (just-bash, through the same bench plumbing as the M1/M2/M3a
+    // rows) runs the identical workload in this isolate. It is info only: any ref failure
+    // (import, oracle, exec) drops ref samples to null and never disturbs split/mono.
+    "let refOk = false;",
+    "try {",
+    `  const { Bash: RefBash } = await import(${JSON.stringify(refUrl)});`,
+    "  shell.ref = new RefBash();",
+    `  const rr = await shell.ref.exec(${run}, { stdin: ${stdin} });`,
+    `  if (rr.exitCode !== 0 || String(rr.stdout).trim() !== ${JSON.stringify(M4_EXPECT)}) throw new Error("ref m4 oracle mismatch " + JSON.stringify(rr));`,
+    `  for (let i = 0; i < ${WARM_DISCARD}; i++) await shell.ref.exec(${run}, { stdin: ${stdin} });`,
+    "  refOk = true;",
+    "} catch { refOk = false; }",
+  ] : [];
   return [
     preamble(splitUrl, loader, true),
     ...splitShellLines(loader),
@@ -135,19 +149,22 @@ export function m4Program(splitUrl, monoUrl, loader) {
     `  if (r.exitCode !== 0 || String(r.stdout).trim() !== ${JSON.stringify(M4_EXPECT)}) throw new Error(a + " m4 oracle mismatch " + JSON.stringify(r));`,
     `  for (let i = 0; i < ${WARM_DISCARD}; i++) await shell[a].exec(${run}, { stdin: ${stdin} });`,
     "}",
+    ...refLines,
     "const fam = typeof L.peekFamily === \"function\" ? L.peekFamily(\"re\") : null;",
     "const splitRuns = fam && typeof fam.counter === \"function\" ? fam.counter(0, 0, 0) : 0;",
     "if (globalThis.gc) { globalThis.gc(); await new Promise(setImmediate); }",
-    "const pairs = { split: [], mono: [] }; const rss = {};",
+    "const names = (typeof refOk !== \"undefined\" && refOk) ? Object.keys(shell) : [\"split\", \"mono\"];",
+
+    "const pairs = { split: [], mono: [], ref: [] }; const rss = {};",
     "for (let r = 0; r < 3; r++) {",
-    "  const order = r % 2 ? [\"mono\", \"split\"] : [\"split\", \"mono\"];",
+    "  const off = r % names.length; const order = names.map((_, i) => names[(i + off) % names.length]);",
     "  for (const a of order) {",
-    `    const f = performance.now(); await shell[a].exec(${run}, { stdin: ${stdin} }); pairs[a].push(performance.now() - f);`,
+    `    try { const f = performance.now(); await shell[a].exec(${run}, { stdin: ${stdin} }); pairs[a].push(performance.now() - f); } catch (e) { if (a !== \"ref\") throw e; }`,
     "    rss[a] = process.memoryUsage().rss;",
     "  }",
     "}",
     "const med = (xs) => [...xs].sort((x, y) => x - y)[Math.floor(xs.length / 2)];",
-    "const at = { split: med(pairs.split), mono: med(pairs.mono), splitRss: rss.split, monoRss: rss.mono, splitRuns };",
+    "const at = { split: med(pairs.split), mono: med(pairs.mono), ref: pairs.ref.length ? med(pairs.ref) : null, splitRss: rss.split, monoRss: rss.mono, splitRuns };",
     "console.log(JSON.stringify(at));",
   ].join("\n");
 }
@@ -192,7 +209,8 @@ export function monoRows({ root, monoUrl, corePath, familyDir = join(root, "tmp"
  * the additive costs) is the only thing reported. A missing family or loader
  * reports its state and measures the monolith alone where that still means
  * something (M2) rather than inventing a split value. */
-export async function probeSplit({ root, monoUrl, installedRoot, familyDir, corePath, gate, load = sample }) {
+export async function probeSplit({ root, monoUrl, refUrl = null, ref = null, installedRoot, familyDir, corePath, gate, load = sample }) {
+  const refEntry = refUrl ?? ref;
   const rows = { status: "measured", gating: false, gate: { ...GATE }, families: FAMILY_ORDER };
   const missing = familiesMissing(familyDir);
   if (missing.length) return monoRows({ root, monoUrl, corePath, familyDir, gate, load });
@@ -211,14 +229,18 @@ export async function probeSplit({ root, monoUrl, installedRoot, familyDir, core
     rows.M2.target = `<= ${GATE.m2Families} ms with the families loaded`;
   } catch (e) { fail(e); }
   // M4 and RSS: one loop, both engines per sample, oracles checked in the child.
+  // The reference column (just-bash through refEntry) rides in the same child and is
+  // info only: missing or failed ref samples read as null, never as a split failure.
   if (split) {
     try {
-      const at = []; for (let i = 0; i < M4_ROUNDS; i++) at.push(once(m4Program(url, monoUrl, loader)));
+      const at = []; for (let i = 0; i < M4_ROUNDS; i++) at.push(once(m4Program(url, monoUrl, loader, refEntry)));
       const s = gate.median(at.map((x) => x.split)), mo = gate.median(at.map((x) => x.mono));
+      const refs = at.map((x) => x.ref).filter((v) => typeof v === "number" && Number.isFinite(v));
+      const refMedian = refs.length ? gate.median(refs) : null;
       // Dispatch is claimed only when every sample's oracle proves the split shell called the family.
       const proved = at.every((x) => (x.splitRuns ?? 0) > 0);
       SHELL_DISPATCH = proved;
-      rows.M4 = { split: s, mono: mo, ratio: s / mo, dispatch: proved, target: `<= ${GATE.m4}x (split/monolith)` };
+      rows.M4 = { split: s, mono: mo, ref: refMedian, ratio: s / mo, refRatio: refMedian ? s / refMedian : null, dispatch: proved, target: `<= ${GATE.m4}x (split/monolith)` };
       rows.RSS = { split: gate.median(at.map((x) => x.splitRss)), mono: gate.median(at.map((x) => x.monoRss)) };
     } catch (e) { fail(e); }
   }
@@ -253,10 +275,12 @@ export function renderSpike(rows) {
   const n = (x, d = 3) => (x === null || x === undefined ? "n/a" : x.toFixed(d));
   const kb = (x) => (x === null || x === undefined ? "n/a" : `${Math.round(x / 1024)} KB`);
   const m = rows.M4, m2 = rows.M2, m1c = rows.M1c, r = rows.RSS;
+  const refRatio = m?.refRatio ?? (m?.ref && m?.split ? m.split / m.ref : null);
+  const refText = m?.ref === null || m?.ref === undefined ? "ref n/a ms" : `ref ${n(m.ref)} ms, split/ref ${n(refRatio)}x`;
   return ["", "## Spike B1 (info only)", "",
     `Status: ${rows.status}. Gating: no, this section never changes the verdict. Families: ${rows.families.join(", ")}.`, "",
     "| Row | Criterion | Measured | Target |", "|---|---|---|---|",
-    `| M4 | \`grep -c\` over one fixed in-memory input, split against monolith | ${!(SHELL_DISPATCH && m?.dispatch) ? `not comparable: no proven shell dispatch (PR ${n(m?.split)} ms, base ${n(m?.mono)} ms)` : m ? `${n(m.ratio)}x (split ${n(m.split)} ms, mono ${n(m.mono)} ms)` : "n/a"} | <= ${GATE.m4}x |`,
+    `| M4 | \`grep -c\` over one fixed in-memory input, split against monolith | ${!(SHELL_DISPATCH && m?.dispatch) ? `not comparable: no proven shell dispatch (PR ${n(m?.split)} ms, base ${n(m?.mono)} ms, ref ${n(m?.ref)} ms)` : m ? `${n(m.ratio)}x (split ${n(m.split)} ms, mono ${n(m.mono)} ms, ${refText})` : "n/a"} | <= ${GATE.m4}x |`,
     `| M2 | \`new Bash()\` with dev, re and fs loaded | ${m2?.families === null || m2?.families === undefined ? "n/a" : `${n(m2.families, 4)} ms (zero-family ${n(m2.zero, 4)} ms, delta ${n(m2.delta, 4)} ms)`} | <= ${GATE.m2Families} ms |`,
     `| M1c | first family call of a fresh shell, load included | ${m1c ? `${n(m1c.family)} ms${SHELL_DISPATCH ? "" : " (family load into a standalone core, not a shell call)"}` : "n/a"} | <= ${GATE.m1cFamily} ms |`,
     `| RSS | \`process.memoryUsage().rss\`, split against monolith | ${r?.delta === null || r?.delta === undefined ? `n/a (monolith ${kb(r?.mono)})` : `${kb(r.delta)} (split ${kb(r.split)}, monolith ${kb(r.mono)})`} | <= monolith + ${GATE.rssDeltaBytes / 1000} KB |`];

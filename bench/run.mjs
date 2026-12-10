@@ -251,12 +251,12 @@ const dist = (xs, gate) => ({ median: gate.median(xs), p95: gate.p95(xs), n: xs.
  * ship it (a PR must not weaken its own bench) and the PR copy otherwise; a probe
  * that is absent, unbuilt or throws reports its state and returns null, so this
  * step can never fail the job and never touches `decision`. */
-export async function spikeB1({ probe, prRoot, installedRoot, monoUrl, outDir, gate }) {
+export async function spikeB1({ probe, prRoot, installedRoot, monoUrl, refUrl = null, outDir, gate }) {
   if (!probe) return null;
   const corePath = join(outDir, "kernel.core.wasm");
   try {
     copyFileSync(join(installedRoot, "dist", "js", "kernel", "kernel.core.wasm"), corePath);
-    return await probe.probeSplit({ root: prRoot, monoUrl, installedRoot, familyDir: join(prRoot, "tmp", "spike-b1"), corePath, gate });
+    return await probe.probeSplit({ root: prRoot, monoUrl, refUrl, installedRoot, familyDir: join(prRoot, "tmp", "spike-b1"), corePath, gate });
   } catch (e) {
     return probe.emptyRows(probe.probeStatus({ error: e }));
   }
@@ -380,7 +380,7 @@ async function main(argv = process.argv.slice(2)) {
         : { via: null, names: null, note: "no command-name list on the public API" };
     } catch (e) { names[name] = { via: null, names: null, note: String(e.message).slice(0, 160) }; }
   }
-  const spike = await spikeB1({ probe, prRoot, installedRoot: ours.installedRoot, monoUrl, outDir, gate });
+  const spike = await spikeB1({ probe, prRoot, installedRoot: ours.installedRoot, monoUrl, refUrl: JSON.parse(refUrl), outDir, gate });
   const result = {
     version: 1, slice: "SZ-0b", judgesFrom: from, attempt, verdict: pass.decision.verdict,
     baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
