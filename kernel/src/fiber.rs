@@ -1956,6 +1956,7 @@ pub(crate) enum CompleteError {
 mod testcmd;
 
 mod file_pred;
+mod history;
 mod predicate;
 mod test_builtin;
 
