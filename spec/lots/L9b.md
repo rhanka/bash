@@ -278,3 +278,143 @@ pub(crate) fn fail_of(code: Code) -> Fail;
 
 **`support/date_parse.rs`** (owner S2; consumer S5 `touch`) — the single date grammar of sections 5.8 and
 5.23. It contains no command name and prints nothing:
+
+```rust
+/// Parses the date grammar of §5.8.1 against `now_ms` (for the four relative keywords), as UTC.
+/// `Some(ms)` is a Unix epoch millisecond value inside the JS date range; `None` is "invalid date".
+pub(crate) fn parse_date_ms(text: &[u8], now_ms: i64) -> Option<i64>;
+/// Parses the POSIX stamp of §5.23 (`[[CC]YY]MMDDhhmm[.ss]`) as UTC, against `now_ms` for the year.
+pub(crate) fn parse_stamp_ms(text: &[u8], now_ms: i64) -> Option<i64>;
+/// Days from civil (Howard Hinnant's algorithm, as `kernel::format` uses inverse): the shared
+/// civil->epoch conversion both parsers and only they use.
+pub(crate) fn days_from_civil(y: i64, m: u32, d: u32) -> i64;
+```
+
+**`support/lines.rs`** (owner S3) — one line index for the five whole-input filters, so `uniq`, `tac`,
+`rev`, `nl` and `paste` agree byte for byte on what a line is (L9b-1 §5.5.3 carried by `cut`):
+
+```rust
+use crate::fiber::Fail;
+use crate::mem::{KChunks, KVec, MemResult};
+
+/// A line is the half-open byte range `[start, end)` of the input without its `\n`; `had_nl` keeps
+/// whether that `\n` was present. An empty input has no line; a final `\n` does not add a line.
+pub(crate) struct LineIx { pub start: u64, pub end: u64, pub had_nl: bool }
+pub(crate) fn index_lines(data: &KChunks, work: &mut dyn FnMut(u64) -> Result<(), Fail>) -> Result<KVec<LineIx>, Fail>;
+/// Copies the `[start, end)` range of `data` into `buf` (grown on `data`'s budget), clearing it first.
+pub(crate) fn line_bytes(data: &KChunks, ix: &LineIx, buf: &mut KVec<u8>) -> MemResult<()>;
+/// L9b-1 §5.6: `true` when the whole input is valid UTF-8 (one leading U+FEFF is reported separately).
+pub(crate) fn is_text(data: &KChunks, work: &mut dyn FnMut(u64) -> Result<(), Fail>) -> Result<bool, Fail>;
+```
+
+**`support/mode_fmt.rs`** (owner S6; consumer S7) — mode rendering shared by `stat` and `ls`:
+
+```rust
+use crate::fs::Kind;
+/// The 10-byte mode string of `stat %A`: kind char, then `rwx`/`-` for the low 9 permission bits.
+/// Setuid, setgid and sticky bits are not lettered (§5.30, `ref`).
+pub(crate) fn mode_string(kind: Kind, mode: u32, out: &mut [u8; 10]);
+/// File-type words of `stat %F` and the long format: directory / regular file / symbolic link.
+pub(crate) fn kind_words(kind: Kind) -> &'static str;
+```
+
+### 4.3 The write-side pattern (slices S4 `tee`, S5, S6)
+
+Every mutating command of this lot is the same resumable machine; the per-command sections of §5 only
+fill its tables. The frame holds the parsed options, the operands, a cursor, at most one in-flight
+`VfsAccess` and the aggregate failure flag.
+
+1. **Parse fully first.** Option scan, value grammars (mode, template, date, reference file) and operand
+   counting are settled before the first VFS call; a usage error writes only to stderr and mutates
+   nothing. Where a value is an operand of the filesystem (the `-r` file of `touch`), it is read before
+   the first mutation too (§5.23).
+2. **One operand, one `VfsAccess` chain.** Operands are processed in word order; a failure is recorded
+   and diagnosed, the next operand still runs (§4.1). File operands are given to `VfsAccess` exactly as
+   typed — `VfsAccess` resolves them against the cwd (an empty operand or `.` names the cwd directory,
+   an operand with a NUL byte resolves like any other byte string and fails inside the VFS; the
+   diagnostic always quotes the operand as typed, never a resolved or host path, S7) — unlike the read
+   side, write commands do **not** pre-reject empty or NUL operands (`ref`: `mkdir ''` and `rm ''` answer
+   through the VFS, with `File exists` and `Is a directory`).
+3. **`stat` before you mutate, when the command's words are not the VFS's.** Some reference diagnostics
+   cannot come from the VFS code alone (`rm` says `Is a directory` also for an *empty* directory, which
+   `VfsAccess::remove` would simply remove). Those commands first `VfsAccess::stat` the operand with the
+   `follow` flag their section states, answer the cases its table lists, and only then call the mutation.
+   The two calls are not atomic and do not need to be: one exec is the only writer of its fiber.
+4. **Streaming (`cat`, `tee`).** Reads go through the pilot's chunked path (`crate::fiber::io::read_file`
+   with offset advance, `BYTE_CHUNK` pieces, which already covers local files, kernel mounts, host
+   mounts and lazy stubs); stdin is drained from `ctx.stdin()` in `BYTE_CHUNK` pieces. A command checks
+   `should_yield` per piece and charges one work unit per piece read or written. There is no aggregate
+   input limit; the exec output limit is the only bound (`Fail::Output` from the channel). Line state
+   (the number of the next line, blank-run state, at-start flag) is frame state, never inferred from
+   chunk boundaries.
+5. **Whole-input readers (S3, `base64`, `uniq`'s output form)** use `support::Inputs` with the `Dash`
+   kind their section states, so the aggregate-input limit and the unreadable-operand diagnostic are
+   L9b-1 §5.2's, unchanged.
+
+### 4.4 Two `CmdCtx` accessors (the only `mod.rs` code change of the lot)
+
+In `impl CmdCtx`, with exactly these bodies. S2 adds the first two, S5 the third:
+
+```rust
+/// The shell's virtual clock in milliseconds (EVOL D9, S11): 0 at shell creation, advanced by
+/// `sleep` and by nothing else a script can observe. The `real-clock` granted path of §5.8 does
+/// not use this value when the host answers.
+pub fn virt_ms(&self) -> u64 { self.fiber.shell.virt_ms.get() }
+pub fn advance_virt_ms(&mut self, ms: u64) {
+    self.fiber.shell.virt_ms.set(self.fiber.shell.virt_ms.get().saturating_add(ms));
+}
+/// The shell's deterministic generator (`Shell::next_random`, the `$RANDOM` xorshift64 on a fixed
+/// seed at shell creation). Draws advance the same sequence `$RANDOM` reads (§5.25).
+pub fn next_random(&self) -> u64 { self.fiber.shell.next_random() }
+```
+
+`now` in §5 is always `virt_ms()` unless a section names the granted host clock. A granted clock is
+read with `CmdPoll::Host(HostReq::Clock)` and answered by `Outcome::Clock { wall_ms, .. }`, a granted
+sleep with `HostReq::Sleep(ms)` answered by `Completed`; the grants are tested with `ctx.grants()`
+against `crate::shell::{G_REAL_CLOCK, G_REAL_SLEEP}` and an ungranted request is never emitted (EVOL D9:
+the answer is produced inside the kernel). No command of this lot emits `HostReq::Entropy`.
+
+## 5. Behavioural specification
+
+### 5.0 Conventions
+
+L9b-1 section 5.0 applies (word, diagnostic, `--help`, unknown option, statuses), with three additions:
+
+- **`--help` is a per-command row, not a blanket rule.** Which commands answer `--help`, and where the
+  word must stand, was probed per command and is stated in its scan table. Seven commands have no help at
+  all: `whoami`, `hostname` (they ignore every word), `mkdir`, `rm`, `touch` (`unrecognized option
+  '--help'`, status 1, `ref`), `seq` (the word is read as a number, §5.7) and `tac` (the word is a file
+  name, §5.14). Help texts are section 5.34's.
+- **Statuses.** 0 success; 1 usage error or at least one failed operand; 2 where a command's row says
+  so (`printf` without a format and with a bad `-v` name, `ls` when an operand cannot be accessed —
+  never for its usage errors, which are 1); 126 with the exec ended for a limit (§5.32). No command of
+  this lot reproduces the GNU 125/124 usage statuses.
+- **Quoting.** Operands inside diagnostics are quoted with ASCII single quotes exactly as written in
+  the tables (never locale quoting, never an escaped form: an operand containing a quote or a newline
+  is written raw, `ref`).
+
+### 5.1 `dirname` (S1)
+
+Usage: `dirname NAME...`. Pure argument computation; no stdin, no VFS. It is the twin of `basename`
+(L9b-1 §5.10) and shares its proposed GNU scan (`P-L9b-1`): in the reference every word starting with `-`
+is silently dropped wherever it stands, so `-z`, unknown options and a name that starts with `-` cannot
+be passed (`dirname -- -a/b` answers "missing operand") and `dirname /` prints `.`.
+
+#### 5.1.1 Word scan (`GNU`, `P-L9b-1`)
+
+Before the scan, the `--help` rule of section 5.0 applies wherever the word stands (`ref`: `dirname /a/b
+--help` prints the help). Then, from left to right until the first operand:
+
+| Word | Effect |
+|---|---|
+| `-z`, `--zero` | Each output line ends with a NUL byte instead of `\n` |
+| A bundle holding only `z` letters (`-zz`) | as `-z` |
+| `--` | Ends the options; every later word is a NAME |
+| Another UTF-8 character or invalid byte `X` in a short-option word (L9b-1 §4.1 rule 7) | `dirname: invalid option -- 'X'`, status 1 |
+| Another word starting with `--` | `dirname: unrecognized option '<word>'`, status 1 |
+| `-`, or a word not starting with `-` | A NAME; scanning stops, every later word is a NAME |
+
+No NAME at all: `dirname: missing operand`, status 1 (`ref`).
+
+#### 5.1.2 Result for one NAME (`ref`, one `GNU` row)
+
