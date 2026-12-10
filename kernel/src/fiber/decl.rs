@@ -138,3 +138,143 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
             }
             DeclKind::Local => {
                 if arg.len() < 2 || arg[0] != b'-' || arg.contains(&b'=') {
+                    break;
+                }
+                for &c in &arg[1..] {
+                    match c {
+                        b'a' => flags.indexed = true,
+                        b'n' => flags.set |= VarAttrs::NAMEREF,
+                        b'p' => flags.print = true,
+                        _ => {}
+                    }
+                }
+                i += 1;
+            }
+            DeclKind::Readonly => {
+                if arg == b"--" {
+                    i += 1;
+                    break;
+                }
+                if arg.len() < 2 || arg[0] != b'-' || arg.contains(&b'=') {
+                    break;
+                }
+                for &c in &arg[1..] {
+                    match c {
+                        b'a' => flags.indexed = true,
+                        b'A' => flags.assoc = true,
+                        b'p' => flags.print = true,
+                        _ => {}
+                    }
+                }
+                i += 1;
+            }
+            DeclKind::Export => {
+                if arg == b"--" {
+                    i += 1;
+                    continue;
+                }
+                if arg == b"-n" {
+                    flags.unexport = true;
+                    i += 1;
+                    continue;
+                }
+                if arg == b"-p" {
+                    flags.print = true;
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    (flags, i)
+}
+
+/// Per-invocation undo entry for transactional rollback on limit failure (L6a §4.2 item 5).
+pub(super) struct DeclUndo {
+    name: KBytes,
+    scalar: Option<EnvValue>,
+    array: Option<ShellArray>,
+    attrs: u8,
+    has_attrs: bool,
+    snap: Option<SavedSnap>,
+}
+
+fn valid_ref_target(s: &[u8]) -> bool {
+    match split_sub(s) {
+        Some((base, _)) => identifier(base),
+        None => identifier(s),
+    }
+}
+
+impl Fiber {
+    fn snapshot_undo(&mut self, name: &[u8], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
+        if undo.iter().any(|u| u.name.as_slice() == name && u.snap.is_none()) {
+            return Ok(());
+        }
+        let scalar = self.env.get(name).cloned();
+        let array = self.arrays.arrays.get(name).map(|a| a.try_clone_in(&self.live)).transpose()?;
+        let entry = self.arrays.attrs.get(name).copied();
+        undo.try_push(DeclUndo {
+            name: bytes_in(name, &self.live)?,
+            scalar,
+            array,
+            attrs: entry.map_or(0, |a| a.0),
+            has_attrs: entry.is_some(),
+            snap: None,
+        })?;
+        Ok(())
+    }
+
+    fn snapshot_hidden(&mut self, name: &[u8], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
+        if undo.iter().any(|u| u.name.as_slice() == name && u.snap.is_some()) {
+            return Ok(());
+        }
+        let Some(snap) = self.hidden_snapshot(name)? else { return Ok(()) };
+        undo.try_push(DeclUndo { name: bytes_in(name, &self.live)?, scalar: None, array: None, attrs: 0, has_attrs: false, snap: Some(snap) })?;
+        Ok(())
+    }
+
+    pub(super) fn rollback_undo(&mut self, undo: &mut KVec<DeclUndo>, pre_cells: usize, truncate: bool) {
+        if truncate {
+            self.truncate_cells(pre_cells);
+        }
+        while let Some(u) = undo.pop() {
+            if let Some(snap) = u.snap {
+                if let Ok(nm) = bytes_in(&u.name, &self.live) {
+                    let _ = self.with_hidden_cell(&nm, |cell| {
+                        cell.scalar = snap.scalar;
+                        cell.array = snap.array;
+                        cell.was_exported = snap.was_exported;
+                        cell.was_global_declared = snap.was_global_declared;
+                        Ok(())
+                    });
+                }
+                continue;
+            }
+            match (self.env.position(&u.name), u.scalar) {
+                (Some(p), Some(v)) => { self.env.replace_at(p, v); }
+                (Some(p), None) => { drop(self.env.remove_at(p)); }
+                (None, Some(v)) => { let val = v.value.clone(); let _ = self.env.set(&u.name, &val, v.exported); }
+                (None, None) => {}
+            }
+            match u.array {
+                Some(a) => {
+                    if let Some(s) = self.arrays.arrays.get_mut(&u.name) {
+                        *s = a;
+                    } else if let Ok(k) = bytes_in(&u.name, &self.live) {
+                        let _ = self.arrays.arrays.try_insert(k, a);
+                    }
+                }
+                None => { drop(self.arrays.arrays.remove(&u.name)); }
+            }
+            if u.has_attrs {
+                match self.arrays.attrs.get_mut(&u.name) {
+                    Some(x) => { x.0 = u.attrs; }
+                    None => {
+                        if let Ok(k) = bytes_in(&u.name, &self.live) {
+                            let _ = self.arrays.attrs.try_insert(k, VarAttrs(u.attrs));
+                        }
+                    }
+                }
+            } else {
