@@ -1,0 +1,28 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/Apple.txt": "abc",
+    "/home/user/cherry.txt": "0123456789",
+    "/home/user/small": "x"
+  },
+  "id": "l9b-s7/07-sort-size-time",
+  "steps": [
+    {
+      "script": "ls -S banana.txt cherry.txt Apple.txt small"
+    },
+    {
+      "script": "ls -Sr banana.txt cherry.txt Apple.txt small"
+    },
+    {
+      "script": "ls -t banana.txt cherry.txt Apple.txt small"
+    },
+    {
+      "script": "ls -tr banana.txt cherry.txt Apple.txt small"
+    }
+  ],
+  "tags": [
+    "ls"
+  ],
+  "title": "ls size and time ordering on operands",
+  "cwd": "/home/user"
+}
