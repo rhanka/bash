@@ -1,7 +1,7 @@
 // `ln` (spec L9b section 5.28) on the shared machine in `cp`.
-use super::cmd_cp::{start_generic, Loop, Mode, ScanSpec, Shape, F_FORCE, F_SYMBOLIC, F_VERBOSE, P_CREATE, P_DONE, P_REMOVE_LINK, P_TARGET_STAT};
+use super::cmd_cp::{buf_to, start_generic, Loop, Mode, ScanSpec, Shape, F_FORCE, F_SYMBOLIC, F_VERBOSE, P_CREATE, P_DONE, P_REMOVE_LINK, P_TARGET_STAT};
 use super::support::fs_err;
-use super::{support, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, VfsReply};
+use super::{CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, VfsReply};
 use crate::fs::Code;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "ln", kind: CommandKind::Standard, flags: &["-s", "-f", "-n", "-v"], start }];
@@ -19,6 +19,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 }
 
 impl Loop {
+    #[inline(never)]
     fn create_failed(&mut self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<(), Fail> {
         let phrase: &[u8] = if self.flags & F_SYMBOLIC != 0 {
             b"failed to create symbolic link"
@@ -26,7 +27,7 @@ impl Loop {
             b"failed to create link"
         };
         let link = self.args.get(1).map_or(b"".as_slice(), KBytes::as_slice);
-        support::write_stderr_parts(ctx, &[b"ln: ", phrase, b" '", link, b"': ", fs_err::reason(code).as_bytes(), b"\n"])?;
+        buf_to(&mut self.err, ctx, &[b"ln: ", phrase, b" '", link, b"': ", fs_err::reason(code).as_bytes(), b"\n"])?;
         self.failed = true;
         self.phase = P_DONE;
         Ok(())
@@ -34,6 +35,7 @@ impl Loop {
     fn after_remove(&mut self) {
         self.phase = if self.flags & F_SYMBOLIC != 0 { P_CREATE } else { P_TARGET_STAT };
     }
+    #[inline(never)]
     pub(crate) fn reply_ln(&mut self, ctx: &mut CmdCtx<'_>, phase: u8, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match phase {
             P_REMOVE_LINK => match reply {
@@ -50,7 +52,7 @@ impl Loop {
             P_TARGET_STAT => match reply {
                 Ok(VfsReply::Info(info)) if info.kind == crate::fs::Kind::Dir => {
                     let target = self.args.first().map_or(b"".as_slice(), KBytes::as_slice);
-                    support::write_stderr_parts(ctx, &[b"ln: '", target, b"': hard link not allowed for directory\n"])?;
+                    buf_to(&mut self.err, ctx, &[b"ln: '", target, b"': hard link not allowed for directory\n"])?;
                     self.failed = true;
                     self.phase = P_DONE;
                     Ok(())
@@ -61,7 +63,7 @@ impl Loop {
                 }
                 Err(code) => {
                     let target = self.args.first().map_or(b"".as_slice(), KBytes::as_slice);
-                    support::write_stderr_parts(ctx, &[b"ln: failed to access '", target, b"': ", fs_err::reason(code).as_bytes(), b"\n"])?;
+                    buf_to(&mut self.err, ctx, &[b"ln: failed to access '", target, b"': ", fs_err::reason(code).as_bytes(), b"\n"])?;
                     self.failed = true;
                     self.phase = P_DONE;
                     Ok(())
@@ -72,7 +74,7 @@ impl Loop {
                     if self.flags & F_VERBOSE != 0 {
                         let link = self.args.get(1).map_or(b"".as_slice(), KBytes::as_slice);
                         let target = self.args.first().map_or(b"".as_slice(), KBytes::as_slice);
-                        super::cmd_cp::wout(ctx, &[b"'", link, b"' -> '", target, b"'\n"])?;
+                        buf_to(&mut self.out, ctx, &[b"'", link, b"' -> '", target, b"'\n"])?;
                     }
                     self.phase = P_DONE;
                     Ok(())
