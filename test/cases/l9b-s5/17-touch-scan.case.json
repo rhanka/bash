@@ -1,0 +1,28 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/17-touch-scan",
+  "steps": [
+    {
+      "script": "touch --bogus f"
+    },
+    {
+      "script": "touch -x f"
+    },
+    {
+      "script": "touch -h f"
+    },
+    {
+      "script": "touch -d"
+    }
+  ],
+  "tags": [
+    "s5",
+    "touch"
+  ],
+  "title": "touch option scan and missing value"
+}
