@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// OD12: unused since the kernel builds the default shell itself (glue/restore.rs); removal is a follow-up.
 // Deterministic Wasm-owned default snapshot (spec/lots/L2c.md section 4).
 //
 // Usage: node tools/snapshot.mjs <core.wasm> [<name>]
@@ -7,6 +8,10 @@
 // difference as one passive data segment, and appends a `__restore_default() -> i64` export with
 // its latch global to the core module, in place. The image is installed before final component
 // embed/new; capture and augmentation are byte-deterministic, so G3 stays green.
+//
+// OD12 (a): the shipped build carries no segment (`"snapshot": false` in tools/components.json).
+// `SZ_SNAPSHOT=1 node tools/build.mjs` still captures one into `tmp/snapshot-build` for the
+// keep/drop measurement; the host cold path works without it.
 //
 // No reference source, no dependency, no Python. Node built-ins only.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
