@@ -143,15 +143,28 @@ impl Shell {
         Ok(())
     }
 
+    /// The `/bin` and `/usr/bin` stubs of `name`, best effort. The body is built once and the path
+    /// buffer is reused: each is reserved at its final size, where the format machinery would have
+    /// grown it write by write (the two directories differ by a fixed prefix).
     fn stub(&self, name: &str) {
         if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
             return;
         }
-        if let Ok(data) = fmt_in(&self.meta, |s| write!(s, "#!/bin/bash\n# Built-in command: {name}\n")) {
-            for dir in ["/bin", "/usr/bin"] {
-                if let Ok(path) = fmt_in(&self.meta, |s| write!(s, "{dir}/{name}")) {
-                    let _ = self.file(path.as_str().as_bytes(), data.as_str().as_bytes());
-                }
+        let n = name.as_bytes();
+        let head = b"#!/bin/bash\n# Built-in command: ";
+        let Ok(mut body) = KBytes::with_capacity_in(head.len() + n.len() + 1, &self.meta) else {
+            return;
+        };
+        if body.try_extend_from_slice(head).and_then(|()| body.try_extend_from_slice(n)).and_then(|()| body.try_push(b'\n')).is_err() {
+            return;
+        }
+        let Ok(mut path) = KBytes::with_capacity_in(b"/usr/bin/".len() + n.len(), &self.meta) else {
+            return;
+        };
+        for dir in [b"/bin/".as_slice(), b"/usr/bin/"] {
+            path.clear();
+            if path.try_extend_from_slice(dir).and_then(|()| path.try_extend_from_slice(n)).is_ok() {
+                let _ = self.file(path.as_slice(), body.as_slice());
             }
         }
     }
