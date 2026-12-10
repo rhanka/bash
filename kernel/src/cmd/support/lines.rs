@@ -156,6 +156,26 @@ mod tests {
     }
 
     #[test]
+    fn suspended_frame_drop_releases_its_buffers() -> Result<(), &'static str> {
+        use crate::cmd::{dyn_frame, CmdCtx};
+        use crate::mem::KBox;
+        let mut f = super::super::tests::setup_fiber(None, 0, &[], |_| {});
+        let budget = f.live_budget().clone();
+        let before = budget.used();
+        let ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
+        let inputs = Inputs::new(&ctx, "uniq", KVec::new_in(ctx.live_budget()), crate::cmd::support::Dash::Stdin).map_err(|_| "inputs")?;
+        let mut frame = line_frame(K_UNIQ, inputs, ctx.live_budget());
+        frame.out_buf.try_append(b"0123456789abcdef").map_err(|_| "append")?;
+        frame.lines.try_push(7u64).map_err(|_| "push")?;
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e).map_err(|_| "box")?;
+        let suspended = dyn_frame(boxed);
+        if budget.used() <= before { return Err("frame holds no budget"); }
+        drop(suspended);
+        if budget.used() != before { return Err("suspended frame leak"); }
+        Ok(())
+    }
+
+    #[test]
     fn bytes_and_text() -> Result<(), &'static str> {
         let mut work = |_: u64| Ok(());
         let b = budget()?;
