@@ -140,7 +140,7 @@ impl Parser<'_, '_> {
     }
 
     fn parse_cmp(&mut self, live: bool) -> XResult<KBytes> {
-        let mut left = self.parse_primary(live)?;
+        let mut left = self.parse_add(live)?;
         loop {
             let want = match self.peek() {
                 Some(b"=") => Ordering::Equal,
@@ -154,7 +154,7 @@ impl Parser<'_, '_> {
             let strict = matches!(self.peek(), Some(b"=") | Some(b"!=") | Some(b"<") | Some(b">"));
             let negate = self.at(b"!=");
             self.pos = self.pos.saturating_add(1);
-            let right = self.parse_primary(live)?;
+            let right = self.parse_add(live)?;
             if live {
                 let ord = cmp_values(left.as_slice(), right.as_slice());
                 let hit = ord == want || (!strict && ord == Ordering::Equal);
@@ -162,6 +162,51 @@ impl Parser<'_, '_> {
             }
         }
         Ok(left)
+    }
+
+    fn parse_add(&mut self, live: bool) -> XResult<KBytes> {
+        let mut left = self.parse_mul(live)?;
+        while matches!(self.peek(), Some(b"+") | Some(b"-")) {
+            let op = if self.at(b"-") { b'-' } else { b'+' };
+            self.pos = self.pos.saturating_add(1);
+            let right = self.parse_mul(live)?;
+            if live { left = self.arith(left.as_slice(), right.as_slice(), op)?; }
+        }
+        Ok(left)
+    }
+
+    fn parse_mul(&mut self, live: bool) -> XResult<KBytes> {
+        let mut left = self.parse_primary(live)?;
+        while matches!(self.peek(), Some(b"*") | Some(b"/") | Some(b"%")) {
+            let op = match self.peek().and_then(|t| t.first()) {
+                Some(&b) => b,
+                None => b'*',
+            };
+            self.pos = self.pos.saturating_add(1);
+            let right = self.parse_primary(live)?;
+            if live { left = self.arith(left.as_slice(), right.as_slice(), op)?; }
+        }
+        Ok(left)
+    }
+
+    /// Checked signed 64-bit arithmetic; `/` truncates toward zero, `%` takes the
+    /// sign of its left operand (the semantics of the Rust operators).
+    fn arith(&self, a: &[u8], b: &[u8], op: u8) -> XResult<KBytes> {
+        let (x, y) = (parse_i64(a)?, parse_i64(b)?);
+        let r = match op {
+            b'+' => x.checked_add(y),
+            b'-' => x.checked_sub(y),
+            b'*' => x.checked_mul(y),
+            b'/' if y == 0 => return Err(diag(b"division by zero")),
+            b'/' => x.checked_div(y),
+            _ if y == 0 => return Err(diag(b"division by zero")),
+            _ if y == -1 => Some(0),
+            _ => x.checked_rem(y),
+        };
+        match r {
+            Some(v) => int_value(&self.budget(), v),
+            None => Err(diag(b"integer result out of range")),
+        }
     }
 
     fn parse_primary(&mut self, live: bool) -> XResult<KBytes> {
