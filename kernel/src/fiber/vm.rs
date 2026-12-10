@@ -48,6 +48,7 @@ mod cond_ops;
 #[path = "trap_cmd.rs"] mod trap_cmd;
 #[path = "trap_exec.rs"] mod trap_exec;
 #[path = "simple.rs"] mod simple;
+#[path = "dirstack.rs"] mod dirstack;
 use super::fdio::FdIo;
 use super::fdtab::{FdTable, FdUndo};
 use fd_sched::is_redir_exec;
@@ -2288,6 +2289,7 @@ impl Fiber {
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
             b"shift" => return self.exec_shift(args).map(|()| Some(Flow::Next)),
             b"wait" => 0,
+            b"dirs" => return self.exec_dirs(args).map(|()| Some(Flow::Next)),
             b"export" | b"readonly" | b"declare" | b"typeset" | b"local" => {
                 let mut flags = DeclareFlags::new(name, self.vm.call_depth > 0);
                 let start = args.iter().take_while(|a| flags.parse(a)).count();
