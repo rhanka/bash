@@ -97,3 +97,64 @@ fn alias_env_assignment_defines_and_readonly_is_overwritten() {
     assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "alias x='echo ENVX'\nst:0\nalias r='echo NEW'\n", ""));
 }
 
+#[test]
+fn expand_off_by_default_and_quoted_name_never_expands() {
+    let (res, out, err) = run_with("alias pf='printf'; pf '[%s]' hi; echo off:$?; shopt -s expand_aliases; 'pf' '[%s]' hi; echo rc:$?", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "off:127\nrc:127\n", "bash: pf: command not found\nbash: pf: command not found\n"));
+}
+
+#[test]
+fn expand_on_preserves_arguments_as_words() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias pf='printf'; pf '[%s]' 'x  y' z; echo rc:$?", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "[x  y][z]rc:0\n", ""));
+}
+
+#[test]
+fn expand_chain_self_loop_and_two_name_cycle() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias a1='a2'; alias a2='echo CHAINED'; a1; alias lp='lp x'; lp; echo rc:$?; alias ca='cb'; alias cb='ca'; ca; echo rc2:$?", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "CHAINED\nrc:127\nrc2:127\n", "bash: lp: command not found\nbash: ca: command not found\n"));
+}
+
+#[test]
+fn expand_trailing_blank_bare_name_uses_first_argument_alias() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias a='echo '; alias b='echo BEE'; a b; echo rc:$?; alias a2='echo'; a2 b; echo rc2:$?", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "BEE\nrc:0\nb\nrc2:0\n", ""));
+}
+
+#[test]
+fn expand_array_literal_grouping_for_declare() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias d='declare'; d arr=(x y); echo n:${#arr[@]}:${arr[0]}:${arr[1]}; v='a b'; d arr2=($v x); echo n2:${#arr2[@]}; printf '[%s]' \"${arr2[@]}\"; echo; d -A m=([k]=v [j]=w); echo ${m[k]}:${m[j]}", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "n:2:x:y\nn2:3\n[a][b][x]\nv:w\n", ""));
+}
+
+#[test]
+fn expand_multi_statement_and_if_values() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias m='echo one; echo two'; m tail; alias c='if true; then echo YES; fi'; c", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "one\ntwo tail\nYES\n", ""));
+}
+
+#[test]
+fn alias_expansion_string_length_cap() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias big='echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'; big xxxxxxxxxxxxxxxxxxxxxxxx", &[("maxStringLength", 48)]);
+    assert_eq!((res.exit, res.limit_name.as_deref(), err.as_str()), (126, Some("maxStringLength"), "bash: big: string length limit exceeded (48 bytes)\n"));
+}
+
+#[test]
+fn quote_shell_word_table() {
+    let budget = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+    let cases: &[(&[u8], &[u8])] = &[
+        (b"", b"''"),
+        (b"abcXYZ019_/.:-@%+,=", b"abcXYZ019_/.:-@%+,="),
+        (b"a b", b"'a b'"),
+        (b"a'b", b"'a'\\''b'"),
+        (b"a\tb", b"$'a\\tb'"),
+        (b"a\nb\x07c\x1bd\x01e", b"$'a\\nb\\a\\xe\\d\\001e'"),
+        (&[0x80, 0xff], &[b'\'', 0x80, 0xff, b'\'']),
+        (b"~user", b"'~user'"),
+    ];
+    for &(input, want) in cases {
+        let mut out = bytes_in(b"", &budget).unwrap();
+        quote_shell_word(input, &mut out).unwrap();
+        assert_eq!(out.as_slice(), want);
+    }
+}
