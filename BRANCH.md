@@ -1,0 +1,64 @@
+# Feat: L6b-1 S3 — alias, unalias and exec-time expansion
+
+## Objective
+Slice S3 of lot L6b-1 (`spec/lots/L6b-1.md` §3, §4.4, §4.7, §5.4): implement the
+`alias`/`unalias` fiber builtins over `BASH_ALIAS_*` env storage, plus exec-time
+alias expansion, with just-bash 3.6.0 parity except rows V31-V33 (§9).
+
+## Scope / Guardrails
+- Scope limited to the Allowed Paths below; kernel-only, frozen WIT, zero JS bytes.
+- Make-only workflow; branch work in worktree `tmp/l6b1-s3-alias`.
+- Commits via the lane clone (worktree index is read-only); no AI/agent attribution.
+- Zero Python. All new text in English.
+- Room 1 prerequisite delegated by the conductor brief: record S3 cases
+  (Cases 24-31, 52, 53-alias-half) against just-bash 3.6.0 with the black-box
+  oracle adapter, register V31-V33, in their own commits before code.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `kernel/src/fiber/alias.rs` (new)
+  - `kernel/src/fiber/alias_tests.rs` (new)
+  - `kernel/src/fiber/program.rs` (the `ProgKind::Alias` variant only, §4.4)
+  - `kernel/src/fiber/xform.rs` (the §4.7 `quote_shell_word` helper only, shared with S6)
+  - `kernel/src/fiber/vm.rs` (dispatch arms, `mod` lines, `Vm.alias_active` + `ShellState`
+    field per §3.2 rule 4, and the §4.4 expansion hook in simple-command dispatch)
+  - `kernel/src/fiber.rs` (one `mod alias;` line next to `mod test_builtin;`)
+  - `kernel/src/fiber/builtins.rs` (ids 38-39 `EXT -> POST` flag change, §4.1/§3.2 rule 3)
+  - `test/parity/l6b1-s3.test.mjs` (new), `test/l6b1-s3-security.test.mjs` (new)
+  - `test/parity/exclusions.json` (V31-V33 divergence kinds; removal of own
+    `pending-l6b1-s3` entries only)
+  - `DIVERGENCES.md` (rows V31-V33 only, Room 1 prerequisite)
+  - `test/cases/l6b1/*.case.json` + `*.snap.json` (S3 cases 24-31, 52, 53-alias-half only)
+  - `BRANCH.md`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`, `package.json`, `size-budget.json`, `tools/**`
+  - `.github/workflows/**`, `.githooks/**`, `LICENSE`
+  - `host/**`, `wit/**`, `harness/**`
+  - `kernel/src/cmd/**`, `kernel/src/limits.rs`, `kernel/build.rs`, `kernel/src/mem/**`
+  - `kernel/src/fiber/syntax/**`, `kernel/src/fs.rs`, `kernel/src/shell.rs`, `kernel/src/glue/**`
+  - `test/cases/**` outside the S3 l6b1 cases above; other slices' pending entries
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - none planned; any need stops the slice for a `BR06b1-EXn` exception (§3.1)
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+
+## Feedback Loop
+- subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
+- conductor/owner: `clarification` / `acknowledge` / `refuse`
+
+## Plan / Todo (lot-based)
+- [ ] **Lot 0 — Room 1 oracle cases + V31-V33 registration** (own commits)
+  - [ ] Cases 24-27 (define/list/lookup/unalias/env storage), 28-31 (expansion/coverage)
+  - [ ] Cases 52 (V31/V32), 53-alias-half (V33); snapshots via oracle adapter only
+- [ ] **Lot 1 — Measure first** (§3): §4.7 helper bytes on slice base, record raw/gzip delta here
+- [ ] **Lot 2 — alias/unalias builtins + expansion** (§5.4, §4.4), unit tests >= 12
+- [ ] **Lot 3 — Parity + security tests**, narrow test runs, size delta
+- [ ] **Lot N — Final validation**: merge `origin/main`, `make size`, `tmp/REPORT.md`
+
+## Size measurement (§3 measure-first, §8)
+- Base core gzip: pending measurement (see REPORT.md at exit).
+- §4.7 helper-only delta: pending (recorded before expansion logic, per §3).
+
+## Feedback Loop entries
+- none
