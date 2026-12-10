@@ -6,7 +6,6 @@ use crate::fs::{Code, Kind};
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "rm", kind: CommandKind::Standard, flags: &["-r", "-f", "-v"], start }];
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
-    ctx.charge_work((args.len() as u64).saturating_add(1))?;
     let (ops, flags) = match super::cmd_mkdir::scan_plain(ctx, "rm", &args, &[(b"--recursive".as_slice(), b'r'), (b"--force".as_slice(), b'f'), (b"--verbose".as_slice(), b'v')], b"rRfv")? {
         Ok(v) => v,
         Err(poll) => return Ok(poll),
@@ -15,21 +14,11 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     for f in flags.iter() {
         match f { b'r' | b'R' => recursive = true, b'f' => force = true, _ => verbose = true }
     }
-    let budget = ctx.live_budget();
     if ops.is_empty() {
         if force { return Ok(CmdPoll::Done(0)); }
         return support::usage_error(ctx, "rm", b"missing operand", 1);
     }
-    let mut operands = KVec::<KBytes>::new_in(budget);
-    for oi in ops.iter() {
-        if let Some(w) = args.get(*oi) { operands.try_push(crate::util::bytes_in(w.as_slice(), budget)?)?; }
-    }
-    let mut tasks = KVec::<Task>::new_in(budget);
-    for _ in operands.iter() { tasks.try_push(Task::Not)?; }
-    let mut vals = KVec::<bool>::new_in(budget);
-    vals.try_push(recursive)?;
-    vals.try_push(force)?;
-    vals.try_push(verbose)?;
+    let (operands, tasks, vals) = super::cmd_mkdir::begin(ctx, &args, &ops, &[recursive, force, verbose])?;
     let mut frame = Rm { args: operands, tasks, vals, probe: None };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
@@ -86,11 +75,12 @@ impl CmdFrame for Rm {
                             (Phase::Stat(_), Err(code)) => { let f = self.fail_diag(ctx, code)?; self.advance(f)?; }
                             (Phase::Remove(_), Ok(_)) => {
                                 if self.flag(2) {
-                                    let ci = self.cursor();
-                                    let w = self.args.get(ci).map_or(b"".as_slice(), KBytes::as_slice);
-                                    ctx.stdout(b"removed '")?;
-                                    ctx.stdout(w)?;
-                                    ctx.stdout(b"'\n")?;
+                                    let line = {
+                                        let ci = self.cursor();
+                                        let w = self.args.get(ci).map_or(b"".as_slice(), KBytes::as_slice);
+                                        super::cmd_mkdir::vline(b"removed '", w, ctx.live_budget())?
+                                    };
+                                    self.args.try_push(line)?;
                                 }
                                 self.advance(false)?;
                             }
@@ -104,7 +94,7 @@ impl CmdFrame for Rm {
             if self.cursor() >= self.tasks.len() {
                 let failed = self.vals.iter().skip(3).any(|b| *b);
                 let start = self.cursor();
-                if let Some(errs) = self.args.get(start..) { super::cmd_mkdir::emit_errs(ctx, errs)?; }
+                if let Some(tail) = self.args.get(start..) { super::cmd_mkdir::flush_tail(ctx, tail, b"removed '")?; }
                 return Ok(CmdPoll::Done(i32::from(failed)));
             }
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }

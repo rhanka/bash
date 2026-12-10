@@ -1,12 +1,10 @@
 use super::support::fs_err;
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll};
-use crate::fiber::BYTE_CHUNK;
 use crate::fs::Code;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "mkdir", kind: CommandKind::Standard, flags: &["-p", "-v"], start }];
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
-    ctx.charge_work((args.len() as u64).saturating_add(1))?;
     let (ops, flags) = match scan_plain(ctx, "mkdir", &args, &[(b"--parents".as_slice(), b'p'), (b"--verbose".as_slice(), b'v')], b"pv")? {
         Ok(v) => v,
         Err(poll) => return Ok(poll),
@@ -15,17 +13,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     for f in flags.iter() {
         match f { b'p' => parents = true, _ => verbose = true }
     }
-    let budget = ctx.live_budget();
     if ops.is_empty() { return support::usage_error(ctx, "mkdir", b"missing operand", 1); }
-    let mut operands = KVec::<KBytes>::new_in(budget);
-    for oi in ops.iter() {
-        if let Some(w) = args.get(*oi) { operands.try_push(crate::util::bytes_in(w.as_slice(), budget)?)?; }
-    }
-    let mut tasks = KVec::<Task>::new_in(budget);
-    for _ in operands.iter() { tasks.try_push(Task::Not)?; }
-    let mut vals = KVec::<bool>::new_in(budget);
-    vals.try_push(parents)?;
-    vals.try_push(verbose)?;
+    let (operands, tasks, vals) = begin(ctx, &args, &ops, &[parents, verbose])?;
     let mut frame = Mkdir { args: operands, tasks, vals, probe: None };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
@@ -35,9 +24,25 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(poll)
 }
 
+/// Copies the operand words, one `Not` task per operand and the flag bools: the shared
+/// start of mkdir, rmdir and rm.
+pub(crate) fn begin(ctx: &mut CmdCtx<'_>, args: &KVec<KBytes>, ops: &[usize], flags: &[bool]) -> Result<(KVec<KBytes>, KVec<Task>, KVec<bool>), Fail> {
+    let budget = ctx.live_budget();
+    let mut operands = KVec::<KBytes>::new_in(budget);
+    for oi in ops {
+        if let Some(w) = args.get(*oi) { operands.try_push(crate::util::bytes_in(w.as_slice(), budget)?)?; }
+    }
+    let mut tasks = KVec::<Task>::new_in(budget);
+    for _ in operands.iter() { tasks.try_push(Task::Not)?; }
+    let mut vals = KVec::<bool>::new_in(budget);
+    for f in flags { vals.try_push(*f)?; }
+    Ok((operands, tasks, vals))
+}
+
 /// The one plain mixed scan of mkdir, rmdir and rm: operand indices and canonical flag
 /// letters. `Err` carries the `Done(1)` poll of an unknown or invalid option.
 pub(crate) fn scan_plain(ctx: &mut CmdCtx<'_>, cmd: &str, args: &KVec<KBytes>, longs: &[(&[u8], u8)], shorts: &[u8]) -> Result<Result<(KVec<usize>, KVec<u8>), CmdPoll>, Fail> {
+    ctx.charge_work((args.len() as u64).saturating_add(1))?;
     let budget = ctx.live_budget().clone();
     let (mut ops, mut flags, mut seen_dd) = (KVec::<usize>::new_in(&budget), KVec::<u8>::new_in(&budget), false);
     let mut i = 0usize;
@@ -64,7 +69,6 @@ pub(crate) fn scan_plain(ctx: &mut CmdCtx<'_>, cmd: &str, args: &KVec<KBytes>, l
 }
 
 /// One buffered diagnostic line: `<cmd>: <prefix> '<operand>': <reason>\n`.
-#[inline(always)]
 pub(crate) fn diag_line(cmd: &str, prefix: &[u8], operand: &[u8], code: Code, budget: &crate::mem::Budget) -> Result<KBytes, crate::mem::MemError> {
     let mut line = KBytes::new_in(budget);
     for part in [cmd.as_bytes(), b": ".as_slice(), prefix, b" '", operand, b"': ", fs_err::reason(code).as_bytes(), b"\n"] {
@@ -73,30 +77,24 @@ pub(crate) fn diag_line(cmd: &str, prefix: &[u8], operand: &[u8], code: Code, bu
     Ok(line)
 }
 
-/// Writes buffered diagnostics after stdout is flushed, so a shared sink keeps operand order.
-#[inline(always)]
-pub(crate) fn emit_errs(ctx: &mut CmdCtx<'_>, errs: &[KBytes]) -> Result<(), Fail> {
-    for line in errs {
-        support::write_stderr_parts(ctx, &[line])?;
-    }
-    Ok(())
+/// One buffered verbose line: `<prefix><operand>'\n`.
+pub(crate) fn vline(prefix: &[u8], operand: &[u8], budget: &crate::mem::Budget) -> Result<KBytes, crate::mem::MemError> {
+    let mut line = KBytes::new_in(budget);
+    for part in [prefix, operand, b"'\n".as_slice()] { line.try_extend_from_slice(part)?; }
+    Ok(line)
 }
 
-/// Flushes the buffered verbose lines to stdout; `Done(status)` when the buffer is empty.
-/// Kept for the chmod follow-up patch, which still buffers its verbose lines.
-#[allow(dead_code)]
-#[inline(always)]
-pub(crate) fn flush_out(ctx: &mut CmdCtx<'_>, out: &KBytes, pos: &mut usize, failed: bool) -> Result<CmdPoll, Fail> {
-    if *pos == 0 && !out.is_empty() && !ctx.fiber.out_len_ok(out.len() as u64) { return Err(Fail::Output); }
-    while *pos < out.len() {
-        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-        let end = pos.saturating_add(BYTE_CHUNK).min(out.len());
-        let chunk = out.get(*pos..end).unwrap_or(b"");
-        if chunk.is_empty() { break; }
-        ctx.stdout(chunk)?;
-        *pos = end;
-    }
-    Ok(CmdPoll::Done(i32::from(failed)))
+/// Writes the buffered tail at the end of a run: the verbose lines (those starting with
+/// `vpre`) to stdout first, after their total passes the output cap check, then the
+/// buffered diagnostics to stderr, so a shared sink keeps operand order and a limit
+/// row writes no stdout at all.
+pub(crate) fn flush_tail(ctx: &mut CmdCtx<'_>, tail: &[KBytes], vpre: &[u8]) -> Result<(), Fail> {
+    let mut total = 0u64;
+    for l in tail { if l.as_slice().starts_with(vpre) { total = total.saturating_add(l.len() as u64); } }
+    if total > 0 && !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
+    for l in tail { if l.as_slice().starts_with(vpre) { ctx.stdout(l.as_slice())?; } }
+    for l in tail { if !l.as_slice().starts_with(vpre) { support::write_stderr_parts(ctx, &[l.as_slice()])?; } }
+    Ok(())
 }
 
 /// In-flight phase of mkdir, rmdir and rm; the payload carries rmdir's current prefix end.
@@ -136,11 +134,12 @@ impl CmdFrame for Mkdir {
                         match reply {
                             Ok(_) => {
                                 if self.flag(1) {
-                                    let ci = self.cursor();
-                                    let w = self.args.get(ci).map_or(b"".as_slice(), KBytes::as_slice);
-                                    ctx.stdout(b"mkdir: created directory '")?;
-                                    ctx.stdout(w)?;
-                                    ctx.stdout(b"'\n")?;
+                                    let line = {
+                                        let ci = self.cursor();
+                                        let w = self.args.get(ci).map_or(b"".as_slice(), KBytes::as_slice);
+                                        vline(b"mkdir: created directory '", w, ctx.live_budget())?
+                                    };
+                                    self.args.try_push(line)?;
                                 }
                             }
                             Err(code) => {
@@ -162,7 +161,7 @@ impl CmdFrame for Mkdir {
             if self.cursor() >= self.tasks.len() {
                 let failed = self.vals.iter().skip(2).any(|b| *b);
                 let start = self.cursor();
-                if let Some(errs) = self.args.get(start..) { emit_errs(ctx, errs)?; }
+                if let Some(tail) = self.args.get(start..) { flush_tail(ctx, tail, b"mkdir: created directory '")?; }
                 return Ok(CmdPoll::Done(i32::from(failed)));
             }
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
