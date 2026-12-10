@@ -45,21 +45,24 @@ whole-input line filters `uniq`, `tac`, `rev`, `nl`, `paste`, plus the shared
   names `fs_err::diag` (owner S5, not on this base and not in this slice's
   allowed paths); it is rendered locally in `uniq.rs` with the identical words
   of the 4.2 table, so no `fs_err.rs` file is created here.
+- Conditional path used as pre-declared above: `spec/lots/L9b.md` amended for
+  the rows the snapshots pinned (5.13 non-ASCII fold, 5.15 `rev` scan, 5.16
+  `nl` START text and `2.5` width). No other conditional path touched.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree `tmp/l9b-s3` (branch `feat/l9b-s3-line-filters`, at `spec/l9b`).
   - [x] Baseline build; gzip size and R4 count recorded before changes.
-- [ ] **Lot 1 — Shared line index**
-  - [ ] `kernel/src/cmd/support/lines.rs` (spec 4.2 surface) + `mod.rs` declaration.
-  - [ ] Lot gate: build + `cargo test` for the touched module.
-- [ ] **Lot 2 — Commands**
-  - [ ] `tac`, `rev`, `uniq` (incl. OUTPUT write), `nl`, `paste`.
-  - [ ] Registry count 225 -> 237; `test/l1b-exec.test.mjs`, `test/l2.test.mjs` lists.
-- [ ] **Lot 3 — Oracle cases**
-  - [ ] 26 cases under `test/cases/l9b-s3/`, snapshots recorded black-box.
-  - [ ] `test/parity/l9b-s3.test.mjs`; Group D rows asserted directly.
-- [ ] **Lot N — Final validation**
-  - [ ] `node tools/build.mjs`; narrow tests green; size and R4 deltas measured.
-  - [ ] Bundle for the conductor; `tmp/REPORT.md`.
+- [x] **Lot 1 — Shared line index**
+  - [x] `kernel/src/cmd/support/lines.rs` (spec 4.2 surface) + `mod.rs` declaration.
+  - [x] Lot gate: build + `cargo test` for the touched module.
+- [x] **Lot 2 — Commands**
+  - [x] `tac`, `rev`, `uniq` (incl. OUTPUT write), `nl`, `paste`.
+  - [x] Registry count 225 -> 237; `test/l1b-exec.test.mjs`, `test/l2.test.mjs` lists.
+- [x] **Lot 3 — Oracle cases**
+  - [x] 26 cases under `test/cases/l9b-s3/`, snapshots recorded black-box.
+  - [x] `test/parity/l9b-s3.test.mjs`; Group D rows asserted directly.
+- [x] **Lot N — Final validation**
+  - [x] `node tools/build.mjs`; narrow tests green; size and R4 deltas measured.
+  - [x] Bundle for the conductor; `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
