@@ -7,7 +7,9 @@ line: the new `base64` command over `Inputs` and the L8b kernel.
 Stacked on `feat/l9b-s2-num-time`. `printf` completion (§5.11) moved out again to
 `tmp/printf-followup.patch` (review 118-r2: the combined slice was over the §2.3 stop line and the
 `printf -v` nameref chase landed in the forbidden `fiber` paths); `date` + `support/date_parse`
-stay in the S2c follow-up.
+stay in the S2c follow-up. The only `printf.rs` change kept here is the pilot frame refactor
+(output fields stored plainly instead of one `Option` slot, behaviour unchanged), which the
+size gate's r10 ceiling requires once base64 lands.
 
 ## Scope / Guardrails
 - Worktree `tmp/l9b-s2b`, branch `feat/l9b-s2b-base64-printf` (base `feat/l9b-s2-num-time`).
@@ -20,6 +22,7 @@ stay in the S2c follow-up.
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/mod.rs` (only spec §2.4 item 1: the coverage-count literal 227 → 230)
   - `kernel/src/cmd/base64.rs`
+  - `kernel/src/cmd/printf.rs` (only the pilot frame refactor above; no §5.11 behaviour)
   - `test/cases/l9b-s2/**`, `test/parity/l9b-s2.test.mjs`,
     `test/l9b-s2-*.test.mjs`
   - `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (only spec §2.4 item 4)
@@ -55,6 +58,7 @@ stay in the S2c follow-up.
   - [x] Baseline gzip size of `kernel.core.wasm` recorded (402558 bytes before this slice).
 - [ ] **Lot 1 — Kernel**
   - [ ] `base64` over `Inputs` (`Dash::Stdin`) and `crate::base64` with the §5.9 error table.
+  - [ ] `printf` pilot frame refactor only (plain output fields, no §5.11 behaviour), for r10.
   - [ ] Coverage count 227 → 229.
   - [ ] Lot gate: `cargo test` for touched modules.
 - [ ] **Lot 2 — Oracle cases and tests**
