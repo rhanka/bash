@@ -14,7 +14,8 @@
     "/home/user/modefile": {
       "content": "M\n",
       "mode": 384
-    }
+    },
+    "/home/user/parent/d/only.txt": "keep\n"
   },
   "steps": [
     {
@@ -31,6 +32,12 @@
     },
     {
       "script": "cp -r a.txt d copy4"
+    },
+    {
+      "script": "cp -r d parent; cat parent/d/only.txt; cat parent/d/f.txt"
+    },
+    {
+      "script": "cp -r d a.txt"
     }
   ]
 }
