@@ -1,7 +1,7 @@
 use super::support::{Dash, Inputs};
 use super::{
     dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes,
-    KChunks, KVec, Outcome,
+    KVec, Outcome,
 };
 use crate::base64::{decode, encode, encoded_output_len, Base64DecodeMode, Base64Error, Base64Limits};
 use crate::fiber::BYTE_CHUNK;
@@ -90,7 +90,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         i += 1;
     }
     let inputs = Inputs::new(ctx, "base64", operands, Dash::Stdin)?;
-    let mut frame = Base64 { inputs, decode: decode_flag, wrap, out: KChunks::new_in(&budget), written: 0, acquired: false };
+    let mut frame = Base64 { inputs, decode: decode_flag, wrap, out: KVec::new_in(&budget), written: 0, acquired: false };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -103,7 +103,7 @@ struct Base64 {
     inputs: Inputs,
     decode: bool,
     wrap: usize,
-    out: KChunks,
+    out: KVec<u8>,
     written: u64,
     acquired: bool,
 }
@@ -142,14 +142,9 @@ impl CmdFrame for Base64 {
                 }
             }
             let mut flat: KVec<u8> = KVec::new_in(&budget);
-            let mut buf = [0u8; BYTE_CHUNK];
             for inp in self.inputs.inputs().iter() {
-                let mut off: u64 = 0;
-                while off < inp.data.len() {
-                    let n = inp.data.read_at(off, &mut buf);
-                    if n == 0 { break; }
-                    flat.try_extend_from_slice(buf.get(..n).unwrap_or(b""))?;
-                    off = off.saturating_add(n as u64);
+                for chunk in inp.data.chunks() {
+                    flat.try_extend_from_slice(chunk)?;
                 }
             }
             let limits = Base64Limits {
@@ -158,8 +153,7 @@ impl CmdFrame for Base64 {
                 max_array_elements: as_usize(max_arr),
             };
             let fiber = &*ctx.fiber;
-            let mut exceeded = false;
-            let mut work = |units: u64| fiber.charge_work(units).map_err(|_| exceeded = true);
+            let mut work = |units: u64| fiber.charge_work(units).map_err(|_| ());
             let rendered = if self.decode {
                 decode(&flat, Base64DecodeMode::Permissive, limits, &budget, &mut work)
             } else {
@@ -185,12 +179,16 @@ impl CmdFrame for Base64 {
                     return Err(support::limit(ctx, "base64", "output size", limit as u64, true, "maxOutputSize"));
                 }
             };
-            if exceeded { return Err(Fail::Work); }
             if !ctx.fiber.out_len_ok(bytes.len() as u64) { return Err(Fail::Output); }
-            let mut chunks = KChunks::new_in(&budget);
-            chunks.try_append(&bytes)?;
-            self.out = chunks;
+            self.out = bytes;
         }
-        support::flush_chunks(ctx, &self.out, &mut self.written)
+        while (self.written as usize) < self.out.len() {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            let end = (self.written as usize + BYTE_CHUNK).min(self.out.len());
+            let start = self.written as usize;
+            ctx.stdout(&self.out.as_slice()[start..end])?;
+            self.written = end as u64;
+        }
+        Ok(CmdPoll::Done(0))
     }
 }
