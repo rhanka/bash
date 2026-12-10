@@ -1696,6 +1696,87 @@ mod tests {
         assert_eq!(dirt, created);
     }
 
+    /// A two-command default configuration: the whole layout shape, small enough to sweep byte by byte.
+    fn small_cfg() -> crate::shell::Config<'static> {
+        crate::shell::Config { commands: Some(&["cat", "ls"]), ..default_cfg() }
+    }
+
+    /// The ordinary layout with `Shell::create`'s failure shape: directories and system files stop at
+    /// the first refusal, command stubs stay best-effort, and dirt is cleared only on success.
+    fn ordinary_layout_fallible(v: &Vfs, commands: &[&str]) -> Result<(), &'static str> {
+        let stop = "cannot initialize system filesystem layout";
+        let mkdir = |p: &[u8]| v.op(Op::Mkdir { path: p, recursive: true, mode: Some(0o755) }).map_err(|_| stop);
+        mkdir(b"/bin")?;
+        mkdir(b"/usr/bin")?;
+        mkdir(b"/home/user")?;
+        mkdir(b"/tmp")?;
+        mkdir(b"/dev/fd")?;
+        for p in [b"/dev/null".as_slice(), b"/dev/zero", b"/dev/stdin", b"/dev/stdout", b"/dev/stderr"] {
+            write(v, p, b"").map_err(|_| stop)?;
+        }
+        mkdir(b"/proc/self/fd")?;
+        for (p, d) in [
+            (b"/proc/version".as_slice(), b"Linux version 5.15.0-generic (just-bash) #1 SMP PREEMPT\n".as_slice()),
+            (b"/proc/self/exe", b"/bin/bash"),
+            (b"/proc/self/cmdline", b"bash\0"),
+            (b"/proc/self/comm", b"bash\n"),
+            (b"/proc/self/status", b"Name:\tbash\nState:\tR (running)\nPid:\t1\nPPid:\t0\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"),
+            (b"/proc/self/fd/0", b"/dev/stdin"),
+            (b"/proc/self/fd/1", b"/dev/stdout"),
+            (b"/proc/self/fd/2", b"/dev/stderr"),
+        ] {
+            write(v, p, d).map_err(|_| stop)?;
+        }
+        for name in commands {
+            let body = format!("#!/bin/bash\n# Built-in command: {name}\n");
+            for dir in ["/bin", "/usr/bin"] {
+                let _ = write(v, format!("{dir}/{name}").as_bytes(), body.as_bytes());
+            }
+        }
+        v.clear_dirty();
+        Ok(())
+    }
+
+    /// One layout attempt under a volume budget and a heap ceiling: the exact refusal and the full state.
+    /// `None` when the volume itself cannot be built at that budget, which both paths share.
+    fn layout_outcome(max: u64, heap: u64, fast: bool) -> Option<(std::string::String, std::vec::Vec<std::vec::Vec<u8>>)> {
+        crate::mem::testing::reset(heap);
+        let v = Vfs::create(max, LimitId(30)).ok()?;
+        let (err, peek) = if fast {
+            let meta = Budget::root(LimitId::HEADROOM, u64::MAX).ok()?;
+            let root = KRc::try_new_in(v, &meta).ok()?;
+            let err = match crate::shell::Shell::create(root.clone(), &small_cfg(), 1 << 40) {
+                Ok(_) => std::string::String::from("ok"),
+                Err(e) => format!("{e:?}"),
+            };
+            (err, root)
+        } else {
+            let err = match ordinary_layout_fallible(&v, &["cat", "ls"]) {
+                Ok(()) => std::string::String::from("ok"),
+                Err(s) => format!("Invalid({s:?})"),
+            };
+            crate::mem::testing::reset(1 << 30);
+            let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
+            (err, KRc::try_new_in(v, &meta).ok().expect_ok())
+        };
+        crate::mem::testing::reset(1 << 30);
+        Some((err, state(&peek)))
+    }
+
+    #[test]
+    fn the_default_layout_matches_the_ordinary_sequence_at_every_volume_budget() {
+        let used = layout_outcome(1 << 20, 1 << 30, true).expect_ok().1.len();
+        assert!(used > 20, "{used} state rows");
+        // The budget a successful layout charges, measured on a roomy volume.
+        crate::mem::testing::reset(1 << 30);
+        let probe = Vfs::create(1 << 20, LimitId(30)).expect_ok();
+        ordinary_layout_fallible(&probe, &["cat", "ls"]).expect_ok();
+        for max in 0..=probe.used_bytes() + 64 {
+            assert_eq!(layout_outcome(max, 1 << 30, true), layout_outcome(max, 1 << 30, false), "volume budget {max}");
+        }
+    }
+
+
     #[test]
     fn host_view_needs_exactly_one_waiter_with_live_fds() {
         let (a, b, c) = ((3, 1u64 << 63), (4, 1u64 << 62), (5, 0u64));
