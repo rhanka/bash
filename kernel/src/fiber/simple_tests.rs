@@ -1,30 +1,32 @@
 //! Native unit tests for L6b-2 simple builtins: `shift`, `dirs`/`pushd`/`popd`, `type`, `wait`, `cd`/`pwd`.
-use super::case_tests::{run, run_with};
-use crate::fs::Op;
+use super::case_tests::run_with;
+use crate::fs::{Op, Vfs};
+
+fn check_with(script: &str, setup: impl FnOnce(&Vfs), want_out: &str, want_err: &str) {
+    let (code, _, _, o, e, _) = run_with(script, &[], setup);
+    assert_eq!((code, o.as_str(), e.as_str()), (0, want_out, want_err), "script: {script}");
+}
 
 fn check(script: &str, want_out: &str, want_err: &str) {
-    let (code, o, e) = run(script);
-    assert_eq!((code, o.as_str(), e.as_str()), (0, want_out, want_err), "script: {script}");
+    check_with(script, |_| {}, want_out, want_err);
 }
 
 /// Like `check`, on a volume seeded with the directories the assertions name.
 fn check_seeded(script: &str, want_out: &str, want_err: &str) {
-    let (code, _, _, o, e, _) = run_with(script, &[], |v| {
+    check_with(script, |v| {
         for d in ["/home", "/home/user", "/home/user/sub", "/tmp"] {
             let _ = v.op(Op::Mkdir { path: d.as_bytes(), recursive: true, mode: Some(0o755) });
         }
-    });
-    assert_eq!((code, o.as_str(), e.as_str()), (0, want_out, want_err), "script: {script}");
+    }, want_out, want_err);
 }
 
 /// Like `check`, on a volume seeded with an executable and a plain file under `/home/user`.
 fn check_typed(script: &str, want_out: &str, want_err: &str) {
-    let (code, _, _, o, e, _) = run_with(script, &[], |v| {
+    check_with(script, |v| {
         let _ = v.op(Op::Mkdir { path: b"/home/user", recursive: true, mode: Some(0o755) });
         let _ = v.op(Op::WriteFile { path: b"/home/user/xtool", data: b"x\n", offset: None, truncate: true, mode: Some(0o755), mtime_ms: None });
         let _ = v.op(Op::WriteFile { path: b"/home/user/mytool", data: b"x\n", offset: None, truncate: true, mode: Some(0o644), mtime_ms: None });
-    });
-    assert_eq!((code, o.as_str(), e.as_str()), (0, want_out, want_err), "script: {script}");
+    }, want_out, want_err);
 }
 
 #[test]
