@@ -89,11 +89,11 @@ fn main() {
     for feature in &features {
         out.push_str(&format!("    {feature:?},\n"));
     }
-    out.push_str("];\npub fn coverage_id(feature: &str) -> Option<u16> {\n    match feature {\n");
-    for (index, feature) in sorted {
-        out.push_str(&format!("        {feature:?} => Some({index}),\n"));
+    out.push_str("];\npub static COVERAGE_SORTED: &[u16] = &[");
+    for (index, _) in &sorted {
+        out.push_str(&format!("{index},"));
     }
-    out.push_str("        _ => None,\n    }\n}\n");
+    out.push_str("];\npub fn coverage_id(feature: &str) -> Option<u16> {\n    COVERAGE_SORTED.binary_search_by(|&i| COVERAGE_FEATURES[i as usize].cmp(feature)).ok().map(|p| COVERAGE_SORTED[p])\n}\n");
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("registry.rs"),
         out,
