@@ -144,10 +144,6 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
     (flags, i)
 }
 
-/// Per-invocation undo log for transactional rollback on limit failure (L6a §4.2 item 5):
-/// prior binding per name, stored in a `SavedCell`-shaped entry (name is the key).
-pub(super) type DeclUndoLog = OrderedNames<SavedCell>;
-
 /// Element 0 of a scalar/array binding pair (live stores or a taken hidden binding).
 fn elem0_from(s: Option<&EnvValue>, a: Option<&ShellArray>, live: &Budget) -> Result<KBytes, Fail> {
     match a {
@@ -200,7 +196,7 @@ impl Fiber {
     }
 
     /// Computes the stored element for a subscript operand (transform, join, cap, charge).
-    fn subscript_final(&mut self, kind: DeclKind, target: &[u8], prev_at: &[u8], rhs: &[u8], append: bool) -> Result<KBytes, Fail> {
+    fn subscript_final(&mut self, target: &[u8], prev_at: &[u8], rhs: &[u8], append: bool) -> Result<KBytes, Fail> {
         let transformed = self.apply_var_attrs(target, bytes_in(rhs, &self.live)?)?;
         let final_val = if append {
             let mut joined = bytes_in(prev_at, &self.live)?;
@@ -209,7 +205,6 @@ impl Fiber {
         } else {
             transformed
         };
-        self.check_value_len(kind, final_val.as_slice())?;
         self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
         Ok(final_val)
     }
@@ -256,10 +251,9 @@ impl Fiber {
         Some((&lhs[..open], &lhs[open + 1..lhs.len() - 1]))
     }
 
-    /// Applies one scalar, subscript, or bare operand. `true` stops the operand loop
-    /// (`export -n` after an invalid identifier, §5.4.2).
+    /// Applies one scalar, subscript, or bare operand.
     #[inline(never)]
-    pub(super) fn apply_operand(&mut self, kind: DeclKind, flags: &DeclFlags, item: &[u8], undo: &mut DeclUndoLog, snap: &mut DeclUndoLog) -> Result<bool, Fail> {
+    pub(super) fn apply_operand(&mut self, kind: DeclKind, flags: &DeclFlags, item: &[u8]) -> Result<bool, Fail> {
         let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
             Some(p) if p > 0 && item[p - 1] == b'+' => (&item[..p - 1], Some(&item[p + 1..]), true),
             Some(p) => (&item[..p], Some(&item[p + 1..]), false),
@@ -306,7 +300,6 @@ impl Fiber {
                     if self.env.get(base).is_some_and(|e| e.value.is_empty()) {
                         let v = rhs.unwrap_or(b"");
                         if identifier(v) && (self.env.get(v).is_some() || self.arrays.arrays.contains_key(v)) {
-                            self.snapshot_undo(base, undo)?;
                             let exported = self.exported_for(flags, base, false);
                             self.env.set(base, v, exported)?;
                         }
@@ -334,12 +327,6 @@ impl Fiber {
                 }
             }
         }
-        if append && rhs.is_some() && idx_opt.is_none() && sub.is_none() {
-            let prev_len = self.elem0_of(target.as_slice())?.len() as u64;
-            if prev_len + rhs.unwrap_or(b"").len() as u64 > self.shell.lim.vals[I_STRING_LENGTH] {
-                return Err(self.string_limit_fail(kind)?);
-            }
-        }
         if rhs.is_some() && self.is_readonly(target.as_slice()) {
             return Err(Fail::Readonly(bytes_in(target.as_slice(), &self.live)?));
         }
@@ -351,9 +338,7 @@ impl Fiber {
                 }
             }
         }
-        self.snapshot_undo(target.as_slice(), undo)?;
         if local_eff {
-            self.clone_array_snap(target.as_slice(), undo)?;
             self.declare_local(target.as_slice())?;
         }
         let (_, clear_mask) = self.apply_flag_attrs(flags, target.as_slice())?;
@@ -389,8 +374,7 @@ impl Fiber {
                     },
                     None => KBytes::new_in(&self.live),
                 };
-                let final_val = self.subscript_final(kind, target.as_slice(), prev_at.as_slice(), rhs_val, append)?;
-                self.clone_array_snap(target.as_slice(), undo)?;
+                let final_val = self.subscript_final(target.as_slice(), prev_at.as_slice(), rhs_val, append)?;
                 if !self.arrays.arrays.contains_key(target.as_slice()) {
                     if let Some(pos) = self.env.position(target.as_slice()) {
                         drop(self.env.remove_at(pos));
@@ -415,8 +399,7 @@ impl Fiber {
                 },
                 None => if idx == 0 { self.elem0_of(target.as_slice())? } else { KBytes::new_in(&self.live) },
             };
-            let final_val = self.subscript_final(kind, target.as_slice(), prev_at.as_slice(), rhs_val, append)?;
-            self.clone_array_snap(target.as_slice(), undo)?;
+            let final_val = self.subscript_final(target.as_slice(), prev_at.as_slice(), rhs_val, append)?;
             if assoc {
                 let key = super::super::expand::number(idx as i64);
                 let arr = self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
@@ -437,7 +420,6 @@ impl Fiber {
         }
         if rhs.is_none() {
             if kind.is_declare() && flags.assoc {
-                self.clone_array_snap(target.as_slice(), undo)?;
                 match self.arrays.arrays.get(target.as_slice()) {
                     Some(ShellArray::Assoc(_)) => return Ok(false),
                     Some(ShellArray::Indexed(_)) => {
@@ -459,7 +441,6 @@ impl Fiber {
                 return Ok(false);
             }
             if (kind.is_declare() && flags.indexed) || (kind == DeclKind::Local && flags.indexed) {
-                self.clone_array_snap(target.as_slice(), undo)?;
                 self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
                 return Ok(false);
             }
@@ -478,11 +459,9 @@ impl Fiber {
         let rhs_val = rhs.unwrap_or(b"");
         let prev0 = self.elem0_of(target.as_slice())?;
         let final_val = self.scalar_final(target.as_slice(), prev0.as_slice(), rhs_val, append, rebinding_n)?;
-        self.check_value_len(kind, final_val.as_slice())?;
         self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
         let prev_exported = self.env.get(target.as_slice()).is_some_and(|e| e.exported);
         if kind.is_declare() && flags.assoc && !rebinding {
-            self.clone_array_snap(target.as_slice(), undo)?;
             if let Some(pos) = self.env.position(target.as_slice()) {
                 drop(self.env.remove_at(pos));
             }
@@ -492,7 +471,6 @@ impl Fiber {
             let exported = self.exported_for(flags, target.as_slice(), prev_exported);
             self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
         } else if self.arrays.arrays.contains_key(target.as_slice()) {
-            self.clone_array_snap(target.as_slice(), undo)?;
             match self.arrays.arrays.get_mut(target.as_slice()) {
                 Some(arr) => match arr {
                     ShellArray::Indexed(_) => arr.set_indexed(0, final_val.as_slice(), false, cap, &self.live)?,
@@ -540,7 +518,7 @@ impl Fiber {
     /// Applies one `name=(...)` / `name+=(...)` operand (literal-assign builtin path).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn apply_literal_operand(&mut self, kind: DeclKind, flags: &DeclFlags, ast: &Ast, name: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], undo: &mut DeclUndoLog, snap: &mut DeclUndoLog) -> Result<(), Fail> {
+    pub(super) fn apply_literal_operand(&mut self, kind: DeclKind, flags: &DeclFlags, ast: &Ast, name: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>]) -> Result<(), Fail> {
         let end = match self.ref_chain(name)? {
             Some(e) => e,
             None => {
@@ -572,14 +550,11 @@ impl Fiber {
         if self.is_readonly(target.as_slice()) {
             return Err(Fail::Readonly(bytes_in(target.as_slice(), &self.live)?));
         }
-        self.snapshot_undo(target.as_slice(), undo)?;
         if flags.local_effective(kind, self.vm.call_depth) {
-            self.clone_array_snap(target.as_slice(), undo)?;
             self.declare_local(target.as_slice())?;
         }
         self.apply_flag_attrs(flags, target.as_slice())?;
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
-        self.clone_array_snap(target.as_slice(), undo)?;
         self.prepare_array(target.as_slice(), assoc_eff, !append, None, cap)?;
         if let Some(pos) = self.env.position(target.as_slice()) {
             drop(self.env.remove_at(pos));
@@ -610,27 +585,15 @@ impl Fiber {
     }
 
     fn run_decl_operands(&mut self, kind: DeclKind, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
-        let pre_cells = self.frame_cells();
-        let truncate = flags.local_effective(kind, self.vm.call_depth);
-        let mut undo: DeclUndoLog = DeclUndoLog::new_in(&self.live);
-        let mut snap_undo: DeclUndoLog = DeclUndoLog::new_in(&self.live);
         let mut sticky = 0;
         for item in operands {
             if kind.is_declare() && item.as_slice() == b"--" {
                 continue;
             }
             self.last_exit = 0;
-            match self.apply_operand(kind, flags, item.as_slice(), &mut undo, &mut snap_undo) {
-                Ok(true) => {
-                    sticky = 1;
-                    break;
-                }
-                Ok(false) => {}
-                Err(f) if f.is_limit() => {
-                    self.rollback_undo(&mut undo, &mut snap_undo, pre_cells, truncate);
-                    return Err(self.decl_limit_of(f)?);
-                }
-                Err(f) => return Err(f),
+            if self.apply_operand(kind, flags, item.as_slice())? {
+                sticky = 1;
+                break;
             }
             if self.last_exit != 0 {
                 sticky = self.last_exit;
