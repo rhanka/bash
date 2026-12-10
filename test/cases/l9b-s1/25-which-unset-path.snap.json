@@ -1,6 +1,6 @@
 {
   "case": "l9b-s1/25-which-unset-path",
-  "caseHash": "e3b40b6ad4f56ee5b00ce6fd369d6aa58b21d12b5a4d4193c8b33f6e402a5894",
+  "caseHash": "f0fa57207d1d656ff22f69ff2b3d860e08cc17f037b4fe9bf2a9e5c97e17305a",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -11,21 +11,41 @@
     {
       "env": {
         "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+        "HOME": "/home/user"
       },
       "exitCode": 0,
       "stderr": "",
       "stdout": "/usr/bin/cat\n"
+    },
+    {
+      "env": {
+        "?": "1",
+        "HOME": "/home/user",
+        "PATH": "/nonexistent"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "HOME": "/home/user",
+        "PATH": ""
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/usr/bin/cat\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "HOME": "/home/user",
+        "PATH": "/home/user"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/home/user/mytool\n"
     }
   ]
 }
