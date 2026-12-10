@@ -442,11 +442,6 @@ fn key_bounds(line: &[u8], key: &EffKey, sep: Option<&[u8]>) -> (usize, usize) {
     if end <= start { (start, start) } else { (start, end) }
 }
 
-fn key_slice<'a>(line: &'a [u8], key: &EffKey, sep: Option<&[u8]>) -> &'a [u8] {
-    let (s, e) = key_bounds(line, key, sep);
-    line.get(s..e).unwrap_or(b"")
-}
-
 struct Num<'a> {
     neg: bool,
     int: &'a [u8],
@@ -714,29 +709,6 @@ fn cmp_key(a: &[u8], b: &[u8], opts: u16, budget: &Budget) -> Result<Ordering, F
     }
 }
 
-fn cmp_lines(
-    a: &[u8],
-    b: &[u8],
-    keys: &[EffKey],
-    sep: Option<&[u8]>,
-    global_reverse: bool,
-    last_resort: bool,
-    budget: &Budget,
-) -> Result<Ordering, Fail> {
-    for key in keys {
-        let c = cmp_key(&key_slice(a, key, sep), &key_slice(b, key, sep), key.opts, budget)?;
-        let c = if key.opts & R != 0 { c.reverse() } else { c };
-        if c != Ordering::Equal {
-            return Ok(c);
-        }
-    }
-    if last_resort {
-        let c = a.cmp(b);
-        return Ok(if global_reverse { c.reverse() } else { c });
-    }
-    Ok(Ordering::Equal)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Read,
@@ -891,12 +863,6 @@ impl SortFrame {
         Ok(())
     }
 
-    fn cmp_at(&self, ia: u32, ib: u32, last_resort: bool) -> Result<Ordering, Fail> {
-        let a = self.lines.get(ia as usize).map(|l| l.as_slice()).unwrap_or(b"");
-        let b = self.lines.get(ib as usize).map(|l| l.as_slice()).unwrap_or(b"");
-        cmp_lines(a, b, self.keys.as_slice(), self.sep(), self.global & R != 0, last_resort, &self.budget)
-    }
-
     fn range_at(&self, line_idx: u32, key_idx: usize) -> (usize, usize) {
         let stride = self.keys.len().max(1);
         let at = (line_idx as usize).saturating_mul(stride).saturating_add(key_idx);
@@ -979,7 +945,7 @@ impl SortFrame {
         self.copy_pos = self.lo;
     }
 
-    fn begin_sort(&mut self) -> Result<(), Fail> {
+    fn precompute_ranges(&mut self) -> Result<(), Fail> {
         let n = self.lines.len();
         self.ranges.clear();
         for li in 0..n {
@@ -992,6 +958,12 @@ impl SortFrame {
                 ))?;
             }
         }
+        Ok(())
+    }
+
+    fn begin_sort(&mut self) -> Result<(), Fail> {
+        let n = self.lines.len();
+        self.precompute_ranges()?;
         self.sorted.clear();
         for v in 0..n {
             self.sorted.try_push(v as u32)?;
@@ -1081,6 +1053,7 @@ impl SortFrame {
 
     fn finish_read(&mut self, _ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         if self.global & C != 0 {
+            self.precompute_ranges()?;
             self.phase = Phase::Check;
             Ok(())
         } else {
@@ -1096,7 +1069,7 @@ impl SortFrame {
             if self.yield_due(ctx) {
                 return Ok(Some(CmdPoll::Yield));
             }
-            let c = self.cmp_at(
+            let c = self.cmp_at_ranges(
                 (self.check_idx - 1) as u32,
                 self.check_idx as u32,
                 last_resort,
@@ -1420,6 +1393,11 @@ mod tests {
         EffKey { f1, c1, start_b, f2, c2, end_b, opts }
     }
 
+    fn key_slice<'a>(line: &'a [u8], key: &EffKey, sep: Option<&[u8]>) -> &'a [u8] {
+        let (s, e) = key_bounds(line, key, sep);
+        line.get(s..e).unwrap_or(b"")
+    }
+
     #[test]
     fn keydef_valid_forms() -> Result<(), &'static str> {
         let k = parse_keydef(b"2,2n").ok_or("2,2n")?;
@@ -1593,21 +1571,19 @@ mod tests {
 
     #[test]
     fn lines_keys_last_resort() -> Result<(), &'static str> {
-        let budget = ceil_budget()?;
-        let keys = [eff(2, 1, false, Some(2), 0, false, N)];
-        let c = cmp_lines(b"bob 30 x", b"eve 30 y", &keys, None, false, true, &budget)
-            .map_err(|_| "cmp")?;
-        ord(c, Ordering::Less)?;
-        let c = cmp_lines(b"bob 30 x", b"eve 30 y", &keys, None, false, false, &budget)
-            .map_err(|_| "cmp")?;
-        ord(c, Ordering::Equal)?;
-        let keys_r = [eff(2, 1, false, Some(2), 0, false, N | R)];
-        let c = cmp_lines(b"bob 30 x", b"amy 25 y", &keys_r, None, false, true, &budget)
-            .map_err(|_| "cmp")?;
-        ord(c, Ordering::Less)?;
-        let c = cmp_lines(b"bob 30 x", b"eve 30 y", &keys, None, true, true, &budget)
-            .map_err(|_| "cmp")?;
-        ord(c, Ordering::Greater)?;
+        // Equal numeric keys fall back to the whole line unless -s; global -r reverses the fallback.
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"printf 'eve 30 y\\nbob 30 x\\n' | sort -k 2,2n", b"bob 30 x\neve 30 y\n"),
+            (b"printf 'eve 30 y\\nbob 30 x\\n' | sort -s -k 2,2n", b"eve 30 y\nbob 30 x\n"),
+            (b"printf 'eve 30 y\\nbob 30 x\\n' | sort -r -k 2,2n", b"eve 30 y\nbob 30 x\n"),
+            (b"printf 'amy 25 y\\nbob 30 x\\n' | sort -k 2,2nr", b"bob 30 x\namy 25 y\n"),
+        ];
+        for (script, want) in cases {
+            let (code, out, err) = run_sort_script(script, 100_000)?;
+            if code != 0 || out.as_slice() != *want || !err.is_empty() {
+                return Err("last-resort case differs");
+            }
+        }
         Ok(())
     }
 
