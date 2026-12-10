@@ -258,3 +258,104 @@ fn export_invalid_ident_continues_without_n() -> Result<(), String> {
 #[test]
 fn export_n_invalid_ident_stops_operands() -> Result<(), String> {
     let (res, o, e) = run("export A=1 B=2; export -n 1bad B; rc=$?; export -p; echo \"s:$rc\"")?;
+    if res.exit != 0 || !o.contains("declare -x B=\"2\"\n") || !o.ends_with("s:1\n") {
+        return Err(format!("stdout mismatch {o:?}"));
+    }
+    if e != "bash: export: `1bad': not a valid identifier\n" {
+        return Err(format!("stderr mismatch {e:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn export_posix_invalid_ident_is_recoverable_snapshot() -> Result<(), String> {
+    check(
+        "(set -o posix; export 1bad=1; echo unreachable); echo \"posix_fatal:$?\"",
+        0,
+        "unreachable\nposix_fatal:0\n",
+        "bash: export: `1bad=1': not a valid identifier\n",
+    )
+}
+
+#[test]
+fn export_unexport_keeps_value() -> Result<(), String> {
+    check("export FOO=bar; export -n FOO; echo \"$FOO\"; export -p", 0, "bar\n", "")?;
+    check_contains("export FOO=bar; export -n FOO=updated; echo $FOO", "updated")
+}
+
+#[test]
+fn func_mode_flags_fall_through_until_l6a_1b() -> Result<(), String> {
+    check("zz=1; declare -f zz; echo \"s:$?|$zz\"", 0, "s:0|1\n", "")?;
+    check_contains("zz=1; declare -f; echo done", "zz=1\n")
+}
+
+#[test]
+fn nameref_readonly_referent_is_fatal() -> Result<(), String> {
+    check("(readonly R=keep; declare -n nr=R; declare nr=hack; echo no); echo d:$?", 0, "d:1\n", "bash: R: readonly variable\n")?;
+    check("(readonly R=keep; declare -n nr=R; export nr=hack; echo no); echo x:$?", 0, "x:1\n", "bash: R: readonly variable\n")
+}
+
+#[test]
+fn nameref_cycle_and_dangling() -> Result<(), String> {
+    check("declare -n c1=c2 c2=c1; declare c1=x; echo cyc:$?", 0, "cyc:1\n", "bash: c1: circular name reference\n")?;
+    check("declare -n r=missing; declare r=hi; echo \"$missing|$r\"", 0, "hi|hi\n", "")
+}
+
+#[test]
+fn caps_export_append_rolls_back_operands() -> Result<(), String> {
+    let (res, o, e) = run_env_lim(
+        &[("maxStringLength", 16), ("maxArrayElements", 3)],
+        &[(b"x", b"0123456789", true)],
+        "keep=ok; export y=changed x+=abcdefg",
+    )?;
+    if (res.exit, res.status, res.limit_name.as_deref()) != (126, Status::LimitExceeded, Some("maxStringLength")) {
+        return Err(format!("limit mismatch exit {} err {e:?}", res.exit));
+    }
+    if o != "" || e != "bash: export: string length limit exceeded (16 bytes)\n" {
+        return Err(format!("output mismatch out {o:?} err {e:?}"));
+    }
+    if res.env.get(b"keep").map(|v| v.value.as_slice()) != Some(b"ok".as_slice()) {
+        let keys: Vec<String> = res.env.iter().map(|(n, _)| String::from_utf8_lossy(n.bytes()).into_owned()).collect();
+        return Err(format!("keep lost keys={keys:?}"));
+    }
+    if res.env.get(b"y").is_some() {
+        return Err(String::from("y not rolled back"));
+    }
+    if res.env.get(b"x").map(|v| v.value.as_slice()) != Some(b"0123456789".as_slice()) {
+        return Err(String::from("x mutated"));
+    }
+    Ok(())
+}
+
+#[test]
+fn caps_declare_elements_limit() -> Result<(), String> {
+    let (res, _, e) = run_env_lim(&[("maxStringLength", 16), ("maxArrayElements", 3)], &[], "declare -a a=(1 2 3 4)")?;
+    if (res.exit, res.status, res.limit_name.as_deref()) != (126, Status::LimitExceeded, Some("maxArrayElements")) {
+        return Err(format!("limit mismatch exit {} err {e:?}", res.exit));
+    }
+    if e != "bash: array element limit exceeded (3)\n" {
+        return Err(format!("stderr mismatch {e:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn caps_local_append_limit_prefix() -> Result<(), String> {
+    let (res, o, e) = run_env_lim(&[("maxStringLength", 16)], &[], "f(){ local l=0123456789; local l+=abcdefg; }; f")?;
+    if res.exit != 126 || o != "" || e != "bash: local: string length limit exceeded (16 bytes)\n" {
+        return Err(format!("mismatch exit {} out {o:?} err {e:?}", res.exit));
+    }
+    Ok(())
+}
+
+#[test]
+fn caps_declare_append_limit_prefix() -> Result<(), String> {
+    let (res, _, e) = run_env_lim(&[("maxStringLength", 16)], &[(b"d", b"0123456789", true)], "declare d+=abcdefg")?;
+    if (res.exit, res.limit_name.as_deref()) != (126, Some("maxStringLength")) {
+        return Err(format!("limit mismatch exit {} err {e:?}", res.exit));
+    }
+    if e != "bash: declare: string length limit exceeded (16 bytes)\n" {
+        return Err(format!("stderr mismatch {e:?}"));
+    }
+    Ok(())
+}
