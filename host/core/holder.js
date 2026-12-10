@@ -7,14 +7,16 @@ export class Holder {
    * @param {{ syncModule(): WebAssembly.Module | null, asyncModule(): Promise<WebAssembly.Module> }} loader
    * @param {object | undefined} hooks internal options
    * @param {number} ceiling memory ceiling in bytes
-   * @param {{ expectRestore?: boolean }} [options] when true, the first attach skips the eager
-   *   `configure`: a restore-first staged function owns store creation (spec L2c 4.4-4.6)
+   * @param {{ expectRestore?: boolean, families?: Record<string, Function> }} [options] when
+   *   `expectRestore` is true, the first attach skips the eager `configure`: a restore-first staged
+   *   function owns store creation (spec L2c 4.4-4.6). `families` maps a family name to its loader.
    */
   constructor(loader, hooks, ceiling, options) {
     this.loader = loader;
     this.hooks = hooks;
     this.ceiling = ceiling;
     this.expectRestore = options?.expectRestore === true;
+    this.familyLoaders = options?.families ?? null;
     this.instance = null;
     this.queue = [];
     this.pending = null;
@@ -24,7 +26,7 @@ export class Holder {
   }
 
   attach(mod) {
-    const inst = new Instance(mod, this.hooks);
+    const inst = new Instance(mod, this.hooks, this.familyLoaders);
     // A restore-first queue installs the validated default (or its ordinary setup on refusal)
     // instead of the eager `configure`: the first staged function owns store creation.
     // The fresh store commits to `this.instance` only after the whole queue succeeds; a
@@ -61,6 +63,18 @@ export class Holder {
   stage(fn) {
     if (this.instance) fn(this.instance);
     else this.queue.push(fn);
+  }
+
+  /**
+   * B1 family dispatch: loads the families of `hooks.families` into this holder's instance, once. Kept on
+   * the holder so every shell of the instance waits for the same set of `loadFamilies` promises.
+   */
+  loadFamilies() {
+    if (!this.familiesLoading) {
+      this.familiesLoading = this.ensure().then(() => this.instance.loadFamilies())
+        .then(() => { this.familiesLoaded = true; });
+    }
+    return this.familiesLoading;
   }
 
   /** Resolves with the instance, creating it (and replaying the staged operations) if needed. */

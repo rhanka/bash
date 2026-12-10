@@ -247,6 +247,15 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
   /** Private guarded entry for the agent entry's command-site analysis (owner decision 04/12). */
   const guest = (run) => runGuest(() => run(core, calls));
 
+  // B1 family dispatch: guarded entries for a job that only needs the core's exports (a family loaded
+  // into this instance binds its `k.*` imports to them). `guestRef` returns the job's result outside the
+  // busy window, so the result may be a core export. Internal, test-only.
+  const guestRef = (work) => {
+    let out;
+    runGuest(() => { out = work(core); });
+    return out;
+  };
+
   // Passive observation for the offline snapshot capture tool (and ABI fixtures). Production
   // passes no `inspect`, so this changes nothing observable there.
   if (inspect) {
@@ -269,9 +278,13 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
         checkEntry();
         stop();
       },
+      // B1 family dispatch: `guestRef` hands a job the core's own exports (a family the host loads into
+      // this instance binds its `k.*` imports to them) and returns its result outside the busy window.
+      // Internal, test-only.
       async whenIdle() {},
       ...(restoreExport ? { restoreDefault } : null),
       guest,
+      guestRef,
     },
   };
 }

@@ -40,7 +40,13 @@ const loader = {
   },
 };
 
-const { Bash, InMemoryFs, MountableFs } = createFacade(loader, { browser: true });
+// B1 family dispatch is internal and test-only: a browser bundle fetches no family module, so the
+// entry refuses the request instead of silently running the monolith.
+const loadFamily = (name) => {
+  throw new NotSupportedError(`family ${name} cannot be loaded in the browser entry`);
+};
+
+const { Bash, InMemoryFs, MountableFs } = createFacade(loader, { browser: true, loadFamily });
 
 export { Bash, InMemoryFs, MountableFs, defineCommand, getCommandNames, getNetworkCommandNames, getPythonCommandNames, getJavaScriptCommandNames };
 export { AsyncCapabilityError, ExecutionAbortedError, KernelPoisonedError, NotSupportedError };

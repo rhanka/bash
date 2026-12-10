@@ -78,6 +78,10 @@ jobs:
           # SZ-A9 (info only): the snapshot-free variant under tmp/no-snapshot, with the PR tools.
           # Best effort: a failure leaves the A9 rows "unavailable" and never fails the job.
           SZ_NO_SNAPSHOT=1 SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools-pr" node tools/build.mjs || echo "::warning::snapshot-free build failed (A9 info rows unavailable)"
+          # Spike B1 (info only): the command families the split rows load. Best effort:
+          # a failed build leaves those rows "not built" and never fails the job.
+          rustup target add wasm32-unknown-unknown
+          CARGO_BUILD_JOBS=4 node tools/spike-b1-build.mjs || echo "::warning::spike families not built"
       - name: Detect a change to the bench judges
         run: |
           # Merge-base diff (three dots): only the PR's own changes count, not base drift.

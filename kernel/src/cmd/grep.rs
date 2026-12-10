@@ -65,6 +65,11 @@ fn start_fgrep(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail
 
 #[inline(never)]
 fn start_mode(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, forced: Mode) -> Result<CmdPoll, Fail> {
+    // Spike B1: a family loaded into this instance runs grep instead, when it can stage the whole
+    // command; otherwise (`None`) the monolith below runs unchanged.
+    if let Some(ran) = crate::kdispatch::run_re(ctx, &args, forced == Mode::Basic) {
+        return ran;
+    }
     let parsed = match parse_args(ctx, &args, forced)? {
         Ok(p) => p,
         Err(poll) => return Ok(poll),

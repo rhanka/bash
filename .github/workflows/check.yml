@@ -40,6 +40,11 @@ jobs:
       - name: Build the PR tree artefacts (data only)
         run: |
           SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node tools/build.mjs
+      # Spike B1 families (kernel/families/*), best effort: the loader tests that need
+      # tmp/spike-b1/<family>.wasm skip when the build fails, so this step never fails the job.
+      - run: |
+          rustup target add wasm32-unknown-unknown
+          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" CARGO_BUILD_JOBS=4 node tools/spike-b1-build.mjs || echo "::warning::spike families not built"
       - name: Select the G-0 bootstrap flag when the base predates the size budget
         run: |
           if [ ! -f tmp/size-base/size-budget.json ]; then echo "SIZE_BOOTSTRAP=--allow-g0-bootstrap" >> "$GITHUB_ENV"; fi

@@ -163,7 +163,10 @@ export function createInMemoryFs(loader) {
       // `deferVfs` (L2c restorable default) propagates to the holder so the first
       // attach skips the eager `configure`; the restore-first staged function owns
       // store creation instead.
-      const holder = internal?.holder ?? new Holder(loader, hooks, ceiling, { expectRestore: internal?.deferVfs === true });
+      const holder = internal?.holder ?? new Holder(loader, hooks, ceiling, {
+        expectRestore: internal?.deferVfs === true,
+        families: internal?.families,
+      });
       const st = {
         holder, vfs: null, owner: internal?.owner ?? null,
         maxStringLength: internal?.maxStringLength ?? limits.maxStringLength,

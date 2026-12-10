@@ -13,3 +13,7 @@ default = []
 test-commands = []
 # Exports plain integer functions that run allocator workloads inside the wasm module (lot L1a-2 tests).
 mem-test-exports = []
+# Compiles `mem` for a family module: the blocks come from the core arena (`mem/arena.rs`) instead of
+# the core heap, and the instance ceiling, the global allocator and the transfer hook are left out.
+# The core build leaves it off and is unchanged down to the byte (spec SZ section 9.2, spike B1).
+family = []

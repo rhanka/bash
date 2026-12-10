@@ -186,10 +186,16 @@ function stripExportKeyword(src) {
 
 // Resolves a relative specifier from one module file to an absolute path.
 function resolveSpec(from, spec) {
+  if (isPlatformSpec(spec)) return spec;
   if (!spec.startsWith("./") && !spec.startsWith("../")) {
     throw new Error(from + ": non-relative specifier " + spec);
   }
   return resolve(dirname(from), spec);
+}
+
+// Platform specifiers (`node:fs`, `data:...`) are neither repository modules nor external files.
+function isPlatformSpec(spec) {
+  return spec.startsWith("node:") || spec.startsWith("data:") || spec.startsWith("http:") || spec.startsWith("https:");
 }
 
 // Loads the transitive closure of an entry, applying the adapter alias. Externals (kept as
@@ -603,8 +609,9 @@ function flattenShared(modules, sharedIds, root, externals = new Map(), lazyRewr
     const allLocals = bindings.flatMap((imp) => imp.names.map((x) => x.local));
     for (const imp of bindings) {
       if (imp.namespace) throw new Error(rec.file + ": namespace imports are entry-only");
-      if (externals.has(imp.target)) {
-        const spec = externals.get(imp.target);
+      // Platform imports (`node:...`) keep their own specifier; the rest go to the external file.
+      const spec = externals.get(imp.target) ?? (isPlatformSpec(imp.spec) ? imp.spec : null);
+      if (spec !== null) {
         let specMap = externalBySpec.get(spec);
         if (!specMap) externalBySpec.set(spec, specMap = new Map());
         for (const { imported, local } of imp.names) {
@@ -614,12 +621,12 @@ function flattenShared(modules, sharedIds, root, externals = new Map(), lazyRewr
           specMap.set(local, imported);
         }
       }
-      if (!imp.namespace && !externals.has(imp.target) && !set.has(imp.target)) {
+      if (!imp.namespace && !externals.has(imp.target) && !set.has(imp.target) && !isPlatformSpec(imp.spec)) {
         throw new Error(rec.file + ": import escapes the shared set " + imp.target);
       }
     }
     for (const imp of bindings) {
-      if (imp.namespace || externals.has(imp.target)) continue;
+      if (imp.namespace || externals.has(imp.target) || isPlatformSpec(imp.spec)) continue;
       const provider = modules.get(imp.target);
       for (const { imported } of imp.names) {
         if (!declaredExports(provider).includes(imported)) {
@@ -655,7 +662,7 @@ function flattenShared(modules, sharedIds, root, externals = new Map(), lazyRewr
     // nested binding, rename that nested binding first so the replacement cannot be captured.
     const decls = collectDecls(body);
     for (const imp of bindings) {
-      if (imp.namespace || externals.has(imp.target)) continue;
+      if (imp.namespace || externals.has(imp.target) || isPlatformSpec(imp.spec)) continue;
       for (const { imported, local } of imp.names) {
         const flat = mapping.get(imp.target + "::" + imported);
         if (!flat) throw new Error(rec.file + ": provider not yet flattened for " + imported);
@@ -937,7 +944,8 @@ export async function bundlePackage({
   for (const [entry] of extraEntries) {
     for (const imp of modules.get(entry).imports) {
       const target = imp.target;
-      if (publicEntries.has(target) || sharedIds.has(target) || externals.has(target) || !modules.has(target)) continue;
+      if (typeof target !== "string" || !target.startsWith("/") || publicEntries.has(target) ||
+        sharedIds.has(target) || externals.has(target) || !modules.has(target)) continue;
       if (imp.namespace || imp.reExport) throw new Error(relative(root, entry) + ": only named chunk imports are supported");
       if (!chunkExports.has(target)) chunkExports.set(target, new Set());
       for (const { imported } of imp.names) chunkExports.get(target).add(imported);

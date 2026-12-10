@@ -6,13 +6,14 @@
 // only data: the package under test. There is no fallback to PR judges, except
 // the declared one-time G-0 bootstrap (--allow-g0-bootstrap, base has no bench/).
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repoRoot } from "../tools/lib.mjs";
 import * as localGate from "./speed-gate.mjs";
 import * as localWork from "./workloads.mjs";
 import * as localFetch from "./fetch-engines.mjs";
+import * as localSpike from "./spike-b1.mjs";
 
 /** Parsed CLI. --base-root is required: without the base tree nothing is judgeable,
  * and judging the PR with PR modules would let a PR weaken its own gate. Strict:
@@ -51,7 +52,7 @@ const JUDGE_FILES = ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "pi
  * bench/ yet) is the only exception, and it is impossible once the base has bench/.
  * Bootstrap is refused whenever ANY base judge file exists (not only when all do),
  * and the refusal names that file. */
-export async function loadJudges(baseRoot, { bootstrap = false } = {}) {
+export async function loadJudges(baseRoot, { bootstrap = false, prRoot } = {}) {
   if (!existsSync(baseRoot)) throw new Error(`bench: base root ${baseRoot} is missing; no fallback to PR judges (SZ §8.1)`);
   const present = JUDGE_FILES.filter((f) => existsSync(join(baseRoot, "bench", f)));
   if (bootstrap && present.length) {
@@ -63,17 +64,32 @@ export async function loadJudges(baseRoot, { bootstrap = false } = {}) {
   }
   if (present.length < JUDGE_FILES.length) {
     const pin = JSON.parse(readFileSync(join(repoRoot, "bench", "pins.json"), "utf8")).reference;
-    return { gate: localGate, work: localWork, fetch: localFetch, pin, bootstrap: true,
+    return { gate: localGate, work: localWork, fetch: localFetch, probe: localSpike, pin, bootstrap: true,
       from: `G-0 bootstrap (--allow-g0-bootstrap): base ${baseRoot} has no bench/ yet; PR judges as the declared one-time exception` };
   }
   try {
-    const [gate, work, fetch] = await Promise.all(
-      ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs"].map((f) => import(pathToFileURL(join(baseRoot, "bench", f)).href)));
+    const mods = await Promise.all(["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs"]
+      .map((f) => import(pathToFileURL(join(baseRoot, "bench", f)).href)));
+    const [gate, work, fetch] = mods;
     const pin = JSON.parse(readFileSync(join(baseRoot, "bench", "pins.json"), "utf8")).reference;
-    return { gate, work, fetch, pin, bootstrap: false, from: `base judges ${baseRoot}` };
+    return { gate, work, fetch, probe: await spikeProbe(baseRoot, prRoot), pin, bootstrap: false, from: `base judges ${baseRoot}` };
   } catch (e) {
     throw new Error(`bench: base judge import failed: ${e.message}; no fallback to PR judges (SZ §8.1)`);
   }
+}
+
+/** The spike probe is no gate, so it is the one judge with a fallback: the base
+ * copy when it ships bench/spike-b1.mjs, else the PR copy (a PR bench self-check
+ * runs the PR's own judges and must measure the rows it adds). Null when neither
+ * exists, which the runner reports as not measured. `prRoot` is the caller's PR
+ * tree (--pr-root); it defaults to this runner copy's repoRoot only for direct
+ * callers, because a copied runner (tmp/bench-cand) would resolve repoRoot to
+ * the copy, not to the PR tree being measured. */
+export async function spikeProbe(baseRoot, prRoot = repoRoot) {
+  for (const root of [baseRoot, prRoot]) {
+    if (existsSync(join(root, "bench", "spike-b1.mjs"))) return import(pathToFileURL(join(root, "bench", "spike-b1.mjs")).href);
+  }
+  return null;
 }
 
 /** G-0 baseline proposal: the measured M1c values this run publishes so the owner
@@ -231,6 +247,21 @@ export function measureWarm(labels, work, gate, workspace, { kind, seed = 1 } = 
 
 const dist = (xs, gate) => ({ median: gate.median(xs), p95: gate.p95(xs), n: xs.length });
 
+/** Spike B1 rows (SZ §9.2 G-B1), INFO ONLY. The probe is the base judges' when they
+ * ship it (a PR must not weaken its own bench) and the PR copy otherwise; a probe
+ * that is absent, unbuilt or throws reports its state and returns null, so this
+ * step can never fail the job and never touches `decision`. */
+export async function spikeB1({ probe, prRoot, installedRoot, monoUrl, refUrl = null, outDir, gate }) {
+  if (!probe) return null;
+  const corePath = join(outDir, "kernel.core.wasm");
+  try {
+    copyFileSync(join(installedRoot, "dist", "js", "kernel", "kernel.core.wasm"), corePath);
+    return await probe.probeSplit({ root: prRoot, monoUrl, refUrl, installedRoot, familyDir: join(prRoot, "tmp", "spike-b1"), corePath, gate });
+  } catch (e) {
+    return probe.emptyRows(probe.probeStatus({ error: e }));
+  }
+}
+
 /** SZ-A9: the plain kernel entry (`SZ_NO_SNAPSHOT=1`, artefacts under
  * tmp/no-snapshot/), built once and reused across attempts. When the variant cannot
  * be produced it throws; the A9 block then reports `unavailable` with the reason,
@@ -256,7 +287,7 @@ async function main(argv = process.argv.slice(2)) {
   const { baseRoot, prRoot, outDir, bootstrap } = parseBenchArgs(argv);
   mkdirSync(outDir, { recursive: true });
   mkdirSync(join(prRoot, "tmp", "bench-tmp"), { recursive: true });
-  const { gate, work, fetch, pin, from, bootstrap: isBootstrap } = await loadJudges(baseRoot, { bootstrap });
+  const { gate, work, fetch, probe, pin, from, bootstrap: isBootstrap } = await loadJudges(baseRoot, { bootstrap, prRoot });
   const ownerNotices = [];
   // Engines live under the workspace (PR tree), not the base worktree, so base
   // staging cannot pollute the PR tree and browser-metrics finds `ours` at
@@ -279,12 +310,15 @@ async function main(argv = process.argv.slice(2)) {
     const pkg = JSON.parse(readFileSync(join(installedRoot, "package.json"), "utf8"));
     const entry = fetch.resolveNodeEntry(pkg);
     if (!entry) throw new Error(`${installedRoot}/package.json names no node entry`);
-    return pathToFileURL(assertEntryInside(installedRoot, entry)).href;
+    return { installedRoot, url: pathToFileURL(assertEntryInside(installedRoot, entry)).href };
   };
-  const oursUrl = JSON.stringify(stage(prRoot, "ours"));
-  let baseUrl = null;
+  const ours = stage(prRoot, "ours");
+  const oursUrl = JSON.stringify(ours.url);
+  let baseUrl = null, monoUrl = null;
   try {
-    baseUrl = JSON.stringify(stage(baseRoot, "base"));
+    const base = stage(baseRoot, "base");
+    baseUrl = JSON.stringify(base.url);
+    monoUrl = base.url; // G-B1: the monolith of the same commit is the base build
   } catch (e) {
     if (!isBootstrap) throw new Error(`bench: base staging failed: ${e.message}; rule (c) cannot be waived (SZ §8.3)`);
     // Fail closed under bootstrap: base stays null so a new cap breach fails
@@ -346,10 +380,13 @@ async function main(argv = process.argv.slice(2)) {
         : { via: null, names: null, note: "no command-name list on the public API" };
     } catch (e) { names[name] = { via: null, names: null, note: String(e.message).slice(0, 160) }; }
   }
+  const spike = await spikeB1({ probe, prRoot, installedRoot: ours.installedRoot, monoUrl, refUrl: JSON.parse(refUrl), outDir, gate });
   const result = {
     version: 1, slice: "SZ-0b", judgesFrom: from, attempt, verdict: pass.decision.verdict,
     baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
     metrics: pass, decision: pass.decision, baseline: g0BaselineProposal(pass),
+    // INFO ONLY (SZ §9.2 G-B1): its own key, never inside `metrics` or `decision`.
+    spikeB1: spike,
     snapshot,
     sizes: {
       totalRaw: sizes.raw, totalGzip: sizes.gzip, files: sizes.files.length,
@@ -360,7 +397,8 @@ async function main(argv = process.argv.slice(2)) {
     commandNames: names,
   };
   writeFileSync(join(outDir, "results.json"), JSON.stringify(result, null, 2) + "\n");
-  const md = renderMarkdown(result, work);
+  // The spike rows are appended after the gating summary and never enter it.
+  const md = [renderMarkdown(result, work), spike ? probe.renderSpike(spike) : ""].filter(Boolean).join("\n");
   writeFileSync(join(outDir, "summary.md"), md + "\n");
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + "\n");
   console.log(md);

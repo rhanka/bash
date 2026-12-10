@@ -42,11 +42,16 @@ export function checkLoaderCore(wat, { requireRestore = true } = {}) {
   const exports = Object.create(null);
   const funcs = new Map();
   const memories = [];
+  const tables = [];
   // Use top-level declarations from the pinned wasm-tools skeleton printer.
   for (const line of wat.split("\n")) {
     const declaration = line.match(/^  \((\w+)\b/);
     if (!declaration) continue;
     switch (declaration[1]) {
+      case "table":
+        // B1 family dispatch: the instance's one table, imported from the host (`env.family_table`).
+        tables.push(line.trim());
+        break;
       case "import": {
         const match = line.match(/^  \(import "([^"]+)" "([^"]+)" \(func\b/);
         if (!match) throw new Error("ABI core has an unexpected import " + line.trim());
@@ -83,8 +88,30 @@ export function checkLoaderCore(wat, { requireRestore = true } = {}) {
   const expectedImports = Object.create(null);
   const expectedExports = {
     memory: ["memory", "0"],
+    // B1 family dispatch: the instance's one function table, exported and growable so the host can
+    // store a loaded family's entry in it (`family_take` records the index the kernel calls).
+    __indirect_function_table: ["table", "0"],
     cabi_realloc: wasmSignature(["i32", "i32", "i32", "i32"], ["i32"]),
     memcmp: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    // B1 spike (BR78-EX1): flat k.* services, plain wasm, no JS shim.
+    k_alloc: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_free: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_out: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_inp: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_vfs: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_work: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_ytest: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_env: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_err: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_opt: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_num: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_re: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    k_walk: wasmSignature(["i32", "i32", "i32"], ["i32"]),
+    // B1 family dispatch, Wasm-internal: the host records a family loaded into this instance
+    // (`family_take`) and reads how many commands it ran (`k_family_runs`, the spike's oracle).
+    family_take: wasmSignature(["i32"], ["i32"]),
+    k_family_runs: wasmSignature([], ["i32"]),
+    k_family_region_base: wasmSignature([], ["i32"]),
     // L2c snapshot restore: Wasm-internal exports, invisible to the WIT. The generator appends
     // `__restore_default`; the other two are hand-written glue helpers it calls by index.
     // SZ-A9 / OD12: the snapshot-less kernel omits only `__restore_default`.
