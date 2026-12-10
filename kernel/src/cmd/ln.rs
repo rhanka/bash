@@ -1,5 +1,5 @@
 // `ln` (spec L9b section 5.28) on the shared machine in `cp`.
-use super::cmd_cp::{buf_to, start_generic, Loop, Mode, ScanSpec, Shape, F_FORCE, F_SYMBOLIC, F_VERBOSE, P_CREATE, P_DONE, P_REMOVE_LINK, P_TARGET_STAT};
+use super::cmd_cp::{buf_to, start_generic, Loop, Mode, ScanSpec, Shape, F_FORCE, F_SYMBOLIC, F_VERBOSE, P_CREATE, P_DONE, P_LINK_STAT, P_REMOVE_LINK, P_TARGET_STAT};
 use super::support::fs_err;
 use super::{CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, VfsReply};
 use crate::fs::Code;
@@ -48,6 +48,13 @@ impl Loop {
                     Ok(())
                 }
                 Err(code) => self.create_failed(ctx, code),
+            },
+            P_LINK_STAT => match reply {
+                Ok(_) => self.create_failed(ctx, Code::Exists),
+                Err(_) => {
+                    self.cphase = P_TARGET_STAT;
+                    Ok(())
+                }
             },
             P_TARGET_STAT => match reply {
                 Ok(VfsReply::Info(info)) if info.kind == crate::fs::Kind::Dir => {

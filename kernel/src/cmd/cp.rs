@@ -218,7 +218,7 @@ pub(crate) const P_ACT: u8 = 4;
 pub(crate) const P_REMOVE_LINK: u8 = 5;
 pub(crate) const P_TARGET_STAT: u8 = 6;
 pub(crate) const P_CREATE: u8 = 7;
-pub(crate) const P_READLINK: u8 = 8;
+pub(crate) const P_LINK_STAT: u8 = 8;
 pub(crate) const P_STAT: u8 = 9;
 pub(crate) const P_DONE: u8 = 10;
 pub(crate) const P_FLUSH_OUT: u8 = 11;
@@ -280,7 +280,7 @@ pub(crate) fn start_loop(
             } else if flags & F_SYMBOLIC != 0 {
                 P_CREATE
             } else {
-                P_TARGET_STAT
+                P_LINK_STAT
             }
         }
     };
@@ -366,6 +366,7 @@ impl Loop {
             },
             Mode::Ln => match self.cphase {
                 P_REMOVE_LINK => VfsAccess::remove(ctx, self.link(), false, true)?,
+                P_LINK_STAT => VfsAccess::stat(ctx, self.link(), false)?,
                 P_TARGET_STAT => VfsAccess::stat(ctx, self.target(), false)?,
                 _ => {
                     if self.flags & F_SYMBOLIC != 0 {
