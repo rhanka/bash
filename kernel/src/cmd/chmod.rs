@@ -265,6 +265,10 @@ impl CmdFrame for Chmod {
                                 self.t_idx = 0;
                                 self.phase = Phase::Act;
                             }
+                            (Phase::Walk, Err(Code::TooLarge)) => {
+                                let ix = crate::limits::index_of("maxTraversalEntries").unwrap_or(0);
+                                return Err(MemError::Limit(crate::limits::id_of_index(ix)).into());
+                            }
                             (Phase::Walk, Err(code)) => { let cur = crate::util::bytes_in(&self.cur, ctx.live_budget())?; self.diag(ctx, &cur, code)?; self.idx = self.idx.saturating_add(1); self.phase = Phase::Load; }
                             (Phase::StatOne, Ok(VfsReply::Info(st))) => {
                                 match &self.mode {
