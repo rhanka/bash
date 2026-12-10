@@ -1,136 +1,16 @@
-use super::support::{self, lines::{index_into, ix_at, ix_count, line_bytes, line_frame, LineFrame, LineIx, K_PASTE}, Dash, Inputs};
-use super::{dyn_frame, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
-use crate::fiber::BYTE_CHUNK;
-use crate::fs::Code;
-use crate::limits::I_INPUT_BYTES;
-use crate::mem::{MemError, TryClone};
-use crate::util::bytes_in;
+use super::support::lines::LineFrame;
+use super::{CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, Outcome};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "paste", kind: CommandKind::Standard, flags: &["-d", "-s"], start }];
 
-const HELP: &str = "paste - merge lines of files\n\nUsage: paste [OPTION]... [FILE]...\n\nDescription:\n  Write lines consisting of the sequentially corresponding lines from\n  each FILE, separated by TABs, to standard output.\n\n  With no FILE, or when FILE is -, read standard input.\n\nOptions:\n  -d, --delimiters=LIST   reuse characters from LIST instead of TABs\n  -s, --serial            paste one file at a time instead of in parallel\n      --help              display this help and exit\n\nExamples:\n  paste file1 file2       Merge file1 and file2 side by side\n  paste -d, file1 file2   Use comma as delimiter\n  paste -s file1          Paste all lines of file1 on one line\n  paste - - < file        Paste pairs of lines from file\n";
-
-fn scalar_len(lead: u8) -> usize {
-    match lead { 0x00..=0x7F => 1, 0xC0..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF7 => 4, _ => 1 }
-}
-
-fn parse_delims(ctx: &CmdCtx<'_>, list: &[u8]) -> Result<KVec<KBytes>, Fail> {
-    let budget = ctx.live_budget();
-    let mut out = KVec::new_in(budget);
-    let utf8 = core::str::from_utf8(list).is_ok();
-    let mut i = 0usize;
-    while i < list.len() {
-        let b = list.get(i).copied().unwrap_or(0);
-        if b == b'\\' {
-            match list.get(i.saturating_add(1)).copied() {
-                Some(b'n') => { out.try_push(bytes_in(b"\n", budget)?)?; i = i.saturating_add(2); }
-                Some(b't') => { out.try_push(bytes_in(b"\t", budget)?)?; i = i.saturating_add(2); }
-                Some(b'\\') => { out.try_push(bytes_in(b"\\", budget)?)?; i = i.saturating_add(2); }
-                Some(b'0') => { out.try_push(bytes_in(b"", budget)?)?; i = i.saturating_add(2); }
-                _ => { out.try_push(bytes_in(b"\\", budget)?)?; i = i.saturating_add(1); }
-            }
-        } else {
-            let l = if utf8 { scalar_len(b).min(list.len().saturating_sub(i)) } else { 1 };
-            out.try_push(bytes_in(list.get(i..i.saturating_add(l)).unwrap_or(b""), budget)?)?;
-            i = i.saturating_add(l);
-        }
-    }
-    if out.is_empty() { out.try_push(bytes_in(b"", budget)?)?; }
-    Ok(out)
-}
-
 #[inline(never)]
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
-    if support::wants_help(&args) { return support::help(ctx, HELP); }
-    ctx.charge_work((args.len() as u64).saturating_add(1))?;
-    let mut serial = false;
-    let mut delim_loc: Option<(usize, usize)> = None;
-    let mut operands = KVec::new_in(ctx.live_budget());
-    let mut after_dd = false;
-    let mut ai = 0usize;
-    while ai < args.len() {
-        let w = args.get(ai).map_or(b"".as_slice(), KBytes::as_slice);
-        if after_dd || w == b"-" || !w.starts_with(b"-") {
-            if let Some(a) = args.get(ai) { operands.try_push(a.try_clone()?)?; }
-            ai = ai.saturating_add(1);
-            continue;
-        }
-        if w == b"--" { after_dd = true; ai = ai.saturating_add(1); continue; }
-        if w.starts_with(b"--") {
-            if w == b"--serial" { serial = true; }
-            else if w == b"--delimiters" {
-                if ai.saturating_add(1) >= args.len() { return support::usage_error(ctx, "paste", b"option '--delimiters' requires an argument", 1); }
-                ai = ai.saturating_add(1);
-                delim_loc = Some((ai, 0));
-            } else if w.starts_with(b"--delimiters=") { delim_loc = Some((ai, 13)); }
-            else { return support::unknown_option(ctx, "paste", w); }
-            ai = ai.saturating_add(1);
-            continue;
-        }
-        let mut p = 1usize;
-        while p < w.len() {
-            match w.get(p).copied() {
-                Some(b's') => { serial = true; p = p.saturating_add(1); }
-                Some(b'd') => {
-                    if w.len() > p.saturating_add(1) { delim_loc = Some((ai, p.saturating_add(1))); }
-                    else if ai.saturating_add(1) < args.len() { ai = ai.saturating_add(1); delim_loc = Some((ai, 0)); }
-                    else { return support::usage_error(ctx, "paste", b"option requires an argument -- 'd'", 1); }
-                    break;
-                }
-                _ => return support::invalid_bundle_opt(ctx, "paste", w.get(p..).unwrap_or(b"")),
-            }
-        }
-        ai = ai.saturating_add(1);
-    }
-    if operands.is_empty() {
-        support::write_stderr_parts(ctx, &[b"usage: paste [-s] [-d delimiters] file ...\n"])?;
-        return Ok(CmdPoll::Done(1));
-    }
-    let delims = if let Some(loc) = delim_loc { parse_delims(ctx, support::slice_loc(&args, Some(loc)))? } else { parse_delims(ctx, b"\t")? };
-    let inert = Inputs::new(ctx, "paste", KVec::new_in(ctx.live_budget()), Dash::Stdin)?;
-    let mut frame = line_frame(K_PASTE, inert, ctx.live_budget());
-    frame.operands = operands;
-    frame.delims = delims;
-    frame.serial = serial;
-    let poll = <LineFrame as super::CmdFrame>::resume(&mut frame, ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
-}
-
-fn is_stdin(f: &LineFrame, s: usize) -> bool { f.src_stdin.get(s).copied() == Some(1) }
-
-fn src_range(f: &LineFrame, s: usize) -> (usize, usize) {
-    let lo = f.line_off.get(s).copied().unwrap_or(0) as usize;
-    let hi = f.line_off.get(s.saturating_add(1)).copied().unwrap_or(0) as usize;
-    (lo, hi)
-}
-
-fn cell(f: &mut LineFrame, s: usize, ix: &LineIx) -> Result<(), Fail> {
-    if is_stdin(f, s) {
-        match f.stdin_data.as_ref() {
-            Some(d) => { line_bytes(d, ix, &mut f.line)?; f.out_buf.try_append(&f.line)?; }
-            None => {}
-        }
-    } else {
-        line_bytes(&f.blob, ix, &mut f.line)?;
-        f.out_buf.try_append(&f.line)?;
-    }
-    Ok(())
-}
-
-fn delim(f: &mut LineFrame, gap: usize) -> Result<(), Fail> {
-    let dn = f.delims.len();
-    let d: &[u8] = if dn == 0 { b"" } else { f.delims.get(gap % dn).map_or(b"".as_slice(), KBytes::as_slice) };
-    f.out_buf.try_append(d)?;
-    Ok(())
+    let _ = (ctx, args);
+    Ok(CmdPoll::Done(1))
 }
 
 #[inline(never)]
-pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-    delim(f, 0)?;
-    let _ = ctx;
+pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, _outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    let _ = (f, ctx);
     Ok(CmdPoll::Done(1))
 }
