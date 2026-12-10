@@ -3,6 +3,7 @@ use super::support::{cp_frame, fs_err, SliceFrame};
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::{Code, Kind};
+use crate::limits::{I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
 use crate::util::bytes_in;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "cp", kind: CommandKind::Standard, flags: &["-r", "-R", "-n", "-p", "-v"], start }];
@@ -147,17 +148,13 @@ fn local_kind(ctx: &mut CmdCtx<'_>, path: &[u8], follow: bool) -> Option<Kind> {
 
 /// A traversal limit value read from the profile, saturated into `u32` (section 5.32 row 12).
 #[inline(never)]
-fn limit_u32(ctx: &CmdCtx<'_>, name: &str) -> u32 {
-    match crate::limits::index_of(name) {
-        Some(i) => ctx.limits().vals.get(i).map_or(u32::MAX, |&v| u32::try_from(v).unwrap_or(u32::MAX)),
-        None => u32::MAX,
-    }
+fn limit_u32(ctx: &CmdCtx<'_>, ix: usize) -> u32 {
+    u32::try_from(ctx.limits().vals[ix]).unwrap_or(u32::MAX)
 }
 
 /// The traversal failure of section 5.32 row 12: `Fail::Mem` of the exceeded limit's id.
 #[inline(never)]
-fn traversal_fail(name: &str) -> Fail {
-    let ix = crate::limits::index_of(name).unwrap_or(0);
+fn traversal_fail(ix: usize) -> Fail {
     crate::mem::MemError::Limit(crate::limits::id_of_index(ix)).into()
 }
 
@@ -236,7 +233,7 @@ impl Loop {
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
         Ok(match self.cphase {
             P_SRC_STAT => VfsAccess::stat(ctx, self.src(), true)?,
-            P_WALK1 | P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth").saturating_add(u32::from(self.cphase - P_WALK1)), limit_u32(ctx, "maxTraversalEntries"))?,
+            P_WALK1 | P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, I_TRAVERSAL_DEPTH).saturating_add(u32::from(self.cphase - P_WALK1)), limit_u32(ctx, I_TRAVERSAL_ENTRIES))?,
             _ => VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?,
         })
     }
@@ -317,8 +314,8 @@ impl Loop {
             return Err(Fail::Output);
         }
         ctx.stderr(&self.err)?;
-        if let Some(name) = self.fail_name {
-            return Err(traversal_fail(name));
+        if let Some(ix) = self.fail_ix {
+            return Err(traversal_fail(ix));
         }
         Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }))
     }
@@ -370,7 +367,7 @@ impl Loop {
             Ok(VfsReply::EntriesPlus(entries)) => {
                 if phase == P_WALK1 {
                     self.walk_n = entries.len();
-                    if limit_u32(ctx, "maxTraversalDepth") == u32::MAX {
+                    if limit_u32(ctx, I_TRAVERSAL_DEPTH) == u32::MAX {
                         ctx.charge_work(self.walk_n as u64)?;
                         self.cphase = P_ACT;
                     } else {
@@ -378,7 +375,7 @@ impl Loop {
                     }
                 } else if entries.len() > self.walk_n {
                     // Flush earlier operands' output, then fail (section 5.32 row 12).
-                    self.fail_name = Some("maxTraversalDepth");
+                    self.fail_ix = Some(I_TRAVERSAL_DEPTH);
                     self.cphase = P_FLUSH_OUT;
                 } else {
                     ctx.charge_work(self.walk_n as u64)?;
@@ -391,7 +388,7 @@ impl Loop {
                 Ok(())
             }
             Err(Code::TooLarge) => {
-                self.fail_name = Some("maxTraversalEntries");
+                self.fail_ix = Some(I_TRAVERSAL_ENTRIES);
                 self.cphase = P_FLUSH_OUT;
                 Ok(())
             }
