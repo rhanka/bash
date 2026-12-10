@@ -481,7 +481,7 @@ include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 /// generated `coverage_id` match arms use). `coverage_lookup` binary-searches
 /// this table; the registry test below pins it to `coverage_id` for every
 /// feature, so a regenerated feature set cannot silently stale it.
-static COVERAGE_BY_NAME: [u16; 225] = [
+static COVERAGE_BY_NAME: [u16; 227] = [
     108, 113, 109, 112, 106, 119, 118, 103, 117, 116, 115, 114, 105, 104, 111, 120,
     110, 107, 102, 95, 96, 101, 92, 99, 87, 93, 94, 90, 97, 98, 88, 89,
     100, 91, 34, 12, 46, 50, 62, 21, 69, 70, 15, 42, 27, 28, 29, 22,
@@ -492,11 +492,11 @@ static COVERAGE_BY_NAME: [u16; 225] = [
     75, 76, 78, 84, 80, 74, 83, 85, 86, 181, 182, 185, 183, 184, 186, 189,
     188, 187, 190, 191, 208, 209, 210, 192, 193, 201, 194, 199, 211, 212, 203, 195,
     200, 207, 202, 204, 205, 206, 196, 197, 198, 214, 213, 215, 216, 218, 217, 219,
-    220, 223, 221, 224, 222, 162, 165, 179, 169, 160, 167, 180, 155, 177, 154, 156,
-    158, 178, 161, 163, 173, 164, 159, 172, 176, 157, 174, 168, 166, 175, 170, 171,
-    126, 140, 142, 141, 128, 124, 125, 133, 153, 131, 132, 145, 129, 130, 127, 143,
-    139, 146, 134, 135, 122, 147, 123, 136, 137, 149, 150, 121, 138, 148, 151, 152,
-    144,
+    220, 223, 221, 224, 222, 225, 226, 162, 165, 179, 169, 160, 167, 180, 155, 177,
+    154, 156, 158, 178, 161, 163, 173, 164, 159, 172, 176, 157, 174, 168, 166, 175,
+    170, 171, 126, 140, 142, 141, 128, 124, 125, 133, 153, 131, 132, 145, 129, 130,
+    127, 143, 139, 146, 134, 135, 122, 147, 123, 136, 137, 149, 150, 121, 138, 148,
+    151, 152, 144,
 ];
 
 /// Binary-search replacement for the generated `coverage_id` match; same
@@ -517,7 +517,7 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 225);
+        assert_eq!(COVERAGE_FEATURES.len(), 227);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
             assert_eq!(coverage_lookup(feature), Some(id as u16));
