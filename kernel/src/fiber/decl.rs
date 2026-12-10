@@ -838,3 +838,143 @@ impl Fiber {
         }
         if kind == DeclKind::Export && !flags.unexport {
             set_mask |= VarAttrs::EXPORTED;
+        }
+        if set_mask != 0 {
+            self.arrays.set_attr(target.as_slice(), set_mask, &self.live)?;
+        }
+        if clear_mask != 0 {
+            self.arrays.clear_attr(target.as_slice(), clear_mask);
+        }
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        self.prepare_array(target.as_slice(), assoc_eff, !append, None, cap)?;
+        if let Some(pos) = self.env.position(target.as_slice()) {
+            drop(self.env.remove_at(pos));
+        }
+        let mut slices: KVec<&[WordPart]> = KVec::with_capacity_in(groups.len(), &self.scratch)?;
+        for g in groups {
+            slices.try_push(g.as_slice())?;
+        }
+        self.fill_array(ast, target.as_slice(), assoc_eff, &slices, None, pre, raw)?;
+        self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
+        Ok(())
+    }
+
+}
+
+fn listable_name(name: &[u8]) -> bool {
+    !name.starts_with(b"BASH_") && (identifier(name) || name == b"?")
+}
+
+impl Fiber {
+    fn write_line(&mut self, parts: &[&[u8]]) -> Result<(), Fail> {
+        let len: usize = parts.iter().map(|p| p.len()).sum();
+        if !self.out_len_ok(len as u64) {
+            return Err(Fail::Output);
+        }
+        for part in parts {
+            self.write_out(Chan::Stdout, part)?;
+        }
+        Ok(())
+    }
+
+    fn charge_names(&self, k: usize) -> Result<(), Fail> {
+        self.charge_work(1 + (k as u64 * (1 + u64::from((k.max(1) as u64).ilog2()))) / 16)
+    }
+
+    fn sorted_names(&mut self, include_arrays: bool) -> Result<KVec<KBytes>, Fail> {
+        let mut names: KVec<KBytes> = KVec::new_in(&self.scratch);
+        for (n, _) in self.env.iter() {
+            if listable_name(n.bytes()) {
+                names.try_push(bytes_in(n.bytes(), &self.scratch)?)?;
+            }
+        }
+        if include_arrays {
+            for k in self.arrays.arrays.keys() {
+                if listable_name(k.as_slice()) {
+                    names.try_push(bytes_in(k.as_slice(), &self.scratch)?)?;
+                }
+            }
+        }
+        self.charge_names(names.len())?;
+        Self::sort_kbytes(names.as_mut_slice());
+        let total = names.len();
+        let mut w = 0;
+        let mut r = 0;
+        while r < total {
+            if w > 0 && names.as_slice()[w - 1].as_slice() == names.as_slice()[r].as_slice() {
+                r += 1;
+                continue;
+            }
+            if w != r {
+                let v = core::mem::replace(&mut names.as_mut_slice()[r], KBytes::new_in(&self.scratch));
+                names.as_mut_slice()[w] = v;
+            }
+            w += 1;
+            r += 1;
+        }
+        names.truncate(w);
+        Ok(names)
+    }
+
+    fn name_exported(&self, name: &[u8]) -> bool {
+        self.arrays.has_attr(name, VarAttrs::EXPORTED) || self.env.get(name).is_some_and(|e| e.exported)
+    }
+
+    fn p_entry(&mut self, name: &[u8]) -> Result<(), Fail> {
+        let mut line = KBytes::new_in(&self.scratch);
+        match self.arrays.arrays.get(name) {
+            Some(ShellArray::Indexed(v)) => {
+                line.try_extend_from_slice(b"declare -a ")?;
+                line.try_extend_from_slice(name)?;
+                line.try_extend_from_slice(b"=(")?;
+                for (i, (idx, val)) in v.iter().enumerate() {
+                    if i > 0 {
+                        line.try_push(b' ')?;
+                    }
+                    line.try_push(b'[')?;
+                    line.try_extend_from_slice(super::super::expand::number(*idx as i64).bytes())?;
+                    line.try_extend_from_slice(b"]=")?;
+                    super::super::xform::dq_value(val.as_slice(), &mut line)?;
+                }
+                line.try_push(b')')?;
+            }
+            Some(ShellArray::Assoc(v)) => {
+                line.try_extend_from_slice(b"declare -A ")?;
+                line.try_extend_from_slice(name)?;
+                line.try_extend_from_slice(b"=(")?;
+                for (i, (key, val)) in v.iter().enumerate() {
+                    if i > 0 {
+                        line.try_push(b' ')?;
+                    }
+                    line.try_push(b'[')?;
+                    super::super::xform::assoc_key_value(key.as_slice(), &mut line)?;
+                    line.try_extend_from_slice(b"]=")?;
+                    super::super::xform::shell_word_value(val.as_slice(), &mut line)?;
+                }
+                line.try_push(b')')?;
+            }
+            None => {
+                line.try_extend_from_slice(b"declare ")?;
+                let bits = self.arrays.attrs.get(name).map_or(0, |a| a.0);
+                let exported = self.name_exported(name);
+                let letters = [
+                    (bits & VarAttrs::INTEGER != 0, b'i'),
+                    (bits & VarAttrs::LOWER != 0, b'l'),
+                    (bits & VarAttrs::NAMEREF != 0, b'n'),
+                    (bits & VarAttrs::READONLY != 0, b'r'),
+                    (bits & VarAttrs::UPPER != 0, b'u'),
+                    (exported, b'x'),
+                ];
+                if letters.iter().all(|(on, _)| !on) {
+                    line.try_extend_from_slice(b"--")?;
+                } else {
+                    line.try_push(b'-')?;
+                    for (on, c) in letters {
+                        if on {
+                            line.try_push(c)?;
+                        }
+                    }
+                }
+                line.try_push(b' ')?;
+                line.try_extend_from_slice(name)?;
+                match self.env.get(name) {
