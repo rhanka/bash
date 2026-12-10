@@ -14,17 +14,6 @@ if (PROFILES.contain.ceiling !== SNAPSHOT_CEILING) {
   throw new Error("contain ceiling mismatch");
 }
 
-/**
- * @param {object} summary the already-validated, single-read configuration:
- *   `{ profile, overridesEmpty, ceiling, hasHooks, present, loggerPresent }` where `present`
- *   maps each classified option name to whether it was supplied (not `undefined`).
- */
-export function isDefaultSnapshotConfig(summary) {
-  // A validated host-only logger may be present, so `loggerPresent` never disqualifies.
-  return !summary.hasHooks && summary.ceiling === SNAPSHOT_CEILING && summary.profile === "contain" &&
-    summary.overridesEmpty && !Object.values(summary.present).includes(true);
-}
-
 /** The option names the predicate classifies; every other own key is rejected upstream. */
 export const PREDICATE_OPTIONS = Object.freeze([
   "files",

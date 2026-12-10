@@ -10,7 +10,7 @@ import { createMountableFs } from "./mountable-fs.js";
 import { DEFAULT_PROFILE, PROFILE_NAMES, PROFILES, resolveLimits, stringLimit } from "./limits.js";
 import { dirname, resolvePath } from "./paths.js";
 import { INTERNAL } from "./instance.js";
-import { PREDICATE_OPTIONS, isDefaultSnapshotConfig } from "./snapshot.js";
+import { PREDICATE_OPTIONS, SNAPSHOT_CEILING } from "./snapshot.js";
 
 const OPTION_NAMES = new Set([
   ...PREDICATE_OPTIONS, "executionLimits", "executionLimitProfile", "maxCallDepth", "maxCommandCount", "maxLoopIterations", "logger",
@@ -255,7 +255,7 @@ function seedVolumeStubs(vfs, inst, names) {
 /**
  * The one-call default setup: the kernel's `__restore_default` builds the volume and the shell with
  * the values it holds for a default `new Bash()` and registers both handles (spec L2c 4.4-4.6).
- * Every core exports it, so eligibility is the provenance check plus `isDefaultSnapshotConfig`.
+ * Every core exports it, so eligibility is the provenance check plus the default-config predicate in the constructor.
  * A loader that cannot vouch for its core being the package's own only takes the ordinary path.
  */
 
@@ -341,18 +341,16 @@ export function createFacade(loader, { browser = false } = {}) {
       // the ordinary path. Eligibility is decided before any heavy work; the restorable path
       // defers the shellConfig encoding to the fallback.
       const bindingRestore = loader.defaultBinding === true && loader.customized !== true;
-      const restorable = bindingRestore && given === undefined && userFs === null && !separate && !branded && isDefaultSnapshotConfig({
-        profile,
-        overridesEmpty: Object.keys(overrides).length === 0,
-        ceiling: effective,
-        // Only behavior-changing internal overrides disqualify; passive observers do not.
-        // The snapshot capture tool forces ordinary setup explicitly.
-        hasHooks: hooks !== undefined && (hooks.kernel !== undefined ||
+      // Only behavior-changing internal overrides disqualify; passive observers do not
+      // (the snapshot capture tool forces ordinary setup explicitly). A validated host-only
+      // logger may be present, so `v.logger` never disqualifies.
+      const restorable = bindingRestore && given === undefined && userFs === null && !separate && !branded &&
+        !(hooks !== undefined && (hooks.kernel !== undefined ||
           hooks.moduleProvider !== undefined || hooks.ceilingBytes !== undefined ||
-          hooks.snapshotCapture === true),
-        present: Object.fromEntries(PREDICATE_OPTIONS.map((name) => [name, v[name] !== undefined])),
-        loggerPresent: v.logger !== undefined,
-      });
+          hooks.snapshotCapture === true)) &&
+        effective === SNAPSHOT_CEILING && profile === "contain" &&
+        Object.keys(overrides).length === 0 &&
+        !PREDICATE_OPTIONS.some((name) => v[name] !== undefined);
       // A supplied volume keeps its contents: `files` only affects the default
       // cwd/layout choice. A separate shell gets a fresh execution holder and a
       // local root mounted over the volume; a shared shell joins the volume's holder.
