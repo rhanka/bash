@@ -244,75 +244,70 @@ impl Chmod {
 impl CmdFrame for Chmod {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
-            if let Some((_, mut vfs)) = self.probe.take() {
+            if let Some((phase, mut vfs)) = self.probe.take() {
                 match vfs.poll(ctx, outcome.take())? {
-                    VfsPoll::Pending(p) => { self.probe = Some((super::cmd_mkdir::Phase::Load(u32::from(self.stage)), vfs)); return Ok(p); }
+                    VfsPoll::Pending(p) => { self.probe = Some((phase, vfs)); return Ok(p); }
                     VfsPoll::Ready(reply) => {
-                        match (self.stage, reply) {
-                            (S_ROOT, Ok(VfsReply::Info(st))) => {
-                                if self.recursive && st.kind == Kind::Dir {
-                                    self.stage = S_WALK;
+                        match (phase, reply) {
+                            (Phase::Load(S_ROOT), Ok(VfsReply::Info(st))) => {
+                                if self.flag(0) && st.kind == Kind::Dir {
+                                    self.put_state(1, S_WALK as usize, 0);
                                 } else {
-                                    self.t_idx = 0;
                                     self.enter_target();
                                 }
                             }
-                            (S_ROOT, Err(code)) => {
-                                let p = owned(self.operand(), ctx)?;
-                                diag(ctx, &mut self.tail, &p, code)?;
-                                self.failed = true;
-                                self.skip_operand();
+                            (Phase::Load(S_ROOT), Err(code)) => {
+                                let p = owned(self.operand(self.settled()), ctx)?;
+                                self.put_flag(4, true);
+                                diag(ctx, &mut self.args, &p, code)?;
+                                self.settle()?;
                             }
-                            (S_WALK, Ok(VfsReply::EntriesPlus(entries))) => {
-                                self.targets.clear();
-                                let root = owned(self.operand(), ctx)?;
-                                self.targets.try_push(root)?;
-                                for e in entries.iter() { self.targets.try_push(owned(e.0.as_slice(), ctx)?)?; }
-                                self.t_idx = 0;
+                            (Phase::Load(S_WALK), Ok(VfsReply::EntriesPlus(entries))) => {
+                                let mut pack = KBytes::new_in(ctx.live_budget());
+                                for e in entries.iter() {
+                                    pack.try_extend_from_slice(e.0.as_slice())?;
+                                    pack.try_push(0)?;
+                                }
+                                self.set_pack(pack);
                                 self.enter_target();
                             }
-                            (S_WALK, Err(Code::TooLarge)) => {
+                            (Phase::Load(S_WALK), Err(Code::TooLarge)) => {
                                 let ix = crate::limits::index_of("maxTraversalEntries").unwrap_or(0);
                                 return Err(MemError::Limit(crate::limits::id_of_index(ix)).into());
                             }
-                            (S_WALK, Err(code)) => {
-                                let p = owned(self.operand(), ctx)?;
-                                diag(ctx, &mut self.tail, &p, code)?;
-                                self.failed = true;
-                                self.skip_operand();
+                            (Phase::Load(S_WALK), Err(code)) => {
+                                let p = owned(self.operand(self.settled()), ctx)?;
+                                self.put_flag(4, true);
+                                diag(ctx, &mut self.args, &p, code)?;
+                                self.settle()?;
                             }
-                            (S_STAT, Ok(VfsReply::Info(st))) => {
-                                let parsed = {
-                                    let w = self.ops.get(0).map_or(b"".as_slice(), KBytes::as_slice);
-                                    parse_mode(w, ctx.live_budget())?
-                                };
-                                self.pending = match parsed {
-                                    Some(Parsed::Sym(clauses)) => apply_sym(&clauses, st.mode, st.kind == Kind::Dir),
-                                    Some(Parsed::Oct(v)) => v,
-                                    None => 0,
-                                };
-                                self.stage = S_CHMOD;
+                            (Phase::Load(S_STAT), Ok(VfsReply::Info(st))) => {
+                                let pending = apply_packed(self.clauses(), st.mode, st.kind == Kind::Dir);
+                                let (_, oct) = self.state(0);
+                                self.put_state(0, pending as usize, oct);
+                                self.put_state(1, S_CHMOD as usize, 0);
                             }
-                            (S_STAT, Err(code)) => {
+                            (Phase::Load(S_STAT), Err(code)) => {
                                 let p = owned(self.target(), ctx)?;
-                                diag(ctx, &mut self.tail, &p, code)?;
-                                self.failed = true;
-                                self.next_target();
+                                self.put_flag(4, true);
+                                diag(ctx, &mut self.args, &p, code)?;
+                                self.advance(ctx)?;
                             }
-                            (S_CHMOD, Ok(_)) => {
-                                if self.verbose {
-                                    let line = verbose_line(ctx, self.target(), self.pending)?;
-                                    self.tail.try_push(line)?;
+                            (Phase::Load(S_CHMOD), Ok(_)) => {
+                                if self.flag(1) {
+                                    let pending = self.state(0).0 as u32;
+                                    let line = verbose_line(ctx, self.target(), pending)?;
+                                    self.args.try_push(line)?;
                                 }
-                                self.next_target();
+                                self.advance(ctx)?;
                             }
-                            (S_CHMOD, Err(code)) => {
+                            (Phase::Load(S_CHMOD), Err(code)) => {
                                 let p = owned(self.target(), ctx)?;
-                                diag(ctx, &mut self.tail, &p, code)?;
-                                self.failed = true;
-                                self.next_target();
+                                self.put_flag(4, true);
+                                diag(ctx, &mut self.args, &p, code)?;
+                                self.advance(ctx)?;
                             }
-                            _ => self.next_target(),
+                            _ => self.advance(ctx)?,
                         }
                     }
                 }
