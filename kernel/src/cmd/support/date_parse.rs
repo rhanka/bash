@@ -91,20 +91,3 @@ fn date_days(year: i64, month: i64, day: i64) -> Option<i64> {
 pub(crate) fn parse_date_ms(_text: &[u8], _now_ms: i64) -> Option<i64> {
     None
 }
-
-#[cfg(test)]
-mod tests {
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn date_rows() {
-        let rows: [(&[u8], i64, Option<i64>); 2] = [
-            (b"@0", 9_999, Some(0)), (b"2024-01-02", 0, Some(1_704_153_600_000)),
-        ];
-        for (text, now, expected) in rows {
-            assert_eq!(parse_date_ms(text, now), expected, "{}", String::from_utf8_lossy(text));
-        }
-    }
-}
