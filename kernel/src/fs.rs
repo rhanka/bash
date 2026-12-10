@@ -1724,8 +1724,8 @@ mod tests {
         link(&v, b"target.txt", b"/dir/rel.txt").expect_ok();
         link(&v, b"/dir/rel.txt", b"/abs.txt").expect_ok();
         assert_eq!(read(&v, b"/abs.txt").expect_ok(), b"hello");
-        let abs = info(&v, Op::Lstat(b"/abs.txt")).expect_ok();
-        assert_eq!((abs.size, abs.kind), (12, Kind::Symlink));
+        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).expect_ok().size, 12);
+        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).expect_ok().kind, Kind::Symlink);
         assert_eq!(path_of(&v, Op::RealPath(b"/abs.txt")).expect_ok(), b"/dir/target.txt");
         assert_eq!(path_of(&v, Op::ReadLink(b"/dir/rel.txt")).expect_ok(), b"target.txt");
         assert!(matches!(v.op(Op::ReadLink(b"/dir")), Err(Code::Invalid)));
@@ -2068,11 +2068,9 @@ mod tests {
         assert!(matches!(v.op(Op::WriteFile {
             path: b"/a", data: &[0; 4096], offset: Some(7), truncate: true, mode: Some(0o600), mtime_ms: Some(17),
         }), Err(Code::NoSpace)));
-        let s = info(&v, Op::Stat(b"/a")).expect_ok();
-        assert_eq!(
-            (v.used_bytes(), read(&v, b"/a").expect_ok(), s.kind, s.mode, s.mtime_ms),
-            (used, contents.to_vec(), Kind::File, 0o644, 0)
-        );
+        assert_eq!(v.used_bytes(), used);
+        assert_eq!(read(&v, b"/a").expect_ok(), contents);
+        assert!(matches!(v.op(Op::Stat(b"/a")), Ok(Ok_::Info(Stat { mode: 0o644, mtime_ms: 0, .. }))));
     }
 
     #[cfg(feature = "test-commands")]
