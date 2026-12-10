@@ -22,7 +22,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         if force { return Ok(CmdPoll::Done(0)); }
         return support::usage_error(ctx, "rm", b"missing operand", 1);
     }
-    let mut frame = Rm { cmd: "rm", operands: args, dash: support::Dash::Path, idx: 0, in_flight: None, aggregate: 0, buffers: super::cmd_mkdir::new_buffers(budget)?, ops, failed: false, flags: u8::from(recursive) | u8::from(force) << 1 | u8::from(verbose) << 2 };
+    let mut frame = Rm { args, ops, idx: 0, flags: u8::from(recursive) | u8::from(force) << 1 | u8::from(verbose) << 2, in_flight: None, failed: false, cur: KBytes::new_in(budget), out: KBytes::new_in(budget), out_pos: 0, errs: KVec::new_in(budget) };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
@@ -31,19 +31,17 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(poll)
 }
 
-/// Same field layout as `cmd_mkdir::Mkdir` (mirrors `support::Inputs`, plus flags): shared drop glue.
-#[allow(dead_code)]
 struct Rm {
-    cmd: &'static str,
-    operands: KVec<KBytes>,
-    dash: support::Dash,
-    idx: usize,
-    in_flight: Option<VfsAccess>,
-    aggregate: u64,
-    buffers: KVec<support::Input>,
+    args: KVec<KBytes>,
     ops: KVec<usize>,
-    failed: bool,
+    idx: usize,
     flags: u8,
+    in_flight: Option<VfsAccess>,
+    failed: bool,
+    cur: KBytes,
+    out: KBytes,
+    out_pos: usize,
+    errs: KVec<KBytes>,
 }
 impl Rm {
     fn phase(&self) -> Phase {
@@ -57,17 +55,9 @@ impl Rm {
         self.idx = self.idx.saturating_add(1);
         self.set_phase(Phase::Load);
     }
-    fn word(&self) -> &[u8] {
-        let oi = self.ops.get(self.idx).copied().unwrap_or(0);
-        self.operands.get(oi).map_or(b"".as_slice(), KBytes::as_slice)
-    }
     fn fail_diag(&mut self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<(), Fail> {
         if code == Code::NoSpace { return Err(fs_err::fail_of(code)); }
-        let line = {
-            let w = self.word();
-            super::cmd_mkdir::diag_line(self.cmd, b"cannot remove", w, code, ctx.live_budget())?
-        };
-        if let Some(buf) = self.buffers.get_mut(1) { buf.data.try_append(line.as_slice())?; }
+        self.errs.try_push(super::cmd_mkdir::diag_line("rm", b"cannot remove", &self.cur, code, ctx.live_budget())?)?;
         self.failed = true;
         Ok(())
     }
@@ -91,12 +81,9 @@ impl CmdFrame for Rm {
                             (Phase::Stat, Err(code)) => { self.fail_diag(ctx, code)?; self.advance(); }
                             (Phase::Remove, Ok(_)) => {
                                 if self.flags & 4 != 0 {
-                                    let oi = self.ops.get(self.idx).copied().unwrap_or(0);
-                                    if let (Some(w), Some(buf)) = (self.operands.get(oi), self.buffers.get_mut(0)) {
-                                        buf.data.try_append(b"removed '")?;
-                                        buf.data.try_append(w.as_slice())?;
-                                        buf.data.try_append(b"'\n")?;
-                                    }
+                                    self.out.try_extend_from_slice(b"removed '")?;
+                                    self.out.try_extend_from_slice(&self.cur)?;
+                                    self.out.try_extend_from_slice(b"'\n")?;
                                 }
                                 self.advance();
                             }
@@ -108,19 +95,22 @@ impl CmdFrame for Rm {
                 continue;
             }
             if self.idx >= self.ops.len() {
-                return match super::cmd_mkdir::flush_buffers(ctx, &self.buffers, &mut self.aggregate)? {
-                    CmdPoll::Done(_) => Ok(CmdPoll::Done(i32::from(self.failed))),
+                return match super::cmd_mkdir::flush_out(ctx, &self.out, &mut self.out_pos, self.failed)? {
+                    CmdPoll::Done(_) => { super::cmd_mkdir::emit_errs(ctx, &self.errs)?; Ok(CmdPoll::Done(i32::from(self.failed))) }
                     other => Ok(other),
                 };
             }
-            if self.phase() == Phase::Load { self.set_phase(Phase::Stat); }
+            if self.phase() == Phase::Load {
+                let oi = self.ops.get(self.idx).copied().unwrap_or(0);
+                self.cur.clear();
+                if let Some(a) = self.args.get(oi) { self.cur.try_extend_from_slice(a.as_slice())?; }
+                self.set_phase(Phase::Stat);
+            }
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
-            let oi = self.ops.get(self.idx).copied().unwrap_or(0);
-            let w = self.operands.get(oi).map_or(b"".as_slice(), KBytes::as_slice);
             self.in_flight = Some(match self.phase() {
-                Phase::Remove => VfsAccess::remove(ctx, w, self.flags & 1 != 0, self.flags & 2 != 0)?,
-                _ => VfsAccess::stat(ctx, w, false)?,
+                Phase::Remove => VfsAccess::remove(ctx, &self.cur, self.flags & 1 != 0, self.flags & 2 != 0)?,
+                _ => VfsAccess::stat(ctx, &self.cur, false)?,
             });
         }
     }
