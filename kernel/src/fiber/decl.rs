@@ -1,7 +1,8 @@
 //! Declaration builtins: `declare`/`typeset` (L6a-1, §5.1).
-//! `local` (§5.2), declaration subscript operands and nameref resolution on
-//! declaration writes move to `tmp/local-array-followup.patch` until L6a-1b
-//! (`local` keeps its pre-L6a-1 path in `vm.rs` until then);
+//! `local` (§5.2), declaration subscript operands, array-literal conversion
+//! checks and nameref resolution on declaration writes move to
+//! `tmp/local-array-followup.patch` until L6a-1b (`local` and declaration
+//! array literals keep their pre-L6a-1 paths in `vm.rs` until then);
 //! `readonly`/`export` keep their pre-L6a-1 paths in `vm.rs` until L6a-1b
 //! (follow-up patch under `tmp/readonly-export-followup.patch`); the
 //! `declare -g` hidden-global update (V31) and the transactional
@@ -223,14 +224,6 @@ impl Fiber {
         if rhs.is_some() {
             self.readonly_fail(target.as_slice())?;
         }
-        if kind.is_declare() && flags.assoc {
-            if let Some(ShellArray::Indexed(v)) = self.arrays.arrays.get(target.as_slice()) {
-                if !v.is_empty() {
-                    self.convert_diag(target.as_slice(), true)?;
-                    return Ok(false);
-                }
-            }
-        }
         if local_eff {
             self.declare_local(target.as_slice())?;
         }
@@ -259,21 +252,11 @@ impl Fiber {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         if rhs.is_none() {
             if kind.is_declare() && flags.assoc {
-                match self.arrays.arrays.get(target.as_slice()) {
-                    Some(ShellArray::Assoc(_)) => return Ok(false),
-                    Some(ShellArray::Indexed(_)) => {
-                        self.arrays.arrays.remove(target.as_slice());
-                        self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
-                        return Ok(false);
-                    }
-                    None => {
-                        if let Some(pos) = self.env.position(target.as_slice()) {
-                            drop(self.env.remove_at(pos));
-                        }
-                        self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
-                        return Ok(false);
-                    }
+                if let Some(pos) = self.env.position(target.as_slice()) {
+                    drop(self.env.remove_at(pos));
                 }
+                self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
+                return Ok(false);
             }
             if self.arrays.arrays.contains_key(target.as_slice()) {
                 return Ok(false);
@@ -315,38 +298,6 @@ impl Fiber {
 }
 
 impl Fiber {
-    /// Applies one `name=(...)` / `name+=(...)` operand (literal-assign builtin path).
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn apply_literal_operand(&mut self, kind: DeclKind, flags: &DeclFlags, ast: &Ast, name: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>]) -> Result<(), Fail> {
-        let target: KBytes = bytes_in(name, &self.live)?;
-        let existing_assoc = self.arrays.is_assoc(target.as_slice());
-        let assoc_eff = flags.assoc || existing_assoc;
-        if kind.is_declare() {
-            match self.arrays.arrays.get(target.as_slice()) {
-                Some(ShellArray::Indexed(v)) if flags.assoc && !v.is_empty() => {
-                    self.convert_diag(target.as_slice(), true)?;
-                    return Ok(());
-                }
-                Some(ShellArray::Assoc(_)) if !flags.assoc => {
-                    self.convert_diag(target.as_slice(), false)?;
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
-        self.readonly_fail(target.as_slice())?;
-        if flags.local_effective(kind, self.vm.call_depth) {
-            self.declare_local(target.as_slice())?;
-        }
-        self.apply_flag_attrs(flags, target.as_slice())?;
-        self.fill_literal(ast, target.as_slice(), assoc_eff, append, groups, pre)?;
-        self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
-        Ok(())
-    }
-
-}
-impl Fiber {
     /// Shared option-error and outside-function checks for both dispatch paths; `true`: done.
     /// The invalid-option branch records exit 2 in `decl_exit` (the expanded path discards it).
     #[inline(never)]
@@ -376,13 +327,6 @@ impl Fiber {
         } else {
             Ok(())
         }
-    }
-
-    /// Emits the indexed/associative conversion diagnostic for `target`.
-    #[inline(never)]
-    fn convert_diag(&mut self, target: &[u8], to_assoc: bool) -> Result<(), Fail> {
-        let what: &[u8] = if to_assoc { b"cannot convert indexed to associative array" } else { b"cannot convert associative to indexed array" };
-        self.diag(&[b"declare: ", target, b": ", what], 1)
     }
 
     pub(super) fn listing_no_operands(&mut self, _kind: DeclKind, _flags: &DeclFlags) -> Result<(), Fail> {

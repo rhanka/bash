@@ -2349,31 +2349,29 @@ impl Fiber {
             let mut pre = core::mem::replace(&mut s.arr_vals, KVec::new_in(&self.live));
             s.arg_idx += 1;
             self.last_exit = 0;
-            match mode {
-                AssignMode::Legacy(flags) => {
-                    if self.is_readonly(&name) {
-                        if flags.is_local {
-                            return Err(Fail::Readonly(name));
-                        }
-                        return self.command_error(&name, b"readonly variable", 1).map(|()| true);
-                    }
-                    if flags.local {
-                        self.declare_local(&name)?;
-                    }
-                    if flags.set != 0 {
-                        self.arrays.set_attr(&name, flags.set, &self.live)?;
-                    }
-                    self.arrays.clear_attr(&name, flags.clear);
-                    self.fill_literal(ast, &name, assoc, append, &groups, &mut pre)?;
-                    if self.last_exit != 0 && s.decl_exit == 0 {
-                        s.decl_exit = 1;
-                    }
+            let (set, clear, make_local, local_fatal) = match mode {
+                AssignMode::Legacy(f) => (f.set, f.clear, f.local, f.is_local),
+                AssignMode::Decl(kind, f) => (f.set, f.clear, f.local_effective(kind, self.vm.call_depth), false),
+            };
+            if self.is_readonly(&name) {
+                if local_fatal {
+                    return Err(Fail::Readonly(name));
                 }
-                AssignMode::Decl(kind, flags) => {
-                    self.apply_literal_operand(kind, flags, ast, name.as_slice(), append, &groups, &mut pre)?;
-                    if self.last_exit != 0 {
-                        s.decl_exit = self.last_exit;
-                    }
+                return self.command_error(&name, b"readonly variable", 1).map(|()| true);
+            }
+            if make_local {
+                self.declare_local(&name)?;
+            }
+            if set != 0 {
+                self.arrays.set_attr(&name, set, &self.live)?;
+            }
+            self.arrays.clear_attr(&name, clear);
+            self.fill_literal(ast, &name, assoc, append, &groups, &mut pre)?;
+            if self.last_exit != 0 {
+                match mode {
+                    AssignMode::Legacy(_) if s.decl_exit == 0 => s.decl_exit = 1,
+                    AssignMode::Decl(_, _) => s.decl_exit = self.last_exit,
+                    _ => {}
                 }
             }
         }
