@@ -54,10 +54,19 @@ pub(crate) fn scan_plain(ctx: &mut CmdCtx<'_>, cmd: &str, args: &KVec<KBytes>, l
     Ok(Ok((ops, flags)))
 }
 
+/// One buffered diagnostic line: `<cmd>: <prefix> '<operand>': <reason>\n`.
+pub(crate) fn diag_line(cmd: &str, prefix: &[u8], operand: &[u8], code: Code, budget: &crate::mem::Budget) -> Result<KBytes, crate::mem::MemError> {
+    let mut line = KBytes::new_in(budget);
+    for part in [cmd.as_bytes(), b": ".as_slice(), prefix, b" '", operand, b"': ", fs_err::reason(code).as_bytes(), b"\n"] {
+        line.try_extend_from_slice(part)?;
+    }
+    Ok(line)
+}
+
 /// Writes buffered diagnostics after stdout is flushed, so a shared sink keeps operand order.
-pub(crate) fn emit_errs(ctx: &mut CmdCtx<'_>, cmd: &str, prefix: &[u8], errs: &KVec<(KBytes, Code)>) -> Result<(), Fail> {
-    for (operand, code) in errs.iter() {
-        support::write_stderr_parts(ctx, &[cmd.as_bytes(), b": ", prefix, b" '", operand, b"': ", fs_err::reason(*code).as_bytes(), b"\n"])?;
+pub(crate) fn emit_errs(ctx: &mut CmdCtx<'_>, errs: &KVec<KBytes>) -> Result<(), Fail> {
+    for line in errs.iter() {
+        support::write_stderr_parts(ctx, &[line])?;
     }
     Ok(())
 }
@@ -87,7 +96,7 @@ struct Mkdir {
     cur: KBytes,
     out: KBytes,
     out_pos: usize,
-    errs: KVec<(KBytes, Code)>,
+    errs: KVec<KBytes>,
 }
 
 impl CmdFrame for Mkdir {
@@ -108,7 +117,7 @@ impl CmdFrame for Mkdir {
                             }
                             Err(code) => {
                                 if code == Code::NoSpace { return Err(fs_err::fail_of(code)); }
-                                self.errs.try_push((crate::util::bytes_in(&self.cur, ctx.live_budget())?, code))?;
+                                self.errs.try_push(diag_line("mkdir", b"cannot create directory", &self.cur, code, ctx.live_budget())?)?;
                                 self.failed = true;
                             }
                         }
@@ -119,7 +128,7 @@ impl CmdFrame for Mkdir {
             }
             if self.idx >= self.ops.len() {
                 return match flush_out(ctx, &self.out, &mut self.out_pos, self.failed)? {
-                    CmdPoll::Done(_) => { emit_errs(ctx, "mkdir", b"cannot create directory", &self.errs)?; Ok(CmdPoll::Done(i32::from(self.failed))) }
+                    CmdPoll::Done(_) => { emit_errs(ctx, &self.errs)?; Ok(CmdPoll::Done(i32::from(self.failed))) }
                     other => Ok(other),
                 };
             }
