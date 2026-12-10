@@ -3,6 +3,6 @@
 , "steps": [
   {"script":"tac dup.txt | rev"},
   {"script":"tac dup.txt | tac"},
-  {"script":"tac f1.txt | tac"},
+  {"script":"paste f1.txt f1.txt | tac"},
   {"script":"rev f1.txt | tac"}
 ]}
