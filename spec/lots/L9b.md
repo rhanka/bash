@@ -38,25 +38,43 @@ constructors take `ctx` first. **(E5)** Slice gzip caps are core-delta stop line
 the conductor's gate at name registration (§2.3, §7 gate 8), and `HELP` literal bytes are reported
 separately (§8 item 1).
 
+Round 2 (every slice): **(E6)** Group D exclusion never proves correctness: every Group D step needs an
+exact positive assertion and every unaffected step needs strict replay (§2.4 item 5, §6.0 rule 6, §7
+gate 2); the negative control only proves the snapshot diverges. **(E7)** `spec/lots/L9b.md` is allowed
+only for the narrow `unverified` amendments of §3; a `ref` contradiction still stops the lane.
+**(E8)** Except §5.34, every `ref` tag is audit-`unverified` until the owning slice commits its §6
+snapshot (§1); treat it as a hypothesis at record time.
+
 - **S1**: E1 only (plus: the inner-slash examples of §5.1.2 are `unverified`, case 03 pins them).
+  Round 2: E6-E8 only.
 - **S2**: §5.9/`base64` limits rewritten on the real `Base64Error` variants (`WrappedLineLimit` counts
   newlines against `maxArrayElements`; `OutputSizeLimit` mapped); no `LimitExceeded` exists (§§5.9, 5.32
   rows 7-8). `date`'s closed grammar is now proposed row `P-L9b-16` with a Group D case (§§5.8.1, 6.2,
   9.1). `date` limit mapping fixed (§5.32 rows 5-6; `printf` unchanged). `sleep` grammar widened to
   `parse_f64_strict` (`.5`, `1e-3`, `+1` are legal; §5.10, case 20). `printf` gains its `HELP` const
-  (§5.11).
+  (§5.11). Round 2: `printf %(…)T` on `-1` follows `sleep`, on `-2` stays at shell start (§5.11,
+  case 25); `-v` on a nameref is pinned by case 22 (§5.11); `seq` has no output `CmdLimit` (whole
+  output, then `Fail::Output`; §5.32 row 2). Date bounds by probe: day 1-31, second 60 invalid, hour
+  24 only as `24:00` (§5.8.1, cases 10-11).
 - **S3**: `lines::is_text` replaced by `lines::text_and_bom` on `support::utf8::Utf8Scan`;
   `line_bytes` takes the work callback (§4.2, §5.32 row 3). `rev` drops a text BOM, never prints or
   reverses it (§5.15). §5.32 row 1 is `maxInputBytes` with the `aggregate input size` text (case 22);
   row 2 has no command output cap in this lot. `paste`'s own reads spell out the same aggregate rule
-  (§5.17.2).
-- **S4**: E3 for `fs_err` (S4 merges first ⇒ S4 creates it).
+  (§5.17.2). Round 2: case 10 uses direct byte snapshots and `wc -c`, never S2 `base64` (§6.3).
+- **S4**: E3 for `fs_err` (S4 merges first ⇒ S4 creates it). Round 2: E6-E8 only.
 - **S5**: `mktemp` file create is `create_exclusive(ctx, path, 0o600, false)` (§5.25); `chmod -R` walk
-  args, its root handling and its `real_path` call fixed (§5.24).
+  args, its root handling and its `real_path` call fixed (§5.24). Round 2: `touch -d` shares
+  `P-L9b-16` with `date` (case 15); symbolic `chmod` needs a fresh followed stat per mutation (§5.24);
+  `chmod -R` depth is probed, never truncated (§5.32 row 12); `mktemp` exhaustion is status 1, not
+  126 (§§5.25, 5.32 row 11).
 - **S6**: `copy` takes `recursive`; `symlink(link_target, link_path)` and `hard_link(existing, new)`
-  argument order corrected (§§5.26-5.28); same-file test uses two-argument `real_path` (§5.26);
-  `stat %u/%g` read the shell process info, not `Stat` (§5.30).
-- **S7**: E2/E3 only (fixture cases excluded locally in S7's test file, §6.7).
+  argument order corrected (§§5.26-5.28); `stat %u/%g` read the shell process info, not `Stat`
+  (§5.30). Round 2: same-file/self-copy compare literal normalized keys, never `real_path`
+  (§§5.26-5.27); directory merge/metadata contract with row `P-L9b-17` (§5.26); traversal bound is a
+  pre-flight walk, not a `transfer` counter (§5.32 row 12).
+- **S7**: E2/E3 only (fixture cases excluded locally in S7's test file, §6.7). Round 2: that pending
+  exclusion expires at the post-S5/S6 replay gate (§2.4 item 6, §7 gate 2); `-R` counters are owned by
+  the S7 frame (§§5.31, 5.32 row 12).
 
 ## 1. Lane rules
 
@@ -69,15 +87,18 @@ never edits a snapshot after recording it). A snapshot that contradicts a row ta
 issue: stop and report it; do not adapt the row and do not re-record to make a run pass (L9b-1 section 8,
 item 4).
 
-Every behaviour below is tagged by its basis: `ref` (observed on `just-bash@3.6.0` with black-box oracle
-probes recorded for this spec, 09/12-10/12, and fixed by a snapshot of section 6), `GNU` (a proposed
-divergence row of section 9.1, asserted by a Group D case), `sandbox` (a limit of section 5.32 or a
-proposed `sandbox` row), or `unverified` (the probe could not decide it; the first slice that records a
-case on it amends this spec in its PR). A behaviour the spec does not state is a spec issue, not a choice
-of the builder. Evidence note: the probe snapshots behind the `ref` tags are not retained (the probe
-generator deletes its directory per batch; only the help batch survives, and §5.34 was re-verified
-against it), so the section 6 recordings are the first auditable evidence for every other `ref` row —
-the stop-and-report rule above is what protects them.
+Every behaviour below is tagged by its basis: `ref` (claimed observed on `just-bash@3.6.0` with
+black-box oracle probes for this spec, 09/12-10/12), `GNU` (a proposed divergence row of section 9.1,
+asserted by a Group D case), `sandbox` (a limit of section 5.32 or a proposed `sandbox` row), or
+`unverified` (no probe decided it; the owning slice pins it at record time under §3). A behaviour the
+spec does not state is a spec issue, not a choice of the builder. Evidence status: the probe snapshots
+behind the `ref` tags were not retained (the probe generator deletes its directory per batch; only the
+help batch survives, and §5.34 was re-verified against it). Therefore, except for §5.34, every `ref`
+tag below is downgraded to `unverified` for audit until the owning slice commits the section 6
+snapshot that fixes it: merging this spec certifies no such row, the builder treats each as a
+hypothesis at record time, and the stop-and-report rule above — not the tag — is the protection. The
+date field bounds of §5.8.1 are the one re-probed exception in kind (round-2 probe snapshots retained
+with the spec lane report until S2 commits cases 10-11).
 
 ## 2. Scope
 
