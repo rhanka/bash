@@ -1433,8 +1433,7 @@ Operand shape, in this order (status 1, nothing copied, each `ref`):
 
 | Shape | stderr |
 |---|---|
-| No operand | `cp: missing file operand` |
-| One operand | `cp: missing destination file operand after '<operand>'` |
+| No operand, or one operand | `cp: missing destination file operand` (the same text for both shapes, with no `after '<operand>'` form; `ref`, case `l9b-s6/07`) |
 | More than two operands and DEST does not resolve to an existing directory | `cp: target '<DEST as typed>' is not a directory` |
 
 Per SOURCE (in order; later sources still run after a failure, final status 1 if any failed):
@@ -1444,10 +1443,14 @@ Per SOURCE (in order; later sources still run after a failure, final status 1 if
    `<DEST>/…` key), it is `<DEST>/<basename of SOURCE as typed>` — the operand minus trailing
    slashes, then the part after its last `/`, kept byte for byte; when that part is empty (SOURCE is `/`
    or ends in `/.` shapes) the destination is DEST itself (`unverified`). Otherwise DEST as typed.
-2. `stat(follow = false)` SOURCE: fails → `cp: cannot stat '<SOURCE>': <reason>`. Every `Dir` test
-   below reads this literal kind, exactly as `transfer` does: a symlink to a directory is a `Symlink`,
-   copied or moved as a link node even with `-r`, and never triggers rows 3 or 5.
-3. SOURCE is a `Dir` and not recursive → `cp: -r not specified; omitting directory '<SOURCE>'`, skip.
+2. `stat(follow = false)` SOURCE: fails → `cp: cannot stat '<SOURCE>': <reason>`. Rows 4-8 read this
+   literal kind, exactly as `transfer` does: a symlink is copied or moved as a link node even with
+   `-r`, and never triggers row 5. Row 3 is the one exception: its directory test reads the
+   **followed** kind, so a symlink to a directory counts as a directory there (`ref`, case
+   `l9b-s6/28`, both halves below).
+3. SOURCE's followed kind is `Dir` and not recursive → `cp: -r not specified; omitting directory
+   '<SOURCE>'`, skip (a symlink to a directory included, without `-r`; with `-r` that same source
+   falls through and is copied as a link node, same case).
 4. **Same file (literal keys)**: let `ks` and `kd` be SOURCE and the final destination made absolute
    against `ctx.cwd()` and lexically normalized as in the opening paragraph (no link is followed, no
    `real_path` call is made; the destination need not exist). When `ks == kd` byte for byte:
@@ -1465,7 +1468,11 @@ Per SOURCE (in order; later sources still run after a failure, final status 1 if
 6. `-n` and the destination exists (`stat(follow = false)` succeeds): silent skip, not a failure.
 7. For a `Dir` source, the traversal pre-flight of §5.32 row 12 on SOURCE (its limit failure ends the
    exec; it is not this row's diagnostic). Then `VfsAccess::copy(SOURCE, final destination,
-   recursive)`; on error `cp: cannot copy '<SOURCE>' to '<final destination>': <reason>` (a `fs_err`
+   recursive)`; on error, one narrow exception first: a literal-`Dir` source failing with `Exists`
+   (its final destination is an existing file) prints the reference's VFS leak
+   `cp: cannot copy '<SOURCE as typed>': EEXIST: file already exists, mkdir '<kd>'` with `kd` the
+   row-4 absolute lexically-normalized destination (`ref`, case `l9b-s6/25`). Every other copy error
+   is `cp: cannot copy '<SOURCE>' to '<final destination>': <reason>` (a `fs_err`
    reason after a custom prefix — the one two-operand diagnostic shape of this slice, written inline,
    not via `diag`; `Code::NoSpace` is `fs_err::fail_of`, never this text, §4.2). Placements already
    made by a failed directory transfer stay (opening contract).
@@ -1480,15 +1487,17 @@ fresh directory nodes included, `P-L9b-17`), minus recursion (a directory moves 
 minus `-r`/`-R`/`-p` (unknown options). Differences, each `ref` unless its row id says otherwise:
 scan options are `-f` (accepted, no observable effect — `rename`'s `transfer` already replaces a
 destination node or merges a directory as in §5.26), `-n` (silent skip when the final destination
-exists; the SOURCE stays), `-v`, `--verbose`; missing-word texts read `mv: missing file operand` and
-`mv: missing destination file operand after '<operand>'`; the per-source rows read: cannot-stat →
-`mv: cannot stat '<SOURCE>': <reason>`; same literal key →
-`mv: '<SOURCE>' and '<destination>' are the same file` (`P-L9b-13`; the command diagnoses it itself —
-left to `transfer`, `mv` on one key would silently succeed as a no-op); into itself (literal prefix,
+exists; the SOURCE stays), `-v`, `--verbose`; the missing-word text is the one
+`mv: missing destination file operand` for zero operands and for one operand alike (no
+`after '<operand>'` form; `ref`, case `l9b-s6/11`); the per-source rows read: cannot-stat →
+`mv: cannot stat '<SOURCE>': <reason>`; same literal key → a silent no-op with status 0: nothing is
+renamed, nothing is printed and it is not a failure (`ref`, case `l9b-s6/10` step 0 — `mv a.txt a.txt`;
+this silences the `kd == ks` part of row 5 for `mv`, and `P-L9b-13` covers only the comparison and
+quoting of messages that are printed); into itself (literal proper prefix,
 every `Dir` source) → `mv: cannot move '<SOURCE>' to a subdirectory of itself, '<destination>'`
 (`P-L9b-13`); rename failure → `mv: cannot move '<SOURCE>' to '<destination>': <reason>`; verbose
 success → `renamed '<SOURCE as typed>' -> '<final destination as constructed>'\n`. Rows 1, 2, 4, 5
-(without its recursive condition), 6, 7 (pre-flight for every `Dir` source, then `rename`) and 8 of
+(without its recursive condition and without its `kd == ks` part), 6, 7 (pre-flight for every `Dir` source, then `rename`) and 8 of
 §5.26 apply with those texts.
 
 ### 5.28 `ln` (S6)
@@ -1502,21 +1511,26 @@ operand` (none), the same with one operand (TARGET alone is not a form), and a t
 
 Per invocation:
 
-1. Without `-f`: `stat(LINK_NAME, follow = false)` succeeds → `ln: failed to create link
-   '<LINK_NAME>': File exists`, status 1. (A hard-link target that is a directory is found in step 3.)
+The create-failure prefix splits by kind everywhere it appears below (steps 1, 2 and 4): a hard link
+reads `ln: failed to create link '<LINK_NAME>': <reason>` and a symbolic link (`-s`) reads
+`ln: failed to create symbolic link '<LINK_NAME>': <reason>` (`ref`, cases `l9b-s6/12`, `l9b-s6/14`,
+`l9b-s6/15` and `l9b-s6/27`).
+
+1. Without `-f`: `stat(LINK_NAME, follow = false)` succeeds → that create-failure text with
+   `File exists` as its reason, status 1. (A hard-link target that is a directory is found in step 3.)
 2. With `-f`: `VfsAccess::remove(LINK_NAME, recursive = false, force = true)` first; a failure other
-   than `NotFound` is `ln: failed to create link '<LINK_NAME>': <reason>`, status 1. This is what makes
+   than `NotFound` is that create-failure text, status 1. This is what makes
    `-n` a no-op: the link node itself is removed, never its target directory's contents (`ref`).
 3. Symlink: `VfsAccess::symlink(TARGET, LINK_NAME)` — the kernel call is
    `symlink(link_target, link_path)`: TARGET is stored byte for byte, never resolved, LINK_NAME is the
-   link created. Hard link: `stat(TARGET, follow = false)`: missing → cannot-stat row
-   (`ln: failed to create hard link '<LINK_NAME>' => '<TARGET>'` is **not** used; the row is
-   `ln: cannot stat '<TARGET>': <reason>`, `unverified` text); a `Dir` →
+   link created. Hard link: `stat(TARGET, follow = false)`: missing →
+   `ln: failed to access '<TARGET>': <reason>` (`ref`, case `l9b-s6/15`; neither a cannot-stat text
+   nor a `failed to create hard link '…' => '…'` text is used); a `Dir` →
    `ln: '<TARGET>': hard link not allowed for directory`; else `VfsAccess::hard_link(TARGET, LINK_NAME)`
    — the kernel call is `hard_link(existing_path, new_path)` (content is shared until first write, L7a;
-   its `Permission` answer maps to the cannot-create row).
-4. Create failure: `ln: failed to create link '<LINK_NAME>': <reason>`, status 1 (a `fs_err` reason
-   after this prefix).
+   its `Permission` answer maps to the create-failure text above).
+4. Create failure: the kind-specific create-failure text above, status 1 (a `fs_err` reason after
+   that prefix).
 5. With `-v`: `'<LINK_NAME as typed>' -> '<TARGET as typed>'\n`, status 0.
 
 ### 5.29 `readlink` (S6)
@@ -1549,16 +1563,20 @@ Usage: `stat [OPTION]... FILE...`. Always follows a final symlink (`stat(follow 
 link-itself mode. Scan: `--help` rule first; `-c FORMAT` (attached or separate; there is no `--format`,
 which is an unrecognized option, `ref`) is the one working option and may repeat (the last wins); `-L`
 has a coverage id but is rejected like every
-other option letter (§5.33); a `-c` standing last with no word after it has the empty format, so
-`stat -c` alone is the missing-operand row (`unverified`). No operand: `stat: missing operand`, 1.
+other option letter (§5.33); a `-c` standing last with no word after it gives
+`stat: option requires an argument -- 'c'`, status 1, before any operand check (`ref`, case
+`l9b-s6/24`). No operand: `stat: missing operand`, 1.
 
 Per operand: `stat(follow = true)`; on failure `stat: cannot stat '<operand>': <reason>` (with
-`fs_err`), the others still print, final status 1. On success, with a FORMAT, one formatted line per
-operand (FORMAT plus `\n`); without, the default block below.
+`fs_err`), the others still print, final status 1. On success, with a non-empty FORMAT, one formatted
+line per operand (FORMAT plus `\n`); with an empty FORMAT (`-c ''`) or with none, the default block
+below (the empty form is `ref`, case `l9b-s6/20`, pinned through its three non-`Modify:` lines).
 
-**Format directives** (everything else is literal — an unknown directive or a trailing `%` prints as
-itself and `%%` prints `%`, `ref`; width and flags between `%` and the letter are not supported and
-print literally, `ref` for `%05s` and `%-10n`):
+**Format directives**: only a `%` directly followed by a letter of the table below is a directive.
+Any other `%` prints one `%` and the following byte is then scanned again from scratch — so `%%`
+prints `%%` (it never collapses), `%%s` prints `%` plus the size, an unknown `%Q` prints `%Q`, and
+width or flags between `%` and the letter make the whole thing print literally (`%05s`, `%-10n`); a
+trailing `%` prints `%` (each `ref`, case `l9b-s6/20`):
 
 | Directive | Prints |
 |---|---|
