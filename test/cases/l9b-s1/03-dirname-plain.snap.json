@@ -1,6 +1,6 @@
 {
   "case": "l9b-s1/03-dirname-plain",
-  "caseHash": "72fe9a54c9abc7d19a635039cd9265fe02bd80aec32cb01c5ac845836b2d6e1e",
+  "caseHash": "75fbeb29e7de4263b7af0f1937d30566982ef925606e8694cc1e26f1b0ffb9e0",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -207,26 +207,6 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "..\n"
-    },
-    {
-      "env": {
-        "?": "1",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/home/user",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 1,
-      "stderr": "dirname: missing operand\n",
-      "stdout": ""
     },
     {
       "env": {

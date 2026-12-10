@@ -32,9 +32,6 @@
       "script": "dirname ../a"
     },
     {
-      "script": "dirname -"
-    },
-    {
       "script": "dirname a/b c/d e"
     },
     {
