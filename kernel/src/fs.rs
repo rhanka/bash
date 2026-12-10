@@ -1629,6 +1629,73 @@ mod tests {
         );
     }
 
+    /// The default shell configuration of `__restore_default`, for the layout tests below.
+    fn default_cfg() -> crate::shell::Config<'static> {
+        crate::shell::Config {
+            profile: 1, grants: crate::shell::G_CUSTOM, default_layout: true, cwd: Some(b"/home/user"),
+            ..Default::default()
+        }
+    }
+
+    /// The ordinary calls `Shell::create` issues for the default layout, in its order: the reference the
+    /// fast default layout must reproduce entry for entry, inode for inode, byte for byte.
+    fn ordinary_default_layout(v: &Vfs, commands: &[&str]) {
+        let mkdir = |p: &[u8]| v.op(Op::Mkdir { path: p, recursive: true, mode: Some(0o755) }).expect_ok();
+        mkdir(b"/bin");
+        mkdir(b"/usr/bin");
+        mkdir(b"/home/user");
+        mkdir(b"/tmp");
+        mkdir(b"/dev/fd");
+        for p in [b"/dev/null".as_slice(), b"/dev/zero", b"/dev/stdin", b"/dev/stdout", b"/dev/stderr"] {
+            write(v, p, b"").expect_ok();
+        }
+        mkdir(b"/proc/self/fd");
+        for (p, d) in [
+            (b"/proc/version".as_slice(), b"Linux version 5.15.0-generic (just-bash) #1 SMP PREEMPT\n".as_slice()),
+            (b"/proc/self/exe", b"/bin/bash"),
+            (b"/proc/self/cmdline", b"bash\0"),
+            (b"/proc/self/comm", b"bash\n"),
+            (b"/proc/self/status", b"Name:\tbash\nState:\tR (running)\nPid:\t1\nPPid:\t0\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"),
+            (b"/proc/self/fd/0", b"/dev/stdin"),
+            (b"/proc/self/fd/1", b"/dev/stdout"),
+            (b"/proc/self/fd/2", b"/dev/stderr"),
+        ] {
+            write(v, p, d).expect_ok();
+        }
+        for name in commands {
+            let body = format!("#!/bin/bash\n# Built-in command: {name}\n");
+            for dir in ["/bin", "/usr/bin"] {
+                write(v, format!("{dir}/{name}").as_bytes(), body.as_bytes()).expect_ok();
+            }
+        }
+        // `Shell::create` clears the layout dirt of a volume that started pristine.
+        v.clear_dirty();
+    }
+
+    #[test]
+    fn the_default_layout_matches_the_ordinary_call_sequence() {
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
+        let fast = KRc::try_new_in(vol(1 << 20), &meta).ok().expect_ok();
+        let ordinary = vol(1 << 20);
+        let shell = crate::shell::Shell::create(fast.clone(), &default_cfg(), 1 << 40).expect_ok();
+        let names: std::vec::Vec<&str> = shell.commands.iter().map(|c| c.name).collect();
+        ordinary_default_layout(&ordinary, &names);
+        assert_eq!(state(&fast), state(&ordinary));
+    }
+
+    #[test]
+    fn a_refused_default_layout_records_the_dirt_it_created() {
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
+        let v = KRc::try_new_in(vol(4096), &meta).ok().expect_ok();
+        assert!(crate::shell::Shell::create(v.clone(), &default_cfg(), 1 << 40).is_err());
+        let created: std::vec::Vec<std::vec::Vec<u8>> =
+            v.inner.borrow().map.keys().map(|k| k.as_slice().to_vec()).filter(|k| k != b"/").collect();
+        let dirt: std::vec::Vec<std::vec::Vec<u8>> =
+            v.peek_dirty().expect_ok().iter().map(|e| e.path.as_slice().to_vec()).collect();
+        assert!(created.len() < 40 && !created.is_empty(), "{} entries", created.len());
+        assert_eq!(dirt, created);
+    }
+
     #[test]
     fn host_view_needs_exactly_one_waiter_with_live_fds() {
         let (a, b, c) = ((3, 1u64 << 63), (4, 1u64 << 62), (5, 0u64));
