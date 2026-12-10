@@ -17,7 +17,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     let budget = ctx.live_budget();
     if ops.is_empty() { return support::usage_error(ctx, "mkdir", b"missing operand", 1); }
-    let mut frame = Mkdir { cmd: "mkdir", operands: args, dash: support::Dash::Path, idx: 0, in_flight: None, aggregate: 0, buffers: new_buffers(budget)?, ops, failed: false, flags: u8::from(parents) | u8::from(verbose) << 1 };
+    let mut frame = Mkdir { args, ops, idx: 0, parents, verbose, in_flight: None, failed: false, cur: KBytes::new_in(budget), out: KBytes::new_in(budget), out_pos: 0, errs: KVec::new_in(budget) };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
@@ -64,54 +64,42 @@ pub(crate) fn diag_line(cmd: &str, prefix: &[u8], operand: &[u8], code: Code, bu
     Ok(line)
 }
 
-/// The two frame buffers of mkdir, rmdir and rm: verbose stdout first, buffered diagnostics second.
-pub(crate) fn new_buffers(budget: &crate::mem::Budget) -> Result<KVec<support::Input>, crate::mem::MemError> {
-    let mut buffers = KVec::<support::Input>::new_in(budget);
-    buffers.try_push(support::Input { operand: None, data: crate::mem::KChunks::new_in(budget) })?;
-    buffers.try_push(support::Input { operand: None, data: crate::mem::KChunks::new_in(budget) })?;
-    Ok(buffers)
-}
-
 /// Writes buffered diagnostics after stdout is flushed, so a shared sink keeps operand order.
 #[inline(always)]
-pub(crate) fn emit_errs(ctx: &mut CmdCtx<'_>, data: &crate::mem::KChunks) -> Result<(), Fail> {
-    let total = data.len();
-    ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64).max(1))?;
-    if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
-    let (mut pos, mut buf) = (0u64, [0u8; BYTE_CHUNK]);
-    while pos < total {
-        let n = data.read_at(pos, &mut buf);
-        if n == 0 { break; }
-        ctx.stderr(buf.get(..n).unwrap_or(b""))?;
-        pos = pos.saturating_add(n as u64);
+pub(crate) fn emit_errs(ctx: &mut CmdCtx<'_>, errs: &KVec<KBytes>) -> Result<(), Fail> {
+    for line in errs.iter() {
+        support::write_stderr_parts(ctx, &[line])?;
     }
     Ok(())
 }
 
-/// Flushes buffered verbose stdout, then writes buffered diagnostics on `Done`.
-pub(crate) fn flush_buffers(ctx: &mut CmdCtx<'_>, buffers: &KVec<support::Input>, written: &mut u64) -> Result<CmdPoll, Fail> {
-    let Some(out) = buffers.get(0) else { return Ok(CmdPoll::Done(0)); };
-    let poll = support::flush_chunks(ctx, &out.data, written)?;
-    if matches!(poll, CmdPoll::Done(_)) {
-        if let Some(errs) = buffers.get(1) { emit_errs(ctx, &errs.data)?; }
+/// Flushes the buffered verbose lines to stdout; `Done(status)` when the buffer is empty.
+#[inline(always)]
+pub(crate) fn flush_out(ctx: &mut CmdCtx<'_>, out: &KBytes, pos: &mut usize, failed: bool) -> Result<CmdPoll, Fail> {
+    if *pos == 0 && !out.is_empty() && !ctx.fiber.out_len_ok(out.len() as u64) { return Err(Fail::Output); }
+    while *pos < out.len() {
+        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+        let end = pos.saturating_add(BYTE_CHUNK).min(out.len());
+        let chunk = out.get(*pos..end).unwrap_or(b"");
+        if chunk.is_empty() { break; }
+        ctx.stdout(chunk)?;
+        *pos = end;
     }
-    Ok(poll)
+    Ok(CmdPoll::Done(i32::from(failed)))
 }
 
-/// Field layout mirrors `support::Inputs` (plus the trailing flags byte) so this frame
-/// shares its drop glue instead of adding a new one (size rule R10).
-#[allow(dead_code)]
 struct Mkdir {
-    cmd: &'static str,
-    operands: KVec<KBytes>,
-    dash: support::Dash,
-    idx: usize,
-    in_flight: Option<VfsAccess>,
-    aggregate: u64,
-    buffers: KVec<support::Input>,
+    args: KVec<KBytes>,
     ops: KVec<usize>,
+    idx: usize,
+    parents: bool,
+    verbose: bool,
+    in_flight: Option<VfsAccess>,
     failed: bool,
-    flags: u8,
+    cur: KBytes,
+    out: KBytes,
+    out_pos: usize,
+    errs: KVec<KBytes>,
 }
 
 impl CmdFrame for Mkdir {
@@ -124,21 +112,15 @@ impl CmdFrame for Mkdir {
                         self.in_flight = None;
                         match reply {
                             Ok(_) => {
-                                if self.flags & 2 != 0 {
-                                    let oi = self.ops.get(self.idx).copied().unwrap_or(0);
-                                    if let (Some(w), Some(buf)) = (self.operands.get(oi), self.buffers.get_mut(0)) {
-                                        buf.data.try_append(b"mkdir: created directory '")?;
-                                        buf.data.try_append(w.as_slice())?;
-                                        buf.data.try_append(b"'\n")?;
-                                    }
+                                if self.verbose {
+                                    self.out.try_extend_from_slice(b"mkdir: created directory '")?;
+                                    self.out.try_extend_from_slice(&self.cur)?;
+                                    self.out.try_extend_from_slice(b"'\n")?;
                                 }
                             }
                             Err(code) => {
                                 if code == Code::NoSpace { return Err(fs_err::fail_of(code)); }
-                                let oi = self.ops.get(self.idx).copied().unwrap_or(0);
-                                let w = self.operands.get(oi).map_or(b"".as_slice(), KBytes::as_slice);
-                                let line = diag_line(self.cmd, b"cannot create directory", w, code, ctx.live_budget())?;
-                                if let Some(buf) = self.buffers.get_mut(1) { buf.data.try_append(line.as_slice())?; }
+                                self.errs.try_push(diag_line("mkdir", b"cannot create directory", &self.cur, code, ctx.live_budget())?)?;
                                 self.failed = true;
                             }
                         }
@@ -148,16 +130,17 @@ impl CmdFrame for Mkdir {
                 continue;
             }
             if self.idx >= self.ops.len() {
-                return match flush_buffers(ctx, &self.buffers, &mut self.aggregate)? {
-                    CmdPoll::Done(_) => Ok(CmdPoll::Done(i32::from(self.failed))),
+                return match flush_out(ctx, &self.out, &mut self.out_pos, self.failed)? {
+                    CmdPoll::Done(_) => { emit_errs(ctx, &self.errs)?; Ok(CmdPoll::Done(i32::from(self.failed))) }
                     other => Ok(other),
                 };
             }
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
             let oi = self.ops.get(self.idx).copied().unwrap_or(0);
-            let w = self.operands.get(oi).map_or(b"".as_slice(), KBytes::as_slice);
-            self.in_flight = Some(VfsAccess::mkdir(ctx, w, self.flags & 1 != 0, None)?);
+            self.cur.clear();
+            if let Some(a) = self.args.get(oi) { self.cur.try_extend_from_slice(a.as_slice())?; }
+            self.in_flight = Some(VfsAccess::mkdir(ctx, &self.cur, self.parents, None)?);
         }
     }
 }
