@@ -1,15 +1,20 @@
-# feat: L9b slice S3 line filters (uniq tac rev nl paste)
+# feat: L9b S3 follow-up — uniq (stacked on PR #111)
 
 ## Objective
-Implement slice S3 of lot L9b (`spec/lots/L9b.md` section 5.13-5.17): the two
-whole-input line filters `tac`, `rev` (`paste`, `nl` and `uniq` moved to
-follow-up patches, see BR03-EX1/BR04-EX1 below), plus `support/lines`,
-to just-bash parity proven by the recorded oracle cases.
+Build the `uniq` follow-up slice of lot L9b S3 (`spec/lots/L9b.md` section
+5.13) from `tmp/followup-uniq.patch` (moved out of PR #111 by BR04-EX1),
+adapted onto `feat/l9b-s3-line-filters`: the `uniq` command with its INPUT
+OUTPUT form, the shared `support/fs_err` words, and the S3 oracle cases
+01-06, 22, 23, 26, 27, to just-bash parity proven by recorded snapshots and
+direct Group D assertions. Stop lines, judged against the stacked base:
+at most 1,200 hand-written changed lines and at most 3,800 gzip bytes of
+`dist/js/kernel/kernel.core.wasm` (spec section 2.3, S3 row).
 
 ## Scope / Guardrails
-- Scope limited to the five command files, `support/lines.rs`, its `mod.rs`
-  declaration, registry counts, the slice cases and parity test (see below).
-- Make-only workflow; branch work in worktree `tmp/l9b-s3`.
+- Scope limited to `uniq.rs`, `support/fs_err.rs`, the `support/lines.rs`
+  kind constant, the `SliceFrame` fields/dispatch (BR05-EX1 below), registry
+  counts, the slice cases and parity test (see below).
+- Make-only workflow; branch work in worktree `tmp/l9b-s3b`.
 - Commits via the lane clone (worktree index is read-only): atomic, at most
   150 changed lines each, author/committer Fabien Antoine, no AI attribution.
 - Zero Python. All new text in English.
@@ -19,9 +24,11 @@ to just-bash parity proven by the recorded oracle cases.
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/mod.rs` (only the `COVERAGE_FEATURES.len()` literal, spec 2.4 item 1)
-  - `kernel/src/cmd/support/mod.rs` (only the `lines` module declaration, spec 2.4 item 3)
-  - `kernel/src/cmd/{uniq,tac,rev,nl,paste}.rs`
+  - `kernel/src/cmd/support/mod.rs` (only the `lines` and `fs_err` module declarations, spec 2.4 item 3)
+  - `kernel/src/cmd/uniq.rs`
+  - `kernel/src/cmd/support/fs_err.rs` (consumer-created under spec 2.4 item 3; owner S5 drops its copy at rebase)
   - `kernel/src/cmd/support/lines.rs`
+  - `kernel/src/cmd/support/slice.rs` (BR05-EX1 only: uniq fields and kind dispatch)
   - `test/cases/l9b-s3/**`, `test/parity/l9b-s3.test.mjs`, `test/l9b-s3-*.test.mjs`
   - `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (only spec 2.4 item 4 registry lists)
   - `test/parity/exclusions.json` (only removal of this slice's own pending entries)
@@ -60,6 +67,12 @@ to just-bash parity proven by the recorded oracle cases.
   to `tmp/followup-nl.patch` and `uniq` (with its `fs_err` consumer copy)
   to `tmp/followup-uniq.patch`, leaving `tac` and `rev` on this branch;
   rollback — apply the uniq, nl and paste patches in that order.
+- `BR05-EX1` (this follow-up slice): reason — `uniq` folds its run state
+  into the existing `SliceFrame` (`kernel/src/cmd/support/slice.rs`, the
+  BR01-EX1 pattern inherited from the stacked base) instead of a second
+  frame type; impact — `slice.rs` gains uniq fields and kind dispatch only,
+  `head`/`tail`/`tac`/`rev` behaviour is unchanged, and no frame leaks when
+  dropped while suspended; rollback — revert the follow-up commits.
 - `BR02-EX1` (review-111-r2 fix round): reason — NB1 needs uniq's private
   errno words replaced by the shared `support/fs_err` (spec 2.4 item 3
   consumer-creates rule); impact — `fs_err.rs` is created byte-identical to
@@ -81,17 +94,15 @@ to just-bash parity proven by the recorded oracle cases.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm worktree `tmp/l9b-s3` (branch `feat/l9b-s3-line-filters`, at `spec/l9b`).
-  - [x] Baseline build; gzip size and R4 count recorded before changes.
-- [x] **Lot 1 — Shared line index**
-  - [x] `kernel/src/cmd/support/lines.rs` (spec 4.2 surface) + `mod.rs` declaration.
-  - [x] Lot gate: build + `cargo test` for the touched module.
-- [x] **Lot 2 — Commands**
-  - [x] `tac`, `rev`, `uniq` (incl. OUTPUT write), `nl`, `paste`.
-  - [x] Registry count 225 -> 237; `test/l1b-exec.test.mjs`, `test/l2.test.mjs` lists.
+  - [x] Confirm worktree `tmp/l9b-s3b` (branch `feat/l9b-s3b-uniq`, stacked on PR #111).
+  - [x] Baseline build; gzip size recorded before changes (402,473 bytes).
+- [x] **Lot 1 — Shared support**
+  - [x] `support/fs_err.rs` (spec 4.2) + `mod.rs` declaration; `K_UNIQ` in `support/lines.rs`.
+- [x] **Lot 2 — Command**
+  - [x] `uniq` (incl. OUTPUT write) folded into `SliceFrame` (BR05-EX1); registry count 225 -> 229.
 - [x] **Lot 3 — Oracle cases**
-  - [x] 26 cases under `test/cases/l9b-s3/`, snapshots recorded black-box.
-  - [x] `test/parity/l9b-s3.test.mjs`; Group D rows asserted directly.
+  - [x] Cases 01-06, 22, 23, 26, 27 under `test/cases/l9b-s3/`, snapshots re-recorded black-box.
+  - [x] `test/parity/l9b-s3.test.mjs`; Group D `P-L9b-4` asserted directly with final fs and negative controls.
 - [x] **Lot N — Final validation**
   - [x] `node tools/build.mjs`; narrow tests green; size and R4 deltas measured.
   - [x] Bundle for the conductor; `tmp/REPORT.md`.
