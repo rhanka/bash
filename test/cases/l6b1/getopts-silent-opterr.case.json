@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/getopts-silent-opterr",
+  "steps": [
+    {
+      "script": "set -- -x -b; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \":ab:\" o; echo \"1:$?:$o:$OPTARG:$OPTIND\"; getopts \":ab:\" o; echo \"2:$?:$o:$OPTARG:$OPTIND\"; getopts \":ab:\" o; echo \"3:$?:$o:$OPTARG:$OPTIND\"; set -- -b; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \":b:\" o; echo \"m:$?:$o:$OPTARG:$OPTIND\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "getopts"
+  ],
+  "title": "getopts leading-colon silent mode for unknown and missing-argument options"
+}

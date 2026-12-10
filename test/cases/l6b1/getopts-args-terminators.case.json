@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/getopts-args-terminators",
+  "steps": [
+    {
+      "script": "OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"ab\" o -a -b; echo \"1:$?:$o:$OPTIND\"; getopts \"ab\" o -a -b; echo \"2:$?:$o:$OPTIND\"; getopts \"ab\" o -a -b; echo \"3:$?:$o:$OPTIND\"; set -- -- -a; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a\" o; echo \"dd:$?:$o:$OPTIND\"; getopts \"a\" o; echo \"dd2:$?:$o:$OPTIND\"; set -- - -a; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a\" o; echo \"dash:$?:$o:$OPTIND\"; set -- word -a; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a\" o; echo \"nw:$?:$o:$OPTIND\"; set -- -+ -a; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"+a\" o; echo \"p1:$?:$o:$OPTIND\"; getopts \"+a\" o; echo \"p2:$?:$o:$OPTIND\"; o=preset; OPTARG=preset; set -- word; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a\" o; echo \"end:$?:$o:$OPTARG:$OPTIND\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "getopts"
+  ],
+  "title": "getopts explicit args, -- and lone dash terminators, first non-option stop, plus optstring, end state overwrites"
+}
