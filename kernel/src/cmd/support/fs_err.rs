@@ -6,6 +6,7 @@ use crate::fs::Code;
 use crate::mem::MemError;
 
 /// The reason words of a filesystem failure, `ref` (section 4.2 table).
+/// `NoSpace` shares the I/O words: callers route it through `fail_of` first, never `diag`.
 pub(crate) fn reason(code: Code) -> &'static str {
     match code {
         Code::NotFound => "No such file or directory",
@@ -16,11 +17,10 @@ pub(crate) fn reason(code: Code) -> &'static str {
         Code::Permission => "Permission denied",
         Code::Invalid => "Invalid argument",
         Code::TooLarge => "File too large",
-        Code::NoSpace => "No space left on device",
         Code::Busy => "Device or resource busy",
         Code::CrossDevice => "Invalid cross-device link",
         Code::ReadOnly => "Read-only file system",
-        Code::Unsupported | Code::Io => "Input/output error",
+        Code::Unsupported | Code::Io | Code::NoSpace => "Input/output error",
         Code::LinkLoop => "Too many levels of symbolic links",
     }
 }
