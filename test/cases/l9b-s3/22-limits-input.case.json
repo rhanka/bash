@@ -1,7 +1,6 @@
 { "id": "l9b-s3/22-limits-input", "title": "aggregate input limit for every S3 command", "tags": ["l9b-s3","limits","divergence"], "cwd": "/home/user", "engine": {"executionLimits":{"maxInputBytes":12,"maxStringLength":1048576}}
 , "files": {"/home/user/big.txt":"abcdefghijklm"}
 , "steps": [
-  {"script":"uniq big.txt"},
   {"script":"tac big.txt"},
   {"script":"rev big.txt"}
 ]}

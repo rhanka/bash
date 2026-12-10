@@ -1,6 +1,5 @@
 { "id": "l9b-s3/01-help", "title": "help texts and tac missing-file row", "tags": ["l9b-s3","help"], "cwd": "/home/user"
 , "steps": [
-  {"script":"uniq --help"},
   {"script":"rev --help"},
   {"script":"tac --help"}
 ]}

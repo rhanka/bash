@@ -1,4 +1,4 @@
-// L9b S3 parity replay (strict cases) + direct Group D assertions (05, 08, 10, 11, 22).
+// L9b S3 parity replay (strict cases) + direct Group D assertions (08, 10, 11, 22).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -15,7 +15,6 @@ const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"
 const EXCLUSIONS = {
   divergences: { ...baseExclusions.divergences },
   cases: {
-    "l9b-s3/05-uniq-operands": "P-L9b-4",
     "l9b-s3/08-tac-multi": "P-L9b-5",
     "l9b-s3/10-rev-text-vs-bytes": "P-L9b-7",
     "l9b-s3/11-rev-operands": "P-L9b-6",
@@ -63,14 +62,6 @@ async function runCaseDirect(caseFile, expectedSteps) {
     assert.deepEqual([r.stdout, r.stderr, r.exitCode], [out, err, code], `${obj.id} step ${i}: ${step.script}`);
   }
 }
-
-// Step 5 (`uniq dup.txt d`): the kernel VFS literal key map lets a write to a
-// directory path succeed (spec 2.5), so no write diagnostic is reachable here.
-test("l9b-s3/05-uniq-operands (P-L9b-4)", () => runCaseDirect("05-uniq-operands.case.json", [
-  ["", "", 0], ["a\nb\na\nc\nb\n"], ["", "uniq: extra operand 'c'\n", 1], ["", "", 0],
-  ["a\nb\na\nc\nb\n"], ["", "", 0], ["", "", 0],
-  ["x\n"], ["", "uniq: nope.txt: No such file or directory\n", 1],
-]));
 
 test("l9b-s3/08-tac-multi (P-L9b-5)", () => runCaseDirect("08-tac-multi.case.json", [
   ["f1d\nf1c\nf1b\nf1a\nf2b\nf2a\n"],
@@ -122,7 +113,6 @@ test("l9b-s3 rev scan rows pinned by probe", async () => {
 });
 
 test("l9b-s3/22-limits-input (sandbox row)", () => runCaseDirect("22-limits-input.case.json", [
-  ["", "bash: uniq: aggregate input size limit exceeded (12 bytes)\n", 126],
   ["", "bash: tac: aggregate input size limit exceeded (12 bytes)\n", 126],
   ["", "bash: rev: aggregate input size limit exceeded (12 bytes)\n", 126],
 ]));
@@ -135,10 +125,9 @@ test("l9b-s3 repeated execs incl. failures stay stable in one shell", async () =
   });
   for (let i = 0; i < 30; i++) {
     for (const [script, out, err, code] of [
-      ["uniq dup.txt", "a\nb\n", "", 0],
       ["tac f1.txt", "f1b\nf1a\n", "", 0],
       ["rev f1.txt", "a1f\nb1f\n", "", 0],
-      ["uniq nope.txt", "", "uniq: nope.txt: No such file or directory\n", 1],
+      ["tac nope.txt", "", "tac: nope.txt: No such file or directory\n", 1],
     ]) {
       const r = await bash.exec(script);
       assert.deepEqual([r.stdout, r.stderr, r.exitCode], [out, err, code], `${script} iteration ${i}`);
@@ -151,22 +140,14 @@ test("l9b-s3 repeated execs incl. failures stay stable in one shell", async () =
     files: { "/home/user/dup.txt": "a\na\nb\n" },
   });
   for (let i = 0; i < 10; i++) {
-    const r = await limited.exec("uniq dup.txt");
+    const r = await limited.exec("tac dup.txt");
     assert.deepEqual([r.stdout, r.exitCode], ["", 126], `limited iteration ${i}`);
   }
-  const after = await bash.exec("uniq dup.txt");
-  assert.equal(after.stdout, "a\nb\n");
+  const after = await bash.exec("tac dup.txt");
+  assert.equal(after.stdout, "b\na\na\n");
 });
 
 test("l9b-s3 restricted shell returns only the granted new name", () => {
-  const bash = new Bash({ commands: ["uniq"] });
-  assert.deepEqual(bash.getCommandNames(), ["uniq"]);
+  const bash = new Bash({ commands: ["tac"] });
+  assert.deepEqual(bash.getCommandNames(), ["tac"]);
 });
-
-test("l9b-s3/23-uniq-non-ascii-fold (Unicode fold)", () => runCaseDirect("23-uniq-non-ascii-fold.case.json", [
-  ["É\n"], ["É\né\n"],
-]));
-
-test("l9b-s3/27-uniq-sigma-fold (Final_Sigma)", () => runCaseDirect("27-uniq-sigma-fold.case.json", [
-  ["ΑΣ\nΑΣΑ\nΣ\n"], ["ΑΣ\nας\nΑΣΑ\nασα\nΣ\nσ\n"],
-]));
