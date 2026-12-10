@@ -413,10 +413,6 @@ impl Fiber {
             }
         }
         let pre_val: Option<KBytes> = self.env.get(base).map(|e| bytes_in(&e.value, &self.live)).transpose()?;
-        if kind.is_declare() && flags.global && self.vm.call_depth > 0 && self.has_hidden_global(base) {
-            self.apply_hidden_global(kind, flags, base, rhs, append, sub, snap)?;
-            return Ok(false);
-        }
         let local_eff = flags.local_effective(kind, self.vm.call_depth);
         let rebinding = rebinding_n || (flags.clear & VarAttrs::NAMEREF != 0 && kind.is_declare());
         let target: KBytes = if rebinding {
@@ -726,23 +722,6 @@ impl Fiber {
         Ok(())
     }
 
-    /// `declare -g` scalar/subscript/bare operands update the outermost shadowing cell
-    /// directly (§4.1 item 3, P-L6a-5): the visible local binding stays untouched.
-    #[allow(clippy::too_many_arguments)]
-    fn apply_hidden_global(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs: Option<&[u8]>, append: bool, sub: Option<(&[u8], &[u8])>, snap: &mut DeclUndoLog) -> Result<(), Fail> {
-        self.snapshot_hidden(base, snap)?;
-        let mut taken_s: Option<EnvValue> = None;
-        let mut taken_a: Option<ShellArray> = None;
-        self.take_hidden(base, &mut taken_s, &mut taken_a);
-        let rebinding_n = flags.set & VarAttrs::NAMEREF != 0;
-        let assoc_eff = flags.assoc || matches!(taken_a, Some(ShellArray::Assoc(_)));
-        let res = self.mutate_hidden(kind, flags, base, rhs, append, sub, rebinding_n, assoc_eff, &mut taken_s, &mut taken_a);
-        let exported_now = taken_s.as_ref().map_or_else(|| self.arrays.has_attr(base, VarAttrs::EXPORTED), |e| e.exported);
-        let declared_now = taken_s.is_none() && taken_a.is_none() && self.arrays.has_attr(base, VarAttrs::DECLARED);
-        self.put_hidden(base, taken_s, taken_a, exported_now, declared_now)?;
-        res
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn mutate_hidden(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs: Option<&[u8]>, append: bool, sub: Option<(&[u8], &[u8])>, rebinding_n: bool, assoc_eff: bool, taken_s: &mut Option<EnvValue>, taken_a: &mut Option<ShellArray>) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
@@ -943,31 +922,6 @@ impl Fiber {
         Ok(Some(v as u64))
     }
 
-    /// `declare -g` array literal via the same binding swap.
-    #[allow(clippy::too_many_arguments)]
-    fn apply_hidden_literal(&mut self, flags: &DeclFlags, ast: &Ast, target: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], _live: &mut DeclUndoLog, snap: &mut DeclUndoLog) -> Result<(), Fail> {
-        self.snapshot_hidden(target, snap)?;
-        let mut saved_s: Option<EnvValue> = None;
-        let mut saved_a: Option<ShellArray> = None;
-        self.swap_in_global(target, &mut saved_s, &mut saved_a)?;
-        let pre_cells = self.frame_cells();
-        let mut local_live: DeclUndoLog = DeclUndoLog::new_in(&self.live);
-        let mut local_snap: DeclUndoLog = DeclUndoLog::new_in(&self.live);
-        let mut flags2 = *flags;
-        flags2.global = false;
-        let res = self.apply_literal_operand(DeclKind::Declare, &flags2, ast, target, append, groups, pre, &mut local_live, &mut local_snap);
-        if let Err(f) = &res {
-            if f.is_limit() {
-                self.rollback_undo(&mut local_live, &mut local_snap, pre_cells, true);
-            }
-        }
-        self.swap_out_global(target, saved_s, saved_a, pre_cells)?;
-        match res {
-            Ok(()) => Ok(()),
-            Err(f) => Err(f),
-        }
-    }
-
     /// Applies one `name=(...)` / `name+=(...)` operand (literal-assign builtin path).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
@@ -984,9 +938,6 @@ impl Fiber {
             return Ok(());
         }
         let target: KBytes = if end.as_slice() == name { bytes_in(name, &self.live)? } else { end };
-        if kind.is_declare() && flags.global && self.vm.call_depth > 0 && self.has_hidden_global(target.as_slice()) {
-            return self.apply_hidden_literal(flags, ast, target.as_slice(), append, groups, pre, undo, snap);
-        }
         let existing_assoc = self.arrays.is_assoc(target.as_slice());
         let assoc_eff = if kind == DeclKind::Local { existing_assoc } else { flags.assoc || existing_assoc };
         let raw = kind == DeclKind::Local && !assoc_eff;
