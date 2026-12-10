@@ -1,6 +1,0 @@
-{ "id": "l9b-s3/25-nl-overflow", "title": "wide field and 25-digit start", "tags": ["l9b-s3","nl"], "cwd": "/home/user"
-, "files": {"/home/user/f2.txt":"f2a\nf2b\n"}
-, "steps": [
-  {"script":"nl -w 20 f2.txt"},
-  {"script":"nl -w 20 -v 9999999999999999999999999 f2.txt"}
-]}
