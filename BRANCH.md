@@ -45,13 +45,25 @@ change. Keep only changes that save gzip bytes after `node tools/build.mjs`.
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
-  - [ ] Record baseline gzip bytes and R4 panic-site count.
-  - [ ] Confirm scope boundaries; no exceptions needed.
-- [ ] **Lot 1 — Shrink top functions**
-  - [ ] Measure each change with `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c` after `node tools/build.mjs`; keep only gzip wins.
-  - [ ] Run touched-module cargo tests and touched-area parity tests per change.
-- [ ] **Lot 2 — Final validation**
-  - [ ] Last state builds (`node tools/build.mjs`) and passes touched tests.
-  - [ ] Report in `tmp/REPORT.md`: bytes saved per commit, R4 delta, remaining candidates.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Record baseline gzip bytes and R4 panic-site count.
+    Baseline: 406,139 gzip bytes (1,025,493 raw), R4 3,596 / ceiling 3,599.
+  - [x] Confirm scope boundaries; exception BR01-EX1 declared above.
+- [x] **Lot 1 — Shrink top functions**
+  - [x] Measure each change with `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c` after `node tools/build.mjs`; keep only gzip wins.
+  - [x] Run touched-module cargo tests and touched-area parity tests per change.
+  - Results (gzip delta per commit, cumulative −2,489 to 403,650):
+    coverage_id binary search −1,264; KVec grow core −164; KBox alloc core
+    −311; KRc/KMap alloc core reuse −284; KVec drop core −15; KChunks core
+    reuse −16; grep long-option table −181; cut option-loc scan −135;
+    statement-list frame push −15; loop frame push −116; cold-frame error
+    returns +12 for R4 −3 (net R4 3,595). Reverted as gzip-neutral or worse:
+    fmt_in-to-joined conversions in arith/vm (+292), printf literal-percent
+    merge (+1), fs op lookup dedup (+15), reserve inline(never) (+1),
+    If/PipelineStage frame helpers (+121), parser step outlining (+514).
+- [x] **Lot 2 — Final validation**
+  - [x] Last state builds (`node tools/build.mjs`) and passes touched tests.
+    Full kernel lib suite: 677 passed. All parity files: 442 passed,
+    43 skipped, 0 failed.
+  - [x] Report in `tmp/REPORT.md`: bytes saved per commit, R4 delta, remaining candidates.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
