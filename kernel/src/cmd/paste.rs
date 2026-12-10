@@ -106,7 +106,71 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(poll)
 }
 
+fn is_stdin(f: &LineFrame, s: usize) -> bool {
+    f.inputs.operands().get(s).map_or(false, |o| o.as_slice() == b"-")
+}
+
+/// The first `-` operand: its input holds the whole shared stdin queue.
+fn stdin_src(f: &LineFrame) -> Option<usize> {
+    (0..f.inputs.operands().len()).find(|&s| is_stdin(f, s))
+}
+
+/// `(lo, hi)` of source `s` in the flat index; `range_starts` holds one
+/// cumulative line count per source plus the leading 0 and the final total.
+/// Byte offsets stay relative to the source's own input data.
+fn src_range(f: &LineFrame, s: usize) -> (usize, usize) {
+    let lo = f.range_starts.get(s).copied().unwrap_or(0) as usize;
+    let hi = f.range_starts.get(s.saturating_add(1)).copied().unwrap_or(0) as usize;
+    (lo, hi)
+}
+
+fn cell(f: &mut LineFrame, s: usize, ix: &LineIx) -> Result<(), Fail> {
+    match f.inputs.inputs().get(s) {
+        Some(inp) => { line_bytes(&inp.data, ix, &mut f.line)?; f.out_buf.try_append(&f.line)?; }
+        None => {}
+    }
+    Ok(())
+}
+
+fn delim(f: &mut LineFrame, gap: usize) -> Result<(), Fail> {
+    let dn = f.delims.len();
+    let d: &[u8] = if dn == 0 { b"" } else { f.delims.get(gap % dn).map_or(b"".as_slice(), KBytes::as_slice) };
+    f.out_buf.try_append(d)?;
+    Ok(())
+}
+
 #[inline(never)]
-pub(crate) fn resume(_f: &mut LineFrame, _ctx: &mut CmdCtx<'_>, _outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    if f.phase == 0 {
+        if let Some(poll) = f.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
+        if f.inputs.any_failed() {
+            f.inputs.write_failures(ctx)?;
+            return Ok(CmdPoll::Done(1));
+        }
+        if f.range_starts.is_empty() { f.range_starts.try_push(0)?; }
+        f.phase = 1;
+    }
+    if f.phase == 1 {
+        // Index every source into `lines` (scratch in `range_ends`), so the
+        // compute phase can walk rows across sources. `idx` is the build
+        // cursor here and the serial index below; `rev`/`lines_for` become
+        // the stdin queue segment bounds in `lines` at the end of the build.
+        while f.idx < f.inputs.operands().len() {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            let s = f.idx;
+            let Some(inp) = f.inputs.inputs().get(s) else { break; };
+            index_into(&inp.data, &mut |u| ctx.charge_work(u), &mut f.range_ends, 0)?;
+            for ix in f.range_ends.iter() { f.lines.try_push(*ix)?; }
+            f.range_starts.try_push(ix_count(&f.lines) as u64)?;
+            f.idx = f.idx.saturating_add(1);
+        }
+        match stdin_src(f) {
+            Some(q) => { let (lo, hi) = src_range(f, q); f.rev = lo; f.lines_for = hi; }
+            None => { f.rev = 0; f.lines_for = 0; }
+        }
+        f.idx = 0;
+        f.phase = 2;
+    }
     Ok(CmdPoll::Done(0))
 }
