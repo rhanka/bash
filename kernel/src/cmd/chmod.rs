@@ -104,9 +104,6 @@ fn apply_sym(clauses: &[Clause], cur: u32, is_dir: bool) -> u32 {
     mode
 }
 
-fn start(_ctx: &mut CmdCtx<'_>, _args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
-    Ok(CmdPoll::Done(0))
-}
 fn mode_error(ctx: &mut CmdCtx<'_>, word: &[u8]) -> Result<CmdPoll, Fail> {
     support::write_stderr_parts(ctx, &[b"chmod: invalid mode: '", word, b"'\n"])?;
     Ok(CmdPoll::Done(1))
@@ -193,6 +190,7 @@ impl Chmod {
         self.phase = Phase::Load;
     }
 }
+
 impl CmdFrame for Chmod {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
@@ -287,4 +285,59 @@ impl CmdFrame for Chmod {
             });
         }
     }
+}
+
+fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    if support::wants_help(&args) { return support::help(ctx, HELP); }
+    ctx.charge_work((args.len() as u64).saturating_add(1))?;
+    let budget = ctx.live_budget();
+    let (mut recursive, mut verbose, mut seen_dd) = (false, false, false);
+    let mut mode_i: Option<usize> = None;
+    let mut i = 0usize;
+    while let Some(arg) = args.get(i) {
+        let w = arg.as_slice();
+        if seen_dd { mode_i = Some(i); break; }
+        if w == b"--" { seen_dd = true; i = i.saturating_add(1); continue; }
+        if w == b"-R" || w == b"--recursive" { recursive = true; i = i.saturating_add(1); continue; }
+        if w == b"-v" || w == b"--verbose" { verbose = true; i = i.saturating_add(1); continue; }
+        if w.starts_with(b"--") { return support::unknown_option(ctx, "chmod", w); }
+        if w.len() > 1 && w.starts_with(b"-") && w.get(1..).is_some_and(|r| r.iter().all(|&b| b == b'R' || b == b'v')) {
+            for &b in w.get(1..).unwrap_or(b"") {
+                if b == b'R' { recursive = true; } else { verbose = true; }
+            }
+            i = i.saturating_add(1);
+            continue;
+        }
+        mode_i = Some(i);
+        break;
+    }
+    let mi = match mode_i {
+        Some(v) => v,
+        None => return support::usage_error(ctx, "chmod", b"missing operand", 1),
+    };
+    let mode_word: &[u8] = args.get(mi).map_or(b"", KBytes::as_slice);
+    let parsed = match parse_mode(mode_word, budget)? {
+        Some(p) => p,
+        None => return mode_error(ctx, mode_word),
+    };
+    if mi.saturating_add(1) >= args.len() { return support::usage_error(ctx, "chmod", b"missing operand", 1); }
+    let mut ops = KVec::<KBytes>::new_in(budget);
+    let mut j = mi.saturating_add(1);
+    while j < args.len() {
+        if let Some(w) = args.get(j) { let o = crate::util::bytes_in(w.as_slice(), budget)?; ops.try_push(o)?; }
+        j = j.saturating_add(1);
+    }
+    let mut frame = Chmod {
+        ops, parsed, idx: 0, phase: Phase::Load, in_flight: None, failed: false,
+        targets: KVec::new_in(budget), t_idx: 0, pending: 0,
+        max_depth: limit_u32(ctx, "maxTraversalDepth", u32::MAX),
+        max_entries: limit_u32(ctx, "maxTraversalEntries", u32::MAX),
+        recursive, verbose, tail: KVec::new_in(budget),
+    };
+    let poll = frame.resume(ctx, None)?;
+    if !matches!(poll, CmdPoll::Done(_)) {
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
+        ctx.suspend(dyn_frame(boxed));
+    }
+    Ok(poll)
 }
