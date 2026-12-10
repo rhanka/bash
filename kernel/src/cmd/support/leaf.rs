@@ -8,7 +8,7 @@ use crate::mem::{Budget, KBytes, KChunks, KVec};
 
 pub(crate) enum LeafPhase { Acquire, Collect, Process, Merge, Emit, Flush }
 
-pub(crate) enum LeafKind { Comm, Expand }
+pub(crate) enum LeafKind { Comm, Expand, Unexpand }
 
 pub(crate) struct LeafFrame {
     pub kind: LeafKind,
@@ -51,6 +51,7 @@ impl CmdFrame for LeafFrame {
         match self.kind {
             LeafKind::Comm => self.resume_comm(ctx, outcome),
             LeafKind::Expand => self.resume_expand(ctx, outcome),
+            LeafKind::Unexpand => self.resume_unexpand(ctx, outcome),
         }
     }
 }

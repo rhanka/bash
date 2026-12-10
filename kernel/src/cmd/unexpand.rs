@@ -1,6 +1,7 @@
 use super::support::{
     self,
-    lines::{LineOut, LineScan, LineStep},
+    leaf::{leaf_frame, LeafFrame, LeafKind, LeafPhase as Phase},
+    lines::{LineOut, LineStep},
     tabs::{next_stop, parse_tab_list},
     Dash, Inputs,
 };
@@ -50,20 +51,15 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     let inputs = Inputs::new(ctx, "unexpand", operands, Dash::Path)?;
     let b = ctx.live_budget().clone();
-    let mut frame = UnexpandFrame { inputs, stops, all, lines: LineScan::new(ctx.live_budget()), phase: Phase::Acquire, out_buf: KChunks::new_in(&b), written: 0 };
+    let mut frame = leaf_frame(LeafKind::Unexpand, inputs, &b);
+    frame.stops = stops;
+    frame.all = all;
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
         ctx.suspend(dyn_frame(boxed));
     }
     Ok(poll)
-}
-
-enum Phase { Acquire, Process, Flush }
-
-struct UnexpandFrame {
-    inputs: Inputs, stops: KVec<u64>, all: bool,
-    lines: LineScan, phase: Phase, out_buf: KChunks, written: u64,
 }
 
 fn flush_run(ctx: &CmdCtx<'_>, out: &mut KChunks, stops: &[u64], col: &mut u64, run: u64) -> Result<(), Fail> {
@@ -109,9 +105,9 @@ fn unexpand_line(ctx: &CmdCtx<'_>, out: &mut KChunks, line: &[u8], newline: bool
     Ok(())
 }
 
-impl CmdFrame for UnexpandFrame {
+impl LeafFrame {
     #[inline(never)]
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    pub(crate) fn resume_unexpand(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         if matches!(self.phase, Phase::Acquire) {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
             if let Some((idx, code)) = self.inputs.first_failed() {
