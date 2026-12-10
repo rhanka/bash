@@ -4,7 +4,7 @@ use super::support::{
     Dash, Inputs,
 };
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
-use super::support::fields::split_fields;
+use super::support::{fields::split_fields, utf8::utf16_len};
 use crate::mem::TryClone;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "column", kind: CommandKind::Standard, flags: &["-t", "-s", "-o", "-c", "-n"], start }];
@@ -105,22 +105,6 @@ struct ColumnFrame {
     lines: LineScan, phase: Phase,
     text_lines: KVec<KBytes>, cur: KBytes, cur_open: bool,
     out_buf: KChunks, written: u64,
-}
-
-fn utf16_len(s: &[u8]) -> u64 {
-    // JS string length of the lossy UTF-8 view: scalars by UTF-16 units, invalid bytes by 1.
-    let (mut n, mut pos) = (0u64, 0usize);
-    while pos < s.len() {
-        match s.get(pos..).and_then(|x| x.utf8_chunks().next()) {
-            Some(chunk) if !chunk.valid().is_empty() => {
-                let units: u64 = chunk.valid().chars().fold(0u64, |a, c| a.saturating_add(c.len_utf16() as u64));
-                n = n.saturating_add(units);
-                pos = pos.saturating_add(chunk.valid().len());
-            }
-            _ => { n = n.saturating_add(1); pos = pos.saturating_add(1); }
-        }
-    }
-    n
 }
 
 impl ColumnFrame {

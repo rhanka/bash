@@ -110,10 +110,7 @@ pub(crate) fn unknown_option(ctx: &mut CmdCtx<'_>, cmd: &str, word: &[u8]) -> Re
 
 /// Reports the offending UTF-8 scalar or single invalid byte `X` at the head of `rest` in a short-option bundle.
 pub(crate) fn invalid_bundle_opt(ctx: &mut CmdCtx<'_>, cmd: &str, rest: &[u8]) -> Result<CmdPoll, Fail> {
-    let len = match rest.utf8_chunks().next() {
-        Some(chunk) if !chunk.valid().is_empty() => chunk.valid().chars().next().map_or(1, char::len_utf8),
-        _ => 1.min(rest.len()),
-    };
+    let len = utf8::next_char_len(rest);
     invalid_short(ctx, cmd, rest.get(..len).unwrap_or(rest))
 }
 

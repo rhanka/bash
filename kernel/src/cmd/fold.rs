@@ -80,11 +80,7 @@ struct FoldFrame {
 }
 
 fn unit_len(line: &[u8], pos: usize, byte_mode: bool) -> usize {
-    if byte_mode { return 1; }
-    match line.get(pos..).and_then(|s| s.utf8_chunks().next()) {
-        Some(chunk) if !chunk.valid().is_empty() => chunk.valid().chars().next().map_or(1, char::len_utf8),
-        _ => 1,
-    }
+    if byte_mode { 1 } else { support::utf8::next_char_len(line.get(pos..).unwrap_or(b"")) }
 }
 
 fn unit_width(line: &[u8], pos: usize, byte_mode: bool, col: u64) -> u64 {

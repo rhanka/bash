@@ -83,10 +83,7 @@ fn expand_line(ctx: &CmdCtx<'_>, out: &mut KChunks, line: &[u8], newline: bool, 
                 pos = pos.saturating_add(1);
             }
             _ => {
-                let len = match line.get(pos..).and_then(|s| s.utf8_chunks().next()) {
-                    Some(chunk) if !chunk.valid().is_empty() => chunk.valid().chars().next().map_or(1, char::len_utf8),
-                    _ => 1,
-                };
+                let len = support::utf8::next_char_len(line.get(pos..).unwrap_or(b""));
                 out.try_append(line.get(pos..pos.saturating_add(len)).unwrap_or(b""))?;
                 col = col.saturating_add(1);
                 leading = false;

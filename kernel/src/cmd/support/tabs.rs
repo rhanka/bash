@@ -17,11 +17,7 @@ fn parse_part(part: &[u8]) -> Option<u64> {
         Some(b'+') => (false, t.get(1..).unwrap_or(b"")),
         _ => (false, t),
     };
-    if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) { return None; }
-    let mut v: u64 = 0;
-    for &b in digits {
-        v = v.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
-    }
+    let v = crate::util::parse_u64(digits)?;
     if neg || v == 0 { None } else { Some(v) }
 }
 
