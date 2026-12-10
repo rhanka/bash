@@ -181,7 +181,7 @@ export class Codec {
     if (!Number.isInteger(ptr) || ptr < 0 || ptr > U32_MAX || ptr % align !== 0 ||
         !Number.isInteger(count) || count < 0 || count > U32_MAX || ptr > buffer.byteLength ||
         (stride && count > Math.floor((buffer.byteLength - ptr) / stride))) {
-      throw trap("misaligned memory span");
+      throw trap("misaligned or out-of-bounds memory span");
     }
     if (this.data?.buffer !== buffer) this.data = new DataView(buffer);
     return this.data;
