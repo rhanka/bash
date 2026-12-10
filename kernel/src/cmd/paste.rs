@@ -128,3 +128,121 @@ impl CmdFrame for PasteFrame {
                             match reply {
                                 Ok(VfsReply::Bytes(data)) => {
                                     ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64))?;
+                                    self.aggregate = self.aggregate.saturating_add(data.len());
+                                    self.src_data.try_push(data)?;
+                                    self.src_stdin.try_push(0)?;
+                                }
+                                Ok(_) => { self.failed.try_push(self.cursor)?; self.src_data.try_push(KChunks::new_in(ctx.live_budget()))?; self.src_stdin.try_push(0)?; }
+                                Err(Code::TooLarge) => { let max = ctx.limits().vals[I_INPUT_BYTES]; return Err(support::limit(ctx, "paste", "aggregate input size", max, true, "maxInputBytes")); }
+                                Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
+                                Err(_) => { self.failed.try_push(self.cursor)?; self.src_data.try_push(KChunks::new_in(ctx.live_budget()))?; self.src_stdin.try_push(0)?; }
+                            }
+                            self.cursor = self.cursor.saturating_add(1);
+                        }
+                    }
+                    continue;
+                }
+                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                ctx.charge_work(1)?;
+                let op = match self.operands.get(self.cursor) { Some(o) => o.try_clone()?, None => KBytes::new_in(ctx.live_budget()) };
+                if op.as_slice() == b"-" {
+                    if self.stdin_data.is_none() {
+                        let budget = ctx.live_budget().clone();
+                        let data = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
+                        ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64).max(1))?;
+                        self.stdin_data = Some(data);
+                    }
+                    self.src_data.try_push(KChunks::new_in(ctx.live_budget()))?;
+                    self.src_stdin.try_push(1)?;
+                    self.cursor = self.cursor.saturating_add(1);
+                    continue;
+                }
+                if op.is_empty() || op.as_slice().contains(&0) {
+                    self.failed.try_push(self.cursor)?;
+                    self.src_data.try_push(KChunks::new_in(ctx.live_budget()))?;
+                    self.src_stdin.try_push(0)?;
+                    self.cursor = self.cursor.saturating_add(1);
+                    continue;
+                }
+                let max = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(self.aggregate);
+                self.in_flight = Some(VfsAccess::read_all(ctx, &op, max)?);
+            }
+            if !self.failed.is_empty() {
+                for &idx in self.failed.iter() {
+                    let op = self.operands.get(idx).map_or(b"".as_slice(), KBytes::as_slice);
+                    support::write_stderr_parts(ctx, &[b"paste: ", op, b": No such file or directory\n"])?;
+                }
+                return Ok(CmdPoll::Done(1));
+            }
+            self.stdin_lines = match self.stdin_data.as_ref() { Some(d) => index_lines(d, &mut |u| ctx.charge_work(u))?, None => KVec::new_in(ctx.live_budget()) };
+            for s in 0..self.src_data.len() {
+                let lines = if self.src_stdin.get(s).copied() == Some(1) { KVec::new_in(ctx.live_budget()) } else { match self.src_data.get(s) { Some(d) => index_lines(d, &mut |u| ctx.charge_work(u))?, None => KVec::new_in(ctx.live_budget()) } };
+                self.src_lines.try_push(lines)?;
+            }
+            if self.serial {
+                for _ in 0..self.src_data.len() { self.dealt.try_push(KVec::new_in(ctx.live_budget()))?; }
+                let mut p = 0usize;
+                loop {
+                    let mut any = false;
+                    for s in 0..self.src_data.len() {
+                        if self.src_stdin.get(s).copied() == Some(1) {
+                            if let Some(ix) = self.stdin_lines.get(p).copied() {
+                                if let Some(slot) = self.dealt.get_mut(s) { slot.try_push(ix)?; }
+                                p = p.saturating_add(1);
+                                any = true;
+                            }
+                        }
+                    }
+                    if !any { break; }
+                }
+            }
+            self.phase = 1;
+        }
+        if self.phase == 1 && self.serial {
+            while self.sidx < self.src_data.len() {
+                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                ctx.charge_work(1)?;
+                let s = self.sidx;
+                let n = if self.src_stdin.get(s).copied() == Some(1) { self.dealt.get(s).map_or(0, KVec::len) } else { self.src_lines.get(s).map_or(0, KVec::len) };
+                for j in 0..n {
+                    if j > 0 { let g = j.saturating_sub(1); let dn = self.delims.len(); let d: &[u8] = if dn == 0 { b"" } else { self.delims.get(g % dn).map_or(b"".as_slice(), KBytes::as_slice) }; self.out_buf.try_append(d)?; }
+                    let ix = if self.src_stdin.get(s).copied() == Some(1) { self.dealt.get(s).and_then(|l| l.get(j)).copied() } else { self.src_lines.get(s).and_then(|l| l.get(j)).copied() };
+                    match ix { Some(ix) => self.cell(s, &ix)?, None => {} }
+                }
+                self.out_buf.try_append(b"\n")?;
+                self.sidx = self.sidx.saturating_add(1);
+            }
+            self.phase = 2;
+        }
+        if self.phase == 1 && !self.serial {
+            loop {
+                let any_file = (0..self.src_lines.len()).any(|s| self.src_stdin.get(s).copied() != Some(1) && self.src_lines.get(s).is_some_and(|l| l.len() > self.row));
+                let any_stdin = self.src_stdin.iter().any(|&f| f == 1) && self.stdin_cursor < self.stdin_lines.len();
+                if !any_file && !any_stdin { break; }
+                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                ctx.charge_work(1)?;
+                for s in 0..self.src_data.len() {
+                    if s > 0 { let g = s.saturating_sub(1); let dn = self.delims.len(); let d: &[u8] = if dn == 0 { b"" } else { self.delims.get(g % dn).map_or(b"".as_slice(), KBytes::as_slice) }; self.out_buf.try_append(d)?; }
+                    let cell_ix = if self.src_stdin.get(s).copied() == Some(1) {
+                        let ix = self.stdin_lines.get(self.stdin_cursor).copied();
+                        if ix.is_some() { self.stdin_cursor = self.stdin_cursor.saturating_add(1); }
+                        ix
+                    } else { self.src_lines.get(s).and_then(|l| l.get(self.row)).copied() };
+                    match cell_ix { Some(ix) => self.cell(s, &ix)?, None => {} }
+                }
+                self.out_buf.try_append(b"\n")?;
+                self.row = self.row.saturating_add(1);
+            }
+            self.phase = 2;
+        }
+        if self.phase == 2 {
+            let (out_cap, str_cap) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
+            let (cap, cname) = if out_cap <= str_cap { (out_cap, "maxOutputSize") } else { (str_cap, "maxStringLength") };
+            if self.out_buf.len() > cap { return Err(support::limit(ctx, "paste", "output size", cap, true, cname)); }
+            if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
+            self.phase = 3;
+        }
+        if matches!(support::flush_chunks(ctx, &self.out_buf, &mut self.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
+        Ok(CmdPoll::Done(0))
+    }
+}
