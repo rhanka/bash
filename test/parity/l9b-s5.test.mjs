@@ -1,10 +1,10 @@
-// L9b S5 parity replay (mkdir rmdir rm; touch, chmod and mktemp moved to follow-up
-// branches by the three-way split) + direct Group D assertion (case 08: P-L9b-10).
+// L9b S5 parity replay (mkdir rm; rmdir, touch, chmod and mktemp moved to follow-up
+// branches by the splits). The rmdir Group D assertion (case 08: P-L9b-10) moved
+// with rmdir to tmp/l9b-s5-rmdir.patch.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Bash } from "../../host/index.js";
 import { buildReport, evaluateCase, writeReport } from "../../harness/parity/replay.mjs";
 import sentropic from "../../harness/parity/sentropic-adapter.mjs";
 import { loadCases } from "../../harness/parity/validate.mjs";
@@ -16,10 +16,7 @@ const reportPath = path("../../tmp/parity-report-l9b-s5.json");
 const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"));
 const L9BS5_EXCLUSIONS = {
   divergences: { ...baseExclusions.divergences },
-  cases: {
-    "l9b-s5/08-rmdir-parents": "P-L9b-10",
-    ...baseExclusions.cases,
-  },
+  cases: { ...baseExclusions.cases },
 };
 
 const { cases, invalid } = loadCases(casesDir);
@@ -38,41 +35,5 @@ test("l9b-s5 parity report", () => {
   writeReport(report, reportPath);
   assert.equal(report.failed, 0);
   assert.equal(report.notCovered, 0);
-  assert.equal(report.cases, 17);
+  assert.equal(report.cases, 15);
 });
-
-async function runCaseDirect(caseFile, expectedSteps, wantFlags) {
-  const obj = JSON.parse(readFileSync(path(`../cases/l9b-s5/${caseFile}`), "utf8"));
-  const files = {};
-  for (const [k, v] of Object.entries(obj.files ?? {})) {
-    if (typeof v === "string") files[k] = v;
-    else if ("content" in v) {
-      const c = v.content;
-      files[k] = { content: typeof c === "string" ? c : Buffer.from(c.base64, "base64"), mode: v.mode };
-    } else files[k] = Buffer.from(v.base64, "base64");
-  }
-  const flags = [];
-  const bash = new Bash({
-    executionLimitProfile: "normal",
-    ...(obj.engine?.executionLimits ? { executionLimits: obj.engine.executionLimits } : {}),
-    cwd: obj.cwd ?? "/home/user",
-    files,
-    coverage: { hit: (f) => { if (f.startsWith("cmd:flag:")) flags.push(f); } },
-  });
-  for (let i = 0; i < obj.steps.length; i++) {
-    const step = obj.steps[i];
-    const r = await bash.exec(step.script, step.stdin !== undefined ? { stdin: step.stdin } : {});
-    const [out, err = "", code = 0] = expectedSteps[i];
-    assert.deepEqual([r.stdout, r.stderr, r.exitCode], [out, err, code], `${obj.id} step ${i}: ${step.script}`);
-  }
-  if (wantFlags) assert.deepEqual(flags, wantFlags, `${obj.id} coverage`);
-  return bash;
-}
-
-test("l9b-s5/08-rmdir-parents (P-L9b-10)", () => runCaseDirect("08-rmdir-parents.case.json", [
-  ["", "", 0],
-  ["rmdir: removing directory, 'pa/pb/pc'\nrmdir: removing directory, 'pa/pb'\nrmdir: removing directory, 'pa'\n", "", 0],
-  ["", "", 0],
-  ["", "", 0],
-  ["rc=1\n", "rmdir: failed to remove 'qa': Directory not empty\n", 0],
-], ["cmd:flag:mkdir:-p", "cmd:flag:mkdir:-p", "cmd:flag:rmdir:-p"]));
