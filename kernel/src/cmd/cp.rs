@@ -1,4 +1,4 @@
-// `cp` and the shared resumable machine of `mv`, `ln`, `readlink` and `stat` (spec L9b sections 5.26-5.30).
+// `cp` (spec L9b section 5.26) and its resumable machine (section 4.3), with buffered output.
 use super::support::fs_err;
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::BYTE_CHUNK;
@@ -12,18 +12,14 @@ const HELP: &str = "cp - copy files and directories\n\nUsage: cp [OPTION]... SOU
 pub(crate) const F_RECURSIVE: u8 = 1;
 pub(crate) const F_NO_CLOBBER: u8 = 2;
 pub(crate) const F_VERBOSE: u8 = 4;
-pub(crate) const F_SYMBOLIC: u8 = 8;
-pub(crate) const F_FORCE: u8 = 16;
-pub(crate) const F_CANON: u8 = 32;
 
 const CP_SPEC: ScanSpec = ScanSpec {
     shorts: &[(b'r', F_RECURSIVE), (b'R', F_RECURSIVE), (b'n', F_NO_CLOBBER), (b'p', 0), (b'v', F_VERBOSE)],
     longs: &[(b"--recursive", F_RECURSIVE), (b"--no-clobber", F_NO_CLOBBER), (b"--preserve", 0), (b"--verbose", F_VERBOSE)],
-    has_c: false,
 };
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
-    start_generic(ctx, args, "cp", HELP, &CP_SPEC, Mode::Cp, Shape::Dest)
+    start_generic(ctx, args, "cp", HELP, &CP_SPEC)
 }
 
 /// Cold scan-error writers kept out of line so each support writer body is compiled once.
@@ -47,28 +43,14 @@ fn err_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
     support::write_stderr_parts(ctx, parts)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mode {
-    Cp,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Shape {
-    Dest,
-    Ln,
-    Plain,
-}
-
 pub(crate) struct ScanSpec {
     pub(crate) shorts: &'static [(u8, u8)],
     pub(crate) longs: &'static [(&'static [u8], u8)],
-    pub(crate) has_c: bool,
 }
 
 pub(crate) struct Scanned {
     pub(crate) flags: u8,
     pub(crate) operands: KVec<KBytes>,
-    pub(crate) format: Option<KBytes>,
 }
 
 pub(crate) fn start_generic(
@@ -77,8 +59,6 @@ pub(crate) fn start_generic(
     cmd: &'static str,
     help: &'static str,
     spec: &ScanSpec,
-    mode: Mode,
-    shape: Shape,
 ) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) {
         return support::help(ctx, help);
@@ -88,21 +68,14 @@ pub(crate) fn start_generic(
         Ok(s) => s,
         Err(poll) => return Ok(poll),
     };
-    match shape {
-        Shape::Dest if scanned.operands.len() < 2 => {
-            return err_usage(ctx, cmd, b"missing destination file operand", 1);
-        }
-        Shape::Plain if scanned.operands.is_empty() => {
-            return err_usage(ctx, cmd, b"missing operand", 1);
-        }
-        _ => {}
+    if scanned.operands.len() < 2 {
+        return err_usage(ctx, cmd, b"missing destination file operand", 1);
     }
-    start_loop(ctx, mode, scanned.flags, scanned.operands, scanned.format)
+    start_loop(ctx, scanned.flags, scanned.operands)
 }
 
-/// Shared option scan of the five S6 commands: options and operands mixed, first `--`
-/// ends options, bundles letter by letter, `-c` consumes the rest of its word or the next.
-/// An empty `-c` value means no format. Operands are copied owned.
+/// Option scan of `cp`: options and operands mixed, first `--` ends options,
+/// bundles letter by letter. Operands are copied owned.
 pub(crate) fn scan(
     ctx: &mut CmdCtx<'_>,
     cmd: &str,
@@ -112,7 +85,6 @@ pub(crate) fn scan(
     let budget = ctx.live_budget();
     let mut flags = 0u8;
     let mut operands = KVec::new_in(budget);
-    let mut format: Option<KBytes> = None;
     let mut options_done = false;
     let mut i = 0usize;
     while let Some(arg) = args.get(i) {
@@ -145,21 +117,7 @@ pub(crate) fn scan(
             continue;
         }
         let mut p = 1usize;
-        let mut consumed_next = false;
         while let Some(&b) = w.get(p) {
-            if spec.has_c && b == b'c' {
-                let rest = w.get(p.saturating_add(1)..).unwrap_or(b"");
-                if !rest.is_empty() {
-                    format = Some(bytes_in(rest, budget)?);
-                } else if let Some(next) = args.get(i.saturating_add(1)) {
-                    let value = bytes_in(next.as_slice(), budget)?;
-                    format = if value.is_empty() { None } else { Some(value) };
-                    consumed_next = true;
-                } else {
-                    return Ok(Err(err_usage(ctx, cmd, b"option requires an argument -- 'c'", 1)?));
-                }
-                break;
-            }
             let mut bit = None;
             let mut j = 0usize;
             while let Some((ch, fb)) = spec.shorts.get(j) {
@@ -176,11 +134,8 @@ pub(crate) fn scan(
             p = p.saturating_add(1);
         }
         i = i.saturating_add(1);
-        if consumed_next {
-            i = i.saturating_add(1);
-        }
     }
-    Ok(Ok(Scanned { flags, operands, format }))
+    Ok(Ok(Scanned { flags, operands }))
 }
 
 /// Appends `parts` to a buffered output, charging one work unit per chunk (section 4.1 rule 5).
@@ -201,11 +156,6 @@ pub(crate) const P_SRC_STAT: u8 = 1;
 pub(crate) const P_WALK1: u8 = 2;
 pub(crate) const P_WALK2: u8 = 3;
 pub(crate) const P_ACT: u8 = 4;
-pub(crate) const P_REMOVE_LINK: u8 = 5;
-pub(crate) const P_TARGET_STAT: u8 = 6;
-pub(crate) const P_CREATE: u8 = 7;
-pub(crate) const P_READLINK: u8 = 8;
-pub(crate) const P_STAT: u8 = 9;
 pub(crate) const P_DONE: u8 = 10;
 pub(crate) const P_FLUSH_OUT: u8 = 11;
 pub(crate) const P_FLUSH_ERR: u8 = 12;
@@ -243,10 +193,9 @@ fn local_exists(ctx: &mut CmdCtx<'_>, path: &[u8]) -> bool {
     matches!(ctx.vfs().op(crate::fs::Op::Exists(&abs)), Ok(crate::fs::Ok_::Flag(true)))
 }
 
-/// The one resumable machine of the five S6 commands (spec section 4.3): one in-flight
-/// `VfsAccess` at a time, stdout and diagnostics buffered until the last operand.
+/// The resumable machine of `cp` (spec section 4.3): one in-flight `VfsAccess` at a
+/// time, stdout and diagnostics buffered until the last operand.
 pub(crate) struct Loop {
-    pub(crate) mode: Mode,
     pub(crate) flags: u8,
     pub(crate) args: KVec<KBytes>,
     pub(crate) i: usize,
@@ -257,10 +206,6 @@ pub(crate) struct Loop {
     pub(crate) src_kind: Kind,
     pub(crate) cur_dest: KBytes,
     pub(crate) dst_real: Option<KBytes>,
-    pub(crate) format: Option<KBytes>,
-    pub(crate) cur: KBytes,
-    pub(crate) visited: KBytes,
-    pub(crate) hops: u64,
     pub(crate) out: KVec<u8>,
     pub(crate) err: KVec<u8>,
     pub(crate) pos: usize,
@@ -270,10 +215,8 @@ pub(crate) struct Loop {
 
 pub(crate) fn start_loop(
     ctx: &mut CmdCtx<'_>,
-    mode: Mode,
     flags: u8,
     operands: KVec<KBytes>,
-    format: Option<KBytes>,
 ) -> Result<CmdPoll, Fail> {
     let budget = ctx.live_budget().clone();
     let dest = operands.last().map_or(b"".as_slice(), KBytes::as_slice);
@@ -282,23 +225,17 @@ pub(crate) fn start_loop(
         err_parts(ctx, &[b"cp", b": target '", dest, b"' is not a directory\n"])?;
         return Ok(CmdPoll::Done(1));
     }
-    let phase = P_SRC_STAT;
     let mut frame = Loop {
-        mode,
         flags,
         args: operands,
         i: 0,
-        phase,
+        phase: P_SRC_STAT,
         access: None,
         failed: false,
         dest_is_dir,
         src_kind: Kind::File,
         cur_dest: KBytes::new_in(&budget),
         dst_real: None,
-        format,
-        cur: KBytes::new_in(&budget),
-        visited: KBytes::new_in(&budget),
-        hops: 0,
         out: KVec::new_in(&budget),
         err: KVec::new_in(&budget),
         pos: 0,
@@ -346,17 +283,6 @@ impl Loop {
     }
     pub(crate) fn dest(&self) -> &[u8] {
         self.args.last().map_or(b"".as_slice(), KBytes::as_slice)
-    }
-    pub(crate) fn target(&self) -> &[u8] {
-        self.args.first().map_or(b"".as_slice(), KBytes::as_slice)
-    }
-    pub(crate) fn link(&self) -> &[u8] {
-        self.args.get(1).map_or(b"".as_slice(), KBytes::as_slice)
-    }
-    pub(crate) fn cmd(&self) -> &'static str {
-        match self.mode {
-            Mode::Cp => "cp",
-        }
     }
     pub(crate) fn next_src(&mut self) {
         self.i = self.i.saturating_add(1);
