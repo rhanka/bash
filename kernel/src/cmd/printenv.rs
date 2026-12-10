@@ -1,4 +1,4 @@
-use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
+use super::{support, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KChunks, KVec};
 use crate::fiber::BYTE_CHUNK;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "printenv", kind: CommandKind::Standard, flags: &[], start }];
@@ -73,22 +73,13 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64).max(1))?;
     if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
 
-    let mut frame = Flush { data, written: 0, status };
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(dyn_frame(boxed));
+    let mut buf = [0u8; BYTE_CHUNK];
+    let mut written: u64 = 0;
+    while written < data.len() {
+        let n = data.read_at(written, &mut buf);
+        if n == 0 { break; }
+        if let Some(chunk) = buf.get(..n) { ctx.stdout(chunk)?; }
+        written = written.saturating_add(n as u64);
     }
-    Ok(poll)
-}
-
-struct Flush { data: KChunks, written: u64, status: i32 }
-
-impl CmdFrame for Flush {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        match support::flush_chunks(ctx, &self.data, &mut self.written)? {
-            CmdPoll::Done(_) => Ok(CmdPoll::Done(self.status)),
-            poll => Ok(poll),
-        }
-    }
+    Ok(CmdPoll::Done(status))
 }
