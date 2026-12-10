@@ -193,3 +193,98 @@ impl Chmod {
         self.phase = Phase::Load;
     }
 }
+impl CmdFrame for Chmod {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            if let Some(mut vfs) = self.in_flight.take() {
+                match vfs.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(p) => { self.in_flight = Some(vfs); return Ok(p); }
+                    VfsPoll::Ready(reply) => {
+                        match (self.phase, reply) {
+                            (Phase::StatRoot, Ok(VfsReply::Info(st))) => {
+                                if self.recursive && st.kind == Kind::Dir {
+                                    self.phase = Phase::Walk;
+                                } else {
+                                    self.t_idx = 0;
+                                    self.enter_target();
+                                }
+                            }
+                            (Phase::StatRoot, Err(code)) => {
+                                let p = owned(self.operand(), ctx)?;
+                                diag(ctx, &mut self.tail, &p, code)?;
+                                self.failed = true;
+                                self.skip_operand();
+                            }
+                            (Phase::Walk, Ok(VfsReply::EntriesPlus(entries))) => {
+                                self.targets.clear();
+                                let root = owned(self.operand(), ctx)?;
+                                self.targets.try_push(root)?;
+                                for e in entries.iter() { self.targets.try_push(owned(e.0.as_slice(), ctx)?)?; }
+                                self.t_idx = 0;
+                                self.enter_target();
+                            }
+                            (Phase::Walk, Err(Code::TooLarge)) => {
+                                let ix = crate::limits::index_of("maxTraversalEntries").unwrap_or(0);
+                                return Err(MemError::Limit(crate::limits::id_of_index(ix)).into());
+                            }
+                            (Phase::Walk, Err(code)) => {
+                                let p = owned(self.operand(), ctx)?;
+                                diag(ctx, &mut self.tail, &p, code)?;
+                                self.failed = true;
+                                self.skip_operand();
+                            }
+                            (Phase::StatOne, Ok(VfsReply::Info(st))) => {
+                                self.pending = match &self.parsed {
+                                    Parsed::Sym(clauses) => apply_sym(clauses, st.mode, st.kind == Kind::Dir),
+                                    Parsed::Oct(v) => *v,
+                                };
+                                self.phase = Phase::ChmodOne;
+                            }
+                            (Phase::StatOne, Err(code)) => {
+                                let p = owned(self.target(), ctx)?;
+                                diag(ctx, &mut self.tail, &p, code)?;
+                                self.failed = true;
+                                self.next_target();
+                            }
+                            (Phase::ChmodOne, Ok(_)) => {
+                                if self.verbose {
+                                    let line = verbose_line(ctx, self.target(), self.pending)?;
+                                    self.tail.try_push(line)?;
+                                }
+                                self.next_target();
+                            }
+                            (Phase::ChmodOne, Err(code)) => {
+                                let p = owned(self.target(), ctx)?;
+                                diag(ctx, &mut self.tail, &p, code)?;
+                                self.failed = true;
+                                self.next_target();
+                            }
+                            _ => self.next_target(),
+                        }
+                    }
+                }
+                continue;
+            }
+            if self.phase == Phase::Load {
+                if self.idx >= self.ops.len() {
+                    super::cmd_mkdir::flush_tail(ctx, &self.tail, b"mode of '")?;
+                    return Ok(CmdPoll::Done(i32::from(self.failed)));
+                }
+                self.targets.clear();
+                let first = owned(self.operand(), ctx)?;
+                self.targets.try_push(first)?;
+                self.t_idx = 0;
+                if self.recursive { self.phase = Phase::StatRoot; } else { self.enter_target(); }
+                continue;
+            }
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            self.in_flight = Some(match self.phase {
+                Phase::StatRoot => { let p = owned(self.operand(), ctx)?; VfsAccess::stat(ctx, &p, true)? }
+                Phase::Walk => { let p = owned(self.operand(), ctx)?; VfsAccess::walk(ctx, &p, self.max_depth, self.max_entries)? }
+                Phase::StatOne => { let p = owned(self.target(), ctx)?; VfsAccess::stat(ctx, &p, true)? }
+                _ => { let p = owned(self.target(), ctx)?; VfsAccess::chmod(ctx, &p, self.pending)? }
+            });
+        }
+    }
+}
