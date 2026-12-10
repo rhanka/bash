@@ -10,6 +10,26 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "column", kind: CommandKi
 
 const HELP: &str = "column - columnate lists\n\nUsage: column [OPTION]... [FILE]...\n\nDescription:\n  Format input into multiple columns. By default, fills rows first. Use -t to create a table based on whitespace-delimited input.\n\nOptions:\n  -t           Create a table (determine columns from input)\n  -s SEP       Input field delimiter (default: whitespace)\n  -o SEP       Output field delimiter (default: two spaces)\n  -c WIDTH     Output width for fill mode (default: 80)\n  -n           Don't merge multiple adjacent delimiters\n\nExamples:\n  ls | column              # Fill columns with ls output\n  cat data | column -t     # Format as table\n  column -t -s ',' file    # Format CSV as table\n  column -c 40 file        # Fill 40-char wide columns\n";
 
+fn width_error(ctx: &mut CmdCtx<'_>, val: &[u8]) -> Result<CmdPoll, Fail> {
+    let parsed = support::parse_js_int(val);
+    let mut text = KBytes::new_in(ctx.live_budget());
+    text.try_extend_from_slice(b"invalid width: ")?;
+    match parsed {
+        None => text.try_extend_from_slice(b"NaN")?,
+        Some(v) if v < 0 => {
+            text.try_push(b'-')?;
+            let mut buf = [0u8; 20];
+            text.try_extend_from_slice(support::fmt_u64(v.unsigned_abs(), &mut buf))?;
+        }
+        Some(v) => {
+            let mut buf = [0u8; 20];
+            text.try_extend_from_slice(support::fmt_u64(v as u64, &mut buf))?;
+        }
+    }
+    support::usage_error(ctx, "column", &text, 1)
+}
+
+
 #[inline(never)]
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
@@ -49,7 +69,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
                             b'o' => out_sep = Some(crate::util::bytes_in(val, ctx.live_budget())?),
                             _ => match support::parse_js_int(val) {
                                 Some(v) if v > 0 => width = v as u64,
-                                _ => return support::usage_error(ctx, "column", b"invalid width", 1),
+                                _ => return width_error(ctx, val),
                             },
                         }
                         break;
@@ -85,6 +105,100 @@ struct ColumnFrame {
     lines: LineScan, phase: Phase,
     text_lines: KVec<KBytes>, cur: KBytes, cur_open: bool,
     out_buf: KChunks, written: u64,
+}
+
+fn utf16_len(s: &[u8]) -> u64 {
+    // JS string length of the lossy UTF-8 view: scalars by UTF-16 units, invalid bytes by 1.
+    let (mut n, mut pos) = (0u64, 0usize);
+    while pos < s.len() {
+        match s.get(pos..).and_then(|x| x.utf8_chunks().next()) {
+            Some(chunk) if !chunk.valid().is_empty() => {
+                let units: u64 = chunk.valid().chars().fold(0u64, |a, c| a.saturating_add(c.len_utf16() as u64));
+                n = n.saturating_add(units);
+                pos = pos.saturating_add(chunk.valid().len());
+            }
+            _ => { n = n.saturating_add(1); pos = pos.saturating_add(1); }
+        }
+    }
+    n
+}
+
+fn is_ws(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\r' | 0x0b | 0x0c) }
+
+fn find_sep(line: &[u8], sep: &[u8], from: usize) -> Option<usize> {
+    let mut p = from;
+    while p.saturating_add(sep.len()) <= line.len() {
+        if line.get(p..p.saturating_add(sep.len())) == Some(sep) { return Some(p); }
+        p = p.saturating_add(1);
+    }
+    None
+}
+
+/// Splits `line` into fields. With a non-empty separator, splits on that string;
+/// otherwise on whitespace. `no_merge` keeps empty fields from adjacent delimiters.
+fn split_fields(line: &[u8], sep: Option<&[u8]>, no_merge: bool, budget: &Budget) -> Result<KVec<KBytes>, Fail> {
+    let mut out = KVec::new_in(budget);
+    match sep {
+        Some(s) if !s.is_empty() => {
+            let (mut start, mut p) = (0usize, 0usize);
+            loop {
+                match find_sep(line, s, p) {
+                    Some(at) => {
+                        let mut f = KBytes::new_in(budget);
+                        f.try_extend_from_slice(line.get(start..at).unwrap_or(b""))?;
+                        out.try_push(f)?;
+                        p = at.saturating_add(s.len());
+                        start = p;
+                    }
+                    None => {
+                        let mut f = KBytes::new_in(budget);
+                        f.try_extend_from_slice(line.get(start..).unwrap_or(b""))?;
+                        out.try_push(f)?;
+                        break;
+                    }
+                }
+            }
+        }
+        _ if no_merge => {
+            let (mut start, mut p) = (0usize, 0usize);
+            while p < line.len() {
+                if is_ws(line[p]) {
+                    let mut f = KBytes::new_in(budget);
+                    f.try_extend_from_slice(line.get(start..p).unwrap_or(b""))?;
+                    out.try_push(f)?;
+                    p = p.saturating_add(1);
+                    start = p;
+                } else {
+                    p = p.saturating_add(1);
+                }
+            }
+            let mut f = KBytes::new_in(budget);
+            f.try_extend_from_slice(line.get(start..).unwrap_or(b""))?;
+            out.try_push(f)?;
+        }
+        _ => {
+            let (mut p, n) = (0usize, line.len());
+            while p < n {
+                while p < n && is_ws(line[p]) { p = p.saturating_add(1); }
+                let start = p;
+                while p < n && !is_ws(line[p]) { p = p.saturating_add(1); }
+                if start < p {
+                    let mut f = KBytes::new_in(budget);
+                    f.try_extend_from_slice(line.get(start..p).unwrap_or(b""))?;
+                    out.try_push(f)?;
+                }
+            }
+        }
+    }
+    if !no_merge {
+        // Drop empty fields produced by adjacent explicit separators.
+        let mut idx = out.len();
+        while idx > 0 {
+            idx = idx.saturating_sub(1);
+            if out.get(idx).is_some_and(|f| f.is_empty()) { out.remove(idx); }
+        }
+    }
+    Ok(out)
 }
 
 impl CmdFrame for ColumnFrame {
