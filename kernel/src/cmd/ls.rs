@@ -99,7 +99,7 @@ struct Frame {
     sub: u8, entries: KVec<Entry>, order: KVec<usize>, follow_idx: usize, now_ms: i64,
     clock_asked: bool, clock_done: bool,
     stack: KVec<DirJob>, cur: DirJob,
-    trav_entries: u64,
+    trav_entries: u64, trav_work: u64,
 }
 
 struct DirJob {
@@ -254,6 +254,7 @@ impl Frame {
                                             self.in_flight = None;
                                             match reply {
                                                 Ok(VfsReply::EntriesPlus(mut list)) => {
+                                                    let passes = u64::from(list.len().max(1).ilog2()) + 1;
                                                     for i in 0..list.len() {
                                                         let Some(slot) = list.as_mut_slice().get_mut(i) else { continue; };
                                                         let st = slot.1;
@@ -269,7 +270,9 @@ impl Frame {
                                                         if drop > 0 {
                                                             name = bytes_in(name.get(drop..).unwrap_or(b""), ctx.live_budget())?;
                                                         }
-                                                        ctx.charge_work(1 + name.len() as u64)?;
+                                                        let w = 1 + (1 + name.len() as u64).saturating_mul(passes);
+                                                        self.trav_work = self.trav_work.saturating_add(w);
+                                                        ctx.charge_work(w)?;
                                                         self.entries.try_push(Entry { name, node: st, followed: None, pseudo: false })?;
                                                     }
                                                 }
@@ -295,6 +298,7 @@ impl Frame {
                             } else {
                                 self.trav_entries = self.trav_entries.saturating_add(self.entries.len() as u64);
                                 over_limit(ctx, "maxTraversalEntries", self.trav_entries)?;
+                                over_limit(ctx, "maxTraversalWork", self.trav_work)?;
                                 if self.opts.all == 0 {
                                     let mut w = 0usize;
                                     let mut r = 0usize;
@@ -563,7 +567,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         now_ms: ctx.fiber.shell.virt_ms.get() as i64, clock_asked: false, clock_done: false,
         stack: KVec::new_in(budget),
         cur: DirJob { path: KBytes::new_in(budget), depth: 0, headed: false, dir_stat: pseudo_stat() },
-        trav_entries: 0,
+        trav_entries: 0, trav_work: 0,
     };
     let poll = frame.run(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
