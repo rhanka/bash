@@ -1,6 +1,7 @@
 //! Declaration builtins: `declare`/`typeset` (L6a-1, §5.1).
-//! `local` (§5.2), declaration subscript operands, array-literal conversion
-//! checks and nameref resolution on declaration writes move to
+//! `local` (§5.2), declaration subscript operands, scalar writes to array
+//! targets, array-literal conversion checks, nameref resolution on
+//! declaration writes, and declared-unset scope restoration move to
 //! `tmp/local-array-followup.patch` until L6a-1b (`local` and declaration
 //! array literals keep their pre-L6a-1 paths in `vm.rs` until then);
 //! `readonly`/`export` keep their pre-L6a-1 paths in `vm.rs` until L6a-1b
