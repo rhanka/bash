@@ -1,4 +1,6 @@
-//! Declaration builtins: `declare`/`typeset`, `local`, `readonly`, `export` (L6a-1, §5.1–§5.4).
+//! Declaration builtins: `declare`/`typeset`, `local` (L6a-1, §5.1–§5.2).
+//! `readonly`/`export` keep their pre-L6a-1 paths in `vm.rs` until L6a-1b
+//! (follow-up patch under `tmp/readonly-export-followup.patch`).
 use super::array::MAX_SAFE_INT;
 use super::scope::SavedSnap;
 use super::*;
@@ -8,8 +10,6 @@ pub(super) enum DeclKind {
     Declare,
     Typeset,
     Local,
-    Readonly,
-    Export,
 }
 
 impl DeclKind {
@@ -18,8 +18,6 @@ impl DeclKind {
             b"declare" => Some(Self::Declare),
             b"typeset" => Some(Self::Typeset),
             b"local" => Some(Self::Local),
-            b"readonly" => Some(Self::Readonly),
-            b"export" => Some(Self::Export),
             _ => None,
         }
     }
@@ -29,8 +27,6 @@ impl DeclKind {
             Self::Declare => b"declare",
             Self::Typeset => b"typeset",
             Self::Local => b"local",
-            Self::Readonly => b"readonly",
-            Self::Export => b"export",
         }
     }
 
@@ -39,8 +35,6 @@ impl DeclKind {
         match self {
             Self::Declare | Self::Typeset => b"typeset",
             Self::Local => b"local",
-            Self::Export => b"export",
-            Self::Readonly => b"readonly",
         }
     }
 
@@ -59,12 +53,8 @@ pub(super) struct DeclFlags {
     pub(super) assoc: bool,
     /// `+a`: array literals stay literal scalars (declare/typeset).
     pub(super) suppress_array: bool,
-    /// `-p` seen.
-    pub(super) print: bool,
     /// `-g` seen (declare/typeset).
     pub(super) global: bool,
-    /// `export -n` seen.
-    pub(super) unexport: bool,
     /// A trailing `+x` clears EXPORTED and suppresses `set -a` for this command.
     pub(super) no_export: bool,
     /// First invalid option char as `(plus, char)` (declare/typeset).
@@ -73,7 +63,7 @@ pub(super) struct DeclFlags {
 
 impl DeclFlags {
     fn blank() -> Self {
-        Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, print: false, global: false, unexport: false, no_export: false, err: None }
+        Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, global: false, no_export: false, err: None }
     }
 
     pub(super) fn local_effective(&self, kind: DeclKind, call_depth: u64) -> bool {
@@ -144,46 +134,10 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
                     match c {
                         b'a' => flags.indexed = true,
                         b'n' => flags.set |= VarAttrs::NAMEREF,
-                        b'p' => flags.print = true,
                         _ => {}
                     }
                 }
                 i += 1;
-            }
-            DeclKind::Readonly => {
-                if arg == b"--" {
-                    i += 1;
-                    break;
-                }
-                if arg.len() < 2 || arg[0] != b'-' || arg.contains(&b'=') {
-                    break;
-                }
-                for &c in &arg[1..] {
-                    match c {
-                        b'a' => flags.indexed = true,
-                        b'A' => flags.assoc = true,
-                        b'p' => flags.print = true,
-                        _ => {}
-                    }
-                }
-                i += 1;
-            }
-            DeclKind::Export => {
-                if arg == b"--" {
-                    i += 1;
-                    continue;
-                }
-                if arg == b"-n" {
-                    flags.unexport = true;
-                    i += 1;
-                    continue;
-                }
-                if arg == b"-p" {
-                    flags.print = true;
-                    i += 1;
-                    continue;
-                }
-                break;
             }
         }
     }
@@ -389,20 +343,10 @@ impl Fiber {
         Ok(final_val)
     }
 
-    /// Applies the flag attribute masks for `kind` to `target`; returns `(set, clear)` as applied.
-    fn apply_flag_attrs(&mut self, kind: DeclKind, flags: &DeclFlags, target: &[u8]) -> Result<(u8, u8), Fail> {
-        let mut set_mask = flags.set;
-        let mut clear_mask = flags.clear;
-        if kind == DeclKind::Readonly {
-            set_mask |= VarAttrs::READONLY;
-        }
-        if kind == DeclKind::Export && flags.unexport {
-            set_mask &= !VarAttrs::EXPORTED;
-            clear_mask |= VarAttrs::EXPORTED;
-        }
-        if kind == DeclKind::Export && !flags.unexport {
-            set_mask |= VarAttrs::EXPORTED;
-        }
+    /// Applies the flag attribute masks to `target`; returns `(set, clear)` as applied.
+    fn apply_flag_attrs(&mut self, flags: &DeclFlags, target: &[u8]) -> Result<(u8, u8), Fail> {
+        let set_mask = flags.set;
+        let clear_mask = flags.clear;
         if set_mask != 0 {
             self.arrays.set_attr(target, set_mask, &self.live)?;
         }
@@ -412,10 +356,7 @@ impl Fiber {
         Ok((set_mask, clear_mask))
     }
 
-    fn exported_for(&self, kind: DeclKind, flags: &DeclFlags, name: &[u8], prev_exported: bool) -> bool {
-        if kind == DeclKind::Export {
-            return !flags.unexport;
-        }
+    fn exported_for(&self, flags: &DeclFlags, name: &[u8], prev_exported: bool) -> bool {
         (self.opts.allexport && !flags.no_export) || self.arrays.has_attr(name, VarAttrs::EXPORTED) || (prev_exported && flags.clear & VarAttrs::EXPORTED == 0)
     }
 
@@ -464,10 +405,6 @@ impl Fiber {
                 self.diag(&[b"local: `", item, b"': not a valid identifier"], 1)?;
                 return Ok(false);
             }
-            DeclKind::Export if !identifier(base) || sub.is_some() => {
-                self.diag(&[b"export: `", item, b"': not a valid identifier"], 1)?;
-                return Ok(flags.unexport);
-            }
             _ => {}
         }
         let rebinding_n = flags.set & VarAttrs::NAMEREF != 0 && (kind.is_declare() || kind == DeclKind::Local);
@@ -503,7 +440,7 @@ impl Fiber {
                         let v = rhs.unwrap_or(b"");
                         if identifier(v) && (self.env.get(v).is_some() || self.arrays.arrays.contains_key(v)) {
                             self.snapshot_undo(base, undo)?;
-                            let exported = self.exported_for(kind, flags, base, false);
+                            let exported = self.exported_for(flags, base, false);
                             self.env.set(base, v, exported)?;
                         }
                         return Ok(false);
@@ -552,7 +489,7 @@ impl Fiber {
             self.clone_array_snap(target.as_slice(), undo)?;
             self.declare_local(target.as_slice())?;
         }
-        let (_, clear_mask) = self.apply_flag_attrs(kind, flags, target.as_slice())?;
+        let (_, clear_mask) = self.apply_flag_attrs(flags, target.as_slice())?;
         if clear_mask & VarAttrs::EXPORTED != 0 {
             if let Some(pos) = self.env.position(target.as_slice()) {
                 if let Some((_, e)) = self.env.entry(pos) {
@@ -632,25 +569,6 @@ impl Fiber {
             return Ok(false);
         }
         if rhs.is_none() {
-            if kind == DeclKind::Export {
-                if flags.unexport {
-                    if let Some(pos) = self.env.position(target.as_slice()) {
-                        if let Some((_, e)) = self.env.entry(pos) {
-                            let val = e.value.clone();
-                            self.env.replace_at(pos, EnvValue { value: val, exported: false });
-                        }
-                    }
-                } else {
-                    match self.env.get(target.as_slice()) {
-                        Some(e) => {
-                            let val = e.value.clone();
-                            self.env.set(target.as_slice(), &val, true)?;
-                        }
-                        None => { self.env.set(target.as_slice(), b"", true)?; }
-                    }
-                }
-                return Ok(false);
-            }
             if kind.is_declare() && flags.assoc {
                 self.clone_array_snap(target.as_slice(), undo)?;
                 match self.arrays.arrays.get(target.as_slice()) {
@@ -704,7 +622,7 @@ impl Fiber {
             let arr = self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
             arr.set_assoc(b"0", final_val.as_slice(), false, cap, &self.live)?;
         } else if rebinding_n {
-            let exported = self.exported_for(kind, flags, target.as_slice(), prev_exported);
+            let exported = self.exported_for(flags, target.as_slice(), prev_exported);
             self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
         } else if self.arrays.arrays.contains_key(target.as_slice()) {
             self.clone_array_snap(target.as_slice(), undo)?;
@@ -716,7 +634,7 @@ impl Fiber {
                 None => {}
             }
         } else {
-            let exported = self.exported_for(kind, flags, target.as_slice(), prev_exported);
+            let exported = self.exported_for(flags, target.as_slice(), prev_exported);
             self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
         }
         self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
@@ -857,7 +775,7 @@ impl Fiber {
             }
         }
         let rebinding = rebinding_n || (flags.clear & VarAttrs::NAMEREF != 0);
-        self.apply_flag_attrs(kind, flags, base)?;
+        self.apply_flag_attrs(flags, base)?;
         if rebinding_n {
             if rhs.is_some() {
                 self.arrays.clear_attr(base, VarAttrs::INERT_NAMEREF);
@@ -952,7 +870,7 @@ impl Fiber {
             }
         } else if rebinding_n {
             let prev_exported = taken_s.as_ref().map_or(false, |e| e.exported);
-            let exported = self.exported_for(kind, flags, base, prev_exported);
+            let exported = self.exported_for(flags, base, prev_exported);
             *taken_s = Some(self.plain_env_value(final_val, exported)?);
         } else if taken_a.is_some() {
             if let Some(a) = taken_a.as_mut() {
@@ -963,7 +881,7 @@ impl Fiber {
             }
         } else {
             let prev_exported = taken_s.as_ref().map_or(false, |e| e.exported);
-            let exported = self.exported_for(kind, flags, base, prev_exported);
+            let exported = self.exported_for(flags, base, prev_exported);
             *taken_s = Some(self.plain_env_value(final_val, exported)?);
         }
         self.arrays.clear_attr(base, VarAttrs::DECLARED);
@@ -1061,8 +979,8 @@ impl Fiber {
             return self.apply_hidden_literal(flags, ast, target.as_slice(), append, groups, pre, undo);
         }
         let existing_assoc = self.arrays.is_assoc(target.as_slice());
-        let assoc_eff = if matches!(kind, DeclKind::Local | DeclKind::Readonly) { existing_assoc } else { flags.assoc || existing_assoc };
-        let raw = matches!(kind, DeclKind::Local | DeclKind::Readonly) && !assoc_eff;
+        let assoc_eff = if kind == DeclKind::Local { existing_assoc } else { flags.assoc || existing_assoc };
+        let raw = kind == DeclKind::Local && !assoc_eff;
         if kind.is_declare() {
             match self.arrays.arrays.get(target.as_slice()) {
                 Some(ShellArray::Indexed(v)) if flags.assoc && !v.is_empty() => {
@@ -1084,7 +1002,7 @@ impl Fiber {
             self.clone_array_snap(target.as_slice(), undo)?;
             self.declare_local(target.as_slice())?;
         }
-        self.apply_flag_attrs(kind, flags, target.as_slice())?;
+        self.apply_flag_attrs(flags, target.as_slice())?;
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         self.clone_array_snap(target.as_slice(), undo)?;
         self.prepare_array(target.as_slice(), assoc_eff, !append, None, cap)?;
@@ -1108,8 +1026,8 @@ impl Fiber {
                 self.print_locals()?;
                 self.last_exit = 0;
             }
-            DeclKind::Declare | DeclKind::Typeset | DeclKind::Readonly | DeclKind::Export => {
-                // V37/V38: bare declare/readonly/export listings deferred to L6a-1b (no output until then).
+            DeclKind::Declare | DeclKind::Typeset => {
+                // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
                 self.last_exit = 0;
             }
         }
