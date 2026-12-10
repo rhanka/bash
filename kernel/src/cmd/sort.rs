@@ -46,9 +46,37 @@ struct EffKey {
 
 struct Parsed {
     global: u16,
-    keys: KVec<EffKey>,
+    key_a: KVec<(u32, u32)>,
+    key_b: KVec<(u32, u32)>,
+    key_opts: KVec<u32>,
     sep: Option<KBytes>,
     operands: KVec<KBytes>,
+}
+
+/// Packs a key into (f1, c1), (f2 or 0, c2) and a word: option bits, then
+/// start_b, end_b and has_letter above bit 16.
+fn pack_key(k: &EffKey) -> ((u32, u32), (u32, u32), u32) {
+    (
+        (k.f1, k.c1),
+        (k.f2.unwrap_or(0), k.c2),
+        u32::from(k.opts)
+            | (u32::from(k.start_b) << 16)
+            | (u32::from(k.end_b) << 17)
+            | (u32::from(k.has_letter) << 18),
+    )
+}
+
+fn unpack_key(a: (u32, u32), b: (u32, u32), packed: u32) -> EffKey {
+    EffKey {
+        f1: a.0,
+        c1: a.1,
+        start_b: packed & (1 << 16) != 0,
+        f2: (b.0 != 0).then_some(b.0),
+        c2: b.1,
+        end_b: packed & (1 << 17) != 0,
+        has_letter: false,
+        opts: (packed & 0xffff) as u16,
+    }
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
@@ -203,7 +231,10 @@ fn parse_args(
         return Ok(Err(support::help(ctx, HELP)?));
     }
     let budget = ctx.live_budget().clone();
-    let (mut global, mut keys, mut sep) = (0u16, KVec::new_in(&budget), None);
+    let (mut global, mut sep) = (0u16, None);
+    let mut key_a = KVec::new_in(&budget);
+    let mut key_b = KVec::new_in(&budget);
+    let mut key_opts = KVec::new_in(&budget);
     let mut operands = KVec::new_in(&budget);
     let mut i = 0usize;
     while i < args.len() {
@@ -230,7 +261,10 @@ fn parse_args(
                 if let Some(v) = value {
                     if name == b"--key" {
                         if let Some(k) = parse_keydef(v) {
-                            keys.try_push(k)?;
+                            let (a, b, o) = pack_key(&k);
+                            key_a.try_push(a)?;
+                            key_b.try_push(b)?;
+                            key_opts.try_push(o)?;
                         }
                     } else if name == b"--field-separator" {
                         if !v.is_empty() {
@@ -260,7 +294,10 @@ fn parse_args(
             if let Some(v) = value {
                 if first == b'k' {
                     if let Some(k) = parse_keydef(v) {
-                        keys.try_push(k)?;
+                        let (a, b, o) = pack_key(&k);
+                        key_a.try_push(a)?;
+                        key_b.try_push(b)?;
+                        key_opts.try_push(o)?;
                     }
                 } else if first == b't' {
                     if !v.is_empty() {
@@ -288,7 +325,7 @@ fn parse_args(
         }
         i += 1;
     }
-    Ok(Ok(Parsed { global, keys, sep, operands }))
+    Ok(Ok(Parsed { global, key_a, key_b, key_opts, sep, operands }))
 }
 
 fn is_blank(b: u8) -> bool {
@@ -690,7 +727,9 @@ enum Phase {
 struct SortFrame {
     budget: Budget,
     global: u16,
-    keys: KVec<EffKey>,
+    key_a: KVec<(u32, u32)>,
+    key_b: KVec<(u32, u32)>,
+    key_opts: KVec<u32>,
     sep: Option<KBytes>,
     operands: KVec<KBytes>,
     lines: KVec<KBytes>,
@@ -726,40 +765,39 @@ struct SortFrame {
 impl SortFrame {
     fn new(parsed: Parsed, ctx: &CmdCtx<'_>) -> Result<Self, Fail> {
         let budget = ctx.live_budget().clone();
-        let mut keys = KVec::with_capacity_in(parsed.keys.len().max(1), &budget)?;
-        if parsed.keys.is_empty() {
-            keys.try_push(EffKey {
-                f1: 1,
-                c1: 1,
-                start_b: parsed.global & B != 0,
-                f2: None,
-                c2: 0,
-                end_b: false,
-                has_letter: false,
-                opts: parsed.global & ORDERING_FROM_GLOBAL,
-            })?;
-        }
-        for raw in parsed.keys.as_slice() {
-            let inherits = !raw.has_letter;
-            keys.try_push(EffKey {
-                f1: raw.f1,
-                c1: if raw.c1 == 0 { 1 } else { raw.c1 },
-                start_b: raw.start_b || (inherits && parsed.global & B != 0),
-                f2: raw.f2,
-                c2: raw.c2,
-                end_b: raw.end_b || (inherits && parsed.global & B != 0),
-                has_letter: false,
-                opts: if inherits {
-                    parsed.global & ORDERING_FROM_GLOBAL
-                } else {
-                    raw.opts
-                },
-            })?;
+        let mut key_a = parsed.key_a;
+        let mut key_b = parsed.key_b;
+        let mut key_opts = parsed.key_opts;
+        if key_opts.is_empty() {
+            let word = u32::from(parsed.global & ORDERING_FROM_GLOBAL)
+                | if parsed.global & B != 0 { 1 << 16 } else { 0 };
+            key_a.try_push((1, 1))?;
+            key_b.try_push((0, 0))?;
+            key_opts.try_push(word)?;
+        } else {
+            for p in key_opts.as_mut_slice() {
+                if *p & (1 << 18) == 0 {
+                    let bools = *p & ((1 << 16) | (1 << 17));
+                    let merged = if parsed.global & B != 0 {
+                        bools | (1 << 16) | (1 << 17)
+                    } else {
+                        bools
+                    };
+                    *p = merged | u32::from(parsed.global & ORDERING_FROM_GLOBAL);
+                }
+            }
+            for a in key_a.as_mut_slice() {
+                if a.1 == 0 {
+                    a.1 = 1;
+                }
+            }
         }
         Ok(Self {
             budget: budget.clone(),
             global: parsed.global,
-            keys,
+            key_a,
+            key_b,
+            key_opts,
             sep: parsed.sep,
             operands: parsed.operands,
             lines: KVec::new_in(&budget),
@@ -793,6 +831,18 @@ impl SortFrame {
         })
     }
 
+    fn key_count(&self) -> usize {
+        self.key_opts.len()
+    }
+
+    fn key_at(&self, i: usize) -> EffKey {
+        unpack_key(
+            self.key_a.get(i).copied().unwrap_or((0, 0)),
+            self.key_b.get(i).copied().unwrap_or((0, 0)),
+            self.key_opts.get(i).copied().unwrap_or(0),
+        )
+    }
+
     fn sep(&self) -> Option<&[u8]> {
         self.sep.as_ref().map(|s| s.as_slice())
     }
@@ -822,14 +872,14 @@ impl SortFrame {
     }
 
     fn range_at(&self, line_idx: u32, key_idx: usize) -> (usize, usize) {
-        let stride = self.keys.len().max(1);
+        let stride = self.key_count().max(1);
         let at = (line_idx as usize).saturating_mul(stride).saturating_add(key_idx);
         let (s, e) = self.ranges.get(at).copied().unwrap_or((0, 0));
         (s as usize, e as usize)
     }
 
     fn xform_at(&self, line_idx: u32, key_idx: usize) -> &[u8] {
-        let stride = self.keys.len().max(1);
+        let stride = self.key_count().max(1);
         let at = (line_idx as usize).saturating_mul(stride).saturating_add(key_idx);
         self.xforms.get(at).map(|b| b.as_slice()).unwrap_or(b"")
     }
@@ -837,7 +887,8 @@ impl SortFrame {
     fn cmp_at_ranges(&self, ia: u32, ib: u32, last_resort: bool) -> Result<Ordering, Fail> {
         let a = self.lines.get(ia as usize).map(|l| l.as_slice()).unwrap_or(b"");
         let b = self.lines.get(ib as usize).map(|l| l.as_slice()).unwrap_or(b"");
-        for (ki, key) in self.keys.as_slice().iter().enumerate() {
+        for ki in 0..self.key_count() {
+            let key = self.key_at(ki);
             let (ka, kb) = if key.opts & (D | F) != 0 {
                 (self.xform_at(ia, ki), self.xform_at(ib, ki))
             } else {
@@ -918,8 +969,9 @@ impl SortFrame {
         self.xforms.clear();
         for li in 0..n {
             let line = self.lines.get(li).map(|l| l.as_slice()).unwrap_or(b"");
-            for key in self.keys.as_slice() {
-                let (s, e) = key_bounds(line, key, self.sep());
+            for ki in 0..self.key_count() {
+                let key = self.key_at(ki);
+                let (s, e) = key_bounds(line, &key, self.sep());
                 self.ranges.try_push((
                     u32::try_from(s).unwrap_or(u32::MAX),
                     u32::try_from(e).unwrap_or(u32::MAX),
