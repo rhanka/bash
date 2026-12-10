@@ -109,7 +109,89 @@ struct Base64 {
 }
 
 impl CmdFrame for Base64 {
-    fn resume(&mut self, _ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        Ok(CmdPoll::Done(1))
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if !self.acquired {
+            if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
+            self.acquired = true;
+            if self.inputs.any_failed() {
+                self.inputs.write_failures(ctx)?;
+                return Ok(CmdPoll::Done(1));
+            }
+            let budget = ctx.live_budget().clone();
+            let (max_str, max_out, max_arr) = (
+                ctx.limits().vals[I_STRING_LENGTH],
+                ctx.limits().vals[I_OUTPUT_SIZE],
+                ctx.limits().vals[I_ARRAY_ELEMENTS],
+            );
+            let as_usize = |v: u64| v.min(usize::MAX as u64) as usize;
+            let total_len: u64 = self.inputs.inputs().iter().map(|inp| inp.data.len()).sum();
+            if !self.decode {
+                let Some((total_out, newlines)) =
+                    encoded_output_len(as_usize(total_len), self.wrap)
+                else {
+                    return Err(Fail::Mem(MemError::Overflow));
+                };
+                if newlines > as_usize(max_arr) {
+                    return Err(support::limit(ctx, "base64", "wrapped line", max_arr, false, "maxArrayElements"));
+                }
+                if total_out - newlines > as_usize(max_str) {
+                    return Err(support::limit(ctx, "base64", "encoded size", max_str, true, "maxStringLength"));
+                }
+                if total_out > as_usize(max_out) {
+                    return Err(support::limit(ctx, "base64", "output size", max_out, true, "maxOutputSize"));
+                }
+            }
+            let mut flat: KVec<u8> = KVec::new_in(&budget);
+            let mut buf = [0u8; BYTE_CHUNK];
+            for inp in self.inputs.inputs().iter() {
+                let mut off: u64 = 0;
+                while off < inp.data.len() {
+                    let n = inp.data.read_at(off, &mut buf);
+                    if n == 0 { break; }
+                    flat.try_extend_from_slice(buf.get(..n).unwrap_or(b""))?;
+                    off = off.saturating_add(n as u64);
+                }
+            }
+            let limits = Base64Limits {
+                max_string_length: as_usize(max_str),
+                max_output_size: as_usize(max_out),
+                max_array_elements: as_usize(max_arr),
+            };
+            let fiber = &*ctx.fiber;
+            let mut exceeded = false;
+            let mut work = |units: u64| fiber.charge_work(units).map_err(|_| exceeded = true);
+            let rendered = if self.decode {
+                decode(&flat, Base64DecodeMode::Permissive, limits, &budget, &mut work)
+            } else {
+                encode(&flat, self.wrap, limits, &budget, &mut work)
+            };
+            let bytes = match rendered {
+                Ok(bytes) => bytes,
+                Err(Base64Error::Mem(err)) => return Err(Fail::Mem(err)),
+                Err(Base64Error::FuelExhausted) => return Err(Fail::Work),
+                Err(Base64Error::InvalidInput) => {
+                    return support::usage_error(ctx, "base64", b"invalid input", 1);
+                }
+                Err(Base64Error::EncodedSizeLimit { limit }) => {
+                    return Err(support::limit(ctx, "base64", "encoded size", limit as u64, true, "maxStringLength"));
+                }
+                Err(Base64Error::DecodedSizeLimit { limit }) => {
+                    return Err(support::limit(ctx, "base64", "decoded size", limit as u64, true, "maxStringLength"));
+                }
+                Err(Base64Error::WrappedLineLimit { limit }) => {
+                    return Err(support::limit(ctx, "base64", "wrapped line", limit as u64, false, "maxArrayElements"));
+                }
+                Err(Base64Error::OutputSizeLimit { limit }) => {
+                    return Err(support::limit(ctx, "base64", "output size", limit as u64, true, "maxOutputSize"));
+                }
+            };
+            if exceeded { return Err(Fail::Work); }
+            if !ctx.fiber.out_len_ok(bytes.len() as u64) { return Err(Fail::Output); }
+            let mut chunks = KChunks::new_in(&budget);
+            chunks.try_append(&bytes)?;
+            self.out = Some(chunks);
+        }
+        let out = self.out.as_ref().ok_or(Fail::Output)?;
+        support::flush_chunks(ctx, out, &mut self.written)
     }
 }
