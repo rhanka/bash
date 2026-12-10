@@ -14,11 +14,7 @@
     "l5/74-redir-fd-bounds": "V19",
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
-    "l5/81-div-rematch-array-cap": "V26",
-    "l6b1/history-clear": "pending-l6b1-s4: history builtin lands in S4",
-    "l6b1/history-empty": "pending-l6b1-s4: history builtin lands in S4",
-    "l6b1/history-json": "pending-l6b1-s4: history builtin lands in S4",
-    "l6b1/history-list": "pending-l6b1-s4: history builtin lands in S4"
+    "l5/81-div-rematch-array-cap": "V26"
   },
   "divergences": {
     "V11": "sandbox",

@@ -24,7 +24,8 @@ recorded against just-bash 3.6.0 and strict parity replay.
   - `kernel/src/fiber/builtins.rs` (only the id 54 EXT -> POST flag)
   - `test/parity/l6b1-s4.test.mjs`
   - `test/parity/exclusions.json` (Room-1 pending entries for cases 32-35,
-    removed at slice exit)
+    removed at slice exit, plus the V31 divergence kind entry)
+  - `DIVERGENCES.md` (only the V31 row)
   - `test/cases/l6b1/history-empty.case.json` + `.snap.json` (Room 1, delegated)
   - `test/cases/l6b1/history-list.case.json` + `.snap.json` (Room 1, delegated)
   - `test/cases/l6b1/history-json.case.json` + `.snap.json` (Room 1, delegated)
@@ -38,8 +39,9 @@ recorded against just-bash 3.6.0 and strict parity replay.
   - `kernel/src/cmd/**`, `kernel/src/fiber/syntax/**`, `kernel/src/mem/**`
   - `kernel/src/fiber.rs` beyond the one mod line, `host/**`, `wit/**`,
     `tools/**`, `harness/**`, `size-budget.json`, `kernel/src/limits.rs`,
-    `kernel/build.rs`, `kernel/src/cmd/mod.rs`, `DIVERGENCES.md`
-    (no section 9 divergence row belongs to S4)
+    `kernel/build.rs`, `kernel/src/cmd/mod.rs`
+  - `DIVERGENCES.md` except the single V31 row (lone-surrogate transport,
+    registered at Room-1 recording per the lane brief)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - none planned; any need stops the slice for a `BR06b1-EXn` exception
 - **Exception process**:
