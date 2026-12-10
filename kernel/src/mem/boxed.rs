@@ -2,7 +2,7 @@
 use super::budget::Budget;
 use super::error::{MemError, MemResult};
 use super::alloc::alloc::{alloc, dealloc, Layout};
-use core::mem::{size_of, ManuallyDrop};
+use core::mem::{align_of, size_of, ManuallyDrop};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
 
@@ -11,6 +11,30 @@ use core::ptr::{self, NonNull};
 pub struct KBox<T: ?Sized> {
     ptr: NonNull<T>,
     budget: Budget,
+}
+
+/// Shared allocation core for every pointee type: charges `size`, then allocates. On failure
+/// nothing stays charged. `size` must be non-zero and valid for `align`.
+fn alloc_boxed(budget: &Budget, size: usize, align: usize) -> Result<NonNull<u8>, MemError> {
+    budget.charge(size as u64)?;
+    // SAFETY: `size` is non-zero and the layout was checked by the caller to be valid for its type.
+    let raw = unsafe { alloc(Layout::from_size_align_unchecked(size, align)) };
+    match NonNull::new(raw) {
+        Some(p) => Ok(p),
+        None => {
+            budget.release(size as u64);
+            Err(MemError::Ceiling)
+        }
+    }
+}
+
+/// Shared free core: releases a block allocated by [`alloc_boxed`] (no-op for zero-sized types).
+fn free_boxed(budget: &Budget, ptr: *mut u8, size: usize, align: usize) {
+    if size != 0 {
+        // SAFETY: the block was allocated with `(size, align)` by `alloc_boxed`.
+        unsafe { dealloc(ptr, Layout::from_size_align_unchecked(size, align)) };
+        budget.release(size as u64);
+    }
 }
 
 impl<T> KBox<T> {
@@ -24,21 +48,15 @@ impl<T> KBox<T> {
             unsafe { ptr.as_ptr().write(value) };
             return Ok(KBox { ptr, budget: budget.clone() });
         }
-        if let Err(e) = budget.charge(size as u64) {
-            return Err((value, e));
-        }
-        // SAFETY: `size` is non-zero and the layout of `T` is valid.
-        let raw = unsafe { alloc(Layout::new::<T>()) } as *mut T;
-        match NonNull::new(raw) {
-            Some(ptr) => {
+        match alloc_boxed(budget, size, align_of::<T>()) {
+            Ok(raw) => {
+                let ptr = raw.as_ptr() as *mut T;
                 // SAFETY: `raw` is a fresh allocation for one `T`.
-                unsafe { raw.write(value) };
-                Ok(KBox { ptr, budget: budget.clone() })
+                unsafe { ptr.write(value) };
+                // SAFETY: `alloc_boxed` only returns a non-null pointer.
+                Ok(KBox { ptr: unsafe { NonNull::new_unchecked(ptr) }, budget: budget.clone() })
             }
-            None => {
-                budget.release(size as u64);
-                Err((value, MemError::Ceiling))
-            }
+            Err(e) => Err((value, e)),
         }
     }
 
@@ -48,12 +66,8 @@ impl<T> KBox<T> {
         // SAFETY: `this` is never dropped, so the value is read exactly once; the budget handle is read
         // exactly once and dropped below.
         let (value, budget) = unsafe { (this.ptr.as_ptr().read(), ptr::read(&this.budget)) };
-        let size = size_of::<T>();
-        if size != 0 {
-            // SAFETY: the block was allocated in `try_new_in` with the layout of `T`.
-            unsafe { dealloc(this.ptr.as_ptr() as *mut u8, Layout::new::<T>()) };
-            budget.release(size as u64);
-        }
+        // The block was allocated in `try_new_in` with the layout of `T`.
+        free_boxed(&budget, this.ptr.as_ptr() as *mut u8, size_of::<T>(), align_of::<T>());
         value
     }
 }
