@@ -1,5 +1,5 @@
-use super::support::{self, lines::{index_lines, line_bytes}, Dash, Inputs};
-use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
+use super::support::{self, lines::{ix_at, ix_count, line_bytes, LineFrame, K_NL}, Dash, Inputs};
+use super::{dyn_frame, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::TryClone;
 use crate::util::bytes_in;
@@ -82,17 +82,21 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let incr = if i_loc.is_some() { match int_of(support::slice_loc(&args, i_loc)) { Some(n) => n, None => return invalid_value(ctx, b"invalid line number increment: ", support::slice_loc(&args, i_loc)) } } else { 1.0 };
     let sep = bytes_in(if s_loc.is_some() { support::slice_loc(&args, s_loc) } else { b"\t" }, ctx.live_budget())?;
     let fmt = if format_v == b"ln" { b'l' } else if format_v == b"rz" { b'z' } else { b'r' };
-    let b = ctx.live_budget().clone();
-    let mut frame = NlFrame { inputs: Inputs::new(ctx, "nl", operands, Dash::Stdin)?, phase: 0, idx: 0, li: 0, style: style_v.first().copied().unwrap_or(b't'), fmt, width, sep, num: start_num, incr, out_buf: KChunks::new_in(&b), written: 0, line: KVec::new_in(&b) };
-    let poll = frame.resume(ctx, None)?;
+    let inputs = Inputs::new(ctx, "nl", operands, Dash::Stdin)?;
+    let mut frame = LineFrame::new(K_NL, inputs, ctx.live_budget());
+    frame.style = style_v.first().copied().unwrap_or(b't');
+    frame.fmt = fmt;
+    frame.width = width;
+    frame.sep = sep;
+    frame.num = start_num;
+    frame.incr = incr;
+    let poll = resume(&mut frame, ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
         ctx.suspend(dyn_frame(boxed));
     }
     Ok(poll)
 }
-
-struct NlFrame { inputs: Inputs, phase: u8, idx: usize, li: usize, style: u8, fmt: u8, width: u64, sep: KBytes, num: f64, incr: f64, out_buf: KChunks, written: u64, line: KVec<u8> }
 
 fn write_field(out: &mut KChunks, num: &mut f64, incr: f64, fmt: u8, width: u64, numbered: bool) -> Result<(), Fail> {
     if !numbered { return pad(out, b' ', width); }
@@ -108,40 +112,38 @@ fn write_field(out: &mut KChunks, num: &mut f64, incr: f64, fmt: u8, width: u64,
     Ok(())
 }
 
-impl CmdFrame for NlFrame {
-    #[inline(never)]
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        if self.phase == 0 {
-            if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
-            self.phase = 1;
-        }
-        if self.phase == 1 {
-            while let Some(inp) = self.inputs.inputs().get(self.idx) {
-                let lines = index_lines(&inp.data, &mut |u| ctx.charge_work(u))?;
-                while self.li < lines.len() {
-                    if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-                    let Some(ix) = lines.get(self.li) else { break; };
-                    let empty = ix.end == ix.start;
-                    let numbered = self.style == b'a' || (self.style == b't' && !empty);
-                    write_field(&mut self.out_buf, &mut self.num, self.incr, self.fmt, self.width, numbered)?;
-                    self.out_buf.try_append(&self.sep)?;
-                    line_bytes(&inp.data, ix, &mut self.line)?;
-                    ctx.charge_work(1u64.saturating_add((ix.end.saturating_sub(ix.start)).div_ceil(256)))?;
-                    self.out_buf.try_append(&self.line)?;
-                    if ix.had_nl { self.out_buf.try_append(b"\n")?; }
-                    self.li = self.li.saturating_add(1);
-                }
-                self.idx = self.idx.saturating_add(1);
-                self.li = 0;
-            }
-            let (out_cap, str_cap) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
-            let (cap, cname) = if out_cap <= str_cap { (out_cap, "maxOutputSize") } else { (str_cap, "maxStringLength") };
-            if self.out_buf.len() > cap { return Err(support::limit(ctx, "nl", "output size", cap, true, cname)); }
-            if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
-            self.phase = 2;
-        }
-        if matches!(support::flush_chunks(ctx, &self.out_buf, &mut self.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
-        self.inputs.write_failures(ctx)?;
-        Ok(CmdPoll::Done(i32::from(self.inputs.any_failed())))
+#[inline(never)]
+pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    if f.phase == 0 {
+        if let Some(poll) = f.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
+        f.phase = 1;
     }
+    if f.phase == 1 {
+        while f.ensure_lines(ctx, f.idx)? {
+            while f.li < ix_count(&f.lines) {
+                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                let Some(ix) = ix_at(&f.lines, f.li) else { break; };
+                let Some(inp) = f.inputs.inputs().get(f.idx) else { break; };
+                let empty = ix.end == ix.start;
+                let numbered = f.style == b'a' || (f.style == b't' && !empty);
+                write_field(&mut f.out_buf, &mut f.num, f.incr, f.fmt, f.width, numbered)?;
+                f.out_buf.try_append(&f.sep)?;
+                line_bytes(&inp.data, &ix, &mut f.line)?;
+                ctx.charge_work(1u64.saturating_add((ix.end.saturating_sub(ix.start)).div_ceil(256)))?;
+                f.out_buf.try_append(&f.line)?;
+                if ix.had_nl { f.out_buf.try_append(b"\n")?; }
+                f.li = f.li.saturating_add(1);
+            }
+            f.idx = f.idx.saturating_add(1);
+            f.li = 0;
+        }
+        let (out_cap, str_cap) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
+        let (cap, cname) = if out_cap <= str_cap { (out_cap, "maxOutputSize") } else { (str_cap, "maxStringLength") };
+        if f.out_buf.len() > cap { return Err(support::limit(ctx, "nl", "output size", cap, true, cname)); }
+        if !ctx.fiber.out_len_ok(f.out_buf.len()) { return Err(Fail::Output); }
+        f.phase = 2;
+    }
+    if matches!(support::flush_chunks(ctx, &f.out_buf, &mut f.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
+    f.inputs.write_failures(ctx)?;
+    Ok(CmdPoll::Done(i32::from(f.inputs.any_failed())))
 }
