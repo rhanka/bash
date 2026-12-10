@@ -1678,3 +1678,143 @@ Usage: tee [OPTION]... [FILE]...
 
 Options:
   -a, --append     append to the given FILEs, do not overwrite
+      --help       display this help and exit
+```
+
+`rmdir`:
+
+```
+Usage: rmdir [-pv] DIRECTORY...
+Remove empty directories.
+
+Options:
+  -p, --parents   Remove DIRECTORY and its ancestors
+  -v, --verbose   Output a diagnostic for every directory processed
+```
+
+`chmod`:
+
+```
+chmod - change file mode bits
+
+Usage: chmod [OPTIONS] MODE FILE...
+
+Options:
+  -R      change files recursively
+  -v      output a diagnostic for every file processed
+      --help display this help and exit
+```
+
+`mktemp`:
+
+```
+mktemp - create a temporary file or directory and print its name
+
+Usage: mktemp [OPTION]... [TEMPLATE]
+
+Description:
+  Create a uniquely named temporary file (or directory with -d) and write
+  its name to standard output. TEMPLATE must end in at least three 'X's,
+  which are replaced with random characters; it defaults to tmp.XXXXXXXXXX.
+  Without -p/-t/--tmpdir a bare TEMPLATE is relative to the current
+  directory, while the default template is placed in $TMPDIR (or /tmp).
+  Files are created with mode 0600 and directories with mode 0700.
+
+Options:
+  -d, --directory        create a directory, not a file
+  -u, --dry-run          do not create anything, merely print a name
+  -q, --quiet            suppress diagnostics about creation failure
+      --suffix=SUFF      append SUFF to TEMPLATE (must not contain a slash)
+  -p DIR, --tmpdir[=DIR] interpret TEMPLATE relative to DIR
+                         (defaults to $TMPDIR, or /tmp when unset)
+  -t                     interpret TEMPLATE as a single file name
+                         component, relative to the temporary directory
+  -h, --help             display this help and exit
+      --version          output version information and exit
+
+Examples:
+  mktemp
+  mktemp -d
+  mktemp /tmp/build-XXXXXX
+  mktemp --suffix=.txt fileXXXXXX
+```
+
+`cp`:
+
+```
+cp - copy files and directories
+
+Usage: cp [OPTION]... SOURCE... DEST
+
+Options:
+  -r, -R, --recursive  copy directories recursively
+  -n, --no-clobber     do not overwrite an existing file
+  -p, --preserve       preserve file attributes
+  -v, --verbose        explain what is being done
+      --help           display this help and exit
+```
+
+`mv`:
+
+```
+mv - move (rename) files
+
+Usage: mv [OPTION]... SOURCE... DEST
+
+Options:
+  -f, --force       do not prompt before overwriting
+  -n, --no-clobber  do not overwrite an existing file
+  -v, --verbose     explain what is being done
+      --help        display this help and exit
+```
+
+`ln`:
+
+```
+ln - make links between files
+
+Usage: ln [OPTIONS] TARGET LINK_NAME
+
+Options:
+  -s      create a symbolic link instead of a hard link
+  -f      remove existing destination files
+  -n      treat LINK_NAME as a normal file if it is a symbolic link to a directory
+  -v      print name of each linked file
+      --help display this help and exit
+```
+
+`readlink`:
+
+```
+readlink - print resolved symbolic links or canonical file names
+
+Usage: readlink [OPTIONS] FILE...
+
+Options:
+  -f      canonicalize by following every symlink in every component of the given name recursively
+      --help display this help and exit
+```
+
+`stat`:
+
+```
+stat - display file or file system status
+
+Usage: stat [OPTION]... FILE...
+
+Options:
+  -c FORMAT   use the specified FORMAT instead of the default
+      --help  display this help and exit
+```
+
+`ls`:
+
+```
+ls - list directory contents
+
+Usage: ls [OPTION]... [FILE]...
+
+Options:
+  -a, --all            do not ignore entries starting with .
+  -A, --almost-all     do not list . and ..
+  -d, --directory      list directories themselves, not their contents
