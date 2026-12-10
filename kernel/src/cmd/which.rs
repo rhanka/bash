@@ -28,6 +28,8 @@ const H_WRITTEN: usize = 40;
 const H_FLAGS: usize = 48;
 const H_STATUS: usize = 56;
 const H_PROGS: usize = 64;
+const H_RAW: usize = 72;
+const H_PDATA: usize = 80;
 const F_MATCHED: u64 = 1;
 const F_ANY_FAIL: u64 = 2;
 const F_SLASH: u64 = 4;
@@ -55,7 +57,7 @@ fn prog_count(data: &[u8]) -> usize {
 }
 
 fn prog_at(data: &[u8], idx: usize) -> Option<&[u8]> {
-    let mut off = H_PROGS.saturating_add(8);
+    let mut off = H_PDATA;
     let mut i = 0usize;
     while i < prog_count(data) {
         let len = word(data, off) as usize;
@@ -107,14 +109,17 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let mut all = false;
     let mut silent = false;
     let mut opts_done = false;
-    let mut progs: KVec<KBytes> = KVec::new_in(&budget);
+    let mut data = KBytes::new_in(&budget);
+    data.try_extend_from_slice(&[0u8; H_PDATA])?;
+    let mut count = 0u64;
     let mut i = 0usize;
     while let Some(arg) = args.get(i) {
         let w = arg.as_slice();
-        if opts_done {
-            progs.try_push(bytes_in(w, &budget)?)?;
+        let is_prog = if opts_done {
+            true
         } else if w == b"--" {
             opts_done = true;
+            false
         } else if w.starts_with(b"--") {
             return support::unknown_option(ctx, "which", w);
         } else if w.starts_with(b"-") && w.len() > 1 {
@@ -127,32 +132,27 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
                 }
                 p = p.saturating_add(1);
             }
+            false
         } else {
-            progs.try_push(bytes_in(w, &budget)?)?;
+            true
+        };
+        if is_prog {
+            count = count.saturating_add(1);
+            data.try_extend_from_slice(&(w.len() as u64).to_le_bytes())?;
+            data.try_extend_from_slice(w)?;
         }
         i = i.saturating_add(1);
     }
-
-    let mut raw: Option<KBytes> = None;
-    if let Some(entry) = ctx.env().get(b"PATH") {
-        if !entry.value.as_slice().is_empty() {
-            raw = Some(bytes_in(entry.value.as_slice(), &budget)?);
-        }
-    }
-    let raw = match raw {
-        Some(r) => r,
-        None => bytes_in(b"/usr/bin:/bin", &budget)?,
+    set_word(data.as_mut_slice(), H_PROGS, count);
+    let raw_off = data.len() as u64;
+    set_word(data.as_mut_slice(), H_RAW, raw_off);
+    let raw: &[u8] = match ctx.env().get(b"PATH") {
+        Some(entry) if !entry.value.as_slice().is_empty() => entry.value.as_slice(),
+        _ => b"/usr/bin:/bin",
     };
+    data.try_extend_from_slice(raw)?;
 
-    let mut data = KBytes::new_in(&budget);
-    data.try_extend_from_slice(&[0u8; H_PROGS])?;
-    data.try_extend_from_slice(&(progs.len() as u64).to_le_bytes())?;
-    for prog in progs.iter() {
-        data.try_extend_from_slice(&(prog.len() as u64).to_le_bytes())?;
-        data.try_extend_from_slice(prog.as_slice())?;
-    }
     let mut frame = VfsAccess::stat(ctx, b"/", true)?;
-    frame.b = raw;
     frame.data = data;
     frame.out = KChunks::new_in(&budget);
     let flags = (all as u64) * F_ALL + (silent as u64) * F_SILENT;
@@ -203,8 +203,12 @@ impl CmdFrame for VfsAccess {
                         if !silent {
                             let prog = prog_at(self.data.as_slice(), w[1] as usize).unwrap_or(b"");
                             let slashed = prog.contains(&b'/');
-                            let raw = self.b.as_slice();
-                            let seg = raw.get(w[2] as usize..w[3] as usize).unwrap_or(b"");
+                            let raw_off = word(self.data.as_slice(), H_RAW) as usize;
+                            let seg = self
+                                .data
+                                .as_slice()
+                                .get(raw_off.saturating_add(w[2] as usize)..raw_off.saturating_add(w[3] as usize))
+                                .unwrap_or(b"");
                             let extra = (if slashed { prog.len() } else { seg.len().saturating_add(1).saturating_add(prog.len()) } as u64)
                                 .checked_add(1)
                                 .ok_or(Fail::Output)?;
@@ -281,7 +285,9 @@ impl CmdFrame for VfsAccess {
                 continue;
             }
             let mut poff = w[0] as usize;
-            let seg = next_elem(self.b.as_slice(), &mut poff);
+            let raw_off = word(self.data.as_slice(), H_RAW) as usize;
+            let raw = self.data.as_slice().get(raw_off..).unwrap_or(b"");
+            let seg = next_elem(raw, &mut poff);
             w[0] = poff as u64;
             let Some((seg0, seg1)) = seg else {
                 finish(&mut w, &mut flags);
@@ -292,7 +298,7 @@ impl CmdFrame for VfsAccess {
             w[3] = seg1 as u64;
             let budget = ctx.live_budget().clone();
             let mut cand = KBytes::new_in(&budget);
-            cand.try_extend_from_slice(self.b.as_slice().get(seg0..seg1).unwrap_or(b""))?;
+            cand.try_extend_from_slice(raw.get(seg0..seg1).unwrap_or(b""))?;
             cand.try_push(b'/')?;
             cand.try_extend_from_slice(prog_bytes.as_slice())?;
             if cand.contains(&0) {
