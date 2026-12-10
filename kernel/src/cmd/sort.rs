@@ -460,3 +460,126 @@ fn key_slice<'a>(line: &'a [u8], key: &EffKey, sep: Option<&[u8]>) -> &'a [u8] {
     line.get(s..e).unwrap_or(b"")
 }
 
+struct Num<'a> {
+    neg: bool,
+    int: &'a [u8],
+    frac: &'a [u8],
+    any: bool,
+    end: usize,
+}
+
+fn parse_num(s: &[u8]) -> Num<'_> {
+    let mut i = skip_blanks(s, 0);
+    let neg = s.get(i) == Some(&b'-');
+    if neg {
+        i += 1;
+    }
+    let istart = i;
+    while s.get(i).is_some_and(|b| b.is_ascii_digit()) {
+        i += 1;
+    }
+    let int = s.get(istart..i).unwrap_or(b"");
+    let mut frac: &[u8] = b"";
+    if s.get(i) == Some(&b'.') {
+        i += 1;
+        let fstart = i;
+        while s.get(i).is_some_and(|b| b.is_ascii_digit()) {
+            i += 1;
+        }
+        frac = s.get(fstart..i).unwrap_or(b"");
+    }
+    Num { neg, int, frac, any: !int.is_empty() || !frac.is_empty(), end: i }
+}
+
+fn trim_zeroes(digits: &[u8]) -> &[u8] {
+    let mut i = 0;
+    while digits.get(i) == Some(&b'0') {
+        i += 1;
+    }
+    digits.get(i..).unwrap_or(b"")
+}
+
+fn cmp_num(a: &Num<'_>, b: &Num<'_>) -> Ordering {
+    let (az, bz) = (!a.any || trim_zeroes(a.int).is_empty() && a.frac.iter().all(|&d| d == b'0'),
+        !b.any || trim_zeroes(b.int).is_empty() && b.frac.iter().all(|&d| d == b'0'));
+    if az && bz {
+        return Ordering::Equal;
+    }
+    if az {
+        return if b.neg { Ordering::Greater } else { Ordering::Less };
+    }
+    if bz {
+        return if a.neg { Ordering::Less } else { Ordering::Greater };
+    }
+    if a.neg != b.neg {
+        return if a.neg { Ordering::Less } else { Ordering::Greater };
+    }
+    let (ai, bi) = (trim_zeroes(a.int), trim_zeroes(b.int));
+    let mag = ai.len().cmp(&bi.len()).then_with(|| ai.cmp(bi)).then_with(|| {
+        let n = a.frac.len().max(b.frac.len());
+        let mut k = 0;
+        while k < n {
+            let da = a.frac.get(k).copied().unwrap_or(b'0');
+            let db = b.frac.get(k).copied().unwrap_or(b'0');
+            if da != db {
+                return da.cmp(&db);
+            }
+            k += 1;
+        }
+        Ordering::Equal
+    });
+    if a.neg { mag.reverse() } else { mag }
+}
+
+fn is_zero_num(n: &Num<'_>) -> bool {
+    !n.any || trim_zeroes(n.int).is_empty() && n.frac.iter().all(|&d| d == b'0')
+}
+
+fn cmp_human(a: &[u8], b: &[u8]) -> Ordering {
+    let (na, nb) = (parse_num(a), parse_num(b));
+    let rank = |n: &Num<'_>, s: &[u8]| -> i32 {
+        if is_zero_num(n) {
+            return 0;
+        }
+        let r = match s.get(n.end).copied().unwrap_or(0) {
+            b'K' | b'k' => 1,
+            b'M' => 2,
+            b'G' => 3,
+            b'T' => 4,
+            b'P' => 5,
+            b'E' => 6,
+            b'Z' => 7,
+            b'Y' => 8,
+            b'R' => 9,
+            b'Q' => 10,
+            _ => 0,
+        };
+        if n.neg { -r } else { r }
+    };
+    rank(&na, a).cmp(&rank(&nb, b)).then_with(|| cmp_num(&na, &nb))
+}
+
+fn month_rank(s: &[u8]) -> u8 {
+    let start = skip_blanks(s, 0);
+    let months: [&[u8]; 12] = [
+        b"JAN", b"FEB", b"MAR", b"APR", b"MAY", b"JUN", b"JUL", b"AUG", b"SEP", b"OCT", b"NOV",
+        b"DEC",
+    ];
+    for (idx, m) in months.iter().enumerate() {
+        let mut ok = true;
+        for (k, &want) in m.iter().enumerate() {
+            match s.get(start + k) {
+                Some(&c) if c.to_ascii_uppercase() == want => {}
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            return (idx + 1) as u8;
+        }
+    }
+    0
+}
+
