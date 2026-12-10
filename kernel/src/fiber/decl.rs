@@ -521,39 +521,81 @@ impl Fiber {
         if kind.is_declare() {
             match self.arrays.arrays.get(target.as_slice()) {
                 Some(ShellArray::Indexed(v)) if flags.assoc && !v.is_empty() => {
-                    self.diag(&[b"declare: ", target.as_slice(), b": cannot convert indexed to associative array"], 1)?;
+                    self.convert_diag(target.as_slice(), true)?;
                     return Ok(());
                 }
                 Some(ShellArray::Assoc(_)) if !flags.assoc => {
-                    self.diag(&[b"declare: ", target.as_slice(), b": cannot convert associative to indexed array"], 1)?;
+                    self.convert_diag(target.as_slice(), false)?;
                     return Ok(());
                 }
                 _ => {}
             }
         }
-        if self.is_readonly(target.as_slice()) {
-            return Err(Fail::Readonly(bytes_in(target.as_slice(), &self.live)?));
-        }
+        self.readonly_fail(target.as_slice())?;
         if flags.local_effective(kind, self.vm.call_depth) {
             self.declare_local(target.as_slice())?;
         }
         self.apply_flag_attrs(flags, target.as_slice())?;
-        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
-        self.prepare_array(target.as_slice(), assoc_eff, !append, None, cap)?;
-        if let Some(pos) = self.env.position(target.as_slice()) {
-            drop(self.env.remove_at(pos));
-        }
-        let mut slices: KVec<&[WordPart]> = KVec::with_capacity_in(groups.len(), &self.scratch)?;
-        for g in groups {
-            slices.try_push(g.as_slice())?;
-        }
-        self.fill_array(ast, target.as_slice(), assoc_eff, &slices, None, pre, raw)?;
+        self.fill_literal(ast, target.as_slice(), assoc_eff, append, groups, pre, raw)?;
         self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
         Ok(())
     }
 
 }
 impl Fiber {
+    /// Shared option-error and outside-function checks for both dispatch paths; `true`: done.
+    /// The invalid-option branch records exit 2 in `decl_exit` (the expanded path discards it).
+    #[inline(never)]
+    pub(super) fn decl_precheck(&mut self, kind: DeclKind, flags: &DeclFlags, decl_exit: &mut i32) -> Result<bool, Fail> {
+        if let Some((plus, c)) = flags.err {
+            let sign = if plus { b'+' } else { b'-' };
+            let opt = [sign, c];
+            self.diag(&[b"typeset: ", opt.as_slice(), b": invalid option"], 2)?;
+            *decl_exit = 2;
+            return Ok(true);
+        }
+        if kind == DeclKind::Local && self.vm.call_depth == 0 {
+            self.diag(&[b"local: can only be used in a function"], 1)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Emits the not-a-valid-identifier diagnostic (`prefix` reports as the builtin).
+    #[inline(never)]
+    fn ident_diag(&mut self, prefix: &[u8], shown: &[u8]) -> Result<(), Fail> {
+        self.diag(&[prefix, b": `", shown, b"': not a valid identifier"], 1)
+    }
+
+    /// Follows the nameref chain for `name`; `None` after emitting the circular diagnostic.
+    #[inline(never)]
+    fn ref_end(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
+        match self.ref_chain(name)? {
+            Some(e) => Ok(Some(e)),
+            None => {
+                self.diag(&[name, b": circular name reference"], 1)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Fatal readonly-assignment failure for `target`, if it is readonly.
+    #[inline(never)]
+    fn readonly_fail(&self, target: &[u8]) -> Result<(), Fail> {
+        if self.is_readonly(target) {
+            Err(Fail::Readonly(bytes_in(target, &self.live)?))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Emits the indexed/associative conversion diagnostic for `target`.
+    #[inline(never)]
+    fn convert_diag(&mut self, target: &[u8], to_assoc: bool) -> Result<(), Fail> {
+        let what: &[u8] = if to_assoc { b"cannot convert indexed to associative array" } else { b"cannot convert associative to indexed array" };
+        self.diag(&[b"declare: ", target, b": ", what], 1)
+    }
+
     pub(super) fn listing_no_operands(&mut self, kind: DeclKind, _flags: &DeclFlags) -> Result<(), Fail> {
         match kind {
             DeclKind::Local => {
@@ -599,14 +641,8 @@ impl Fiber {
             words.try_push(a.as_slice())?;
         }
         let (flags, start) = parse_flag_words(kind, words.as_slice());
-        if let Some((plus, c)) = flags.err {
-            let sign = if plus { b'+' } else { b'-' };
-            let opt = [sign, c];
-            self.diag(&[b"typeset: ", opt.as_slice(), b": invalid option"], 2)?;
-            return Ok(());
-        }
-        if kind == DeclKind::Local && self.vm.call_depth == 0 {
-            self.diag(&[b"local: can only be used in a function"], 1)?;
+        let mut discard_exit = 0;
+        if self.decl_precheck(kind, &flags, &mut discard_exit)? {
             return Ok(());
         }
         let operands = &args[start..];
