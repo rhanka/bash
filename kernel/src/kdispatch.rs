@@ -2,8 +2,9 @@
 //!
 //! The host instantiates a family against THIS instance's memory and `k.*` exports, grows this
 //! instance's exported function table, stores the family's entry there, and hands the kernel the
-//! index through [`family_take`]. For `grep`, [`run_re`] stages the arguments and one input in
-//! ordinary kernel buffers, writes the run tuple both sides share (`LAYOUT` below, the same id
+//! index through [`family_take`]. For `grep`, [`run_re`] points the shared run tuple at the
+//! argument and input blocks already in memory (staging whole only file inputs and multi-chunk
+//! stdin), writes the run tuple both sides share (`LAYOUT` below, the same id
 //! `kernel/families/re/src/layout.rs` reads), and calls the recorded index through
 //! `mem::call_family`. No index recorded, no family for the name, an input the kernel cannot stage
 //! whole, or a command shape the family does not serve: `run_re` declines (`None`) and the monolith
@@ -60,90 +61,115 @@ pub(crate) fn run_re(ctx: &mut CmdCtx<'_>, args: &[KBytes], basic: bool) -> Opti
     if idx == 0 || kapi::command_family(b"grep").is_none() {
         return None;
     }
-    // Stage argv flat plus its (address, length) words, and every input, before any call: a decline
-    // after output started would print half a grep twice. Staging copies live in kernel buffers for
-    // the calls' duration, and the family reads them in place (shared memory, no copy in or out).
+    // Stage every input before any call: a decline after output started would print half a grep
+    // twice. The argv words name each argument's existing kernel block directly (the blocks live
+    // in this command's `args` for the calls' duration and shared memory lets the family read them
+    // in place), so no flat argv copy is made; file inputs are staged whole into kernel buffers,
+    // and a one-chunk stdin is borrowed in place instead of copied (see below).
     let b = ctx.live_budget().clone();
-    let mut flat = KBytes::new_in(&b);
-    // Reserve the whole argv block up front: the words below name byte offsets in it, and a later
-    // reallocation would move the block out from under the addresses already recorded.
-    let argv_total: usize = args.iter().map(|a| a.len()).sum();
-    if flat.try_reserve(argv_total).is_err() {
+    let mut words: KVec<u32> = KVec::new_in(&b);
+    if words.try_reserve(args.len() * 2).is_err() {
         return None;
     }
-    let mut words: KVec<u32> = KVec::new_in(&b);
     for arg in args {
-        let base = flat.as_slice().as_ptr() as u32;
-        let at = base.wrapping_add(flat.len() as u32);
-        if flat.try_extend_from_slice(arg.as_slice()).is_err() || words.try_push(at).is_err() || words.try_push(arg.len() as u32).is_err() {
+        if words.try_push(arg.as_slice().as_ptr() as u32).is_err() || words.try_push(arg.len() as u32).is_err() {
             return None;
         }
     }
-    let (operands, consume_stdin) = scan_operands(ctx, args)?;
-    // Every input staged before the first call: staged[i] holds operand i's bytes (empty for stdin,
-    // whose one copy below serves every `-` and the no-operand case alike).
+    let (operands, consume_stdin) = scan_operands(args, &b)?;
+    let operand_is_stdin = |oi: u32| args.get(oi as usize).map_or(false, |a| a.as_slice() == b"-");
+    // Every file input staged before the first call: staged[i] holds operand i's bytes (empty for
+    // stdin, whose staged pointer below serves every `-` and the no-operand case alike).
     let mut staged: KVec<KBytes> = KVec::new_in(&b);
+    staged.try_reserve(operands.len()).ok()?;
     let mut stdin_copy: Option<KBytes> = None;
-    let needs_stdin = operands.is_empty() || operands.iter().any(|o| o.as_slice() == b"-");
-    if needs_stdin {
-        let mut copy = KBytes::new_in(&b);
-        for chunk in ctx.stdin().chunks() {
-            if copy.try_extend_from_slice(chunk).is_err() {
+    let needs_stdin = operands.is_empty() || operands.iter().any(|&oi| operand_is_stdin(oi));
+    let (stdin_ptr, stdin_len): (u32, u32) = if !needs_stdin {
+        (0, 0)
+    } else {
+        let stdin = ctx.stdin();
+        if stdin.chunk_count() == 1 {
+            // One chunk is already one contiguous block of shared memory: lend its address to the
+            // family instead of copying the whole input. The block is not touched until the calls
+            // below are done (and `stdin` is cleared only after them).
+            match stdin.chunks().next() {
+                Some(first) => (first.as_ptr() as u32, first.len() as u32),
+                None => (0, 0),
+            }
+        } else if stdin.is_empty() {
+            (0, 0)
+        } else {
+            if stdin.len() > INPUT_CAP {
                 return None;
             }
+            let mut copy = KBytes::new_in(&b);
+            if copy.try_reserve_exact(usize::try_from(stdin.len()).ok()?).is_err() {
+                return None;
+            }
+            for chunk in stdin.chunks() {
+                if copy.try_extend_from_slice(chunk).is_err() {
+                    return None;
+                }
+            }
+            let at = (copy.as_slice().as_ptr() as u32, copy.len() as u32);
+            stdin_copy = Some(copy);
+            at
         }
-        stdin_copy = Some(copy);
-    }
-    for operand in operands.iter() {
+    };
+    for &oi in operands.iter() {
+        let operand = args.get(oi as usize).expect("operand index from scan_operands");
         if operand.as_slice() == b"-" {
             staged.try_push(KBytes::new_in(&b)).ok()?;
         } else {
             staged.try_push(read_whole(ctx, operand.as_slice())?).ok()?;
         }
     }
-    let total: u64 = staged.iter().map(|i| i.len() as u64).sum::<u64>()
-        + stdin_copy.as_ref().map_or(0, |s| s.len() as u64) * operands.iter().filter(|o| o.as_slice() == b"-").count().max(usize::from(operands.is_empty())) as u64;
+    let stdin_uses: u64 = if operands.is_empty() {
+        1
+    } else {
+        operands.iter().filter(|&&oi| operand_is_stdin(oi)).count() as u64
+    };
+    let total: u64 = staged.iter().map(|i| i.len() as u64).sum::<u64>() + stdin_len as u64 * stdin_uses;
     if total > INPUT_CAP {
         return None;
     }
     ctx.charge_work(total.max(1)).ok()?;
-    let mut tuple: KVec<u32> = KVec::new_in(&b);
-    for _ in 0..9 {
-        tuple.try_push(0).ok()?;
-    }
+    // The run tuple lives on the stack for the calls' duration: it is 36 bytes of shared memory the
+    // family reads during each call, so no heap block is allocated (or freed) per command.
+    let mut tuple = [0u32; 9];
+    tuple[0] = LAYOUT;
+    tuple[1] = kapi::FAMILY_RE as u32;
+    tuple[2] = args.len() as u32;
+    tuple[3] = words.as_slice().as_ptr() as u32;
+    tuple[4] = (args.len() * 8) as u32;
     // The family's output (`k.out`) belongs to this command: install the sink for the calls below.
     crate::mem::karena::set_out_sink(ctx as *mut CmdCtx<'_> as usize);
-    let argv_ptr = words.as_slice().as_ptr() as u32;
-    let argv_len = (args.len() * 8) as u32;
     let (mut matched, mut failed) = (false, false);
     let n_calls = if operands.is_empty() { 1 } else { operands.len() };
     for n in 0..n_calls {
         let from_stdin = operands.is_empty()
-            || operands.get(n).map_or(false, |o| o.as_slice() == b"-");
-        let input: &KBytes = if from_stdin {
-            stdin_copy.as_ref().expect("staged stdin")
+            || operands.get(n).map_or(false, |&oi| operand_is_stdin(oi));
+        let (input_ptr, input_len) = if from_stdin {
+            (stdin_ptr, stdin_len)
         } else {
-            staged.get(n).expect("staged operand bytes")
+            let input = staged.get(n).expect("staged operand bytes");
+            (input.as_slice().as_ptr() as u32, input.len() as u32)
         };
-        tuple.as_mut_slice()[0] = LAYOUT;
-        tuple.as_mut_slice()[1] = kapi::FAMILY_RE as u32;
-        tuple.as_mut_slice()[2] = args.len() as u32;
-        tuple.as_mut_slice()[3] = argv_ptr;
-        tuple.as_mut_slice()[4] = argv_len;
-        tuple.as_mut_slice()[5] = input.as_slice().as_ptr() as u32;
-        tuple.as_mut_slice()[6] = input.len() as u32;
+        tuple[5] = input_ptr;
+        tuple[6] = input_len;
         // With several file operands the family runs once per file and cannot know which name this
         // call's input carries: name it (words 7/8), or leave both zero for argv-derived naming.
         let (name_ptr, name_len) = if !from_stdin && operands.len() > 1 {
-            let operand = operands.get(n).expect("operand of this call");
+            let oi = operands.get(n).copied().expect("operand of this call");
+            let operand = args.get(oi as usize).expect("operand index from scan_operands");
             (operand.as_slice().as_ptr() as u32, operand.len() as u32)
         } else {
             (0, 0)
         };
-        tuple.as_mut_slice()[7] = name_ptr;
-        tuple.as_mut_slice()[8] = name_len;
+        tuple[7] = name_ptr;
+        tuple[8] = name_len;
         RUNS.fetch_add(1, Ordering::Relaxed);
-        let status = crate::mem::call_family(idx, tuple.as_slice().as_ptr() as i32, 0, 0);
+        let status = crate::mem::call_family(idx, tuple.as_ptr() as i32, 0, 0);
         match status {
             0 => matched = true,
             2 => failed = true,
@@ -167,10 +193,10 @@ pub(crate) fn run_re(ctx: &mut CmdCtx<'_>, args: &[KBytes], basic: bool) -> Opti
 /// The file operands of a grep command line (the pattern operand excluded), by a small scan that
 /// mirrors what the family itself parses: clusters and glued or separate option arguments, `--` to
 /// end the options, `-e` naming the pattern. A pattern file (`-f`/`--file`) declines: the family
-/// does not read one. `None` also when the scan cannot stage its copies.
-fn scan_operands(ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Option<(KVec<KBytes>, bool)> {
-    let b = ctx.live_budget().clone();
-    let mut operands = KVec::new_in(&b);
+/// does not read one. The result holds each operand's index into `args` (never a copy of its bytes:
+/// the argument blocks are already in shared memory), plus whether any operand is `-`.
+fn scan_operands(args: &[KBytes], b: &crate::mem::Budget) -> Option<(KVec<u32>, bool)> {
+    let mut operands = KVec::new_in(b);
     let (mut ended, mut pattern_named, mut pattern_seen, mut consume_stdin) = (false, false, false, false);
     let mut i = 0usize;
     while i < args.len() {
@@ -207,8 +233,7 @@ fn scan_operands(ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Option<(KVec<KBytes>,
         if arg == b"-" {
             consume_stdin = true;
         }
-        let mut copy = KBytes::new_in(&b);
-        if copy.try_extend_from_slice(arg).is_err() || operands.try_push(copy).is_err() {
+        if operands.try_push(i as u32).is_err() {
             return None;
         }
         i += 1;
