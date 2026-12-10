@@ -885,10 +885,10 @@ impl Fiber {
         Ok(())
     }
 
-    /// Looks up `coverage_id(feature)` and delegates to `hit_coverage_id`.
+    /// Looks up `coverage_lookup(feature)` and delegates to `hit_coverage_id`.
     pub(crate) fn hit_coverage(&mut self, feature: &str) -> Result<(), Fail> {
         if self.shell.coverage {
-            if let Some(id) = crate::cmd::coverage_id(feature) {
+            if let Some(id) = crate::cmd::coverage_lookup(feature) {
                 self.hit_coverage_id(id)?;
             }
         }
