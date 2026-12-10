@@ -1,0 +1,30 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/08-column-fill-c",
+  "title": "column fill mode layout (part 3)",
+  "files": {
+    "/home/user/f1.txt": "abcdef",
+    "/home/user/f2.txt": "ghij\nklm\n"
+  },
+  "steps": [
+    {
+      "script": "column -s ','",
+      "stdin": "a,b,c\nd,e,f\n"
+    },
+    {
+      "script": "column",
+      "stdin": ""
+    },
+    {
+      "script": "column",
+      "stdin": "   \n\t\n"
+    },
+    {
+      "script": "column -o '|' f1.txt f2.txt"
+    },
+    {
+      "script": "column -c 10x",
+      "stdin": "a\nb\nc\n"
+    }
+  ]
+}
