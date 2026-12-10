@@ -18,7 +18,6 @@ const L9BS6_EXCLUSIONS = {
   cases: {
     "l9b-s6/06-cp-checks": "P-L9b-13",
     "l9b-s6/07-cp-verbose-scan": "P-L9b-13",
-    "l9b-s6/10-mv-checks": "P-L9b-13",
     ...baseExclusions.cases,
   },
 };
@@ -80,11 +79,3 @@ test("l9b-s6/07-cp-verbose-scan (Group D P-L9b-13: verbose quoting)", () => runC
   ["alpha\n"],
 ]));
 
-test("l9b-s6/10-mv-checks (Group D P-L9b-13: into-itself wording and quoting)", () => runCaseDirect("10-mv-checks.case.json", [
-  [""],
-  ["", "mv: cannot move 'd' to a subdirectory of itself, 'd/sub/d'\n", 1],
-  ["alpha\nbeta\n"],
-  ["alpha\n"],
-  ["gee\n"],
-  ["", "mv: target 'notdir' is not a directory\n", 1],
-]));

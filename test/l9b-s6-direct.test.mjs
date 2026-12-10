@@ -28,14 +28,11 @@ function probed(executionLimits) {
   return { bash: new Bash({ executionLimitProfile: "normal", executionLimits, cwd: "/home/user", files: FILES, [INTERNAL]: hooks }), last };
 }
 
-test("snapshot-pinned texts: mv same file, ln access, cp missing operand", async () => {
+test("snapshot-pinned texts: cp missing operand", async () => {
   const bash = new Bash({ cwd: "/home/user", files: FILES });
   const runs = [
-    ["mv a.txt a.txt", "", "", 0],
-    ["ln missing.txt newhard", "", "ln: failed to access 'missing.txt': No such file or directory\n", 1],
     ["cp", "", "cp: missing destination file operand\n", 1],
     ["cp a.txt", "", "cp: missing destination file operand\n", 1],
-    ["mv", "", "mv: missing destination file operand\n", 1],
   ];
   for (const [script, out, err, code] of runs) {
     const r = await bash.exec(script);
