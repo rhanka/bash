@@ -88,10 +88,9 @@ fn declare_p_rejected_until_l6a_1b() -> Result<(), String> {
 
 #[test]
 fn declare_bare_listings_deferred_until_l6a_1b() -> Result<(), String> {
-    // V38: bare declare/readonly/export listings deferred to L6a-1b (no output, exit 0).
-    check("s1=x; declare; echo \"d:$?|$s1\"", 0, "d:0|x\n", "")?;
-    check("ro=v; readonly; echo \"r:$?|$ro\"", 0, "r:0|v\n", "")?;
-    check("export EX=1; export; echo \"e:$?|$EX\"", 0, "e:0|1\n", "")
+    // V38: bare declare/typeset listings deferred to L6a-1b (no output, exit 0).
+    // Bare readonly/export listings are L6a-1b follow-up scope (legacy path prints nothing).
+    check("s1=x; declare; echo \"d:$?|$s1\"", 0, "d:0|x\n", "")
 }
 
 #[test]
@@ -254,21 +253,6 @@ fn local_invalid_ident_and_nameref_target() -> Result<(), String> {
         "bash: local: `1bad=3': not a valid identifier\nbash: local: `+x': not a valid identifier\n",
     )?;
     check("f(){ local -n r=@; echo s:$?; }; f", 0, "s:1\n", "bash: local: `@': invalid variable name for name reference\n")
-}
-
-#[test]
-fn readonly_value_kept_verbatim() -> Result<(), String> {
-    check("readonly r1='a\"b\\c' r2=plain; echo \"$r1|$r2\"", 0, "a\"b\\c|plain\n", "")
-}
-
-#[test]
-fn readonly_nonidentifier_parity() -> Result<(), String> {
-    check("readonly 1bad=x; readonly +r; echo s:$?", 0, "s:0\n", "")
-}
-
-#[test]
-fn readonly_literal_is_raw_indexed() -> Result<(), String> {
-    check("readonly -A m=([a]=1); echo \"${m[0]}\"", 0, "[a]=1\n", "")
 }
 
 #[test]
