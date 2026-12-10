@@ -1,0 +1,25 @@
+{
+  "case": "l6a/08-readonly-listing-and-arrays",
+  "caseHash": "4d9364a2db191bbd1d68dc481e753b4f3b603b7455ce79330dc9ed71a447711c",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "R": "val",
+        "after_dd": "1",
+        "r1": "a\"b\\c",
+        "r2": "plain",
+        "v": "hithere"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -r r1=\"a\\\"b\\\\c\"\ndeclare -r r2=\"plain\"\n--\ndeclare -r r1=\"a\\\"b\\\\c\"\ndeclare -r r2=\"plain\"\n--\ndeclare -r r1=\"a\\\"b\\\\c\"\ndeclare -r r2=\"plain\"\nok:0:hithere:2:[k]=v:ok:1\ns:0:val\ndeclare -r R=\"val\"\n"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "l6a/08-readonly-listing-and-arrays",
+  "title": "readonly listings, array operands, subscript operand, -p with operands marks readonly",
+  "tags": ["l6a-1"],
+  "steps": [
+    {
+      "script": "readonly r1='a\"b\\c' r2=plain; readonly unset_ro; readonly; echo --; readonly -p; echo --; readonly -z -a; readonly arr=(1 2); readonly -A map=([k]=v); v=hi; readonly v+=there; idx=(); readonly idx[2]=ok; readonly -- after_dd=1; readonly r1; echo \"ok:$?:$v:${arr[1]}:${map[k]}:${idx[2]}:$after_dd\"; R=val; readonly -p R; echo \"s:$?:$R\"; declare -p R",
+      "replaceEnv": true
+    }
+  ]
+}
