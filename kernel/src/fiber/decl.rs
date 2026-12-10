@@ -547,7 +547,29 @@ impl Fiber {
             *decl_exit = 2;
             return Ok(true);
         }
+        if kind == DeclKind::Local && self.vm.call_depth == 0 {
+            self.diag(&[b"local: can only be used in a function"], 1)?;
+            return Ok(true);
+        }
         Ok(false)
+    }
+
+    /// Emits the not-a-valid-identifier diagnostic (`prefix` reports as the builtin).
+    #[inline(never)]
+    fn ident_diag(&mut self, prefix: &[u8], shown: &[u8]) -> Result<(), Fail> {
+        self.diag(&[prefix, b": `", shown, b"': not a valid identifier"], 1)
+    }
+
+    /// Follows the nameref chain for `name`; `None` after emitting the circular diagnostic.
+    #[inline(never)]
+    fn ref_end(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
+        match self.ref_chain(name)? {
+            Some(e) => Ok(Some(e)),
+            None => {
+                self.diag(&[name, b": circular name reference"], 1)?;
+                Ok(None)
+            }
+        }
     }
 
     /// Fatal readonly-assignment failure for `target`, if it is readonly.
@@ -560,14 +582,38 @@ impl Fiber {
         }
     }
 
-    fn run_decl_operands(&mut self, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
+    /// Emits the indexed/associative conversion diagnostic for `target`.
+    #[inline(never)]
+    fn convert_diag(&mut self, target: &[u8], to_assoc: bool) -> Result<(), Fail> {
+        let what: &[u8] = if to_assoc { b"cannot convert indexed to associative array" } else { b"cannot convert associative to indexed array" };
+        self.diag(&[b"declare: ", target, b": ", what], 1)
+    }
+
+    pub(super) fn listing_no_operands(&mut self, kind: DeclKind, _flags: &DeclFlags) -> Result<(), Fail> {
+        match kind {
+            DeclKind::Local => {
+                self.print_locals()?;
+                self.last_exit = 0;
+            }
+            DeclKind::Declare | DeclKind::Typeset => {
+                // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
+                self.last_exit = 0;
+            }
+        }
+        Ok(())
+    }
+
+    fn run_decl_operands(&mut self, kind: DeclKind, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
         let mut sticky = 0;
         for item in operands {
-            if item.as_slice() == b"--" {
+            if kind.is_declare() && item.as_slice() == b"--" {
                 continue;
             }
             self.last_exit = 0;
-            self.apply_operand(flags, item.as_slice())?;
+            if self.apply_operand(kind, flags, item.as_slice())? {
+                sticky = 1;
+                break;
+            }
             if self.last_exit != 0 {
                 sticky = self.last_exit;
             }
@@ -579,26 +625,24 @@ impl Fiber {
     /// Entry point for the already-expanded dispatch path (`try_shell_builtin`).
     #[inline(never)]
     pub(super) fn exec_decl_cmd(&mut self, builtin: &[u8], args: &[KBytes]) -> Result<(), Fail> {
-        if !matches!(builtin, b"declare" | b"typeset") {
+        let Some(kind) = DeclKind::from_name(builtin) else {
             self.last_exit = 0;
             return Ok(());
-        }
+        };
         let mut words: KVec<&[u8]> = KVec::new_in(&self.scratch);
         for a in args {
             words.try_push(a.as_slice())?;
         }
-        let (flags, start) = parse_flag_words(words.as_slice());
+        let (flags, start) = parse_flag_words(kind, words.as_slice());
         let mut discard_exit = 0;
-        if self.decl_precheck(&flags, &mut discard_exit)? {
+        if self.decl_precheck(kind, &flags, &mut discard_exit)? {
             return Ok(());
         }
         let operands = &args[start..];
         if operands.is_empty() {
-            // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
-            self.last_exit = 0;
-            return Ok(());
+            return self.listing_no_operands(kind, &flags);
         }
-        self.run_decl_operands(&flags, operands)
+        self.run_decl_operands(kind, &flags, operands)
     }
 }
 
