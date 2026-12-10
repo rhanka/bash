@@ -418,3 +418,143 @@ No NAME at all: `dirname: missing operand`, status 1 (`ref`).
 
 #### 5.1.2 Result for one NAME (`ref`, one `GNU` row)
 
+1. Remove every trailing `/`, giving `s`. If NAME was not empty and nothing is left, the result is `/`
+   (`GNU`, folded into `P-L9b-1`; the reference prints `.` for `/` and `//`).
+2. Otherwise, if `s` holds no `/`, the result is `.` (an empty NAME included).
+3. Otherwise keep the bytes of `s` before its last `/`; if that leaves nothing, the result is `/`.
+
+So `dirname //a//b` is `//a/` and `dirname a//b//` is `a/` (inner slashes are kept byte for byte), and a
+backslash is an ordinary byte. Each result is written in operand order followed by `\n` (or NUL), under
+rule 5 with the exec output check only. Status 0.
+
+### 5.2 `printenv` (S1)
+
+Usage: `printenv [NAME]...`. With no NAME it prints the exported environment as `NAME=VALUE` lines in
+the insertion order of `ctx.env()` — exactly the set of `env`'s listing form (L9b-1 §5.1.2), i.e. only
+entries with the export attribute, arrays never part of the set. With names it prints one `VALUE\n` per
+name found in that set, in operand order; a name is looked up byte for byte (`printenv A=1` looks up
+`A=1`). The reference prints and lists **every** scalar variable of the shell, exported or not — the same
+defect L9b-1 already corrects for `env`; this command applies that row, not a new one (`GNU`,
+`P-L9b1-1`, §9.3 item 1).
+
+Word scan (`GNU`, `P-L9b-2`; in the reference any word starting with `-` is dropped, so `printenv
+--bogus` lists the whole environment and `printenv -0 NAME` prints the value with a newline): before
+the scan the `--help` rule applies wherever the word stands (`ref`). Then:
+
+| Word | Effect |
+|---|---|
+| `-0`, `--null` | The separator of every printed entry (a value, or a `NAME=VALUE` line) is NUL instead of `\n`; with `-0`, `-` bundles of `0` letters count too |
+| `--` | Ends the options; every later word is a NAME |
+| Another `X` in a short-option word | `printenv: invalid option -- 'X'`, status 1 |
+| Another word starting with `--` | `printenv: unrecognized option '<word>'`, status 1 |
+| Anything else, `-` included | A NAME; scanning continues, so options may also follow names |
+
+Exit codes (`ref`): 0 when every named variable exists (or when listing); 1 when at least one named
+variable does not exist — found values are still printed, nothing goes to stderr. Standard input is not
+read. Output is written under rule 5 with the exec output check only; values are raw (a value holding
+`\n` spans lines, exactly as `env`).
+
+### 5.3 `which` (S1)
+
+Usage: `which [-as] PROGRAM...`. For each PROGRAM, in operand order, print the path an exec would use.
+
+Word scan (`ref`): before the scan the `--help` rule applies wherever the word stands. Options may be
+mixed with operands; bundles are scanned letter by letter.
+
+| Word | Effect |
+|---|---|
+| `-a` | Print every match, in `PATH` order (otherwise only the first) |
+| `-s` | Print nothing |
+| `--` (first occurrence) | Every later word is a PROGRAM |
+| Another `X` in a short-option word | `which: invalid option -- 'X'`, status 1 |
+| Another word starting with `--` | `which: unrecognized option '<word>'`, status 1 |
+| Anything else, `-` included | A PROGRAM |
+
+Matching (`ref` unless a row says so). The effective `PATH` is the `PATH` entry of `ctx.env()`; when it
+is unset or empty it is `/usr/bin:/bin`. It is split at `:`; an empty element names nothing (it is not
+the cwd). For one PROGRAM:
+
+1. **It contains a `/`**: `VfsAccess::stat(PROGRAM, follow = true)`; a match is a node of kind `File`,
+   and the printed word is PROGRAM exactly as typed (`GNU`, `P-L9b-3` — the reference finds only
+   absolute operands: `which ./tool` fails where `./tool` exists in the cwd). With `-a` there is still
+   only this one candidate.
+2. **Otherwise**, for each `PATH` element in order, the candidate is `<element>/<PROGRAM>`; the first
+   (or with `-a`, each) candidate whose `stat(follow = true)` is a `File` is printed as constructed,
+   byte for byte (a trailing `/` in the element gives a double slash). No execute-bit test is made
+   (`ref`: a mode-0644 file named `cat` in an early element shadows `/usr/bin/cat`, and the command
+   stubs the shell lays down are mode 0644). Builtins, keywords, functions and aliases are never found
+   (`which cd` fails); a custom command is found only through its stub file, exactly like a registered one.
+
+Status: 0 when every PROGRAM matched at least once, 1 otherwise — including `which` with no PROGRAM,
+which prints nothing (`ref`). Matches are discovered for every operand before any output (rule 5);
+each printed path ends with `\n`. Each `stat` is one `VfsAccess` chain; a `Code::NoSpace` answer is
+`Fail::Mem`, every other error simply means "not this candidate".
+
+### 5.4 `whoami`, 5.5 `hostname` (S1)
+
+Both ignore every word, including `--help`, option-like words and operands, read nothing, consult no
+variable (`USER`, `LOGNAME`, `HOSTNAME` and `replaceEnv` do not change the answer, `ref`) and print the
+shell's virtual identity (EVOL D9): `whoami` prints `user\n`, `hostname` prints `localhost\n`, status 0.
+These are the reference's answers for the default process info; the kernel's `ProcessInfo` carries no
+user or host name on `main`, so the words are constants of the command files. (That unknown GNU
+invocations such as `whoami extra` are accepted is the reference's leniency and stays at parity, §9.2.)
+
+### 5.6 `clear` (S1)
+
+When any word is exactly `--help`, the help text of §5.34 is printed and the status is 0 (`ref`).
+Otherwise every word is ignored and the command writes the seven bytes `ESC [ 2 J ESC [ H`
+(`\x1b[2J\x1b[H`, no newline) to stdout, status 0. `TERM` is not consulted and there is no other output
+form (`ref`).
+
+### 5.7 `seq` (S2)
+
+Usage: `seq [OPTION]... LAST`, `seq [OPTION]... FIRST LAST`, `seq [OPTION]... FIRST INCREMENT LAST`.
+Prints a column of numbers. There is no `--help`: the word is read as a number like any other (`ref`).
+
+#### 5.7.1 Word scan (`ref`)
+
+Options are recognized wherever they stand among the operands (before, between and after numbers); the
+first `--` is dropped and ends option recognition. The scan never fails on an option-like word: a word
+that is not one of the forms below is simply read as a number operand (§5.7.2).
+
+| Word | Effect |
+|---|---|
+| `-w` | Equal width (§5.7.3). `-w` as the only word gives "missing operand" (§5.7.2) |
+| `-s` followed by another word, or a longer word starting with `-s` (`-s,`) | The separator is that word / the bytes after `-s`, taken literally (no escape reading). `-s` as the last word is itself read as a number and is invalid |
+
+Long forms do not exist: `--separator=:` and `-f` are number operands and fail as such.
+
+#### 5.7.2 Operands and their errors (`ref`)
+
+After removing the options, the first three remaining words are the operands; **further words are
+ignored** (`seq 1 2 3 4` prints the sequence of 1, 2, 3; this reference leniency stays at parity, §9.2).
+Each kept word is parsed with `kernel::num::parse_f64_prefix` (JavaScript `parseFloat`: leading JS white
+space is skipped, the longest numeric prefix wins, so `3abc` is 3, `0x10` is 0, `1e` is 1):
+
+| Situation | stderr, status |
+|---|---|
+| No operand word at all | `seq: missing operand`, 1 |
+| A kept word parses to `None`, or to a non-finite value (`Infinity`, an overflowing exponent) | `seq: invalid floating point argument: '<word as typed>'`, 1 — the first such word, in word order |
+| Three operands and the middle one is zero (including `-0`) | `seq: invalid Zero increment value: '<word as typed>'`, 1 |
+
+With one operand FIRST is 1 and INCREMENT is 1; with two, INCREMENT is 1. Values are f64 throughout.
+
+#### 5.7.3 Generation and formatting (`ref`)
+
+Generate `x = FIRST`, then `x += INCREMENT` while `x <= LAST` (or `x >= LAST` for a negative
+INCREMENT), in f64, with no re-association: the values a script sees are the accumulated doubles. When
+the step cannot advance `x` (`1e16 + 1 == 1e16`) or the range is huge, the iteration limit of §5.32 ends
+the exec with nothing printed by `seq`.
+
+- **Decimals.** Let `D` be the largest count of digits after the `.` in `f64_to_js_string` of the three
+  operand values actually in force (FIRST, INCREMENT, LAST after defaults; no `.`, or an exponent form
+  without a `.`, counts 0, digits after an `e` never count). Every value is printed with
+  `kernel::num::fmt_f64_fixed(x, D)`. So `seq 1.50 2.5` prints `1.5 2.5`, `seq 1 2 5.5` prints
+  `1.0 3.0 5.0`, `seq 0.000001 0.000002` prints `0.000001`, and `seq 1e-7 2e-7` prints `0` (each
+  `ref`). Non-finite accumulation cannot occur (finite operands, and the iteration limit fires first).
+- **Equal width (`-w`).** With the formatted strings of FIRST and LAST, let `W` be the larger count of
+  integer-part digits (the bytes before `.` or at the end, sign not counted). A printed value whose
+  integer part has fewer digits is zero-padded **after its sign** to `W` digits: `seq -w -100 -99`
+  prints `-100`, `-099`; `seq -w -1 1` pads nothing (`W` is 1).
+- **Joining.** Values are joined by the separator (default `\n`), and one final `\n` follows the last
+  value, whatever the separator is (an empty separator is legal). No value, no output and no final
