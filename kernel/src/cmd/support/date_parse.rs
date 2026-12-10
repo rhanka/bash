@@ -141,3 +141,63 @@ fn parse_month_first(t: &[u8]) -> Option<i64> {
     };
     fields_ms(y, mo, d, ms)
 }
+
+const MONTHS: [&[u8]; 12] = [
+    b"january", b"february", b"march", b"april", b"may", b"june",
+    b"july", b"august", b"september", b"october", b"november", b"december",
+];
+
+/// A month word at the head of `t`: at least three letters, case-insensitively a prefix of an
+/// English month name (section 5.8.1 row 7). The month number and the rest.
+fn month_number(t: &[u8]) -> Option<(i64, &[u8])> {
+    let mut c = 0usize;
+    while matches!(t.get(c), Some(b) if b.is_ascii_alphabetic()) { c += 1; }
+    if c < 3 { return None; }
+    let tok = t.get(..c)?;
+    for (i, name) in MONTHS.iter().enumerate() {
+        if name.len() >= c && name.iter().zip(tok.iter()).all(|(&a, &b)| a == b.to_ascii_lowercase()) {
+            return t.get(c..).map(|rest| (i64::try_from(i + 1).unwrap_or(0), rest));
+        }
+    }
+    None
+}
+
+/// The tail of a row-7 date after its four-digit year: empty, or one space and a time.
+fn finish_named(y: i64, mo: i64, d: i64, r: &[u8]) -> Option<i64> {
+    if r.is_empty() { return fields_ms(y, mo, d, 0); }
+    let (ms, r2) = parse_time(r.strip_prefix(b" ")?, false)?;
+    if !r2.is_empty() { return None; }
+    fields_ms(y, mo, d, ms)
+}
+
+/// Row 7 of section 5.8.1: `D Mon YYYY` or `Mon D[,] YYYY`, optionally one space and a time.
+fn parse_month_name(t: &[u8]) -> Option<i64> {
+    if let Some((d, r)) = digits(t, 1, 2) {
+        if let Some((mo, r)) = r.strip_prefix(b" ").and_then(month_number) {
+            if let Some((y, r)) = r.strip_prefix(b" ").and_then(|r| digits(r, 4, 4)) {
+                return finish_named(y, mo, d, r);
+            }
+        }
+    }
+    let (mo, r) = month_number(t)?;
+    let (d, r) = digits(r.strip_prefix(b" ")?, 1, 2)?;
+    let r = r.strip_prefix(b", ").or_else(|| r.strip_prefix(b" "))?;
+    let (y, r) = digits(r, 4, 4)?;
+    finish_named(y, mo, d, r)
+}
+
+/// Parses the date grammar of section 5.8.1 against `now_ms` (for the four relative keywords),
+/// as UTC. `Some(ms)` is a Unix epoch millisecond value inside the JS date range; `None` is
+/// "invalid date". The first matching row wins.
+pub(crate) fn parse_date_ms(text: &[u8], now_ms: i64) -> Option<i64> {
+    if let Some(r) = text.strip_prefix(b"@") { return parse_epoch(r); }
+    match text {
+        b"now" | b"today" => return check_ms(i128::from(now_ms)),
+        b"tomorrow" => return check_ms(i128::from(now_ms) + DAY_MS),
+        b"yesterday" => return check_ms(i128::from(now_ms) - DAY_MS),
+        _ => {}
+    }
+    parse_year_first(text)
+        .or_else(|| parse_month_first(text))
+        .or_else(|| parse_month_name(text))
+}
