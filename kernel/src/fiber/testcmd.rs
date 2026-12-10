@@ -5,7 +5,7 @@ use crate::base64::{self, Base64DecodeMode, Base64Error, Base64Limits};
 use crate::format::{
     format_printf, format_strftime, FormatLimitKind, PrintfOpts,
 };
-use crate::cmd::{coverage_lookup, CmdCtx, CmdFrame, CmdPoll, VfsAccess, VfsPoll, VfsReply, FindTraceStats, TraceDetail, TraceEvent, TraceValue};
+use crate::cmd::{coverage_id, CmdCtx, CmdFrame, CmdPoll, VfsAccess, VfsPoll, VfsReply, FindTraceStats, TraceDetail, TraceEvent, TraceValue};
 use crate::fs::{BatchOk, Code, Kind, Ok_, Op};
 use crate::hash::{Md5, Sha1, Sha256};
 use crate::limits::{I_ARRAY_ELEMENTS, I_OUTPUT_SIZE, I_STRING_LENGTH};
@@ -542,7 +542,7 @@ impl Fiber {
                     Some(b) => core::str::from_utf8(b).ok(),
                     None => Some("bash:cmd:SimpleCommand"),
                 };
-                let Some(id) = feature.and_then(coverage_lookup) else {
+                let Some(id) = feature.and_then(coverage_id) else {
                     return Some(self.t_bad(name));
                 };
                 match KBox::try_new_in(TestCmdFrame::Cov(CovFrame { id, emitted: 0, target: count }), &self.live) {

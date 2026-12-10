@@ -43,11 +43,9 @@ impl<T> KBox<T> {
         // SAFETY: `this` is never dropped, so the value is read exactly once; the budget handle is read
         // exactly once and dropped below.
         let (value, budget) = unsafe { (this.ptr.as_ptr().read(), ptr::read(&this.budget)) };
-        let size = size_of::<T>();
-        if size != 0 {
-            // SAFETY: the block was allocated in `try_new_in` with the layout of `T`.
-            free_charged(this.ptr.as_ptr() as *mut u8, size, align_of::<T>(), &budget);
-        }
+        // The block was allocated in `try_new_in` with the layout of `T`; `free_charged` is a no-op
+        // for a zero-sized `T`, whose pointer is dangling.
+        free_charged(this.ptr.as_ptr() as *mut u8, size_of::<T>(), align_of::<T>(), &budget);
         value
     }
 }
@@ -81,10 +79,9 @@ impl<T: ?Sized> Drop for KBox<T> {
         let layout = unsafe { Layout::for_value(self.ptr.as_ref()) };
         // SAFETY: the value is initialised and dropped exactly once.
         unsafe { ptr::drop_in_place(self.ptr.as_ptr()) };
-        if layout.size() != 0 {
-            // SAFETY: the block was allocated with this layout (the layout of the original sized type).
-            free_charged(self.ptr.as_ptr() as *mut u8, layout.size(), layout.align(), &self.budget);
-        }
+        // SAFETY: the block was allocated with this layout (the layout of the original sized type);
+        // `free_charged` is a no-op when that layout has size zero.
+        free_charged(self.ptr.as_ptr() as *mut u8, layout.size(), layout.align(), &self.budget);
     }
 }
 
