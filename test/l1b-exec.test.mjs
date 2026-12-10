@@ -231,7 +231,7 @@ test("runtime options (EVOL D13, V5)", async () => {
   }
   assert.deepEqual(getPythonCommandNames(), ["python3", "python"]);
   assert.deepEqual(getJavaScriptCommandNames(), ["js-exec", "node"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "wc"]);
+  assert.deepEqual(getCommandNames(), ["basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "fgrep", "grep", "head", "hostname", "ls", "printenv", "printf", "pwd", "tail", "wc", "which", "whoami"]);
   assert.deepEqual(getNetworkCommandNames(), ["curl"]);
   const pkg = await import("@sentropic/bash");
   assert.deepEqual(Object.keys(pkg).filter((k) => /DefenseInDepth|SecurityViolation/.test(k)), []);
