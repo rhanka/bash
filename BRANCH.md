@@ -51,7 +51,7 @@ Register the `expr` kernel command per `spec/lots/L9a-1.md` sections 2.2, 5.5, 5
 - [x] **Lot 1 — `expr`**: precedence parser with evaluation during parsing, `|`/`&` short-circuit, exact integer comparisons, checked `i64` arithmetic, `:`/`match` anchoring in `BreDialect::Expr`, keyword operands (`length`, `substr`, `index`), `index` work charge.
   - [x] Lot gate: narrow parity cases `s4-24` to `s4-37` pass; Group D cases `s4-42` to `s4-46` asserted directly.
 - [x] **Lot 2 — Registration lists**: command-name lists gain `expr`; coverage count unchanged (229).
-- [x] **Lot 2b — PR #112 r1 review fix**: reject nested quantifiers in the `Expr` dialect (cases `s4-47` to `s4-49` recorded from the reference), delete the private `grep` `fmt_u64` copy, decode the `expr index` CHARS set once, and share one binary-level loop for the `expr` comparison, additive and multiplicative levels.
+- [x] **Lot 2b — PR #112 r1 review fix**: reject nested quantifiers in the `Expr` dialect (cases `s4-47` to `s4-49` recorded from the reference), delete the private `grep` `fmt_u64` copy, and decode the `expr index` CHARS set once with an allocation-free scan (the shared binary-level loop for the `expr` levels was tried, measured larger on the gated gzip metric, and reverted).
 - [ ] **Lot N — Final validation**
   - [x] `node tools/build.mjs` builds; narrow tests only (no full `make check`, no benchmark series).
   - [x] Size and R4 deltas recorded in `tmp/REPORT.md`; `make size` passes with `tmp/size-base-tr` at the parent `tr` head. Merge and size adaptations are declared under `BR9-EX1` and `BR9-EX2`.
