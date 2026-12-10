@@ -1,0 +1,17 @@
+{
+  "id": "l6b2/type-path-fallback",
+  "title": "type plain lookup falls back to /usr/bin for known commands",
+  "tags": ["l6b2"],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/xtool": {"content": "x\n", "mode": 493}
+  },
+  "steps": [
+    {"script": "PATH=; type ls"},
+    {"script": "PATH=/nope; type ls"},
+    {"script": "PATH=/nope; type -a ls"},
+    {"script": "PATH=/home/user/; type xtool"},
+    {"script": "PATH=/nope; type -P echo"},
+    {"script": "type -P if"}
+  ]
+}
