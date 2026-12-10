@@ -558,3 +558,143 @@ the exec with nothing printed by `seq`.
   prints `-100`, `-099`; `seq -w -1 1` pads nothing (`W` is 1).
 - **Joining.** Values are joined by the separator (default `\n`), and one final `\n` follows the last
   value, whatever the separator is (an empty separator is legal). No value, no output and no final
+  newline. The whole output is built in memory first (rule 5): its length is checked by the exec output
+  rule, never truncated.
+
+### 5.8 `date` (S2)
+
+Usage: `date [OPTION]... [+FORMAT]`. Formats one instant with `kernel::format::format_strftime` and a
+trailing `\n`, always in UTC: `TZ` is never read and `-u` changes nothing (`ref` under the oracle's
+process zone; `sandbox`, S11 — §9.3 item 2).
+
+#### 5.8.0 The instant
+
+Without `-d` the instant is "now": with the `real-clock` grant, `HostReq::Clock`'s `wall_ms`; on
+`Denied`, any other outcome, or without the grant, `virt_ms()` (§4.4). This is the one place the lot is
+ahead of the driver (§2.5). With `-d` the instant is `parse_date_ms` of §5.8.1 against the same "now".
+Formatting calls `format_strftime(format, ms / 1000 floor-divided toward −∞, None, maxLoopIterations,
+min(maxOutputSize, maxStringLength), …)`: the sub-second part is dropped, so `date -d @-1` is
+`1969-12-31 23:59:59` and a granted wall clock loses its milliseconds.
+
+#### 5.8.1 `parse_date_ms` — the `-d` grammar (`ref` for the accepted shapes; naive fields read as UTC, `sandbox`)
+
+A text is valid when it matches exactly one row (first match wins); anything else is invalid:
+
+| # | Form | Meaning |
+|---|---|---|
+| 1 | `@` then an optional `-` then one or more ASCII digits, and nothing else | that many epoch seconds (`@0.5`, `@ 5` are invalid) |
+| 2 | `now`, `today` | `now_ms` |
+| 3 | `tomorrow`, `yesterday` | `now_ms` ± 86 400 000 (time of day kept; `unverified`, the probe fixed only the day) |
+| 4 | `YYYY-MM-DD`, `YYYY/MM/DD` (the year is 1 to 6 ASCII digits, no sign; month and day are 1 or 2 digits) | that day at 00:00:00 UTC |
+| 5 | Row 4 with `-`, followed by `T` or one space, then `HH:MM` or `HH:MM:SS`, optionally `.` plus 1 to 3 digits (milliseconds, right-padded), optionally `Z` or an offset `+HH:MM`, `-HH:MM`, `+HHMM` or `-HHMM` | that time; an absent offset is UTC; a present one is subtracted |
+| 6 | `MM/DD/YYYY`, optionally followed by one space and `HH:MM` or `HH:MM:SS` | as row 4/5 without offset |
+| 7 | `D Mon YYYY` or `Mon D YYYY` with an optional `,` after the day in the second form, optionally followed by one space and `HH:MM` or `HH:MM:SS` | `Mon` is the first three letters, case-insensitive, of an English month name, optionally followed by more letters of that name; as row 6 |
+
+Field rules: the month must be 1 to 12; the day must be at least 1 and **rolls over** into the next
+month through `days_from_civil` (2024-02-30 is 2024-03-01, `ref`); hours are 0 to 23, minutes 0 to 59,
+seconds 0 to 60 (60 is one leap roll into the next minute); an hour of 24 or more is invalid. The
+resulting instant must lie in the JS date range, |ms| ≤ 8 640 000 000 000 000, or it is invalid. Every
+other string — a bare time, `next day`, `+1 day`, `1 day ago`, relative chains, weekday words, two-digit
+years outside row 6/7's four-digit place — is invalid (`ref` for the probed ones; the rest is the closed
+grammar's). The reference's own parser is a JavaScript `Date` parse and accepts strings outside this
+grammar (loose spacing, `GMT` suffixes, RFC forms); reproducing it is out of scope and every such string
+answers "invalid date" here (§9.2).
+
+#### 5.8.2 Word scan and output forms (`ref`)
+
+The `--help` rule runs first (`support::wants_help`): when any word is exactly `--help`, even where a
+`-d` value is expected, the help is printed and nothing else is examined (`ref` pattern of L9b-1 §5.0).
+Then every word is examined from left to right.
+
+| Word | Effect |
+|---|---|
+| `-d` followed by another word, a longer word starting with `-d`, `--date=STRING`, `--date` followed by another word | The date text is that word / the part after `-d` or `=`. The last `-d` wins |
+| `-d` or `--date` as the last word | The date text is empty and therefore invalid |
+| `-u`, `--utc` | Accepted, no effect |
+| `-I`, `--iso-8601` | The output form is ISO (`%Y-%m-%dT%H:%M:%S+0000`) |
+| `-R`, `--rfc-email` | The output form is RFC (`%a, %d %b %Y %H:%M:%S +0000`) |
+| A word starting with `+` | The FORMAT is the word without the `+`; the last such word wins. A bare `+` selects the default format |
+| Any other word starting with `--` | `date: unrecognized option '<word>'`, status 1, at once |
+| Any other word starting with `-` and longer than one, not beginning with `-d` | Scanned letter by letter after the dash (`d`, `u`, `I`, `R` accepted; a `d` consumes the rest of the word, or the next word, as its value); the first other letter `X` gives `date: invalid option -- 'X'` (one byte quoted, the bundle form of §5.0), status 1, at once. So `-Iseconds` fails on `s` |
+| Anything else (including `-` alone and words not starting with `+`) | Ignored (`date foo` prints the current time, `ref`) |
+
+After the scan: an invalid date text gives `date: invalid date '<text as typed>'`, status 1. Otherwise
+the chosen format is used: FORMAT when given, else the `-I` form when selected (it beats `-R` when both
+are given — `unverified`, the probe never combined them), else the `-R` form, else the default
+`%a %b %e %H:%M:%S UTC %Y` with the literal word `UTC`. Unknown `%` directives and a trailing `%` are
+printed literally by the strftime kernel (`ref`). Status 0. `format_strftime` failures are the limits
+of §5.32 rows 5-6, mapped exactly as `printf` maps them today.
+
+### 5.9 `base64` (S2)
+
+Usage: `base64 [OPTION]... [FILE]...`. A thin shell over `crate::base64` (L8b), which owns the alphabet,
+the permissive decoder and the three size limits; this command owns only the scan, input acquisition and
+the error mapping below.
+
+Word scan (`ref`): the `--help` rule of §5.0 first. Then left to right; after the first `--` every word
+is a FILE. Bundles are scanned letter by letter; a `w` takes the rest of the word, or the next word, as
+its value. GNU's `-i` does not exist (the decoder is always permissive).
+
+| Word | Effect |
+|---|---|
+| `-d`, `--decode` | Decode instead of encode (the wrap value is then ignored, `ref`) |
+| `-w COLS`, `-wCOLS`, `--wrap=COLS`, `--wrap COLS` | Wrap encoded lines after COLS characters; 0 disables wrapping. Default 76 |
+| `-w` or `--wrap` as the last word | The value is missing, which is an invalid wrap size (next row) |
+| A COLS that is not a finite `parse_f64_prefix` value, or is below 0 | `base64: invalid wrap size`, status 1, nothing read. A valid value is truncated toward zero (`1.5` wraps at 1), `ref` |
+| Another `X` in a short-option word | `base64: invalid option -- 'X'`, status 1 |
+| Another word starting with `--` | `base64: unrecognized option '<word>'`, status 1 |
+| Anything else | A FILE; `-` names standard input |
+
+Inputs go through `support::Inputs` with `Dash::Stdin` (§4.3 rule 5). **All operands form one stream**:
+the readable inputs are concatenated in operand order and encoded or decoded once; when at least one
+operand is unreadable, nothing is written to stdout, the diagnostics of L9b-1 §5.2 are written for each
+unreadable operand, and the status is 1 (`ref`; GNU takes at most one FILE — this stays at parity,
+§9.2). The command flattens the concatenation into one contiguous buffer for `crate::base64` (its slice
+API): first the length pre-checks of the kernel (`encoded_output_len` and its three limit comparisons,
+mirrored in §5.32 rows 7-9) are run on the summed input length, so a limit refusal never pays the copy;
+the aggregate input limit of `Inputs` has already bounded the copy. Encoding of an empty stream writes
+zero bytes (no newline); with wrapping, a final `\n` ends the last line, without it (`-w 0`) there is no
+trailing newline at all (`ref`, both are the kernel's own output). Decoding never errors on the text
+itself (permissive mode: non-alphabet bytes ignored, final 2- or 3-char group decoded, a lone trailing
+char dropped). `Base64Error::Mem` is `Fail::Mem`, `FuelExhausted` is `Fail::Work`, `InvalidInput`
+cannot arise in permissive mode and is mapped to `base64: invalid input`, status 1, so the mapping is
+total. Work is charged by the kernel's own counter through the `work` callback (one unit per 1 024 bytes
+there), plus the `Inputs` acquisition units of L9b-1 §4.2.
+
+### 5.10 `sleep` (S2)
+
+Usage: `sleep NUMBER[SUFFIX]...`. Advances the virtual clock by the sum of the intervals — and, with the
+`real-sleep` grant, also waits. The `--help` rule of §5.0 applies first; every other word is an interval
+(there are no options: `--bogus` and `-x` are bad intervals, not options, `ref`).
+
+| Situation | stderr, status |
+|---|---|
+| No word | `sleep: missing operand`, 1 |
+| A word that is not `DIGITS[.DIGITS*]` plus at most one suffix letter from `s m h d` (lowercase only; no sign, no exponent, no leading `.`) | `sleep: invalid time interval '<word as typed>'`, 1 — the first bad word; **no interval is waited** (every word parses before any waiting) |
+
+The value of a word is `parse_f64_strict` of its digit part times 1, 60, 3 600 or 86 400 seconds. The
+total is summed in f64 and converted once: `ms = floor(total_seconds × 1000)` saturating into `u64` (a
+total at or beyond 2^64 ms saturates). Then, with `G_REAL_SLEEP`, one `CmdPoll::Host(HostReq::Sleep(ms))`
+is emitted: `Completed` continues; `Denied` or any other outcome also continues (the embedder refused;
+the reference's own `sleep` host hook may be absent, which is not a script error). In all cases
+`advance_virt_ms(ms)` runs and the status is 0. `sleep 0` and `sleep 0.0001m` are both legal.
+`$SECONDS` and `date` observe the advanced clock from the same exec onwards.
+
+### 5.11 `printf` (S2, completion of the LA1 pilot)
+
+The pilot on `main` already formats through `kernel::format` (`resume_format_escapes`, `resume_printf`)
+with the right limits; **its formatting semantics, exit codes and stderr texts do not change**. This
+slice adds exactly four things, all inside `kernel/src/cmd/printf.rs`:
+
+1. **Flags**: `SPEC.flags` becomes `&["-v"]` (it is `&[]` on `main`).
+2. **`--help`**: the rule of §5.0 applies (any word `--help`, even an argument: `printf '%s' --help`
+   prints the help, `ref`).
+3. **Virtual now**: `PrintfOpts.now_sec` becomes `(virt_ms() / 1000) as i64` (it is the literal 0 on
+   `main`), so `%(…)T` on `-1` and `-2` follows `sleep` (the L8b §6.1 wiring the pilot skipped).
+4. **`-v var`**: when the first word is exactly `-v`, the second word is the variable name and the third
+   is the format; the formatted output is assigned instead of written to stdout. A `--` may stand
+   instead of, or after, the `-v var` pair (`printf -- FORMAT`, `printf -v var -- FORMAT`); `-v` is an
+   option only in that leading position — a first word `-x` is a format. Errors, in this order:
+   - `-v` with no second word: `printf: -v: option requires an argument`, status 1.
+   - The name is not a shell identifier (`[A-Za-z_][A-Za-z0-9_]*` byte-wise):
+     ``printf: `<name>': not a valid identifier``, status 2 (the backquote-apostrophe quoting is the
