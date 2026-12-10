@@ -1,0 +1,49 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n",
+    "/home/user/doomed.txt": "x\n",
+    "/home/user/multi1.txt": "x\n",
+    "/home/user/multi2.txt": "x\n"
+  },
+  "id": "l9b-s5/09-rm-basic",
+  "steps": [
+    {
+      "script": "rm doomed.txt"
+    },
+    {
+      "script": "rm multi1.txt multi2.txt"
+    },
+    {
+      "script": "rm missing.txt"
+    },
+    {
+      "script": "rm -f missing.txt"
+    },
+    {
+      "script": "rm --force missing2.txt"
+    },
+    {
+      "script": "touch ./-x"
+    },
+    {
+      "script": "rm -- -x"
+    },
+    {
+      "script": "rm ''"
+    },
+    {
+      "script": "rm ."
+    },
+    {
+      "script": "rm .."
+    }
+  ],
+  "tags": [
+    "s5",
+    "rm"
+  ],
+  "title": "rm files, missing, force, empty and dot operands"
+}
