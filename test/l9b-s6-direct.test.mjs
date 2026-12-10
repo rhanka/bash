@@ -32,11 +32,14 @@ function probed(executionLimits) {
   return { bash: new Bash({ executionLimitProfile: "normal", executionLimits, cwd: "/home/user", files: FILES, [INTERNAL]: hooks }), last };
 }
 
-test("snapshot-pinned texts: cp missing operand", async () => {
+test("snapshot-pinned texts: mv same file, ln access, cp missing operand", async () => {
   const bash = new Bash({ cwd: "/home/user", files: FILES });
   const runs = [
+    ["mv a.txt a.txt", "", "", 0],
+    ["ln missing.txt newhard", "", "ln: failed to access 'missing.txt': No such file or directory\n", 1],
     ["cp", "", "cp: missing destination file operand\n", 1],
     ["cp a.txt", "", "cp: missing destination file operand\n", 1],
+    ["mv", "", "mv: missing destination file operand\n", 1],
   ];
   for (const [script, out, err, code] of runs) {
     const r = await bash.exec(script);
@@ -87,6 +90,52 @@ test("cp directory metadata: fresh destinations are 0755 at epoch, merged ones k
   assert.deepEqual([merged.mode, merged.mtime.getTime()], [0o700, 987654321000]);
   assert.deepEqual((await bash.fs.readFile("/home/user/parent/d/only.txt")).toString(), "keep\n");
   assert.deepEqual((await bash.fs.readFile("/home/user/parent/d/f.txt")).toString(), "eff\n");
+});
+
+test("mv traversal pre-flight: depth and entries limits end the exec with the tree unmoved", async () => {
+  const runs = [
+    [{ maxTraversalDepth: 1, maxTraversalEntries: 100 }, "maxTraversalDepth"],
+    [{ maxTraversalDepth: 100, maxTraversalEntries: 1 }, "maxTraversalEntries"],
+    // Entries are judged before depth (section 5.32 row 12).
+    [{ maxTraversalDepth: 1, maxTraversalEntries: 1 }, "maxTraversalEntries"],
+  ];
+  for (const [limits, name] of runs) {
+    const { bash, last } = probed(limits);
+    const r = await bash.exec("mv d moved");
+    assert.deepEqual([r.exitCode, last.status, last.limit, r.stdout], [126, "limit-exceeded", name, ""], name);
+    assert.equal(r.stderr, `bash: ${name} exceeded\n`, name);
+    assert.equal((await bash.fs.stat("/home/user/d")).isDirectory, true, name);
+    await assert.rejects(bash.fs.stat("/home/user/moved"), { code: "ENOENT" }, name);
+  }
+  const ok = probed({ maxTraversalDepth: 2, maxTraversalEntries: 3 });
+  const r2 = await ok.bash.exec("mv d moved; cat moved/sub/g.txt");
+  assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["gee\n", "", 0]);
+});
+
+test("mv directory metadata: fresh destinations are 0755 at epoch, merged ones keep theirs (P-L9b-17)", async () => {
+  const bash = new Bash({ cwd: "/home/user", files: FILES });
+  await bash.fs.chmod("/home/user/d", 0o740);
+  await bash.fs.utimes("/home/user/d", new Date(0), new Date(123456789000));
+  await bash.fs.chmod("/home/user/parent/d", 0o700);
+  await bash.fs.utimes("/home/user/parent/d", new Date(0), new Date(987654321000));
+  const r = await bash.exec("mv d parent");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["", "", 0]);
+  const merged = await bash.fs.stat("/home/user/parent/d");
+  assert.deepEqual([merged.mode, merged.mtime.getTime()], [0o700, 987654321000]);
+  assert.deepEqual((await bash.fs.readFile("/home/user/parent/d/only.txt")).toString(), "keep\n");
+  assert.deepEqual((await bash.fs.readFile("/home/user/parent/d/f.txt")).toString(), "eff\n");
+  const mergedSub = await bash.fs.stat("/home/user/parent/d/sub");
+  assert.deepEqual([mergedSub.mode, mergedSub.mtime.getTime()], [0o755, 0]);
+  await bash.fs.chmod("/home/user/parent/d/sub", 0o740);
+  await bash.fs.utimes("/home/user/parent/d/sub", new Date(0), new Date(111111111000));
+  const r2 = await bash.exec("mv parent/d/sub freshsub");
+  assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["", "", 0]);
+  const freshSub = await bash.fs.stat("/home/user/freshsub");
+  assert.deepEqual([freshSub.mode, freshSub.mtime.getTime()], [0o755, 0]);
+  const r3 = await bash.exec("mv parent/d freshroot");
+  assert.deepEqual([r3.stdout, r3.stderr, r3.exitCode], ["", "", 0]);
+  const fresh = await bash.fs.stat("/home/user/freshroot");
+  assert.deepEqual([fresh.mode, fresh.mtime.getTime()], [0o755, 0]);
 });
 
 // Round-2 blocking (PR #109): a cp suspended on a host VfsAccess and then cancelled must
