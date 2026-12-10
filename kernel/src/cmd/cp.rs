@@ -50,7 +50,6 @@ fn err_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     Cp,
-    Mv,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -277,15 +276,11 @@ pub(crate) fn start_loop(
     format: Option<KBytes>,
 ) -> Result<CmdPoll, Fail> {
     let budget = ctx.live_budget().clone();
-    let mut dest_is_dir = false;
-    if mode == Mode::Cp || mode == Mode::Mv {
-        let dest = operands.last().map_or(b"".as_slice(), KBytes::as_slice);
-        dest_is_dir = local_kind(ctx, dest, true) == Some(Kind::Dir);
-        if operands.len() > 2 && !dest_is_dir {
-            let cmd: &[u8] = if mode == Mode::Mv { b"mv" } else { b"cp" };
-            err_parts(ctx, &[cmd, b": target '", dest, b"' is not a directory\n"])?;
-            return Ok(CmdPoll::Done(1));
-        }
+    let dest = operands.last().map_or(b"".as_slice(), KBytes::as_slice);
+    let dest_is_dir = local_kind(ctx, dest, true) == Some(Kind::Dir);
+    if operands.len() > 2 && !dest_is_dir {
+        err_parts(ctx, &[b"cp", b": target '", dest, b"' is not a directory\n"])?;
+        return Ok(CmdPoll::Done(1));
     }
     let phase = P_SRC_STAT;
     let mut frame = Loop {
@@ -361,7 +356,6 @@ impl Loop {
     pub(crate) fn cmd(&self) -> &'static str {
         match self.mode {
             Mode::Cp => "cp",
-            Mode::Mv => "mv",
         }
     }
     pub(crate) fn next_src(&mut self) {
@@ -370,59 +364,40 @@ impl Loop {
         self.phase = if self.i.saturating_add(1) >= self.args.len() { P_DONE } else { P_SRC_STAT };
     }
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
-        Ok(match self.mode {
-            Mode::Cp | Mode::Mv => match self.phase {
-                P_SRC_STAT => VfsAccess::stat(ctx, self.src(), self.mode == Mode::Cp)?,
-                P_WALK1 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth"), limit_u32(ctx, "maxTraversalEntries"))?,
-                P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth").saturating_add(1), limit_u32(ctx, "maxTraversalEntries"))?,
-                _ => {
-                    if self.mode == Mode::Mv {
-                        VfsAccess::rename(ctx, self.src(), &self.cur_dest)?
-                    } else {
-                        VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?
-                    }
-                }
-            },
+        Ok(match self.phase {
+            P_SRC_STAT => VfsAccess::stat(ctx, self.src(), true)?,
+            P_WALK1 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth"), limit_u32(ctx, "maxTraversalEntries"))?,
+            P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth").saturating_add(1), limit_u32(ctx, "maxTraversalEntries"))?,
+            _ => VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?,
         })
     }
-    /// cp/mv diagnostics (section 5.26-5.27 rows), appended to the error buffer: 0 stat
+    /// cp diagnostics (section 5.26 rows), appended to the error buffer: 0 stat
     /// (the `fs_err::diag` shape), 1 omit, 2 same file, 3 into itself, 4 cannot
-    /// copy/move, 6 EEXIST mkdir leak.
+    /// copy, 6 EEXIST mkdir leak.
     #[inline(never)]
     fn diag_cp(&mut self, ctx: &mut CmdCtx<'_>, what: u8, code: Code) -> Result<(), Fail> {
         self.failed = true;
-        let cmd = self.cmd();
         let src = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
         let dst = self.cur_dest.as_slice();
         match what {
             0 => {
                 let before = self.err.len();
-                fs_err::diag_to(&mut self.err, cmd, "stat", src, code)?;
+                fs_err::diag_to(&mut self.err, "cp", "stat", src, code)?;
                 ctx.charge_work(((self.err.len() - before) as u64).div_ceil(BYTE_CHUNK as u64).max(1))
             }
             1 => buf_to(&mut self.err, ctx, &[b"cp: -r not specified; omitting directory '", src, b"'\n"]),
-            2 => buf_to(&mut self.err, ctx, &[cmd.as_bytes(), b": '", src, b"' and '", dst, b"' are the same file\n"]),
-            3 => {
-                if self.mode == Mode::Mv {
-                    buf_to(&mut self.err, ctx, &[b"mv: cannot move '", src, b"' to a subdirectory of itself, '", dst, b"'\n"])
-                } else {
-                    buf_to(&mut self.err, ctx, &[b"cp: cannot copy a directory, '", src, b"', into itself, '", dst, b"'\n"])
-                }
-            }
+            2 => buf_to(&mut self.err, ctx, &[b"cp: '", src, b"' and '", dst, b"' are the same file\n"]),
+            3 => buf_to(&mut self.err, ctx, &[b"cp: cannot copy a directory, '", src, b"', into itself, '", dst, b"'\n"]),
             6 => {
                 let real = self.dst_real.as_ref().map_or(dst, KBytes::as_slice);
                 buf_to(&mut self.err, ctx, &[b"cp: cannot copy '", src, b"': EEXIST: file already exists, mkdir '", real, b"'\n"])
             }
-            _ => {
-                let verb: &[u8] = if self.mode == Mode::Mv { b"cannot move '" } else { b"cannot copy '" };
-                buf_to(&mut self.err, ctx, &[cmd.as_bytes(), b": ", verb, src, b"' to '", dst, b"': ", fs_err::reason(code).as_bytes(), b"\n"])
-            }
+            _ => buf_to(&mut self.err, ctx, &[b"cp: cannot copy '", src, b"' to '", dst, b"': ", fs_err::reason(code).as_bytes(), b"\n"]),
         }
     }
     /// Same-file and into-itself checks on lexically canonical paths, then the act phase.
     #[inline(never)]
     fn cp_checks(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        let mv = self.mode == Mode::Mv;
         let src_lex = match ctx.vfs().resolve(ctx.cwd(), self.src()) {
             Ok(p) => p,
             Err(c) => return Err(fs_err::fail_of(c)),
@@ -433,15 +408,11 @@ impl Loop {
         };
         self.dst_real = Some(bytes_in(&dst_lex, ctx.live_budget())?);
         if src_lex.as_slice() == dst_lex.as_slice() {
-            if mv {
-                self.next_src();
-            } else {
-                self.diag_cp(ctx, 2, Code::Invalid)?;
-                self.next_src();
-            }
+            self.diag_cp(ctx, 2, Code::Invalid)?;
+            self.next_src();
             return Ok(());
         }
-        let dir_check = (mv || self.flags & F_RECURSIVE != 0) && self.src_kind == Kind::Dir;
+        let dir_check = self.flags & F_RECURSIVE != 0 && self.src_kind == Kind::Dir;
         if dir_check && inside(src_lex.as_slice(), dst_lex.as_slice()) {
             self.diag_cp(ctx, 3, Code::Invalid)?;
             self.next_src();
@@ -525,9 +496,7 @@ impl CmdFrame for Loop {
                         self.access = None;
                         match reply {
                             Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
-                            ready => match self.mode {
-                                Mode::Cp | Mode::Mv => self.reply_cp(ctx, phase, ready)?,
-                            },
+                            ready => self.reply_cp(ctx, phase, ready)?,
                         }
                     }
                 }
@@ -582,7 +551,6 @@ impl Loop {
         }
     }
     fn reply_cp(&mut self, ctx: &mut CmdCtx<'_>, phase: u8, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
-        let mv = self.mode == Mode::Mv;
         match phase {
             P_SRC_STAT => {
                 let info = match reply {
@@ -600,7 +568,7 @@ impl Loop {
                 } else {
                     bytes_in(self.dest(), ctx.live_budget())?
                 };
-                if !mv && info.kind == Kind::Dir && self.flags & F_RECURSIVE == 0 {
+                if info.kind == Kind::Dir && self.flags & F_RECURSIVE == 0 {
                     self.diag_cp(ctx, 1, Code::Invalid)?;
                     self.next_src();
                     return Ok(());
@@ -614,13 +582,12 @@ impl Loop {
                         if self.flags & F_VERBOSE != 0 {
                             let src = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
                             let dst = self.cur_dest.as_slice();
-                            let pre: &[u8] = if mv { b"renamed '" } else { b"'" };
-                            buf_to(&mut self.out, ctx, &[pre, src, b"' -> '", dst, b"'\n"])?;
+                            buf_to(&mut self.out, ctx, &[b"'", src, b"' -> '", dst, b"'\n"])?;
                         }
                         self.next_src();
                     }
                     Err(code) => {
-                        if !mv && code == Code::Exists && self.src_kind == Kind::Dir {
+                        if code == Code::Exists && self.src_kind == Kind::Dir {
                             self.diag_cp(ctx, 6, code)?;
                         } else {
                             self.diag_cp(ctx, 4, code)?;
