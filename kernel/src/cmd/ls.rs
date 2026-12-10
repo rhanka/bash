@@ -15,6 +15,7 @@ const HELP: &str = "ls - list directory contents\n\nUsage: ls [OPTION]... [FILE]
 #[derive(Clone, Copy)]
 struct Opts { all: u8, dir: bool, classify: bool, human: bool, long: bool, reverse: bool, recursive: bool, sort: u8 }
 
+#[inline(never)]
 fn scan(ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<Result<(Opts, KVec<usize>), CmdPoll>, Fail> {
     let (mut o, mut i) = (Opts { all: 0, dir: false, classify: false, human: false, long: false, reverse: false, recursive: false, sort: 0 }, 0usize);
     let mut ops = KVec::new_in(ctx.live_budget());
@@ -273,10 +274,7 @@ impl Frame {
                                             self.in_flight = None;
                                             match reply {
                                                 Ok(VfsReply::EntriesPlus(mut list)) => {
-                                                    let eidx = limit_idx("maxTraversalEntries");
-                                                    let widx = limit_idx("maxTraversalWork");
                                                     self.dir_count = list.len() as u64;
-                                                    if list.len() as u64 > limit_val(ctx, eidx) { return Err(traversal_limit(eidx)); }
                                                     let passes = u64::from(list.len().max(1).ilog2()) + 1;
                                                     for i in 0..list.len() {
                                                         let Some(slot) = list.as_mut_slice().get_mut(i) else { continue; };
@@ -294,7 +292,6 @@ impl Frame {
                                                             name = bytes_in(name.get(drop..).unwrap_or(b""), ctx.live_budget())?;
                                                         }
                                                         self.dir_work = self.dir_work.saturating_add(1).saturating_add((1 + name.len() as u64).saturating_mul(passes));
-                                                        if self.dir_work > limit_val(ctx, widx) { return Err(traversal_limit(widx)); }
                                                         ctx.charge_work(1 + (1 + name.len() as u64).saturating_mul(passes))?;
                                                         self.entries.try_push(Entry { name, node: st, followed: None, pseudo: false })?;
                                                     }
@@ -419,25 +416,25 @@ impl Frame {
                         }
                     }
                 }
-                3 => {
-                    if !self.checked { self.checked = true; if !ctx.fiber.out_len_ok(self.out.len() as u64) { return Err(Fail::Output); } }
-                    if self.pos < self.out.len() {
+                _ => {
+                    let buf: &[u8] = if self.phase == 3 { &self.out } else { &self.diags };
+                    if !self.checked {
+                        self.checked = true;
+                        if !ctx.fiber.out_len_ok(buf.len() as u64) { return Err(Fail::Output); }
+                    }
+                    if self.pos < buf.len() {
                         if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-                        let end = self.pos.saturating_add(BYTE_CHUNK).min(self.out.len());
-                        if let Some(s) = self.out.get(self.pos..end) { ctx.stdout(s)?; }
+                        let end = self.pos.saturating_add(BYTE_CHUNK).min(buf.len());
+                        if let Some(s) = buf.get(self.pos..end) {
+                            if self.phase == 3 { ctx.stdout(s)?; } else { ctx.stderr(s)?; }
+                        }
                         self.pos = end;
                         continue;
                     }
-                    self.phase = 4;
-                    self.pos = 0;
-                }
-                _ => {
-                    if !self.checked { self.checked = true; if !ctx.fiber.out_len_ok(self.diags.len() as u64) { return Err(Fail::Output); } }
-                    if self.pos < self.diags.len() {
-                        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-                        let end = self.pos.saturating_add(BYTE_CHUNK).min(self.diags.len());
-                        if let Some(s) = self.diags.get(self.pos..end) { ctx.stderr(s)?; }
-                        self.pos = end;
+                    if self.phase == 3 {
+                        self.phase = 4;
+                        self.pos = 0;
+                        self.checked = false;
                         continue;
                     }
                     return Ok(CmdPoll::Done(if self.fail2 { 2 } else { 0 }));
@@ -566,6 +563,7 @@ fn render_item(ctx: &CmdCtx<'_>, opts: &Opts, it: &Item, now_ms: i64, block: &mu
     Ok(())
 }
 
+#[inline(never)]
 fn insertion_sort(ctx: &mut CmdCtx<'_>, idx: &mut [usize], less: impl Fn(usize, usize) -> bool) -> Result<(), Fail> {
     for i in 1..idx.len() {
         let mut j = i;
