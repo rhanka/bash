@@ -640,69 +640,6 @@ fn pseudo_stat() -> Stat {
     Stat { kind: Kind::Dir, size: 0, mode: 0o755, mtime_ms: 0, dev: 0, ino: 0 }
 }
 
-struct Listing {
-    in_flight: Option<VfsAccess>,
-    scanned: bool,
-    work: u64,
-    err: Option<Code>,
-    collected: KVec<Entry>,
-    scanned_count: u64,
-}
-
-impl Listing {
-    fn new(ctx: &CmdCtx<'_>) -> Self {
-        Self {
-            in_flight: None, scanned: false, work: 0, err: None,
-            collected: KVec::new_in(ctx.live_budget()), scanned_count: 0,
-        }
-    }
-
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, path: &[u8], mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        if self.scanned {
-            return Ok(CmdPoll::Done(if self.err.is_some() { 2 } else { 0 }));
-        }
-        if !self.scanned {
-            if let Some(vfs) = self.in_flight.as_mut() {
-                match vfs.poll(ctx, outcome)? {
-                    VfsPoll::Pending(poll) => return Ok(poll),
-                    VfsPoll::Ready(reply) => {
-                        self.in_flight = None;
-                        match reply {
-                            Ok(VfsReply::EntriesPlus(mut list)) => {
-                                let entries = limit_idx("maxTraversalEntries");
-                                let work = limit_idx("maxTraversalWork");
-                                self.scanned_count = list.len() as u64;
-                                if list.len() as u64 > limit_val(ctx, entries) { return Err(traversal_limit(entries)); }
-                                let passes = u64::from(list.len().max(1).ilog2()) + 1;
-                                for i in 0..list.len() {
-                                    let Some(slot) = list.as_mut_slice().get_mut(i) else { continue; };
-                                    let st = slot.1;
-                                    let name = core::mem::replace(&mut slot.0, KBytes::new_in(ctx.live_budget()));
-                                    self.work = self.work.saturating_add(1).saturating_add((1 + name.len() as u64).saturating_mul(passes));
-                                    if self.work > limit_val(ctx, work) { return Err(traversal_limit(work)); }
-                                    ctx.charge_work(1 + (1 + name.len() as u64).saturating_mul(passes))?;
-                                    self.collected.try_push(Entry { name, node: st, followed: None, pseudo: false })?;
-                                }
-                            }
-                            Ok(_) => self.err = Some(Code::Io),
-                            Err(code) => self.err = Some(code),
-                        }
-                        self.scanned = true;
-                    }
-                }
-                return Ok(CmdPoll::Done(if self.err.is_some() { 2 } else { 0 }));
-            }
-            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-            ctx.charge_work(1)?;
-            io::charge_path(ctx, path.len())?;
-            match VfsAccess::read_dir(ctx, path, true) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
-            return Ok(CmdPoll::Yield);
-        }
-        Ok(CmdPoll::Done(if self.err.is_some() { 2 } else { 0 }))
-    }
-
-}
-
 fn utf16(name: &[u8]) -> core::str::EncodeUtf16<'_> {
     core::str::from_utf8(name).unwrap_or_default().encode_utf16()
 }
