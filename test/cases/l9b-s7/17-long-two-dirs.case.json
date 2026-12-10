@@ -1,0 +1,25 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/sub/inner.txt": "inner\n",
+    "/home/user/sub/deep/leaf.txt": "leaf\n"
+  },
+  "id": "l9b-s7/17-long-two-dirs",
+  "steps": [
+    {
+      "script": "touch -d '1965-03-04 12:00:00' banana.txt sub sub/deep sub/inner.txt sub/deep/leaf.txt"
+    },
+    {
+      "script": "ls -l sub ."
+    },
+    {
+      "script": "ls -l . sub"
+    }
+  ],
+  "tags": [
+    "ls",
+    "pending-s5"
+  ],
+  "title": "ls -l with two directory operands (pending touch, S5)",
+  "cwd": "/home/user"
+}

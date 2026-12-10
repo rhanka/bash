@@ -1,0 +1,20 @@
+{
+  "files": {
+    "/home/user/sub/deep/deeper/leaf.txt": "leaf\n",
+    "/home/user/sub/inner.txt": "inner\n"
+  },
+  "id": "l9b-s7/18-deep-recursive",
+  "steps": [
+    {
+      "script": "ls -R missing.txt sub; echo rc:$?"
+    },
+    {
+      "script": "ls -R sub/deep"
+    }
+  ],
+  "tags": [
+    "ls"
+  ],
+  "title": "ls -R deep tree with failing operand first",
+  "cwd": "/home/user"
+}
