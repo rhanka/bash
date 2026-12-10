@@ -13,12 +13,40 @@
   "id": "l9b-s1/25-which-unset-path",
   "steps": [
     {
-      "script": "unset PATH; which cat"
+      "env": {
+        "HOME": "/home/user"
+      },
+      "replaceEnv": true,
+      "script": "which cat"
+    },
+    {
+      "env": {
+        "HOME": "/home/user",
+        "PATH": "/nonexistent"
+      },
+      "replaceEnv": true,
+      "script": "which cat"
+    },
+    {
+      "env": {
+        "HOME": "/home/user",
+        "PATH": ""
+      },
+      "replaceEnv": true,
+      "script": "which cat"
+    },
+    {
+      "env": {
+        "HOME": "/home/user",
+        "PATH": "/home/user"
+      },
+      "replaceEnv": true,
+      "script": "which mytool"
     }
   ],
   "tags": [
     "s1",
     "which"
   ],
-  "title": "which with PATH unset (unset builtin pending on main)"
+  "title": "which with PATH unset or empty falls back to /usr/bin:/bin (replaceEnv steps; the unset builtin is still pending)"
 }
