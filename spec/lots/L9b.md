@@ -838,3 +838,143 @@ a number wider than WIDTH is printed in full. Unnumbered lines print `WIDTH` spa
 line, then `\n` exactly when the input line had one (`ref`, the `rev` rule). Inputs run through
 `support::Inputs` with `Dash::Stdin`; unreadable operands are GNU-handled (`P-L9b-6`, the same row as
 `rev`): printed inputs keep their numbers (a failed operand contributes no lines and does not move the
+counter), status 1.
+
+### 5.17 `paste` (S3)
+
+Usage: `paste [OPTION]... FILE...`. With **no FILE** it is a usage error — stderr is exactly
+`usage: paste [-s] [-d delimiters] file ...`, status 1 (`ref`; GNU would read stdin — a feature rejected
+with a diagnostic, parity §9.2).
+
+Word scan (`ref`): `--help` rule first; left to right, first `--` ends options; `-d` takes the rest of
+its word or the next word, and a `-d` with no word at all gives `paste: option requires an argument --
+'d'`, status 1.
+
+| Word | Effect |
+|---|---|
+| `-d LIST`, `--delimiters=LIST`, `--delimiters LIST` | The delimiter cycle (§5.17.1); default is one TAB. The last `-d` wins |
+| `-s`, `--serial` | Serial mode (§5.17.2) |
+
+#### 5.17.1 Delimiters (`GNU`, `P-L9b-8`)
+
+LIST is read as a cycle of delimiter strings: each character of LIST is one delimiter, **except** the
+escapes `\n` (newline), `\t` (tab), `\\` (one backslash) and `\0` (the empty delimiter), each read as
+one delimiter; a `\` before anything else is a literal backslash and the next character stands on its
+own. Characters are Unicode scalar values on a valid-UTF-8 LIST and bytes otherwise. An empty LIST gives
+the single empty delimiter. (The reference reads raw characters only, so `-d '\t'` separates with a
+backslash and then a `t`.) In parallel mode the cycle restarts at each output line and advances one step
+per column gap; in serial mode it advances per line gap and restarts for each input.
+
+#### 5.17.2 Joining
+
+Inputs are **not** acquired through `support::Inputs`: `-` operands share stdin as one line stream, so
+`paste` reads each file operand itself with `VfsAccess::read_all` under the aggregate rule and the
+unreadable-operand diagnostic of L9b-1 §5.2 (same counter, same `Fail::CmdLimit` text), and holds the
+stdin lines as one queue. Any unreadable file operand cancels all output: only its diagnostic (one per
+bad operand, in order) and status 1 (`ref`; a missing column has no meaning, §9.2).
+
+- **Parallel mode**: let each operand contribute its lines (`support/lines`); a `-` operand contributes
+  **one line per row**, drawn from the shared queue in operand order within the row (so `paste - -`
+  pairs the stdin lines: `1<TAB>2`, `3<TAB>4`, and a single `-` simply echoes its lines). Rows run to
+  the longest operand; a row joins one cell per operand with the delimiter cycle, a drained operand
+  contributing an empty cell, and ends with `\n`. A final line without `\n` is still a line; an empty
+  input has no lines.
+- **Serial mode**: each operand in order contributes one output line: its lines joined by the delimiter
+  cycle, then `\n`. A `-` operand's "its lines" are the queue lines dealt to it **the same way** as in
+  parallel mode — one per round, in operand order — collected first, then joined (so `paste -s - -` on
+  five stdin lines prints `1<TAB>3<TAB>5` then `2<TAB>4`, `ref`). An operand with no lines contributes
+  one empty line (`unverified`).
+
+### 5.18 `cat` (S4, completion of the LA1 pilot)
+
+Usage: `cat [OPTION]... [FILE]...`. The pilot's streaming frame (`cat.rs` on `main`: operands in order,
+`-` and absence both read stdin once, unreadable operand diagnosed as `cat: <operand>: No such file or
+directory`, status 1 when any operand failed, others still printed) is kept whole; this slice adds the
+option grammar, `--help`, `SPEC.flags`, and the filter state below. The operands form **one stream in
+order**: line numbering, blank squeezing and the at-line-start flag carry across operands (a second `-`
+gets the stdin already drained, the standing kernel rule — cases never rely on a second `-`).
+
+Word scan (`ref`): `--help` rule first; then left to right, options and operands mixed, first `--` ends
+options; unknown options fail at once with the usual `invalid option -- 'X'` (bundle letter) /
+`unrecognized option '<word>'` forms and **no operand is printed** (the scan completes first, §4.3 pass
+1 applies to the scan even though printing streams).
+
+| Flag | Long form | Effect (all combine) |
+|---|---|---|
+| `-n` | `--number` | Number every output line |
+| `-b` | `--number-nonblank` | Number only non-empty lines; overrides `-n` in either order |
+| `-s` | `--squeeze-blank` | A run of adjacent empty lines prints as one empty line |
+| `-E` | `--show-ends` | `$` at the end of each terminated line (before its `\n`) |
+| `-T` | `--show-tabs` | A TAB prints as `^I` |
+| `-v` | `--show-nonprinting` | Caret and `M-` notation for non-printing bytes (table below), except `\n` and TAB |
+| `-e` | — | `-v` and `-E` |
+| `-t` | — | `-v` and `-T` |
+| `-A` | `--show-all` | `-v`, `-E` and `-T` |
+| `-u` | — | Accepted, no effect |
+
+Per byte, in stream order: at a line start, the number field comes first when the line is numbered —
+the number right-aligned in 6 columns (growing in full) then one TAB; with `-b` an empty line gets no
+field at all, with `-n` it does. `-s` suppresses a whole empty line (its number included) when the
+previous printed line was empty; a suppressed line does not advance the number. `notation(b)` for `-v`:
+byte `0x00..=0x1f` except TAB prints `^` + byte+64; `0x7f` prints `^?`; `0x80..=0xff` prints `M-` +
+`notation(b - 0x80)` where that inner form is the plain character for `0x20..=0x7e` and the two rules
+above otherwise; TAB prints as itself unless `-T`. `-E`'s `$` goes immediately before a `\n`; an
+unterminated final line gets neither `$` nor a newline. The empty operand and directories are diagnosed
+exactly as the pilot does (the §5.2 read-side rules of L9b-1 for `''`, a NUL byte and the empty operand
+— `cat ''` answers `cat: : No such file or directory`, `ref`).
+
+### 5.19 `tee` (S4)
+
+Usage: `tee [OPTION]... [FILE]...`. Copies standard input to stdout and to each FILE. Streaming (§4.3
+rule 4): each stdin chunk is appended to every open sink; a chunk is written to stdout and to the files
+in operand order before the next chunk is read. Files are created/truncated before the first chunk
+(even an empty stdin creates them, `ref`), by `VfsAccess::write_all(FILE, b"", append = -a,
+auto_parents = false, mode = None, mtime = None)`, and each later chunk by the same call with
+`append = true`.
+
+Word scan: `--help` rule first (`ref`); bundles left to right, first `--` ends options; `-a` /
+`--append` is the only option (`-i` and friends fail with the usual two forms, status 1, nothing
+written). An operand `-` is a second copy to stdout (`GNU`, folded into `P-L9b-9`: the reference creates
+a file literally named `-`).
+
+Write failures (`GNU`, `P-L9b-9`; the reference cannot fail: its VFS creates missing parents silently
+and **replaces a directory operand with a file**, destroying the subtree): when the create or a later
+append of a FILE fails, the diagnostic is `fs_err::diag(ctx, "tee", "write", FILE, code)` — except when
+the operand resolves to an existing directory, which is checked first with `stat(follow = true)` and
+always reports `IsDirectory`. A failed file is dropped from the sink set, stdout and the other files
+continue, and the final status is 1. Diagnostics are written after each chunk that produced one (stream
+order), which for the recorded snapshot fields is the same as rule 6. A stdout failure is the channel's
+`Fail::Output` as usual. Status 0 otherwise, including with no FILE at all (`tee` alone is `cat` of
+stdin).
+
+### 5.20 `mkdir` (S5)
+
+Usage: `mkdir [OPTION]... DIRECTORY...`. No `--help` (§5.0: `unrecognized option '--help'`, status 1)
+and no `-m`/`--mode` (an unknown option). Scan: left to right, options and operands mixed, first `--`
+ends options; bundles letter by letter.
+
+| Word | Effect |
+|---|---|
+| `-p`, `--parents` | Make parents as needed; an existing directory is not an error |
+| `-v`, `--verbose` | On each success print `mkdir: created directory '<operand as typed>'\n` (also when `-p` found it already there, `ref`) |
+
+No operand: `mkdir: missing operand`, status 1. Per operand:
+`VfsAccess::mkdir(operand, recursive = -p, mode = None)`; a failure is diagnosed with
+`fs_err::diag(ctx, "mkdir", "create directory", operand, code)` and the rest still run (§4.3). Under the
+kernel's VFS this gives exactly the probed rows: existing node → `File exists` (with `-p`, an existing
+non-file is a success), missing parent without `-p` → `No such file or directory`, a parent that is a
+file counts as present (the L7a path-map model, `ref`). The verbose lines of all operands are stdout
+under rule 6 (printed before the diagnostics).
+
+### 5.21 `rmdir` (S5)
+
+Usage: `rmdir [OPTION]... DIRECTORY...`. Scan as `mkdir`; the `--help` rule of §5.0 applies.
+`-p`/`--parents` removes each ancestor too, `-v`/`--verbose` prints `rmdir: removing directory,
+'<path>'\n` **per directory actually removed** (the operand first, then its ancestors leaf-to-root,
+each as the relative path formed by dropping trailing components of the operand as typed — an absolute
+operand stays absolute, `ref`). No operand: `rmdir: missing operand`, 1.
+
+Per operand: `VfsAccess::remove(operand, recursive = false, force = false)`. The reference diagnoses a
+**file** operand as `Not a directory`, which the VFS remove of a file would not do — so first
+`stat(follow = false)`: any kind other than `Dir` (a symlink included, even to a directory) is answered
+through `fs_err::diag(ctx, "rmdir", "remove", operand, NotDirectory)` and never removed (`ref` for a
