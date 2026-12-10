@@ -80,6 +80,7 @@ test("l9b-s6/06-cp-checks (Group D P-L9b-13: constructed destinations)", () => r
   ["/home/user/d/sub/g.txt", "gee\n"],
   ["/home/user/d/sub/d", null],
   ["/home/user/fresh.txt", "alpha\n"],
+  ["/home/user/no", { dir: true }],
   ["/home/user/no/dir", { dir: true }],
   ["/home/user/no/dir/f.txt", "alpha\n"],
 ]));
@@ -117,4 +118,7 @@ test("l9b-s6/10-mv-checks (Group D P-L9b-13: into-itself wording and quoting)", 
   ["/home/user/d/movedsub", { dir: true }],
   ["/home/user/d/movedsub/g.txt", "gee\n"],
   ["/home/user/d/sub", null],
+  ["/home/user/d/sub/g.txt", null],
+  ["/home/user/no", { dir: true }],
+  ["/home/user/no/dir", { dir: true }],
 ]));
