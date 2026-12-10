@@ -1,7 +1,7 @@
 // L9b S5 parity replay (mkdir rm; rmdir, touch, chmod and mktemp moved to follow-up
 // branches by the splits). The rmdir Group D assertion (case 08: P-L9b-10) moved
 // with rmdir to tmp/l9b-s5-rmdir.patch. The chmod follow-up (branch
-// feat/l9b-s5d-chmod) adds cases 18-23 and 34 plus the chmod Group D assertion
+// feat/l9b-s5d-chmod) adds cases 18-23, 24 and 34 plus the chmod Group D assertion
 // (case 20: P-L9b-12) proven by the direct test at the end of this file.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -41,7 +41,7 @@ test("l9b-s5 parity report", () => {
   writeReport(report, reportPath);
   assert.equal(report.failed, 0);
   assert.equal(report.notCovered, 0);
-  assert.equal(report.cases, 22);
+  assert.equal(report.cases, 23);
 });
 
 // Group D (P-L9b-12, case 20): the reference treats chmod `X` as `x`
