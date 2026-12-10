@@ -1,0 +1,37 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/14-touch-date-strings",
+  "steps": [
+    {
+      "script": "touch -d '1965-03-04 12:00:00' d1.txt"
+    },
+    {
+      "script": "touch -d @0 d2.txt"
+    },
+    {
+      "script": "touch -d1965-03-04 d4.txt"
+    },
+    {
+      "script": "touch --date=@0 d5.txt"
+    },
+    {
+      "script": "touch -d1965-03-04 x1.txt x2.txt; echo rc=$?"
+    },
+    {
+      "script": "touch -dgarbage x3.txt; echo rc=$?"
+    },
+    {
+      "script": "touch -t196503041200 x4.txt; echo rc=$?"
+    }
+  ],
+  "tags": [
+    "s5",
+    "touch"
+  ],
+  "title": "touch -d string and epoch forms create files"
+}
