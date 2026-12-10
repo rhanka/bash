@@ -3,7 +3,6 @@
 //! (follow-up patch under `tmp/readonly-export-followup.patch`); the
 //! `declare -g` hidden-global update (V31) and the transactional
 //! declaration caps (V33) are in `tmp/declare-g-caps-followup.patch`.
-use super::array::MAX_SAFE_INT;
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -246,32 +245,7 @@ impl Fiber {
         (self.opts.allexport && !flags.no_export) || self.arrays.has_attr(name, VarAttrs::EXPORTED) || (prev_exported && flags.clear & VarAttrs::EXPORTED == 0)
     }
 
-    /// Effective associative kind for a subscript operand (V36): `-A` on declare/typeset, or an
-    /// existing associative target that a fresh local cell does not drop. Stable across
-    /// `declare_local`, so callers may evaluate it before or after that call.
-    fn assoc_eff_pre(&self, kind: DeclKind, flags: &DeclFlags, target: &[u8], local_eff: bool) -> bool {
-        if kind.is_declare() && flags.assoc {
-            return true;
-        }
-        if !self.arrays.is_assoc(target) {
-            return false;
-        }
-        if !local_eff {
-            return true;
-        }
-        self.innermost_has_cell(target)
-    }
-
-    /// Splits `name[sub]` into base and subscript; `None` for plain names.
-    fn split_operand_sub(lhs: &[u8]) -> Option<(&[u8], &[u8])> {
-        let open = lhs.iter().position(|&b| b == b'[')?;
-        if lhs.last() != Some(&b']') {
-            return None;
-        }
-        Some((&lhs[..open], &lhs[open + 1..lhs.len() - 1]))
-    }
-
-    /// Applies one scalar, subscript, or bare operand.
+    /// Applies one scalar or bare operand.
     #[inline(never)]
     pub(super) fn apply_operand(&mut self, kind: DeclKind, flags: &DeclFlags, item: &[u8]) -> Result<bool, Fail> {
         let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
@@ -279,8 +253,7 @@ impl Fiber {
             Some(p) => (&item[..p], Some(&item[p + 1..]), false),
             None => (item, None, false),
         };
-        let sub = Self::split_operand_sub(lhs);
-        let base = sub.map_or(lhs, |(b, _)| b);
+        let base = lhs;
         let invalid = match kind {
             DeclKind::Declare | DeclKind::Typeset if !identifier(base) => Some((&b"typeset"[..], lhs)),
             _ => None,
@@ -309,7 +282,7 @@ impl Fiber {
                 None => return Ok(false),
             };
             if end.as_slice() == base {
-                if sub.is_none() && rhs.is_some() && self.arrays.has_attr(base, VarAttrs::NAMEREF) && !self.arrays.has_attr(base, VarAttrs::INERT_NAMEREF) {
+                if rhs.is_some() && self.arrays.has_attr(base, VarAttrs::NAMEREF) && !self.arrays.has_attr(base, VarAttrs::INERT_NAMEREF) {
                     if self.env.get(base).is_some_and(|e| e.value.is_empty()) {
                         let v = rhs.unwrap_or(b"");
                         if identifier(v) && (self.env.get(v).is_some() || self.arrays.arrays.contains_key(v)) {
@@ -329,17 +302,6 @@ impl Fiber {
                 end
             }
         };
-        // V36: associative declaration subscripts keep the raw key (plain-assign path).
-        let assoc_sub = sub.is_some() && rhs.is_some() && self.assoc_eff_pre(kind, flags, target.as_slice(), local_eff);
-        let mut idx_opt: Option<u64> = None;
-        if let (Some((_, raw_sub)), Some(_)) = (sub, rhs) {
-            if !assoc_sub {
-                match self.subscript_idx(lhs, raw_sub)? {
-                    Some(v) => idx_opt = Some(v),
-                    None => return Ok(false),
-                }
-            }
-        }
         if rhs.is_some() {
             self.readonly_fail(target.as_slice())?;
         }
@@ -377,22 +339,6 @@ impl Fiber {
             }
         }
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
-        let sub_args: Option<(ElemKey, Option<&[u8]>, u64, bool, u8)> = if assoc_sub {
-            let key = super::super::expand::strip_key_quotes(sub.map_or(b"", |(_, s)| s));
-            Some((ElemKey::Key(key), Some(key), 0, true, 0))
-        } else {
-            idx_opt.map(|idx| {
-                let assoc = self.arrays.is_assoc(target.as_slice());
-                (ElemKey::Idx(idx), None, idx, assoc, if assoc { 3 } else { 1 })
-            })
-        };
-        if let (Some((sel, key, idx, assoc, mode)), Some(rhs_val)) = (sub_args, rhs) {
-            let prev_at = self.prev_elem(target.as_slice(), sel)?;
-            let final_val = self.decl_final(target.as_slice(), prev_at.as_slice(), rhs_val, append, false, false, true)?;
-            self.store_elem(target.as_slice(), assoc, key, idx, final_val.as_slice(), cap, mode)?;
-            self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
-            return Ok(false);
-        }
         if rhs.is_none() {
             if kind.is_declare() && flags.assoc {
                 match self.arrays.arrays.get(target.as_slice()) {
@@ -451,30 +397,6 @@ impl Fiber {
 }
 
 impl Fiber {
-    /// Validates an indexed declaration subscript; `None` skips the operand (diagnostic emitted
-    /// for oversized subscripts, silent for negative values).
-    fn subscript_idx(&mut self, lhs: &[u8], raw_sub: &[u8]) -> Result<Option<u64>, Fail> {
-        let v: u64 = if !raw_sub.is_empty() && raw_sub.iter().all(|b| b.is_ascii_digit()) {
-            let mut v: u64 = 0;
-            for &b in raw_sub {
-                v = v.saturating_mul(10).saturating_add(u64::from(b - b'0'));
-            }
-            v
-        } else {
-            let f = self.eval_arith_str(raw_sub)?;
-            if f < 0.0 {
-                return Ok(None);
-            }
-            if f > MAX_SAFE_INT as f64 { u64::MAX } else { f as u64 }
-        };
-        if v > MAX_SAFE_INT {
-            let line = super::super::expand::number(i64::from(self.current_line.max(1)));
-            self.diag(&[b"line ", line.bytes(), b": ", lhs, b": bad array subscript"], 1)?;
-            return Ok(None);
-        }
-        Ok(Some(v))
-    }
-
     /// Applies one `name=(...)` / `name+=(...)` operand (literal-assign builtin path).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]

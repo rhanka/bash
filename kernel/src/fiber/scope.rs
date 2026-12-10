@@ -345,11 +345,6 @@ impl Fiber {
         Ok(())
     }
 
-    /// True when the innermost function frame already holds a cell for `name`.
-    pub(super) fn innermost_has_cell(&self, name: &[u8]) -> bool {
-        matches!(self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))), Some(Frame::Func(fr)) if fr.cells.position(name).is_some())
-    }
-
     /// `local` with no operand: the innermost frame's set scalar locals as sorted `name=value`.
     pub(super) fn print_locals(&mut self) -> Result<(), Fail> {
         let Some(Frame::Func(frame)) = self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))) else {
