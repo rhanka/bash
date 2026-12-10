@@ -60,21 +60,21 @@ output and do not count).
 - No exception declared.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
-  - [ ] Confirm worktree `tmp/l9b-s5d`, branch `feat/l9b-s5d-chmod` on `feat/l9b-s5-create-remove`.
-  - [ ] Baseline build: gzip size and R4 panic-site count recorded in `tmp/REPORT.md`.
-- [ ] **Lot 1 — chmod**
-  - [ ] `kernel/src/cmd/chmod.rs` (section 5.24) on the section 4.3 pattern.
-  - [ ] Coverage count 230 -> 232 in `kernel/src/cmd/mod.rs`.
-  - [ ] Lot gate: release build (`node tools/build.mjs`) green.
-- [ ] **Lot 2 — Cases and tests**
-  - [ ] Case files 18-23 and 34 in `test/cases/l9b-s5/`, snapshots recorded with the oracle; help (01) and coverage (02) cases extended with chmod.
-  - [ ] `test/parity/l9b-s5.test.mjs` replay plus Group D (case 20, P-L9b-12) direct assertions; negative control quoted in the report.
-  - [ ] `test/l9b-s5-direct.test.mjs` extended with chmod.
-  - [ ] Registry assertions in `test/l2.test.mjs` / `test/l1b-exec.test.mjs` recomputed from the built registry.
-  - [ ] Lot gate: `cargo test` for touched modules and `node --test` for the touched parity/direct tests green.
-- [ ] **Lot N — Final validation**
-  - [ ] Merge origin/main in the lane clone; `make size` run and reported (every rule under the existing caps except the no-growth-over-base rule, measured delta reported).
-  - [ ] Size delta at or under the 5300-byte stop line; hand-written lines at or under 1200; R4 delta reported (production/test split).
-  - [ ] Bundle the branch for the conductor; write `tmp/REPORT.md`.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Confirm worktree `tmp/l9b-s5d`, branch `feat/l9b-s5d-chmod` on `feat/l9b-s5-create-remove`.
+  - [x] Baseline build: gzip size and R4 panic-site count recorded in `tmp/REPORT.md`.
+- [x] **Lot 1 — chmod**
+  - [x] `kernel/src/cmd/chmod.rs` (section 5.24) on the section 4.3 pattern.
+  - [x] Coverage count 230 -> 232 in `kernel/src/cmd/mod.rs`.
+  - [x] Lot gate: release build (`node tools/build.mjs`) green.
+- [x] **Lot 2 — Cases and tests**
+  - [x] Case files 18-23 and 34 in `test/cases/l9b-s5/`, snapshots recorded with the oracle; help (01) and coverage (02) cases extended with chmod.
+  - [x] `test/parity/l9b-s5.test.mjs` replay plus Group D (case 20, P-L9b-12) direct assertions; negative control quoted in the report.
+  - [x] `test/l9b-s5-direct.test.mjs` extended with chmod.
+  - [x] Registry assertions in `test/l2.test.mjs` / `test/l1b-exec.test.mjs` recomputed from the built registry.
+  - [x] Lot gate: `cargo test` for touched modules and `node --test` for the touched parity/direct tests green.
+- [x] **Lot N — Final validation**
+  - [x] Merge origin/main in the lane clone; `make size` run and reported (every rule under the existing caps except the no-growth-over-base rule, measured delta reported).
+  - [x] Size delta at or under the 5300-byte stop line; hand-written lines at or under 1200; R4 delta reported (production/test split). (See `tmp/REPORT.md`.)
+  - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
