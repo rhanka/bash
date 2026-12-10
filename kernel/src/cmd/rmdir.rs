@@ -21,7 +21,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     let budget = ctx.live_budget();
     if ops.is_empty() { return support::usage_error(ctx, "rmdir", b"missing operand", 1); }
-    let mut frame = Rmdir { args, ops, idx: 0, parents, verbose, phase: Phase::Load, in_flight: None, failed: false, cur: KBytes::new_in(budget), out: KBytes::new_in(budget), out_pos: 0, errs: KVec::new_in(budget) };
+    let mut frame = Rmdir { args, ops, idx: 0, flags: u8::from(parents) | u8::from(verbose) << 1, phase: Phase::Load, in_flight: None, failed: false, cur: KBytes::new_in(budget), out: KBytes::new_in(budget), out_pos: 0, errs: KVec::new_in(budget) };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
@@ -44,8 +44,7 @@ struct Rmdir {
     args: KVec<KBytes>,
     ops: KVec<usize>,
     idx: usize,
-    parents: bool,
-    verbose: bool,
+    flags: u8,
     phase: Phase,
     in_flight: Option<VfsAccess>,
     failed: bool,
@@ -83,13 +82,13 @@ impl CmdFrame for Rmdir {
                             }
                             (Phase::Stat, Err(code)) => { self.fail_diag(ctx, code)?; self.advance(); }
                             (Phase::Remove, Ok(_)) => {
-                                if self.verbose {
+                                if self.flags & 2 != 0 {
                                     self.out.try_extend_from_slice(b"rmdir: removing directory, '")?;
                                     self.out.try_extend_from_slice(&self.cur)?;
                                     self.out.try_extend_from_slice(b"'\n")?;
                                 }
                                 match parent_end(&self.cur) {
-                                    Some(end) if self.parents => {
+                                    Some(end) if self.flags & 1 != 0 => {
                                         self.cur.truncate(end);
                                         self.phase = Phase::Stat;
                                     }
