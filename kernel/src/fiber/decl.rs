@@ -1,8 +1,9 @@
 //! Declaration builtins: `declare`/`typeset`, `local` (L6a-1, §5.1–§5.2).
 //! `readonly`/`export` keep their pre-L6a-1 paths in `vm.rs` until L6a-1b
-//! (follow-up patch under `tmp/readonly-export-followup.patch`).
+//! (follow-up patch under `tmp/readonly-export-followup.patch`); the
+//! `declare -g` hidden-global update (V31) and the transactional
+//! declaration caps (V33) are in `tmp/declare-g-caps-followup.patch`.
 use super::array::MAX_SAFE_INT;
-use super::scope::{blank_cell, SavedCell};
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,14 +20,6 @@ impl DeclKind {
             b"typeset" => Some(Self::Typeset),
             b"local" => Some(Self::Local),
             _ => None,
-        }
-    }
-
-    fn name(self) -> &'static [u8] {
-        match self {
-            Self::Declare => b"declare",
-            Self::Typeset => b"typeset",
-            Self::Local => b"local",
         }
     }
 
@@ -144,26 +137,6 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
     (flags, i)
 }
 
-/// Element 0 of a scalar/array binding pair (live stores or a taken hidden binding).
-fn elem0_from(s: Option<&EnvValue>, a: Option<&ShellArray>, live: &Budget) -> Result<KBytes, Fail> {
-    match a {
-        Some(arr) => {
-            let v = match arr {
-                ShellArray::Indexed(_) => arr.get_indexed(0),
-                ShellArray::Assoc(_) => arr.get_assoc(b"0"),
-            };
-            Ok(match v {
-                Some(v) => bytes_in(v, live)?,
-                None => KBytes::new_in(live),
-            })
-        }
-        None => Ok(match s {
-            Some(e) => bytes_in(&e.value, live)?,
-            None => KBytes::new_in(live),
-        }),
-    }
-}
-
 fn valid_ref_target(s: &[u8]) -> bool {
     match split_sub(s) {
         Some((base, _)) => identifier(base),
@@ -173,7 +146,30 @@ fn valid_ref_target(s: &[u8]) -> bool {
 
 impl Fiber {
     fn elem0_of(&self, name: &[u8]) -> Result<KBytes, Fail> {
-        elem0_from(self.env.get(name), self.arrays.arrays.get(name), &self.live)
+        match self.arrays.arrays.get(name) {
+            Some(arr) => {
+                let v = match arr {
+                    ShellArray::Indexed(_) => arr.get_indexed(0),
+                    ShellArray::Assoc(_) => arr.get_assoc(b"0"),
+                };
+                Ok(match v {
+                    Some(v) => bytes_in(v, &self.live)?,
+                    None => KBytes::new_in(&self.live),
+                })
+            }
+            None => Ok(match self.env.get(name) {
+                Some(e) => bytes_in(&e.value, &self.live)?,
+                None => KBytes::new_in(&self.live),
+            }),
+        }
+    }
+
+    /// Current associative element value, or empty when absent.
+    fn assoc_elem(&self, target: &[u8], key: &[u8]) -> Result<KBytes, Fail> {
+        match self.arrays.arrays.get(target).and_then(|a| a.get_assoc(key)) {
+            Some(v) => Ok(bytes_in(v, &self.live)?),
+            None => Ok(KBytes::new_in(&self.live)),
+        }
     }
 
     /// Computes the stored scalar for `=`/`+=` (transform, integer sum, len charge).
@@ -209,17 +205,15 @@ impl Fiber {
         Ok(final_val)
     }
 
-    /// Applies the flag attribute masks to `target`; returns `(set, clear)` as applied.
-    fn apply_flag_attrs(&mut self, flags: &DeclFlags, target: &[u8]) -> Result<(u8, u8), Fail> {
-        let set_mask = flags.set;
-        let clear_mask = flags.clear;
-        if set_mask != 0 {
-            self.arrays.set_attr(target, set_mask, &self.live)?;
+    /// Applies the flag attribute masks to `target`; returns the clear mask.
+    fn apply_flag_attrs(&mut self, flags: &DeclFlags, target: &[u8]) -> Result<u8, Fail> {
+        if flags.set != 0 {
+            self.arrays.set_attr(target, flags.set, &self.live)?;
         }
-        if clear_mask != 0 {
-            self.arrays.clear_attr(target, clear_mask);
+        if flags.clear != 0 {
+            self.arrays.clear_attr(target, flags.clear);
         }
-        Ok((set_mask, clear_mask))
+        Ok(flags.clear)
     }
 
     fn exported_for(&self, flags: &DeclFlags, name: &[u8], prev_exported: bool) -> bool {
@@ -341,7 +335,7 @@ impl Fiber {
         if local_eff {
             self.declare_local(target.as_slice())?;
         }
-        let (_, clear_mask) = self.apply_flag_attrs(flags, target.as_slice())?;
+        let clear_mask = self.apply_flag_attrs(flags, target.as_slice())?;
         if clear_mask & VarAttrs::EXPORTED != 0 {
             if let Some(pos) = self.env.position(target.as_slice()) {
                 if let Some((_, e)) = self.env.entry(pos) {
@@ -367,13 +361,7 @@ impl Fiber {
         if let (Some((_, raw_sub)), Some(rhs_val)) = (sub, rhs) {
             if self.assoc_eff_pre(kind, flags, target.as_slice(), local_eff) {
                 let key = super::super::expand::strip_key_quotes(raw_sub);
-                let prev_at: KBytes = match self.arrays.arrays.get(target.as_slice()) {
-                    Some(a) => match a.get_assoc(key) {
-                        Some(v) => bytes_in(v, &self.live)?,
-                        None => KBytes::new_in(&self.live),
-                    },
-                    None => KBytes::new_in(&self.live),
-                };
+                let prev_at = self.assoc_elem(target.as_slice(), key)?;
                 let final_val = self.subscript_final(target.as_slice(), prev_at.as_slice(), rhs_val, append)?;
                 if !self.arrays.arrays.contains_key(target.as_slice()) {
                     if let Some(pos) = self.env.position(target.as_slice()) {
@@ -389,10 +377,7 @@ impl Fiber {
         if let (Some(idx), Some(rhs_val)) = (idx_opt, rhs) {
             let assoc = self.arrays.is_assoc(target.as_slice());
             let prev_at: KBytes = match self.arrays.arrays.get(target.as_slice()) {
-                Some(a) if assoc => match a.get_assoc(super::super::expand::number(idx as i64).bytes()) {
-                    Some(v) => bytes_in(v, &self.live)?,
-                    None => KBytes::new_in(&self.live),
-                },
+                Some(_) if assoc => self.assoc_elem(target.as_slice(), super::super::expand::number(idx as i64).bytes())?,
                 Some(a) => match a.get_indexed(idx) {
                     Some(v) => bytes_in(v, &self.live)?,
                     None => KBytes::new_in(&self.live),
@@ -428,8 +413,7 @@ impl Fiber {
                         return Ok(false);
                     }
                     None => {
-                        if self.env.position(target.as_slice()).is_some() {
-                            let pos = self.env.position(target.as_slice()).unwrap_or(0);
+                        if let Some(pos) = self.env.position(target.as_slice()) {
                             drop(self.env.remove_at(pos));
                         }
                         self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
