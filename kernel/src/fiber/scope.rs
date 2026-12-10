@@ -457,7 +457,7 @@ impl Fiber {
     pub(in super::super) fn ref_chain(&self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
         let mut cur = bytes_in(name, &self.live)?;
         for _ in 0..=NAMEREF_MAX_CHAIN {
-            if !identifier(&cur) || !self.arrays.has_attr(&cur, VarAttrs::NAMEREF) || self.arrays.has_attr(&cur, VarAttrs::INERT_NAMEREF) {
+            if !identifier(&cur) || !self.arrays.has_attr(&cur, VarAttrs::NAMEREF) {
                 return Ok(Some(cur));
             }
             match self.env.get(&cur) {

@@ -95,7 +95,7 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
                         (false, b'x') => { flags.set |= VarAttrs::EXPORTED; flags.clear &= !VarAttrs::EXPORTED; flags.no_export = false; }
                         (true, b'x') => { flags.clear |= VarAttrs::EXPORTED; flags.set &= !VarAttrs::EXPORTED; flags.no_export = true; }
                         (false, b'n') => { flags.set |= VarAttrs::NAMEREF; flags.clear &= !VarAttrs::NAMEREF; }
-                        (true, b'n') => { flags.clear |= VarAttrs::NAMEREF | VarAttrs::INERT_NAMEREF; flags.set &= !VarAttrs::NAMEREF; }
+                        (true, b'n') => { flags.clear |= VarAttrs::NAMEREF; flags.set &= !VarAttrs::NAMEREF; }
                         // `-p` listing formatters deferred to L6a-1b (V37): reject as unknown.
                         (false, b'p') => { flags.err = Some((false, b'p')); break; }
                         // `-f`/`-F` listing formatters deferred to L6a-1b (V35): reject as unknown, no side effects.
@@ -185,7 +185,6 @@ impl Fiber {
                 }
             }
         }
-        let pre_val: Option<KBytes> = self.env.get(base).map(|e| bytes_in(&e.value, &self.live)).transpose()?;
         let local_eff = flags.local_effective(kind, self.vm.call_depth);
         let rebinding = rebinding_n || (flags.clear & VarAttrs::NAMEREF != 0 && kind.is_declare());
         let target: KBytes = bytes_in(base, &self.live)?;
@@ -201,19 +200,6 @@ impl Fiber {
                 if let Some((_, e)) = self.env.entry(pos) {
                     let val = e.value.clone();
                     self.env.replace_at(pos, EnvValue { value: val, exported: false });
-                }
-            }
-        }
-        if rebinding_n {
-            if rhs.is_some() {
-                self.arrays.clear_attr(target.as_slice(), VarAttrs::INERT_NAMEREF);
-            } else if let Some(v) = pre_val.as_deref() {
-                if !v.is_empty() {
-                    if valid_ref_target(v) {
-                        self.arrays.clear_attr(target.as_slice(), VarAttrs::INERT_NAMEREF);
-                    } else {
-                        self.arrays.set_attr(target.as_slice(), VarAttrs::INERT_NAMEREF, &self.live)?;
-                    }
                 }
             }
         }

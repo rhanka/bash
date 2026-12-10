@@ -218,7 +218,6 @@ impl VarAttrs {
     pub const LOWER: u8 = 1 << 3;
     pub const UPPER: u8 = 1 << 4;
     pub const NAMEREF: u8 = 1 << 5;
-    pub const INERT_NAMEREF: u8 = 1 << 7;
 }
 
 pub(crate) enum ShellArray {
