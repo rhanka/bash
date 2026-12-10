@@ -692,3 +692,73 @@ fn cmp_version(a: &[u8], b: &[u8]) -> Ordering {
     cmp_version_scan(a, b)
 }
 
+fn transformed(key: &[u8], opts: u16, budget: &Budget) -> Result<KBytes, Fail> {
+    let mut out = KBytes::new_in(budget);
+    for &c in key {
+        if opts & D != 0 && !(is_blank(c) || c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        out.try_push(if opts & F != 0 { c.to_ascii_uppercase() } else { c })?;
+    }
+    Ok(out)
+}
+
+fn cmp_typed(sa: &[u8], sb: &[u8], opts: u16) -> Ordering {
+    if opts & M != 0 {
+        month_rank(sa).cmp(&month_rank(sb))
+    } else if opts & H != 0 {
+        cmp_human(sa, sb)
+    } else if opts & V != 0 {
+        cmp_version(sa, sb)
+    } else if opts & N != 0 {
+        cmp_num(&parse_num(sa), &parse_num(sb))
+    } else {
+        sa.cmp(sb)
+    }
+}
+
+fn cmp_key(a: &[u8], b: &[u8], opts: u16, budget: &Budget) -> Result<Ordering, Fail> {
+    if opts & (D | F) != 0 {
+        let owned_a = transformed(a, opts, budget)?;
+        let owned_b = transformed(b, opts, budget)?;
+        Ok(cmp_typed(owned_a.as_slice(), owned_b.as_slice(), opts))
+    } else {
+        Ok(cmp_typed(a, b, opts))
+    }
+}
+
+fn cmp_lines(
+    a: &[u8],
+    b: &[u8],
+    keys: &[EffKey],
+    sep: Option<&[u8]>,
+    global_reverse: bool,
+    last_resort: bool,
+    budget: &Budget,
+) -> Result<Ordering, Fail> {
+    for key in keys {
+        let c = cmp_key(&key_slice(a, key, sep), &key_slice(b, key, sep), key.opts, budget)?;
+        let c = if key.opts & R != 0 { c.reverse() } else { c };
+        if c != Ordering::Equal {
+            return Ok(c);
+        }
+    }
+    if last_resort {
+        let c = a.cmp(b);
+        return Ok(if global_reverse { c.reverse() } else { c });
+    }
+    Ok(Ordering::Equal)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Read,
+    Check,
+    Sort,
+    Unique,
+    BuildOut,
+    WriteFile,
+    WriteStdout,
+    Done,
+}
+
