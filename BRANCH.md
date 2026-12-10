@@ -1,22 +1,20 @@
-# feat: L9b slice S5 — mkdir rm (rmdir, touch, chmod, mktemp split out)
+# feat: L9b slice S5 follow-up — mktemp (l9b-s5e)
 
 ## Objective
-Implement the first group of slice S5 of lot L9b (spec/lots/L9b.md sections
-5.20-5.22): the create/remove commands `mkdir` and `rm`, with the shared
-support module `fs_err`, oracle cases in `test/cases/l9b-s5/`, a parity replay
-test and direct tests. The review of 09/12 split the original six-command
-slice three ways for size: `touch`, `chmod` and `mktemp` moved to follow-up
-branches as patches under `tmp/` (`l9b-s5-touch.patch`, `l9b-s5-chmod.patch`,
-`l9b-s5-mktemp.patch`). The round-2 review (10/12) split `rmdir` out the same
-way (`l9b-s5-rmdir.patch`) to meet both slice stop lines (1200 hand-written
-lines and 5300 gzip bytes). Size cap for the slice: 5300 gzip bytes on
-`dist/js/kernel/kernel.core.wasm`; at most 1200 hand-written changed lines
-(recorded snapshots are generated output).
+Build the `mktemp` follow-up slice of lot L9b S5 from the patch
+`tmp/l9b-s5-mktemp.patch` left by PR #107, stacked on
+`feat/l9b-s5-create-remove`: `kernel/src/cmd/mktemp.rs` (spec section 5.25,
+errata E18 on `main`), the `CmdCtx::next_random` accessor (section 4.4),
+oracle cases 24-28 in `test/cases/l9b-s5/` plus the mktemp rows of cases
+01/02, a parity replay update and direct tests. Stop lines of section 2.3
+for this follow-up: at most 1200 hand-written changed lines (recorded
+snapshots are generated output) and 5300 gzip bytes of growth on
+`dist/js/kernel/kernel.core.wasm`.
 
 ## Scope / Guardrails
 - Scope limited to the Allowed Paths below; spec/lots/L9b.md is the contract.
-- Make-only workflow; branch work in worktree `tmp/l9b-s5` (branch
-  `feat/l9b-s5-create-remove`, based on `spec/l9b`).
+- Make-only workflow; branch work in worktree `tmp/l9b-s5e` (branch
+  `feat/l9b-s5e-mktemp`, stacked on `feat/l9b-s5-create-remove`, PR #107).
 - Commits via the lane clone (`tmp/lane-clone`), at most 150 changed lines
   each, author/committer `Fabien Antoine <fabien.antoine@m4x.org>`, no
   AI/agent attribution (hook + CI).
@@ -27,12 +25,9 @@ lines and 5300 gzip bytes). Size cap for the slice: 5300 gzip bytes on
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `kernel/src/cmd/mod.rs` (only spec section 2.4 item 1: the
-    `COVERAGE_FEATURES.len()` literal and its lookup table)
-  - `kernel/src/cmd/support/mod.rs` (only the module line of `fs_err`;
-    the `date_parse` line left with `touch` to its follow-up patch)
-  - `kernel/src/cmd/{mkdir,rm}.rs`
-  - `kernel/src/cmd/support/fs_err.rs`
+  - `kernel/src/cmd/mod.rs` (only spec section 2.4 items 1-2: the
+    `COVERAGE_FEATURES.len()` literal and the `CmdCtx::next_random` accessor)
+  - `kernel/src/cmd/mktemp.rs`
   - `test/cases/l9b-s5/**`
   - `test/parity/l9b-s5.test.mjs`
   - `test/l9b-s5-*.test.mjs`
@@ -67,28 +62,27 @@ lines and 5300 gzip bytes). Size cap for the slice: 5300 gzip bytes on
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm worktree `tmp/l9b-s5`, branch `feat/l9b-s5-create-remove` on `spec/l9b`.
+  - [x] Confirm worktree `tmp/l9b-s5e`, branch `feat/l9b-s5e-mktemp` stacked on PR #107.
   - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
-  - [x] Baseline build: `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c` = 406139; R4 panic sites = 3596.
-- [x] **Lot 1 — Support**
-  - [x] Coverage count recomputed per kept command set (the `CmdCtx::next_random` accessor of section 4.4 was dropped in the round-2 fix and returns with `mktemp`).
-  - [x] `kernel/src/cmd/support/fs_err.rs` (spec section 4.2).
-  - [x] `kernel/src/cmd/support/date_parse.rs` (sections 5.8.1 and 5.23).
-  - [x] Lot gate: `cargo test` for the kernel compiles; narrow `cargo test cmd` green.
-- [x] **Lot 2 — mkdir, rm (rmdir split out in the round-2 fix)**
-  - [x] The command files (sections 5.20-5.22) on the section 4.3 pattern.
-  - [x] Lot gate: release build (`node tools/build.mjs`) green; manual smoke in node.
-- [x] **Lot 3 — touch, chmod, mktemp (split out by the 09/12 review)**
-  - [x] The three command files (sections 5.23-5.25), with the review cuts;
-    reverted here by fix-forward commits and kept as patches under `tmp/`.
-  - [x] Lot gate: release build green; manual smoke in node.
-- [x] **Lot 4 — Cases and tests**
-  - [x] Case files `test/cases/l9b-s5/` (section 6.5), snapshots recorded with the oracle.
-  - [x] `test/parity/l9b-s5.test.mjs` modelled on `test/parity/l9b1.test.mjs`, Group D direct assertions.
-  - [x] `test/l9b-s5-direct.test.mjs`: restricted registry for the kept commands.
-  - [x] Registry assertions in `test/l2.test.mjs` / `test/l1b-exec.test.mjs` recomputed from the built registry.
-  - [x] Lot gate: `node --test test/parity/l9b-s5.test.mjs test/l9b-s5-direct.test.mjs` green; negative controls quoted in the report.
+  - [x] Baseline build: `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c` = 403859.
+- [x] **Lot 1 — mktemp command**
+  - [x] Apply `tmp/l9b-s5-mktemp.patch` adapted to the current frame
+    (`cmd_mkdir::{Phase, Task}`, `fs_err::reason`/`fail_of`): restore
+    `CmdCtx::next_random` (section 4.4) and recompute the coverage count.
+  - [x] Registry assertions in `test/l2.test.mjs` / `test/l1b-exec.test.mjs`
+    recomputed from the built registry (17 names, 235 features).
+  - [x] Lot gate: release build green; narrow `cargo test cmd` green.
+- [x] **Lot 2 — Cases and tests**
+  - [x] Case files 24-28 plus the mktemp rows of 01/02 (section 6.5),
+    snapshots recorded with the oracle by running `tools/parity-record.mjs`.
+  - [x] `test/parity/l9b-s5.test.mjs`: strict replay of 20 cases plus the
+    S-L9b-3 runCaseDirect-style proof (a full-name case is `unstable` for
+    the recorder, so it has no snapshot).
+  - [x] `test/l9b-s5-direct.test.mjs`: draw order, charset, modes 0600/0700,
+    collision retry, status-1 exhaustion, missing `/tmp`, restricted shell.
+  - [x] Lot gate: `node --test test/parity/l9b-s5.test.mjs
+    test/l9b-s5-direct.test.mjs` green; negative controls quoted in the report.
 - [ ] **Lot N — Final validation**
-  - [ ] Size delta at or under the 5300-byte cap; R4 delta reported (production/test split). (Over cap: see `tmp/REPORT.md`.)
-  - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
+  - [ ] Size delta at or under the 5300-byte cap; R4 delta reported.
+  - [ ] Merge `origin/main`, run `make size`, bundle; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
