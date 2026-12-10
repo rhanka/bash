@@ -1,6 +1,6 @@
 {
   "case": "l6b1/unalias",
-  "caseHash": "2ae15fd4ea3bc903fac0ef415d475466678655c2fa8c5a9a1c8111c49f1d089b",
+  "caseHash": "39d9092865676bd7c1738998d54f899eca9a1bab90c6e23824dd39a2c627f93e",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
@@ -20,20 +20,6 @@
     "bash:expansion:word_glob",
     "bash:expansion:word_glob",
     "bash:builtin:unalias",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_split",
-    "bash:builtin:echo",
-    "bash:cmd:SimpleCommand",
-    "bash:builtin:alias",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:builtin:alias",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:builtin:unalias",
-    "cmd:flag:unalias:-a",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:expansion:word_split",
@@ -87,8 +73,8 @@
         "SHELLOPTS": "braceexpand:hashall:interactive-comments"
       },
       "exitCode": 0,
-      "stderr": "unalias: nosuch: not found\nunalias: -a: not found\nunalias: -m: not found\nunalias: -z: not found\nunalias: usage: unalias [-a] name [name ...]\n",
-      "stdout": "rc:0\nalias b='echo BB'\nalias c='echo CC'\nrc:1\nalias c='echo CC'\nrc:1\nalias c='echo CC'\nrc:1\nrc:1\nrc:1\n"
+      "stderr": "unalias: nosuch: not found\nunalias: -m: not found\nunalias: -z: not found\nunalias: usage: unalias [-a] name [name ...]\n",
+      "stdout": "rc:0\nalias b='echo BB'\nalias c='echo CC'\nrc:1\nalias c='echo CC'\nrc:1\nrc:1\nrc:1\n"
     }
   ]
 }
