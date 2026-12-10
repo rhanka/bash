@@ -418,3 +418,143 @@ impl Fiber {
                 None => {
                     self.diag(&[base, b": circular name reference"], 1)?;
                     return Ok(false);
+                }
+            };
+            if end.as_slice() == base {
+                if sub.is_none() && rhs.is_some() && self.arrays.has_attr(base, VarAttrs::NAMEREF) && !self.arrays.has_attr(base, VarAttrs::INERT_NAMEREF) {
+                    if self.env.get(base).is_some_and(|e| e.value.is_empty()) {
+                        let v = rhs.unwrap_or(b"");
+                        if identifier(v) && (self.env.get(v).is_some() || self.arrays.arrays.contains_key(v)) {
+                            self.snapshot_undo(base, undo)?;
+                            let exported = self.exported_for(kind, flags, base, false);
+                            self.env.set(base, v, exported)?;
+                        }
+                        return Ok(false);
+                    }
+                }
+                bytes_in(base, &self.live)?
+            } else if split_sub(&end).is_some() {
+                if rhs.is_some() {
+                    return Ok(false);
+                }
+                bytes_in(base, &self.live)?
+            } else {
+                end
+            }
+        };
+        let mut idx_opt: Option<u64> = None;
+        if let (Some((_, raw_sub)), Some(_)) = (sub, rhs) {
+            if !raw_sub.is_empty() && raw_sub.iter().all(|b| b.is_ascii_digit()) {
+                let mut v: u64 = 0;
+                for &b in raw_sub {
+                    v = v.saturating_mul(10).saturating_add(u64::from(b - b'0'));
+                }
+                if v > MAX_SAFE_INT {
+                    let line = super::super::expand::number(i64::from(self.current_line.max(1)));
+                    self.diag(&[b"line ", line.bytes(), b": ", lhs, b": bad array subscript"], 1)?;
+                    return Ok(false);
+                }
+                idx_opt = Some(v);
+            } else {
+                let v = self.eval_arith_str(raw_sub)?;
+                if v < 0.0 {
+                    return Ok(false);
+                }
+                if v > MAX_SAFE_INT as f64 {
+                    let line = super::super::expand::number(i64::from(self.current_line.max(1)));
+                    self.diag(&[b"line ", line.bytes(), b": ", lhs, b": bad array subscript"], 1)?;
+                    return Ok(false);
+                }
+                idx_opt = Some(v as u64);
+            }
+        }
+        if append && rhs.is_some() && idx_opt.is_none() {
+            let prev_len = self.elem0_of(target.as_slice())?.len() as u64;
+            if prev_len + rhs.unwrap_or(b"").len() as u64 > self.shell.lim.vals[I_STRING_LENGTH] {
+                return Err(self.string_limit_fail(kind)?);
+            }
+        }
+        if rhs.is_some() && self.is_readonly(target.as_slice()) {
+            return Err(Fail::Readonly(bytes_in(target.as_slice(), &self.live)?));
+        }
+        if kind.is_declare() && flags.assoc {
+            if let Some(ShellArray::Indexed(v)) = self.arrays.arrays.get(target.as_slice()) {
+                if !v.is_empty() {
+                    self.diag(&[b"declare: ", target.as_slice(), b": cannot convert indexed to associative array"], 1)?;
+                    return Ok(false);
+                }
+            }
+        }
+        self.snapshot_undo(target.as_slice(), undo)?;
+        if local_eff {
+            self.declare_local(target.as_slice())?;
+        }
+        let mut set_mask = flags.set;
+        let mut clear_mask = flags.clear;
+        if kind == DeclKind::Readonly {
+            set_mask |= VarAttrs::READONLY;
+        }
+        if kind == DeclKind::Export && flags.unexport {
+            set_mask &= !VarAttrs::EXPORTED;
+            clear_mask |= VarAttrs::EXPORTED;
+        }
+        if kind == DeclKind::Export && !flags.unexport {
+            set_mask |= VarAttrs::EXPORTED;
+        }
+        if set_mask != 0 {
+            self.arrays.set_attr(target.as_slice(), set_mask, &self.live)?;
+        }
+        if clear_mask != 0 {
+            self.arrays.clear_attr(target.as_slice(), clear_mask);
+        }
+        if clear_mask & VarAttrs::EXPORTED != 0 {
+            if let Some(pos) = self.env.position(target.as_slice()) {
+                if let Some((_, e)) = self.env.entry(pos) {
+                    let val = e.value.clone();
+                    self.env.replace_at(pos, EnvValue { value: val, exported: false });
+                }
+            }
+        }
+        if rebinding_n {
+            if rhs.is_some() {
+                self.arrays.clear_attr(target.as_slice(), VarAttrs::INERT_NAMEREF);
+            } else if let Some(v) = pre_val.as_deref() {
+                if !v.is_empty() {
+                    if valid_ref_target(v) {
+                        self.arrays.clear_attr(target.as_slice(), VarAttrs::INERT_NAMEREF);
+                    } else {
+                        self.arrays.set_attr(target.as_slice(), VarAttrs::INERT_NAMEREF, &self.live)?;
+                    }
+                }
+            }
+        }
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        if let (Some(idx), Some(rhs_val)) = (idx_opt, rhs) {
+            let assoc = self.arrays.is_assoc(target.as_slice());
+            let prev_at: KBytes = match self.arrays.arrays.get(target.as_slice()) {
+                Some(a) if assoc => match a.get_assoc(super::super::expand::number(idx as i64).bytes()) {
+                    Some(v) => bytes_in(v, &self.live)?,
+                    None => KBytes::new_in(&self.live),
+                },
+                Some(a) => match a.get_indexed(idx) {
+                    Some(v) => bytes_in(v, &self.live)?,
+                    None => KBytes::new_in(&self.live),
+                },
+                None => if idx == 0 { self.elem0_of(target.as_slice())? } else { KBytes::new_in(&self.live) },
+            };
+            let final_val = self.subscript_final(kind, target.as_slice(), prev_at.as_slice(), rhs_val, append)?;
+            if assoc {
+                let key = super::super::expand::number(idx as i64);
+                let arr = self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
+                arr.set_assoc(key.bytes(), final_val.as_slice(), false, cap, &self.live)?;
+            } else {
+                if self.env.position(target.as_slice()).is_some() && !self.arrays.arrays.contains_key(target.as_slice()) {
+                    let prev_scalar = self.env.position(target.as_slice()).map(|p| self.env.remove_at(p).1);
+                    if let Some(prev) = prev_scalar {
+                        let arr = self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
+                        arr.set_indexed(0, prev.value.as_slice(), false, cap, &self.live)?;
+                    }
+                }
+                let arr = self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
+                arr.set_indexed(idx, final_val.as_slice(), false, cap, &self.live)?;
+            }
