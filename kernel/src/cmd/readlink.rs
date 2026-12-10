@@ -1,7 +1,7 @@
 // `readlink` (spec L9b section 5.29) on the shared machine in `cp`.
 use super::cmd_cp::{buf_to, Loop, F_CANON, P_ACT, P_DONE};
 use super::support::{cp_frame, fs_err};
-use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, VfsReply};
+use super::{support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, VfsReply};
 use crate::fs::Code;
 use crate::util::bytes_in;
 
@@ -54,11 +54,58 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         frame.begin_canon(ctx)?;
     }
     let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(dyn_frame(boxed));
+    frame.finish(ctx, poll)
+}
+
+/// The logical spelling of the path `resolve` makes absolute and normalized
+/// (spec 5.29 step 1): a live `/dev/fd` key comes back from `resolve` in the
+/// kernel-private `/dev/fd\0<ns>` form, so that prefix is folded back to
+/// `/dev/fd` here. The result is safe to print and to record as visited, and
+/// each `VfsAccess::read_link` call re-resolves it internally per hop. The
+/// private form is the only NUL-bearing key a script path can resolve to.
+#[inline(never)]
+fn logical_path(ctx: &CmdCtx<'_>, base: &[u8], path: &[u8]) -> Result<KBytes, Fail> {
+    let resolved = match ctx.vfs().resolve(base, path) {
+        Ok(p) => p,
+        Err(c) => return Err(fs_err::fail_of(c)),
+    };
+    let mut out = KBytes::new_in(ctx.live_budget());
+    if resolved.starts_with(b"/dev/fd\0") {
+        let mut i = 8usize;
+        while matches!(resolved.get(i), Some(b) if b.is_ascii_digit()) {
+            i = i.saturating_add(1);
+        }
+        out.try_extend_from_slice(b"/dev/fd")?;
+        out.try_extend_from_slice(resolved.get(i..).unwrap_or(b""))?;
+    } else {
+        out.try_extend_from_slice(&resolved)?;
     }
-    Ok(poll)
+    Ok(out)
+}
+
+/// Visited-set entries are length-prefixed (`u32` little-endian, then the exact
+/// path bytes) in the same budgeted slot, so a path holding `\n` (or any other
+/// byte) can neither forge nor hide an entry.
+fn visited_push(visited: &mut KBytes, path: &[u8]) -> Result<(), Fail> {
+    let len = u32::try_from(path.len()).unwrap_or(u32::MAX);
+    visited.try_extend_from_slice(&len.to_le_bytes())?;
+    visited.try_extend_from_slice(path)?;
+    Ok(())
+}
+
+fn visited_has(visited: &[u8], path: &[u8]) -> bool {
+    let mut off = 0usize;
+    while off < visited.len() {
+        let Some(hdr) = visited.get(off..off.saturating_add(4)) else { break; };
+        let len = hdr.iter().rev().fold(0usize, |n, &b| n.saturating_mul(256).saturating_add(usize::from(b)));
+        let start = off.saturating_add(4);
+        let Some(seg) = visited.get(start..start.saturating_add(len)) else { break; };
+        if seg == path {
+            return true;
+        }
+        off = start.saturating_add(len);
+    }
+    false
 }
 
 impl Loop {
@@ -67,13 +114,9 @@ impl Loop {
     /// count rides `count.value`, the visited set `dst_real` (BR-s6c-EX1).
     pub(crate) fn begin_canon(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         self.count.value = 0;
-        let resolved = match ctx.vfs().resolve(ctx.cwd(), self.src()) {
-            Ok(p) => p,
-            Err(c) => return Err(fs_err::fail_of(c)),
-        };
+        let resolved = logical_path(ctx, ctx.cwd(), self.src())?;
         let mut visited = KBytes::new_in(ctx.live_budget());
-        visited.try_extend_from_slice(&resolved)?;
-        visited.try_push(b'\n')?;
+        visited_push(&mut visited, &resolved)?;
         self.dst_real = Some(visited);
         self.cur_dest = resolved;
         Ok(())
@@ -117,21 +160,17 @@ impl Loop {
                         Some(0) | None => b"/",
                         Some(pos) => cur.get(..pos).unwrap_or(b"/"),
                     };
-                    match ctx.vfs().resolve(dir, target.as_slice()) {
-                        Ok(p) => p,
-                        Err(c) => return Err(fs_err::fail_of(c)),
-                    }
+                    logical_path(ctx, dir, target.as_slice())?
                 };
-                let seen = self.dst_real.as_ref().is_some_and(|visited| visited.split(|&c| c == b'\n').any(|seg| seg == q.as_slice()));
+                let seen = self.dst_real.as_ref().is_some_and(|visited| visited_has(visited, &q));
                 if seen {
                     buf_to(&mut self.out, ctx, &[&q, b"\n"])?;
                     return self.advance_rl(ctx);
                 }
                 if let Some(visited) = self.dst_real.as_mut() {
-                    visited.try_extend_from_slice(&q)?;
-                    visited.try_push(b'\n')?;
+                    visited_push(visited, &q)?;
                 }
-                self.cur_dest = bytes_in(&q, ctx.live_budget())?;
+                self.cur_dest = q;
                 Ok(())
             }
             _ => {
