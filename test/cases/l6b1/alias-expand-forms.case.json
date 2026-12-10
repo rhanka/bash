@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/alias-expand-forms",
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias m='echo one; echo two'; m tail; alias c='if true; then echo YES; fi'; c; alias a1='a2'; alias a2='echo CHAINED'; a1; alias lp='lp x'; lp; echo rc:$?; alias ca='cb'; alias cb='ca'; ca; echo rc:$?; alias a='echo '; alias b='echo BEE'; a b; echo rc:$?; alias a2='echo'; a2 b; echo rc:$?; alias ev=; ev; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "alias expansion forms: multi-statement, if value, chains, self loop, two-name cycle, trailing space, empty value"
+}

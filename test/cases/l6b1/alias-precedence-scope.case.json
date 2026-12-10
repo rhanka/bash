@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/alias-precedence-scope",
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; f30(){ echo FUNC; }; alias f30='echo ALIAS'; f30; g30(){ alias inner='echo PERSIST'; }; g30; inner; (alias sub='echo SUB'; sub); alias sub; echo rc:$?; h30(){ e30; }; alias e30='echo INBODY'; h30; alias cd='echo'; cd /tmp; pwd; alias echo='printf PRECEDENCE'; echo hi; echo; unalias echo; echo restored"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "alias precedence over functions and builtins, function-local definition persists, subshell isolation, expansion in earlier-defined function body"
+}
