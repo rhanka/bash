@@ -1,6 +1,5 @@
 use super::support::fs_err;
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
-use crate::fiber::BYTE_CHUNK;
 use crate::fs::{Code, Kind};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "rm", kind: CommandKind::Standard, flags: &["-r", "-f", "-v"], start }];
@@ -10,37 +9,20 @@ enum Phase { Load, Stat, Remove }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
-    let budget = ctx.live_budget();
-    let (mut recursive, mut force, mut verbose, mut seen_dd) = (false, false, false, false);
-    let mut ops = KVec::<usize>::new_in(budget);
-    let mut i = 0usize;
-    while let Some(arg) = args.get(i) {
-        let w = arg.as_slice();
-        if seen_dd { ops.try_push(i)?; i = i.saturating_add(1); continue; }
-        if w == b"--" { seen_dd = true; }
-        else if w == b"-r" || w == b"-R" || w == b"--recursive" { recursive = true; }
-        else if w == b"-f" || w == b"--force" { force = true; }
-        else if w == b"-v" || w == b"--verbose" { verbose = true; }
-        else if w.starts_with(b"--") { return support::unknown_option(ctx, "rm", w); }
-        else if w.starts_with(b"-") && w.len() > 1 {
-            let mut p = 1usize;
-            while let Some(&b) = w.get(p) {
-                match b {
-                    b'r' | b'R' => recursive = true,
-                    b'f' => force = true,
-                    b'v' => verbose = true,
-                    _ => return support::invalid_bundle_opt(ctx, "rm", w.get(p..).unwrap_or(b"")),
-                }
-                p = p.saturating_add(1);
-            }
-        } else { ops.try_push(i)?; }
-        i = i.saturating_add(1);
+    let (ops, flags) = match super::cmd_mkdir::scan_plain(ctx, "rm", &args, &[(b"--recursive".as_slice(), b'r'), (b"--force".as_slice(), b'f'), (b"--verbose".as_slice(), b'v')], b"rRfv")? {
+        Ok(v) => v,
+        Err(poll) => return Ok(poll),
+    };
+    let (mut recursive, mut force, mut verbose) = (false, false, false);
+    for f in flags.iter() {
+        match f { b'r' | b'R' => recursive = true, b'f' => force = true, _ => verbose = true }
     }
+    let budget = ctx.live_budget();
     if ops.is_empty() {
         if force { return Ok(CmdPoll::Done(0)); }
         return support::usage_error(ctx, "rm", b"missing operand", 1);
     }
-    let mut frame = Rm { args, ops, idx: 0, recursive, force, verbose, phase: Phase::Load, in_flight: None, failed: false, cur: KBytes::new_in(budget), out: KBytes::new_in(budget), out_pos: 0 };
+    let mut frame = Rm { args, ops, idx: 0, recursive, force, verbose, phase: Phase::Load, in_flight: None, failed: false, cur: KBytes::new_in(budget), out: KBytes::new_in(budget), out_pos: 0, errs: KVec::new_in(budget) };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
@@ -49,18 +31,6 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(poll)
 }
 
-fn flush_out(ctx: &mut CmdCtx<'_>, out: &KBytes, pos: &mut usize, failed: bool) -> Result<CmdPoll, Fail> {
-    if *pos == 0 && !out.is_empty() && !ctx.fiber.out_len_ok(out.len() as u64) { return Err(Fail::Output); }
-    while *pos < out.len() {
-        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-        let end = pos.saturating_add(BYTE_CHUNK).min(out.len());
-        let chunk = out.get(*pos..end).unwrap_or(b"");
-        if chunk.is_empty() { break; }
-        ctx.stdout(chunk)?;
-        *pos = end;
-    }
-    Ok(CmdPoll::Done(i32::from(failed)))
-}
 struct Rm {
     args: KVec<KBytes>,
     ops: KVec<usize>,
@@ -74,6 +44,7 @@ struct Rm {
     cur: KBytes,
     out: KBytes,
     out_pos: usize,
+    errs: KVec<(KBytes, Code)>,
 }
 impl Rm {
     fn advance(&mut self) {
@@ -82,7 +53,7 @@ impl Rm {
     }
     fn fail_diag(&mut self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<(), Fail> {
         if code == Code::NoSpace { return Err(fs_err::fail_of(code)); }
-        fs_err::diag(ctx, "rm", "remove", &self.cur, code)?;
+        self.errs.try_push((crate::util::bytes_in(&self.cur, ctx.live_budget())?, code))?;
         self.failed = true;
         Ok(())
     }
@@ -119,7 +90,12 @@ impl CmdFrame for Rm {
                 }
                 continue;
             }
-            if self.idx >= self.ops.len() { return flush_out(ctx, &self.out, &mut self.out_pos, self.failed); }
+            if self.idx >= self.ops.len() {
+                return match super::cmd_mkdir::flush_out(ctx, &self.out, &mut self.out_pos, self.failed)? {
+                    CmdPoll::Done(_) => { super::cmd_mkdir::emit_errs(ctx, "rm", b"cannot remove", &self.errs)?; Ok(CmdPoll::Done(i32::from(self.failed))) }
+                    other => Ok(other),
+                };
+            }
             if self.phase == Phase::Load {
                 let oi = self.ops.get(self.idx).copied().unwrap_or(0);
                 self.cur.clear();
