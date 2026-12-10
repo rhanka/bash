@@ -44,10 +44,13 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         msg.try_push(b'\'')?;
         return support::usage_error(ctx, "uniq", &msg, 1);
     }
-    let mut in_ops = KVec::new_in(ctx.live_budget());
-    if let Some(first) = operands.first() { in_ops.try_push(first.try_clone()?)?; }
-    let output = operands.get(1).and_then(|o| if o.as_slice() == b"-" { None } else { Some(o.try_clone().ok()) }).unwrap_or(None);
-    let inputs = Inputs::new(ctx, "uniq", in_ops, Dash::Stdin)?;
+    let mut output = None;
+    if operands.len() == 2 {
+        if let Some(o) = operands.pop() {
+            if o.as_slice() != b"-" { output = Some(o); }
+        }
+    }
+    let inputs = Inputs::new(ctx, "uniq", operands, Dash::Stdin)?;
     let mut frame = line_frame(K_UNIQ, inputs, ctx.live_budget());
     frame.count = count;
     frame.repeated = repeated;
