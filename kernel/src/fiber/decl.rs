@@ -10,7 +10,6 @@ use super::*;
 pub(super) enum DeclKind {
     Declare,
     Typeset,
-    Local,
 }
 
 impl DeclKind {
@@ -18,17 +17,13 @@ impl DeclKind {
         match name {
             b"declare" => Some(Self::Declare),
             b"typeset" => Some(Self::Typeset),
-            b"local" => Some(Self::Local),
             _ => None,
         }
     }
 
     /// Prefix for invalid-identifier diagnostics (`declare` reports as `typeset`, §5.1.2).
     fn ident_prefix(self) -> &'static [u8] {
-        match self {
-            Self::Declare | Self::Typeset => b"typeset",
-            Self::Local => b"local",
-        }
+        b"typeset"
     }
 
     pub(super) fn is_declare(self) -> bool {
@@ -60,7 +55,7 @@ impl DeclFlags {
     }
 
     pub(super) fn local_effective(&self, kind: DeclKind, call_depth: u64) -> bool {
-        kind == DeclKind::Local || (kind.is_declare() && call_depth > 0 && !self.global)
+        kind.is_declare() && call_depth > 0 && !self.global
     }
 }
 
@@ -125,19 +120,6 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
                 if flags.err.is_some() {
                     break;
                 }
-            }
-            DeclKind::Local => {
-                if arg.len() < 2 || arg[0] != b'-' || arg.contains(&b'=') {
-                    break;
-                }
-                for &c in &arg[1..] {
-                    match c {
-                        b'a' => flags.indexed = true,
-                        b'n' => flags.set |= VarAttrs::NAMEREF,
-                        _ => {}
-                    }
-                }
-                i += 1;
             }
         }
     }
@@ -301,19 +283,17 @@ impl Fiber {
         let base = sub.map_or(lhs, |(b, _)| b);
         let invalid = match kind {
             DeclKind::Declare | DeclKind::Typeset if !identifier(base) => Some((&b"typeset"[..], lhs)),
-            DeclKind::Local if !identifier(base) => Some((&b"local"[..], item)),
             _ => None,
         };
         if let Some((prefix, shown)) = invalid {
             self.ident_diag(prefix, shown)?;
             return Ok(false);
         }
-        let rebinding_n = flags.set & VarAttrs::NAMEREF != 0 && (kind.is_declare() || kind == DeclKind::Local);
+        let rebinding_n = flags.set & VarAttrs::NAMEREF != 0 && kind.is_declare();
         if rebinding_n {
             if let Some(t) = rhs.filter(|t| !t.is_empty()) {
                 if !valid_ref_target(t) {
-                    let prefix: &[u8] = if kind == DeclKind::Local { b"local" } else { b"declare" };
-                    self.diag(&[prefix, b": `", t, b"': invalid variable name for name reference"], 1)?;
+                    self.diag(&[b"declare", b": `", t, b"': invalid variable name for name reference"], 1)?;
                     return Ok(false);
                 }
             }
@@ -509,8 +489,8 @@ impl Fiber {
         }
         let target: KBytes = if end.as_slice() == name { bytes_in(name, &self.live)? } else { end };
         let existing_assoc = self.arrays.is_assoc(target.as_slice());
-        let assoc_eff = if kind == DeclKind::Local { existing_assoc } else { flags.assoc || existing_assoc };
-        let raw = kind == DeclKind::Local && !assoc_eff;
+        let assoc_eff = flags.assoc || existing_assoc;
+        let raw = false;
         if kind.is_declare() {
             match self.arrays.arrays.get(target.as_slice()) {
                 Some(ShellArray::Indexed(v)) if flags.assoc && !v.is_empty() => {
@@ -547,10 +527,7 @@ impl Fiber {
             *decl_exit = 2;
             return Ok(true);
         }
-        if kind == DeclKind::Local && self.vm.call_depth == 0 {
-            self.diag(&[b"local: can only be used in a function"], 1)?;
-            return Ok(true);
-        }
+        let _ = kind;
         Ok(false)
     }
 
@@ -589,17 +566,9 @@ impl Fiber {
         self.diag(&[b"declare: ", target, b": ", what], 1)
     }
 
-    pub(super) fn listing_no_operands(&mut self, kind: DeclKind, _flags: &DeclFlags) -> Result<(), Fail> {
-        match kind {
-            DeclKind::Local => {
-                self.print_locals()?;
-                self.last_exit = 0;
-            }
-            DeclKind::Declare | DeclKind::Typeset => {
-                // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
-                self.last_exit = 0;
-            }
-        }
+    pub(super) fn listing_no_operands(&mut self, _kind: DeclKind, _flags: &DeclFlags) -> Result<(), Fail> {
+        // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
+        self.last_exit = 0;
         Ok(())
     }
 
