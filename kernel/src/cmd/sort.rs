@@ -1241,3 +1241,119 @@ impl SortFrame {
         self.begin_output(ctx)
     }
 
+    fn begin_output(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        if self.output.is_some() {
+            self.out_buf.clear();
+            self.build_pos = 0;
+            self.build_since_yield = 0;
+            self.phase = Phase::BuildOut;
+            return Ok(None);
+        }
+        let mut total: u64 = 0;
+        for pos in 0..self.order_len() {
+            let idx = self.order_at(pos) as usize;
+            let len = self.lines.get(idx).map(|l| l.len()).unwrap_or(0) as u64;
+            total = total.saturating_add(len).saturating_add(1);
+        }
+        if !ctx.fiber.out_len_ok(total) {
+            return Err(Fail::Output);
+        }
+        if total > 0 {
+            ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64))?;
+        }
+        self.write_pos = 0;
+        self.write_off = 0;
+        self.phase = Phase::WriteStdout;
+        Ok(None)
+    }
+
+    fn step_build_out(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        while self.build_pos < self.order_len() {
+            let idx = self.order_at(self.build_pos) as usize;
+            let line = self.lines.get(idx).map(|l| l.as_slice()).unwrap_or(b"");
+            self.out_buf.try_extend_from_slice(line)?;
+            self.out_buf.try_push(b'\n')?;
+            self.build_pos += 1;
+            self.build_since_yield += line.len() + 1;
+            if self.build_since_yield >= 16_384 {
+                self.build_since_yield = 0;
+                if ctx.should_yield() {
+                    return Ok(Some(CmdPoll::Yield));
+                }
+            }
+        }
+        let total = self.out_buf.len() as u64;
+        if total > 0 {
+            ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64))?;
+        }
+        self.phase = Phase::WriteFile;
+        Ok(None)
+    }
+
+    fn write_error(
+        &self,
+        ctx: &mut CmdCtx<'_>,
+        file: &[u8],
+        code: Code,
+    ) -> Result<CmdPoll, Fail> {
+        let what: &[u8] = match code {
+            Code::IsDirectory => b"Is a directory",
+            Code::NotDirectory => b"Not a directory",
+            Code::Permission | Code::ReadOnly => b"Permission denied",
+            _ => b"No such file or directory",
+        };
+        let mut text = KBytes::new_in(&self.budget);
+        text.try_extend_from_slice(file)?;
+        text.try_extend_from_slice(b": ")?;
+        text.try_extend_from_slice(what)?;
+        support::usage_error(ctx, "sort", text.as_slice(), 1)
+    }
+
+    fn step_write_file(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        outcome: &mut Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        let file_owned = match self.output.as_ref() {
+            Some(f) => bytes_in(f.as_slice(), &self.budget)?,
+            None => {
+                self.phase = Phase::Done;
+                self.status = 0;
+                return Ok(Some(CmdPoll::Done(0)));
+            }
+        };
+        let file = file_owned.as_slice();
+        if file.contains(&0) {
+            return Ok(Some(self.write_error(ctx, file, Code::Invalid)?));
+        }
+        if self.write_in_flight.is_none() {
+            self.write_in_flight = Some(VfsAccess::write_all(
+                ctx,
+                file,
+                self.out_buf.as_slice(),
+                false,
+                true,
+                None,
+                None,
+            )?);
+        }
+        if let Some(vfs) = self.write_in_flight.as_mut() {
+            match vfs.poll(ctx, outcome.take())? {
+                VfsPoll::Pending(p) => return Ok(Some(p)),
+                VfsPoll::Ready(reply) => {
+                    self.write_in_flight = None;
+                    return match reply {
+                        Ok(_) => {
+                            self.phase = Phase::Done;
+                            self.status = 0;
+                            Ok(Some(CmdPoll::Done(0)))
+                        }
+                        Err(Code::NoSpace) => Err(Fail::Mem(MemError::Ceiling)),
+                        Err(code) => Ok(Some(self.write_error(ctx, file, code)?)),
+                    };
+                }
+            }
+        }
+        Ok(None)
+    }
+
