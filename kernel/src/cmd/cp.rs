@@ -172,6 +172,9 @@ impl Loop {
         self.cphase = if self.inputs.index().saturating_add(1) >= self.inputs.operands().len() { P_DONE } else { P_SRC_STAT };
     }
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
+        if self.cmd == "stat" {
+            return Ok(VfsAccess::stat(ctx, self.src(), true)?);
+        }
         if self.cmd == "readlink" {
             let path = if self.flags & F_CANON != 0 { self.cur_dest.as_slice() } else { self.src() };
             return Ok(VfsAccess::read_link(ctx, path)?);
@@ -303,6 +306,7 @@ impl Loop {
                         match reply {
                             Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
                             ready => match self.cmd {
+                                "stat" => self.reply_stat(ctx, ready)?,
                                 "readlink" => self.reply_readlink(ctx, ready)?,
                                 _ => self.reply_cp(ctx, phase, ready)?,
                             },

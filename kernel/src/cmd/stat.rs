@@ -137,3 +137,45 @@ fn expand_fmt(temp: &mut KBytes, fmt: &[u8], operand: &[u8], info: &Stat, uid: u
     Ok(())
 }
 
+impl Loop {
+    fn render(&mut self, ctx: &mut CmdCtx<'_>, info: &Stat) -> Result<(), Fail> {
+        let mut temp = KBytes::new_in(ctx.live_budget());
+        let operand = self.src();
+        let (uid, gid) = (u64::from(ctx.fiber.shell.process_info.uid), u64::from(ctx.fiber.shell.process_info.gid));
+        match self.dst_real.as_ref() {
+            Some(fmt) => {
+                expand_fmt(&mut temp, fmt.as_slice(), operand, info, uid, gid)?;
+                temp.try_push(b'\n')?;
+            }
+            None => {
+                expand_fmt(&mut temp, b"  File: %n\n  Size: %s\t\tBlocks: ", operand, info, uid, gid)?;
+                push_num(&mut temp, info.size.saturating_add(511) / 512, 10, 0)?;
+                temp.try_extend_from_slice(b"\nAccess: (")?;
+                push_num(&mut temp, u64::from(info.mode), 8, 4)?;
+                temp.try_push(b'/')?;
+                let mut mode = [0u8; 10];
+                mode_fmt::mode_string(info.kind, info.mode, &mut mode);
+                temp.try_extend_from_slice(&mode)?;
+                temp.try_extend_from_slice(b")\nModify: ")?;
+                push_iso(&mut temp, info.mtime_ms)?;
+                temp.try_push(b'\n')?;
+            }
+        }
+        buf_to(&mut self.out, ctx, &[&temp])
+    }
+    #[inline(never)]
+    pub(crate) fn reply_stat(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        match reply {
+            Ok(VfsReply::Info(info)) => self.render(ctx, &info)?,
+            Err(code) => {
+                self.failed = true;
+                let op = self.inputs.operands().get(self.inputs.index()).map_or(b"".as_slice(), KBytes::as_slice);
+                buf_to(&mut self.err, ctx, &[b"stat: cannot stat '", op, b"': ", fs_err::reason(code).as_bytes(), b"\n"])?;
+            }
+            Ok(_) => {}
+        }
+        self.inputs.advance();
+        if self.inputs.index() >= self.inputs.operands().len() { self.cphase = P_DONE; } else { self.cphase = P_ACT; }
+        Ok(())
+    }
+}
