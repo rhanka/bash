@@ -1,6 +1,8 @@
 use super::{support, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec};
 use crate::fiber::BYTE_CHUNK;
+use crate::limits::I_WORK_UNITS;
 use crate::mem::{Budget, MemError};
+use crate::regex::decode_scalar;
 use crate::util::bytes_in;
 use core::cmp::Ordering;
 
@@ -94,6 +96,51 @@ fn int_value(budget: &Budget, n: i64) -> XResult<KBytes> {
     out.try_push(b'-')?;
     out.try_extend_from_slice(digits)?;
     Ok(out)
+}
+
+/// Characters are UTF-8 scalars; an invalid byte is one character (section 4.5 rule 7).
+fn count_chars(s: &[u8]) -> u64 {
+    let (mut at, mut n) = (0usize, 0u64);
+    while at < s.len() {
+        at = at.saturating_add(decode_scalar(s, at).1);
+        n = n.saturating_add(1);
+    }
+    n
+}
+
+fn substr_value(budget: &Budget, s: &[u8], pos: i64, len: i64) -> XResult<KBytes> {
+    if pos <= 0 || len <= 0 { return Ok(KBytes::new_in(budget)); }
+    let skip = (pos - 1) as u64;
+    let stop = skip.saturating_add(len as u64);
+    let (mut at, mut idx, mut start) = (0usize, 0u64, None);
+    while at < s.len() {
+        if idx == skip { start = Some(at); }
+        if idx == stop { break; }
+        at = at.saturating_add(decode_scalar(s, at).1);
+        idx = idx.saturating_add(1);
+    }
+    match start {
+        Some(b) => Ok(bytes_in(s.get(b..at).unwrap_or(b""), budget)?),
+        None => Ok(KBytes::new_in(budget)),
+    }
+}
+
+fn index_value(budget: &Budget, s: &[u8], chars: &[u8]) -> XResult<KBytes> {
+    let (mut at, mut idx) = (0usize, 0u64);
+    while at < s.len() {
+        let step = decode_scalar(s, at).1;
+        idx = idx.saturating_add(1);
+        if let Some(unit) = s.get(at..at.saturating_add(step)) {
+            let mut c = 0usize;
+            while c < chars.len() {
+                let cs = decode_scalar(chars, c).1;
+                if chars.get(c..c.saturating_add(cs)) == Some(unit) { return num_value(budget, idx); }
+                c = c.saturating_add(cs);
+            }
+        }
+        at = at.saturating_add(step);
+    }
+    num_value(budget, 0)
 }
 
 /// Recursive descent over the argument tokens, evaluating as it parses (spec 5.5.1).
@@ -209,6 +256,16 @@ impl Parser<'_, '_> {
         }
     }
 
+    /// One keyword argument, itself a level 7 operand; the depth bound keeps the
+    /// native stack finite on adversarial nesting.
+    fn nested_primary(&mut self, live: bool) -> XResult<KBytes> {
+        self.depth = self.depth.saturating_add(1);
+        if self.depth > 100 { return Err(syntax()); }
+        let v = self.parse_primary(live);
+        self.depth = self.depth.saturating_sub(1);
+        v
+    }
+
     fn parse_primary(&mut self, live: bool) -> XResult<KBytes> {
         let args = self.args;
         let Some(arg) = args.get(self.pos) else { return Err(syntax()) };
@@ -223,6 +280,34 @@ impl Parser<'_, '_> {
                 if !self.at(b")") { return Err(syntax()); }
                 self.pos = self.pos.saturating_add(1);
                 Ok(v)
+            }
+            b"substr" => {
+                self.pos = self.pos.saturating_add(1);
+                let s = self.nested_primary(live)?;
+                let p = self.nested_primary(live)?;
+                let l = self.nested_primary(live)?;
+                if live {
+                    substr_value(&self.budget(), s.as_slice(), parse_i64(p.as_slice())?, parse_i64(l.as_slice())?)
+                } else {
+                    Ok(s)
+                }
+            }
+            b"index" => {
+                self.pos = self.pos.saturating_add(1);
+                let s = self.nested_primary(live)?;
+                let c = self.nested_primary(live)?;
+                if !live { return Ok(s); }
+                let units = (s.len() as u64).saturating_add(c.len() as u64);
+                if self.ctx.charge_work(units).is_err() {
+                    let max = self.ctx.limits().vals.get(I_WORK_UNITS).copied().unwrap_or(u64::MAX);
+                    return Err(support::limit(self.ctx, "expr index", "work work", max, false, "maxWorkUnits").into());
+                }
+                index_value(&self.budget(), s.as_slice(), c.as_slice())
+            }
+            b"length" => {
+                self.pos = self.pos.saturating_add(1);
+                let s = self.nested_primary(live)?;
+                if live { num_value(&self.budget(), count_chars(s.as_slice())) } else { Ok(s) }
             }
             tok => {
                 self.pos = self.pos.saturating_add(1);
