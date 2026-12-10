@@ -2,7 +2,10 @@ use super::{support, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KV
 use crate::fiber::BYTE_CHUNK;
 use crate::limits::I_WORK_UNITS;
 use crate::mem::{Budget, MemError};
-use crate::regex::decode_scalar;
+use crate::regex::{
+    decode_scalar, BreDialect, CompileLimits, CompiledRegex, MatchError, RegexError, RegexFlags,
+    RegexMode,
+};
 use crate::util::bytes_in;
 use core::cmp::Ordering;
 
@@ -223,14 +226,14 @@ impl Parser<'_, '_> {
     }
 
     fn parse_mul(&mut self, live: bool) -> XResult<KBytes> {
-        let mut left = self.parse_primary(live)?;
+        let mut left = self.parse_colon(live)?;
         while matches!(self.peek(), Some(b"*") | Some(b"/") | Some(b"%")) {
             let op = match self.peek().and_then(|t| t.first()) {
                 Some(&b) => b,
                 None => b'*',
             };
             self.pos = self.pos.saturating_add(1);
-            let right = self.parse_primary(live)?;
+            let right = self.parse_colon(live)?;
             if live { left = self.arith(left.as_slice(), right.as_slice(), op)?; }
         }
         Ok(left)
@@ -253,6 +256,53 @@ impl Parser<'_, '_> {
         match r {
             Some(v) => int_value(&self.budget(), v),
             None => Err(diag(b"integer result out of range")),
+        }
+    }
+
+    fn parse_colon(&mut self, live: bool) -> XResult<KBytes> {
+        let mut left = self.parse_primary(live)?;
+        while self.at(b":") {
+            self.pos = self.pos.saturating_add(1);
+            let right = self.parse_primary(live)?;
+            if live { left = self.match_op(left.as_slice(), right.as_slice())?; }
+        }
+        Ok(left)
+    }
+
+    /// `STRING : REGEX`: anchored at offset 0 in the `Expr` dialect. Without a
+    /// capture group the result is the matched character count or `0`; with a
+    /// group it is the group text, or the empty string (spec 5.5.4).
+    fn match_op(&mut self, string: &[u8], pattern: &[u8]) -> XResult<KBytes> {
+        let budget = self.budget();
+        let mut re = match CompiledRegex::compile(
+            pattern,
+            RegexMode::Basic(BreDialect::Expr),
+            RegexFlags::default(),
+            CompileLimits::default(),
+            &budget,
+        ) {
+            Ok(re) => re,
+            Err(RegexError::Mem(e)) => return Err(e.into()),
+            Err(_) => return Err(diag(b"Invalid regular expression")),
+        };
+        let grouped = re.capture_count() > 0;
+        let caps = {
+            let mut work = |u: u64| self.ctx.charge_work(u).map_err(|_| ());
+            match re.captures_at(string, 0, &budget, &mut work) {
+                Ok(c) => c,
+                Err(MatchError::Mem(e)) => return Err(e.into()),
+                Err(_) => return Err(Fail::Work.into()),
+            }
+        };
+        let matched = caps.as_ref().filter(|c| c.full().start == 0);
+        match (grouped, matched) {
+            (true, Some(c)) => match c.group(1) {
+                Some(sp) => Ok(bytes_in(string.get(sp.start..sp.end).unwrap_or(b""), &budget)?),
+                None => Ok(KBytes::new_in(&budget)),
+            },
+            (true, None) => Ok(KBytes::new_in(&budget)),
+            (false, Some(c)) => num_value(&budget, count_chars(string.get(..c.full().end).unwrap_or(b""))),
+            (false, None) => num_value(&budget, 0),
         }
     }
 
@@ -280,6 +330,12 @@ impl Parser<'_, '_> {
                 if !self.at(b")") { return Err(syntax()); }
                 self.pos = self.pos.saturating_add(1);
                 Ok(v)
+            }
+            b"match" => {
+                self.pos = self.pos.saturating_add(1);
+                let s = self.nested_primary(live)?;
+                let r = self.nested_primary(live)?;
+                if live { self.match_op(s.as_slice(), r.as_slice()) } else { Ok(s) }
             }
             b"substr" => {
                 self.pos = self.pos.saturating_add(1);
