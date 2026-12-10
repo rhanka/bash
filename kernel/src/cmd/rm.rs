@@ -44,7 +44,7 @@ struct Rm {
     cur: KBytes,
     out: KBytes,
     out_pos: usize,
-    errs: KVec<(KBytes, Code)>,
+    errs: KVec<KBytes>,
 }
 impl Rm {
     fn advance(&mut self) {
@@ -53,7 +53,7 @@ impl Rm {
     }
     fn fail_diag(&mut self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<(), Fail> {
         if code == Code::NoSpace { return Err(fs_err::fail_of(code)); }
-        self.errs.try_push((crate::util::bytes_in(&self.cur, ctx.live_budget())?, code))?;
+        self.errs.try_push(super::cmd_mkdir::diag_line("rm", b"cannot remove", &self.cur, code, ctx.live_budget())?)?;
         self.failed = true;
         Ok(())
     }
@@ -92,7 +92,7 @@ impl CmdFrame for Rm {
             }
             if self.idx >= self.ops.len() {
                 return match super::cmd_mkdir::flush_out(ctx, &self.out, &mut self.out_pos, self.failed)? {
-                    CmdPoll::Done(_) => { super::cmd_mkdir::emit_errs(ctx, "rm", b"cannot remove", &self.errs)?; Ok(CmdPoll::Done(i32::from(self.failed))) }
+                    CmdPoll::Done(_) => { super::cmd_mkdir::emit_errs(ctx, &self.errs)?; Ok(CmdPoll::Done(i32::from(self.failed))) }
                     other => Ok(other),
                 };
             }
