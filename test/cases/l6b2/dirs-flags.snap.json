@@ -1,0 +1,32 @@
+{
+  "case": "l6b2/dirs-flags",
+  "caseHash": "f2796f6dbcd92c4f3233a01719eca7f7a882fff1f5abcdc399d571cc63464c6e",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/ ~\n/home / ~\n 0  /home\n 1  /\n 2  ~\n/home\n/\n~\n/home / /home/user\n/home\n/\n/home/user\n/home\n"
+    }
+  ]
+}
