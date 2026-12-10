@@ -2204,7 +2204,7 @@ impl Fiber {
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
-            b"export" | b"readonly" => {
+            b"export" | b"readonly" | b"local" => {
                 let mut flags = DeclareFlags::new(name, self.vm.call_depth > 0);
                 let start = args.iter().take_while(|a| flags.parse(a)).count();
                 let start = start + usize::from(args.get(start).is_some_and(|a| a.as_slice() == b"--"));
@@ -2219,7 +2219,7 @@ impl Fiber {
                 }
                 i32::from(failed)
             }
-            b"declare" | b"typeset" | b"local" => {
+            b"declare" | b"typeset" => {
                 return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
@@ -2266,7 +2266,7 @@ impl Fiber {
                 self.hit_builtin(builtin)?;
             }
         }
-        if matches!(builtin, b"export" | b"readonly") {
+        if matches!(builtin, b"export" | b"readonly" | b"local") {
             let mut flags = DeclareFlags::new(builtin, self.vm.call_depth > 0);
             let mut i = 0;
             while let Some(&[WordPart::Literal(lit)]) = words.get(i).map(|w| &ast.parts[ast.words[w.0 as usize].parts.range()]) {
