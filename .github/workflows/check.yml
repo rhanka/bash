@@ -21,14 +21,33 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+      - name: Check out the base commit for base-commit judges
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          sha="${BASE_SHA:-${{ github.event.before }}}"
+          if [ -z "$sha" ] || [ "$sha" = "0000000000000000000000000000000000000000" ]; then sha="$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1)"; fi
+          git worktree add tmp/size-base "$sha"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tmp/tools
-          key: tools-${{ hashFiles('tools/pins.json', 'tools/package-lock.json') }}
-      - run: node tools/fetch-tools.mjs
+          key: tools-${{ hashFiles('tmp/size-base/tools/pins.json', 'tmp/size-base/tools/package-lock.json') }}
+      - run: SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node tmp/size-base/tools/fetch-tools.mjs
+      - name: Build the base tree on the same runner
+        run: |
+          cd tmp/size-base
+          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node tools/build.mjs
+      - name: Build the PR tree artefacts (data only)
+        run: |
+          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" node tools/build.mjs
       # Spike B1 families (kernel/families/*), best effort: the loader tests that need
       # tmp/spike-b1/<family>.wasm skip when the build fails, so this step never fails the job.
       - run: |
           rustup target add wasm32-unknown-unknown
-          CARGO_BUILD_JOBS=4 node tools/spike-b1-build.mjs || echo "::warning::spike families not built"
+          SENTROPIC_TOOLS_DIR="$GITHUB_WORKSPACE/tmp/tools" CARGO_BUILD_JOBS=4 node tools/spike-b1-build.mjs || echo "::warning::spike families not built"
+      - name: Select the G-0 bootstrap flag when the base predates the size budget
+        run: |
+          if [ ! -f tmp/size-base/size-budget.json ]; then echo "SIZE_BOOTSTRAP=--allow-g0-bootstrap" >> "$GITHUB_ENV"; fi
+      # The size gate runs inside `make check` (Makefile `size` target, base
+      # judges); no separate gate step, so the named core builds only once.
       - run: make check
