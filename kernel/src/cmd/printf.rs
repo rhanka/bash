@@ -1,7 +1,7 @@
 use super::{
     support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome,
 };
-use crate::fiber::BYTE_CHUNK;
+use crate::fiber::{PlainAssign, BYTE_CHUNK};
 use crate::format::{
     resume_format_escapes, resume_printf, FormatEscapeState, FormatLimitKind, PrintfOpts, PrintfOutput, PrintfState,
 };
@@ -175,14 +175,21 @@ fn flush(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
         offset = end;
     }
     if let Some(name) = frame.var_name.as_ref() {
-        if ctx.fiber.is_readonly(name.as_slice()) {
-            let mut msg = KBytes::with_capacity_in(name.len() + 20, ctx.live_budget())?;
-            msg.try_extend_from_slice(name.as_slice())?;
-            msg.try_extend_from_slice(b": readonly variable")?;
-            return support::usage_error(ctx, "printf", &msg, 1);
+        match ctx.fiber.assign_from_command(name.as_slice(), stdout)? {
+            PlainAssign::Done => {}
+            PlainAssign::Circular => {
+                let mut msg = KBytes::with_capacity_in(name.len() + 26, ctx.live_budget())?;
+                msg.try_extend_from_slice(name.as_slice())?;
+                msg.try_extend_from_slice(b": circular name reference")?;
+                return support::usage_error(ctx, "printf", &msg, 1);
+            }
+            PlainAssign::Readonly(base) => {
+                let mut msg = KBytes::with_capacity_in(base.len() + 20, ctx.live_budget())?;
+                msg.try_extend_from_slice(base.as_slice())?;
+                msg.try_extend_from_slice(b": readonly variable")?;
+                return support::usage_error(ctx, "printf", &msg, 1);
+            }
         }
-        let exported = ctx.env().get(name.as_slice()).is_some_and(|entry| entry.exported);
-        ctx.env().set(name.as_slice(), stdout, exported)?;
     }
     Ok(CmdPoll::Done(i32::from(frame.had_error)))
 }
