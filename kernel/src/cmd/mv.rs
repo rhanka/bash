@@ -9,7 +9,6 @@ pub(crate) const HELP: &str = "mv - move (rename) files\n\nUsage: mv [OPTION]...
 const MV_SPEC: ScanSpec = ScanSpec {
     shorts: &[(b'f', 0), (b'n', F_NO_CLOBBER), (b'v', F_VERBOSE)],
     longs: &[(b"--force", 0), (b"--no-clobber", F_NO_CLOBBER), (b"--verbose", F_VERBOSE)],
-    has_c: false,
 };
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {

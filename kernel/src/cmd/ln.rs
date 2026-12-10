@@ -11,7 +11,6 @@ const HELP: &str = "ln - make links between files\n\nUsage: ln [OPTIONS] TARGET 
 const LN_SPEC: ScanSpec = ScanSpec {
     shorts: &[(b's', F_SYMBOLIC), (b'f', F_FORCE), (b'n', 0), (b'v', F_VERBOSE)],
     longs: &[(b"--symbolic", F_SYMBOLIC), (b"--force", F_FORCE), (b"--no-dereference", 0), (b"--verbose", F_VERBOSE)],
-    has_c: false,
 };
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {

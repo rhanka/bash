@@ -15,28 +15,6 @@ pub(crate) const F_NO_CLOBBER: u8 = 2;
 pub(crate) const F_VERBOSE: u8 = 4;
 pub(crate) const F_SYMBOLIC: u8 = 8;
 pub(crate) const F_FORCE: u8 = 16;
-pub(crate) const F_CANON: u8 = 32;
-
-/// Cold scan-error writers kept out of line so each support writer body is compiled once.
-#[inline(never)]
-fn err_unknown(ctx: &mut CmdCtx<'_>, cmd: &str, word: &[u8]) -> Result<CmdPoll, Fail> {
-    support::unknown_option(ctx, cmd, word)
-}
-
-#[inline(never)]
-fn err_invalid(ctx: &mut CmdCtx<'_>, cmd: &str, rest: &[u8]) -> Result<CmdPoll, Fail> {
-    support::invalid_bundle_opt(ctx, cmd, rest)
-}
-
-#[inline(never)]
-fn err_usage(ctx: &mut CmdCtx<'_>, cmd: &str, text: &[u8], status: i32) -> Result<CmdPoll, Fail> {
-    support::usage_error(ctx, cmd, text, status)
-}
-
-#[inline(never)]
-fn err_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
-    support::write_stderr_parts(ctx, parts)
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -49,24 +27,20 @@ pub(crate) enum Mode {
 pub(crate) enum Shape {
     Dest,
     Ln,
-    Plain,
 }
 
 pub(crate) struct ScanSpec {
     pub(crate) shorts: &'static [(u8, u8)],
     pub(crate) longs: &'static [(&'static [u8], u8)],
-    pub(crate) has_c: bool,
 }
 
 pub(crate) struct Scanned {
     pub(crate) flags: u8,
     pub(crate) operands: KVec<KBytes>,
-    pub(crate) format: Option<KBytes>,
 }
 
-/// Shared option scan of the five S6 commands: options and operands mixed, first `--`
-/// ends options, bundles letter by letter, `-c` consumes the rest of its word or the next.
-/// An empty `-c` value means no format. Operands are copied owned.
+/// Shared option scan of `cp`, `mv` and `ln`: options and operands mixed, first `--`
+/// ends options, bundles letter by letter. Operands are copied owned.
 pub(crate) fn scan(
     ctx: &mut CmdCtx<'_>,
     cmd: &str,
@@ -76,7 +50,6 @@ pub(crate) fn scan(
     let budget = ctx.live_budget();
     let mut flags = 0u8;
     let mut operands = KVec::new_in(budget);
-    let mut format: Option<KBytes> = None;
     let mut options_done = false;
     let mut i = 0usize;
     while let Some(arg) = args.get(i) {
@@ -103,27 +76,13 @@ pub(crate) fn scan(
             }
             match bit {
                 Some(b) => flags |= b,
-                None => return Ok(Err(err_unknown(ctx, cmd, w)?)),
+                None => return Ok(Err(support::unknown_option(ctx, cmd, w)?)),
             }
             i = i.saturating_add(1);
             continue;
         }
         let mut p = 1usize;
-        let mut consumed_next = false;
         while let Some(&b) = w.get(p) {
-            if spec.has_c && b == b'c' {
-                let rest = w.get(p.saturating_add(1)..).unwrap_or(b"");
-                if !rest.is_empty() {
-                    format = Some(bytes_in(rest, budget)?);
-                } else if let Some(next) = args.get(i.saturating_add(1)) {
-                    let value = bytes_in(next.as_slice(), budget)?;
-                    format = if value.is_empty() { None } else { Some(value) };
-                    consumed_next = true;
-                } else {
-                    return Ok(Err(err_usage(ctx, cmd, b"option requires an argument -- 'c'", 1)?));
-                }
-                break;
-            }
             let mut bit = None;
             let mut j = 0usize;
             while let Some((ch, fb)) = spec.shorts.get(j) {
@@ -135,22 +94,18 @@ pub(crate) fn scan(
             }
             match bit {
                 Some(fb) => flags |= fb,
-                None => return Ok(Err(err_invalid(ctx, cmd, w.get(p..).unwrap_or(b""))?)),
+                None => return Ok(Err(support::invalid_bundle_opt(ctx, cmd, w.get(p..).unwrap_or(b""))?)),
             }
             p = p.saturating_add(1);
         }
         i = i.saturating_add(1);
-        if consumed_next {
-            i = i.saturating_add(1);
-        }
     }
-    Ok(Ok(Scanned { flags, operands, format }))
+    Ok(Ok(Scanned { flags, operands }))
 }
 
 const CP_SPEC: ScanSpec = ScanSpec {
     shorts: &[(b'r', F_RECURSIVE), (b'R', F_RECURSIVE), (b'n', F_NO_CLOBBER), (b'p', 0), (b'v', F_VERBOSE)],
     longs: &[(b"--recursive", F_RECURSIVE), (b"--no-clobber", F_NO_CLOBBER), (b"--preserve", 0), (b"--verbose", F_VERBOSE)],
-    has_c: false,
 };
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
@@ -176,25 +131,22 @@ pub(crate) fn start_generic(
     };
     match shape {
         Shape::Dest if scanned.operands.len() < 2 => {
-            return err_usage(ctx, cmd, b"missing destination file operand", 1);
-        }
-        Shape::Plain if scanned.operands.is_empty() => {
-            return err_usage(ctx, cmd, b"missing operand", 1);
+            return support::usage_error(ctx, cmd, b"missing destination file operand", 1);
         }
         Shape::Ln => {
             if scanned.operands.len() < 2 {
-                return err_usage(ctx, cmd, b"missing file operand", 1);
+                return support::usage_error(ctx, cmd, b"missing file operand", 1);
             }
             if scanned.operands.len() > 2 {
                 let third = scanned.operands.get(2).map_or(b"".as_slice(), KBytes::as_slice);
                 ctx.charge_work(1)?;
-                err_parts(ctx, &[cmd.as_bytes(), b": extra operand '", third, b"'\n"])?;
+                support::write_stderr_parts(ctx, &[cmd.as_bytes(), b": extra operand '", third, b"'\n"])?;
                 return Ok(CmdPoll::Done(1));
             }
         }
         _ => {}
     }
-    start_loop(ctx, mode, scanned.flags, scanned.operands, scanned.format)
+    start_loop(ctx, mode, scanned.flags, scanned.operands)
 }
 
 /// Appends `parts` to a buffered output, charging one work unit per chunk (section 4.1 rule 5).
@@ -219,7 +171,6 @@ pub(crate) const P_REMOVE_LINK: u8 = 5;
 pub(crate) const P_TARGET_STAT: u8 = 6;
 pub(crate) const P_CREATE: u8 = 7;
 pub(crate) const P_LINK_STAT: u8 = 8;
-pub(crate) const P_STAT: u8 = 9;
 pub(crate) const P_DONE: u8 = 10;
 pub(crate) const P_FLUSH_OUT: u8 = 11;
 pub(crate) const P_FLUSH_ERR: u8 = 12;
@@ -260,7 +211,6 @@ pub(crate) fn start_loop(
     mode: Mode,
     flags: u8,
     operands: KVec<KBytes>,
-    _format: Option<KBytes>,
 ) -> Result<CmdPoll, Fail> {
     let mut dest_is_dir = false;
     if mode == Mode::Cp || mode == Mode::Mv {
@@ -268,7 +218,7 @@ pub(crate) fn start_loop(
         dest_is_dir = local_kind(ctx, dest, true) == Some(Kind::Dir);
         if operands.len() > 2 && !dest_is_dir {
             let cmd: &[u8] = if mode == Mode::Mv { b"mv" } else { b"cp" };
-            err_parts(ctx, &[cmd, b": target '", dest, b"' is not a directory\n"])?;
+            support::write_stderr_parts(ctx, &[cmd, b": target '", dest, b"' is not a directory\n"])?;
             return Ok(CmdPoll::Done(1));
         }
     }
@@ -339,11 +289,7 @@ impl Loop {
         }
     }
     pub(crate) fn cmd(&self) -> &'static str {
-        match self.mode() {
-            Mode::Cp => "cp",
-            Mode::Mv => "mv",
-            Mode::Ln => "ln",
-        }
+        self.cmd
     }
     pub(crate) fn next_src(&mut self) {
         self.inputs.advance();
@@ -351,13 +297,14 @@ impl Loop {
         self.cphase = if self.inputs.index().saturating_add(1) >= self.inputs.operands().len() { P_DONE } else { P_SRC_STAT };
     }
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
-        Ok(match self.mode() {
+        let mode = self.mode();
+        Ok(match mode {
             Mode::Cp | Mode::Mv => match self.cphase {
-                P_SRC_STAT => VfsAccess::stat(ctx, self.src(), self.mode() == Mode::Cp)?,
+                P_SRC_STAT => VfsAccess::stat(ctx, self.src(), mode == Mode::Cp)?,
                 P_WALK1 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, I_TRAVERSAL_DEPTH), limit_u32(ctx, I_TRAVERSAL_ENTRIES))?,
                 P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, I_TRAVERSAL_DEPTH).saturating_add(1), limit_u32(ctx, I_TRAVERSAL_ENTRIES))?,
                 _ => {
-                    if self.mode() == Mode::Mv {
+                    if mode == Mode::Mv {
                         VfsAccess::rename(ctx, self.src(), &self.cur_dest)?
                     } else {
                         VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?
@@ -384,6 +331,9 @@ impl Loop {
     fn diag_cp(&mut self, ctx: &mut CmdCtx<'_>, what: u8, code: Code) -> Result<(), Fail> {
         self.failed = true;
         let cmd = self.cmd();
+        let mv = self.mode() == Mode::Mv;
+        // Direct `inputs` access (not `src()`): the disjoint field borrow lets the
+        // operand slice live across the `&mut self.err` writes below.
         let src = self.inputs.operands().get(self.inputs.index()).map_or(b"".as_slice(), KBytes::as_slice);
         let dst = self.cur_dest.as_slice();
         match what {
@@ -395,7 +345,7 @@ impl Loop {
             1 => buf_to(&mut self.err, ctx, &[b"cp: -r not specified; omitting directory '", src, b"'\n"]),
             2 => buf_to(&mut self.err, ctx, &[cmd.as_bytes(), b": '", src, b"' and '", dst, b"' are the same file\n"]),
             3 => {
-                if self.mode() == Mode::Mv {
+                if mv {
                     buf_to(&mut self.err, ctx, &[b"mv: cannot move '", src, b"' to a subdirectory of itself, '", dst, b"'\n"])
                 } else {
                     buf_to(&mut self.err, ctx, &[b"cp: cannot copy a directory, '", src, b"', into itself, '", dst, b"'\n"])
@@ -406,7 +356,7 @@ impl Loop {
                 buf_to(&mut self.err, ctx, &[b"cp: cannot copy '", src, b"': EEXIST: file already exists, mkdir '", real, b"'\n"])
             }
             _ => {
-                let verb: &[u8] = if self.mode() == Mode::Mv { b"cannot move '" } else { b"cannot copy '" };
+                let verb: &[u8] = if mv { b"cannot move '" } else { b"cannot copy '" };
                 buf_to(&mut self.err, ctx, &[cmd.as_bytes(), b": ", verb, src, b"' to '", dst, b"': ", fs_err::reason(code).as_bytes(), b"\n"])
             }
         }
