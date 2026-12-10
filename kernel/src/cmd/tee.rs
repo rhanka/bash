@@ -141,8 +141,98 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(poll)
 }
 
+impl Tee {
+    fn poll_op(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<OpPoll, Fail> {
+        let Some(vfs) = self.in_flight.as_mut() else {
+            return Ok(OpPoll::Idle);
+        };
+        Ok(match vfs.poll(ctx, outcome)? {
+            VfsPoll::Pending(poll) => OpPoll::Pending(poll),
+            VfsPoll::Ready(reply) => OpPoll::Ready(reply),
+        })
+    }
+
+    fn diag_at(&mut self, ctx: &mut CmdCtx<'_>, idx: usize, code: Code) -> Result<(), Fail> {
+        if let Some(sink) = self.sinks.get(idx) {
+            let op = sink.name.as_slice();
+            fs_err::diag(ctx, "tee", "write", op, code)?;
+        }
+        Ok(())
+    }
+
+    fn setup_step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+        while self.setup_idx < self.sinks.len() {
+            let Some(sink) = self.sinks.get(self.setup_idx) else { break };
+            if sink.dash {
+                self.setup_idx = self.setup_idx.saturating_add(1);
+                continue;
+            }
+            if self.in_flight.is_none() {
+                if ctx.should_yield() {
+                    return Ok(Some(CmdPoll::Yield));
+                }
+                ctx.charge_work(1)?;
+                let op = match self.setup_stage {
+                    SetupStage::Stat => VfsAccess::stat(ctx, sink.name.as_slice(), true),
+                    SetupStage::Create => VfsAccess::write_all(ctx, sink.name.as_slice(), b"", self.append, false, None, None),
+                }?;
+                self.in_flight = Some(op);
+            }
+            match self.poll_op(ctx, outcome.take())? {
+                OpPoll::Idle => {}
+                OpPoll::Pending(poll) => return Ok(Some(poll)),
+                OpPoll::Ready(reply) => {
+                    self.in_flight = None;
+                    match self.setup_stage {
+                        SetupStage::Stat => match reply {
+                            Ok(VfsReply::Info(stat)) if stat.kind == Kind::Dir => {
+                                let idx = self.setup_idx;
+                                self.diag_at(ctx, idx, Code::IsDirectory)?;
+                                self.failed = true;
+                                self.advance_setup();
+                            }
+                            Ok(_) => self.setup_stage = SetupStage::Create,
+                            Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
+                            Err(_) => self.setup_stage = SetupStage::Create,
+                        },
+                        SetupStage::Create => match reply {
+                            Ok(_) => {
+                                if let Some(s) = self.sinks.get_mut(self.setup_idx) {
+                                    s.alive = true;
+                                }
+                                self.advance_setup();
+                            }
+                            Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
+                            Err(code) => {
+                                let idx = self.setup_idx;
+                                self.diag_at(ctx, idx, code)?;
+                                self.failed = true;
+                                self.advance_setup();
+                            }
+                        },
+                    }
+                }
+            }
+        }
+        self.phase = Phase::Stream;
+        Ok(None)
+    }
+
+    fn advance_setup(&mut self) {
+        self.setup_idx = self.setup_idx.saturating_add(1);
+        self.setup_stage = SetupStage::Stat;
+    }
+
+}
+
 impl CmdFrame for Tee {
-    fn resume(&mut self, _ctx: &mut CmdCtx<'_>, _outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        Ok(CmdPoll::Done(0))
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if self.phase == Phase::Setup {
+            match self.setup_step(ctx, outcome)? {
+                Some(poll) => return Ok(poll),
+                None => {}
+            }
+        }
+        Ok(CmdPoll::Done(i32::from(self.failed)))
     }
 }
