@@ -286,3 +286,39 @@ pub(crate) fn parse_stamp_ms(text: &[u8], now_ms: i64) -> Option<i64> {
     assemble(days, hour * 3600 + minute * 60 + extra_secs, 0)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_rows() {
+        // (text, now_ms, expected epoch ms); 2024-01-02T00:00:00Z = 1704153600000.
+        let rows: [(&[u8], i64, Option<i64>); 24] = [
+            (b"@0", 9_999, Some(0)), (b"@-1", 0, Some(-1_000)), (b"@0.5", 0, None),
+            (b"now", 42, Some(42)), (b"today", 42, Some(42)),
+            (b"tomorrow", 0, Some(DAY_MS)), (b"yesterday", 0, Some(-DAY_MS)),
+            (b"@99999999999999999999", 0, None), (b"", 0, None), (b"1970-01-01", 0, Some(0)),
+            (b"2024-01-02", 0, Some(1_704_153_600_000)), (b"2024/01/02", 0, Some(1_704_153_600_000)),
+            (b"01/02/2024", 0, Some(1_704_153_600_000)), (b"2024-02-30", 0, Some(1_709_251_200_000)),
+            (b"2024-01-02 23:59:60", 0, None), (b"2024-01-02T03:04:05+02:00", 0, Some(1_704_157_445_000)),
+            (b"2024-01-02T03:04:05.5Z", 0, Some(1_704_164_645_500)), (b"2024-13-01", 0, None),
+            (b"Jan 2 2024", 0, Some(1_704_153_600_000)), (b"2 Jan 2024", 0, Some(1_704_153_600_000)),
+            (b"2 January 2024 12:00", 0, Some(1_704_196_800_000)), (b"Janu 2 2024", 0, Some(1_704_153_600_000)),
+            (b"Jans 2 2024", 0, None), (b"Sep 30 2024", 0, Some(1_727_654_400_000)),
+        ];
+        for (text, now, expected) in rows {
+            assert_eq!(parse_date_ms(text, now), expected, "{}", String::from_utf8_lossy(text));
+        }
+    }
+
+    #[test]
+    fn stamp_rows() {
+        let rows: [(&[u8], Option<i64>); 5] = [
+            (b"0102030405.06", Some(981_173_106_000)), (b"02300400", Some(5_198_400_000)),
+            (b"196503041200.30", Some(-152_366_370_000)), (b"abc", None), (b"010203040", None),
+        ];
+        for (text, expected) in rows {
+            assert_eq!(parse_stamp_ms(text, 0), expected, "{}", String::from_utf8_lossy(text));
+        }
+    }
+}
