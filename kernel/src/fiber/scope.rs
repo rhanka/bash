@@ -108,14 +108,6 @@ pub(super) struct SavedCell {
     pub(super) fully_unset: bool,
 }
 
-/// Snapshot of the hidden global binding held by the outermost shadowing cell.
-pub(super) struct SavedSnap {
-    pub(super) scalar: Option<EnvValue>,
-    pub(super) array: Option<ShellArray>,
-    pub(super) was_exported: bool,
-    pub(super) was_global_declared: bool,
-}
-
 fn blank_cell(live: &Budget) -> SavedCell {
     SavedCell {
         scalar: None,
@@ -481,17 +473,16 @@ impl Fiber {
         Ok(true)
     }
 
-    /// Clones the hidden global binding of `name` for transactional rollback.
-    pub(super) fn hidden_snapshot(&self, name: &[u8]) -> Result<Option<SavedSnap>, Fail> {
-        let Some((at, slot)) = self.hidden_global_at(name) else { return Ok(None) };
-        let Frame::Func(frame) = &self.vm.frames[at] else { return Ok(None) };
-        let Some((_, cell)) = frame.cells.entry(slot) else { return Ok(None) };
-        Ok(Some(SavedSnap {
-            scalar: cell.scalar.clone(),
-            array: cell.array.as_ref().map(|a| a.try_clone_in(&self.live)).transpose()?,
-            was_exported: cell.was_exported,
-            was_global_declared: cell.was_global_declared,
-        }))
+    /// Clones the hidden global binding of `name` for transactional rollback; false when none.
+    pub(super) fn hidden_clone_into(&self, name: &[u8], s_out: &mut Option<EnvValue>, a_out: &mut Option<ShellArray>, exported_out: &mut bool, declared_out: &mut bool) -> Result<bool, Fail> {
+        let Some((at, slot)) = self.hidden_global_at(name) else { return Ok(false) };
+        let Frame::Func(frame) = &self.vm.frames[at] else { return Ok(false) };
+        let Some((_, cell)) = frame.cells.entry(slot) else { return Ok(false) };
+        *s_out = cell.scalar.clone();
+        *a_out = cell.array.as_ref().map(|a| a.try_clone_in(&self.live)).transpose()?;
+        *exported_out = cell.was_exported;
+        *declared_out = cell.was_global_declared;
+        Ok(true)
     }
 
     /// `local` with no operand: the innermost frame's set scalar locals as sorted `name=value`.

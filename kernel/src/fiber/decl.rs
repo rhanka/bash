@@ -2,7 +2,6 @@
 //! `readonly`/`export` keep their pre-L6a-1 paths in `vm.rs` until L6a-1b
 //! (follow-up patch under `tmp/readonly-export-followup.patch`).
 use super::array::MAX_SAFE_INT;
-use super::scope::SavedSnap;
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,7 +152,10 @@ pub(super) struct DeclUndo {
     array_pending: bool,
     attrs: u8,
     has_attrs: bool,
-    snap: Option<SavedSnap>,
+    /// Hidden-global snapshot entry: `scalar`/`array` hold the cloned hidden binding.
+    is_snap: bool,
+    was_exported: bool,
+    was_global_declared: bool,
 }
 
 /// Element 0 of a scalar/array binding pair (live stores or a taken hidden binding).
@@ -185,7 +187,7 @@ fn valid_ref_target(s: &[u8]) -> bool {
 
 impl Fiber {
     fn snapshot_undo(&mut self, name: &[u8], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
-        if undo.iter().any(|u| u.name.as_slice() == name && u.snap.is_none()) {
+        if undo.iter().any(|u| u.name.as_slice() == name && !u.is_snap) {
             return Ok(());
         }
         let scalar = self.env.get(name).cloned();
@@ -197,14 +199,16 @@ impl Fiber {
             array_pending: true,
             attrs: entry.map_or(0, |a| a.0),
             has_attrs: entry.is_some(),
-            snap: None,
+            is_snap: false,
+            was_exported: false,
+            was_global_declared: false,
         })?;
         Ok(())
     }
 
     /// Clones the live array into the undo entry on its first mutation (lazy snapshot).
     fn clone_array_snap(&mut self, name: &[u8], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
-        if let Some(u) = undo.iter_mut().find(|u| u.name.as_slice() == name && u.snap.is_none() && u.array_pending) {
+        if let Some(u) = undo.iter_mut().find(|u| u.name.as_slice() == name && !u.is_snap && u.array_pending) {
             u.array = self.arrays.arrays.get(name).map(|a| a.try_clone_in(&self.live)).transpose()?;
             u.array_pending = false;
         }
@@ -212,11 +216,17 @@ impl Fiber {
     }
 
     fn snapshot_hidden(&mut self, name: &[u8], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
-        if undo.iter().any(|u| u.name.as_slice() == name && u.snap.is_some()) {
+        if undo.iter().any(|u| u.name.as_slice() == name && u.is_snap) {
             return Ok(());
         }
-        let Some(snap) = self.hidden_snapshot(name)? else { return Ok(()) };
-        undo.try_push(DeclUndo { name: bytes_in(name, &self.live)?, scalar: None, array: None, array_pending: false, attrs: 0, has_attrs: false, snap: Some(snap) })?;
+        let mut s: Option<EnvValue> = None;
+        let mut a: Option<ShellArray> = None;
+        let mut exported = false;
+        let mut declared = false;
+        if !self.hidden_clone_into(name, &mut s, &mut a, &mut exported, &mut declared)? {
+            return Ok(());
+        }
+        undo.try_push(DeclUndo { name: bytes_in(name, &self.live)?, scalar: s, array: a, array_pending: false, attrs: 0, has_attrs: false, is_snap: true, was_exported: exported, was_global_declared: declared })?;
         Ok(())
     }
 
@@ -225,16 +235,8 @@ impl Fiber {
             self.truncate_cells(pre_cells);
         }
         while let Some(u) = undo.pop() {
-            if let Some(snap) = u.snap {
-                if let Ok(nm) = bytes_in(&u.name, &self.live) {
-                    let _ = self.with_hidden_cell(&nm, |cell| {
-                        cell.scalar = snap.scalar;
-                        cell.array = snap.array;
-                        cell.was_exported = snap.was_exported;
-                        cell.was_global_declared = snap.was_global_declared;
-                        Ok(())
-                    });
-                }
+            if u.is_snap {
+                let _ = self.put_hidden(&u.name, u.scalar, u.array, u.was_exported, u.was_global_declared);
                 continue;
             }
             match (self.env.position(&u.name), u.scalar) {
