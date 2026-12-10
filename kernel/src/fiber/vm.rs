@@ -90,6 +90,9 @@ mod trap_tests;
 #[cfg(test)]
 #[path = "trap_extra_tests.rs"]
 mod trap_extra_tests;
+#[cfg(test)]
+#[path = "alias_tests.rs"]
+mod alias_tests;
 
 /// A defined function: its body and definition redirections, read against `prog` (§4.3).
 #[derive(Clone)]
