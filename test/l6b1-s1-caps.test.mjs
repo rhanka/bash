@@ -47,6 +47,7 @@ test("l6b1-s1 security: test on an ungranted host mount emits zero host requests
   const config = {
     limits: { profile: "contain", overrides: [] },
     grants: { hostFs: false },
+    customCommands: [],
     env: [],
     cwd: undefined,
     defaultLayout: false,
