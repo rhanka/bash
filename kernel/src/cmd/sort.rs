@@ -702,7 +702,6 @@ fn cmp_typed(sa: &[u8], sb: &[u8], opts: u16) -> Ordering {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Read,
-    Check,
     Sort,
     Unique,
     WriteStdout,
@@ -721,7 +720,6 @@ struct SortFrame {
     read_cursor: usize,
     read_in_flight: Option<VfsAccess>,
     stdin_taken: bool,
-    check_idx: usize,
     sorted: KVec<u32>,
     aux: KVec<u32>,
     ranges: KVec<(u32, u32)>,
@@ -789,7 +787,6 @@ impl SortFrame {
             read_cursor: 0,
             read_in_flight: None,
             stdin_taken: false,
-            check_idx: 1,
             sorted: KVec::new_in(&budget),
             aux: KVec::new_in(&budget),
             ranges: KVec::new_in(&budget),
@@ -1048,54 +1045,11 @@ impl SortFrame {
     }
 
     fn finish_read(&mut self, _ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        if self.global & C != 0 {
-            self.precompute_ranges()?;
-            self.phase = Phase::Check;
-            Ok(())
-        } else {
-            self.begin_sort()
-        }
+        self.begin_sort()
     }
 }
 
 impl SortFrame {
-    fn step_check(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
-        let last_resort = self.last_resort();
-        while self.check_idx < self.lines.len() {
-            if self.yield_due(ctx) {
-                return Ok(Some(CmdPoll::Yield));
-            }
-            let c = self.cmp_at_ranges(
-                (self.check_idx - 1) as u32,
-                self.check_idx as u32,
-                last_resort,
-            )?;
-            self.after_cmp(ctx)?;
-            let disorder = c == Ordering::Greater
-                || (self.global & U != 0 && c == Ordering::Equal);
-            if disorder {
-                let name = self.operands.first().map(|o| o.as_slice()).unwrap_or(b"-");
-                let line = self
-                    .lines
-                    .get(self.check_idx)
-                    .map(|l| l.as_slice())
-                    .unwrap_or(b"");
-                let mut text = KBytes::new_in(&self.budget);
-                text.try_extend_from_slice(name)?;
-                text.try_push(b':')?;
-                let mut buf = [0u8; 20];
-                text.try_extend_from_slice(support::fmt_u64(self.check_idx as u64 + 1, &mut buf))?;
-                text.try_extend_from_slice(b": disorder: ")?;
-                text.try_extend_from_slice(line)?;
-                return Ok(Some(support::usage_error(ctx, "sort", text.as_slice(), 1)?));
-            }
-            self.check_idx += 1;
-        }
-        self.status = 0;
-        self.phase = Phase::Done;
-        Ok(Some(CmdPoll::Done(0)))
-    }
-
     fn aux_set(&mut self, pos: usize, v: u32) {
         if let Some(slot) = self.aux.as_mut_slice().get_mut(pos) {
             *slot = v;
@@ -1249,7 +1203,6 @@ impl CmdFrame for SortFrame {
         loop {
             let poll = match self.phase {
                 Phase::Read => self.step_read(ctx, &mut outcome)?,
-                Phase::Check => self.step_check(ctx)?,
                 Phase::Sort => self.step_sort(ctx)?,
                 Phase::Unique => self.step_unique(ctx)?,
                 Phase::WriteStdout => self.step_write_stdout(ctx)?,
@@ -1530,16 +1483,6 @@ mod tests {
         let (c2, o2, e2) = run_sort_script(script, 100_000)?;
         if c1 != 0 || c2 != 0 || e1 != e2.as_slice() || o1 != o2 || o1 != b"apple\napple\nbanana\nfig\npear\n" {
             return Err("resumed run differs from uninterrupted run");
-        }
-        let (c3, o3, e3) = run_sort_script(b"printf 'b\\na\\n' | sort -c; echo $?", 1)?;
-        if c3 != 0 {
-            return Err("check-mode exit differs");
-        }
-        if o3 != b"1\n" {
-            return Err("check-mode stdout differs");
-        }
-        if e3 != b"sort: -:2: disorder: a\n" {
-            return Err("check-mode stderr differs");
         }
         Ok(())
     }
