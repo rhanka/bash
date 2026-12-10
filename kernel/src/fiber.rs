@@ -1958,6 +1958,7 @@ mod testcmd;
 mod file_pred;
 mod predicate;
 mod test_builtin;
+mod alias;
 
 #[cfg(not(feature = "test-commands"))]
 impl Fiber {

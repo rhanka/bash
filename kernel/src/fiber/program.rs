@@ -12,6 +12,7 @@ pub(super) enum ProgKind {
     Eval,
     Source { prior_source: Option<KRc<KBytes>>, saved_pos: Option<SavedSourceParams> },
     Trap { flags: u8, saved_exit: i32 },
+    Alias { name: KBytes },
 }
 
 pub(super) struct ProgEnd {
@@ -114,12 +115,18 @@ impl Fiber {
             let prior_source = self.vm.cur_source.replace(rc);
             self.vm.source_frames = self.vm.source_frames.saturating_add(1);
             ProgKind::Source { prior_source, saved_pos }
+        } else if let Some(name) = self.vm.alias_enter.take() {
+            ProgKind::Alias { name }
         } else {
             ProgKind::Eval
         };
         let in_cond = trap_flags == 0 && self.cur_in_cond();
         let prior = self.switch_program(prog);
         self.vm.source_depth = self.vm.source_depth.saturating_add(1);
+        if let ProgKind::Alias { name } = &kind {
+            let active = bytes_in(name, &self.live)?;
+            self.vm.alias_active.try_push(active)?;
+        }
         let pe = KBox::try_new_in(ProgEnd { prior, kind }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
         self.vm.frames.try_push(Frame::ProgEnd(pe))?;
         self.vm.frames.try_push(Frame::StmtList { list: root, index: 0, top: false, in_cond })?;
@@ -145,6 +152,11 @@ impl Fiber {
                 let f = if check_budget { flags } else { flags | trap_exec::TRAP_UNWIND };
                 let res = self.finish_trap_prog(f, saved_exit);
                 if check_budget { res?; }
+            }
+            ProgKind::Alias { name } => {
+                if self.vm.alias_active.last().is_some_and(|n| n.as_slice() == name.as_slice()) {
+                    drop(self.vm.alias_active.pop());
+                }
             }
         }
         Ok(())

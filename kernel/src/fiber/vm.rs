@@ -112,6 +112,10 @@ pub(super) struct Vm {
     pub(super) source_frames: u32,
     pub(super) cur_source: Option<KRc<KBytes>>,
     pub(super) source_tail: KVec<KBytes>,
+    /// Names whose alias expansion is currently running (§4.4 active set).
+    pub(super) alias_active: KVec<KBytes>,
+    /// Set by alias expansion so `parse_and_enter_kind` selects `ProgKind::Alias`.
+    pub(super) alias_enter: Option<KBytes>,
     pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
     call_line: u32,
@@ -154,6 +158,8 @@ impl Vm {
             source_frames: 0,
             cur_source: None,
             source_tail: KVec::new_in(live),
+            alias_active: KVec::new_in(live),
+            alias_enter: None,
             saved_source_tails: KVec::new_in(live),
             call_line: 0,
             pipes: KVec::new_in(live),
@@ -337,6 +343,7 @@ struct ShellState {
     params: KVec<KBytes>,
     cwd: KBytes,
     pub(super) functions: KMap<KBytes, FuncBody>,
+    alias_active: KVec<KBytes>,
     fds: FdTable,
     traps: Traps,
     last_arg: Option<KRc<KBytes>>,
@@ -1474,6 +1481,10 @@ impl Fiber {
         for (k, v) in self.vm.functions.iter() {
             functions.try_insert(bytes_in(k, &self.live)?, v.clone())?;
         }
+        let mut alias_active = KVec::with_capacity_in(self.vm.alias_active.len(), &self.live)?;
+        for n in self.vm.alias_active.iter() {
+            alias_active.try_push(bytes_in(n, &self.live)?)?;
+        }
         let state = ShellState {
             arrays: self.arrays.try_clone_in(&self.live)?,
             opts: self.opts,
@@ -1482,6 +1493,7 @@ impl Fiber {
             params,
             cwd: bytes_in(&self.cwd, &self.live)?,
             functions,
+            alias_active,
             fds: self.fds.try_clone_in(&self.live)?,
             traps: self.traps.enter_subshell(&self.live)?,
             last_arg: self.last_arg.clone(),
@@ -1500,7 +1512,7 @@ impl Fiber {
         for p in self.params.iter() {
             cost = cost.wrapping_add(bytes(p));
         }
-        cost = cost.wrapping_add((self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len()) as u64);
+        cost = cost.wrapping_add((self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len() + self.vm.alias_active.len()) as u64);
         cost = cost.wrapping_add(self.traps.state_cost());
         for (n, e) in self.env.iter() {
             cost = cost.wrapping_add(bytes(n.bytes()).wrapping_add((e.value.len() / BYTE_CHUNK) as u64));
@@ -1531,6 +1543,7 @@ impl Fiber {
         self.params = s.params;
         self.cwd = s.cwd;
         self.vm.functions = s.functions;
+        self.vm.alias_active = s.alias_active;
         self.fds = s.fds;
         self.traps = s.traps;
         self.last_arg = s.last_arg;
