@@ -66,7 +66,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     frame.repeated = repeated;
     frame.unique = unique;
     frame.fold = fold;
-    *frame.output = output;
+    frame.output = output;
     let poll = <LineFrame as super::CmdFrame>::resume(&mut frame, ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = match KBox::try_new_in(frame, ctx.live_budget()) { Ok(b) => b, Err((mut back, e)) => { back.drop_fields(); return Err(Fail::Mem(e)); } };
@@ -142,7 +142,7 @@ pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Optio
                     pos = pos.saturating_add(n as u64);
                 }
                 let path = match f.output.as_ref() { Some(o) => o.try_clone()?, None => bytes_in(b"", ctx.live_budget())? };
-                *f.write = Some(VfsAccess::write_all(ctx, &path, &data, false, true, None, None)?);
+                f.write = Some(VfsAccess::write_all(ctx, &path, &data, false, true, None, None)?);
             }
             if let Some(write) = f.write.as_mut() {
                 match write.poll(ctx, outcome.take())? {

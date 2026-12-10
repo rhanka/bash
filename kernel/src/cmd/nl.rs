@@ -87,7 +87,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     frame.style = style_v.first().copied().unwrap_or(b't');
     frame.fmt = fmt;
     frame.width = width;
-    *frame.sep = sep;
+    frame.sep = sep;
     frame.num = start_num;
     frame.incr = incr;
     let poll = <LineFrame as super::CmdFrame>::resume(&mut frame, ctx, None)?;
