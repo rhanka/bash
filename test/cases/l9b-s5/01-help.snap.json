@@ -1,6 +1,6 @@
 {
   "case": "l9b-s5/01-help",
-  "caseHash": "1c9af8e70f74cf2d619237ccf0c207dc173c420642ad6ff9f81ce50a58a7bbc4",
+  "caseHash": "8b764b17ce6b16463ee48dbb6e2b56b5fad55e94e0c7ab91ed30488f6e22fbbe",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -47,6 +47,26 @@
       "exitCode": 1,
       "stderr": "rm: unrecognized option '--help'\n",
       "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "mktemp - create a temporary file or directory and print its name\n\nUsage: mktemp [OPTION]... [TEMPLATE]\n\nDescription:\n  Create a uniquely named temporary file (or directory with -d) and write\n  its name to standard output. TEMPLATE must end in at least three 'X's,\n  which are replaced with random characters; it defaults to tmp.XXXXXXXXXX.\n  Without -p/-t/--tmpdir a bare TEMPLATE is relative to the current\n  directory, while the default template is placed in $TMPDIR (or /tmp).\n  Files are created with mode 0600 and directories with mode 0700.\n\nOptions:\n  -d, --directory        create a directory, not a file\n  -u, --dry-run          do not create anything, merely print a name\n  -q, --quiet            suppress diagnostics about creation failure\n      --suffix=SUFF      append SUFF to TEMPLATE (must not contain a slash)\n  -p DIR, --tmpdir[=DIR] interpret TEMPLATE relative to DIR\n                         (defaults to $TMPDIR, or /tmp when unset)\n  -t                     interpret TEMPLATE as a single file name\n                         component, relative to the temporary directory\n  -h, --help             display this help and exit\n      --version          output version information and exit\n\nExamples:\n  mktemp\n  mktemp -d\n  mktemp /tmp/build-XXXXXX\n  mktemp --suffix=.txt fileXXXXXX\n"
     }
   ]
 }

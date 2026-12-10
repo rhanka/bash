@@ -12,12 +12,16 @@
     },
     {
       "script": "rm --help"
+    },
+    {
+      "script": "mktemp --help"
     }
   ],
   "tags": [
     "s5",
     "mkdir",
-    "rm"
+    "rm",
+    "mktemp"
   ],
   "title": "help texts and --help rejections"
 }
