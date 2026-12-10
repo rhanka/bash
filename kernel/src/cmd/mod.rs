@@ -74,6 +74,9 @@ impl CmdCtx<'_> {
     pub fn grants(&self) -> u8 {
         self.fiber.shell.grants
     }
+    /// The shell's deterministic generator (`Shell::next_random`, the `$RANDOM` xorshift64 on a fixed
+    /// seed at shell creation). Draws advance the same sequence `$RANDOM` reads (section 5.25).
+    pub fn next_random(&self) -> u64 { self.fiber.shell.next_random() }
     pub fn charge_work(&mut self, units: u64) -> Result<(), Fail> {
         self.fiber.charge_work(units)
     }
