@@ -86,9 +86,13 @@ and this list is the spec-issue report:
 - [ ] **Lot 1 — Room 1 oracle cases (Cases 44–48)**
   - [ ] Record snapshots with the black-box oracle adapter; register
     `pending-l6b1-s6` exclusions; no S6 divergence rows exist in §9.
-- [ ] **Lot 2 — Shared tables and quoting helper**
-  - [ ] `kernel/src/fiber/completion.rs` (§4.5 stored tables) and
-    `quote_shell_word` in `xform.rs` (§4.7); measure table/helper bytes first.
+- [x] **Lot 2 — Shared tables and quoting helper**
+  - [x] `kernel/src/fiber/completion.rs` (§4.5 stored tables) and
+    `quote_shell_word` in `xform.rs` (§4.7). Measured first on the slice base
+    (b284057f, raw 987484 B / gzip 399401 B): adding the tables and helper
+    unreferenced changes raw size by 0 B (gzip 399359 B, within noise) —
+    the compiler strips unreferenced statics; the referenced cost is in the
+    Lot 3 delta. S6 raw cap is +3500 B / gzip +1300 B (spec §3).
 - [ ] **Lot 3 — `complete`/`compopt` implementation**
   - [ ] `complete.rs` scan/storage/print/edit logic; `vm.rs` fields, clone
     wiring and dispatch arms; unit tests (spec §7 item 6: S6 >= 12).

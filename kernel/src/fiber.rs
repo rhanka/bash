@@ -1955,6 +1955,8 @@ pub(crate) enum CompleteError {
 #[cfg(feature = "test-commands")]
 mod testcmd;
 
+mod complete;
+mod completion;
 mod file_pred;
 mod predicate;
 mod test_builtin;

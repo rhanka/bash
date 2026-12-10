@@ -194,6 +194,46 @@ pub(super) fn quote_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     Ok(out.try_push(b'\'')?)
 }
 
+/// Shell-word quoting (L6b-1 section 4.7): bare when every byte is in
+/// `[A-Za-z0-9_/.:-@%+,=]`, single-quoted otherwise, `$'...'` for control bytes.
+pub(super) fn quote_shell_word(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    if s.is_empty() {
+        return Ok(out.try_extend_from_slice(b"''")?);
+    }
+    if !s.iter().any(|&b| ctrl(b)) {
+        if s.iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'/' | b'.' | b':' | b'-' | b'@' | b'%' | b'+' | b',' | b'=')) {
+            return Ok(out.try_extend_from_slice(s)?);
+        }
+        out.try_push(b'\'')?;
+        for &b in s {
+            if b == b'\'' {
+                out.try_extend_from_slice(b"'\\''")?;
+            } else {
+                out.try_push(b)?;
+            }
+        }
+        return Ok(out.try_push(b'\'')?);
+    }
+    out.try_extend_from_slice(b"$'")?;
+    for &b in s {
+        match b {
+            7 => out.try_extend_from_slice(b"\\a")?,
+            8 => out.try_extend_from_slice(b"\\b")?,
+            9 => out.try_extend_from_slice(b"\\t")?,
+            10 => out.try_extend_from_slice(b"\\n")?,
+            11 => out.try_extend_from_slice(b"\\v")?,
+            12 => out.try_extend_from_slice(b"\\f")?,
+            13 => out.try_extend_from_slice(b"\\r")?,
+            0x1b => out.try_extend_from_slice(b"\\e")?,
+            b'\'' => out.try_extend_from_slice(b"\\'")?,
+            b'\\' => out.try_extend_from_slice(b"\\\\")?,
+            b if ctrl(b) => octal(out, b)?,
+            b => out.try_push(b)?,
+        }
+    }
+    Ok(out.try_push(b'\'')?)
+}
+
 /// GNU bash `@K` quoting of one key or value (`V14`).
 fn quote_kv(s: &[u8], key: bool, out: &mut KBytes) -> Result<(), Fail> {
     if s.iter().any(|&b| ctrl(b)) {
