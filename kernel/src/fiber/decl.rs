@@ -558,3 +558,143 @@ impl Fiber {
                 let arr = self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
                 arr.set_indexed(idx, final_val.as_slice(), false, cap, &self.live)?;
             }
+            self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
+            return Ok(false);
+        }
+        if rhs.is_none() {
+            if kind == DeclKind::Export {
+                if flags.unexport {
+                    if let Some(pos) = self.env.position(target.as_slice()) {
+                        if let Some((_, e)) = self.env.entry(pos) {
+                            let val = e.value.clone();
+                            self.env.replace_at(pos, EnvValue { value: val, exported: false });
+                        }
+                    }
+                } else {
+                    match self.env.get(target.as_slice()) {
+                        Some(e) => {
+                            let val = e.value.clone();
+                            self.env.set(target.as_slice(), &val, true)?;
+                        }
+                        None => { self.env.set(target.as_slice(), b"", true)?; }
+                    }
+                }
+                return Ok(false);
+            }
+            if kind.is_declare() && flags.assoc {
+                match self.arrays.arrays.get(target.as_slice()) {
+                    Some(ShellArray::Assoc(_)) => return Ok(false),
+                    Some(ShellArray::Indexed(_)) => {
+                        self.arrays.arrays.remove(target.as_slice());
+                        self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
+                        return Ok(false);
+                    }
+                    None => {
+                        if self.env.position(target.as_slice()).is_some() {
+                            let pos = self.env.position(target.as_slice()).unwrap_or(0);
+                            drop(self.env.remove_at(pos));
+                        }
+                        self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
+                        return Ok(false);
+                    }
+                }
+            }
+            if self.arrays.arrays.contains_key(target.as_slice()) {
+                return Ok(false);
+            }
+            if (kind.is_declare() && flags.indexed) || (kind == DeclKind::Local && flags.indexed) {
+                self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
+                return Ok(false);
+            }
+            if local_eff {
+                return Ok(false);
+            }
+            if kind.is_declare() && flags.set & VarAttrs::EXPORTED != 0 {
+                self.env.set(target.as_slice(), b"", true)?;
+                return Ok(false);
+            }
+            if self.env.get(target.as_slice()).is_none() {
+                self.arrays.set_attr(target.as_slice(), VarAttrs::DECLARED, &self.live)?;
+            }
+            return Ok(false);
+        }
+        let rhs_val = rhs.unwrap_or(b"");
+        let prev0 = self.elem0_of(target.as_slice())?;
+        let final_val = self.scalar_final(target.as_slice(), prev0.as_slice(), rhs_val, append, rebinding_n)?;
+        self.check_value_len(kind, final_val.as_slice())?;
+        self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
+        let prev_exported = self.env.get(target.as_slice()).is_some_and(|e| e.exported);
+        if kind.is_declare() && flags.assoc && !rebinding {
+            if let Some(pos) = self.env.position(target.as_slice()) {
+                drop(self.env.remove_at(pos));
+            }
+            let arr = self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
+            arr.set_assoc(b"0", final_val.as_slice(), false, cap, &self.live)?;
+        } else if rebinding_n {
+            let exported = self.exported_for(kind, flags, target.as_slice(), prev_exported);
+            self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
+        } else if self.arrays.arrays.contains_key(target.as_slice()) {
+            match self.arrays.arrays.get_mut(target.as_slice()) {
+                Some(arr) => match arr {
+                    ShellArray::Indexed(_) => arr.set_indexed(0, final_val.as_slice(), false, cap, &self.live)?,
+                    ShellArray::Assoc(_) => arr.set_assoc(b"0", final_val.as_slice(), false, cap, &self.live)?,
+                },
+                None => {}
+            }
+        } else {
+            let exported = self.exported_for(kind, flags, target.as_slice(), prev_exported);
+            self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
+        }
+        self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
+        Ok(false)
+    }
+}
+
+impl Fiber {
+    /// Moves the hidden global binding of `base` into the live stores for a `declare -g`
+    /// operand, saving the visible (shadowing) binding. Returns the saved visible pair.
+    fn swap_in_global(&mut self, base: &[u8]) -> Result<(Option<EnvValue>, Option<ShellArray>), Fail> {
+        let vis_s = self.env.get(base).cloned();
+        let vis_a = self.arrays.arrays.get(base).map(|a| a.try_clone_in(&self.live)).transpose()?;
+        let mut taken_s: Option<EnvValue> = None;
+        let mut taken_a: Option<ShellArray> = None;
+        self.with_hidden_cell(base, |cell| {
+            taken_s = cell.scalar.take();
+            taken_a = cell.array.take();
+            Ok(())
+        })?;
+        let install = (|| -> Result<(), Fail> {
+            match &taken_s {
+                Some(ev) => { let v = ev.value.clone(); self.env.set(base, &v, ev.exported)?; }
+                None => { if let Some(p) = self.env.position(base) { drop(self.env.remove_at(p)); } }
+            }
+            match &taken_a {
+                Some(a) => {
+                    let c = a.try_clone_in(&self.live)?;
+                    if let Some(s) = self.arrays.arrays.get_mut(base) { *s = c; } else { let k = bytes_in(base, &self.live)?; self.arrays.arrays.try_insert(k, c)?; }
+                }
+                None => { drop(self.arrays.arrays.remove(base)); }
+            }
+            Ok(())
+        })();
+        match install {
+            Ok(()) => Ok((vis_s, vis_a)),
+            Err(f) => {
+                let _ = self.with_hidden_cell(base, |cell| {
+                    cell.scalar = taken_s;
+                    cell.array = taken_a;
+                    Ok(())
+                });
+                if let Some(ev) = vis_s { let v = ev.value.clone(); let _ = self.env.set(base, &v, ev.exported); }
+                if let Some(a) = vis_a {
+                    if let Some(s) = self.arrays.arrays.get_mut(base) { *s = a; } else if let Ok(k) = bytes_in(base, &self.live) { let _ = self.arrays.arrays.try_insert(k, a); }
+                }
+                Err(f)
+            }
+        }
+    }
+
+    /// Captures the live binding back into the hidden cell and restores the visible binding.
+    fn swap_out_global(&mut self, base: &[u8], saved_visible: (Option<EnvValue>, Option<ShellArray>), pre_cells: usize) -> Result<(), Fail> {
+        let mut cap_s = self.env.get(base).cloned();
+        let mut cap_a = self.arrays.arrays.get(base).map(|a| a.try_clone_in(&self.live)).transpose()?;
