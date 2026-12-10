@@ -46,10 +46,10 @@ Register the `expr` kernel command per `spec/lots/L9a-1.md` sections 2.2, 5.5, 5
   - [x] Confirm worktree `tmp/l9a1-s4b` and branch `feat/l9a1-s4-expr` from `feat/l9a1-s4`.
   - [x] Confirm scope boundaries; no scope exception needed.
   - [x] Record baseline `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c` (411750) and R4 panic-site count (3596).
-- [ ] **Lot 1 — `expr`**: precedence parser with evaluation during parsing, `|`/`&` short-circuit, exact integer comparisons, checked `i64` arithmetic, `:`/`match` anchoring in `BreDialect::Expr`, keyword operands (`length`, `substr`, `index`), `index` work charge.
-  - [ ] Lot gate: narrow parity cases `s4-24` to `s4-37` pass; Group D cases `s4-42` to `s4-46` asserted directly.
-- [ ] **Lot 2 — Registration lists**: command-name lists gain `expr`; coverage count unchanged (229).
+- [x] **Lot 1 — `expr`**: precedence parser with evaluation during parsing, `|`/`&` short-circuit, exact integer comparisons, checked `i64` arithmetic, `:`/`match` anchoring in `BreDialect::Expr`, keyword operands (`length`, `substr`, `index`), `index` work charge.
+  - [x] Lot gate: narrow parity cases `s4-24` to `s4-37` pass; Group D cases `s4-42` to `s4-46` asserted directly.
+- [x] **Lot 2 — Registration lists**: command-name lists gain `expr`; coverage count unchanged (229).
 - [ ] **Lot N — Final validation**
-  - [ ] `node tools/build.mjs` builds; narrow tests only (no full `make check`, no benchmark series).
-  - [ ] Size and R4 deltas recorded in `tmp/REPORT.md`.
+  - [x] `node tools/build.mjs` builds; narrow tests only (no full `make check`, no benchmark series).
+  - [x] Size and R4 deltas recorded in `tmp/REPORT.md`; `make size` passes with `tmp/size-base-tr` at the parent `tr` head. Merge and size adaptations are declared under `BR9-EX1` and `BR9-EX2`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
