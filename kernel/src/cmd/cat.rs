@@ -13,19 +13,44 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 
 const HELP: &str = "cat - concatenate files and print on the standard output\n\nUsage: cat [OPTION]... [FILE]...\n\nOptions:\n  -A, --show-all         equivalent to -vET\n  -b, --number-nonblank  number nonempty output lines, overrides -n\n  -e                     equivalent to -vE\n  -E, --show-ends        display $ at end of each line\n  -n, --number           number all output lines\n  -s, --squeeze-blank    suppress repeated empty output lines\n  -t                     equivalent to -vT\n  -T, --show-tabs        display TAB characters as ^I\n  -u                     (ignored)\n  -v, --show-nonprinting use ^ and M- notation, except for LFD and TAB\n      --help             display this help and exit\n";
 
-#[derive(Clone, Copy, Default)]
-struct Opts {
-    number: bool,
-    nonblank: bool,
-    squeeze: bool,
-    ends: bool,
-    tabs: bool,
-    nonprinting: bool,
+const LONGS: &[(&[u8], u8)] = &[
+    (b"--number", 1),
+    (b"--number-nonblank", 2),
+    (b"--squeeze-blank", 4),
+    (b"--show-ends", 8),
+    (b"--show-tabs", 16),
+    (b"--show-nonprinting", 32),
+    (b"--show-all", 56),
+];
+
+fn short_bit(c: u8) -> u8 {
+    match c {
+        b'n' => 1,
+        b'b' => 2,
+        b's' => 4,
+        b'E' => 8,
+        b'T' => 16,
+        b'v' => 32,
+        b'e' => 40,
+        b't' => 48,
+        b'A' => 56,
+        b'u' => 0,
+        _ => 255,
+    }
 }
 
-fn scan(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<Result<(Opts, KVec<KBytes>), CmdPoll>, Fail> {
+/// Mixed option/operand scan shared by the streaming commands: options and operands may be
+/// interleaved until the first `--`; `longs` maps long words to mask bits and `short_bit`
+/// maps a bundle letter to its bit (255 = invalid). The scan completes before any output.
+pub(crate) fn scan_mixed(
+    ctx: &mut CmdCtx<'_>,
+    cmd: &str,
+    mut args: KVec<KBytes>,
+    longs: &[(&[u8], u8)],
+    short_bit: fn(u8) -> u8,
+) -> Result<Result<(u8, KVec<KBytes>), CmdPoll>, Fail> {
     let budget = ctx.live_budget().clone();
-    let mut opts = Opts::default();
+    let mut mask = 0u8;
     let mut operands = KVec::new_in(&budget);
     let mut options_done = false;
     let mut i = 0usize;
@@ -37,46 +62,24 @@ fn scan(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<Result<(Opts, KV
         } else if !options_done && w.len() > 1 && w.first() == Some(&b'-') {
             is_operand = false;
             if w.starts_with(b"--") {
-                match w {
-                    b"--number" => opts.number = true,
-                    b"--number-nonblank" => opts.nonblank = true,
-                    b"--squeeze-blank" => opts.squeeze = true,
-                    b"--show-ends" => opts.ends = true,
-                    b"--show-tabs" => opts.tabs = true,
-                    b"--show-nonprinting" => opts.nonprinting = true,
-                    b"--show-all" => {
-                        opts.nonprinting = true;
-                        opts.ends = true;
-                        opts.tabs = true;
+                let mut found = false;
+                for &(word, bit) in longs.iter() {
+                    if w == word {
+                        mask |= bit;
+                        found = true;
                     }
-                    _ => return Ok(Err(unknown_option(ctx, "cat", w)?)),
+                }
+                if !found {
+                    return Ok(Err(unknown_option(ctx, cmd, w)?));
                 }
             } else {
                 let mut j = 1usize;
                 while let Some(&c) = w.get(j) {
-                    match c {
-                        b'n' => opts.number = true,
-                        b'b' => opts.nonblank = true,
-                        b's' => opts.squeeze = true,
-                        b'E' => opts.ends = true,
-                        b'T' => opts.tabs = true,
-                        b'v' => opts.nonprinting = true,
-                        b'e' => {
-                            opts.nonprinting = true;
-                            opts.ends = true;
-                        }
-                        b't' => {
-                            opts.nonprinting = true;
-                            opts.tabs = true;
-                        }
-                        b'A' => {
-                            opts.nonprinting = true;
-                            opts.ends = true;
-                            opts.tabs = true;
-                        }
-                        b'u' => {}
-                        _ => return Ok(Err(invalid_bundle_opt(ctx, "cat", w.get(j..).unwrap_or(b""))?)),
+                    let bit = short_bit(c);
+                    if bit == 255 {
+                        return Ok(Err(invalid_bundle_opt(ctx, cmd, w.get(j..).unwrap_or(b""))?));
                     }
+                    mask |= bit;
                     j = j.saturating_add(1);
                 }
             }
@@ -88,14 +91,14 @@ fn scan(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<Result<(Opts, KV
         }
         i = i.saturating_add(1);
     }
-    Ok(Ok((opts, operands)))
+    Ok(Ok((mask, operands)))
 }
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if wants_help(&args) {
         return help(ctx, HELP);
     }
-    let (opts, mut operands) = match scan(ctx, args)? {
+    let (mask, mut operands) = match scan_mixed(ctx, "cat", args, LONGS, short_bit)? {
         Ok(v) => v,
         Err(poll) => return Ok(poll),
     };
@@ -105,7 +108,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         operands.try_push(dash)?;
     }
     let mut cat = Cat {
-        opts,
+        mask,
         operands,
         index: 0,
         path: None,
@@ -124,7 +127,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 }
 
 struct Cat {
-    opts: Opts,
+    mask: u8,
     operands: KVec<KBytes>,
     index: usize,
     path: Option<KBytes>,
@@ -169,9 +172,9 @@ impl OutBuf {
 
 impl Cat {
     fn numbering(&self) -> u8 {
-        if self.opts.nonblank {
+        if self.mask & 2 != 0 {
             2
-        } else if self.opts.number {
+        } else if self.mask & 1 != 0 {
             1
         } else {
             0
@@ -192,9 +195,9 @@ impl Cat {
 
     fn emit_byte(&mut self, ctx: &mut CmdCtx<'_>, out: &mut OutBuf, b: u8) -> Result<(), Fail> {
         if b == b'\t' {
-            return if self.opts.tabs { out.push(ctx, b"^I") } else { out.push(ctx, b"\t") };
+            return if self.mask & 16 != 0 { out.push(ctx, b"^I") } else { out.push(ctx, b"\t") };
         }
-        if !self.opts.nonprinting {
+        if self.mask & 32 == 0 {
             return out.push(ctx, &[b]);
         }
         if b >= 0x80 {
@@ -222,11 +225,11 @@ impl Cat {
         for &b in bytes {
             if self.at_start {
                 if b == b'\n' {
-                    if !(self.opts.squeeze && self.prev_blank) {
+                    if !(self.mask & 4 != 0 && self.prev_blank) {
                         if self.numbering() == 1 {
                             self.emit_field(ctx, &mut out)?;
                         }
-                        if self.opts.ends {
+                        if self.mask & 8 != 0 {
                             out.push(ctx, b"$")?;
                         }
                         out.push(ctx, b"\n")?;
@@ -240,7 +243,7 @@ impl Cat {
                     self.emit_byte(ctx, &mut out, b)?;
                 }
             } else if b == b'\n' {
-                if self.opts.ends {
+                if self.mask & 8 != 0 {
                     out.push(ctx, b"$")?;
                 }
                 out.push(ctx, b"\n")?;
