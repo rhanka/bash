@@ -87,117 +87,13 @@ fn date_days(year: i64, month: i64, day: i64) -> Option<i64> {
 /// Parses the numeric rows 4–6 at the head of `text`: a 1–6 digit year, the
 /// separator `sep`, then 1–2 digit month and day. Returns the epoch days and
 /// the position after the day.
-fn numeric_date(text: &[u8], sep: u8) -> Option<(i64, usize)> {
-    let (year, p) = digits_at(text, 0, 1, 6)?;
-    if text.get(p) != Some(&sep) { return None; }
-    let (month, p) = digits_at(text, p + 1, 1, 2)?;
-    if text.get(p) != Some(&sep) { return None; }
-    let (day, p) = digits_at(text, p + 1, 1, 2)?;
-    date_days(year, month, day).map(|days| (days, p))
-}
-
-/// Row 7, day first: `D Mon YYYY` with an optional ` HH:MM[:SS]`.
-fn month_row_day_first(text: &[u8]) -> Option<i64> {
-    let (day, p) = digits_at(text, 0, 1, 2)?;
-    if text.get(p) != Some(&b' ') { return None; }
-    let (token, p) = letter_run(text, p + 1);
-    let month = month_of(token)?;
-    if text.get(p) != Some(&b' ') { return None; }
-    let (year, p) = digits_at(text, p + 1, 4, 4)?;
-    let days = date_days(year, i64::from(month), day)?;
-    finish_row7(text, p, days)
-}
-
-/// Row 7, month first: `Mon D[,] YYYY` with an optional ` HH:MM[:SS]`.
-fn month_row_month_first(text: &[u8]) -> Option<i64> {
-    let (token, p) = letter_run(text, 0);
-    let month = month_of(token)?;
-    if text.get(p) != Some(&b' ') { return None; }
-    let (day, p) = digits_at(text, p + 1, 1, 2)?;
-    let p = match text.get(p) {
-        Some(&b',') => {
-            if text.get(p + 1) != Some(&b' ') { return None; }
-            p + 2
-        }
-        Some(&b' ') => p + 1,
-        _ => return None,
-    };
-    let (year, p) = digits_at(text, p, 4, 4)?;
-    let days = date_days(year, i64::from(month), day)?;
-    finish_row7(text, p, days)
-}
-
-fn finish_row7(text: &[u8], pos: usize, days: i64) -> Option<i64> {
-    if pos == text.len() { return assemble(days, 0, 0); }
-    if text.get(pos) != Some(&b' ') { return None; }
-    let (secs, p) = parse_hms(text, pos + 1)?;
-    if p != text.len() { return None; }
-    assemble(days, secs, 0)
-}
-
-/// Row 5 tail after the date: `T` or one space, a time, an optional fraction
-/// and an optional `Z` or numeric offset. A present offset is subtracted.
-fn row5_tail(text: &[u8], pos: usize, days: i64) -> Option<i64> {
-    if !matches!(text.get(pos), Some(&b'T') | Some(&b' ')) { return None; }
-    let (secs, mut p) = parse_hms(text, pos + 1)?;
-    let mut ms_part: i64 = 0;
-    if text.get(p) == Some(&b'.') {
-        let start = p + 1;
-        let (frac, next) = digits_at(text, start, 1, 3)?;
-        // Right-pad the 1–3 fraction digits to milliseconds.
-        ms_part = frac * match next - start { 1 => 100, 2 => 10, _ => 1 };
-        p = next;
-    }
-    let mut offset: i64 = 0;
-    match text.get(p) {
-        None => {}
-        Some(&b'Z') => {
-            p += 1;
-            if p != text.len() { return None; }
-        }
-        Some(&sign @ (b'+' | b'-')) => {
-            let (oh, p) = digits_at(text, p + 1, 2, 2)?;
-            let (offset_secs, p) = match text.get(p) {
-                Some(&b':') => {
-                    let (om, p) = digits_at(text, p + 1, 2, 2)?;
-                    (oh * 3600 + om * 60, p)
-                }
-                _ => {
-                    let (om, p) = digits_at(text, p, 2, 2)?;
-                    (oh * 3600 + om * 60, p)
-                }
-            };
-            if p != text.len() { return None; }
-            offset = if sign == b'-' { -offset_secs } else { offset_secs };
-        }
-        _ => return None,
-    }
-    assemble(days, secs - offset, ms_part)
-}
-
-/// Row 6: `MM/DD/YYYY` with an optional ` HH:MM[:SS]`, without offset.
-fn slash_row6(text: &[u8]) -> Option<i64> {
-    let (month, p) = digits_at(text, 0, 1, 2)?;
-    if text.get(p) != Some(&b'/') { return None; }
-    let (day, p) = digits_at(text, p + 1, 1, 2)?;
-    if text.get(p) != Some(&b'/') { return None; }
-    let (year, p) = digits_at(text, p + 1, 4, 4)?;
-    let days = date_days(year, month, day)?;
-    if p == text.len() { return assemble(days, 0, 0); }
-    if text.get(p) != Some(&b' ') { return None; }
-    let (secs, end) = parse_hms(text, p + 1)?;
-    if end != text.len() { return None; }
-    assemble(days, secs, 0)
-}
-
-/// Parses the date grammar of section 5.8.1 against `now_ms` (for the four
-/// relative keywords), as UTC. `Some(ms)` is a Unix epoch millisecond value
-/// inside the JS date range; `None` is "invalid date".
 
 pub(crate) fn parse_date_ms(_text: &[u8], _now_ms: i64) -> Option<i64> {
     None
 }
 
+#[cfg(test)]
+mod tests {
 #[cfg(test)]
 mod tests {
     use super::*;
