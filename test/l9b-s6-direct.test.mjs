@@ -240,4 +240,45 @@ test("cp flush suspends and resumes mid-buffer under one-unit fuel (normal compl
   assert.ok(probe.yieldedOutput > 0, "a yield landed after flush output was written");
 });
 
+// Fix2 (review round 2 Blocking 1 on PR #119): the same spin sat on the mv walk
+// path of this branch (`flush_now` in `reply_walk`). Under one-unit fuel the mv
+// traversal failure must flush the earlier operands' renamed lines by suspending
+// and resuming mid-buffer, then raise the limit.
+test("mv flush suspends and resumes mid-buffer under one-unit fuel (traversal failure)", async () => {
+  const { files, names } = flushFixture();
+  const probe = fuelProbe({
+    executionLimitProfile: "normal",
+    executionLimits: { maxTraversalDepth: 1, maxTraversalEntries: 100 },
+    cwd: "/home/user", files,
+  });
+  const r = await probe.bash.exec(`mv -v ${names.join(" ")} d destdir`);
+  const out = names.map((n) => `renamed '${n}' -> 'destdir/${n}'\n`).join("");
+  assert.deepEqual([r.exitCode, probe.last.limit, r.stdout, r.stderr], [126, "maxTraversalDepth", out, "bash: maxTraversalDepth exceeded\n"]);
+  assert.ok(probe.yields > 0, "the flush was sliced by fuel yields");
+  assert.ok(probe.yieldedOutput > 0, "a yield landed after flush output was written, before the limit was raised");
+  assert.equal((await probe.bash.fs.stat(`/home/user/destdir/${names[0]}`)).isFile, true);
+  await assert.rejects(probe.bash.fs.stat(`/home/user/${names[0]}`), { code: "ENOENT" });
+  assert.equal((await probe.bash.fs.stat("/home/user/d")).isDirectory, true);
+  await assert.rejects(probe.bash.fs.stat("/home/user/destdir/d"), { code: "ENOENT" });
+});
+
+test("mv flush suspends and resumes mid-buffer under one-unit fuel (normal completion)", async () => {
+  const { files, names } = flushFixture();
+  const probe = fuelProbe({ cwd: "/home/user", files });
+  const r = await probe.bash.exec(`mv -v ${names.join(" ")} missing.txt destdir`);
+  const out = names.map((n) => `renamed '${n}' -> 'destdir/${n}'\n`).join("");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode],
+    [out, "mv: cannot stat 'missing.txt': No such file or directory\n", 1]);
+  assert.ok(probe.yields > 0, "the flush was sliced by fuel yields");
+  assert.ok(probe.yieldedOutput > 0, "a yield landed after flush output was written");
+});
+
+test("ln completes under one-unit fuel through the shared flush", async () => {
+  const probe = fuelProbe({ cwd: "/home/user", files: { "/home/user/a.txt": "alpha\n" } });
+  const r = await probe.bash.exec("ln -v a.txt hardlink");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["'hardlink' -> 'a.txt'\n", "", 0]);
+  assert.ok(probe.yields > 0, "the ln run was sliced by fuel yields");
+  assert.equal((await probe.bash.fs.stat("/home/user/hardlink")).isFile, true);
+});
+
 
