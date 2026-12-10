@@ -1,0 +1,61 @@
+# Feat: L6b-1 slice S2 — `let` and `getopts` builtins
+
+## Objective
+Implement slice S2 of lot L6b-1 (`spec/lots/L6b-1.md` sections 5.2 and 5.3):
+wire `let` to the existing arithmetic evaluator and add a stateless-over-env
+`getopts`, with Room-1 oracle cases 11-23 and Group D cases 49-51
+(`P-L6b1-1`, `P-L6b1-2`, `P-L6b1-3` registered as V31, V32, V33).
+
+## Scope / Guardrails
+- Scope limited to slice S2 paths below; worktree `tmp/l6b1-s2-let`, branch
+  `feat/l6b1-s2-let`.
+- Commits in a local clone (worktree index is read-only), each <= 150 changed
+  lines, author/committer Fabien Antoine, no AI attribution.
+- Zero Python. All new text in English.
+- Baseline core Wasm before this slice: 987484 raw bytes, 399401 gzip -9 bytes.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `kernel/src/fiber/let_builtin.rs`
+  - `kernel/src/fiber/getopts.rs`
+  - `kernel/src/fiber/let_tests.rs`
+  - `kernel/src/fiber/getopts_tests.rs`
+  - `kernel/src/fiber/vm.rs` (dispatch arms and test `mod` declarations only)
+  - `kernel/src/fiber.rs` (one `mod` line per new module)
+  - `test/cases/l6b1/**` (this slice's Room-1 cases and oracle snapshots only)
+  - `test/parity/l6b1-s2.test.mjs`
+  - `test/parity/exclusions.json` (V31-V33 registration, this slice's
+    `pending-l6b1-s2` entries and their removal at exit only)
+  - `DIVERGENCES.md` (V31-V33 rows for P-L6b1-1..3 only, per lane brief)
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`, `package.json`, `size-budget.json`, `tools/**`
+  - `.github/workflows/**`, `.githooks/**`, `LICENSE`
+  - `host/**`, `wit/**`, `harness/**`
+  - `kernel/src/cmd/**`, `kernel/src/fiber/arith.rs`, `kernel/src/limits.rs`,
+    `kernel/build.rs`, `kernel/src/mem/**`
+  - `test/cases/**` outside `test/cases/l6b1/**`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `test/parity/exclusions.json` entries for cases outside this slice
+  - `kernel/src/fiber/vm.rs` beyond dispatch arms and `mod` declarations
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+
+## Feedback Loop
+- subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
+- conductor/owner: `clarification` / `acknowledge` / `refuse`
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Confirm worktree and branch; declare scope boundaries above. No exception declared.
+- [ ] **Lot 1 — Room 1 oracle prerequisite**
+  - [ ] Record cases 11-23 and 49-51 with the black-box oracle adapter.
+  - [ ] Register V31-V33 and `pending-l6b1-s2` entries.
+- [ ] **Lot 2 — `let` builtin**
+  - [ ] `let_builtin.rs` over `Fiber::eval_arith_str`; `vm.rs` arm.
+- [ ] **Lot 3 — `getopts` builtin**
+  - [ ] `getopts.rs` stateless state machine; `vm.rs` arm.
+- [ ] **Lot 4 — Tests and size gate**
+  - [ ] Native unit tests (>= 14), parity replay, direct divergence assertions.
+  - [ ] Merge `origin/main`, run `make size`, bundle for the conductor.
