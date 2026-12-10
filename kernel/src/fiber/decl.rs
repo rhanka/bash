@@ -167,13 +167,8 @@ impl Fiber {
             Some(p) => (&item[..p], Some(&item[p + 1..]), false),
             None => (item, None, false),
         };
-        let base = lhs;
-        let invalid = match kind {
-            DeclKind::Declare | DeclKind::Typeset if !identifier(base) => Some((&b"typeset"[..], lhs)),
-            _ => None,
-        };
-        if let Some((prefix, shown)) = invalid {
-            self.ident_diag(prefix, shown)?;
+        if !identifier(lhs) {
+            self.diag(&[b"typeset", b": `", lhs, b"': not a valid identifier"], 1)?;
             return Ok(false);
         }
         let rebinding_n = flags.set & VarAttrs::NAMEREF != 0 && kind.is_declare();
@@ -187,7 +182,7 @@ impl Fiber {
         }
         let local_eff = flags.local_effective(kind, self.vm.call_depth);
         let rebinding = rebinding_n || (flags.clear & VarAttrs::NAMEREF != 0 && kind.is_declare());
-        let target: KBytes = bytes_in(base, &self.live)?;
+        let target: KBytes = bytes_in(lhs, &self.live)?;
         if rhs.is_some() {
             self.readonly_fail(target.as_slice())?;
         }
@@ -261,12 +256,6 @@ impl Fiber {
         }
         let _ = kind;
         Ok(false)
-    }
-
-    /// Emits the not-a-valid-identifier diagnostic (`prefix` reports as the builtin).
-    #[inline(never)]
-    fn ident_diag(&mut self, prefix: &[u8], shown: &[u8]) -> Result<(), Fail> {
-        self.diag(&[prefix, b": `", shown, b"': not a valid identifier"], 1)
     }
 
     /// Fatal readonly-assignment failure for `target`, if it is readonly.
