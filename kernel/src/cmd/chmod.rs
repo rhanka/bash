@@ -117,5 +117,153 @@ fn mode_error(ctx: &mut CmdCtx<'_>, pre: &[u8], word: &[u8]) -> Result<CmdPoll, 
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
-    support::usage_error(ctx, "chmod", b"missing operand", 1)
+    ctx.charge_work((args.len() as u64).saturating_add(1))?;
+    let budget = ctx.live_budget();
+    let (mut recursive, mut verbose, mut seen_dd) = (false, false, false);
+    let mut mode_i: Option<usize> = None;
+    let mut i = 0usize;
+    while let Some(arg) = args.get(i) {
+        let w = arg.as_slice();
+        if seen_dd { mode_i = Some(i); break; }
+        if w == b"--" { seen_dd = true; i = i.saturating_add(1); continue; }
+        if w == b"-R" || w == b"--recursive" { recursive = true; i = i.saturating_add(1); continue; }
+        if w == b"-v" || w == b"--verbose" { verbose = true; i = i.saturating_add(1); continue; }
+        if w.starts_with(b"--") { return support::unknown_option(ctx, "chmod", w); }
+        if w.len() > 1 && w.starts_with(b"-") && w.get(1..).is_some_and(|r| r.iter().all(|&b| b == b'R' || b == b'v')) {
+            for &b in w.get(1..).unwrap_or(b"") {
+                if b == b'R' { recursive = true; } else { verbose = true; }
+            }
+            i = i.saturating_add(1);
+            continue;
+        }
+        mode_i = Some(i);
+        break;
+    }
+    let mi = match mode_i {
+        Some(v) => v,
+        None => return support::usage_error(ctx, "chmod", b"missing operand", 1),
+    };
+    let mode_word: &[u8] = args.get(mi).map_or(b"", KBytes::as_slice);
+    let parsed = match parse_mode(mode_word, budget)? {
+        Some(p) => p,
+        None => return mode_error(ctx, b"invalid mode: '", mode_word),
+    };
+    if mi.saturating_add(1) >= args.len() { return mode_error(ctx, b"missing operand after '", mode_word); }
+    let mut ops = KVec::<usize>::new_in(budget);
+    let mut j = mi.saturating_add(1);
+    while j < args.len() { ops.try_push(j)?; j = j.saturating_add(1); }
+
+    let mut frame = Chmod { args, ops, idx: 0, phase: Phase::Load, in_flight: None, failed: false, cur: KBytes::new_in(budget), targets: KVec::new_in(budget), t_idx: 0, mode: parsed, recursive, verbose, pending: 0 };
+    let poll = frame.resume(ctx, None)?;
+    if !matches!(poll, CmdPoll::Done(_)) {
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
+        ctx.suspend(dyn_frame(boxed));
+    }
+    Ok(poll)
 }
+struct Chmod {
+    args: KVec<KBytes>,
+    ops: KVec<usize>,
+    idx: usize,
+    phase: Phase,
+    in_flight: Option<VfsAccess>,
+    failed: bool,
+    cur: KBytes,
+    targets: KVec<Target>,
+    t_idx: usize,
+    mode: Parsed,
+    recursive: bool,
+    verbose: bool,
+    pending: u32,
+}
+
+impl Chmod {
+    fn next_target(&mut self) {
+        self.t_idx = self.t_idx.saturating_add(1);
+        if self.t_idx >= self.targets.len() {
+            self.idx = self.idx.saturating_add(1);
+            self.phase = Phase::Load;
+        } else { self.phase = Phase::Act; }
+    }
+    fn diag(&mut self, ctx: &mut CmdCtx<'_>, disp: &[u8], code: Code) -> Result<(), Fail> {
+        if code == Code::NoSpace { return Err(fs_err::fail_of(code)); }
+        fs_err::diag(ctx, "chmod", "access", disp, code)?;
+        self.failed = true;
+        Ok(())
+    }
+}
+impl CmdFrame for Chmod {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            if let Some(vfs) = self.in_flight.as_mut() {
+                match vfs.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(p) => return Ok(p),
+                    VfsPoll::Ready(reply) => {
+                        self.in_flight = None;
+                        match (self.phase, reply) {
+                            (Phase::StatOp, Ok(VfsReply::Info(st))) => {
+                                if let Some(tg) = self.targets.get_mut(0) {
+                                    tg.mode = Some(st.mode);
+                                    tg.dir = st.kind == Kind::Dir;
+                                }
+                                self.phase = Phase::Act;
+                            }
+                            (Phase::StatOp, Err(code)) => { let cur = crate::util::bytes_in(&self.cur, ctx.live_budget())?; self.diag(ctx, &cur, code)?; self.idx = self.idx.saturating_add(1); self.phase = Phase::Load; }
+                            (Phase::ChmodOne, Ok(_)) => self.next_target(),
+                            (Phase::ChmodOne, Err(code)) => { let d = match self.targets.get(self.t_idx) { Some(tg) => crate::util::bytes_in(&tg.disp, ctx.live_budget())?, None => crate::util::bytes_in(&self.cur, ctx.live_budget())? }; self.diag(ctx, &d, code)?; self.next_target(); }
+                            _ => self.next_target(),
+                        }
+                    }
+                }
+                continue;
+            }
+            if self.phase == Phase::Load {
+                if self.idx >= self.ops.len() { return Ok(CmdPoll::Done(i32::from(self.failed))); }
+                let oi = self.ops.get(self.idx).copied().unwrap_or(0);
+                self.cur.clear();
+                if let Some(a) = self.args.get(oi) { self.cur.try_extend_from_slice(a.as_slice())?; }
+                let budget = ctx.live_budget().clone();
+                self.targets.clear();
+                self.targets.try_push(Target { path: crate::util::bytes_in(&self.cur, &budget)?, disp: crate::util::bytes_in(&self.cur, &budget)?, mode: None, dir: false })?;
+                self.t_idx = 0;
+                let symbolic = matches!(self.mode, Parsed::Sym(_));
+                self.phase = if symbolic || self.recursive { Phase::StatOp } else { Phase::Act };
+                continue;
+            }
+            if self.phase == Phase::Act {
+                if self.t_idx >= self.targets.len() {
+                    self.idx = self.idx.saturating_add(1);
+                    self.phase = Phase::Load;
+                    continue;
+                }
+                match &self.mode {
+                    Parsed::Oct(v) => { self.pending = *v; self.phase = Phase::ChmodOne; }
+                    Parsed::Sym(clauses) => {
+                        match self.targets.get(self.t_idx).and_then(|tg| tg.mode) {
+                            Some(m) => {
+                                let is_dir = self.targets.get(self.t_idx).map_or(false, |tg| tg.dir);
+                                self.pending = apply_sym(clauses, m, is_dir);
+                                self.phase = Phase::ChmodOne;
+                            }
+                            None => { self.pending = 0; self.phase = Phase::ChmodOne; }
+                        }
+                    }
+                }
+                continue;
+            }
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            self.in_flight = Some(match self.phase {
+                Phase::StatOp => VfsAccess::stat(ctx, &self.cur, true)?,
+                _ => {
+                    let ti = self.t_idx;
+                    match self.targets.get(ti) {
+                        Some(tg) => VfsAccess::chmod(ctx, &tg.path, self.pending)?,
+                        None => VfsAccess::chmod(ctx, &self.cur, self.pending)?,
+                    }
+                }
+            });
+        }
+    }
+}
+
