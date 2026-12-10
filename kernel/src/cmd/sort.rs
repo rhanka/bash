@@ -312,3 +312,151 @@ fn parse_args(
     Ok(Ok(Parsed { global, keys, sep, output, operands }))
 }
 
+fn is_blank(b: u8) -> bool {
+    b == b' ' || b == b'\t'
+}
+
+/// Length in bytes of the character at `pos`: one UTF-8 scalar, or one byte when invalid.
+fn char_len(line: &[u8], pos: usize) -> usize {
+    let Some(&b) = line.get(pos) else { return 0 };
+    if b < 0x80 {
+        return 1;
+    }
+    let want = match b {
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => return 1,
+    };
+    match line.get(pos..pos + want) {
+        Some(slice) => match core::str::from_utf8(slice) {
+            Ok(s) if s.chars().count() == 1 => want,
+            _ => 1,
+        },
+        None => 1,
+    }
+}
+
+fn advance_chars(line: &[u8], mut pos: usize, mut count: u32) -> usize {
+    while count > 0 && pos < line.len() {
+        pos += char_len(line, pos);
+        count -= 1;
+    }
+    pos
+}
+
+fn skip_blanks(line: &[u8], mut pos: usize) -> usize {
+    while line.get(pos).is_some_and(|&b| is_blank(b)) {
+        pos += 1;
+    }
+    pos
+}
+
+/// First blank at or after `from` that follows a non-blank at or after `from`.
+fn blank_boundary(line: &[u8], from: usize) -> Option<usize> {
+    let mut seen_nonblank = false;
+    let mut j = from;
+    while let Some(&b) = line.get(j) {
+        if is_blank(b) {
+            if seen_nonblank {
+                return Some(j);
+            }
+        } else {
+            seen_nonblank = true;
+        }
+        j += 1;
+    }
+    None
+}
+
+fn find_sep(line: &[u8], from: usize, sep: &[u8]) -> Option<usize> {
+    if sep.is_empty() || from > line.len() {
+        return None;
+    }
+    let mut i = from;
+    while i + sep.len() <= line.len() {
+        if line.get(i..i + sep.len()) == Some(sep) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Start byte of 1-indexed field `field`, or the line length when the field is absent.
+fn field_start(line: &[u8], field: u32, sep: Option<&[u8]>) -> usize {
+    if field <= 1 {
+        return 0;
+    }
+    match sep {
+        Some(s) => {
+            let mut pos = 0usize;
+            let mut done = 1u32;
+            while done < field {
+                match find_sep(line, pos, s) {
+                    Some(at) => {
+                        pos = at + s.len();
+                        done += 1;
+                    }
+                    None => return line.len(),
+                }
+            }
+            pos
+        }
+        None => {
+            let mut pos = 0usize;
+            let mut done = 1u32;
+            while done < field {
+                match blank_boundary(line, pos) {
+                    Some(at) => {
+                        pos = at;
+                        done += 1;
+                    }
+                    None => return line.len(),
+                }
+            }
+            pos
+        }
+    }
+}
+
+/// End byte (exclusive) of 1-indexed field `field`.
+fn field_end(line: &[u8], field: u32, sep: Option<&[u8]>) -> usize {
+    match sep {
+        Some(s) => {
+            let start = field_start(line, field, sep);
+            find_sep(line, start, s).unwrap_or(line.len())
+        }
+        None => {
+            let start = field_start(line, field, sep);
+            blank_boundary(line, start).unwrap_or(line.len())
+        }
+    }
+}
+
+fn key_bounds(line: &[u8], key: &EffKey, sep: Option<&[u8]>) -> (usize, usize) {
+    let len = line.len();
+    let mut start = field_start(line, key.f1, sep);
+    if key.start_b {
+        start = skip_blanks(line, start);
+    }
+    start = advance_chars(line, start, key.c1.saturating_sub(1));
+    let end = match key.f2 {
+        None => len,
+        Some(f2) if key.c2 == 0 => field_end(line, f2, sep),
+        Some(f2) => {
+            let mut p = field_start(line, f2, sep);
+            if key.end_b {
+                p = skip_blanks(line, p);
+            }
+            advance_chars(line, p, key.c2).min(len)
+        }
+    };
+    if end <= start { (start, start) } else { (start, end) }
+}
+
+fn key_slice<'a>(line: &'a [u8], key: &EffKey, sep: Option<&[u8]>) -> &'a [u8] {
+    let (s, e) = key_bounds(line, key, sep);
+    line.get(s..e).unwrap_or(b"")
+}
+
