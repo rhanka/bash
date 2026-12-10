@@ -762,3 +762,117 @@ enum Phase {
     Done,
 }
 
+struct SortFrame {
+    budget: Budget,
+    global: u16,
+    keys: KVec<EffKey>,
+    sep: Option<KBytes>,
+    output: Option<KBytes>,
+    operands: KVec<KBytes>,
+    lines: KVec<KBytes>,
+    phase: Phase,
+    status: i32,
+    read_cursor: usize,
+    read_in_flight: Option<VfsAccess>,
+    stdin_taken: bool,
+    check_idx: usize,
+    sorted: KVec<u32>,
+    aux: KVec<u32>,
+    ranges: KVec<(u32, u32)>,
+    kept: KVec<u32>,
+    use_kept: bool,
+    width: usize,
+    lo: usize,
+    mid: usize,
+    hi: usize,
+    merge_i: usize,
+    merge_j: usize,
+    merge_k: usize,
+    copying: bool,
+    copy_pos: usize,
+    unique_pos: usize,
+    unique_prev: u32,
+    unique_has_prev: bool,
+    out_buf: KBytes,
+    build_pos: usize,
+    build_since_yield: usize,
+    write_in_flight: Option<VfsAccess>,
+    write_pos: usize,
+    write_off: usize,
+    since_yield: u32,
+    since_charge: u32,
+}
+
+impl SortFrame {
+    fn new(parsed: Parsed, ctx: &CmdCtx<'_>) -> Result<Self, Fail> {
+        let budget = ctx.live_budget().clone();
+        let mut keys = KVec::with_capacity_in(parsed.keys.len().max(1), &budget)?;
+        if parsed.keys.is_empty() {
+            keys.try_push(EffKey {
+                f1: 1,
+                c1: 1,
+                start_b: parsed.global & B != 0,
+                f2: None,
+                c2: 0,
+                end_b: false,
+                opts: parsed.global & ORDERING_FROM_GLOBAL,
+            })?;
+        }
+        for raw in parsed.keys.as_slice() {
+            let inherits = !raw.has_letter;
+            keys.try_push(EffKey {
+                f1: raw.f1,
+                c1: if raw.c1 == 0 { 1 } else { raw.c1 },
+                start_b: raw.start_b || (inherits && parsed.global & B != 0),
+                f2: raw.f2,
+                c2: raw.c2,
+                end_b: raw.end_b || (inherits && parsed.global & B != 0),
+                opts: if inherits {
+                    parsed.global & ORDERING_FROM_GLOBAL
+                } else {
+                    raw.opts
+                },
+            })?;
+        }
+        Ok(Self {
+            budget: budget.clone(),
+            global: parsed.global,
+            keys,
+            sep: parsed.sep,
+            output: parsed.output,
+            operands: parsed.operands,
+            lines: KVec::new_in(&budget),
+            phase: Phase::Read,
+            status: 0,
+            read_cursor: 0,
+            read_in_flight: None,
+            stdin_taken: false,
+            check_idx: 1,
+            sorted: KVec::new_in(&budget),
+            aux: KVec::new_in(&budget),
+            ranges: KVec::new_in(&budget),
+            kept: KVec::new_in(&budget),
+            use_kept: false,
+            width: 1,
+            lo: 0,
+            mid: 0,
+            hi: 0,
+            merge_i: 0,
+            merge_j: 0,
+            merge_k: 0,
+            copying: false,
+            copy_pos: 0,
+            unique_pos: 0,
+            unique_prev: 0,
+            unique_has_prev: false,
+            out_buf: KBytes::new_in(&budget),
+            build_pos: 0,
+            build_since_yield: 0,
+            write_in_flight: None,
+            write_pos: 0,
+            write_off: 0,
+            since_yield: 0,
+            since_charge: 0,
+        })
+    }
+
