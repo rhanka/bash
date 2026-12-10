@@ -1,0 +1,48 @@
+{
+  "id": "l9b-s2/10-date-invalid",
+  "title": "date invalid texts",
+  "tags": [
+    "s2",
+    "date",
+    "errors"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "script": "date -u -d garbage '+%F'"
+    },
+    {
+      "script": "date -u -d '' '+%F'"
+    },
+    {
+      "script": "date -u -d @0.5 '+%F'"
+    },
+    {
+      "script": "date -u -d '@ 5' '+%F'"
+    },
+    {
+      "script": "date -u -d '2024-13-01' '+%F'"
+    },
+    {
+      "script": "date -u -d '2024-01-32' '+%F'"
+    },
+    {
+      "script": "date -u -d '2024-01-02T23:59:60Z' '+%F'"
+    },
+    {
+      "script": "date -u -d '2024-01-02 25:00' '+%F'"
+    },
+    {
+      "script": "date -u -d"
+    },
+    {
+      "script": "date -u -d @99999999999999999999 '+%F'"
+    }
+  ]
+}
