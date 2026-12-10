@@ -78,17 +78,6 @@ fn start_mode(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, forced: Mode) -> Result<
     Ok(poll)
 }
 
-fn fmt_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
-    let mut i = buf.len();
-    loop {
-        i = i.saturating_sub(1);
-        if let Some(s) = buf.get_mut(i) { *s = b'0' + (n % 10) as u8; }
-        n /= 10;
-        if n == 0 { break; }
-    }
-    buf.get(i..).unwrap_or(b"0")
-}
-
 fn push_diag(out: &mut KBytes, parts: &[&[u8]]) -> MemResult<()> {
     out.try_extend_from_slice(b"grep: ")?;
     for p in parts { out.try_extend_from_slice(p)?; }
@@ -521,7 +510,7 @@ impl GrepFrame {
         if self.show_filename() { self.out_buf.try_append(name)?; self.out_buf.try_append(b":")?; }
         if self.opts.line_number {
             let mut num = [0u8; 20];
-            self.out_buf.try_append(fmt_u64(line_num, &mut num))?;
+            self.out_buf.try_append(support::fmt_u64(line_num, &mut num))?;
             self.out_buf.try_append(b":")?;
         }
         self.out_buf.try_append(content)?;
@@ -590,7 +579,7 @@ impl GrepFrame {
             OutputMode::Count => {
                 if self.show_filename() { self.out_buf.try_append(name)?; self.out_buf.try_append(b":")?; }
                 let mut num = [0u8; 20];
-                self.out_buf.try_append(fmt_u64(count, &mut num))?;
+                self.out_buf.try_append(support::fmt_u64(count, &mut num))?;
                 self.append_out(ctx, b"\n")?;
             }
             _ => {}
