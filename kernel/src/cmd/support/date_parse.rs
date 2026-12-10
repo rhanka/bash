@@ -201,3 +201,67 @@ pub(crate) fn parse_date_ms(text: &[u8], now_ms: i64) -> Option<i64> {
         .or_else(|| parse_month_first(text))
         .or_else(|| parse_month_name(text))
 }
+
+/// Exactly `len` ASCII digits at `at` in `t`, as a value.
+fn num_at(t: &[u8], at: usize, len: usize) -> Option<i64> {
+    let mut n = 0i64;
+    for i in at..at.saturating_add(len) {
+        let b = *t.get(i)?;
+        if !b.is_ascii_digit() { return None; }
+        n = n * 10 + i64::from(b - b'0');
+    }
+    Some(n)
+}
+
+/// Parses the POSIX stamp of section 5.23 (`[[CC]YY]MMDDhhmm[.ss]`) as UTC, against `now_ms`
+/// for the year. Field overflows roll over like section 5.8.1; the seconds default to 0.
+pub(crate) fn parse_stamp_ms(text: &[u8], now_ms: i64) -> Option<i64> {
+    let (main, sec) = match text.iter().position(|&b| b == b'.') {
+        Some(p) => {
+            let f = text.get(p + 1..)?;
+            if f.is_empty() || f.len() > 2 || !f.iter().all(|b| b.is_ascii_digit()) { return None; }
+            (text.get(..p)?, num_at(f, 0, f.len())?)
+        }
+        None => (text, 0),
+    };
+    if sec > 60 || !main.iter().all(|b| b.is_ascii_digit()) { return None; }
+    let (year, f) = match main.len() {
+        8 => (civil_from_timestamp(now_ms.div_euclid(1000), 0).year, main),
+        10 => {
+            let yy = num_at(main, 0, 2)?;
+            (if yy < 69 { 2000 + yy } else { 1900 + yy }, main.get(2..)?)
+        }
+        12 => (num_at(main, 0, 4)?, main.get(4..)?),
+        _ => return None,
+    };
+    let (mo, d, h, mi) = (num_at(f, 0, 2)?, num_at(f, 2, 2)?, num_at(f, 4, 2)?, num_at(f, 6, 2)?);
+    if h > 23 || mi > 59 { return None; }
+    fields_ms(year, mo, d, i128::from(h * 3600 + mi * 60 + sec) * 1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{days_from_civil, parse_date_ms, parse_stamp_ms};
+
+    #[test]
+    fn grammar_rows() {
+        let dates: &[(&[u8], i64, Option<i64>)] = &[
+            (b"@0", 0, Some(0)), (b"@-1", 0, Some(-1000)), (b"@0.5", 0, None),
+            (b"now", 42, Some(42)), (b"today", 42, Some(42)),
+            (b"tomorrow", 0, Some(86_400_000)), (b"yesterday", 0, Some(-86_400_000)),
+            (b"2024-01-02", 0, Some(1_704_153_600_000)),
+            (b"2024-02-30", 0, Some(1_709_251_200_000)),
+            (b"2024-13-01", 0, None), (b"2024-01-02 25:00", 0, None),
+            (b"Jan 2 2024", 0, Some(1_704_153_600_000)),
+            (b"2 Jan 2024", 0, Some(1_704_153_600_000)),
+            (b"01/02/2024", 0, Some(1_704_153_600_000)),
+            (b"garbage", 0, None), (b"", 0, None),
+        ];
+        for (text, now, want) in dates {
+            assert_eq!(parse_date_ms(text, *now), *want, "{}", String::from_utf8_lossy(text));
+        }
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(parse_stamp_ms(b"196503041200.30", 0), Some(-152_366_370_000));
+        assert_eq!(parse_stamp_ms(b"abc", 0), None);
+    }
+}
