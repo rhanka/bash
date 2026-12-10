@@ -106,9 +106,14 @@ pub(super) struct SavedCell {
     pub(super) temp_env_revealed: bool,
     /// Non-restoring tombstone set only by `unset` retire (L6a-2); always false in L6a-1.
     pub(super) fully_unset: bool,
+    /// Undo-log reuse (decl rollback): prior attrs entry and lazy-array state.
+    /// Unused (false/0) in scope cells.
+    pub(super) attrs: u8,
+    pub(super) has_attrs: bool,
+    pub(super) array_pending: bool,
 }
 
-fn blank_cell(live: &Budget) -> SavedCell {
+pub(super) fn blank_cell(live: &Budget) -> SavedCell {
     SavedCell {
         scalar: None,
         array: None,
@@ -118,6 +123,9 @@ fn blank_cell(live: &Budget) -> SavedCell {
         local_declared: false,
         temp_env_revealed: false,
         fully_unset: false,
+        attrs: 0,
+        has_attrs: false,
+        array_pending: false,
     }
 }
 
@@ -396,6 +404,9 @@ impl Fiber {
             local_declared: true,
             temp_env_revealed: prefixed,
             fully_unset: false,
+            attrs: 0,
+            has_attrs: false,
+            array_pending: false,
         }));
         Ok(())
     }
