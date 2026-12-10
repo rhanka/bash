@@ -14,7 +14,16 @@
     "l5/74-redir-fd-bounds": "V19",
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
-    "l5/81-div-rematch-array-cap": "V26"
+    "l5/81-div-rematch-array-cap": "V26",
+    "l6b1/compgen-actions-state": "pending-l6b1-s5: compgen lands in L6b-1 slice S5",
+    "l6b1/compgen-actions-tables": "pending-l6b1-s5: compgen lands in L6b-1 slice S5",
+    "l6b1/compgen-f-c": "pending-l6b1-s5: compgen lands in L6b-1 slice S5",
+    "l6b1/compgen-f-compopt": "pending-l6b1-s6: compopt lands in L6b-1 slice S6",
+    "l6b1/compgen-files": "pending-l6b1-s5: compgen lands in L6b-1 slice S5",
+    "l6b1/compgen-filter-exit": "pending-l6b1-s5: compgen lands in L6b-1 slice S5",
+    "l6b1/compgen-scan-errors": "pending-l6b1-s5: compgen lands in L6b-1 slice S5",
+    "l6b1/compgen-wordlist": "pending-l6b1-s5: compgen lands in L6b-1 slice S5",
+    "l6b1/compgen-wordlist-expansion": "pending-l6b1-s5: compgen lands in L6b-1 slice S5"
   },
   "divergences": {
     "V11": "sandbox",
@@ -31,6 +40,7 @@
     "V24": "upstream-defect",
     "V25": "upstream-defect",
     "V26": "sandbox",
-    "V27": "sandbox"
+    "V27": "sandbox",
+    "V31": "sandbox"
   }
 }
