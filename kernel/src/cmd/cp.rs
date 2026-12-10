@@ -414,31 +414,37 @@ impl Loop {
             Mode::Stat => VfsAccess::stat(ctx, self.src(), true)?,
         })
     }
-    /// cp/mv diagnostics (section 5.26-5.27 rows): 0 stat, 1 omit, 2 same file, 3 into
-    /// itself, 4 cannot copy/move, 5 target not a directory, 6 EEXIST mkdir leak.
+    /// cp/mv diagnostics (section 5.26-5.27 rows), appended to the error buffer: 0 stat
+    /// (the `fs_err::diag` shape), 1 omit, 2 same file, 3 into itself, 4 cannot
+    /// copy/move, 6 EEXIST mkdir leak.
+    #[inline(never)]
     fn diag_cp(&mut self, ctx: &mut CmdCtx<'_>, what: u8, code: Code) -> Result<(), Fail> {
         self.failed = true;
         let cmd = self.cmd();
         let src = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
         let dst = self.cur_dest.as_slice();
         match what {
-            0 => support::write_stderr_parts(ctx, &[cmd.as_bytes(), b": cannot stat '", src, b"': ", fs_err::reason(code).as_bytes(), b"\n"]),
-            1 => support::write_stderr_parts(ctx, &[b"cp: -r not specified; omitting directory '", src, b"'\n"]),
-            2 => support::write_stderr_parts(ctx, &[cmd.as_bytes(), b": '", src, b"' and '", dst, b"' are the same file\n"]),
+            0 => {
+                let before = self.err.len();
+                fs_err::diag_to(&mut self.err, cmd, "stat", src, code)?;
+                ctx.charge_work(((self.err.len() - before) as u64).div_ceil(BYTE_CHUNK as u64).max(1))
+            }
+            1 => buf_to(&mut self.err, ctx, &[b"cp: -r not specified; omitting directory '", src, b"'\n"]),
+            2 => buf_to(&mut self.err, ctx, &[cmd.as_bytes(), b": '", src, b"' and '", dst, b"' are the same file\n"]),
             3 => {
                 if self.mode == Mode::Mv {
-                    support::write_stderr_parts(ctx, &[b"mv: cannot move '", src, b"' to a subdirectory of itself, '", dst, b"'\n"])
+                    buf_to(&mut self.err, ctx, &[b"mv: cannot move '", src, b"' to a subdirectory of itself, '", dst, b"'\n"])
                 } else {
-                    support::write_stderr_parts(ctx, &[b"cp: cannot copy a directory, '", src, b"', into itself, '", dst, b"'\n"])
+                    buf_to(&mut self.err, ctx, &[b"cp: cannot copy a directory, '", src, b"', into itself, '", dst, b"'\n"])
                 }
             }
             6 => {
                 let real = self.dst_real.as_ref().map_or(dst, KBytes::as_slice);
-                support::write_stderr_parts(ctx, &[b"cp: cannot copy '", src, b"': EEXIST: file already exists, mkdir '", real, b"'\n"])
+                buf_to(&mut self.err, ctx, &[b"cp: cannot copy '", src, b"': EEXIST: file already exists, mkdir '", real, b"'\n"])
             }
             _ => {
                 let verb: &[u8] = if self.mode == Mode::Mv { b"cannot move '" } else { b"cannot copy '" };
-                support::write_stderr_parts(ctx, &[cmd.as_bytes(), b": ", verb, src, b"' to '", dst, b"': ", fs_err::reason(code).as_bytes(), b"\n"])
+                buf_to(&mut self.err, ctx, &[cmd.as_bytes(), b": ", verb, src, b"' to '", dst, b"': ", fs_err::reason(code).as_bytes(), b"\n"])
             }
         }
     }
@@ -610,7 +616,7 @@ impl Loop {
                             let src = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
                             let dst = self.cur_dest.as_slice();
                             let pre: &[u8] = if mv { b"renamed '" } else { b"'" };
-                            wout(ctx, &[pre, src, b"' -> '", dst, b"'\n"])?;
+                            buf_to(&mut self.out, ctx, &[pre, src, b"' -> '", dst, b"'\n"])?;
                         }
                         self.next_src();
                     }
