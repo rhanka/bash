@@ -1,7 +1,9 @@
 {
   "case": "l9b-s2/01-help",
-  "caseHash": "14c7d5bd6d8e8bbbab08511581ec857bbbaf0bd8abdb500d689ec0aaad30e5e5",
+  "caseHash": "036bda34cba4af353a558bfacb0a10f94fd4aef048c860668f11e107f9e48a5b",
   "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:cmd:SimpleCommand",
@@ -55,6 +57,26 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "sleep - delay for a specified amount of time\n\nUsage: sleep NUMBER[SUFFIX]\n\nDescription:\n  Pause for NUMBER seconds. SUFFIX may be:\n    s - seconds (default)\n    m - minutes\n    h - hours\n    d - days\n\n  NUMBER may be a decimal number.\n\nOptions:\n      --help display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "date - display the current time in the given FORMAT\n\nUsage: date [OPTION]... [+FORMAT]\n\nOptions:\n  -d, --date=STRING   display time described by STRING, not 'now'\n  -u, --utc           print Coordinated Universal Time (UTC)\n  -I, --iso-8601      output date/time in ISO 8601 format\n  -R, --rfc-email     output RFC 5322 date format\n      --help          display this help and exit\n"
     },
     {
       "env": {

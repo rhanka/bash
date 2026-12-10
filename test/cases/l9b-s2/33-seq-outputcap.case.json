@@ -1,9 +1,10 @@
 {
   "id": "l9b-s2/33-seq-outputcap",
-  "title": "seq output cap",
+  "title": "seq and date output caps",
   "tags": [
     "s2",
     "seq",
+    "date",
     "limits"
   ],
   "capture": {
@@ -27,6 +28,9 @@
     },
     {
       "script": "echo pre; seq 20"
+    },
+    {
+      "script": "date -u -d @0"
     }
   ]
 }

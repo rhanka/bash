@@ -18,6 +18,9 @@
     },
     {
       "script": "yes x | head -n 2 | wc -l"
+    },
+    {
+      "script": "date -u -d @86400 '+%F' | cat"
     }
   ]
 }
