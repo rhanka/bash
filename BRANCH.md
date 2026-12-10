@@ -58,18 +58,12 @@ parity replay file and direct tests. The review split (PR #109) moves `mv`+`ln` 
   `I_TRAVERSAL_DEPTH`. Head/tail behaviour is unchanged (the new fields stay
   empty under `head`/`tail`). Rollback: revert the fold commits; the plain-field
   `Loop` commit before them keeps the leak fix at r10 267 for a conductor raise.
-  Round-3 addendum: `cp` also rides the existing `Inputs` cursor and in-flight
-  slot (`kernel/src/cmd/support/inputs.rs` gains `index`/`advance`/`access`
-  accessors), so the frame carries no duplicate index or access field; `poll`
-  never runs under `cp`, so the slot stays free. The slice `count` slot likewise
-  holds the walk entry count and then the failed traversal limit index under
-  `cp` only. Rollback: revert the addendum commits and restore the frame fields.
-  Round-4 addendum (fix4): the `cp` flush rides two plain cursor fields (`fpos`,
-  `fchecked`) on the same folded frame, so the chunked flush suspends on
-  `CmdPoll::Yield` and resumes at the chunk boundary instead of spinning inside the
-  call while the yield condition (fuel, or full observability buffers) can only
-  clear after returning to the host; head/tail never touch them. Rollback: revert
-  the addendum commits and restore the whole-buffer flush.
+  Round-3 addendum: `cp` rides the `Inputs` cursor/slot (`inputs.rs` gains `index`/`advance`/`access`)
+  and the slice `count` slot (walk count, then failed limit index); `poll` never runs under `cp`.
+  Rollback: revert the addendum commits and restore the frame fields.
+  Round-4 addendum (fix4): the `cp` flush rides `fpos`/`fchecked` on the same frame, so the chunked
+  flush suspends on `CmdPoll::Yield` and resumes at the chunk boundary; head/tail never touch them.
+  Rollback: revert the addendum commits and restore the whole-buffer flush.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**

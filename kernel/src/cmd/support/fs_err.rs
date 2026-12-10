@@ -1,5 +1,4 @@
-//! Filesystem failure words and diagnostics (spec L9b section 4.2, owner S6 by the
-//! identical-file rule; owner slice S5).
+//! Filesystem failure words and diagnostics (spec L9b section 4.2; owner S6, slice S5).
 use super::super::CmdCtx;
 use super::write_stderr_parts;
 use crate::fiber::Fail;
@@ -48,8 +47,7 @@ pub(crate) fn diag(
     write_stderr_parts(ctx, &[&out])
 }
 
-/// The `Fail` of a memory-class filesystem failure: `NoSpace` is a memory ceiling (S4), not a
-/// diagnostic. A command writes `Err(fail_of(code))` for `NoSpace` and diagnoses every other code.
+/// The `Fail` of a memory-class filesystem failure (`NoSpace` is a ceiling, not a diagnostic).
 pub(crate) fn fail_of(code: Code) -> Fail {
     match code {
         Code::NoSpace => Fail::Mem(MemError::Ceiling),

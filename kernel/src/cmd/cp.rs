@@ -14,9 +14,7 @@ pub(crate) const F_RECURSIVE: u8 = 1;
 pub(crate) const F_NO_CLOBBER: u8 = 2;
 pub(crate) const F_VERBOSE: u8 = 4;
 
-/// Option scan and entry point of `cp` alone (spec section 5.26): options and operands
-/// mixed, first `--` ends options, bundles letter by letter. Operands are copied owned.
-/// The generic table-driven scan returns with `mv`/`ln` in the follow-up patch.
+/// Option scan and entry point of `cp` alone: mixed options/operands, first `--` ends options.
 #[inline(never)]
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) {
@@ -105,12 +103,8 @@ fn limit_u32(ctx: &CmdCtx<'_>, ix: usize) -> u32 {
     u32::try_from(ctx.limits().vals[ix]).unwrap_or(u32::MAX)
 }
 
-/// The resumable machine of `cp` (spec section 4.3): one in-flight `VfsAccess` at a
-/// time, stdout and diagnostics buffered until the last operand. Its state is the
-/// folded `support::SliceFrame` (BR109-EX1): plain fields on an existing frame type,
-/// so dropping the boxed frame on any path (Done, error, or a fiber cancel or
-/// deadline that discards `active`) releases every buffer and its live-budget
-/// credit, with no new `drop_in_place` instantiation (rule r10).
+/// Resumable `cp` machine on the folded `SliceFrame` (BR109-EX1): plain fields, so dropping
+/// the boxed frame releases every buffer with no new `drop_in_place` instantiation (r10).
 pub(crate) type Loop = SliceFrame;
 
 #[inline(never)]
@@ -176,9 +170,7 @@ impl Loop {
             _ => VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?,
         })
     }
-    /// cp diagnostics (section 5.26 rows), appended to the error buffer: 0 stat
-    /// (the `fs_err::diag` shape), 1 omit, 2 same file, 3 into itself, 4 cannot
-    /// copy, 6 EEXIST mkdir leak.
+    /// cp diagnostics appended to the error buffer: 0 stat, 1 omit, 2 same file, 3 into itself, 4 cannot copy, 6 EEXIST mkdir leak.
     #[inline(never)]
     fn diag_cp(&mut self, ctx: &mut CmdCtx<'_>, what: u8, code: Code) -> Result<(), Fail> {
         self.failed = true;
@@ -228,14 +220,9 @@ impl Loop {
         self.cphase = if literal_dir { P_WALK1 } else { P_ACT };
         Ok(())
     }
-    /// Flush phases (section 4.1 rules 5-6): the whole stdout first, its length checked
-    /// before the first write, then the diagnostics in operand order. Each buffer is
-    /// written in `BYTE_CHUNK` pieces with a yield check per piece; the `fpos`/`fchecked`
-    /// cursor rides the frame, so a yield suspends the flush and the next resume
-    /// continues at the chunk boundary instead of rewriting (or spinning here while
-    /// the yield condition can only clear once control returns to the host). A pending
-    /// traversal-limit failure (`count.from_start`) is raised only after both buffers
-    /// have been flushed.
+    /// Flush phases: stdout then diagnostics, length checked before the first write; each buffer in
+    /// `BYTE_CHUNK` pieces with a yield check per piece (`fpos`/`fchecked` resume at the chunk boundary).
+    /// A pending traversal-limit failure (`count.from_start`) is raised only after both buffers drain.
     fn flush_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         loop {
             let err = self.cphase == P_FLUSH_ERR;
@@ -313,8 +300,7 @@ impl Loop {
 }
 
 impl Loop {
-    /// Traversal pre-flight replies (section 5.32 row 12): entries judged before depth,
-    /// one work unit per base entry, and no mutation of the current operand on failure.
+    /// Traversal pre-flight replies: entries judged before depth, no mutation of the current operand on failure.
     fn reply_walk(&mut self, ctx: &mut CmdCtx<'_>, phase: u8, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match reply {
             Ok(VfsReply::EntriesPlus(entries)) => {
@@ -327,7 +313,6 @@ impl Loop {
                         self.cphase = P_WALK2;
                     }
                 } else if (entries.len() as u64) > self.count.value {
-                    // Flush earlier operands' output, then fail (section 5.32 row 12).
                     self.count.value = I_TRAVERSAL_DEPTH as u64;
                     self.count.from_start = true;
                     self.cphase = P_FLUSH_OUT;
@@ -404,6 +389,3 @@ impl Loop {
         }
     }
 }
-
-
-

@@ -13,11 +13,8 @@ enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64
 pub(crate) struct SliceFrame {
     cmd: &'static str, head: bool, mode: SliceMode, pub(crate) count: Count, show_headers: bool,
     pub(crate) inputs: Inputs, ranges: KVec<(u64, u64)>, scan: RangeScan, phase: Phase,
-    // `cp` state folded in from the former `cmd_cp::Loop` (BR109-EX1): plain fields
-    // on this existing frame type, so a suspended `cp` dropped by the fiber releases
-    // them without a new `drop_in_place` instantiation (rule r10). The operand index
-    // and in-flight access ride `Inputs`, and under `cp` the slice `count` slot holds
-    // first the walk entry count, then (`from_start`) the failed traversal limit index.
+    // `cp` state folded in (BR109-EX1): plain fields on this frame type (no new `drop_in_place`, r10);
+    // operand index/access ride `Inputs`, and `count` holds the walk count, then the failed limit index.
     pub(crate) flags: u8,
     pub(crate) cphase: u8,
     pub(crate) failed: bool,
@@ -27,8 +24,7 @@ pub(crate) struct SliceFrame {
     pub(crate) dst_real: Option<KBytes>,
     pub(crate) out: KVec<u8>,
     pub(crate) err: KVec<u8>,
-    // `cp` flush cursor (BR109-EX1 addendum): chunk offset and whole-buffer length
-    // check done, so a yield mid-flush resumes the chunked flush without rewriting.
+    // `cp` flush cursor (BR109-EX1 addendum): chunk offset and length check done, so a mid-flush yield resumes without rewriting.
     pub(crate) fpos: usize,
     pub(crate) fchecked: bool,
 }
