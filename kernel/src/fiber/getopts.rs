@@ -67,7 +67,7 @@ impl Fiber {
     #[inline(never)]
     pub(super) fn exec_getopts_builtin(&mut self, args: &[KBytes]) -> Result<Flow, Fail> {
         if args.len() < 2 {
-            super::let_builtin::diag_line(self, &[b"getopts: usage: getopts optstring name [arg ...]"], 1)?;
+            self.diag(&[b"getopts: usage: getopts optstring name [arg ...]"], 1)?;
             return Ok(Flow::Next);
         }
         let full = args[0].as_slice();
@@ -225,7 +225,7 @@ impl Fiber {
         self.last_exit = code;
         if !bad_name && diag_on {
             let text: &[u8] = if diag_missing { b"option requires an argument -- " } else { b"illegal option -- " };
-            super::let_builtin::diag_line(self, &[text, diag_ch.as_slice()], code)?;
+            self.diag(&[text, diag_ch.as_slice()], code)?;
         }
         Ok(Flow::Next)
     }
