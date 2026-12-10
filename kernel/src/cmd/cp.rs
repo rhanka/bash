@@ -142,7 +142,12 @@ pub(crate) const P_FLUSH_ERR: u8 = 12;
 #[inline(never)]
 fn local_kind(ctx: &mut CmdCtx<'_>, path: &[u8], follow: bool) -> Option<Kind> {
     let abs = ctx.vfs().resolve(ctx.cwd(), path).ok()?;
-    let op = if follow { crate::fs::Op::Stat(&abs) } else { crate::fs::Op::Lstat(&abs) };
+    kind_at(ctx, &abs, follow)
+}
+
+#[inline(never)]
+fn kind_at(ctx: &mut CmdCtx<'_>, abs: &[u8], follow: bool) -> Option<Kind> {
+    let op = if follow { crate::fs::Op::Stat(abs) } else { crate::fs::Op::Lstat(abs) };
     match ctx.vfs().op(op) {
         Ok(crate::fs::Ok_::Info(info)) => Some(info.kind),
         _ => None,
@@ -164,14 +169,6 @@ fn traversal_fail(name: &str) -> Fail {
     crate::mem::MemError::Limit(crate::limits::id_of_index(ix)).into()
 }
 
-fn local_exists(ctx: &mut CmdCtx<'_>, path: &[u8]) -> bool {
-    let abs = match ctx.vfs().resolve(ctx.cwd(), path) {
-        Ok(p) => p,
-        Err(_) => return false,
-    };
-    matches!(ctx.vfs().op(crate::fs::Op::Exists(&abs)), Ok(crate::fs::Ok_::Flag(true)))
-}
-
 /// The resumable machine of `cp` (spec section 4.3): one in-flight `VfsAccess` at a
 /// time, stdout and diagnostics buffered until the last operand.
 pub(crate) struct Loop {
@@ -188,6 +185,8 @@ pub(crate) struct Loop {
     pub(crate) out: KVec<u8>,
     pub(crate) err: KVec<u8>,
     pub(crate) walk_n: usize,
+    pub(crate) walk_d: u32,
+    pub(crate) walk_e: u32,
 }
 
 pub(crate) fn start_loop(
@@ -216,6 +215,8 @@ pub(crate) fn start_loop(
         out: KVec::new_in(&budget),
         err: KVec::new_in(&budget),
         walk_n: 0,
+        walk_d: limit_u32(ctx, "maxTraversalDepth"),
+        walk_e: limit_u32(ctx, "maxTraversalEntries"),
     };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
@@ -267,8 +268,8 @@ impl Loop {
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
         Ok(match self.phase {
             P_SRC_STAT => VfsAccess::stat(ctx, self.src(), true)?,
-            P_WALK1 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth"), limit_u32(ctx, "maxTraversalEntries"))?,
-            P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth").saturating_add(1), limit_u32(ctx, "maxTraversalEntries"))?,
+            P_WALK1 => VfsAccess::walk(ctx, self.src(), self.walk_d, self.walk_e)?,
+            P_WALK2 => VfsAccess::walk(ctx, self.src(), self.walk_d.saturating_add(1), self.walk_e)?,
             _ => VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?,
         })
     }
@@ -319,12 +320,12 @@ impl Loop {
             self.next_src();
             return Ok(());
         }
-        if self.flags & F_NO_CLOBBER != 0 && local_exists(ctx, self.cur_dest.as_slice()) {
+        if self.flags & F_NO_CLOBBER != 0 && matches!(ctx.vfs().op(crate::fs::Op::Exists(&dst_lex)), Ok(crate::fs::Ok_::Flag(true))) {
             self.next_src();
             return Ok(());
         }
         // Row 7 pre-flight (section 5.32 row 12) applies to a literal directory source only.
-        let literal_dir = self.src_kind == Kind::Dir && local_kind(ctx, self.src(), false) == Some(Kind::Dir);
+        let literal_dir = self.src_kind == Kind::Dir && kind_at(ctx, src_lex.as_slice(), false) == Some(Kind::Dir);
         self.phase = if literal_dir { P_WALK1 } else { P_ACT };
         Ok(())
     }
@@ -404,7 +405,7 @@ impl Loop {
             Ok(VfsReply::EntriesPlus(entries)) => {
                 if phase == P_WALK1 {
                     self.walk_n = entries.len();
-                    if limit_u32(ctx, "maxTraversalDepth") == u32::MAX {
+                    if self.walk_d == u32::MAX {
                         ctx.charge_work(self.walk_n as u64)?;
                         self.phase = P_ACT;
                     } else {
