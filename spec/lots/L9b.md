@@ -1191,19 +1191,21 @@ Missing words (`ref`): no MODE → `chmod: missing operand`; MODE and no FILE �
 after '<MODE as typed>'`; both status 1.
 
 Per FILE: `VfsAccess::chmod(FILE, new_mode)` where the octal form replaces the mode wholesale (the full
-`u32` of row 1) and the symbolic form needs the current mode first (`stat(follow)` as `chmod` in the
-kernel follows a final symlink — the V15 through-link row, §9.3 item 3; the reference's command leaves
-the target's mode unchanged). A failure is `fs_err::diag(ctx, "chmod", "access", FILE, code)` — the
-reference's own verb is in `chmod: cannot access '<FILE>': <reason>` (`ref`). With `-R`, a directory
-operand is expanded by `VfsAccess::walk` into itself plus every descendant (directories and files,
-symlink entries receiving the mode as link entries, not followed, `unverified`), each chmod'ed in walk
-order; the traversal limits are §5.32 row 12. With `-v`, each success prints `mode of '<path>' changed
-to <mode>\n` where `<mode>` is the resulting mode zero-padded to four octal digits (wider when the
-value needs it) and `<path>` is the operand as typed — under `-R`, the operand joined with the
-descendant's part below it (the walk key with the operand's canonical prefix, from
-`VfsAccess::real_path(operand, false)`, stripped; the walk key itself when stripping does not apply;
-`unverified` for descendants) (`ref` for a plain operand: `0640`; the always-"changed" wording is the
-reference's, §9.2).
+`u32` of row 1) and the symbolic form needs the current mode first (`stat(follow = true)`, as `chmod`
+in the kernel follows a final symlink — the V15 through-link row, §9.3 item 3; the reference's command
+leaves the target's mode unchanged). A failure is `fs_err::diag(ctx, "chmod", "access", FILE, code)` —
+the reference's own verb is in `chmod: cannot access '<FILE>': <reason>` (`ref`). With `-R`, a directory
+operand is chmod'ed itself first, then every descendant from `VfsAccess::walk(operand,
+maxTraversalDepth, maxTraversalEntries)` (§5.32 row 12; the walk yields descendants only, in key
+order, each with its node stat) is chmod'ed by the same call — for a symbolic MODE the walk's stat
+supplies the node mode, and a symlink entry is chmod'ed through its target like any operand (V15),
+not as a link entry. A non-directory operand under `-R` is chmod'ed alone (the walk is not called).
+With `-v`, each success prints `mode of '<path>' changed to <mode>\n` where `<mode>` is the resulting
+mode zero-padded to four octal digits (wider when the value needs it) and `<path>` is the operand as
+typed — under `-R`, the operand joined with the descendant's part below it (the walk key with the
+operand's canonical prefix, from `VfsAccess::real_path(operand)`, stripped; any error from that call,
+or a prefix that does not strip, prints the walk key itself; `unverified` for descendants) (`ref` for a
+plain operand: `0640`; the always-"changed" wording is the reference's, §9.2).
 
 ### 5.25 `mktemp` (S5)
 
@@ -1247,8 +1249,9 @@ template error below; the slice records it and amends). A template (after suffix
 component does not end with a run of at least three `X`:
 `mktemp: too few X's in template '<template as typed>'`. A suffix containing `/`:
 `mktemp: invalid suffix '<suffix>', contains directory separator`. Creation: try up to
-`maxLoopIterations` minted names (§5.32 row 11) with `VfsAccess::create_exclusive(path, 0o600)` for a
-file, `VfsAccess::mkdir(path, false, Some(0o700))` for `-d`; `Exists` retries with fresh draws, any
+`maxLoopIterations` minted names (§5.32 row 11) with `VfsAccess::create_exclusive(path, 0o600, false)`
+for a file (the `directory` argument of the kernel call), `VfsAccess::mkdir(path, false, Some(0o700))`
+for `-d`; `Exists` retries with fresh draws, any
 other code (or exhaustion) gives `mktemp: failed to create file via template '<template as typed>':
 <reason>` (`directory` for `-d`), the §4.2 reason words, status 1. With `-u` one name is minted and
 printed with no creation and no existence check. On success the printed name plus `\n` is the only
@@ -1256,8 +1259,9 @@ output.
 
 ### 5.26 `cp` (S6)
 
-Usage: `cp [OPTION]... SOURCE... DEST`. The transfer itself is `VfsAccess::copy(src, dst)` once per
-source — content, mode and mtime travel with the node (L7a `transfer`), a symlink source is copied as a
+Usage: `cp [OPTION]... SOURCE... DEST`. The transfer itself is `VfsAccess::copy(src, dst, recursive)`
+once per source, `recursive` being the `-r`/`-R` flag as given — content, mode and mtime travel with
+the node (L7a `transfer`), a symlink source is copied as a
 symlink, a missing destination parent is created by the VFS write rule, and an existing destination is
 replaced wholesale (`ref` on each point). `-p` is therefore accepted and changes nothing observable
 (§9.2). The command owns only destination resolution, the rejections below, and the messages.
@@ -1282,15 +1286,18 @@ Per SOURCE (in order; later sources still run after a failure, final status 1 if
    or ends in `/.` shapes) the destination is DEST itself (`unverified`). Otherwise DEST as typed.
 2. `stat(follow = false)` SOURCE: fails → `cp: cannot stat '<SOURCE>': <reason>`.
 3. SOURCE is a `Dir` and not recursive → `cp: -r not specified; omitting directory '<SOURCE>'`, skip.
-4. SOURCE and final destination resolve to the same key (compare
-   `VfsAccess::real_path(..., false)` of both, `None` on either side meaning "cannot tell, proceed"):
+4. SOURCE and final destination resolve to the same key (compare the `VfsReply::Path` of
+   `VfsAccess::real_path(SOURCE)` and of the final destination byte for byte; any error from either
+   call means "cannot tell, proceed", except `Code::NoSpace`, which is `fs_err::fail_of`):
    `cp: '<SOURCE as typed>' and '<final destination as constructed>' are the same file`, skip (`GNU`
    quoting, `P-L9b-13`: the reference prints the second path resolved absolute).
-5. Recursive, SOURCE is a `Dir`, and the destination's canonical path is the source's plus a `/…`
-   suffix: `cp: cannot copy a directory, '<SOURCE>', into itself, '<destination as constructed>'`,
+5. Recursive, SOURCE is a `Dir`, and the destination's canonical path (the same two `real_path`
+   results; when the destination does not exist yet, its absolute normalization against the cwd — the
+   normalization `VfsAccess` itself applies) is the source's plus a `/…` suffix:
+   `cp: cannot copy a directory, '<SOURCE>', into itself, '<destination as constructed>'`,
    skip (`GNU` quoting, same row).
 6. `-n` and the destination exists (`stat(follow = false)` succeeds): silent skip, not a failure.
-7. `VfsAccess::copy(SOURCE, final destination)`; on error
+7. `VfsAccess::copy(SOURCE, final destination, recursive)`; on error
    `cp: cannot copy '<SOURCE>' to '<final destination>': <reason>` (a `fs_err` reason after a custom
    prefix — the one two-operand diagnostic shape of this slice, written inline, not via `diag`).
 8. On success with `-v`: `'<SOURCE as typed>' -> '<final destination as constructed>'\n` on stdout
@@ -1327,12 +1334,14 @@ Per invocation:
 2. With `-f`: `VfsAccess::remove(LINK_NAME, recursive = false, force = true)` first; a failure other
    than `NotFound` is `ln: failed to create link '<LINK_NAME>': <reason>`, status 1. This is what makes
    `-n` a no-op: the link node itself is removed, never its target directory's contents (`ref`).
-3. Symlink: `VfsAccess::symlink(LINK_NAME, TARGET)` — TARGET stored byte for byte, never resolved.
-   Hard link: `stat(TARGET, follow = false)`: missing → cannot-stat row
+3. Symlink: `VfsAccess::symlink(TARGET, LINK_NAME)` — the kernel call is
+   `symlink(link_target, link_path)`: TARGET is stored byte for byte, never resolved, LINK_NAME is the
+   link created. Hard link: `stat(TARGET, follow = false)`: missing → cannot-stat row
    (`ln: failed to create hard link '<LINK_NAME>' => '<TARGET>'` is **not** used; the row is
    `ln: cannot stat '<TARGET>': <reason>`, `unverified` text); a `Dir` →
-   `ln: '<TARGET>': hard link not allowed for directory`; else `VfsAccess::hard_link(LINK_NAME, TARGET)`
-   (content is shared until first write, L7a; its `Permission` answer maps to the cannot-create row).
+   `ln: '<TARGET>': hard link not allowed for directory`; else `VfsAccess::hard_link(TARGET, LINK_NAME)`
+   — the kernel call is `hard_link(existing_path, new_path)` (content is shared until first write, L7a;
+   its `Permission` answer maps to the cannot-create row).
 4. Create failure: `ln: failed to create link '<LINK_NAME>': <reason>`, status 1 (a `fs_err` reason
    after this prefix).
 5. With `-v`: `'<LINK_NAME as typed>' -> '<TARGET as typed>'\n`, status 0.
@@ -1387,7 +1396,7 @@ print literally, `ref` for `%05s` and `%-10n`):
 | `%A` | `mode_fmt::mode_string` (10 bytes) |
 | `%F` | `mode_fmt::kind_words` of the followed kind |
 | `%U`, `%G` | the literal words `user` and `group` |
-| `%u`, `%g` | `Stat.uid`, `Stat.gid` decimal |
+| `%u`, `%g` | the shell process info ids `ctx.fiber.shell.process_info.uid` / `.gid`, decimal (`Stat` carries no ids, §4.1; the defaults are 1000/1000) |
 
 **Default block** (exactly four lines; the time is the one time-bearing field and is pinned only through
 its shape in cases, §6.0 rule 3):
@@ -1510,7 +1519,7 @@ classification order).
 | 9 | `seq` generation | `bash: seq: iteration limit exceeded (N iterations)… maxLoopIterations` when the loop would take a (`maxLoopIterations` + 1)-th step; stdout of the whole invocation stays empty | `Fail::CmdLimit` label `iteration`; counted by the frame per generated value |
 | 10 | `yes` line longer than `C` (§5.12) | `bash: yes: output size limit exceeded (N bytes)… maxOutputSize` with `N` = maxOutputSize (the label and fallback of `support::limit`, `ref`) | `Fail::CmdLimit` label `output size` |
 | 11 | `mktemp` retries, `readlink -f` chain | `bash: <cmd>: iteration limit exceeded (N iterations)… maxLoopIterations` per created candidate / followed link | `Fail::CmdLimit` label `iteration` |
-| 12 | `cp` (through `transfer`), `chmod -R`, `ls -R` traversal | `maxTraversalDepth` / `maxTraversalEntries` with the texts the pilot already produces (`MemError::Limit` of the named id) | `cp`: inside the kernel `transfer`, unchanged. `chmod -R`: `VfsAccess::walk` with `maxTraversalDepth`/`maxTraversalEntries` saturated into `u32` (depth silently bounds the walk, as the kernel does); its `Code::TooLarge` answer becomes `Fail::Mem(MemError::Limit(id_of_index("maxTraversalEntries")))`. `ls`: the pilot's counters and failure, unchanged |
+| 12 | `cp` (through `transfer`), `chmod -R`, `ls -R` traversal | `maxTraversalDepth` / `maxTraversalEntries` with the texts the pilot already produces (`MemError::Limit` of the named id) | `cp`: inside the kernel `transfer`, unchanged. `chmod -R`: `VfsAccess::walk` with `maxTraversalDepth`/`maxTraversalEntries` saturated into `u32` (depth silently bounds the walk, as the kernel does); its `Code::TooLarge` answer becomes the pilot's traversal failure (`Fail::Mem(MemError::Limit(limits::id_of_index(index)))` with `index = limits::index_of("maxTraversalEntries")`, as `ls.rs` resolves it). `ls`: the pilot's counters and failure, unchanged |
 
 Exec output cap (§5.32 row 2's channel side) and the recorded snapshot compare on **limitName**: every
 row above carries the `limit` name of its `Fail` as built (`maxInputBytes`, `maxStringLength`,
@@ -2034,7 +2043,7 @@ Shared files: `short.txt` (`hello\n`), `sixty.txt` (60 times `a`), `bin.dat` (ba
 | 17-base64-operands | missing file, directory operand `d`, two files = one stream, file then missing file (no stdout), `-` stdin operand, `-- short.txt` |
 | 18-base64-scan | `-w abc`, `-w -1`, trailing `-w`, `-i`, `--ignore-garbage`, `--decode short.txt` (works), `-x`, `--bogus`, `-dw0` bundle on stdin |
 | 19-sleep-basic | `sleep 0`, `sleep 0.01`, `sleep 0.01 0.02`, suffixes `0.01s`, `0.0001m`, each `; echo ok` (never a real-second assert) |
-| 20-sleep-grammar | bare, `abc`, `-1`, `1x`, `.5`, `1e-3`, `+0.01`, `0.01S`, `0.01sm`, `0.` (legal), `00.10` (legal), bad second word after good first |
+| 20-sleep-grammar | bare, `abc`, `-1`, `1x`, `0.01S`, `0.01sm`, `Infinity`, `''`, bare `s` (invalid); `.5`, `1e-3`, `+0.01`, `0.`, `00.10` (legal, each `; echo ok`); bad second word after good first |
 | 21-printf-v-basic | the five §5.11 happy steps: assign+echo, value reuse inside a later `-v`, exported stays exported (`env \| grep '^ev=new'`), newline inside value counted by `wc -c`, `_underscore` and `A1` names |
 | 22-printf-v-scope | array untouched (`${a[0]}`/`${a[1]}`/`$a`), function local not leaked, function new variable, `declare -i` literal `2+3`, pipeline stage assignment invisible afterwards |
 | 23-printf-v-errors | missing var word (1), `1bad` (2), `a-b` (2), `-v v` no format (2), read-only variable (1) |
@@ -2045,11 +2054,15 @@ Shared files: `short.txt` (`hello\n`), `sixty.txt` (60 times `a`), `bin.dat` (ba
 | 28-yes-loopcap | `maxLoopIterations: 5`: `yes`, `yes hello`, `yes \| wc -l` |
 | 29-yes-outputcap | `maxOutputSize: 25` (`yes abcdefghij` two lines, `yes x \| wc -c` = 24), `maxOutputSize: 5` (126 row), `maxStringLength: 25, maxOutputSize: 1000` (two lines) |
 
-Ids 30-34: `date` civil corners (`seconds` leap day 2000 vs 1900, `@-86400`, year padding `%Y` of 999 and
-10000 through grammar row 4), `seq` output-cap behaviour under `maxOutputSize: 25` (this Case records
-whichever of "126 with no stdout" the reference gives and amends §5.32 row 2's `seq` mention if needed),
-`base64 -d -w0` on a file, `sleep` big-suffix saturations (`sleep 1e1` is an error, `sleep 100000000d` is
-immediate virtual), and one shared mixed pipeline case per command. The builder names them at record time.
+Ids 30-34: `date` civil corners (leap day 2000 vs 1900, `@-86400`, year padding `%Y` of 999 and 10000
+through grammar row 4) plus the Group D `P-L9b-16` steps (JS-valid strings outside §5.8.1 — an RFC/GMT
+form and a six-digit fraction — answering "invalid date"), `base64` limit cases with
+`engine.executionLimits` (encoded size, wrapped-line newline count at small `maxArrayElements`, output
+size on encode, decoded and output size on decode — the §5.9 table's texts, 126, no stdout), `seq`
+output behaviour under `maxOutputSize: 25` (records whichever answer the reference gives and amends
+§5.32 row 2's `seq` mention if needed), `sleep` saturations (`sleep 1e3` legal and immediate-virtual,
+`sleep 100000000d` likewise), and one shared mixed pipeline case per command. The builder names them at
+record time.
 
 ### 6.3 Slice S3 (26 cases)
 
@@ -2081,7 +2094,7 @@ Shared files: `dup.txt` (`a a b a c c c b`), `case.txt` (`A a B b`), `nonl.txt` 
 | 19-paste-serial | `-s` one file, `-s` two files, `-s -d,`, `-s -d ',:'` cycle restart per file |
 | 20-paste-stdin | `paste - -` (4 stdin lines paired), `paste - - -` (5 lines), `paste -s - -` (dealt 1,3,5 / 2,4), `paste f1.txt -` with stdin, no FILE (usage line, 1) |
 | 21-paste-errors | missing file cancels output, middle missing (`f1`), `-d` with no word, `--bogus`, `-x`, `paste -- f1.txt` |
-| 22-limits-input | `maxInputBytes: 12, maxStringLength: 1048576`: `uniq`/`tac`/`rev`/`nl`/`paste` on a 13-byte file — the §5.32 row 1 text and 126 |
+| 22-limits-input | `maxInputBytes: 12`: `uniq`/`tac`/`rev`/`nl`/`paste` on a 13-byte file — stderr `bash: <cmd>: aggregate input size limit exceeded (12 bytes)`, `limitName` `maxInputBytes`, 126, no stdout (§5.32 row 1); plus a two-file 7+6-byte step proving the aggregate (not per-file) count |
 
 Ids 23-26: folded-case-only difference under `-i` with non-ASCII letters (records the `unverified` of
 §5.13 and amends it), `rev` of a 300-byte single line, `nl` with `-w 20` and a 25-digit start attempt
@@ -2194,7 +2207,8 @@ command. Named at record time.
 Shared files: `banana.txt`, `Apple.txt`, `cherry.txt`, `.dotfile`, `.dotdir/x`, `sub/inner.txt`,
 `sub/deep/leaf.txt`, `exec.sh` (mode 493), `small` (1 byte), size fixtures for 10. Link fixtures come
 from `ln -s` in-step; mtime fixtures from `touch -d '1965-03-04 12:00:00'`-style steps (§6.0 rule 3) —
-those cases carry `pending-l9b-s5` (and link cases `pending-l9b-s6`) until both slices land.
+those cases are excluded under `pending-fixtures-s5-s6` in S7's own test file until both slices land
+(§2.4 item 6).
 
 | Id | What |
 |---|---|
@@ -2222,10 +2236,11 @@ three-level tree with a failing operand in front. Named at record time.
 
 1. `make check` green (clippy zero warnings on the slice's files), and the lane's size and R4 reports
    delivered (§8).
-2. `node --test test/parity/l9b-s<n>.test.mjs`: every Group A case of the slice diffs empty under the
-   empty divergence whitelist; every Group D case passes under its row and **fails** when the same case
-   is run with the divergence file emptied (negative control, run once per row and quoted in the report);
-   the global replay over every existing lot stays at zero divergence.
+2. `node --test test/parity/l9b-s<n>.test.mjs`: every Group A case of the slice diffs empty with no
+   local exclusions loaded; every Group D case passes under its row in the test file's local map
+   (§2.4 item 5) and **fails** when the same case is run with that map emptied (negative control, run
+   once per row and quoted in the report); the global replay over every existing lot stays at zero
+   divergence.
 3. The slice's direct tests `node --test test/l9b-s<n>*.test.mjs` cover, file by file: every exit code of
    §5 (1 and 2 where they exist), every `unverified` the slice recorded (now pinned by the snapshot, and
    this spec amended in the same PR when the recorded text differs), and the `sandbox` subjects its
@@ -2243,8 +2258,9 @@ three-level tree with a failing operand in front. Named at record time.
 7. Determinism (S2): a fixed script over `date`/`sleep`/`printf %(…)T` gives identical output in two
    fresh shells, and `make fuzz-diff` (600 iterations) is green on the branch.
 8. Size: the gzip delta of `dist/js/kernel/kernel.core.wasm` against the slice's base is at or under
-   its cap of §2.3, and each command of the slice fits its SZ family class (`size-gate` classification:
-   new names added to `size-budget.json` classes **by the conductor**, the slice only reports them).
+   its cap of §2.3 (a core-delta stop line, `HELP` bytes included and split out in the report); SZ
+   family fit is not a slice gate — the slice reports its names and their `size-budget.json` classes,
+   and the conductor checks family fit when it registers the names.
 9. R4: no new panic site (`unwrap`/`expect`/`panic!`/`assert!`/indexing panic path named by the SZ
    rules) outside `#[cfg(test)]` in the slice's diff; the test-code delta is reported, not hidden.
 10. Scope: `git diff --stat` against the base touches only the slice's allowed paths (§3); any extra is
@@ -2253,7 +2269,8 @@ three-level tree with a failing operand in front. Named at record time.
 ## 8. Builder reports
 
 Each slice's PR description carries, in this order (the conductor rejects a PR without them):
-(1) the gzip delta against its cap, with the per-command split when it is over half the cap;
+(1) the gzip delta against its cap, with the `HELP` literals' raw bytes split out (and the per-command
+split when the rest is over half the cap);
 (2) the R4 delta split production/test; (3) per `P-L9b-`/`S-L9b-` row it ships: the Group D case id, the
 negative-control output of §7 gate 2, and the rollback switch taken from §9.1's table (what to flip if
 the conductor refuses the row); (4) every `unverified` it pinned and the spec lines it amended;
@@ -2263,10 +2280,13 @@ the exclusion id it requests.
 
 ## 9. Decisions, proposed divergence rows and open points
 
-Row ids here are this spec's (`P-L9b-<n>`, `S-L9b-<n>`); the conductor maps each accepted row to a `V`
-number of `DIVERGENCES.md` before the owning slice branches (§2.4 item 5). The rule of choice is
-L9b-1 §9.1's: a GNU row is proposed only where the reference silently returns other data on a valid GNU
-invocation (or destroys data); everything else keeps parity (§9.2).
+Row ids here are this spec's (`P-L9b-<n>`, `S-L9b-<n>`); no `V` numbers exist yet — the conductor maps
+each accepted row to a `V` number of `DIVERGENCES.md` at merge time, and lanes key their test-file
+exclusions by the `P-`/`S-` ids (§2.4 item 5). The rule of choice is L9b-1 §9.1's: a GNU row is proposed
+only where the reference silently returns other data on a valid GNU invocation (or destroys data);
+everything else keeps parity (§9.2). `P-L9b-16` is the one deliberate exception in kind (a closed
+grammar where the reference is open-ended), proposed because reproducing a JavaScript `Date` parse is
+out of scope for a leaf lot and every rejected string fails with a diagnostic, never with other data.
 
 ### 9.1 Proposed rows
 
@@ -2287,6 +2307,7 @@ invocation (or destroys data); everything else keeps parity (§9.2).
 | `P-L9b-13` | `cp`, `mv` | All two-path messages quote the constructed destination, never a resolved absolute path (§§5.26-5.27). Rollback: print the `real_path` form |
 | `P-L9b-14` | `ls -R` | Descends below symlinked directories (§5.31). Rollback: error on the second level below any operand reached through a symlink |
 | `P-L9b-15` | `ls -l` | Prints true permission bits via the shared mode string (§5.31). Rollback: constant per-kind strings via `mode_fmt` flag |
+| `P-L9b-16` | `date`, `touch -d` | The `-d` grammar is the closed table of §5.8.1; strings the reference's JavaScript `Date` parse accepts outside it (RFC/GMT forms, loose spacing, over-long fractions) answer "invalid date" (§§5.8.1, 5.23). Rollback: widen `parse_date_ms` row by row toward the JS grammar (no cheap exact rollback; refusing this row blocks `date -d` on those forms in a later lot instead) |
 | `S-L9b-1` | `date`, `sleep`, `printf` | "Now" is the virtual clock unless granted (§§5.8.0, 5.10, 5.11) — EVOL D9/S11, a `sandbox` row by design, no rollback inside the sandbox |
 | `S-L9b-2` | `ls -l` dates | The recent/old window is measured against the same virtual now (§5.31); a consequence of `S-L9b-1` registered separately because scripts can observe it without `date` |
 | `S-L9b-3` | `mktemp` | Names are deterministic per shell (fixed seed generator, §5.25); `sandbox` (S11 entropy is virtual). Uniqueness within the volume is enforced by exclusive create, not by entropy |
@@ -2305,7 +2326,7 @@ invocation (or destroys data); everything else keeps parity (§9.2).
 - Reference renderings that differ from GNU but lose no data: `uniq -c` width 4; `chmod -v` "changed to"
   even for an unchanged mode; `stat %A` without `s`/`t` letters; `ls -l total` as an entry count; the
   `ls` dangling-entry fallback fields; `readlink -f` resolving only the final component and printing the
-  loop-closing path; `which`'s existence-only test (no execute bit); `sleep`'s closed interval grammar;
+  loop-closing path; `which`'s existence-only test (no execute bit); `sleep`'s `Number`-plus-one-suffix interval grammar (§5.10);
   `cp`'s always-preserve mode (which coincides with the kernel `transfer`, so `-p` is honest there).
 - The `printf` format-kernel messages and statuses (L8b territory, e.g. `%n` ⇒ `[sprintf] unexpected
   placeholder`, status 1) — S2 changes nothing there.
@@ -2337,6 +2358,7 @@ invocation (or destroys data); everything else keeps parity (§9.2).
 8. **Open `unverified` points** are tagged inline where they live (values of `nl` START/INCR errors,
    `mktemp` extra-operand text, `date -I` vs `-R` precedence, `touch` requires-an-argument text, `chmod`
    options-after-MODE, `ln`'s cannot-stat text, `ls` `-a`/`-A` order and `-S`/`-t` order, `uniq -i`
-   non-ASCII folding, `rev`'s `-xy` quote and absent `--`, stat's trailing `-c`). Each owner slice pins
-   its own by recording (§7 gate 3); none changes a slice boundary.
+   non-ASCII folding, `rev`'s `-xy` quote and absent `--`, stat's trailing `-c`, `dirname` inner-slash
+   composition, `printf -v` on a nameref). Each owner slice pins its own by recording (§7 gate 3);
+   none changes a slice boundary.
 
