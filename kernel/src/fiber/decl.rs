@@ -978,3 +978,143 @@ impl Fiber {
                 line.try_push(b' ')?;
                 line.try_extend_from_slice(name)?;
                 match self.env.get(name) {
+                    Some(e) => {
+                        line.try_push(b'=')?;
+                        super::super::xform::dq_value(e.value.as_slice(), &mut line)?;
+                    }
+                    None => {}
+                }
+            }
+        }
+        self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
+        self.write_line(&[line.as_slice(), b"\n".as_slice()])
+    }
+
+    pub(super) fn print_named_p(&mut self, name: &[u8]) -> Result<bool, Fail> {
+        if name == b"PIPESTATUS" && self.arrays.pipestatus.is_some() {
+            self.materialize_pipestatus()?;
+        }
+        let found = self.env.get(name).is_some()
+            || self.arrays.arrays.contains_key(name)
+            || self.arrays.has_attr(name, VarAttrs::DECLARED)
+            || self.local_declared(name);
+        if found {
+            self.p_entry(name)?;
+            Ok(true)
+        } else {
+            self.diag(&[b"declare: ", name, b": not found"], 1)?;
+            Ok(false)
+        }
+    }
+
+    fn list_p_all(&mut self, flags: &DeclFlags) -> Result<(), Fail> {
+        if self.arrays.pipestatus.is_some() {
+            self.materialize_pipestatus()?;
+        }
+        let names = self.sorted_names(true)?;
+        let has_r = flags.set & VarAttrs::READONLY != 0;
+        let has_x = flags.set & VarAttrs::EXPORTED != 0;
+        let has_n = flags.set & VarAttrs::NAMEREF != 0;
+        for name in names.iter() {
+            let nm = name.as_slice();
+            let type_ok = match self.arrays.arrays.get(nm) {
+                Some(ShellArray::Indexed(_)) => !flags.assoc,
+                Some(ShellArray::Assoc(_)) => !flags.indexed,
+                None => !flags.indexed && !flags.assoc,
+            };
+            let attr_ok = (!has_r || self.arrays.has_attr(nm, VarAttrs::READONLY))
+                && (!has_x || self.name_exported(nm))
+                && (!has_n || self.arrays.has_attr(nm, VarAttrs::NAMEREF));
+            if type_ok && attr_ok {
+                self.p_entry(nm)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn list_bare(&mut self) -> Result<(), Fail> {
+        let names = self.sorted_names(false)?;
+        for name in names.iter() {
+            let nm = name.as_slice();
+            if self.arrays.arrays.contains_key(nm) {
+                continue;
+            }
+            let mut line = KBytes::new_in(&self.scratch);
+            line.try_extend_from_slice(nm)?;
+            line.try_push(b'=')?;
+            match self.env.get(nm) {
+                Some(e) => super::super::xform::shell_word_value(e.value.as_slice(), &mut line)?,
+                None => {}
+            }
+            self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
+            self.write_line(&[line.as_slice(), b"\n".as_slice()])?;
+        }
+        Ok(())
+    }
+
+    fn list_arrays_kind(&mut self, assoc: bool) -> Result<(), Fail> {
+        if self.arrays.pipestatus.is_some() {
+            self.materialize_pipestatus()?;
+        }
+        let names = self.sorted_names(true)?;
+        for name in names.iter() {
+            let nm = name.as_slice();
+            let is_assoc = matches!(self.arrays.arrays.get(nm), Some(ShellArray::Assoc(_)));
+            let is_indexed = matches!(self.arrays.arrays.get(nm), Some(ShellArray::Indexed(_)));
+            if (assoc && is_assoc) || (!assoc && is_indexed) {
+                self.p_entry(nm)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn list_readonly(&mut self) -> Result<(), Fail> {
+        let names = self.sorted_names(false)?;
+        for name in names.iter() {
+            let nm = name.as_slice();
+            if !self.arrays.has_attr(nm, VarAttrs::READONLY) {
+                continue;
+            }
+            let mut line = KBytes::new_in(&self.scratch);
+            line.try_extend_from_slice(b"declare -r ")?;
+            line.try_extend_from_slice(nm)?;
+            line.try_extend_from_slice(b"=\"")?;
+            match self.env.get(nm) {
+                Some(e) => {
+                    for &b in e.value.as_slice() {
+                        if b == b'\\' || b == b'"' {
+                            line.try_push(b'\\')?;
+                        }
+                        line.try_push(b)?;
+                    }
+                }
+                None => {}
+            }
+            line.try_extend_from_slice(b"\"\n")?;
+            self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
+            self.write_line(&[line.as_slice()])?;
+        }
+        Ok(())
+    }
+
+    fn list_exported(&mut self) -> Result<(), Fail> {
+        let mut names: KVec<KBytes> = KVec::new_in(&self.scratch);
+        for (n, e) in self.env.iter() {
+            let nm = n.bytes();
+            if listable_name(nm) && !nm.starts_with(b"BASH_ALIAS_") && (e.exported || self.arrays.has_attr(nm, VarAttrs::EXPORTED)) {
+                names.try_push(bytes_in(nm, &self.scratch)?)?;
+            }
+        }
+        self.charge_names(names.len())?;
+        Self::sort_kbytes(names.as_mut_slice());
+        for name in names.iter() {
+            let nm = name.as_slice();
+            let mut line = KBytes::new_in(&self.scratch);
+            line.try_extend_from_slice(b"declare -x ")?;
+            line.try_extend_from_slice(nm)?;
+            line.try_push(b'=')?;
+            match self.env.get(nm) {
+                Some(e) => super::super::xform::dq_value(e.value.as_slice(), &mut line)?,
+                None => {}
+            }
+            self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
