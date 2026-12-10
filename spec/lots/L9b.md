@@ -89,7 +89,7 @@ at status 1; status 2 remains only for a wholly bare `printf` (§5.11, cases `l9
 (one byte reserved for the newline) (§5.8.0, §5.32 rows 5-6, cases `l9b-s2/07`, `l9b-s2/33`).
 **(E23)** `cp` and `mv` with zero operands and with one operand both print
 `missing destination file operand`; `mv` onto the same literal key is a silent no-op at status 0
-(§§5.26-5.27, cases `l9b-s6/07`, `l9b-s6/10`-`l9b-s6/11`). **(E24)** In `cp` only the row-3
+(§§5.26-5.27, cases `l9b-s6/07`, `l9b-s6/10`-`l9b-s6/11`). **(E24)** In `cp` the row-3 source
 directory test reads the followed kind (a symlink to a directory is omitted without `-r` and copied
 as a link with `-r`); a directory copied onto an existing file fails with the recorded `EEXIST`
 leak text, not the generic row-7 text (§5.26, cases `l9b-s6/25`, `l9b-s6/28`). **(E25)** `ln` on a
@@ -1616,7 +1616,8 @@ below (the empty form is `ref`, case `l9b-s6/20`, pinned through its three non-`
 Any other `%` prints one `%` and the following byte is then scanned again from scratch — so `%%`
 prints `%%` (it never collapses), `%%s` prints `%` plus the size, an unknown `%Q` prints `%Q`, and
 width or flags between `%` and the letter make the whole thing print literally (`%05s`, `%-10n`); a
-trailing `%` prints `%` (each `ref`, case `l9b-s6/20`):
+trailing `%` prints `%` (`ref`: case `l9b-s6/20` for `%%`, `%Q`, the width forms and the trailing
+`%`; the `%%s` shape is from the S6 lane's black-box probes reported with that case):
 
 | Directive | Prints |
 |---|---|
