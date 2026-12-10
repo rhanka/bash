@@ -2,7 +2,8 @@
 // metadata (P-L9b-17, section 7 gate 3), and snapshot-pinned texts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Bash, INTERNAL } from "./kt.mjs";
+import { Bash, INTERNAL, dec, enc, internal, module } from "./kt.mjs";
+import { Instance } from "../host/core/instance.js";
 
 const FILES = {
   "/home/user/a.txt": "alpha\n",
@@ -86,6 +87,32 @@ test("cp directory metadata: fresh destinations are 0755 at epoch, merged ones k
   assert.deepEqual([merged.mode, merged.mtime.getTime()], [0o700, 987654321000]);
   assert.deepEqual((await bash.fs.readFile("/home/user/parent/d/only.txt")).toString(), "keep\n");
   assert.deepEqual((await bash.fs.readFile("/home/user/parent/d/f.txt")).toString(), "eff\n");
+});
+
+// Round-2 blocking (PR #109): a cp suspended on a host VfsAccess and then cancelled must
+// drop its frame buffers. The operand copies are ~40 kB, so the leak is visible in the
+// engine usage after cancel (measured: 43,154 B above the pre-spawn baseline with the
+// ManuallyDrop frame, 3,065 B with the folded plain-field frame).
+test("cp suspended on a host access releases its buffers when the fiber is cancelled", () => {
+  const { engine } = new Instance(module, internal());
+  engine.configure(2048n * 65_536n);
+  const vfs = engine.Vfs.create(10_000_000n);
+  vfs.mountHost(enc("/host"), 1);
+  const shell = engine.Shell.create(vfs, {
+    limits: { profile: "micro", overrides: [] },
+    grants: { customCommands: true, hostFs: true },
+    customCommands: [], env: [], cwd: undefined, defaultLayout: false, trace: false, coverage: false,
+  });
+  const before = engine.usage().used;
+  const fiber = engine.Fiber.spawn(shell, undefined, {
+    script: enc(`cp /host/${"x".repeat(20_000)}.txt /copy`), args: [], env: [], replaceEnv: false, rawScript: false,
+  });
+  assert.equal(fiber.run(1_000_000n).tag, "host-call");
+  assert.ok(engine.usage().used - before > 40_000n, "the suspended cp holds its operand copies");
+  assert.equal(fiber.cancel("aborted").status, "aborted");
+  fiber.takeStdout(1 << 20);
+  assert.equal(dec(fiber.takeStderr(1 << 20)), "bash: execution aborted\n");
+  assert.ok(engine.usage().used - before < 10_000n, "cancel released the suspended cp frame");
 });
 
 
