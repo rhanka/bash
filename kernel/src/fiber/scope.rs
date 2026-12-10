@@ -447,20 +447,6 @@ impl Fiber {
         matches!(self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))), Some(Frame::Func(fr)) if fr.cells.position(name).is_some())
     }
 
-    /// True when the innermost active cell for `name` is declared local in its frame.
-    pub(super) fn local_declared(&self, name: &[u8]) -> bool {
-        for frame in self.vm.frames.iter().rev() {
-            if let Frame::Func(f) = frame {
-                if let Some(cell) = f.cells.get(name) {
-                    if !cell.fully_unset {
-                        return cell.local_declared;
-                    }
-                }
-            }
-        }
-        false
-    }
-
     /// Takes the saved binding out of the innermost active cell for `name`, if any.
     pub(super) fn take_innermost_binding(&mut self, name: &[u8], s_out: &mut Option<EnvValue>, a_out: &mut Option<ShellArray>) -> bool {
         let Some(at) = self.vm.frames.iter().rposition(|f| matches!(f, Frame::Func(_))) else { return false };
