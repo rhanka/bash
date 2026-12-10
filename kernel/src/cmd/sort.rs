@@ -871,17 +871,15 @@ impl SortFrame {
         Ok(())
     }
 
-    fn range_at(&self, line_idx: u32, key_idx: usize) -> (usize, usize) {
+    fn key_bytes_at<'a>(&'a self, line: &'a [u8], line_idx: u32, key_idx: usize) -> &'a [u8] {
         let stride = self.key_count().max(1);
         let at = (line_idx as usize).saturating_mul(stride).saturating_add(key_idx);
-        let (s, e) = self.ranges.get(at).copied().unwrap_or((0, 0));
-        (s as usize, e as usize)
-    }
-
-    fn xform_at(&self, line_idx: u32, key_idx: usize) -> &[u8] {
-        let stride = self.key_count().max(1);
-        let at = (line_idx as usize).saturating_mul(stride).saturating_add(key_idx);
-        self.xforms.get(at).map(|b| b.as_slice()).unwrap_or(b"")
+        if self.key_at(key_idx).opts & (D | F) != 0 {
+            self.xforms.get(at).map(|b| b.as_slice()).unwrap_or(b"")
+        } else {
+            let (s, e) = self.ranges.get(at).copied().unwrap_or((0, 0));
+            line.get(s as usize..e as usize).unwrap_or(b"")
+        }
     }
 
     fn cmp_at_ranges(&self, ia: u32, ib: u32, last_resort: bool) -> Result<Ordering, Fail> {
@@ -889,13 +887,7 @@ impl SortFrame {
         let b = self.lines.get(ib as usize).map(|l| l.as_slice()).unwrap_or(b"");
         for ki in 0..self.key_count() {
             let key = self.key_at(ki);
-            let (ka, kb) = if key.opts & (D | F) != 0 {
-                (self.xform_at(ia, ki), self.xform_at(ib, ki))
-            } else {
-                let (sa, ea) = self.range_at(ia, ki);
-                let (sb, eb) = self.range_at(ib, ki);
-                (a.get(sa..ea).unwrap_or(b""), b.get(sb..eb).unwrap_or(b""))
-            };
+            let (ka, kb) = (self.key_bytes_at(a, ia, ki), self.key_bytes_at(b, ib, ki));
             let c = cmp_typed(ka, kb, key.opts);
             let c = if key.opts & R != 0 { c.reverse() } else { c };
             if c != Ordering::Equal {
