@@ -1,4 +1,4 @@
-use super::cmd_mkdir::{Phase, Task};
+use super::cmd_mkdir::{begin, Phase, Task};
 use super::support::date_parse::{parse_date_ms, parse_stamp_ms};
 use super::support::fs_err;
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
@@ -10,12 +10,8 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "touch", kind: CommandKin
 enum TimeSel { Date(usize, usize), Stamp(usize, usize), Ref(usize, usize) }
 
 fn requires_arg(ctx: &mut CmdCtx<'_>, letter: u8) -> Result<CmdPoll, Fail> {
-    let text: &[u8] = match letter {
-        b'd' => b"option requires an argument -- 'd'",
-        b't' => b"option requires an argument -- 't'",
-        _ => b"option requires an argument -- 'r'",
-    };
-    support::usage_error(ctx, "touch", text, 1)
+    support::write_stderr_parts(ctx, &[b"touch: option requires an argument -- '", &[letter], b"'\n"])?;
+    Ok(CmdPoll::Done(1))
 }
 
 fn invalid_date(ctx: &mut CmdCtx<'_>, text: &[u8]) -> Result<CmdPoll, Fail> {
@@ -103,15 +99,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     let neither = !a_flag && !m_flag;
     let ref_pending = ref_word.is_some();
-    let mut operands = KVec::<KBytes>::new_in(budget);
-    for oi in ops.iter() {
-        if let Some(w) = args.get(*oi) { operands.try_push(crate::util::bytes_in(w.as_slice(), budget)?)?; }
-    }
-    let nops = operands.len();
+    let (mut operands, tasks, mut vals) = begin(ctx, &args, &ops, &[])?;
     if let Some(w) = ref_word { operands.try_push(w)?; }
-    let mut tasks = KVec::<Task>::new_in(budget);
-    for _ in 0..nops { tasks.try_push(Task::Not)?; }
-    let mut vals = KVec::<bool>::new_in(budget);
     push_bits(&mut vals, t as u64, 64)?;
     for b in [a_flag || neither, m_flag || neither, nocreate, ref_pending, false, false, false, false] { vals.try_push(b)?; }
     let mut frame = Touch { args: operands, tasks, vals, probe: None };
