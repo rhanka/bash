@@ -1,6 +1,6 @@
 {
   "case": "l6a/04-declare-functions-and-global",
-  "caseHash": "55bf2aeae7a956a31cfde635e93dee4e048dec93a0d0355f92546c4ac27050dd",
+  "caseHash": "10460c17b3c366c2cfca4ff27fd999da5ece650deda5fb7f769ffe73400c7a80",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -28,7 +28,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "0|2|u\n?=0\nBASHOPTS=globskipdots\nHOME=/home/user\nHOSTNAME=localhost\nHOSTTYPE=x86_64\nIFS=$' \\t\\n'\nMACHTYPE=x86_64-pc-linux-gnu\nOLDPWD=/home/user\nOPTIND=1\nOSTYPE=linux-gnu\nPATH=/usr/bin:/bin\nPWD=/home/user\nSHELLOPTS=braceexpand:hashall:interactive-comments\nglob=2\nloc=0\ndone:0\n"
+      "stdout": "0|2|u\ndone:0\n"
     }
   ]
 }

@@ -91,6 +91,13 @@ test("l6a/02-declare-print-arrays-filters (V37): declare -p rejected, bare -a/-A
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["pi:a|b c\np:2\na:0\nA:0\n", "bash: typeset: -p: invalid option\n", 0]);
 });
 
+test("l6a/01-declare-print-scalars (V38): bare declare/readonly/export listings deferred", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "s1=x; declare; echo \"d:$?|$s1\"; ro=v; readonly; echo \"r:$?|$ro\"; export EX=1; export; echo \"e:$?|$EX\"",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["d:0|x\nr:0|v\ne:0|1\n", "", 0]);
+});
+
 test("l6a/52-div-subscript-above-max-safe-int (V34): oversized declaration subscript rejected", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec(
     "a=(x); declare a[9007199254740991]=edge; echo \"max:$?:${#a[@]}\"; declare a[9007199254740992]=over; echo \"over:$?:${#a[@]}:${a[9007199254740991]}\"; typeset a[9223372036854775807]=imax ok=1; echo \"imax:$?:${#a[@]}:$ok\"",

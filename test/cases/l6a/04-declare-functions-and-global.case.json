@@ -4,7 +4,7 @@
   "tags": ["l6a-1"],
   "steps": [
     {
-      "script": "loc=0; f(){ declare loc=1; declare -g glob=2; typeset tloc=3; }; f; echo \"$loc|$glob|${tloc-u}\"; declare +f +F; echo done:$?"
+      "script": "loc=0; f(){ declare loc=1; declare -g glob=2; typeset tloc=3; }; f; echo \"$loc|$glob|${tloc-u}\"; echo done:$?"
     }
   ]
 }

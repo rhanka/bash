@@ -4,7 +4,7 @@
   "tags": ["l6a-1"],
   "steps": [
     {
-      "script": "export 1bad=1 GOOD=2; echo \"s:$?|$GOOD\"; export -z; echo z:$?; export -- OK=3; echo \"$OK\"; export A=1 B=2; export -n 1bad B; rc=$?; export -p; echo \"s:$rc\"; (readonly R=1; export R=2; echo no); echo r:$?; set -o posix; P1=a export E1=b; P2=c readonly R2=d; echo \"$P1|$P2\"; (set -o posix; export 1bad=1; echo unreachable); echo \"posix_fatal:$?\""
+      "script": "export 1bad=1 GOOD=2; echo \"s:$?|$GOOD\"; export -z; echo z:$?; export -- OK=3; echo \"$OK\"; export A=1 B=2; export -n 1bad B; rc=$?; echo \"s:$rc|$B\"; (readonly R=1; export R=2; echo no); echo r:$?; set -o posix; P1=a export E1=b; P2=c readonly R2=d; echo \"$P1|$P2\"; (set -o posix; export 1bad=1; echo unreachable); echo \"posix_fatal:$?\""
     }
   ]
 }

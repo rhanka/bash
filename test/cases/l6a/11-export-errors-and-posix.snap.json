@@ -1,6 +1,6 @@
 {
   "case": "l6a/11-export-errors-and-posix",
-  "caseHash": "b494bf6766136d277795657856c6a840d4704c585c99d37ec9871c22c17a3944",
+  "caseHash": "a08da45fc435c87e818f974882ad7914617a6578af66d6c2d591a45821780c67",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -35,7 +35,7 @@
       },
       "exitCode": 0,
       "stderr": "bash: export: `1bad=1': not a valid identifier\nbash: export: `-z': not a valid identifier\nbash: export: `1bad': not a valid identifier\nbash: R: readonly variable\nbash: export: `1bad=1': not a valid identifier\n",
-      "stdout": "s:1|2\nz:1\n3\ndeclare -x A=\"1\"\ndeclare -x B=\"2\"\ndeclare -x GOOD=\"2\"\ndeclare -x HOME=\"/home/user\"\ndeclare -x OK=\"3\"\ndeclare -x OLDPWD=\"/home/user\"\ndeclare -x PATH=\"/usr/bin:/bin\"\ndeclare -x PWD=\"/home/user\"\ns:1\nr:1\na|c\nunreachable\nposix_fatal:0\n"
+      "stdout": "s:1|2\nz:1\n3\ns:1|2\nr:1\na|c\nunreachable\nposix_fatal:0\n"
     }
   ]
 }

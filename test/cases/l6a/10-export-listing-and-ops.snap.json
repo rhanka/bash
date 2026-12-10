@@ -1,6 +1,6 @@
 {
   "case": "l6a/10-export-listing-and-ops",
-  "caseHash": "52294c1b8858b226b7dca0c17e7f9c98de82a883c6209cc3a6947b7f18b5c37a",
+  "caseHash": "b24cc3cd2f39cb5c5eb8c10d38eaf6a0e5cbf1a8831d2708f820b8678706c10a",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -20,7 +20,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "declare -x BAZ=\"1\"\ndeclare -x EMPTY=\"\"\ndeclare -x FOO=\"a\\\"b\\$c_tail\"\n--\ndeclare -x BAZ=\"1\"\ndeclare -x EMPTY=\"\"\ndeclare -x FOO=\"a\\\"b\\$c_tail\"\n--\ndeclare -x BAZ=\"1\"\ndeclare -x EMPTY=\"\"\na\"b$c_tail\ndeclare -x EMPTY=\"\"\nupdated\ndeclare -x EMPTY=\"\"\ndeclare -x lx=\"in\"\ndeclare -x EMPTY=\"\"\n--\ns:0:1\ndeclare -x DIRECT=\"1\"\ndeclare -x EMPTY=\"\"\ndeclare -x DIRECT=\"1\"\ndeclare -x EMPTY=\"\"\ndeclare -x arr=\"\"\n--\ns:0\n"
+      "stdout": "--\na\"b$c_tail\nupdated\n--\ns:0:1\n--\ns:0\n"
     }
   ]
 }

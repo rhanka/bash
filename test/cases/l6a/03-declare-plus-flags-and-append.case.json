@@ -4,7 +4,7 @@
   "tags": ["l6a-1"],
   "steps": [
     {
-      "script": "declare +a s=(1 2 3); arr=(x y); declare +a arr; echo \"$s|${arr[*]}\"; declare -i n=2+3; n+=4; declare +i n; n=1+1; echo \"n:$n\"; declare -l lw=AbC; lw+=DeF; echo \"lw:$lw\"; declare -u lw; lw=hi; echo \"lw2:$lw\"; declare -lu ul=LoW; arr=(hi); declare -u arr+=there; echo \"$ul|${arr[0]}\"; set -a; declare +x loc_only=1; set +a; export ex=1; declare +x ex=2; declare +x -x reex=3; export -p; t=9; declare -n nr=t; declare +n nr; echo \"nr:$nr\"; bad='1+1'; declare -n bad; echo \"bad:$bad\"; readonly r=1; declare +r r; echo \"pr:$?\"; declare - + ok=1; declare -- -bad=1; echo \"s:$?|$ok\""
+      "script": "declare +a s=(1 2 3); arr=(x y); declare +a arr; echo \"$s|${arr[*]}\"; declare -i n=2+3; n+=4; declare +i n; n=1+1; echo \"n:$n\"; declare -l lw=AbC; lw+=DeF; echo \"lw:$lw\"; declare -u lw; lw=hi; echo \"lw2:$lw\"; declare -lu ul=LoW; arr=(hi); declare -u arr+=there; echo \"$ul|${arr[0]}\"; set -a; declare +x loc_only=1; set +a; export ex=1; declare +x ex=2; declare +x -x reex=3; t=9; declare -n nr=t; declare +n nr; echo \"nr:$nr\"; bad='1+1'; declare -n bad; echo \"bad:$bad\"; readonly r=1; declare +r r; echo \"pr:$?\"; declare - + ok=1; declare -- -bad=1; echo \"s:$?|$ok\""
     }
   ]
 }

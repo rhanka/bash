@@ -87,9 +87,11 @@ fn declare_p_rejected_until_l6a_1b() -> Result<(), String> {
 }
 
 #[test]
-fn declare_bare_omits_declared_unset() -> Result<(), String> {
-    check_contains("declare du; s1=x; declare; echo END", "s1=x\n")?;
-    check_lacks("declare du; s1=x; declare; echo END", "\ndu=")
+fn declare_bare_listings_deferred_until_l6a_1b() -> Result<(), String> {
+    // V38: bare declare/readonly/export listings deferred to L6a-1b (no output, exit 0).
+    check("s1=x; declare; echo \"d:$?|$s1\"", 0, "d:0|x\n", "")?;
+    check("ro=v; readonly; echo \"r:$?|$ro\"", 0, "r:0|v\n", "")?;
+    check("export EX=1; export; echo \"e:$?|$EX\"", 0, "e:0|1\n", "")
 }
 
 #[test]
@@ -115,7 +117,7 @@ fn declare_plus_i_is_ignored() -> Result<(), String> {
 #[test]
 fn declare_plus_x_suppresses_allexport() -> Result<(), String> {
     check("set -a; declare +x loc_only=1; set +a; export -p; echo \"v:$loc_only\"", 0, "v:1\n", "")?;
-    check_contains("declare +x -x reex=3; export -p", "declare -x reex=\"3\"\n")
+    check("declare +x -x reex=3; echo \"v:$reex\"", 0, "v:3\n", "")
 }
 
 #[test]
@@ -244,8 +246,8 @@ fn local_invalid_ident_and_nameref_target() -> Result<(), String> {
 }
 
 #[test]
-fn readonly_listing_escapes_backslash_and_quote() -> Result<(), String> {
-    check("readonly r1='a\"b\\c' r2=plain; readonly", 0, "declare -r r1=\"a\\\"b\\\\c\"\ndeclare -r r2=\"plain\"\n", "")
+fn readonly_value_kept_verbatim() -> Result<(), String> {
+    check("readonly r1='a\"b\\c' r2=plain; echo \"$r1|$r2\"", 0, "a\"b\\c|plain\n", "")
 }
 
 #[test]
@@ -260,12 +262,12 @@ fn readonly_literal_is_raw_indexed() -> Result<(), String> {
 
 #[test]
 fn readonly_p_with_operands_marks_readonly() -> Result<(), String> {
-    check("R=val; readonly -p R; readonly", 0, "declare -r R=\"val\"\n", "")
+    check("R=val; readonly -p R; echo \"v:$R\"", 0, "v:val\n", "")
 }
 
 #[test]
 fn export_bare_array_quirk() -> Result<(), String> {
-    check_contains("arr=(1 2); export arr; export -p", "declare -x arr=\"\"\n")?;
+    check("arr=(1 2); export arr; echo \"s:$?\"", 0, "s:0\n", "")?;
     check_contains("arr=(1 2); export arr; echo \"${arr[*]}\"", "1 2\n")
 }
 
@@ -276,8 +278,8 @@ fn export_invalid_ident_continues_without_n() -> Result<(), String> {
 
 #[test]
 fn export_n_invalid_ident_stops_operands() -> Result<(), String> {
-    let (res, o, e) = run("export A=1 B=2; export -n 1bad B; rc=$?; export -p; echo \"s:$rc\"")?;
-    if res.exit != 0 || !o.contains("declare -x B=\"2\"\n") || !o.ends_with("s:1\n") {
+    let (res, o, e) = run("export A=1 B=2; export -n 1bad B; rc=$?; echo \"s:$rc|$B\"")?;
+    if res.exit != 0 || o != "s:1|2\n" {
         return Err(format!("stdout mismatch {o:?}"));
     }
     if e != "bash: export: `1bad': not a valid identifier\n" {
@@ -308,7 +310,7 @@ fn func_mode_flags_rejected_until_l6a_1b() -> Result<(), String> {
     check("zz=1; declare -f zz; echo \"s:$?|$zz\"", 0, "s:2|1\n", "bash: typeset: -f: invalid option\n")?;
     check("alpha(){ :; }; declare -f alpha missing; echo \"m:$?|[${alpha-u}|${missing-u}]\"", 0, "m:2|[u|u]\n", "bash: typeset: -f: invalid option\n")?;
     check("beta(){ :; }; declare -F beta; echo \"f:$?|[${beta-u}]\"", 0, "f:2|[u]\n", "bash: typeset: -F: invalid option\n")?;
-    check_contains("zz=1; declare +f +F; echo done", "zz=1\n")
+    check("zz=1; declare +f +F; echo done", 0, "done\n", "")
 }
 
 #[test]

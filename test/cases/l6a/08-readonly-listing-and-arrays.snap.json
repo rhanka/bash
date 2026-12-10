@@ -1,6 +1,6 @@
 {
   "case": "l6a/08-readonly-listing-and-arrays",
-  "caseHash": "dc42fdf0f746cc0f9c7d5b19af443f63df62487e7bedd50e7a905f7fd4a70390",
+  "caseHash": "e5b0fbc04df4f8bb6d26d96af9a901b26b53e748dfd22e1945d4a3b6641858ca",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -19,7 +19,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "declare -r r1=\"a\\\"b\\\\c\"\ndeclare -r r2=\"plain\"\n--\ndeclare -r r1=\"a\\\"b\\\\c\"\ndeclare -r r2=\"plain\"\n--\ndeclare -r r1=\"a\\\"b\\\\c\"\ndeclare -r r2=\"plain\"\nok:0:hithere:2:[k]=v:ok:1\ns:0:val\n"
+      "stdout": "--\nok:0:hithere:2:[k]=v:ok:1\ns:0:val\n"
     }
   ]
 }

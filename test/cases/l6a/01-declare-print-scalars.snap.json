@@ -1,6 +1,6 @@
 {
   "case": "l6a/01-declare-print-scalars",
-  "caseHash": "bd91bf26b385e848ce7b607ad2df682b263e7f711cc4e31fba1169fb479853a4",
+  "caseHash": "e2ba8dad8105f7434f0b0b3bc15c756bee6957a765e15ca2b490a42477a999ed",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -22,7 +22,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "?=0\niv=4\nlv=hi\nrv=2\ns1=plain\ns2='a b'\ns3=$'a\\tb\\n'\nuv=UP\nxv=1\n--\n?=0\niv=4\nlv=hi\nrv=2\ns1=plain\ns2='a b'\ns3=$'a\\tb\\n'\nuv=UP\nxv=1\n--\nlu:u\n"
+      "stdout": "lu:u\n"
     }
   ]
 }

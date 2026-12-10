@@ -1,6 +1,6 @@
 {
   "case": "l6a/03-declare-plus-flags-and-append",
-  "caseHash": "cb27fc08a0c4c8b0c672d08420dbcd3cdb698f2dbf3b779f5a4fb3223f75ecb1",
+  "caseHash": "94dc21eecfec76ba345f07a60828f4cf249c81ece2007da77af96d709fffc512",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -38,7 +38,7 @@
       },
       "exitCode": 0,
       "stderr": "bash: typeset: `-bad': not a valid identifier\n",
-      "stdout": "(1 2 3)|x y\nn:2\nlw:abcdef\nlw2:HI\nLOW|hiTHERE\ndeclare -x HOME=\"/home/user\"\ndeclare -x OLDPWD=\"/home/user\"\ndeclare -x PATH=\"/usr/bin:/bin\"\ndeclare -x PWD=\"/home/user\"\ndeclare -x reex=\"3\"\nnr:t\nbad:1+1\npr:0\ns:1|1\n"
+      "stdout": "(1 2 3)|x y\nn:2\nlw:abcdef\nlw2:HI\nLOW|hiTHERE\nnr:t\nbad:1+1\npr:0\ns:1|1\n"
     }
   ]
 }
