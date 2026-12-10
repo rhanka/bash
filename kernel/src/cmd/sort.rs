@@ -1624,3 +1624,65 @@ mod tests {
         Ok(())
     }
 
+    fn run_sort_script(script: &[u8], fuel: u64) -> Result<(i32, Vec<u8>, Vec<u8>), &'static str> {
+        use crate::fiber::{Fiber, Opts, Step};
+        use crate::fs::Vfs;
+        use crate::mem::KRc;
+        use crate::shell::{Config, Shell};
+        crate::mem::testing::reset(1 << 30);
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "meta")?;
+        let vfs = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).map_err(|_| "vfs")?, &meta)
+            .map_err(|_| "vfs")?;
+        let cfg = Config { profile: 1, overrides: &[], coverage: true, ..Config::default() };
+        let sh = KRc::try_new_in(Shell::create(vfs, &cfg, 1 << 30).map_err(|_| "shell")?, &meta)
+            .map_err(|_| "shell")?;
+        let mut f = Fiber::spawn(sh, None, &Opts { script, ..Opts::default() }).map_err(|_| "spawn")?;
+        let mut exit = -1;
+        let mut done = false;
+        for _ in 0..200_000u64 {
+            match f.run(fuel) {
+                Step::Done(r) => {
+                    exit = r.exit;
+                    done = true;
+                    break;
+                }
+                Step::OutOfFuel => {}
+                Step::Host { .. } => return Err("unexpected host call"),
+            }
+        }
+        if !done {
+            return Err("script did not finish");
+        }
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        f.drain_output(false, 1 << 20, |c| out.extend_from_slice(c));
+        f.drain_output(true, 1 << 20, |c| err.extend_from_slice(c));
+        Ok((exit, out, err))
+    }
+
+    #[test]
+    fn sort_resumes_with_small_fuel() -> Result<(), &'static str> {
+        let long_lines: &[u8] = b"pear\napple\nfig\napple\nbanana\n";
+        let script = b"printf 'pear\\napple\\nfig\\napple\\nbanana\\n' | sort -k 1,1";
+        let _ = long_lines;
+        let (c1, o1, e1) = run_sort_script(script, 1)?;
+        let (c2, o2, e2) = run_sort_script(script, 100_000)?;
+        if c1 != 0 || c2 != 0 || e1 != e2.as_slice() || o1 != o2 || o1 != b"apple\napple\nbanana\nfig\npear\n" {
+            return Err("resumed run differs from uninterrupted run");
+        }
+        let (c3, o3, e3) = run_sort_script(b"printf 'b\\na\\n' | sort -c; echo $?", 1)?;
+        if c3 != 0 {
+            return Err("check-mode exit differs");
+        }
+        if o3 != b"1\n" {
+            return Err("check-mode stdout differs");
+        }
+        if e3 != b"sort: -:2: disorder: a\n" {
+            return Err("check-mode stderr differs");
+        }
+        let (c4, o4, e4) = run_sort_script(b"printf 'b\\na\\n' | sort -o out.txt; cat out.txt", 3)?;
+        if c4 != 0 || o4 != b"a\nb\n" || !e4.is_empty() {
+            return Err("output-file resumed run differs");
+        }
+        Ok(())
+    }
+}
