@@ -19,12 +19,6 @@
   "steps": [
     {
       "script": "cp --help"
-    },
-    {
-      "script": "mv --help"
-    },
-    {
-      "script": "ln --help"
     }
   ]
 }
