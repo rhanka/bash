@@ -1,11 +1,11 @@
 //! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7).
-use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
+use super::super::{finish_frame, CmdCtx, CmdFrame, CmdPoll};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{help, limit, wants_help, Count, Dash, Inputs};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
-use crate::mem::{KBox, KBytes, KVec};
+use crate::mem::{KBytes, KVec};
 
 enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64 } }
 
@@ -121,11 +121,6 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
         && (opts.headers == HeaderMode::Always || (opts.headers == HeaderMode::Auto && opts.operands.len() >= 2));
     let inputs = Inputs::new(ctx, cmd, opts.operands, Dash::Path)?;
     let ranges = KVec::new_in(ctx.live_budget());
-    let mut frame = SliceFrame { cmd, head, mode: opts.mode, count: opts.count, show_headers, inputs, ranges, scan: RangeScan::default(), phase: Phase::Acquire };
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
+    let frame = SliceFrame { cmd, head, mode: opts.mode, count: opts.count, show_headers, inputs, ranges, scan: RangeScan::default(), phase: Phase::Acquire };
+    finish_frame(ctx, frame)
 }

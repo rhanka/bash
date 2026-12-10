@@ -40,7 +40,12 @@ moved out to fit its stop line: `date` plus `support/date_parse`, stacked on
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
-- No exception declared. No `BR<n>-EX<k>` scope exception is expected.
+- Exception `BR01-EX1` (review 127 size saving 3, fix lane): reason — the
+  resume-then-box-suspend tail repeats per command start; impact — one
+  generic `finish_frame` helper in `kernel/src/cmd/mod.rs` adopted by the
+  eight identical tails (`date`, `cut`, `sleep`, `basename`, `grep`, `wc`,
+  `env`, `support/slice`), mechanical only, no behaviour change; rollback —
+  revert the saving-3 commit.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**

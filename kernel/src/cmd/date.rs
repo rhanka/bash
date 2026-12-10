@@ -1,5 +1,5 @@
 use super::{
-    dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, HostReq, KBox,
+    finish_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, HostReq,
     KBytes, KVec, Outcome,
 };
 use crate::fiber::BYTE_CHUNK;
@@ -79,13 +79,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if date_loc.is_some() { header[0] = HAS_DATE; }
     state.try_extend_from_slice(&header)?;
     state.try_extend_from_slice(text)?;
-    let mut frame = (state, format);
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
+    let frame = (state, format);
+    finish_frame(ctx, frame)
 }
 
 // The resumable frame reuses the `(KVec<u8>, KVec<u8>)` drop instantiation
