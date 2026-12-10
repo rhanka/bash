@@ -1,15 +1,17 @@
-# feat: L9b slice S5 — mkdir rmdir rm (touch chmod mktemp split out)
+# feat: L9b slice S5 — mkdir rm (rmdir, touch, chmod, mktemp split out)
 
 ## Objective
 Implement the first group of slice S5 of lot L9b (spec/lots/L9b.md sections
-5.20-5.22): the create/remove commands `mkdir`, `rmdir`, `rm`, with the shared
-support module `fs_err`, the `CmdCtx::next_random` accessor, oracle cases in
-`test/cases/l9b-s5/`, a parity replay test and direct tests. The review of
-09/12 split the original six-command slice three ways for size: `touch`,
-`chmod` and `mktemp` moved to follow-up branches as patches under `tmp/`
-(`l9b-s5-touch.patch`, `l9b-s5-chmod.patch`, `l9b-s5-mktemp.patch`). Size cap
-for the slice: 5300 gzip bytes on `dist/js/kernel/kernel.core.wasm`; at most
-1200 hand-written changed lines (recorded snapshots are generated output).
+5.20-5.22): the create/remove commands `mkdir` and `rm`, with the shared
+support module `fs_err`, oracle cases in `test/cases/l9b-s5/`, a parity replay
+test and direct tests. The review of 09/12 split the original six-command
+slice three ways for size: `touch`, `chmod` and `mktemp` moved to follow-up
+branches as patches under `tmp/` (`l9b-s5-touch.patch`, `l9b-s5-chmod.patch`,
+`l9b-s5-mktemp.patch`). The round-2 review (10/12) split `rmdir` out the same
+way (`l9b-s5-rmdir.patch`) to meet both slice stop lines (1200 hand-written
+lines and 5300 gzip bytes). Size cap for the slice: 5300 gzip bytes on
+`dist/js/kernel/kernel.core.wasm`; at most 1200 hand-written changed lines
+(recorded snapshots are generated output).
 
 ## Scope / Guardrails
 - Scope limited to the Allowed Paths below; spec/lots/L9b.md is the contract.
@@ -25,11 +27,11 @@ for the slice: 5300 gzip bytes on `dist/js/kernel/kernel.core.wasm`; at most
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `kernel/src/cmd/mod.rs` (only spec section 2.4 items 1-2: the
-    `COVERAGE_FEATURES.len()` literal and the S5 `CmdCtx` accessor)
+  - `kernel/src/cmd/mod.rs` (only spec section 2.4 item 1: the
+    `COVERAGE_FEATURES.len()` literal and its lookup table)
   - `kernel/src/cmd/support/mod.rs` (only the module line of `fs_err`;
     the `date_parse` line left with `touch` to its follow-up patch)
-  - `kernel/src/cmd/{mkdir,rmdir,rm}.rs`
+  - `kernel/src/cmd/{mkdir,rm}.rs`
   - `kernel/src/cmd/support/fs_err.rs`
   - `test/cases/l9b-s5/**`
   - `test/parity/l9b-s5.test.mjs`
@@ -69,12 +71,12 @@ for the slice: 5300 gzip bytes on `dist/js/kernel/kernel.core.wasm`; at most
   - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
   - [x] Baseline build: `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c` = 406139; R4 panic sites = 3596.
 - [x] **Lot 1 — Support**
-  - [x] `CmdCtx::next_random` (spec section 4.4) and coverage count 225 -> 243 (landed per command, Lot 2/3).
+  - [x] Coverage count recomputed per kept command set (the `CmdCtx::next_random` accessor of section 4.4 was dropped in the round-2 fix and returns with `mktemp`).
   - [x] `kernel/src/cmd/support/fs_err.rs` (spec section 4.2).
   - [x] `kernel/src/cmd/support/date_parse.rs` (sections 5.8.1 and 5.23).
   - [x] Lot gate: `cargo test` for the kernel compiles; narrow `cargo test cmd` green.
-- [x] **Lot 2 — mkdir, rmdir, rm**
-  - [x] The three command files (sections 5.20-5.22) on the section 4.3 pattern.
+- [x] **Lot 2 — mkdir, rm (rmdir split out in the round-2 fix)**
+  - [x] The command files (sections 5.20-5.22) on the section 4.3 pattern.
   - [x] Lot gate: release build (`node tools/build.mjs`) green; manual smoke in node.
 - [x] **Lot 3 — touch, chmod, mktemp (split out by the 09/12 review)**
   - [x] The three command files (sections 5.23-5.25), with the review cuts;
