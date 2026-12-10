@@ -314,3 +314,109 @@ fn digit_count(arg: Option<&[u8]>) -> Option<usize> {
     Some(value)
 }
 
+impl Fiber {
+    fn write_history_line(&mut self, index: usize, entry: &[u8]) -> Result<(), Fail> {
+        let mut line = Diagnostic::new();
+        let mut digits = 1usize;
+        let mut rest = index;
+        while rest >= 10 {
+            rest /= 10;
+            digits += 1;
+        }
+        for _ in digits..5 {
+            line.push(b" ");
+        }
+        line.push_u64(index as u64);
+        self.write_out(Chan::Stdout, line.bytes())?;
+        self.write_out(Chan::Stdout, b"  ")?;
+        self.write_out(Chan::Stdout, entry)?;
+        self.write_out(Chan::Stdout, b"\n")
+    }
+
+    #[inline(never)]
+    fn list_history_array(&mut self, raw: &[u8], keep_arg: Option<usize>) -> Result<(), Fail> {
+        let total = match array_pass(raw, &mut |_, _, _| Ok(()))? {
+            Some(count) => count,
+            None => return Ok(()),
+        };
+        let skip = total.saturating_sub(keep_arg.unwrap_or(total));
+        let mut buf = KBytes::new_in(&self.scratch);
+        array_pass(raw, &mut |index, s, e| {
+            if index >= skip {
+                buf.clear();
+                render_entry(&raw[s..e], &mut buf, &self.scratch, false)?;
+                self.write_history_line(index + 1, &buf)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn list_history_string(
+        &mut self,
+        raw: &[u8],
+        start: usize,
+        keep_arg: Option<usize>,
+    ) -> Result<(), Fail> {
+        let Some(end) = scan_string(raw, start) else { return Ok(()) };
+        if skip_ws(raw, end) != raw.len() {
+            return Ok(());
+        }
+        let mut decoded = KBytes::new_in(&self.scratch);
+        decode_string(&raw[start..end], &mut decoded)?;
+        let mut total = 0usize;
+        let mut q = 0usize;
+        while q < decoded.len() {
+            let (_, len) = crate::num::next_utf8_recovery(&decoded[q..]);
+            total += 1;
+            q += len.max(1);
+        }
+        let skip = total.saturating_sub(keep_arg.unwrap_or(total));
+        let mut index = 0usize;
+        let mut p = 0usize;
+        while p < decoded.len() {
+            let (_, len) = crate::num::next_utf8_recovery(&decoded[p..]);
+            let len = len.max(1);
+            if index >= skip {
+                let entry = bytes_in(&decoded[p..p + len], &self.scratch)?;
+                self.write_history_line(index + 1, &entry)?;
+            }
+            index += 1;
+            p += len;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn exec_history_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        self.last_exit = 0;
+        if args.first().is_some_and(|a| a.as_slice() == b"-c") {
+            let exported = self.env.get(b"BASH_HISTORY").is_some_and(|e| e.exported);
+            self.env.set(b"BASH_HISTORY", b"[]", exported)?;
+            return Ok(());
+        }
+        let Some(raw_entry) = self.env.get(b"BASH_HISTORY") else { return Ok(()) };
+        let raw = bytes_in(&raw_entry.value, &self.scratch)?;
+        self.charge_work(1 + raw.len() as u64 / BYTE_CHUNK as u64)?;
+        let keep_arg = digit_count(args.first().map(KBytes::as_slice));
+        let start = skip_ws(&raw, 0);
+        match raw.get(start) {
+            Some(b'[') => self.list_history_array(&raw, keep_arg)?,
+            Some(b'"') => self.list_history_string(&raw, start, keep_arg)?,
+            Some(b'n') => {
+                let valid_null = scan_literal(&raw, start, b"null")
+                    .is_some_and(|end| skip_ws(&raw, end) == raw.len());
+                if valid_null {
+                    self.write_out(
+                        Chan::Stderr,
+                        b"history: Cannot read properties of null (reading 'length')\n",
+                    )?;
+                    self.last_exit = 1;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
