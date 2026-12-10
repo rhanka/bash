@@ -2,12 +2,10 @@
 // file materialization, the read encodings and the `MountableFs` router. Imported only by `ext.js`.
 import { concat, decodeUtf8, latin1FromBytes, utf8 } from "./bytes.js";
 import { encodeContent, encodingOf, fsError, fsState, lazyKey, pathBytes, toMs, volumeOp, writeChunks } from "./fs.js";
-import { kernelVolumeOf } from "./driver.js";
+import { CHUNK, kernelVolumeOf } from "./driver.js";
 import { mountableState, route } from "./mountable-fs.js";
 import { resolvePath } from "./paths.js";
 import { pushBytes, serveExtension } from "./serve-custom.js";
-
-const MIB = 1 << 20;
 
 /** Text of `bytes` in one of the `BufferEncoding` names (spec 5.3). */
 function decodeContent(bytes, encoding) {
@@ -108,10 +106,10 @@ const statOf = (tag) => async (fs, path) => {
 async function readBytes(fs, path) {
   const chunks = [];
   for (let offset = 0n; ;) {
-    const d = await call(fs, path, "read-file", (p) => ({ path: p, offset, len: MIB }), "open");
+    const d = await call(fs, path, "read-file", (p) => ({ path: p, offset, len: CHUNK }), "open");
     chunks.push(d);
     offset += BigInt(d.length);
-    if (d.length < MIB) return chunks.length === 1 ? d : concat(chunks);
+    if (d.length < CHUNK) return chunks.length === 1 ? d : concat(chunks);
   }
 }
 

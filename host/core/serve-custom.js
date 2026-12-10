@@ -28,14 +28,6 @@ function anySignal(a, b) {
   return c.signal;
 }
 
-async function resolveCommand(entry) {
-  if (!entry.cmd) {
-    entry.cmd = typeof entry.src.execute === "function" ? entry.src : await entry.src.load();
-    if (entry.cmd !== entry.src) checkCommand(entry.cmd);
-  }
-  return entry.cmd;
-}
-
 const PATH_TAIL = String.raw`[^\s'":<>|]*`;
 const GENERIC_HOST_PREFIX = String.raw`file:\/\/(?:(?:[^\s/'":<>|]*\/)?[A-Za-z]:)?|[A-Za-z]:[\\/]|\/(?:Users|root|var|tmp|private|opt|mnt|usr|srv|etc|workspace|app|nix|proc|run)\/|\/home\/(?!user(?:\/|\b))`;
 let hostPath;
@@ -48,10 +40,6 @@ function sanitizeMessage(text) {
     hostPath = new RegExp(`(?:${[...hints, GENERIC_HOST_PREFIX].join("|")})${PATH_TAIL}`, "g");
   }
   return String(text).replace(hostPath, "<path>");
-}
-
-function shellQuote(s) {
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`;
 }
 
 // Setup and extensions share the absolute clock. Observe late rejections after detaching the wait.
@@ -126,6 +114,8 @@ export function* serveExtension(x, start, onError) {
   if (r.kind === "err") return { outcome: onError };
   return { outcome: r.value };
 }
+
+export const limitExceeded = (val) => ({ tag: "limit-exceeded", val });
 
 const ENV_READONLY = "ctx.env of an untrusted command is read-only";
 
@@ -227,10 +217,15 @@ export function* serveCustom(x, epoch, call) {
         if (envFlags.get(n)) ctx.exportedEnv[n] = v;
       };
       ctx.exec = scope.guard((command, options) => B.runChild(command, options, anySignal, scope, x));
-      ctx.origCommand = scope.guard((args) => B.runChild([name, ...args].map(shellQuote).join(" "), { cwd: ctx.cwd, bypass: name }, anySignal, scope, x));
+      ctx.origCommand = scope.guard((args) => B.runChild([name, ...args].map((s) =>
+        /^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`).join(" "), { cwd: ctx.cwd, bypass: name }, anySignal, scope, x));
       let r;
       try {
-        const cmd = await resolveCommand(entry);
+        if (!entry.cmd) {
+          entry.cmd = typeof entry.src.execute === "function" ? entry.src : await entry.src.load();
+          if (entry.cmd !== entry.src) checkCommand(entry.cmd);
+        }
+        const cmd = entry.cmd;
         if (cancelReason(x)) scope.revoke();
         scope.check();
         r = await cmd.execute(call.args.map((a) => decodeUtf8(a)), ctx);
@@ -244,7 +239,7 @@ export function* serveCustom(x, epoch, call) {
     { failed: "command failed" },
   );
   if (result.cancel) return result;
-  if (assignmentLimit) return { outcome: { tag: "limit-exceeded", val: assignmentLimit } };
+  if (assignmentLimit) return { outcome: limitExceeded(assignmentLimit) };
   const out = result.outcome;
   if (out.failed !== undefined) {
     pushText(x, epoch, "stderr", `${out.failed}\n`);
@@ -259,13 +254,13 @@ export function* serveCustom(x, epoch, call) {
     if (changed.length || reordered) {
       const limit = stringLimit(changed.flat(), B.limits.maxStringLength, B.headroom) ??
         stringLimit(entries.flat(), Infinity, B.headroom, entries.length * 20);
-      if (limit) return { outcome: { tag: "limit-exceeded", val: limit } };
+      if (limit) return { outcome: limitExceeded(limit) };
       const list = entries.map(([k, v]) => ({ name: utf8(k), value: utf8(v), exported: envFlags.get(k) ?? false }));
       try {
         inst.call(() => x.fiber.setCallEnv(epoch, list));
       } catch (e) {
         if (e?.code !== "ceiling") throw e;
-        return { outcome: { tag: "limit-exceeded", val: e.detail || "memory-ceiling" } };
+        return { outcome: limitExceeded(e.detail || "memory-ceiling") };
       }
     }
   }

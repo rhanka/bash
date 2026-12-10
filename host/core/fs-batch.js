@@ -1,11 +1,11 @@
 // Filesystem operations are performed in a single revocable extension turn.
 import { decodeUtf8, utf8 } from "./bytes.js";
-import { FsLimit, cancelReason } from "./driver.js";
+import { CHUNK, FsLimit, cancelReason } from "./driver.js";
 import { ERRNO as VOLUME_ERRNO } from "./fs.js";
 import { FS_METHODS } from "./membrane.js";
 import { dirname, resolvePath } from "./paths.js";
+import { limitExceeded } from "./serve-custom.js";
 
-const CHUNK = 1 << 20;
 const YIELD_EVERY = 128;
 // Host errno -> fs-error code: the reverse of the volume table, plus host-only spellings.
 const ERRNO = new Map([
@@ -26,11 +26,6 @@ function stat(info) {
     kind: kind(info), size: BigInt(info.size), mode: info.mode, mtimeMs: BigInt(info.mtime.getTime()),
     dev: BigInt(info.dev ?? 0), ino: BigInt(info.ino ?? 0),
   };
-}
-
-function pathOf({ tag, val }) {
-  if (tag === "symlink") return val.target;
-  return val instanceof Uint8Array ? val : val?.path ?? val?.root ?? val?.source ?? ROOT;
 }
 
 function consume(budget, bytes) {
@@ -219,11 +214,12 @@ export function* serveFsBatch(x, batch, serveExtension) {
   const { B } = x;
   const fs = B.mounts.get(batch.mountId);
   if (!fs) return { outcome: { tag: "denied" } };
-  const paths = batch.ops.map(pathOf);
+  const paths = batch.ops.map(({ tag, val }) =>
+    tag === "symlink" ? val.target : val instanceof Uint8Array ? val : val?.path ?? val?.root ?? val?.source ?? ROOT);
   const fixed = paths.length * 64;
   const budget = { remaining: Math.floor(B.headroom / 2) - fixed };
   if (fixed > CHUNK || paths.some((path) => path.length > CHUNK || !consume(budget, path.length))) {
-    return { outcome: { tag: "limit-exceeded", val: "headroom" } };
+    return { outcome: limitExceeded("headroom") };
   }
   const prior = x.fsReadSnapshot;
   x.fsReadSnapshot = undefined;
@@ -263,7 +259,7 @@ export function* serveFsBatch(x, batch, serveExtension) {
         results.push(range);
       } catch (error) {
         scope.check();
-        if (error instanceof FsLimit) return { tag: "limit-exceeded", val: error.message };
+        if (error instanceof FsLimit) return limitExceeded(error.message);
         const code = errnoOf(error);
         results.push(failure(ERRNO.get(code) ?? "io", path));
       }
