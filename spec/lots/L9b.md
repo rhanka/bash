@@ -1252,21 +1252,31 @@ MODE grammar (`ref`):
 Missing words (`ref`): no MODE → `chmod: missing operand`; MODE and no FILE → `chmod: missing operand
 after '<MODE as typed>'`; both status 1.
 
-Per FILE: `VfsAccess::chmod(FILE, new_mode)` where the octal form replaces the mode wholesale (the full
-`u32` of row 1) and the symbolic form needs the current mode first (`stat(follow = true)`, as `chmod`
-in the kernel follows a final symlink — the V15 through-link row, §9.3 item 3; the reference's command
-leaves the target's mode unchanged). A failure is `fs_err::diag(ctx, "chmod", "access", FILE, code)` —
-the reference's own verb is in `chmod: cannot access '<FILE>': <reason>` (`ref`). With `-R`, a directory
-operand is chmod'ed itself first, then every descendant from `VfsAccess::walk(operand,
-maxTraversalDepth, maxTraversalEntries)` (§5.32 row 12; the walk yields descendants only, in key
-order, each with its node stat) is chmod'ed by the same call — for a symbolic MODE the walk's stat
-supplies the node mode, and a symlink entry is chmod'ed through its target like any operand (V15),
-not as a link entry. A non-directory operand under `-R` is chmod'ed alone (the walk is not called).
+Per FILE: `VfsAccess::chmod(FILE, new_mode)`. The octal form replaces the mode wholesale (the full
+`u32` of row 1) and needs no stat. The symbolic form computes `new_mode` from a **fresh**
+`stat(follow = true)` taken immediately before that path's own `chmod` call — for the operand, for an
+`-R` root, and again for every descendant — because kernel `chmod` follows a final symlink and mutates
+its target (the V15 through-link row, §9.3 item 3; the reference's command leaves the target's mode
+unchanged), while a walk entry's stat is the literal node's (for a symlink entry, the link's own kind
+and mode). The walk stat therefore never supplies the base mode or kind of a symbolic computation, and
+the `X` test (directory or any execute bit) reads that same fresh followed stat; a second link to an
+already-chmod'ed target thus starts from the target's current mode. A fresh stat that fails (a
+dangling descendant link included) is diagnosed once for that path and its `chmod` is skipped. Any
+other failure is `fs_err::diag(ctx, "chmod", "access", FILE, code)` — the reference's own verb is in
+`chmod: cannot access '<FILE>': <reason>` (`ref`). With `-R`, one followed stat first decides whether
+the operand is a directory (its failure is diagnosed the same way, with no walk and no chmod). A
+directory operand then runs the traversal walks of §5.32 row 12 *before* any chmod of that operand;
+only then is the root chmod'ed (symbolic base: that followed stat, still current because no mutation
+intervened), followed by each descendant key of the base walk in key order (descendants only, absolute
+literal volume keys), each by the fresh-stat rule above — a symlink entry is chmod'ed through its
+target like any operand (V15), never as a link entry. A non-directory operand under `-R` is chmod'ed
+alone (no walk).
 With `-v`, each success prints `mode of '<path>' changed to <mode>\n` where `<mode>` is the resulting
 mode zero-padded to four octal digits (wider when the value needs it) and `<path>` is the operand as
 typed — under `-R`, the operand joined with the descendant's part below it (the walk key with the
-operand's canonical prefix, from `VfsAccess::real_path(operand)`, stripped; any error from that call,
-or a prefix that does not strip, prints the walk key itself; `unverified` for descendants) (`ref` for a
+operand's canonical prefix, from `VfsAccess::real_path(operand)`, stripped — display only, never the
+mutation path or its base mode; any error from that call, or a prefix that does not strip, prints the
+walk key itself; `unverified` for descendants) (`ref` for a
 plain operand: `0640`; the always-"changed" wording is the reference's, §9.2).
 
 ### 5.25 `mktemp` (S5)
