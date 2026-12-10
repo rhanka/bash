@@ -702,14 +702,17 @@ space is skipped, the longest numeric prefix wins, so `3abc` is 3, `0x10` is 0, 
 |---|---|
 | No operand word at all | `seq: missing operand`, 1 |
 | A kept word parses to `None`, or to a non-finite value (`Infinity`, an overflowing exponent) | `seq: invalid floating point argument: '<word as typed>'`, 1 — the first such word, in word order |
-| Three operands and the middle one is zero (including `-0`) | `seq: invalid Zero increment value: '<word as typed>'`, 1 |
+| Three operands and the middle one is zero (including `-0`) | `seq: invalid Zero increment value: '<parsed value>'`, 1 — the quoted text is the parsed value rendered as a JS number, so it is always `'0'` on this row, for `0.0` as for `0` (`ref`, case `l9b-s2/06`) |
 
 With one operand FIRST is 1 and INCREMENT is 1; with two, INCREMENT is 1. Values are f64 throughout.
 
 #### 5.7.3 Generation and formatting (`ref`)
 
-Generate `x = FIRST`, then `x += INCREMENT` while `x <= LAST` (or `x >= LAST` for a negative
-INCREMENT), in f64, with no re-association: the values a script sees are the accumulated doubles. When
+Generate `x = FIRST`, then `x += INCREMENT` while `x <= LAST + 1e-10` (or `x >= LAST - 1e-10` for a
+negative INCREMENT), in f64, with no re-association: the endpoint comparison carries that `1e-10`
+tolerance, so an accumulated value that lands past `LAST` by no more than the tolerance is still
+printed (`ref`, case `l9b-s2/04`: steps of `1e-10` to `3e-10` print five values and steps of `1e-12`
+to `3e-12` print 104), and the values a script sees are the accumulated doubles. When
 the step cannot advance `x` (`1e16 + 1 == 1e16`) or the range is huge, the iteration limit of §5.32 ends
 the exec with nothing printed by `seq`.
 
@@ -740,7 +743,8 @@ Without `-d` the instant is "now": with the `real-clock` grant, `HostReq::Clock`
 `Denied`, any other outcome, or without the grant, `virt_ms()` (§4.4). This is the one place the lot is
 ahead of the driver (§2.5). With `-d` the instant is `parse_date_ms` of §5.8.1 against the same "now".
 Formatting calls `format_strftime(format, ms / 1000 floor-divided toward −∞, None, maxLoopIterations,
-min(maxOutputSize, maxStringLength), …)`: the sub-second part is dropped, so `date -d @-1` is
+min(maxOutputSize, maxStringLength) - 1, …)` (saturating subtraction; one byte is reserved for the
+trailing newline, §5.32 row 6): the sub-second part is dropped, so `date -d @-1` is
 `1969-12-31 23:59:59` and a granted wall clock loses its milliseconds.
 
 #### 5.8.1 `parse_date_ms` — the `-d` grammar (`ref` for the accepted shapes; naive fields read as UTC, `sandbox`)
@@ -824,7 +828,8 @@ its value. GNU's `-i` does not exist (the decoder is always permissive).
 |---|---|
 | `-d`, `--decode` | Decode instead of encode (the wrap value is then ignored, `ref`) |
 | `-w COLS`, `-wCOLS`, `--wrap=COLS`, `--wrap COLS` | Wrap encoded lines after COLS characters; 0 disables wrapping. Default 76 |
-| `-w` or `--wrap` as the last word | The value is missing, which is an invalid wrap size (next row) |
+| `-w` with no following word (also at the end of a bundle) | `base64: option requires an argument -- 'w'`, status 1, nothing read (`ref`, case `l9b-s2/18`) |
+| `--wrap` with no `=` value and no following word | `base64: option '--wrap' requires an argument`, status 1, nothing read (`ref`, same case) |
 | A COLS that is not a finite `parse_f64_prefix` value, or is below 0 | `base64: invalid wrap size`, status 1, nothing read. A valid value is truncated toward zero (`1.5` wraps at 1), `ref` |
 | Another `X` in a short-option word | `base64: invalid option -- 'X'`, status 1 |
 | Another word starting with `--` | `base64: unrecognized option '<word>'`, status 1 |
@@ -913,7 +918,9 @@ slice adds exactly four things, all inside `kernel/src/cmd/printf.rs`:
    - The name is not a shell identifier (`[A-Za-z_][A-Za-z0-9_]*` byte-wise):
      ``printf: `<name>': not a valid identifier``, status 2 (the backquote-apostrophe quoting is the
      reference's own here).
-   - `-v` with a name but no format: the existing no-format answer (usage line, status 2).
+   - No format after a consumed `-v` pair or `--` (`printf -v name`, `printf --`,
+     `printf -v name --`): the usage line with status 1 (`ref`, cases `l9b-s2/23` and `l9b-s2/24`).
+     Only a wholly bare `printf` (no word at all) keeps the pilot's no-format status 2, same usage line.
    - The name is read-only (`ctx.fiber.is_readonly(name)`): `printf: <name>: readonly variable`,
      status 1, and the variable is unchanged. This is checked after formatting, before assigning.
 
@@ -938,8 +945,8 @@ slice adds exactly four things, all inside `kernel/src/cmd/printf.rs`:
 
 Usage: `yes [STRING]...`. Word scan (`ref`): the `--help` rule of §5.0 first; then the first `--` ends
 options, any other word starting with `--` is `yes: unrecognized option '<word>'` and any other word
-starting with `-` and longer than one byte is `yes: invalid option -- '-'` (the reference quotes the
-dash itself, whatever letter follows — its own message bug, kept at parity), both status 1, no output. The remaining words, joined
+starting with `-` and longer than one byte is `yes: invalid option -- '<letter>'` (the bundle form
+of §5.0 quoting the first letter after the dash; `ref`, case `l9b-s2/27`: `-n` quotes `n`), both status 1, no output. The remaining words, joined
 by one space, form the line; with none the line is `y`.
 
 Let `L` be the line length plus 1 (for its `\n`), `C = min(maxOutputSize, maxStringLength)` and
@@ -1680,8 +1687,8 @@ classification order).
 | 2 | Computed output | No command of this lot adds a command output cap of the L9b-1 §5.7 kind. A computed stdout is checked once with `ctx.fiber.out_len_ok(total)` before its first write (rule 5) and the channel then bounds it; `seq` and the S3 filters rely on this row alone | `Fail::Output` (existing text). Exceptions: `cat`/`tee` stream (channel only), `yes` row 10, `date` row 6, `base64` rows 7-8, `mktemp`'s name output is small by construction |
 | 3 | Work units (L9b-1 §4.1 rule 4, §5.7 work row) | the existing `Fail::Work` text; S3 line work follows §4.2 (`index_lines`/`text_and_bom` 1 unit per `BYTE_CHUNK` piece, `line_bytes` 1 per call plus 1 per piece), `paste` charges 1 per output row on top of its read charges, `cat`/`tee` 1 per chunk | `ctx.charge_work` (through the `work` callbacks of §4.2/§5.9) |
 | 4 | String length of an evaluated expression | as on `main` | kernel (`Fail::StringLength`), unchanged |
-| 5 | `date` strftime iteration | `bash: date: iteration limit exceeded (N)` with N = `maxLoopIterations`, when `format_strftime` returns `StrftimeIterations` (its operation counter passed `maxLoopIterations`). `printf %(fmt)T` is **not** this row: it keeps the pilot's mapping (`Fail::StringLength`/`Fail::Output`), §5.11 | `support::limit(ctx, "date", "iteration", N, false, "maxLoopIterations")`; a `charge_work` failure inside the call wins as `Fail::Work` (§5.8.2) |
-| 6 | `date` output | `bash: date: output size limit exceeded (N bytes)` with N = `min(maxOutputSize, maxStringLength)` (the cap passed to `format_strftime`, §5.8.0), when it returns `StrftimeOutputSize`; the limit name is `maxOutputSize` when it is the lower or equal value, else `maxStringLength` (the `slice.rs` rule) | `support::limit(ctx, "date", "output size", N, true, <that name>)` |
+| 5 | `date` strftime iteration | `bash: strftime: iteration limit exceeded (N)` with N = `maxLoopIterations`, when `format_strftime` returns `StrftimeIterations` (its operation counter passed `maxLoopIterations`; `ref`, case `l9b-s2/07`). `printf %(fmt)T` is **not** this row: it keeps the pilot's mapping (`Fail::StringLength`/`Fail::Output`), §5.11 | `support::limit(ctx, "strftime", "iteration", N, false, "maxLoopIterations")`; a `charge_work` failure inside the call wins as `Fail::Work` (§5.8.2) |
+| 6 | `date` output | `bash: strftime: output size limit exceeded (N bytes)` with N = `min(maxOutputSize, maxStringLength) - 1` (the cap passed to `format_strftime`, §5.8.0; one byte is reserved for the trailing newline — `ref`, case `l9b-s2/33`: 24 bytes under a 25 cap), when it returns `StrftimeOutputSize`; the limit name is `maxOutputSize` when it is the lower or equal value, else `maxStringLength` (the `slice.rs` rule) | `support::limit(ctx, "strftime", "output size", N, true, <that name>)` |
 | 7 | `base64` encode gates, in kernel order | `bash: base64: wrapped line limit exceeded (N)` (N = `maxArrayElements`, newline **count**), then `encoded size limit exceeded (N bytes)` (N = `maxStringLength`, encoded length without newlines), then `output size limit exceeded (N bytes)` (N = `maxOutputSize`, total with newlines) — formulas of §5.9, checked before the flattening copy and again by the kernel | `support::limit` per the §5.9 table (`WrappedLineLimit`/`EncodedSizeLimit`/`OutputSizeLimit`) |
 | 8 | `base64` decode gates, in kernel order | `bash: base64: decoded size limit exceeded (N bytes)` (N = `maxStringLength`), then `output size limit exceeded (N bytes)` (N = `maxOutputSize`), over the kernel's decoded-length estimate; never precomputed by the command | `support::limit` per the §5.9 table (`DecodedSizeLimit`/`OutputSizeLimit`) |
 | 9 | `seq` generation | `bash: seq: iteration limit exceeded (N iterations)… maxLoopIterations` when the loop would take a (`maxLoopIterations` + 1)-th step; stdout of the whole invocation stays empty | `Fail::CmdLimit` label `iteration`; counted by the frame per generated value |
