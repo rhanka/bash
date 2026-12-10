@@ -80,19 +80,16 @@ fn declare_invalid_ident_continues_operands() -> Result<(), String> {
 }
 
 #[test]
-fn declare_named_p_ignores_filters() -> Result<(), String> {
-    check("export x=1; y=2; declare -px x y; echo s:$?", 0, "declare -x x=\"1\"\ndeclare -- y=\"2\"\ns:0\n", "")
+fn declare_p_rejected_until_l6a_1b() -> Result<(), String> {
+    // V37: declare -p formatters deferred to L6a-1b; parse rejects with no side effects.
+    check("export x=1; y=2; declare -px x y; echo \"s:$?|$x|$y\"", 0, "s:2|1|2\n", "bash: typeset: -p: invalid option\n")?;
+    check("declare u1; declare -p u1; echo \"s:$?|[${u1-u}]\"", 0, "s:2|[u]\n", "bash: typeset: -p: invalid option\n")
 }
 
 #[test]
-fn declare_declared_unset_named_and_missing() -> Result<(), String> {
-    check("declare u1; declare -p u1; declare -p nope; echo s:$?", 0, "declare -- u1\ns:1\n", "bash: declare: nope: not found\n")
-}
-
-#[test]
-fn declare_p_all_omits_declared_unset() -> Result<(), String> {
-    check_contains("declare du; declare -p du", "declare -- du\n")?;
-    check_lacks("declare du; declare -p; echo END", "du")
+fn declare_bare_omits_declared_unset() -> Result<(), String> {
+    check_contains("declare du; s1=x; declare; echo END", "s1=x\n")?;
+    check_lacks("declare du; s1=x; declare; echo END", "\ndu=")
 }
 
 #[test]
@@ -117,8 +114,8 @@ fn declare_plus_i_is_ignored() -> Result<(), String> {
 
 #[test]
 fn declare_plus_x_suppresses_allexport() -> Result<(), String> {
-    check("set -a; declare +x loc_only=1; set +a; declare -p loc_only", 0, "declare -- loc_only=\"1\"\n", "")?;
-    check("declare +x -x reex=3; declare -p reex", 0, "declare -x reex=\"3\"\n", "")
+    check("set -a; declare +x loc_only=1; set +a; export -p; echo \"v:$loc_only\"", 0, "v:1\n", "")?;
+    check_contains("declare +x -x reex=3; export -p", "declare -x reex=\"3\"\n")
 }
 
 #[test]
@@ -198,7 +195,7 @@ fn assoc_decl_subscript_keeps_raw_key() -> Result<(), String> {
 fn declare_g_direct_hidden_paths() -> Result<(), String> {
     check("arr=(a b); f(){ local -a arr=(loc); declare -g arr[1]=G1; echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\"", 0, "in:loc\nout:a G1\n", "")?;
     check("arr=(a b); f(){ local -a arr=(loc); declare -g arr[-1]=G; echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\"", 0, "in:loc\nout:a b\n", "")?;
-    check("f(){ local q=loc; declare -g q; echo \"in:$q\"; }; f; declare -p q; echo \"s:$?\"", 0, "in:loc\ndeclare -- q\ns:0\n", "")?;
+    check("f(){ local q=loc; declare -g q; echo \"in:$q\"; }; f; echo \"q:[${q-u}]\"", 0, "in:loc\nq:[u]\n", "")?;
     check("declare -A m=([k]=glob); f(){ local m=locscalar; declare -g m[k2]=new; echo \"in:$m\"; }; f; echo \"out:${m[k2]}:${m[k]}\"", 0, "in:locscalar\nout:new:glob\n", "")?;
     check("arr=(a); f(){ local arr=x; declare -g -A arr; echo \"in:$arr\"; }; f; echo \"out:${arr[*]}\"", 0, "in:x\nout:a\n", "bash: declare: arr: cannot convert indexed to associative array\n")?;
     check("(readonly R=keep; f(){ local R=loc; declare -g R=hack; echo no; }; f; echo unreachable); echo d:$?", 0, "d:1\n", "bash: R: readonly variable\n")
@@ -258,18 +255,18 @@ fn readonly_nonidentifier_parity() -> Result<(), String> {
 
 #[test]
 fn readonly_literal_is_raw_indexed() -> Result<(), String> {
-    check("readonly -A m=([a]=1); declare -p m", 0, "declare -a m=([0]=\"[a]=1\")\n", "")
+    check("readonly -A m=([a]=1); echo \"${m[0]}\"", 0, "[a]=1\n", "")
 }
 
 #[test]
 fn readonly_p_with_operands_marks_readonly() -> Result<(), String> {
-    check("R=val; readonly -p R; declare -p R", 0, "declare -r R=\"val\"\n", "")
+    check("R=val; readonly -p R; readonly", 0, "declare -r R=\"val\"\n", "")
 }
 
 #[test]
 fn export_bare_array_quirk() -> Result<(), String> {
     check_contains("arr=(1 2); export arr; export -p", "declare -x arr=\"\"\n")?;
-    check_contains("arr=(1 2); export arr; declare -p arr", "declare -a arr=([0]=\"1\" [1]=\"2\")\n")
+    check_contains("arr=(1 2); export arr; echo \"${arr[*]}\"", "1 2\n")
 }
 
 #[test]

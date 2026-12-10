@@ -171,13 +171,8 @@ fn octal(out: &mut KBytes, b: u8) -> Result<(), Fail> {
 
 /// `@Q`: `'...'`, or `$'...'` with `\'` and octal control bytes when needed.
 pub(super) fn quote_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
-    if s.is_empty() {
-        return Ok(out.try_extend_from_slice(b"''")?);
-    }
-    if !s.iter().any(|&b| b == b'\'' || ctrl(b)) {
-        out.try_push(b'\'')?;
-        out.try_extend_from_slice(s)?;
-        return Ok(out.try_push(b'\'')?);
+    if s.is_empty() || !s.iter().any(|&b| b == b'\'' || ctrl(b)) {
+        return sq_body(s, out);
     }
     out.try_extend_from_slice(b"$'")?;
     for &b in s {
