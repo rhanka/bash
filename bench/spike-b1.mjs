@@ -61,7 +61,10 @@ const preamble = (url, loader, load) => [
   "const coreMod = L ? new WebAssembly.Module(readFileSync(corePath)) : null;",
   "const stubs = {}; if (coreMod) for (const i of WebAssembly.Module.imports(coreMod)) { if (i.kind === \"function\") (stubs[i.module] ??= {})[i.name] = () => 0; }",
   "const core = coreMod ? await WebAssembly.instantiate(coreMod, stubs) : null;",
-  "const loadFamily = async (n) => { const r = await L.loadModule(n, core.exports, core.exports.memory); if (r.error) throw new Error(n + \": \" + r.error); };",
+  // The family directory arrives in argv (the PR tree's tmp/spike-b1, set by
+  // spikeB1 in run.mjs): it is never derived from this bench copy's location,
+  // so a bench candidate copied elsewhere still loads the PR families.
+  "const loadFamily = async (n) => { const r = await L.loadModule(n, core.exports, core.exports.memory, { root: familyDir }); if (r.error) throw new Error(n + \": \" + r.error); };",
   `const loadAll = async () => { for (const n of ${JSON.stringify(FAMILY_ORDER)}) await loadFamily(n); };`,
 ].join("\n");
 
@@ -175,10 +178,10 @@ export function emptyRows(status) {
 /** Monolith rows alone (not built, or a split step that threw): the zero-family
  * M2 reference and the reported state, so a failed split row still says what it
  * failed on. Also info only. */
-export function monoRows({ root, monoUrl, corePath, gate, load = sample, error = null }) {
-  const rows = emptyRows(probeStatus({ missing: familiesMissing(join(root, "tmp", "spike-b1")), error }));
+export function monoRows({ root, monoUrl, corePath, familyDir = join(root, "tmp", "spike-b1"), gate, load = sample, error = null }) {
+  const rows = emptyRows(probeStatus({ missing: familiesMissing(familyDir), error }));
   try {
-    const m2 = load({ root, corePath }, m2FamiliesProgram(monoUrl, null));
+    const m2 = load({ root, corePath, familyDir }, m2FamiliesProgram(monoUrl, null));
     rows.M2 = { zero: gate.median(m2.zero), families: null, delta: null, target: `<= ${GATE.m2Families} ms with the families loaded` };
   } catch (e) { rows.M2 = { zero: null, families: null, delta: null, error: String(e.message).slice(0, 120) }; }
   return rows;
@@ -192,7 +195,7 @@ export function monoRows({ root, monoUrl, corePath, gate, load = sample, error =
 export async function probeSplit({ root, monoUrl, installedRoot, familyDir, corePath, gate, load = sample }) {
   const rows = { status: "measured", gating: false, gate: { ...GATE }, families: FAMILY_ORDER };
   const missing = familiesMissing(familyDir);
-  if (missing.length) return monoRows({ root, monoUrl, corePath, gate, load });
+  if (missing.length) return monoRows({ root, monoUrl, corePath, familyDir, gate, load });
   const { url, loader } = probeUrls(installedRoot, root);
   const state = await import(loader).then((mod) => loaderState(loader, mod), (e) => ({ ok: false, reason: e.message }));
   // The core the families bind to is the packed one, staged out of the engine tree.

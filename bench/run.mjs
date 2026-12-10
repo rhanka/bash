@@ -52,7 +52,7 @@ const JUDGE_FILES = ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "pi
  * bench/ yet) is the only exception, and it is impossible once the base has bench/.
  * Bootstrap is refused whenever ANY base judge file exists (not only when all do),
  * and the refusal names that file. */
-export async function loadJudges(baseRoot, { bootstrap = false } = {}) {
+export async function loadJudges(baseRoot, { bootstrap = false, prRoot } = {}) {
   if (!existsSync(baseRoot)) throw new Error(`bench: base root ${baseRoot} is missing; no fallback to PR judges (SZ §8.1)`);
   const present = JUDGE_FILES.filter((f) => existsSync(join(baseRoot, "bench", f)));
   if (bootstrap && present.length) {
@@ -72,7 +72,7 @@ export async function loadJudges(baseRoot, { bootstrap = false } = {}) {
       .map((f) => import(pathToFileURL(join(baseRoot, "bench", f)).href)));
     const [gate, work, fetch] = mods;
     const pin = JSON.parse(readFileSync(join(baseRoot, "bench", "pins.json"), "utf8")).reference;
-    return { gate, work, fetch, probe: await spikeProbe(baseRoot), pin, bootstrap: false, from: `base judges ${baseRoot}` };
+    return { gate, work, fetch, probe: await spikeProbe(baseRoot, prRoot), pin, bootstrap: false, from: `base judges ${baseRoot}` };
   } catch (e) {
     throw new Error(`bench: base judge import failed: ${e.message}; no fallback to PR judges (SZ §8.1)`);
   }
@@ -81,7 +81,10 @@ export async function loadJudges(baseRoot, { bootstrap = false } = {}) {
 /** The spike probe is no gate, so it is the one judge with a fallback: the base
  * copy when it ships bench/spike-b1.mjs, else the PR copy (a PR bench self-check
  * runs the PR's own judges and must measure the rows it adds). Null when neither
- * exists, which the runner reports as not measured. */
+ * exists, which the runner reports as not measured. `prRoot` is the caller's PR
+ * tree (--pr-root); it defaults to this runner copy's repoRoot only for direct
+ * callers, because a copied runner (tmp/bench-cand) would resolve repoRoot to
+ * the copy, not to the PR tree being measured. */
 export async function spikeProbe(baseRoot, prRoot = repoRoot) {
   for (const root of [baseRoot, prRoot]) {
     if (existsSync(join(root, "bench", "spike-b1.mjs"))) return import(pathToFileURL(join(root, "bench", "spike-b1.mjs")).href);
@@ -284,7 +287,7 @@ async function main(argv = process.argv.slice(2)) {
   const { baseRoot, prRoot, outDir, bootstrap } = parseBenchArgs(argv);
   mkdirSync(outDir, { recursive: true });
   mkdirSync(join(prRoot, "tmp", "bench-tmp"), { recursive: true });
-  const { gate, work, fetch, probe, pin, from, bootstrap: isBootstrap } = await loadJudges(baseRoot, { bootstrap });
+  const { gate, work, fetch, probe, pin, from, bootstrap: isBootstrap } = await loadJudges(baseRoot, { bootstrap, prRoot });
   const ownerNotices = [];
   // Engines live under the workspace (PR tree), not the base worktree, so base
   // staging cannot pollute the PR tree and browser-metrics finds `ours` at

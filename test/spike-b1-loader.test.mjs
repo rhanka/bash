@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { loadModule, ALLOW_LIST, BUILD_ID, FAMILIES, idToName, nameToId, buildOk, checkGuard } from "../host/node/kapi-loader.js";
+import { loadModule, unload, familyPath, defaultFamilyDir, ALLOW_LIST, BUILD_ID, FAMILIES, idToName, nameToId, buildOk, checkGuard } from "../host/node/kapi-loader.js";
 
 // The families are built by tools/spike-b1-build.mjs, best effort in CI: a test that
 // needs one skips with the reason instead of failing when the build did not happen.
@@ -40,6 +40,20 @@ test("closed ids", () => {
   assert.equal(idToName(4), null);
   assert.equal(nameToId("tp"), 3);
   assert.equal(nameToId("unknown"), null);
+});
+
+test("family directory resolves from the caller, else this loader tree, never the cwd", async (t) => {
+  assert.equal(defaultFamilyDir, dir);
+  assert.equal(familyPath("dev"), `${dir}/dev.wasm`);
+  assert.equal(familyPath("dev", "/elsewhere"), "/elsewhere/dev.wasm");
+  if (skip(t, "dev")) return;
+  const core = await coreFixture();
+  unload("dev");
+  // No opts at all (the bench child's old call shape): the loader default finds the built family.
+  assert.equal((await loadModule("dev", core, core.memory)).loaded, "dev");
+  unload("dev");
+  assert.equal((await loadModule("dev", core, core.memory, { familyDir: dir })).loaded, "dev");
+  unload("dev"); // leave the registry empty: later tests assert fresh-load results (bytes, build skew)
 });
 
 test("load-module rejects unknown id", async () => {

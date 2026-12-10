@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { repoRoot, scratch } from "./helpers.mjs";
 import { decideSpeed, median } from "../bench/speed-gate.mjs";
 import { METRICS } from "../bench/workloads.mjs";
@@ -137,6 +138,44 @@ test("a valid loader yields the measured status, not an error", async () => {
   assert.deepEqual(st, { ok: true, reason: null });
   assert.equal(probeStatus({ loader: st.ok, error: st.reason }), "measured");
   assert.match(loaderState("l.js", {}).reason, /exports no loadModule/);
+});
+
+test("the child programs pass the argv family directory to loadModule", () => {
+  // Regression pin (CI self-check): the bench copy lives in tmp/bench-cand while
+  // the families live in the PR root; only the argv familyDir (from --pr-root)
+  // may name them, so every generated program must hand it to the loader.
+  const call = "loadModule(n, core.exports, core.exports.memory, { root: familyDir })";
+  assert.ok(m2FamiliesProgram("file:///s.js", "file:///l.js").includes(call));
+  assert.ok(m1cFamilyProgram("file:///s.js", "file:///l.js").includes(call));
+});
+
+test("a bench copy elsewhere still loads the PR families (one child)", async (t) => {
+  const corePath = join(repoRoot, "dist", "js", "kernel", "kernel.core.wasm");
+  const familyDir = join(repoRoot, "tmp", "spike-b1");
+  if (!existsSync(join(familyDir, "dev.wasm")) || !existsSync(corePath)) return t.skip("not built: core or tmp/spike-b1/dev.wasm missing");
+  // The CI self-check layout: bench/ copied into a candidate tree (tmp/bench-cand).
+  const cand = scratch("b1-cand");
+  mkdirSync(join(cand, "bench"), { recursive: true });
+  mkdirSync(join(cand, "tools"), { recursive: true });
+  for (const f of ["spike-b1.mjs", "fetch-engines.mjs"]) copyFileSync(join(repoRoot, "bench", f), join(cand, "bench", f));
+  copyFileSync(join(repoRoot, "tools", "lib.mjs"), join(cand, "tools", "lib.mjs"));
+  const candSpike = await import(pathToFileURL(join(cand, "bench", "spike-b1.mjs")).href);
+  const { url, loader } = candSpike.probeUrls(repoRoot, repoRoot);
+  const ms = candSpike.sample({ root: repoRoot, corePath, familyDir }, candSpike.m1cFamilyProgram(url, loader));
+  assert.equal(typeof ms, "number");
+  assert.ok(ms > 0);
+});
+
+test("loadJudges threads the PR root to the spike probe fallback", async () => {
+  const base = scratch("b1-judges-base");
+  mkdirSync(join(base, "bench"), { recursive: true });
+  mkdirSync(join(base, "tools"), { recursive: true });
+  for (const f of ["speed-gate.mjs", "workloads.mjs", "fetch-engines.mjs", "pins.json"]) copyFileSync(join(repoRoot, "bench", f), join(base, "bench", f));
+  copyFileSync(join(repoRoot, "tools", "lib.mjs"), join(base, "tools", "lib.mjs"));
+  const pr = scratch("b1-judges-pr");
+  mkdirSync(join(pr, "bench"), { recursive: true });
+  writeFileSync(join(pr, "bench", "spike-b1.mjs"), "export const who = \"pr\";\n");
+  assert.equal((await loadJudges(base, { prRoot: pr })).probe.who, "pr");
 });
 
 test("without shell dispatch, M4 is reported as not comparable, never as a split ratio", async () => {

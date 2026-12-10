@@ -1,6 +1,12 @@
 // B1 spike loader: closed ids, shared memory, direct wasm-to-wasm k.* binding, load-module handler.
-// The family module comes from the file the caller names, so this file reads no path of its own.
+// The caller names the family directory (`opts.root`/`opts.familyDir`); without one it defaults to
+// tmp/spike-b1 beside this file's own tree (host/node/../../tmp/spike-b1), never to the cwd.
 import { readFileSync, existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** Default family directory: the spike build tree of the worktree this loader belongs to. */
+export const defaultFamilyDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "tmp", "spike-b1");
 
 export const BUILD_ID = 0xB15EED01;
 export const FAMILIES = Object.freeze(["dev", "re", "fs", "tp"]);
@@ -74,10 +80,9 @@ async function instantiateFamily(name, file, coreExports, coreMemory, opts = {})
   return { instance, exports: ex, table, bytes: bytes.length };
 }
 
-// Builds the file path of a family module named by id or name; the default layout is the spike's
-// build directory, which only `bench/spike-b1.mjs` and the loader tests name explicitly.
-export function familyPath(name, root) {
-  if (root === undefined) throw new Error("load-module: no family directory");
+// Builds the file path of a family module named by id or name. An explicit root (the bench passes
+// the PR tree's familyDir) wins; without one the loader's own tree default applies.
+export function familyPath(name, root = defaultFamilyDir) {
   return `${root}/${name}.wasm`;
 }
 
@@ -87,7 +92,7 @@ export async function loadModule(idOrName, coreExports, coreMemory, opts = {}) {
   const hit = registry.get(name);
   if (hit) return { loaded: name, cached: true };
   try {
-    const r = await instantiateFamily(name, familyPath(name, opts.root), coreExports, coreMemory, opts);
+    const r = await instantiateFamily(name, familyPath(name, opts.root ?? opts.familyDir), coreExports, coreMemory, opts);
     return { loaded: name, cached: false, bytes: r.bytes };
   } catch (e) {
     return { error: e.message };
