@@ -144,6 +144,40 @@ test("l9b-s3/22-limits-input (sandbox row)", () => runCaseDirect("22-limits-inpu
   ["", "bash: paste: aggregate input size limit exceeded (12 bytes)\n", 126],
 ]));
 
+test("l9b-s3 repeated execs incl. failures stay stable in one shell", async () => {
+  const bash = new Bash({
+    executionLimitProfile: "normal",
+    cwd: "/home/user",
+    files: { "/home/user/dup.txt": "a\na\nb\n", "/home/user/f1.txt": "f1a\nf1b\n", "/home/user/f2.txt": "f2a\n" },
+  });
+  for (let i = 0; i < 30; i++) {
+    for (const [script, out, err, code] of [
+      ["uniq dup.txt", "a\nb\n", "", 0],
+      ["tac f1.txt", "f1b\nf1a\n", "", 0],
+      ["rev f1.txt", "a1f\nb1f\n", "", 0],
+      ["nl f2.txt", "     1\tf2a\n", "", 0],
+      ["paste f1.txt f2.txt", "f1a\tf2a\nf1b\t\n", "", 0],
+      ["uniq nope.txt", "", "uniq: nope.txt: No such file or directory\n", 1],
+      ["paste nope.txt", "", "paste: nope.txt: No such file or directory\n", 1],
+    ]) {
+      const r = await bash.exec(script);
+      assert.deepEqual([r.stdout, r.stderr, r.exitCode], [out, err, code], `${script} iteration ${i}`);
+    }
+  }
+  const limited = new Bash({
+    executionLimitProfile: "normal",
+    executionLimits: { maxInputBytes: 4, maxStringLength: 1048576 },
+    cwd: "/home/user",
+    files: { "/home/user/dup.txt": "a\na\nb\n" },
+  });
+  for (let i = 0; i < 10; i++) {
+    const r = await limited.exec("uniq dup.txt");
+    assert.deepEqual([r.stdout, r.exitCode], ["", 126], `limited iteration ${i}`);
+  }
+  const after = await bash.exec("uniq dup.txt");
+  assert.equal(after.stdout, "a\nb\n");
+});
+
 test("l9b-s3 restricted shell returns only the granted new name", () => {
   const bash = new Bash({ commands: ["uniq"] });
   assert.deepEqual(bash.getCommandNames(), ["uniq"]);

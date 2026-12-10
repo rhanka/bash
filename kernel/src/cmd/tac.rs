@@ -12,9 +12,9 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     for arg in args.iter() { operands.try_push(arg.try_clone()?)?; }
     let inputs = Inputs::new(ctx, "tac", operands, Dash::Stdin)?;
     let mut frame = LineFrame::new(K_TAC, inputs, ctx.live_budget());
-    let poll = resume(&mut frame, ctx, None)?;
+    let poll = <LineFrame as super::CmdFrame>::resume(&mut frame, ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
+        let boxed = match KBox::try_new_in(frame, ctx.live_budget()) { Ok(b) => b, Err((mut back, e)) => { back.drop_fields(); return Err(Fail::Mem(e)); } };
         ctx.suspend(dyn_frame(boxed));
     }
     Ok(poll)

@@ -87,12 +87,12 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     frame.style = style_v.first().copied().unwrap_or(b't');
     frame.fmt = fmt;
     frame.width = width;
-    frame.sep = sep;
+    *frame.sep = sep;
     frame.num = start_num;
     frame.incr = incr;
-    let poll = resume(&mut frame, ctx, None)?;
+    let poll = <LineFrame as super::CmdFrame>::resume(&mut frame, ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
+        let boxed = match KBox::try_new_in(frame, ctx.live_budget()) { Ok(b) => b, Err((mut back, e)) => { back.drop_fields(); return Err(Fail::Mem(e)); } };
         ctx.suspend(dyn_frame(boxed));
     }
     Ok(poll)
