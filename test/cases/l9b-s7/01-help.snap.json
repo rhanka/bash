@@ -1,0 +1,52 @@
+{
+  "case": "l9b-s7/01-help",
+  "caseHash": "82be0bea989ba32d1fc1ef256d9058a3ae3fadb2e94e8361404071aaec623612",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ls - list directory contents\n\nUsage: ls [OPTION]... [FILE]...\n\nOptions:\n  -a, --all            do not ignore entries starting with .\n  -A, --almost-all     do not list . and ..\n  -d, --directory      list directories themselves, not their contents\n  -F, --classify       append indicator (one of */=>@) to entries\n  -h, --human-readable with -l, print sizes like 1K 234M 2G etc.\n  -l                   use a long listing format\n  -r, --reverse        reverse order while sorting\n  -R, --recursive      list subdirectories recursively\n  -S                   sort by file size, largest first\n  -t                   sort by time, newest first\n  -1                   list one file per line\n      --help           display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "ls - list directory contents\n\nUsage: ls [OPTION]... [FILE]...\n\nOptions:\n  -a, --all            do not ignore entries starting with .\n  -A, --almost-all     do not list . and ..\n  -d, --directory      list directories themselves, not their contents\n  -F, --classify       append indicator (one of */=>@) to entries\n  -h, --human-readable with -l, print sizes like 1K 234M 2G etc.\n  -l                   use a long listing format\n  -r, --reverse        reverse order while sorting\n  -R, --recursive      list subdirectories recursively\n  -S                   sort by file size, largest first\n  -t                   sort by time, newest first\n  -1                   list one file per line\n      --help           display this help and exit\n"
+    }
+  ]
+}

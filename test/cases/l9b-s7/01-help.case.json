@@ -1,0 +1,16 @@
+{
+  "id": "l9b-s7/01-help",
+  "steps": [
+    {
+      "script": "ls --help"
+    },
+    {
+      "script": "ls banana.txt --help"
+    }
+  ],
+  "tags": [
+    "ls"
+  ],
+  "title": "ls --help text",
+  "cwd": "/home/user"
+}
