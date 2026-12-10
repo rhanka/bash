@@ -1,0 +1,76 @@
+# Feature: L6a-1 scope extensions and declarations
+
+## Objective
+Implement `declare`/`typeset`, `local`, `readonly`, and `export` per `spec/lots/L6a.md` §5.1–§5.4 (slice L6a-1, §2.4): full option parsing, `-p` listings, extended `SavedCell` state, `declare -g` hidden-global updates, nameref resolution with readonly referent checks, and transactional declaration caps.
+
+## Scope / Guardrails
+- Scope limited to the declaration builtins in the `no_std` kernel; zero host JavaScript bytes.
+- Branch work in worktree `tmp/l6a-1` on `feat/l6a-1`; commits land through a local clone bundle (conductor fetches).
+- No AI/agent attribution in commits; English messages; each commit at most 150 changed lines.
+- Zero Python. Release builds only, one cargo compilation machine-wide.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `kernel/src/fiber/vm.rs`
+  - `kernel/src/fiber/scope.rs`
+  - `kernel/src/fiber/array.rs`
+  - `kernel/src/fiber/xform.rs`
+  - `kernel/src/fiber/vars.rs`
+  - `kernel/src/fiber/decl.rs` (new)
+  - `kernel/src/fiber/decl_tests.rs` (new)
+  - `test/cases/l6a/**`
+  - `test/parity/l6a.test.mjs` (new)
+  - `test/parity/exclusions.json` (append decided V31–V34 rows only)
+  - `DIVERGENCES.md` (append decided V31–V34 rows only)
+  - `BRANCH.md`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `package.json`
+  - `Cargo.toml`
+  - `Cargo.lock`
+  - `.github/workflows/**`
+  - `.githooks/**`
+  - `LICENSE`
+  - `host/**`
+  - `wit/**`
+  - `tools/**`
+  - `harness/**`
+  - `kernel/src/limits.rs`
+  - `kernel/src/mem/**`
+  - `kernel/src/glob/**`
+  - `kernel/src/regex/**`
+  - `kernel/src/num/**`
+  - `kernel/src/format/**`
+  - `kernel/src/fs.rs`
+  - `kernel/src/shell.rs`
+  - `kernel/src/cmd/**`
+  - `kernel/src/glue/**`
+  - `kernel/src/fiber/syntax/**`
+  - `kernel/src/fiber/sites.rs`
+  - `test/cases/**` outside `test/cases/l6a/**`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `kernel/src/fiber.rs` (only for a `Fail` variant if `CmdLimit` proves insufficient; declared here, not expected)
+- **Exception process**:
+  - Declare exception ID `BR06a1-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+
+## Feedback Loop
+- subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
+- conductor/owner: `clarification` / `acknowledge` / `refuse`
+- `BR06a1-EX1`: `kernel/src/fiber/subst_tests.rs` (one assertion). Reason: L6a §5.1.2 makes assignment to a readonly variable through `declare` fatal (oracle-pinned, Case `l6a/05`), superseding the pre-L6a recoverable expectation. Impact: test-only, one expected stdout value. Rollback: revert the single assertion.
+- `BR06a1-EX2`: `kernel/src/fiber.rs` `end_fail` CmdLimit finish mode. Reason: L6a §4.2 item 5 / Gate 3 require completed statements to stay in `res.env` after a transactional limit failure; early finishes discard the live env. Impact: `Fail::CmdLimit` (declaration string caps) now finishes with scope unwind and the live env; all other early finishes unchanged. Rollback: pass `true` again at the shared `finish_msg` call.
+- Split seam (brief-authorized): `-f`/`-F` function listing formatters deferred to L6a-1b to stay under the size cap; `-f`/`-F` flags parse and fall through to the bare listing for now. Case `l6a/04` covers functions/`-g` only.
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Confirm worktree `tmp/l6a-1` on `feat/l6a-1` and scope boundaries.
+  - [x] Baseline build; record core gzip size and R4 panic-site count.
+- [ ] **Lot 1 — Declarations (L6a-1)**
+  - [ ] `VarAttrs::DECLARED`/`INERT_NAMEREF`, shared quoting in `xform.rs`, extended `SavedCell` in `scope.rs`.
+  - [ ] New `decl.rs`: option parsing, operand apply (scalar, subscript, literal), transactional rollback, listings, `declare -g` hidden-global update.
+  - [ ] Rewire `vm.rs` dispatch (`try_shell_builtin`, `exec_assign_builtin`); remove L4 `DeclareFlags` scaffolding.
+  - [ ] Oracle cases in `test/cases/l6a/` with recorded snapshots; `test/parity/l6a.test.mjs`.
+  - [ ] Lot gate (narrow): release build, `cargo test` for touched modules, `node --test test/parity/l6a.test.mjs`.
+- [ ] **Lot N — Final validation**
+  - [ ] Release build green; gzip size delta and R4 delta recorded in `tmp/REPORT.md`.
+  - [ ] Lane-clone commits (at most 150 lines each) bundled to `tmp/lane.bundle` for the conductor.
