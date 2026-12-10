@@ -62,20 +62,20 @@ Group D assertions.
   the `nl` commits.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
-  - [ ] Confirm worktree `tmp/l9b-s3c` (branch `feat/l9b-s3c-nl`, stacked
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Confirm worktree `tmp/l9b-s3c` (branch `feat/l9b-s3c-nl`, stacked
     on `feat/l9b-s3-line-filters` = PR #111).
-  - [ ] Baseline build; gzip size and R4 count recorded before changes.
-- [ ] **Lot 1 — Merge `origin/main`** (size-gate base; spec errata E1-E26)
-- [ ] **Lot 2 — `nl` command** on the shared `SliceFrame` (`K_NL` kind).
-  - [ ] Lot gate: build + `cargo test` for the touched modules.
-- [ ] **Lot 3 — Oracle cases**: `01`/`02`/`12`-`16`/`22`/`25`/`26` under
+  - [x] Baseline build; gzip size and R4 count recorded before changes.
+- [x] **Lot 1 — Merge `origin/main`** (size-gate base; spec errata E1-E26)
+- [x] **Lot 2 — `nl` command** on the shared `SliceFrame` (`K_NL` kind).
+  - [x] Lot gate: build + `cargo test` for the touched modules.
+- [x] **Lot 3 — Oracle cases**: `01`/`02`/`12`-`16`/`22`/`25`/`26` under
   `test/cases/l9b-s3/`, snapshots recorded black-box; Group D
   `P-L9b-6` (case `16`) and the limits row (case `22`) asserted
   directly, with negative controls.
-- [ ] **Lot N — Final validation**
-  - [ ] `node tools/build.mjs`; narrow tests green; size gate vs
+- [x] **Lot N — Final validation**
+  - [x] `node tools/build.mjs`; narrow tests green; size gate vs
     `origin/main` (every rule but no-growth-over-base, which has no
     signed raise yet; the measured delta is reported).
-  - [ ] Bundle for the conductor; `tmp/REPORT.md`.
+  - [x] Bundle for the conductor; `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
