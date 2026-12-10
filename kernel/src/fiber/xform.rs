@@ -237,6 +237,91 @@ fn quote_kv(s: &[u8], key: bool, out: &mut KBytes) -> Result<(), Fail> {
     Ok(out.try_push(b'"')?)
 }
 
+/// True when any byte needs ANSI-C quoting (L6a §5.0).
+pub(super) fn has_ctrl(s: &[u8]) -> bool {
+    s.iter().any(|&b| ctrl(b))
+}
+
+/// `$'...'` with named escapes for the usual controls and octal for the rest.
+pub(super) fn ansi_c_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    out.try_extend_from_slice(b"$'")?;
+    for &b in s {
+        let escaped = match b {
+            7 => Some(b'a'),
+            8 => Some(b'b'),
+            b'\t' => Some(b't'),
+            b'\n' => Some(b'n'),
+            0x0b => Some(b'v'),
+            0x0c => Some(b'f'),
+            b'\r' => Some(b'r'),
+            0x1b => Some(b'E'),
+            b'\'' => Some(b'\''),
+            b'\\' => Some(b'\\'),
+            b if ctrl(b) => {
+                octal(out, b)?;
+                continue;
+            }
+            b => {
+                out.try_push(b)?;
+                continue;
+            }
+        };
+        out.try_extend_from_slice(&[b'\\', escaped.unwrap_or(b'?')])?;
+    }
+    Ok(out.try_push(b'\'')?)
+}
+
+/// Double-quoted declaration value: ANSI-C form when a control byte is present (L6a §5.0).
+pub(super) fn dq_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    if has_ctrl(s) {
+        return ansi_c_value(s, out);
+    }
+    out.try_push(b'"')?;
+    for &b in s {
+        if matches!(b, b'\\' | b'"' | b'$' | b'`') {
+            out.try_push(b'\\')?;
+        }
+        out.try_push(b)?;
+    }
+    Ok(out.try_push(b'"')?)
+}
+
+/// Bare-word declaration value: ANSI-C form for controls, raw for the safe set, else single-quoted.
+pub(super) fn shell_word_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    if has_ctrl(s) {
+        return ansi_c_value(s, out);
+    }
+    let safe = |b: u8| b.is_ascii_alphanumeric() || b"_/.:-@%+,=".contains(&b);
+    if !s.is_empty() && s.iter().all(|&b| safe(b)) {
+        return Ok(out.try_extend_from_slice(s)?);
+    }
+    out.try_push(b'\'')?;
+    for &b in s {
+        if b == b'\'' {
+            out.try_extend_from_slice(b"'\\''")?;
+        } else {
+            out.try_push(b)?;
+        }
+    }
+    Ok(out.try_push(b'\'')?)
+}
+
+/// Associative key in declaration listings: always single-quoted form (L6a §5.0).
+pub(super) fn assoc_key_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    if has_ctrl(s) {
+        return ansi_c_value(s, out);
+    }
+    out.try_push(b'\'')?;
+    for &b in s {
+        if b == b'\'' {
+            out.try_extend_from_slice(b"'\\''")?;
+        } else {
+            out.try_push(b)?;
+        }
+    }
+    Ok(out.try_push(b'\'')?)
+}
+
 /// `@E`: backslash escapes of `$'...'` strings (unknown escapes stay as written).
 fn unescape(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     let mut i = 0;
