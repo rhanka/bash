@@ -6,6 +6,7 @@ use crate::mem::{KBox, KBytes, KChunks, MemError};
 
 mod count;
 pub(crate) mod cut_list;
+pub(crate) mod fields;
 pub(crate) mod cut_ops;
 mod inputs;
 pub(crate) mod lines;
