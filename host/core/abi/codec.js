@@ -85,6 +85,8 @@ export class Codec {
         return value;
       case "string": {
         if (typeof value !== "string") throw badType(path, "str");
+        // O(1) refusal before the O(n) UTF-8 scan of an oversized string.
+        if (value.length > this.lowerBudget) throw badRange(path);
         this.charge(utf8Length(value), path, maxBytes);
         return utf8Encoder.encode(value);
       }
