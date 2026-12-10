@@ -23,9 +23,6 @@ const S1_EXCLUSIONS = {
     "l9b-s1/24-printenv-list-bare": "P-L9b1-1",
     "l9b-s1/08-printenv-export-set": "P-L9b1-1",
     "l9b-s1/09-printenv-scan": "P-L9b-2",
-    "l9b-s1/13-which-slash": "P-L9b-3",
-    "l9b-s1/17-cwd-relative": "P-L9b-3",
-    "l9b-s1/25-which-unset-path": "unset builtin not implemented on main yet (direct-only case)",
     ...baseExclusions.cases,
   },
 };
