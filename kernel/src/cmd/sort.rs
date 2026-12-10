@@ -699,16 +699,6 @@ fn cmp_typed(sa: &[u8], sb: &[u8], opts: u16) -> Ordering {
     }
 }
 
-fn cmp_key(a: &[u8], b: &[u8], opts: u16, budget: &Budget) -> Result<Ordering, Fail> {
-    if opts & (D | F) != 0 {
-        let owned_a = transformed(a, opts, budget)?;
-        let owned_b = transformed(b, opts, budget)?;
-        Ok(cmp_typed(owned_a.as_slice(), owned_b.as_slice(), opts))
-    } else {
-        Ok(cmp_typed(a, b, opts))
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Read,
@@ -738,6 +728,7 @@ struct SortFrame {
     sorted: KVec<u32>,
     aux: KVec<u32>,
     ranges: KVec<(u32, u32)>,
+    xforms: KVec<KBytes>,
     kept: KVec<u32>,
     use_kept: bool,
     width: usize,
@@ -810,6 +801,7 @@ impl SortFrame {
             sorted: KVec::new_in(&budget),
             aux: KVec::new_in(&budget),
             ranges: KVec::new_in(&budget),
+            xforms: KVec::new_in(&budget),
             kept: KVec::new_in(&budget),
             use_kept: false,
             width: 1,
@@ -870,15 +862,24 @@ impl SortFrame {
         (s as usize, e as usize)
     }
 
+    fn xform_at(&self, line_idx: u32, key_idx: usize) -> &[u8] {
+        let stride = self.keys.len().max(1);
+        let at = (line_idx as usize).saturating_mul(stride).saturating_add(key_idx);
+        self.xforms.get(at).map(|b| b.as_slice()).unwrap_or(b"")
+    }
+
     fn cmp_at_ranges(&self, ia: u32, ib: u32, last_resort: bool) -> Result<Ordering, Fail> {
         let a = self.lines.get(ia as usize).map(|l| l.as_slice()).unwrap_or(b"");
         let b = self.lines.get(ib as usize).map(|l| l.as_slice()).unwrap_or(b"");
         for (ki, key) in self.keys.as_slice().iter().enumerate() {
-            let (sa, ea) = self.range_at(ia, ki);
-            let (sb, eb) = self.range_at(ib, ki);
-            let ka = a.get(sa..ea).unwrap_or(b"");
-            let kb = b.get(sb..eb).unwrap_or(b"");
-            let c = cmp_key(ka, kb, key.opts, &self.budget)?;
+            let (ka, kb) = if key.opts & (D | F) != 0 {
+                (self.xform_at(ia, ki), self.xform_at(ib, ki))
+            } else {
+                let (sa, ea) = self.range_at(ia, ki);
+                let (sb, eb) = self.range_at(ib, ki);
+                (a.get(sa..ea).unwrap_or(b""), b.get(sb..eb).unwrap_or(b""))
+            };
+            let c = cmp_typed(ka, kb, key.opts);
             let c = if key.opts & R != 0 { c.reverse() } else { c };
             if c != Ordering::Equal {
                 return Ok(c);
@@ -948,6 +949,7 @@ impl SortFrame {
     fn precompute_ranges(&mut self) -> Result<(), Fail> {
         let n = self.lines.len();
         self.ranges.clear();
+        self.xforms.clear();
         for li in 0..n {
             let line = self.lines.get(li).map(|l| l.as_slice()).unwrap_or(b"");
             for key in self.keys.as_slice() {
@@ -956,6 +958,12 @@ impl SortFrame {
                     u32::try_from(s).unwrap_or(u32::MAX),
                     u32::try_from(e).unwrap_or(u32::MAX),
                 ))?;
+                let xform = if key.opts & (D | F) != 0 {
+                    transformed(line.get(s..e).unwrap_or(b""), key.opts, &self.budget)?
+                } else {
+                    KBytes::new_in(&self.budget)
+                };
+                self.xforms.try_push(xform)?;
             }
         }
         Ok(())
@@ -1386,7 +1394,9 @@ mod tests {
 
     fn key_ord(a: &[u8], b: &[u8], opts: u16) -> Result<Ordering, &'static str> {
         let budget = ceil_budget()?;
-        cmp_key(a, b, opts, &budget).map_err(|_| "cmp")
+        let ta = transformed(a, opts, &budget).map_err(|_| "cmp")?;
+        let tb = transformed(b, opts, &budget).map_err(|_| "cmp")?;
+        Ok(cmp_typed(ta.as_slice(), tb.as_slice(), opts))
     }
 
     fn eff(f1: u32, c1: u32, start_b: bool, f2: Option<u32>, c2: u32, end_b: bool, opts: u16) -> EffKey {
