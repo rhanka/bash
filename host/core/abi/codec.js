@@ -45,36 +45,13 @@ function object(value, path) {
   }
 }
 
-function plainRecord(value, path) {
-  object(value, path);
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype === null || prototype === Object.prototype) return;
-  // Plain records from another realm have that realm's Object.prototype.
-  const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
-  if (typeof constructor !== "function" || functionSource.call(constructor) !== objectConstructorSource ||
-      constructor.prototype !== prototype) {
-    throw badType(path, "rec");
-  }
-}
-
 function field(value, key, path, optional) {
   if (Object.hasOwn(value, key)) return value[key];
   if (!optional) throw badType(path, "req");
 }
 
-function indexOf(labels, value, path) {
-  const index = labels.indexOf(value);
-  if (index === -1) throw badType(path, "tag");
-  return index;
-}
-
 function memoryMethod(type) {
   return memoryMethods[type.kind] ?? (type.size === 1 ? "Uint8" : type.size === 2 ? "Uint16" : "Uint32");
-}
-
-function listArray(type) {
-  if (type.element.kind === "u8") return Uint8Array;
-  if (type.element.kind === "u16") return Uint16Array;
 }
 
 export class Codec {
@@ -108,12 +85,11 @@ export class Codec {
         return value;
       case "string": {
         if (typeof value !== "string") throw badType(path, "str");
-        if (value.length > this.lowerBudget) throw badRange(path);
         this.charge(utf8Length(value), path, maxBytes);
         return utf8Encoder.encode(value);
       }
       case "list": {
-        const ArrayType = listArray(type);
+        const ArrayType = type.element.kind === "u8" ? Uint8Array : type.element.kind === "u16" ? Uint16Array : undefined;
         if (ArrayType) {
           if (arrayKind.call(value) !== ArrayType.name) throw badType(path, ArrayType.name);
           // Validate the typed-array view itself, even when its reported length is zero.
@@ -143,9 +119,22 @@ export class Codec {
           return staged;
         });
       }
-      case "enum": return indexOf(type.labels, value, path);
+      case "enum": {
+        const index = type.labels.indexOf(value);
+        if (index === -1) throw badType(path, "tag");
+        return index;
+      }
       case "flags": {
-        plainRecord(value, path);
+        object(value, path);
+        const prototype = Object.getPrototypeOf(value);
+        if (prototype !== null && prototype !== Object.prototype) {
+          // Plain records from another realm have that realm's Object.prototype.
+          const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
+          if (typeof constructor !== "function" || functionSource.call(constructor) !== objectConstructorSource ||
+              constructor.prototype !== prototype) {
+            throw badType(path, "rec");
+          }
+        }
         let flags = 0;
         for (const key of Reflect.ownKeys(value)) {
           const bit = type.labels.indexOf(key);
