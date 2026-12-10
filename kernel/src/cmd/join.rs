@@ -29,6 +29,25 @@ fn field_error(ctx: &mut CmdCtx<'_>, what: &[u8], val: &[u8]) -> Result<CmdPoll,
     support::usage_error(ctx, "join", &text, 1)
 }
 
+fn parse_format(ctx: &mut CmdCtx<'_>, val: &[u8]) -> Result<Result<KVec<(u8, u64)>, CmdPoll>, Fail> {
+    let mut fmt = KVec::new_in(ctx.live_budget());
+    for entry in val.split(|&b| b == b',') {
+        let parsed = entry.iter().position(|&b| b == b'.').and_then(|dot| {
+            let file = digits_val(entry.get(..dot).unwrap_or(b""))?;
+            let field = digits_val(entry.get(dot.saturating_add(1)..).unwrap_or(b""))?;
+            if file == 1 || file == 2 { Some((file as u8, field)) } else { None }
+        });
+        match parsed {
+            Some(e) => fmt.try_push(e)?,
+            None => return field_error(ctx, b"invalid field spec: '", val).map(|p| Err(p)),
+        }
+    }
+    if fmt.is_empty() {
+        return field_error(ctx, b"invalid field spec: '", val).map(|p| Err(p));
+    }
+    Ok(Ok(fmt))
+}
+
 #[inline(never)]
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
@@ -72,7 +91,10 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
                 },
                 b't' => sep = Some(crate::util::bytes_in(val, ctx.live_budget())?),
                 b'e' => e_str = Some(crate::util::bytes_in(val, ctx.live_budget())?),
-                _ => { let _ = val; }
+                _ => match parse_format(ctx, val)? {
+                    Ok(f) => format = Some(f),
+                    Err(poll) => return Ok(poll),
+                },
             }
         } else {
             return support::unknown_option(ctx, "join", w);
@@ -110,6 +132,74 @@ struct JoinFrame {
     sep: Option<KBytes>, e_str: Option<KBytes>, format: Option<KVec<(u8, u64)>>, out_sep: KBytes,
     lines: LineScan, phase: Phase,
     left: KVec<KBytes>, right: KVec<KBytes>, mi: usize, mj: usize, out_buf: KChunks, written: u64,
+}
+
+fn is_ws(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\r' | 0x0b | 0x0c) }
+
+fn split_ws(line: &[u8], budget: &Budget) -> Result<KVec<KBytes>, Fail> {
+    let mut out = KVec::new_in(budget);
+    let mut pos = 0usize;
+    while pos < line.len() {
+        while pos < line.len() && is_ws(line[pos]) { pos = pos.saturating_add(1); }
+        let start = pos;
+        while pos < line.len() && !is_ws(line[pos]) { pos = pos.saturating_add(1); }
+        if start < pos {
+            let mut f = KBytes::new_in(budget);
+            f.try_extend_from_slice(line.get(start..pos).unwrap_or(b""))?;
+            out.try_push(f)?;
+        }
+    }
+    Ok(out)
+}
+
+fn split_sep(line: &[u8], sep: &[u8], budget: &Budget) -> Result<KVec<KBytes>, Fail> {
+    let mut out = KVec::new_in(budget);
+    let (mut start, mut pos) = (0usize, 0usize);
+    while pos + sep.len() <= line.len() {
+        if line.get(pos..pos.saturating_add(sep.len())) == Some(sep) {
+            let mut f = KBytes::new_in(budget);
+            f.try_extend_from_slice(line.get(start..pos).unwrap_or(b""))?;
+            out.try_push(f)?;
+            pos = pos.saturating_add(sep.len());
+            start = pos;
+        } else {
+            pos = pos.saturating_add(1);
+        }
+    }
+    let mut f = KBytes::new_in(budget);
+    f.try_extend_from_slice(line.get(start..).unwrap_or(b""))?;
+    out.try_push(f)?;
+    Ok(out)
+}
+
+fn fields_of(line: &[u8], sep: Option<&[u8]>, budget: &Budget) -> Result<KVec<KBytes>, Fail> {
+    match sep {
+        Some(s) if !s.is_empty() => split_sep(line, s, budget),
+        _ => split_ws(line, budget),
+    }
+}
+
+fn lowered(v: &[u8], budget: &Budget) -> Result<KBytes, Fail> {
+    let mut out = KBytes::new_in(budget);
+    for &b in v { out.try_push(b.to_ascii_lowercase())?; }
+    Ok(out)
+}
+
+fn cmp_key(a: &[u8], b: &[u8], ignore: bool) -> Ordering {
+    if !ignore { return a.cmp(b); }
+    let mut i = 0usize;
+    loop {
+        match (a.get(i), b.get(i)) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(&x), Some(&y)) => {
+                let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
+                if x != y { return x.cmp(&y); }
+                i = i.saturating_add(1);
+            }
+        }
+    }
 }
 
 impl CmdFrame for JoinFrame {
