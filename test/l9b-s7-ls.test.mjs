@@ -58,6 +58,29 @@ test("l9b-s7 traversal entry limit ends the exec with 126", async () => {
   assert.equal(r.stderr, "bash: maxTraversalEntries exceeded\n");
 });
 
+test("l9b-s7 traversal work limit ends the exec with 126", async () => {
+  const bash = new Bash({
+    cwd: "/home/user",
+    executionLimits: { maxTraversalWork: 1 },
+    files: { "/home/user/a": "1", "/home/user/b": "2", "/home/user/sub/c": "3" },
+  });
+  const r = await bash.exec("ls -R");
+  assert.equal(r.exitCode, 126);
+  assert.equal(r.stdout, "");
+  assert.equal(r.stderr, "bash: maxTraversalWork exceeded\n");
+});
+
+test("l9b-s7 traversal depth limit ends the exec with 126", async () => {
+  const files = { "/home/user/sub/deep/leaf.txt": "leaf\n" };
+  const limited = new Bash({ cwd: "/home/user", executionLimits: { maxTraversalDepth: 0 }, files });
+  const r = await limited.exec("ls -R");
+  assert.equal(r.exitCode, 126);
+  assert.equal(r.stdout, "");
+  assert.equal(r.stderr, "bash: maxTraversalDepth exceeded\n");
+  const plain = new Bash({ cwd: "/home/user", executionLimits: { maxTraversalDepth: 0 }, files });
+  assert.equal((await plain.exec("ls")).exitCode, 0);
+});
+
 test("l9b-s7 statuses: scan error 1, missing operand 2", async () => {
   const bash = new Bash({ cwd: "/home/user", files: { "/home/user/a.txt": "x" } });
   assert.equal((await bash.exec("ls -x a.txt")).exitCode, 1);
