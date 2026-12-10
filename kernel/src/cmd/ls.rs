@@ -179,28 +179,16 @@ impl Frame {
                     self.idx = 0;
                 }
                 1 => {
-                    if let Some(vfs) = self.in_flight.as_mut() {
-                        match vfs.poll(ctx, outcome.take())? {
-                            VfsPoll::Pending(poll) => return Ok(poll),
-                            VfsPoll::Ready(reply) => {
-                                self.in_flight = None;
-                                match reply {
-                                    Ok(VfsReply::Info(stat)) => {
-                                        if let Some(it) = self.items.as_mut_slice().get_mut(self.idx) { it.own = Some(stat); }
-                                    }
-                                    Ok(_) => {}
-                                    Err(code) => { if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); } }
-                                }
-                                self.idx = self.idx.saturating_add(1);
-                            }
-                        }
-                        continue;
-                    }
                     if self.idx < self.items.len() {
-                        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-                        ctx.charge_work(1)?;
-                        let typed = self.items.get(self.idx).map_or(b"".as_slice(), |it| it.typed.as_slice());
-                        match VfsAccess::stat(ctx, typed, false) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
+                        let p = bytes_in(self.items.get(self.idx).map_or(b"".as_slice(), |it| it.typed.as_slice()), ctx.live_budget())?;
+                        match self.stat_step(ctx, outcome.take(), &p, false)? {
+                            StatStep::Wait(poll) => return Ok(poll),
+                            StatStep::Done(Ok(stat)) => {
+                                if let Some(it) = self.items.as_mut_slice().get_mut(self.idx) { it.own = Some(stat); }
+                            }
+                            StatStep::Done(Err(code)) => { if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); } }
+                        }
+                        self.idx = self.idx.saturating_add(1);
                         continue;
                     }
                     self.phase = 2;
@@ -335,23 +323,6 @@ impl Frame {
                             }
                         }
                         _ => {
-                            if let Some(vfs) = self.in_flight.as_mut() {
-                                match vfs.poll(ctx, outcome.take())? {
-                                    VfsPoll::Pending(poll) => return Ok(poll),
-                                    VfsPoll::Ready(reply) => {
-                                        self.in_flight = None;
-                                        match reply {
-                                            Ok(VfsReply::Info(stat)) => {
-                                                if let Some(e) = self.entries.as_mut_slice().get_mut(self.follow_idx) { e.followed = Some(stat); }
-                                            }
-                                            Ok(_) => {}
-                                            Err(code) => { if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); } }
-                                        }
-                                        self.follow_idx = self.follow_idx.saturating_add(1);
-                                    }
-                                }
-                                continue;
-                            }
                             loop {
                                 if self.follow_idx >= self.entries.len() { break; }
                                 let need = match self.entries.as_slice().get(self.follow_idx) {
@@ -359,16 +330,19 @@ impl Frame {
                                     None => false,
                                 };
                                 if !need { self.follow_idx = self.follow_idx.saturating_add(1); continue; }
-                                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-                                ctx.charge_work(1)?;
                                 let mut p = KVec::new_in(ctx.live_budget());
                                 p.try_extend_from_slice(&self.cur_fs)?;
                                 p.try_push(b'/')?;
                                 if let Some(e) = self.entries.as_slice().get(self.follow_idx) { p.try_extend_from_slice(&e.name)?; }
-                                match VfsAccess::stat(ctx, &p, true) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
-                                break;
+                                match self.stat_step(ctx, outcome.take(), &p, true)? {
+                                    StatStep::Wait(poll) => return Ok(poll),
+                                    StatStep::Done(Ok(stat)) => {
+                                        if let Some(e) = self.entries.as_mut_slice().get_mut(self.follow_idx) { e.followed = Some(stat); }
+                                    }
+                                    StatStep::Done(Err(code)) => { if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); } }
+                                }
+                                self.follow_idx = self.follow_idx.saturating_add(1);
                             }
-                            if self.follow_idx < self.entries.len() { continue; }
                             let mut block = KVec::new_in(ctx.live_budget());
                             if self.cur_headed {
                                 block.try_extend_from_slice(&self.cur_display)?;
