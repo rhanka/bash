@@ -7,8 +7,9 @@ the kept base (mkdir, rm), adapted to the current code and to the L9b errata
 E1-E26 on main (notably E16 for the `touch` scan rows and the round-2 field
 bounds of section 5.8.1, with the `P-L9b-16` step in case 15). Spec contract:
 spec/lots/L9b.md sections 5.8.1, 5.23, 5.33 and 6.5. The shared
-`support/date_parse.rs` is created here under the identical-file rule (owner
-S2); `support/fs_err.rs` regains its section 4.2 `diag` helper, which the
+`support/date_parse.rs` is created here by `touch`, the first slice to need
+it, under erratum E3 (section 2.4 item 3; owner S2 rebases onto it);
+`support/fs_err.rs` regains its section 4.2 `diag` helper, which the
 round-2 fix of the parent had dropped with its only caller.
 
 ## Scope / Guardrails
@@ -90,6 +91,11 @@ round-2 fix of the parent had dropped with its only caller.
   - [x] Lot gate: `node --test` on the touched test files green; negative
     control (strict replay of case 15 without its key fails only on the
     divergent steps) quoted in the report.
+- [x] **Review r1 fix** — stamp seconds exactly two digits
+  (`parse_stamp_ms`, unit + direct case); E3 citations replace the dropped
+  identical-file rule here and in `date_parse.rs`; `num_at` folded into
+  `digits`, `requires_arg` writes the letter byte, `touch` reuses
+  `cmd_mkdir::begin` for operands/tasks.
 - [x] **Lot N — Final validation**
   - [x] Size gate in the clone (`tmp/size-base` judges): every cap and rule
     passes except the no-growth-over-base rule (no signed raise yet; the
