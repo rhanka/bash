@@ -1,0 +1,10 @@
+{
+  "id": "l6a/04-declare-functions-and-global",
+  "title": "declare inside functions and -g global (-f/-F listings deferred to L6a-1b)",
+  "tags": ["l6a-1"],
+  "steps": [
+    {
+      "script": "loc=0; f(){ declare loc=1; declare -g glob=2; typeset tloc=3; }; f; echo \"$loc|$glob|${tloc-u}\"; declare +f +F; echo done:$?"
+    }
+  ]
+}
