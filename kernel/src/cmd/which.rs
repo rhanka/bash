@@ -201,23 +201,9 @@ impl CmdFrame for VfsAccess {
                     Ok(VfsReply::Info(st)) if st.kind == Kind::File => {
                         flags |= F_MATCHED;
                         if !silent {
-                            let prog = prog_at(self.data.as_slice(), w[1] as usize).unwrap_or(b"");
-                            let slashed = prog.contains(&b'/');
-                            let raw_off = word(self.data.as_slice(), H_RAW) as usize;
-                            let seg = self
-                                .data
-                                .as_slice()
-                                .get(raw_off.saturating_add(w[2] as usize)..raw_off.saturating_add(w[3] as usize))
-                                .unwrap_or(b"");
-                            let extra = (if slashed { prog.len() } else { seg.len().saturating_add(1).saturating_add(prog.len()) } as u64)
-                                .checked_add(1)
-                                .ok_or(Fail::Output)?;
+                            let extra = (self.b.len() as u64).checked_add(1).ok_or(Fail::Output)?;
                             w[4] = w[4].checked_add(extra).ok_or(Fail::Output)?;
-                            if !slashed {
-                                self.out.try_append(seg)?;
-                                self.out.try_append(b"/")?;
-                            }
-                            self.out.try_append(prog)?;
+                            self.out.try_append(self.b.as_slice())?;
                             self.out.try_append(b"\n")?;
                         }
                     }
@@ -241,8 +227,8 @@ impl CmdFrame for VfsAccess {
                 save(self, &w, flags, status);
                 return Ok(CmdPoll::Yield);
             }
-            let prog_bytes = match prog_at(self.data.as_slice(), w[1] as usize) {
-                Some(p) => bytes_in(p, ctx.live_budget())?,
+            let prog = match prog_at(self.data.as_slice(), w[1] as usize) {
+                Some(p) => p,
                 None => {
                     if flags & F_MATCHED == 0 { flags |= F_ANY_FAIL; }
                     flags &= !(F_MATCHED | F_SLASH);
@@ -258,21 +244,22 @@ impl CmdFrame for VfsAccess {
                 w[0] = 0;
                 w[1] = w[1].saturating_add(1);
             };
-            if prog_bytes.as_slice().contains(&b'/') {
+            if prog.contains(&b'/') {
                 if flags & F_SLASH != 0 {
                     finish(&mut w, &mut flags);
                     save(self, &w, flags, status);
                     continue;
                 }
                 flags |= F_SLASH;
-                if prog_bytes.as_slice().contains(&0) {
+                if prog.contains(&0) {
                     save(self, &w, flags, status);
                     continue;
                 }
+                let cand = bytes_in(prog, ctx.live_budget())?;
                 ctx.charge_work(1)?;
                 let budget = ctx.live_budget().clone();
-                let mut next = VfsAccess::stat(ctx, prog_bytes.as_slice(), true)?;
-                next.b = core::mem::replace(&mut self.b, KBytes::new_in(&budget));
+                let mut next = VfsAccess::stat(ctx, cand.as_slice(), true)?;
+                next.b = cand;
                 next.data = core::mem::replace(&mut self.data, KBytes::new_in(&budget));
                 next.out = core::mem::replace(&mut self.out, KChunks::new_in(&budget));
                 *self = next;
@@ -300,14 +287,14 @@ impl CmdFrame for VfsAccess {
             let mut cand = KBytes::new_in(&budget);
             cand.try_extend_from_slice(raw.get(seg0..seg1).unwrap_or(b""))?;
             cand.try_push(b'/')?;
-            cand.try_extend_from_slice(prog_bytes.as_slice())?;
+            cand.try_extend_from_slice(prog)?;
             if cand.contains(&0) {
                 save(self, &w, flags, status);
                 continue;
             }
             ctx.charge_work(1)?;
             let mut next = VfsAccess::stat(ctx, cand.as_slice(), true)?;
-            next.b = core::mem::replace(&mut self.b, KBytes::new_in(&budget));
+            next.b = cand;
             next.data = core::mem::replace(&mut self.data, KBytes::new_in(&budget));
             next.out = core::mem::replace(&mut self.out, KChunks::new_in(&budget));
             *self = next;
