@@ -240,15 +240,21 @@ fn limit_u32(ctx: &CmdCtx<'_>, ix: usize) -> u32 {
     u32::try_from(ctx.limits().vals[ix]).unwrap_or(u32::MAX)
 }
 
-/// The resumable machine of `cp` (spec section 4.3): one in-flight `VfsAccess` at a
-/// time, stdout and diagnostics buffered until the last operand. Its state is the
-/// folded `support::SliceFrame` (BR109-EX1): plain fields on an existing frame type,
-/// so dropping the boxed frame on any path (Done, error, or a fiber cancel or
-/// deadline that discards `active`) releases every buffer and its live-budget
-/// credit, with no new `drop_in_place` instantiation (rule r10).
+/// The traversal failure of section 5.32 row 12: `Fail::Mem` of the exceeded limit's id.
+#[inline(never)]
+fn traversal_fail(ix: usize) -> Fail {
+    crate::mem::MemError::Limit(crate::limits::id_of_index(ix)).into()
+}
+
+/// The one resumable machine of `cp`, `mv` and `ln` (spec section 4.3): one in-flight
+/// `VfsAccess` at a time, stdout and diagnostics buffered until the last operand. Its
+/// state is the folded `support::SliceFrame` (BR109-EX1): plain fields on an existing
+/// frame type, so dropping the boxed frame on any path (Done, error, or a fiber cancel
+/// or deadline that discards `active`) releases every buffer and its live-budget credit,
+/// with no new `drop_in_place` instantiation (rule r10). The command frame also carries
+/// the frame `cmd` name, from which the mode is derived.
 pub(crate) type Loop = SliceFrame;
 
-#[inline(never)]
 pub(crate) fn start_loop(
     ctx: &mut CmdCtx<'_>,
     mode: Mode,
@@ -448,27 +454,51 @@ impl Loop {
     /// Flush phases (section 4.1 rules 5-6): the whole stdout first, its length checked
     /// before the first write, then the diagnostics in operand order.
     fn flush_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
-        if self.cphase == P_FLUSH_OUT {
-            if ctx.should_yield() {
-                return Ok(CmdPoll::Yield);
+        loop {
+            let err = self.cphase == P_FLUSH_ERR;
+            let len = if err { self.err.len() } else { self.out.len() };
+            if !self.checked {
+                self.checked = true;
+                if !ctx.fiber.out_len_ok(len as u64) {
+                    return Err(Fail::Output);
+                }
             }
-            if !ctx.fiber.out_len_ok(self.out.len() as u64) {
-                return Err(Fail::Output);
+            if self.pos < len {
+                if ctx.should_yield() {
+                    return Ok(CmdPoll::Yield);
+                }
+                let end = self.pos.saturating_add(BYTE_CHUNK).min(len);
+                let chunk = if err { self.err.get(self.pos..end) } else { self.out.get(self.pos..end) };
+                if let Some(chunk) = chunk {
+                    if err {
+                        ctx.stderr(chunk)?;
+                    } else {
+                        ctx.stdout(chunk)?;
+                    }
+                }
+                self.pos = end;
+                continue;
             }
-            ctx.stdout(&self.out)?;
-            self.cphase = P_FLUSH_ERR;
+            if !err {
+                self.cphase = P_FLUSH_ERR;
+                self.pos = 0;
+                self.checked = false;
+                continue;
+            }
+            return Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }));
         }
-        if ctx.should_yield() {
-            return Ok(CmdPoll::Yield);
+    }
+    /// Writes both buffers now: a traversal limit keeps earlier operands' output (section 5.32 row 12).
+    #[inline(never)]
+    fn flush_now(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        self.cphase = P_FLUSH_OUT;
+        self.pos = 0;
+        self.checked = false;
+        loop {
+            if matches!(self.flush_step(ctx)?, CmdPoll::Done(_)) {
+                return Ok(());
+            }
         }
-        if !ctx.fiber.out_len_ok(self.err.len() as u64) {
-            return Err(Fail::Output);
-        }
-        ctx.stderr(&self.err)?;
-        if self.count.from_start {
-            return Err(crate::mem::MemError::Limit(crate::limits::id_of_index(self.count.value as usize)).into());
-        }
-        Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }))
     }
 }
 
@@ -490,6 +520,9 @@ impl Loop {
                         match reply {
                             Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
                             ready => self.reply_cp(ctx, phase, ready)?,
+
+
+
                         }
                     }
                 }
@@ -520,10 +553,8 @@ impl Loop {
                         self.cphase = P_WALK2;
                     }
                 } else if (entries.len() as u64) > self.count.value {
-                    // Flush earlier operands' output, then fail (section 5.32 row 12).
-                    self.count.value = I_TRAVERSAL_DEPTH as u64;
-                    self.count.from_start = true;
-                    self.cphase = P_FLUSH_OUT;
+                    self.flush_now(ctx)?;
+                    return Err(traversal_fail(I_TRAVERSAL_DEPTH));
                 } else {
                     ctx.charge_work(self.count.value)?;
                     self.cphase = P_ACT;
@@ -535,10 +566,8 @@ impl Loop {
                 Ok(())
             }
             Err(Code::TooLarge) => {
-                self.count.value = I_TRAVERSAL_ENTRIES as u64;
-                self.count.from_start = true;
-                self.cphase = P_FLUSH_OUT;
-                Ok(())
+                self.flush_now(ctx)?;
+                Err(traversal_fail(I_TRAVERSAL_ENTRIES))
             }
             Err(code) => {
                 self.diag_cp(ctx, 4, code)?;
@@ -548,6 +577,7 @@ impl Loop {
         }
     }
     fn reply_cp(&mut self, ctx: &mut CmdCtx<'_>, phase: u8, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        let mv = self.mode() == Mode::Mv;
         match phase {
             P_SRC_STAT => {
                 let info = match reply {
@@ -565,7 +595,7 @@ impl Loop {
                 } else {
                     bytes_in(self.dest(), ctx.live_budget())?
                 };
-                if info.kind == Kind::Dir && self.flags & F_RECURSIVE == 0 {
+                if !mv && info.kind == Kind::Dir && self.flags & F_RECURSIVE == 0 {
                     self.diag_cp(ctx, 1, Code::Invalid)?;
                     self.next_src();
                     return Ok(());
@@ -579,12 +609,13 @@ impl Loop {
                         if self.flags & F_VERBOSE != 0 {
                             let src = self.inputs.operands().get(self.inputs.index()).map_or(b"".as_slice(), KBytes::as_slice);
                             let dst = self.cur_dest.as_slice();
-                            buf_to(&mut self.out, ctx, &[b"'", src, b"' -> '", dst, b"'\n"])?;
+                            let pre: &[u8] = if mv { b"renamed '" } else { b"'" };
+                            buf_to(&mut self.out, ctx, &[pre, src, b"' -> '", dst, b"'\n"])?;
                         }
                         self.next_src();
                     }
                     Err(code) => {
-                        if code == Code::Exists && self.src_kind == Kind::Dir {
+                        if !mv && code == Code::Exists && self.src_kind == Kind::Dir {
                             self.diag_cp(ctx, 6, code)?;
                         } else {
                             self.diag_cp(ctx, 4, code)?;
