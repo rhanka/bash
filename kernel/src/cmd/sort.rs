@@ -1102,3 +1102,142 @@ impl SortFrame {
     }
 }
 
+impl SortFrame {
+    fn step_check(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let last_resort = self.last_resort();
+        while self.check_idx < self.lines.len() {
+            if self.yield_due(ctx) {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            let c = self.cmp_at(
+                (self.check_idx - 1) as u32,
+                self.check_idx as u32,
+                last_resort,
+            )?;
+            self.after_cmp(ctx)?;
+            let disorder = c == Ordering::Greater
+                || (self.global & U != 0 && c == Ordering::Equal);
+            if disorder {
+                let name = self.operands.first().map(|o| o.as_slice()).unwrap_or(b"-");
+                let line = self
+                    .lines
+                    .get(self.check_idx)
+                    .map(|l| l.as_slice())
+                    .unwrap_or(b"");
+                let mut text = KBytes::new_in(&self.budget);
+                text.try_extend_from_slice(name)?;
+                text.try_push(b':')?;
+                let mut buf = [0u8; 20];
+                text.try_extend_from_slice(support::fmt_u64(self.check_idx as u64 + 1, &mut buf))?;
+                text.try_extend_from_slice(b": disorder: ")?;
+                text.try_extend_from_slice(line)?;
+                return Ok(Some(support::usage_error(ctx, "sort", text.as_slice(), 1)?));
+            }
+            self.check_idx += 1;
+        }
+        self.status = 0;
+        self.phase = Phase::Done;
+        Ok(Some(CmdPoll::Done(0)))
+    }
+
+    fn aux_set(&mut self, pos: usize, v: u32) {
+        if let Some(slot) = self.aux.as_mut_slice().get_mut(pos) {
+            *slot = v;
+        }
+    }
+
+    fn step_sort(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let n = self.sorted.len();
+        let last_resort = self.last_resort();
+        while self.width < n {
+            while self.lo < n {
+                while !self.copying {
+                    if self.merge_i < self.mid && self.merge_j < self.hi {
+                        if self.yield_due(ctx) {
+                            return Ok(Some(CmdPoll::Yield));
+                        }
+                        let (ia, ib) = (
+                            self.sorted.get(self.merge_i).copied().unwrap_or(0),
+                            self.sorted.get(self.merge_j).copied().unwrap_or(0),
+                        );
+                        let c = self.cmp_at_ranges(ia, ib, last_resort)?;
+                        self.after_cmp(ctx)?;
+                        if self.yield_due(ctx) {
+                            return Ok(Some(CmdPoll::Yield));
+                        }
+                        if c != Ordering::Greater {
+                            self.aux_set(self.merge_k, ia);
+                            self.merge_i += 1;
+                        } else {
+                            self.aux_set(self.merge_k, ib);
+                            self.merge_j += 1;
+                        }
+                        self.merge_k += 1;
+                    } else if self.merge_i < self.mid {
+                        let v = self.sorted.get(self.merge_i).copied().unwrap_or(0);
+                        self.aux_set(self.merge_k, v);
+                        self.merge_i += 1;
+                        self.merge_k += 1;
+                    } else if self.merge_j < self.hi {
+                        let v = self.sorted.get(self.merge_j).copied().unwrap_or(0);
+                        self.aux_set(self.merge_k, v);
+                        self.merge_j += 1;
+                        self.merge_k += 1;
+                    } else {
+                        self.copying = true;
+                        self.copy_pos = self.lo;
+                    }
+                }
+                while self.copy_pos < self.hi {
+                    let v = self.aux.get(self.copy_pos).copied().unwrap_or(0);
+                    if let Some(slot) = self.sorted.as_mut_slice().get_mut(self.copy_pos) {
+                        *slot = v;
+                    }
+                    self.copy_pos += 1;
+                    if self.copy_pos % 4096 == 0 && ctx.should_yield() {
+                        return Ok(Some(CmdPoll::Yield));
+                    }
+                }
+                self.lo = self.hi;
+                if self.lo < n {
+                    self.setup_run();
+                }
+            }
+            self.width = self.width.saturating_mul(2);
+            self.lo = 0;
+            if self.width < n {
+                self.setup_run();
+            }
+        }
+        self.phase = Phase::Unique;
+        Ok(None)
+    }
+
+    fn step_unique(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        if self.global & U != 0 {
+            if self.unique_pos == 0 && !self.unique_has_prev && self.kept.is_empty() {
+                self.use_kept = true;
+            }
+            while self.unique_pos < self.sorted.len() {
+                if self.yield_due(ctx) {
+                    return Ok(Some(CmdPoll::Yield));
+                }
+                let cur = self.sorted.get(self.unique_pos).copied().unwrap_or(0);
+                let keep = if !self.unique_has_prev {
+                    true
+                } else {
+                    let c = self.cmp_at_ranges(self.unique_prev, cur, false)?;
+                    self.after_cmp(ctx)?;
+                    c != Ordering::Equal
+                };
+                if keep {
+                    self.kept.try_push(cur)?;
+                    self.unique_prev = cur;
+                    self.unique_has_prev = true;
+                }
+                self.unique_pos += 1;
+            }
+        }
+        self.begin_output(ctx)
+    }
+
