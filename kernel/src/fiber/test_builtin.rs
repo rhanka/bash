@@ -52,18 +52,18 @@ fn unary_kind(w: &[u8]) -> Option<UnKind> {
 }
 
 fn parse_primary(args: &[KBytes], nodes: &mut KVec<Node>, pos: &mut usize) -> Result<usize, Fail> {
-    if let Some(u) = unary_kind(args[*pos].as_slice()) {
-        if *pos + 1 < args.len() && follow_ok(args, *pos + 2) {
-            let arg = *pos + 1;
-            *pos += 2;
-            return push_node(nodes, NodeKind::Unary(u, arg));
-        }
-    }
     if *pos + 2 < args.len() {
         if let Some(op) = binary_op_of_arg(args[*pos + 1].as_slice()) {
             let (l, r) = (*pos, *pos + 2);
             *pos += 3;
             return push_node(nodes, NodeKind::Binary(op, l, r, false));
+        }
+    }
+    if let Some(u) = unary_kind(args[*pos].as_slice()) {
+        if *pos + 1 < args.len() && follow_ok(args, *pos + 2) {
+            let arg = *pos + 1;
+            *pos += 2;
+            return push_node(nodes, NodeKind::Unary(u, arg));
         }
     }
     let i = *pos;

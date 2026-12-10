@@ -196,6 +196,11 @@ fn deep_negation_and_parens() -> Result<(), String> {
 }
 
 #[test]
+fn binary_priority_over_unary_lookahead() -> Result<(), String> {
+    chk3("test -a = -a; echo rc:$?; test -n = -a; echo rc:$?; test -a = -a -a b = b; echo rc:$?; test x -a -a b = b; echo rc:$?", 0, "rc:0\nrc:1\nrc:0\nrc:2\n", "test: too many arguments\n")
+}
+
+#[test]
 fn parse_test_int_direct() -> Result<(), String> {
     use super::super::predicate::parse_test_int;
     let ok: &[(&[u8], f64)] = &[(b"", 0.0), (b"  ", 0.0), (b"010", 10.0), (b"+5", 5.0), (b"-0", 0.0), (b" 42 ", 42.0), (b"9007199254740993", 9007199254740992.0)];
