@@ -66,8 +66,9 @@ struct UnexpandFrame {
     lines: LineScan, phase: Phase, out_buf: KChunks, written: u64,
 }
 
-fn flush_run(out: &mut KChunks, stops: &[u64], col: &mut u64, run: u64) -> Result<(), Fail> {
+fn flush_run(ctx: &CmdCtx<'_>, out: &mut KChunks, stops: &[u64], col: &mut u64, run: u64) -> Result<(), Fail> {
     let target = col.saturating_add(run);
+    support::check_out_len(ctx, "unexpand", out.len().saturating_add(target.saturating_sub(*col)))?;
     loop {
         let ns = next_stop(stops, *col);
         if ns > target { break; }
@@ -79,7 +80,7 @@ fn flush_run(out: &mut KChunks, stops: &[u64], col: &mut u64, run: u64) -> Resul
     Ok(())
 }
 
-fn unexpand_line(out: &mut KChunks, line: &[u8], newline: bool, stops: &[u64], all: bool) -> Result<(), Fail> {
+fn unexpand_line(ctx: &CmdCtx<'_>, out: &mut KChunks, line: &[u8], newline: bool, stops: &[u64], all: bool) -> Result<(), Fail> {
     let (mut col, mut leading, mut run, mut pos) = (0u64, true, 0u64, 0usize);
     while pos < line.len() {
         match line.get(pos) {
@@ -88,7 +89,7 @@ fn unexpand_line(out: &mut KChunks, line: &[u8], newline: bool, stops: &[u64], a
                 pos = pos.saturating_add(1);
             }
             Some(&b) => {
-                if run > 0 { flush_run(out, stops, &mut col, run)?; run = 0; }
+                if run > 0 { flush_run(ctx, out, stops, &mut col, run)?; run = 0; }
                 match b {
                     b'\t' => { out.try_append(b"\t")?; col = next_stop(stops, col); pos = pos.saturating_add(1); }
                     _ => {
@@ -106,7 +107,7 @@ fn unexpand_line(out: &mut KChunks, line: &[u8], newline: bool, stops: &[u64], a
             None => break,
         }
     }
-    if run > 0 { flush_run(out, stops, &mut col, run)?; }
+    if run > 0 { flush_run(ctx, out, stops, &mut col, run)?; }
     if newline { out.try_append(b"\n")?; }
     Ok(())
 }
@@ -129,12 +130,12 @@ impl CmdFrame for UnexpandFrame {
                     LineStep::Done => break,
                     LineStep::Line(out) => {
                         let LineOut { text, newline, .. } = out;
-                        unexpand_line(&mut self.out_buf, text.as_slice(), newline, self.stops.as_slice(), self.all)?;
+                        unexpand_line(ctx, &mut self.out_buf, text.as_slice(), newline, self.stops.as_slice(), self.all)?;
+                        support::check_out_len(ctx, "unexpand", self.out_buf.len())?;
                     }
                 }
             }
-            support::check_out_cap(ctx, "unexpand", self.out_buf.len())?;
-            if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
+            support::check_out_len(ctx, "unexpand", self.out_buf.len())?;
             self.phase = Phase::Flush;
         }
         if matches!(support::flush_chunks(ctx, &self.out_buf, &mut self.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }

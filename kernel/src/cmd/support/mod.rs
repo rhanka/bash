@@ -143,6 +143,13 @@ pub(crate) fn check_out_cap(ctx: &CmdCtx<'_>, cmd: &str, len: u64) -> Result<(),
     Ok(())
 }
 
+/// `check_out_cap` plus the fiber output-length limit, for incremental checks while building output.
+pub(crate) fn check_out_len(ctx: &CmdCtx<'_>, cmd: &str, len: u64) -> Result<(), Fail> {
+    check_out_cap(ctx, cmd, len)?;
+    if !ctx.fiber.out_len_ok(len) { return Err(Fail::Output); }
+    Ok(())
+}
+
 /// JS `parseInt(s, 10)` over bytes: skip ASCII whitespace, an optional sign, then digits.
 /// The magnitude saturates at `i64::MAX`; `None` when no digit follows the sign.
 pub(crate) fn parse_js_int(s: &[u8]) -> Option<i64> {

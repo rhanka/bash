@@ -66,7 +66,7 @@ struct ExpandFrame {
     lines: LineScan, phase: Phase, out_buf: KChunks, written: u64,
 }
 
-fn expand_line(out: &mut KChunks, line: &[u8], newline: bool, stops: &[u64], initial: bool) -> Result<(), Fail> {
+fn expand_line(ctx: &CmdCtx<'_>, out: &mut KChunks, line: &[u8], newline: bool, stops: &[u64], initial: bool) -> Result<(), Fail> {
     let (mut col, mut leading, mut pos) = (0u64, true, 0usize);
     while pos < line.len() {
         match line.get(pos) {
@@ -76,6 +76,7 @@ fn expand_line(out: &mut KChunks, line: &[u8], newline: bool, stops: &[u64], ini
                     col = next_stop(stops, col);
                 } else {
                     let ns = next_stop(stops, col);
+                    support::check_out_len(ctx, "expand", out.len().saturating_add(ns.saturating_sub(col)))?;
                     for _ in col..ns { out.try_append(b" ")?; }
                     col = ns;
                 }
@@ -115,12 +116,12 @@ impl CmdFrame for ExpandFrame {
                     LineStep::Done => break,
                     LineStep::Line(out) => {
                         let LineOut { text, newline, .. } = out;
-                        expand_line(&mut self.out_buf, text.as_slice(), newline, self.stops.as_slice(), self.initial)?;
+                        expand_line(ctx, &mut self.out_buf, text.as_slice(), newline, self.stops.as_slice(), self.initial)?;
+                        support::check_out_len(ctx, "expand", self.out_buf.len())?;
                     }
                 }
             }
-            support::check_out_cap(ctx, "expand", self.out_buf.len())?;
-            if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
+            support::check_out_len(ctx, "expand", self.out_buf.len())?;
             self.phase = Phase::Flush;
         }
         if matches!(support::flush_chunks(ctx, &self.out_buf, &mut self.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
