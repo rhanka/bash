@@ -374,22 +374,120 @@ impl Fiber {
         let mut restore_credit = Credit::new(&self.live);
         let extra_key = if has_array { name.len() as u64 } else { 0 };
         restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array) + extra_key)?;
-        let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
-        let slot = frame.cells.len();
-        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live) };
-        match &existing_name {
-            Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
-            None => { frame.cells.insert(name, placeholder)?; }
-        }
+        let was_exported = self.arrays.has_attr(name, VarAttrs::EXPORTED);
+        let was_global_declared = self.arrays.has_attr(name, VarAttrs::DECLARED);
+        let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
+        let slot = match existing_slot {
+            Some(slot) => slot,
+            None => {
+                let placeholder = blank_cell(&self.live);
+                match &existing_name {
+                    Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
+                    None => { frame.cells.insert(name, placeholder)?; }
+                }
+                frame.cells.len() - 1
+            }
+        };
         let scalar = match pos {
             Some(pos) if prefixed => self.env.entry(pos).map(|(_, v)| v.clone()),
             Some(pos) => Some(self.env.remove_at(pos).1),
             None => None,
         };
         let array = self.arrays.arrays.remove(name);
-        let Frame::Func(frame) = &mut self.vm.frames[at] else { unreachable!() };
-        frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit });
+        let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
+        drop(frame.cells.replace_at(slot, SavedCell {
+            scalar,
+            array,
+            restore_credit,
+            was_exported,
+            was_global_declared,
+            local_declared: true,
+            temp_env_revealed: prefixed,
+            fully_unset: false,
+        }));
         Ok(())
+    }
+
+    /// Runs `f` on the cell at `frames[at]` slot `pos`, restoring the cell even on error.
+    fn with_cell_at(&mut self, at: usize, pos: usize, f: impl FnOnce(&mut SavedCell) -> Result<(), Fail>) -> Result<(), Fail> {
+        let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
+        let blank = blank_cell(&self.live);
+        let mut cell = frame.cells.replace_at(pos, blank);
+        let res = f(&mut cell);
+        let Frame::Func(frame) = &mut self.vm.frames[at] else { return res };
+        frame.cells.replace_at(pos, cell);
+        res
+    }
+
+    /// Index of the first frame at or after `start` holding an active cell for `name`.
+    fn hidden_global_at(&self, name: &[u8]) -> Option<(usize, usize)> {
+        let start = self.vm.frames.iter().rposition(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_))).map_or(0, |i| i + 1);
+        for (at, frame) in self.vm.frames.iter().enumerate().skip(start) {
+            if let Frame::Func(f) = frame {
+                if let Some(slot) = f.cells.position(name) {
+                    if f.cells.entry(slot).is_some_and(|(_, c)| !c.fully_unset) {
+                        return Some((at, slot));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// True when an outermost shadowing cell hides the global `name` (L6a §4.1 item 3).
+    pub(super) fn has_hidden_global(&self, name: &[u8]) -> bool {
+        self.hidden_global_at(name).is_some()
+    }
+
+    /// True when the innermost active cell for `name` is declared local in its frame.
+    pub(super) fn local_declared(&self, name: &[u8]) -> bool {
+        for frame in self.vm.frames.iter().rev() {
+            if let Frame::Func(f) = frame {
+                if let Some(cell) = f.cells.get(name) {
+                    if !cell.fully_unset {
+                        return cell.local_declared;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Takes the saved binding out of the innermost active cell for `name`, if any.
+    pub(super) fn take_innermost_binding(&mut self, name: &[u8]) -> Option<(Option<EnvValue>, Option<ShellArray>)> {
+        let at = self.vm.frames.iter().rposition(|f| matches!(f, Frame::Func(_)))?;
+        let slot = match &self.vm.frames[at] {
+            Frame::Func(f) => f.cells.position(name)?,
+            _ => return None,
+        };
+        let mut taken_s: Option<EnvValue> = None;
+        let mut taken_a: Option<ShellArray> = None;
+        let _ = self.with_cell_at(at, slot, |cell| {
+            taken_s = cell.scalar.take();
+            taken_a = cell.array.take();
+            Ok(())
+        });
+        Some((taken_s, taken_a))
+    }
+
+    /// Runs `f` on the outermost shadowing cell for `name`; false when there is none.
+    pub(super) fn with_hidden_cell(&mut self, name: &[u8], f: impl FnOnce(&mut SavedCell) -> Result<(), Fail>) -> Result<bool, Fail> {
+        let Some((at, slot)) = self.hidden_global_at(name) else { return Ok(false) };
+        self.with_cell_at(at, slot, f)?;
+        Ok(true)
+    }
+
+    /// Clones the hidden global binding of `name` for transactional rollback.
+    pub(super) fn hidden_snapshot(&self, name: &[u8]) -> Result<Option<SavedSnap>, Fail> {
+        let Some((at, slot)) = self.hidden_global_at(name) else { return Ok(None) };
+        let Frame::Func(frame) = &self.vm.frames[at] else { return Ok(None) };
+        let Some((_, cell)) = frame.cells.entry(slot) else { return Ok(None) };
+        Ok(Some(SavedSnap {
+            scalar: cell.scalar.clone(),
+            array: cell.array.as_ref().map(|a| a.try_clone_in(&self.live)).transpose()?,
+            was_exported: cell.was_exported,
+            was_global_declared: cell.was_global_declared,
+        }))
     }
 
     /// `local` with no operand: the innermost frame's set scalar locals as sorted `name=value`.
@@ -397,18 +495,22 @@ impl Fiber {
         let Some(Frame::Func(frame)) = self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))) else {
             return Ok(());
         };
-        let mut lines = KVec::new_in(&self.scratch);
-        for (name, _) in frame.cells.iter() {
+        let mut pairs: KVec<(KBytes, KBytes)> = KVec::new_in(&self.scratch);
+        for (name, cell) in frame.cells.iter() {
+            if cell.fully_unset {
+                continue;
+            }
             if let Some(v) = self.env.get(name.bytes()) {
                 let mut line = bytes_in(name.bytes(), &self.scratch)?;
                 for part in [b"=".as_slice(), &v.value, b"\n"] {
                     line.try_extend_from_slice(part)?;
                 }
-                lines.try_push(line)?;
+                pairs.try_push((bytes_in(name.bytes(), &self.scratch)?, line))?;
             }
         }
-        Self::sort_kbytes(lines.as_mut_slice());
-        for line in lines.iter() {
+        self.charge_work(1 + (pairs.len() as u64 * (1 + u64::from((pairs.len().max(1) as u64).ilog2()))) / 16)?;
+        pairs.as_mut_slice().sort_unstable_by(|a, b| a.0.as_slice().cmp(b.0.as_slice()));
+        for (_, line) in pairs.iter() {
             self.write_out(Chan::Stdout, line)?;
         }
         Ok(())
