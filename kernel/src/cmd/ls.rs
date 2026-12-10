@@ -198,12 +198,7 @@ impl Frame {
                 }
                 1 => {
                     for i in 0..self.entries.len() { self.order.try_push(i)?; }
-                    let ents = &self.entries;
-                    let sort = self.opts.sort;
-                    insertion_sort(ctx, self.order.as_mut_slice(), |a, b| match (ents.get(a), ents.get(b)) {
-                        (Some(x), Some(y)) => entry_cmp(sort, x, y) == Ordering::Less,
-                        _ => false,
-                    })?;
+                    insertion_sort(ctx, self.order.as_mut_slice(), &self.entries, self.opts.sort)?;
                     let mut block = KVec::new_in(ctx.live_budget());
                     for p in 0..self.order.len() {
                         if let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) {
@@ -337,12 +332,7 @@ impl Frame {
                                 }
                                 self.order.clear();
                                 for i in 0..self.entries.len() { self.order.try_push(i)?; }
-                                let ents = &self.entries;
-                                let esort = self.opts.sort;
-                                insertion_sort(ctx, self.order.as_mut_slice(), |a, b| match (ents.get(a), ents.get(b)) {
-                                    (Some(x), Some(y)) => entry_cmp(esort, x, y) == Ordering::Less,
-                                    _ => false,
-                                })?;
+                                insertion_sort(ctx, self.order.as_mut_slice(), &self.entries, self.opts.sort)?;
                                 self.follow_idx = 0;
                                 self.sub = 2;
                             }
@@ -459,36 +449,34 @@ fn push_plain_u64(out: &mut KVec<u8>, n: u64) -> Result<(), Fail> {
     Ok(())
 }
 
-fn push_size(out: &mut KVec<u8>, ctx: &CmdCtx<'_>, size: u64, human: bool) -> Result<(), Fail> {
-    let mut tmp = KVec::new_in(ctx.live_budget());
+fn push_size(out: &mut KVec<u8>, size: u64, human: bool) -> Result<(), Fail> {
+    let (mut n, mut frac, mut unit): (u64, Option<u8>, Option<u8>) = (size, None, None);
     if human && size >= 1024 {
         let mut div: u64 = 1024;
-        let mut unit = b'K';
-        while unit != b'E' && size >= div.saturating_mul(1024) {
+        let mut u = b'K';
+        while u != b'E' && size >= div.saturating_mul(1024) {
             div = div.saturating_mul(1024);
-            unit = match unit { b'K' => b'M', b'M' => b'G', b'G' => b'T', b'T' => b'P', _ => b'E' };
+            u = match u { b'K' => b'M', b'M' => b'G', b'G' => b'T', b'T' => b'P', _ => b'E' };
         }
-        let q = size / div;
-        let r = size % div;
-        if unit == b'E' || size < div.saturating_mul(100) {
+        let (q, r) = (size / div, size % div);
+        unit = Some(u);
+        if u == b'E' || size < div.saturating_mul(100) {
             let r10 = r.saturating_mul(10);
             let mut t = r10 / div;
             if (r10 % div).saturating_mul(2) >= div { t = t.saturating_add(1); }
-            let (iq, fq) = if t >= 10 { (q.saturating_add(1), 0) } else { (q, t) };
-            push_plain_u64(&mut tmp, iq)?;
-            tmp.try_push(b'.')?;
-            tmp.try_push(b'0'.saturating_add(fq as u8))?;
+            if t >= 10 { n = q.saturating_add(1); frac = Some(b'0'); } else { n = q; frac = Some(b'0'.saturating_add(t as u8)); }
         } else {
-            let mut iq = q;
-            if r.saturating_mul(2) >= div { iq = iq.saturating_add(1); }
-            push_plain_u64(&mut tmp, iq)?;
+            n = q;
+            if r.saturating_mul(2) >= div { n = n.saturating_add(1); }
         }
-        tmp.try_push(unit)?;
-    } else {
-        push_plain_u64(&mut tmp, size)?;
     }
-    for _ in 0..5usize.saturating_sub(tmp.len()) { out.try_push(b' ')?; }
-    out.try_extend_from_slice(&tmp)?;
+    let mut buf = [0u8; 20];
+    let num = support::fmt_u64(n, &mut buf);
+    let extra = frac.map_or(0, |_| 2) + unit.map_or(0, |_| 1);
+    for _ in 0..5usize.saturating_sub(num.len() + extra) { out.try_push(b' ')?; }
+    out.try_extend_from_slice(num)?;
+    if let Some(f) = frac { out.try_push(b'.')?; out.try_push(f)?; }
+    if let Some(u) = unit { out.try_push(u)?; }
     Ok(())
 }
 
@@ -508,7 +496,7 @@ fn push_long_head(out: &mut KVec<u8>, ctx: &CmdCtx<'_>, opts: &Opts, f: &Stat, n
     support::mode_fmt::mode_string(f.kind, f.mode, &mut mode);
     out.try_extend_from_slice(&mode)?;
     out.try_extend_from_slice(b" 1 user user ")?;
-    push_size(out, ctx, f.size, opts.human)?;
+    push_size(out, f.size, opts.human)?;
     out.try_push(b' ')?;
     push_date(out, ctx, f.mtime_ms, now_ms)?;
     out.try_push(b' ')?;
@@ -532,13 +520,17 @@ fn render_entry(ctx: &CmdCtx<'_>, opts: &Opts, e: &Entry, now_ms: i64, block: &m
 }
 
 #[inline(never)]
-fn insertion_sort(ctx: &mut CmdCtx<'_>, idx: &mut [usize], less: impl Fn(usize, usize) -> bool) -> Result<(), Fail> {
+fn insertion_sort(ctx: &mut CmdCtx<'_>, idx: &mut [usize], ents: &[Entry], sort: u8) -> Result<(), Fail> {
     for i in 1..idx.len() {
         let mut j = i;
         while j > 0 {
             ctx.charge_work(1)?;
             let (a, b) = (idx.get(j - 1).copied().unwrap_or(0), idx.get(j).copied().unwrap_or(0));
-            if less(b, a) {
+            let less = match (ents.get(b), ents.get(a)) {
+                (Some(x), Some(y)) => entry_cmp(sort, x, y) == Ordering::Less,
+                _ => false,
+            };
+            if less {
                 idx.swap(j.saturating_sub(1), j);
                 j -= 1;
             } else {
