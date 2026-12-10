@@ -64,4 +64,9 @@ alias expansion, with just-bash 3.6.0 parity except rows V31-V33 (§9).
 - Exit measurement: see `tmp/REPORT.md`.
 
 ## Feedback Loop entries
-- none
+- `BR06b1-EX1` (conductor/owner: `acknowledge` requested via REPORT.md): `fill_array`
+  in `kernel/src/fiber/vm.rs` emits `bash:expansion:word_glob` per element only on the
+  plain-assignment path (`words.is_some()`), not for declare-family operands. Reason:
+  Case 28 array-grouping parity — the reference emits no per-element hit for
+  `declare arr=(x y)` (probe7), while plain `arr=(x y)` keeps both hits. Impact: one
+  gated hit line in vm.rs; rollback is reverting the gate to unconditional.

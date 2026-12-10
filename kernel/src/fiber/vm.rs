@@ -2187,7 +2187,9 @@ impl Fiber {
                 gi += 2;
                 continue;
             }
-            self.hit("bash:expansion:word_glob")?;
+            if words.is_some() {
+                self.hit("bash:expansion:word_glob")?;
+            }
             match (pre.get_mut(gi).and_then(Option::take), words) {
                 (Some(done), _) => vals = done,
                 (None, Some(words)) => self.expand_mut_arg(ast, words[gi], &mut vals)?,
