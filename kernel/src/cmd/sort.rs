@@ -1357,3 +1357,51 @@ impl SortFrame {
         Ok(None)
     }
 
+    fn step_write_stdout(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        while self.write_pos < self.order_len() {
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            let idx = self.order_at(self.write_pos) as usize;
+            let line = self.lines.get(idx).map(|l| l.as_slice()).unwrap_or(b"");
+            if self.write_off < line.len() {
+                let end = (self.write_off + BYTE_CHUNK).min(line.len());
+                let piece = line.get(self.write_off..end).unwrap_or(b"");
+                ctx.stdout(piece)?;
+                self.write_off = end;
+            } else {
+                ctx.stdout(b"\n")?;
+                self.write_off = 0;
+                self.write_pos += 1;
+            }
+        }
+        self.phase = Phase::Done;
+        self.status = 0;
+        Ok(Some(CmdPoll::Done(0)))
+    }
+}
+
+impl CmdFrame for SortFrame {
+    fn resume(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        mut outcome: Option<Outcome<'_>>,
+    ) -> Result<CmdPoll, Fail> {
+        loop {
+            let poll = match self.phase {
+                Phase::Read => self.step_read(ctx, &mut outcome)?,
+                Phase::Check => self.step_check(ctx)?,
+                Phase::Sort => self.step_sort(ctx)?,
+                Phase::Unique => self.step_unique(ctx)?,
+                Phase::BuildOut => self.step_build_out(ctx)?,
+                Phase::WriteFile => self.step_write_file(ctx, &mut outcome)?,
+                Phase::WriteStdout => self.step_write_stdout(ctx)?,
+                Phase::Done => Some(CmdPoll::Done(self.status)),
+            };
+            if let Some(p) = poll {
+                return Ok(p);
+            }
+        }
+    }
+}
+
