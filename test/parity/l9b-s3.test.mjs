@@ -97,3 +97,58 @@ test("l9b-s3/10-rev-text-vs-bytes (P-L9b-7)", async () => {
     ["rev bin.dat", "bÿa\nc\n"],
     ["rev bin.dat | rev", "aÿb\nc\n"],
     ["rev bin.dat | wc -c", "7\n"],
+    ["rev crlf.txt", "\rba\n\rdc\n"],
+  ]) {
+    const r = await bash.exec(script);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], [out, "", 0], script);
+  }
+});
+
+test("l9b-s3/11-rev-operands (P-L9b-6)", () => runCaseDirect("11-rev-operands.case.json", [
+  ["", "rev: nope.txt: No such file or directory\n", 1],
+  ["a1f\nb1f\nc1f\nd1f\n", "rev: nope.txt: No such file or directory\n", 1],
+  ["", "rev: invalid option -- 'x'\n", 1],
+  ["a1f\nb1f\nc1f\nd1f\na2f\nb2f\n"],
+  ["a1f\nb1f\nc1f\nd1f\n"],
+]));
+
+test("l9b-s3 rev scan rows pinned by probe", async () => {
+  const bash = new Bash({ executionLimitProfile: "normal", cwd: "/home/user", files: { "/home/user/f1.txt": "ab\ncd\n" } });
+  for (const [script, out, err, code] of [
+    ["rev -xy f1.txt", "", "rev: invalid option -- 'xy'\n", 1],
+    ["rev -- -x", "", "rev: -x: No such file or directory\n", 1],
+    ["rev -- f1.txt", "ba\ndc\n", "", 0],
+  ]) {
+    const r = await bash.exec(script);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], [out, err, code], script);
+  }
+});
+
+test("l9b-s3/16-nl-operands (P-L9b-6)", () => runCaseDirect("16-nl-operands.case.json", [
+  ["     1\tf1a\n     2\tf1b\n     3\tf1c\n     4\tf1d\n     5\tf2a\n     6\tf2b\n", "nl: nope.txt: No such file or directory\n", 1],
+  ["", "nl: nope.txt: No such file or directory\n", 1],
+]));
+
+test("l9b-s3/18-paste-delims (P-L9b-8)", () => runCaseDirect("18-paste-delims.case.json", [
+  ["f1a,f2a\nf1b,f2b\nf1c,\nf1d,\n"], ["f1a,f2a\nf1b,f2b\nf1c,\nf1d,\n"], ["f1af2a\nf1bf2b\nf1c\nf1d\n"],
+  ["f1a,f2a\nf1b,f2b\nf1c,\nf1d,\n"], ["f1a\nf2a\nf1b\nf2b\nf1c\n\nf1d\n\n"], ["f1a\tf2a\nf1b\tf2b\nf1c\t\nf1d\t\n"],
+  ["f1a\\f2a\nf1b\\f2b\nf1c\\\nf1d\\\n"], ["f1af2a\nf1bf2b\nf1c\nf1d\n"],
+  ["f1a,f2a:f1a\nf1b,f2b:f1b\nf1c,:f1c\nf1d,:f1d\n"], ["f1aéf2a\nf1béf2b\nf1cé\nf1dé\n"],
+]));
+
+test("l9b-s3/22-limits-input (sandbox row)", () => runCaseDirect("22-limits-input.case.json", [
+  ["", "bash: uniq: aggregate input size limit exceeded (12 bytes)\n", 126],
+  ["", "bash: tac: aggregate input size limit exceeded (12 bytes)\n", 126],
+  ["", "bash: rev: aggregate input size limit exceeded (12 bytes)\n", 126],
+  ["", "bash: nl: aggregate input size limit exceeded (12 bytes)\n", 126],
+  ["", "bash: paste: aggregate input size limit exceeded (12 bytes)\n", 126],
+]));
+
+test("l9b-s3 restricted shell returns only the granted new name", () => {
+  const bash = new Bash({ commands: ["uniq"] });
+  assert.deepEqual(bash.getCommandNames(), ["uniq"]);
+});
+
+test("l9b-s3/23-uniq-non-ascii-fold (ASCII-only fold)", () => runCaseDirect("23-uniq-non-ascii-fold.case.json", [
+  ["É\né\n"], ["É\né\n"],
+]));
