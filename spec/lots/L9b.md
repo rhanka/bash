@@ -698,3 +698,143 @@ slice adds exactly four things, all inside `kernel/src/cmd/printf.rs`:
    - `-v` with no second word: `printf: -v: option requires an argument`, status 1.
    - The name is not a shell identifier (`[A-Za-z_][A-Za-z0-9_]*` byte-wise):
      ``printf: `<name>': not a valid identifier``, status 2 (the backquote-apostrophe quoting is the
+     reference's own here).
+   - `-v` with a name but no format: the existing no-format answer (usage line, status 2).
+   - The name is read-only (`ctx.fiber.is_readonly(name)`): `printf: <name>: readonly variable`,
+     status 1, and the variable is unchanged. This is checked after formatting, before assigning.
+
+   Assignment is one `ctx.env().set(name, &bytes, exported)` where `exported` is the named entry's
+   current export flag (`false` for a new name); stderr of the formatting step is still written, the
+   status is the formatting status (0 or 1 as today), and the exec output check counts only the stderr
+   part. This reproduces the probed scope behaviour by construction: a function local is the same env
+   slot the VM shadow-saves (so `out:` stays `global`), a pipeline stage's assignment dies with the
+   stage, an array of the same name is untouched (`${a[0]}` keeps its value while `$a` reads the new
+   scalar), and declare-attribute arithmetic is not applied (`declare -i` stores `2+3` literally) —
+   each `ref`, each a gate case of section 6.2. Should the function-local case fail on `main`, the
+   slice raises a spec issue with the pre-authorised candidate of section 3 (a bounded
+   `Fiber::assign_from_command` helper) instead of routing around it.
+
+### 5.12 `yes` (S2)
+
+Usage: `yes [STRING]...`. Word scan (`ref`): the `--help` rule of §5.0 first; then the first `--` ends
+options, any other word starting with `--` is `yes: unrecognized option '<word>'` and any other word
+starting with `-` and longer than one byte is `yes: invalid option -- '-'` (the reference quotes the
+dash itself, whatever letter follows — its own message bug, kept at parity), both status 1, no output. The remaining words, joined
+by one space, form the line; with none the line is `y`.
+
+Let `L` be the line length plus 1 (for its `\n`), `C = min(maxOutputSize, maxStringLength)` and
+`N = min(maxLoopIterations, C / L)` with integer division (`ref` — the reference's own help states this
+stopping rule, and its `$SECONDS`-free pipeline model makes it the observable one):
+
+- `N == 0` (the line alone exceeds `C`): the limit of §5.32 row 10 ends the exec.
+- Otherwise the output is the line repeated `N` times, checked once by the exec output rule
+  (`out_len_ok(N × L)`, which is where an earlier command's output makes it fail with `Fail::Output`,
+  `ref`), then written in `BYTE_CHUNK` pieces. Status 0 — reaching `maxLoopIterations` lines is normal
+  termination, not an error.
+
+### 5.13 `uniq` (S3)
+
+Usage: `uniq [OPTION]... [INPUT [OUTPUT]]` (`GNU` skeleton, `P-L9b-4`: the reference reads a second
+operand as another input — `uniq in out` where `out` exists silently filters both files, and where it
+does not, errors and prints nothing). Adjacent equal lines collapse to runs; the first line of a run is
+the printed one.
+
+Word scan (`ref`): `--help` rule first; then left to right, the first `--` ends options, bundles are
+scanned letter by letter, options may follow the input operand (anything that is not an option word is
+an operand; a third operand is rejected, below).
+
+| Word | Effect |
+|---|---|
+| `-c`, `--count` | Prefix each printed line with its run count (§5.13 output) |
+| `-d`, `--repeated` | Print only runs of length at least 2 |
+| `-u`, `--unique` | Print only runs of length 1 |
+| `-i`, `--ignore-case` | Compare lines after ASCII case folding (`A-Z` → `a-z`; every other byte compares as itself — the reference folds by JavaScript `toLowerCase`, which also folds non-ASCII: `unverified` for non-ASCII pairs, the probe fixed ASCII only) |
+| Another `X` in a bundle (`-D`, `-f`, `-s`, `-w` included) | `uniq: invalid option -- 'X'`, status 1 |
+| Another word starting with `--` | `uniq: unrecognized option '<word>'`, status 1 |
+
+Operands: none (stdin to stdout), INPUT, or INPUT OUTPUT. A third operand: `uniq: extra operand
+'<third>'`, status 1, nothing read or written (`GNU`, part of `P-L9b-4`). `-` as INPUT names stdin; `-`
+as OUTPUT names stdout (`GNU`). INPUT is acquired through `support::Inputs` (`Dash::Stdin`, one
+operand) fully **before** OUTPUT is touched, so `uniq f f` filters in place; an unreadable INPUT gives
+the §5.2 (of L9b-1) diagnostic and status 1. When `-d` and `-u` are both given, `-d` wins in either
+order (`ref`).
+
+Output: every selected line is written followed by `\n`, even a final line that had none (`ref`); with
+`-c` the line is prefixed by the count right-aligned in a field of width 4 (growing past 9999) and one
+space. Without OUTPUT this goes to stdout under rule 5; with OUTPUT the same bytes go to
+`VfsAccess::write_all(OUTPUT, data, append = false, auto_parents = true, mode = None, mtime = None)`
+and stdout is empty; a write failure is diagnosed with `fs_err::diag(ctx, "uniq", "write", OUTPUT, code)`
+and the status is 1 (`GNU` diagnostic form: `<cmd>: cannot write '<operand>': <reason>`). Status 0
+otherwise.
+
+### 5.14 `tac` (S3)
+
+Usage: `tac [FILE]...`. Prints each input's lines in reverse order (GNU skeleton, `P-L9b-5`: the
+reference processes only its **first** operand — `tac a b` prints `a` reversed and ignores `b`, and a
+later unreadable operand raises nothing). There are no options at all: every word is a FILE (`-s`, `--`
+and `--help` are file names and are diagnosed as missing files, `ref`), except `-` which names stdin.
+Inputs go through `support::Inputs` with `Dash::Stdin`; an unreadable operand gives its §5.2
+diagnostic, the rest are still printed, final status 1 (`GNU`; with the reference's first-operand rule
+this row has no observable reference counterpart beyond it). Each input is processed on its own: its
+lines (`support/lines`) in reverse order, every printed line followed by `\n` — so an input without a
+final newline gains one on its first printed line (`ref`). No operand reads stdin once.
+
+### 5.15 `rev` (S3)
+
+Usage: `rev [FILE]...`. Reverses each line of each input and prints it. Word scan (`ref`): `--help`
+rule first; then a word starting with `--` is `rev: unrecognized option '<word>'` and any other word
+starting with `-` and longer than one is `rev: invalid option -- 'X'` (the whole rest after the dash is
+**not** quoted — `rev -xy` fails on `x`, one byte as in the bundle form; `unverified` for multi-letter
+words, the probe fixed `-x`), status 1; there is no `--` (`unverified`, no probe step reached it: a lone
+`--` therefore fails as an unrecognized option of the same table). `-` and every other word is a FILE,
+`-` naming stdin. Inputs go through `support::Inputs` with `Dash::Stdin`; an unreadable operand gives
+the §5.2 diagnostic and status 1, the others still print (`GNU`, `P-L9b-6`: the reference cancels the
+whole stdout on one bad operand and reports it as an `ENOENT … open '<resolved path>'` message that
+leaks the resolved path, S7).
+
+Reversal: the line **without** its `\n` is reversed, the `\n` is re-attached exactly when the input line
+had one — an unterminated final line stays unterminated (`ref`). On a *text* input (L9b-1 §5.6 test on
+the whole input, one leading U+FEFF skipped as there) reversal is by Unicode scalar value (a combining
+mark therefore leaves its base letter, `ref`); on a *bytes* input reversal is by byte and every byte is
+written unchanged (`GNU`, `P-L9b-7`: the reference decodes as UTF-8 with replacement, so a `0xff` byte
+comes back as three bytes and `0x80` as U+FFFD — the same corruption family as `P-L9b1-13`). Lines are
+reversed in place in a per-line buffer (`line_bytes`) charged per byte; a `\r` is an ordinary byte.
+
+### 5.16 `nl` (S3)
+
+Usage: `nl [OPTION]... [FILE]...`. Numbers the lines of all inputs as one sequence (the counter carries
+across operands, `ref`); there is no header/body/footer section logic — lines of `\:\:\:` shapes are
+ordinary lines and the GNU `-h`, `-f`, `-d`, `-p`, `-l` options are invalid (`ref`, parity list §9.2).
+
+Word scan (`ref`): `--help` rule first (the help text lists no `--help` line but answers it). Then left
+to right, options and operands mixed, first `--` ends options; in a bundle, the first of `b n w s v i`
+consumes the rest of the word or the next word as its value. A missing value reads as the empty string
+and fails its row below (the `head` last-word rule, no separate "requires an argument" message exists).
+
+| Word | Effect |
+|---|---|
+| `-b STYLE` | Body style: `a` number every line, `t` number non-empty lines (the default), `n` number none |
+| `-n FORMAT` | Number format: `ln` left-aligned, `rn` right-aligned (default), `rz` right-aligned zero-filled |
+| `-w WIDTH` | Number field width (default 6) |
+| `-s SEP` | Separator written after the number field (default one TAB; may be empty or long) |
+| `-v START` | First number used (default 1; may be negative) |
+| `-i INCR` | Increment per numbered line (default 1; may be 0 or negative) |
+
+Validation, after the scan, in this order, each `ref` (status 1, nothing read):
+
+| Value | Rule | stderr |
+|---|---|---|
+| STYLE not in `a t n` | exactly those three strings | `nl: invalid body numbering style: '<value>'` |
+| FORMAT not in `ln rn rz` | | `nl: invalid line numbering format: '<value>'` |
+| WIDTH | a finite `parse_f64_strict` integer at least 1 (so `0`, `-1`, `abc` and the empty value fail; `2.5` is `unverified`, the spec takes: not an integer) | `nl: invalid line number field width: '<value>'` |
+| START, INCR | `parse_f64_strict` integers of any sign (`-3` and `0` are legal) | `nl: invalid line number: '<value>'` for START, `nl: invalid line number increment: '<value>'` for INCR — both `unverified` texts (no probe reached them; the slice records them and amends this row if the snapshot differs) |
+
+Any other option letter or `--` word fails with the two usual `invalid`/`unrecognized` forms, at once.
+
+Numbering one line: the field is the decimal number (i64 arithmetic: number starts at START, adds INCR
+after every **numbered** line) rendered in `WIDTH` columns — right-aligned with spaces, left-aligned, or
+right-aligned with zeros after the sign (`rz` of a negative is `-00…`: the sign counts in the width);
+a number wider than WIDTH is printed in full. Unnumbered lines print `WIDTH` spaces. Then SEP, then the
+line, then `\n` exactly when the input line had one (`ref`, the `rev` rule). Inputs run through
+`support::Inputs` with `Dash::Stdin`; unreadable operands are GNU-handled (`P-L9b-6`, the same row as
+`rev`): printed inputs keep their numbers (a failed operand contributes no lines and does not move the
