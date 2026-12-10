@@ -254,6 +254,11 @@ fn read_whole(ctx: &mut CmdCtx<'_>, path: &[u8]) -> Option<KBytes> {
     }
     let b = ctx.live_budget().clone();
     let mut data = KBytes::new_in(&b);
+    // The stat already named the whole size: one exact allocation instead of doubling growth in
+    // the read loop below.
+    if data.try_reserve_exact(usize::try_from(info.size).ok()?).is_err() {
+        return None;
+    }
     let mut offset = 0u64;
     while offset < info.size {
         let want = ((info.size - offset).min(READ_CHUNK as u64)) as u32;
@@ -273,6 +278,8 @@ fn read_whole(ctx: &mut CmdCtx<'_>, path: &[u8]) -> Option<KBytes> {
 /// the join itself adds, so `cwd/operand` needs no special case.
 fn resolve(b: &crate::mem::Budget, cwd: &[u8], path: &[u8]) -> KBytes {
     let mut joined = KBytes::new_in(b);
+    let joined_cap = if path.starts_with(b"/") { path.len() } else { cwd.len() + 1 + path.len() };
+    let _ = joined.try_reserve(joined_cap);
     if !path.starts_with(b"/") {
         let _ = joined.try_extend_from_slice(cwd);
         if !cwd.ends_with(b"/") {
@@ -280,28 +287,29 @@ fn resolve(b: &crate::mem::Budget, cwd: &[u8], path: &[u8]) -> KBytes {
         }
     }
     let _ = joined.try_extend_from_slice(path);
-    let mut parts: KVec<KBytes> = KVec::new_in(b);
+    // Normalize straight into `out`, remembering each kept segment's length (leading `/` included)
+    // so `..` truncates the last one: no per-segment allocation and no second join pass.
+    let mut out = KBytes::new_in(b);
+    let _ = out.try_reserve(joined.len());
+    let mut segs: KVec<u32> = KVec::new_in(b);
     for seg in joined.as_slice().split(|&c| c == b'/') {
         if seg.is_empty() || seg == b"." {
             continue;
         }
         if seg == b".." {
-            parts.pop();
+            if let Some(len) = segs.pop() {
+                out.truncate(out.len().saturating_sub(len as usize));
+            }
             continue;
         }
-        let mut part = KBytes::new_in(b);
-        if part.try_extend_from_slice(seg).is_err() || parts.try_push(part).is_err() {
+        let at = out.len();
+        let _ = out.try_push(b'/');
+        if out.try_extend_from_slice(seg).is_err() || segs.try_push((out.len() - at) as u32).is_err() {
             return KBytes::new_in(b);
         }
     }
-    let mut out = KBytes::new_in(b);
-    if parts.is_empty() {
+    if out.is_empty() {
         let _ = out.try_push(b'/');
-        return out;
-    }
-    for part in parts.iter() {
-        let _ = out.try_push(b'/');
-        let _ = out.try_extend_from_slice(part.as_slice());
     }
     out
 }
