@@ -88,6 +88,7 @@ struct Frame {
     pos: usize, checked: bool, fail2: bool, emitted: bool,
     files_idx: KVec<usize>, dirs_idx: KVec<usize>, all_idx: KVec<usize>,
     build_idx: usize, cur_idx: usize, cur_path: KBytes, listing: Option<Listing>,
+    sub: u8, entries: KVec<Entry>, follow_idx: usize,
 }
 
 #[allow(dead_code)]
@@ -165,53 +166,108 @@ impl Frame {
                 }
                 2 => {
                     if self.opts.dir { self.phase = 3; continue; }
-                    if self.listing.is_some() {
-                        let poll = match self.listing.as_mut() {
-                            Some(listing) => listing.resume(ctx, &self.cur_path, outcome.take()),
-                            None => Ok(CmdPoll::Done(0)),
-                        }?;
-                        match poll {
-                            CmdPoll::Yield => return Ok(CmdPoll::Yield),
-                            CmdPoll::Host(req) => return Ok(CmdPoll::Host(req)),
-                            CmdPoll::Done(_) => {
-                                if let Some(listing) = self.listing.take() {
-                                    let typed = self.items.get(self.cur_idx).map_or(b"".as_slice(), |it| it.typed.as_slice());
-                                    if let Some(code) = listing.err {
+                    match self.sub {
+                        0 => {
+                            if self.build_idx < self.dirs_idx.len() {
+                                let item_idx = self.dirs_idx.get(self.build_idx).copied().unwrap_or(0);
+                                self.build_idx = self.build_idx.saturating_add(1);
+                                self.cur_idx = item_idx;
+                                let typed = self.items.get(item_idx).map_or(b"".as_slice(), |it| it.typed.as_slice());
+                                io::charge_resolve(ctx, typed)?;
+                                match ctx.vfs().resolve(ctx.cwd(), typed) {
+                                    Ok(p) => self.cur_path = p,
+                                    Err(code) => {
                                         if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
                                         self.fail2 = true;
-                                        push_diag(&mut self.diags, false, typed, code)?;
+                                        push_diag(&mut self.diags, false, self.items.get(item_idx).map_or(b"".as_slice(), |it| it.typed.as_slice()), code)?;
+                                        continue;
+                                    }
+                                }
+                                let mut listing = Listing::new(ctx, self.opts.all);
+                                listing.collect = true;
+                                self.listing = Some(listing);
+                                self.sub = 1;
+                            } else {
+                                self.phase = 3;
+                            }
+                        }
+                        1 => {
+                            let poll = match self.listing.as_mut() {
+                                Some(listing) => listing.resume(ctx, &self.cur_path, outcome.take()),
+                                None => Ok(CmdPoll::Done(0)),
+                            }?;
+                            match poll {
+                                CmdPoll::Yield => return Ok(CmdPoll::Yield),
+                                CmdPoll::Host(req) => return Ok(CmdPoll::Host(req)),
+                                CmdPoll::Done(_) => {
+                                    if let Some(listing) = self.listing.take() {
+                                        let typed = self.items.get(self.cur_idx).map_or(b"".as_slice(), |it| it.typed.as_slice());
+                                        if let Some(code) = listing.err {
+                                            if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
+                                            self.fail2 = true;
+                                            push_diag(&mut self.diags, false, typed, code)?;
+                                            self.sub = 0;
+                                        } else {
+                                            let dir_stat = self.items.get(self.cur_idx).map_or(pseudo_stat(), |it| it.stat);
+                                            self.entries = listing.collected;
+                                            for e in self.entries.as_mut_slice().iter_mut() {
+                                                if e.pseudo { e.node = dir_stat; e.followed = Some(dir_stat); }
+                                            }
+                                            self.follow_idx = 0;
+                                            self.sub = 2;
+                                        }
                                     } else {
-                                        let mut block = KVec::new_in(ctx.live_budget());
-                                        if self.given > 1 { block.try_extend_from_slice(typed)?; block.try_extend_from_slice(b":\n")?; }
-                                        for e in listing.collected.as_slice() { block.try_extend_from_slice(&e.name)?; block.try_push(b'\n')?; }
-                                        self.append_block(&block)?;
+                                        self.sub = 0;
                                     }
                                 }
                             }
                         }
-                        continue;
-                    }
-                    if self.build_idx < self.dirs_idx.len() {
-                        let item_idx = self.dirs_idx.get(self.build_idx).copied().unwrap_or(0);
-                        self.build_idx = self.build_idx.saturating_add(1);
-                        self.cur_idx = item_idx;
-                        let typed = self.items.get(item_idx).map_or(b"".as_slice(), |it| it.typed.as_slice());
-                        io::charge_resolve(ctx, typed)?;
-                        match ctx.vfs().resolve(ctx.cwd(), typed) {
-                            Ok(p) => self.cur_path = p,
-                            Err(code) => {
-                                if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
-                                self.fail2 = true;
-                                push_diag(&mut self.diags, false, self.items.get(item_idx).map_or(b"".as_slice(), |it| it.typed.as_slice()), code)?;
+                        _ => {
+                            if let Some(vfs) = self.in_flight.as_mut() {
+                                match vfs.poll(ctx, outcome.take())? {
+                                    VfsPoll::Pending(poll) => return Ok(poll),
+                                    VfsPoll::Ready(reply) => {
+                                        self.in_flight = None;
+                                        match reply {
+                                            Ok(VfsReply::Info(stat)) => {
+                                                if let Some(e) = self.entries.as_mut_slice().get_mut(self.follow_idx) { e.followed = Some(stat); }
+                                            }
+                                            Ok(_) => {}
+                                            Err(code) => { if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); } }
+                                        }
+                                        self.follow_idx = self.follow_idx.saturating_add(1);
+                                    }
+                                }
                                 continue;
                             }
+                            loop {
+                                if self.follow_idx >= self.entries.len() { break; }
+                                let need = match self.entries.as_slice().get(self.follow_idx) {
+                                    Some(e) => !e.pseudo && e.followed.is_none() && (self.opts.long || (self.opts.recursive && e.node.kind == Kind::Symlink)),
+                                    None => false,
+                                };
+                                if !need { self.follow_idx = self.follow_idx.saturating_add(1); continue; }
+                                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                                ctx.charge_work(1)?;
+                                let mut p = KVec::new_in(ctx.live_budget());
+                                p.try_extend_from_slice(self.items.get(self.cur_idx).map_or(b"".as_slice(), |it| it.typed.as_slice()))?;
+                                p.try_push(b'/')?;
+                                if let Some(e) = self.entries.as_slice().get(self.follow_idx) { p.try_extend_from_slice(&e.name)?; }
+                                match VfsAccess::stat(ctx, &p, true) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
+                                break;
+                            }
+                            if self.follow_idx < self.entries.len() { continue; }
+                            let mut block = KVec::new_in(ctx.live_budget());
+                            if self.given > 1 {
+                                block.try_extend_from_slice(self.items.get(self.cur_idx).map_or(b"".as_slice(), |it| it.typed.as_slice()))?;
+                                block.try_extend_from_slice(b":\n")?;
+                            }
+                            for e in self.entries.as_slice() { block.try_extend_from_slice(&e.name)?; block.try_push(b'\n')?; }
+                            self.append_block(&block)?;
+                            self.entries.clear();
+                            self.sub = 0;
                         }
-                        let mut listing = Listing::new(ctx, self.opts.all);
-                        listing.collect = true;
-                        self.listing = Some(listing);
-                        continue;
                     }
-                    self.phase = 3;
                 }
                 3 => {
                     if !self.checked { self.checked = true; if !ctx.fiber.out_len_ok(self.out.len() as u64) { return Err(Fail::Output); } }
@@ -267,6 +323,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         pos: 0, checked: false, fail2: false, emitted: false,
         files_idx: KVec::new_in(budget), dirs_idx: KVec::new_in(budget), all_idx: KVec::new_in(budget),
         build_idx: 0, cur_idx: 0, cur_path: KBytes::new_in(budget), listing: None,
+        sub: 0, entries: KVec::new_in(budget), follow_idx: 0,
     };
     let poll = frame.run(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
