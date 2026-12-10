@@ -1,6 +1,5 @@
 use super::support::{self, lines::{ix_at, ix_count, line_bytes, line_frame, LineFrame, K_TAC}, Dash, Inputs};
 use super::{dyn_frame, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
-use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::TryClone;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "tac", kind: CommandKind::Standard, flags: &[], start }];
@@ -41,10 +40,7 @@ pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Optio
             f.idx = f.idx.saturating_add(1);
             f.rev = 0;
         }
-        let (out_cap, str_cap) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
-        let (cap, cname) = if out_cap <= str_cap { (out_cap, "maxOutputSize") } else { (str_cap, "maxStringLength") };
-        if f.out_buf.len() > cap { return Err(support::limit(ctx, "tac", "output size", cap, true, cname)); }
-        if !ctx.fiber.out_len_ok(f.out_buf.len()) { return Err(Fail::Output); }
+        support::check_out_cap(ctx, "tac", f.out_buf.len())?;
         f.phase = 2;
     }
     if matches!(support::flush_chunks(ctx, &f.out_buf, &mut f.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }

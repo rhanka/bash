@@ -1,6 +1,5 @@
 use super::support::{self, lines::{ix_at, ix_count, line_bytes, line_frame, LineFrame, K_NL}, Dash, Inputs};
 use super::{dyn_frame, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
-use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::TryClone;
 use crate::util::bytes_in;
 
@@ -137,10 +136,7 @@ pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Optio
             f.idx = f.idx.saturating_add(1);
             f.li = 0;
         }
-        let (out_cap, str_cap) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
-        let (cap, cname) = if out_cap <= str_cap { (out_cap, "maxOutputSize") } else { (str_cap, "maxStringLength") };
-        if f.out_buf.len() > cap { return Err(support::limit(ctx, "nl", "output size", cap, true, cname)); }
-        if !ctx.fiber.out_len_ok(f.out_buf.len()) { return Err(Fail::Output); }
+        support::check_out_cap(ctx, "nl", f.out_buf.len())?;
         f.phase = 2;
     }
     if matches!(support::flush_chunks(ctx, &f.out_buf, &mut f.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }

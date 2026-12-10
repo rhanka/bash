@@ -1,6 +1,7 @@
 //! Shared support helpers and resumable input acquisition for leaf commands (spec L9b-1 §4.2).
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
+use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{KBox, KBytes, KChunks, MemError};
 
 mod count;
@@ -139,6 +140,16 @@ pub(crate) fn limit(ctx: &CmdCtx<'_>, cmd: &str, what: &str, n: u64, bytes: bool
         Ok(()) => { if text.len() > 96 { text.truncate(96); } Fail::CmdLimit { text, limit } }
         Err(err) => Fail::Mem(err),
     }
+}
+
+/// The rule-5 output cap for `len` bytes of `cmd` output: the smaller of the
+/// output-size and string-length limits, then the fiber output-length check.
+pub(crate) fn check_out_cap(ctx: &CmdCtx<'_>, cmd: &str, len: u64) -> Result<(), Fail> {
+    let (max_out, max_str) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
+    let (cap, lim) = if max_out <= max_str { (max_out, "maxOutputSize") } else { (max_str, "maxStringLength") };
+    if len > cap { return Err(limit(ctx, cmd, "output size", cap, true, lim)); }
+    if !ctx.fiber.out_len_ok(len) { return Err(Fail::Output); }
+    Ok(())
 }
 
 #[cfg(test)]

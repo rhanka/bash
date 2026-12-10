@@ -2,7 +2,7 @@ use super::support::{self, lines::{index_into, ix_at, ix_count, line_bytes, line
 use super::{dyn_frame, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::Code;
-use crate::limits::{I_INPUT_BYTES, I_OUTPUT_SIZE, I_STRING_LENGTH};
+use crate::limits::I_INPUT_BYTES;
 use crate::mem::{MemError, TryClone};
 use crate::util::bytes_in;
 
@@ -249,10 +249,7 @@ pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Optio
             f.phase = 2;
         }
         if f.phase == 2 {
-            let (out_cap, str_cap) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
-            let (cap, cname) = if out_cap <= str_cap { (out_cap, "maxOutputSize") } else { (str_cap, "maxStringLength") };
-            if f.out_buf.len() > cap { return Err(support::limit(ctx, "paste", "output size", cap, true, cname)); }
-            if !ctx.fiber.out_len_ok(f.out_buf.len()) { return Err(Fail::Output); }
+            support::check_out_cap(ctx, "paste", f.out_buf.len())?;
             f.phase = 3;
         }
         if matches!(support::flush_chunks(ctx, &f.out_buf, &mut f.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
