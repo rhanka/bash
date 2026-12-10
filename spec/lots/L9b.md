@@ -748,7 +748,7 @@ an operand; a third operand is rejected, below).
 | `-c`, `--count` | Prefix each printed line with its run count (§5.13 output) |
 | `-d`, `--repeated` | Print only runs of length at least 2 |
 | `-u`, `--unique` | Print only runs of length 1 |
-| `-i`, `--ignore-case` | Compare lines after ASCII case folding (`A-Z` → `a-z`; every other byte compares as itself — the reference folds by JavaScript `toLowerCase`, which also folds non-ASCII: `unverified` for non-ASCII pairs, the probe fixed ASCII only) |
+| `-i`, `--ignore-case` | Compare lines after ASCII case folding (`A-Z` → `a-z`; every other byte compares as itself — the reference folds by JavaScript `toLowerCase`, which also folds non-ASCII pairs such as `É`/`é`: `ref`, pinned by S3 case 23; the ASCII-only fold above is kept and the non-ASCII difference is a recorded divergence pending a conductor row) |
 | Another `X` in a bundle (`-D`, `-f`, `-s`, `-w` included) | `uniq: invalid option -- 'X'`, status 1 |
 | Another word starting with `--` | `uniq: unrecognized option '<word>'`, status 1 |
 
@@ -782,11 +782,10 @@ final newline gains one on its first printed line (`ref`). No operand reads stdi
 ### 5.15 `rev` (S3)
 
 Usage: `rev [FILE]...`. Reverses each line of each input and prints it. Word scan (`ref`): `--help`
-rule first; then a word starting with `--` is `rev: unrecognized option '<word>'` and any other word
-starting with `-` and longer than one is `rev: invalid option -- 'X'` (the whole rest after the dash is
-**not** quoted — `rev -xy` fails on `x`, one byte as in the bundle form; `unverified` for multi-letter
-words, the probe fixed `-x`), status 1; there is no `--` (`unverified`, no probe step reached it: a lone
-`--` therefore fails as an unrecognized option of the same table). `-` and every other word is a FILE,
+rule first; then the first `--` ends the options (pinned by S3 case 11: `rev -- f1` reverses `f1`), a
+word starting with `--` is `rev: unrecognized option '<word>'` and any other word starting with `-`
+and longer than one is `rev: invalid option -- '<rest>'` with the whole rest after the dash quoted
+(`rev -xy` fails on `xy`; pinned by an S3 probe recording), status 1. `-` and every other word is a FILE,
 `-` naming stdin. Inputs go through `support::Inputs` with `Dash::Stdin`; an unreadable operand gives
 the §5.2 diagnostic and status 1, the others still print (`GNU`, `P-L9b-6`: the reference cancels the
 whole stdout on one bad operand and reports it as an `ENOENT … open '<resolved path>'` message that
@@ -826,8 +825,8 @@ Validation, after the scan, in this order, each `ref` (status 1, nothing read):
 |---|---|---|
 | STYLE not in `a t n` | exactly those three strings | `nl: invalid body numbering style: '<value>'` |
 | FORMAT not in `ln rn rz` | | `nl: invalid line numbering format: '<value>'` |
-| WIDTH | a finite `parse_f64_strict` integer at least 1 (so `0`, `-1`, `abc` and the empty value fail; `2.5` is `unverified`, the spec takes: not an integer) | `nl: invalid line number field width: '<value>'` |
-| START, INCR | `parse_f64_strict` integers of any sign (`-3` and `0` are legal) | `nl: invalid line number: '<value>'` for START, `nl: invalid line number increment: '<value>'` for INCR — both `unverified` texts (no probe reached them; the slice records them and amends this row if the snapshot differs) |
+| WIDTH | a finite `parse_f64_strict` integer at least 1 (so `0`, `-1`, `abc`, `2.5` and the empty value fail; `2.5` pinned `ref` by an S3 probe recording) | `nl: invalid line number field width: '<value>'` |
+| START, INCR | `parse_f64_strict` integers of any sign (`-3` and `0` are legal) | `nl: invalid starting line number: '<value>'` for START, `nl: invalid line number increment: '<value>'` for INCR — both `ref`, pinned by S3 case 15 |
 
 Any other option letter or `--` word fails with the two usual `invalid`/`unrecognized` forms, at once.
 
