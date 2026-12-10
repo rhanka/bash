@@ -49,13 +49,13 @@ wire `let` to the existing arithmetic evaluator and add a stateless-over-env
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree and branch; declare scope boundaries above. No exception declared.
-- [ ] **Lot 1 — Room 1 oracle prerequisite**
-  - [ ] Record cases 11-23 and 49-51 with the black-box oracle adapter.
-  - [ ] Register V31-V33 and `pending-l6b1-s2` entries.
-- [ ] **Lot 2 — `let` builtin**
-  - [ ] `let_builtin.rs` over `Fiber::eval_arith_str`; `vm.rs` arm.
-- [ ] **Lot 3 — `getopts` builtin**
-  - [ ] `getopts.rs` stateless state machine; `vm.rs` arm.
+- [x] **Lot 1 — Room 1 oracle prerequisite**
+  - [x] Record cases 11-23 and 49-51 with the black-box oracle adapter.
+  - [x] Register V31-V35 and `pending-l6b1-s2` entries (removed again at exit).
+- [x] **Lot 2 — `let` builtin**
+  - [x] `let_builtin.rs` over `Fiber::eval_arith_str`; `vm.rs` arm.
+- [x] **Lot 3 — `getopts` builtin**
+  - [x] `getopts.rs` stateless state machine; `vm.rs` arm.
 - [ ] **Lot 4 — Tests and size gate**
-  - [ ] Native unit tests (>= 14), parity replay, direct divergence assertions.
+  - [x] Native unit tests (20), parity replay, direct divergence assertions.
   - [ ] Merge `origin/main`, run `make size`, bundle for the conductor.
