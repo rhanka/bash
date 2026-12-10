@@ -320,7 +320,7 @@ impl CmdFrame for Chmod {
                     Parsed::Sym(clauses) => {
                         match self.targets.get(self.t_idx).and_then(|tg| tg.mode) {
                             Some(m) => {
-                                let is_dir = self.targets.get(self.t_idx).map_or(false, |tg| tg.dir);
+                                let is_dir = self.targets.get(self.t_idx).is_some_and(|tg| tg.dir);
                                 self.pending = apply_sym(clauses, m, is_dir);
                                 self.phase = Phase::ChmodOne;
                             }

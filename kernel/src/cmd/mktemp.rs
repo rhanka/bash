@@ -93,7 +93,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         return support::usage_error(ctx, "mktemp", b"too many templates", 1);
     }
     let template_given = !ops.is_empty();
-    let tmpl_word: KBytes = match ops.get(0).and_then(|&j| args.get(j)) {
+    let tmpl_word: KBytes = match ops.first().and_then(|&j| args.get(j)) {
         Some(a) => bytes_in(a.as_slice(), budget)?,
         None => bytes_in(b"tmp.XXXXXXXXXX", budget)?,
     };
