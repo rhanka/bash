@@ -374,29 +374,44 @@ impl Loop {
             },
         })
     }
-    /// cp diagnostics (section 5.26 rows), appended to the error buffer: 0 stat
+    /// cp/mv diagnostics (section 5.26-5.27 rows), appended to the error buffer: 0 stat
     /// (the `fs_err::diag` shape), 1 omit, 2 same file, 3 into itself, 4 cannot
-    /// copy, 6 EEXIST mkdir leak.
+    /// copy/move, 6 EEXIST mkdir leak.
     #[inline(never)]
     fn diag_cp(&mut self, ctx: &mut CmdCtx<'_>, what: u8, code: Code) -> Result<(), Fail> {
         self.failed = true;
+        let cmd = self.cmd();
         let src = self.inputs.operands().get(self.inputs.index()).map_or(b"".as_slice(), KBytes::as_slice);
         let dst = self.cur_dest.as_slice();
         match what {
-            0 => buf_to(&mut self.err, ctx, &[b"cp: cannot stat '", src, b"': ", fs_err::reason(code).as_bytes(), b"\n"]),
+            0 => {
+                let before = self.err.len();
+                fs_err::diag_to(&mut self.err, cmd, "stat", src, code)?;
+                ctx.charge_work(((self.err.len() - before) as u64).div_ceil(BYTE_CHUNK as u64).max(1))
+            }
             1 => buf_to(&mut self.err, ctx, &[b"cp: -r not specified; omitting directory '", src, b"'\n"]),
-            2 => buf_to(&mut self.err, ctx, &[b"cp: '", src, b"' and '", dst, b"' are the same file\n"]),
-            3 => buf_to(&mut self.err, ctx, &[b"cp: cannot copy a directory, '", src, b"', into itself, '", dst, b"'\n"]),
+            2 => buf_to(&mut self.err, ctx, &[cmd.as_bytes(), b": '", src, b"' and '", dst, b"' are the same file\n"]),
+            3 => {
+                if self.mode() == Mode::Mv {
+                    buf_to(&mut self.err, ctx, &[b"mv: cannot move '", src, b"' to a subdirectory of itself, '", dst, b"'\n"])
+                } else {
+                    buf_to(&mut self.err, ctx, &[b"cp: cannot copy a directory, '", src, b"', into itself, '", dst, b"'\n"])
+                }
+            }
             6 => {
                 let real = self.dst_real.as_ref().map_or(dst, KBytes::as_slice);
                 buf_to(&mut self.err, ctx, &[b"cp: cannot copy '", src, b"': EEXIST: file already exists, mkdir '", real, b"'\n"])
             }
-            _ => buf_to(&mut self.err, ctx, &[b"cp: cannot copy '", src, b"' to '", dst, b"': ", fs_err::reason(code).as_bytes(), b"\n"]),
+            _ => {
+                let verb: &[u8] = if self.mode() == Mode::Mv { b"cannot move '" } else { b"cannot copy '" };
+                buf_to(&mut self.err, ctx, &[cmd.as_bytes(), b": ", verb, src, b"' to '", dst, b"': ", fs_err::reason(code).as_bytes(), b"\n"])
+            }
         }
     }
     /// Same-file and into-itself checks on lexically canonical paths, then the act phase.
     #[inline(never)]
     fn cp_checks(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let mv = self.mode() == Mode::Mv;
         let src_lex = match ctx.vfs().resolve(ctx.cwd(), self.src()) {
             Ok(p) => p,
             Err(c) => return Err(fs_err::fail_of(c)),
@@ -405,12 +420,17 @@ impl Loop {
             Ok(p) => p,
             Err(c) => return Err(fs_err::fail_of(c)),
         };
+        self.dst_real = Some(bytes_in(&dst_lex, ctx.live_budget())?);
         if src_lex.as_slice() == dst_lex.as_slice() {
-            self.diag_cp(ctx, 2, Code::Invalid)?;
-            self.next_src();
+            if mv {
+                self.next_src();
+            } else {
+                self.diag_cp(ctx, 2, Code::Invalid)?;
+                self.next_src();
+            }
             return Ok(());
         }
-        let dir_check = self.flags & F_RECURSIVE != 0 && self.src_kind == Kind::Dir;
+        let dir_check = (mv || self.flags & F_RECURSIVE != 0) && self.src_kind == Kind::Dir;
         if dir_check && inside(src_lex.as_slice(), dst_lex.as_slice()) {
             self.diag_cp(ctx, 3, Code::Invalid)?;
             self.next_src();
@@ -422,7 +442,6 @@ impl Loop {
         }
         // Row 7 pre-flight (section 5.32 row 12) applies to a literal directory source only.
         let literal_dir = self.src_kind == Kind::Dir && local_kind(ctx, self.src(), false) == Some(Kind::Dir);
-        self.dst_real = Some(dst_lex);
         self.cphase = if literal_dir { P_WALK1 } else { P_ACT };
         Ok(())
     }
