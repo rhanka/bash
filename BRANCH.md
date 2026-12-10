@@ -18,7 +18,9 @@ alias expansion, with just-bash 3.6.0 parity except rows V31-V33 (§9).
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/fiber/alias.rs` (new)
   - `kernel/src/fiber/alias_tests.rs` (new)
-  - `kernel/src/fiber/program.rs` (the `ProgKind::Alias` variant only, §4.4)
+  - `kernel/src/fiber/program.rs` (visibility widening for `parse_and_enter` only; the
+    §4.4 `ProgKind::Alias` variant was replaced by `Frame::AliasPop` in vm.rs to avoid a
+    new `drop_in_place<ProgKind>` instantiation breaching R10 — see REPORT.md)
   - `kernel/src/fiber/xform.rs` (the §4.7 `quote_shell_word` helper only, shared with S6)
   - `kernel/src/fiber/vm.rs` (dispatch arms, `mod` lines, `Vm.alias_active` + `ShellState`
     field per §3.2 rule 4, and the §4.4 expansion hook in simple-command dispatch)
@@ -48,20 +50,22 @@ alias expansion, with just-bash 3.6.0 parity except rows V31-V33 (§9).
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Room 1 oracle cases + V31-V33 registration** (own commits)
-  - [ ] Cases 24-27 (define/list/lookup/unalias/env storage), 28-31 (expansion/coverage)
-  - [ ] Cases 52 (V31/V32), 53-alias-half (V33); snapshots via oracle adapter only
-- [ ] **Lot 1 — Measure first** (§3): §4.7 helper bytes on slice base, record raw/gzip delta here
-- [ ] **Lot 2 — alias/unalias builtins + expansion** (§5.4, §4.4), unit tests >= 12
-- [ ] **Lot 3 — Parity + security tests**, narrow test runs, size delta
-- [ ] **Lot N — Final validation**: merge `origin/main`, `make size`, `tmp/REPORT.md`
+- [x] **Lot 0 — Room 1 oracle cases + V31-V33 registration** (own commits)
+  - [x] Cases 24-31 + 52 + 53-alias-half; snapshots via oracle adapter only
+- [x] **Lot 1 — Measure first** (§3): helper delta +0 raw / +0 gzip (dead-stripped unused)
+- [x] **Lot 2 — alias/unalias builtins + expansion** (§5.4, §4.4), 19 unit tests
+- [x] **Lot 3 — Parity + security tests**, narrow runs, size gate (caps pass; no-growth delta reported)
+- [x] **Lot N — Final validation**: origin/main unchanged (merge no-op), `make size`, `tmp/REPORT.md`
 
 ## Size measurement (§3 measure-first, §8)
 - Base (main `1b6d32f3a2`): core Wasm raw 987484 B, gzip-9 399401 B.
 - §4.7 helper-only delta (unused `quote_shell_word` added, dead-stripped at link):
   raw +0 B, gzip +0 B (987484 / 399401). The helper ships inside the S3 cap
   (+4000 B raw / +1400 B gzip, §3) once expansion calls it.
-- Exit measurement: see `tmp/REPORT.md`.
+- Exit measurement (gate judges, node zlib gzip-9): base raw 987484 / gz 399392;
+  PR raw 1002829 / gz 405328. Delta raw +15345 B, gz +5936 B (spec §3 S3 budget
+  +4000/+1400 exceeded; existing caps pass — see REPORT.md). R10 fixed in code
+  (266/266); R4 3495/3599.
 
 ## Feedback Loop entries
 - `BR06b1-EX1` (conductor/owner: `acknowledge` requested via REPORT.md): `fill_array`
