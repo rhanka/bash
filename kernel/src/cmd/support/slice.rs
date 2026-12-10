@@ -1,17 +1,56 @@
 //! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7).
 use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
+use super::lines::LineScan;
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{help, limit, wants_help, Count, Dash, Inputs};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
-use crate::mem::{KBox, KBytes, KVec};
+use crate::mem::{Budget, KBox, KBytes, KChunks, KVec};
 
-enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64 } }
+pub(crate) enum LeafPhase { Acquire, Collect, Process, Merge, Emit, Flush, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64 } }
 
-struct SliceFrame {
+type Phase = LeafPhase;
+
+pub(crate) enum LeafKind { Head }
+
+pub(crate) struct SliceFrame {
+    pub kind: LeafKind,
     cmd: &'static str, head: bool, mode: SliceMode, count: Count, show_headers: bool,
     inputs: Inputs, ranges: KVec<(u64, u64)>, scan: RangeScan, phase: Phase,
+    pub lines: LineScan,
+    pub out_buf: KChunks, pub written: u64,
+    pub sep: Option<KBytes>, pub out_sep: Option<KBytes>,
+    pub width: u64, pub table: bool, pub no_merge: bool,
+    pub breaks: bool, pub bytes_mode: bool, pub initial: bool, pub all: bool,
+    pub stops: KVec<u64>,
+    pub text_lines: KVec<KBytes>, pub cur: KBytes, pub cur_open: bool,
+    pub suppress: [bool; 3], pub left: KVec<KBytes>, pub right: KVec<KBytes>,
+    pub f1: u64, pub f2: u64, pub ignore: bool, pub a_flag: [bool; 2], pub v_flag: [bool; 2],
+    pub e_str: Option<KBytes>, pub format: KVec<KBytes>,
+    pub left_all: KVec<KBytes>, pub left_start: KVec<usize>, pub left_count: KVec<usize>, pub left_keys: KVec<KBytes>,
+    pub right_all: KVec<KBytes>, pub right_start: KVec<usize>, pub right_count: KVec<usize>, pub right_keys: KVec<KBytes>,
+    pub matched: KVec<bool>, pub mi: usize, pub mj: usize,
+}
+
+pub(crate) fn leaf_frame(kind: LeafKind, inputs: Inputs, budget: &Budget) -> SliceFrame {
+    SliceFrame {
+        kind, cmd: "", head: false, mode: SliceMode::Lines, count: Count { value: 0, from_start: false }, show_headers: false,
+        inputs, ranges: KVec::new_in(budget), scan: RangeScan::default(), phase: LeafPhase::Acquire,
+        lines: LineScan::new(budget),
+        out_buf: KChunks::new_in(budget), written: 0,
+        sep: None, out_sep: None,
+        width: 80, table: false, no_merge: false,
+        breaks: false, bytes_mode: false, initial: false, all: false,
+        stops: KVec::new_in(budget),
+        text_lines: KVec::new_in(budget), cur: KBytes::new_in(budget), cur_open: false,
+        suppress: [false; 3], left: KVec::new_in(budget), right: KVec::new_in(budget),
+        f1: 1, f2: 1, ignore: false, a_flag: [false; 2], v_flag: [false; 2],
+        e_str: None, format: KVec::new_in(budget),
+        left_all: KVec::new_in(budget), left_start: KVec::new_in(budget), left_count: KVec::new_in(budget), left_keys: KVec::new_in(budget),
+        right_all: KVec::new_in(budget), right_start: KVec::new_in(budget), right_count: KVec::new_in(budget), right_keys: KVec::new_in(budget),
+        matched: KVec::new_in(budget), mi: 0, mj: 0,
+    }
 }
 
 fn copy_seg(dst: &mut [u8], filled: &mut usize, seg: &[u8], seg_start: usize, pos: usize) {
@@ -85,8 +124,8 @@ impl SliceFrame {
     }
 }
 
-impl CmdFrame for SliceFrame {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+impl SliceFrame {
+    fn resume_slice(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         if matches!(self.phase, Phase::Acquire) {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
             self.phase = Phase::Compute;
@@ -111,6 +150,15 @@ impl CmdFrame for SliceFrame {
     }
 }
 
+impl CmdFrame for SliceFrame {
+    #[inline(never)]
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        match self.kind {
+            LeafKind::Head => self.resume_slice(ctx, outcome),
+        }
+    }
+}
+
 /// Entry point shared by `head` (`head = true`) and `tail` (`head = false`).
 #[inline(never)]
 pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static str, head: bool, help_text: &'static str) -> Result<CmdPoll, Fail> {
@@ -121,7 +169,13 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
         && (opts.headers == HeaderMode::Always || (opts.headers == HeaderMode::Auto && opts.operands.len() >= 2));
     let inputs = Inputs::new(ctx, cmd, opts.operands, Dash::Path)?;
     let ranges = KVec::new_in(ctx.live_budget());
-    let mut frame = SliceFrame { cmd, head, mode: opts.mode, count: opts.count, show_headers, inputs, ranges, scan: RangeScan::default(), phase: Phase::Acquire };
+    let mut frame = leaf_frame(LeafKind::Head, inputs, ctx.live_budget());
+    frame.cmd = cmd;
+    frame.head = head;
+    frame.mode = opts.mode;
+    frame.count = opts.count;
+    frame.show_headers = show_headers;
+    frame.ranges = ranges;
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
