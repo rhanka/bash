@@ -50,6 +50,80 @@ pub trait Resource: Sized + 'static {
     type Rep: ResourceRep<Self>;
 }
 
+// ------------------------------------------------------------------------- one-call default setup
+
+/// Latch of `__restore_default` (spec L2c 4.6): the store is built by exactly one call, and a
+/// refused store fails every later call instead of reporting a second refusal of an empty store.
+static mut RESTORE: Restore = Restore::Idle;
+/// Registrations performed by `__restore_default`, one per packed value. A fresh store has none.
+static mut HELD_HANDLES: u32 = 0;
+
+/// The three states of a store that took the one-call setup.
+enum Restore {
+    /// Not attempted: the store may still be restored.
+    Idle,
+    /// Attempting: a call that is between its freshness check and its outcome.
+    Running,
+    /// Built, or refused for good: every later call returns `0`.
+    Settled,
+}
+
+/// Claims the one restore of this store: `true` for the first call on a fresh store only.
+pub(super) fn restore_begin() -> bool {
+    // SAFETY: the Wasm instance is single-threaded; `restore_default` is not re-entrant.
+    unsafe {
+        if !matches!(*(&raw const RESTORE), Restore::Idle) {
+            return false;
+        }
+        *(&raw mut RESTORE) = Restore::Running;
+    }
+    true
+}
+
+/// Settles a refused store: it stays refused, so a second call cannot rebuild into it.
+pub(super) fn restore_refused() {
+    // SAFETY: as in `restore_begin`.
+    unsafe { *(&raw mut RESTORE) = Restore::Settled };
+}
+
+/// Settles a store that the one call built: a second call would otherwise find the handles registered
+/// above zero and refuse, which is the same `0` with a misleading reason.
+pub(super) fn restore_settled() {
+    // SAFETY: as in `restore_begin`.
+    unsafe { *(&raw mut RESTORE) = Restore::Settled };
+}
+
+/// Number of handles `__restore_default` registered: zero on a store it has not built.
+pub(super) fn held_handles() -> u32 {
+    // SAFETY: the instance is single-threaded and the value is a plain counter.
+    unsafe { *(&raw const HELD_HANDLES) }
+}
+
+/// Packs the handles of one restore call: Vfs in the low 32 bits, Shell in the high 32 bits, and `0`
+/// when either handle is unusable (the refusal value the facade falls back on).
+pub(super) fn repack(vfs: u32, shell: u32) -> i64 {
+    if vfs == 0 || shell == 0 || vfs == shell {
+        return 0;
+    }
+    (i64::from(shell) << 32) | i64::from(vfs)
+}
+
+/// Declares that `count` handles are now owned by the host through `__restore_default`.
+pub(super) fn hold_handles(count: u32) {
+    // SAFETY: the instance is single-threaded and the counter is only written here.
+    unsafe { HELD_HANDLES += count };
+}
+
+/// Frees the lowering slots once a call is done: the configuration a restore lowered is dead as soon
+/// as the shell has copied what it keeps.
+pub(super) fn release_lowering() {
+    // SAFETY: the instance is single-threaded and cannot re-enter during result lowering.
+    let slots = unsafe { &mut *(&raw mut LOWERING) };
+    for slot in slots.iter_mut() {
+        *slot = None;
+    }
+}
+
 /// Storage of a resource value. The kernel is single-threaded and stores the value itself.
 pub trait ResourceRep<T> {
     fn rep_new(val: T) -> Self;

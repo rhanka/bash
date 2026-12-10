@@ -123,6 +123,34 @@ impl Budget {
     }
 }
 
+/// Charges `size` bytes to `budget` and allocates one block of that size at `align` alignment,
+/// returning the non-null block; on allocation failure releases the charge and fails with `Ceiling`.
+/// The caller passes the size and alignment of a real type layout (`Layout::new::<T>()`), with a
+/// non-zero size. Shared by the container allocators so the charge/alloc/failure sequence exists once
+/// instead of once per monomorphized element type.
+#[inline(never)]
+pub(crate) fn alloc_charged(size: usize, align: usize, budget: &Budget) -> MemResult<*mut u8> {
+    budget.charge(size as u64)?;
+    // SAFETY: `size` and `align` come from a valid layout by the caller's contract above.
+    let raw = unsafe { alloc(Layout::from_size_align_unchecked(size, align)) };
+    match NonNull::new(raw) {
+        Some(_) => Ok(raw),
+        None => {
+            budget.release(size as u64);
+            Err(MemError::Ceiling)
+        }
+    }
+}
+
+/// Frees one block from `alloc_charged` and releases its charge. The caller passes the exact size
+/// and alignment the block was allocated with.
+#[inline(never)]
+pub(crate) fn free_charged(ptr: *mut u8, size: usize, align: usize, budget: &Budget) {
+    // SAFETY: by the caller's contract the layout matches the allocation at `ptr`.
+    unsafe { dealloc(ptr, Layout::from_size_align_unchecked(size, align)) };
+    budget.release(size as u64);
+}
+
 impl Clone for Budget {
     /// A handle copy. Panics if the dynamic reference count reaches its limit.
     fn clone(&self) -> Budget {

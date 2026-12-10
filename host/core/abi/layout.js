@@ -98,12 +98,6 @@ function buildSumCases(kind, resolved) {
   return out;
 }
 
-function buildSum(kind, entry) {
-  const resolved = [];
-  for (let p = 1; p < entry.length; ) resolved.push({ tag: S[entry[p++]], type: getType(entry[p++]) });
-  return buildSumCases(kind, resolved);
-}
-
 function getType(idx) {
   if (idx < 10) return P[idx];
   const hit = cache.get(idx);
@@ -119,7 +113,11 @@ function getType(idx) {
       if (labels.length < 1 || labels.length > 32) throw new Error("unsupported flags width");
       out = { ...scalar("flags", labels.length <= 8 ? 1 : labels.length <= 16 ? 2 : 4), labels, mask: (2 ** labels.length - 1) >>> 0 };
     }
-  } else if (kind === 14) out = buildSum("variant", e);
+  } else if (kind === 14) {
+    const resolved = [];
+    for (let p = 1; p < e.length; ) resolved.push({ tag: S[e[p++]], type: getType(e[p++]) });
+    out = buildSumCases("variant", resolved);
+  }
   else if (kind === 15) out = buildSumCases("option", [{ tag: "none", type: unit }, { tag: "some", type: getType(e[1]) }]);
   else if (kind === 16) out = buildSumCases("result", [{ tag: "ok", type: getType(e[1]) }, { tag: "err", type: getType(e[2]) }]);
   else if (kind === 17 || kind === 18) out = { ...scalar(kind === 17 ? "own" : "borrow", 4), resource: resourceKinds[e[1]] };
