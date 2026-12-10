@@ -2,54 +2,43 @@
 use super::*;
 
 impl Fiber {
-    fn dir_display(&self, path: &[u8], long: bool, out: &mut KBytes) -> Result<(), Fail> {
-        if !long {
-            if let Some(home) = self.env.get(b"HOME").map(|e| e.value.as_slice()) {
-                if !home.is_empty() {
-                    if path == home {
-                        out.try_push(b'~')?;
-                        return Ok(());
-                    }
-                    if path.len() > home.len() && &path[..home.len()] == home && path[home.len()] == b'/' {
-                        out.try_push(b'~')?;
-                        out.try_extend_from_slice(&path[home.len()..])?;
-                        return Ok(());
-                    }
-                }
-            }
+    fn dir_display(&self, path: &[u8], home: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+        if !home.is_empty() && path == home {
+            out.try_push(b'~')?;
+            return Ok(());
+        }
+        if !home.is_empty() && path.len() > home.len() && &path[..home.len()] == home && path[home.len()] == b'/' {
+            out.try_push(b'~')?;
+            out.try_extend_from_slice(&path[home.len()..])?;
+            return Ok(());
         }
         out.try_extend_from_slice(path)?;
         Ok(())
     }
 
     fn print_dirs(&mut self, verbose: bool, long: bool, per_line: bool) -> Result<(), Fail> {
+        let home_owned: Option<KBytes> = if long { None } else { self.env.get(b"HOME").map(|e| bytes_in(&e.value, &self.scratch)).transpose()? };
+        let home: &[u8] = home_owned.as_deref().unwrap_or(b"");
         let mut buf = KBytes::new_in(&self.live);
-        if verbose {
-            for i in 0..self.dirs.len() {
+        for i in 0..self.dirs.len() {
+            if verbose || per_line {
                 buf.clear();
+            }
+            if verbose {
                 let mut tmp = [0u8; 20];
                 buf.try_push(b' ')?;
                 buf.try_extend_from_slice(crate::cmd::support::fmt_u64(i as u64, &mut tmp))?;
                 buf.try_extend_from_slice(b"  ")?;
-                self.dir_display(&self.dirs[i], long, &mut buf)?;
+            } else if !per_line && i > 0 {
+                buf.try_push(b' ')?;
+            }
+            self.dir_display(&self.dirs[i], home, &mut buf)?;
+            if verbose || per_line {
                 buf.try_push(b'\n')?;
                 self.write_out(Chan::Stdout, &buf)?;
             }
-        } else if per_line {
-            for i in 0..self.dirs.len() {
-                buf.clear();
-                self.dir_display(&self.dirs[i], long, &mut buf)?;
-                buf.try_push(b'\n')?;
-                self.write_out(Chan::Stdout, &buf)?;
-            }
-        } else {
-            buf.clear();
-            for i in 0..self.dirs.len() {
-                if i > 0 {
-                    buf.try_push(b' ')?;
-                }
-                self.dir_display(&self.dirs[i], long, &mut buf)?;
-            }
+        }
+        if !verbose && !per_line {
             buf.try_push(b'\n')?;
             self.write_out(Chan::Stdout, &buf)?;
         }
@@ -66,52 +55,49 @@ impl Fiber {
     }
 
     fn exec_dirs(&mut self, args: &[KBytes]) -> Result<(), Fail> {
-        let (mut verbose, mut long, mut per_line, mut clear, mut operands) = (false, false, false, false, 0usize);
-        let mut end = false;
+        let (mut mask, mut operands, mut stopped) = (0u32, 0usize, false);
         for a in args {
-            let a = a.as_slice();
-            if end {
+            let s = a.as_slice();
+            if stopped {
                 operands += 1;
                 continue;
             }
-            if a == b"--" {
-                end = true;
+            if s == b"--" || s == b"-" {
                 continue;
             }
-            if a.len() > 1 && a[0] == b'-' {
-                for &c in &a[1..] {
+            if s.len() > 1 && s[0] == b'-' {
+                for &c in &s[1..] {
                     match c {
-                        b'v' => verbose = true,
-                        b'l' => long = true,
-                        b'p' => per_line = true,
-                        b'c' => clear = true,
+                        b'v' => mask |= 1,
+                        b'l' => mask |= 2,
+                        b'p' => mask |= 4,
+                        b'c' => mask |= 8,
                         _ => return self.diag(&[b"dirs: -", &[c], b": invalid option"], 2),
                     }
                 }
                 continue;
             }
-            if a == b"-" {
-                continue;
-            }
+            stopped = true;
             operands += 1;
         }
         if operands > 0 {
             return self.diag(&[b"dirs: too many arguments"], 1);
         }
         self.dirs_sync_top()?;
-        if clear {
+        if mask & 8 != 0 {
             self.dirs.truncate(1);
             self.last_exit = 0;
             return Ok(());
         }
-        self.print_dirs(verbose, long, per_line)
+        self.print_dirs(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0)
     }
 
-    /// Operands of `pushd`/`popd`: any `-x` cluster is an invalid option, `--` ends options.
-    fn stack_ops(&mut self, cmd: &[u8], args: &[KBytes]) -> Result<Option<KVec<KBytes>>, Fail> {
-        let mut ops = KVec::new_in(&self.scratch);
+    /// Operands of `pushd`/`popd` as (count, first index): any `-x` cluster before `--`
+    /// is an invalid option, `--` ends options.
+    fn stack_ops(&mut self, cmd: &[u8], args: &[KBytes]) -> Result<Option<(usize, Option<usize>)>, Fail> {
+        let (mut count, mut first) = (0usize, None);
         let mut end = false;
-        for a in args {
+        for (i, a) in args.iter().enumerate() {
             let s = a.as_slice();
             if !end && s == b"--" {
                 end = true;
@@ -121,18 +107,21 @@ impl Fiber {
                 self.diag(&[cmd, b": -", &s[1..2], b": invalid option"], 2)?;
                 return Ok(None);
             }
-            ops.try_push(bytes_in(s, &self.scratch)?)?;
+            if first.is_none() {
+                first = Some(i);
+            }
+            count += 1;
         }
-        Ok(Some(ops))
+        Ok(Some((count, first)))
     }
 
     fn exec_pushd(&mut self, args: &[KBytes]) -> Result<(), Fail> {
-        let Some(ops) = self.stack_ops(b"pushd", args)? else { return Ok(()); };
-        if ops.len() > 1 {
+        let Some((nops, first)) = self.stack_ops(b"pushd", args)? else { return Ok(()); };
+        if nops > 1 {
             return self.diag(&[b"pushd: too many arguments"], 2);
         }
         self.dirs_sync_top()?;
-        if ops.is_empty() {
+        if nops == 0 {
             if self.dirs.len() < 3 {
                 return self.diag(&[b"pushd: no other directory"], 1);
             }
@@ -141,29 +130,38 @@ impl Fiber {
             let again = bytes_in(&top, &self.live)?;
             self.dirs.try_reserve(1)?;
             self.dirs.remove(2);
-            self.dirs.try_insert(0, first)?;
-            self.dirs.try_insert(2, again)?;
+            self.stack_insert(0, first)?;
+            self.stack_insert(2, again)?;
             self.apply_cwd(&top, false)?;
             return self.print_dirs(false, false, false);
         }
-        let target = bytes_in(&ops[0], &self.scratch)?;
-        let resolved = self.resolve_path(&self.cwd, &target)?;
+        let Some(target) = first.map(|i| args[i].as_slice()) else { return Ok(()); };
+        let resolved = self.resolve_path(&self.cwd, target)?;
         if !self.dir_exists(&resolved) {
-            let mut msg = bytes_in(&target, &self.scratch)?;
+            let mut msg = bytes_in(target, &self.scratch)?;
             msg.try_extend_from_slice(b": No such file or directory")?;
             self.last_exit = 1;
             return self.write_error(b"pushd", &msg);
         }
         let new_cwd = bytes_in(&resolved, &self.live)?;
         let old_top = bytes_in(&self.dirs[0], &self.live)?;
-        self.dirs.try_insert(0, old_top)?;
+        self.stack_insert(0, old_top)?;
         self.apply_cwd(&new_cwd, false)?;
         self.print_dirs(false, false, false)
     }
 
+    fn stack_insert(&mut self, at: usize, val: KBytes) -> Result<(), Fail> {
+        self.dirs.try_push(KBytes::new_in(&self.live))?;
+        for i in (at..self.dirs.len() - 1).rev() {
+            self.dirs.as_mut_slice().swap(i, i + 1);
+        }
+        self.dirs.as_mut_slice()[at] = val;
+        Ok(())
+    }
+
     fn exec_popd(&mut self, args: &[KBytes]) -> Result<(), Fail> {
-        let Some(ops) = self.stack_ops(b"popd", args)? else { return Ok(()); };
-        if !ops.is_empty() {
+        let Some((nops, _)) = self.stack_ops(b"popd", args)? else { return Ok(()); };
+        if nops > 0 {
             return self.diag(&[b"popd: too many arguments"], 2);
         }
         self.dirs_sync_top()?;
