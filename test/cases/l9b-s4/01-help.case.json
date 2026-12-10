@@ -22,6 +22,9 @@
       "script": "cat --help"
     },
     {
+      "script": "tee --help"
+    },
+    {
       "script": "cat a.txt --help"
     }
   ],
