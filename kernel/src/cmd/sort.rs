@@ -1005,15 +1005,15 @@ impl SortFrame {
                 ))?;
             }
         }
+        self.sorted.clear();
+        for v in 0..n {
+            self.sorted.try_push(v as u32)?;
+        }
+        self.aux.clear();
+        self.aux.try_resize(n, 0)?;
+        self.width = 1;
+        self.lo = 0;
         if n > 1 {
-            self.sorted.clear();
-            for v in 0..n {
-                self.sorted.try_push(v as u32)?;
-            }
-            self.aux.clear();
-            self.aux.try_resize(n, 0)?;
-            self.width = 1;
-            self.lo = 0;
             self.setup_run();
             self.phase = Phase::Sort;
         } else {
@@ -1682,6 +1682,29 @@ mod tests {
         let (c4, o4, e4) = run_sort_script(b"printf 'b\\na\\n' | sort -o out.txt; cat out.txt", 3)?;
         if c4 != 0 || o4 != b"a\nb\n" || !e4.is_empty() {
             return Err("output-file resumed run differs");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn single_line_inputs() -> Result<(), &'static str> {
+        // One terminated or unterminated line must reach the output (stdin, file, -u, -o).
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"printf 'x\\n' | sort", b"x\n"),
+            (b"printf 'x' | sort", b"x\n"),
+            (b"printf 'only\\n' > one.txt; sort one.txt", b"only\n"),
+            (b"printf 'only' > one.txt; sort one.txt", b"only\n"),
+            (b"printf 'only\\n' | sort -u", b"only\n"),
+            (b"printf 'only\\n' > one.txt; sort -u one.txt", b"only\n"),
+            (b"printf 'only\\n' | sort -o out.txt; cat out.txt", b"only\n"),
+            (b"printf '' | sort", b""),
+            (b"printf 'b\\na\\n' | sort", b"a\nb\n"),
+        ];
+        for (script, want) in cases {
+            let (code, out, err) = run_sort_script(script, 100_000)?;
+            if code != 0 || out.as_slice() != *want || !err.is_empty() {
+                return Err("single-line case differs");
+            }
         }
         Ok(())
     }
