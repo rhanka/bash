@@ -28,9 +28,7 @@ impl Fiber {
             for i in 0..self.dirs.len() {
                 buf.clear();
                 let mut tmp = [0u8; 20];
-                if i < 10 {
-                    buf.try_push(b' ')?;
-                }
+                buf.try_push(b' ')?;
                 buf.try_extend_from_slice(crate::cmd::support::fmt_u64(i as u64, &mut tmp))?;
                 buf.try_extend_from_slice(b"  ")?;
                 self.dir_display(&self.dirs[i], long, &mut buf)?;
