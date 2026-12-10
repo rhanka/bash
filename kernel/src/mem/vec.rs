@@ -26,9 +26,10 @@ pub type KBytes = KVec<u8>;
 /// Non-generic inner of the grow paths: charges the delta to `budget`, then reallocates the block at
 /// `ptr` from `cap` to `new_cap` elements of `elem_size` bytes at `align` alignment, returning the
 /// new non-null block. On allocation failure the charge is released and the error is `Ceiling`.
-/// Callers guarantee `new_cap > cap` and a non-zero `elem_size`.
+/// Callers guarantee `new_cap > cap` and a non-zero `elem_size`. Byte blocks (`KChunks`) reuse it
+/// with an element size and alignment of 1, where the counts are byte counts.
 #[inline(never)]
-fn grow_raw(ptr: *mut u8, cap: usize, new_cap: usize, elem_size: usize, align: usize, budget: &Budget) -> MemResult<*mut u8> {
+pub(super) fn grow_raw(ptr: *mut u8, cap: usize, new_cap: usize, elem_size: usize, align: usize, budget: &Budget) -> MemResult<*mut u8> {
     let bytes = new_cap.checked_mul(elem_size).ok_or(MemError::Overflow)?;
     let layout = Layout::from_size_align(bytes, align).map_err(|_| MemError::Overflow)?;
     let delta = (bytes - cap * elem_size) as u64;
@@ -63,7 +64,6 @@ fn grow_amortized_raw(ptr: *mut u8, cap: usize, need: usize, elem_size: usize, a
         Err(e) => Err(e),
     }
 }
-
 impl<T> KVec<T> {
     const ZST: bool = size_of::<T>() == 0;
 
