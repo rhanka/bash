@@ -24,7 +24,7 @@
         ],
         "features": "mvp,floats,mutable-global,sign-extension,bulk-memory,saturating-float-to-int,reference-types"
       },
-      "snapshot": true,
+      "snapshot": false,
       "bindings": {
         "dir": "kernel/src/bindings",
         "witDir": "wit",
@@ -56,7 +56,7 @@
         ],
         "features": "mvp,floats,mutable-global,sign-extension,bulk-memory,saturating-float-to-int,reference-types"
       },
-      "snapshot": true,
+      "snapshot": false,
       "features": [
         "test-commands"
       ],
