@@ -47,6 +47,7 @@ mod cond_ops;
 #[path = "source_io.rs"] mod source_io;
 #[path = "trap_cmd.rs"] mod trap_cmd;
 #[path = "trap_exec.rs"] mod trap_exec;
+#[path = "simple.rs"] mod simple;
 use super::fdio::FdIo;
 use super::fdtab::{FdTable, FdUndo};
 use fd_sched::is_redir_exec;
@@ -336,6 +337,7 @@ struct ShellState {
     bash_pid: u32,
     params: KVec<KBytes>,
     cwd: KBytes,
+    dirs: KVec<KBytes>,
     pub(super) functions: KMap<KBytes, FuncBody>,
     fds: FdTable,
     traps: Traps,
@@ -1553,6 +1555,10 @@ impl Fiber {
         for (k, v) in self.vm.functions.iter() {
             functions.try_insert(bytes_in(k, &self.live)?, v.clone())?;
         }
+        let mut dirs = KVec::with_capacity_in(self.dirs.len(), &self.live)?;
+        for d in self.dirs.iter() {
+            dirs.try_push(bytes_in(d, &self.live)?)?;
+        }
         let state = ShellState {
             arrays: self.arrays.try_clone_in(&self.live)?,
             opts: self.opts,
@@ -1560,6 +1566,7 @@ impl Fiber {
             bash_pid: self.bash_pid,
             params,
             cwd: bytes_in(&self.cwd, &self.live)?,
+            dirs,
             functions,
             fds: self.fds.try_clone_in(&self.live)?,
             traps: self.traps.enter_subshell(&self.live)?,
@@ -1576,6 +1583,9 @@ impl Fiber {
     fn state_cost(&self) -> u64 {
         let bytes = |b: &[u8]| 1 + (b.len() / BYTE_CHUNK) as u64;
         let mut cost = 1 + bytes(&self.cwd);
+        for d in self.dirs.iter() {
+            cost = cost.wrapping_add(bytes(d));
+        }
         for p in self.params.iter() {
             cost = cost.wrapping_add(bytes(p));
         }
@@ -1609,6 +1619,7 @@ impl Fiber {
         self.bash_pid = s.bash_pid;
         self.params = s.params;
         self.cwd = s.cwd;
+        self.dirs = s.dirs;
         self.vm.functions = s.functions;
         self.fds = s.fds;
         self.traps = s.traps;
