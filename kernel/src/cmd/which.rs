@@ -164,6 +164,151 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     Ok(poll)
 }
+impl CmdFrame for VfsAccess {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            let d = self.data.as_slice();
+            let mut w = [0u64; 6];
+            w[0] = word(d, H_POFF);
+            w[1] = word(d, H_PI);
+            w[2] = word(d, H_SEG0);
+            w[3] = word(d, H_SEG1);
+            w[4] = word(d, H_TOTAL);
+            w[5] = word(d, H_WRITTEN);
+            let mut flags = word(d, H_FLAGS);
+            let status = word(d, H_STATUS) as i32;
+            let all = flags & F_ALL != 0;
+            let silent = flags & F_SILENT != 0;
+            if flags & F_FLUSH != 0 {
+                let mut written = w[5];
+                let poll = support::flush_chunks(ctx, &self.out, &mut written)?;
+                w[5] = written;
+                save(self, &w, flags, status);
+                return Ok(match poll {
+                    CmdPoll::Done(_) => CmdPoll::Done(status),
+                    other => other,
+                });
+            }
+            if flags & F_ACCESS != 0 {
+                let reply = match self.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => return Ok(poll),
+                    VfsPoll::Ready(reply) => reply,
+                };
+                flags &= !F_ACCESS;
+                match reply {
+                    Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
+                    Ok(VfsReply::Info(st)) if st.kind == Kind::File => {
+                        flags |= F_MATCHED;
+                        if !silent {
+                            let prog = prog_at(self.data.as_slice(), w[1] as usize).unwrap_or(b"");
+                            let slashed = prog.contains(&b'/');
+                            let raw = self.b.as_slice();
+                            let seg = raw.get(w[2] as usize..w[3] as usize).unwrap_or(b"");
+                            let extra = (if slashed { prog.len() } else { seg.len().saturating_add(1).saturating_add(prog.len()) } as u64)
+                                .checked_add(1)
+                                .ok_or(Fail::Output)?;
+                            w[4] = w[4].checked_add(extra).ok_or(Fail::Output)?;
+                            if !slashed {
+                                self.out.try_append(seg)?;
+                                self.out.try_append(b"/")?;
+                            }
+                            self.out.try_append(prog)?;
+                            self.out.try_append(b"\n")?;
+                        }
+                    }
+                    _ => {}
+                }
+                save(self, &w, flags, status);
+                continue;
+            }
+            let count = prog_count(self.data.as_slice());
+            if w[1] as usize >= count {
+                let status_now = if flags & F_ANY_FAIL != 0 || count == 0 { 1 } else { 0 };
+                if silent {
+                    return Ok(CmdPoll::Done(status_now));
+                }
+                if !ctx.fiber.out_len_ok(w[4]) { return Err(Fail::Output); }
+                flags |= F_FLUSH;
+                save(self, &w, flags, status_now);
+                continue;
+            }
+            if ctx.should_yield() {
+                save(self, &w, flags, status);
+                return Ok(CmdPoll::Yield);
+            }
+            let prog_bytes = match prog_at(self.data.as_slice(), w[1] as usize) {
+                Some(p) => bytes_in(p, ctx.live_budget())?,
+                None => {
+                    if flags & F_MATCHED == 0 { flags |= F_ANY_FAIL; }
+                    flags &= !(F_MATCHED | F_SLASH);
+                    w[0] = 0;
+                    w[1] = w[1].saturating_add(1);
+                    save(self, &w, flags, status);
+                    continue;
+                }
+            };
+            let finish = |w: &mut [u64; 6], flags: &mut u64| {
+                if *flags & F_MATCHED == 0 { *flags |= F_ANY_FAIL; }
+                *flags &= !(F_MATCHED | F_SLASH);
+                w[0] = 0;
+                w[1] = w[1].saturating_add(1);
+            };
+            if prog_bytes.as_slice().contains(&b'/') {
+                if flags & F_SLASH != 0 {
+                    finish(&mut w, &mut flags);
+                    save(self, &w, flags, status);
+                    continue;
+                }
+                flags |= F_SLASH;
+                if prog_bytes.as_slice().contains(&0) {
+                    save(self, &w, flags, status);
+                    continue;
+                }
+                ctx.charge_work(1)?;
+                let budget = ctx.live_budget().clone();
+                let mut next = VfsAccess::stat(ctx, prog_bytes.as_slice(), true)?;
+                next.b = core::mem::replace(&mut self.b, KBytes::new_in(&budget));
+                next.data = core::mem::replace(&mut self.data, KBytes::new_in(&budget));
+                next.out = core::mem::replace(&mut self.out, KChunks::new_in(&budget));
+                *self = next;
+                save(self, &w, flags | F_ACCESS, status);
+                continue;
+            }
+            if !all && flags & F_MATCHED != 0 {
+                finish(&mut w, &mut flags);
+                save(self, &w, flags, status);
+                continue;
+            }
+            let mut poff = w[0] as usize;
+            let seg = next_elem(self.b.as_slice(), &mut poff);
+            w[0] = poff as u64;
+            let Some((seg0, seg1)) = seg else {
+                finish(&mut w, &mut flags);
+                save(self, &w, flags, status);
+                continue;
+            };
+            w[2] = seg0 as u64;
+            w[3] = seg1 as u64;
+            let budget = ctx.live_budget().clone();
+            let mut cand = KBytes::new_in(&budget);
+            cand.try_extend_from_slice(self.b.as_slice().get(seg0..seg1).unwrap_or(b""))?;
+            cand.try_push(b'/')?;
+            cand.try_extend_from_slice(prog_bytes.as_slice())?;
+            if cand.contains(&0) {
+                save(self, &w, flags, status);
+                continue;
+            }
+            ctx.charge_work(1)?;
+            let mut next = VfsAccess::stat(ctx, cand.as_slice(), true)?;
+            next.b = core::mem::replace(&mut self.b, KBytes::new_in(&budget));
+            next.data = core::mem::replace(&mut self.data, KBytes::new_in(&budget));
+            next.out = core::mem::replace(&mut self.out, KChunks::new_in(&budget));
+            *self = next;
+            save(self, &w, flags | F_ACCESS, status);
+        }
+    }
+}
+
 struct Which {
     args: KVec<KBytes>,
     progs: KVec<usize>,
