@@ -1,0 +1,11 @@
+{
+  "id": "l6a/43-div-declare-g-shadowed-local",
+  "title": "Expected divergence V31 (P-L6a-5): declare -g updates the hidden global under a shadowing local",
+  "tags": ["l6a-1", "divergence"],
+  "divergence": "V31",
+  "steps": [
+    {
+      "script": "g=orig; outer(){ local g=outer_loc; inner; echo \"outer:$g\"; }; inner(){ local g=inner_loc; declare -g g=newglob; declare -g g+=_tail; echo \"inner:$g\"; }; outer; echo \"top:$g\"; arr=(a); f(){ local -a arr=(loc); declare -g -a arr=(glob1 glob2); echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\""
+    }
+  ]
+}
