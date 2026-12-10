@@ -1240,31 +1240,6 @@ impl Fiber {
         }
     }
 
-    fn list_p_all(&mut self, flags: &DeclFlags) -> Result<(), Fail> {
-        if self.arrays.pipestatus.is_some() {
-            self.materialize_pipestatus()?;
-        }
-        let names = self.sorted_names(true)?;
-        let has_r = flags.set & VarAttrs::READONLY != 0;
-        let has_x = flags.set & VarAttrs::EXPORTED != 0;
-        let has_n = flags.set & VarAttrs::NAMEREF != 0;
-        for name in names.iter() {
-            let nm = name.as_slice();
-            let type_ok = match self.arrays.arrays.get(nm) {
-                Some(ShellArray::Indexed(_)) => !flags.assoc,
-                Some(ShellArray::Assoc(_)) => !flags.indexed,
-                None => !flags.indexed && !flags.assoc,
-            };
-            let attr_ok = (!has_r || self.arrays.has_attr(nm, VarAttrs::READONLY))
-                && (!has_x || self.name_exported(nm))
-                && (!has_n || self.arrays.has_attr(nm, VarAttrs::NAMEREF));
-            if type_ok && attr_ok {
-                self.p_entry(nm)?;
-            }
-        }
-        Ok(())
-    }
-
     fn list_bare(&mut self) -> Result<(), Fail> {
         let names = self.sorted_names(false)?;
         for name in names.iter() {
@@ -1281,22 +1256,6 @@ impl Fiber {
             }
             self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
             self.write_line(&[line.as_slice(), b"\n".as_slice()])?;
-        }
-        Ok(())
-    }
-
-    fn list_arrays_kind(&mut self, assoc: bool) -> Result<(), Fail> {
-        if self.arrays.pipestatus.is_some() {
-            self.materialize_pipestatus()?;
-        }
-        let names = self.sorted_names(true)?;
-        for name in names.iter() {
-            let nm = name.as_slice();
-            let is_assoc = matches!(self.arrays.arrays.get(nm), Some(ShellArray::Assoc(_)));
-            let is_indexed = matches!(self.arrays.arrays.get(nm), Some(ShellArray::Indexed(_)));
-            if (assoc && is_assoc) || (!assoc && is_indexed) {
-                self.p_entry(nm)?;
-            }
         }
         Ok(())
     }
@@ -1370,14 +1329,8 @@ impl Fiber {
                 self.last_exit = 0;
             }
             DeclKind::Declare | DeclKind::Typeset => {
-                if flags.print {
-                    self.list_p_all(flags)?;
-                    self.last_exit = 0;
-                } else if flags.assoc {
-                    self.list_arrays_kind(true)?;
-                    self.last_exit = 0;
-                } else if flags.indexed {
-                    self.list_arrays_kind(false)?;
+                if flags.assoc || flags.indexed {
+                    // V37: bare -a/-A array listings deferred to L6a-1b (no output until then).
                     self.last_exit = 0;
                 } else {
                     self.list_bare()?;
