@@ -1,6 +1,18 @@
 {
   "case": "l9b-s3/02-coverage",
-  "caseHash": "084c550d3f42052df255a1b2e769e53315ad1db2ebbd4b9445aed264d8401e37",
+  "caseHash": "ca7e1cd173c7d786df4aee1f619157ce7822fa99a3422268e8994b05330353e8",
+  "coverage": [
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:paste:-d",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:paste:-s"
+  ],
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
