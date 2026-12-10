@@ -20,17 +20,7 @@
     "l6b1/div-getopts-opterr": "V33",
     "l6b1/let-state": "V34",
     "l6b1/getopts-badname": "V35",
-    "l6b1/getopts-basic-loop": "pending-l6b2: shift finisher step",
-    "l6b1/let-values": "pending-l6b1-s2",
-    "l6b1/let-forms-errors": "pending-l6b1-s2",
-    "l6b1/let-div-zero-nounset": "pending-l6b1-s2",
-    "l6b1/let-coverage": "pending-l6b1-s2",
-    "l6b1/getopts-errors-verbose": "pending-l6b1-s2",
-    "l6b1/getopts-silent-opterr": "pending-l6b1-s2",
-    "l6b1/getopts-args-terminators": "pending-l6b1-s2",
-    "l6b1/getopts-cursor-state": "pending-l6b1-s2",
-    "l6b1/getopts-optstring-edges": "pending-l6b1-s2",
-    "l6b1/getopts-function-scope": "pending-l6b1-s2"
+    "l6b1/getopts-basic-loop": "pending-l6b2: shift finisher step"
   },
   "divergences": {
     "V11": "sandbox",
