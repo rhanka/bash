@@ -124,22 +124,12 @@ impl Shell {
             custom: RefCell::new(custom), env, cwd, live, meta,
             virt_ms: Cell::new(0), rng: Cell::new(0x9E37_79B9_7F4A_7C15),
         };
-        // Layout dirt is cleared on a fresh volume, so a fresh layout does not record it; pending
-        // changes of a seeded one are recorded and kept. A layout that fails part-way records what it
-        // created, exactly as the recorded form would have left it.
+        // Layout dirt is cleared on a fresh volume; pending changes of a seeded one are kept.
         let fresh = shell.root.is_pristine();
-        let laid = if fresh {
-            shell.root.untracked(|| shell.layout(cfg.default_layout))
-        } else {
-            shell.layout(cfg.default_layout)
-        };
+        shell.layout(cfg.default_layout)?;
         if fresh {
-            match laid {
-                Ok(()) => shell.root.clear_dirty(),
-                Err(_) => shell.root.mark_all(),
-            }
+            shell.root.clear_dirty();
         }
-        laid?;
         Ok(shell)
     }
 
