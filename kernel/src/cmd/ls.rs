@@ -65,6 +65,11 @@ fn scan(ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<Result<(Opts, KVec<usiz
 
 struct Item { typed: KBytes, stat: Stat, own: Option<Stat> }
 
+enum StatStep {
+    Wait(CmdPoll),
+    Done(Result<Stat, Code>),
+}
+
 fn push_diag(diags: &mut KVec<u8>, dir_form: bool, typed: &[u8], code: Code) -> Result<(), Fail> {
     if dir_form {
         diags.try_extend_from_slice(b"ls: cannot access '")?;
@@ -117,6 +122,30 @@ impl Frame {
         self.ops.get(idx).map_or(b"".as_slice(), KBytes::as_slice)
     }
 
+    fn stat_step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>, path: &[u8], follow: bool) -> Result<StatStep, Fail> {
+        loop {
+            if let Some(vfs) = self.in_flight.as_mut() {
+                return Ok(match vfs.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => StatStep::Wait(poll),
+                    VfsPoll::Ready(reply) => {
+                        self.in_flight = None;
+                        StatStep::Done(match reply {
+                            Ok(VfsReply::Info(stat)) => Ok(stat),
+                            Ok(_) => Err(Code::Io),
+                            Err(code) => Err(code),
+                        })
+                    }
+                });
+            }
+            if ctx.should_yield() { return Ok(StatStep::Wait(CmdPoll::Yield)); }
+            ctx.charge_work(1)?;
+            match VfsAccess::stat(ctx, path, follow) {
+                Ok(a) => self.in_flight = Some(a),
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
     fn run(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             if self.opts.long && !self.clock_done {
@@ -132,33 +161,18 @@ impl Frame {
             }
             match self.phase {
                 0 => {
-                    if let Some(vfs) = self.in_flight.as_mut() {
-                        match vfs.poll(ctx, outcome.take())? {
-                            VfsPoll::Pending(poll) => return Ok(poll),
-                            VfsPoll::Ready(reply) => {
-                                self.in_flight = None;
-                                match reply {
-                                    Ok(VfsReply::Info(stat)) => {
-                                        let typed = bytes_in(self.typed_at(self.idx), ctx.live_budget())?;
-                                        self.items.try_push(Item { typed, stat, own: None })?;
-                                    }
-                                    Ok(_) => { self.fail2 = true; push_diag(&mut self.diags, self.opts.dir, self.ops.get(self.idx).map_or(b"".as_slice(), KBytes::as_slice), Code::Io)?; }
-                                    Err(code) => {
-                                        if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
-                                        self.fail2 = true;
-                                        push_diag(&mut self.diags, self.opts.dir, self.ops.get(self.idx).map_or(b"".as_slice(), KBytes::as_slice), code)?;
-                                    }
-                                }
-                                self.idx = self.idx.saturating_add(1);
+                    if self.idx < self.ops.len() {
+                        let p = bytes_in(self.typed_at(self.idx), ctx.live_budget())?;
+                        match self.stat_step(ctx, outcome.take(), &p, true)? {
+                            StatStep::Wait(poll) => return Ok(poll),
+                            StatStep::Done(Ok(stat)) => { self.items.try_push(Item { typed: p, stat, own: None })?; }
+                            StatStep::Done(Err(code)) => {
+                                if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
+                                self.fail2 = true;
+                                push_diag(&mut self.diags, self.opts.dir, &p, code)?;
                             }
                         }
-                        continue;
-                    }
-                    if self.idx < self.ops.len() {
-                        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-                        ctx.charge_work(1)?;
-                        let op = self.typed_at(self.idx);
-                        match VfsAccess::stat(ctx, op, true) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
+                        self.idx = self.idx.saturating_add(1);
                         continue;
                     }
                     self.phase = if self.opts.classify { 1 } else { 2 };
