@@ -1,4 +1,7 @@
-//! Declaration builtins: `declare`/`typeset`, `local` (L6a-1, §5.1–§5.2).
+//! Declaration builtins: `declare`/`typeset` (L6a-1, §5.1).
+//! `local` (§5.2), declaration subscript operands and nameref resolution on
+//! declaration writes move to `tmp/local-array-followup.patch` until L6a-1b
+//! (`local` keeps its pre-L6a-1 path in `vm.rs` until then);
 //! `readonly`/`export` keep their pre-L6a-1 paths in `vm.rs` until L6a-1b
 //! (follow-up patch under `tmp/readonly-export-followup.patch`); the
 //! `declare -g` hidden-global update (V31) and the transactional
@@ -319,7 +322,6 @@ impl Fiber {
         let target: KBytes = bytes_in(name, &self.live)?;
         let existing_assoc = self.arrays.is_assoc(target.as_slice());
         let assoc_eff = flags.assoc || existing_assoc;
-        let raw = false;
         if kind.is_declare() {
             match self.arrays.arrays.get(target.as_slice()) {
                 Some(ShellArray::Indexed(v)) if flags.assoc && !v.is_empty() => {
@@ -338,7 +340,7 @@ impl Fiber {
             self.declare_local(target.as_slice())?;
         }
         self.apply_flag_attrs(flags, target.as_slice())?;
-        self.fill_literal(ast, target.as_slice(), assoc_eff, append, groups, pre, raw)?;
+        self.fill_literal(ast, target.as_slice(), assoc_eff, append, groups, pre)?;
         self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
         Ok(())
     }

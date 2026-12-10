@@ -2075,7 +2075,7 @@ impl Fiber {
             groups.try_push(&ast.parts[ast.words[w.0 as usize].parts.range()])?;
         }
         let res = self.prepare_array(name, is_assoc, !append, prev_scalar.as_ref().map(|e| e.value.as_slice()), cap);
-        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some(words), pre, false));
+        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some(words), pre));
         if let Err(e) = res {
             match prev_arr {
                 Some(old) => drop(self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, old)),
@@ -2116,7 +2116,6 @@ impl Fiber {
         groups: &[&[WordPart]],
         words: Option<&[WordId]>,
         pre: &mut [Option<KVec<KBytes>>],
-        raw: bool,
     ) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         let max = self.arrays.arrays.get(name).and_then(ShellArray::max_index);
@@ -2124,8 +2123,7 @@ impl Fiber {
         let mut gi = 0;
         while gi < groups.len() {
             let mut vals = KVec::new_in(&self.live);
-            if !raw {
-                if let Some((key, parts, elem_append)) = split_keyed_array_parts(ast, groups[gi], &self.scratch)? {
+            if let Some((key, parts, elem_append)) = split_keyed_array_parts(ast, groups[gi], &self.scratch)? {
                 let val = self.expand_part_slice_l4(ast, &parts, true, true)?;
                 let val = self.apply_var_attrs(name, val)?;
                 if assoc {
@@ -2141,7 +2139,6 @@ impl Fiber {
                 }
                 gi += 1;
                 continue;
-                }
             }
             if assoc {
                 let key = self.expand_part_slice_l4(ast, groups[gi], false, false)?;
@@ -2307,7 +2304,7 @@ impl Fiber {
     }
 
     /// Runs the operand loop of an assignment builtin for either dispatch flavour
-    /// (legacy `export`/`readonly` or the declaration kinds); `false` means an operand
+    /// (legacy `export`/`readonly`/`local` or the declaration kinds); `false` means an operand
     /// waits on a substitution (resumed by the caller at `s.arg_idx`).
     #[inline(never)]
     fn assign_operands(&mut self, ast: &Ast, words: &[WordId], s: &mut Simple, mode: AssignMode) -> Result<bool, Fail> {
@@ -2367,7 +2364,7 @@ impl Fiber {
                         self.arrays.set_attr(&name, flags.set, &self.live)?;
                     }
                     self.arrays.clear_attr(&name, flags.clear);
-                    self.fill_literal(ast, &name, assoc, append, &groups, &mut pre, false)?;
+                    self.fill_literal(ast, &name, assoc, append, &groups, &mut pre)?;
                     if self.last_exit != 0 && s.decl_exit == 0 {
                         s.decl_exit = 1;
                     }
@@ -2404,7 +2401,7 @@ impl Fiber {
 
     /// Prepares the literal array `name` and fills it from `groups` (both assign-builtin paths).
     #[inline(never)]
-    fn fill_literal(&mut self, ast: &Ast, name: &[u8], assoc: bool, append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], raw: bool) -> Result<(), Fail> {
+    fn fill_literal(&mut self, ast: &Ast, name: &[u8], assoc: bool, append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>]) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         self.prepare_array(name, assoc, !append, None, cap)?;
         if let Some(pos) = self.env.position(name) {
@@ -2414,7 +2411,7 @@ impl Fiber {
         for g in groups {
             slices.try_push(g.as_slice())?;
         }
-        self.fill_array(ast, name, assoc, &slices, None, pre, raw)
+        self.fill_array(ast, name, assoc, &slices, None, pre)
     }
 
     /// An unkeyed, brace-free array-literal element that may substitute or glob: it expands
@@ -2425,7 +2422,7 @@ impl Fiber {
     }
 
     /// Applies one `name`, `name=value` or `name+=value` operand of the legacy
-    /// `export`/`readonly` path (pre-L6a-1 scaffolding, retained until L6a-1b).
+    /// `export`/`readonly`/`local` path (pre-L6a-1 scaffolding, retained until L6a-1b).
     fn apply_declare_item(&mut self, item: &[u8], flags: &DeclareFlags) -> Result<(), Fail> {
         let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
             Some(p) if p > 0 && item[p - 1] == b'+' => (&item[..p - 1], Some(&item[p + 1..]), true),
@@ -3105,14 +3102,14 @@ fn split_builtin_array_arg(
     Ok(Some((bytes_in(name, budget)?, append, groups)))
 }
 
-/// Operand flavour of `assign_operands`: the legacy `export`/`readonly` flags or a declaration kind.
+/// Operand flavour of `assign_operands`: the legacy `export`/`readonly`/`local` flags or a declaration kind.
 #[derive(Clone, Copy)]
 enum AssignMode<'a> {
     Legacy(&'a DeclareFlags),
     Decl(decl::DeclKind, &'a decl::DeclFlags),
 }
 
-/// Attribute options of the legacy `export`/`readonly` path (until L6a-1b).
+/// Attribute options of the legacy `export`/`readonly`/`local` path (until L6a-1b).
 struct DeclareFlags {
     set: u8,
     clear: u8,
