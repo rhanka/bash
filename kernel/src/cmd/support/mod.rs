@@ -174,10 +174,9 @@ pub(crate) fn usage_error(ctx: &mut CmdCtx<'_>, cmd: &str, text: &[u8], status: 
     Ok(CmdPoll::Done(status))
 }
 
-fn push_u64_bytes(out: &mut KBytes, mut n: u64) -> Result<(), MemError> {
-    let (mut buf, mut i) = ([0u8; 20], 20);
-    loop { i -= 1; buf[i] = b'0' + (n % 10) as u8; n /= 10; if n == 0 { break; } }
-    out.try_extend_from_slice(&buf[i..])
+fn push_u64_bytes(out: &mut KBytes, n: u64) -> Result<(), MemError> {
+    let mut buf = [0u8; 20];
+    out.try_extend_from_slice(fmt_u64(n, &mut buf))
 }
 
 /// `Fail::CmdLimit` with the text `<cmd>: <what> limit exceeded (<n>)`, or `(<n> bytes)` when `bytes`.
