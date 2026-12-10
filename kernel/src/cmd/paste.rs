@@ -1,5 +1,5 @@
-use super::support::{self, lines::{index_lines, line_bytes, LineIx}};
-use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
+use super::support::{self, lines::{index_into, ix_at, ix_count, line_bytes, LineFrame, LineIx, K_PASTE}, Dash, Inputs};
+use super::{dyn_frame, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::Code;
 use crate::limits::{I_INPUT_BYTES, I_OUTPUT_SIZE, I_STRING_LENGTH};
@@ -87,9 +87,12 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         return Ok(CmdPoll::Done(1));
     }
     let delims = if let Some(loc) = delim_loc { parse_delims(ctx, support::slice_loc(&args, Some(loc)))? } else { parse_delims(ctx, b"\t")? };
-    let b = ctx.live_budget().clone();
-    let mut frame = PasteFrame { operands, delims, serial, phase: 0, cursor: 0, in_flight: None, aggregate: 0, src_data: KVec::new_in(&b), src_stdin: KVec::new_in(&b), failed: KVec::new_in(&b), stdin_data: None, stdin_lines: KVec::new_in(&b), stdin_cursor: 0, src_lines: KVec::new_in(&b), dealt: KVec::new_in(&b), row: 0, sidx: 0, out_buf: KChunks::new_in(&b), written: 0, line: KVec::new_in(&b) };
-    let poll = frame.resume(ctx, None)?;
+    let inert = Inputs::new(ctx, "paste", KVec::new_in(ctx.live_budget()), Dash::Stdin)?;
+    let mut frame = LineFrame::new(K_PASTE, inert, ctx.live_budget());
+    frame.operands = operands;
+    frame.delims = delims;
+    frame.serial = serial;
+    let poll = resume(&mut frame, ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
         ctx.suspend(dyn_frame(boxed));
