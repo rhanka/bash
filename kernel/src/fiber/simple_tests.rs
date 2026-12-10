@@ -17,6 +17,16 @@ fn check_seeded(script: &str, want_out: &str, want_err: &str) {
     assert_eq!((code, o.as_str(), e.as_str()), (0, want_out, want_err), "script: {script}");
 }
 
+/// Like `check`, on a volume seeded with an executable and a plain file under `/home/user`.
+fn check_typed(script: &str, want_out: &str, want_err: &str) {
+    let (code, _, _, o, e, _) = run_with(script, &[], |v| {
+        let _ = v.op(Op::Mkdir { path: b"/home/user", recursive: true, mode: Some(0o755) });
+        let _ = v.op(Op::WriteFile { path: b"/home/user/xtool", data: b"x\n", offset: None, truncate: true, mode: Some(0o755), mtime_ms: None });
+        let _ = v.op(Op::WriteFile { path: b"/home/user/mytool", data: b"x\n", offset: None, truncate: true, mode: Some(0o644), mtime_ms: None });
+    });
+    assert_eq!((code, o.as_str(), e.as_str()), (0, want_out, want_err), "script: {script}");
+}
+
 #[test]
 fn shift_drops_positionals_and_syncs() {
     check("set -- a b c; shift; echo \"$#|$1|$2|$*\"", "2|b|c|b c\n", "");
@@ -97,6 +107,14 @@ fn type_classification_and_modes() {
     check("type /usr/bin/ls; echo \"t:$?\"", "t:1\n", "");
     check("type ./ls; echo \"t:$?\"", "t:1\n", "bash: type: ./ls: not found\n");
     check("type -- ls; type -x ls", "ls is /usr/bin/ls\nls is /usr/bin/ls\n", "");
+    check_typed("cd /home/user; PATH=/home/user; type mytool; s=$?; PATH=/usr/bin:/bin; echo \"t:$s\"", "t:1\n", "bash: type: mytool: not found\n");
+    check_typed("cd /home/user; PATH=/home/user; type xtool; type -a xtool; type -p xtool; type -t xtool", "xtool is /home/user/xtool\nxtool is /home/user/xtool\n/home/user/xtool\nfile\n", "");
+    check_typed("cd /home/user; PATH=:; type xtool; s=$?; PATH=/usr/bin:/bin; echo \"t:$s\"", "t:1\n", "bash: type: xtool: not found\n");
+    check_typed("cd /home/user; PATH=/nope; type ls; s=$?; PATH=/usr/bin:/bin; echo \"t:$s\"", "ls is /usr/bin/ls\nt:0\n", "");
+    check_typed("cd /home/user; type /home/user/xtool; echo \"t:$?\"", "/home/user/xtool is /home/user/xtool\nt:0\n", "");
+    check_typed("cd /home/user; type /home/user/mytool; echo \"t:$?\"", "t:1\n", "");
+    check_typed("cd /home/user; type ./xtool; type -t ./mytool; echo \"t:$?\"", "./xtool is ./xtool\nt:1\n", "");
+    check_typed("type -P echo; type -P if; echo \"t:$?\"", "/usr/bin/echo\nt:1\n", "");
 }
 
 #[test]

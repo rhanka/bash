@@ -8,61 +8,48 @@ fn is_keyword(name: &[u8]) -> bool {
 }
 
 impl Fiber {
-    fn out_parts(&mut self, parts: &[&[u8]]) -> Result<(), Fail> {
-        for p in parts {
-            self.write_out(Chan::Stdout, p)?;
-        }
-        Ok(())
-    }
-
     fn type_probe(&self, entry: &[u8], name: &[u8], hits: &mut KVec<KBytes>) -> Result<(), Fail> {
-        let dir = if entry.is_empty() {
-            bytes_in(&self.cwd, &self.scratch)?
-        } else {
-            self.resolve_path(&self.cwd, entry)?
-        };
+        if entry.is_empty() {
+            return Ok(());
+        }
+        let dir = self.resolve_path(&self.cwd, entry)?;
         let cand = self.resolve_path(&dir, name)?;
-        if self.shell.root.stat_normalized(&cand).is_ok_and(|st| st.kind == Kind::File) {
-            let mut disp = KBytes::new_in(&self.live);
-            if entry.is_empty() {
-                disp.try_extend_from_slice(name)?;
-            } else {
+        if let Ok(st) = self.shell.root.stat_normalized(&cand) {
+            if st.kind == Kind::File && self.file_dispatch(&cand, name, st.mode).is_some() {
+                let mut disp = KBytes::new_in(&self.live);
                 disp.try_extend_from_slice(entry)?;
-                if !entry.ends_with(b"/") {
-                    disp.try_push(b'/')?;
-                }
+                disp.try_push(b'/')?;
                 disp.try_extend_from_slice(name)?;
+                hits.try_push(disp)?;
             }
-            hits.try_push(disp)?;
         }
         Ok(())
     }
 
-    fn type_files(&self, name: &[u8]) -> Result<KVec<KBytes>, Fail> {
+    fn type_files(&self, name: &[u8], all: bool) -> Result<KVec<KBytes>, Fail> {
         let mut hits = KVec::new_in(&self.live);
         let mut entries: KVec<KBytes> = KVec::new_in(&self.scratch);
-        match self.env.get(b"PATH") {
-            Some(e) => {
-                let path = bytes_in(&e.value, &self.scratch)?;
-                for entry in path.split(|&b| b == b':') {
+        let path_val = self.env.get(b"PATH").map(|e| e.value.as_slice());
+        if path_val.is_none() || (all && path_val.is_some_and(|v| v.is_empty())) {
+            entries.try_push(bytes_in(b"/usr/bin", &self.scratch)?)?;
+            entries.try_push(bytes_in(b"/bin", &self.scratch)?)?;
+        } else if let Some(v) = path_val {
+            let path = bytes_in(v, &self.scratch)?;
+            for entry in path.split(|&b| b == b':') {
+                if !entry.is_empty() {
                     entries.try_push(bytes_in(entry, &self.scratch)?)?;
                 }
-            }
-            None => {
-                entries.try_push(bytes_in(b"/usr/bin", &self.scratch)?)?;
-                entries.try_push(bytes_in(b"/bin", &self.scratch)?)?;
             }
         }
         for i in 0..entries.len() {
             let entry = bytes_in(&entries[i], &self.scratch)?;
             self.type_probe(&entry, name, &mut hits)?;
         }
-        if hits.is_empty() {
-            for fallback in [b"/usr/bin".as_slice(), b"/bin".as_slice()] {
-                if !entries.iter().any(|e| e.as_slice() == fallback) {
-                    self.type_probe(fallback, name, &mut hits)?;
-                }
-            }
+        if !all && hits.is_empty() && self.active_command(name).is_some() {
+            let mut disp = KBytes::new_in(&self.live);
+            disp.try_extend_from_slice(b"/usr/bin/")?;
+            disp.try_extend_from_slice(name)?;
+            hits.try_push(disp)?;
         }
         Ok(hits)
     }
@@ -128,20 +115,36 @@ impl Fiber {
         for name_arg in names {
             let name = bytes_in(name_arg, &self.scratch)?;
             if name.contains(&b'/') {
-                failed = true;
-                if !tflag && !pflag && !pbig {
-                    let resolved = self.resolve_path(&self.cwd, &name)?;
-                    let is_file = self.shell.root.stat_normalized(&resolved).is_ok_and(|st| st.kind == Kind::File);
-                    if !is_file {
+                let resolved = self.resolve_path(&self.cwd, &name)?;
+                let stat = self.shell.root.stat_normalized(&resolved);
+                let exec = stat.as_ref().is_ok_and(|st| {
+                    st.kind == Kind::File && self.file_dispatch(&resolved, &name, st.mode).is_some()
+                });
+                if exec {
+                    found_any = true;
+                    if pflag || pbig {
+                        self.write_parts(Chan::Stdout, &[&name, b"\n"])?;
+                    } else if tflag {
+                        self.write_out(Chan::Stdout, b"file\n")?;
+                    } else {
+                        self.write_parts(Chan::Stdout, &[&name, b" is ", &name, b"\n"])?;
+                    }
+                } else {
+                    failed = true;
+                    if stat.is_err() && !tflag && !pflag && !pbig {
                         self.diag(&[b"type: ", &name, b": not found"], 1)?;
                     }
                 }
                 continue;
             }
-            let files = self.type_files(&name)?;
+            let files = self.type_files(&name, all)?;
             let func = self.func_source(&name)?;
             let mut hits: KVec<Hit> = KVec::new_in(&self.scratch);
-            if all {
+            if pbig {
+                for f in files.iter() {
+                    hits.try_push(Hit::File(bytes_in(f, &self.scratch)?))?;
+                }
+            } else if all {
                 // `-a` reports every category: keyword, function, builtin, then files.
                 if is_keyword(&name) {
                     hits.try_push(Hit::Keyword)?;
@@ -177,36 +180,36 @@ impl Fiber {
             for hit in hits.iter().take(limit) {
                 match hit {
                     Hit::Keyword => {
-                        if tflag {
+                        if tflag && !pflag && !pbig {
                             self.write_out(Chan::Stdout, b"keyword\n")?;
                         } else if !pflag && !pbig {
-                            self.out_parts(&[&name, b" is a shell keyword\n"])?;
+                            self.write_parts(Chan::Stdout, &[&name, b" is a shell keyword\n"])?;
                         }
                     }
                     Hit::Function(inner) => {
-                        if tflag {
+                        if tflag && !pflag && !pbig {
                             self.write_out(Chan::Stdout, b"function\n")?;
                         } else if !pflag && !pbig {
-                            self.out_parts(&[&name, b" is a function\n", &name, b" () \n{ \n    ", inner, b"\n}\n"])?;
+                            self.write_parts(Chan::Stdout, &[&name, b" is a function\n", &name, b" () \n{ \n    ", inner, b"\n}\n"])?;
                         }
                     }
                     Hit::Builtin => {
-                        if tflag {
+                        if tflag && !pflag && !pbig {
                             self.write_out(Chan::Stdout, b"builtin\n")?;
                         } else if !pflag && !pbig {
-                            self.out_parts(&[&name, b" is a shell builtin\n"])?;
+                            self.write_parts(Chan::Stdout, &[&name, b" is a shell builtin\n"])?;
                         }
                     }
                     Hit::File(path) => {
-                        if tflag {
-                            self.write_out(Chan::Stdout, b"file\n")?;
-                        } else if pflag || pbig {
+                        if pflag || pbig {
                             if all || !printed_file {
-                                self.out_parts(&[path, b"\n"])?;
+                                self.write_parts(Chan::Stdout, &[path, b"\n"])?;
                                 printed_file = true;
                             }
+                        } else if tflag {
+                            self.write_out(Chan::Stdout, b"file\n")?;
                         } else {
-                            self.out_parts(&[&name, b" is ", path, b"\n"])?;
+                            self.write_parts(Chan::Stdout, &[&name, b" is ", path, b"\n"])?;
                         }
                     }
                 }
