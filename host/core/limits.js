@@ -12,7 +12,7 @@ export function stringLimit(strings, maxStringLength, headroom, overhead = 0) {
     if (n > maxStringLength) return "maxStringLength";
     total += n;
   }
-  if (total > Math.floor(headroom / 2)) return "headroom";
+  if (total > headroom / 2) return "headroom";
 }
 
 // Deduplicated quads: 23 distinct 4-tuples back the 45 rows, so the shipped table
