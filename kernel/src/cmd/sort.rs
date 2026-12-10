@@ -741,7 +741,7 @@ struct SortFrame {
     sorted: KVec<u32>,
     aux: KVec<u32>,
     ranges: KVec<(u32, u32)>,
-    xforms: KVec<KBytes>,
+    xform_data: KVec<u8>,
     kept: KVec<u32>,
     use_kept: bool,
     width: usize,
@@ -809,7 +809,7 @@ impl SortFrame {
             sorted: KVec::new_in(&budget),
             aux: KVec::new_in(&budget),
             ranges: KVec::new_in(&budget),
-            xforms: KVec::new_in(&budget),
+            xform_data: KVec::new_in(&budget),
             kept: KVec::new_in(&budget),
             use_kept: false,
             width: 1,
@@ -874,10 +874,11 @@ impl SortFrame {
     fn key_bytes_at<'a>(&'a self, line: &'a [u8], line_idx: u32, key_idx: usize) -> &'a [u8] {
         let stride = self.key_count().max(1);
         let at = (line_idx as usize).saturating_mul(stride).saturating_add(key_idx);
+        let (s, e) = self.ranges.get(at).copied().unwrap_or((0, 0));
         if self.key_at(key_idx).opts & (D | F) != 0 {
-            self.xforms.get(at).map(|b| b.as_slice()).unwrap_or(b"")
+            let end = (s as usize).saturating_add(e as usize);
+            self.xform_data.as_slice().get(s as usize..end).unwrap_or(b"")
         } else {
-            let (s, e) = self.ranges.get(at).copied().unwrap_or((0, 0));
             line.get(s as usize..e as usize).unwrap_or(b"")
         }
     }
@@ -958,22 +959,25 @@ impl SortFrame {
     fn precompute_ranges(&mut self) -> Result<(), Fail> {
         let n = self.lines.len();
         self.ranges.clear();
-        self.xforms.clear();
+        self.xform_data.clear();
         for li in 0..n {
             let line = self.lines.get(li).map(|l| l.as_slice()).unwrap_or(b"");
             for ki in 0..self.key_count() {
                 let key = self.key_at(ki);
                 let (s, e) = key_bounds(line, &key, self.sep());
-                self.ranges.try_push((
-                    u32::try_from(s).unwrap_or(u32::MAX),
-                    u32::try_from(e).unwrap_or(u32::MAX),
-                ))?;
-                let xform = if key.opts & (D | F) != 0 {
-                    transformed(line.get(s..e).unwrap_or(b""), key.opts, &self.budget)?
+                if key.opts & (D | F) != 0 {
+                    let off = u32::try_from(self.xform_data.len()).unwrap_or(u32::MAX);
+                    let bytes =
+                        transformed(line.get(s..e).unwrap_or(b""), key.opts, &self.budget)?;
+                    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+                    self.xform_data.try_extend_from_slice(bytes.as_slice())?;
+                    self.ranges.try_push((off, len))?;
                 } else {
-                    KBytes::new_in(&self.budget)
-                };
-                self.xforms.try_push(xform)?;
+                    self.ranges.try_push((
+                        u32::try_from(s).unwrap_or(u32::MAX),
+                        u32::try_from(e).unwrap_or(u32::MAX),
+                    ))?;
+                }
             }
         }
         Ok(())
