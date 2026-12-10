@@ -63,9 +63,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     let total = count * line_len;
     if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
-    // The total is already bounded by the check above and each chunk charges
-    // work, so the loop runs to completion here instead of suspending a frame
-    // (a new frame type would also add a drop_in_place instantiation, r10).
+    // Bounded total, work charged per chunk: run to completion (no frame, r10).
     let mut buf = [0u8; BYTE_CHUNK];
     let mut remaining = count;
     let mut pos = 0usize;

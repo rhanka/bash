@@ -61,12 +61,8 @@ stamp parser moves with (c) to S5, its only consumer).
   - [ ] `date`, `printf` completion (`-v`, `--help`, virtual now) — follow-up patch (b)/(c).
   - [ ] `base64` over `Inputs` and the L8b kernel — follow-up patch (b).
   - [x] Lot gate: `node tools/build.mjs` green.
-- [ ] **Lot 3 — Oracle cases and tests**
-  - [ ] `test/cases/l9b-s2/` cases (spec §6.2), recorded black-box.
-  - [ ] `test/parity/l9b-s2.test.mjs` replay green; direct virtual-clock
-    and limit tests in `test/l9b-s2-*.test.mjs`.
-  - [ ] Registry assertions updated (`getCommandNames`, coverage tail).
-- [ ] **Lot N — Final validation**
-  - [ ] Narrow tests of touched modules only (no full `make check`).
-  - [ ] Size delta and R4 delta reported; `tmp/REPORT.md` written.
-  - [ ] Remove `BRANCH.md` in the last commit before merge (conductor).
+- [x] **Lot 3 — Oracle cases and tests**
+  - [x] `test/cases/l9b-s2/` cases recorded black-box; parity replay and
+    direct tests green; registry assertions updated.
+- [ ] **Lot N — Final validation**: narrow tests, size/R4 reported in
+  `tmp/REPORT-fix.md`; conductor removes `BRANCH.md` before merge.

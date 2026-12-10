@@ -1,7 +1,5 @@
-// L9b S2 direct tests: virtual clock (case 25, S-L9b-1), limit names
-// (spec §5.32 rows claimed by this split part) and registry gates (§7 gates 4–5).
-// This PR keeps only seq+sleep+yes+virtual-clock accessors; base64+printf and
-// date move to follow-up patches (see tmp/REPORT-fix.md), with their asserts.
+// L9b S2 direct tests (split part 1: seq+sleep+yes+virtual-clock; the
+// base64+printf and date asserts ride in their follow-up patches).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Bash, INTERNAL, internal, module } from "./kt.mjs";
@@ -36,36 +34,29 @@ test("case 25 (S-L9b-1): virtual clock drives SECONDS (date and printf T in foll
   );
   const fresh = new Bash();
   assert.equal((await fresh.exec("sleep 90; echo $SECONDS")).stdout, "90\n");
-  // Saturation (case 34 keeps the oracle step fast; the reference really
-  // waits): a huge suffix product saturates the millisecond total.
+  // Saturation: a huge suffix product saturates the millisecond total.
   const huge = new Bash();
   assert.equal((await huge.exec("sleep 100000000d; echo $SECONDS")).stdout, "8640000000000\n");
   assert.equal((await huge.exec("sleep 999999999999999999d; echo $SECONDS")).stdout, "18446744073709551\n");
 });
 
 test("limits: seq iteration and output, yes caps", async () => {
-  const seqLoop = probed({ maxLoopIterations: 1000 });
-  const r1 = await seqLoop.bash.exec("seq 2000");
-  assert.deepEqual([r1.exitCode, seqLoop.last.status, seqLoop.last.limit, r1.stdout],
-    [126, "limit-exceeded", "maxLoopIterations", ""]);
-
-  // §5.32 row 2: seq has no output CmdLimit; the whole output is built, then
-  // the exec output rule ends it as Fail::Output (limitName maxOutputSize).
-  const seqOut = probed({ maxOutputSize: 25 });
-  const r2 = await seqOut.bash.exec("seq 20");
-  assert.deepEqual([r2.exitCode, seqOut.last.status, seqOut.last.limit, r2.stdout],
-    [126, "limit-exceeded", "maxOutputSize", ""]);
-  assert.equal(r2.stderr, "bash: pipeline: total output size exceeded (>25 bytes), increase executionLimits.maxOutputSize\n");
-
-  const yesOut = probed({ maxOutputSize: 5 });
-  const r3 = await yesOut.bash.exec("yes abcdefghij");
-  assert.deepEqual([r3.exitCode, yesOut.last.status, yesOut.last.limit, r3.stdout],
-    [126, "limit-exceeded", "maxOutputSize", ""]);
-
-  const yesStr = probed({ maxStringLength: 25, maxOutputSize: 1000 });
-  const r4 = await yesStr.bash.exec("yes abcdefghijklmnopqrstuvwxy");
-  assert.deepEqual([r4.exitCode, yesStr.last.status, yesStr.last.limit, r4.stdout],
-    [126, "limit-exceeded", "maxStringLength", ""]);
+  // §5.32 row 2: seq has no output CmdLimit, so its over-cap row ends as
+  // Fail::Output (checked separately below for the exact text).
+  const rows = [
+    [{ maxLoopIterations: 1000 }, "seq 2000", "maxLoopIterations"],
+    [{ maxOutputSize: 25 }, "seq 20", "maxOutputSize"],
+    [{ maxOutputSize: 5 }, "yes abcdefghij", "maxOutputSize"],
+    [{ maxStringLength: 25, maxOutputSize: 1000 }, "yes abcdefghijklmnopqrstuvwxy", "maxStringLength"],
+  ];
+  for (const [limits, script, limit] of rows) {
+    const p = probed(limits);
+    const r = await p.bash.exec(script);
+    assert.deepEqual([r.exitCode, p.last.status, p.last.limit, r.stdout], [126, "limit-exceeded", limit, ""], script);
+    if (script === "seq 20") {
+      assert.equal(r.stderr, "bash: pipeline: total output size exceeded (>25 bytes), increase executionLimits.maxOutputSize\n");
+    }
+  }
 });
 
 test("registry: new names, coverage tail and restricted shells", async () => {

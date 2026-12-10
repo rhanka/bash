@@ -164,11 +164,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if steps > 0 {
         out.try_append(b"\n")?;
     }
-    // No output CmdLimit (spec section 5.32 row 2): the whole output is built
-    // first, then the exec output rule rejects it as Fail::Output. The total
-    // is already bounded by that check and generation charged work per value,
-    // so the flush runs to completion here instead of suspending a frame
-    // (a new frame type would also add a drop_in_place instantiation, r10).
+    // No output CmdLimit (section 5.32 row 2): whole output first, then
+    // Fail::Output. The bounded total flushes here (no suspend frame, r10).
     if !ctx.fiber.out_len_ok(out.len()) { return Err(Fail::Output); }
     let mut buf = [0u8; BYTE_CHUNK];
     let mut written: u64 = 0;

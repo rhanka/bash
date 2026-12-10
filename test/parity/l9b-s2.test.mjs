@@ -1,6 +1,5 @@
-// L9b S2 parity replay + direct Group D assertions (case 33, proposed row
-// S-L9b-4). This PR keeps only seq+sleep+yes+virtual-clock accessors;
-// base64+printf and date cases move to follow-up patches (tmp/REPORT-fix.md).
+// L9b S2 parity replay + direct Group D assertions (case 33, proposed
+// S-L9b-4). Split part 1 only; other cases ride in the follow-up patches.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
