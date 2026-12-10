@@ -1,0 +1,36 @@
+{
+  "id": "l9b-s6/30-pipeline",
+  "title": "one pipeline per S6 command",
+  "tags": [
+    "s6",
+    "pipeline"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "cp a.txt p1.txt; cat p1.txt | head -n 1"
+    },
+    {
+      "script": "mv p1.txt p2.txt; stat -c '%n' p2.txt | cat"
+    },
+    {
+      "script": "ln -s p2.txt plink; readlink plink | wc -c"
+    },
+    {
+      "script": "stat -c '%s' p2.txt | cat"
+    },
+    {
+      "script": "cp -v a.txt /home/user/p3.txt | cat"
+    }
+  ]
+}

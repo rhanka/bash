@@ -1,0 +1,48 @@
+{
+  "id": "l9b-s6/21-stat-modes",
+  "title": "mode strings carry no setuid setgid sticky letters",
+  "tags": [
+    "s6",
+    "stat"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    },
+    "/home/user/m4755": {
+      "content": "x\n",
+      "mode": 2541
+    },
+    "/home/user/m2755": {
+      "content": "x\n",
+      "mode": 1517
+    },
+    "/home/user/m1755": {
+      "content": "x\n",
+      "mode": 1005
+    },
+    "/home/user/m0000": {
+      "content": "x\n",
+      "mode": 0
+    },
+    "/home/user/m7777": {
+      "content": "x\n",
+      "mode": 4095
+    },
+    "/home/user/m12345": {
+      "content": "x\n",
+      "mode": 5349
+    }
+  },
+  "steps": [
+    {
+      "script": "stat -c '%a %A %n' m4755 m2755 m1755 m0000 m7777 m12345 modefile"
+    }
+  ]
+}
