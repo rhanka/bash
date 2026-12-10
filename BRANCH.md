@@ -42,9 +42,9 @@ after L9b-1 slices S1-S3 merged, split into parallel Ember build slices.
 - [x] **Lot 1 — Evidence**
   - [x] Tier-1 accounting against study 3.1, `spec/lots/L9b-1.md` and `main`.
   - [x] Black-box oracle probes in `tmp/probe/` (help, s1-s7, m1-m9, coverage).
-- [ ] **Lot 2 — Spec**
-  - [ ] Write `spec/lots/L9b.md` in commits of at most 150 changed lines.
-  - [ ] Lot gate: links, tables and case ids are internally consistent.
+- [x] **Lot 2 — Spec**
+  - [x] Write `spec/lots/L9b.md` in commits of at most 150 changed lines.
+  - [x] Lot gate: links, tables and case ids are internally consistent.
 - [ ] **Lot N — Final validation**
-  - [ ] Bundle the branch for the conductor; write `tmp/REPORT.md`.
+  - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
