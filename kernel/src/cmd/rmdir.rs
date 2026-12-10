@@ -90,7 +90,7 @@ impl Rmdir {
 
     fn fail_diag(&mut self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<(), Fail> {
         if code == Code::NoSpace { return Err(fs_err::fail_of(code)); }
-        fs_err::diag(ctx, "rmdir", "remove", &self.cur, code)?;
+        support::write_stderr_parts(ctx, &[b"rmdir: failed to remove '", &self.cur, b"': ", fs_err::reason(code).as_bytes(), b"\n"])?;
         self.failed = true;
         Ok(())
     }
