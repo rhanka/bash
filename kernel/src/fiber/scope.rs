@@ -99,34 +99,6 @@ pub(super) struct SavedCell {
     pub(super) was_exported: bool,
     /// Prior `VarAttrs::DECLARED` bit before this local scope.
     pub(super) was_global_declared: bool,
-    /// `name` is declared local in this frame; cleared by a same-frame `unset` (L6a-2).
-    pub(super) local_declared: bool,
-    /// A prefix temp-env binding was read or mutated before the `local` (L6a §4.1).
-    #[allow(dead_code)]
-    pub(super) temp_env_revealed: bool,
-    /// Non-restoring tombstone set only by `unset` retire (L6a-2); always false in L6a-1.
-    pub(super) fully_unset: bool,
-    /// Undo-log reuse (decl rollback): prior attrs entry and lazy-array state.
-    /// Unused (false/0) in scope cells.
-    pub(super) attrs: u8,
-    pub(super) has_attrs: bool,
-    pub(super) array_pending: bool,
-}
-
-pub(super) fn blank_cell(live: &Budget) -> SavedCell {
-    SavedCell {
-        scalar: None,
-        array: None,
-        restore_credit: Credit::new(live),
-        was_exported: false,
-        was_global_declared: false,
-        local_declared: false,
-        temp_env_revealed: false,
-        fully_unset: false,
-        attrs: 0,
-        has_attrs: false,
-        array_pending: false,
-    }
 }
 
 impl Fiber {
@@ -228,9 +200,6 @@ impl Fiber {
         reserve_scope(|| {
             while let Some((name, mut cell)) = cells.pop() {
                 cell.restore_credit.release_all();
-                if cell.fully_unset {
-                    continue;
-                }
                 match cell.scalar {
                     Some(v) => self.restore_env_slot(&name, Some(v), &mut err),
                     None => if let Some(pos) = self.env.position(name.bytes()) { drop(self.env.remove_at(pos)); },
@@ -332,7 +301,6 @@ impl Fiber {
 
     /// `local name` in the innermost frame (§4.2): the first declaration of `name` there saves
     /// its visible binding and unsets it, unless a prefix assignment of the call binds it.
-    /// A later declaration in the same frame only re-marks the cell (L6a §4.1 item 5).
     #[inline(never)]
     pub(super) fn declare_local(&mut self, name: &[u8]) -> Result<(), Fail> {
         let Some(at) = self.vm.frames.iter().rposition(|f| matches!(f, Frame::Func(_))) else {
@@ -346,27 +314,13 @@ impl Fiber {
                 Frame::SetLastArg(_) | Frame::Restore { .. } | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
             ))
             .any(|f| matches!(f, Frame::Restore { undo, .. } if undo.position(name).is_some()));
-        let existing_slot = match &self.vm.frames[at] {
-            Frame::Func(frame) => frame.cells.position(name),
-            _ => None,
+        let (exists, cells) = match &self.vm.frames[at] {
+            Frame::Func(frame) => (frame.cells.position(name).is_some(), frame.cells.len()),
+            _ => (false, 0),
         };
-        if let Some(slot) = existing_slot {
-            let active = match &self.vm.frames[at] {
-                Frame::Func(frame) => frame.cells.entry(slot).is_some_and(|(_, c)| !c.fully_unset),
-                _ => false,
-            };
-            if active {
-                let _ = self.with_cell_at(at, slot, |cell| {
-                    cell.local_declared = true;
-                    Ok(())
-                });
-                return Ok(());
-            }
+        if exists {
+            return Ok(());
         }
-        let cells = match &self.vm.frames[at] {
-            Frame::Func(frame) => frame.cells.len(),
-            _ => 0,
-        };
         self.charge_work((1 + Self::name_work(name.len(), cells, 3) + 2 * Self::name_work(name.len(), self.env.len(), 3)) as u64)?;
         let pos = self.env.position(name);
         let existing_name = pos.and_then(|p| self.env.entry(p).map(|(n, _)| n.clone()));
@@ -377,17 +331,12 @@ impl Fiber {
         let was_exported = self.arrays.has_attr(name, VarAttrs::EXPORTED);
         let was_global_declared = self.arrays.has_attr(name, VarAttrs::DECLARED);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
-        let slot = match existing_slot {
-            Some(slot) => slot,
-            None => {
-                let placeholder = blank_cell(&self.live);
-                match &existing_name {
-                    Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
-                    None => { frame.cells.insert(name, placeholder)?; }
-                }
-                frame.cells.len() - 1
-            }
-        };
+        let slot = frame.cells.len();
+        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false };
+        match &existing_name {
+            Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
+            None => { frame.cells.insert(name, placeholder)?; }
+        }
         let scalar = match pos {
             Some(pos) if prefixed => self.env.entry(pos).map(|(_, v)| v.clone()),
             Some(pos) => Some(self.env.remove_at(pos).1),
@@ -395,19 +344,7 @@ impl Fiber {
         };
         let array = self.arrays.arrays.remove(name);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
-        drop(frame.cells.replace_at(slot, SavedCell {
-            scalar,
-            array,
-            restore_credit,
-            was_exported,
-            was_global_declared,
-            local_declared: true,
-            temp_env_revealed: prefixed,
-            fully_unset: false,
-            attrs: 0,
-            has_attrs: false,
-            array_pending: false,
-        }));
+        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit, was_exported, was_global_declared }));
         Ok(())
     }
 
@@ -488,10 +425,7 @@ impl Fiber {
             return Ok(());
         };
         let mut pairs: KVec<(KBytes, KBytes)> = KVec::new_in(&self.scratch);
-        for (name, cell) in frame.cells.iter() {
-            if cell.fully_unset {
-                continue;
-            }
+        for (name, _) in frame.cells.iter() {
             if let Some(v) = self.env.get(name.bytes()) {
                 let mut line = bytes_in(name.bytes(), &self.scratch)?;
                 for part in [b"=".as_slice(), &v.value, b"\n"] {
