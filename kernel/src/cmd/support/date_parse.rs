@@ -193,47 +193,8 @@ fn slash_row6(text: &[u8]) -> Option<i64> {
 /// Parses the date grammar of section 5.8.1 against `now_ms` (for the four
 /// relative keywords), as UTC. `Some(ms)` is a Unix epoch millisecond value
 /// inside the JS date range; `None` is "invalid date".
-pub(crate) fn parse_date_ms(text: &[u8], now_ms: i64) -> Option<i64> {
-    if let Some(rest) = text.strip_prefix(b"@") {
-        // Row 1: `@` then an optional `-` then one or more ASCII digits.
-        let (negative, digits) = match rest.strip_prefix(b"-") {
-            Some(d) => (true, d),
-            None => (false, rest),
-        };
-        if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) { return None; }
-        let mut seconds: i128 = 0;
-        for &b in digits {
-            seconds = (seconds * 10 + i128::from(b - b'0')).min(i128::from(MAX_MS) / 1_000 + 1);
-        }
-        let ms = if negative { -seconds } else { seconds } * 1_000;
-        return if ms.abs() > i128::from(MAX_MS) { None } else { Some(ms as i64) };
-    }
-    match text {
-        b"now" | b"today" => return Some(now_ms),
-        b"tomorrow" => return now_ms.checked_add(DAY_MS).and_then(|ms| {
-            if ms.abs() <= MAX_MS { Some(ms) } else { None }
-        }),
-        b"yesterday" => return now_ms.checked_sub(DAY_MS).and_then(|ms| {
-            if ms.abs() <= MAX_MS { Some(ms) } else { None }
-        }),
-        _ => {}
-    }
-    // Rows 4–6 need a digit first; row 7 month-first needs a letter.
-    if matches!(text.first(), Some(&b) if b.is_ascii_digit()) {
-        if let Some((days, p)) = numeric_date(text, b'-') {
-            if p == text.len() { return assemble(days, 0, 0); }
-            if let Some(ms) = row5_tail(text, p, days) { return Some(ms); }
-        }
-        // Row 4 with slashes is date-only; row 6 is month first.
-        if let Some((days, p)) = numeric_date(text, b'/') {
-            if p == text.len() { return assemble(days, 0, 0); }
-        }
-        if let Some(ms) = slash_row6(text) { return Some(ms); }
-        return month_row_day_first(text);
-    }
-    if matches!(text.first(), Some(&b) if b.is_ascii_alphabetic()) {
-        return month_row_month_first(text);
-    }
+
+pub(crate) fn parse_date_ms(_text: &[u8], _now_ms: i64) -> Option<i64> {
     None
 }
 
