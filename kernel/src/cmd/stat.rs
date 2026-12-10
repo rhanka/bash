@@ -39,23 +39,14 @@ fn push_iso(out: &mut KBytes, mtime_ms: i64) -> Result<(), Fail> {
     let sec = mtime_ms.div_euclid(1000);
     let ms = mtime_ms.rem_euclid(1000) as u64;
     let dt = civil_from_timestamp(sec, 0);
-    if (0..=9999).contains(&dt.year) {
-        push_num(out, dt.year as u64, 10, 4)?;
-    } else if dt.year < 0 {
-        out.try_push(b'-')?;
-        push_num(out, dt.year.unsigned_abs(), 10, 6)?;
-    } else {
-        out.try_push(b'+')?;
-        push_num(out, dt.year as u64, 10, 6)?;
-    }
+    if (0..=9999).contains(&dt.year) { push_num(out, dt.year as u64, 10, 4)?; }
+    else if dt.year < 0 { out.try_push(b'-')?; push_num(out, dt.year.unsigned_abs(), 10, 6)?; }
+    else { out.try_push(b'+')?; push_num(out, dt.year as u64, 10, 6)?; }
     let fields: [(u64, usize, u8); 6] = [
         (u64::from(dt.month), 2, b'-'), (u64::from(dt.day), 2, b'-'), (u64::from(dt.hour), 2, b'T'),
         (u64::from(dt.minute), 2, b':'), (u64::from(dt.second), 2, b':'), (ms, 3, b'.'),
     ];
-    for (v, w, sep) in fields {
-        out.try_push(sep)?;
-        push_num(out, v, 10, w)?;
-    }
+    for (v, w, sep) in fields { out.try_push(sep)?; push_num(out, v, 10, w)?; }
     out.try_extend_from_slice(b"Z")?;
     Ok(())
 }
