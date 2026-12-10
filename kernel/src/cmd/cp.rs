@@ -147,57 +147,56 @@ pub(crate) fn scan(
     Ok(Ok(Scanned { flags, operands, format }))
 }
 
-/// Option scan and entry point of `cp` alone (spec section 5.26): options and operands
-/// mixed, first `--` ends options, bundles letter by letter. Operands are copied owned.
-/// The generic table-driven scan returns with `mv`/`ln` in the follow-up patch.
-#[inline(never)]
+const CP_SPEC: ScanSpec = ScanSpec {
+    shorts: &[(b'r', F_RECURSIVE), (b'R', F_RECURSIVE), (b'n', F_NO_CLOBBER), (b'p', 0), (b'v', F_VERBOSE)],
+    longs: &[(b"--recursive", F_RECURSIVE), (b"--no-clobber", F_NO_CLOBBER), (b"--preserve", 0), (b"--verbose", F_VERBOSE)],
+    has_c: false,
+};
+
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    start_generic(ctx, args, "cp", HELP, &CP_SPEC, Mode::Cp, Shape::Dest)
+}
+
+pub(crate) fn start_generic(
+    ctx: &mut CmdCtx<'_>,
+    args: KVec<KBytes>,
+    cmd: &'static str,
+    help: &'static str,
+    spec: &ScanSpec,
+    mode: Mode,
+    shape: Shape,
+) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) {
-        return support::help(ctx, HELP);
+        return support::help(ctx, help);
     }
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
-    let budget = ctx.live_budget();
-    let mut flags = 0u8;
-    let mut operands = KVec::new_in(budget);
-    let mut options_done = false;
-    for arg in &args {
-        let w = arg.as_slice();
-        if options_done || w == b"-" || !w.starts_with(b"-") {
-            operands.try_push(bytes_in(w, budget)?)?;
-            continue;
+    let scanned = match scan(ctx, cmd, &args, spec)? {
+        Ok(s) => s,
+        Err(poll) => return Ok(poll),
+    };
+    match shape {
+        Shape::Dest if scanned.operands.len() < 2 => {
+            return err_usage(ctx, cmd, b"missing destination file operand", 1);
         }
-        if w == b"--" {
-            options_done = true;
-            continue;
+        Shape::Plain if scanned.operands.is_empty() => {
+            return err_usage(ctx, cmd, b"missing operand", 1);
         }
-        if w.starts_with(b"--") {
-            let bit = match w {
-                b"--recursive" => F_RECURSIVE,
-                b"--no-clobber" => F_NO_CLOBBER,
-                b"--preserve" => 0,
-                b"--verbose" => F_VERBOSE,
-                _ => return support::unknown_option(ctx, "cp", w),
-            };
-            flags |= bit;
-            continue;
+        Shape::Ln => {
+            if scanned.operands.len() < 2 {
+                return err_usage(ctx, cmd, b"missing file operand", 1);
+            }
+            if scanned.operands.len() > 2 {
+                let third = scanned.operands.get(2).map_or(b"".as_slice(), KBytes::as_slice);
+                ctx.charge_work(1)?;
+                err_parts(ctx, &[cmd.as_bytes(), b": extra operand '", third, b"'\n"])?;
+                return Ok(CmdPoll::Done(1));
+            }
         }
-        let mut p = 1usize;
-        while let Some(&b) = w.get(p) {
-            let bit = match b {
-                b'r' | b'R' => F_RECURSIVE,
-                b'n' => F_NO_CLOBBER,
-                b'p' => 0,
-                b'v' => F_VERBOSE,
-                _ => return support::invalid_bundle_opt(ctx, "cp", w.get(p..).unwrap_or(b"")),
-            };
-            flags |= bit;
-            p = p.saturating_add(1);
-        }
+        _ => {}
     }
-    if operands.len() < 2 {
-        return support::usage_error(ctx, "cp", b"missing destination file operand", 1);
-    }
-    start_loop(ctx, flags, operands)
+    let _format = scanned.format;
+    let _mode = mode;
+    start_loop(ctx, scanned.flags, scanned.operands)
 }
 
 /// Appends `parts` to a buffered output, charging one work unit per chunk (section 4.1 rule 5).
