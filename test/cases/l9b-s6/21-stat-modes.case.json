@@ -38,11 +38,19 @@
     "/home/user/m12345": {
       "content": "x\n",
       "mode": 5349
+    },
+    "/home/user/m4644": {
+      "content": "x\n",
+      "mode": 2468
+    },
+    "/home/user/m1644": {
+      "content": "x\n",
+      "mode": 932
     }
   },
   "steps": [
     {
-      "script": "stat -c '%a %A %n' m4755 m2755 m1755 m0000 m7777 m12345 modefile"
+      "script": "stat -c '%a %A %n' m4755 m2755 m1755 m0000 m7777 m12345 m4644 m1644 modefile"
     }
   ]
 }

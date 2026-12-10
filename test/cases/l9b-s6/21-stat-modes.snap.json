@@ -1,6 +1,6 @@
 {
   "case": "l9b-s6/21-stat-modes",
-  "caseHash": "aa675308ef7e97c2a8cc13c3abd40fb4ac0247ab10ccbb147df0fccb38d0b098",
+  "caseHash": "f6ba72ab3c72d337f103d0587e9ba570a909f4c1ae533f976e57db6eac5b8d04",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -26,7 +26,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "4755 -rwxr-xr-x m4755\n2755 -rwxr-xr-x m2755\n1755 -rwxr-xr-x m1755\n0 ---------- m0000\n7777 -rwxrwxrwx m7777\n12345 --wxr--r-x m12345\n600 -rw------- modefile\n"
+      "stdout": "4755 -rwxr-xr-x m4755\n2755 -rwxr-xr-x m2755\n1755 -rwxr-xr-x m1755\n0 ---------- m0000\n7777 -rwxrwxrwx m7777\n12345 --wxr--r-x m12345\n4644 -rw-r--r-- m4644\n1644 -rw-r--r-- m1644\n600 -rw------- modefile\n"
     }
   ]
 }
