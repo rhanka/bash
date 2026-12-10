@@ -1,4 +1,4 @@
-use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
+use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, HostReq, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::io;
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::{Code, Kind, Stat};
@@ -89,6 +89,7 @@ struct Frame {
     files_idx: KVec<usize>, dirs_idx: KVec<usize>, all_idx: KVec<usize>,
     build_idx: usize, cur_idx: usize, cur_path: KBytes, listing: Option<Listing>,
     sub: u8, entries: KVec<Entry>, follow_idx: usize, now_ms: i64,
+    clock_asked: bool, clock_done: bool,
 }
 
 #[allow(dead_code)]
@@ -107,6 +108,17 @@ impl Frame {
 
     fn run(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
+            if self.opts.long && !self.clock_done {
+                if self.clock_asked {
+                    if let Some(Outcome::Clock { wall_ms, .. }) = outcome.take() { self.now_ms = wall_ms as i64; }
+                    self.clock_done = true;
+                } else if ctx.grants() & crate::shell::G_REAL_CLOCK != 0 {
+                    self.clock_asked = true;
+                    return Ok(CmdPoll::Host(HostReq::Clock));
+                } else {
+                    self.clock_done = true;
+                }
+            }
             match self.phase {
                 0 => {
                     if let Some(vfs) = self.in_flight.as_mut() {
@@ -138,9 +150,37 @@ impl Frame {
                         match VfsAccess::stat(ctx, op, true) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
                         continue;
                     }
-                    self.phase = 1;
+                    self.phase = if self.opts.classify { 1 } else { 2 };
+                    self.idx = 0;
                 }
                 1 => {
+                    if let Some(vfs) = self.in_flight.as_mut() {
+                        match vfs.poll(ctx, outcome.take())? {
+                            VfsPoll::Pending(poll) => return Ok(poll),
+                            VfsPoll::Ready(reply) => {
+                                self.in_flight = None;
+                                match reply {
+                                    Ok(VfsReply::Info(stat)) => {
+                                        if let Some(it) = self.items.as_mut_slice().get_mut(self.idx) { it.own = Some(stat); }
+                                    }
+                                    Ok(_) => {}
+                                    Err(code) => { if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); } }
+                                }
+                                self.idx = self.idx.saturating_add(1);
+                            }
+                        }
+                        continue;
+                    }
+                    if self.idx < self.items.len() {
+                        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                        ctx.charge_work(1)?;
+                        let typed = self.items.get(self.idx).map_or(b"".as_slice(), |it| it.typed.as_slice());
+                        match VfsAccess::stat(ctx, typed, false) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
+                        continue;
+                    }
+                    self.phase = 2;
+                }
+                2 => {
                     for i in 0..self.items.len() {
                         let s = self.items.get(i).map_or(Kind::File, |it| it.stat.kind);
                         if s == Kind::Dir { self.dirs_idx.try_push(i)?; } else { self.files_idx.try_push(i)?; }
@@ -162,10 +202,10 @@ impl Frame {
                         if let Some(it) = self.items.get(i) { render_item(ctx, &self.opts, it, self.now_ms, &mut block)?; }
                     }
                     self.append_block(&block)?;
-                    self.phase = 2;
+                    self.phase = 3;
                 }
-                2 => {
-                    if self.opts.dir { self.phase = 3; continue; }
+                3 => {
+                    if self.opts.dir { self.phase = 4; continue; }
                     match self.sub {
                         0 => {
                             if self.build_idx < self.dirs_idx.len() {
@@ -188,7 +228,7 @@ impl Frame {
                                 self.listing = Some(listing);
                                 self.sub = 1;
                             } else {
-                                self.phase = 3;
+                                self.phase = 4;
                             }
                         }
                         1 => {
@@ -274,7 +314,7 @@ impl Frame {
                         }
                     }
                 }
-                3 => {
+                4 => {
                     if !self.checked { self.checked = true; if !ctx.fiber.out_len_ok(self.out.len() as u64) { return Err(Fail::Output); } }
                     if self.pos < self.out.len() {
                         if ctx.should_yield() { return Ok(CmdPoll::Yield); }
@@ -283,7 +323,7 @@ impl Frame {
                         self.pos = end;
                         continue;
                     }
-                    self.phase = 4;
+                    self.phase = 5;
                 }
                 _ => {
                     if !self.checked { self.checked = true; if !ctx.fiber.out_len_ok(self.diags.len() as u64) { return Err(Fail::Output); } }
@@ -443,7 +483,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         files_idx: KVec::new_in(budget), dirs_idx: KVec::new_in(budget), all_idx: KVec::new_in(budget),
         build_idx: 0, cur_idx: 0, cur_path: KBytes::new_in(budget), listing: None,
         sub: 0, entries: KVec::new_in(budget), follow_idx: 0,
-        now_ms: ctx.fiber.shell.virt_ms.get() as i64,
+        now_ms: ctx.fiber.shell.virt_ms.get() as i64, clock_asked: false, clock_done: false,
     };
     let poll = frame.run(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
