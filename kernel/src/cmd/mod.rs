@@ -98,6 +98,13 @@ impl CmdCtx<'_> {
     pub fn emit_trace(&mut self, event: TraceEvent) -> Result<(), Fail> {
         self.fiber.push_trace(event)
     }
+    /// The shell's virtual clock in milliseconds (EVOL D9, S11): 0 at shell creation, advanced by
+    /// `sleep` and by nothing else a script can observe. The `real-clock` granted path of §5.8 does
+    /// not use this value when the host answers.
+    pub fn virt_ms(&self) -> u64 { self.fiber.shell.virt_ms.get() }
+    pub fn advance_virt_ms(&mut self, ms: u64) {
+        self.fiber.shell.virt_ms.set(self.fiber.shell.virt_ms.get().saturating_add(ms));
+    }
     pub fn emit_find_trace(
         &mut self,
         raw_search_path: &[u8],
@@ -486,7 +493,7 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 225);
+        assert_eq!(COVERAGE_FEATURES.len(), 234);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
