@@ -26,6 +26,27 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     start_generic(ctx, args, "cp", HELP, &CP_SPEC, Mode::Cp, Shape::Dest)
 }
 
+/// Cold scan-error writers kept out of line so each support writer body is compiled once.
+#[inline(never)]
+fn err_unknown(ctx: &mut CmdCtx<'_>, cmd: &str, word: &[u8]) -> Result<CmdPoll, Fail> {
+    support::unknown_option(ctx, cmd, word)
+}
+
+#[inline(never)]
+fn err_invalid(ctx: &mut CmdCtx<'_>, cmd: &str, rest: &[u8]) -> Result<CmdPoll, Fail> {
+    support::invalid_bundle_opt(ctx, cmd, rest)
+}
+
+#[inline(never)]
+fn err_usage(ctx: &mut CmdCtx<'_>, cmd: &str, text: &[u8], status: i32) -> Result<CmdPoll, Fail> {
+    support::usage_error(ctx, cmd, text, status)
+}
+
+#[inline(never)]
+fn err_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
+    support::write_stderr_parts(ctx, parts)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     Cp,
@@ -73,19 +94,19 @@ pub(crate) fn start_generic(
     };
     match shape {
         Shape::Dest if scanned.operands.len() < 2 => {
-            return support::usage_error(ctx, cmd, b"missing destination file operand", 1);
+            return err_usage(ctx, cmd, b"missing destination file operand", 1);
         }
         Shape::Plain if scanned.operands.is_empty() => {
-            return support::usage_error(ctx, cmd, b"missing operand", 1);
+            return err_usage(ctx, cmd, b"missing operand", 1);
         }
         Shape::Ln => {
             if scanned.operands.len() < 2 {
-                return support::usage_error(ctx, cmd, b"missing file operand", 1);
+                return err_usage(ctx, cmd, b"missing file operand", 1);
             }
             if scanned.operands.len() > 2 {
                 let third = scanned.operands.get(2).map_or(b"".as_slice(), KBytes::as_slice);
                 ctx.charge_work(1)?;
-                support::write_stderr_parts(ctx, &[cmd.as_bytes(), b": extra operand '", third, b"'\n"])?;
+                err_parts(ctx, &[cmd.as_bytes(), b": extra operand '", third, b"'\n"])?;
                 return Ok(CmdPoll::Done(1));
             }
         }
@@ -133,7 +154,7 @@ pub(crate) fn scan(
             }
             match bit {
                 Some(b) => flags |= b,
-                None => return Ok(Err(support::unknown_option(ctx, cmd, w)?)),
+                None => return Ok(Err(err_unknown(ctx, cmd, w)?)),
             }
             i = i.saturating_add(1);
             continue;
@@ -150,7 +171,7 @@ pub(crate) fn scan(
                     format = if value.is_empty() { None } else { Some(value) };
                     consumed_next = true;
                 } else {
-                    return Ok(Err(support::usage_error(ctx, cmd, b"option requires an argument -- 'c'", 1)?));
+                    return Ok(Err(err_usage(ctx, cmd, b"option requires an argument -- 'c'", 1)?));
                 }
                 break;
             }
@@ -165,7 +186,7 @@ pub(crate) fn scan(
             }
             match bit {
                 Some(fb) => flags |= fb,
-                None => return Ok(Err(support::invalid_bundle_opt(ctx, cmd, w.get(p..).unwrap_or(b""))?)),
+                None => return Ok(Err(err_invalid(ctx, cmd, w.get(p..).unwrap_or(b""))?)),
             }
             p = p.saturating_add(1);
         }
@@ -276,7 +297,7 @@ pub(crate) fn start_loop(
         dest_is_dir = local_kind(ctx, dest, true) == Some(Kind::Dir);
         if operands.len() > 2 && !dest_is_dir {
             let cmd: &[u8] = if mode == Mode::Mv { b"mv" } else { b"cp" };
-            support::write_stderr_parts(ctx, &[cmd, b": target '", dest, b"' is not a directory\n"])?;
+            err_parts(ctx, &[cmd, b": target '", dest, b"' is not a directory\n"])?;
             return Ok(CmdPoll::Done(1));
         }
     }
