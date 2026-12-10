@@ -115,4 +115,80 @@ test("cp suspended on a host access releases its buffers when the fiber is cance
   assert.ok(engine.usage().used - before < 10_000n, "cancel released the suspended cp frame");
 });
 
+// Fix4 (review Blocking 1 on PR #119): the cp flush must suspend on a yield and
+// resume at the chunk boundary, never spin inside the call discarding the yield
+// (the condition only clears when control returns to the host). One-unit fuel
+// slices yield after at most 16 ticks; the verbose buffer below spans dozens of
+// BYTE_CHUNK pieces, so a yield must land mid-flush. `yieldedOutput` counts
+// stdout bytes drained while paused, which for cp can only happen after a flush
+// chunk was already written.
+function fuelProbe(options) {
+  let yields = 0;
+  let yieldedOutput = 0;
+  const last = {};
+  const bash = new Bash({
+    ...options,
+    [INTERNAL]: { onEngine({ Fiber }) {
+      let paused = false;
+      const wrap = (orig, forceFuel) => function (...args) {
+        const step = orig.apply(this, forceFuel ? [1n] : args);
+        paused = step.tag === "out-of-fuel";
+        if (paused) yields++;
+        if (step.tag === "done") Object.assign(last, { status: step.val.status, limit: step.val.limitName });
+        return step;
+      };
+      Fiber.prototype.run = wrap(Fiber.prototype.run, true);
+      Fiber.prototype.resume = wrap(Fiber.prototype.resume, false);
+      const takeStdout = Fiber.prototype.takeStdout;
+      Fiber.prototype.takeStdout = function (max) {
+        const bytes = takeStdout.call(this, max);
+        if (paused) yieldedOutput += bytes.length;
+        return bytes;
+      };
+    } },
+  });
+  return { bash, last, get yields() { return yields; }, get yieldedOutput() { return yieldedOutput; } };
+}
+
+function flushFixture() {
+  const files = {
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/destdir/keep.txt": "keep\n",
+  };
+  const names = [];
+  for (let i = 0; i < 64; i++) {
+    const name = `a${i}-` + "x".repeat(56) + ".txt";
+    names.push(name);
+    files[`/home/user/${name}`] = "x\n";
+  }
+  return { files, names, out: names.map((n) => `'${n}' -> 'destdir/${n}'\n`).join("") };
+}
+
+test("cp flush suspends and resumes mid-buffer under one-unit fuel (traversal failure)", async () => {
+  const { files, names, out } = flushFixture();
+  const probe = fuelProbe({
+    executionLimitProfile: "normal",
+    executionLimits: { maxTraversalDepth: 1, maxTraversalEntries: 100 },
+    cwd: "/home/user", files,
+  });
+  const r = await probe.bash.exec(`cp -v -r ${names.join(" ")} d destdir`);
+  assert.deepEqual([r.exitCode, probe.last.limit, r.stderr], [126, "maxTraversalDepth", "bash: maxTraversalDepth exceeded\n"]);
+  assert.equal(r.stdout, out);
+  assert.ok(probe.yields > 0, "the flush was sliced by fuel yields");
+  assert.ok(probe.yieldedOutput > 0, "a yield landed after flush output was written, before the limit was raised");
+  assert.equal((await probe.bash.fs.stat(`/home/user/destdir/${names[0]}`)).isFile, true);
+  await assert.rejects(probe.bash.fs.stat("/home/user/destdir/d"), { code: "ENOENT" });
+});
+
+test("cp flush suspends and resumes mid-buffer under one-unit fuel (normal completion)", async () => {
+  const { files, names, out } = flushFixture();
+  const probe = fuelProbe({ cwd: "/home/user", files });
+  const r = await probe.bash.exec(`cp -v ${names.join(" ")} missing.txt destdir`);
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode],
+    [out, "cp: cannot stat 'missing.txt': No such file or directory\n", 1]);
+  assert.ok(probe.yields > 0, "the flush was sliced by fuel yields");
+  assert.ok(probe.yieldedOutput > 0, "a yield landed after flush output was written");
+});
+
 
