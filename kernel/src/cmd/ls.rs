@@ -87,6 +87,7 @@ struct Frame {
     in_flight: Option<VfsAccess>, items: KVec<Item>, diags: KVec<u8>, out: KVec<u8>,
     pos: usize, checked: bool, fail2: bool, emitted: bool,
     files_idx: KVec<usize>, dirs_idx: KVec<usize>, all_idx: KVec<usize>,
+    build_idx: usize, cur_idx: usize, cur_path: KBytes, listing: Option<Listing>,
 }
 
 #[allow(dead_code)]
@@ -162,7 +163,56 @@ impl Frame {
                     self.append_block(&block)?;
                     self.phase = 2;
                 }
-                2 => { self.phase = 3; }
+                2 => {
+                    if self.opts.dir { self.phase = 3; continue; }
+                    if self.listing.is_some() {
+                        let poll = match self.listing.as_mut() {
+                            Some(listing) => listing.resume(ctx, &self.cur_path, b""),
+                            None => Ok(CmdPoll::Done(0)),
+                        }?;
+                        match poll {
+                            CmdPoll::Yield => return Ok(CmdPoll::Yield),
+                            CmdPoll::Host(req) => return Ok(CmdPoll::Host(req)),
+                            CmdPoll::Done(_) => {
+                                if let Some(listing) = self.listing.take() {
+                                    let typed = self.items.get(self.cur_idx).map_or(b"".as_slice(), |it| it.typed.as_slice());
+                                    if let Some(code) = listing.err {
+                                        if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
+                                        self.fail2 = true;
+                                        push_diag(&mut self.diags, false, typed, code)?;
+                                    } else {
+                                        let mut block = KVec::new_in(ctx.live_budget());
+                                        if self.given > 1 { block.try_extend_from_slice(typed)?; block.try_extend_from_slice(b":\n")?; }
+                                        for name in listing.collected.as_slice() { block.try_extend_from_slice(name)?; block.try_push(b'\n')?; }
+                                        self.append_block(&block)?;
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if self.build_idx < self.dirs_idx.len() {
+                        let item_idx = self.dirs_idx.get(self.build_idx).copied().unwrap_or(0);
+                        self.build_idx = self.build_idx.saturating_add(1);
+                        self.cur_idx = item_idx;
+                        let typed = self.items.get(item_idx).map_or(b"".as_slice(), |it| it.typed.as_slice());
+                        io::charge_resolve(ctx, typed)?;
+                        match ctx.vfs().resolve(ctx.cwd(), typed) {
+                            Ok(p) => self.cur_path = p,
+                            Err(code) => {
+                                if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
+                                self.fail2 = true;
+                                push_diag(&mut self.diags, false, self.items.get(item_idx).map_or(b"".as_slice(), |it| it.typed.as_slice()), code)?;
+                                continue;
+                            }
+                        }
+                        let mut listing = Listing::new(ctx, self.opts.all);
+                        listing.collect = true;
+                        self.listing = Some(listing);
+                        continue;
+                    }
+                    self.phase = 3;
+                }
                 3 => {
                     if !self.checked { self.checked = true; if !ctx.fiber.out_len_ok(self.out.len() as u64) { return Err(Fail::Output); } }
                     if self.pos < self.out.len() {
@@ -216,6 +266,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         items: KVec::new_in(budget), diags: KVec::new_in(budget), out: KVec::new_in(budget),
         pos: 0, checked: false, fail2: false, emitted: false,
         files_idx: KVec::new_in(budget), dirs_idx: KVec::new_in(budget), all_idx: KVec::new_in(budget),
+        build_idx: 0, cur_idx: 0, cur_path: KBytes::new_in(budget), listing: None,
     };
     let poll = frame.run(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
@@ -266,6 +317,8 @@ struct Listing {
     all: u8,
     pseudo_done: bool,
     err: Option<Code>,
+    collect: bool,
+    collected: KVec<KBytes>,
 }
 
 impl Listing {
@@ -273,6 +326,7 @@ impl Listing {
         Self {
             names: KMap::new_in(ctx.live_budget()), pending: None, next_key: None,
             next_name: None, work: 0, all, pseudo_done: false, err: None,
+            collect: false, collected: KVec::new_in(ctx.live_budget()),
         }
     }
 
@@ -330,7 +384,12 @@ impl Listing {
     fn print(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         if self.all == 2 && !self.pseudo_done {
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-            ctx.stdout(b".\n..\n")?;
+            if self.collect {
+                self.collected.try_push(bytes_in(b".", ctx.live_budget())?)?;
+                self.collected.try_push(bytes_in(b"..", ctx.live_budget())?)?;
+            } else {
+                ctx.stdout(b".\n..\n")?;
+            }
             self.pseudo_done = true;
         }
         let start = self.next_name.take();
@@ -340,8 +399,12 @@ impl Listing {
                 return Ok(CmdPoll::Yield);
             }
             if self.all != 0 || !name.0.starts_with(b".") {
-                ctx.stdout(&name.0)?;
-                ctx.stdout(b"\n")?;
+                if self.collect {
+                    self.collected.try_push(bytes_in(&name.0, ctx.live_budget())?)?;
+                } else {
+                    ctx.stdout(&name.0)?;
+                    ctx.stdout(b"\n")?;
+                }
             }
         }
         Ok(CmdPoll::Done(0))
