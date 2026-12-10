@@ -172,5 +172,64 @@ pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Optio
         f.idx = 0;
         f.phase = 2;
     }
+    if f.phase == 2 && f.text {
+        while f.idx < f.inputs.operands().len() {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            let s = f.idx;
+            if is_stdin(f, s) {
+                let q = stdin_src(f).unwrap_or(0);
+                let m = (0..f.inputs.operands().len()).filter(|&i| is_stdin(f, i)).count().max(1);
+                let k = (0..s).filter(|&i| is_stdin(f, i)).count();
+                let mut j = 0usize;
+                while f.rev.saturating_add(k).saturating_add(j.saturating_mul(m)) < f.lines_for {
+                    if j > 0 { delim(f, j.saturating_sub(1))?; }
+                    if let Some(ix) = ix_at(&f.lines, f.rev.saturating_add(k).saturating_add(j.saturating_mul(m))) { cell(f, q, &ix)?; }
+                    j = j.saturating_add(1);
+                }
+            } else {
+                let (lo, hi) = src_range(f, s);
+                for j in 0..hi.saturating_sub(lo) {
+                    if j > 0 { delim(f, j.saturating_sub(1))?; }
+                    if let Some(ix) = ix_at(&f.lines, lo.saturating_add(j)) { cell(f, s, &ix)?; }
+                }
+            }
+            f.out_buf.try_append(b"\n")?;
+            f.idx = f.idx.saturating_add(1);
+        }
+        f.phase = 3;
+    }
+    if f.phase == 2 && !f.text {
+        loop {
+            let any_file = (0..f.inputs.operands().len()).any(|s| { let (lo, hi) = src_range(f, s); !is_stdin(f, s) && f.li < hi.saturating_sub(lo) });
+            let any_stdin = f.rev < f.lines_for;
+            if !any_file && !any_stdin { break; }
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            for s in 0..f.inputs.operands().len() {
+                if s > 0 { delim(f, s.saturating_sub(1))?; }
+                let cell_ix = if is_stdin(f, s) {
+                    let ix = ix_at(&f.lines, f.rev).filter(|_| f.rev < f.lines_for);
+                    if ix.is_some() { f.rev = f.rev.saturating_add(1); }
+                    ix
+                } else {
+                    let (lo, hi) = src_range(f, s);
+                    if f.li < hi.saturating_sub(lo) { ix_at(&f.lines, lo.saturating_add(f.li)) } else { None }
+                };
+                if let Some(ix) = cell_ix {
+                    let data_s = if is_stdin(f, s) { stdin_src(f).unwrap_or(s) } else { s };
+                    cell(f, data_s, &ix)?;
+                }
+            }
+            f.out_buf.try_append(b"\n")?;
+            f.li = f.li.saturating_add(1);
+        }
+        f.phase = 3;
+    }
+    if f.phase == 3 {
+        support::check_out_cap(ctx, "paste", f.out_buf.len())?;
+        f.phase = 4;
+    }
+    if matches!(support::flush_chunks(ctx, &f.out_buf, &mut f.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
     Ok(CmdPoll::Done(0))
 }
