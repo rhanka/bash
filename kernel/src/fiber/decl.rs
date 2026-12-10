@@ -125,20 +125,6 @@ fn valid_ref_target(s: &[u8]) -> bool {
 }
 
 impl Fiber {
-    /// Current scalar value of `target` for `+=`: element 0 (key `0`) of an existing
-    /// array, else the scalar env value, else empty.
-    fn prev0(&self, target: &[u8]) -> Result<KBytes, Fail> {
-        let found: Option<&[u8]> = match self.arrays.arrays.get(target) {
-            Some(a @ ShellArray::Indexed(_)) => a.get_indexed(0),
-            Some(a @ ShellArray::Assoc(_)) => a.get_assoc(b"0"),
-            None => self.env.get(target).map(|e| e.value.as_slice()),
-        };
-        Ok(match found {
-            Some(v) => bytes_in(v, &self.live)?,
-            None => KBytes::new_in(&self.live),
-        })
-    }
-
     /// Computes the stored scalar value for `=`/`+=` (transform, integer-sum appends, join, charge).
     fn decl_final(&mut self, target: &[u8], prev: &[u8], rhs: &[u8], append: bool, rebinding_n: bool) -> Result<KBytes, Fail> {
         if append && !rebinding_n && self.arrays.has_attr(target, VarAttrs::INTEGER) {
@@ -156,24 +142,6 @@ impl Fiber {
             transformed
         };
         Ok(final_val)
-    }
-
-    /// Stores `val` as element 0 (key `0`) of `target` through `prepare_array`, for a
-    /// scalar operand whose target is (or must become, under `-A`) an array.
-    /// `remove_env` drops the scalar env entry (the `-A` scalar form).
-    #[inline(never)]
-    fn store_elem0(&mut self, target: &[u8], assoc: bool, val: &[u8], cap: u64, remove_env: bool) -> Result<(), Fail> {
-        self.prepare_array(target, assoc, false, None, cap)?;
-        if remove_env {
-            if let Some(pos) = self.env.position(target) {
-                drop(self.env.remove_at(pos));
-            }
-        }
-        match self.arrays.arrays.get_mut(target) {
-            Some(arr @ ShellArray::Assoc(_)) => arr.set_assoc(b"0", val, false, cap, &self.live),
-            Some(arr @ ShellArray::Indexed(_)) => arr.set_indexed(0, val, false, cap, &self.live),
-            None => Ok(()),
-        }
     }
 
     /// Applies the flag attribute masks to `target`; returns the clear mask.
@@ -249,7 +217,6 @@ impl Fiber {
                 }
             }
         }
-        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         if rhs.is_none() {
             if kind.is_declare() && flags.assoc {
                 if let Some(pos) = self.env.position(target.as_slice()) {
@@ -278,20 +245,21 @@ impl Fiber {
             return Ok(false);
         }
         let rhs_val = rhs.unwrap_or(b"");
-        let prev0 = self.prev0(target.as_slice())?;
-        let final_val = self.decl_final(target.as_slice(), prev0.as_slice(), rhs_val, append, rebinding_n)?;
+        let prev = match self.env.get(target.as_slice()) {
+            Some(e) => bytes_in(&e.value, &self.live)?,
+            None => KBytes::new_in(&self.live),
+        };
+        let final_val = self.decl_final(target.as_slice(), prev.as_slice(), rhs_val, append, rebinding_n)?;
         self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
         let prev_exported = self.env.get(target.as_slice()).is_some_and(|e| e.exported);
         let exported = self.exported_for(flags, target.as_slice(), prev_exported);
         if kind.is_declare() && flags.assoc && !rebinding {
-            self.store_elem0(target.as_slice(), true, final_val.as_slice(), cap, true)?;
-        } else if rebinding_n {
-            self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
-        } else if self.arrays.arrays.contains_key(target.as_slice()) {
-            self.store_elem0(target.as_slice(), self.arrays.is_assoc(target.as_slice()), final_val.as_slice(), cap, false)?;
-        } else {
-            self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
+            if let Some(pos) = self.env.position(target.as_slice()) {
+                drop(self.env.remove_at(pos));
+            }
+            self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
         }
+        self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
         self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
         Ok(false)
     }
