@@ -12,6 +12,9 @@ import { linkEngine } from "../host/core/abi/binding.js";
 function inspectShell(options = {}) {
   let seen;
   const bash = new Bash({ ...options, [INTERNAL]: { inspect: (value) => { seen = value; } } });
+  // A validated default shell defers its instantiation (owner decision), so the inspected store exists
+  // at the first need: this helper takes it, then hands over the shell as it is.
+  if (!seen) bash.getCwd();
   return { bash, seen };
 }
 

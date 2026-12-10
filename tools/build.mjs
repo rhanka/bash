@@ -16,10 +16,11 @@ const opt = (name, dflt) => {
   return i >= 0 ? argv[i + 1] : dflt;
 };
 const only = opt("--component", "all");
-// SZ-A9 / OD12: SZ_NO_SNAPSHOT=1 builds the plain kernel (no snapshot image) for
-// cold-start and size measurement; artefacts go under tmp/no-snapshot, never dist/.
-const noSnapshot = process.env.SZ_NO_SNAPSHOT === "1";
-const out = resolve(repoRoot, opt("--out", noSnapshot ? "tmp/no-snapshot" : "dist"));
+// The shipped kernel builds its default shell in the kernel (`__restore_default`); no snapshot
+// image is captured or appended at build time.
+// SZ_NO_SNAPSHOT=1 (the SZ-A9 bench variant) keeps its tmp/no-snapshot output so the bench never
+// rebuilds dist/; it builds exactly the same kernel as dist/.
+const out = resolve(repoRoot, opt("--out", process.env.SZ_NO_SNAPSHOT === "1" ? "tmp/no-snapshot" : "dist"));
 const checkBindings = argv.includes("--check-bindings");
 const wasmOpt = !argv.includes("--no-wasm-opt");
 const all = components();
@@ -108,7 +109,7 @@ async function buildEngineBinding(name, component, jsDir) {
     const modules = readdirSync(scratch).filter((file) => file.startsWith("unbundled-module"));
     if (modules.length !== 1) throw new Error(name + " does not have exactly one loader core");
     const core = join(scratch, modules[0]);
-    verifyEngineAbi(repoRoot, component, core, wasmTools, { requireRestore: !noSnapshot });
+    verifyEngineAbi(repoRoot, component, core, wasmTools);
     const hash = sha256File(core);
     if (hash !== sha256File(join(oracle, coreName))) throw new Error(name + " oracle loader core hash differs");
 
@@ -182,13 +183,9 @@ async function main() {
     cores[c] = buildCore(c, all[c]);
     if (all[c].wasmOpt && wasmOpt) optimizeCore(c, all[c], cores[c]);
   }
-  // The snapshot image is captured from the exact linked layout and registered as an internal
-  // export before final component embed/new (spec L2c section 4.7).
+  // The default setup is a kernel export, not an appended image: nothing is captured or
+  // augmented between the optimized core and the component embed.
   if (names.includes("kernel")) stageEngineBinding(join(out, "js", "kernel"), "kernel", true);
-  const { snapshotCore } = await import("./snapshot.mjs");
-  for (const c of names) {
-    if (all[c].snapshot && !noSnapshot) await snapshotCore(cores[c], c);
-  }
   for (const c of names) {
     const def = all[c];
     const comp = buildComponent(c, def, cores[c]);
@@ -341,12 +338,13 @@ async function stageJcoPackage(bundlePackage) {
     urls: { browser: CORE_URLS.browser, load: CORE_URLS.load },
     deferNodeAdapters: true,
   });
-  // The Option D loader never restores: drop the default-binding claim so the predicate
-  // cannot select the snapshot path even if the adapter ever exposed a restore entry.
+  // The Option D loader never restores. OD12 (a): with no snapshot in the shipped build the
+  // facade's predicate folds, so oxc-minify drops the `defaultBinding` claim outright; the edit
+  // still applies when a snapshot-enabled bundle keeps the claim.
   for (const file of [join(jcoJs, "browser.js"), join(jcoJs, "node", "load.js")]) {
     const { readFileSync: read, writeFileSync: write } = await import("node:fs");
     const code = read(file, "utf8");
-    if (!code.includes("defaultBinding:!0")) throw new Error("jco loader lacks the defaultBinding claim to drop in " + file);
+    if (!code.includes("defaultBinding:!0")) continue;
     write(file, code.replaceAll("defaultBinding:!0", "defaultBinding:!1"));
   }
   for (const p of walk(dist)) report(p);

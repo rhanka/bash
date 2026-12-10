@@ -2,12 +2,10 @@
 // file materialization, the read encodings and the `MountableFs` router. Imported only by `ext.js`.
 import { concat, decodeUtf8, latin1FromBytes, utf8 } from "./bytes.js";
 import { encodeContent, encodingOf, fsError, fsState, lazyKey, pathBytes, toMs, volumeOp, writeChunks } from "./fs.js";
-import { kernelVolumeOf } from "./driver.js";
+import { CHUNK, kernelVolumeOf } from "./driver.js";
 import { mountableState, route } from "./mountable-fs.js";
 import { resolvePath } from "./paths.js";
-import { serveExtension } from "./serve-custom.js";
-
-const MIB = 1 << 20;
+import { pushBytes, serveExtension } from "./serve-custom.js";
 
 /** Text of `bytes` in one of the `BufferEncoding` names (spec 5.3). */
 function decodeContent(bytes, encoding) {
@@ -26,7 +24,8 @@ async function provide(entry, syscall, path) {
   return encodeContent(data);
 }
 
-/** Publishes provider bytes at the path captured by the token fields `f`, with the stub's metadata. */
+/** Publishes provider bytes at the path captured by the token fields `f`, with the stub's metadata. The
+ * volume is attached: a stub token exists only after its registration ran on that instance. */
 const publish = (st, f, entry, bytes) =>
   writeChunks(st, st.holder.instance, utf8(f[4]), bytes, { mode: entry.mode, mtime: Number(entry.mtimeMs) }, false, f[4]);
 
@@ -72,10 +71,7 @@ export function* serveLazyFile(x, epoch, token) {
     .catch((e) => (e.code === "ENOSPC" ? NO_SPACE : FAILED)));
   const out = r.outcome;
   if (r.cancel || out?.tag) return r;
-  for (let pos = 0; out && pos < out.length; pos += MIB) {
-    const chunk = out.subarray(pos, pos + MIB);
-    x.inst.call(() => x.fiber.pushCallData(epoch, "body", chunk));
-  }
+  if (out) pushBytes(x, epoch, "body", out);
   return { outcome: { tag: "completed" } };
 }
 
@@ -110,10 +106,10 @@ const statOf = (tag) => async (fs, path) => {
 async function readBytes(fs, path) {
   const chunks = [];
   for (let offset = 0n; ;) {
-    const d = await call(fs, path, "read-file", (p) => ({ path: p, offset, len: MIB }), "open");
+    const d = await call(fs, path, "read-file", (p) => ({ path: p, offset, len: CHUNK }), "open");
     chunks.push(d);
     offset += BigInt(d.length);
-    if (d.length < MIB) return chunks.length === 1 ? d : concat(chunks);
+    if (d.length < CHUNK) return chunks.length === 1 ? d : concat(chunks);
   }
 }
 

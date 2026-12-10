@@ -23,7 +23,7 @@ export function encodeContent(content, encoding) {
   if (content instanceof Uint8Array) return content;
   if (typeof content !== "string") throw new TypeError("file content must be a string or a Uint8Array");
   if (encoding === "latin1" || encoding === "binary") {
-    return content.length > 65536 ? unsafeBytesFromLatin1(content) : Uint8Array.from(Array.from(content), (c) => c.charCodeAt(0));
+    return content.length > 65536 ? unsafeBytesFromLatin1(content) : Uint8Array.from(content, (c) => c.charCodeAt(0));
   }
   if (encoding === "base64") {
     const s = content.replace(/[^A-Za-z0-9+/]/g, "");
@@ -162,8 +162,12 @@ export function createInMemoryFs(loader) {
       // (L7c separate mode); otherwise the volume owns a fresh VFS-only store.
       // `deferVfs` (L2c restorable default) propagates to the holder so the first
       // attach skips the eager `configure`; the restore-first staged function owns
-      // store creation instead.
-      const holder = internal?.holder ?? new Holder(loader, hooks, ceiling, { expectRestore: internal?.deferVfs === true });
+      // store creation instead. OD12 (a): the shipped kernel carries no snapshot, so
+      // `createFacade` sets it only when the loaded core exports `__restore_default`.
+      // `deferAttach` makes that holder deferred (owner decision: deferred instantiation):
+      // `new Bash()` builds the layout queue here and instantiates nothing.
+      const holder = internal?.holder ?? new Holder(loader, hooks, ceiling,
+        { expectRestore: internal?.deferVfs === true, deferred: internal?.deferAttach === true });
       const st = {
         holder, vfs: null, owner: internal?.owner ?? null,
         maxStringLength: internal?.maxStringLength ?? limits.maxStringLength,
@@ -178,12 +182,17 @@ export function createInMemoryFs(loader) {
       if (initialFiles !== undefined) addFiles(this, initialFiles);
     }
 
-    /** Runs `fn(instance)` now on a ready store, else staged before compilation. */
+    /**
+     * Runs `fn(instance)`. A lazy holder attaches here first, so a synchronous write lands before the call
+     * returns and a later synchronous read of the same volume sees it; only a holder with no compiled module
+     * yet stages `fn` ahead of compilation.
+     */
     #sync(fn) {
       const holder = STATE.get(this).holder;
-      if (!holder.instance) return holder.stage(fn);
-      holder.instance.check();
-      return fn(holder.instance);
+      const inst = holder.attachNow();
+      if (!inst) return holder.stage(fn);
+      inst.check();
+      return fn(inst);
     }
 
     mkdirSync(path, options) {
@@ -219,7 +228,7 @@ export function createInMemoryFs(loader) {
 
     getAllPaths() {
       const st = STATE.get(this);
-      const inst = st.holder.instance;
+      const inst = st.holder.attachNow();
       if (!inst) throw new TypeError("the kernel module is not compiled yet: call `await Bash.precompile()` before synchronous reads");
       inst.check();
       return volumeOp(st, inst, { tag: "all-paths" }, "readdir", "/").map((p) => decodeUtf8(p));

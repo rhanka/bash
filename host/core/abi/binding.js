@@ -55,12 +55,12 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
   }
 
   function guestNew(kind, rep) {
-    if (!inGuest || stopped) throw trap("resource creation outside the live guest");
+    if (!inGuest || stopped) throw trap("resource creation outside guest");
     const bits = unsigned32(rep);
     const { reps } = resources.get(kind);
     const id = nextHandle;
     // The generated Rust Resource uses u32::MAX as its taken-handle sentinel.
-    if (id >= 0xffffffff || table.has(id) || reps.has(bits)) throw trap("resource handle table collision or exhaustion");
+    if (id >= 0xffffffff || table.has(id) || reps.has(bits)) throw trap("resource handle collision");
     nextHandle++;
     reps.add(bits);
     table.set(id, { id, kind, rep: bits, hostOwned: false, borrows: 0 });
@@ -234,9 +234,10 @@ export function linkEngine(link, { onTrap, Registry = FinalizationRegistry, insp
     return runGuest(() => {
       if (calls) calls.push("__restore_default");
       const packed = restoreExport();
-      if (packed === 0n) return 0n;
       if (typeof packed !== "bigint") throw trap("restore returned a non-i64 value");
+      if (packed === 0n) return 0n;
       const vfsId = Number(packed & 0xffffffffn), shellId = Number((packed >> 32n) & 0xffffffffn);
+      // -1 (a failure after configure) packs two equal handles and traps here: never a fallback.
       if (!vfsId || !shellId || vfsId === shellId) throw trap("restore returned invalid handles");
       const vfs = liftOwner("vfs", vfsId), shell = liftOwner("shell", shellId);
       ceiling = SNAPSHOT_CEILING;
