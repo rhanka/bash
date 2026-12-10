@@ -264,32 +264,112 @@ impl Fiber {
         (self.opts.allexport && !flags.no_export) || self.arrays.has_attr(name, VarAttrs::EXPORTED) || (prev_exported && flags.clear & VarAttrs::EXPORTED == 0)
     }
 
-    /// Applies one scalar or bare operand.
+    /// Effective associative kind for a subscript operand (V36): `-A` on declare/typeset, or an
+    /// existing associative target that a fresh local cell does not drop. Stable across
+    /// `declare_local`, so callers may evaluate it before or after that call.
+    fn assoc_eff_pre(&self, kind: DeclKind, flags: &DeclFlags, target: &[u8], local_eff: bool) -> bool {
+        if kind.is_declare() && flags.assoc {
+            return true;
+        }
+        if !self.arrays.is_assoc(target) {
+            return false;
+        }
+        if !local_eff {
+            return true;
+        }
+        self.innermost_has_cell(target)
+    }
+
+    /// Splits `name[sub]` into base and subscript; `None` for plain names.
+    fn split_operand_sub(lhs: &[u8]) -> Option<(&[u8], &[u8])> {
+        let open = lhs.iter().position(|&b| b == b'[')?;
+        if lhs.last() != Some(&b']') {
+            return None;
+        }
+        Some((&lhs[..open], &lhs[open + 1..lhs.len() - 1]))
+    }
+
+    /// Applies one scalar, subscript, or bare operand.
     #[inline(never)]
-    pub(super) fn apply_operand(&mut self, flags: &DeclFlags, item: &[u8]) -> Result<(), Fail> {
+    pub(super) fn apply_operand(&mut self, kind: DeclKind, flags: &DeclFlags, item: &[u8]) -> Result<bool, Fail> {
         let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
             Some(p) if p > 0 && item[p - 1] == b'+' => (&item[..p - 1], Some(&item[p + 1..]), true),
             Some(p) => (&item[..p], Some(&item[p + 1..]), false),
             None => (item, None, false),
         };
-        if !identifier(lhs) {
-            self.diag(&[b"typeset", b": `", lhs, b"': not a valid identifier"], 1)?;
-            return Ok(());
+        let sub = Self::split_operand_sub(lhs);
+        let base = sub.map_or(lhs, |(b, _)| b);
+        let invalid = match kind {
+            DeclKind::Declare | DeclKind::Typeset if !identifier(base) => Some((&b"typeset"[..], lhs)),
+            DeclKind::Local if !identifier(base) => Some((&b"local"[..], item)),
+            _ => None,
+        };
+        if let Some((prefix, shown)) = invalid {
+            self.ident_diag(prefix, shown)?;
+            return Ok(false);
         }
-        let rebinding_n = flags.set & VarAttrs::NAMEREF != 0;
+        let rebinding_n = flags.set & VarAttrs::NAMEREF != 0 && (kind.is_declare() || kind == DeclKind::Local);
         if rebinding_n {
             if let Some(t) = rhs.filter(|t| !t.is_empty()) {
                 if !valid_ref_target(t) {
-                    self.diag(&[b"declare", b": `", t, b"': invalid variable name for name reference"], 1)?;
-                    return Ok(());
+                    let prefix: &[u8] = if kind == DeclKind::Local { b"local" } else { b"declare" };
+                    self.diag(&[prefix, b": `", t, b"': invalid variable name for name reference"], 1)?;
+                    return Ok(false);
                 }
             }
         }
-        let local_eff = flags.local_effective(self.vm.call_depth);
-        let rebinding = rebinding_n || flags.clear & VarAttrs::NAMEREF != 0;
-        let target: KBytes = bytes_in(lhs, &self.live)?;
+        let pre_val: Option<KBytes> = self.env.get(base).map(|e| bytes_in(&e.value, &self.live)).transpose()?;
+        let local_eff = flags.local_effective(kind, self.vm.call_depth);
+        let rebinding = rebinding_n || (flags.clear & VarAttrs::NAMEREF != 0 && kind.is_declare());
+        let target: KBytes = if rebinding {
+            bytes_in(base, &self.live)?
+        } else {
+            let end = match self.ref_end(base)? {
+                Some(e) => e,
+                None => return Ok(false),
+            };
+            if end.as_slice() == base {
+                if sub.is_none() && rhs.is_some() && self.arrays.has_attr(base, VarAttrs::NAMEREF) && !self.arrays.has_attr(base, VarAttrs::INERT_NAMEREF) {
+                    if self.env.get(base).is_some_and(|e| e.value.is_empty()) {
+                        let v = rhs.unwrap_or(b"");
+                        if identifier(v) && (self.env.get(v).is_some() || self.arrays.arrays.contains_key(v)) {
+                            let exported = self.exported_for(flags, base, false);
+                            self.env.set(base, v, exported)?;
+                        }
+                        return Ok(false);
+                    }
+                }
+                bytes_in(base, &self.live)?
+            } else if split_sub(&end).is_some() {
+                if rhs.is_some() {
+                    return Ok(false);
+                }
+                bytes_in(base, &self.live)?
+            } else {
+                end
+            }
+        };
+        // V36: associative declaration subscripts keep the raw key (plain-assign path).
+        let assoc_sub = sub.is_some() && rhs.is_some() && self.assoc_eff_pre(kind, flags, target.as_slice(), local_eff);
+        let mut idx_opt: Option<u64> = None;
+        if let (Some((_, raw_sub)), Some(_)) = (sub, rhs) {
+            if !assoc_sub {
+                match self.subscript_idx(lhs, raw_sub)? {
+                    Some(v) => idx_opt = Some(v),
+                    None => return Ok(false),
+                }
+            }
+        }
         if rhs.is_some() {
             self.readonly_fail(target.as_slice())?;
+        }
+        if kind.is_declare() && flags.assoc {
+            if let Some(ShellArray::Indexed(v)) = self.arrays.arrays.get(target.as_slice()) {
+                if !v.is_empty() {
+                    self.convert_diag(target.as_slice(), true)?;
+                    return Ok(false);
+                }
+            }
         }
         if local_eff {
             self.declare_local(target.as_slice())?;
