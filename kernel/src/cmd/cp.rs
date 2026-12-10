@@ -1,4 +1,4 @@
-// `cp` (spec L9b section 5.26) and its resumable machine (section 4.3), with buffered output.
+// `cp` and the shared resumable machine of `mv` and `ln` (spec L9b sections 5.26-5.28).
 use super::support::{cp_frame, fs_err, SliceFrame};
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::BYTE_CHUNK;
@@ -194,9 +194,7 @@ pub(crate) fn start_generic(
         }
         _ => {}
     }
-    let _format = scanned.format;
-    let _mode = mode;
-    start_loop(ctx, scanned.flags, scanned.operands)
+    start_loop(ctx, mode, scanned.flags, scanned.operands, scanned.format)
 }
 
 /// Appends `parts` to a buffered output, charging one work unit per chunk (section 4.1 rule 5).
@@ -253,16 +251,39 @@ pub(crate) type Loop = SliceFrame;
 #[inline(never)]
 pub(crate) fn start_loop(
     ctx: &mut CmdCtx<'_>,
+    mode: Mode,
     flags: u8,
     operands: KVec<KBytes>,
+    _format: Option<KBytes>,
 ) -> Result<CmdPoll, Fail> {
-    let dest = operands.last().map_or(b"".as_slice(), KBytes::as_slice);
-    let dest_is_dir = local_kind(ctx, dest, true) == Some(Kind::Dir);
-    if operands.len() > 2 && !dest_is_dir {
-        support::write_stderr_parts(ctx, &[b"cp", b": target '", dest, b"' is not a directory\n"])?;
-        return Ok(CmdPoll::Done(1));
+    let mut dest_is_dir = false;
+    if mode == Mode::Cp || mode == Mode::Mv {
+        let dest = operands.last().map_or(b"".as_slice(), KBytes::as_slice);
+        dest_is_dir = local_kind(ctx, dest, true) == Some(Kind::Dir);
+        if operands.len() > 2 && !dest_is_dir {
+            let cmd: &[u8] = if mode == Mode::Mv { b"mv" } else { b"cp" };
+            err_parts(ctx, &[cmd, b": target '", dest, b"' is not a directory\n"])?;
+            return Ok(CmdPoll::Done(1));
+        }
     }
-    let mut frame = cp_frame(ctx, "cp", flags, operands, dest_is_dir, P_SRC_STAT)?;
+    let phase = match mode {
+        Mode::Cp | Mode::Mv => P_SRC_STAT,
+        Mode::Ln => {
+            if flags & F_FORCE != 0 {
+                P_REMOVE_LINK
+            } else if flags & F_SYMBOLIC != 0 {
+                P_CREATE
+            } else {
+                P_TARGET_STAT
+            }
+        }
+    };
+    let name: &'static str = match mode {
+        Mode::Cp => "cp",
+        Mode::Mv => "mv",
+        Mode::Ln => "ln",
+    };
+    let mut frame = cp_frame(ctx, name, flags, operands, dest_is_dir, phase)?;
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -301,16 +322,56 @@ impl Loop {
         self.inputs.operands().last().map_or(b"".as_slice(), KBytes::as_slice)
     }
     #[inline(never)]
+    pub(crate) fn target(&self) -> &[u8] {
+        self.inputs.operands().first().map_or(b"".as_slice(), KBytes::as_slice)
+    }
+    pub(crate) fn link(&self) -> &[u8] {
+        self.inputs.operands().get(1).map_or(b"".as_slice(), KBytes::as_slice)
+    }
+    pub(crate) fn mode(&self) -> Mode {
+        match self.cmd {
+            "mv" => Mode::Mv,
+            "ln" => Mode::Ln,
+            _ => Mode::Cp,
+        }
+    }
+    pub(crate) fn cmd(&self) -> &'static str {
+        match self.mode() {
+            Mode::Cp => "cp",
+            Mode::Mv => "mv",
+            Mode::Ln => "ln",
+        }
+    }
     pub(crate) fn next_src(&mut self) {
         self.inputs.advance();
         self.dst_real = None;
         self.cphase = if self.inputs.index().saturating_add(1) >= self.inputs.operands().len() { P_DONE } else { P_SRC_STAT };
     }
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
-        Ok(match self.cphase {
-            P_SRC_STAT => VfsAccess::stat(ctx, self.src(), true)?,
-            P_WALK1 | P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, I_TRAVERSAL_DEPTH).saturating_add(u32::from(self.cphase - P_WALK1)), limit_u32(ctx, I_TRAVERSAL_ENTRIES))?,
-            _ => VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?,
+        Ok(match self.mode() {
+            Mode::Cp | Mode::Mv => match self.cphase {
+                P_SRC_STAT => VfsAccess::stat(ctx, self.src(), self.mode() == Mode::Cp)?,
+                P_WALK1 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, I_TRAVERSAL_DEPTH), limit_u32(ctx, I_TRAVERSAL_ENTRIES))?,
+                P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, I_TRAVERSAL_DEPTH).saturating_add(1), limit_u32(ctx, I_TRAVERSAL_ENTRIES))?,
+                _ => {
+                    if self.mode() == Mode::Mv {
+                        VfsAccess::rename(ctx, self.src(), &self.cur_dest)?
+                    } else {
+                        VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?
+                    }
+                }
+            },
+            Mode::Ln => match self.cphase {
+                P_REMOVE_LINK => VfsAccess::remove(ctx, self.link(), false, true)?,
+                P_TARGET_STAT => VfsAccess::stat(ctx, self.target(), false)?,
+                _ => {
+                    if self.flags & F_SYMBOLIC != 0 {
+                        VfsAccess::symlink(ctx, self.target(), self.link())?
+                    } else {
+                        VfsAccess::hard_link(ctx, self.target(), self.link())?
+                    }
+                }
+            },
         })
     }
     /// cp diagnostics (section 5.26 rows), appended to the error buffer: 0 stat
