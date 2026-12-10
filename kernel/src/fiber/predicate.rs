@@ -179,22 +179,6 @@ fn parse_leading_radix(rest: &[u8]) -> i64 {
     acc
 }
 
-pub(crate) fn eval_binary_simple(op: CondBinOp, l: &[u8], r: &[u8]) -> bool {
-    match op {
-        CondBinOp::StrEq => l == r,
-        CondBinOp::StrNe => l != r,
-        CondBinOp::StrLt => cmp_utf16_bytes(l, r) == Ordering::Less,
-        CondBinOp::StrGt => cmp_utf16_bytes(l, r) == Ordering::Greater,
-        CondBinOp::Eq => parse_int(l) == parse_int(r),
-        CondBinOp::Ne => parse_int(l) != parse_int(r),
-        CondBinOp::Lt => parse_int(l) < parse_int(r),
-        CondBinOp::Le => parse_int(l) <= parse_int(r),
-        CondBinOp::Gt => parse_int(l) > parse_int(r),
-        CondBinOp::Ge => parse_int(l) >= parse_int(r),
-        CondBinOp::Nt | CondBinOp::Ot | CondBinOp::Ef | CondBinOp::RegexMatch => false,
-    }
-}
-
 pub(crate) fn binary_op_of_arg(op: &[u8]) -> Option<CondBinOp> {
     Some(match op {
         b"=" | b"==" => CondBinOp::StrEq,

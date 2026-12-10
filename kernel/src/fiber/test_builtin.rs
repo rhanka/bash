@@ -31,7 +31,7 @@ enum Probe { Stat(TestOp, VfsAccess), Bin(FileBinProbe) }
 #[derive(Clone, Copy)]
 enum PTask { Or, And, Unary, ContOr(Option<usize>), ContAnd(Option<usize>), ContGroup, ApplyNot }
 
-fn push_node(nodes: &mut KVec<Node>, _budget: &Budget, kind: NodeKind) -> Result<usize, Fail> {
+fn push_node(nodes: &mut KVec<Node>, kind: NodeKind) -> Result<usize, Fail> {
     let id = nodes.len();
     nodes.try_push(Node { kind })?;
     Ok(id)
@@ -51,33 +51,32 @@ fn unary_kind(w: &[u8]) -> Option<UnKind> {
     })
 }
 
-fn parse_primary(args: &[KBytes], nodes: &mut KVec<Node>, budget: &Budget, pos: &mut usize) -> Result<usize, Fail> {
+fn parse_primary(args: &[KBytes], nodes: &mut KVec<Node>, pos: &mut usize) -> Result<usize, Fail> {
     if let Some(u) = unary_kind(args[*pos].as_slice()) {
         if *pos + 1 < args.len() && follow_ok(args, *pos + 2) {
             let arg = *pos + 1;
             *pos += 2;
-            return push_node(nodes, budget, NodeKind::Unary(u, arg));
+            return push_node(nodes, NodeKind::Unary(u, arg));
         }
     }
     if *pos + 2 < args.len() {
         if let Some(op) = binary_op_of_arg(args[*pos + 1].as_slice()) {
             let (l, r) = (*pos, *pos + 2);
             *pos += 3;
-            return push_node(nodes, budget, NodeKind::Binary(op, l, r, false));
+            return push_node(nodes, NodeKind::Binary(op, l, r, false));
         }
     }
     let i = *pos;
     *pos += 1;
-    push_node(nodes, budget, NodeKind::Str(i))
+    push_node(nodes, NodeKind::Str(i))
 }
 
 fn parse_unary(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>, stack: &mut KVec<PTask>, pos: &mut usize, val: &mut Option<usize>) -> Result<(), Fail> {
-    let budget = ctx.live_budget().clone();
     let mut flip = false;
     while *pos < args.len() && args[*pos].as_slice() == b"!" { flip = !flip; *pos += 1; }
     if *pos >= args.len() || args[*pos].as_slice() == b")" {
-        let m = push_node(nodes, &budget, NodeKind::Missing)?;
-        *val = Some(if flip { push_node(nodes, &budget, NodeKind::Not(m))? } else { m });
+        let m = push_node(nodes, NodeKind::Missing)?;
+        *val = Some(if flip { push_node(nodes, NodeKind::Not(m))? } else { m });
         return Ok(());
     }
     if args[*pos].as_slice() == b"(" {
@@ -88,8 +87,8 @@ fn parse_unary(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>, st
         return Ok(());
     }
     ctx.fiber.charge_work(1)?;
-    let node = parse_primary(args, nodes, &budget, pos)?;
-    *val = Some(if flip { push_node(nodes, &budget, NodeKind::Not(node))? } else { node });
+    let node = parse_primary(args, nodes, pos)?;
+    *val = Some(if flip { push_node(nodes, NodeKind::Not(node))? } else { node });
     Ok(())
 }
 
@@ -103,41 +102,37 @@ fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) 
             PTask::Or => { stack.try_push(PTask::ContOr(None))?; stack.try_push(PTask::And)?; }
             PTask::And => { stack.try_push(PTask::ContAnd(None))?; stack.try_push(PTask::Unary)?; }
             PTask::Unary => parse_unary(ctx, args, nodes, &mut stack, &mut pos, &mut val)?,
-            PTask::ContAnd(lhs) => {
+            t @ (PTask::ContAnd(_) | PTask::ContOr(_)) => {
+                let and = matches!(t, PTask::ContAnd(_));
+                let lhs = match t { PTask::ContAnd(l) | PTask::ContOr(l) => l, _ => None };
                 let v = val.take();
                 let combined = match (lhs, v) {
-                    (Some(l), Some(r)) => push_node(nodes, &budget, NodeKind::And(l, r))?,
-                    (_, x) => match x { Some(x) => x, None => push_node(nodes, &budget, NodeKind::Missing)? },
+                    (Some(l), Some(r)) => push_node(nodes, if and { NodeKind::And(l, r) } else { NodeKind::Or(l, r) })?,
+                    (_, x) => match x { Some(x) => x, None => push_node(nodes, NodeKind::Missing)? },
                 };
-                if arg_is(args, pos, b"-a") { pos += 1; stack.try_push(PTask::ContAnd(Some(combined)))?; stack.try_push(PTask::And)?; }
-                else { val = Some(combined); }
-            }
-            PTask::ContOr(lhs) => {
-                let v = val.take();
-                let combined = match (lhs, v) {
-                    (Some(l), Some(r)) => push_node(nodes, &budget, NodeKind::Or(l, r))?,
-                    (_, x) => match x { Some(x) => x, None => push_node(nodes, &budget, NodeKind::Missing)? },
-                };
-                if arg_is(args, pos, b"-o") { pos += 1; stack.try_push(PTask::ContOr(Some(combined)))?; stack.try_push(PTask::And)?; }
-                else { val = Some(combined); }
+                if arg_is(args, pos, if and { b"-a" } else { b"-o" }) {
+                    pos += 1;
+                    stack.try_push(if and { PTask::ContAnd(Some(combined)) } else { PTask::ContOr(Some(combined)) })?;
+                    stack.try_push(PTask::And)?;
+                } else { val = Some(combined); }
             }
             PTask::ContGroup => {
                 let v = val.take();
-                let v = match v { Some(v) => v, None => push_node(nodes, &budget, NodeKind::Missing)? };
+                let v = match v { Some(v) => v, None => push_node(nodes, NodeKind::Missing)? };
                 if matches!(nodes[v].kind, NodeKind::Missing) || !arg_is(args, pos, b")") { return Ok(Err(ParseErr::MissingParen)); }
                 pos += 1;
-                val = Some(push_node(nodes, &budget, NodeKind::Group(v))?);
+                val = Some(push_node(nodes, NodeKind::Group(v))?);
             }
             PTask::ApplyNot => {
                 let v = val.take();
-                let v = match v { Some(v) => v, None => push_node(nodes, &budget, NodeKind::Missing)? };
-                val = Some(push_node(nodes, &budget, NodeKind::Not(v))?);
+                let v = match v { Some(v) => v, None => push_node(nodes, NodeKind::Missing)? };
+                val = Some(push_node(nodes, NodeKind::Not(v))?);
             }
         }
     }
-    let root = match val { Some(v) => v, None => push_node(nodes, &budget, NodeKind::False)? };
+    let root = match val { Some(v) => v, None => push_node(nodes, NodeKind::False)? };
     if pos < args.len() {
-        if pos == args.len() - 1 && arg_is(args, pos, b")") { return Ok(Ok(push_node(nodes, &budget, NodeKind::False)?)); }
+        if pos == args.len() - 1 && arg_is(args, pos, b")") { return Ok(Ok(push_node(nodes, NodeKind::False)?)); }
         return Ok(Err(ParseErr::TooMany));
     }
     Ok(Ok(root))
@@ -145,31 +140,30 @@ fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) 
 
 enum TestTask { EvalNode(usize), Not, LogicNode { and: bool, rhs: usize } }
 
-fn unary2_node(args: &[KBytes], nodes: &mut KVec<Node>, budget: &Budget) -> Result<usize, Fail> {
+fn unary2_node(args: &[KBytes], nodes: &mut KVec<Node>) -> Result<usize, Fail> {
     let a0 = args[0].as_slice();
     if a0 == b"!" {
-        let s = push_node(nodes, budget, NodeKind::Str(1))?;
-        return push_node(nodes, budget, NodeKind::Not(s));
+        let s = push_node(nodes, NodeKind::Str(1))?;
+        return push_node(nodes, NodeKind::Not(s));
     }
     if a0.len() == 2 && a0[0] == b'-' {
-        if let Some(u) = unary_kind(a0) { return push_node(nodes, budget, NodeKind::Unary(u, 1)); }
+        if let Some(u) = unary_kind(a0) { return push_node(nodes, NodeKind::Unary(u, 1)); }
     }
-    push_node(nodes, budget, NodeKind::False)
+    push_node(nodes, NodeKind::False)
 }
 
 fn parse_entry(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) -> Result<Result<usize, ParseErr>, Fail> {
-    let budget = ctx.live_budget().clone();
     let n = args.len();
-    if n == 0 { return Ok(Ok(push_node(nodes, &budget, NodeKind::False)?)); }
-    if n == 1 { return Ok(Ok(push_node(nodes, &budget, NodeKind::Str(0))?)); }
-    if n == 2 && args[0].as_slice() != b"(" { return Ok(Ok(unary2_node(args, nodes, &budget)?)); }
+    if n == 0 { return Ok(Ok(push_node(nodes, NodeKind::False)?)); }
+    if n == 1 { return Ok(Ok(push_node(nodes, NodeKind::Str(0))?)); }
+    if n == 2 && args[0].as_slice() != b"(" { return Ok(Ok(unary2_node(args, nodes)?)); }
     if n == 3 {
-        if let Some(op) = binary_op_of_arg(args[1].as_slice()) { return Ok(Ok(push_node(nodes, &budget, NodeKind::Binary(op, 0, 2, true))?)); }
+        if let Some(op) = binary_op_of_arg(args[1].as_slice()) { return Ok(Ok(push_node(nodes, NodeKind::Binary(op, 0, 2, true))?)); }
     }
     if n == 4 && args[0].as_slice() == b"!" {
         if let Some(op) = binary_op_of_arg(args[2].as_slice()) {
-            let b = push_node(nodes, &budget, NodeKind::Binary(op, 1, 3, true))?;
-            return Ok(Ok(push_node(nodes, &budget, NodeKind::Not(b))?));
+            let b = push_node(nodes, NodeKind::Binary(op, 1, 3, true))?;
+            return Ok(Ok(push_node(nodes, NodeKind::Not(b))?));
         }
     }
     parse_descent(ctx, args, nodes)
