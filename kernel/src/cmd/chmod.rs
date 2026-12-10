@@ -107,3 +107,89 @@ fn apply_sym(clauses: &[Clause], cur: u32, is_dir: bool) -> u32 {
 fn start(_ctx: &mut CmdCtx<'_>, _args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(CmdPoll::Done(0))
 }
+fn mode_error(ctx: &mut CmdCtx<'_>, word: &[u8]) -> Result<CmdPoll, Fail> {
+    support::write_stderr_parts(ctx, &[b"chmod: invalid mode: '", word, b"'\n"])?;
+    Ok(CmdPoll::Done(1))
+}
+
+/// Buffers one `cannot access` diagnostic for emission after stdout; `NoSpace` is a `Fail`.
+fn diag(ctx: &CmdCtx<'_>, tail: &mut KVec<KBytes>, path: &[u8], code: Code) -> Result<(), Fail> {
+    if code == Code::NoSpace { return Err(fs_err::fail_of(code)); }
+    let line = super::cmd_mkdir::diag_line("chmod", b"cannot access", path, code, ctx.live_budget())?;
+    tail.try_push(line)?;
+    Ok(())
+}
+
+fn limit_u32(ctx: &CmdCtx<'_>, name: &str, fallback: u32) -> u32 {
+    let lim = ctx.limits();
+    crate::limits::index_of(name).and_then(|i| lim.vals.get(i)).map_or(fallback, |&v| v.min(u64::from(u32::MAX)) as u32)
+}
+
+fn push_octal(out: &mut KBytes, mode: u32) -> Result<(), MemError> {
+    let mut buf = [0u8; 12];
+    let (mut n, mut i) = (mode, buf.len());
+    loop {
+        i = i.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(i) { *slot = b'0' + (n & 7) as u8; }
+        n >>= 3;
+        if n == 0 { break; }
+    }
+    let digits = buf.get(i..).unwrap_or(b"0");
+    for _ in digits.len()..4 { out.try_push(b'0')?; }
+    out.try_extend_from_slice(digits)
+}
+
+fn verbose_line(ctx: &CmdCtx<'_>, path: &[u8], mode: u32) -> Result<KBytes, MemError> {
+    let mut line = KBytes::new_in(ctx.live_budget());
+    line.try_extend_from_slice(b"mode of '")?;
+    line.try_extend_from_slice(path)?;
+    line.try_extend_from_slice(b"' changed to ")?;
+    push_octal(&mut line, mode)?;
+    line.try_push(b'\n')?;
+    Ok(line)
+}
+
+fn owned(slice: &[u8], ctx: &CmdCtx<'_>) -> Result<KBytes, MemError> {
+    crate::util::bytes_in(slice, ctx.live_budget())
+}
+
+struct Chmod {
+    ops: KVec<KBytes>,
+    parsed: Parsed,
+    idx: usize,
+    phase: Phase,
+    in_flight: Option<VfsAccess>,
+    failed: bool,
+    targets: KVec<KBytes>,
+    t_idx: usize,
+    pending: u32,
+    max_depth: u32,
+    max_entries: u32,
+    recursive: bool,
+    verbose: bool,
+    tail: KVec<KBytes>,
+}
+
+impl Chmod {
+    fn operand(&self) -> &[u8] { self.ops.get(self.idx).map_or(b"", KBytes::as_slice) }
+    fn target(&self) -> &[u8] { self.targets.get(self.t_idx).map_or(b"", KBytes::as_slice) }
+    fn enter_target(&mut self) {
+        match &self.parsed {
+            Parsed::Oct(v) => { self.pending = *v; self.phase = Phase::ChmodOne; }
+            Parsed::Sym(_) => self.phase = Phase::StatOne,
+        }
+    }
+    fn next_target(&mut self) {
+        self.t_idx = self.t_idx.saturating_add(1);
+        if self.t_idx >= self.targets.len() {
+            self.idx = self.idx.saturating_add(1);
+            self.phase = Phase::Load;
+        } else {
+            self.enter_target();
+        }
+    }
+    fn skip_operand(&mut self) {
+        self.idx = self.idx.saturating_add(1);
+        self.phase = Phase::Load;
+    }
+}
