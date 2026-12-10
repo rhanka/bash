@@ -1,5 +1,4 @@
-// L9b S6 direct tests: cp traversal limits (section 5.32 row 12), directory merge and
-// metadata (P-L9b-17, section 7 gate 3), and snapshot-pinned texts.
+// L9b S6 direct tests: traversal limits (5.32 row 12), directory metadata (P-L9b-17), snapshot texts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Bash, INTERNAL, dec, enc, internal, module } from "./kt.mjs";
@@ -15,21 +14,26 @@ const FILES = {
   "/home/user/destdir/keep.txt": "keep\n",
 };
 
-function probed(executionLimits) {
-  const last = {};
-  const hooks = {
-    onEngine({ Fiber }) {
-      for (const name of ["run", "resume"]) {
-        const orig = Fiber.prototype[name];
-        Fiber.prototype[name] = function (...args) {
-          const r = orig.apply(this, args);
-          if (r.tag === "done") Object.assign(last, { status: r.val.status, limit: r.val.limitName });
-          return r;
-        };
-      }
-    },
-  };
-  return { bash: new Bash({ executionLimitProfile: "normal", executionLimits, cwd: "/home/user", files: FILES, [INTERNAL]: hooks }), last };
+// One probe for both uses: `fuel` forces 1-unit run slices (yieldedOutput counts bytes drained while paused).
+function probed(executionLimits, fuel = false, extra = {}) {
+  const last = {}; let yields = 0, yieldedOutput = 0;
+  const bash = new Bash({ executionLimitProfile: "normal", executionLimits, cwd: "/home/user", files: FILES, ...extra,
+    [INTERNAL]: { onEngine({ Fiber }) {
+      let paused = false;
+      const wrap = (orig, force) => function (...args) {
+        const r = orig.apply(this, force ? [1n] : args);
+        paused = r.tag === "out-of-fuel";
+        if (paused) yields++;
+        if (r.tag === "done") Object.assign(last, { status: r.val.status, limit: r.val.limitName });
+        return r;
+      };
+      Fiber.prototype.run = wrap(Fiber.prototype.run, fuel);
+      Fiber.prototype.resume = wrap(Fiber.prototype.resume, false);
+      const takeStdout = Fiber.prototype.takeStdout;
+      Fiber.prototype.takeStdout = function (max) { const b = takeStdout.call(this, max); if (paused) yieldedOutput += b.length; return b; };
+    } },
+  });
+  return { bash, last, get yields() { return yields; }, get yieldedOutput() { return yieldedOutput; } };
 }
 
 test("snapshot-pinned texts: cp missing operand", async () => {
@@ -48,8 +52,7 @@ test("cp traversal pre-flight: depth and entries limits end the exec with the tr
   const runs = [
     [{ maxTraversalDepth: 1, maxTraversalEntries: 100 }, "maxTraversalDepth"],
     [{ maxTraversalDepth: 100, maxTraversalEntries: 1 }, "maxTraversalEntries"],
-    // Entries are judged before depth (section 5.32 row 12).
-    [{ maxTraversalDepth: 1, maxTraversalEntries: 1 }, "maxTraversalEntries"],
+    [{ maxTraversalDepth: 1, maxTraversalEntries: 1 }, "maxTraversalEntries"], // entries judged before depth
   ];
   for (const [limits, name] of runs) {
     const { bash, last } = probed(limits);
@@ -73,36 +76,25 @@ test("cp traversal failure keeps earlier operands and their verbose output", asy
 
 test("cp directory metadata: fresh destinations are 0755 at epoch, merged ones keep theirs (P-L9b-17)", async () => {
   const bash = new Bash({ cwd: "/home/user", files: FILES });
-  await bash.fs.chmod("/home/user/d", 0o740);
-  await bash.fs.utimes("/home/user/d", new Date(0), new Date(123456789000));
-  await bash.fs.chmod("/home/user/parent/d", 0o700);
-  await bash.fs.utimes("/home/user/parent/d", new Date(0), new Date(987654321000));
+  await bash.fs.chmod("/home/user/d", 0o740); await bash.fs.utimes("/home/user/d", new Date(0), new Date(123456789000));
+  await bash.fs.chmod("/home/user/parent/d", 0o700); await bash.fs.utimes("/home/user/parent/d", new Date(0), new Date(987654321000));
   const r = await bash.exec("cp -r d fresh; cp -r d parent");
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["", "", 0]);
-  const fresh = await bash.fs.stat("/home/user/fresh");
-  assert.deepEqual([fresh.mode, fresh.mtime.getTime()], [0o755, 0]);
-  const freshSub = await bash.fs.stat("/home/user/fresh/sub");
-  assert.deepEqual([freshSub.mode, freshSub.mtime.getTime()], [0o755, 0]);
-  const merged = await bash.fs.stat("/home/user/parent/d");
-  assert.deepEqual([merged.mode, merged.mtime.getTime()], [0o700, 987654321000]);
+  for (const [p, mode, mtime] of [["/home/user/fresh", 0o755, 0], ["/home/user/fresh/sub", 0o755, 0], ["/home/user/parent/d", 0o700, 987654321000]]) {
+    const s = await bash.fs.stat(p); assert.deepEqual([s.mode, s.mtime.getTime()], [mode, mtime], p);
+  }
   assert.deepEqual((await bash.fs.readFile("/home/user/parent/d/only.txt")).toString(), "keep\n");
   assert.deepEqual((await bash.fs.readFile("/home/user/parent/d/f.txt")).toString(), "eff\n");
 });
 
-// Round-2 blocking (PR #109): a cp suspended on a host VfsAccess and then cancelled must
-// drop its frame buffers. The operand copies are ~40 kB, so the leak is visible in the
-// engine usage after cancel (measured: 43,154 B above the pre-spawn baseline with the
-// ManuallyDrop frame, 3,065 B with the folded plain-field frame).
+// Round-2 blocking: cancelling a cp suspended on a host access must drop its ~40 kB frame buffers.
 test("cp suspended on a host access releases its buffers when the fiber is cancelled", () => {
   const { engine } = new Instance(module, internal());
   engine.configure(2048n * 65_536n);
   const vfs = engine.Vfs.create(10_000_000n);
   vfs.mountHost(enc("/host"), 1);
-  const shell = engine.Shell.create(vfs, {
-    limits: { profile: "micro", overrides: [] },
-    grants: { customCommands: true, hostFs: true },
-    customCommands: [], env: [], cwd: undefined, defaultLayout: false, trace: false, coverage: false,
-  });
+  const shell = engine.Shell.create(vfs, { limits: { profile: "micro", overrides: [] }, grants: { customCommands: true, hostFs: true },
+    customCommands: [], env: [], cwd: undefined, defaultLayout: false, trace: false, coverage: false });
   const before = engine.usage().used;
   const fiber = engine.Fiber.spawn(shell, undefined, {
     script: enc(`cp /host/${"x".repeat(20_000)}.txt /copy`), args: [], env: [], replaceEnv: false, rawScript: false,
@@ -115,80 +107,30 @@ test("cp suspended on a host access releases its buffers when the fiber is cance
   assert.ok(engine.usage().used - before < 10_000n, "cancel released the suspended cp frame");
 });
 
-// Fix4 (review Blocking 1 on PR #119): the cp flush must suspend on a yield and
-// resume at the chunk boundary, never spin inside the call discarding the yield
-// (the condition only clears when control returns to the host). One-unit fuel
-// slices yield after at most 16 ticks; the verbose buffer below spans dozens of
-// BYTE_CHUNK pieces, so a yield must land mid-flush. `yieldedOutput` counts
-// stdout bytes drained while paused, which for cp can only happen after a flush
-// chunk was already written.
-function fuelProbe(options) {
-  let yields = 0;
-  let yieldedOutput = 0;
-  const last = {};
-  const bash = new Bash({
-    ...options,
-    [INTERNAL]: { onEngine({ Fiber }) {
-      let paused = false;
-      const wrap = (orig, forceFuel) => function (...args) {
-        const step = orig.apply(this, forceFuel ? [1n] : args);
-        paused = step.tag === "out-of-fuel";
-        if (paused) yields++;
-        if (step.tag === "done") Object.assign(last, { status: step.val.status, limit: step.val.limitName });
-        return step;
-      };
-      Fiber.prototype.run = wrap(Fiber.prototype.run, true);
-      Fiber.prototype.resume = wrap(Fiber.prototype.resume, false);
-      const takeStdout = Fiber.prototype.takeStdout;
-      Fiber.prototype.takeStdout = function (max) {
-        const bytes = takeStdout.call(this, max);
-        if (paused) yieldedOutput += bytes.length;
-        return bytes;
-      };
-    } },
-  });
-  return { bash, last, get yields() { return yields; }, get yieldedOutput() { return yieldedOutput; } };
-}
-
+// Fix4: the cp flush suspends on yield and resumes at the chunk boundary (never spins discarding it);
+// 1-unit fuel on a buffer spanning dozens of BYTE_CHUNK pieces must yield mid-flush.
 function flushFixture() {
-  const files = {
-    "/home/user/d/f.txt": "eff\n",
-    "/home/user/d/sub/g.txt": "gee\n",
-    "/home/user/destdir/keep.txt": "keep\n",
-  };
-  const names = [];
-  for (let i = 0; i < 64; i++) {
-    const name = `a${i}-` + "x".repeat(56) + ".txt";
-    names.push(name);
-    files[`/home/user/${name}`] = "x\n";
-  }
+  const files = { "/home/user/d/f.txt": "eff\n", "/home/user/d/sub/g.txt": "gee\n", "/home/user/destdir/keep.txt": "keep\n" };
+  const names = Array.from({ length: 64 }, (_, i) => `a${i}-` + "x".repeat(56) + ".txt");
+  for (const n of names) files[`/home/user/${n}`] = "x\n";
   return { files, names, out: names.map((n) => `'${n}' -> 'destdir/${n}'\n`).join("") };
 }
 
 test("cp flush suspends and resumes mid-buffer under one-unit fuel (traversal failure)", async () => {
   const { files, names, out } = flushFixture();
-  const probe = fuelProbe({
-    executionLimitProfile: "normal",
-    executionLimits: { maxTraversalDepth: 1, maxTraversalEntries: 100 },
-    cwd: "/home/user", files,
-  });
+  const probe = probed({ maxTraversalDepth: 1, maxTraversalEntries: 100 }, true, { files });
   const r = await probe.bash.exec(`cp -v -r ${names.join(" ")} d destdir`);
   assert.deepEqual([r.exitCode, probe.last.limit, r.stderr], [126, "maxTraversalDepth", "bash: maxTraversalDepth exceeded\n"]);
   assert.equal(r.stdout, out);
-  assert.ok(probe.yields > 0, "the flush was sliced by fuel yields");
-  assert.ok(probe.yieldedOutput > 0, "a yield landed after flush output was written, before the limit was raised");
+  assert.ok(probe.yields > 0 && probe.yieldedOutput > 0 && probe.yieldedOutput < r.stdout.length, "a yield landed mid-flush, before the limit was raised");
   assert.equal((await probe.bash.fs.stat(`/home/user/destdir/${names[0]}`)).isFile, true);
   await assert.rejects(probe.bash.fs.stat("/home/user/destdir/d"), { code: "ENOENT" });
 });
 
 test("cp flush suspends and resumes mid-buffer under one-unit fuel (normal completion)", async () => {
   const { files, names, out } = flushFixture();
-  const probe = fuelProbe({ cwd: "/home/user", files });
+  const probe = probed(undefined, true, { files });
   const r = await probe.bash.exec(`cp -v ${names.join(" ")} missing.txt destdir`);
-  assert.deepEqual([r.stdout, r.stderr, r.exitCode],
-    [out, "cp: cannot stat 'missing.txt': No such file or directory\n", 1]);
-  assert.ok(probe.yields > 0, "the flush was sliced by fuel yields");
-  assert.ok(probe.yieldedOutput > 0, "a yield landed after flush output was written");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], [out, "cp: cannot stat 'missing.txt': No such file or directory\n", 1]);
+  assert.ok(probe.yields > 0 && probe.yieldedOutput > 0 && probe.yieldedOutput < r.stdout.length, "a yield landed mid-flush");
 });
-
-
