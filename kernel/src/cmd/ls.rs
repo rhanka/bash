@@ -1,4 +1,4 @@
-use super::{support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
+use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::io;
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::{BatchOk, BatchOp, Code, HostKind, Kind, Ok_, Op, Stat};
@@ -103,7 +103,7 @@ impl Frame {
         self.ops.get(idx).map_or(b"".as_slice(), KBytes::as_slice)
     }
 
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    fn run(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             match self.phase {
                 0 => {
@@ -190,100 +190,42 @@ impl Frame {
     }
 }
 
+impl CmdFrame for Frame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        self.run(ctx, outcome)
+    }
+}
+
 fn name_cmp(a: &[u8], b: &[u8]) -> Ordering {
     utf16(a).cmp(utf16(b)).then_with(|| a.cmp(b))
 }
 
-fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
-    let (opts, _op_idx) = match scan(ctx, &args)? { Ok(v) => v, Err(poll) => return Ok(poll) };
-    let operand = args.pop();
-    let spelling = operand.as_deref().unwrap_or(b".");
-    io::charge_resolve(ctx, spelling)?;
-    let path = match ctx.vfs().resolve(ctx.cwd(), spelling) {
-        Ok(path) => path,
-        Err(code) => return missing(ctx, spelling, code),
+    let (opts, op_idx) = match scan(ctx, &args)? { Ok(v) => v, Err(poll) => return Ok(poll) };
+    let budget = ctx.live_budget();
+    let mut ops = KVec::new_in(budget);
+    for &i in op_idx.as_slice() {
+        let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
+        ops.try_push(bytes_in(w, budget)?)?;
+    }
+    let given = ops.len();
+    if given == 0 { ops.try_push(bytes_in(b".", budget)?)?; }
+    let mut frame = Frame {
+        opts, ops, given, phase: 0, idx: 0, in_flight: None,
+        items: KVec::new_in(budget), diags: KVec::new_in(budget), out: KVec::new_in(budget),
+        pos: 0, checked: false, fail2: false, emitted: false,
+        files_idx: KVec::new_in(budget), dirs_idx: KVec::new_in(budget), all_idx: KVec::new_in(budget),
     };
-    let mut ls = Ls { operand, path, listing: false, entries: None, opts };
-    let poll = ls.resume(ctx, None)?;
+    let poll = frame.run(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
-        let frame = KBox::try_new_in(ls, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(crate::kbox_unsize!(frame, dyn CmdFrame));
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
+        ctx.suspend(dyn_frame(boxed));
     }
     Ok(poll)
 }
 
-struct Ls {
-    operand: Option<KBytes>,
-    path: KBytes,
-    listing: bool,
-    entries: Option<Listing>,
-    opts: Opts,
-}
 
-fn missing(ctx: &mut CmdCtx<'_>, operand: &[u8], code: Code) -> Result<CmdPoll, Fail> {
-    if code == Code::NoSpace {
-        return Err(MemError::Ceiling.into());
-    }
-    ctx.stderr(b"ls: ")?;
-    ctx.stderr(operand)?;
-    ctx.stderr(b": No such file or directory\n")?;
-    Ok(CmdPoll::Done(2))
-}
-
-impl CmdFrame for Ls {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        let operand = self.operand.as_deref().unwrap_or(b".");
-        if let Some(entries) = &mut self.entries {
-            return entries.resume(ctx, &self.path, operand);
-        }
-        loop {
-            if outcome.is_none() {
-                if ctx.should_yield() {
-                    return Ok(CmdPoll::Yield);
-                }
-                io::charge_path(ctx, self.path.len())?;
-                let op = if self.listing { BatchOp::ReadDir } else { BatchOp::Stat };
-                match io::host_op(ctx, &self.path, op) {
-                    Ok(Some(req)) => return Ok(CmdPoll::Host(req)),
-                    Ok(None) => {}
-                    Err(code) => return missing(ctx, operand, code),
-                }
-            }
-            if self.listing {
-                if let Some(reply) = outcome {
-                    let entries = match mounted_names(ctx, reply)? {
-                        Ok(entries) => entries,
-                        Err(code) => return missing(ctx, operand, code),
-                    };
-                    let mut listing = Listing::new(ctx, self.opts.all);
-                    listing.pending = Some(entries);
-                    self.entries = Some(listing);
-                }
-                let entries = self.entries.get_or_insert_with(|| Listing::new(ctx, self.opts.all));
-                return entries.resume(ctx, &self.path, operand);
-            }
-            let dir = match outcome.take() {
-                Some(reply) => io::reply(reply).and_then(|ok| match ok {
-                    BatchOk::Info(info) => Ok(matches!(info.kind, HostKind::Directory)),
-                    _ => Err(Code::Io),
-                }),
-                None => {
-                    ctx.vfs().op(Op::Stat(&self.path)).map(|ok| matches!(ok, Ok_::Info(info) if info.kind == Kind::Dir))
-                }
-            };
-            match dir {
-                Ok(true) => self.listing = true,
-                Ok(false) => {
-                    ctx.stdout(operand)?;
-                    ctx.stdout(b"\n")?;
-                    return Ok(CmdPoll::Done(0));
-                }
-                Err(code) => return missing(ctx, operand, code),
-            }
-        }
-    }
-}
 
 enum ListError {
     Fs(Code),
@@ -323,13 +265,14 @@ struct Listing {
     work: u64,
     all: u8,
     pseudo_done: bool,
+    err: Option<Code>,
 }
 
 impl Listing {
     fn new(ctx: &CmdCtx<'_>, all: u8) -> Self {
         Self {
             names: KMap::new_in(ctx.live_budget()), pending: None, next_key: None,
-            next_name: None, work: 0, all, pseudo_done: false,
+            next_name: None, work: 0, all, pseudo_done: false, err: None,
         }
     }
 
@@ -375,7 +318,7 @@ impl Listing {
             Ok(ControlFlow::Continue(()))
         }) {
             Ok(()) => {}
-            Err(ListError::Fs(code)) => return missing(ctx, operand, code),
+            Err(ListError::Fs(code)) => { self.err = Some(code); return Ok(CmdPoll::Done(2)); }
             Err(ListError::Execution(fail)) => return Err(fail),
         }
         if self.next_key.is_some() {
