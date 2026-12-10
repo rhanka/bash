@@ -28,7 +28,7 @@
   "id": "l6b1/compgen-wordlist",
   "steps": [
     {
-      "script": "compgen -W 'aa bb cc' -- a; echo rc:$?; echo ---; compgen -W 'aa bb cc' -- zz; echo rc:$?; echo ---; compgen -W 'aa bb'; echo rc:$?; echo ---; compgen -W ''; echo rc:$?; echo ---; compgen -W 'aa bb' -W 'cc dd' -- c; echo rc:$?; echo ---; compgen -W 'aa bb cc' a zz; echo rc:$?; echo ---; compgen -W'aa bb' -- b; echo rc:$?; echo ---; compgen -- a; echo rc:$?"
+      "script": "compgen -W 'aa bb cc' -- a; echo rc:$?; echo ---; compgen -W 'aa bb cc' -- zz; echo rc:$?; echo ---; compgen -W 'aa bb'; echo rc:$?; echo ---; compgen -W ''; echo rc:$?; echo ---; compgen -W 'aa bb' -W 'cc dd' -- c; echo rc:$?; echo ---; compgen -W 'aa bb cc' a zz; echo rc:$?; echo ---; compgen -W'aa bb' -- b; echo rc:$?; echo ---; compgen -W'aa' -- a; echo rc:$?; compgen -W'aa bb'; echo rc:$?; echo ---; compgen -- a; echo rc:$?"
     }
   ],
   "tags": [

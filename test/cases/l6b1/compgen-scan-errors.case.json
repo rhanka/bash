@@ -28,7 +28,7 @@
   "id": "l6b1/compgen-scan-errors",
   "steps": [
     {
-      "script": "compgen -A nosuchact -- x; echo rc:$?; echo ---; compgen -o nosort -- x; echo rc:$?; echo ---; compgen -o nosuchopt; echo rc:$?; echo ---; compgen -W; echo rc:$?; compgen -F; echo rc:$?; compgen -A; echo rc:$?; compgen -o; echo rc:$?; echo ---; compgen -Z -W 'aa' -- a; echo rc:$?; compgen -Z; echo rc:$?; echo ---; compgen -G '/w' -W 'aa' -- a; echo rc:$?; echo ---; compgen -W 'aa' -A badact -- a; echo rc:$?"
+      "script": "compgen -A nosuchact -- x; echo rc:$?; echo ---; compgen -o nosort -- x; echo rc:$?; echo ---; compgen -o nosuchopt; echo rc:$?; echo ---; compgen -W; echo rc:$?; compgen -F; echo rc:$?; compgen -A; echo rc:$?; compgen -o; echo rc:$?; echo ---; compgen -Z -W 'aa' -- a; echo rc:$?; compgen -Z; echo rc:$?; echo ---; compgen -G '/w' -W 'aa' -- a; echo rc:$?; echo ---; compgen -W 'aa' -A badact -- a; echo rc:$?; echo ---; compgen -fW 'aa' -- a; echo rc:$?; compgen -Wf -- a; echo rc:$?; compgen -fa -- a; echo rc:$?; compgen -Zf -- a; echo rc:$?; compgen -f -W'aa' -- a; echo rc:$?; compgen -W'aa' -f -- a; echo rc:$?; compgen --foo -W 'aa' -- a; echo rc:$?; compgen -Afile -- a; echo rc:$?"
     }
   ],
   "tags": [

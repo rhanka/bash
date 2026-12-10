@@ -28,7 +28,7 @@
   "id": "l6b1/compgen-files",
   "steps": [
     {
-      "script": "compgen -f -- ''; echo rc:$?; echo ---; compgen -f -- .; echo rc:$?; echo ---; compgen -f -- d/; echo ---; compgen -d -- ''; echo ---; compgen -A file -- a; echo ---; compgen -A directory -- ''; echo ---; compgen -f -- /w/d/..; echo rc:$?; echo ---; compgen -o default -- b; echo ---; compgen -o dirnames -o default -- ''; echo ---; compgen -f -- nosuch/; echo rc:$?; echo ---; compgen -f -- /w/a; echo rc:$?"
+      "script": "compgen -f -- ''; echo rc:$?; echo ---; compgen -f -- .; echo rc:$?; echo ---; compgen -f -- d/; echo ---; compgen -d -- ''; echo ---; compgen -A file -- a; echo ---; compgen -A directory -- ''; echo ---; compgen -f -- /w/d/..; echo rc:$?; echo ---; compgen -o default -- b; echo ---; compgen -o dirnames -o default -- ''; echo ---; compgen -o default -o dirnames -- ''; echo rc:$?; echo ---; compgen -f -- nosuch/; echo rc:$?; echo ---; compgen -f -- /w/a; echo rc:$?"
     }
   ],
   "tags": [
