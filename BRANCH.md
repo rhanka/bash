@@ -1,20 +1,12 @@
 # feat: L9b slice S2 — seq sleep yes (split part 1 of 3)
 
 ## Objective
-Implement L9b slice S2 part 1 (`spec/lots/L9b.md` sections 5.7, 5.10, 5.12,
-5.32–5.34): `seq`, `sleep`, `yes`, plus the `CmdCtx` virtual-clock accessors.
-Three new command names, two new flag ids. The full slice measured +12,308 B
-gzip against the 4,500 cap, so review #108 splits it: (a) this PR keeps
-seq+sleep+yes+virtual-clock, (b) base64+printf completion and (c)
-date+`support/date_parse` move to follow-up patches under `tmp/` (the POSIX
-stamp parser moves with (c) to S5, its only consumer).
+Implement L9b slice S2 part 1 (§§5.7, 5.10, 5.12, 5.32–5.34): `seq`, `sleep`, `yes`, plus virtual-clock accessors. Three new names, two new flag ids. The full slice measured +12,308 B against the 4,500 cap, so review #108 splits it: (a) this PR, (b) base64+printf and (c) date+`support/date_parse` as follow-up patches under `tmp/` (stamp parser to S5).
 
 ## Scope / Guardrails
 - Worktree `tmp/l9b-s2`, branch `feat/l9b-s2-num-time` (base `spec/l9b`).
 - Zero Python, no Docker. All text in English. No AI attribution in commits.
-- Behaviour authority is the oracle cases recorded black-box with
-  `tools/parity-record.mjs` against the just-bash adapter; no reference
-  source is read. Size is tracked against the slice gzip cap (4500).
+- Behaviour authority is the oracle cases recorded black-box with `tools/parity-record.mjs`; no reference source is read. Size tracked against the 4500 slice cap.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:

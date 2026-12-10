@@ -1,5 +1,4 @@
-// L9b S2 parity replay + direct Group D assertions (case 33, proposed
-// S-L9b-4). Split part 1 only; other cases ride in the follow-up patches.
+// L9b S2 parity replay + Group D direct asserts (case 33, proposed S-L9b-4).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
