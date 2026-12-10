@@ -55,6 +55,7 @@ pub(crate) fn scan_plain(ctx: &mut CmdCtx<'_>, cmd: &str, args: &KVec<KBytes>, l
 }
 
 /// One buffered diagnostic line: `<cmd>: <prefix> '<operand>': <reason>\n`.
+#[inline(always)]
 pub(crate) fn diag_line(cmd: &str, prefix: &[u8], operand: &[u8], code: Code, budget: &crate::mem::Budget) -> Result<KBytes, crate::mem::MemError> {
     let mut line = KBytes::new_in(budget);
     for part in [cmd.as_bytes(), b": ".as_slice(), prefix, b" '", operand, b"': ", fs_err::reason(code).as_bytes(), b"\n"] {
@@ -64,6 +65,7 @@ pub(crate) fn diag_line(cmd: &str, prefix: &[u8], operand: &[u8], code: Code, bu
 }
 
 /// Writes buffered diagnostics after stdout is flushed, so a shared sink keeps operand order.
+#[inline(always)]
 pub(crate) fn emit_errs(ctx: &mut CmdCtx<'_>, errs: &KVec<KBytes>) -> Result<(), Fail> {
     for line in errs.iter() {
         support::write_stderr_parts(ctx, &[line])?;
@@ -72,6 +74,7 @@ pub(crate) fn emit_errs(ctx: &mut CmdCtx<'_>, errs: &KVec<KBytes>) -> Result<(),
 }
 
 /// Flushes the buffered verbose lines to stdout; `Done(status)` when the buffer is empty.
+#[inline(always)]
 pub(crate) fn flush_out(ctx: &mut CmdCtx<'_>, out: &KBytes, pos: &mut usize, failed: bool) -> Result<CmdPoll, Fail> {
     if *pos == 0 && !out.is_empty() && !ctx.fiber.out_len_ok(out.len() as u64) { return Err(Fail::Output); }
     while *pos < out.len() {
