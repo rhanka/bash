@@ -1,0 +1,32 @@
+{
+  "id": "l9b-s2/01-help",
+  "title": "yes",
+  "tags": [
+    "s2",
+    "help"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "steps": [
+    {
+      "script": "seq --help"
+    },
+    {
+      "script": "date --help"
+    },
+    {
+      "script": "base64 --help"
+    },
+    {
+      "script": "sleep --help"
+    },
+    {
+      "script": "printf --help"
+    },
+    {
+      "script": "yes --help"
+    }
+  ]
+}
