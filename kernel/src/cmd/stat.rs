@@ -79,11 +79,7 @@ impl Loop {
                 Some(directive) => {
                     match directive {
                         b'n' => temp.try_extend_from_slice(operand)?,
-                        b'N' => {
-                            temp.try_push(b'\'')?;
-                            temp.try_extend_from_slice(operand)?;
-                            temp.try_push(b'\'')?;
-                        }
+                        b'N' => { temp.try_push(b'\'')?; temp.try_extend_from_slice(operand)?; temp.try_push(b'\'')?; }
                         b's' | b'u' | b'g' => push_num(temp, match directive { b's' => info.size, b'u' => uid, _ => gid }, 10, 0)?,
                         b'a' => push_num(temp, u64::from(info.mode), 8, 0)?,
                         b'A' => {
