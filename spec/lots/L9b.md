@@ -252,7 +252,8 @@ six things are shared; each has the rule stated here and nothing else is shared:
    minimum cases 07, 09, 10, 11, 12 and 15 of §6.7, plus any tail case the builder writes with those
    words — listed by id in S7's test file under the single local key `pending-fixtures-s5-s6`. Those
    cases are *pending*, not passing, while the key is present (§7 gate 2), in Group A and Group D
-   alike — case 15 is Group D (`P-L9b-14`) and needs `ln -s` to build its fixture at all — which is
+   alike — cases 12 (Group D on true modes, `P-L9b-15`) and 15 (Group D, `P-L9b-14`) are the pending
+   Group D cases, and both need `ln -s` to build their fixtures at all — which is
    the one exception to unconditional replay and, for a pending Group D case, to the row-key report,
    the positive assertions of item 5 and the negative control of §7 gate 2. A pending Group D case is
    neither verified nor excluded on its row key before `B`; all three are deferred with it.
@@ -260,7 +261,8 @@ six things are shared; each has the rule stated here and nothing else is shared:
    first `main` commit containing both S5 and S6. If S7 has not merged by `B`, the S7 lane rebases on
    `B`, deletes the pending key, and its PR may not merge until
    `node --test test/parity/l9b-s7.test.mjs` passes with no pending key: formerly pending Group A
-   cases diff empty, and every formerly pending Group D case meets item 5 and §7 gate 2 in full
+   cases diff empty, and every formerly pending Group D case (cases 12 and 15) meets item 5 and
+   §7 gate 2 in full
    (reported `excluded` on its row key, exact positive per-step assertions in the same file, and the
    confined negative control); other Group D keys and their assertions of item 5 remain throughout.
    If S7 merged before `B`, the lot stays open at `B`: the
@@ -2394,9 +2396,16 @@ without S5 `chmod` and the `fs` diff carries no times (§7 gate 3).
 Shared files: `banana.txt`, `Apple.txt`, `cherry.txt`, `.dotfile`, `.dotdir/x`, `sub/inner.txt`,
 `sub/deep/leaf.txt`, `exec.sh` (mode 493), `small` (1 byte), size fixtures for 10. Link fixtures come
 from `ln -s` in-step; mtime fixtures from `touch -d '1965-03-04 12:00:00'`-style steps (§6.0 rule 3) —
-exactly the cases whose scripts use those words (at minimum 07, 09, 10, 11, 12, 15, with 15 the
-Group D case among them) are pending under
-`pending-fixtures-s5-s6` in S7's own test file until the post-S5/S6 replay gate (§2.4 item 6).
+exactly the cases whose scripts use those words (at minimum 07, 09, 10, 11, 12, 15) are pending under
+`pending-fixtures-s5-s6` in S7's own test file until the post-S5/S6 replay gate (§2.4 item 6). Two of
+them are pending Group D cases: case 12, Group D on true modes (`P-L9b-15`), and case 15, Group D
+(`P-L9b-14`), because both need `ln -s` to build their fixtures. Before base `B` (§2.4 item 6) both
+are *pending*, not passing, and neither is verified nor excluded on its row key, because for each of
+them the row-key report, the §2.4 item 5 positive assertions and the §7 gate 2 negative control are
+all deferred. At the post-S5/S6 replay gate each of cases 12 and 15 must meet those duties in full
+under its own row key (case 12 under `P-L9b-15`, case 15 under `P-L9b-14`): it reports `excluded` on
+that key, it passes the exact positive per-step assertions of §2.4 item 5 with unaffected steps by
+snapshot equality, and it passes the confined negative control of §7 gate 2.
 
 | Id | What |
 |---|---|
@@ -2425,9 +2434,10 @@ three-level tree with a failing operand in front. Named at record time.
 1. `make check` green (clippy zero warnings on the slice's files), and the lane's size and R4 reports
    delivered (§8).
 2. `node --test test/parity/l9b-s<n>.test.mjs`: every Group A case diffs empty with no local key
-   loaded (S7 only: its pending set of §2.4 item 6 — Group A and Group D cases alike, case 15
-   included — may instead report *pending* before base `B`; at the post-S5/S6 replay gate there the
-   Group A cases must diff empty and each formerly pending Group D case must meet (a), (b) and the
+   loaded (S7 only: its pending set of §2.4 item 6 — Group A and Group D cases alike, cases 12
+   (`P-L9b-15`) and 15 (`P-L9b-14`) included — may instead report *pending* before base `B`; at the
+   post-S5/S6 replay gate there the Group A cases must diff empty and each formerly pending Group D
+   case (cases 12 and 15) must meet (a), (b) and the
    negative control below in full); every other snapshot Group D case (a) reports `excluded`
    under its row key — never counted as a pass — and (b) passes the exact positive per-step
    assertions of §2.4 item 5 in the same file, unaffected steps by snapshot equality; and, as a
