@@ -49,6 +49,7 @@ mod cond_ops;
 #[path = "trap_exec.rs"] mod trap_exec;
 #[path = "simple.rs"] mod simple;
 #[path = "dirstack.rs"] mod dirstack;
+#[path = "type_builtin.rs"] mod type_builtin;
 use super::fdio::FdIo;
 use super::fdtab::{FdTable, FdUndo};
 use fd_sched::is_redir_exec;
