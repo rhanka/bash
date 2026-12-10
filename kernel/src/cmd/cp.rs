@@ -65,17 +65,14 @@ pub(crate) fn scan(
     let mut flags = 0u8;
     let mut operands = KVec::new_in(budget);
     let mut options_done = false;
-    let mut i = 0usize;
-    while let Some(arg) = args.get(i) {
+    for arg in args {
         let w = arg.as_slice();
         if options_done || w == b"-" || !w.starts_with(b"-") {
             operands.try_push(bytes_in(w, budget)?)?;
-            i = i.saturating_add(1);
             continue;
         }
         if w == b"--" {
             options_done = true;
-            i = i.saturating_add(1);
             continue;
         }
         if w.starts_with(b"--") {
@@ -92,7 +89,6 @@ pub(crate) fn scan(
                 Some(b) => flags |= b,
                 None => return Ok(Err(support::unknown_option(ctx, cmd, w)?)),
             }
-            i = i.saturating_add(1);
             continue;
         }
         let mut p = 1usize;
@@ -112,7 +108,6 @@ pub(crate) fn scan(
             }
             p = p.saturating_add(1);
         }
-        i = i.saturating_add(1);
     }
     Ok(Ok(Scanned { flags, operands }))
 }
@@ -265,8 +260,7 @@ impl Loop {
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
         Ok(match self.phase {
             P_SRC_STAT => VfsAccess::stat(ctx, self.src(), true)?,
-            P_WALK1 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth"), limit_u32(ctx, "maxTraversalEntries"))?,
-            P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth").saturating_add(1), limit_u32(ctx, "maxTraversalEntries"))?,
+            P_WALK1 | P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth").saturating_add(u32::from(self.phase - P_WALK1)), limit_u32(ctx, "maxTraversalEntries"))?,
             _ => VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?,
         })
     }
