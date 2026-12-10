@@ -94,7 +94,7 @@ struct Frame {
     files_idx: KVec<usize>, dirs_idx: KVec<usize>, all_idx: KVec<usize>,
     build_idx: usize, cur_idx: usize, cur_path: KBytes,
     dir_scanned: bool, dir_work: u64, dir_count: u64, dir_err: Option<Code>,
-    sub: u8, entries: KVec<Entry>, follow_idx: usize, now_ms: i64,
+    sub: u8, entries: KVec<Entry>, order: KVec<usize>, follow_idx: usize, now_ms: i64,
     clock_asked: bool, clock_done: bool,
     stack: KVec<DirJob>, cur_display: KBytes, cur_fs: KBytes,
     cur_depth: u32, cur_headed: bool, cur_stat: Stat,
@@ -343,8 +343,15 @@ impl Frame {
                                     entries.try_push(Entry { name, node: slot.node, followed: slot.followed, pseudo: false })?;
                                 }
                                 self.entries = entries;
-                                self.entries.as_mut_slice().sort_unstable_by(|x, y| entry_cmp(self.opts.sort, x, y));
-                                if self.opts.reverse { self.entries.as_mut_slice().reverse(); }
+                                self.order.clear();
+                                for i in 0..self.entries.len() { self.order.try_push(i)?; }
+                                let ents = &self.entries;
+                                let esort = self.opts.sort;
+                                self.order.as_mut_slice().sort_unstable_by(|&a, &b| match (ents.get(a), ents.get(b)) {
+                                    (Some(x), Some(y)) => entry_cmp(esort, x, y),
+                                    _ => Ordering::Equal,
+                                });
+                                if self.opts.reverse { self.order.as_mut_slice().reverse(); }
                                 self.follow_idx = 0;
                                 self.sub = 2;
                             }
@@ -380,11 +387,14 @@ impl Frame {
                                 push_plain_u64(&mut block, self.entries.len() as u64)?;
                                 block.try_push(b'\n')?;
                             }
-                            for e in self.entries.as_slice() { render_entry(ctx, &self.opts, e, self.now_ms, &mut block)?; }
+                            for &i in self.order.as_slice() {
+                                if let Some(e) = self.entries.as_slice().get(i) { render_entry(ctx, &self.opts, e, self.now_ms, &mut block)?; }
+                            }
                             self.append_block(&block)?;
                             if self.opts.recursive {
                                 let mut jobs: KVec<DirJob> = KVec::new_in(ctx.live_budget());
-                                for e in self.entries.as_slice() {
+                                for &i in self.order.as_slice() {
+                                    let Some(e) = self.entries.as_slice().get(i) else { continue; };
                                     if e.pseudo { continue; }
                                     let is_dir = match e.node.kind {
                                         Kind::Dir => true,
@@ -602,7 +612,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         files_idx: KVec::new_in(budget), dirs_idx: KVec::new_in(budget), all_idx: KVec::new_in(budget),
         build_idx: 0, cur_idx: 0, cur_path: KBytes::new_in(budget),
         dir_scanned: false, dir_work: 0, dir_count: 0, dir_err: None,
-        sub: 0, entries: KVec::new_in(budget), follow_idx: 0,
+        sub: 0, entries: KVec::new_in(budget), order: KVec::new_in(budget), follow_idx: 0,
         now_ms: ctx.fiber.shell.virt_ms.get() as i64, clock_asked: false, clock_done: false,
         stack: KVec::new_in(budget), cur_display: KBytes::new_in(budget), cur_fs: KBytes::new_in(budget),
         cur_depth: 0, cur_headed: false, cur_stat: pseudo_stat(), trav_entries: 0, trav_work: 0,
