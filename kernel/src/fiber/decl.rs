@@ -383,36 +383,76 @@ impl Fiber {
                 }
             }
         }
-        if rhs.is_none() {
-            if flags.assoc {
-                if let Some(pos) = self.env.position(target.as_slice()) {
-                    drop(self.env.remove_at(pos));
+        if rebinding_n {
+            if rhs.is_some() {
+                self.arrays.clear_attr(target.as_slice(), VarAttrs::INERT_NAMEREF);
+            } else if let Some(v) = pre_val.as_deref() {
+                if !v.is_empty() {
+                    if valid_ref_target(v) {
+                        self.arrays.clear_attr(target.as_slice(), VarAttrs::INERT_NAMEREF);
+                    } else {
+                        self.arrays.set_attr(target.as_slice(), VarAttrs::INERT_NAMEREF, &self.live)?;
+                    }
                 }
-                self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
-                return Ok(());
+            }
+        }
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let sub_args: Option<(ElemKey, Option<&[u8]>, u64, bool, u8)> = if assoc_sub {
+            let key = super::super::expand::strip_key_quotes(sub.map_or(b"", |(_, s)| s));
+            Some((ElemKey::Key(key), Some(key), 0, true, 0))
+        } else {
+            idx_opt.map(|idx| {
+                let assoc = self.arrays.is_assoc(target.as_slice());
+                (ElemKey::Idx(idx), None, idx, assoc, if assoc { 3 } else { 1 })
+            })
+        };
+        if let (Some((sel, key, idx, assoc, mode)), Some(rhs_val)) = (sub_args, rhs) {
+            let prev_at = self.prev_elem(target.as_slice(), sel)?;
+            let final_val = self.decl_final(target.as_slice(), prev_at.as_slice(), rhs_val, append, false, true, true)?;
+            self.store_elem(target.as_slice(), assoc, key, idx, final_val.as_slice(), cap, mode)?;
+            self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
+            return Ok(false);
+        }
+        if rhs.is_none() {
+            if kind.is_declare() && flags.assoc {
+                match self.arrays.arrays.get(target.as_slice()) {
+                    Some(ShellArray::Assoc(_)) => return Ok(false),
+                    Some(ShellArray::Indexed(_)) => {
+                        self.arrays.arrays.remove(target.as_slice());
+                        self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
+                        return Ok(false);
+                    }
+                    None => {
+                        if let Some(pos) = self.env.position(target.as_slice()) {
+                            drop(self.env.remove_at(pos));
+                        }
+                        self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
+                        return Ok(false);
+                    }
+                }
             }
             if self.arrays.arrays.contains_key(target.as_slice()) {
-                return Ok(());
+                return Ok(false);
             }
             if flags.indexed {
                 self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
-                return Ok(());
+                return Ok(false);
             }
             if local_eff {
-                return Ok(());
+                return Ok(false);
             }
-            if flags.set & VarAttrs::EXPORTED != 0 {
+            if kind.is_declare() && flags.set & VarAttrs::EXPORTED != 0 {
                 self.env.set(target.as_slice(), b"", true)?;
-                return Ok(());
+                return Ok(false);
             }
-            return Ok(());
+            if self.env.get(target.as_slice()).is_none() {
+                self.arrays.set_attr(target.as_slice(), VarAttrs::DECLARED, &self.live)?;
+            }
+            return Ok(false);
         }
         let rhs_val = rhs.unwrap_or(b"");
-        let prev = match self.env.get(target.as_slice()) {
-            Some(e) => bytes_in(&e.value, &self.live)?,
-            None => KBytes::new_in(&self.live),
-        };
-        let final_val = self.decl_final(target.as_slice(), prev.as_slice(), rhs_val, append, rebinding_n)?;
+        let prev0 = self.prev_elem(target.as_slice(), ElemKey::Zero)?;
+        let final_val = self.decl_final(target.as_slice(), prev0.as_slice(), rhs_val, append, rebinding_n, true, false)?;
         self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
         let prev_exported = self.env.get(target.as_slice()).is_some_and(|e| e.exported);
         let exported = self.exported_for(flags, target.as_slice(), prev_exported);
