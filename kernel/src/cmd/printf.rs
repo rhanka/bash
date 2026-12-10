@@ -6,7 +6,7 @@ use crate::format::{
     resume_format_escapes, resume_printf, FormatEscapeState, FormatLimitKind, PrintfOpts, PrintfOutput, PrintfState,
 };
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
-use crate::mem::TryClone;
+use crate::mem::{KString, TryClone};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "printf",
@@ -56,7 +56,11 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         ctx.stderr(b"printf: usage: printf format [arguments]\n")?;
         return Ok(CmdPoll::Done(status));
     }
-    let mut frame = Printf { args, fmt_idx, var_name, escape_state: None, state: None, output: None, written: 0 };
+    let mut frame = Printf {
+        args, fmt_idx, var_name, escape_state: None, state: None,
+        bytes: KBytes::new_in(ctx.live_budget()), diagnostic: KString::new_in(ctx.live_budget()),
+        had_error: false, ready: false, written: 0,
+    };
     let poll = frame.resume(ctx, None)?;
     if matches!(poll, CmdPoll::Yield) {
         let frame = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -71,7 +75,10 @@ struct Printf {
     var_name: Option<KBytes>,
     escape_state: Option<FormatEscapeState>,
     state: Option<PrintfState>,
-    output: Option<PrintfOutput>,
+    bytes: KBytes,
+    diagnostic: KString,
+    had_error: bool,
+    ready: bool,
     written: usize,
 }
 
@@ -82,7 +89,7 @@ impl CmdFrame for Printf {
 }
 
 fn resume(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
-    if frame.output.is_some() {
+    if frame.ready {
         return flush(ctx, frame);
     }
     let fiber = &*ctx.fiber;
@@ -120,7 +127,12 @@ fn resume(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
     })? else {
         return Ok(CmdPoll::Yield);
     };
-    frame.output = Some(result);
+    // Store the finished output fields directly (no Option<PrintfOutput> frame slot, r10).
+    let PrintfOutput { bytes, had_error, stderr, stopped: _ } = result;
+    frame.bytes = bytes;
+    frame.diagnostic = stderr;
+    frame.had_error = had_error;
+    frame.ready = true;
     flush(ctx, frame)
 }
 
@@ -132,9 +144,9 @@ fn flush(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
         frame.args.pop();
     }
     frame.args.shrink_to_fit();
-    let result = frame.output.as_ref().ok_or(Fail::Output)?;
-    let stdout = result.bytes.as_slice();
-    let stderr = result.stderr.as_bytes();
+    if !frame.ready { return Err(Fail::Output); }
+    let stdout = frame.bytes.as_slice();
+    let stderr = frame.diagnostic.as_bytes();
     let to_var = frame.var_name.is_some();
     if !to_var && frame.written == 0 && !ctx.fiber.out_len_ok(stdout.len() as u64) {
         return Err(Fail::Output);
@@ -172,5 +184,5 @@ fn flush(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
         let exported = ctx.env().get(name.as_slice()).is_some_and(|entry| entry.exported);
         ctx.env().set(name.as_slice(), stdout, exported)?;
     }
-    Ok(CmdPoll::Done(i32::from(result.had_error)))
+    Ok(CmdPoll::Done(i32::from(frame.had_error)))
 }
