@@ -1118,3 +1118,132 @@ impl Fiber {
                 None => {}
             }
             self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
+            self.write_line(&[line.as_slice(), b"\n".as_slice()])?;
+        }
+        Ok(())
+    }
+
+    /// Named-operand handling for `-p` in the resumable words path.
+    /// (`-f`/`-F` listings deferred to L6a-1b per the split seam.)
+    pub(super) fn decl_named_word(&mut self, _flags: &DeclFlags, item: &[u8]) -> Result<(), Fail> {
+        match self.print_named_p(item)? {
+            true => {
+                self.last_exit = 0;
+                Ok(())
+            }
+            false => Ok(()),
+        }
+    }
+
+    pub(super) fn listing_no_operands(&mut self, kind: DeclKind, flags: &DeclFlags) -> Result<(), Fail> {
+        match kind {
+            DeclKind::Local => {
+                self.print_locals()?;
+                self.last_exit = 0;
+            }
+            DeclKind::Declare | DeclKind::Typeset => {
+                if flags.print {
+                    self.list_p_all(flags)?;
+                    self.last_exit = 0;
+                } else if flags.assoc {
+                    self.list_arrays_kind(true)?;
+                    self.last_exit = 0;
+                } else if flags.indexed {
+                    self.list_arrays_kind(false)?;
+                    self.last_exit = 0;
+                } else {
+                    self.list_bare()?;
+                    self.last_exit = 0;
+                }
+            }
+            DeclKind::Readonly => {
+                self.list_readonly()?;
+                self.last_exit = 0;
+            }
+            DeclKind::Export => {
+                if !flags.unexport {
+                    self.list_exported()?;
+                }
+                self.last_exit = 0;
+            }
+        }
+        Ok(())
+    }
+
+    fn run_decl_operands(&mut self, kind: DeclKind, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
+        let pre_cells = self.frame_cells();
+        let truncate = flags.local_effective(kind, self.vm.call_depth);
+        let mut undo: KVec<DeclUndo> = KVec::new_in(&self.live);
+        let mut sticky = 0;
+        for item in operands {
+            if kind.is_declare() && item.as_slice() == b"--" {
+                continue;
+            }
+            self.last_exit = 0;
+            match self.apply_operand(kind, flags, item.as_slice(), &mut undo) {
+                Ok(true) => {
+                    sticky = 1;
+                    break;
+                }
+                Ok(false) => {}
+                Err(f) if f.is_limit() => {
+                    self.rollback_undo(&mut undo, pre_cells, truncate);
+                    return Err(f);
+                }
+                Err(f) => return Err(f),
+            }
+            if self.last_exit != 0 {
+                sticky = self.last_exit;
+            }
+        }
+        self.last_exit = sticky;
+        Ok(())
+    }
+
+    /// Entry point for the already-expanded dispatch path (`try_shell_builtin`).
+    #[inline(never)]
+    pub(super) fn exec_decl_cmd(&mut self, builtin: &[u8], args: &[KBytes]) -> Result<(), Fail> {
+        let Some(kind) = DeclKind::from_name(builtin) else {
+            self.last_exit = 0;
+            return Ok(());
+        };
+        let mut words: KVec<&[u8]> = KVec::new_in(&self.scratch);
+        for a in args {
+            words.try_push(a.as_slice())?;
+        }
+        let (flags, start) = parse_flag_words(kind, words.as_slice());
+        if let Some((plus, c)) = flags.err {
+            let sign = if plus { b'+' } else { b'-' };
+            let opt = [sign, c];
+            self.diag(&[b"typeset: ", opt.as_slice(), b": invalid option"], 2)?;
+            return Ok(());
+        }
+        if kind == DeclKind::Local && self.vm.call_depth == 0 {
+            self.diag(&[b"local: can only be used in a function"], 1)?;
+            return Ok(());
+        }
+        let operands = &args[start..];
+        if operands.is_empty() {
+            return self.listing_no_operands(kind, &flags);
+        }
+        if kind.is_declare() && flags.print {
+            let mut sticky = 0;
+            for item in operands {
+                self.last_exit = 0;
+                match self.print_named_p(item.as_slice())? {
+                    true => {}
+                    false => { sticky = 1; }
+                }
+                if self.last_exit != 0 {
+                    sticky = self.last_exit;
+                }
+            }
+            self.last_exit = sticky;
+            return Ok(());
+        }
+        self.run_decl_operands(kind, &flags, operands)
+    }
+}
+
+
+
