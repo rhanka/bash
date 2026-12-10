@@ -7,7 +7,7 @@ use super::super::CmdCtx;
 use super::utf8::Utf8Scan;
 use super::Inputs;
 use crate::fiber::{Fail, BYTE_CHUNK};
-use crate::mem::{Budget, KChunks, KVec, MemResult};
+use crate::mem::{KChunks, KVec, MemResult};
 
 /// A line is the half-open byte range `[start, end)` of the input without its `\n`; `had_nl` keeps
 /// whether that `\n` was present. An empty input has no line; a final `\n` does not add a line.
@@ -103,11 +103,9 @@ pub(crate) const K_PASTE: u8 = 4;
 /// polls `inputs` (it acquires its operands itself, section 5.17.2); its
 /// `Inputs` is inert state.
 pub(crate) type LineFrame = super::slice::SliceFrame;
+pub(crate) use super::slice::line_frame;
 
 impl super::slice::SliceFrame {
-    pub(crate) fn new(kind: u8, inputs: Inputs, b: &Budget) -> Self { super::slice::line_frame(kind, inputs, b) }
-
-    pub(crate) fn drop_fields(&mut self) {}
 
     /// Indexes input `idx` once and caches it in `lines` across yields.
     pub(crate) fn ensure_lines(&mut self, ctx: &mut CmdCtx<'_>, idx: usize) -> Result<bool, Fail> {

@@ -1,4 +1,4 @@
-use super::support::{self, lines::{index_into, ix_at, ix_count, line_bytes, LineFrame, LineIx, K_PASTE}, Dash, Inputs};
+use super::support::{self, lines::{index_into, ix_at, ix_count, line_bytes, line_frame, LineFrame, LineIx, K_PASTE}, Dash, Inputs};
 use super::{dyn_frame, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::Code;
@@ -88,13 +88,13 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     let delims = if let Some(loc) = delim_loc { parse_delims(ctx, support::slice_loc(&args, Some(loc)))? } else { parse_delims(ctx, b"\t")? };
     let inert = Inputs::new(ctx, "paste", KVec::new_in(ctx.live_budget()), Dash::Stdin)?;
-    let mut frame = LineFrame::new(K_PASTE, inert, ctx.live_budget());
+    let mut frame = line_frame(K_PASTE, inert, ctx.live_budget());
     frame.operands = operands;
     frame.delims = delims;
     frame.serial = serial;
     let poll = <LineFrame as super::CmdFrame>::resume(&mut frame, ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = match KBox::try_new_in(frame, ctx.live_budget()) { Ok(b) => b, Err((mut back, e)) => { back.drop_fields(); return Err(Fail::Mem(e)); } };
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
         ctx.suspend(dyn_frame(boxed));
     }
     Ok(poll)

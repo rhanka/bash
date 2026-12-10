@@ -1,4 +1,4 @@
-use super::support::{self, lines::{is_text, ix_at, ix_count, line_bytes, LineFrame, K_REV}, Dash, Inputs};
+use super::support::{self, lines::{is_text, ix_at, ix_count, line_bytes, line_frame, LineFrame, K_REV}, Dash, Inputs};
 use super::{dyn_frame, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::TryClone;
@@ -24,10 +24,10 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         operands.try_push(arg.try_clone()?)?;
     }
     let inputs = Inputs::new(ctx, "rev", operands, Dash::Stdin)?;
-    let mut frame = LineFrame::new(K_REV, inputs, ctx.live_budget());
+    let mut frame = line_frame(K_REV, inputs, ctx.live_budget());
     let poll = <LineFrame as super::CmdFrame>::resume(&mut frame, ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = match KBox::try_new_in(frame, ctx.live_budget()) { Ok(b) => b, Err((mut back, e)) => { back.drop_fields(); return Err(Fail::Mem(e)); } };
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
         ctx.suspend(dyn_frame(boxed));
     }
     Ok(poll)
