@@ -26,7 +26,7 @@ pub type KBytes = KVec<u8>;
 /// Shared growth core for every element type: charges `new_bytes - old_bytes`, then allocates or
 /// reallocates. On failure nothing stays charged. `new_bytes` must exceed `old_bytes` and be valid
 /// for `align`; `ptr` must be the live block for `(old_bytes, align)` when `old_bytes` is non-zero.
-fn grow_core(budget: &Budget, ptr: *mut u8, old_bytes: usize, new_bytes: usize, align: usize) -> MemResult<NonNull<u8>> {
+pub(super) fn grow_core(budget: &Budget, ptr: *mut u8, old_bytes: usize, new_bytes: usize, align: usize) -> MemResult<NonNull<u8>> {
     let layout = Layout::from_size_align(new_bytes, align).map_err(|_| MemError::Overflow)?;
     let delta = (new_bytes - old_bytes) as u64;
     budget.charge(delta)?;

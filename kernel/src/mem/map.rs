@@ -12,10 +12,10 @@
 //! the layout of `Leaf` (height 0) or `Internal` (height > 0, which starts with its `Leaf` part); entries
 //! `0..len` are initialised; an internal node has edges `0..=len` initialised, each pointing to a node one
 //! level lower; the tree owns every node and entry.
-use super::alloc::alloc::{alloc, dealloc, Layout};
+use super::alloc::alloc::Layout;
 use super::boxed::{alloc_boxed, free_boxed};
 use super::budget::Budget;
-use super::error::{MemError, MemResult};
+use super::error::MemResult;
 use core::borrow::Borrow;
 use core::cmp::Ordering;
 use core::marker::PhantomData;
@@ -121,10 +121,8 @@ fn alloc_node<K, V>(budget: &Budget, internal: bool) -> MemResult<Node<K, V>> {
 unsafe fn free_node<K, V>(budget: &Budget, n: Node<K, V>, internal: bool) {
     // SAFETY: the caller upholds this function's contract (live nodes of the tree, indexes within the node
     // bounds, ranges that fit), which is what every operation below relies on.
-    unsafe {
-        let layout = node_layout::<K, V>(internal);
-        free_boxed(budget, n.as_ptr() as *mut u8, layout.size(), layout.align());
-    }
+    let layout = node_layout::<K, V>(internal);
+    free_boxed(budget, n.as_ptr() as *mut u8, layout.size(), layout.align());
 }
 
 /// Drops every entry below `n` and frees its nodes.
