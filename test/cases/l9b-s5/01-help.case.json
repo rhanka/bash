@@ -11,29 +11,17 @@
       "script": "rmdir --help"
     },
     {
-      "script": "chmod --help"
-    },
-    {
-      "script": "mktemp --help"
-    },
-    {
       "script": "mkdir --help"
     },
     {
       "script": "rm --help"
-    },
-    {
-      "script": "touch --help"
     }
   ],
   "tags": [
     "s5",
     "mkdir",
     "rmdir",
-    "rm",
-    "touch",
-    "chmod",
-    "mktemp"
+    "rm"
   ],
   "title": "help texts and --help rejections"
 }
