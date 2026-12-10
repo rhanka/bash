@@ -1542,3 +1542,85 @@ mod tests {
     }
 
     #[test]
+    fn human_compare_ranks() -> Result<(), &'static str> {
+        ord(cmp_human(b"1023", b"1K"), Ordering::Less)?;
+        ord(cmp_human(b"2k", b"1M"), Ordering::Less)?;
+        ord(cmp_human(b"-1K", b"-1"), Ordering::Less)?;
+        ord(cmp_human(b"0K", b"0"), Ordering::Equal)?;
+        ord(cmp_human(b"3m", b"1023"), Ordering::Less)?;
+        ord(cmp_human(b"1K", b"1Ki"), Ordering::Equal)?;
+        ord(cmp_human(b"1", b"1K"), Ordering::Less)?;
+        Ok(())
+    }
+
+    #[test]
+    fn month_compare_ranks() -> Result<(), &'static str> {
+        ord(month_rank(b"JAN").cmp(&month_rank(b"feb")), Ordering::Less)?;
+        ord(month_rank(b"xyz").cmp(&month_rank(b"")), Ordering::Equal)?;
+        ord(month_rank(b"  mar").cmp(&month_rank(b"feb")), Ordering::Greater)?;
+        ord(month_rank(b"March").cmp(&month_rank(b"mar")), Ordering::Equal)?;
+        ord(month_rank(b"ma").cmp(&month_rank(b"dec")), Ordering::Less)?;
+        Ok(())
+    }
+
+    #[test]
+    fn version_compare_rules() -> Result<(), &'static str> {
+        ord(cmp_version(b"", b"."), Ordering::Less)?;
+        ord(cmp_version(b".", b".."), Ordering::Less)?;
+        ord(cmp_version(b"..", b".hid"), Ordering::Less)?;
+        ord(cmp_version(b".hid", b"a"), Ordering::Less)?;
+        ord(cmp_version(b"a~", b"a.b"), Ordering::Less)?;
+        ord(cmp_version(b"a01", b"a1"), Ordering::Equal)?;
+        ord(cmp_version(b"v1.tar.gz", b"v1.2.tar.gz"), Ordering::Less)?;
+        ord(cmp_version(b"1.9", b"1.10"), Ordering::Less)?;
+        ord(cmp_version(b"file9", b"file10"), Ordering::Less)?;
+        ord(cmp_version(b"1.9a", b"1.9"), Ordering::Greater)?;
+        ord(cmp_version(b"a1", b"a"), Ordering::Greater)?;
+        Ok(())
+    }
+
+    #[test]
+    fn string_transforms_and_types() -> Result<(), &'static str> {
+        ord(key_ord(b"a-c", b"ab", D)?, Ordering::Greater)?;
+        ord(key_ord(b"B", b"a", F)?, Ordering::Greater)?;
+        ord(key_ord(b"1.5", b"10", D | N)?, Ordering::Greater)?;
+        ord(key_ord(b"ab", b"a", 0)?, Ordering::Greater)?;
+        ord(key_ord(b"", b"a", 0)?, Ordering::Less)?;
+        Ok(())
+    }
+
+    #[test]
+    fn char_offsets_count_scalars() -> Result<(), &'static str> {
+        let line = "éx y".as_bytes();
+        let k = eff(1, 2, false, Some(1), 2, false, 0);
+        if key_slice(line, &k, None) != b"x" {
+            return Err("scalar offset");
+        }
+        let line: &[u8] = &[0xff, b'a', b'b'];
+        let k = eff(1, 2, false, Some(1), 3, false, 0);
+        if key_slice(line, &k, None) != b"ab" {
+            return Err("invalid byte offset");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lines_keys_last_resort() -> Result<(), &'static str> {
+        let budget = ceil_budget()?;
+        let keys = [eff(2, 1, false, Some(2), 0, false, N)];
+        let c = cmp_lines(b"bob 30 x", b"eve 30 y", &keys, None, false, true, &budget)
+            .map_err(|_| "cmp")?;
+        ord(c, Ordering::Less)?;
+        let c = cmp_lines(b"bob 30 x", b"eve 30 y", &keys, None, false, false, &budget)
+            .map_err(|_| "cmp")?;
+        ord(c, Ordering::Equal)?;
+        let keys_r = [eff(2, 1, false, Some(2), 0, false, N | R)];
+        let c = cmp_lines(b"bob 30 x", b"amy 25 y", &keys_r, None, false, true, &budget)
+            .map_err(|_| "cmp")?;
+        ord(c, Ordering::Less)?;
+        let c = cmp_lines(b"bob 30 x", b"eve 30 y", &keys, None, true, true, &budget)
+            .map_err(|_| "cmp")?;
+        ord(c, Ordering::Greater)?;
+        Ok(())
+    }
+
