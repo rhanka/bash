@@ -1,0 +1,19 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "divergence": "V31",
+  "id": "l6b1/div-let-readonly",
+  "steps": [
+    {
+      "script": "readonly R=5; (let R=0; echo \"in:$R\"); echo \"out:$?:$R\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "let",
+    "divergence"
+  ],
+  "title": "Group D P-L6b1-1: let assignment to a readonly variable takes the fatal readonly path"
+}

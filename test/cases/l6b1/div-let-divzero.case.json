@@ -1,0 +1,19 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "divergence": "V32",
+  "id": "l6b1/div-let-divzero",
+  "steps": [
+    {
+      "script": "x=7; let 'x/=0'; echo \"1:$?:$x\"; let 'x%=0'; echo \"2:$?:$x\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "let",
+    "divergence"
+  ],
+  "title": "Group D P-L6b1-2: compound /= and %= by zero are diagnosed and leave the target unchanged (V13 extended to let)"
+}
