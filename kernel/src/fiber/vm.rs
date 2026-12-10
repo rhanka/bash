@@ -392,10 +392,6 @@ pub(super) struct Simple {
     dispatch_ready: bool,
     /// A `declare`-family operand failed: the status stays across later substitutions.
     decl_exit: i32,
-    /// Transactional undo logs of the running declaration builtin (L6a-1): live priors + hidden snapshots.
-    decl_undo: decl::DeclUndoLog,
-    decl_snap_undo: decl::DeclUndoLog,
-    decl_pre_cells: usize,
     /// Fields of the array-literal elements expanded so far (`Some`: holds a substitution).
     arr_vals: KVec<Option<KVec<KBytes>>>,
     pub(super) path: PathSearch,
@@ -836,9 +832,6 @@ impl Fiber {
                         last_arg: KBytes::new_in(&self.live),
                         dispatch_ready: false,
                         decl_exit: 0,
-                        decl_undo: decl::DeclUndoLog::new_in(&self.live),
-                        decl_snap_undo: decl::DeclUndoLog::new_in(&self.live),
-                        decl_pre_cells: 0,
                         arr_vals: KVec::new_in(&self.live),
                         path: PathSearch::default(),
                         ev: None,
@@ -2365,9 +2358,6 @@ impl Fiber {
             self.diag(&[b"local: can only be used in a function"], 1)?;
             return Ok(true);
         }
-        if s.arg_idx == 0 {
-            s.decl_pre_cells = self.frame_cells();
-        }
         s.arg_idx = s.arg_idx.max(consumed);
         if consumed >= words.len() {
             self.listing_no_operands(kind, &flags)?;
@@ -2385,18 +2375,9 @@ impl Fiber {
                     continue;
                 }
                 self.last_exit = 0;
-                match self.apply_operand(kind, &flags, item.as_slice(), &mut s.decl_undo, &mut s.decl_snap_undo) {
-                    Ok(true) => {
-                        s.decl_exit = 1;
-                        break;
-                    }
-                    Ok(false) => {}
-                    Err(f) if f.is_limit() => {
-                        let truncate = flags.local_effective(kind, self.vm.call_depth);
-                        self.rollback_undo(&mut s.decl_undo, &mut s.decl_snap_undo, s.decl_pre_cells, truncate);
-                        return Err(self.decl_limit_of(f)?);
-                    }
-                    Err(f) => return Err(f),
+                if self.apply_operand(kind, &flags, item.as_slice())? {
+                    s.decl_exit = 1;
+                    break;
                 }
                 if self.last_exit != 0 {
                     s.decl_exit = self.last_exit;
@@ -2418,15 +2399,7 @@ impl Fiber {
             let mut pre = core::mem::replace(&mut s.arr_vals, KVec::new_in(&self.live));
             s.arg_idx += 1;
             self.last_exit = 0;
-            match self.apply_literal_operand(kind, &flags, ast, name.as_slice(), append, &groups, &mut pre, &mut s.decl_undo, &mut s.decl_snap_undo) {
-                Ok(()) => {}
-                Err(f) if f.is_limit() => {
-                    let truncate = flags.local_effective(kind, self.vm.call_depth);
-                    self.rollback_undo(&mut s.decl_undo, &mut s.decl_snap_undo, s.decl_pre_cells, truncate);
-                    return Err(self.decl_limit_of(f)?);
-                }
-                Err(f) => return Err(f),
-            }
+            self.apply_literal_operand(kind, &flags, ast, name.as_slice(), append, &groups, &mut pre)?;
             if self.last_exit != 0 {
                 s.decl_exit = self.last_exit;
             }
