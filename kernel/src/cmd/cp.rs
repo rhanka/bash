@@ -1,6 +1,6 @@
 // `cp` (spec L9b section 5.26) and its resumable machine (section 4.3), with buffered output.
 use super::support::{cp_frame, fs_err, SliceFrame};
-use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
+use super::{support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::{Code, Kind};
 use crate::limits::{I_TRAVERSAL_DEPTH, I_TRAVERSAL_ENTRIES};
@@ -129,11 +129,7 @@ pub(crate) fn start_loop(
     }
     let mut frame = cp_frame(ctx, "cp", flags, operands, dest_is_dir, P_SRC_STAT, None)?;
     let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
+    frame.finish(ctx, poll)
 }
 
 fn constructed_dest(dest: &[u8], src: &[u8], budget: &crate::mem::Budget) -> Result<KBytes, Fail> {

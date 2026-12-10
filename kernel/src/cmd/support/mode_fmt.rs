@@ -11,14 +11,12 @@ pub(crate) fn mode_string(kind: Kind, mode: u32, out: &mut [u8; 10]) {
             Kind::Symlink => b'l',
         };
     }
-    let rows: [(u32, u8); 9] = [
-        (0o400, b'r'), (0o200, b'w'), (0o100, b'x'),
-        (0o040, b'r'), (0o020, b'w'), (0o010, b'x'),
-        (0o004, b'r'), (0o002, b'w'), (0o001, b'x'),
-    ];
-    for (i, (bit, letter)) in rows.iter().enumerate() {
+    // Bits are `0o400 >> i` and letters cycle `rwx`, so no table is kept.
+    let letters = [b'r', b'w', b'x'];
+    for i in 0..9usize {
         if let Some(slot) = out.get_mut(i.saturating_add(1)) {
-            *slot = if mode & bit != 0 { *letter } else { b'-' };
+            let letter = letters.get(i % 3).copied().unwrap_or(b'-');
+            *slot = if mode & (0o400u32 >> i) != 0 { letter } else { b'-' };
         }
     }
 }

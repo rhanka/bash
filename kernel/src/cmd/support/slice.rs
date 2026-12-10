@@ -47,6 +47,17 @@ fn copy_seg(dst: &mut [u8], filled: &mut usize, seg: &[u8], seg_start: usize, po
 }
 
 impl SliceFrame {
+    /// Shared suspend tail (review size saving 1): box the folded frame and suspend
+    /// it unless the first resume already finished, paying this code once.
+    #[inline(never)]
+    pub(crate) fn finish(self, ctx: &mut CmdCtx<'_>, poll: CmdPoll) -> Result<CmdPoll, Fail> {
+        if !matches!(poll, CmdPoll::Done(_)) {
+            let boxed = KBox::try_new_in(self, ctx.live_budget()).map_err(|(_, e)| e)?;
+            ctx.suspend(dyn_frame(boxed));
+        }
+        Ok(poll)
+    }
+
     fn prepare_output(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let mut total: u64 = 0;
         for (i, (inp, &(start, end))) in self.inputs.inputs().iter().zip(self.ranges.iter()).enumerate() {
@@ -165,9 +176,5 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
         fpos: 0, fchecked: false,
     };
     let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
+    frame.finish(ctx, poll)
 }
