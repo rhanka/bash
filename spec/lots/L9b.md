@@ -978,3 +978,143 @@ Per operand: `VfsAccess::remove(operand, recursive = false, force = false)`. The
 **file** operand as `Not a directory`, which the VFS remove of a file would not do — so first
 `stat(follow = false)`: any kind other than `Dir` (a symlink included, even to a directory) is answered
 through `fs_err::diag(ctx, "rmdir", "remove", operand, NotDirectory)` and never removed (`ref` for a
+file operand; the symlink row is `unverified`). When the stat itself fails its code is diagnosed the
+same way and no remove runs. Otherwise the remove runs and its code is diagnosed the same way
+(`NotEmpty` ⇒ `Directory not empty`). With `-p`, after the operand itself the
+machine repeats the same two calls for each ancestor (parent as typed) until one fails or none is left;
+an ancestor failure is diagnosed and makes the final status 1, **including** a not-empty ancestor
+(`GNU`, `P-L9b-10`: the reference silently stops at a non-empty parent with status 0). Ancestors of a
+plain name (no `/`) are none; `.` stops the chain (a parent computed as `.` or `/` is not attempted,
+`unverified`).
+
+### 5.22 `rm` (S5)
+
+Usage: `rm [OPTION]... FILE...`. No `--help` (`unrecognized option '--help'`, 1). Scan as `mkdir`.
+
+| Word | Effect |
+|---|---|
+| `-r`, `-R`, `--recursive` | Remove directories and their contents |
+| `-f`, `--force` | A missing operand is not an error (no other diagnostic class is suppressed: `rm -f <dir>` still answers `Is a directory`, `ref`) |
+| `-v`, `--verbose` | On each success print `removed '<operand as typed>'\n` — one line per operand, even for a whole `-r` tree (`ref`) |
+| `-d` | Invalid option (as any other letter). `-i` likewise: there is no interactive mode |
+
+No operand (even with `-f` alone): `rm: missing operand`, 1. Per operand, the §4.3 rule-3 shape:
+
+1. `stat(follow = false)`. On `NotFound`: silent success with `-f`, else `fs_err::diag(ctx, "rm",
+   "remove", operand, NotFound)`. Any other error than `NotFound` is diagnosed the same way.
+2. Kind `Dir` and not recursive: `fs_err::diag(.., IsDirectory)` — never removed, even when empty.
+3. Otherwise `VfsAccess::remove(operand, recursive, force = -f)`; its code is diagnosed the same way.
+
+A symlink is removed itself, never followed, trailing slash or not (the operand resolves as one key in
+the VFS; `ref`). Operand `.`, `..` and the empty operand resolve into the VFS like any other: `.` is the
+cwd directory and answers through row 2 (`ref`: `Is a directory`). There is no refusal of `/` beyond
+what these rows do (the volume root is a directory; `-r` on it is the VFS's answer).
+
+### 5.23 `touch` (S5)
+
+Usage: `touch [OPTION]... FILE...`. No `--help` (`unrecognized option '--help'`, 1). Scan as `mkdir`;
+
+| Word | Effect |
+|---|---|
+| `-a`, `-m` | Change only the access time / only the modification time (both together = both, the default) |
+| `-c`, `--no-create` | Do not create a missing file (silent, still success, `ref`) |
+| `-d STRING`, `--date STRING` (attached, `=` and separate forms) | The time is `parse_date_ms(STRING, now)` (§5.8.1) instead of now |
+| `-t STAMP` (attached or separate) | The time is `parse_stamp_ms(STAMP, now)`: `[[CC]YY]MMDDhhmm[.ss]` read as UTC against the current virtual year; field overflows roll over like §5.8.1 and the seconds default to 0 |
+| `-r REFFILE` (attached or separate) | The time is REFFILE's `stat(follow = true).mtime_ms` |
+
+`-d`, `-t` and `-r`: the last one given wins. This is `GNU` where it counts (`P-L9b-11`): the reference
+consumes `-r` and `-t` **and ignores them** (times stay "now", a missing reference file and a garbage
+stamp are alike silent), and its `-d` reads `@`-numbers as JavaScript year strings (`touch -d @0` sets
+2000-01-01, `@60` sets 1960). The failures of this command (status 1, nothing touched, before any VFS
+call): no FILE operand → `touch: missing operand`; an unparseable `-d` →
+`touch: invalid date format '<STRING as typed>'` (this text is the reference's own for the strings even
+its parser rejects, `ref`); an unparseable `-t` → `touch: invalid date format '<STAMP>'` (same text,
+`GNU` row); `-r` whose stat fails →
+`touch: failed to get attributes of '<REFFILE>': <reason>` with the §4.2 reason words (`GNU` row). A
+value-taking option with no following word is `touch: option requires an argument -- '<letter>'`,
+status 1 (`unverified`; the slice records it and amends if needed).
+
+Per operand (the "now" of §4.4, one time `t` computed once per invocation): `stat(follow = true)`.
+
+- Found: `VfsAccess::utimes(operand, atime, mtime)` with `atime = t` when `-a` or neither flag is given
+  else the old `mtime_ms` (the kernel's `Stat` carries no atime — the access time is unobservable
+  through `stat`, §9.2), and symmetrically for `mtime`. The kernel's `utimes` follows a final symlink,
+  so a dangling link creates and stamps its target — the L7a row V15 already registered for the same
+  through-link writes, cited not duplicated (§9.3 item 3). A failure is `fs_err::diag(ctx, "touch",
+  "touch", operand, code)`.
+- `NotFound`: with `-c`, nothing happens (success). Otherwise create:
+  `VfsAccess::write_all(operand, b"", append = false, auto_parents = true, mode = None, mtime =
+  Some(t))` (missing parents are made, `ref`, the VFS's own write rule); its failure is diagnosed the
+  same way. Any other stat error is diagnosed and the operand skipped.
+
+### 5.24 `chmod` (S5)
+
+Usage: `chmod [OPTION]... MODE FILE...`. The `--help` rule applies first (`ref`). Scan: left to right
+until MODE is taken; `-R`, `--recursive` and `-v`, `--verbose` are options, the first `--` ends them
+(MODE may then start with `-`), and the first word that is not an option word **in that position** is
+MODE — so `chmod -x file` treats `-x` as a symbolic MODE (`ref`). After MODE every word is a FILE
+(options before MODE only; `unverified` for options after MODE, the spec takes GNU's word-order rule of
+the table: a `-v` after MODE is a file named `-v`).
+
+MODE grammar (`ref`):
+
+1. **Octal**: one or more ASCII digits all in `0-7` → the value read in base 8, accumulated into `u32`
+   (so `12345` stores the 15-bit pattern the filesystem shows back in `stat`; a word whose value passes
+   `u32::MAX` is invalid).
+2. **Symbolic**: comma-separated clauses `[who]* op [perms]*` where `who` is any of `u g o a` (empty
+   means `a`, but see the `X` row), `op` is one of `+ - =`, and `perms` is any of `r w x X s t`
+   (possibly empty: `u+` is a legal no-op). `s` sets setuid on `u`, setgid on `g`, nothing on `o`; `t`
+   sets the sticky bit regardless of `who`; `X` acts as `x` **only when the target is a directory or
+   already has some execute bit** (`GNU`, `P-L9b-12`: the reference treats `X` as `x` unconditionally).
+   Copying a class (`g=u`) is not part of the grammar. The umask is **not** consulted (an omitted `who`
+   is exactly `a`, `ref`). Clauses apply left to right.
+3. Anything else (`999`, `u`, `q+x`, `g=u`): `chmod: invalid mode: '<MODE as typed>'`, status 1,
+   nothing touched.
+
+Missing words (`ref`): no MODE → `chmod: missing operand`; MODE and no FILE → `chmod: missing operand
+after '<MODE as typed>'`; both status 1.
+
+Per FILE: `VfsAccess::chmod(FILE, new_mode)` where the octal form replaces the mode wholesale (the full
+`u32` of row 1) and the symbolic form needs the current mode first (`stat(follow)` as `chmod` in the
+kernel follows a final symlink — the V15 through-link row, §9.3 item 3; the reference's command leaves
+the target's mode unchanged). A failure is `fs_err::diag(ctx, "chmod", "access", FILE, code)` — the
+reference's own verb is in `chmod: cannot access '<FILE>': <reason>` (`ref`). With `-R`, a directory
+operand is expanded by `VfsAccess::walk` into itself plus every descendant (directories and files,
+symlink entries receiving the mode as link entries, not followed, `unverified`), each chmod'ed in walk
+order; the traversal limits are §5.32 row 12. With `-v`, each success prints `mode of '<path>' changed
+to <mode>\n` where `<mode>` is the resulting mode zero-padded to four octal digits (wider when the
+value needs it) and `<path>` is the operand as typed — under `-R`, the operand joined with the
+descendant's part below it (the walk key with the operand's canonical prefix, from
+`VfsAccess::real_path(operand, false)`, stripped; the walk key itself when stripping does not apply;
+`unverified` for descendants) (`ref` for a plain operand: `0640`; the always-"changed" wording is the
+reference's, §9.2).
+
+### 5.25 `mktemp` (S5)
+
+Usage: `mktemp [OPTION]... [TEMPLATE]`. Creates a file (or directory) with a unique name, prints the
+name. Names are minted from `ctx.next_random()` (§4.4): the template's trailing `X` run is filled left to
+right, each character is `b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"[(draw %
+63) as usize]` of one successive draw (`u64`). Because the generator is seeded at shell creation, a
+script sees a repeatable
+sequence across runs of the same script (`sandbox`, `S-L9b-3`; the reference uses host entropy). Uniqueness
+is enforced by the create itself, below, not by the alphabet.
+
+Scan (`ref`): `--help` rule first; also `-h` prints the help and `--version` prints exactly
+`mktemp (just-bash coreutils) 1.0\n` and exits 0 (both stop wherever they stand, even after the
+template). Bundles are scanned; `p` takes the rest of its word or the next word. `--tmpdir` takes a
+value only in the `=DIR` form (a separate word after it is the TEMPLATE, `ref`); `--suffix` likewise
+(`=` or separate — `unverified` for the separate form, the spec allows it as GNU does).
+
+| Word | Effect |
+|---|---|
+| `-d`, `--directory` | Create a directory instead of a file |
+| `-u`, `--dry-run` | Print the name, create nothing |
+| `-q`, `--quiet` | Create as usual but print no diagnostic on failure (the exit status still reports it) |
+| `-p DIR`, `--tmpdir=DIR` | Interpret (or place) the template under DIR |
+| `-t` | Deprecated: the template is a single-component name under the temp directory (below) |
+| `--suffix=SUFF`, `--suffix SUFF` | The trailing `X` run is followed by SUFF |
+
+**Template resolution** (`ref`). The template defaults to `tmp.XXXXXXXXXX` (ten `X`). The temp directory
+is: the `-p`/`--tmpdir` value when given, else `$TMPDIR` when `-t` or a bare `--tmpdir` is given, else
+`/tmp`; with a bare template and no `-p`/`-t` it is also `/tmp`. When the template contains a `/` it is
+used as written and the temp directory does not apply (unless `-p` is given, which makes it
