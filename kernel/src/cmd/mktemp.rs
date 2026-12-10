@@ -34,13 +34,13 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         if w == b"--help" || w == b"-h" { return support::help(ctx, HELP); }
         if w == b"--version" {
             ctx.charge_work(1)?;
-            ctx.stdout(b"mktemp (just-bash coreutils) 1.0\n")?;
+            ctx.stdout(b"mktemp (just-bash) 9.4\n")?;
             return Ok(CmdPoll::Done(0));
         }
     }
     let budget_owned = ctx.live_budget().clone();
     let budget = &budget_owned;
-    let (mut dir_flag, mut dry, mut quiet, mut t_flag, mut tmpdir_bare, mut any_opt, mut seen_dd) = (false, false, false, false, false, false, false);
+    let (mut dir_flag, mut dry, mut quiet, mut t_flag, mut tmpdir_bare, mut seen_dd) = (false, false, false, false, false, false);
     let mut p_loc: Option<(usize, usize)> = None;
     let mut suffix_loc: Option<(usize, usize)> = None;
     let mut ops = KVec::<usize>::new_in(budget);
@@ -50,7 +50,6 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         if seen_dd { ops.try_push(i)?; i = i.saturating_add(1); continue; }
         if w == b"--" { seen_dd = true; i = i.saturating_add(1); continue; }
         if w.starts_with(b"--") {
-            any_opt = true;
             if w == b"--directory" { dir_flag = true; }
             else if w == b"--dry-run" { dry = true; }
             else if w == b"--quiet" { quiet = true; }
@@ -66,7 +65,6 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             continue;
         }
         if w.starts_with(b"-") && w.len() > 1 {
-            any_opt = true;
             let mut p = 1usize;
             while let Some(&b) = w.get(p) {
                 match b {
@@ -92,8 +90,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         i = i.saturating_add(1);
     }
     if ops.len() > 1 {
-        let second = ops.get(1).and_then(|&j| args.get(j)).map_or(&[][..], KBytes::as_slice);
-        return err_word(ctx, b"extra operand '", second, b"'");
+        return support::usage_error(ctx, "mktemp", b"too many templates", 1);
     }
     let template_given = !ops.is_empty();
     let tmpl_word: KBytes = match ops.get(0).and_then(|&j| args.get(j)) {
@@ -136,7 +133,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             Some(pv) => join(pv, &tmpl_word, budget)?,
             None => bytes_in(&tmpl_word, budget)?,
         }
-    } else if template_given && !any_opt {
+    } else if template_given && p_val.is_none() && !tmpdir_bare {
         bytes_in(&tmpl_word, budget)?
     } else {
         join(&tempdir, &tmpl_word, budget)?
