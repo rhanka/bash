@@ -1,23 +1,62 @@
-use super::{CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
+use super::{
+    support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome,
+};
 use crate::fiber::BYTE_CHUNK;
 use crate::format::{
     resume_format_escapes, resume_printf, FormatEscapeState, FormatLimitKind, PrintfOpts, PrintfOutput, PrintfState,
 };
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
+use crate::mem::TryClone;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "printf",
     kind: CommandKind::Standard,
-    flags: &[],
+    flags: &["-v"],
     start,
 }];
 
-fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
-    if args.is_empty() {
-        ctx.stderr(b"printf: usage: printf format [arguments]\n")?;
-        return Ok(CmdPoll::Done(2));
+const HELP: &str = "printf - format and print data\n\nUsage: printf [-v var] FORMAT [ARGUMENT...]\n\nOptions:\n      -v var     assign the output to shell variable VAR rather than display it\n      --help     display this help and exit\n\nNotes:\n  FORMAT controls the output like in C printf.\n  Escape sequences: \\n (newline), \\t (tab), \\\\ (backslash)\n  Format specifiers: %s (string), %d (integer), %f (float), %x (hex), %o (octal), %% (literal %)\n  Width and precision: %10s (width 10), %.2f (2 decimal places), %010d (zero-padded)\n  Flags: %- (left-justify), %+ (show sign), %0 (zero-pad)\n";
+
+fn valid_ident(name: &[u8]) -> bool {
+    let mut iter = name.iter();
+    match iter.next() {
+        Some(&b) if b.is_ascii_alphabetic() || b == b'_' => {}
+        _ => return false,
     }
-    let mut frame = Printf { args, escape_state: None, state: None, output: None, written: 0 };
+    iter.all(|&b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    if support::wants_help(&args) { return support::help(ctx, HELP); }
+    let mut var_name: Option<KBytes> = None;
+    let mut fmt_idx = 0usize;
+    if args.first().is_some_and(|arg| arg.as_slice() == b"-v") {
+        let Some(name) = args.get(1) else {
+            return support::usage_error(ctx, "printf", b"-v: option requires an argument", 1);
+        };
+        if !valid_ident(name.as_slice()) {
+            let mut msg = KBytes::with_capacity_in(name.len() + 24, ctx.live_budget())?;
+            msg.try_push(b'`')?;
+            msg.try_extend_from_slice(name.as_slice())?;
+            msg.try_extend_from_slice(b"': not a valid identifier")?;
+            return support::usage_error(ctx, "printf", &msg, 2);
+        }
+        var_name = Some(name.try_clone()?);
+        fmt_idx = 2;
+        if args.get(fmt_idx).is_some_and(|arg| arg.as_slice() == b"--") {
+            fmt_idx += 1;
+        }
+    } else if args.first().is_some_and(|arg| arg.as_slice() == b"--") {
+        fmt_idx = 1;
+    }
+    if args.get(fmt_idx).is_none() {
+        // The pilot's bare `printf` is status 2; a consumed `-v` or `--`
+        // with no format left is status 1 (recorded oracle rows).
+        let status = if args.is_empty() { 2 } else { 1 };
+        ctx.stderr(b"printf: usage: printf format [arguments]\n")?;
+        return Ok(CmdPoll::Done(status));
+    }
+    let mut frame = Printf { args, fmt_idx, var_name, escape_state: None, state: None, output: None, written: 0 };
     let poll = frame.resume(ctx, None)?;
     if matches!(poll, CmdPoll::Yield) {
         let frame = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -28,6 +67,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 
 struct Printf {
     args: KVec<KBytes>,
+    fmt_idx: usize,
+    var_name: Option<KBytes>,
     escape_state: Option<FormatEscapeState>,
     state: Option<PrintfState>,
     output: Option<PrintfOutput>,
@@ -50,14 +91,15 @@ fn resume(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
     let output_cap = ctx.limits().vals[I_OUTPUT_SIZE];
     let opts = PrintfOpts {
         tz: fiber.env.get(b"TZ").map(|tz| tz.value.as_slice()),
-        now_sec: 0,
+        now_sec: (ctx.virt_ms() / 1000) as i64,
         start_sec: 0,
         max_output_bytes: string_cap.min(output_cap) as usize,
     };
     let mut work_exceeded = false;
     let mut work = |units| fiber.charge_work(units).map_err(|_| work_exceeded = true);
     let result = (|| {
-        let (format, values) = frame.args.split_first_mut().expect("printf has a format");
+        let Some(rest) = frame.args.get_mut(frame.fmt_idx..) else { return Ok(None) };
+        let Some((format, values)) = rest.split_first_mut() else { return Ok(None) };
         let ready = || !ctx.should_yield();
         if frame.state.is_none() {
             let Some(decoded) = resume_format_escapes(
@@ -90,21 +132,24 @@ fn flush(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
         frame.args.pop();
     }
     frame.args.shrink_to_fit();
-    let result = frame.output.as_ref().unwrap();
+    let result = frame.output.as_ref().ok_or(Fail::Output)?;
     let stdout = result.bytes.as_slice();
     let stderr = result.stderr.as_bytes();
-    if frame.written == 0 && !ctx.fiber.out_len_ok(stdout.len() as u64) {
+    let to_var = frame.var_name.is_some();
+    if !to_var && frame.written == 0 && !ctx.fiber.out_len_ok(stdout.len() as u64) {
         return Err(Fail::Output);
     }
-    while frame.written < stdout.len() {
-        if ctx.should_yield() {
-            return Ok(CmdPoll::Yield);
+    if !to_var {
+        while frame.written < stdout.len() {
+            if ctx.should_yield() {
+                return Ok(CmdPoll::Yield);
+            }
+            let end = (frame.written + BYTE_CHUNK).min(stdout.len());
+            ctx.stdout(&stdout[frame.written..end])?;
+            frame.written = end;
         }
-        let end = (frame.written + BYTE_CHUNK).min(stdout.len());
-        ctx.stdout(&stdout[frame.written..end])?;
-        frame.written = end;
     }
-    let mut offset = frame.written - stdout.len();
+    let mut offset = if to_var { frame.written } else { frame.written - stdout.len() };
     if offset == 0 && !ctx.fiber.out_len_ok(stderr.len() as u64) {
         return Err(Fail::Output);
     }
@@ -116,6 +161,16 @@ fn flush(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
         ctx.stderr(&stderr[offset..end])?;
         frame.written += end - offset;
         offset = end;
+    }
+    if let Some(name) = frame.var_name.as_ref() {
+        if ctx.fiber.is_readonly(name.as_slice()) {
+            let mut msg = KBytes::with_capacity_in(name.len() + 20, ctx.live_budget())?;
+            msg.try_extend_from_slice(name.as_slice())?;
+            msg.try_extend_from_slice(b": readonly variable")?;
+            return support::usage_error(ctx, "printf", &msg, 1);
+        }
+        let exported = ctx.env().get(name.as_slice()).map_or(false, |entry| entry.exported);
+        ctx.env().set(name.as_slice(), stdout, exported)?;
     }
     Ok(CmdPoll::Done(i32::from(result.had_error)))
 }
