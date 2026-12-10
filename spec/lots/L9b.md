@@ -2278,7 +2278,7 @@ Shared files: `a.txt`, `d/f.txt`, `d/sub/g.txt`. mktemp cases set `"capture": { 
 | 08-rmdir-parents | `-p a/b/c` chain removed with three `-v` lines leaf-to-root; Group D `P-L9b-10`: `-p` with a file in the parent → the leaf goes, the parent reports `Directory not empty`, status 1 |
 | 09-rm-basic | file, several, missing (1), `-f` missing (0), `--force`, `--` then a file named `-x` (created in script), empty operand, `.`, `..` |
 | 10-rm-dirs | dir without `-r` (also empty dir), `-r` tree, `-rf` tree, `-R`, `--recursive`, `-v` one line per operand incl. the tree |
-| 11-rm-scan | `-x`, `--bogus`, `-d`, `-i`, bare `rm`, bare `rm -f` (symlink operands of `rm` are covered by S6's `ln` cases, since links need `ln` to exist) |
+| 11-rm-scan | `-x`, `--bogus`, `-d`, `-i`, bare `rm`, bare `rm -f` (symlink operands need `ln`, an S6 command, so no oracle case uses one; they are covered by S5 direct tests through the JS `fs.symlink` API, §7 gate 3) |
 | 12-rm-cwd | from cwd `d`: `rm f.txt`, `rm -r sub`, `rm ../a.txt`, then `rm .` and `rm ..` from inside (both the `Is a directory` row, nothing removed) |
 | 13-touch-create | new file (fs, mode 0644), existing file content untouched, two operands, nested `dir1/sub/f.txt` (parents made), directory operand ok, empty operand ok |
 | 14-touch-date-strings | `-d '1965-03-04 12:00:00'` and `-d @0` succeed and create (fs diffs carry no times, so the stored instants themselves are asserted in JS direct tests; no S2/S6 command is used to read them back) |
@@ -2388,8 +2388,9 @@ three-level tree with a failing operand in front. Named at record time.
    cannot record (`S-L9b-1` for S2 — virtual `date`/`sleep`/`SECONDS`/`printf %(…)T` incl. `-2` at
    shell start, case 25; for S5 — touch's actual stored ms through `Bash`'s `fs.stat`, mktemp's modes
    0600/0700, charset `A-Za-z0-9_`, draw order, collision retry and status-1 exhaustion at a small
-   `maxLoopIterations` (never 126), and symbolic `chmod -R` over a tree whose symlink (made with the
-   JS `fs.symlink` API) points at a file of a different mode, asserting the target's resulting mode;
+   `maxLoopIterations` (never 126), and symlink operands made with the JS `fs.symlink` API (never S6
+   `ln`): symbolic `chmod -R` asserting the target's resulting mode, `rm` removing the link itself,
+   `touch` on a dangling link creating its target;
    for S6 — directory metadata through the JS `fs` API (fresh `0o755` destination directories,
    merged destinations keeping their mode, `P-L9b-17`); ls's two date forms against mtimes of 1969-12
    and 1969-01 for S7).
