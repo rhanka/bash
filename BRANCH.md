@@ -45,6 +45,9 @@ after L9b-1 slices S1-S3 merged, split into parallel Ember build slices.
 - [x] **Lot 2 — Spec**
   - [x] Write `spec/lots/L9b.md` in commits of at most 150 changed lines.
   - [x] Lot gate: links, tables and case ids are internally consistent.
+- [x] **Lot 3 — Review fixes** (`tmp/review.out.md`, CHANGES-REQUIRED)
+  - [x] Align the spec with the kernel on `main` (help pattern, base64 limits, `Inputs`, lines, VFS args).
+  - [x] Record every intended divergence (`P-L9b-16` added); add the Errata list for lanes S1-S7.
 - [ ] **Lot N — Final validation**
   - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
