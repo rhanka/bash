@@ -91,8 +91,33 @@ fn emit_run(out: &mut KChunks, first: &[u8], len: u64, count: bool, repeated: bo
     Ok(())
 }
 
+fn lowered_eq(a: &str, b: &str) -> bool {
+    let (mut ia, mut ib) = (a.chars(), b.chars());
+    loop {
+        match (ia.next(), ib.next()) {
+            (None, None) => return true,
+            (Some(ca), Some(cb)) => {
+                let (mut la, mut lb) = (ca.to_lowercase(), cb.to_lowercase());
+                loop {
+                    match (la.next(), lb.next()) {
+                        (None, None) => break,
+                        (Some(x), Some(y)) if x == y => {}
+                        _ => return false,
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
 fn same_line(fold: bool, a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b.iter()).all(|(&x, &y)| x == y || (fold && x.eq_ignore_ascii_case(&y)))
+    if a == b { return true; }
+    if !fold { return false; }
+    match (core::str::from_utf8(a), core::str::from_utf8(b)) {
+        (Ok(sa), Ok(sb)) => lowered_eq(sa, sb),
+        _ => a.len() == b.len() && a.iter().zip(b.iter()).all(|(&x, &y)| x.eq_ignore_ascii_case(&y)),
+    }
 }
 
 #[inline(never)]
@@ -164,4 +189,28 @@ pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Optio
             return Ok(CmdPoll::Done(i32::from(failed)));
         }
         Ok(CmdPoll::Yield)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_line;
+
+    #[test]
+    fn fold_shapes() -> Result<(), &'static str> {
+        let cases: [(bool, &[u8], &[u8], bool); 7] = [
+            (true, "É".as_bytes(), "é".as_bytes(), true),
+            (false, "É".as_bytes(), "é".as_bytes(), false),
+            (true, "İ".as_bytes(), "i\u{307}".as_bytes(), true),
+            (true, b"AbC", b"aBc", true),
+            (true, b"ab", b"aB\n", false),
+            (true, &[0xff, b'A'], &[0xff, b'a'], true),
+            (true, &[0xff, b'A'], &[0xff, b'b'], false),
+        ];
+        for (fold, a, b, want) in cases {
+            let got = same_line(fold, a, b);
+            if got != want { return Err("fold mismatch"); }
+            if same_line(fold, b, a) != want { return Err("fold asymmetry"); }
+        }
+        Ok(())
+    }
 }
