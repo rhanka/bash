@@ -315,7 +315,18 @@ impl Frame {
                                                     for i in 0..list.len() {
                                                         let Some(slot) = list.as_mut_slice().get_mut(i) else { continue; };
                                                         let st = slot.1;
-                                                        let name = core::mem::replace(&mut slot.0, KBytes::new_in(ctx.live_budget()));
+                                                        let mut name = core::mem::replace(&mut slot.0, KBytes::new_in(ctx.live_budget()));
+                                                        // Host mounts return full guest paths; the local VFS returns bare names.
+                                                        let drop = if self.cur_path.as_slice() == b"/" {
+                                                            usize::from(name.starts_with(b"/"))
+                                                        } else if name.starts_with(&self.cur_path) && name.get(self.cur_path.len()) == Some(&b'/') {
+                                                            self.cur_path.len().saturating_add(1)
+                                                        } else {
+                                                            0
+                                                        };
+                                                        if drop > 0 {
+                                                            name = bytes_in(name.get(drop..).unwrap_or(b""), ctx.live_budget())?;
+                                                        }
                                                         self.dir_work = self.dir_work.saturating_add(1).saturating_add((1 + name.len() as u64).saturating_mul(passes));
                                                         if self.dir_work > limit_val(ctx, widx) { return Err(traversal_limit(widx)); }
                                                         ctx.charge_work(1 + (1 + name.len() as u64).saturating_mul(passes))?;
