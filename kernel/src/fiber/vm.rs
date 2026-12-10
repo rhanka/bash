@@ -2504,27 +2504,93 @@ impl Fiber {
     }
 
     fn exec_cd_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
-        let arg = args.first().map(KBytes::as_slice);
-        let target = match arg {
-            None => self.env.get(b"HOME").map_or(b"/home/user".as_slice(), |e| &e.value),
-            Some(b"-") => self.env.get(b"OLDPWD").map_or(self.cwd.as_slice(), |e| &e.value),
-            Some(p) => p,
+        let (mut idx, mut physical) = (0usize, false);
+        while let Some(a) = args.get(idx) {
+            let a = a.as_slice();
+            if a == b"--" {
+                idx += 1;
+                break;
+            }
+            if a.len() > 1 && a[0] == b'-' {
+                for &c in &a[1..] {
+                    if c == b'P' {
+                        physical = true;
+                    } else if c == b'L' {
+                        physical = false;
+                    }
+                }
+                idx += 1;
+                continue;
+            }
+            break;
+        }
+        let arg = args.get(idx).map(KBytes::as_slice);
+        if arg == Some(b"") {
+            self.last_exit = 0;
+            return Ok(());
+        }
+        let mut print = false;
+        let target: KBytes = match arg {
+            None => match self.env.get(b"HOME") {
+                Some(e) if !e.value.is_empty() => bytes_in(&e.value, &self.scratch)?,
+                _ => bytes_in(b"/", &self.scratch)?,
+            },
+            Some(b"-") => {
+                print = true;
+                match self.env.get(b"OLDPWD") {
+                    Some(e) => bytes_in(&e.value, &self.scratch)?,
+                    None => bytes_in(&self.cwd, &self.scratch)?,
+                }
+            }
+            Some(p) => bytes_in(p, &self.scratch)?,
         };
-        let target = bytes_in(target, &self.scratch)?;
-        let resolved = self.resolve_path(&self.cwd, &target)?;
-        if !self.shell.root.stat_normalized(&resolved).is_ok_and(|st| st.kind == Kind::Dir) {
-            return self.command_error(b"cd", b"No such file or directory", 1);
+        let explicit = matches!(arg, Some(p) if p != b"-");
+        let skip_cdpath = target.starts_with(b"/")
+            || target.as_slice() == b"."
+            || target.as_slice() == b".."
+            || target.starts_with(b"./")
+            || target.starts_with(b"../");
+        let mut resolved: Option<KBytes> = None;
+        if explicit && !skip_cdpath {
+            if let Some(cp) = self.env.get(b"CDPATH").map(|e| e.value.clone()) {
+                let cp = bytes_in(&cp, &self.scratch)?;
+                let mut start = 0usize;
+                loop {
+                    let end = cp[start..].iter().position(|&b| b == b':').map_or(cp.len(), |p| start + p);
+                    let entry = &cp[start..end];
+                    let base = if entry.is_empty() {
+                        bytes_in(&self.cwd, &self.scratch)?
+                    } else {
+                        self.resolve_path(&self.cwd, entry)?
+                    };
+                    let cand = self.resolve_path(&base, &target)?;
+                    if self.dir_exists(&cand) {
+                        print = print || !entry.is_empty();
+                        resolved = Some(cand);
+                        break;
+                    }
+                    if end == cp.len() {
+                        break;
+                    }
+                    start = end + 1;
+                }
+            }
         }
-        let old = core::mem::replace(&mut self.cwd, bytes_in(&resolved, &self.live)?);
-        self.env.set(b"OLDPWD", &old, true)?;
-        self.env.set(b"PWD", &self.cwd, true)?;
-        if arg == Some(b"-") {
-            let out = bytes_in(&self.cwd, &self.scratch)?;
-            self.write_out(Chan::Stdout, &out)?;
-            self.write_out(Chan::Stdout, b"\n")?;
-        }
-        self.last_exit = 0;
-        Ok(())
+        let resolved = match resolved {
+            Some(r) => r,
+            None => {
+                let cand = self.resolve_path(&self.cwd, &target)?;
+                if !self.dir_exists(&cand) {
+                    let mut msg = bytes_in(&target, &self.scratch)?;
+                    msg.try_extend_from_slice(b": No such file or directory")?;
+                    self.last_exit = 1;
+                    return self.write_error(b"cd", &msg);
+                }
+                cand
+            }
+        };
+        let resolved = if physical { self.real_path(&resolved)? } else { resolved };
+        self.apply_cwd(&resolved, print)
     }
 
     /// Unwinds frames up to the `n`th enclosing loop for `break n` / `continue n` (§5.4).
