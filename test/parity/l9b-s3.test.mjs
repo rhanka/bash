@@ -1,4 +1,4 @@
-// L9b S3 parity replay (strict cases) + direct Group D assertions (05, 08, 10, 11, 16, 18, 22, 23).
+// L9b S3 parity replay (strict cases) + direct Group D assertions (05, 08, 10, 11, 16, 18, 22).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -22,7 +22,6 @@ const EXCLUSIONS = {
     "l9b-s3/16-nl-operands": "P-L9b-6",
     "l9b-s3/18-paste-delims": "P-L9b-8",
     "l9b-s3/22-limits-input": "S-L9b-2 sandbox aggregate input limit",
-    "l9b-s3/23-uniq-non-ascii-fold": "uniq -i folds ASCII only; reference folds non-ASCII (spec 5.13 unverified row)",
     ...baseExclusions.cases,
   },
 };
@@ -183,6 +182,6 @@ test("l9b-s3 restricted shell returns only the granted new name", () => {
   assert.deepEqual(bash.getCommandNames(), ["uniq"]);
 });
 
-test("l9b-s3/23-uniq-non-ascii-fold (ASCII-only fold)", () => runCaseDirect("23-uniq-non-ascii-fold.case.json", [
-  ["É\né\n"], ["É\né\n"],
+test("l9b-s3/23-uniq-non-ascii-fold (Unicode fold)", () => runCaseDirect("23-uniq-non-ascii-fold.case.json", [
+  ["É\n"], ["É\né\n"],
 ]));
