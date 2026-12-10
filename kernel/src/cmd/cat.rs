@@ -1,4 +1,4 @@
-use super::support::{fmt_u64, help, invalid_bundle_opt, unknown_option, wants_help};
+use super::support::{fmt_u64, help, invalid_bundle_opt, unknown_option, wants_help, write_stderr_parts};
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
 use crate::fiber::{io, BYTE_CHUNK};
 use crate::fs::Code;
@@ -170,6 +170,25 @@ impl OutBuf {
     }
 }
 
+/// Caret notation for bytes below 0x80: control bytes (TAB and LF included, for the inner
+/// form of meta bytes) as `^` plus byte+64, DEL as `^?`, printable bytes as themselves
+/// padded with a zero second byte.
+const NOTATION: [[u8; 2]; 128] = {
+    let mut table = [[0u8; 2]; 128];
+    let mut i = 0usize;
+    while i < 128 {
+        table[i] = if i < 0x20 {
+            [b'^', (i as u8).saturating_add(64)]
+        } else if i == 0x7f {
+            [b'^', b'?']
+        } else {
+            [i as u8, 0]
+        };
+        i += 1;
+    }
+    table
+};
+
 impl Cat {
     fn numbering(&self) -> u8 {
         if self.mask & 2 != 0 {
@@ -185,12 +204,21 @@ impl Cat {
         let mut nb = [0u8; 20];
         let digits = fmt_u64(self.next_no, &mut nb);
         self.next_no = self.next_no.saturating_add(1);
+        let mut tmp = [0u8; 28];
         let pad = 6usize.saturating_sub(digits.len());
-        if pad > 0 {
-            out.push(ctx, b"      ".get(..pad).unwrap_or(b""))?;
+        if let Some(head) = tmp.get_mut(..pad) {
+            for slot in head.iter_mut() {
+                *slot = b' ';
+            }
         }
-        out.push(ctx, digits)?;
-        out.push(ctx, b"\t")
+        let end = pad.saturating_add(digits.len());
+        if let Some(dst) = tmp.get_mut(pad..end) {
+            dst.copy_from_slice(digits);
+        }
+        if let Some(tab) = tmp.get_mut(end) {
+            *tab = b'\t';
+        }
+        out.push(ctx, tmp.get(..end.saturating_add(1)).unwrap_or(b""))
     }
 
     fn emit_byte(&mut self, ctx: &mut CmdCtx<'_>, out: &mut OutBuf, b: u8) -> Result<(), Fail> {
@@ -200,27 +228,21 @@ impl Cat {
         if self.mask & 32 == 0 {
             return out.push(ctx, &[b]);
         }
-        if b >= 0x80 {
+        let x = if b >= 0x80 {
             out.push(ctx, b"M-")?;
-            let x = b - 0x80;
-            if (0x20..=0x7e).contains(&x) {
-                return out.push(ctx, &[x]);
-            }
-            if x == 0x7f {
-                return out.push(ctx, b"^?");
-            }
-            return out.push(ctx, &[b'^', x.saturating_add(64)]);
-        }
-        if b < 0x20 {
-            return out.push(ctx, &[b'^', b.saturating_add(64)]);
-        }
-        if b == 0x7f {
-            return out.push(ctx, b"^?");
-        }
-        out.push(ctx, &[b])
+            b - 0x80
+        } else {
+            b
+        };
+        let entry = NOTATION.get(usize::from(x)).copied().unwrap_or([x, 0]);
+        let take = usize::from(entry[1] != 0).saturating_add(1);
+        out.push(ctx, entry.get(..take).unwrap_or(b""))
     }
 
     fn transform(&mut self, ctx: &mut CmdCtx<'_>, bytes: &[u8]) -> Result<(), Fail> {
+        if self.mask == 0 {
+            return ctx.stdout(bytes);
+        }
         let mut out = OutBuf { buf: [0u8; 1024], len: 0 };
         for &b in bytes {
             if self.at_start {
@@ -275,11 +297,9 @@ impl Cat {
     }
 
     fn diagnose(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        ctx.stderr(b"cat: ")?;
         if let Some(op) = self.operands.get(self.index).map(KBytes::as_slice) {
-            ctx.stderr(op)?;
+            write_stderr_parts(ctx, &[b"cat: ", op, b": No such file or directory\n"])?;
         }
-        ctx.stderr(b": No such file or directory\n")?;
         self.failed = true;
         Ok(())
     }
