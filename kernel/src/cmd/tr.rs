@@ -138,3 +138,143 @@ fn atom_at(s: &[u8], pos: usize) -> Option<Atom> {
     let mut buf = [0u8; 4];
     if let (Some(dst), Some(src)) = (buf.get_mut(..len), s.get(pos..pos + len)) {
         dst.copy_from_slice(src);
+    }
+    Some(Atom { buf, len: len as u8, next: pos + len, scalar, raw: scalar >= RAW_BYTE_BASE, plain_hyphen: len == 1 && first == b'-' })
+}
+
+impl Atom {
+    fn bytes(&self) -> &[u8] {
+        self.buf.get(..usize::from(self.len)).unwrap_or(b"")
+    }
+}
+
+struct Expander<'x> {
+    ctx: &'x CmdCtx<'x>,
+    counter: &'x mut u64,
+    loop_max: u64,
+    str_max: u64,
+    str_limit_name: &'static str,
+    out: KVec<KBytes>,
+}
+
+impl Expander<'_> {
+    fn bump(&mut self) -> Result<(), Fail> {
+        *self.counter = self.counter.saturating_add(1);
+        if *self.counter > self.loop_max {
+            return Err(support::limit(self.ctx, "tr", "SET expansion iteration", self.loop_max, false, "maxLoopIterations"));
+        }
+        Ok(())
+    }
+
+    fn push_raw(&mut self, bytes: &[u8]) -> Result<(), Fail> {
+        self.out.try_push(bytes_in(bytes, self.ctx.live_budget())?)?;
+        if self.out.len() as u64 > self.str_max {
+            return Err(string_len_fail(self.ctx.live_budget(), self.str_max, self.str_limit_name));
+        }
+        Ok(())
+    }
+
+    fn push_counted(&mut self, bytes: &[u8]) -> Result<(), Fail> {
+        self.bump()?;
+        self.push_raw(bytes)
+    }
+
+    fn push_range_plain(&mut self, lo: u8, hi: u8) -> Result<(), Fail> {
+        let mut v = lo;
+        loop {
+            self.push_raw(&[v])?;
+            if v == hi {
+                return Ok(());
+            }
+            v = v.saturating_add(1);
+        }
+    }
+}
+
+fn class_known(name: &[u8]) -> bool {
+    matches!(name, b"alnum" | b"alpha" | b"blank" | b"cntrl" | b"digit" | b"graph" | b"lower" | b"print" | b"punct" | b"space" | b"upper" | b"xdigit")
+}
+
+fn push_class(exp: &mut Expander<'_>, name: &[u8]) -> Result<(), Fail> {
+    exp.bump()?;
+    match name {
+        b"alnum" => {
+            exp.push_range_plain(b'A', b'Z')?;
+            exp.push_range_plain(b'a', b'z')?;
+            exp.push_range_plain(b'0', b'9')
+        }
+        b"alpha" => {
+            exp.push_range_plain(b'A', b'Z')?;
+            exp.push_range_plain(b'a', b'z')
+        }
+        b"blank" => {
+            exp.push_raw(b" ")?;
+            exp.push_raw(b"\t")
+        }
+        b"cntrl" => {
+            exp.push_range_plain(0, 31)?;
+            exp.push_raw(&[127])
+        }
+        b"digit" => exp.push_range_plain(b'0', b'9'),
+        b"graph" => exp.push_range_plain(b'!', b'~'),
+        b"lower" => exp.push_range_plain(b'a', b'z'),
+        b"print" => exp.push_range_plain(b' ', b'~'),
+        b"punct" => {
+            exp.push_range_plain(b'!', b'/')?;
+            exp.push_range_plain(b':', b'@')?;
+            exp.push_range_plain(b'[', b'`')?;
+            exp.push_range_plain(b'{', b'~')
+        }
+        b"space" => {
+            for b in [b' ', b'\t', b'\n', b'\r', 12, 11] {
+                exp.push_raw(&[b])?;
+            }
+            Ok(())
+        }
+        b"upper" => exp.push_range_plain(b'A', b'Z'),
+        b"xdigit" => {
+            exp.push_range_plain(b'0', b'9')?;
+            exp.push_range_plain(b'A', b'F')?;
+            exp.push_range_plain(b'a', b'f')
+        }
+        _ => Ok(()),
+    }
+}
+
+fn class_at(s: &[u8], pos: usize) -> Option<(usize, usize)> {
+    if s.get(pos + 1).copied() != Some(b':') {
+        return None;
+    }
+    let mut j = pos + 2;
+    while let Some(&b) = s.get(j) {
+        if b == b':' && s.get(j + 1).copied() == Some(b']') {
+            return if class_known(s.get(pos + 2..j).unwrap_or(b"")) { Some((pos + 2, j + 2)) } else { None };
+        }
+        if !b.is_ascii_lowercase() {
+            return None;
+        }
+        j += 1;
+    }
+    None
+}
+
+fn repeat_copies(digits: &[u8], is_second: bool, first_len: usize, current: usize) -> u64 {
+    if digits.is_empty() {
+        return if is_second { first_len.saturating_sub(current) as u64 } else { 0 };
+    }
+    let octal = digits.len() > 1 && digits.first().copied() == Some(b'0');
+    let mut value: u64 = 0;
+    for &d in digits {
+        if octal && !(b'0'..=b'7').contains(&d) {
+            return 0;
+        }
+        value = value.saturating_mul(if octal { 8 } else { 10 }).saturating_add(u64::from(d - b'0'));
+        if value > (1 << 40) {
+            return value;
+        }
+    }
+    if value == 0 && is_second {
+        return first_len.saturating_sub(current) as u64;
+    }
+    value
+}
