@@ -456,22 +456,90 @@ impl Fiber {
         self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
         let prev_exported = self.env.get(target.as_slice()).is_some_and(|e| e.exported);
         let exported = self.exported_for(flags, target.as_slice(), prev_exported);
-        if flags.assoc && !rebinding {
-            if let Some(pos) = self.env.position(target.as_slice()) {
-                drop(self.env.remove_at(pos));
-            }
-            self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
+        if kind.is_declare() && flags.assoc && !rebinding {
+            self.store_elem(target.as_slice(), true, None, 0, final_val.as_slice(), cap, 2)?;
+        } else if rebinding_n {
+            self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
+        } else if self.arrays.arrays.contains_key(target.as_slice()) {
+            self.store_elem(target.as_slice(), self.arrays.is_assoc(target.as_slice()), None, 0, final_val.as_slice(), cap, 3)?;
+        } else {
+            self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
         }
-        self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
-        Ok(())
+        self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
+        Ok(false)
     }
 }
 
 impl Fiber {
-    /// Shared option-error check for both dispatch paths; `true`: done.
+    /// Validates an indexed declaration subscript; `None` skips the operand (diagnostic emitted
+    /// for oversized subscripts, silent for negative values).
+    fn subscript_idx(&mut self, lhs: &[u8], raw_sub: &[u8]) -> Result<Option<u64>, Fail> {
+        let v: u64 = if !raw_sub.is_empty() && raw_sub.iter().all(|b| b.is_ascii_digit()) {
+            let mut v: u64 = 0;
+            for &b in raw_sub {
+                v = v.saturating_mul(10).saturating_add(u64::from(b - b'0'));
+            }
+            v
+        } else {
+            let f = self.eval_arith_str(raw_sub)?;
+            if f < 0.0 {
+                return Ok(None);
+            }
+            if f > MAX_SAFE_INT as f64 { u64::MAX } else { f as u64 }
+        };
+        if v > MAX_SAFE_INT {
+            let line = super::super::expand::number(i64::from(self.current_line.max(1)));
+            self.diag(&[b"line ", line.bytes(), b": ", lhs, b": bad array subscript"], 1)?;
+            return Ok(None);
+        }
+        Ok(Some(v))
+    }
+
+    /// Applies one `name=(...)` / `name+=(...)` operand (literal-assign builtin path).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_literal_operand(&mut self, kind: DeclKind, flags: &DeclFlags, ast: &Ast, name: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>]) -> Result<(), Fail> {
+        let end = match self.ref_end(name)? {
+            Some(e) => e,
+            None => return Ok(()),
+        };
+        if end.as_slice() != name && split_sub(&end).is_some() {
+            self.ident_diag(kind.ident_prefix(), name)?;
+            return Ok(());
+        }
+        let target: KBytes = if end.as_slice() == name { bytes_in(name, &self.live)? } else { end };
+        let existing_assoc = self.arrays.is_assoc(target.as_slice());
+        let assoc_eff = if kind == DeclKind::Local { existing_assoc } else { flags.assoc || existing_assoc };
+        let raw = kind == DeclKind::Local && !assoc_eff;
+        if kind.is_declare() {
+            match self.arrays.arrays.get(target.as_slice()) {
+                Some(ShellArray::Indexed(v)) if flags.assoc && !v.is_empty() => {
+                    self.convert_diag(target.as_slice(), true)?;
+                    return Ok(());
+                }
+                Some(ShellArray::Assoc(_)) if !flags.assoc => {
+                    self.convert_diag(target.as_slice(), false)?;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        self.readonly_fail(target.as_slice())?;
+        if flags.local_effective(kind, self.vm.call_depth) {
+            self.declare_local(target.as_slice())?;
+        }
+        self.apply_flag_attrs(flags, target.as_slice())?;
+        self.fill_literal(ast, target.as_slice(), assoc_eff, append, groups, pre, raw)?;
+        self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
+        Ok(())
+    }
+
+}
+impl Fiber {
+    /// Shared option-error and outside-function checks for both dispatch paths; `true`: done.
     /// The invalid-option branch records exit 2 in `decl_exit` (the expanded path discards it).
     #[inline(never)]
-    pub(super) fn decl_precheck(&mut self, flags: &DeclFlags, decl_exit: &mut i32) -> Result<bool, Fail> {
+    pub(super) fn decl_precheck(&mut self, kind: DeclKind, flags: &DeclFlags, decl_exit: &mut i32) -> Result<bool, Fail> {
         if let Some((plus, c)) = flags.err {
             let sign = if plus { b'+' } else { b'-' };
             let opt = [sign, c];
