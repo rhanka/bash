@@ -288,3 +288,148 @@ pub(crate) fn start_loop(
         cur_dest: KBytes::new_in(&budget),
         dst_real: None,
         format,
+        cur: KBytes::new_in(&budget),
+        visited: KBytes::new_in(&budget),
+        hops: 0,
+    };
+    if mode == Mode::Readlink && flags & F_CANON != 0 {
+        frame.begin_canon(ctx)?;
+    }
+    let poll = frame.resume(ctx, None)?;
+    if !matches!(poll, CmdPoll::Done(_)) {
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
+        ctx.suspend(dyn_frame(boxed));
+    }
+    Ok(poll)
+}
+
+fn constructed_dest(dest: &[u8], src: &[u8], budget: &crate::mem::Budget) -> Result<KBytes, Fail> {
+    let mut trimmed = src;
+    while let Some(rest) = trimmed.strip_suffix(b"/") {
+        trimmed = rest;
+    }
+    let base = match trimmed.iter().rposition(|&b| b == b'/') {
+        Some(pos) => trimmed.get(pos.saturating_add(1)..).unwrap_or(b""),
+        None => trimmed,
+    };
+    let mut out = bytes_in(dest, budget)?;
+    if base.is_empty() {
+        return Ok(out);
+    }
+    out.try_extend_from_slice(b"/")?;
+    out.try_extend_from_slice(base)?;
+    Ok(out)
+}
+
+fn inside(src_real: &[u8], dst_real: &[u8]) -> bool {
+    if src_real == b"/" {
+        return dst_real.len() > 1 && dst_real.starts_with(b"/");
+    }
+    dst_real.len() > src_real.len()
+        && dst_real.starts_with(src_real)
+        && dst_real.get(src_real.len()) == Some(&b'/')
+}
+
+impl Loop {
+    pub(crate) fn src(&self) -> &[u8] {
+        self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice)
+    }
+    pub(crate) fn dest(&self) -> &[u8] {
+        self.args.last().map_or(b"".as_slice(), KBytes::as_slice)
+    }
+    pub(crate) fn target(&self) -> &[u8] {
+        self.args.first().map_or(b"".as_slice(), KBytes::as_slice)
+    }
+    pub(crate) fn link(&self) -> &[u8] {
+        self.args.get(1).map_or(b"".as_slice(), KBytes::as_slice)
+    }
+    pub(crate) fn cmd(&self) -> &'static str {
+        match self.mode {
+            Mode::Cp => "cp",
+            Mode::Mv => "mv",
+            Mode::Ln => "ln",
+            Mode::Readlink => "readlink",
+            Mode::Stat => "stat",
+        }
+    }
+    pub(crate) fn next_src(&mut self) {
+        self.i = self.i.saturating_add(1);
+        self.dst_real = None;
+        self.phase = if self.i.saturating_add(1) >= self.args.len() { P_DONE } else { P_SRC_STAT };
+    }
+    fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
+        Ok(match self.mode {
+            Mode::Cp | Mode::Mv => match self.phase {
+                P_SRC_STAT => VfsAccess::stat(ctx, self.src(), self.mode == Mode::Cp)?,
+                _ => {
+                    if self.mode == Mode::Mv {
+                        VfsAccess::rename(ctx, self.src(), &self.cur_dest)?
+                    } else {
+                        VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?
+                    }
+                }
+            },
+            Mode::Ln => match self.phase {
+                P_REMOVE_LINK => VfsAccess::remove(ctx, self.link(), false, true)?,
+                P_TARGET_STAT => VfsAccess::stat(ctx, self.target(), false)?,
+                _ => {
+                    if self.flags & F_SYMBOLIC != 0 {
+                        VfsAccess::symlink(ctx, self.target(), self.link())?
+                    } else {
+                        VfsAccess::hard_link(ctx, self.target(), self.link())?
+                    }
+                }
+            },
+            Mode::Readlink => {
+                if self.flags & F_CANON != 0 {
+                    VfsAccess::read_link(ctx, &self.cur)?
+                } else {
+                    VfsAccess::read_link(ctx, self.src())?
+                }
+            }
+            Mode::Stat => VfsAccess::stat(ctx, self.src(), true)?,
+        })
+    }
+    /// cp/mv diagnostics (section 5.26-5.27 rows): 0 stat, 1 omit, 2 same file, 3 into
+    /// itself, 4 cannot copy/move, 5 target not a directory, 6 EEXIST mkdir leak.
+    fn diag_cp(&mut self, ctx: &mut CmdCtx<'_>, what: u8, code: Code) -> Result<(), Fail> {
+        self.failed = true;
+        let cmd = self.cmd();
+        let src = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
+        let dst = self.cur_dest.as_slice();
+        match what {
+            0 => support::write_stderr_parts(ctx, &[cmd.as_bytes(), b": cannot stat '", src, b"': ", fs_err::reason(code).as_bytes(), b"\n"]),
+            1 => support::write_stderr_parts(ctx, &[b"cp: -r not specified; omitting directory '", src, b"'\n"]),
+            2 => support::write_stderr_parts(ctx, &[cmd.as_bytes(), b": '", src, b"' and '", dst, b"' are the same file\n"]),
+            3 => {
+                if self.mode == Mode::Mv {
+                    support::write_stderr_parts(ctx, &[b"mv: cannot move '", src, b"' to a subdirectory of itself, '", dst, b"'\n"])
+                } else {
+                    support::write_stderr_parts(ctx, &[b"cp: cannot copy a directory, '", src, b"', into itself, '", dst, b"'\n"])
+                }
+            }
+            6 => {
+                let real = self.dst_real.as_ref().map_or(dst, KBytes::as_slice);
+                support::write_stderr_parts(ctx, &[b"cp: cannot copy '", src, b"': EEXIST: file already exists, mkdir '", real, b"'\n"])
+            }
+            _ => {
+                let verb: &[u8] = if self.mode == Mode::Mv { b"cannot move '" } else { b"cannot copy '" };
+                support::write_stderr_parts(ctx, &[cmd.as_bytes(), b": ", verb, src, b"' to '", dst, b"': ", fs_err::reason(code).as_bytes(), b"\n"])
+            }
+        }
+    }
+    /// Same-file and into-itself checks on lexically canonical paths, then the act phase.
+    fn cp_checks(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let mv = self.mode == Mode::Mv;
+        let src_lex = match ctx.vfs().resolve(ctx.cwd(), self.src()) {
+            Ok(p) => p,
+            Err(c) => return Err(fs_err::fail_of(c)),
+        };
+        let dst_lex = match ctx.vfs().resolve(ctx.cwd(), self.cur_dest.as_slice()) {
+            Ok(p) => p,
+            Err(c) => return Err(fs_err::fail_of(c)),
+        };
+        self.dst_real = Some(bytes_in(&dst_lex, ctx.live_budget())?);
+        if src_lex.as_slice() == dst_lex.as_slice() {
+            if mv {
+                self.next_src();
