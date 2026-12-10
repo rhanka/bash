@@ -288,7 +288,7 @@ impl Vm {
             OP_SUBST => { let v = self.pop()?; let s = self.txt(v)?; let o = self.capture(&s, svc)?; let p = self.pv_str(&o)?; self.stack.try_push(p)?; Ok(()) }
             OP_REDIR => {
                 let k = self.imm32()?; let nid = self.imm32()?;
-                let name = kb(&self.budget, self.chunk.get_str(nid)?)?;
+                let name = kb(&self.budget, self.get_str(nid)?)?;
                 if k == 0 {
                     // < : spike treats as no-op (input from file not needed for Stage B tests).
                 } else {
@@ -310,7 +310,7 @@ impl Vm {
                     let t = self.txt(vid)?;
                     let mut kb: KBytes = KVec::new_in(&self.budget); kb.try_extend_from_slice(&t)?; argv.try_push(kb)?;
                 }
-                self.last = self.invoke(argv, svc)?; Ok(())
+                self.last = self.invoke(argv, svc, cap)?; Ok(())
             }
             _ => Err(err(E_SYNTAX)),
         }
@@ -318,7 +318,7 @@ impl Vm {
     fn imm32(&mut self) -> ShRes<u32> {
         let mut v: u32 = 0; let mut k = 0;
         while k < 4 {
-            let b = match self.chunk.code.get(self.pc) { Some(x) => *x, None => return Err(err(E_SYNTAX)) };
+            let b = match self.code.get(self.pc) { Some(x) => *x, None => return Err(err(E_SYNTAX)) };
             v |= (b as u32) << (k * 8); self.pc = nx(self.pc)?; k = nx(k)?;
         }
         Ok(v)
@@ -331,49 +331,40 @@ impl Vm {
     }
     fn txt(&self, vid: u32) -> ShRes<KBytes> {
         let e = match self.vals.get(vid as usize) { Some(x) => x, None => return Err(err(E_SYNTAX)) };
-        if e.is_int { int_str(&self.budget, e.ival) } else { kb(&self.budget, self.chunk.get_str(e.sref)?) }
+        if e.is_int { int_str(&self.budget, e.ival) } else { kb(&self.budget, self.get_str(e.sref)?) }
     }
     fn num(&self, vid: u32) -> ShRes<i64> {
         let e = match self.vals.get(vid as usize) { Some(x) => x, None => return Err(err(E_SYNTAX)) };
-        if e.is_int { Ok(e.ival) } else { parse_i(self.chunk.get_str(e.sref)?) }
+        if e.is_int { Ok(e.ival) } else { parse_i(self.get_str(e.sref)?) }
     }
     fn lookup(&self, n: &[u8]) -> ShRes<KBytes> {
         if n == b"?" { return int_str(&self.budget, self.last as i64); }
         if n == b"#" { return kb(&self.budget, b"0"); }
         match self.env_get(n) { Some(v) => kb(&self.budget, v), None => Ok(KVec::new_in(&self.budget)) }
     }
-    fn invoke(&mut self, argv: KVec<KBytes>, svc: &mut dyn CmdSvc) -> ShRes<i32> {
+    fn invoke(&mut self, argv: KVec<KBytes>, svc: &mut dyn CmdSvc, cap: &mut Option<KBytes>) -> ShRes<i32> {
         if let Some(name) = self.ro.take() {
             let append = self.rapp;
-            struct Cap<'a> { inner: &'a mut dyn CmdSvc, out: KBytes }
-            impl CmdSvc for Cap<'_> {
-                fn exec(&mut self, a: &[KBytes]) -> ShRes<i32> { self.inner.exec(a) }
-                fn write_out(&mut self, f: u8, d: &[u8]) -> ShRes<()> { if f == 1 { self.out.try_extend_from_slice(d)?; Ok(()) } else { self.inner.write_out(f, d) } }
-                fn file_write(&mut self, n: &[u8], d: &[u8], a: bool) -> ShRes<()> { self.inner.file_write(n, d, a) }
-                fn file_read(&mut self, n: &[u8]) -> ShRes<KBytes> { self.inner.file_read(n) }
-                fn yield_now(&self) -> bool { self.inner.yield_now() }
-            }
-            let (code, dt) = {
-                let mut cap = Cap { inner: svc, out: KVec::new_in(&self.budget) };
-                let code = self.invoke_inner(argv, &mut cap)?;
-                let dt = kb(cap.out.budget(), cap.out.as_slice())?;
-                (code, dt)
-            };
+            let mut fcap: Option<KBytes> = Some(KVec::new_in(&self.budget));
+            let r = self.invoke_inner(argv, svc, &mut fcap);
+            let code = r?;
+            let out = match fcap { Some(v) => v, None => return Err(err(E_SYNTAX)) };
+            let dt = kb(out.budget(), out.as_slice())?;
             svc.file_write(name.as_slice(), dt.as_slice(), append)?;
             return Ok(code);
         }
-        self.invoke_inner(argv, svc)
+        self.invoke_inner(argv, svc, cap)
     }
-    fn invoke_inner(&mut self, argv: KVec<KBytes>, svc: &mut dyn CmdSvc) -> ShRes<i32> {
+    fn invoke_inner(&mut self, argv: KVec<KBytes>, svc: &mut dyn CmdSvc, cap: &mut Option<KBytes>) -> ShRes<i32> {
         if argv.is_empty() { return Ok(0); }
         let n0 = match argv.get(0) { Some(v) => kb(v.budget(), v.as_slice())?, None => return Err(err(E_SYNTAX)) };
-        if n0.as_slice() == b"echo" { return self.echo(argv, svc); }
+        if n0.as_slice() == b"echo" { return self.echo(argv, svc, cap); }
         if n0.as_slice() == b"true" { return Ok(0); }
         if n0.as_slice() == b"false" { return Ok(1); }
-        if n0.as_slice() == b"pwd" { svc.write_out(1, b"/\n")?; return Ok(0); }
+        if n0.as_slice() == b"pwd" { emit(svc, cap, 1, b"/\n")?; return Ok(0); }
         svc.exec(&argv)
     }
-    fn echo(&mut self, argv: KVec<KBytes>, svc: &mut dyn CmdSvc) -> ShRes<i32> {
+    fn echo(&mut self, argv: KVec<KBytes>, svc: &mut dyn CmdSvc, cap: &mut Option<KBytes>) -> ShRes<i32> {
         let mut neg = false; let mut esc = false; let mut i = 1;
         while i < argv.len() {
             let a: &[u8] = match argv.get(i) { Some(v) => v.as_slice(), None => return Err(err(E_SYNTAX)) };
@@ -382,7 +373,7 @@ impl Vm {
         }
         let mut first = true;
         while i < argv.len() {
-            if !first { svc.write_out(1, b" ")?; }
+            if !first { emit(svc, cap, 1, b" ")?; }
             first = false;
             let a: &[u8] = match argv.get(i) { Some(v) => v.as_slice(), None => return Err(err(E_SYNTAX)) };
             if esc {
@@ -393,43 +384,26 @@ impl Vm {
                         let nk = k.checked_add(1).ok_or(err(E_WORK))?;
                         if nk < a.len() {
                             let nn = at(&a, nk)?;
-                            if nn == b'n' { svc.write_out(1, b"\n")?; }
-                            else if nn == b't' { svc.write_out(1, b"\t")?; }
-                            else if nn == b'\\' { svc.write_out(1, b"\\")?; }
-                            else { svc.write_out(1, &[c])?; svc.write_out(1, &[nn])?; }
+                            if nn == b'n' { emit(svc, cap, 1, b"\n")?; }
+                            else if nn == b't' { emit(svc, cap, 1, b"\t")?; }
+                            else if nn == b'\\' { emit(svc, cap, 1, b"\\")?; }
+                            else { emit(svc, cap, 1, &[c])?; emit(svc, cap, 1, &[nn])?; }
                             k = k.checked_add(2).ok_or(err(E_WORK))?; continue;
                         }
                     }
-                    svc.write_out(1, &[c])?; k = nx(k)?;
+                    emit(svc, cap, 1, &[c])?; k = nx(k)?;
                 }
-            } else { svc.write_out(1, &a)?; }
+            } else { emit(svc, cap, 1, &a)?; }
             i = nx(i)?;
         }
-        if !neg { svc.write_out(1, b"\n")?; }
+        if !neg { emit(svc, cap, 1, b"\n")?; }
         Ok(0)
     }
     fn capture(&mut self, script: &[u8], svc: &mut dyn CmdSvc) -> ShRes<KBytes> {
         if script.len() > MAX_SRC { return Err(err(E_SUBST)); }
-        let mut sub = Vm::new_in(&self.budget);
-        let mut i = 0;
-        while i < self.env.len() {
-            let e = match self.env.get(i) { Some(x) => x, None => return Err(err(E_SYNTAX)) };
-            sub.env_set(e.k.as_slice(), e.v.as_slice())?; i = nx(i)?;
-        }
-        let mut ch = Chunk::new_in(&self.budget);
-        compile_into(&mut ch, script, &self.budget)?;
-        sub.take_chunk(ch);
-        struct Snk<'a> { inner: &'a mut dyn CmdSvc, out: KBytes }
-        impl CmdSvc for Snk<'_> {
-            fn exec(&mut self, a: &[KBytes]) -> ShRes<i32> { self.inner.exec(a) }
-            fn write_out(&mut self, f: u8, d: &[u8]) -> ShRes<()> { if f == 1 { self.out.try_extend_from_slice(d)?; Ok(()) } else { self.inner.write_out(f, d) } }
-            fn file_write(&mut self, n: &[u8], d: &[u8], a: bool) -> ShRes<()> { self.inner.file_write(n, d, a) }
-            fn file_read(&mut self, n: &[u8]) -> ShRes<KBytes> { self.inner.file_read(n) }
-            fn yield_now(&self) -> bool { self.inner.yield_now() }
-        }
-        let mut sk = Snk { inner: svc, out: KVec::new_in(&self.budget) };
-        let _ = sub.run(&mut sk)?;
-        let mut v = sk.out;
+        let mut cap: Option<KBytes> = Some(KVec::new_in(&self.budget));
+        let _ = exec_inner(script, &self.budget, self.ekeys.as_slice(), self.evals.as_slice(), svc, &mut cap)?;
+        let mut v = match cap { Some(v) => v, None => return Err(err(E_SYNTAX)) };
         let mut n = v.len();
         while n > 0 {
             let m = n.checked_sub(1).ok_or(err(E_WORK))?;
@@ -474,7 +448,7 @@ fn is_ident(w: &[u8]) -> bool {
     while i < w.len() { let c = atn(w, i); if !(c.is_ascii_alphanumeric() || c == b'_') { return false; } i += 1; }
     true
 }
-fn dsz(s: &[u8], chunk: &mut Chunk) -> ShRes<usize> {
+fn dsz(s: &[u8], chunk: &mut Vm) -> ShRes<usize> {
     if s.len() < 2 { let id = chunk.add_str(b"$")?; chunk.u8(OP_STR)?; chunk.u32(id)?; return Ok(1); }
     let c1 = at(s, 1)?;
     if c1 == b'(' {
@@ -535,7 +509,7 @@ fn dsz(s: &[u8], chunk: &mut Chunk) -> ShRes<usize> {
     }
     let id = chunk.add_str(sl(s, 1, j)?)?; chunk.u8(OP_VAR)?; chunk.u32(id)?; Ok(j)
 }
-fn eword(w: &[u8], chunk: &mut Chunk) -> ShRes<()> {
+fn eword(w: &[u8], chunk: &mut Vm) -> ShRes<()> {
     if w.is_empty() { emit_str(chunk, b"")?; return Ok(()); }
     let mut i = 0;
     while i < w.len() {
@@ -572,11 +546,11 @@ fn eword(w: &[u8], chunk: &mut Chunk) -> ShRes<()> {
     }
     Ok(())
 }
-struct P<'a> { t: KVec<Tok>, pos: usize, src: &'a [u8] }
+struct P<'a> { t: KVec<Token>, pos: usize, src: &'a [u8] }
 impl<'a> P<'a> {
-    fn pk(&self) -> u8 { match self.t.get(self.pos) { Some(v) => v.kind, None => T_EOF } }
-    fn pt(&self) -> ShRes<Tok> { match self.t.get(self.pos) { Some(v) => Ok(Tok { kind: v.kind, s: v.s, e: v.e }), None => Err(err(E_SYNTAX)) } }
-    fn nx(&mut self) -> ShRes<Tok> { let t = self.pt()?; self.pos = nx(self.pos)?; Ok(t) }
+    fn pk(&self) -> u8 { match self.t.get(self.pos) { Some(v) => tok_kind(v.kind), None => T_EOF } }
+    fn pt(&self) -> ShRes<(u8, u32, u32)> { match self.t.get(self.pos) { Some(v) => Ok((tok_kind(v.kind), v.src_start, v.src_end)), None => Err(err(E_SYNTAX)) } }
+    fn nx(&mut self) -> ShRes<(u8, u32, u32)> { let t = self.pt()?; self.pos = nx(self.pos)?; Ok(t) }
     fn ex(&mut self, k: u8) -> ShRes<()> { if self.pk() == k { self.pos = nx(self.pos)?; Ok(()) } else { Err(err(E_SYNTAX)) } }
     fn sk(&mut self) -> ShRes<()> {
         loop {
@@ -588,16 +562,16 @@ impl<'a> P<'a> {
 }
 fn hpk(p: &P, s: &[u8], w: &[u8]) -> bool {
     if p.pk() != T_WORD { return false; }
-    match p.t.get(p.pos) { Some(t) => match s.get(t.s as usize..t.e as usize) { Some(v) => v == w, None => false }, None => false }
+    match p.t.get(p.pos) { Some(t) => match s.get(t.src_start as usize..t.src_end as usize) { Some(v) => v == w, None => false }, None => false }
 }
 fn hsr(p: &mut P, k: u8) -> ShRes<()> { if p.pk() == k { p.pos = nx(p.pos)?; Ok(()) } else { Err(err(E_SYNTAX)) } }
-fn patch(c: &mut Chunk, at: usize, v: u32) -> ShRes<()> {
+fn patch(c: &mut Vm, at: usize, v: u32) -> ShRes<()> {
     // Callers pass opcode offset; operand starts at +1.
     let b = v.to_le_bytes(); let mut k = 0; let mut q = at.checked_add(1).ok_or(err(E_WORK))?;
     while k < 4 { *c.code.get_mut(q).ok_or(err(E_SYNTAX))? = b[k]; q = nx(q)?; k = nx(k)?; }
     Ok(())
 }
-fn emit_all(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize) -> ShRes<()> {
+fn emit_all(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize) -> ShRes<()> {
     if dep > MAX_DEPTH { return Err(err(E_DEPTH)); }
     p.sk()?;
     while p.pk() != T_EOF {
@@ -605,7 +579,7 @@ fn emit_all(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize) -> ShRes<()> {
     }
     Ok(())
 }
-fn list_tail(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize) -> ShRes<()> {
+fn list_tail(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize) -> ShRes<()> {
     loop {
         let k = p.pk();
         if k == T_AND {
@@ -620,7 +594,7 @@ fn list_tail(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize) -> ShRes<()> 
     }
     Ok(())
 }
-fn emit_until(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize, stops: &[u8]) -> ShRes<()> {
+fn emit_until(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize, stops: &[u8]) -> ShRes<()> {
     p.sk()?;
     while p.pk() != T_EOF {
         let mut hit = false; let mut i = 0;
@@ -630,7 +604,7 @@ fn emit_until(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize, stops: &[u8]
     }
     Ok(())
 }
-fn emit_cmd(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize) -> ShRes<()> {
+fn emit_cmd(p: &mut P, c: &mut Vm, work: &mut u64, dep: usize) -> ShRes<()> {
     if dep > MAX_DEPTH { return Err(err(E_DEPTH)); }
     let mut neg = false;
     if p.pk() == T_BANG { p.pos = nx(p.pos)?; neg = true; }
@@ -642,12 +616,12 @@ fn emit_cmd(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize) -> ShRes<()> {
         }
         T_WHILE => { hsr(p, T_WHILE)?; let top = idx32(c.code.len())?; emit_until(p, c, work, nx(dep)?, &[T_DO])?; hsr(p, T_DO)?; let jz = idx32(c.code.len())? as usize; c.u8(OP_JNZ)?; c.u32(0)?; emit_until(p, c, work, nx(dep)?, &[T_DONE])?; c.u8(OP_JMP)?; c.u32(top)?; patch(c, jz, idx32(c.code.len())?)?; hsr(p, T_DONE)?; }
         T_FOR => { hsr(p, T_FOR)?;
-            let vt = p.pt()?; if vt.kind != T_WORD { return Err(err(E_SYNTAX)); }
-            let var = kb(c.code.budget(), sl(p.src, vt.s as usize, vt.e as usize)?)?; p.pos = nx(p.pos)?;
+            let vt = p.pt()?; if vt.0 != T_WORD { return Err(err(E_SYNTAX)); }
+            let var = kb(c.code.budget(), sl(p.src, vt.1 as usize, vt.2 as usize)?)?; p.pos = nx(p.pos)?;
             if p.pk() == T_IN { p.pos = nx(p.pos)?; }
             let mut ws: KVec<KBytes> = KVec::new_in(&c.code.budget());
             while p.pk() == T_WORD {
-                let t = p.pt()?; let w = sl(p.src, t.s as usize, t.e as usize)?; p.pos = nx(p.pos)?;
+                let t = p.pt()?; let w = sl(p.src, t.1 as usize, t.2 as usize)?; p.pos = nx(p.pos)?;
                 let mut kb: KBytes = KVec::new_in(&c.code.budget()); kb.try_extend_from_slice(&w)?; ws.try_push(kb)?;
             }
             p.sk()?; hsr(p, T_DO)?;
@@ -677,13 +651,13 @@ fn emit_cmd(p: &mut P, c: &mut Chunk, work: &mut u64, dep: usize) -> ShRes<()> {
     if neg { c.u8(OP_NOT)?; }
     Ok(())
 }
-fn emit_pipe(p: &mut P, c: &mut Chunk, work: &mut u64) -> ShRes<()> {
+fn emit_pipe(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
     c.u8(OP_PIPE0)?;
     emit_simple(p, c, work)?;
     while p.pk() == T_PIPE { p.pos = nx(p.pos)?; emit_simple(p, c, work)?; }
     Ok(())
 }
-fn emit_simple(p: &mut P, c: &mut Chunk, work: &mut u64) -> ShRes<()> {
+fn emit_simple(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
     if hpk(p, p.src, b"[[") {
         p.pos = nx(p.pos)?;
         let mut lhs: KBytes = KVec::new_in(c.code.budget()); let mut rhs: KBytes = KVec::new_in(c.code.budget()); let mut seen = false;
@@ -691,9 +665,9 @@ fn emit_simple(p: &mut P, c: &mut Chunk, work: &mut u64) -> ShRes<()> {
             if p.pk() == T_EOF { return Err(err(E_SYNTAX)); }
             if hpk(p, p.src, b"]]") { p.pos = nx(p.pos)?; break; }
             if hpk(p, p.src, b"==") { seen = true; p.pos = nx(p.pos)?; continue; }
-            let t = p.pt()?; if t.kind != T_WORD { return Err(err(E_SYNTAX)); }
+            let t = p.pt()?; if t.0 != T_WORD { return Err(err(E_SYNTAX)); }
             p.pos = nx(p.pos)?;
-            let w = sl(p.src, t.s as usize, t.e as usize)?;
+            let w = sl(p.src, t.1 as usize, t.2 as usize)?;
             if !seen { lhs = kb(c.code.budget(), w)?; } else { rhs = kb(c.code.budget(), w)?; }
         }
         if !seen { return Err(err(E_SYNTAX)); }
@@ -704,7 +678,7 @@ fn emit_simple(p: &mut P, c: &mut Chunk, work: &mut u64) -> ShRes<()> {
     loop {
         work_ok(work, 1)?;
         if p.pk() != T_WORD { break; }
-        let t = p.pt()?; let w: &[u8] = sl(p.src, t.s as usize, t.e as usize)?; p.pos = nx(p.pos)?;
+        let t = p.pt()?; let w: &[u8] = sl(p.src, t.1 as usize, t.2 as usize)?; p.pos = nx(p.pos)?;
         let f = atn(&w, 0);
         if f == b'>' || f == b'<' {
             let mut i = 0;
@@ -716,7 +690,7 @@ fn emit_simple(p: &mut P, c: &mut Chunk, work: &mut u64) -> ShRes<()> {
             let name: &[u8] = if !tail.is_empty() { tail } else {
                 // Spaced form: `> file` — filename is next word.
                 if p.pk() != T_WORD { return Err(err(E_SYNTAX)); }
-                let ft = p.pt()?; let fw = sl(p.src, ft.s as usize, ft.e as usize)?; p.pos = nx(p.pos)?; fw
+                let ft = p.pt()?; let fw = sl(p.src, ft.1 as usize, ft.2 as usize)?; p.pos = nx(p.pos)?; fw
             };
             let nid = c.add_str(name)?; c.u8(OP_REDIR)?; c.u32(kind)?; c.u32(nid)?; continue;
         }
