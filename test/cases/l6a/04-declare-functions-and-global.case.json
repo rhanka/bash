@@ -1,6 +1,6 @@
 {
   "id": "l6a/04-declare-functions-and-global",
-  "title": "declare inside functions and -g global (-f/-F listings deferred to L6a-1b)",
+  "title": "declare inside functions and -g global scope (spec step 4#0; -f/-F in l6a/04b, V35)",
   "tags": ["l6a-1"],
   "steps": [
     {

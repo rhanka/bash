@@ -64,6 +64,16 @@ test("l6a/48-div-cap-decl-export-append (V33): declaration caps exit 126 with ro
   assert.deepEqual([r6.stderr, r6.exitCode], ["bash: array element limit exceeded (3)\n", 126]);
 });
 
+test("l6a/04b-declare-f-listings-deferred (V35): -f/-F rejected as unknown, no side effects", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "alpha(){ :; }; declare -f alpha missing; echo \"m:$?|[${alpha-u}|${missing-u}]\"; declare -F alpha; echo \"f:$?|[${alpha-u}]\"; declare +f +F >/dev/null; echo done:$?",
+  );
+  assert.deepEqual(
+    [r.stdout, r.stderr, r.exitCode],
+    ["m:2|[u|u]\nf:2|[u]\ndone:0\n", "bash: typeset: -f: invalid option\nbash: typeset: -F: invalid option\n", 0],
+  );
+});
+
 test("l6a/52-div-subscript-above-max-safe-int (V34): oversized declaration subscript rejected", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec(
     "a=(x); declare a[9007199254740991]=edge; echo \"max:$?:${#a[@]}\"; declare a[9007199254740992]=over; echo \"over:$?:${#a[@]}:${a[9007199254740991]}\"; typeset a[9223372036854775807]=imax ok=1; echo \"imax:$?:${#a[@]}:$ok\"",

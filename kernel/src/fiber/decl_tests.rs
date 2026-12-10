@@ -284,9 +284,12 @@ fn export_unexport_keeps_value() -> Result<(), String> {
 }
 
 #[test]
-fn func_mode_flags_fall_through_until_l6a_1b() -> Result<(), String> {
-    check("zz=1; declare -f zz; echo \"s:$?|$zz\"", 0, "s:0|1\n", "")?;
-    check_contains("zz=1; declare -f; echo done", "zz=1\n")
+fn func_mode_flags_rejected_until_l6a_1b() -> Result<(), String> {
+    // V35: `-f`/`-F` formatters deferred to L6a-1b; parse rejects as unknown with no side effects.
+    check("zz=1; declare -f zz; echo \"s:$?|$zz\"", 0, "s:2|1\n", "bash: typeset: -f: invalid option\n")?;
+    check("alpha(){ :; }; declare -f alpha missing; echo \"m:$?|[${alpha-u}|${missing-u}]\"", 0, "m:2|[u|u]\n", "bash: typeset: -f: invalid option\n")?;
+    check("beta(){ :; }; declare -F beta; echo \"f:$?|[${beta-u}]\"", 0, "f:2|[u]\n", "bash: typeset: -F: invalid option\n")?;
+    check_contains("zz=1; declare +f +F; echo done", "zz=1\n")
 }
 
 #[test]

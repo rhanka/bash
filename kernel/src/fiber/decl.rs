@@ -61,8 +61,6 @@ pub(super) struct DeclFlags {
     pub(super) suppress_array: bool,
     /// `-p` seen.
     pub(super) print: bool,
-    /// 0 none, 1 `-f`, 2 `-F` (declare/typeset).
-    pub(super) func_mode: u8,
     /// `-g` seen (declare/typeset).
     pub(super) global: bool,
     /// `export -n` seen.
@@ -75,7 +73,7 @@ pub(super) struct DeclFlags {
 
 impl DeclFlags {
     fn blank() -> Self {
-        Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, print: false, func_mode: 0, global: false, unexport: false, no_export: false, err: None }
+        Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, print: false, global: false, unexport: false, no_export: false, err: None }
     }
 
     pub(super) fn local_effective(&self, kind: DeclKind, call_depth: u64) -> bool {
@@ -123,9 +121,10 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
                         (false, b'n') => { flags.set |= VarAttrs::NAMEREF; flags.clear &= !VarAttrs::NAMEREF; }
                         (true, b'n') => { flags.clear |= VarAttrs::NAMEREF | VarAttrs::INERT_NAMEREF; flags.set &= !VarAttrs::NAMEREF; }
                         (false, b'p') => flags.print = true,
-                        (false, b'f') => flags.func_mode = 1,
+                        // `-f`/`-F` listing formatters deferred to L6a-1b (V35): reject as unknown, no side effects.
+                        (false, b'f') => { flags.err = Some((false, b'f')); break; }
                         (true, b'f') => {}
-                        (false, b'F') => flags.func_mode = 2,
+                        (false, b'F') => { flags.err = Some((false, b'F')); break; }
                         (true, b'F') => {}
                         (false, b'g') => flags.global = true,
                         _ => { flags.err = Some((plus, c)); break; }
