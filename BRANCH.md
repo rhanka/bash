@@ -50,9 +50,10 @@ proven by recorded oracle cases. Stop lines of spec section 2.3 for slice S3
   `support::Inputs` poll), so its resumable state must fold into the shared
   `SliceFrame` in `kernel/src/cmd/support/slice.rs` (the parent PR #101/#111
   pattern), which the S3 row of spec section 3 does not list; impact —
-  `slice.rs` gains only kind dispatch for `K_PASTE` and the paste field group
-  (new `operands`, `delims`, `in_flight`, `blob`, `stdin_lines`; the remaining
-  paste state reuses phase-disjoint fields of the lean frame), `head`/`tail`/
+  `slice.rs` gains only kind dispatch for `K_PASTE` and one new field,
+  `delims`; the remaining paste state reuses phase-disjoint fields of the
+  lean frame (`idx`, `li`, `rev`/`lines_for`, `text`, `range_starts`,
+  `range_ends`, `lines`), `head`/`tail`/
   `tac`/`rev` behaviour is unchanged, and no frame leaks when dropped while
   suspended; rollback — revert the slice commits, `paste` returns to the
   follow-up patch state.
@@ -61,15 +62,15 @@ proven by recorded oracle cases. Stop lines of spec section 2.3 for slice S3
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree `tmp/l9b-s3d` (branch `feat/l9b-s3d-paste`, stacked on `feat/l9b-s3-line-filters`).
   - [x] Baseline build; gzip size and R4 count recorded before changes.
-- [ ] **Lot 1 — `paste` command**
-  - [ ] `kernel/src/cmd/paste.rs` (spec 5.17) + `K_PASTE` + `SliceFrame` group.
-  - [ ] Registry count 225 -> 227; `test/l1b-exec.test.mjs`, `test/l2.test.mjs` lists.
-  - [ ] Lot gate: build + `cargo test` for the touched modules.
-- [ ] **Lot 2 — Oracle cases**
-  - [ ] Cases 17-21 under `test/cases/l9b-s3/`, paste steps in 01/22/26, snapshots recorded black-box.
-  - [ ] `test/parity/l9b-s3.test.mjs`; Group D rows asserted directly with negative controls.
+- [x] **Lot 1 — `paste` command**
+  - [x] `kernel/src/cmd/paste.rs` (spec 5.17) + `K_PASTE` + `SliceFrame` group.
+  - [x] Registry count 225 -> 227; `test/l1b-exec.test.mjs`, `test/l2.test.mjs` lists.
+  - [x] Lot gate: build + `cargo test` for the touched modules.
+- [x] **Lot 2 — Oracle cases**
+  - [x] Cases 17-21 under `test/cases/l9b-s3/`, paste steps in 01/22/26, snapshots recorded black-box.
+  - [x] `test/parity/l9b-s3.test.mjs`; Group D rows asserted directly with negative controls.
 - [ ] **Lot N — Final validation**
-  - [ ] `node tools/build.mjs`; narrow tests green; size and R4 deltas measured.
-  - [ ] Merge `origin/main`; size gate (all rules except no-growth over base).
+  - [x] `node tools/build.mjs`; narrow tests green; size and R4 deltas measured.
+  - [x] Merge `origin/main`; size gate (all rules except no-growth over base).
   - [ ] Bundle for the conductor; `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
