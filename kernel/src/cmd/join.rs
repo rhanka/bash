@@ -6,7 +6,6 @@ use super::support::{
 };
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
 use crate::mem::{Budget, TryClone};
-use core::cmp::Ordering;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "join", kind: CommandKind::Standard,
@@ -116,7 +115,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let mut frame = JoinFrame {
         inputs, f1, f2, ignore, a_flag, v_flag, sep, e_str, format, out_sep: out_sep_b,
         lines: LineScan::new(ctx.live_budget()), phase: Phase::Acquire,
-        left: KVec::new_in(&b), right: KVec::new_in(&b), mi: 0, mj: 0, out_buf: KChunks::new_in(&b), written: 0,
+        left: KVec::new_in(&b), right: KVec::new_in(&b), matched: KVec::new_in(&b), mi: 0, mj: 0, out_buf: KChunks::new_in(&b), written: 0,
     };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
@@ -134,7 +133,7 @@ struct JoinFrame {
     inputs: Inputs, f1: u64, f2: u64, ignore: bool, a_flag: [bool; 2], v_flag: [bool; 2],
     sep: Option<KBytes>, e_str: Option<KBytes>, format: Option<KVec<(u8, u64)>>, out_sep: KBytes,
     lines: LineScan, phase: Phase,
-    left: KVec<JoinRow>, right: KVec<JoinRow>, mi: usize, mj: usize, out_buf: KChunks, written: u64,
+    left: KVec<JoinRow>, right: KVec<JoinRow>, matched: KVec<bool>, mi: usize, mj: usize, out_buf: KChunks, written: u64,
 }
 
 fn lowered(v: &[u8], budget: &Budget) -> Result<KBytes, Fail> {
@@ -143,28 +142,12 @@ fn lowered(v: &[u8], budget: &Budget) -> Result<KBytes, Fail> {
     Ok(out)
 }
 
-fn cmp_key(a: &[u8], b: &[u8], ignore: bool) -> Ordering {
-    if !ignore { return a.cmp(b); }
-    let mut i = 0usize;
-    loop {
-        match (a.get(i), b.get(i)) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(&x), Some(&y)) => {
-                let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
-                if x != y { return x.cmp(&y); }
-                i = i.saturating_add(1);
-            }
-        }
-    }
-}
-
-fn key_of(fields: &[KBytes], fnum: u64, budget: &Budget) -> Result<KBytes, Fail> {
-    match usize::try_from(fnum.saturating_sub(1)).ok().and_then(|i| fields.get(i)) {
-        Some(f) => crate::util::bytes_in(f.as_slice(), budget).map_err(Fail::from),
-        None => Ok(KBytes::new_in(budget)),
-    }
+fn key_of(fields: &[KBytes], fnum: u64, ignore: bool, budget: &Budget) -> Result<KBytes, Fail> {
+    let raw = match usize::try_from(fnum.saturating_sub(1)).ok().and_then(|i| fields.get(i)) {
+        Some(f) => f.as_slice(),
+        None => b"",
+    };
+    if ignore { lowered(raw, budget) } else { crate::util::bytes_in(raw, budget).map_err(Fail::from) }
 }
 
 fn put_part(out: &mut KChunks, sep: &[u8], first: &mut bool, v: &[u8]) -> Result<(), Fail> {
@@ -174,28 +157,22 @@ fn put_part(out: &mut KChunks, sep: &[u8], first: &mut bool, v: &[u8]) -> Result
     Ok(())
 }
 
-fn key_out(key: &[u8], ignore: bool, budget: &Budget) -> Result<KBytes, Fail> {
-    if ignore { lowered(key, budget) } else { crate::util::bytes_in(key, budget).map_err(Fail::from) }
-}
-
 impl JoinFrame {
 
     fn emit_paired(&mut self, li: usize, rj: usize) -> Result<(), Fail> {
-        let budget = self.out_buf.budget().clone();
         let empty: &[KBytes] = &[];
         let (f1v, f2v, k1) = (
             self.left.get(li).map_or(empty, |r| r.fields.as_slice()),
             self.right.get(rj).map_or(empty, |r| r.fields.as_slice()),
             self.left.get(li).map_or(b"".as_slice(), |r| r.key.as_slice()),
         );
-        let key_out = key_out(k1, self.ignore, &budget)?;
         let missing = self.e_str.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
         let mut first = true;
         match &self.format {
             Some(fmt) => {
                 for &(file, num) in fmt.iter() {
                     if num == 0 {
-                        put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, key_out.as_slice())?;
+                        put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, k1)?;
                     } else {
                         let fields = if file == 1 { f1v } else { f2v };
                         let v = usize::try_from(num.saturating_sub(1)).ok().and_then(|i| fields.get(i)).map_or(missing, KBytes::as_slice);
@@ -204,7 +181,7 @@ impl JoinFrame {
                 }
             }
             None => {
-                put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, key_out.as_slice())?;
+                put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, k1)?;
                 for (n, f) in f1v.iter().enumerate() {
                     if (n as u64).saturating_add(1) != self.f1 { put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, f.as_slice())?; }
                 }
@@ -218,12 +195,11 @@ impl JoinFrame {
     }
 
     fn emit_unpaired(&mut self, side: usize, idx: usize) -> Result<(), Fail> {
-        let budget = self.out_buf.budget().clone();
         let empty: &[KBytes] = &[];
         let row = if side == 0 { self.left.get(idx) } else { self.right.get(idx) };
         let fields = row.map_or(empty, |r| r.fields.as_slice());
         let fnum = if side == 0 { self.f1 } else { self.f2 };
-        let key_out = key_out(row.map_or(b"".as_slice(), |r| r.key.as_slice()), self.ignore, &budget)?;
+        let key_out = row.map_or(b"".as_slice(), |r| r.key.as_slice());
         let missing = self.e_str.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
         let mut first = true;
         match &self.format {
@@ -231,7 +207,7 @@ impl JoinFrame {
                 for &(file, num) in fmt.iter() {
                     let here = (file as usize) == side.saturating_add(1);
                     if num == 0 && here {
-                        put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, key_out.as_slice())?;
+                        put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, key_out)?;
                     } else if here {
                         let v = usize::try_from(num.saturating_sub(1)).ok().and_then(|i| fields.get(i)).map_or(missing, KBytes::as_slice);
                         put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, v)?;
@@ -241,7 +217,7 @@ impl JoinFrame {
                 }
             }
             None => {
-                put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, key_out.as_slice())?;
+                put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, key_out)?;
                 for (n, f) in fields.iter().enumerate() {
                     if (n as u64).saturating_add(1) != fnum { put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, f.as_slice())?; }
                 }
@@ -271,11 +247,12 @@ impl CmdFrame for JoinFrame {
                     LineStep::Done => break,
                     LineStep::Line(out) => {
                         let LineOut { operand, text, .. } = out;
+                        if text.is_empty() { continue; }
                         let side = matches!(operand, Some(0));
                         let budget = self.out_buf.budget().clone();
                         let keep_empty = matches!(self.sep.as_ref(), Some(s) if !s.is_empty());
                         let fields = split_fields(text.as_slice(), self.sep.as_ref().map(KBytes::as_slice), keep_empty, &budget)?;
-                        let key = key_of(fields.as_slice(), if side { self.f1 } else { self.f2 }, &budget)?;
+                        let key = key_of(fields.as_slice(), if side { self.f1 } else { self.f2 }, self.ignore, &budget)?;
                         let row = JoinRow { fields, key };
                         if side { self.left.try_push(row)?; } else { self.right.try_push(row)?; }
                     }
@@ -285,47 +262,36 @@ impl CmdFrame for JoinFrame {
         }
         if matches!(self.phase, Phase::Merge) {
             let print_paired = !self.v_flag[0] && !self.v_flag[1];
-            while self.mi < self.left.len() || self.mj < self.right.len() {
+            while self.matched.len() < self.right.len() { self.matched.try_push(false)?; }
+            while self.mi < self.left.len() {
                 if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-                let (i, j) = (self.mi, self.mj);
-                let has_l = i < self.left.len();
-                let has_r = j < self.right.len();
-                if has_l && has_r {
-                    let k1 = self.left.get(i).map_or(b"".as_slice(), |r| r.key.as_slice());
-                    let k2 = self.right.get(j).map_or(b"".as_slice(), |r| r.key.as_slice());
-                    match cmp_key(k1, k2, self.ignore) {
-                        Ordering::Less => {
-                            if self.a_flag[0] || self.v_flag[0] { self.emit_unpaired(0, i)?; }
-                            self.mi = i.saturating_add(1);
-                        }
-                        Ordering::Greater => {
-                            if self.a_flag[1] || self.v_flag[1] { self.emit_unpaired(1, j)?; }
-                            self.mj = j.saturating_add(1);
-                        }
-                        Ordering::Equal => {
-                            let mut i2 = i;
-                            while i2 < self.left.len() && cmp_key(self.left.get(i2).map_or(b"".as_slice(), |r| r.key.as_slice()), k1, self.ignore) == Ordering::Equal { i2 = i2.saturating_add(1); }
-                            let mut j2 = j;
-                            while j2 < self.right.len() && cmp_key(self.right.get(j2).map_or(b"".as_slice(), |r| r.key.as_slice()), k2, self.ignore) == Ordering::Equal { j2 = j2.saturating_add(1); }
-                            if print_paired {
-                                for x in i..i2 {
-                                    for y in j..j2 {
-                                        ctx.charge_work(1)?;
-                                        self.emit_paired(x, y)?;
-                                    }
-                                }
-                            }
-                            self.mi = i2;
-                            self.mj = j2;
+                ctx.charge_work(1)?;
+                let i = self.mi;
+                let mut any = false;
+                for j in 0..self.right.len() {
+                    let eq = {
+                        let k1 = self.left.get(i).map_or(b"".as_slice(), |r| r.key.as_slice());
+                        let k2 = self.right.get(j).map_or(b"".as_slice(), |r| r.key.as_slice());
+                        k1 == k2
+                    };
+                    if eq {
+                        any = true;
+                        if let Some(m) = self.matched.get_mut(j) { *m = true; }
+                        if print_paired {
+                            ctx.charge_work(1)?;
+                            self.emit_paired(i, j)?;
                         }
                     }
-                } else if has_l {
-                    if self.a_flag[0] || self.v_flag[0] { self.emit_unpaired(0, i)?; }
-                    self.mi = i.saturating_add(1);
-                } else {
-                    if self.a_flag[1] || self.v_flag[1] { self.emit_unpaired(1, j)?; }
-                    self.mj = j.saturating_add(1);
                 }
+                if !any && (self.a_flag[0] || self.v_flag[0]) { self.emit_unpaired(0, i)?; }
+                self.mi = i.saturating_add(1);
+            }
+            while self.mj < self.right.len() {
+                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                let j = self.mj;
+                let is_matched = self.matched.get(j).copied().unwrap_or(false);
+                if !is_matched && (self.a_flag[1] || self.v_flag[1]) { self.emit_unpaired(1, j)?; }
+                self.mj = j.saturating_add(1);
             }
             support::check_out_cap(ctx, "join", self.out_buf.len())?;
             if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
