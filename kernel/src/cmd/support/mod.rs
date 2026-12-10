@@ -8,6 +8,7 @@ pub(crate) mod cut_list;
 pub(crate) mod cut_ops;
 pub(crate) mod fs_err;
 mod inputs;
+pub(crate) mod mode_fmt;
 mod slice;
 mod slice_opts;
 mod slice_scan;

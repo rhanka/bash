@@ -13,6 +13,8 @@ const HELP: &str = "cp - copy files and directories\n\nUsage: cp [OPTION]... SOU
 pub(crate) const F_RECURSIVE: u8 = 1;
 pub(crate) const F_NO_CLOBBER: u8 = 2;
 pub(crate) const F_VERBOSE: u8 = 4;
+/// `readlink -f` bit on the shared frame (per-command flag namespace, like `cp` bits).
+pub(crate) const F_CANON: u8 = 1;
 
 /// Option scan and entry point of `cp` alone (spec section 5.26): options and operands
 /// mixed, first `--` ends options, bundles letter by letter. Operands are copied owned.
@@ -125,7 +127,7 @@ pub(crate) fn start_loop(
         support::write_stderr_parts(ctx, &[b"cp", b": target '", dest, b"' is not a directory\n"])?;
         return Ok(CmdPoll::Done(1));
     }
-    let mut frame = cp_frame(ctx, flags, operands, dest_is_dir, P_SRC_STAT)?;
+    let mut frame = cp_frame(ctx, "cp", flags, operands, dest_is_dir, P_SRC_STAT, None)?;
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;

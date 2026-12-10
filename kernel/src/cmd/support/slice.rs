@@ -27,6 +27,9 @@ pub(crate) struct SliceFrame {
     pub(crate) dst_real: Option<KBytes>,
     pub(crate) out: KVec<u8>,
     pub(crate) err: KVec<u8>,
+    // `readlink`/`stat` reuse (BR-s6c-EX1): `cur_dest` holds the canonical path,
+    // `dst_real` the visited set (`readlink`) or the format (`stat`), `count.value`
+    // the hop count; none of the cp-only fields is touched under another `cmd`.
     // `cp` flush cursor (BR109-EX1 addendum): chunk offset and whole-buffer length
     // check done, so a yield mid-flush resumes the chunked flush without rewriting.
     pub(crate) fpos: usize,
@@ -106,7 +109,7 @@ impl SliceFrame {
 
 impl CmdFrame for SliceFrame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        if self.cmd == "cp" { return self.run_once(ctx, outcome); }
+        if matches!(self.cmd, "cp" | "readlink" | "stat") { return self.run_once(ctx, outcome); }
         if matches!(self.phase, Phase::Acquire) {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
             self.phase = Phase::Compute;
@@ -131,14 +134,15 @@ impl CmdFrame for SliceFrame {
     }
 }
 
-/// The folded `cp` frame (BR109-EX1): the slice fields stay empty and `phase` never advances.
-pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, flags: u8, operands: KVec<KBytes>, dest_is_dir: bool, cphase: u8) -> Result<SliceFrame, Fail> {
+/// The folded frame of `cp`, `readlink` and `stat` (BR109-EX1, BR-s6c-EX1): the slice
+/// fields stay empty and `phase` never advances. `format` rides `dst_real` under `stat`.
+pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, cmd: &'static str, flags: u8, operands: KVec<KBytes>, dest_is_dir: bool, cphase: u8, format: Option<KBytes>) -> Result<SliceFrame, Fail> {
     let budget = ctx.live_budget().clone();
     Ok(SliceFrame {
-        cmd: "cp", head: false, mode: SliceMode::Lines, count: Count { value: 0, from_start: false }, show_headers: false,
-        inputs: Inputs::new(ctx, "cp", operands, Dash::Path)?, ranges: KVec::new_in(&budget), scan: RangeScan::default(), phase: Phase::Acquire,
+        cmd, head: false, mode: SliceMode::Lines, count: Count { value: 0, from_start: false }, show_headers: false,
+        inputs: Inputs::new(ctx, cmd, operands, Dash::Path)?, ranges: KVec::new_in(&budget), scan: RangeScan::default(), phase: Phase::Acquire,
         flags, cphase, failed: false, dest_is_dir, src_kind: Kind::File,
-        cur_dest: KBytes::new_in(&budget), dst_real: None, out: KVec::new_in(&budget), err: KVec::new_in(&budget),
+        cur_dest: KBytes::new_in(&budget), dst_real: format, out: KVec::new_in(&budget), err: KVec::new_in(&budget),
         fpos: 0, fchecked: false,
     })
 }
