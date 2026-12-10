@@ -399,6 +399,11 @@ pub(super) struct Simple {
     pub(super) path: PathSearch,
     ev: Option<KBox<WordEval>>,
     pub(super) trace: opts::TraceBuf,
+    /// Alias expansion may apply: argument field boundaries and the coverage length
+    /// at entry (outer hits are truncated when the expansion enters, §4.4).
+    alias_pending: bool,
+    alias_bounds: KVec<usize>,
+    cov_mark: usize,
 }
 
 #[derive(Default)]
@@ -838,6 +843,9 @@ impl Fiber {
                         path: PathSearch::default(),
                         ev: None,
                         trace: opts::TraceBuf::new(&self.live),
+                        alias_pending: false,
+                        alias_bounds: KVec::new_in(&self.live),
+                        cov_mark: 0,
                     });
                     let flow = match self.simple(program, scmd, &mut simple) {
                         Ok(Some(flow)) => flow,
@@ -1750,6 +1758,7 @@ impl Fiber {
         let ast = &program.ast;
         let has_command = scmd.name.is_some();
         if !s.entered {
+            s.cov_mark = self.coverage.len();
             self.hit("bash:cmd:SimpleCommand")?;
             s.entered = true;
             self.vm.last_subst_exit = None;
@@ -1765,8 +1774,13 @@ impl Fiber {
             return Ok(Some(Flow::Next));
         };
 
-        if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
-            return self.simple_literal_assign(ast, builtin, scmd, s);
+        if !s.name_done {
+            s.alias_pending = self.alias_pending(ast, cmd_word);
+        }
+        if !s.alias_pending {
+            if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
+                return self.simple_literal_assign(ast, builtin, scmd, s);
+            }
         }
 
         if !s.name_done {
@@ -1788,6 +1802,10 @@ impl Fiber {
 
         let arg_words = &ast.word_lists[scmd.args.range()];
         while s.arg_idx < arg_words.len() {
+            if s.alias_pending && s.alias_bounds.len() == s.arg_idx {
+                let at = s.args.len();
+                s.alias_bounds.try_push(at)?;
+            }
             let word = arg_words[s.arg_idx];
             if word_has_brace(ast, word) {
                 self.hit("bash:expansion:word_glob")?;
@@ -1816,6 +1834,10 @@ impl Fiber {
             }
             s.arg = None;
             s.arg_idx += 1;
+        }
+        if s.alias_pending && s.alias_bounds.len() == arg_words.len() {
+            let at = s.args.len();
+            s.alias_bounds.try_push(at)?;
         }
 
         if !s.dispatch_ready {
@@ -1871,6 +1893,11 @@ impl Fiber {
             )?;
         }
         self.vm.call_line = scmd.line;
+        if s.alias_pending
+            && self.try_expand_alias(ast, cmd_word, name, &s.args, &s.alias_bounds, arg_words, s.cov_mark)?
+        {
+            return Ok(Some(Flow::Next));
+        }
         self.dispatch(name, &mut s.args, &mut s.last_arg, &mut s.path)
     }
 
