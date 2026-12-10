@@ -90,6 +90,17 @@ struct Frame {
     build_idx: usize, cur_idx: usize, cur_path: KBytes, listing: Option<Listing>,
     sub: u8, entries: KVec<Entry>, follow_idx: usize, now_ms: i64,
     clock_asked: bool, clock_done: bool,
+    stack: KVec<DirJob>, cur_display: KBytes, cur_fs: KBytes,
+    cur_depth: u32, cur_headed: bool, cur_stat: Stat,
+    trav_entries: u64, trav_work: u64,
+}
+
+struct DirJob {
+    display: KBytes,
+    fs: KBytes,
+    depth: u32,
+    headed: bool,
+    dir_stat: Stat,
 }
 
 #[allow(dead_code)]
@@ -203,33 +214,65 @@ impl Frame {
                         if let Some(it) = self.items.get(i) { render_item(ctx, &self.opts, it, self.now_ms, &mut block)?; }
                     }
                     self.append_block(&block)?;
+                    if self.opts.recursive && !self.opts.dir {
+                        for &i in self.dirs_idx.as_slice().iter().rev() {
+                            let (typed, st) = match self.items.get(i) {
+                                Some(it) => (it.typed.as_slice(), it.stat),
+                                None => (b"".as_slice(), pseudo_stat()),
+                            };
+                            let display = bytes_in(typed, ctx.live_budget())?;
+                            let fs = bytes_in(typed, ctx.live_budget())?;
+                            self.stack.try_push(DirJob { display, fs, depth: 0, headed: true, dir_stat: st })?;
+                        }
+                    }
                     self.phase = 3;
                 }
                 3 => {
                     if self.opts.dir { self.phase = 4; continue; }
                     match self.sub {
                         0 => {
-                            if self.build_idx < self.dirs_idx.len() {
+                            let job: Option<DirJob> = if self.opts.recursive {
+                                self.stack.pop()
+                            } else if self.build_idx < self.dirs_idx.len() {
                                 let item_idx = self.dirs_idx.get(self.build_idx).copied().unwrap_or(0);
                                 self.build_idx = self.build_idx.saturating_add(1);
                                 self.cur_idx = item_idx;
-                                let typed = self.items.get(item_idx).map_or(b"".as_slice(), |it| it.typed.as_slice());
-                                io::charge_resolve(ctx, typed)?;
-                                match ctx.vfs().resolve(ctx.cwd(), typed) {
-                                    Ok(p) => self.cur_path = p,
-                                    Err(code) => {
-                                        if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
-                                        self.fail2 = true;
-                                        push_diag(&mut self.diags, false, self.items.get(item_idx).map_or(b"".as_slice(), |it| it.typed.as_slice()), code)?;
-                                        continue;
+                                match self.items.get(item_idx) {
+                                    Some(it) => {
+                                        let display = bytes_in(&it.typed, ctx.live_budget())?;
+                                        let fs = bytes_in(&it.typed, ctx.live_budget())?;
+                                        Some(DirJob { display, fs, depth: 0, headed: self.given > 1, dir_stat: it.stat })
                                     }
+                                    None => None,
                                 }
-                                let mut listing = Listing::new(ctx, self.opts.all);
-                                listing.collect = true;
-                                self.listing = Some(listing);
-                                self.sub = 1;
                             } else {
-                                self.phase = 4;
+                                None
+                            };
+                            match job {
+                                None => { self.phase = 4; }
+                                Some(job) => {
+                                    let depth_idx = limit_idx("maxTraversalDepth");
+                                    if u64::from(job.depth) > limit_val(ctx, depth_idx) { return Err(traversal_limit(depth_idx)); }
+                                    io::charge_resolve(ctx, &job.fs)?;
+                                    match ctx.vfs().resolve(ctx.cwd(), &job.fs) {
+                                        Ok(p) => self.cur_path = p,
+                                        Err(code) => {
+                                            if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
+                                            self.fail2 = true;
+                                            push_diag(&mut self.diags, false, &job.display, code)?;
+                                            continue;
+                                        }
+                                    }
+                                    self.cur_display = job.display;
+                                    self.cur_fs = job.fs;
+                                    self.cur_depth = job.depth;
+                                    self.cur_headed = job.headed;
+                                    self.cur_stat = job.dir_stat;
+                                    let mut listing = Listing::new(ctx, self.opts.all);
+                                    listing.collect = true;
+                                    self.listing = Some(listing);
+                                    self.sub = 1;
+                                }
                             }
                         }
                         1 => {
@@ -242,14 +285,19 @@ impl Frame {
                                 CmdPoll::Host(req) => return Ok(CmdPoll::Host(req)),
                                 CmdPoll::Done(_) => {
                                     if let Some(listing) = self.listing.take() {
-                                        let typed = self.items.get(self.cur_idx).map_or(b"".as_slice(), |it| it.typed.as_slice());
                                         if let Some(code) = listing.err {
                                             if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
                                             self.fail2 = true;
-                                            push_diag(&mut self.diags, false, typed, code)?;
+                                            push_diag(&mut self.diags, false, &self.cur_display, code)?;
                                             self.sub = 0;
                                         } else {
-                                            let dir_stat = self.items.get(self.cur_idx).map_or(pseudo_stat(), |it| it.stat);
+                                            self.trav_entries = self.trav_entries.saturating_add(listing.scanned_count);
+                                            let eidx = limit_idx("maxTraversalEntries");
+                                            if self.trav_entries > limit_val(ctx, eidx) { return Err(traversal_limit(eidx)); }
+                                            self.trav_work = self.trav_work.saturating_add(listing.work);
+                                            let widx = limit_idx("maxTraversalWork");
+                                            if self.trav_work > limit_val(ctx, widx) { return Err(traversal_limit(widx)); }
+                                            let dir_stat = self.cur_stat;
                                             self.entries = listing.collected;
                                             for e in self.entries.as_mut_slice().iter_mut() {
                                                 if e.pseudo { e.node = dir_stat; e.followed = Some(dir_stat); }
@@ -293,7 +341,7 @@ impl Frame {
                                 if ctx.should_yield() { return Ok(CmdPoll::Yield); }
                                 ctx.charge_work(1)?;
                                 let mut p = KVec::new_in(ctx.live_budget());
-                                p.try_extend_from_slice(self.items.get(self.cur_idx).map_or(b"".as_slice(), |it| it.typed.as_slice()))?;
+                                p.try_extend_from_slice(&self.cur_fs)?;
                                 p.try_push(b'/')?;
                                 if let Some(e) = self.entries.as_slice().get(self.follow_idx) { p.try_extend_from_slice(&e.name)?; }
                                 match VfsAccess::stat(ctx, &p, true) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
@@ -301,8 +349,8 @@ impl Frame {
                             }
                             if self.follow_idx < self.entries.len() { continue; }
                             let mut block = KVec::new_in(ctx.live_budget());
-                            if self.given > 1 {
-                                block.try_extend_from_slice(self.items.get(self.cur_idx).map_or(b"".as_slice(), |it| it.typed.as_slice()))?;
+                            if self.cur_headed {
+                                block.try_extend_from_slice(&self.cur_display)?;
                                 block.try_extend_from_slice(b":\n")?;
                             }
                             if self.opts.long {
@@ -312,6 +360,33 @@ impl Frame {
                             }
                             for e in self.entries.as_slice() { render_entry(ctx, &self.opts, e, self.now_ms, &mut block)?; }
                             self.append_block(&block)?;
+                            if self.opts.recursive {
+                                let mut jobs: KVec<DirJob> = KVec::new_in(ctx.live_budget());
+                                for e in self.entries.as_slice() {
+                                    if e.pseudo { continue; }
+                                    let is_dir = match e.node.kind {
+                                        Kind::Dir => true,
+                                        Kind::Symlink => e.followed.map_or(false, |s| s.kind == Kind::Dir),
+                                        Kind::File => false,
+                                    };
+                                    if !is_dir { continue; }
+                                    let mut display = KVec::new_in(ctx.live_budget());
+                                    display.try_extend_from_slice(&self.cur_display)?;
+                                    display.try_push(b'/')?;
+                                    display.try_extend_from_slice(&e.name)?;
+                                    let mut fs = KVec::new_in(ctx.live_budget());
+                                    fs.try_extend_from_slice(&self.cur_fs)?;
+                                    fs.try_push(b'/')?;
+                                    fs.try_extend_from_slice(&e.name)?;
+                                    jobs.try_push(DirJob { display, fs, depth: self.cur_depth.saturating_add(1), headed: true, dir_stat: e.followed.unwrap_or(e.node) })?;
+                                }
+                                for i in (0..jobs.len()).rev() {
+                                    if let Some(slot) = jobs.as_mut_slice().get_mut(i) {
+                                        let job = core::mem::replace(slot, DirJob { display: KBytes::new_in(ctx.live_budget()), fs: KBytes::new_in(ctx.live_budget()), depth: 0, headed: false, dir_stat: pseudo_stat() });
+                                        self.stack.try_push(job)?;
+                                    }
+                                }
+                            }
                             self.entries.clear();
                             self.sub = 0;
                         }
@@ -506,6 +581,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         build_idx: 0, cur_idx: 0, cur_path: KBytes::new_in(budget), listing: None,
         sub: 0, entries: KVec::new_in(budget), follow_idx: 0,
         now_ms: ctx.fiber.shell.virt_ms.get() as i64, clock_asked: false, clock_done: false,
+        stack: KVec::new_in(budget), cur_display: KBytes::new_in(budget), cur_fs: KBytes::new_in(budget),
+        cur_depth: 0, cur_headed: false, cur_stat: pseudo_stat(), trav_entries: 0, trav_work: 0,
     };
     let poll = frame.run(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
@@ -566,6 +643,7 @@ struct Listing {
     err: Option<Code>,
     collect: bool,
     collected: KVec<Entry>,
+    scanned_count: u64,
 }
 
 impl Listing {
@@ -573,7 +651,7 @@ impl Listing {
         Self {
             names: KMap::new_in(ctx.live_budget()), in_flight: None, scanned: false,
             next_name: None, work: 0, all, pseudo_done: false, err: None,
-            collect: false, collected: KVec::new_in(ctx.live_budget()),
+            collect: false, collected: KVec::new_in(ctx.live_budget()), scanned_count: 0,
         }
     }
 
@@ -591,6 +669,7 @@ impl Listing {
                             Ok(VfsReply::EntriesPlus(mut list)) => {
                                 let entries = limit_idx("maxTraversalEntries");
                                 let work = limit_idx("maxTraversalWork");
+                                self.scanned_count = list.len() as u64;
                                 if list.len() as u64 > limit_val(ctx, entries) { return Err(traversal_limit(entries)); }
                                 let passes = u64::from(list.len().max(1).ilog2()) + 1;
                                 for i in 0..list.len() {
