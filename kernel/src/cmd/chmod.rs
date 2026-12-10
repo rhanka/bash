@@ -104,6 +104,16 @@ fn apply_packed(packed: &[u8], cur: u32, is_dir: bool) -> u32 {
         if perm & 32 != 0 { sb |= 0o1000; }
         match op {
             b'-' => mode &= !sb,
+            // `=` replaces the special bits it governs (oracle case 24): setuid
+            // follows `s` for `u`, setgid follows `s` for `g`, sticky follows
+            // `t` for `o`; ungoverned bits keep their current value.
+            b'=' => {
+                let mut clear = 0u32;
+                if who & 1 != 0 { clear |= 0o4000; }
+                if who & 2 != 0 { clear |= 0o2000; }
+                if who & 4 != 0 { clear |= 0o1000; }
+                mode = (mode & !clear) | sb;
+            }
             _ => mode |= sb,
         }
         i = i.saturating_add(3);
