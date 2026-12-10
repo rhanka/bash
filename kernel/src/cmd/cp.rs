@@ -262,7 +262,7 @@ pub(crate) fn start_loop(
         support::write_stderr_parts(ctx, &[b"cp", b": target '", dest, b"' is not a directory\n"])?;
         return Ok(CmdPoll::Done(1));
     }
-    let mut frame = cp_frame(ctx, flags, operands, dest_is_dir, P_SRC_STAT)?;
+    let mut frame = cp_frame(ctx, "cp", flags, operands, dest_is_dir, P_SRC_STAT)?;
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
