@@ -18,9 +18,9 @@ test("the probe lives exclusively in the test build", () => {
 test("the generated registry sorts standard commands and filters each shell", async () => {
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "mkdir", "printf", "pwd", "rm", "tail", "wc"]);
+  assert.deepEqual(getCommandNames(), ["basename", "cat", "chmod", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "mkdir", "printf", "pwd", "rm", "tail", "wc"]);
   const bash = new Bash();
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "mkdir", "printf", "pwd", "rm", "tail", "wc"]);
+  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "chmod", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "mkdir", "printf", "pwd", "rm", "tail", "wc"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -71,10 +71,11 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [230, 230]);
+  assert.deepEqual([names.length, new Set(names).size], [232, 232]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
     "cmd:flag:basename:-a", "cmd:flag:basename:-s",
+    "cmd:flag:chmod:-R", "cmd:flag:chmod:-v",
     "cmd:flag:cut:-d", "cmd:flag:cut:-f", "cmd:flag:cut:-c", "cmd:flag:cut:-s",
     "cmd:flag:echo:-n", "cmd:flag:echo:-e", "cmd:flag:echo:-E",
     "cmd:flag:env:-i", "cmd:flag:env:-u",
