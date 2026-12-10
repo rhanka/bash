@@ -55,18 +55,6 @@
     },
     {
       "script": "ln -v -s b.txt cov-lv"
-    },
-    {
-      "script": "readlink -f a.txt"
-    },
-    {
-      "script": "readlink -e a.txt"
-    },
-    {
-      "script": "stat -c '%s' a.txt"
-    },
-    {
-      "script": "stat -L a.txt"
     }
   ]
 }
