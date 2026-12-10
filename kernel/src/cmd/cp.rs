@@ -22,27 +22,6 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     start_generic(ctx, args, "cp", HELP, &CP_SPEC)
 }
 
-/// Cold scan-error writers kept out of line so each support writer body is compiled once.
-#[inline(never)]
-fn err_unknown(ctx: &mut CmdCtx<'_>, cmd: &str, word: &[u8]) -> Result<CmdPoll, Fail> {
-    support::unknown_option(ctx, cmd, word)
-}
-
-#[inline(never)]
-fn err_invalid(ctx: &mut CmdCtx<'_>, cmd: &str, rest: &[u8]) -> Result<CmdPoll, Fail> {
-    support::invalid_bundle_opt(ctx, cmd, rest)
-}
-
-#[inline(never)]
-fn err_usage(ctx: &mut CmdCtx<'_>, cmd: &str, text: &[u8], status: i32) -> Result<CmdPoll, Fail> {
-    support::usage_error(ctx, cmd, text, status)
-}
-
-#[inline(never)]
-fn err_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
-    support::write_stderr_parts(ctx, parts)
-}
-
 pub(crate) struct ScanSpec {
     pub(crate) shorts: &'static [(u8, u8)],
     pub(crate) longs: &'static [(&'static [u8], u8)],
@@ -69,7 +48,7 @@ pub(crate) fn start_generic(
         Err(poll) => return Ok(poll),
     };
     if scanned.operands.len() < 2 {
-        return err_usage(ctx, cmd, b"missing destination file operand", 1);
+        return support::usage_error(ctx, cmd, b"missing destination file operand", 1);
     }
     start_loop(ctx, scanned.flags, scanned.operands)
 }
@@ -111,7 +90,7 @@ pub(crate) fn scan(
             }
             match bit {
                 Some(b) => flags |= b,
-                None => return Ok(Err(err_unknown(ctx, cmd, w)?)),
+                None => return Ok(Err(support::unknown_option(ctx, cmd, w)?)),
             }
             i = i.saturating_add(1);
             continue;
@@ -129,7 +108,7 @@ pub(crate) fn scan(
             }
             match bit {
                 Some(fb) => flags |= fb,
-                None => return Ok(Err(err_invalid(ctx, cmd, w.get(p..).unwrap_or(b""))?)),
+                None => return Ok(Err(support::invalid_bundle_opt(ctx, cmd, w.get(p..).unwrap_or(b""))?)),
             }
             p = p.saturating_add(1);
         }
@@ -208,8 +187,6 @@ pub(crate) struct Loop {
     pub(crate) dst_real: Option<KBytes>,
     pub(crate) out: KVec<u8>,
     pub(crate) err: KVec<u8>,
-    pub(crate) pos: usize,
-    pub(crate) checked: bool,
     pub(crate) walk_n: usize,
 }
 
@@ -222,7 +199,7 @@ pub(crate) fn start_loop(
     let dest = operands.last().map_or(b"".as_slice(), KBytes::as_slice);
     let dest_is_dir = local_kind(ctx, dest, true) == Some(Kind::Dir);
     if operands.len() > 2 && !dest_is_dir {
-        err_parts(ctx, &[b"cp", b": target '", dest, b"' is not a directory\n"])?;
+        support::write_stderr_parts(ctx, &[b"cp", b": target '", dest, b"' is not a directory\n"])?;
         return Ok(CmdPoll::Done(1));
     }
     let mut frame = Loop {
@@ -238,8 +215,6 @@ pub(crate) fn start_loop(
         dst_real: None,
         out: KVec::new_in(&budget),
         err: KVec::new_in(&budget),
-        pos: 0,
-        checked: false,
         walk_n: 0,
     };
     let poll = frame.resume(ctx, None)?;
@@ -357,46 +332,29 @@ impl Loop {
     /// before the first write, then the diagnostics in operand order.
     #[inline(never)]
     fn flush_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
-        loop {
-            let err = self.phase == P_FLUSH_ERR;
-            let len = if err { self.err.len() } else { self.out.len() };
-            if !self.checked {
-                self.checked = true;
-                if !ctx.fiber.out_len_ok(len as u64) {
-                    return Err(Fail::Output);
-                }
+        if self.phase == P_FLUSH_OUT {
+            if ctx.should_yield() {
+                return Ok(CmdPoll::Yield);
             }
-            if self.pos < len {
-                if ctx.should_yield() {
-                    return Ok(CmdPoll::Yield);
-                }
-                let end = self.pos.saturating_add(BYTE_CHUNK).min(len);
-                let chunk = if err { self.err.get(self.pos..end) } else { self.out.get(self.pos..end) };
-                if let Some(chunk) = chunk {
-                    if err {
-                        ctx.stderr(chunk)?;
-                    } else {
-                        ctx.stdout(chunk)?;
-                    }
-                }
-                self.pos = end;
-                continue;
+            if !ctx.fiber.out_len_ok(self.out.len() as u64) {
+                return Err(Fail::Output);
             }
-            if !err {
-                self.phase = P_FLUSH_ERR;
-                self.pos = 0;
-                self.checked = false;
-                continue;
-            }
-            return Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }));
+            ctx.stdout(&self.out)?;
+            self.phase = P_FLUSH_ERR;
         }
+        if ctx.should_yield() {
+            return Ok(CmdPoll::Yield);
+        }
+        if !ctx.fiber.out_len_ok(self.err.len() as u64) {
+            return Err(Fail::Output);
+        }
+        ctx.stderr(&self.err)?;
+        Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }))
     }
     /// Writes both buffers now: a traversal limit keeps earlier operands' output (section 5.32 row 12).
     #[inline(never)]
     fn flush_now(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         self.phase = P_FLUSH_OUT;
-        self.pos = 0;
-        self.checked = false;
         loop {
             if matches!(self.flush_step(ctx)?, CmdPoll::Done(_)) {
                 return Ok(());
