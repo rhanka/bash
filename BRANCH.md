@@ -52,6 +52,9 @@ after L9b-1 slices S1-S3 merged, split into parallel Ember build slices.
   - [x] Positive Group D assertions, post-S5/S6 replay gate, narrow spec amendments, evidence downgrade.
   - [x] VFS semantics: chmod fresh stat, literal-key `cp`/`mv` checks, directory contract, traversal limits.
   - [x] Date field bounds probed in `tmp/probe-fix2/`; `mktemp` exhaustion status fixed; Errata extended.
+- [x] **Lot 5 — Review fixes, round 3** (GPT review of PR #103, CHANGES-REQUIRED)
+  - [x] S7 pending fixtures for Group D, amendment scope, direct-only cases, date approval, `cp`/`mv` mtimes.
+  - [x] Errata extended for round 3; report in `tmp/REPORT-fix3.md`.
 - [ ] **Lot N — Final validation**
   - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
