@@ -1,0 +1,30 @@
+{
+  "id": "l9b-s6/28-cp-symlink-to-dir",
+  "title": "copy of a symlink to a directory, plain and recursive",
+  "tags": [
+    "s6",
+    "cp"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "ln -s d dirlink"
+    },
+    {
+      "script": "cp dirlink dirlinkcopy; readlink dirlinkcopy; echo \"[$?]\""
+    },
+    {
+      "script": "cp -r dirlink dirlinkcopy2; readlink dirlinkcopy2; echo \"[$?]\""
+    }
+  ]
+}

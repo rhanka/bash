@@ -1,0 +1,34 @@
+{
+  "id": "l9b-s6/08-cp-symlink",
+  "title": "symlink copied as link, tree with inner link",
+  "tags": [
+    "s6",
+    "cp",
+    "ln"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "ln -s a.txt linka"
+    },
+    {
+      "script": "cp linka linkcopy; readlink linkcopy"
+    },
+    {
+      "script": "ln -s ../a.txt d/inner"
+    },
+    {
+      "script": "cp -r d dcopytree; readlink dcopytree/inner"
+    }
+  ]
+}
