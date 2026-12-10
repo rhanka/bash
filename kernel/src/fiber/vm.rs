@@ -33,6 +33,8 @@ mod redir_ops;
 mod fd_sched;
 #[path = "scope.rs"]
 mod scope;
+#[path = "decl.rs"]
+mod decl;
 #[path = "pattern.rs"]
 mod pattern;
 #[path = "case.rs"]
@@ -57,6 +59,9 @@ use scope::{is_special_builtin, Credit};
 #[cfg(test)]
 #[path = "scope_tests.rs"]
 mod scope_tests;
+#[cfg(test)]
+#[path = "decl_tests.rs"]
+mod decl_tests;
 #[cfg(test)]
 #[path = "case_tests.rs"]
 mod case_tests;
@@ -385,8 +390,11 @@ pub(super) struct Simple {
     delims: Delimiters,
     last_arg: KBytes,
     dispatch_ready: bool,
-    /// A `declare`-family operand failed: the status stays 1 across later substitutions.
-    decl_failed: bool,
+    /// A `declare`-family operand failed: the status stays across later substitutions.
+    decl_exit: i32,
+    /// Transactional undo log of the running declaration builtin (L6a-1).
+    decl_undo: KVec<decl::DeclUndo>,
+    decl_pre_cells: usize,
     /// Fields of the array-literal elements expanded so far (`Some`: holds a substitution).
     arr_vals: KVec<Option<KVec<KBytes>>>,
     pub(super) path: PathSearch,
@@ -812,7 +820,9 @@ impl Fiber {
                         delims: Delimiters::new(),
                         last_arg: KBytes::new_in(&self.live),
                         dispatch_ready: false,
-                        decl_failed: false,
+                        decl_exit: 0,
+                        decl_undo: KVec::new_in(&self.live),
+                        decl_pre_cells: 0,
                         arr_vals: KVec::new_in(&self.live),
                         path: PathSearch::default(),
                         ev: None,
@@ -1950,7 +1960,7 @@ impl Fiber {
         if self.opts.posix && matches!(builtin, b"export" | b"readonly") { self.cancel_prefix_restore(); }
         self.start_builtin_io(builtin)?;
         let done = self.exec_assign_builtin(ast, builtin, &ast.word_lists[scmd.args.range()], s).inspect_err(|_| { self.finish_cmd_io(1); })?;
-        if !done { s.decl_failed |= self.finish_cmd_io(0) != 0; return Ok(None); }
+        if !done { if self.finish_cmd_io(0) != 0 && s.decl_exit == 0 { s.decl_exit = 1; } return Ok(None); }
         self.last_exit = self.finish_cmd_io(self.last_exit); Ok(Some(Flow::Next))
     }
 
@@ -2149,7 +2159,7 @@ impl Fiber {
             groups.try_push(&ast.parts[ast.words[w.0 as usize].parts.range()])?;
         }
         let res = self.prepare_array(name, is_assoc, !append, prev_scalar.as_ref().map(|e| e.value.as_slice()), cap);
-        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some(words), pre));
+        let res = res.and_then(|()| self.fill_array(ast, name, is_assoc, &groups, Some(words), pre, false));
         if let Err(e) = res {
             match prev_arr {
                 Some(old) => drop(self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, old)),
@@ -2190,6 +2200,7 @@ impl Fiber {
         groups: &[&[WordPart]],
         words: Option<&[WordId]>,
         pre: &mut [Option<KVec<KBytes>>],
+        raw: bool,
     ) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         let max = self.arrays.arrays.get(name).and_then(ShellArray::max_index);
@@ -2197,7 +2208,8 @@ impl Fiber {
         let mut gi = 0;
         while gi < groups.len() {
             let mut vals = KVec::new_in(&self.live);
-            if let Some((key, parts, elem_append)) = split_keyed_array_parts(ast, groups[gi], &self.scratch)? {
+            if !raw {
+                if let Some((key, parts, elem_append)) = split_keyed_array_parts(ast, groups[gi], &self.scratch)? {
                 let val = self.expand_part_slice_l4(ast, &parts, true, true)?;
                 let val = self.apply_var_attrs(name, val)?;
                 if assoc {
@@ -2213,6 +2225,7 @@ impl Fiber {
                 }
                 gi += 1;
                 continue;
+                }
             }
             if assoc {
                 let key = self.expand_part_slice_l4(ast, groups[gi], false, false)?;
@@ -2276,19 +2289,7 @@ impl Fiber {
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
             b"export" | b"readonly" | b"declare" | b"typeset" | b"local" => {
-                let mut flags = DeclareFlags::new(name, self.vm.call_depth > 0);
-                let start = args.iter().take_while(|a| flags.parse(a)).count();
-                let start = start + usize::from(args.get(start).is_some_and(|a| a.as_slice() == b"--"));
-                if !self.local_prelude(&flags, start < args.len())? {
-                    return Ok(Some(Flow::Next));
-                }
-                let mut failed = false;
-                for arg in &args[start..] {
-                    self.last_exit = 0;
-                    self.apply_declare_item(arg, &flags)?;
-                    failed |= self.last_exit != 0;
-                }
-                i32::from(failed)
+                return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
             b"exit" => return self.exec_exit(args).map(Some),
@@ -2334,27 +2335,73 @@ impl Fiber {
                 self.hit_builtin(builtin)?;
             }
         }
-        let mut flags = DeclareFlags::new(builtin, self.vm.call_depth > 0);
-        let mut i = 0;
-        while let Some(&[WordPart::Literal(lit)]) = words.get(i).map(|w| &ast.parts[ast.words[w.0 as usize].parts.range()]) {
-            if !flags.parse(ast.bytes(lit)) {
-                i += usize::from(ast.bytes(lit) == b"--");
-                break;
+        let kind = decl::DeclKind::from_name(builtin).unwrap_or(decl::DeclKind::Declare);
+        let mut flag_words: KVec<&[u8]> = KVec::new_in(&self.scratch);
+        for w in words {
+            let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
+            match parts {
+                [WordPart::Literal(lit)] => flag_words.try_push(ast.bytes(*lit))?,
+                _ => break,
             }
-            i += 1;
         }
-        if !self.local_prelude(&flags, i < words.len())? {
+        let (flags, consumed) = decl::parse_flag_words(kind, flag_words.as_slice());
+        if let Some((plus, c)) = flags.err {
+            let sign = if plus { b'+' } else { b'-' };
+            let opt = [sign, c];
+            self.diag(&[b"typeset: ", opt.as_slice(), b": invalid option"], 2)?;
+            s.decl_exit = 2;
             return Ok(true);
         }
-        s.arg_idx = s.arg_idx.max(i);
+        if kind == decl::DeclKind::Local && self.vm.call_depth == 0 {
+            self.diag(&[b"local: can only be used in a function"], 1)?;
+            return Ok(true);
+        }
+        if s.arg_idx == 0 {
+            s.decl_pre_cells = self.frame_cells();
+        }
+        s.arg_idx = s.arg_idx.max(consumed);
+        if consumed >= words.len() {
+            self.listing_no_operands(kind, &flags)?;
+            if self.last_exit != 0 {
+                s.decl_exit = self.last_exit;
+            }
+            return Ok(true);
+        }
         while let Some(&w) = words.get(s.arg_idx) {
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
-            let Some((name, append, groups)) = split_builtin_array_arg(ast, parts, &self.scratch)? else {
+            if kind.is_declare() && flags.print {
                 let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
                 s.arg_idx += 1;
                 self.last_exit = 0;
-                self.apply_declare_item(&item, &flags)?;
-                s.decl_failed |= self.last_exit != 0;
+                self.decl_named_word(&flags, item.as_slice())?;
+                if self.last_exit != 0 {
+                    s.decl_exit = self.last_exit;
+                }
+                continue;
+            }
+            let Some((name, append, groups)) = (if flags.suppress_array { None } else { split_builtin_array_arg(ast, parts, &self.scratch)? }) else {
+                let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
+                s.arg_idx += 1;
+                if kind.is_declare() && item.as_slice() == b"--" {
+                    continue;
+                }
+                self.last_exit = 0;
+                match self.apply_operand(kind, &flags, item.as_slice(), &mut s.decl_undo) {
+                    Ok(true) => {
+                        s.decl_exit = 1;
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(f) if f.is_limit() => {
+                        let truncate = flags.local_effective(kind, self.vm.call_depth);
+                        self.rollback_undo(&mut s.decl_undo, s.decl_pre_cells, truncate);
+                        return Err(f);
+                    }
+                    Err(f) => return Err(f),
+                }
+                if self.last_exit != 0 {
+                    s.decl_exit = self.last_exit;
+                }
                 continue;
             };
             let assoc = flags.assoc || self.arrays.is_assoc(&name);
