@@ -214,8 +214,7 @@ impl Frame {
                             match self.stack.pop() {
                                 None => { self.phase = 3; }
                                 Some(job) => {
-                                    let depth_idx = limit_idx("maxTraversalDepth");
-                                    if u64::from(job.depth) > limit_val(ctx, depth_idx) { return Err(traversal_limit(depth_idx)); }
+                                    over_limit(ctx, "maxTraversalDepth", u64::from(job.depth))?;
                                     io::charge_resolve(ctx, &job.path)?;
                                     match ctx.vfs().resolve(ctx.cwd(), &job.path) {
                                         Ok(p) => {
@@ -291,11 +290,9 @@ impl Frame {
                                 self.sub = 0;
                             } else {
                                 self.trav_entries = self.trav_entries.saturating_add(self.entries.len() as u64);
-                                let eidx = limit_idx("maxTraversalEntries");
-                                if self.trav_entries > limit_val(ctx, eidx) { return Err(traversal_limit(eidx)); }
+                                over_limit(ctx, "maxTraversalEntries", self.trav_entries)?;
                                 self.trav_work = self.trav_work.saturating_add(self.dir_work);
-                                let widx = limit_idx("maxTraversalWork");
-                                if self.trav_work > limit_val(ctx, widx) { return Err(traversal_limit(widx)); }
+                                over_limit(ctx, "maxTraversalWork", self.trav_work)?;
                                 if self.opts.all == 0 {
                                     let mut w = 0usize;
                                     let mut r = 0usize;
@@ -366,8 +363,7 @@ impl Frame {
                             }
                             self.append_block(&block)?;
                             if self.opts.recursive {
-                                let mut jobs: KVec<DirJob> = KVec::new_in(ctx.live_budget());
-                                for p in 0..self.order.len() {
+                                for p in (0..self.order.len()).rev() {
                                     let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) else { continue; };
                                     let Some(e) = self.entries.as_slice().get(i) else { continue; };
                                     if e.pseudo { continue; }
@@ -381,13 +377,7 @@ impl Frame {
                                     path.try_extend_from_slice(&self.cur.path)?;
                                     path.try_push(b'/')?;
                                     path.try_extend_from_slice(&e.name)?;
-                                    jobs.try_push(DirJob { path, depth: self.cur.depth.saturating_add(1), headed: true, dir_stat: e.followed.unwrap_or(e.node) })?;
-                                }
-                                for i in (0..jobs.len()).rev() {
-                                    if let Some(slot) = jobs.as_mut_slice().get_mut(i) {
-                                        let job = core::mem::replace(slot, DirJob { path: KBytes::new_in(ctx.live_budget()), depth: 0, headed: false, dir_stat: pseudo_stat() });
-                                        self.stack.try_push(job)?;
-                                    }
+                                    self.stack.try_push(DirJob { path, depth: self.cur.depth.saturating_add(1), headed: true, dir_stat: e.followed.unwrap_or(e.node) })?;
                                 }
                             }
                             self.entries.clear();
@@ -482,8 +472,9 @@ fn push_padded(out: &mut KVec<u8>, n: u64, width: usize) -> Result<(), Fail> {
 
 fn push_date(out: &mut KVec<u8>, mtime_ms: i64, now_ms: i64) -> Result<(), Fail> {
     let c = crate::format::civil_from_timestamp(mtime_ms.div_euclid(1000), 0);
-    const MONTHS: [&[u8]; 12] = [b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec"];
-    out.try_extend_from_slice(MONTHS.get(usize::from(c.month.saturating_sub(1) % 12)).copied().unwrap_or(b"Jan"))?;
+    const MONTHS: &[u8] = b"JanFebMarAprMayJunJulAugSepOctNovDec";
+    let mi = usize::from(c.month.saturating_sub(1) % 12).saturating_mul(3);
+    out.try_extend_from_slice(MONTHS.get(mi..mi.saturating_add(3)).unwrap_or(b"Jan"))?;
     out.try_push(b' ')?;
     if c.day < 10 { out.try_push(b' ')?; }
     push_plain_u64(out, u64::from(c.day))?;
@@ -611,6 +602,11 @@ fn limit_val(ctx: &CmdCtx<'_>, idx: usize) -> u64 {
 
 fn traversal_limit(index: usize) -> Fail {
     MemError::Limit(limits::id_of_index(index)).into()
+}
+
+fn over_limit(ctx: &CmdCtx<'_>, name: &str, val: u64) -> Result<(), Fail> {
+    let i = limit_idx(name);
+    if val > limit_val(ctx, i) { Err(traversal_limit(i)) } else { Ok(()) }
 }
 
 struct Entry {
