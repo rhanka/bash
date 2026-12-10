@@ -78,3 +78,89 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(poll)
 }
 
+fn parse_num_field(s: &[u8], pos: &mut usize) -> Option<u32> {
+    let mut val: u32 = 0;
+    let mut any = false;
+    while let Some(&b) = s.get(*pos) {
+        if !b.is_ascii_digit() {
+            break;
+        }
+        any = true;
+        val = val.saturating_mul(10).saturating_add(u32::from(b - b'0'));
+        *pos += 1;
+    }
+    any.then_some(val)
+}
+
+fn opt_bit(b: u8) -> Option<u16> {
+    Some(match b {
+        b'd' => D,
+        b'f' => F,
+        b'n' => N,
+        b'h' => H,
+        b'M' => M,
+        b'V' => V,
+        b'r' => R,
+        _ => return None,
+    })
+}
+
+/// Parses one `F[.C][OPTS]` part starting at `pos`; stops at a comma or at the end.
+fn parse_key_part(s: &[u8], pos: &mut usize) -> Option<(u32, u32, bool, u16, bool)> {
+    let f = parse_num_field(s, pos)?;
+    let mut c: u32 = 0;
+    if s.get(*pos) == Some(&b'.') {
+        *pos += 1;
+        c = parse_num_field(s, pos)?;
+    }
+    let (mut bflag, mut opts, mut letters) = (false, 0u16, false);
+    while let Some(&ch) = s.get(*pos) {
+        if ch == b'b' {
+            bflag = true;
+            letters = true;
+            *pos += 1;
+        } else if let Some(bit) = opt_bit(ch) {
+            opts |= bit;
+            letters = true;
+            *pos += 1;
+        } else {
+            break;
+        }
+    }
+    Some((f, c, bflag, opts, letters))
+}
+
+/// `KEYDEF` is `F[.C][OPTS][,F[.C][OPTS]]`; anything else (or an `F` of 0) is ignored.
+fn parse_keydef(s: &[u8]) -> Option<RawKey> {
+    let mut pos = 0usize;
+    let (f1, c1, start_b, opts1, letters1) = parse_key_part(s, &mut pos)?;
+    if f1 == 0 {
+        return None;
+    }
+    let (f2, c2, end_b, opts2, letters2) = match s.get(pos) {
+        None => (None, 0, false, 0, false),
+        Some(&b',') => {
+            pos += 1;
+            let (f, c, bflag, opts, letters) = parse_key_part(s, &mut pos)?;
+            if f == 0 {
+                return None;
+            }
+            (Some(f), c, bflag, opts, letters)
+        }
+        Some(_) => return None,
+    };
+    if pos != s.len() {
+        return None;
+    }
+    Some(RawKey {
+        f1,
+        c1,
+        start_b,
+        f2,
+        c2,
+        end_b,
+        has_letter: letters1 || letters2,
+        opts: opts1 | opts2,
+    })
+}
+
