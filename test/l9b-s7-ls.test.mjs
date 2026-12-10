@@ -1,0 +1,68 @@
+// Direct tests for the L9b S7 ls completion that oracle cases cannot pin
+// (virtual-clock date forms, -t ordering, human sizes, traversal limits).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Bash } from "@sentropic/bash";
+
+const OLD = new Date(Date.UTC(1965, 2, 4, 12, 0, 0));
+
+test("l9b-s7/13 recent window against the virtual clock (S-L9b-2)", async () => {
+  const bash = new Bash({ cwd: "/home/user", files: { "/home/user/f.txt": "x" } });
+  let r = await bash.exec("ls -l f.txt");
+  assert.equal(r.stdout, "-rw-r--r-- 1 user user     1 Jan  1 00:00 f.txt\n");
+  assert.equal(r.exitCode, 0);
+  await bash.fs.utimes("/home/user/f.txt", new Date(Date.UTC(1969, 11, 1, 12, 0, 0)), new Date(Date.UTC(1969, 11, 1, 12, 0, 0)));
+  r = await bash.exec("ls -l f.txt");
+  assert.equal(r.stdout, "-rw-r--r-- 1 user user     1 Dec  1 12:00 f.txt\n");
+  await bash.fs.utimes("/home/user/f.txt", new Date(Date.UTC(1969, 0, 1, 12, 0, 0)), new Date(Date.UTC(1969, 0, 1, 12, 0, 0)));
+  r = await bash.exec("ls -l f.txt");
+  assert.equal(r.stdout, "-rw-r--r-- 1 user user     1 Jan  1  1969 f.txt\n");
+});
+
+test("l9b-s7 -t orders by mtime newest first, -tr reverses", async () => {
+  const bash = new Bash({ cwd: "/home/user", files: { "/home/user/a.txt": "a", "/home/user/b.txt": "b", "/home/user/c.txt": "c" } });
+  await bash.fs.utimes("/home/user/a.txt", new Date(100000), new Date(100000));
+  await bash.fs.utimes("/home/user/b.txt", new Date(300000), new Date(300000));
+  await bash.fs.utimes("/home/user/c.txt", new Date(200000), new Date(200000));
+  assert.equal((await bash.exec("ls -t")).stdout, "b.txt\nc.txt\na.txt\n");
+  assert.equal((await bash.exec("ls -tr")).stdout, "a.txt\nc.txt\nb.txt\n");
+  assert.equal((await bash.exec("ls -t a.txt b.txt c.txt")).stdout, "b.txt\nc.txt\na.txt\n");
+});
+
+test("l9b-s7 -lh human size fields", async () => {
+  const sizes = [1023, 1024, 1536, 1999, 123456, 1048575];
+  const files = {};
+  for (const n of sizes) files[`/home/user/f${n}`] = "x".repeat(n);
+  const bash = new Bash({ cwd: "/home/user", files });
+  for (const n of sizes) await bash.fs.utimes(`/home/user/f${n}`, OLD, OLD);
+  const r = await bash.exec("ls -lh f1023 f1024 f1536 f1999 f123456 f1048575");
+  assert.equal(r.exitCode, 0);
+  assert.equal(r.stdout,
+    "-rw-r--r-- 1 user user  1023 Mar  4  1965 f1023\n" +
+    "-rw-r--r-- 1 user user  1.0K Mar  4  1965 f1024\n" +
+    "-rw-r--r-- 1 user user 1024K Mar  4  1965 f1048575\n" +
+    "-rw-r--r-- 1 user user  121K Mar  4  1965 f123456\n" +
+    "-rw-r--r-- 1 user user  1.5K Mar  4  1965 f1536\n" +
+    "-rw-r--r-- 1 user user  2.0K Mar  4  1965 f1999\n");
+});
+
+test("l9b-s7 traversal entry limit ends the exec with 126", async () => {
+  const bash = new Bash({
+    cwd: "/home/user",
+    executionLimits: { maxTraversalEntries: 2 },
+    files: { "/home/user/a": "1", "/home/user/b": "2", "/home/user/c": "3" },
+  });
+  const r = await bash.exec("ls");
+  assert.equal(r.exitCode, 126);
+  assert.equal(r.stdout, "");
+  assert.equal(r.stderr, "bash: maxTraversalEntries exceeded\n");
+});
+
+test("l9b-s7 statuses: scan error 1, missing operand 2", async () => {
+  const bash = new Bash({ cwd: "/home/user", files: { "/home/user/a.txt": "x" } });
+  assert.equal((await bash.exec("ls -x a.txt")).exitCode, 1);
+  assert.equal((await bash.exec("ls nope")).exitCode, 2);
+  assert.equal((await bash.exec("ls -d nope")).exitCode, 2);
+  const r = await bash.exec("ls -d nope");
+  assert.equal(r.stderr, "ls: cannot access 'nope': No such file or directory\n");
+});
