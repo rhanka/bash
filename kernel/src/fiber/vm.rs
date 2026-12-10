@@ -2369,16 +2369,6 @@ impl Fiber {
         }
         while let Some(&w) = words.get(s.arg_idx) {
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
-            if kind.is_declare() && flags.print {
-                let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
-                s.arg_idx += 1;
-                self.last_exit = 0;
-                self.decl_named_word(&flags, item.as_slice())?;
-                if self.last_exit != 0 {
-                    s.decl_exit = self.last_exit;
-                }
-                continue;
-            }
             let Some((name, append, groups)) = (if flags.suppress_array { None } else { split_builtin_array_arg(ast, parts, &self.scratch)? }) else {
                 let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
                 s.arg_idx += 1;

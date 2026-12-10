@@ -1134,112 +1134,6 @@ impl Fiber {
         self.arrays.has_attr(name, VarAttrs::EXPORTED) || self.env.get(name).is_some_and(|e| e.exported)
     }
 
-    fn p_entry(&mut self, name: &[u8]) -> Result<(), Fail> {
-        // Streams the entry segment by segment instead of building the whole line in scratch.
-        let kind = match self.arrays.arrays.get(name) {
-            Some(ShellArray::Indexed(_)) => 0,
-            Some(ShellArray::Assoc(_)) => 1,
-            None => 2,
-        };
-        if kind == 2 {
-            let bits = self.arrays.attrs.get(name).map_or(0, |a| a.0);
-            let exported = self.name_exported(name);
-            let letters = [
-                (bits & VarAttrs::INTEGER != 0, b'i'),
-                (bits & VarAttrs::LOWER != 0, b'l'),
-                (bits & VarAttrs::NAMEREF != 0, b'n'),
-                (bits & VarAttrs::READONLY != 0, b'r'),
-                (bits & VarAttrs::UPPER != 0, b'u'),
-                (exported, b'x'),
-            ];
-            let mut flags_buf = [0u8; 7];
-            let mut fl = 0;
-            if letters.iter().all(|(on, _)| !on) {
-                flags_buf[..2].copy_from_slice(b"--");
-                fl = 2;
-            } else {
-                flags_buf[0] = b'-';
-                fl = 1;
-                for (on, c) in letters {
-                    if on {
-                        flags_buf[fl] = c;
-                        fl += 1;
-                    }
-                }
-            }
-            self.charge_work(1 + ((8 + fl + 1 + name.len()) / BYTE_CHUNK) as u64)?;
-            self.write_line(&[b"declare ".as_slice(), &flags_buf[..fl], b" ".as_slice(), name])?;
-            let seg_opt = match self.env.get(name) {
-                Some(e) => {
-                    let mut seg = KBytes::new_in(&self.scratch);
-                    seg.try_push(b'=')?;
-                    super::super::xform::dq_value(e.value.as_slice(), &mut seg)?;
-                    Some(seg)
-                }
-                None => None,
-            };
-            match seg_opt {
-                Some(seg) => {
-                    self.charge_work(1 + (seg.len() / BYTE_CHUNK) as u64)?;
-                    self.write_line(&[seg.as_slice(), b"\n".as_slice()])
-                }
-                None => self.write_line(&[b"\n".as_slice()]),
-            }
-        } else {
-            let assoc = kind == 1;
-            let prefix: &[u8] = if assoc { b"declare -A " } else { b"declare -a " };
-            self.charge_work(1 + ((prefix.len() + name.len() + 2) / BYTE_CHUNK) as u64)?;
-            self.write_line(&[prefix, name, b"=("])?;
-            let len = match self.arrays.arrays.get(name) {
-                Some(ShellArray::Indexed(v)) => v.len(),
-                Some(ShellArray::Assoc(v)) => v.len(),
-                None => 0,
-            };
-            for i in 0..len {
-                let mut seg = KBytes::new_in(&self.scratch);
-                if i > 0 {
-                    seg.try_push(b' ')?;
-                }
-                seg.try_push(b'[')?;
-                match self.arrays.arrays.get(name) {
-                    Some(ShellArray::Indexed(v)) => {
-                        let (idx, val) = &v.as_slice()[i];
-                        seg.try_extend_from_slice(super::super::expand::number(*idx as i64).bytes())?;
-                        seg.try_extend_from_slice(b"]=")?;
-                        super::super::xform::dq_value(val.as_slice(), &mut seg)?;
-                    }
-                    Some(ShellArray::Assoc(v)) => {
-                        let (key, val) = &v.as_slice()[i];
-                        super::super::xform::assoc_key_value(key.as_slice(), &mut seg)?;
-                        seg.try_extend_from_slice(b"]=")?;
-                        super::super::xform::shell_word_value(val.as_slice(), &mut seg)?;
-                    }
-                    None => {}
-                }
-                self.charge_work(1 + (seg.len() / BYTE_CHUNK) as u64)?;
-                self.write_line(&[seg.as_slice()])?;
-            }
-            self.write_line(&[b")\n".as_slice()])
-        }
-    }
-
-    pub(super) fn print_named_p(&mut self, name: &[u8]) -> Result<bool, Fail> {
-        if name == b"PIPESTATUS" && self.arrays.pipestatus.is_some() {
-            self.materialize_pipestatus()?;
-        }
-        let found = self.env.get(name).is_some()
-            || self.arrays.arrays.contains_key(name)
-            || self.arrays.has_attr(name, VarAttrs::DECLARED)
-            || self.local_declared(name);
-        if found {
-            self.p_entry(name)?;
-            Ok(true)
-        } else {
-            self.diag(&[b"declare: ", name, b": not found"], 1)?;
-            Ok(false)
-        }
-    }
-
     fn list_bare(&mut self) -> Result<(), Fail> {
         let names = self.sorted_names(false)?;
         for name in names.iter() {
@@ -1308,18 +1202,6 @@ impl Fiber {
             self.write_line(&[line.as_slice(), b"\n".as_slice()])?;
         }
         Ok(())
-    }
-
-    /// Named-operand handling for `-p` in the resumable words path.
-    /// (`-f`/`-F` listings deferred to L6a-1b per the split seam.)
-    pub(super) fn decl_named_word(&mut self, _flags: &DeclFlags, item: &[u8]) -> Result<(), Fail> {
-        match self.print_named_p(item)? {
-            true => {
-                self.last_exit = 0;
-                Ok(())
-            }
-            false => Ok(()),
-        }
     }
 
     pub(super) fn listing_no_operands(&mut self, kind: DeclKind, flags: &DeclFlags) -> Result<(), Fail> {
@@ -1406,21 +1288,6 @@ impl Fiber {
         let operands = &args[start..];
         if operands.is_empty() {
             return self.listing_no_operands(kind, &flags);
-        }
-        if kind.is_declare() && flags.print {
-            let mut sticky = 0;
-            for item in operands {
-                self.last_exit = 0;
-                match self.print_named_p(item.as_slice())? {
-                    true => {}
-                    false => { sticky = 1; }
-                }
-                if self.last_exit != 0 {
-                    sticky = self.last_exit;
-                }
-            }
-            self.last_exit = sticky;
-            return Ok(());
         }
         self.run_decl_operands(kind, &flags, operands)
     }
