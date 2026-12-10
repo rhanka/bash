@@ -21,7 +21,12 @@ async function runCaseSteps(file) {
   if (c.cwd) options.cwd = c.cwd;
   const bash = new Bash(options);
   const results = [];
-  for (const s of c.steps) results.push(await bash.exec(s.script));
+  for (const s of c.steps) {
+    const opts = {};
+    if (s.env) opts.env = s.env;
+    if (s.replaceEnv) opts.replaceEnv = s.replaceEnv;
+    results.push(await bash.exec(s.script, opts));
+  }
   return { results, hits, bash };
 }
 const triples = (results) => results.map((r) => [r.stdout, r.stderr, r.exitCode]);
@@ -102,12 +107,27 @@ test("l9b-s1/12-which-path (all steps strict)", async () => {
     ["", "", 1], ["/usr/bin/echo\n", "", 0], ["/usr/bin/printf\n", "", 0],
   ]);
 });
-test("l9b-s1/25-which-unset-path (direct-only: unset builtin pending)", async () => {
-  const { results } = await runCaseSteps("25-which-unset-path.case.json");
-  const t = triples(results);
-  // `unset PATH; which cat`: the unset builtin is not implemented on main
-  // yet, so stderr and the step env diverge; stdout and status match.
-  assert.deepEqual([t[0][0], t[0][2]], ["/usr/bin/cat\n", 0]);
+test("l9b-s1/25-which-unset-path (PATH absent or empty falls back)", async () => {
+  const { results, bash } = await runCaseSteps("25-which-unset-path.case.json");
+  assert.deepEqual(triples(results), [
+    ["/usr/bin/cat\n", "", 0], ["", "", 1], ["/usr/bin/cat\n", "", 0], ["/home/user/mytool\n", "", 0],
+  ]);
+  // Exact step envs from the oracle snapshot: PATH is genuinely absent in
+  // step 1, so its hit can only come from the fallback. Step 2 is the
+  // negative control (a PATH without cat fails, so the fallback is not
+  // unconditional), step 3 pins the empty-PATH row, step 4 shows a given
+  // PATH is the one consulted.
+  assert.deepEqual(results.map((r) => ({ ...r.env })), [
+    { HOME: "/home/user", "?": "0" },
+    { HOME: "/home/user", PATH: "/nonexistent", "?": "1" },
+    { HOME: "/home/user", PATH: "", "?": "0" },
+    { HOME: "/home/user", PATH: "/home/user", "?": "0" },
+  ]);
+  // Final fs: `which` writes nothing, fixtures intact.
+  assert.deepEqual((await bash.fs.readdir("/home/user")).sort(), ["mytool", "notexec"]);
+  assert.equal(await bash.fs.readFile("/home/user/mytool"), "x\n");
+  assert.equal((await bash.fs.stat("/home/user/mytool")).mode, 0o755);
+  assert.equal((await bash.fs.stat("/home/user/notexec")).mode, 0o644);
 });
 test("l9b-s1/02-coverage flag hits", async () => {
   const { hits } = await runCaseSteps("02-coverage.case.json");
