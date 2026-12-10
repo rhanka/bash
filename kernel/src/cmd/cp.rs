@@ -204,6 +204,7 @@ pub(crate) const P_DONE: u8 = 10;
 pub(crate) const P_FLUSH_OUT: u8 = 11;
 pub(crate) const P_FLUSH_ERR: u8 = 12;
 
+#[inline(never)]
 fn local_kind(ctx: &mut CmdCtx<'_>, path: &[u8], follow: bool) -> Option<Kind> {
     let abs = ctx.vfs().resolve(ctx.cwd(), path).ok()?;
     let op = if follow { crate::fs::Op::Stat(&abs) } else { crate::fs::Op::Lstat(&abs) };
@@ -450,6 +451,7 @@ impl Loop {
         }
     }
     /// Same-file and into-itself checks on lexically canonical paths, then the act phase.
+    #[inline(never)]
     fn cp_checks(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let mv = self.mode == Mode::Mv;
         let src_lex = match ctx.vfs().resolve(ctx.cwd(), self.src()) {
@@ -526,25 +528,14 @@ impl Loop {
     /// Writes both buffers now: a traversal limit keeps earlier operands' output (section 5.32 row 12).
     #[inline(never)]
     fn flush_now(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        for err in [false, true] {
-            let buf: &[u8] = if err { &self.err } else { &self.out };
-            if !ctx.fiber.out_len_ok(buf.len() as u64) {
-                return Err(Fail::Output);
-            }
-            let mut pos = 0usize;
-            while pos < buf.len() {
-                let end = pos.saturating_add(BYTE_CHUNK).min(buf.len());
-                if let Some(chunk) = buf.get(pos..end) {
-                    if err {
-                        ctx.stderr(chunk)?;
-                    } else {
-                        ctx.stdout(chunk)?;
-                    }
-                }
-                pos = end;
+        self.phase = P_FLUSH_OUT;
+        self.pos = 0;
+        self.checked = false;
+        loop {
+            if matches!(self.flush_step(ctx)?, CmdPoll::Done(_)) {
+                return Ok(());
             }
         }
-        Ok(())
     }
 }
 
