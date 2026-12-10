@@ -18,9 +18,9 @@ test("the probe lives exclusively in the test build", () => {
 test("the generated registry sorts standard commands and filters each shell", async () => {
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "wc"]);
+  assert.deepEqual(getCommandNames(), ["basename", "cat", "column", "comm", "cut", "echo", "egrep", "env", "expand", "fgrep", "fold", "grep", "head", "join", "ls", "printf", "pwd", "tail", "unexpand", "wc"]);
   const bash = new Bash();
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "wc"]);
+  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "column", "comm", "cut", "echo", "egrep", "env", "expand", "fgrep", "fold", "grep", "head", "join", "ls", "printf", "pwd", "tail", "unexpand", "wc"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -71,13 +71,17 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [225, 225]);
+  assert.deepEqual([names.length, new Set(names).size], [248, 248]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
     "cmd:flag:basename:-a", "cmd:flag:basename:-s",
+    "cmd:flag:column:-t", "cmd:flag:column:-s", "cmd:flag:column:-o", "cmd:flag:column:-c", "cmd:flag:column:-n",
+    "cmd:flag:comm:-1", "cmd:flag:comm:-2", "cmd:flag:comm:-3",
     "cmd:flag:cut:-d", "cmd:flag:cut:-f", "cmd:flag:cut:-c", "cmd:flag:cut:-s",
     "cmd:flag:echo:-n", "cmd:flag:echo:-e", "cmd:flag:echo:-E",
     "cmd:flag:env:-i", "cmd:flag:env:-u",
+    "cmd:flag:expand:-t", "cmd:flag:expand:-i",
+    "cmd:flag:fold:-w", "cmd:flag:fold:-s", "cmd:flag:fold:-b",
     "cmd:flag:grep:-E", "cmd:flag:grep:-F", "cmd:flag:grep:-P", "cmd:flag:grep:-i",
     "cmd:flag:grep:-v", "cmd:flag:grep:-w", "cmd:flag:grep:-x", "cmd:flag:grep:-c",
     "cmd:flag:grep:-l", "cmd:flag:grep:-L", "cmd:flag:grep:-n", "cmd:flag:grep:-h",
@@ -85,7 +89,10 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:grep:-A", "cmd:flag:grep:-B", "cmd:flag:grep:-C", "cmd:flag:grep:-e",
     "cmd:flag:grep:-f",
     "cmd:flag:head:-n", "cmd:flag:head:-c", "cmd:flag:head:-q", "cmd:flag:head:-v",
+    "cmd:flag:join:-1", "cmd:flag:join:-2", "cmd:flag:join:-t", "cmd:flag:join:-a",
+    "cmd:flag:join:-v", "cmd:flag:join:-e", "cmd:flag:join:-o", "cmd:flag:join:-i",
     "cmd:flag:tail:-n", "cmd:flag:tail:-c", "cmd:flag:tail:-q", "cmd:flag:tail:-v",
+    "cmd:flag:unexpand:-t", "cmd:flag:unexpand:-a",
     "cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c", "cmd:flag:wc:-m",
   ]);
   const fs = engine.Vfs.create(128n << 20n);
