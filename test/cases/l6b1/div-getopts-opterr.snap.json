@@ -1,6 +1,6 @@
 {
   "case": "l6b1/div-getopts-opterr",
-  "caseHash": "6de7f965970f653f04480859a810f3dc5a6a67173377c568bc6822f33587ab8a",
+  "caseHash": "8d5de18619619bab9a5f8c03d59b05599f3535464192c23f22993fee2d55e3bd",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:cmd:SimpleCommand",
@@ -9,8 +9,6 @@
     "bash:builtin:set",
     "bash:cmd:SimpleCommand",
     "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:builtin:unset",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:expansion:word_glob",
@@ -24,8 +22,6 @@
     "bash:builtin:set",
     "bash:cmd:SimpleCommand",
     "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:builtin:unset",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:expansion:word_glob",

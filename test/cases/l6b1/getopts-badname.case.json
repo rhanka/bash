@@ -6,7 +6,7 @@
   "id": "l6b1/getopts-badname",
   "steps": [
     {
-      "script": "set -- -a; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a\" 1bad; echo \"b1:$?:$OPTIND:$OPTARG:$__GETOPTS_CHARINDEX\"; set -- -a; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a\" arr[0]; echo \"b2:$?:$OPTIND:$OPTARG\"; set -- -a; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a\" o-p; echo \"b3:$?:$OPTIND:$OPTARG\"; OPTIND=7; getopts; echo \"u0:$?:$OPTIND:$OPTARG\"; getopts \"a\"; echo \"u1:$?:$OPTIND:$OPTARG\"; set -- -a; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"\" o; echo \"eo:$?:$o:$OPTARG:$OPTIND\"; readonly ro=preset; set -- -a; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a\" ro; echo \"ro:$?:$ro:$OPTIND\"; arr=(x y); set -- -a; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a\" arr; echo \"ar:$?:$arr:${arr[0]}:${arr[1]}:$OPTIND\""
+      "script": "set -- -a; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a\" 1bad; echo \"b1:$?:$OPTIND:$OPTARG:$__GETOPTS_CHARINDEX\"; set -- -a; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a\" arr[0]; echo \"b2:$?:$OPTIND:$OPTARG\"; set -- -a; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a\" o-p; echo \"b3:$?:$OPTIND:$OPTARG\"; OPTIND=7; getopts; echo \"u0:$?:$OPTIND:$OPTARG\"; getopts \"a\"; echo \"u1:$?:$OPTIND:$OPTARG\"; set -- -a; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"\" o; echo \"eo:$?:$o:$OPTARG:$OPTIND\"; readonly ro=preset; set -- -a; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a\" ro; echo \"ro:$?:$ro:$OPTIND\"; arr=(x y); set -- -a; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a\" arr; echo \"ar:$?:$arr:${arr[0]}:${arr[1]}:$OPTIND\""
     }
   ],
   "tags": [

@@ -6,7 +6,7 @@
   "id": "l6b1/getopts-optstring-edges",
   "steps": [
     {
-      "script": "set -- -ax -b; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a::b\" o; echo \"1:$?:$o:$OPTARG:$OPTIND\"; getopts \"a::b\" o; echo \"2:$?:$o:$OPTARG:$OPTIND\"; set -- -b; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a::b\" o; echo \"b:$?:$o:$OPTARG:$OPTIND\"; set -- -Wfoo; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"W;\" o; echo \"w1:$?:$o:$OPTARG:$OPTIND:$__GETOPTS_CHARINDEX\"; getopts \"W;\" o; echo \"w2:$?:$o:$OPTARG:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- -a -b; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"\" o; echo \"e1:$?:$o:$OPTARG:$OPTIND\"; getopts \"\" o; echo \"e2:$?:$o:$OPTARG:$OPTIND\"; set -- -a -b; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"a\" o; echo \"d1:$o:$OPTIND\"; getopts \"b\" o; echo \"d2:$o:$OPTIND\""
+      "script": "set -- -ax -b; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a::b\" o; echo \"1:$?:$o:$OPTARG:$OPTIND\"; getopts \"a::b\" o; echo \"2:$?:$o:$OPTARG:$OPTIND\"; set -- -b; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a::b\" o; echo \"b:$?:$o:$OPTARG:$OPTIND\"; set -- -Wfoo; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"W;\" o; echo \"w1:$?:$o:$OPTARG:$OPTIND:$__GETOPTS_CHARINDEX\"; getopts \"W;\" o; echo \"w2:$?:$o:$OPTARG:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- -a -b; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"\" o; echo \"e1:$?:$o:$OPTARG:$OPTIND\"; getopts \"\" o; echo \"e2:$?:$o:$OPTARG:$OPTIND\"; set -- -a -b; OPTIND=1; __GETOPTS_CHARINDEX=; getopts \"a\" o; echo \"d1:$o:$OPTIND\"; getopts \"b\" o; echo \"d2:$o:$OPTIND\""
     }
   ],
   "tags": [

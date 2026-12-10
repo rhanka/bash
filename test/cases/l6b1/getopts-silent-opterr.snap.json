@@ -1,6 +1,6 @@
 {
   "case": "l6b1/getopts-silent-opterr",
-  "caseHash": "9c462f0c6bfc97049a480243a314c4ff59615b6b19d2c6f948ec83aed6dd08ac",
+  "caseHash": "7d432be0da036f09d48c7864041a224c59be858854309bae49491a297d524221",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
@@ -9,8 +9,6 @@
     "bash:builtin:set",
     "bash:cmd:SimpleCommand",
     "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:builtin:unset",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:expansion:word_glob",
@@ -38,8 +36,6 @@
     "bash:builtin:set",
     "bash:cmd:SimpleCommand",
     "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:builtin:unset",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:expansion:word_glob",
