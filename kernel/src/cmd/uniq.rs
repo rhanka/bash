@@ -1,5 +1,5 @@
-use super::support::{self, lines::{index_lines, line_bytes}, Dash, Inputs};
-use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll};
+use super::support::{self, lines::{ix_at, ix_count, line_bytes, LineFrame, K_UNIQ}, Dash, Inputs};
+use super::{dyn_frame, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::Code;
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
@@ -60,9 +60,14 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let mut in_ops = KVec::new_in(ctx.live_budget());
     if let Some(first) = operands.first() { in_ops.try_push(first.try_clone()?)?; }
     let output = operands.get(1).and_then(|o| if o.as_slice() == b"-" { None } else { Some(o.try_clone().ok()) }).unwrap_or(None);
-    let b = ctx.live_budget().clone();
-    let mut frame = UniqFrame { inputs: Inputs::new(ctx, "uniq", in_ops, Dash::Stdin)?, phase: 0, li: 0, run_len: 0, count, repeated, unique, fold, run_first: KVec::new_in(&b), cur: KVec::new_in(&b), out_buf: KChunks::new_in(&b), written: 0, output, write: None, write_failed: false };
-    let poll = frame.resume(ctx, None)?;
+    let inputs = Inputs::new(ctx, "uniq", in_ops, Dash::Stdin)?;
+    let mut frame = LineFrame::new(K_UNIQ, inputs, ctx.live_budget());
+    frame.count = count;
+    frame.repeated = repeated;
+    frame.unique = unique;
+    frame.fold = fold;
+    frame.output = output;
+    let poll = resume(&mut frame, ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
         ctx.suspend(dyn_frame(boxed));
@@ -87,86 +92,82 @@ fn emit_run(out: &mut KChunks, first: &[u8], len: u64, count: bool, repeated: bo
     Ok(())
 }
 
-struct UniqFrame { inputs: Inputs, phase: u8, li: usize, run_len: u64, count: bool, repeated: bool, unique: bool, fold: bool, run_first: KVec<u8>, cur: KVec<u8>, out_buf: KChunks, written: u64, output: Option<KBytes>, write: Option<VfsAccess>, write_failed: bool }
-
-impl UniqFrame {
-    fn same_line(&self, a: &[u8], b: &[u8]) -> bool {
-        a.len() == b.len() && a.iter().zip(b.iter()).all(|(&x, &y)| x == y || (self.fold && x.eq_ignore_ascii_case(&y)))
-    }
+fn same_line(fold: bool, a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(&x, &y)| x == y || (fold && x.eq_ignore_ascii_case(&y)))
 }
 
-impl CmdFrame for UniqFrame {
-    #[inline(never)]
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        if self.phase == 0 {
-            if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
-            self.phase = 1;
+#[inline(never)]
+pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if f.phase == 0 {
+            if let Some(poll) = f.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
+            f.phase = 1;
         }
-        if self.phase == 1 {
-            if let Some(inp) = self.inputs.inputs().first() {
-                let lines = index_lines(&inp.data, &mut |u| ctx.charge_work(u))?;
-                while self.li < lines.len() {
+        if f.phase == 1 {
+            if f.ensure_lines(ctx, 0)? {
+                while f.li < ix_count(&f.lines) {
                     if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-                    let Some(ix) = lines.get(self.li) else { break; };
-                    line_bytes(&inp.data, ix, &mut self.cur)?;
+                    let Some(ix) = ix_at(&f.lines, f.li) else { break; };
+                    let Some(inp) = f.inputs.inputs().first() else { break; };
+                    line_bytes(&inp.data, &ix, &mut f.cur)?;
                     ctx.charge_work(1u64.saturating_add((ix.end.saturating_sub(ix.start)).div_ceil(256)))?;
-                    if self.run_len > 0 && self.same_line(&self.run_first, &self.cur) {
-                        self.run_len = self.run_len.saturating_add(1);
+                    if f.run_len > 0 && same_line(f.fold, &f.run_first, &f.cur) {
+                        f.run_len = f.run_len.saturating_add(1);
                     } else {
-                        emit_run(&mut self.out_buf, &self.run_first, self.run_len, self.count, self.repeated, self.unique)?;
-                        self.run_first.clear();
-                        self.run_first.try_extend_from_slice(&self.cur)?;
-                        self.run_len = 1;
+                        emit_run(&mut f.out_buf, &f.run_first, f.run_len, f.count, f.repeated, f.unique)?;
+                        f.run_first.clear();
+                        f.run_first.try_extend_from_slice(&f.cur)?;
+                        f.run_len = 1;
                     }
-                    self.li = self.li.saturating_add(1);
+                    f.li = f.li.saturating_add(1);
                 }
-                if self.li >= lines.len() { emit_run(&mut self.out_buf, &self.run_first, self.run_len, self.count, self.repeated, self.unique)?; }
+                if f.li >= ix_count(&f.lines) { emit_run(&mut f.out_buf, &f.run_first, f.run_len, f.count, f.repeated, f.unique)?; }
             }
-            if self.output.is_none() {
+            if f.output.is_none() {
                 let (out_cap, str_cap) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
                 let (cap, cname) = if out_cap <= str_cap { (out_cap, "maxOutputSize") } else { (str_cap, "maxStringLength") };
-                if self.out_buf.len() > cap { return Err(support::limit(ctx, "uniq", "output size", cap, true, cname)); }
-                if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
+                if f.out_buf.len() > cap { return Err(support::limit(ctx, "uniq", "output size", cap, true, cname)); }
+                if !ctx.fiber.out_len_ok(f.out_buf.len()) { return Err(Fail::Output); }
             }
-            self.phase = if self.output.is_some() && !self.inputs.any_failed() { 2 } else { 4 };
+            f.phase = if f.output.is_some() && !f.inputs.any_failed() { 2 } else { 4 };
         }
-        if self.phase == 2 {
-            if self.write.is_none() {
+        if f.phase == 2 {
+            if f.write.is_none() {
                 let mut data = KBytes::new_in(ctx.live_budget());
                 let mut pos = 0u64;
                 let mut buf = [0u8; BYTE_CHUNK];
-                while pos < self.out_buf.len() {
-                    let n = self.out_buf.read_at(pos, &mut buf);
+                while pos < f.out_buf.len() {
+                    let n = f.out_buf.read_at(pos, &mut buf);
                     if n == 0 { break; }
                     data.try_extend_from_slice(buf.get(..n).unwrap_or(b""))?;
                     pos = pos.saturating_add(n as u64);
                 }
-                let path = match self.output.as_ref() { Some(o) => o.try_clone()?, None => bytes_in(b"", ctx.live_budget())? };
-                self.write = Some(VfsAccess::write_all(ctx, &path, &data, false, true, None, None)?);
+                let path = match f.output.as_ref() { Some(o) => o.try_clone()?, None => bytes_in(b"", ctx.live_budget())? };
+                f.write = Some(VfsAccess::write_all(ctx, &path, &data, false, true, None, None)?);
             }
-            if let Some(write) = self.write.as_mut() {
+            if let Some(write) = f.write.as_mut() {
                 match write.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(poll),
-                    VfsPoll::Ready(Ok(_)) => {}
-                    VfsPoll::Ready(Err(Code::NoSpace)) => return Err(Fail::Mem(MemError::Ceiling)),
-                    VfsPoll::Ready(Err(code)) => {
-                        self.write_failed = true;
-                        let out = self.output.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
-                        support::write_stderr_parts(ctx, &[b"uniq: cannot write '", out, b"': ", reason(code).as_bytes(), b"\n"])?;
-                    }
+                    VfsPoll::Ready(res) => match res {
+                        Ok(_) => {}
+                        Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
+                        Err(code) => {
+                            f.write_failed = true;
+                            let out = f.output.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
+                            support::write_stderr_parts(ctx, &[b"uniq: cannot write '", out, b"': ", reason(code).as_bytes(), b"\n"])?;
+                        }
+                    },
                 }
             }
-            self.phase = 5;
+            f.phase = 5;
         }
-        if self.phase == 4 {
-            if matches!(support::flush_chunks(ctx, &self.out_buf, &mut self.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
-            self.phase = 5;
+        if f.phase == 4 {
+            if matches!(support::flush_chunks(ctx, &f.out_buf, &mut f.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
+            f.phase = 5;
         }
-        if self.phase == 5 {
-            self.inputs.write_failures(ctx)?;
-            let failed = self.inputs.any_failed() || self.write_failed;
+        if f.phase == 5 {
+            f.inputs.write_failures(ctx)?;
+            let failed = f.inputs.any_failed() || f.write_failed;
             return Ok(CmdPoll::Done(i32::from(failed)));
         }
         Ok(CmdPoll::Yield)
-    }
 }
