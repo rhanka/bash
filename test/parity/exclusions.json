@@ -14,7 +14,16 @@
     "l5/74-redir-fd-bounds": "V19",
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
-    "l5/81-div-rematch-array-cap": "V26"
+    "l5/81-div-rematch-array-cap": "V26",
+    "l6b1/alias-coverage": "pending-l6b1-s3",
+    "l6b1/alias-define-list": "pending-l6b1-s3",
+    "l6b1/alias-env-storage": "pending-l6b1-s3",
+    "l6b1/alias-expand-array": "pending-l6b1-s3",
+    "l6b1/alias-expand-basic": "pending-l6b1-s3",
+    "l6b1/alias-expand-forms": "pending-l6b1-s3",
+    "l6b1/alias-lookup": "pending-l6b1-s3",
+    "l6b1/alias-precedence-scope": "pending-l6b1-s3",
+    "l6b1/unalias": "pending-l6b1-s3"
   },
   "divergences": {
     "V11": "sandbox",
@@ -31,6 +40,9 @@
     "V24": "upstream-defect",
     "V25": "upstream-defect",
     "V26": "sandbox",
-    "V27": "sandbox"
+    "V27": "sandbox",
+    "V31": "upstream-defect",
+    "V32": "upstream-defect",
+    "V33": "sandbox"
   }
 }
