@@ -1,4 +1,4 @@
-use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
+use super::{support, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec};
 use crate::fiber::BYTE_CHUNK;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "dirname", kind: CommandKind::Standard, flags: &[], start }];
@@ -43,13 +43,14 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64).max(1))?;
     if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
 
-    let mut frame = Dirname { args, op_start, delim: if zero { b'\0' } else { b'\n' }, idx: 0, pos: 0 };
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(dyn_frame(boxed));
+    let delim = if zero { b'\0' } else { b'\n' };
+    for arg in args.iter().skip(op_start) {
+        for chunk in compute_dirname(arg).chunks(BYTE_CHUNK) {
+            ctx.stdout(chunk)?;
+        }
+        ctx.stdout(&[delim])?;
     }
-    Ok(poll)
+    Ok(CmdPoll::Done(0))
 }
 
 fn compute_dirname(name: &[u8]) -> &[u8] {
@@ -62,39 +63,5 @@ fn compute_dirname(name: &[u8]) -> &[u8] {
         None => b".",
         Some(0) => b"/",
         Some(pos) => s.get(..pos).unwrap_or(b"/"),
-    }
-}
-
-struct Dirname { args: KVec<KBytes>, op_start: usize, delim: u8, idx: usize, pos: usize }
-
-impl CmdFrame for Dirname {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        let mut buf = [0u8; BYTE_CHUNK];
-        while let Some(arg) = self.args.get(self.op_start.saturating_add(self.idx)) {
-            let base = compute_dirname(arg);
-            let line_len = base.len().saturating_add(1);
-            while self.pos < line_len {
-                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-                let mut n = 0usize;
-                if let Some(src) = base.get(self.pos..) {
-                    for (d, s) in buf.iter_mut().zip(src.iter()) {
-                        *d = *s;
-                        n = n.saturating_add(1);
-                    }
-                }
-                if self.pos.saturating_add(n) == base.len() {
-                    if let Some(slot) = buf.get_mut(n) {
-                        *slot = self.delim;
-                        n = n.saturating_add(1);
-                    }
-                }
-                if n == 0 { break; }
-                if let Some(out) = buf.get(..n) { ctx.stdout(out)?; }
-                self.pos = self.pos.saturating_add(n);
-            }
-            self.idx = self.idx.saturating_add(1);
-            self.pos = 0;
-        }
-        Ok(CmdPoll::Done(0))
     }
 }
