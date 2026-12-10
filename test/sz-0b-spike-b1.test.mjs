@@ -157,10 +157,22 @@ test("a bench copy elsewhere still loads the PR families (one child)", async (t)
   const cand = scratch("b1-cand");
   mkdirSync(join(cand, "bench"), { recursive: true });
   mkdirSync(join(cand, "tools"), { recursive: true });
+  mkdirSync(join(cand, "host", "node"), { recursive: true });
   for (const f of ["spike-b1.mjs", "fetch-engines.mjs"]) copyFileSync(join(repoRoot, "bench", f), join(cand, "bench", f));
   copyFileSync(join(repoRoot, "tools", "lib.mjs"), join(cand, "tools", "lib.mjs"));
+  // The candidate carries its own loader copy, so the loader default family
+  // directory resolves inside the candidate tree, not to the PR tree.
+  copyFileSync(join(repoRoot, "host", "node", "kapi-loader.js"), join(cand, "host", "node", "kapi-loader.js"));
   const candSpike = await import(pathToFileURL(join(cand, "bench", "spike-b1.mjs")).href);
-  const { url, loader } = candSpike.probeUrls(repoRoot, repoRoot);
+  const { url, loader } = candSpike.probeUrls(repoRoot, cand);
+  assert.equal(loader, pathToFileURL(join(cand, "host", "node", "kapi-loader.js")).href);
+  const candLoader = await import(loader);
+  const candDefault = join(cand, "tmp", "spike-b1");
+  assert.equal(candLoader.defaultFamilyDir, candDefault);
+  assert.notEqual(candLoader.defaultFamilyDir, familyDir);
+  assert.equal(existsSync(join(candDefault, "dev.wasm")), false, "candidate default must hold no dev.wasm");
+  assert.equal(candLoader.familyPath("dev"), join(candDefault, "dev.wasm"));
+  assert.equal(candLoader.familyPath("dev", familyDir), join(familyDir, "dev.wasm"));
   const ms = candSpike.sample({ root: repoRoot, corePath, familyDir }, candSpike.m1cFamilyProgram(url, loader));
   assert.equal(typeof ms, "number");
   assert.ok(ms > 0);
