@@ -27,6 +27,7 @@ const L9A1_S4_EXCLUSIONS = {
     "l9a1/s4-44-div-expr-null": "P-L9a1-5",
     "l9a1/s4-45-div-expr-strings": "P-L9a1-5",
     "l9a1/s4-46-div-expr-regex-error": "P-L9a1-6",
+    "l9a1/s4-47-div-expr-nested-quantifier": "P-L9a1-6",
     ...baseExclusions.cases,
   },
 };
@@ -194,9 +195,26 @@ test("l9a1/s4-46-div-expr-regex-error (P-L9a1-6): fixed invalid-regex diagnostic
     ["expr a : '['; echo $?", badRe],
     ["expr a : 'a{2,1}'; echo $?", badRe],
     ["expr a : '(a'; echo $?", badRe],
-    // Spec issue: section 6.5 item 46 expects 'a**' to fail compilation, but the
-    // L8a engine accepts it as nested repetition ((a*)*), so it matches "a".
-    ["expr match a 'a**'; echo $?", ["1\n0\n"]],
+    ["expr match a 'a**'; echo $?", badRe],
     ["echo before; expr a : '['; echo after", ["before\nafter\n", "expr: Invalid regular expression\n"]],
+  ]);
+});
+
+test("l9a1/s4-47-div-expr-nested-quantifier (P-L9a1-6): quantifier after quantifier rejected", async () => {
+  const badRe = ["2\n", "expr: Invalid regular expression\n"];
+  await checkAll([
+    ["expr match a 'a**'; echo $?", badRe],
+    ["expr a : 'a**'; echo $?", badRe],
+    ["expr match aaa 'a*+'; echo $?", badRe],
+    ["expr match aa 'a*{2}'; echo $?", badRe],
+  ]);
+});
+
+test("l9a1/s4-49-expr-lazy-quantifier: question mark after a quantifier is the lazy marker", async () => {
+  await checkAll([
+    ["expr match aaa 'a*?'; echo $?", ["0\n1\n"]],
+    ["expr match aaa 'a+?'; echo $?", ["1\n0\n"]],
+    ["expr match aaa 'a??'; echo $?", ["0\n1\n"]],
+    ["expr match aaa 'a*?a'; echo $?", ["1\n0\n"]],
   ]);
 });
