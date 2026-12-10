@@ -319,14 +319,16 @@ impl Fiber {
 
     fn elem0_of(&self, name: &[u8]) -> Result<KBytes, Fail> {
         match self.arrays.arrays.get(name) {
-            Some(ShellArray::Indexed(_)) => Ok(match self.arrays.arrays.get(name).and_then(|a| a.get_indexed(0)) {
-                Some(v) => bytes_in(v, &self.live)?,
-                None => KBytes::new_in(&self.live),
-            }),
-            Some(ShellArray::Assoc(_)) => Ok(match self.arrays.arrays.get(name).and_then(|a| a.get_assoc(b"0")) {
-                Some(v) => bytes_in(v, &self.live)?,
-                None => KBytes::new_in(&self.live),
-            }),
+            Some(a) => {
+                let v = match a {
+                    ShellArray::Indexed(_) => a.get_indexed(0),
+                    ShellArray::Assoc(_) => a.get_assoc(b"0"),
+                };
+                Ok(match v {
+                    Some(v) => bytes_in(v, &self.live)?,
+                    None => KBytes::new_in(&self.live),
+                })
+            }
             None => Ok(match self.env.get(name) {
                 Some(e) => bytes_in(&e.value, &self.live)?,
                 None => KBytes::new_in(&self.live),
@@ -948,29 +950,14 @@ impl Fiber {
         }
         if include_arrays {
             for k in self.arrays.arrays.keys() {
-                if listable_name(k.as_slice()) {
+                // Dedup at collect time: env names are already present.
+                if listable_name(k.as_slice()) && self.env.get(k.as_slice()).is_none() {
                     names.try_push(bytes_in(k.as_slice(), &self.scratch)?)?;
                 }
             }
         }
         self.charge_names(names.len())?;
         Self::sort_kbytes(names.as_mut_slice());
-        let total = names.len();
-        let mut w = 0;
-        let mut r = 0;
-        while r < total {
-            if w > 0 && names.as_slice()[w - 1].as_slice() == names.as_slice()[r].as_slice() {
-                r += 1;
-                continue;
-            }
-            if w != r {
-                let v = core::mem::replace(&mut names.as_mut_slice()[r], KBytes::new_in(&self.scratch));
-                names.as_mut_slice()[w] = v;
-            }
-            w += 1;
-            r += 1;
-        }
-        names.truncate(w);
         Ok(names)
     }
 
@@ -1156,16 +1143,11 @@ impl Fiber {
     }
 
     fn list_exported(&mut self) -> Result<(), Fail> {
-        let mut names: KVec<KBytes> = KVec::new_in(&self.scratch);
-        for (n, e) in self.env.iter() {
-            let nm = n.bytes();
-            if listable_name(nm) && !nm.starts_with(b"BASH_ALIAS_") && (e.exported || self.arrays.has_attr(nm, VarAttrs::EXPORTED)) {
-                names.try_push(bytes_in(nm, &self.scratch)?)?;
-            }
-        }
-        self.charge_names(names.len())?;
-        Self::sort_kbytes(names.as_mut_slice());
+        let names = self.sorted_names(false)?;
         for name in names.iter() {
+            if !self.name_exported(name.as_slice()) {
+                continue;
+            }
             let nm = name.as_slice();
             let mut line = KBytes::new_in(&self.scratch);
             line.try_extend_from_slice(b"declare -x ")?;
