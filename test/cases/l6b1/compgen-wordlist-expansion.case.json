@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "A",
+    "/w/b.txt": "B",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/compgen-wordlist-expansion",
+  "steps": [
+    {
+      "script": "V='alpha beta'; compgen -W '$V gamma'; echo ---; compgen -W '$(echo gen1 gen2)'; echo ---; compgen -W '\"a b\"'; echo ---; compgen -W 'x\\ y z'; echo ---; compgen -W 'a{b,c}d x{1,2,3}y {a,b} a{b}d a{b,c{d,e}}'; echo ---; compgen -W '~/x ~ ~root'; echo ---; compgen -W '*.txt'; echo ---; IFS=: compgen -W 'a:b c:d'; echo ---; IFS=: compgen -W 'a\\:b:c'; echo ---; IFS=: compgen -W 'x::y'; echo ---; IFS= compgen -W 'a b'; echo ---; unset IFS; compgen -W 'a:b c'; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "title": "compgen -W expansion pipeline: substitutions, quotes, backslash, brace-comma, tilde, IFS splitting"
+}

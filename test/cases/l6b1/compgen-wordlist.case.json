@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "A",
+    "/w/b.txt": "B",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/compgen-wordlist",
+  "steps": [
+    {
+      "script": "compgen -W 'aa bb cc' -- a; echo rc:$?; echo ---; compgen -W 'aa bb cc' -- zz; echo rc:$?; echo ---; compgen -W 'aa bb'; echo rc:$?; echo ---; compgen -W ''; echo rc:$?; echo ---; compgen -W 'aa bb' -W 'cc dd' -- c; echo rc:$?; echo ---; compgen -W 'aa bb cc' a zz; echo rc:$?; echo ---; compgen -W'aa bb' -- b; echo rc:$?; echo ---; compgen -- a; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "title": "compgen -W prefix filter, exit codes, last -W wins, extra operands, glued -W"
+}
