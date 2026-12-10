@@ -1,5 +1,7 @@
-// L9b S6 parity replay (cp) + direct Group D assertions (P-L9b-13). The P-L9b-17 merge
-// steps ride in case 05 and replay strict; directory modes are asserted in the direct tests.
+// L9b S6 parity replay (cp, readlink, stat) + direct Group D assertions (P-L9b-13). The P-L9b-17 merge
+// steps ride in case 05 and replay strict; directory modes are asserted in the direct tests. Cases
+// 16/17/18/22 build `ln -s` fixtures (sibling slice S6b, not on this base): pending on the local key
+// below (section 2.4 item 6 pattern) and proved exactly in test/l9b-s6-direct.test.mjs.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -19,6 +21,10 @@ const L9BS6_EXCLUSIONS = {
   cases: {
     "l9b-s6/06-cp-checks": "P-L9b-13",
     "l9b-s6/07-cp-verbose-scan": "P-L9b-13",
+    "l9b-s6/16-readlink-plain": "pending-ln-fixtures-s6b",
+    "l9b-s6/17-readlink-canon": "pending-ln-fixtures-s6b",
+    "l9b-s6/18-readlink-loops": "pending-ln-fixtures-s6b",
+    "l9b-s6/22-stat-links": "pending-ln-fixtures-s6b",
     ...baseExclusions.cases,
   },
 };

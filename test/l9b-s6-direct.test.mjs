@@ -1,5 +1,7 @@
 // L9b S6 direct tests: cp traversal limits (section 5.32 row 12), directory merge and
-// metadata (P-L9b-17, section 7 gate 3), and snapshot-pinned texts.
+// metadata (P-L9b-17, section 7 gate 3), stat Modify line, snapshot-pinned texts,
+// the readlink -f limit (section 5.32 row 11), and the pending ln-fixture cases
+// 16/17/18/22 proved through the JS fs.symlink API (section 2.4 item 6 pattern).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Bash, INTERNAL, dec, enc, internal, module } from "./kt.mjs";
@@ -32,9 +34,29 @@ function probed(executionLimits) {
   return { bash: new Bash({ executionLimitProfile: "normal", executionLimits, cwd: "/home/user", files: FILES, [INTERNAL]: hooks }), last };
 }
 
-test("snapshot-pinned texts: cp missing operand", async () => {
+test("stat default block Modify line renders the stored millisecond time in UTC", async () => {
+  const bash = new Bash({ cwd: "/home/user", files: FILES });
+  const cases = [
+    [0, "1970-01-01T00:00:00.000Z"],
+    [Date.UTC(1965, 2, 4, 12, 0, 0, 123), "1965-03-04T12:00:00.123Z"],
+    [-1, "1969-12-31T23:59:59.999Z"],
+  ];
+  for (const [ms, want] of cases) {
+    await bash.fs.utimes("/home/user/a.txt", new Date(ms), new Date(ms));
+    const r = await bash.exec("stat a.txt");
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], [
+      `  File: a.txt\n  Size: 6\t\tBlocks: 1\nAccess: (0644/-rw-r--r--)\nModify: ${want}\n`,
+      "", 0,
+    ], `mtime ${ms}`);
+  }
+});
+
+test("snapshot-pinned texts: trailing stat -c, percent handling, cp missing operand", async () => {
   const bash = new Bash({ cwd: "/home/user", files: FILES });
   const runs = [
+    ["stat -c", "", "stat: option requires an argument -- 'c'\n", 1],
+    ["stat -c '%%s' a.txt", "%6\n", "", 0],
+    ["stat -c '%%' a.txt", "%%\n", "", 0],
     ["cp", "", "cp: missing destination file operand\n", 1],
     ["cp a.txt", "", "cp: missing destination file operand\n", 1],
   ];
@@ -191,4 +213,85 @@ test("cp flush suspends and resumes mid-buffer under one-unit fuel (normal compl
   assert.ok(probe.yieldedOutput > 0, "a yield landed after flush output was written");
 });
 
+test("readlink -f chain past maxLoopIterations ends the exec with limit name", async () => {
+  const chain = [["a.txt", "l4"], ["l4", "l3"], ["l3", "l2"], ["l2", "l1"], ["l1", "l0"]];
+  const { bash, last } = probed({ maxLoopIterations: 3 });
+  for (const [target, name] of chain) await bash.fs.symlink(target, `/home/user/${name}`);
+  const r = await bash.exec("readlink -f l0");
+  assert.deepEqual([r.exitCode, last.status, last.limit, r.stdout], [126, "limit-exceeded", "maxLoopIterations", ""]);
+  assert.equal(r.stderr, "bash: readlink: iteration limit exceeded (3)\n");
+  const ok = probed({ maxLoopIterations: 10 });
+  for (const [target, name] of chain) await ok.bash.fs.symlink(target, `/home/user/${name}`);
+  const r2 = await ok.bash.exec("readlink -f l0");
+  assert.deepEqual([r2.stdout, r2.exitCode], ["/home/user/a.txt\n", 0]);
+});
+
+// Cases 16/17/18/22 replay-pending on `ln -s` fixtures (S6b): the same steps with
+// links built through the JS fs API, exact stdout/stderr/exitCode per step plus the
+// final fs link targets (section 2.4 item 5 assertion shape, section 7 gate 3).
+async function linkedBash(links) {
+  const bash = new Bash({ cwd: "/home/user", files: FILES });
+  for (const [target, name] of links) await bash.fs.symlink(target, `/home/user/${name}`);
+  return bash;
+}
+
+async function runSteps(bash, runs, label) {
+  for (const [script, out, err, code] of runs) {
+    const r = await bash.exec(script);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], [out, err, code], `${label}: ${script}`);
+  }
+}
+
+test("case 16-readlink-plain proved directly (pending-ln-fixtures-s6b)", async () => {
+  const bash = await linkedBash([["a.txt", "syma"]]);
+  await runSteps(bash, [
+    ["readlink syma", "a.txt\n", "", 0],
+    ["readlink a.txt", "", "", 1],
+    ["readlink missing", "", "", 1],
+    ["readlink syma missing syma", "a.txt\na.txt\n", "", 1],
+  ], "16");
+  assert.equal(String(await bash.fs.readlink("/home/user/syma")), "a.txt");
+});
+
+test("case 17-readlink-canon proved directly (pending-ln-fixtures-s6b)", async () => {
+  const bash = await linkedBash([["a.txt", "syma"], ["syma", "chainb"], ["d", "dirlink"], ["nope.txt", "dangling"]]);
+  await runSteps(bash, [
+    ["readlink -f a.txt", "/home/user/a.txt\n", "", 0],
+    ["readlink -f ./a.txt", "/home/user/a.txt\n", "", 0],
+    ["readlink -f d/../a.txt", "/home/user/a.txt\n", "", 0],
+    ["readlink -f chainb", "/home/user/a.txt\n", "", 0],
+    ["readlink -f dirlink/f.txt", "/home/user/dirlink/f.txt\n", "", 0],
+    ["readlink -f syma", "/home/user/a.txt\n", "", 0],
+    ["readlink -f dangling", "/home/user/nope.txt\n", "", 0],
+    ["readlink -f missing.txt", "/home/user/missing.txt\n", "", 0],
+  ], "17");
+  assert.equal(String(await bash.fs.readlink("/home/user/chainb")), "syma");
+  assert.equal(String(await bash.fs.readlink("/home/user/dirlink")), "d");
+  assert.equal(String(await bash.fs.readlink("/home/user/dangling")), "nope.txt");
+});
+
+test("case 18-readlink-loops proved directly (pending-ln-fixtures-s6b)", async () => {
+  const bash = await linkedBash([["loopa", "loopa"], ["lb", "la"], ["la", "lb"]]);
+  await runSteps(bash, [
+    ["readlink -f loopa", "/home/user/loopa\n", "", 0],
+    ["readlink -f la", "/home/user/la\n", "", 0],
+    ["readlink -f lb", "/home/user/lb\n", "", 0],
+  ], "18");
+  assert.equal(String(await bash.fs.readlink("/home/user/loopa")), "loopa");
+  assert.equal(String(await bash.fs.readlink("/home/user/la")), "lb");
+  assert.equal(String(await bash.fs.readlink("/home/user/lb")), "la");
+});
+
+test("case 22-stat-links proved directly (pending-ln-fixtures-s6b)", async () => {
+  const bash = await linkedBash([["a.txt", "syma"], ["d", "dlink"], ["missing", "dang"]]);
+  await runSteps(bash, [
+    ["stat -c '%F %s %n' syma", "regular file 6 syma\n", "", 0],
+    ["stat -c '%F %A' dlink", "directory drwxr-xr-x\n", "", 0],
+    ["stat dang", "", "stat: cannot stat 'dang': No such file or directory\n", 1],
+    ["stat -c '%A' syma", "-rw-r--r--\n", "", 0],
+  ], "22");
+  assert.equal(String(await bash.fs.readlink("/home/user/syma")), "a.txt");
+  assert.equal(String(await bash.fs.readlink("/home/user/dlink")), "d");
+  assert.equal(String(await bash.fs.readlink("/home/user/dang")), "missing");
+});
 
