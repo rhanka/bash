@@ -41,7 +41,14 @@ whole-input line filters `uniq`, `tac`, `rev`, `nl`, `paste`, plus the shared
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
-- No exception declared. Note: the `uniq` OUTPUT write diagnostic of spec 5.13
+- `BR01-EX1` (review-111-r1 fix round): reason — Blocking 2 needs the S3 state
+  folded into the existing `SliceFrame` (`kernel/src/cmd/support/slice.rs`, the
+  PR #101 pattern) and the review's non-blocking output-cap helper in
+  `kernel/src/cmd/support/mod.rs`, both outside the allowed list above; impact —
+  `slice.rs` gains fields and kind dispatch only, `head`/`tail` behaviour is
+  unchanged, and no frame leaks when dropped while suspended; rollback — revert
+  the fix-round commits.
+- Note: the `uniq` OUTPUT write diagnostic of spec 5.13
   names `fs_err::diag` (owner S5, not on this base and not in this slice's
   allowed paths); it is rendered locally in `uniq.rs` with the identical words
   of the 4.2 table, so no `fs_err.rs` file is created here.
