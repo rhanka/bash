@@ -49,6 +49,6 @@ gate, and record the change as Amendment A1 in the errata list (§10).
   - [x] Align §4.1, §5, §7, §8 and §9.3 labels, and record Amendment A1 in §10 with the measured size rationale.
   - [x] Lot gate: `node tmp/check-amend.mjs` (case, test and cap cross-checks).
 - [ ] **Lot N — Final validation**
-  - [ ] `node tools/build.mjs`
+  - [x] `node tools/build.mjs`
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
