@@ -1958,3 +1958,143 @@ Shared files: `dup.txt` (`a a b a c c c b`), `case.txt` (`A a B b`), `nonl.txt` 
 | 13-nl-format | `-n ln/rn/rz`, `-w 2`, `-w 1 -ba`, width overflow (`-v 9998` across two files), `-s ': '`, `-s ''`, `-ba -w3 -s:`, stdin unterminated |
 | 14-nl-numbers | `-v 10`, `-i 5`, `-v -3`, `-i 0`, counter carries across `f1 f2`, `rz` of a negative start |
 | 15-nl-errors | `-b xyz`, bare `-b`, `-n xx`, `-w abc`, `-w 0`, `-x`, `--bogus`, `-h a`, `-p` (all invalid) |
+| 16-nl-operands | Group D `P-L9b-6`: missing middle file keeps numbering of the printed ones; missing only (nothing on stdout, one diagnostic) |
+| 17-paste-parallel | two files unequal lengths, three files, empty side `e.txt` left and right, unterminated side `f3`, single file |
+| 18-paste-delims | Group D `P-L9b-8`: `-d,`, `-d ',:'` cycle, `-d ''`, `--delimiters=,`, escape rows `-d '\n'`, `-d '\t'`, `-d '\\'`, `-d '\0'`, two-delimiter cycle over three files, UTF-8 delimiter `é` |
+| 19-paste-serial | `-s` one file, `-s` two files, `-s -d,`, `-s -d ',:'` cycle restart per file |
+| 20-paste-stdin | `paste - -` (4 stdin lines paired), `paste - - -` (5 lines), `paste -s - -` (dealt 1,3,5 / 2,4), `paste f1.txt -` with stdin, no FILE (usage line, 1) |
+| 21-paste-errors | missing file cancels output, middle missing (`f1`), `-d` with no word, `--bogus`, `-x`, `paste -- f1.txt` |
+| 22-limits-input | `maxInputBytes: 12, maxStringLength: 1048576`: `uniq`/`tac`/`rev`/`nl`/`paste` on a 13-byte file — the §5.32 row 1 text and 126 |
+
+Ids 23-26: folded-case-only difference under `-i` with non-ASCII letters (records the `unverified` of
+§5.13 and amends it), `rev` of a 300-byte single line, `nl` with `-w 20` and a 25-digit start attempt
+(`-v` overflow rows of §5.16), and one mixed pipeline per command. Named at record time.
+
+### 6.4 Slice S4 (16 cases)
+
+Shared files: `a.txt` (`one`, two blanks, `four`), `b.txt` (`b1 b2` unterminated), `e.txt` (empty),
+`tab.txt`, `ctrl.dat` (bytes 00-0f), `high.dat` (bytes 80 81 82 9f a0 c3 a9 fe ff 0a), `all.dat`
+(bytes 0-255), `d/k.txt`.
+
+| Id | What |
+|---|---|
+| 01-help | `cat --help`, `tee --help` |
+| 02-coverage | exact words `-A -b -e -n -s -t -v` on `a.txt`, `tee -a` once |
+| 03-cat-plain | files in order, blank squeeze state off, `b.txt` then `a.txt` concatenation mid-line, stdin, `-` operand, `a.txt - < b.txt` |
+| 04-cat-number | `-n`, `-b`, `-n -b` and `-b -n` (both give `-b`), numbering across two files, unterminated last line numbered |
+| 05-cat-squeeze-show | `-s` incl. across operand boundary (first file ends blank), `-E` (incl. unterminated: no `$`), `-T tab.txt`, `-e`, `-t`, `-A` on `tab.txt` |
+| 06-cat-visible-bytes | `-v ctrl.dat`, `-v high.dat`, `-A all.dat \| wc -c`, underline: full 0-255 byte table is asserted by length and by the two small files exactly |
+| 07-cat-operands | missing middle (others print, 1), directory `d`, empty operand `''`, `-- -n` (file named `-n` absent), `empty e.txt` with `-b` |
+| 08-cat-scan | `-x`, `--bogus`, `--number`, `--squeeze-blank`, bundles `-ns`, `-vn`, `-u` accepted — an unknown option prints **nothing** (stdout empty though operands exist) |
+| 09-tee-basic | `printf 'hi\n' \| tee f1.txt` (stdout + fs), two files, then overwrite vs `-a` across steps, `--append` |
+| 10-tee-empty | empty stdin creates the files (`wc -c` proves 0), `tee` alone = cat of stdin |
+| 11-tee-dash | Group D `P-L9b-9`: `printf 'V\n' \| tee -` prints twice, creates nothing |
+| 12-tee-write-errors | Group D `P-L9b-9`: `tee no/dir/f.txt` (diagnosed, stdout still full, 1), `tee d` (directory), one bad + one good file (good one written), `-a` on the bad path |
+| 13-tee-scan | `-i`, `-x`, `--bogus` (nothing written, stdin not echoed — the scan fails first) |
+| 14-streaming-big | a 3000-byte file through `cat` and through `cat -n` counted by `wc` (line numbers continue past 256-byte pieces) |
+
+Ids 15-16: `cat -s` where the file *starts* with three blank lines, and `tee` in a three-stage pipeline
+mid-position (`printf … | tee f | wc -c`). Named at record time.
+
+### 6.5 Slice S5 (30 cases)
+
+Shared files: `a.txt`, `d/f.txt`, `d/sub/g.txt`. mktemp cases set `"capture": { "fs": false }` and obey
+§6.0 rule 4 (subshells, shapes only).
+
+| Id | What |
+|---|---|
+| 01-help | `rmdir --help`, `chmod --help`, `mktemp --help`, and the `--help` rejections of `mkdir`, `rm`, `touch` |
+| 02-coverage | exact words for §5.33 S5 (mktemp's inside subshells: `-d -u -q -p -t` against a fixture `td/` dir) |
+| 03-mkdir-basic | create + fs, two at once, `-v` lines, trailing slash operand |
+| 04-mkdir-errors | existing (1), missing parent, mixed good/bad order (third still made), no operand, `mkdir ''`, `mkdir .` |
+| 05-mkdir-parents | `-p x/y/z`, `-p` existing ok, `-p` over a file, `--parents`, `-pv` one verbose line per operand (also when existing) |
+| 06-rmdir-basic | empty removed, multi-operand with middle failure (others still run), `-v` lines, `--` form |
+| 07-rmdir-errors | non-empty, missing, file operand (`Not a directory`), no operand |
+| 08-rmdir-parents | `-p a/b/c` chain removed with three `-v` lines leaf-to-root; Group D `P-L9b-10`: `-p` with a file in the parent → the leaf goes, the parent reports `Directory not empty`, status 1 |
+| 09-rm-basic | file, several, missing (1), `-f` missing (0), `--force`, `--` then a file named `-x` (created in script), empty operand, `.`, `..` |
+| 10-rm-dirs | dir without `-r` (also empty dir), `-r` tree, `-rf` tree, `-R`, `--recursive`, `-v` one line per operand incl. the tree |
+| 11-rm-scan | `-x`, `--bogus`, `-d`, `-i`, bare `rm`, bare `rm -f` (symlink operands of `rm` are covered by S6's `ln` cases, since links need `ln` to exist) |
+| 12-rm-cwd | from cwd `d`: `rm f.txt`, `rm -r sub`, `rm ../a.txt`, then `rm .` and `rm ..` from inside (both the `Is a directory` row, nothing removed) |
+| 13-touch-create | new file (fs, mode 0644), existing file content untouched, two operands, nested `dir1/sub/f.txt` (parents made), directory operand ok, empty operand ok |
+| 14-touch-date-strings | `-d '1965-03-04 12:00:00'` and `-d @0` succeed and create (fs diffs carry no times, so the stored instants themselves are asserted in JS direct tests; no S2/S6 command is used to read them back) |
+| 15-touch-ref-stamp | Group D `P-L9b-11` (direct-verified times): `-r ref.txt file` where `ref.txt` was `-d`-set (asserted in direct tests), missing reference diagnostic (oracle step), `-t 196503041200.30` (direct), `-t abc` diagnostic (oracle) |
+| 16-touch-flags | `-c` missing (silent), `--no-create` missing, `-a` only / `-m` only (mtime change asserted via direct tests; oracle steps pin statuses), no operand |
+| 17-touch-scan | unknown `--bogus`, `-x`, `-h` (invalid), missing value row |
+| 18-chmod-octal | `600`, `64`, `0644`, `4755`, `0000`, `12345`, `0` (fs modes), several files, directory operand |
+| 19-chmod-symbolic | `u+x`, `go-w`, `a=r`, `+x`, `+w` (no umask), `u+s`, `o+t`, `u=rwx,g=rx,o=`, `a-rw`, `u+`, `=x` (fs modes) |
+| 20-chmod-x | Group D `P-L9b-12`: `a+X` on a 0640 file (no x added), `a+X` on a 0755 directory, `a+X` after `a-x` on a directory |
+| 21-chmod-errors | `xyz`, `999`, `u`, `q+x`, `g=u`, bare `chmod`, `chmod 600` (missing after), missing file, mixed operands continue |
+| 22-chmod-verbose-recurse | `-v` same-mode wording, `-R` tree (dir+files fs modes), `--recursive`, `--verbose`; `--reference=` unrecognized |
+| 23-chmod-scan | `-x` as MODE, `chmod -- 600 f`, options after MODE treated as files |
+| 24-mktemp-default | shapes: default in a volume **with** `/tmp/` seeded by a fixture file; without it → the failed-to-create row; `-d` directory shape |
+| 25-mktemp-template | `foo.XXXXXX` relative, `subd/zz.XXXXXX`, absolute template, `XXX` (3), no-X and 2-X failures, second operand row |
+| 26-mktemp-dirs | `-p subd`, `-p missing` (fails), `--tmpdir=subd`, `--tmpdir subd` (subd is the template → too few), `-t zz.XXXXXX`, `TMPDIR` via `-t` and bare `--tmpdir` |
+| 27-mktemp-suffix-dry | `--suffix=.txt` default and with template, suffix with slash, `-u` (does not exist afterwards), `-q` on a bad template (status, no stderr), two successive names differ (in the subshell as booleans) |
+| 28-mktemp-meta | `mktemp --version`, `-h`, `--bogus` (unknown option rows of the GNU scan) |
+
+Ids 29-30: `mkdir -p` onto a path whose parent is a file (VFS makes it — fs diff), and `rm -r` of `''`/`.`
+from inside a fixture cwd. Named at record time.
+
+### 6.6 Slice S6 (30 cases)
+
+Shared files: `a.txt`, `b.txt`, `d/f.txt`, `d/sub/g.txt`, `modefile` (mode 384). Symlinks are made in
+-case scripts with this slice's own `ln`.
+
+| Id | What |
+|---|---|
+| 01-help | `--help` per command |
+| 02-coverage | exact words: `cp -r -R -n -p -v`, `mv -f -n -v`, `ln -s -f -n -v`, `readlink -f -e`, `stat -c %s`, `stat -L` |
+| 03-cp-basic | file→new, file→existing (mode becomes source's — fs), file→dir, file→`d/`, modes travel (`modefile` plain and `-p`) |
+| 04-cp-multi | two files→dir, two files→file (target error), missing source among several |
+| 05-cp-dirs | dir without `-r` (omitted line), `-r` tree fs, `-R` file, `-r d/sub` copy, `-r` file+dir mixed onto a new name (target error) |
+| 06-cp-checks | same file (D `P-L9b-13` quoting), into-itself (D), `-n` existing (silent, content kept), `-n` fresh, auto-parent destination `no/dir/f` |
+| 07-cp-verbose-scan | `-v` one file and `-v` into a dir (D quoting), `--verbose`, `-a`/`-f` invalid, `--bogus`, bare `cp`, one operand, `--` |
+| 08-cp-symlink | link copied as link (fs kind+target), tree with an inner link (`readlink` proves it) |
+| 09-mv-basic | rename, move into dir, overwrite existing, mode travels, `-f` plain |
+| 10-mv-checks | same file (D), into own subdir (D), `-n` existing leaves both, auto-parent dest, dir into dir (`e1`→`e2/e1`), two sources with a non-dir last |
+| 11-mv-verbose-scan | `renamed …` forms (D), `--verbose`, missing operands texts, `--bogus`, `-x` |
+| 12-ln-hard | create + content, append-to-original isolation (copy-on-write fs proof), existing dest (`File exists`), `-f` replace, `-v` line |
+| 13-ln-sym | `-s`, byte-exact relative target via `readlink`, dangling target ok, absolute target, `--symbolic`, `-sv` bundle |
+| 14-ln-force-deref | `-sf` replaces a link-to-dir itself (not inside), `-sn` without `-f` still `File exists`, long forms of §5.28 |
+| 15-ln-errors | no/one/three operands, directory as LINK_NAME with two operands (`File exists`), missing hard target, dir hard target, `-x`, `--bogus` |
+| 16-readlink-plain | symlink, regular file (silent 1), missing (silent 1), mixed operands (prints the links, 1) |
+| 17-readlink-canon | `-f` plain file, `./a`, `d/../a`, chain a→b→file, intermediate dir-link **not** resolved, dangling final prints would-be path, missing prints absolute |
+| 18-readlink-loops | self loop and two-cycle print the closing path, status 0 |
+| 19-readlink-scan | `-e`, `-m`, `-n`, `-q`, `-v`, `-z` invalid; `--canonicalize`; no operand |
+| 20-stat-fmt-common | `%n %s %a %A %F` on file/dir, `%U %G %u %g`, `%N`, literal `%Y %X %Z %W %h %b %B %o %i %d`, `%%`, unknown `%Q`, trailing `%`, `%05s` and `%-10n` literal, empty format |
+| 21-stat-modes | mode strings for `4755 2755 1755 4644 1644 7777 0000 12345` (no s/t letters; set by `chmod` — an S5 command: use fixture `files` modes instead (case files carry the modes, no cross-slice command) plus one `chmod`-free `stat` of `modefile`) |
+| 22-stat-links | followed symlink (`%F` regular file, target fields), dangling (`cannot stat`), link to dir |
+| 23-stat-default | default block via `grep -v '^Modify:'` for file and dir; Blocks of 0/511/512/513/3000-byte fixtures in the same case |
+| 24-stat-operands | missing middle (others print, 1), `.`, `/`, several with one format |
+
+Ids 25-30: `cp` of a directory onto an existing file and vice versa (VFS answer recorded), `mv` of a
+directory over a non-empty directory (into-it form), `ln` where LINK_NAME's parent is missing, `cp -r`
+where a source is a symlink to a directory, `stat` of `/home` and `.` (kinds only), one pipeline per
+command. Named at record time.
+
+### 6.7 Slice S7 (18 cases)
+
+Shared files: `banana.txt`, `Apple.txt`, `cherry.txt`, `.dotfile`, `.dotdir/x`, `sub/inner.txt`,
+`sub/deep/leaf.txt`, `exec.sh` (mode 493), `small` (1 byte), size fixtures for 10. Link fixtures come
+from `ln -s` in-step; mtime fixtures from `touch -d '1965-03-04 12:00:00'`-style steps (§6.0 rule 3) —
+those cases carry `pending-l9b-s5` (and link cases `pending-l9b-s6`) until both slices land.
+
+| Id | What |
+|---|---|
+| 01-help | `ls --help` |
+| 02-coverage | exact words `-a -A -d -F -h -l -r -R -S -t -1` (eleven steps) |
+| 03-ls-basic | bare, `.`, absolute dir, `sub`, `sub/`, one file, `sub/..` |
+| 04-ls-hidden | `-a` (with `.`/`..` first), `-A`, `--all`, `--almost-all`, `-1` |
+| 05-ls-multi | file+dir (headers, order by class), dir+file reversed input order, two dirs, one dir twice, missing among present (status 2), missing alone, `''` operand |
+| 06-ls-sort | name order fixture incl. `Åland`, `é`, `😀`, `ﬀ`, `zzz` names made by fixture files; `-r` whole reversal |
+| 07-ls-sort-size-time | `-S` with size ties, `-Sr`; `-t` after `touch -d` fixes at 100/200/300-second-spaced 1965 dates, `-tr` |
+| 08-ls-dashd | `-d` dir, `-d` file+dir sorted as one list, `--directory .`, `-d` missing (`cannot access` form) |
+| 09-ls-classify | `-F` dir/exec/plain, `-F` with link entries (`@`, dangling `@`), `--classify` |
+| 10-ls-long-files | `-l` of touched-1965 files only (old form), one file operand (no `total`), size-field minimum width with a 123456-byte file, dir operand `total` = entry count, empty dir `total 0` |
+| 11-ls-long-human | `-lh` over the size fixtures 1023/1024/1536/1999/1048575/1048576/123456/3000 (times touched to 1965 first) |
+| 12-ls-long-links | Group D part on true modes (`P-L9b-15`): entries that are links (followed fields, no arrow), dangling entry (fallback fields, `Jan  1 00:00`), `-l` operand link to dir (lists it), `-ld` operand link (target line), mode of a `chmod`-free fixture with mode 0 (`----------`) |
+| 13-ls-recent-window | JS direct test only (`S-L9b-2`): an untouched (epoch-0) file renders `Jan  1 00:00`, mtimes fixed by the JS `fs.utimes` API to 1969-12-01 render recent and to 1969-01-01 render the year, in a direct test (no `touch` needed) |
+| 14-ls-recursive | `-R`, `-R sub`, `-R .` (headers `./sub`), `-R` with a file operand too, `-Ra sub` |
+| 15-ls-recursive-link | Group D `P-L9b-14`: `-R` on a symlink-to-dir operand descends two levels |
+| 16-ls-errors-scan | unknown long/short options (`--format=long`, `-x`, `-s`, `-i`, `-L` — all unrecognized/invalid with status 1), `--` then operand `-l` (a file), `-l` missing + present (status 2) |
+
