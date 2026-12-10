@@ -98,3 +98,75 @@ impl UniqFrame {
 impl CmdFrame for UniqFrame {
     #[inline(never)]
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if self.phase == 0 {
+            if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
+            self.phase = 1;
+        }
+        if self.phase == 1 {
+            if let Some(inp) = self.inputs.inputs().first() {
+                let lines = index_lines(&inp.data, &mut |u| ctx.charge_work(u))?;
+                while self.li < lines.len() {
+                    if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                    let Some(ix) = lines.get(self.li) else { break; };
+                    line_bytes(&inp.data, ix, &mut self.cur)?;
+                    ctx.charge_work(1u64.saturating_add((ix.end.saturating_sub(ix.start)).div_ceil(256)))?;
+                    if self.run_len > 0 && self.same_line(&self.run_first, &self.cur) {
+                        self.run_len = self.run_len.saturating_add(1);
+                    } else {
+                        emit_run(&mut self.out_buf, &self.run_first, self.run_len, self.count, self.repeated, self.unique)?;
+                        self.run_first.clear();
+                        self.run_first.try_extend_from_slice(&self.cur)?;
+                        self.run_len = 1;
+                    }
+                    self.li = self.li.saturating_add(1);
+                }
+                if self.li >= lines.len() { emit_run(&mut self.out_buf, &self.run_first, self.run_len, self.count, self.repeated, self.unique)?; }
+            }
+            if self.output.is_none() {
+                let (out_cap, str_cap) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
+                let (cap, cname) = if out_cap <= str_cap { (out_cap, "maxOutputSize") } else { (str_cap, "maxStringLength") };
+                if self.out_buf.len() > cap { return Err(support::limit(ctx, "uniq", "output size", cap, true, cname)); }
+                if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
+            }
+            self.phase = if self.output.is_some() && !self.inputs.any_failed() { 2 } else { 4 };
+        }
+        if self.phase == 2 {
+            if self.write.is_none() {
+                let mut data = KBytes::new_in(ctx.live_budget());
+                let mut pos = 0u64;
+                let mut buf = [0u8; BYTE_CHUNK];
+                while pos < self.out_buf.len() {
+                    let n = self.out_buf.read_at(pos, &mut buf);
+                    if n == 0 { break; }
+                    data.try_extend_from_slice(buf.get(..n).unwrap_or(b""))?;
+                    pos = pos.saturating_add(n as u64);
+                }
+                let path = match self.output.as_ref() { Some(o) => o.try_clone()?, None => bytes_in(b"", ctx.live_budget())? };
+                self.write = Some(VfsAccess::write_all(ctx, &path, &data, false, true, None, None)?);
+            }
+            if let Some(write) = self.write.as_mut() {
+                match write.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => return Ok(poll),
+                    VfsPoll::Ready(Ok(_)) => {}
+                    VfsPoll::Ready(Err(Code::NoSpace)) => return Err(Fail::Mem(MemError::Ceiling)),
+                    VfsPoll::Ready(Err(code)) => {
+                        self.write_failed = true;
+                        let out = self.output.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
+                        support::write_stderr_parts(ctx, &[b"uniq: cannot write '", out, b"': ", reason(code).as_bytes(), b"\n"])?;
+                    }
+                }
+            }
+            self.phase = 5;
+        }
+        if self.phase == 4 {
+            if matches!(support::flush_chunks(ctx, &self.out_buf, &mut self.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
+            self.phase = 5;
+        }
+        if self.phase == 5 {
+            self.inputs.write_failures(ctx)?;
+            let failed = self.inputs.any_failed() || self.write_failed;
+            return Ok(CmdPoll::Done(i32::from(failed)));
+        }
+        Ok(CmdPoll::Yield)
+    }
+}
