@@ -1,0 +1,52 @@
+{
+  "id": "l9b-s1/03-dirname-plain",
+  "steps": [
+    {
+      "script": "dirname /a/b/c"
+    },
+    {
+      "script": "dirname relative/path"
+    },
+    {
+      "script": "dirname a"
+    },
+    {
+      "script": "dirname a/"
+    },
+    {
+      "script": "dirname a//b//"
+    },
+    {
+      "script": "dirname ''"
+    },
+    {
+      "script": "dirname ."
+    },
+    {
+      "script": "dirname .."
+    },
+    {
+      "script": "dirname ./a"
+    },
+    {
+      "script": "dirname ../a"
+    },
+    {
+      "script": "dirname -"
+    },
+    {
+      "script": "dirname a/b c/d e"
+    },
+    {
+      "script": "dirname 'a\\b/c'"
+    },
+    {
+      "script": "dirname //a//b"
+    }
+  ],
+  "tags": [
+    "s1",
+    "dirname"
+  ],
+  "title": "dirname plain operands"
+}

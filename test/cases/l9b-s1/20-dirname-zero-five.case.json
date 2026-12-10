@@ -1,0 +1,14 @@
+{
+  "id": "l9b-s1/20-dirname-zero-five",
+  "steps": [
+    {
+      "script": "dirname -z a/b c/d e/f/g h i/j"
+    }
+  ],
+  "tags": [
+    "s1",
+    "dirname",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b-1): dirname -z on five operands"
+}
