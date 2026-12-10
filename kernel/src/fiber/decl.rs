@@ -1089,11 +1089,6 @@ impl Fiber {
     }
 
 }
-
-fn listable_name(name: &[u8]) -> bool {
-    !name.starts_with(b"BASH_") && (identifier(name) || name == b"?")
-}
-
 impl Fiber {
     fn write_line(&mut self, parts: &[&[u8]]) -> Result<(), Fail> {
         let len: usize = parts.iter().map(|p| p.len()).sum();
@@ -1106,127 +1101,14 @@ impl Fiber {
         Ok(())
     }
 
-    fn charge_names(&self, k: usize) -> Result<(), Fail> {
-        self.charge_work(1 + (k as u64 * (1 + u64::from((k.max(1) as u64).ilog2()))) / 16)
-    }
-
-    fn sorted_names(&mut self, include_arrays: bool) -> Result<KVec<KBytes>, Fail> {
-        let mut names: KVec<KBytes> = KVec::new_in(&self.scratch);
-        for (n, _) in self.env.iter() {
-            if listable_name(n.bytes()) {
-                names.try_push(bytes_in(n.bytes(), &self.scratch)?)?;
-            }
-        }
-        if include_arrays {
-            for k in self.arrays.arrays.keys() {
-                // Dedup at collect time: env names are already present.
-                if listable_name(k.as_slice()) && self.env.get(k.as_slice()).is_none() {
-                    names.try_push(bytes_in(k.as_slice(), &self.scratch)?)?;
-                }
-            }
-        }
-        self.charge_names(names.len())?;
-        Self::sort_kbytes(names.as_mut_slice());
-        Ok(names)
-    }
-
-    fn name_exported(&self, name: &[u8]) -> bool {
-        self.arrays.has_attr(name, VarAttrs::EXPORTED) || self.env.get(name).is_some_and(|e| e.exported)
-    }
-
-    fn list_bare(&mut self) -> Result<(), Fail> {
-        let names = self.sorted_names(false)?;
-        for name in names.iter() {
-            let nm = name.as_slice();
-            if self.arrays.arrays.contains_key(nm) {
-                continue;
-            }
-            let mut line = KBytes::new_in(&self.scratch);
-            line.try_extend_from_slice(nm)?;
-            line.try_push(b'=')?;
-            match self.env.get(nm) {
-                Some(e) => super::super::xform::shell_word_value(e.value.as_slice(), &mut line)?,
-                None => {}
-            }
-            self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
-            self.write_line(&[line.as_slice(), b"\n".as_slice()])?;
-        }
-        Ok(())
-    }
-
-    fn list_readonly(&mut self) -> Result<(), Fail> {
-        let names = self.sorted_names(false)?;
-        for name in names.iter() {
-            let nm = name.as_slice();
-            if !self.arrays.has_attr(nm, VarAttrs::READONLY) {
-                continue;
-            }
-            let mut line = KBytes::new_in(&self.scratch);
-            line.try_extend_from_slice(b"declare -r ")?;
-            line.try_extend_from_slice(nm)?;
-            line.try_extend_from_slice(b"=\"")?;
-            match self.env.get(nm) {
-                Some(e) => {
-                    for &b in e.value.as_slice() {
-                        if b == b'\\' || b == b'"' {
-                            line.try_push(b'\\')?;
-                        }
-                        line.try_push(b)?;
-                    }
-                }
-                None => {}
-            }
-            line.try_extend_from_slice(b"\"\n")?;
-            self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
-            self.write_line(&[line.as_slice()])?;
-        }
-        Ok(())
-    }
-
-    fn list_exported(&mut self) -> Result<(), Fail> {
-        let names = self.sorted_names(false)?;
-        for name in names.iter() {
-            if !self.name_exported(name.as_slice()) {
-                continue;
-            }
-            let nm = name.as_slice();
-            let mut line = KBytes::new_in(&self.scratch);
-            line.try_extend_from_slice(b"declare -x ")?;
-            line.try_extend_from_slice(nm)?;
-            line.try_push(b'=')?;
-            match self.env.get(nm) {
-                Some(e) => super::super::xform::dq_value(e.value.as_slice(), &mut line)?,
-                None => {}
-            }
-            self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
-            self.write_line(&[line.as_slice(), b"\n".as_slice()])?;
-        }
-        Ok(())
-    }
-
     pub(super) fn listing_no_operands(&mut self, kind: DeclKind, flags: &DeclFlags) -> Result<(), Fail> {
         match kind {
             DeclKind::Local => {
                 self.print_locals()?;
                 self.last_exit = 0;
             }
-            DeclKind::Declare | DeclKind::Typeset => {
-                if flags.assoc || flags.indexed {
-                    // V37: bare -a/-A array listings deferred to L6a-1b (no output until then).
-                    self.last_exit = 0;
-                } else {
-                    self.list_bare()?;
-                    self.last_exit = 0;
-                }
-            }
-            DeclKind::Readonly => {
-                self.list_readonly()?;
-                self.last_exit = 0;
-            }
-            DeclKind::Export => {
-                if !flags.unexport {
-                    self.list_exported()?;
-                }
+            DeclKind::Declare | DeclKind::Typeset | DeclKind::Readonly | DeclKind::Export => {
+                // V37/V38: bare declare/readonly/export listings deferred to L6a-1b (no output until then).
                 self.last_exit = 0;
             }
         }
