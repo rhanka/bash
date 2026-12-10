@@ -119,8 +119,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let mut frame = JoinFrame {
         inputs, f1, f2, ignore, a_flag, v_flag, sep, e_str, format, out_sep: out_sep_b,
         lines: LineScan::new(ctx.live_budget()), phase: Phase::Acquire,
-        left_fields: KVec::new_in(&b), left_keys: KVec::new_in(&b),
-        right_fields: KVec::new_in(&b), right_keys: KVec::new_in(&b),
+        left_all: KVec::new_in(&b), left_start: KVec::new_in(&b), left_count: KVec::new_in(&b), left_keys: KVec::new_in(&b),
+        right_all: KVec::new_in(&b), right_start: KVec::new_in(&b), right_count: KVec::new_in(&b), right_keys: KVec::new_in(&b),
         matched: KVec::new_in(&b), mi: 0, mj: 0, out_buf: KChunks::new_in(&b), written: 0,
     };
     let poll = frame.resume(ctx, None)?;
@@ -137,8 +137,8 @@ struct JoinFrame {
     inputs: Inputs, f1: u64, f2: u64, ignore: bool, a_flag: [bool; 2], v_flag: [bool; 2],
     sep: Option<KBytes>, e_str: Option<KBytes>, format: KVec<KBytes>, out_sep: KBytes,
     lines: LineScan, phase: Phase,
-    left_fields: KVec<KVec<KBytes>>, left_keys: KVec<KBytes>,
-    right_fields: KVec<KVec<KBytes>>, right_keys: KVec<KBytes>,
+    left_all: KVec<KBytes>, left_start: KVec<usize>, left_count: KVec<usize>, left_keys: KVec<KBytes>,
+    right_all: KVec<KBytes>, right_start: KVec<usize>, right_count: KVec<usize>, right_keys: KVec<KBytes>,
     matched: KVec<bool>, mi: usize, mj: usize, out_buf: KChunks, written: u64,
 }
 
@@ -163,13 +163,20 @@ fn put_part(out: &mut KChunks, sep: &[u8], first: &mut bool, v: &[u8]) -> Result
     Ok(())
 }
 
+fn row_fields<'a>(all: &'a [KBytes], starts: &[usize], counts: &[usize], idx: usize, empty: &'a [KBytes]) -> &'a [KBytes] {
+    match (starts.get(idx), counts.get(idx)) {
+        (Some(&s), Some(&c)) => all.get(s..s.saturating_add(c)).unwrap_or(empty),
+        _ => empty,
+    }
+}
+
 impl JoinFrame {
 
     fn emit_paired(&mut self, li: usize, rj: usize) -> Result<(), Fail> {
         let empty: &[KBytes] = &[];
         let (f1v, f2v, k1) = (
-            self.left_fields.get(li).map_or(empty, |f| f.as_slice()),
-            self.right_fields.get(rj).map_or(empty, |f| f.as_slice()),
+            row_fields(self.left_all.as_slice(), self.left_start.as_slice(), self.left_count.as_slice(), li, empty),
+            row_fields(self.right_all.as_slice(), self.right_start.as_slice(), self.right_count.as_slice(), rj, empty),
             self.left_keys.get(li).map_or(b"".as_slice(), KBytes::as_slice),
         );
         let missing = self.e_str.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
@@ -201,9 +208,9 @@ impl JoinFrame {
     fn emit_unpaired(&mut self, side: usize, idx: usize) -> Result<(), Fail> {
         let empty: &[KBytes] = &[];
         let (fields, key_out) = if side == 0 {
-            (self.left_fields.get(idx).map_or(empty, |f| f.as_slice()), self.left_keys.get(idx).map_or(b"".as_slice(), KBytes::as_slice))
+            (row_fields(self.left_all.as_slice(), self.left_start.as_slice(), self.left_count.as_slice(), idx, empty), self.left_keys.get(idx).map_or(b"".as_slice(), KBytes::as_slice))
         } else {
-            (self.right_fields.get(idx).map_or(empty, |f| f.as_slice()), self.right_keys.get(idx).map_or(b"".as_slice(), KBytes::as_slice))
+            (row_fields(self.right_all.as_slice(), self.right_start.as_slice(), self.right_count.as_slice(), idx, empty), self.right_keys.get(idx).map_or(b"".as_slice(), KBytes::as_slice))
         };
         let fnum = if side == 0 { self.f1 } else { self.f2 };
         let missing = self.e_str.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
@@ -257,13 +264,16 @@ impl CmdFrame for JoinFrame {
                         let keep_empty = matches!(self.sep.as_ref(), Some(s) if !s.is_empty());
                         let fields = split_fields(text.as_slice(), self.sep.as_ref().map(KBytes::as_slice), keep_empty, &budget)?;
                         let key = key_of(fields.as_slice(), if side { self.f1 } else { self.f2 }, self.ignore, &budget)?;
-                        if side {
-                            self.left_fields.try_push(fields)?;
-                            self.left_keys.try_push(key)?;
+                        let (all, starts, counts) = if side {
+                            (&mut self.left_all, &mut self.left_start, &mut self.left_count)
                         } else {
-                            self.right_fields.try_push(fields)?;
-                            self.right_keys.try_push(key)?;
-                        }
+                            (&mut self.right_all, &mut self.right_start, &mut self.right_count)
+                        };
+                        let start = all.len();
+                        for f in fields.as_slice() { all.try_push(f.try_clone()?)?; }
+                        starts.try_push(start)?;
+                        counts.try_push(fields.len())?;
+                        if side { self.left_keys.try_push(key)?; } else { self.right_keys.try_push(key)?; }
                     }
                 }
             }
