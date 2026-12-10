@@ -98,15 +98,10 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if wants_help(&args) {
         return help(ctx, HELP);
     }
-    let (mask, mut operands) = match scan_mixed(ctx, "cat", args, LONGS, short_bit)? {
+    let (mask, operands) = match scan_mixed(ctx, "cat", args, LONGS, short_bit)? {
         Ok(v) => v,
         Err(poll) => return Ok(poll),
     };
-    if operands.is_empty() {
-        let mut dash = KBytes::new_in(ctx.live_budget());
-        dash.try_extend_from_slice(b"-")?;
-        operands.try_push(dash)?;
-    }
     let mut cat = Cat {
         mask,
         operands,
@@ -245,8 +240,8 @@ impl Cat {
         }
         let mut out = OutBuf { buf: [0u8; 1024], len: 0 };
         for &b in bytes {
-            if self.at_start {
-                if b == b'\n' {
+            if b == b'\n' {
+                if self.at_start {
                     if !(self.mask & 4 != 0 && self.prev_blank) {
                         if self.numbering() == 1 {
                             self.emit_field(ctx, &mut out)?;
@@ -258,20 +253,20 @@ impl Cat {
                         self.prev_blank = true;
                     }
                 } else {
+                    if self.mask & 8 != 0 {
+                        out.push(ctx, b"$")?;
+                    }
+                    out.push(ctx, b"\n")?;
+                    self.at_start = true;
+                    self.prev_blank = false;
+                }
+            } else {
+                if self.at_start {
                     if self.numbering() != 0 {
                         self.emit_field(ctx, &mut out)?;
                     }
                     self.at_start = false;
-                    self.emit_byte(ctx, &mut out, b)?;
                 }
-            } else if b == b'\n' {
-                if self.mask & 8 != 0 {
-                    out.push(ctx, b"$")?;
-                }
-                out.push(ctx, b"\n")?;
-                self.at_start = true;
-                self.prev_blank = false;
-            } else {
                 self.emit_byte(ctx, &mut out, b)?;
             }
         }
@@ -311,7 +306,8 @@ impl CmdFrame for Cat {
         ctx: &mut CmdCtx<'_>,
         mut outcome: Option<Outcome<'_>>,
     ) -> Result<CmdPoll, Fail> {
-        while let Some(operand) = self.operands.get(self.index).map(KBytes::as_slice) {
+        while self.index < self.operands.len() || (self.operands.is_empty() && self.index == 0) {
+            let operand = self.operands.get(self.index).map(KBytes::as_slice).unwrap_or(b"-");
             if operand == b"-" {
                 if ctx.stdin().is_empty() {
                     self.index = self.index.saturating_add(1);
