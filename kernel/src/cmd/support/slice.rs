@@ -12,12 +12,11 @@ enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64
 
 pub(crate) struct SliceFrame {
     cmd: &'static str, head: bool, mode: SliceMode, count: Count, show_headers: bool,
-    inputs: Inputs, ranges: KVec<(u64, u64)>, scan: RangeScan, phase: Phase,
+    pub(crate) inputs: Inputs, ranges: KVec<(u64, u64)>, scan: RangeScan, phase: Phase,
     // `cp` state folded in from the former `cmd_cp::Loop` (BR109-EX1): plain fields
     // on this existing frame type, so a suspended `cp` dropped by the fiber releases
     // them without a new `drop_in_place` instantiation (rule r10).
     pub(crate) flags: u8,
-    pub(crate) args: KVec<KBytes>,
     pub(crate) i: usize,
     pub(crate) cphase: u8,
     pub(crate) access: Option<VfsAccess>,
@@ -135,8 +134,8 @@ pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, flags: u8, operands: KVec<KBytes>, 
     let budget = ctx.live_budget().clone();
     Ok(SliceFrame {
         cmd: "cp", head: false, mode: SliceMode::Lines, count: Count { value: 0, from_start: false }, show_headers: false,
-        inputs: Inputs::new(ctx, "cp", KVec::new_in(&budget), Dash::Path)?, ranges: KVec::new_in(&budget), scan: RangeScan::default(), phase: Phase::Acquire,
-        flags, args: operands, i: 0, cphase, access: None, failed: false, dest_is_dir, src_kind: Kind::File,
+        inputs: Inputs::new(ctx, "cp", operands, Dash::Path)?, ranges: KVec::new_in(&budget), scan: RangeScan::default(), phase: Phase::Acquire,
+        flags, i: 0, cphase, access: None, failed: false, dest_is_dir, src_kind: Kind::File,
         cur_dest: KBytes::new_in(&budget), dst_real: None, out: KVec::new_in(&budget), err: KVec::new_in(&budget), walk_n: 0, fail_ix: None,
     })
 }
@@ -153,7 +152,7 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
     let ranges = KVec::new_in(ctx.live_budget());
     let mut frame = SliceFrame {
         cmd, head, mode: opts.mode, count: opts.count, show_headers, inputs, ranges, scan: RangeScan::default(), phase: Phase::Acquire,
-        flags: 0, args: KVec::new_in(ctx.live_budget()), i: 0, cphase: 0, access: None, failed: false, dest_is_dir: false,
+        flags: 0, i: 0, cphase: 0, access: None, failed: false, dest_is_dir: false,
         src_kind: Kind::File, cur_dest: KBytes::new_in(ctx.live_budget()), dst_real: None,
         out: KVec::new_in(ctx.live_budget()), err: KVec::new_in(ctx.live_budget()), walk_n: 0, fail_ix: None,
     };

@@ -170,17 +170,17 @@ fn inside(src_real: &[u8], dst_real: &[u8]) -> bool {
 impl Loop {
     #[inline(never)]
     pub(crate) fn src(&self) -> &[u8] {
-        self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice)
+        self.inputs.operands().get(self.i).map_or(b"".as_slice(), KBytes::as_slice)
     }
     #[inline(never)]
     pub(crate) fn dest(&self) -> &[u8] {
-        self.args.last().map_or(b"".as_slice(), KBytes::as_slice)
+        self.inputs.operands().last().map_or(b"".as_slice(), KBytes::as_slice)
     }
     #[inline(never)]
     pub(crate) fn next_src(&mut self) {
         self.i = self.i.saturating_add(1);
         self.dst_real = None;
-        self.cphase = if self.i.saturating_add(1) >= self.args.len() { P_DONE } else { P_SRC_STAT };
+        self.cphase = if self.i.saturating_add(1) >= self.inputs.operands().len() { P_DONE } else { P_SRC_STAT };
     }
 #[inline(never)]
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
@@ -196,7 +196,7 @@ impl Loop {
     #[inline(never)]
     fn diag_cp(&mut self, ctx: &mut CmdCtx<'_>, what: u8, code: Code) -> Result<(), Fail> {
         self.failed = true;
-        let src = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
+        let src = self.inputs.operands().get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
         let dst = self.cur_dest.as_slice();
         match what {
             0 => {
@@ -366,7 +366,7 @@ impl Loop {
                     }
                 };
                 self.src_kind = info.kind;
-                self.cur_dest = if self.args.len() > 2 || self.dest_is_dir {
+                self.cur_dest = if self.inputs.operands().len() > 2 || self.dest_is_dir {
                     constructed_dest(self.dest(), self.src(), ctx.live_budget())?
                 } else {
                     bytes_in(self.dest(), ctx.live_budget())?
@@ -383,7 +383,7 @@ impl Loop {
                 match reply {
                     Ok(_) => {
                         if self.flags & F_VERBOSE != 0 {
-                            let src = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
+                            let src = self.inputs.operands().get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
                             let dst = self.cur_dest.as_slice();
                             buf_to(&mut self.out, ctx, &[b"'", src, b"' -> '", dst, b"'\n"])?;
                         }
