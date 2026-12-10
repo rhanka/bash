@@ -15,6 +15,91 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 
 const HELP: &str = "which - locate a command\n\nUsage: which [-as] program ...\n\nOptions:\n  -a         List all instances of executables found\n  -s         No output, just return 0 if found, 1 if not\n  --help     display this help and exit\n";
 
+// The frame is the in-flight VfsAccess itself: a dedicated frame type would add one
+// drop_in_place instantiation over the r10 ceiling. A Stat poll touches only req, a
+// and wait, so b holds the raw PATH, data packs the scalars and program words, and
+// out buffers the matches (rule 5). Header slots are u64 little-endian words.
+const H_POFF: usize = 0;
+const H_PI: usize = 8;
+const H_SEG0: usize = 16;
+const H_SEG1: usize = 24;
+const H_TOTAL: usize = 32;
+const H_WRITTEN: usize = 40;
+const H_FLAGS: usize = 48;
+const H_STATUS: usize = 56;
+const H_PROGS: usize = 64;
+const F_MATCHED: u64 = 1;
+const F_ANY_FAIL: u64 = 2;
+const F_SLASH: u64 = 4;
+const F_ALL: u64 = 8;
+const F_SILENT: u64 = 16;
+const F_FLUSH: u64 = 32;
+const F_ACCESS: u64 = 64;
+
+fn word(data: &[u8], off: usize) -> u64 {
+    let mut buf = [0u8; 8];
+    if let Some(s) = data.get(off..off.saturating_add(8)) {
+        buf.copy_from_slice(s);
+    }
+    u64::from_le_bytes(buf)
+}
+
+fn set_word(data: &mut [u8], off: usize, val: u64) {
+    if let Some(s) = data.get_mut(off..off.saturating_add(8)) {
+        s.copy_from_slice(&val.to_le_bytes());
+    }
+}
+
+fn prog_count(data: &[u8]) -> usize {
+    word(data, H_PROGS) as usize
+}
+
+fn prog_at(data: &[u8], idx: usize) -> Option<&[u8]> {
+    let mut off = H_PROGS.saturating_add(8);
+    let mut i = 0usize;
+    while i < prog_count(data) {
+        let len = word(data, off) as usize;
+        off = off.saturating_add(8);
+        let end = off.saturating_add(len);
+        if i == idx {
+            return data.get(off..end);
+        }
+        off = end;
+        i = i.saturating_add(1);
+    }
+    None
+}
+
+fn save(acc: &mut VfsAccess, words: &[u64; 6], flags: u64, status: i32) {
+    let d = acc.data.as_mut_slice();
+    set_word(d, H_POFF, words[0]);
+    set_word(d, H_PI, words[1]);
+    set_word(d, H_SEG0, words[2]);
+    set_word(d, H_SEG1, words[3]);
+    set_word(d, H_TOTAL, words[4]);
+    set_word(d, H_WRITTEN, words[5]);
+    set_word(d, H_FLAGS, flags);
+    set_word(d, H_STATUS, status as u64);
+}
+
+fn next_elem(raw: &[u8], poff: &mut usize) -> Option<(usize, usize)> {
+    while *poff <= raw.len() {
+        let start = *poff;
+        let mut end = start;
+        while end < raw.len() && raw.get(end) != Some(&b':') {
+            end = end.saturating_add(1);
+        }
+        *poff = end.saturating_add(1);
+        if end > start {
+            return Some((start, end));
+        }
+        if end >= raw.len() {
+            return None;
+        }
+    }
+    None
+}
+
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
