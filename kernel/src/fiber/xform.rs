@@ -171,8 +171,13 @@ fn octal(out: &mut KBytes, b: u8) -> Result<(), Fail> {
 
 /// `@Q`: `'...'`, or `$'...'` with `\'` and octal control bytes when needed.
 pub(super) fn quote_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
-    if s.is_empty() || !s.iter().any(|&b| b == b'\'' || ctrl(b)) {
-        return sq_body(s, out);
+    if s.is_empty() {
+        return Ok(out.try_extend_from_slice(b"''")?);
+    }
+    if !s.iter().any(|&b| b == b'\'' || ctrl(b)) {
+        out.try_push(b'\'')?;
+        out.try_extend_from_slice(s)?;
+        return Ok(out.try_push(b'\'')?);
     }
     out.try_extend_from_slice(b"$'")?;
     for &b in s {
@@ -192,67 +197,44 @@ pub(super) fn quote_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
 /// GNU bash `@K` quoting of one key or value (`V14`).
 fn quote_kv(s: &[u8], key: bool, out: &mut KBytes) -> Result<(), Fail> {
     if s.iter().any(|&b| ctrl(b)) {
-        return ansi_c_value(s, out);
+        out.try_extend_from_slice(b"$'")?;
+        for &b in s {
+            let esc = match b {
+                b'\'' => b'\'',
+                b'\\' => b'\\',
+                7 => b'a',
+                8 => b'b',
+                0x1b => b'E',
+                0x0c => b'f',
+                b'\n' => b'n',
+                b'\r' => b'r',
+                b'\t' => b't',
+                0x0b => b'v',
+                b if ctrl(b) => {
+                    octal(out, b)?;
+                    continue;
+                }
+                b => {
+                    out.try_push(b)?;
+                    continue;
+                }
+            };
+            out.try_extend_from_slice(&[b'\\', esc])?;
+        }
+        return Ok(out.try_push(b'\'')?);
     }
     let meta = s.is_empty() || s == b"@" || s.iter().any(|b| b" \t\n|&;()<>'\"\\$`*?[]#~=%{}".contains(b));
     if key && !meta {
         return Ok(out.try_extend_from_slice(s)?);
     }
-    dq_body(s, out)
-}
-
-/// `$'...'` with named escapes for the usual controls and octal for the rest.
-pub(super) fn ansi_c_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
-    out.try_extend_from_slice(b"$'")?;
-    for &b in s {
-        let escaped = match b {
-            7 => Some(b'a'),
-            8 => Some(b'b'),
-            b'\t' => Some(b't'),
-            b'\n' => Some(b'n'),
-            0x0b => Some(b'v'),
-            0x0c => Some(b'f'),
-            b'\r' => Some(b'r'),
-            0x1b => Some(b'E'),
-            b'\'' => Some(b'\''),
-            b'\\' => Some(b'\\'),
-            b if ctrl(b) => {
-                octal(out, b)?;
-                continue;
-            }
-            b => {
-                out.try_push(b)?;
-                continue;
-            }
-        };
-        out.try_extend_from_slice(&[b'\\', escaped.unwrap_or(b'?')])?;
-    }
-    Ok(out.try_push(b'\'')?)
-}
-
-/// Double-quoted body without the control-byte dispatch (shared with `@K` quoting).
-fn dq_body(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     out.try_push(b'"')?;
     for &b in s {
-        if matches!(b, b'\\' | b'"' | b'$' | b'`') {
+        if matches!(b, b'"' | b'\\' | b'$' | b'`') {
             out.try_push(b'\\')?;
         }
         out.try_push(b)?;
     }
     Ok(out.try_push(b'"')?)
-}
-
-/// Single-quoted body with `'\''` escapes (shared by bare values and associative keys).
-fn sq_body(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
-    out.try_push(b'\'')?;
-    for &b in s {
-        if b == b'\'' {
-            out.try_extend_from_slice(b"'\\''")?;
-        } else {
-            out.try_push(b)?;
-        }
-    }
-    Ok(out.try_push(b'\'')?)
 }
 
 /// `@E`: backslash escapes of `$'...'` strings (unknown escapes stay as written).
