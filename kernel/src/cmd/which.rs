@@ -164,6 +164,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     Ok(poll)
 }
+
 impl CmdFrame for VfsAccess {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
@@ -305,141 +306,6 @@ impl CmdFrame for VfsAccess {
             next.out = core::mem::replace(&mut self.out, KChunks::new_in(&budget));
             *self = next;
             save(self, &w, flags | F_ACCESS, status);
-        }
-    }
-}
-
-struct Which {
-    args: KVec<KBytes>,
-    progs: KVec<usize>,
-    raw: KBytes,
-    poff: usize,
-    pi: usize,
-    slash_tried: bool,
-    cur: KBytes,
-    access: Option<VfsAccess>,
-    out: KChunks,
-    written: u64,
-    matched: bool,
-    any_fail: bool,
-    total: u64,
-    all: bool,
-    silent: bool,
-    flushing: bool,
-    status: i32,
-}
-
-impl Which {
-    fn finish_program(&mut self) {
-        if !self.matched { self.any_fail = true; }
-        self.matched = false;
-        self.slash_tried = false;
-        self.poff = 0;
-        self.pi = self.pi.saturating_add(1);
-    }
-
-    fn next_elem(&mut self) -> Option<(usize, usize)> {
-        while self.poff <= self.raw.len() {
-            let start = self.poff;
-            let mut end = start;
-            while end < self.raw.len() && self.raw.get(end) != Some(&b':') {
-                end = end.saturating_add(1);
-            }
-            self.poff = end.saturating_add(1);
-            if end > start {
-                return Some((start, end));
-            }
-            if end >= self.raw.len() {
-                return None;
-            }
-        }
-        None
-    }
-}
-
-impl CmdFrame for Which {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        loop {
-            if self.flushing {
-                return match support::flush_chunks(ctx, &self.out, &mut self.written)? {
-                    CmdPoll::Done(_) => Ok(CmdPoll::Done(self.status)),
-                    poll => Ok(poll),
-                };
-            }
-            if let Some(mut acc) = self.access.take() {
-                let reply = match acc.poll(ctx, outcome.take())? {
-                    VfsPoll::Pending(poll) => {
-                        self.access = Some(acc);
-                        return Ok(poll);
-                    }
-                    VfsPoll::Ready(reply) => reply,
-                };
-                match reply {
-                    Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
-                    Ok(VfsReply::Info(st)) if st.kind == Kind::File => {
-                        self.matched = true;
-                        if !self.silent {
-                            let extra = (self.cur.len() as u64).checked_add(1).ok_or(Fail::Output)?;
-                            self.total = self.total.checked_add(extra).ok_or(Fail::Output)?;
-                            self.out.try_append(&self.cur)?;
-                            self.out.try_append(b"\n")?;
-                        }
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-            let Some(&prog_ix) = self.progs.get(self.pi) else {
-                self.status = if self.any_fail || self.progs.is_empty() { 1 } else { 0 };
-                if self.silent { return Ok(CmdPoll::Done(self.status)); }
-                if !ctx.fiber.out_len_ok(self.total) { return Err(Fail::Output); }
-                self.flushing = true;
-                continue;
-            };
-            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-            let has_slash = self.args.get(prog_ix).is_some_and(|p| p.as_slice().contains(&b'/'));
-            if has_slash {
-                if self.slash_tried {
-                    self.finish_program();
-                    continue;
-                }
-                self.slash_tried = true;
-                let budget = ctx.live_budget().clone();
-                match self.args.get(prog_ix) {
-                    Some(p) if p.as_slice().contains(&0) => continue,
-                    Some(p) => self.cur = bytes_in(p.as_slice(), &budget)?,
-                    None => {
-                        self.finish_program();
-                        continue;
-                    }
-                }
-                ctx.charge_work(1)?;
-                self.access = Some(VfsAccess::stat(ctx, &self.cur, true)?);
-            } else {
-                if !self.all && self.matched {
-                    self.finish_program();
-                    continue;
-                }
-                let Some((seg, seg_end)) = self.next_elem() else {
-                    self.finish_program();
-                    continue;
-                };
-                let budget = ctx.live_budget().clone();
-                let mut cand = KBytes::new_in(&budget);
-                cand.try_extend_from_slice(self.raw.get(seg..seg_end).unwrap_or(b""))?;
-                cand.try_push(b'/')?;
-                match self.args.get(prog_ix) {
-                    Some(p) => cand.try_extend_from_slice(p.as_slice())?,
-                    None => {
-                        self.finish_program();
-                        continue;
-                    }
-                }
-                self.cur = cand;
-                if self.cur.contains(&0) { continue; }
-                ctx.charge_work(1)?;
-                self.access = Some(VfsAccess::stat(ctx, &self.cur, true)?);
-            }
         }
     }
 }
