@@ -1476,21 +1476,6 @@ impl Vfs {
         })())
     }
 
-    /// A directory at `key` created without the ordinary call's normalization and link walk. It applies
-    /// only when that walk is the identity: `key` is a normalized absolute key without NUL on a volume
-    /// with no mount and no `/dev/fd` namespace, and the missing parents the recursive call would create
-    /// are literal ancestors of `key`. The result is then the ordinary recursive `mkdir`'s: the same
-    /// nodes, inodes, mode and marks. `None` otherwise, and the caller takes the ordinary call.
-    pub fn create_new_dir(&self, key: &[u8], mode: u32) -> Option<Result<(), Code>> {
-        if !self.mounts.borrow().is_empty() || !self.vmounts.borrow().is_empty() || self.fd_view().0 != 0 {
-            return None;
-        }
-        if key.len() < 2 || key.ends_with(b"/") || key.contains(&0) {
-            return None;
-        }
-        Some(self.mkdir(key, true, mode).map(|_| ()))
-    }
-
     fn insert_dir(&self, inner: &mut Inner, path: &[u8], mode: u32) -> Result<(), Code> {
         let key = bytes_in(path, &self.budget).map_err(map_mem)?;
         let ino = inner.next_ino;
@@ -1609,35 +1594,6 @@ mod tests {
         }
         assert_eq!(results, [Some(Ok(())); 4]);
         assert_eq!(state(&fast), state(&slow));
-    }
-
-    #[test]
-    fn create_new_dir_is_the_ordinary_recursive_mkdir_where_it_applies() {
-        let (fast, slow) = (vol(1 << 20), vol(1 << 20));
-        write(&fast, b"/f", b"x").expect_ok();
-        write(&slow, b"/f", b"x").expect_ok();
-        let mut fast_out = std::vec::Vec::new();
-        let mut slow_out = std::vec::Vec::new();
-        for key in [b"/a/b/c".as_slice(), b"/usr/bin", b"/a", b"/f", b"/f/x"] {
-            fast_out.push(fast.create_new_dir(key, 0o755));
-            slow_out.push(Some(slow.op(Op::Mkdir { path: key, recursive: true, mode: Some(0o755) }).map(|_| ())));
-        }
-        // A missing chain, a missing single directory, an existing directory, a file, and a child of a
-        // file: the ordinary recursive call's answers, error for error.
-        assert_eq!(fast_out, [Some(Ok(())), Some(Ok(())), Some(Ok(())), Some(Err(Code::Exists)), Some(Ok(()))]);
-        assert_eq!(fast_out, slow_out);
-        assert_eq!(state(&fast), state(&slow));
-        // A key whose ordinary walk is not the identity takes the ordinary call.
-        let v = vol(1 << 20);
-        for key in [b"/".as_slice(), b"/d/", b"/a\0b"] {
-            assert_eq!(v.create_new_dir(key, 0o755), None, "{:?}", String::from_utf8_lossy(key));
-        }
-        // A namespace makes `/dev/fd/<n>` other than the walk's identity, and a mount makes the walk resolve.
-        v.set_fd_ns(3, 1);
-        assert_eq!(v.create_new_dir(b"/d", 0o755), None);
-        v.set_fd_ns(0, 0);
-        v.mount_host(b"/m", 1).expect_ok();
-        assert_eq!(v.create_new_dir(b"/d", 0o755), None);
     }
 
     #[test]

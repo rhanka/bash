@@ -182,43 +182,29 @@ impl Shell {
         self.root.op(Op::Mkdir { path, recursive: true, mode: Some(0o755) })
     }
 
-    /// A system directory of the layout: a literal, normalized path, so the volume's create skips the
-    /// normalization and the link walk, and the ordinary call covers every case that fast path declines
-    /// (a seeded volume, a mount, the `/dev/fd` namespace) and every failure it reports.
-    fn sysdir(&self, path: &[u8]) -> Result<Ok_, Code> {
-        if let Some(r) = self.root.create_new_dir(path, 0o755) {
-            return r.map(|()| Ok_::None);
-        }
-        self.mkdir(path)
-    }
-
     fn layout(&self, default_layout: bool) -> Result<(), CreateError> {
         // A host mount over `/` owns the layout: the facade seeds it through the adapter.
         if self.root.resolve_host_mount(b"/").is_some() {
             return Ok(());
         }
+        let dirs: [&[u8]; 8] = [b"/bin", b"/usr", b"/usr/bin", b"/dev", b"/dev/fd", b"/proc", b"/proc/self", b"/proc/self/fd"];
         let invalid = |_| CreateError::Invalid("cannot initialize system filesystem layout");
-        // A pristine volume holds only `/`, so no system directory can be a file yet; a seeded one still
-        // meets every probe before the first creation.
-        if !self.root.is_pristine() {
-            let dirs: [&[u8]; 8] = [b"/bin", b"/usr", b"/usr/bin", b"/dev", b"/dev/fd", b"/proc", b"/proc/self", b"/proc/self/fd"];
-            for dir in dirs {
-                if matches!(self.root.stat_normalized(dir), Ok(s) if s.kind == Kind::File) {
-                    return Err(CreateError::Invalid("system directory is a file"));
-                }
+        for dir in dirs {
+            if matches!(self.root.stat_normalized(dir), Ok(s) if s.kind == Kind::File) {
+                return Err(CreateError::Invalid("system directory is a file"));
             }
         }
-        self.sysdir(b"/bin").map_err(invalid)?;
-        self.sysdir(b"/usr/bin").map_err(invalid)?;
+        self.mkdir(b"/bin").map_err(invalid)?;
+        self.mkdir(b"/usr/bin").map_err(invalid)?;
         if default_layout {
-            self.sysdir(b"/home/user").map_err(invalid)?;
-            self.sysdir(b"/tmp").map_err(invalid)?;
+            self.mkdir(b"/home/user").map_err(invalid)?;
+            self.mkdir(b"/tmp").map_err(invalid)?;
         }
-        self.sysdir(b"/dev/fd").map_err(invalid)?;
+        self.mkdir(b"/dev/fd").map_err(invalid)?;
         for path in [b"/dev/null".as_slice(), b"/dev/zero", b"/dev/stdin", b"/dev/stdout", b"/dev/stderr"] {
             self.file(path, b"").map_err(invalid)?;
         }
-        self.sysdir(b"/proc/self/fd").map_err(invalid)?;
+        self.mkdir(b"/proc/self/fd").map_err(invalid)?;
         let ProcessInfo { pid, ppid, uid, gid } = self.process_info;
         let status = fmt_in(&self.meta, |s| write!(s,
             "Name:\tbash\nState:\tR (running)\nPid:\t{pid}\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n"))?;
