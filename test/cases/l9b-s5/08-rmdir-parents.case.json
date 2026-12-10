@@ -17,7 +17,7 @@
       "script": "mkdir -p qa/qb"
     },
     {
-      "script": "touch qa/keep.txt"
+      "script": ": > qa/keep.txt"
     },
     {
       "script": "rmdir -p qa/qb; echo rc=$?"
