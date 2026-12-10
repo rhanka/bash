@@ -155,10 +155,12 @@ impl CmdFrame for Which {
                     Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
                     Ok(VfsReply::Info(st)) if st.kind == Kind::File => {
                         self.matched = true;
-                        let extra = (self.cur.len() as u64).checked_add(1).ok_or(Fail::Output)?;
-                        self.total = self.total.checked_add(extra).ok_or(Fail::Output)?;
-                        self.out.try_append(&self.cur)?;
-                        self.out.try_append(b"\n")?;
+                        if !self.silent {
+                            let extra = (self.cur.len() as u64).checked_add(1).ok_or(Fail::Output)?;
+                            self.total = self.total.checked_add(extra).ok_or(Fail::Output)?;
+                            self.out.try_append(&self.cur)?;
+                            self.out.try_append(b"\n")?;
+                        }
                     }
                     _ => {}
                 }
