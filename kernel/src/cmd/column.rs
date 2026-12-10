@@ -29,7 +29,6 @@ fn width_error(ctx: &mut CmdCtx<'_>, val: &[u8]) -> Result<CmdPoll, Fail> {
     support::usage_error(ctx, "column", &text, 1)
 }
 
-
 #[inline(never)]
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
@@ -201,6 +200,87 @@ fn split_fields(line: &[u8], sep: Option<&[u8]>, no_merge: bool, budget: &Budget
     Ok(out)
 }
 
+impl ColumnFrame {
+    fn emit_table(&mut self) -> Result<(), Fail> {
+        let budget = self.out_buf.budget().clone();
+        let sep = self.sep.as_ref().map(KBytes::as_slice);
+        let out_sep: &[u8] = match &self.out_sep { Some(s) => s.as_slice(), None => b"  " };
+        let mut rows: KVec<KVec<KBytes>> = KVec::new_in(&budget);
+        for line in self.text_lines.as_slice() {
+            let fields = split_fields(line.as_slice(), sep, self.no_merge, &budget)?;
+            if !fields.is_empty() { rows.try_push(fields)?; }
+        }
+        let mut widths: KVec<u64> = KVec::new_in(&budget);
+        for row in rows.as_slice() {
+            for (i, f) in row.iter().enumerate() {
+                let w = utf16_len(f.as_slice());
+                match widths.get_mut(i) {
+                    Some(slot) => *slot = (*slot).max(w),
+                    None => {
+                        while widths.len() < i { widths.try_push(0)?; }
+                        widths.try_push(w)?;
+                    }
+                }
+            }
+        }
+        for row in rows.as_slice() {
+            let n = row.len();
+            for (i, f) in row.iter().enumerate() {
+                if i > 0 { self.out_buf.try_append(out_sep)?; }
+                self.out_buf.try_append(f.as_slice())?;
+                if i.saturating_add(1) < n {
+                    let w = widths.get(i).copied().unwrap_or(0);
+                    let have = utf16_len(f.as_slice());
+                    for _ in have..w { self.out_buf.try_append(b" ")?; }
+                }
+            }
+            self.out_buf.try_append(b"\n")?;
+        }
+        Ok(())
+    }
+
+    fn emit_fill(&mut self) -> Result<(), Fail> {
+        let budget = self.out_buf.budget().clone();
+        let sep = self.sep.as_ref().map(KBytes::as_slice);
+        let out_sep: &[u8] = match &self.out_sep { Some(s) => s.as_slice(), None => b"  " };
+        let mut tokens: KVec<KBytes> = KVec::new_in(&budget);
+        for line in self.text_lines.as_slice() {
+            // Fill tokens never keep empty fields, whatever -n says.
+            let fields = split_fields(line.as_slice(), sep, false, &budget)?;
+            for f in fields.as_slice() { tokens.try_push(f.try_clone()?)?; }
+        }
+        if tokens.is_empty() { return Ok(()); }
+        let maxlen = tokens.as_slice().iter().fold(0u64, |m, t| m.max(utf16_len(t.as_slice())));
+        let sep_len = utf16_len(out_sep);
+        let denom = maxlen.saturating_add(sep_len).max(1);
+        let cols = ((self.width.saturating_add(sep_len)) / denom).max(1);
+        let n = tokens.len() as u64;
+        let rows_u = n.div_ceil(cols).max(1);
+        let cols_actual = n.div_ceil(rows_u).max(1);
+        let (rows, cols_a) = (rows_u as usize, cols_actual as usize);
+        for r in 0..rows {
+            let mut last = None::<usize>;
+            for c in 0..cols_a {
+                let idx = c.saturating_mul(rows).saturating_add(r);
+                if idx < tokens.len() { last = Some(c); }
+            }
+            let Some(last_c) = last else { continue };
+            for c in 0..cols_a {
+                let idx = c.saturating_mul(rows).saturating_add(r);
+                let Some(tok) = tokens.get(idx) else { break };
+                if c > 0 { self.out_buf.try_append(out_sep)?; }
+                self.out_buf.try_append(tok.as_slice())?;
+                if c < last_c {
+                    let have = utf16_len(tok.as_slice());
+                    for _ in have..maxlen { self.out_buf.try_append(b" ")?; }
+                }
+            }
+            self.out_buf.try_append(b"\n")?;
+        }
+        Ok(())
+    }
+}
+
 impl CmdFrame for ColumnFrame {
     #[inline(never)]
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
@@ -240,6 +320,14 @@ impl CmdFrame for ColumnFrame {
                 self.text_lines.try_push(done)?;
                 self.cur_open = false;
             }
+            self.phase = Phase::Emit;
+        }
+        if matches!(self.phase, Phase::Emit) {
+            let total: u64 = self.text_lines.as_slice().iter().fold(0u64, |a, l| a.saturating_add(l.len() as u64));
+            ctx.charge_work(total.div_ceil(crate::fiber::BYTE_CHUNK as u64).max(1))?;
+            if self.table { self.emit_table()?; } else { self.emit_fill()?; }
+            support::check_out_cap(ctx, "column", self.out_buf.len())?;
+            if !ctx.fiber.out_len_ok(self.out_buf.len()) { return Err(Fail::Output); }
             self.phase = Phase::Flush;
         }
         if matches!(support::flush_chunks(ctx, &self.out_buf, &mut self.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
