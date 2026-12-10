@@ -2288,7 +2288,22 @@ impl Fiber {
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
-            b"export" | b"readonly" | b"declare" | b"typeset" | b"local" => {
+            b"export" | b"readonly" => {
+                let mut flags = DeclareFlags::new(name, self.vm.call_depth > 0);
+                let start = args.iter().take_while(|a| flags.parse(a)).count();
+                let start = start + usize::from(args.get(start).is_some_and(|a| a.as_slice() == b"--"));
+                if !self.local_prelude(&flags, start < args.len())? {
+                    return Ok(Some(Flow::Next));
+                }
+                let mut failed = false;
+                for arg in &args[start..] {
+                    self.last_exit = 0;
+                    self.apply_declare_item(arg, &flags)?;
+                    failed |= self.last_exit != 0;
+                }
+                i32::from(failed)
+            }
+            b"declare" | b"typeset" | b"local" => {
                 return self.exec_decl_cmd(name, args).map(|()| Some(Flow::Next));
             }
             b"break" | b"continue" => return self.exec_loop_jump(args, name == b"continue").map(Some),
@@ -2334,6 +2349,77 @@ impl Fiber {
                 }
                 self.hit_builtin(builtin)?;
             }
+        }
+        if matches!(builtin, b"export" | b"readonly") {
+            let mut flags = DeclareFlags::new(builtin, self.vm.call_depth > 0);
+            let mut i = 0;
+            while let Some(&[WordPart::Literal(lit)]) = words.get(i).map(|w| &ast.parts[ast.words[w.0 as usize].parts.range()]) {
+                if !flags.parse(ast.bytes(lit)) {
+                    i += usize::from(ast.bytes(lit) == b"--");
+                    break;
+                }
+                i += 1;
+            }
+            if !self.local_prelude(&flags, i < words.len())? {
+                return Ok(true);
+            }
+            s.arg_idx = s.arg_idx.max(i);
+            while let Some(&w) = words.get(s.arg_idx) {
+                let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
+                let Some((name, append, groups)) = split_builtin_array_arg(ast, parts, &self.scratch)? else {
+                    let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
+                    s.arg_idx += 1;
+                    self.last_exit = 0;
+                    self.apply_declare_item(&item, &flags)?;
+                    if self.last_exit != 0 && s.decl_exit == 0 {
+                        s.decl_exit = 1;
+                    }
+                    continue;
+                };
+                let assoc = flags.assoc || self.arrays.is_assoc(&name);
+                while let Some(g) = groups.get(s.arr_vals.len()).filter(|_| !assoc) {
+                    let mut vals = None;
+                    if self.elem_needs_job(ast, g) {
+                        let mut out = KVec::new_in(&self.live);
+                        if !self.fields_src_job(ast, Src::Parts(g), &mut s.ev, &mut out)? {
+                            return Ok(false);
+                        }
+                        vals = Some(out);
+                    }
+                    s.arr_vals.try_push(vals)?;
+                }
+                let mut pre = core::mem::replace(&mut s.arr_vals, KVec::new_in(&self.live));
+                s.arg_idx += 1;
+                self.last_exit = 0;
+                if self.is_readonly(&name) {
+                    if flags.is_local {
+                        return Err(Fail::Readonly(name));
+                    }
+                    return self.command_error(&name, b"readonly variable", 1).map(|()| true);
+                }
+                if flags.local {
+                    self.declare_local(&name)?;
+                }
+                if flags.set != 0 {
+                    self.arrays.set_attr(&name, flags.set, &self.live)?;
+                }
+                self.arrays.clear_attr(&name, flags.clear);
+                let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+                self.prepare_array(&name, assoc, !append, None, cap)?;
+                if let Some(pos) = self.env.position(&name) {
+                    drop(self.env.remove_at(pos));
+                }
+                let mut slices = KVec::with_capacity_in(groups.len(), &self.scratch)?;
+                for g in groups.iter() {
+                    slices.try_push(g.as_slice())?;
+                }
+                self.fill_array(ast, &name, assoc, &slices, None, &mut pre, false)?;
+                if self.last_exit != 0 && s.decl_exit == 0 {
+                    s.decl_exit = 1;
+                }
+            }
+            self.last_exit = s.decl_exit;
+            return Ok(true);
         }
         let kind = decl::DeclKind::from_name(builtin).unwrap_or(decl::DeclKind::Declare);
         let mut flag_words: KVec<&[u8]> = KVec::new_in(&self.scratch);
