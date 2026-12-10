@@ -1,6 +1,6 @@
 {
   "case": "l9b-s5/32-rmdir-shared-sink",
-  "caseHash": "961a112d2a7aed7b7bfc5e7c34e4613f2c03680afe82e4a67b6e241c4164900c",
+  "caseHash": "505d20715d9ffda981861ac7ff6419746afb20a666820bb401314786e5c772bb",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
