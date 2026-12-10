@@ -34,6 +34,18 @@
     },
     {
       "script": "cp -v a.txt /home/user/cov-v.txt"
+    },
+    {
+      "script": "readlink -f a.txt"
+    },
+    {
+      "script": "readlink -e a.txt"
+    },
+    {
+      "script": "stat -c '%s' a.txt"
+    },
+    {
+      "script": "stat -L a.txt"
     }
   ]
 }
