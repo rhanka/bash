@@ -15,6 +15,8 @@ shared `completion.rs` tables, the `Frame::CompgenCollect` continuation, and the
 
 Base measurement (commit b284057f, `gzip -9c kernel.core.wasm`):
 raw 987484 B, gzip 399401 B.
+Table measurement (spec 4.5 tables + `KW_TOKS` hoist only, unreferenced):
+raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced).
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:

@@ -13,6 +13,7 @@ mod word;
 mod tests;
 
 pub use ast::*;
+pub(super) use lexer::KW_TOKS;
 
 pub(super) const TOKEN_CAP: usize = 100_000;
 #[cfg(any(test, target_arch = "wasm32"))]
