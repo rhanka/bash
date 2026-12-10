@@ -1,5 +1,6 @@
 use super::support::{
     self,
+    fields::split_fields,
     lines::{LineOut, LineScan, LineStep},
     Dash, Inputs,
 };
@@ -134,49 +135,9 @@ struct JoinFrame {
     left: KVec<KBytes>, right: KVec<KBytes>, mi: usize, mj: usize, out_buf: KChunks, written: u64,
 }
 
-fn is_ws(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\r' | 0x0b | 0x0c) }
-
-fn split_ws(line: &[u8], budget: &Budget) -> Result<KVec<KBytes>, Fail> {
-    let mut out = KVec::new_in(budget);
-    let mut pos = 0usize;
-    while pos < line.len() {
-        while pos < line.len() && is_ws(line[pos]) { pos = pos.saturating_add(1); }
-        let start = pos;
-        while pos < line.len() && !is_ws(line[pos]) { pos = pos.saturating_add(1); }
-        if start < pos {
-            let mut f = KBytes::new_in(budget);
-            f.try_extend_from_slice(line.get(start..pos).unwrap_or(b""))?;
-            out.try_push(f)?;
-        }
-    }
-    Ok(out)
-}
-
-fn split_sep(line: &[u8], sep: &[u8], budget: &Budget) -> Result<KVec<KBytes>, Fail> {
-    let mut out = KVec::new_in(budget);
-    let (mut start, mut pos) = (0usize, 0usize);
-    while pos + sep.len() <= line.len() {
-        if line.get(pos..pos.saturating_add(sep.len())) == Some(sep) {
-            let mut f = KBytes::new_in(budget);
-            f.try_extend_from_slice(line.get(start..pos).unwrap_or(b""))?;
-            out.try_push(f)?;
-            pos = pos.saturating_add(sep.len());
-            start = pos;
-        } else {
-            pos = pos.saturating_add(1);
-        }
-    }
-    let mut f = KBytes::new_in(budget);
-    f.try_extend_from_slice(line.get(start..).unwrap_or(b""))?;
-    out.try_push(f)?;
-    Ok(out)
-}
-
 fn fields_of(line: &[u8], sep: Option<&[u8]>, budget: &Budget) -> Result<KVec<KBytes>, Fail> {
-    match sep {
-        Some(s) if !s.is_empty() => split_sep(line, s, budget),
-        _ => split_ws(line, budget),
-    }
+    let keep_empty = matches!(sep, Some(s) if !s.is_empty());
+    split_fields(line, sep, keep_empty, budget)
 }
 
 fn lowered(v: &[u8], budget: &Budget) -> Result<KBytes, Fail> {
