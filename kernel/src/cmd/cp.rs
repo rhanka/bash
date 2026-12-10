@@ -165,15 +165,6 @@ fn traversal_fail(name: &str) -> Fail {
     crate::mem::MemError::Limit(crate::limits::id_of_index(ix)).into()
 }
 
-/// Lexically canonical absolute form of `path`, or the `fs_err` failure of its resolution.
-#[inline(never)]
-fn resolve_lex(ctx: &mut CmdCtx<'_>, path: &[u8]) -> Result<KBytes, Fail> {
-    match ctx.vfs().resolve(ctx.cwd(), path) {
-        Ok(p) => Ok(p),
-        Err(c) => Err(fs_err::fail_of(c)),
-    }
-}
-
 fn local_exists(ctx: &mut CmdCtx<'_>, path: &[u8]) -> bool {
     let abs = match ctx.vfs().resolve(ctx.cwd(), path) {
         Ok(p) => p,
@@ -312,8 +303,14 @@ impl Loop {
     /// Same-file and into-itself checks on lexically canonical paths, then the act phase.
     #[inline(never)]
     fn cp_checks(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        let src_lex = resolve_lex(ctx, self.src())?;
-        let dst_lex = resolve_lex(ctx, self.cur_dest.as_slice())?;
+        let src_lex = match ctx.vfs().resolve(ctx.cwd(), self.src()) {
+            Ok(p) => p,
+            Err(c) => return Err(fs_err::fail_of(c)),
+        };
+        let dst_lex = match ctx.vfs().resolve(ctx.cwd(), self.cur_dest.as_slice()) {
+            Ok(p) => p,
+            Err(c) => return Err(fs_err::fail_of(c)),
+        };
         self.dst_real = Some(bytes_in(&dst_lex, ctx.live_budget())?);
         if src_lex.as_slice() == dst_lex.as_slice() {
             self.diag_cp(ctx, 2, Code::Invalid)?;
