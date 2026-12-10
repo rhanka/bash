@@ -1,0 +1,11 @@
+{ "id": "l9b-s3/09-rev-basic", "title": "files, unicode, blank lines, unterminated, empty", "tags": ["l9b-s3","rev"], "cwd": "/home/user"
+, "files": {"/home/user/f1.txt":"f1a\nf1b\nf1c\nf1d\n","/home/user/uni.txt":"héllo\n☃ab\n","/home/user/lines.txt":"one\n\nthree\n\n\nsix\n","/home/user/f3.txt":"f3a\nf3b\nf3c","/home/user/e.txt":"","/home/user/bom.txt":{"base64":"77u/YWIK"}}
+, "steps": [
+  {"script":"rev f1.txt"},
+  {"script":"rev uni.txt"},
+  {"script":"rev lines.txt"},
+  {"script":"rev f3.txt"},
+  {"script":"rev e.txt"},
+  {"script":"rev","stdin":"ab\ncd"},
+  {"script":"rev bom.txt"}
+]}
