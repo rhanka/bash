@@ -1,5 +1,5 @@
 //! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7).
-use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess};
+use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{help, limit, wants_help, Count, Dash, Inputs};
@@ -17,9 +17,7 @@ pub(crate) struct SliceFrame {
     // on this existing frame type, so a suspended `cp` dropped by the fiber releases
     // them without a new `drop_in_place` instantiation (rule r10).
     pub(crate) flags: u8,
-    pub(crate) i: usize,
     pub(crate) cphase: u8,
-    pub(crate) access: Option<VfsAccess>,
     pub(crate) failed: bool,
     pub(crate) dest_is_dir: bool,
     pub(crate) src_kind: Kind,
@@ -135,7 +133,7 @@ pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, flags: u8, operands: KVec<KBytes>, 
     Ok(SliceFrame {
         cmd: "cp", head: false, mode: SliceMode::Lines, count: Count { value: 0, from_start: false }, show_headers: false,
         inputs: Inputs::new(ctx, "cp", operands, Dash::Path)?, ranges: KVec::new_in(&budget), scan: RangeScan::default(), phase: Phase::Acquire,
-        flags, i: 0, cphase, access: None, failed: false, dest_is_dir, src_kind: Kind::File,
+        flags, cphase, failed: false, dest_is_dir, src_kind: Kind::File,
         cur_dest: KBytes::new_in(&budget), dst_real: None, out: KVec::new_in(&budget), err: KVec::new_in(&budget), walk_n: 0, fail_ix: None,
     })
 }
@@ -152,7 +150,7 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
     let ranges = KVec::new_in(ctx.live_budget());
     let mut frame = SliceFrame {
         cmd, head, mode: opts.mode, count: opts.count, show_headers, inputs, ranges, scan: RangeScan::default(), phase: Phase::Acquire,
-        flags: 0, i: 0, cphase: 0, access: None, failed: false, dest_is_dir: false,
+        flags: 0, cphase: 0, failed: false, dest_is_dir: false,
         src_kind: Kind::File, cur_dest: KBytes::new_in(ctx.live_budget()), dst_real: None,
         out: KVec::new_in(ctx.live_budget()), err: KVec::new_in(ctx.live_budget()), walk_n: 0, fail_ix: None,
     };

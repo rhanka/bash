@@ -58,6 +58,11 @@ parity replay file and direct tests. The review split (PR #109) moves `mv`+`ln` 
   `I_TRAVERSAL_DEPTH`. Head/tail behaviour is unchanged (the new fields stay
   empty under `head`/`tail`). Rollback: revert the fold commits; the plain-field
   `Loop` commit before them keeps the leak fix at r10 267 for a conductor raise.
+  Round-3 addendum: `cp` also rides the existing `Inputs` cursor and in-flight
+  slot (`kernel/src/cmd/support/inputs.rs` gains `index`/`advance`/`access`
+  accessors), so the frame carries no duplicate index or access field; `poll`
+  never runs under `cp`, so the slot stays free. Rollback: revert the addendum
+  commit and restore the two frame fields.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**

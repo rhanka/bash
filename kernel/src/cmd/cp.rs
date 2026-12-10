@@ -163,7 +163,7 @@ fn inside(src_real: &[u8], dst_real: &[u8]) -> bool {
 impl Loop {
     #[inline(never)]
     pub(crate) fn src(&self) -> &[u8] {
-        self.inputs.operands().get(self.i).map_or(b"".as_slice(), KBytes::as_slice)
+        self.inputs.operands().get(self.inputs.index()).map_or(b"".as_slice(), KBytes::as_slice)
     }
     #[inline(never)]
     pub(crate) fn dest(&self) -> &[u8] {
@@ -171,9 +171,9 @@ impl Loop {
     }
     #[inline(never)]
     pub(crate) fn next_src(&mut self) {
-        self.i = self.i.saturating_add(1);
+        self.inputs.advance();
         self.dst_real = None;
-        self.cphase = if self.i.saturating_add(1) >= self.inputs.operands().len() { P_DONE } else { P_SRC_STAT };
+        self.cphase = if self.inputs.index().saturating_add(1) >= self.inputs.operands().len() { P_DONE } else { P_SRC_STAT };
     }
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
         Ok(match self.cphase {
@@ -188,7 +188,7 @@ impl Loop {
     #[inline(never)]
     fn diag_cp(&mut self, ctx: &mut CmdCtx<'_>, what: u8, code: Code) -> Result<(), Fail> {
         self.failed = true;
-        let src = self.inputs.operands().get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
+        let src = self.inputs.operands().get(self.inputs.index()).map_or(b"".as_slice(), KBytes::as_slice);
         let dst = self.cur_dest.as_slice();
         match what {
             0 => {
@@ -274,12 +274,12 @@ impl Loop {
             if self.cphase >= P_FLUSH_OUT {
                 return self.flush_step(ctx);
             }
-            if let Some(access) = self.access.as_mut() {
+            if let Some(access) = self.inputs.access().as_mut() {
                 let phase = self.cphase;
                 match access.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(poll),
                     VfsPoll::Ready(reply) => {
-                        self.access = None;
+                        *self.inputs.access() = None;
                         match reply {
                             Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
                             ready => self.reply_cp(ctx, phase, ready)?,
@@ -292,7 +292,8 @@ impl Loop {
                 return Ok(CmdPoll::Yield);
             }
             ctx.charge_work(1)?;
-            self.access = Some(self.build(ctx)?);
+            let access = self.build(ctx)?;
+            *self.inputs.access() = Some(access);
         }
     }
 }
@@ -372,7 +373,7 @@ impl Loop {
                 match reply {
                     Ok(_) => {
                         if self.flags & F_VERBOSE != 0 {
-                            let src = self.inputs.operands().get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
+                            let src = self.inputs.operands().get(self.inputs.index()).map_or(b"".as_slice(), KBytes::as_slice);
                             let dst = self.cur_dest.as_slice();
                             buf_to(&mut self.out, ctx, &[b"'", src, b"' -> '", dst, b"'\n"])?;
                         }
