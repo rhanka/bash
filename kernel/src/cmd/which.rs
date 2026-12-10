@@ -107,12 +107,12 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let mut all = false;
     let mut silent = false;
     let mut opts_done = false;
-    let mut progs: KVec<usize> = KVec::new_in(&budget);
+    let mut progs: KVec<KBytes> = KVec::new_in(&budget);
     let mut i = 0usize;
     while let Some(arg) = args.get(i) {
         let w = arg.as_slice();
         if opts_done {
-            progs.try_push(i)?;
+            progs.try_push(bytes_in(w, &budget)?)?;
         } else if w == b"--" {
             opts_done = true;
         } else if w.starts_with(b"--") {
@@ -128,7 +128,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
                 p = p.saturating_add(1);
             }
         } else {
-            progs.try_push(i)?;
+            progs.try_push(bytes_in(w, &budget)?)?;
         }
         i = i.saturating_add(1);
     }
@@ -144,25 +144,19 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         None => bytes_in(b"/usr/bin:/bin", &budget)?,
     };
 
-    let mut frame = Which {
-        args,
-        progs,
-        raw,
-        poff: 0,
-        pi: 0,
-        slash_tried: false,
-        cur: KBytes::new_in(&budget),
-        access: None,
-        out: KChunks::new_in(&budget),
-        written: 0,
-        matched: false,
-        any_fail: false,
-        total: 0,
-        all,
-        silent,
-        flushing: false,
-        status: 1,
-    };
+    let mut data = KBytes::new_in(&budget);
+    data.try_extend_from_slice(&[0u8; H_PROGS])?;
+    data.try_extend_from_slice(&(progs.len() as u64).to_le_bytes())?;
+    for prog in progs.iter() {
+        data.try_extend_from_slice(&(prog.len() as u64).to_le_bytes())?;
+        data.try_extend_from_slice(prog.as_slice())?;
+    }
+    let mut frame = VfsAccess::stat(ctx, b"/", true)?;
+    frame.b = raw;
+    frame.data = data;
+    frame.out = KChunks::new_in(&budget);
+    let flags = (all as u64) * F_ALL + (silent as u64) * F_SILENT;
+    save(&mut frame, &[0; 6], flags, 1);
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -170,7 +164,6 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     Ok(poll)
 }
-
 struct Which {
     args: KVec<KBytes>,
     progs: KVec<usize>,
