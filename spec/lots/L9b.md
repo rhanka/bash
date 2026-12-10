@@ -221,7 +221,9 @@ six things are shared; each has the rule stated here and nothing else is shared:
    be left unasserted or covered only by the negative control of §7 gate 2, which proves only that the
    snapshot diverges. Group D is never excluded through `test/parity/exclusions.json`, which no lane
    edits. The conductor maps each accepted row to a `V` number of `DIVERGENCES.md` at merge time
-   (section 9.1) and moves the entry then; no lane edits that file either.
+   (section 9.1) and moves the entry then; no lane edits that file either. The two direct-only
+   sandbox ids of §6 (`l9b-s2/25`, `l9b-s7/13`) never enter this map and have no snapshot: this item
+   does not apply to them, and §7 gate 3 is their whole proof.
 6. **`test/cases/l9b-s<n>/` directories are per-slice** and the parity file `test/parity/l9b-s<n>.test.mjs`
    is per-slice, so a slice never skips another slice's cases (the L9a-1 pattern). Cases of one slice
    never use a command of another unmerged slice (section 6.0 rule 2), except the two fixture-creating
@@ -2101,7 +2103,11 @@ The builder of each slice writes these cases and records them (§1). Group A is 
 local key); Group D records the same snapshot, keys it locally by its `P-L9b-<n>`/`S-L9b-<n>` id, and
 proves §5 by the positive per-step assertions of §2.4 item 5 (unaffected steps by snapshot equality);
 the limit cases carry `engine.executionLimits` and also get a direct `limitName` assert (§7 gate 4).
-Case ids are `l9b-s<n>/NN-<slug>`.
+Case ids are `l9b-s<n>/NN-<slug>`. Two listed ids are an exception in kind: `l9b-s2/25-virtclock`
+(`S-L9b-1`) and `l9b-s7/13-ls-recent-window` (`S-L9b-2`) are *direct-only* — no case file is written,
+no snapshot is recorded, no local key exists, and no snapshot-based negative control is possible or
+required; each is proved only by the exact direct assertions of §7 gate 3, transcribed from §5. No
+other id may claim this exemption.
 
 ### 6.0 Case-design rules (binding on every list below)
 
@@ -2127,10 +2133,14 @@ Case ids are `l9b-s<n>/NN-<slug>`.
 5. Each slice opens with `01-help` (`--help` of every command that has one, plus the rejection row of
    those that do not) and a `02-coverage` case with `"capture": { "coverage": true }` whose steps use
    each flag of §5.33 for the slice once as that exact word.
-6. Group D isolation: a case keyed in the local map lists its divergent step indices (in the test file
+6. Snapshot Group D isolation: a case keyed in the local map lists its divergent step indices (in the test file
    and the report); every other step of that case is asserted by snapshot equality (§2.4 item 5). A
    builder who cannot state the indices splits the case so the strict steps become their own Group A
    case within the slice's tail ids — whole-case skip without per-step proof is forbidden.
+7. Direct-only isolation: the two direct-only ids of the §6 introduction have no divergent indices,
+   no snapshot equality and no negative control. Their direct tests assert exact `stdout`, `stderr`
+   and `exitCode` for every listed step (§7 gate 3); a boolean-only or shape-only check does not meet
+   this rule.
 
 ### 6.1 Slice S1 (22 cases)
 
@@ -2194,7 +2204,7 @@ Shared files: `short.txt` (`hello\n`), `sixty.txt` (60 times `a`), `bin.dat` (ba
 | 22-printf-v-scope | array untouched (`${a[0]}`/`${a[1]}`/`$a`), function local not leaked, function new variable, `declare -i` literal `2+3`, pipeline stage assignment invisible afterwards, nameref step (`declare -n r=target; target=old; printf -v r newval`, then print `$r`, `$target` and `declare -p r` — §5.11) |
 | 23-printf-v-errors | missing var word (1), `1bad` (2), `a-b` (2), `-v v` no format (2), read-only variable (1) |
 | 24-printf-forms | `printf -- '-%s\n' x`, `printf '-%s' x` (format), `printf -x`, `printf '%s' --help` (help), `printf -v v -- 'q'`, bare `printf` (2) |
-| 25-virtclock | JS direct test only (no oracle recording is possible against a real clock): `date -u` at epoch, `sleep 3661` then `date -u` and `printf '%(%H:%M:%S)T' -1` both at `01:01:01` while `printf '%(%H:%M:%S)T' -2` stays at `00:00:00` (shell start, §5.11), `sleep 90; echo $SECONDS` → 90, a bad interval after a good one advances nothing (`S-L9b-1`) |
+| 25-virtclock | Direct-only, no snapshot and no negative control (§6 introduction; no oracle recording is possible against a real clock): exact direct assertions in a fresh shell (§7 gate 3) — `date -u` at epoch, `sleep 3661` then `date -u` and `printf '%(%H:%M:%S)T' -1` both at `01:01:01` while `printf '%(%H:%M:%S)T' -2` stays at `00:00:00` (shell start, §5.11), `sleep 90; echo $SECONDS` → 90, a bad interval after a good one advances nothing (`S-L9b-1`) |
 | 26-yes-basic | `yes \| head -n 3`, `yes abc \| head -n 2`, `yes a b c \| head -n 1`, `yes '' \| head -n 2`, `yes -- x \| head -n 1` |
 | 27-yes-scan | `yes -n \| head -n 1` (the dash-quoting message), `yes --bogus \| head -n 1` (unrecognized), `yes -- abc \| head -n 1` |
 | 28-yes-loopcap | `maxLoopIterations: 5`: `yes`, `yes hello`, `yes \| wc -l` |
@@ -2374,7 +2384,7 @@ Group D case among them) are pending under
 | 10-ls-long-files | `-l` of touched-1965 files only (old form), one file operand (no `total`), size-field minimum width with a 123456-byte file, dir operand `total` = entry count, empty dir `total 0` |
 | 11-ls-long-human | `-lh` over the size fixtures 1023/1024/1536/1999/1048575/1048576/123456/3000 (times touched to 1965 first) |
 | 12-ls-long-links | Group D part on true modes (`P-L9b-15`): entries that are links (followed fields, no arrow), dangling entry (fallback fields, `Jan  1 00:00`), `-l` operand link to dir (lists it), `-ld` operand link (target line), mode of a `chmod`-free fixture with mode 0 (`----------`) |
-| 13-ls-recent-window | JS direct test only (`S-L9b-2`): an untouched (epoch-0) file renders `Jan  1 00:00`, mtimes fixed by the JS `fs.utimes` API to 1969-12-01 render recent and to 1969-01-01 render the year, in a direct test (no `touch` needed) |
+| 13-ls-recent-window | Direct-only, no snapshot and no negative control (`S-L9b-2`, §6 introduction): exact direct `ls -l` line assertions (§7 gate 3) — an untouched (epoch-0) file renders `Jan  1 00:00`, mtimes fixed by the JS `fs.utimes` API to 1969-12-01 render recent and to 1969-01-01 render the year, in a direct test (no `touch` needed) |
 | 14-ls-recursive | `-R`, `-R sub`, `-R .` (headers `./sub`), `-R` with a file operand too, `-Ra sub` |
 | 15-ls-recursive-link | Group D `P-L9b-14`: `-R` on a symlink-to-dir operand descends two levels |
 | 16-ls-errors-scan | unknown long/short options (`--format=long`, `-x`, `-s`, `-i`, `-L` — all unrecognized/invalid with status 1), `--` then operand `-l` (a file), `-l` missing + present (status 2) |
@@ -2390,25 +2400,36 @@ three-level tree with a failing operand in front. Named at record time.
    loaded (S7 only: its pending set of §2.4 item 6 — Group A and Group D cases alike, case 15
    included — may instead report *pending* before base `B`; at the post-S5/S6 replay gate there the
    Group A cases must diff empty and each formerly pending Group D case must meet (a), (b) and the
-   negative control below in full); every other Group D case (a) reports `excluded`
+   negative control below in full); every other snapshot Group D case (a) reports `excluded`
    under its row key — never counted as a pass — and (b) passes the exact positive per-step
    assertions of §2.4 item 5 in the same file, unaffected steps by snapshot equality; and, as a
    negative control quoted in the report, strict replay of that case with its row key removed **fails**
    with every diff path inside the listed divergent steps/fields (a diff on an unaffected step fails
    this gate). A pending S7 Group D case counts for none of (a), (b) or the negative control before
-   `B`. The global replay over every existing lot stays at zero divergence.
+   `B`. The two direct-only ids of §6 are exempt from this gate in full — no snapshot, no (a), no
+   snapshot part of (b) and no negative control — because no recording exists to replay; gate 3
+   below is their whole proof. The global replay over every existing lot stays at zero divergence.
 3. The slice's direct tests `node --test test/l9b-s<n>*.test.mjs` cover, file by file: every exit code of
    §5 (1 and 2 where they exist), every `unverified` the slice recorded (now pinned by the snapshot,
    with only the narrow amendment of §3 when the recorded text differs), and the subjects its cases
-   cannot record (`S-L9b-1` for S2 — virtual `date`/`sleep`/`SECONDS`/`printf %(…)T` incl. `-2` at
-   shell start, case 25; for S5 — touch's actual stored ms through `Bash`'s `fs.stat`, mktemp's modes
+   cannot record (`S-L9b-1` for S2, case 25, by exact direct assertions in a fresh shell — exact
+   `stdout`, empty `stderr` and `exitCode` 0 at each step unless stated: `date -u` is
+   `Thu Jan  1 00:00:00 UTC 1970\n`; after `sleep 3661`, `date -u '+%H:%M:%S'` and
+   `printf '%(%H:%M:%S)T' -1` are both `01:01:01` (with their §5 newline behaviour) while
+   `printf '%(%H:%M:%S)T' -2` stays `00:00:00` at shell start; `sleep 90; echo $SECONDS` is `90\n`;
+   a bad interval after a good one is status 1 with the §5.10 diagnostic and advances nothing (a
+   following clock read is unchanged); for S5 — touch's actual stored ms through `Bash`'s `fs.stat`, mktemp's modes
    0600/0700, charset `A-Za-z0-9_`, draw order, collision retry and status-1 exhaustion at a small
    `maxLoopIterations` (never 126), and symlink operands made with the JS `fs.symlink` API (never S6
    `ln`): symbolic `chmod -R` asserting the target's resulting mode, `rm` removing the link itself,
    `touch` on a dangling link creating its target;
    for S6 — directory metadata through the JS `fs` API (fresh `0o755` destination directories,
-   merged destinations keeping their mode, `P-L9b-17`); ls's two date forms against mtimes of 1969-12
-   and 1969-01 for S7).
+   merged destinations keeping their mode, `P-L9b-17`); for S7, case 13 (`S-L9b-2`), by exact direct
+   `ls -l` line assertions (full-line `stdout`, empty `stderr`, `exitCode` 0): an untouched epoch-0
+   file shows `Jan  1 00:00`; a file whose `mtime_ms` the test sets by the JS `fs.utimes` API to
+   1969-12-01T00:00:00Z shows `Dec  1 00:00` (recent); the same file set to 1969-01-01T00:00:00Z
+   shows `Jan  1  1969` (old) — each with the §5.31 mode, link-count, owner, group and size fields
+   for that fixture).
 4. Limits: each §5.32 row claimed by the slice asserts its `limitName`+126 pair directly; `seq`/`yes`
    total-stdout-empty checks hold; `base64` checks run against a fresh `Bash` (never the shared one).
    Row 12 is asserted with one limit small at a time — `chmod -R` (S5) and `cp`/`mv` (S6) depth and
@@ -2436,10 +2457,14 @@ three-level tree with a failing operand in front. Named at record time.
 Each slice's PR description carries, in this order (the conductor rejects a PR without them):
 (1) the gzip delta against its cap, with the `HELP` literals' raw bytes split out (and the per-command
 split when the rest is over half the cap);
-(2) the R4 delta split production/test; (3) per `P-L9b-`/`S-L9b-` row it ships: the Group D case id,
+(2) the R4 delta split production/test; (3) per `P-L9b-`/`S-L9b-` row it ships: for a snapshot
+Group D row, the Group D case id,
 its divergent step indices, the positive-assertion test that proves §5, the negative-control diff
 paths of §7 gate 2, and the rollback switch taken from §9.1's table (what to flip if the conductor
-refuses the row); (4) every `unverified` it pinned and the narrow spec lines it amended (§3);
+refuses the row); for a direct-only row (`S-L9b-1`, `S-L9b-2`), in place of the case id, indices and
+diff paths: the direct test file and test name, the exact literals it asserts (quoted from §7
+gate 3), an explicit "no snapshot, no negative control (direct-only)" line, and the same rollback
+switch; (4) every `unverified` it pinned and the narrow spec lines it amended (§3);
 (5) the unverified remainder in plain words (what no case and no test exercised: for example `renamed`
 into the sandbox root, a 25-digit `nl -v`, `cp` of `/`); (6) any case it had to exclude and why, with
 the exclusion id it requests.
