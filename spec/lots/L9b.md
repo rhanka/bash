@@ -1538,3 +1538,143 @@ Options:
       -v var     assign the output to shell variable VAR rather than display it
       --help     display this help and exit
 
+Notes:
+  FORMAT controls the output like in C printf.
+  Escape sequences: \n (newline), \t (tab), \\ (backslash)
+  Format specifiers: %s (string), %d (integer), %f (float), %x (hex), %o (octal), %% (literal %)
+  Width and precision: %10s (width 10), %.2f (2 decimal places), %010d (zero-padded)
+  Flags: %- (left-justify), %+ (show sign), %0 (zero-pad)
+```
+
+`yes`:
+
+```
+yes - output a string repeatedly
+
+Usage: yes [STRING]...
+
+Description:
+  Repeatedly output a line with all specified STRING(s), or 'y'.
+
+Options:
+      --help  display this help and exit
+
+Notes:
+  Real yes writes until its reader goes away. Pipelines here are not
+  streaming — a stage runs to completion before the next one starts — so
+  yes stops on its own after executionLimits.maxLoopIterations lines, or
+  earlier if the repeated line would exceed the output size limit.
+  `yes | head -3` therefore behaves as expected; an unbounded consumer
+  sees a finite stream.
+```
+
+`uniq`:
+
+```
+uniq - report or omit repeated lines
+
+Usage: uniq [OPTION]... [INPUT [OUTPUT]]
+
+Options:
+  -c, --count        prefix lines by the number of occurrences
+  -d, --repeated     only print duplicate lines
+  -i, --ignore-case  ignore case when comparing
+  -u, --unique       only print unique lines
+      --help         display this help and exit
+```
+
+`rev`:
+
+```
+rev - reverse lines characterwise
+
+Usage: rev [file ...]
+
+Description:
+  Copies the specified files to standard output, reversing the order of characters in every line. If no files are specified, standard input is read.
+
+Examples:
+  echo 'hello' | rev     # Output: olleh
+  rev file.txt           # Reverse each line in file
+```
+
+`nl`:
+
+```
+nl - number lines of files
+
+Usage: nl [OPTION]... [FILE]...
+
+Description:
+  Write each FILE to standard output, with line numbers added. If no FILE is specified, standard input is read.
+
+Options:
+  -b STYLE     Body numbering style: a (all), t (non-empty), n (none)
+  -n FORMAT    Number format: ln (left), rn (right), rz (right zeros)
+  -w WIDTH     Number width (default: 6)
+  -s SEP       Separator after number (default: TAB)
+  -v START     Starting line number (default: 1)
+  -i INCR      Line number increment (default: 1)
+
+Examples:
+  nl file.txt              # Number non-empty lines
+  nl -ba file.txt          # Number all lines
+  nl -n rz -w 3 file.txt   # Right-justified with zeros
+  nl -s ': ' file.txt      # Use ': ' as separator
+```
+
+`paste`:
+
+```
+paste - merge lines of files
+
+Usage: paste [OPTION]... [FILE]...
+
+Description:
+  Write lines consisting of the sequentially corresponding lines from
+  each FILE, separated by TABs, to standard output.
+
+  With no FILE, or when FILE is -, read standard input.
+
+Options:
+  -d, --delimiters=LIST   reuse characters from LIST instead of TABs
+  -s, --serial            paste one file at a time instead of in parallel
+      --help              display this help and exit
+
+Examples:
+  paste file1 file2       Merge file1 and file2 side by side
+  paste -d, file1 file2   Use comma as delimiter
+  paste -s file1          Paste all lines of file1 on one line
+  paste - - < file        Paste pairs of lines from file
+```
+
+`cat`:
+
+```
+cat - concatenate files and print on the standard output
+
+Usage: cat [OPTION]... [FILE]...
+
+Options:
+  -A, --show-all         equivalent to -vET
+  -b, --number-nonblank  number nonempty output lines, overrides -n
+  -e                     equivalent to -vE
+  -E, --show-ends        display $ at end of each line
+  -n, --number           number all output lines
+  -s, --squeeze-blank    suppress repeated empty output lines
+  -t                     equivalent to -vT
+  -T, --show-tabs        display TAB characters as ^I
+  -u                     (ignored)
+  -v, --show-nonprinting use ^ and M- notation, except for LFD and TAB
+      --help             display this help and exit
+```
+
+`tee`:
+
+```
+tee - read from stdin and write to stdout and files
+
+Usage: tee [OPTION]... [FILE]...
+
+Options:
+  -a, --append     append to the given FILEs, do not overwrite
