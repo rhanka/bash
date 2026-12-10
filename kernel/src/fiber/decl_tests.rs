@@ -128,3 +128,133 @@ fn declare_nameref_inert_and_plus_n() -> Result<(), String> {
 }
 
 #[test]
+fn declare_conversion_errors_continue() -> Result<(), String> {
+    check(
+        "a=(1); declare -A a; echo a:$?; declare -A m=([k]=v); declare m=(1); echo b:$?; declare -a m; echo c:$?",
+        0,
+        "a:1\nb:1\nc:0\n",
+        "bash: declare: a: cannot convert indexed to associative array\nbash: declare: m: cannot convert associative to indexed array\n",
+    )
+}
+
+#[test]
+fn declare_readonly_assignment_is_fatal() -> Result<(), String> {
+    check("readonly R=1; declare R=2; echo no", 1, "", "bash: R: readonly variable\n")
+}
+
+#[test]
+fn declare_negative_subscript_operand_is_noop() -> Result<(), String> {
+    check("a[5]=five; declare a[-1]=upd; echo \"$?|${a[5]}|${#a[@]}\"", 0, "0|five|1\n", "")
+}
+
+#[test]
+fn declare_subscript_above_max_safe_int_rejected() -> Result<(), String> {
+    check(
+        "a=(x); declare a[9007199254740992]=over; echo \"s:$?|${#a[@]}\"",
+        0,
+        "s:1|1\n",
+        "bash: line 1: a[9007199254740992]: bad array subscript\n",
+    )
+}
+
+#[test]
+fn declare_inside_function_and_global_flag() -> Result<(), String> {
+    check("loc=0; f(){ declare loc=1; declare -g glob=2; typeset tloc=3; }; f; echo \"$loc|$glob|${tloc-u}\"", 0, "0|2|u\n", "")
+}
+
+#[test]
+fn declare_g_updates_hidden_global_scalar() -> Result<(), String> {
+    check(
+        "g=orig; outer(){ local g=outer_loc; inner; echo \"outer:$g\"; }; inner(){ local g=inner_loc; declare -g g=newglob; declare -g g+=_tail; echo \"inner:$g\"; }; outer; echo \"top:$g\"",
+        0,
+        "inner:inner_loc\nouter:outer_loc\ntop:newglob_tail\n",
+        "",
+    )
+}
+
+#[test]
+fn declare_g_from_deeper_frame_without_local_cell() -> Result<(), String> {
+    check(
+        "g=orig; outer(){ local g=ol; inner; echo \"outer:$g\"; }; inner(){ declare -g g=new; echo \"inner:$g\"; }; outer; echo \"top:$g\"",
+        0,
+        "inner:ol\nouter:ol\ntop:new\n",
+        "",
+    )
+}
+
+#[test]
+fn declare_g_updates_hidden_global_array() -> Result<(), String> {
+    check("arr=(a); f(){ local -a arr=(loc); declare -g -a arr=(glob1 glob2); echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\"", 0, "in:loc\nout:glob1 glob2\n", "")
+}
+
+#[test]
+fn local_listing_is_sorted_and_raw() -> Result<(), String> {
+    check("f(){ local b=2 a=1 unset_l; local; }; f", 0, "a=1\nb=2\n", "")
+}
+
+#[test]
+fn local_outside_function_rejected() -> Result<(), String> {
+    check("local x=1; echo s:$?", 0, "s:1\n", "bash: local: can only be used in a function\n")?;
+    check("(local sub=1); echo s:$?", 0, "s:1\n", "bash: local: can only be used in a function\n")
+}
+
+#[test]
+fn local_bare_readonly_shadow_is_empty() -> Result<(), String> {
+    check("readonly R=1; f(){ local R; echo \"bare:$?:[$R]\"; }; f", 0, "bare:0:[]\n", "")
+}
+
+#[test]
+fn local_readonly_assignment_is_fatal() -> Result<(), String> {
+    check("readonly R=1; f(){ local R=2; echo no; }; f; echo after", 1, "", "bash: R: readonly variable\n")
+}
+
+#[test]
+fn local_ignored_flag_chars_and_double_dash() -> Result<(), String> {
+    check("f(){ local -z -- -r g=ok; echo $g; }; f", 0, "ok\n", "")
+}
+
+#[test]
+fn local_invalid_ident_and_nameref_target() -> Result<(), String> {
+    check(
+        "f(){ local 1bad=3 good=4 +x; echo \"s:$?|$good\"; }; f",
+        0,
+        "s:1|4\n",
+        "bash: local: `1bad=3': not a valid identifier\nbash: local: `+x': not a valid identifier\n",
+    )?;
+    check("f(){ local -n r=@; echo s:$?; }; f", 0, "s:1\n", "bash: local: `@': invalid variable name for name reference\n")
+}
+
+#[test]
+fn readonly_listing_escapes_backslash_and_quote() -> Result<(), String> {
+    check("readonly r1='a\"b\\c' r2=plain; readonly", 0, "declare -r r1=\"a\\\"b\\\\c\"\ndeclare -r r2=\"plain\"\n", "")
+}
+
+#[test]
+fn readonly_nonidentifier_parity() -> Result<(), String> {
+    check("readonly 1bad=x; readonly +r; echo s:$?", 0, "s:0\n", "")
+}
+
+#[test]
+fn readonly_literal_is_raw_indexed() -> Result<(), String> {
+    check("readonly -A m=([a]=1); declare -p m", 0, "declare -a m=([0]=\"[a]=1\")\n", "")
+}
+
+#[test]
+fn readonly_p_with_operands_marks_readonly() -> Result<(), String> {
+    check("R=val; readonly -p R; declare -p R", 0, "declare -r R=\"val\"\n", "")
+}
+
+#[test]
+fn export_bare_array_quirk() -> Result<(), String> {
+    check_contains("arr=(1 2); export arr; export -p", "declare -x arr=\"\"\n")?;
+    check_contains("arr=(1 2); export arr; declare -p arr", "declare -a arr=([0]=\"1\" [1]=\"2\")\n")
+}
+
+#[test]
+fn export_invalid_ident_continues_without_n() -> Result<(), String> {
+    check("export 1bad=1 GOOD=2; echo \"s:$?|$GOOD\"", 0, "s:1|2\n", "bash: export: `1bad=1': not a valid identifier\n")
+}
+
+#[test]
+fn export_n_invalid_ident_stops_operands() -> Result<(), String> {
+    let (res, o, e) = run("export A=1 B=2; export -n 1bad B; rc=$?; export -p; echo \"s:$rc\"")?;
