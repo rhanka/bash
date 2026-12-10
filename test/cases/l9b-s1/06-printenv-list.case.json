@@ -1,0 +1,29 @@
+{
+  "env": {
+    "MYA": "1",
+    "MYB": "two"
+  },
+  "id": "l9b-s1/06-printenv-list",
+  "steps": [
+    {
+      "script": "printenv"
+    },
+    {
+      "script": "printenv MYA MYB"
+    },
+    {
+      "script": "printenv HOME"
+    },
+    {
+      "script": "printenv ''"
+    },
+    {
+      "script": "printenv A=1"
+    }
+  ],
+  "tags": [
+    "s1",
+    "printenv"
+  ],
+  "title": "printenv listing and named values"
+}
