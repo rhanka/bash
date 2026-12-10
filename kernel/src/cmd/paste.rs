@@ -128,6 +128,73 @@ fn delim(f: &mut LineFrame, gap: usize) -> Result<(), Fail> {
     Ok(())
 }
 
+fn acquire(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, outcome: &mut Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
+            while f.cursor < f.operands.len() {
+                if let Some(vfs) = f.in_flight.as_mut() {
+                    match vfs.poll(ctx, outcome.take())? {
+                        VfsPoll::Pending(poll) => return Ok(Some(poll)),
+                        VfsPoll::Ready(Ok(VfsReply::Bytes(data))) => {
+                            f.in_flight = None;
+                            ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64))?;
+                            f.aggregate = f.aggregate.saturating_add(data.len());
+                            let base = f.blob.len();
+                            index_into(&data, &mut |u| ctx.charge_work(u), &mut f.scratch, base)?;
+                            f.line_off.try_push(ix_count(&f.lines) as u32)?;
+                            for ix in f.scratch.iter() { f.lines.try_push(*ix)?; }
+                            for chunk in data.chunks() { f.blob.try_append(chunk)?; }
+                            f.src_stdin.try_push(0)?;
+                            f.cursor = f.cursor.saturating_add(1);
+                        }
+                        VfsPoll::Ready(Err(Code::TooLarge)) => { let max = ctx.limits().vals[I_INPUT_BYTES]; return Err(support::limit(ctx, "paste", "aggregate input size", max, true, "maxInputBytes")); }
+                        VfsPoll::Ready(Err(Code::NoSpace)) => return Err(Fail::Mem(MemError::Ceiling)),
+                        VfsPoll::Ready(_) => {
+                            f.in_flight = None;
+                            f.failed.try_push(f.cursor)?;
+                            f.line_off.try_push(ix_count(&f.lines) as u32)?;
+                            f.src_stdin.try_push(0)?;
+                            f.cursor = f.cursor.saturating_add(1);
+                        }
+                    }
+                    continue;
+                }
+                if ctx.should_yield() { return Ok(Some(CmdPoll::Yield)); }
+                ctx.charge_work(1)?;
+                let op = match f.operands.get(f.cursor) { Some(o) => o.try_clone()?, None => KBytes::new_in(ctx.live_budget()) };
+                if op.as_slice() == b"-" {
+                    if f.stdin_data.is_none() {
+                        let budget = ctx.live_budget().clone();
+                        let data = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
+                        ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64).max(1))?;
+                        f.stdin_data = Some(data);
+                    }
+                    f.line_off.try_push(ix_count(&f.lines) as u32)?;
+                    f.src_stdin.try_push(1)?;
+                    f.cursor = f.cursor.saturating_add(1);
+                    continue;
+                }
+                if op.is_empty() || op.as_slice().contains(&0) {
+                    f.failed.try_push(f.cursor)?;
+                    f.line_off.try_push(ix_count(&f.lines) as u32)?;
+                    f.src_stdin.try_push(0)?;
+                    f.cursor = f.cursor.saturating_add(1);
+                    continue;
+                }
+                let max = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(f.aggregate);
+                f.in_flight = Some(VfsAccess::read_all(ctx, &op, max)?);
+            }
+            if !f.failed.is_empty() {
+                for &idx in f.failed.iter() {
+                    let op = f.operands.get(idx).map_or(b"".as_slice(), KBytes::as_slice);
+                    support::write_stderr_parts(ctx, &[b"paste: ", op, b": No such file or directory\n"])?;
+                }
+                return Ok(Some(CmdPoll::Done(1)));
+            }
+            match f.stdin_data.as_ref() { Some(d) => index_into(d, &mut |u| ctx.charge_work(u), &mut f.stdin_lines, 0)?, None => f.stdin_lines.clear() }
+            f.line_off.try_push(ix_count(&f.lines) as u32)?;
+            f.phase = 1;
+            Ok(None)
+}
+
 impl CmdFrame for PasteFrame {
     #[inline(never)]
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
