@@ -690,14 +690,19 @@ fn cmp_version(a: &[u8], b: &[u8]) -> Ordering {
     cmp_version_scan(a, b)
 }
 
-fn transformed(key: &[u8], opts: u16, budget: &Budget) -> Result<KBytes, Fail> {
-    let mut out = KBytes::new_in(budget);
+fn push_transformed(out: &mut KVec<u8>, key: &[u8], opts: u16) -> Result<(), Fail> {
     for &c in key {
         if opts & D != 0 && !(is_blank(c) || c.is_ascii_alphanumeric()) {
             continue;
         }
         out.try_push(if opts & F != 0 { c.to_ascii_uppercase() } else { c })?;
     }
+    Ok(())
+}
+
+fn transformed(key: &[u8], opts: u16, budget: &Budget) -> Result<KBytes, Fail> {
+    let mut out = KBytes::new_in(budget);
+    push_transformed(&mut out, key, opts)?;
     Ok(out)
 }
 
@@ -967,10 +972,14 @@ impl SortFrame {
                 let (s, e) = key_bounds(line, &key, self.sep());
                 if key.opts & (D | F) != 0 {
                     let off = u32::try_from(self.xform_data.len()).unwrap_or(u32::MAX);
-                    let bytes =
-                        transformed(line.get(s..e).unwrap_or(b""), key.opts, &self.budget)?;
-                    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-                    self.xform_data.try_extend_from_slice(bytes.as_slice())?;
+                    push_transformed(
+                        &mut self.xform_data,
+                        line.get(s..e).unwrap_or(b""),
+                        key.opts,
+                    )?;
+                    let len = u32::try_from(self.xform_data.len())
+                        .unwrap_or(u32::MAX)
+                        .saturating_sub(off);
                     self.ranges.try_push((off, len))?;
                 } else {
                     self.ranges.try_push((
