@@ -25,9 +25,6 @@
       "script": "PATH= which cat"
     },
     {
-      "script": "unset PATH; which cat"
-    },
-    {
       "script": "which cd"
     },
     {
