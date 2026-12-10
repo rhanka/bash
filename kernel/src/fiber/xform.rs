@@ -169,6 +169,11 @@ fn octal(out: &mut KBytes, b: u8) -> Result<(), Fail> {
     Ok(out.try_extend_from_slice(&[b'\\', b'0' + (b >> 6), b'0' + ((b >> 3) & 7), b'0' + (b & 7)])?)
 }
 
+/// True when `s` needs no quoting under `quote_shell_word`'s bare rules (L6b-1 §4.7).
+pub(super) fn shell_word_bare(s: &[u8]) -> bool {
+    s.iter().all(|&b| b.is_ascii_alphanumeric() || b"_/.:-@%+,=".contains(&b))
+}
+
 /// Shell-word quoting (L6b-1 §4.7): bare when safe, else single-quoted with `'\''`,
 /// or `$'...'` ANSI-C when a control byte is present.
 pub(super) fn quote_shell_word(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
@@ -176,8 +181,7 @@ pub(super) fn quote_shell_word(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
         return Ok(out.try_extend_from_slice(b"''")?);
     }
     if !s.iter().any(|&b| ctrl(b)) {
-        let bare = s.iter().all(|&b| b.is_ascii_alphanumeric() || b"_/.:-@%+,=".contains(&b));
-        if bare {
+        if shell_word_bare(s) {
             return Ok(out.try_extend_from_slice(s)?);
         }
         out.try_push(b'\'')?;

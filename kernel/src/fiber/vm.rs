@@ -2977,7 +2977,7 @@ fn literal_assign_builtin(ast: &Ast, word: WordId) -> Option<&[u8]> {
 /// Splits a builtin operand `name=(...)` / `name+=(...)` into its name, the append flag, and
 /// the element part groups (literal text splits on blanks).
 #[allow(clippy::type_complexity)]
-fn split_builtin_array_arg(
+pub(super) fn split_builtin_array_arg(
     ast: &Ast,
     parts: &[WordPart],
     budget: &Budget,
