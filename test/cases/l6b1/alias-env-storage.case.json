@@ -28,12 +28,12 @@
   "id": "l6b1/alias-env-storage",
   "steps": [
     {
-      "script": "BASH_ALIAS_x='echo ENVX'; alias x; BASH_ALIAS_x='echo CHANGED'; alias x; unset BASH_ALIAS_x; alias x; echo rc:$?; BASH_ALIAS_r='echo OLD'; readonly BASH_ALIAS_r; alias r='echo NEW'; echo st:$?; alias r; echo val:$BASH_ALIAS_r; export -p | grep -c BASH_ALIAS; echo grep:$?"
+      "script": "BASH_ALIAS_x='echo ENVX'; alias x; BASH_ALIAS_x='echo CHANGED'; alias x; BASH_ALIAS_x=; alias; alias x; echo rc:$?; BASH_ALIAS_r='echo OLD'; readonly BASH_ALIAS_r; alias r='echo NEW'; echo st:$?; alias r; echo val:$BASH_ALIAS_r; export -p | grep -c BASH_ALIAS; echo grep:$?"
     }
   ],
   "tags": [
     "l6b1-s3",
     "alias"
   ],
-  "title": "aliases as BASH_ALIAS env vars: assignment defines, unset deletes, readonly overwritten, absent from export -p"
+  "title": "aliases as BASH_ALIAS env vars: assignment defines and empties, readonly overwritten, absent from export -p"
 }
