@@ -69,15 +69,10 @@ export const FS_METHODS = [...ASYNC_FS, ...SYNC_FS];
 export function settleWithin(promise, ms) {
   return new Promise((resolve) => {
     const t = setTimeout(resolve, ms);
-    promise.then(
-      () => {
-        clearTimeout(t);
-        resolve();
-      },
-      () => {
-        clearTimeout(t);
-        resolve();
-      },
-    );
+    const done = () => {
+      clearTimeout(t);
+      resolve();
+    };
+    promise.then(done, done);
   });
 }
