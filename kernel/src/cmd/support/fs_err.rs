@@ -16,11 +16,10 @@ pub(crate) fn reason(code: Code) -> &'static str {
         Code::Permission => "Permission denied",
         Code::Invalid => "Invalid argument",
         Code::TooLarge => "File too large",
-        Code::NoSpace => "No space left on device",
         Code::Busy => "Device or resource busy",
         Code::CrossDevice => "Invalid cross-device link",
         Code::ReadOnly => "Read-only file system",
-        Code::Unsupported | Code::Io => "Input/output error",
+        Code::NoSpace | Code::Unsupported | Code::Io => "Input/output error",
         Code::LinkLoop => "Too many levels of symbolic links",
     }
 }
