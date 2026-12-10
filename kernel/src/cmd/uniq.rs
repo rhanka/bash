@@ -79,3 +79,73 @@ fn emit_run(out: &mut KChunks, first: &[u8], len: u64, count: bool, repeated: bo
     Ok(())
 }
 
+fn is_cased(c: char) -> bool { c.is_lowercase() || c.is_uppercase() }
+
+fn is_case_ignorable(c: char) -> bool {
+    // Combining marks, modifier letters/symbols, format chars and mid-word
+    // punctuation of Unicode's Final_Sigma condition (common blocks only).
+    matches!(c, '\'' | '\u{2019}' | '\u{00B7}' | '\u{0387}' | '\u{2027}' | ':' | '.'
+        | '^' | '`' | '\u{00A8}' | '\u{00AF}' | '\u{00B4}' | '\u{00B8}'
+        | '\u{02B0}'..='\u{02FF}' | '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}'
+        | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE00}'..='\u{FE0F}'
+        | '\u{200C}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+        | '\u{FEFF}' | '\u{FE20}'..='\u{FE2F}')
+}
+
+/// Lowercase stream with Unicode's Final_Sigma context: `Σ` becomes `ς` after
+/// a cased letter (ignoring case-ignorable chars) when no cased letter follows
+/// (again ignoring case-ignorable chars), and `σ` otherwise.
+struct Lowered<'a> { rest: &'a str, preceded_cased: bool, pending: [char; 3], pending_at: usize, pending_end: usize }
+
+impl Iterator for Lowered<'_> {
+    type Item = char;
+    fn next(&mut self) -> Option<char> {
+        if self.pending_at < self.pending_end {
+            let c = self.pending[self.pending_at];
+            self.pending_at += 1;
+            return Some(c);
+        }
+        let c = self.rest.chars().next()?;
+        self.rest = &self.rest[c.len_utf8()..];
+        if c == '\u{03A3}' {
+            let mut followed_cased = false;
+            for d in self.rest.chars() {
+                if is_case_ignorable(d) { continue; }
+                followed_cased = is_cased(d);
+                break;
+            }
+            self.pending[0] = if self.preceded_cased && !followed_cased { '\u{03C2}' } else { '\u{03C3}' };
+            self.pending_end = 1;
+        } else {
+            self.pending_end = 0;
+            for lc in c.to_lowercase() {
+                if self.pending_end < self.pending.len() { self.pending[self.pending_end] = lc; self.pending_end += 1; }
+            }
+            if self.pending_end == 0 { self.pending[0] = c; self.pending_end = 1; }
+        }
+        self.pending_at = 0;
+        if !is_case_ignorable(c) { self.preceded_cased = is_cased(c); }
+        self.next()
+    }
+}
+
+fn lowered_eq(a: &str, b: &str) -> bool {
+    let (mut la, mut lb) = (Lowered { rest: a, preceded_cased: false, pending: ['\0'; 3], pending_at: 0, pending_end: 0 }, Lowered { rest: b, preceded_cased: false, pending: ['\0'; 3], pending_at: 0, pending_end: 0 });
+    loop {
+        match (la.next(), lb.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if x == y => {}
+            _ => return false,
+        }
+    }
+}
+
+fn same_line(fold: bool, a: &[u8], b: &[u8]) -> bool {
+    if a == b { return true; }
+    if !fold { return false; }
+    match (core::str::from_utf8(a), core::str::from_utf8(b)) {
+        (Ok(sa), Ok(sb)) => lowered_eq(sa, sb),
+        _ => a.len() == b.len() && a.iter().zip(b.iter()).all(|(&x, &y)| x.eq_ignore_ascii_case(&y)),
+    }
+}
+
