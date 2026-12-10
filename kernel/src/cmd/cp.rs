@@ -198,6 +198,20 @@ pub(crate) fn wout(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Appends `parts` to a buffered output, charging work per chunk like `wout` (section 4.1 rule 5).
+#[inline(never)]
+pub(crate) fn buf_to(buf: &mut KVec<u8>, ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
+    let mut total = 0u64;
+    for part in parts {
+        total = total.checked_add(part.len() as u64).ok_or(Fail::Output)?;
+    }
+    ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64).max(1))?;
+    for part in parts {
+        buf.try_extend_from_slice(part)?;
+    }
+    Ok(())
+}
+
 pub(crate) const P_SRC_STAT: u8 = 1;
 pub(crate) const P_ACT: u8 = 4;
 pub(crate) const P_REMOVE_LINK: u8 = 5;
@@ -206,6 +220,8 @@ pub(crate) const P_CREATE: u8 = 7;
 pub(crate) const P_READLINK: u8 = 8;
 pub(crate) const P_STAT: u8 = 9;
 pub(crate) const P_DONE: u8 = 10;
+pub(crate) const P_FLUSH_OUT: u8 = 11;
+pub(crate) const P_FLUSH_ERR: u8 = 12;
 
 fn local_kind(ctx: &mut CmdCtx<'_>, path: &[u8]) -> Option<Kind> {
     let abs = ctx.vfs().resolve(ctx.cwd(), path).ok()?;
@@ -224,7 +240,7 @@ fn local_exists(ctx: &mut CmdCtx<'_>, path: &[u8]) -> bool {
 }
 
 /// The one resumable machine of the five S6 commands (spec section 4.3): one in-flight
-/// `VfsAccess` at a time, diagnostics written as they are found.
+/// `VfsAccess` at a time, stdout and diagnostics buffered until the last operand.
 pub(crate) struct Loop {
     pub(crate) mode: Mode,
     pub(crate) flags: u8,
@@ -241,6 +257,10 @@ pub(crate) struct Loop {
     pub(crate) cur: KBytes,
     pub(crate) visited: KBytes,
     pub(crate) hops: u64,
+    pub(crate) out: KVec<u8>,
+    pub(crate) err: KVec<u8>,
+    pub(crate) pos: usize,
+    pub(crate) checked: bool,
 }
 
 pub(crate) fn start_loop(
@@ -291,6 +311,10 @@ pub(crate) fn start_loop(
         cur: KBytes::new_in(&budget),
         visited: KBytes::new_in(&budget),
         hops: 0,
+        out: KVec::new_in(&budget),
+        err: KVec::new_in(&budget),
+        pos: 0,
+        checked: false,
     };
     if mode == Mode::Readlink && flags & F_CANON != 0 {
         frame.begin_canon(ctx)?;
@@ -452,13 +476,77 @@ impl Loop {
         self.phase = P_ACT;
         Ok(())
     }
+    /// Flush phases (section 4.1 rules 5-6): the whole stdout first, its length checked
+    /// before the first write, then the diagnostics in operand order.
+    #[inline(never)]
+    fn flush_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
+        loop {
+            let err = self.phase == P_FLUSH_ERR;
+            let len = if err { self.err.len() } else { self.out.len() };
+            if !self.checked {
+                self.checked = true;
+                if !ctx.fiber.out_len_ok(len as u64) {
+                    return Err(Fail::Output);
+                }
+            }
+            if self.pos < len {
+                if ctx.should_yield() {
+                    return Ok(CmdPoll::Yield);
+                }
+                let end = self.pos.saturating_add(BYTE_CHUNK).min(len);
+                let chunk = if err { self.err.get(self.pos..end) } else { self.out.get(self.pos..end) };
+                if let Some(chunk) = chunk {
+                    if err {
+                        ctx.stderr(chunk)?;
+                    } else {
+                        ctx.stdout(chunk)?;
+                    }
+                }
+                self.pos = end;
+                continue;
+            }
+            if !err {
+                self.phase = P_FLUSH_ERR;
+                self.pos = 0;
+                self.checked = false;
+                continue;
+            }
+            return Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }));
+        }
+    }
+    /// Writes both buffers now: a traversal limit keeps earlier operands' output (section 5.32 row 12).
+    #[inline(never)]
+    fn flush_now(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        for err in [false, true] {
+            let buf: &[u8] = if err { &self.err } else { &self.out };
+            if !ctx.fiber.out_len_ok(buf.len() as u64) {
+                return Err(Fail::Output);
+            }
+            let mut pos = 0usize;
+            while pos < buf.len() {
+                let end = pos.saturating_add(BYTE_CHUNK).min(buf.len());
+                if let Some(chunk) = buf.get(pos..end) {
+                    if err {
+                        ctx.stderr(chunk)?;
+                    } else {
+                        ctx.stdout(chunk)?;
+                    }
+                }
+                pos = end;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl CmdFrame for Loop {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             if self.phase == P_DONE {
-                return Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }));
+                self.phase = P_FLUSH_OUT;
+            }
+            if self.phase >= P_FLUSH_OUT {
+                return self.flush_step(ctx);
             }
             if let Some(access) = self.access.as_mut() {
                 let phase = self.phase;
