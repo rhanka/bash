@@ -61,6 +61,45 @@ both must meet the post-`B` duties in full under their own row keys (§2.4 item 
 **(E13)** The `$SECONDS` check of case 25 requires a separate fresh shell: `sleep 90; echo $SECONDS`
 is `90` only there, and never in the shell already advanced by `sleep 3661` (§6.2 case 25, §7 gate 3).
 
+Round 5 (oracle errata; S2, S5 and S6 only — S1, S3, S4 and S7 unchanged): the snapshots those lanes
+recorded from `just-bash@3.6.0` for PRs #107, #108 and #109 contradict the `ref` texts listed here and
+pin the `unverified` guesses named with them. The lane code already follows the snapshots, so do not
+revert code to the old words; the sections named now state the recorded behaviour and cite the case
+that pins each item. **(E14)** `rmdir` diagnostics read `rmdir: failed to remove '<path>': <reason>`
+and are rendered by the command itself, never through `fs_err::diag`'s `cannot remove` shape (§5.21,
+case `l9b-s5/07`). **(E15)** Bare `rm -f` (no operand, `-f` given) is silent with status 0; the
+`missing operand` row remains only without `-f` (§5.22, case `l9b-s5/11`). **(E16)** `touch` with no
+FILE says `missing file operand`; a short `-d`/`-t` value is always the next word and bytes attached
+after the letter are discarded (`-r` by the same parser shape, still `unverified`); the
+missing-value text is pinned as written (§5.23, cases `l9b-s5/14`, `l9b-s5/16`, `l9b-s5/17`).
+**(E17)** `chmod` with a MODE and no FILE gives the plain `missing operand`, and `-R -v` descendants
+print their absolute walk keys with no operand join and no `real_path` call (§5.24, cases
+`l9b-s5/21`-`l9b-s5/22`). **(E18)** `mktemp --version` prints `mktemp (just-bash) 9.4`; a given bare
+template stays relative without `-p`/`--tmpdir`/`-t`, including under `-d`, `-u`, `-q` and
+`--suffix`; a second template word is `too many templates`; a failed create with no template word
+quotes the default `tmp.XXXXXXXXXX` (§5.25, cases `l9b-s5/25`-`l9b-s5/28`). **(E19)** `seq` compares
+its endpoint with a `1e-10` tolerance in both directions, and its zero-increment error quotes the
+parsed value (`'0'`), never the word as typed (§§5.7.2-5.7.3, cases `l9b-s2/04`, `l9b-s2/06`).
+**(E20)** A missing `base64` wrap value gives the two option-requires-an-argument texts, not
+`invalid wrap size`; `yes` quotes the invalid option's letter, not its dash (§§5.9, 5.12, cases
+`l9b-s2/18`, `l9b-s2/27`). **(E21)** `printf` with no format after a consumed `-v` pair or `--` ends
+at status 1; status 2 remains only for a wholly bare `printf` (§5.11, cases `l9b-s2/23`-`l9b-s2/24`).
+**(E22)** The `date` strftime limits read `bash: strftime: …` through
+`support::limit(ctx, "strftime", …)`, and the formatter cap is `min(maxOutputSize, maxStringLength) - 1`
+(one byte reserved for the newline) (§5.8.0, §5.32 rows 5-6, cases `l9b-s2/07`, `l9b-s2/33`).
+**(E23)** `cp` and `mv` with zero operands and with one operand both print
+`missing destination file operand`; `mv` onto the same literal key is a silent no-op at status 0
+(§§5.26-5.27, cases `l9b-s6/07`, `l9b-s6/10`-`l9b-s6/11`). **(E24)** In `cp` only the row-3
+directory test reads the followed kind (a symlink to a directory is omitted without `-r` and copied
+as a link with `-r`); a directory copied onto an existing file fails with the recorded `EEXIST`
+leak text, not the generic row-7 text (§5.26, cases `l9b-s6/25`, `l9b-s6/28`). **(E25)** `ln` on a
+missing hard target says `failed to access`, and its create failures split by kind:
+`failed to create link` (hard) against `failed to create symbolic link` (`-s`) (§5.28, cases
+`l9b-s6/12`, `l9b-s6/14`-`l9b-s6/15`, `l9b-s6/27`). **(E26)** In `stat` formats `%%` never collapses
+(a non-directive `%` prints and the next byte is rescanned, so `%%s` is `%` plus the size), `-c ''`
+prints the default block, and a trailing `-c` is an option-requires-an-argument error (§5.30, cases
+`l9b-s6/20`, `l9b-s6/24`). The §9.3 item-8 entries those pins settle are removed there.
+
 - **S1**: E1 only (plus: the inner-slash examples of §5.1.2 are `unverified`, case 03 pins them).
   Round 2: E6-E8 only. Round 3: E9 only.
 - **S2**: §5.9/`base64` limits rewritten on the real `Base64Error` variants (`WrappedLineLimit` counts
@@ -74,7 +113,8 @@ is `90` only there, and never in the shell already advanced by `sleep 3661` (§6
   24 only as `24:00` (§5.8.1, cases 10-11). Round 3: case 25 is direct-only with exact
   epoch/`01:01:01`/`00:00:00`/`90` assertions and no negative control (E10, §7 gate 3); reverse date
   strings need E11 approval. Round 4: the `90` (`$SECONDS`) assertion requires a separate fresh shell,
-  never the shell advanced by `sleep 3661` (E13, §6.2 case 25, §7 gate 3).
+  never the shell advanced by `sleep 3661` (E13, §6.2 case 25, §7 gate 3). Round 5: E19-E22 (its date
+  second-60 report item was already in §5.8.1 since Round 2 and needs no change).
 - **S3**: `lines::is_text` replaced by `lines::text_and_bom` on `support::utf8::Utf8Scan`;
   `line_bytes` takes the work callback (§4.2, §5.32 row 3). `rev` drops a text BOM, never prints or
   reverses it (§5.15). §5.32 row 1 is `maxInputBytes` with the `aggregate input size` text (case 22);
@@ -87,14 +127,14 @@ is `90` only there, and never in the shell already advanced by `sleep 3661` (§6
   `P-L9b-16` with `date` (case 15); symbolic `chmod` needs a fresh followed stat per mutation (§5.24);
   `chmod -R` depth is probed, never truncated (§5.32 row 12); `mktemp` exhaustion is status 1, not
   126 (§§5.25, 5.32 row 11). Round 3: `chmod` descendant display is amendable by name (E9);
-  `touch -d` reverse strings need E11 approval.
+  `touch -d` reverse strings need E11 approval. Round 5: E14-E18.
 - **S6**: `copy` takes `recursive`; `symlink(link_target, link_path)` and `hard_link(existing, new)`
   argument order corrected (§§5.26-5.28); `stat %u/%g` read the shell process info, not `Stat`
   (§5.30). Round 2: same-file/self-copy compare literal normalized keys, never `real_path`
   (§§5.26-5.27); directory merge/metadata contract with row `P-L9b-17` (§5.26); traversal bound is a
   pre-flight walk, not a `transfer` counter (§5.32 row 12). Round 3: `cp` basename empty-part is
   amendable by name (E9); §7 gate 3 asserts exact mode and mtime for fresh and merged directories
-  under both `cp` and `mv` (§§6.6, 7).
+  under both `cp` and `mv` (§§6.6, 7). Round 5: E23-E26.
 - **S7**: E2/E3 only (fixture cases excluded locally in S7's test file, §6.7). Round 2: that pending
   exclusion expires at the post-S5/S6 replay gate (§2.4 item 6, §7 gate 2); `-R` counters are owned by
   the S7 frame (§§5.31, 5.32 row 12). Round 3: the pending set covers Group D case 15 (`P-L9b-14`,
@@ -2257,7 +2297,7 @@ Shared files: `short.txt` (`hello\n`), `sixty.txt` (60 times `a`), `bin.dat` (ba
 | 03-seq-basic | `3`, `2 4`, `1 2 7`, `5 -1 1`, `0`, `-3`, `3 1`, `2 2`, `0 0`, `10 -2 0` |
 | 04-seq-decimals | `1.5 3`, `0.1 0.1 0.3`, `0.3 -0.1 0.1`, `1 0.01 1.03`, `1.50 2.5`, `1e-2 3e-2`, `1e-7 2e-7`, `0.000001 0.000002`, `1 2 5.5`, `-0.5 0.5`, `007 9`, `+1 +3`, `5.`, `.5 2`, `1e2 \| wc -l` |
 | 05-seq-width-sep | `-w` rows: `8 10`, `99 100`, `-100 -99`, `-1 1`, `100 -1 98`, `1.5 2.5`; separators: `-s , 3`, `-s ', ' 3`, `-s '' 3`, `-s, 3`, `-s '\n' 3` (literal), options between operands (`seq 1 -w 3`, `seq 1 -s , 3`), `seq -- 3` |
-| 06-seq-errors | bare, `a`, `1 a 3`, `3abc`, `0x10` (empty), `1e` (prints 1), `''`, `' 3'`, zero increments (`1 0 5`, `1 0.0 5` quoted as typed), fourth word ignored, `--separator=: 3`, `-f %g 3`, `-s` last word |
+| 06-seq-errors | bare, `a`, `1 a 3`, `3abc`, `0x10` (empty), `1e` (prints 1), `''`, `' 3'`, zero increments (`1 0 5`, `1 0.0 5`, both quoted as the parsed `0`, E19), fourth word ignored, `--separator=: 3`, `-f %g 3`, `-s` last word |
 | 07-seq-limit | `maxLoopIterations: 1000`: `seq 9999999999999998 10000000000000000` (nothing on stdout, 126), `seq 2000 \| wc -l` (126), `seq 1000 \| wc -l` (1000) |
 | 08-date-epoch | `date -u -d @0` default plus `'+%F %T %s'`, `'+%a %b %e %j %u %w %Z %z'`, `'+%c'`, `'+%D %r %R'`; `@-1`, `@1700000000`, `@253402300799`, `--date=@86400 +%F`, `--date @86400 +%F` |
 | 09-date-grammar | strict (day-safe values): `2024-01-02T03:04:05Z`, `2024-01-02T03:04:05+02:00`, `2024/01/02`, `01/02/2024`, `2024-01-02`, `2024-01-02 12:00` (naive, `'+%F'`), `Jan 2 2024`, `2 Jan 2024` |
@@ -2381,7 +2421,7 @@ Shared files: `a.txt`, `d/f.txt`, `d/sub/g.txt`. mktemp cases set `"capture": { 
 | 18-chmod-octal | `600`, `64`, `0644`, `4755`, `0000`, `12345`, `0` (fs modes), several files, directory operand |
 | 19-chmod-symbolic | `u+x`, `go-w`, `a=r`, `+x`, `+w` (no umask), `u+s`, `o+t`, `u=rwx,g=rx,o=`, `a-rw`, `u+`, `=x` (fs modes) |
 | 20-chmod-x | Group D `P-L9b-12`: `a+X` on a 0640 file (no x added), `a+X` on a 0755 directory, `a+X` after `a-x` on a directory |
-| 21-chmod-errors | `xyz`, `999`, `u`, `q+x`, `g=u`, bare `chmod`, `chmod 600` (missing after), missing file, mixed operands continue |
+| 21-chmod-errors | `xyz`, `999`, `u`, `q+x`, `g=u`, bare `chmod`, `chmod 600` (plain missing operand, E17), missing file, mixed operands continue |
 | 22-chmod-verbose-recurse | `-v` same-mode wording, `-R` tree (dir+files fs modes), `--recursive`, `--verbose`; `--reference=` unrecognized |
 | 23-chmod-scan | `-x` as MODE, `chmod -- 600 f`, options after MODE treated as files |
 | 24-mktemp-default | shapes: default in a volume **with** `/tmp/` seeded by a fixture file; without it → the failed-to-create row; `-d` directory shape |
@@ -2409,7 +2449,7 @@ Shared files: `a.txt`, `b.txt`, `d/f.txt`, `d/sub/g.txt`, `modefile` (mode 384).
 | 07-cp-verbose-scan | `-v` one file and `-v` into a dir (D quoting), `--verbose`, `-a`/`-f` invalid, `--bogus`, bare `cp`, one operand, `--` |
 | 08-cp-symlink | link copied as link (fs kind+target), tree with an inner link (`readlink` proves it) |
 | 09-mv-basic | rename, move into dir, overwrite existing, mode travels, `-f` plain |
-| 10-mv-checks | same file (D), into own subdir (D), `-n` existing leaves both, auto-parent dest, dir into dir (`e1`→`e2/e1`), two sources with a non-dir last |
+| 10-mv-checks | same file (silent no-op, a strict step, E23), into own subdir (D), `-n` existing leaves both, auto-parent dest, dir into dir (`e1`→`e2/e1`), two sources with a non-dir last |
 | 11-mv-verbose-scan | `renamed …` forms (D), `--verbose`, missing operands texts, `--bogus`, `-x` |
 | 12-ln-hard | create + content, append-to-original isolation (copy-on-write fs proof), existing dest (`File exists`), `-f` replace, `-v` line |
 | 13-ln-sym | `-s`, byte-exact relative target via `readlink`, dangling target ok, absolute target, `--symbolic`, `-sv` bundle |
@@ -2643,15 +2683,15 @@ leaf lot and every rejected string fails with a diagnostic, never with other dat
    command form in either engine.
 8. **Open `unverified` points** are tagged inline where they live, and this list is exhaustive for
    §5 (values of `nl` START/INCR errors and WIDTH `2.5` (§5.16),
-   `mktemp` extra-operand text, `--suffix` separate form and `-t` directory strip (§5.25),
+   `mktemp` `--suffix` separate form and `-t` directory strip (§5.25),
    `date -I` vs `-R` precedence, hour-24 with a zero fraction and `tomorrow`/`yesterday` time of day
-   (§§5.8.1-5.8.2), `touch` requires-an-argument text (§5.23), `chmod`
-   options-after-MODE and `-R -v` descendant display path (§5.24), `ln`'s cannot-stat text (§5.28),
+   (§§5.8.1-5.8.2), `touch` `-r` attached bytes (§5.23), `chmod`
+   options-after-MODE (§5.24),
    `ls` `-a`/`-A` order and `-S`/`-t` order (§5.31; symlink sort keys are item 5), `uniq -i`
    non-ASCII folding (§5.13), `rev`'s `-xy` quote and absent `--` (§5.15), `paste` serial
    empty-operand line (§5.17.2), `rmdir` symlink-operand row and `-p` chain stop (§5.21),
    `cp` basename empty-part rule and its `mv` counterpart (§5.26 row 1, §5.27),
-   stat's trailing `-c` and Modify year outside `0..=9999` (§5.30), `dirname` inner-slash
+   stat's Modify year outside `0..=9999` (§5.30), `dirname` inner-slash
    composition (§5.1.2), `printf -v` on a nameref (§5.11, where a chasing snapshot stops the lane
    under §1 instead of being amended)). §3 authorizes a narrow amendment for each point it names
    here and in item 5. Each owner slice pins its own by recording (§7 gate 3);
