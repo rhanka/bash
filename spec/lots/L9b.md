@@ -61,6 +61,45 @@ both must meet the post-`B` duties in full under their own row keys (§2.4 item 
 **(E13)** The `$SECONDS` check of case 25 requires a separate fresh shell: `sleep 90; echo $SECONDS`
 is `90` only there, and never in the shell already advanced by `sleep 3661` (§6.2 case 25, §7 gate 3).
 
+Round 5 (oracle errata; S2, S5 and S6 only — S1, S3, S4 and S7 unchanged): the snapshots those lanes
+recorded from `just-bash@3.6.0` for PRs #107, #108 and #109 contradict the `ref` texts listed here and
+pin the `unverified` guesses named with them. The lane code already follows the snapshots, so do not
+revert code to the old words; the sections named now state the recorded behaviour and cite the case
+that pins each item. **(E14)** `rmdir` diagnostics read `rmdir: failed to remove '<path>': <reason>`
+and are rendered by the command itself, never through `fs_err::diag`'s `cannot remove` shape (§5.21,
+case `l9b-s5/07`). **(E15)** Bare `rm -f` (no operand, `-f` given) is silent with status 0; the
+`missing operand` row remains only without `-f` (§5.22, case `l9b-s5/11`). **(E16)** `touch` with no
+FILE says `missing file operand`; a short `-d`/`-t` value is always the next word and bytes attached
+after the letter are discarded (`-r` by the same parser shape, still `unverified`); the
+missing-value text is pinned as written (§5.23, cases `l9b-s5/14`, `l9b-s5/16`, `l9b-s5/17`).
+**(E17)** `chmod` with a MODE and no FILE gives the plain `missing operand`, and `-R -v` descendants
+print their absolute walk keys with no operand join and no `real_path` call (§5.24, cases
+`l9b-s5/21`-`l9b-s5/22`). **(E18)** `mktemp --version` prints `mktemp (just-bash) 9.4`; a given bare
+template stays relative without `-p`/`--tmpdir`/`-t`, including under `-d`, `-u`, `-q` and
+`--suffix`; a second template word is `too many templates`; a failed create with no template word
+quotes the default `tmp.XXXXXXXXXX` (§5.25, cases `l9b-s5/25`-`l9b-s5/28`). **(E19)** `seq` compares
+its endpoint with a `1e-10` tolerance in both directions, and its zero-increment error quotes the
+parsed value (`'0'`), never the word as typed (§§5.7.2-5.7.3, cases `l9b-s2/04`, `l9b-s2/06`).
+**(E20)** A missing `base64` wrap value gives the two option-requires-an-argument texts, not
+`invalid wrap size`; `yes` quotes the invalid option's letter, not its dash (§§5.9, 5.12, cases
+`l9b-s2/18`, `l9b-s2/27`). **(E21)** `printf` with no format after a consumed `-v` pair or `--` ends
+at status 1; status 2 remains only for a wholly bare `printf` (§5.11, cases `l9b-s2/23`-`l9b-s2/24`).
+**(E22)** The `date` strftime limits read `bash: strftime: …` through
+`support::limit(ctx, "strftime", …)`, and the formatter cap is `min(maxOutputSize, maxStringLength) - 1`
+(one byte reserved for the newline) (§5.8.0, §5.32 rows 5-6, cases `l9b-s2/07`, `l9b-s2/33`).
+**(E23)** `cp` and `mv` with zero operands and with one operand both print
+`missing destination file operand`; `mv` onto the same literal key is a silent no-op at status 0
+(§§5.26-5.27, cases `l9b-s6/07`, `l9b-s6/10`-`l9b-s6/11`). **(E24)** In `cp` the row-3 source
+directory test reads the followed kind (a symlink to a directory is omitted without `-r` and copied
+as a link with `-r`); a directory copied onto an existing file fails with the recorded `EEXIST`
+leak text, not the generic row-7 text (§5.26, cases `l9b-s6/25`, `l9b-s6/28`). **(E25)** `ln` on a
+missing hard target says `failed to access`, and its create failures split by kind:
+`failed to create link` (hard) against `failed to create symbolic link` (`-s`) (§5.28, cases
+`l9b-s6/12`, `l9b-s6/14`-`l9b-s6/15`, `l9b-s6/27`). **(E26)** In `stat` formats `%%` never collapses
+(a non-directive `%` prints and the next byte is rescanned, so `%%s` is `%` plus the size), `-c ''`
+prints the default block, and a trailing `-c` is an option-requires-an-argument error (§5.30, cases
+`l9b-s6/20`, `l9b-s6/24`). The §9.3 item-8 entries those pins settle are removed there.
+
 - **S1**: E1 only (plus: the inner-slash examples of §5.1.2 are `unverified`, case 03 pins them).
   Round 2: E6-E8 only. Round 3: E9 only.
 - **S2**: §5.9/`base64` limits rewritten on the real `Base64Error` variants (`WrappedLineLimit` counts
@@ -74,7 +113,8 @@ is `90` only there, and never in the shell already advanced by `sleep 3661` (§6
   24 only as `24:00` (§5.8.1, cases 10-11). Round 3: case 25 is direct-only with exact
   epoch/`01:01:01`/`00:00:00`/`90` assertions and no negative control (E10, §7 gate 3); reverse date
   strings need E11 approval. Round 4: the `90` (`$SECONDS`) assertion requires a separate fresh shell,
-  never the shell advanced by `sleep 3661` (E13, §6.2 case 25, §7 gate 3).
+  never the shell advanced by `sleep 3661` (E13, §6.2 case 25, §7 gate 3). Round 5: E19-E22 (its date
+  second-60 report item was already in §5.8.1 since Round 2 and needs no change).
 - **S3**: `lines::is_text` replaced by `lines::text_and_bom` on `support::utf8::Utf8Scan`;
   `line_bytes` takes the work callback (§4.2, §5.32 row 3). `rev` drops a text BOM, never prints or
   reverses it (§5.15). §5.32 row 1 is `maxInputBytes` with the `aggregate input size` text (case 22);
@@ -87,14 +127,14 @@ is `90` only there, and never in the shell already advanced by `sleep 3661` (§6
   `P-L9b-16` with `date` (case 15); symbolic `chmod` needs a fresh followed stat per mutation (§5.24);
   `chmod -R` depth is probed, never truncated (§5.32 row 12); `mktemp` exhaustion is status 1, not
   126 (§§5.25, 5.32 row 11). Round 3: `chmod` descendant display is amendable by name (E9);
-  `touch -d` reverse strings need E11 approval.
+  `touch -d` reverse strings need E11 approval. Round 5: E14-E18.
 - **S6**: `copy` takes `recursive`; `symlink(link_target, link_path)` and `hard_link(existing, new)`
   argument order corrected (§§5.26-5.28); `stat %u/%g` read the shell process info, not `Stat`
   (§5.30). Round 2: same-file/self-copy compare literal normalized keys, never `real_path`
   (§§5.26-5.27); directory merge/metadata contract with row `P-L9b-17` (§5.26); traversal bound is a
   pre-flight walk, not a `transfer` counter (§5.32 row 12). Round 3: `cp` basename empty-part is
   amendable by name (E9); §7 gate 3 asserts exact mode and mtime for fresh and merged directories
-  under both `cp` and `mv` (§§6.6, 7).
+  under both `cp` and `mv` (§§6.6, 7). Round 5: E23-E26.
 - **S7**: E2/E3 only (fixture cases excluded locally in S7's test file, §6.7). Round 2: that pending
   exclusion expires at the post-S5/S6 replay gate (§2.4 item 6, §7 gate 2); `-R` counters are owned by
   the S7 frame (§§5.31, 5.32 row 12). Round 3: the pending set covers Group D case 15 (`P-L9b-14`,
@@ -702,14 +742,17 @@ space is skipped, the longest numeric prefix wins, so `3abc` is 3, `0x10` is 0, 
 |---|---|
 | No operand word at all | `seq: missing operand`, 1 |
 | A kept word parses to `None`, or to a non-finite value (`Infinity`, an overflowing exponent) | `seq: invalid floating point argument: '<word as typed>'`, 1 — the first such word, in word order |
-| Three operands and the middle one is zero (including `-0`) | `seq: invalid Zero increment value: '<word as typed>'`, 1 |
+| Three operands and the middle one is zero (including `-0`) | `seq: invalid Zero increment value: '<parsed value>'`, 1 — the quoted text is the parsed value rendered as a JS number, so it is always `'0'` on this row, for `0.0` as for `0` (`ref`, case `l9b-s2/06`) |
 
 With one operand FIRST is 1 and INCREMENT is 1; with two, INCREMENT is 1. Values are f64 throughout.
 
 #### 5.7.3 Generation and formatting (`ref`)
 
-Generate `x = FIRST`, then `x += INCREMENT` while `x <= LAST` (or `x >= LAST` for a negative
-INCREMENT), in f64, with no re-association: the values a script sees are the accumulated doubles. When
+Generate `x = FIRST`, then `x += INCREMENT` while `x <= LAST + 1e-10` (or `x >= LAST - 1e-10` for a
+negative INCREMENT), in f64, with no re-association: the endpoint comparison carries that `1e-10`
+tolerance, so an accumulated value that lands past `LAST` by no more than the tolerance is still
+printed (`ref`, case `l9b-s2/04`: steps of `1e-10` to `3e-10` print five values and steps of `1e-12`
+to `3e-12` print 104), and the values a script sees are the accumulated doubles. When
 the step cannot advance `x` (`1e16 + 1 == 1e16`) or the range is huge, the iteration limit of §5.32 ends
 the exec with nothing printed by `seq`.
 
@@ -740,7 +783,8 @@ Without `-d` the instant is "now": with the `real-clock` grant, `HostReq::Clock`
 `Denied`, any other outcome, or without the grant, `virt_ms()` (§4.4). This is the one place the lot is
 ahead of the driver (§2.5). With `-d` the instant is `parse_date_ms` of §5.8.1 against the same "now".
 Formatting calls `format_strftime(format, ms / 1000 floor-divided toward −∞, None, maxLoopIterations,
-min(maxOutputSize, maxStringLength), …)`: the sub-second part is dropped, so `date -d @-1` is
+min(maxOutputSize, maxStringLength) - 1, …)` (saturating subtraction; one byte is reserved for the
+trailing newline, §5.32 row 6): the sub-second part is dropped, so `date -d @-1` is
 `1969-12-31 23:59:59` and a granted wall clock loses its milliseconds.
 
 #### 5.8.1 `parse_date_ms` — the `-d` grammar (`ref` for the accepted shapes; naive fields read as UTC, `sandbox`)
@@ -824,7 +868,8 @@ its value. GNU's `-i` does not exist (the decoder is always permissive).
 |---|---|
 | `-d`, `--decode` | Decode instead of encode (the wrap value is then ignored, `ref`) |
 | `-w COLS`, `-wCOLS`, `--wrap=COLS`, `--wrap COLS` | Wrap encoded lines after COLS characters; 0 disables wrapping. Default 76 |
-| `-w` or `--wrap` as the last word | The value is missing, which is an invalid wrap size (next row) |
+| `-w` with no following word (also at the end of a bundle) | `base64: option requires an argument -- 'w'`, status 1, nothing read (`ref`, case `l9b-s2/18`) |
+| `--wrap` with no `=` value and no following word | `base64: option '--wrap' requires an argument`, status 1, nothing read (`ref`, same case) |
 | A COLS that is not a finite `parse_f64_prefix` value, or is below 0 | `base64: invalid wrap size`, status 1, nothing read. A valid value is truncated toward zero (`1.5` wraps at 1), `ref` |
 | Another `X` in a short-option word | `base64: invalid option -- 'X'`, status 1 |
 | Another word starting with `--` | `base64: unrecognized option '<word>'`, status 1 |
@@ -913,7 +958,9 @@ slice adds exactly four things, all inside `kernel/src/cmd/printf.rs`:
    - The name is not a shell identifier (`[A-Za-z_][A-Za-z0-9_]*` byte-wise):
      ``printf: `<name>': not a valid identifier``, status 2 (the backquote-apostrophe quoting is the
      reference's own here).
-   - `-v` with a name but no format: the existing no-format answer (usage line, status 2).
+   - No format after a consumed `-v` pair or `--` (`printf -v name`, `printf --`,
+     `printf -v name --`): the usage line with status 1 (`ref`, cases `l9b-s2/23` and `l9b-s2/24`).
+     Only a wholly bare `printf` (no word at all) keeps the pilot's no-format status 2, same usage line.
    - The name is read-only (`ctx.fiber.is_readonly(name)`): `printf: <name>: readonly variable`,
      status 1, and the variable is unchanged. This is checked after formatting, before assigning.
 
@@ -938,8 +985,8 @@ slice adds exactly four things, all inside `kernel/src/cmd/printf.rs`:
 
 Usage: `yes [STRING]...`. Word scan (`ref`): the `--help` rule of §5.0 first; then the first `--` ends
 options, any other word starting with `--` is `yes: unrecognized option '<word>'` and any other word
-starting with `-` and longer than one byte is `yes: invalid option -- '-'` (the reference quotes the
-dash itself, whatever letter follows — its own message bug, kept at parity), both status 1, no output. The remaining words, joined
+starting with `-` and longer than one byte is `yes: invalid option -- '<letter>'` (the bundle form
+of §5.0 quoting the first letter after the dash; `ref`, case `l9b-s2/27`: `-n` quotes `n`), both status 1, no output. The remaining words, joined
 by one space, form the line; with none the line is `y`.
 
 Let `L` be the line length plus 1 (for its `\n`), `C = min(maxOutputSize, maxStringLength)` and
@@ -1204,10 +1251,14 @@ Usage: `rmdir [OPTION]... DIRECTORY...`. Scan as `mkdir`; the `--help` rule of �
 each as the relative path formed by dropping trailing components of the operand as typed — an absolute
 operand stays absolute, `ref`). No operand: `rmdir: missing operand`, 1.
 
-Per operand: `VfsAccess::remove(operand, recursive = false, force = false)`. The reference diagnoses a
+Per operand: `VfsAccess::remove(operand, recursive = false, force = false)`. Every diagnostic of this
+command has the reference's own shape `rmdir: failed to remove '<path as typed>': <reason>` with the
+§4.2 reason words (`ref`, case `l9b-s5/07` for a non-empty, a missing and a file operand alike): it is
+not the `cannot <verb>` shape of `fs_err::diag`, so `rmdir` renders it itself from `fs_err::reason`
+(and `fs_err::fail_of` for `NoSpace`). The reference diagnoses a
 **file** operand as `Not a directory`, which the VFS remove of a file would not do — so first
 `stat(follow = false)`: any kind other than `Dir` (a symlink included, even to a directory) is answered
-through `fs_err::diag(ctx, "rmdir", "remove", operand, NotDirectory)` and never removed (`ref` for a
+with that shape and `NotDirectory` and never removed (`ref` for a
 file operand; the symlink row is `unverified`). When the stat itself fails its code is diagnosed the
 same way and no remove runs. Otherwise the remove runs and its code is diagnosed the same way
 (`NotEmpty` ⇒ `Directory not empty`). With `-p`, after the operand itself the
@@ -1228,7 +1279,8 @@ Usage: `rm [OPTION]... FILE...`. No `--help` (`unrecognized option '--help'`, 1)
 | `-v`, `--verbose` | On each success print `removed '<operand as typed>'\n` — one line per operand, even for a whole `-r` tree (`ref`) |
 | `-d` | Invalid option (as any other letter). `-i` likewise: there is no interactive mode |
 
-No operand (even with `-f` alone): `rm: missing operand`, 1. Per operand, the §4.3 rule-3 shape:
+No operand: with `-f` given, silent with status 0 (`ref`, case `l9b-s5/11`: bare `rm -f` prints
+nothing); without `-f`, `rm: missing operand`, 1 (same case, bare `rm`). Per operand, the §4.3 rule-3 shape:
 
 1. `stat(follow = false)`. On `NotFound`: silent success with `-f`, else `fs_err::diag(ctx, "rm",
    "remove", operand, NotFound)`. Any other error than `NotFound` is diagnosed the same way.
@@ -1248,21 +1300,25 @@ Usage: `touch [OPTION]... FILE...`. No `--help` (`unrecognized option '--help'`,
 |---|---|
 | `-a`, `-m` | Change only the access time / only the modification time (both together = both, the default) |
 | `-c`, `--no-create` | Do not create a missing file (silent, still success, `ref`) |
-| `-d STRING`, `--date STRING` (attached, `=` and separate forms) | The time is `parse_date_ms(STRING, now)` (§5.8.1) instead of now |
-| `-t STAMP` (attached or separate) | The time is `parse_stamp_ms(STAMP, now)`: `[[CC]YY]MMDDhhmm[.ss]` read as UTC against the current virtual year; the §5.8.1 field bounds apply (`DD` 01-31 then rollover, `hh` as there, `mm`/`ss` 00-59) and the seconds default to 0 |
-| `-r REFFILE` (attached or separate) | The time is REFFILE's `stat(follow = true).mtime_ms` |
+| `-d STRING`, `--date STRING`, `--date=STRING` | The time is `parse_date_ms(STRING, now)` (§5.8.1) instead of now |
+| `-t STAMP` | The time is `parse_stamp_ms(STAMP, now)`: `[[CC]YY]MMDDhhmm[.ss]` read as UTC against the current virtual year; the §5.8.1 field bounds apply (`DD` 01-31 then rollover, `hh` as there, `mm`/`ss` 00-59) and the seconds default to 0 |
+| `-r REFFILE` | The time is REFFILE's `stat(follow = true).mtime_ms` |
 
+For a short value option the value is always the **next word**: bytes attached after the option letter
+in the same word are discarded, so `-d1965-03-04` takes the following word as its date text and that
+word is not a FILE operand (`ref` for `-d` and `-t`, case `l9b-s5/14`; `-r` is scanned the same way by
+the same parser shape, `unverified`). The long `--date` keeps its `=` and separate forms (`ref`).
 `-d`, `-t` and `-r`: the last one given wins. This is `GNU` where it counts (`P-L9b-11`): the reference
 consumes `-r` and `-t` **and ignores them** (times stay "now", a missing reference file and a garbage
 stamp are alike silent), and its `-d` reads `@`-numbers as JavaScript year strings (`touch -d @0` sets
 2000-01-01, `@60` sets 1960). The failures of this command (status 1, nothing touched, before any VFS
-call): no FILE operand → `touch: missing operand`; an unparseable `-d` →
+call): no FILE operand → `touch: missing file operand` (`ref`, cases `l9b-s5/14` and `l9b-s5/16`); an unparseable `-d` →
 `touch: invalid date format '<STRING as typed>'` (this text is the reference's own for the strings even
 its parser rejects, `ref`); an unparseable `-t` → `touch: invalid date format '<STAMP>'` (same text,
 `GNU` row); `-r` whose stat fails →
 `touch: failed to get attributes of '<REFFILE>': <reason>` with the §4.2 reason words (`GNU` row). A
 value-taking option with no following word is `touch: option requires an argument -- '<letter>'`,
-status 1 (`unverified`; the slice records it and amends if needed).
+status 1 (`ref`, case `l9b-s5/17` for `-d`).
 
 Per operand (the "now" of §4.4, one time `t` computed once per invocation): `stat(follow = true)`.
 
@@ -1301,8 +1357,8 @@ MODE grammar (`ref`):
 3. Anything else (`999`, `u`, `q+x`, `g=u`): `chmod: invalid mode: '<MODE as typed>'`, status 1,
    nothing touched.
 
-Missing words (`ref`): no MODE → `chmod: missing operand`; MODE and no FILE → `chmod: missing operand
-after '<MODE as typed>'`; both status 1.
+Missing words (`ref`, case `l9b-s5/21`): no MODE and MODE with no FILE both give the plain
+`chmod: missing operand` (no `after '<MODE>'` form); both status 1.
 
 Per FILE: `VfsAccess::chmod(FILE, new_mode)`. The octal form replaces the mode wholesale (the full
 `u32` of row 1) and needs no stat. The symbolic form computes `new_mode` from a **fresh**
@@ -1325,10 +1381,9 @@ target like any operand (V15), never as a link entry. A non-directory operand un
 alone (no walk).
 With `-v`, each success prints `mode of '<path>' changed to <mode>\n` where `<mode>` is the resulting
 mode zero-padded to four octal digits (wider when the value needs it) and `<path>` is the operand as
-typed — under `-R`, the operand joined with the descendant's part below it (the walk key with the
-operand's canonical prefix, from `VfsAccess::real_path(operand)`, stripped — display only, never the
-mutation path or its base mode; any error from that call, or a prefix that does not strip, prints the
-walk key itself; `unverified` for descendants) (`ref` for a
+typed for the operand itself — under `-R` a descendant prints its absolute walk key itself, never an
+operand-joined path and with no `real_path` call (`ref`, case `l9b-s5/22`: `tree3` as typed, then
+`/home/user/tree3/f.txt` and below) (`ref` for a
 plain operand: `0640`; the always-"changed" wording is the reference's, §9.2).
 
 ### 5.25 `mktemp` (S5)
@@ -1342,7 +1397,7 @@ sequence across runs of the same script (`sandbox`, `S-L9b-3`; the reference use
 is enforced by the create itself, below, not by the alphabet.
 
 Scan (`ref`): `--help` rule first; also `-h` prints the help and `--version` prints exactly
-`mktemp (just-bash coreutils) 1.0\n` and exits 0 (both stop wherever they stand, even after the
+`mktemp (just-bash) 9.4\n` and exits 0 (`ref`, case `l9b-s5/28`; both stop wherever they stand, even after the
 template). Bundles are scanned; `p` takes the rest of its word or the next word. `--tmpdir` takes a
 value only in the `=DIR` form (a separate word after it is the TEMPLATE, `ref`); `--suffix` likewise
 (`=` or separate — `unverified` for the separate form, the spec allows it as GNU does).
@@ -1358,18 +1413,19 @@ value only in the `=DIR` form (a separate word after it is the TEMPLATE, `ref`);
 
 **Template resolution** (`ref`). The template defaults to `tmp.XXXXXXXXXX` (ten `X`). The temp directory
 is: the `-p`/`--tmpdir` value when given, else `$TMPDIR` when `-t` or a bare `--tmpdir` is given, else
-`/tmp`; with a bare template and no `-p`/`-t` it is also `/tmp`. When the template contains a `/` it is
+`/tmp`. A **given** template with no `/` stays relative to the cwd unless `-p`, `--tmpdir` or `-t` is
+given — every other option (`-d`, `-u`, `-q`, `--suffix`, or none) keeps it relative (`ref`, cases
+`l9b-s5/25` and `l9b-s5/27`; the §5.34 help text states the same rule): `mktemp foo.XXXXXX` and
+`mktemp -d baz.XXXXXX` print `foo.AbC…`/`baz.…`, while the **default** template (no template word) is
+placed in the temp directory, so plain `mktemp` prints `/tmp/tmp.…`. When the template contains a `/` it is
 used as written and the temp directory does not apply (unless `-p` is given, which makes it
-`<DIR>/<template>`). When it has no `/` it becomes `<tempdir>/<template>` — except a template given
-without any option at all stays relative to the cwd (`mktemp foo.XXXXXX` prints `foo.AbC…`, while plain
-`mktemp` prints `/tmp/tmp.…`). `-t` strips any directory part from the template (`unverified`). What is
+`<DIR>/<template>`). Only under `-p`/`--tmpdir`/`-t` (or for the default template) does a template with
+no `/` become `<tempdir>/<template>`. `-t` strips any directory part from the template (`unverified`). What is
 printed is the path as constructed (relative stays relative). The temp directory is **never created**:
 with no `/tmp` in the volume, plain `mktemp` fails (`ref`).
 
-**Failures** (status 1, suppressed text under `-q`): a second template word →
-`mktemp: too few X's in template '<second word>'` is *not* the text: extra operands are diagnosed as
-`mktemp: extra operand '<second word>'` (`unverified` text, the probe fixed only the status and the
-template error below; the slice records it and amends). A template (after suffix removal) whose final
+**Failures** (status 1, suppressed text under `-q`): a second template word is diagnosed as
+`mktemp: too many templates` with no quoted word (`ref`, case `l9b-s5/25`). A template (after suffix removal) whose final
 component does not end with a run of at least three `X`:
 `mktemp: too few X's in template '<template as typed>'`. A suffix containing `/`:
 `mktemp: invalid suffix '<suffix>', contains directory separator`. Creation: try up to
@@ -1379,7 +1435,8 @@ to `mktemp`) with `VfsAccess::create_exclusive(path, 0o600, false)`
 for a file (the `directory` argument of the kernel call), `VfsAccess::mkdir(path, false, Some(0o700))`
 for `-d`; `Exists` retries with fresh draws, any
 other code (or exhaustion) gives `mktemp: failed to create file via template '<template as typed>':
-<reason>` (`directory` for `-d`), the §4.2 reason words, status 1. With `-u` one name is minted and
+<reason>` (`directory` for `-d`), the §4.2 reason words, status 1; when no template word was given the
+quoted name is the default `tmp.XXXXXXXXXX` (`ref`, case `l9b-s5/26`: `mktemp -p missing`). With `-u` one name is minted and
 printed with no creation and no existence check. On success the printed name plus `\n` is the only
 output.
 
@@ -1416,8 +1473,7 @@ Operand shape, in this order (status 1, nothing copied, each `ref`):
 
 | Shape | stderr |
 |---|---|
-| No operand | `cp: missing file operand` |
-| One operand | `cp: missing destination file operand after '<operand>'` |
+| No operand, or one operand | `cp: missing destination file operand` (the same text for both shapes, with no `after '<operand>'` form; `ref`, case `l9b-s6/07`) |
 | More than two operands and DEST does not resolve to an existing directory | `cp: target '<DEST as typed>' is not a directory` |
 
 Per SOURCE (in order; later sources still run after a failure, final status 1 if any failed):
@@ -1427,10 +1483,14 @@ Per SOURCE (in order; later sources still run after a failure, final status 1 if
    `<DEST>/…` key), it is `<DEST>/<basename of SOURCE as typed>` — the operand minus trailing
    slashes, then the part after its last `/`, kept byte for byte; when that part is empty (SOURCE is `/`
    or ends in `/.` shapes) the destination is DEST itself (`unverified`). Otherwise DEST as typed.
-2. `stat(follow = false)` SOURCE: fails → `cp: cannot stat '<SOURCE>': <reason>`. Every `Dir` test
-   below reads this literal kind, exactly as `transfer` does: a symlink to a directory is a `Symlink`,
-   copied or moved as a link node even with `-r`, and never triggers rows 3 or 5.
-3. SOURCE is a `Dir` and not recursive → `cp: -r not specified; omitting directory '<SOURCE>'`, skip.
+2. `stat(follow = false)` SOURCE: fails → `cp: cannot stat '<SOURCE>': <reason>`. Rows 4-8 read this
+   literal kind, exactly as `transfer` does: a symlink is copied or moved as a link node even with
+   `-r`, and never triggers row 5. Row 3 is the one exception: its directory test reads the
+   **followed** kind, so a symlink to a directory counts as a directory there (`ref`, case
+   `l9b-s6/28`, both halves below).
+3. SOURCE's followed kind is `Dir` and not recursive → `cp: -r not specified; omitting directory
+   '<SOURCE>'`, skip (a symlink to a directory included, without `-r`; with `-r` that same source
+   falls through and is copied as a link node, same case).
 4. **Same file (literal keys)**: let `ks` and `kd` be SOURCE and the final destination made absolute
    against `ctx.cwd()` and lexically normalized as in the opening paragraph (no link is followed, no
    `real_path` call is made; the destination need not exist). When `ks == kd` byte for byte:
@@ -1448,7 +1508,11 @@ Per SOURCE (in order; later sources still run after a failure, final status 1 if
 6. `-n` and the destination exists (`stat(follow = false)` succeeds): silent skip, not a failure.
 7. For a `Dir` source, the traversal pre-flight of §5.32 row 12 on SOURCE (its limit failure ends the
    exec; it is not this row's diagnostic). Then `VfsAccess::copy(SOURCE, final destination,
-   recursive)`; on error `cp: cannot copy '<SOURCE>' to '<final destination>': <reason>` (a `fs_err`
+   recursive)`; on error, one narrow exception first: a literal-`Dir` source failing with `Exists`
+   (its final destination is an existing file) prints the reference's VFS leak
+   `cp: cannot copy '<SOURCE as typed>': EEXIST: file already exists, mkdir '<kd>'` with `kd` the
+   row-4 absolute lexically-normalized destination (`ref`, case `l9b-s6/25`). Every other copy error
+   is `cp: cannot copy '<SOURCE>' to '<final destination>': <reason>` (a `fs_err`
    reason after a custom prefix — the one two-operand diagnostic shape of this slice, written inline,
    not via `diag`; `Code::NoSpace` is `fs_err::fail_of`, never this text, §4.2). Placements already
    made by a failed directory transfer stay (opening contract).
@@ -1463,15 +1527,17 @@ fresh directory nodes included, `P-L9b-17`), minus recursion (a directory moves 
 minus `-r`/`-R`/`-p` (unknown options). Differences, each `ref` unless its row id says otherwise:
 scan options are `-f` (accepted, no observable effect — `rename`'s `transfer` already replaces a
 destination node or merges a directory as in §5.26), `-n` (silent skip when the final destination
-exists; the SOURCE stays), `-v`, `--verbose`; missing-word texts read `mv: missing file operand` and
-`mv: missing destination file operand after '<operand>'`; the per-source rows read: cannot-stat →
-`mv: cannot stat '<SOURCE>': <reason>`; same literal key →
-`mv: '<SOURCE>' and '<destination>' are the same file` (`P-L9b-13`; the command diagnoses it itself —
-left to `transfer`, `mv` on one key would silently succeed as a no-op); into itself (literal prefix,
+exists; the SOURCE stays), `-v`, `--verbose`; the missing-word text is the one
+`mv: missing destination file operand` for zero operands and for one operand alike (no
+`after '<operand>'` form; `ref`, case `l9b-s6/11`); the per-source rows read: cannot-stat →
+`mv: cannot stat '<SOURCE>': <reason>`; same literal key → a silent no-op with status 0: nothing is
+renamed, nothing is printed and it is not a failure (`ref`, case `l9b-s6/10` step 0 — `mv a.txt a.txt`;
+this silences the `kd == ks` part of row 5 for `mv`, and `P-L9b-13` covers only the comparison and
+quoting of messages that are printed); into itself (literal proper prefix,
 every `Dir` source) → `mv: cannot move '<SOURCE>' to a subdirectory of itself, '<destination>'`
 (`P-L9b-13`); rename failure → `mv: cannot move '<SOURCE>' to '<destination>': <reason>`; verbose
 success → `renamed '<SOURCE as typed>' -> '<final destination as constructed>'\n`. Rows 1, 2, 4, 5
-(without its recursive condition), 6, 7 (pre-flight for every `Dir` source, then `rename`) and 8 of
+(without its recursive condition and without its `kd == ks` part), 6, 7 (pre-flight for every `Dir` source, then `rename`) and 8 of
 §5.26 apply with those texts.
 
 ### 5.28 `ln` (S6)
@@ -1485,21 +1551,26 @@ operand` (none), the same with one operand (TARGET alone is not a form), and a t
 
 Per invocation:
 
-1. Without `-f`: `stat(LINK_NAME, follow = false)` succeeds → `ln: failed to create link
-   '<LINK_NAME>': File exists`, status 1. (A hard-link target that is a directory is found in step 3.)
+The create-failure prefix splits by kind everywhere it appears below (steps 1, 2 and 4): a hard link
+reads `ln: failed to create link '<LINK_NAME>': <reason>` and a symbolic link (`-s`) reads
+`ln: failed to create symbolic link '<LINK_NAME>': <reason>` (`ref`, cases `l9b-s6/12`, `l9b-s6/14`,
+`l9b-s6/15` and `l9b-s6/27`).
+
+1. Without `-f`: `stat(LINK_NAME, follow = false)` succeeds → that create-failure text with
+   `File exists` as its reason, status 1. (A hard-link target that is a directory is found in step 3.)
 2. With `-f`: `VfsAccess::remove(LINK_NAME, recursive = false, force = true)` first; a failure other
-   than `NotFound` is `ln: failed to create link '<LINK_NAME>': <reason>`, status 1. This is what makes
+   than `NotFound` is that create-failure text, status 1. This is what makes
    `-n` a no-op: the link node itself is removed, never its target directory's contents (`ref`).
 3. Symlink: `VfsAccess::symlink(TARGET, LINK_NAME)` — the kernel call is
    `symlink(link_target, link_path)`: TARGET is stored byte for byte, never resolved, LINK_NAME is the
-   link created. Hard link: `stat(TARGET, follow = false)`: missing → cannot-stat row
-   (`ln: failed to create hard link '<LINK_NAME>' => '<TARGET>'` is **not** used; the row is
-   `ln: cannot stat '<TARGET>': <reason>`, `unverified` text); a `Dir` →
+   link created. Hard link: `stat(TARGET, follow = false)`: missing →
+   `ln: failed to access '<TARGET>': <reason>` (`ref`, case `l9b-s6/15`; neither a cannot-stat text
+   nor a `failed to create hard link '…' => '…'` text is used); a `Dir` →
    `ln: '<TARGET>': hard link not allowed for directory`; else `VfsAccess::hard_link(TARGET, LINK_NAME)`
    — the kernel call is `hard_link(existing_path, new_path)` (content is shared until first write, L7a;
-   its `Permission` answer maps to the cannot-create row).
-4. Create failure: `ln: failed to create link '<LINK_NAME>': <reason>`, status 1 (a `fs_err` reason
-   after this prefix).
+   its `Permission` answer maps to the create-failure text above).
+4. Create failure: the kind-specific create-failure text above, status 1 (a `fs_err` reason after
+   that prefix).
 5. With `-v`: `'<LINK_NAME as typed>' -> '<TARGET as typed>'\n`, status 0.
 
 ### 5.29 `readlink` (S6)
@@ -1532,16 +1603,21 @@ Usage: `stat [OPTION]... FILE...`. Always follows a final symlink (`stat(follow 
 link-itself mode. Scan: `--help` rule first; `-c FORMAT` (attached or separate; there is no `--format`,
 which is an unrecognized option, `ref`) is the one working option and may repeat (the last wins); `-L`
 has a coverage id but is rejected like every
-other option letter (§5.33); a `-c` standing last with no word after it has the empty format, so
-`stat -c` alone is the missing-operand row (`unverified`). No operand: `stat: missing operand`, 1.
+other option letter (§5.33); a `-c` standing last with no word after it gives
+`stat: option requires an argument -- 'c'`, status 1, before any operand check (`ref`, case
+`l9b-s6/24`). No operand: `stat: missing operand`, 1.
 
 Per operand: `stat(follow = true)`; on failure `stat: cannot stat '<operand>': <reason>` (with
-`fs_err`), the others still print, final status 1. On success, with a FORMAT, one formatted line per
-operand (FORMAT plus `\n`); without, the default block below.
+`fs_err`), the others still print, final status 1. On success, with a non-empty FORMAT, one formatted
+line per operand (FORMAT plus `\n`); with an empty FORMAT (`-c ''`) or with none, the default block
+below (the empty form is `ref`, case `l9b-s6/20`, pinned through its three non-`Modify:` lines).
 
-**Format directives** (everything else is literal — an unknown directive or a trailing `%` prints as
-itself and `%%` prints `%`, `ref`; width and flags between `%` and the letter are not supported and
-print literally, `ref` for `%05s` and `%-10n`):
+**Format directives**: only a `%` directly followed by a letter of the table below is a directive.
+Any other `%` prints one `%` and the following byte is then scanned again from scratch — so `%%`
+prints `%%` (it never collapses), `%%s` prints `%` plus the size, an unknown `%Q` prints `%Q`, and
+width or flags between `%` and the letter make the whole thing print literally (`%05s`, `%-10n`); a
+trailing `%` prints `%` (`ref`: case `l9b-s6/20` for `%%`, `%Q`, the width forms and the trailing
+`%`; the `%%s` shape is from the S6 lane's black-box probes reported with that case):
 
 | Directive | Prints |
 |---|---|
@@ -1670,8 +1746,8 @@ classification order).
 | 2 | Computed output | No command of this lot adds a command output cap of the L9b-1 §5.7 kind. A computed stdout is checked once with `ctx.fiber.out_len_ok(total)` before its first write (rule 5) and the channel then bounds it; `seq` and the S3 filters rely on this row alone | `Fail::Output` (existing text). Exceptions: `cat`/`tee` stream (channel only), `yes` row 10, `date` row 6, `base64` rows 7-8, `mktemp`'s name output is small by construction |
 | 3 | Work units (L9b-1 §4.1 rule 4, §5.7 work row) | the existing `Fail::Work` text; S3 line work follows §4.2 (`index_lines`/`text_and_bom` 1 unit per `BYTE_CHUNK` piece, `line_bytes` 1 per call plus 1 per piece), `paste` charges 1 per output row on top of its read charges, `cat`/`tee` 1 per chunk | `ctx.charge_work` (through the `work` callbacks of §4.2/§5.9) |
 | 4 | String length of an evaluated expression | as on `main` | kernel (`Fail::StringLength`), unchanged |
-| 5 | `date` strftime iteration | `bash: date: iteration limit exceeded (N)` with N = `maxLoopIterations`, when `format_strftime` returns `StrftimeIterations` (its operation counter passed `maxLoopIterations`). `printf %(fmt)T` is **not** this row: it keeps the pilot's mapping (`Fail::StringLength`/`Fail::Output`), §5.11 | `support::limit(ctx, "date", "iteration", N, false, "maxLoopIterations")`; a `charge_work` failure inside the call wins as `Fail::Work` (§5.8.2) |
-| 6 | `date` output | `bash: date: output size limit exceeded (N bytes)` with N = `min(maxOutputSize, maxStringLength)` (the cap passed to `format_strftime`, §5.8.0), when it returns `StrftimeOutputSize`; the limit name is `maxOutputSize` when it is the lower or equal value, else `maxStringLength` (the `slice.rs` rule) | `support::limit(ctx, "date", "output size", N, true, <that name>)` |
+| 5 | `date` strftime iteration | `bash: strftime: iteration limit exceeded (N)` with N = `maxLoopIterations`, when `format_strftime` returns `StrftimeIterations` (its operation counter passed `maxLoopIterations`; `ref`, case `l9b-s2/07`). `printf %(fmt)T` is **not** this row: it keeps the pilot's mapping (`Fail::StringLength`/`Fail::Output`), §5.11 | `support::limit(ctx, "strftime", "iteration", N, false, "maxLoopIterations")`; a `charge_work` failure inside the call wins as `Fail::Work` (§5.8.2) |
+| 6 | `date` output | `bash: strftime: output size limit exceeded (N bytes)` with N = `min(maxOutputSize, maxStringLength) - 1` (the cap passed to `format_strftime`, §5.8.0; one byte is reserved for the trailing newline — `ref`, case `l9b-s2/33`: 24 bytes under a 25 cap), when it returns `StrftimeOutputSize`; the limit name is `maxOutputSize` when it is the lower or equal value, else `maxStringLength` (the `slice.rs` rule) | `support::limit(ctx, "strftime", "output size", N, true, <that name>)` |
 | 7 | `base64` encode gates, in kernel order | `bash: base64: wrapped line limit exceeded (N)` (N = `maxArrayElements`, newline **count**), then `encoded size limit exceeded (N bytes)` (N = `maxStringLength`, encoded length without newlines), then `output size limit exceeded (N bytes)` (N = `maxOutputSize`, total with newlines) — formulas of §5.9, checked before the flattening copy and again by the kernel | `support::limit` per the §5.9 table (`WrappedLineLimit`/`EncodedSizeLimit`/`OutputSizeLimit`) |
 | 8 | `base64` decode gates, in kernel order | `bash: base64: decoded size limit exceeded (N bytes)` (N = `maxStringLength`), then `output size limit exceeded (N bytes)` (N = `maxOutputSize`), over the kernel's decoded-length estimate; never precomputed by the command | `support::limit` per the §5.9 table (`DecodedSizeLimit`/`OutputSizeLimit`) |
 | 9 | `seq` generation | `bash: seq: iteration limit exceeded (N iterations)… maxLoopIterations` when the loop would take a (`maxLoopIterations` + 1)-th step; stdout of the whole invocation stays empty | `Fail::CmdLimit` label `iteration`; counted by the frame per generated value |
@@ -2222,7 +2298,7 @@ Shared files: `short.txt` (`hello\n`), `sixty.txt` (60 times `a`), `bin.dat` (ba
 | 03-seq-basic | `3`, `2 4`, `1 2 7`, `5 -1 1`, `0`, `-3`, `3 1`, `2 2`, `0 0`, `10 -2 0` |
 | 04-seq-decimals | `1.5 3`, `0.1 0.1 0.3`, `0.3 -0.1 0.1`, `1 0.01 1.03`, `1.50 2.5`, `1e-2 3e-2`, `1e-7 2e-7`, `0.000001 0.000002`, `1 2 5.5`, `-0.5 0.5`, `007 9`, `+1 +3`, `5.`, `.5 2`, `1e2 \| wc -l` |
 | 05-seq-width-sep | `-w` rows: `8 10`, `99 100`, `-100 -99`, `-1 1`, `100 -1 98`, `1.5 2.5`; separators: `-s , 3`, `-s ', ' 3`, `-s '' 3`, `-s, 3`, `-s '\n' 3` (literal), options between operands (`seq 1 -w 3`, `seq 1 -s , 3`), `seq -- 3` |
-| 06-seq-errors | bare, `a`, `1 a 3`, `3abc`, `0x10` (empty), `1e` (prints 1), `''`, `' 3'`, zero increments (`1 0 5`, `1 0.0 5` quoted as typed), fourth word ignored, `--separator=: 3`, `-f %g 3`, `-s` last word |
+| 06-seq-errors | bare, `a`, `1 a 3`, `3abc`, `0x10` (empty), `1e` (prints 1), `''`, `' 3'`, zero increments (`1 0 5`, `1 0.0 5`, both quoted as the parsed `0`, E19), fourth word ignored, `--separator=: 3`, `-f %g 3`, `-s` last word |
 | 07-seq-limit | `maxLoopIterations: 1000`: `seq 9999999999999998 10000000000000000` (nothing on stdout, 126), `seq 2000 \| wc -l` (126), `seq 1000 \| wc -l` (1000) |
 | 08-date-epoch | `date -u -d @0` default plus `'+%F %T %s'`, `'+%a %b %e %j %u %w %Z %z'`, `'+%c'`, `'+%D %r %R'`; `@-1`, `@1700000000`, `@253402300799`, `--date=@86400 +%F`, `--date @86400 +%F` |
 | 09-date-grammar | strict (day-safe values): `2024-01-02T03:04:05Z`, `2024-01-02T03:04:05+02:00`, `2024/01/02`, `01/02/2024`, `2024-01-02`, `2024-01-02 12:00` (naive, `'+%F'`), `Jan 2 2024`, `2 Jan 2024` |
@@ -2346,7 +2422,7 @@ Shared files: `a.txt`, `d/f.txt`, `d/sub/g.txt`. mktemp cases set `"capture": { 
 | 18-chmod-octal | `600`, `64`, `0644`, `4755`, `0000`, `12345`, `0` (fs modes), several files, directory operand |
 | 19-chmod-symbolic | `u+x`, `go-w`, `a=r`, `+x`, `+w` (no umask), `u+s`, `o+t`, `u=rwx,g=rx,o=`, `a-rw`, `u+`, `=x` (fs modes) |
 | 20-chmod-x | Group D `P-L9b-12`: `a+X` on a 0640 file (no x added), `a+X` on a 0755 directory, `a+X` after `a-x` on a directory |
-| 21-chmod-errors | `xyz`, `999`, `u`, `q+x`, `g=u`, bare `chmod`, `chmod 600` (missing after), missing file, mixed operands continue |
+| 21-chmod-errors | `xyz`, `999`, `u`, `q+x`, `g=u`, bare `chmod`, `chmod 600` (plain missing operand, E17), missing file, mixed operands continue |
 | 22-chmod-verbose-recurse | `-v` same-mode wording, `-R` tree (dir+files fs modes), `--recursive`, `--verbose`; `--reference=` unrecognized |
 | 23-chmod-scan | `-x` as MODE, `chmod -- 600 f`, options after MODE treated as files |
 | 24-mktemp-default | shapes: default in a volume **with** `/tmp/` seeded by a fixture file; without it → the failed-to-create row; `-d` directory shape |
@@ -2374,7 +2450,7 @@ Shared files: `a.txt`, `b.txt`, `d/f.txt`, `d/sub/g.txt`, `modefile` (mode 384).
 | 07-cp-verbose-scan | `-v` one file and `-v` into a dir (D quoting), `--verbose`, `-a`/`-f` invalid, `--bogus`, bare `cp`, one operand, `--` |
 | 08-cp-symlink | link copied as link (fs kind+target), tree with an inner link (`readlink` proves it) |
 | 09-mv-basic | rename, move into dir, overwrite existing, mode travels, `-f` plain |
-| 10-mv-checks | same file (D), into own subdir (D), `-n` existing leaves both, auto-parent dest, dir into dir (`e1`→`e2/e1`), two sources with a non-dir last |
+| 10-mv-checks | same file (silent no-op, a strict step, E23), into own subdir (D), `-n` existing leaves both, auto-parent dest, dir into dir (`e1`→`e2/e1`), two sources with a non-dir last |
 | 11-mv-verbose-scan | `renamed …` forms (D), `--verbose`, missing operands texts, `--bogus`, `-x` |
 | 12-ln-hard | create + content, append-to-original isolation (copy-on-write fs proof), existing dest (`File exists`), `-f` replace, `-v` line |
 | 13-ln-sym | `-s`, byte-exact relative target via `readlink`, dangling target ok, absolute target, `--symbolic`, `-sv` bundle |
@@ -2608,15 +2684,15 @@ leaf lot and every rejected string fails with a diagnostic, never with other dat
    command form in either engine.
 8. **Open `unverified` points** are tagged inline where they live, and this list is exhaustive for
    §5 (values of `nl` START/INCR errors and WIDTH `2.5` (§5.16),
-   `mktemp` extra-operand text, `--suffix` separate form and `-t` directory strip (§5.25),
+   `mktemp` `--suffix` separate form and `-t` directory strip (§5.25),
    `date -I` vs `-R` precedence, hour-24 with a zero fraction and `tomorrow`/`yesterday` time of day
-   (§§5.8.1-5.8.2), `touch` requires-an-argument text (§5.23), `chmod`
-   options-after-MODE and `-R -v` descendant display path (§5.24), `ln`'s cannot-stat text (§5.28),
+   (§§5.8.1-5.8.2), `touch` `-r` attached bytes (§5.23), `chmod`
+   options-after-MODE (§5.24),
    `ls` `-a`/`-A` order and `-S`/`-t` order (§5.31; symlink sort keys are item 5), `uniq -i`
    non-ASCII folding (§5.13), `rev`'s `-xy` quote and absent `--` (§5.15), `paste` serial
    empty-operand line (§5.17.2), `rmdir` symlink-operand row and `-p` chain stop (§5.21),
    `cp` basename empty-part rule and its `mv` counterpart (§5.26 row 1, §5.27),
-   stat's trailing `-c` and Modify year outside `0..=9999` (§5.30), `dirname` inner-slash
+   stat's Modify year outside `0..=9999` (§5.30), `dirname` inner-slash
    composition (§5.1.2), `printf -v` on a nameref (§5.11, where a chasing snapshot stops the lane
    under §1 instead of being amended)). §3 authorizes a narrow amendment for each point it names
    here and in item 5. Each owner slice pins its own by recording (§7 gate 3);
