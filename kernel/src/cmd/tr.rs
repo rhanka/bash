@@ -558,3 +558,121 @@ impl TrFrame {
         self.squeeze_kind = if !squeeze {
             0
         } else if delete {
+            if has_second { 1 } else { 0 }
+        } else if has_second {
+            1
+        } else {
+            2
+        };
+        self.s1 = s1;
+        self.s2 = s2;
+        self.input = input;
+        Ok(None)
+    }
+
+    fn translate(&self, budget: &Budget, ch: &[u8]) -> Result<KBytes, Fail> {
+        if self.s2.is_empty() {
+            return clone_char(budget, ch);
+        }
+        if self.complement {
+            if contains(&self.s1, ch) {
+                return clone_char(budget, ch);
+            }
+            let last = self.s2.len().saturating_sub(1);
+            return match self.s2.get(last) {
+                Some(c) => clone_char(budget, c.as_slice()),
+                None => clone_char(budget, ch),
+            };
+        }
+        let mut found: Option<usize> = None;
+        for (idx, c) in self.s1.iter().enumerate() {
+            if c.as_slice() == ch {
+                found = Some(idx);
+            }
+        }
+        match found {
+            Some(idx) => {
+                let pick = idx.min(self.s2.len().saturating_sub(1));
+                match self.s2.get(pick) {
+                    Some(c) => clone_char(budget, c.as_slice()),
+                    None => clone_char(budget, ch),
+                }
+            }
+            None => clone_char(budget, ch),
+        }
+    }
+
+    fn process_char(&mut self, budget: &Budget, ch: &[u8]) -> Result<(), Fail> {
+        if self.delete && self.in_set1(ch) {
+            return Ok(());
+        }
+        let candidate = if self.delete || !self.has_second {
+            clone_char(budget, ch)?
+        } else {
+            self.translate(budget, ch)?
+        };
+        let squeezed = match self.squeeze_kind {
+            1 => contains(&self.s2, candidate.as_slice()),
+            2 => self.in_set1(candidate.as_slice()),
+            _ => false,
+        };
+        if squeezed && !self.prev.is_empty() && self.prev.as_slice() == candidate.as_slice() {
+            return Ok(());
+        }
+        self.out.try_extend_from_slice(candidate.as_slice())?;
+        self.prev = candidate;
+        Ok(())
+    }
+}
+
+impl CmdFrame for TrFrame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if !self.started {
+            self.started = true;
+            if let Some(poll) = self.init(ctx)? {
+                return Ok(poll);
+            }
+        }
+        let budget = ctx.live_budget().clone();
+        while self.in_pos < self.input.len() {
+            if self.scanned >= SCAN_STEP {
+                if ctx.should_yield() {
+                    return Ok(CmdPoll::Yield);
+                }
+                self.scanned = 0;
+            }
+            let Some(ch) = self.input.get(self.in_pos..) else { break };
+            let (_, len) = decode_scalar(ch, 0);
+            let piece = self.input.get(self.in_pos..self.in_pos.saturating_add(len)).unwrap_or(b"");
+            let owned: KBytes = bytes_in(piece, &budget)?;
+            self.process_char(&budget, owned.as_slice())?;
+            self.in_pos = self.in_pos.saturating_add(len);
+            self.scanned = self.scanned.saturating_add(len);
+        }
+        if !self.finalized {
+            self.finalized = true;
+            let max_output = lim(ctx, I_OUTPUT_SIZE);
+            let max_string = lim(ctx, I_STRING_LENGTH);
+            let c_out = max_output.min(max_string);
+            if self.out.len() as u64 > c_out {
+                let name = if max_output <= max_string { "maxOutputSize" } else { "maxStringLength" };
+                return Err(support::limit(ctx, "tr", "output size", c_out, true, name));
+            }
+            if !ctx.fiber.out_len_ok(self.out.len() as u64) {
+                return Err(Fail::Output);
+            }
+            ctx.charge_work((self.out.len() as u64).div_ceil(BYTE_CHUNK as u64))?;
+        }
+        while self.written < self.out.len() {
+            if ctx.should_yield() {
+                return Ok(CmdPoll::Yield);
+            }
+            let end = self.written.saturating_add(BYTE_CHUNK).min(self.out.len());
+            if let Some(part) = self.out.get(self.written..end) {
+                ctx.stdout(part)?;
+            }
+            self.written = end;
+        }
+        Ok(CmdPoll::Done(0))
+    }
+}
