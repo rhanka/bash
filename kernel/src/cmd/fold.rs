@@ -101,6 +101,52 @@ fn seg_width(seg: &[u8], byte_mode: bool) -> u64 {
 }
 
 fn fold_line(out: &mut KChunks, line: &[u8], newline: bool, width: u64, breaks: bool, byte_mode: bool) -> Result<(), Fail> {
+    if !breaks {
+        let (mut col, mut pos) = (0u64, 0usize);
+        while pos < line.len() {
+            let len = unit_len(line, pos, byte_mode);
+            let unit = line.get(pos..pos.saturating_add(len)).unwrap_or(b"");
+            let mut uw = unit_width(line, pos, byte_mode, col);
+            if col > 0 && col.saturating_add(uw) > width {
+                out.try_append(b"\n")?;
+                col = 0;
+                uw = unit_width(line, pos, byte_mode, col);
+            }
+            out.try_append(unit)?;
+            col = col.saturating_add(uw);
+            pos = pos.saturating_add(len);
+        }
+    } else {
+        let budget = out.budget().clone();
+        let (mut seg, mut col, mut last_break, mut pos) = (KBytes::new_in(&budget), 0u64, None::<usize>, 0usize);
+        while pos < line.len() {
+            let len = unit_len(line, pos, byte_mode);
+            let unit = line.get(pos..pos.saturating_add(len)).unwrap_or(b"");
+            let uw = unit_width(line, pos, byte_mode, col);
+            if col > 0 && col.saturating_add(uw) > width {
+                match last_break {
+                    Some(p) => {
+                        out.try_append(seg.get(..p.saturating_add(1)).unwrap_or(b""))?;
+                        let mut rest = KBytes::new_in(seg.budget());
+                        rest.try_extend_from_slice(seg.get(p.saturating_add(1)..).unwrap_or(b""))?;
+                        seg = rest;
+                    }
+                    None => { out.try_append(seg.as_slice())?; seg.clear(); }
+                }
+                out.try_append(b"\n")?;
+                col = seg_width(seg.as_slice(), byte_mode);
+                last_break = None;
+                seg.try_extend_from_slice(unit)?;
+                col = col.saturating_add(unit_width(line, pos, byte_mode, col));
+            } else {
+                if line.get(pos) == Some(&b' ') { last_break = Some(seg.len()); }
+                seg.try_extend_from_slice(unit)?;
+                col = col.saturating_add(uw);
+            }
+            pos = pos.saturating_add(len);
+        }
+        out.try_append(seg.as_slice())?;
+    }
     if newline { out.try_append(b"\n")?; }
     Ok(())
 }
