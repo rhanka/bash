@@ -63,7 +63,7 @@ fn scan(ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<Result<(Opts, KVec<usiz
     Ok(Ok((o, ops)))
 }
 
-struct Item { typed: KBytes, stat: Stat, own: Option<Stat> }
+struct Item { typed: KBytes, stat: Stat }
 
 enum StatStep {
     Wait(CmdPoll),
@@ -91,7 +91,7 @@ struct Frame {
     opts: Opts, ops: KVec<KBytes>, given: usize, phase: u8, idx: usize,
     in_flight: Option<VfsAccess>, items: KVec<Item>, diags: KVec<u8>, out: KVec<u8>,
     pos: usize, checked: bool, fail2: bool, emitted: bool,
-    files_idx: KVec<usize>, dirs_idx: KVec<usize>, all_idx: KVec<usize>,
+    all_idx: KVec<usize>,
     build_idx: usize, cur_idx: usize, cur_path: KBytes,
     dir_scanned: bool, dir_work: u64, dir_count: u64, dir_err: Option<Code>, dir_real_done: bool,
     sub: u8, entries: KVec<Entry>, order: KVec<usize>, follow_idx: usize, now_ms: i64,
@@ -166,7 +166,7 @@ impl Frame {
                         let p = bytes_in(self.typed_at(self.idx), ctx.live_budget())?;
                         match self.stat_step(ctx, outcome.take(), &p, true)? {
                             StatStep::Wait(poll) => return Ok(poll),
-                            StatStep::Done(Ok(stat)) => { self.items.try_push(Item { typed: p, stat, own: None })?; }
+                            StatStep::Done(Ok(stat)) => { self.items.try_push(Item { typed: p, stat })?; }
                             StatStep::Done(Err(code)) => {
                                 if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
                                 self.fail2 = true;
@@ -176,83 +176,62 @@ impl Frame {
                         self.idx = self.idx.saturating_add(1);
                         continue;
                     }
-                    self.phase = if self.opts.classify { 1 } else { 2 };
-                    self.idx = 0;
+                    self.phase = 1;
                 }
                 1 => {
-                    if self.idx < self.items.len() {
-                        let p = bytes_in(self.items.get(self.idx).map_or(b"".as_slice(), |it| it.typed.as_slice()), ctx.live_budget())?;
-                        match self.stat_step(ctx, outcome.take(), &p, false)? {
-                            StatStep::Wait(poll) => return Ok(poll),
-                            StatStep::Done(Ok(stat)) => {
-                                if let Some(it) = self.items.as_mut_slice().get_mut(self.idx) { it.own = Some(stat); }
-                            }
-                            StatStep::Done(Err(code)) => { if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); } }
-                        }
-                        self.idx = self.idx.saturating_add(1);
-                        continue;
-                    }
-                    self.phase = 2;
-                }
-                2 => {
-                    for i in 0..self.items.len() {
-                        let s = self.items.get(i).map_or(Kind::File, |it| it.stat.kind);
-                        if s == Kind::Dir { self.dirs_idx.try_push(i)?; } else { self.files_idx.try_push(i)?; }
-                        self.all_idx.try_push(i)?;
-                    }
+                    for i in 0..self.items.len() { self.all_idx.try_push(i)?; }
                     let items = &self.items;
                     let sort = self.opts.sort;
-                    let by_key = |a: &usize, b: &usize| item_cmp(sort, items, *a, *b);
-                    self.files_idx.as_mut_slice().sort_unstable_by(by_key);
-                    self.dirs_idx.as_mut_slice().sort_unstable_by(by_key);
-                    self.all_idx.as_mut_slice().sort_unstable_by(by_key);
-                    if self.opts.reverse {
-                        self.files_idx.as_mut_slice().reverse();
-                        self.dirs_idx.as_mut_slice().reverse();
-                        self.all_idx.as_mut_slice().reverse();
-                    }
+                    insertion_sort(ctx, self.all_idx.as_mut_slice(), |a, b| item_cmp(sort, items, a, b) == Ordering::Less)?;
+                    if self.opts.reverse { self.all_idx.as_mut_slice().reverse(); }
                     let mut block = KVec::new_in(ctx.live_budget());
-                    let list: &[usize] = if self.opts.dir { &self.all_idx } else { &self.files_idx };
-                    for &i in list {
-                        if let Some(it) = self.items.get(i) { render_item(ctx, &self.opts, it, self.now_ms, &mut block)?; }
+                    for &i in self.all_idx.as_slice() {
+                        if let Some(it) = self.items.get(i) {
+                            if !self.opts.dir && it.stat.kind == Kind::Dir { continue; }
+                            render_item(ctx, &self.opts, it, self.now_ms, &mut block)?;
+                        }
                     }
                     self.append_block(&block)?;
                     if self.opts.recursive && !self.opts.dir {
-                        for &i in self.dirs_idx.as_slice().iter().rev() {
+                        for &i in self.all_idx.as_slice().iter().rev() {
                             let (typed, st) = match self.items.get(i) {
-                                Some(it) => (it.typed.as_slice(), it.stat),
-                                None => (b"".as_slice(), pseudo_stat()),
+                                Some(it) if it.stat.kind == Kind::Dir => (it.typed.as_slice(), it.stat),
+                                _ => continue,
                             };
                             let display = bytes_in(typed, ctx.live_budget())?;
                             let fs = bytes_in(typed, ctx.live_budget())?;
                             self.stack.try_push(DirJob { display, fs, depth: 0, headed: true, dir_stat: st })?;
                         }
                     }
-                    self.phase = 3;
+                    self.phase = 2;
                 }
-                3 => {
-                    if self.opts.dir { self.phase = 4; continue; }
+                2 => {
+                    if self.opts.dir { self.phase = 3; continue; }
                     match self.sub {
                         0 => {
                             let job: Option<DirJob> = if self.opts.recursive {
                                 self.stack.pop()
-                            } else if self.build_idx < self.dirs_idx.len() {
-                                let item_idx = self.dirs_idx.get(self.build_idx).copied().unwrap_or(0);
-                                self.build_idx = self.build_idx.saturating_add(1);
-                                self.cur_idx = item_idx;
-                                match self.items.get(item_idx) {
-                                    Some(it) => {
-                                        let display = bytes_in(&it.typed, ctx.live_budget())?;
-                                        let fs = bytes_in(&it.typed, ctx.live_budget())?;
-                                        Some(DirJob { display, fs, depth: 0, headed: self.given > 1, dir_stat: it.stat })
+                            } else if self.build_idx < self.all_idx.len() {
+                                let mut found: Option<DirJob> = None;
+                                while self.build_idx < self.all_idx.len() {
+                                    let item_idx = self.all_idx.get(self.build_idx).copied().unwrap_or(0);
+                                    self.build_idx = self.build_idx.saturating_add(1);
+                                    if let Some(it) = self.items.get(item_idx) {
+                                        if it.stat.kind == Kind::Dir {
+                                            self.cur_idx = item_idx;
+                                            let display = bytes_in(&it.typed, ctx.live_budget())?;
+                                            let fs = bytes_in(&it.typed, ctx.live_budget())?;
+                                            found = Some(DirJob { display, fs, depth: 0, headed: self.given > 1, dir_stat: it.stat });
+                                            break;
+                                        }
                                     }
-                                    None => None,
                                 }
+                                found
                             } else {
                                 None
                             };
                             match job {
-                                None => { self.phase = 4; }
+                                None => { self.phase = 3; }
                                 Some(job) => {
                                     let depth_idx = limit_idx("maxTraversalDepth");
                                     if u64::from(job.depth) > limit_val(ctx, depth_idx) { return Err(traversal_limit(depth_idx)); }
@@ -376,10 +355,10 @@ impl Frame {
                                 for i in 0..self.entries.len() { self.order.try_push(i)?; }
                                 let ents = &self.entries;
                                 let esort = self.opts.sort;
-                                self.order.as_mut_slice().sort_unstable_by(|&a, &b| match (ents.get(a), ents.get(b)) {
-                                    (Some(x), Some(y)) => entry_cmp(esort, x, y),
-                                    _ => Ordering::Equal,
-                                });
+                                insertion_sort(ctx, self.order.as_mut_slice(), |a, b| match (ents.get(a), ents.get(b)) {
+                                    (Some(x), Some(y)) => entry_cmp(esort, x, y) == Ordering::Less,
+                                    _ => false,
+                                })?;
                                 if self.opts.reverse { self.order.as_mut_slice().reverse(); }
                                 self.follow_idx = 0;
                                 self.sub = 2;
@@ -453,7 +432,7 @@ impl Frame {
                         }
                     }
                 }
-                4 => {
+                3 => {
                     if !self.checked { self.checked = true; if !ctx.fiber.out_len_ok(self.out.len() as u64) { return Err(Fail::Output); } }
                     if self.pos < self.out.len() {
                         if ctx.should_yield() { return Ok(CmdPoll::Yield); }
@@ -462,7 +441,7 @@ impl Frame {
                         self.pos = end;
                         continue;
                     }
-                    self.phase = 5;
+                    self.phase = 4;
                     self.pos = 0;
                 }
                 _ => {
@@ -594,10 +573,26 @@ fn render_item(ctx: &CmdCtx<'_>, opts: &Opts, it: &Item, now_ms: i64, block: &mu
     if opts.long { push_long_head(block, ctx, opts, &it.stat, now_ms)?; }
     block.try_extend_from_slice(&it.typed)?;
     if opts.classify {
-        let own = it.own.unwrap_or(it.stat);
-        if let Some(ind) = indicator(own.kind, own.mode) { block.try_push(ind)?; }
+        if let Some(ind) = indicator(it.stat.kind, it.stat.mode) { block.try_push(ind)?; }
     }
     block.try_push(b'\n')?;
+    Ok(())
+}
+
+fn insertion_sort(ctx: &mut CmdCtx<'_>, idx: &mut [usize], less: impl Fn(usize, usize) -> bool) -> Result<(), Fail> {
+    for i in 1..idx.len() {
+        let mut j = i;
+        while j > 0 {
+            ctx.charge_work(1)?;
+            let (a, b) = (idx.get(j - 1).copied().unwrap_or(0), idx.get(j).copied().unwrap_or(0));
+            if less(b, a) {
+                idx.swap(j.saturating_sub(1), j);
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -639,7 +634,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         opts, ops, given, phase: 0, idx: 0, in_flight: None,
         items: KVec::new_in(budget), diags: KVec::new_in(budget), out: KVec::new_in(budget),
         pos: 0, checked: false, fail2: false, emitted: false,
-        files_idx: KVec::new_in(budget), dirs_idx: KVec::new_in(budget), all_idx: KVec::new_in(budget),
+        all_idx: KVec::new_in(budget),
         build_idx: 0, cur_idx: 0, cur_path: KBytes::new_in(budget),
         dir_scanned: false, dir_work: 0, dir_count: 0, dir_err: None, dir_real_done: false,
         sub: 0, entries: KVec::new_in(budget), order: KVec::new_in(budget), follow_idx: 0,
