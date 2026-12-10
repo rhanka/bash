@@ -7,8 +7,13 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "chmod", kind: CommandKin
 
 const HELP: &str = "chmod - change file mode bits\n\nUsage: chmod [OPTIONS] MODE FILE...\n\nOptions:\n  -R      change files recursively\n  -v      output a diagnostic for every file processed\n      --help display this help and exit\n";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase { Load, StatRoot, Walk, StatOne, ChmodOne }
+/// Frame stages: 0 load, 1 stat the recursive root, 2 walk it, 3 fresh stat of one
+/// symbolic target, 4 chmod one target.
+const S_LOAD: u8 = 0;
+const S_ROOT: u8 = 1;
+const S_WALK: u8 = 2;
+const S_STAT: u8 = 3;
+const S_CHMOD: u8 = 4;
 
 #[derive(Clone, Copy)]
 struct Clause { who: u8, op: u8, perm: u8 }
@@ -150,70 +155,74 @@ fn owned(slice: &[u8], ctx: &CmdCtx<'_>) -> Result<KBytes, MemError> {
     crate::util::bytes_in(slice, ctx.live_budget())
 }
 
+/// `ops` holds the mode word first, then the operands as typed; `oct` is `Some` for an
+/// octal mode (the wholesale value) and `None` for a symbolic one, re-parsed per target
+/// from the mode word so the frame owns no clause list. `probe` is the in-flight access
+/// with the shared `cmd_mkdir::Phase` payload carrying the stage number.
 struct Chmod {
     ops: KVec<KBytes>,
-    parsed: Parsed,
-    idx: usize,
-    phase: Phase,
-    in_flight: Option<VfsAccess>,
-    failed: bool,
     targets: KVec<KBytes>,
+    tail: KVec<KBytes>,
+    probe: Option<(super::cmd_mkdir::Phase, VfsAccess)>,
+    idx: usize,
     t_idx: usize,
     pending: u32,
+    stage: u8,
+    oct: Option<u32>,
     max_depth: u32,
     max_entries: u32,
     recursive: bool,
     verbose: bool,
-    tail: KVec<KBytes>,
+    failed: bool,
 }
 
 impl Chmod {
-    fn operand(&self) -> &[u8] { self.ops.get(self.idx).map_or(b"", KBytes::as_slice) }
+    fn operand(&self) -> &[u8] { self.ops.get(self.idx.saturating_add(1)).map_or(b"", KBytes::as_slice) }
     fn target(&self) -> &[u8] { self.targets.get(self.t_idx).map_or(b"", KBytes::as_slice) }
     fn enter_target(&mut self) {
-        match &self.parsed {
-            Parsed::Oct(v) => { self.pending = *v; self.phase = Phase::ChmodOne; }
-            Parsed::Sym(_) => self.phase = Phase::StatOne,
+        match self.oct {
+            Some(v) => { self.pending = v; self.stage = S_CHMOD; }
+            None => self.stage = S_STAT,
         }
     }
     fn next_target(&mut self) {
         self.t_idx = self.t_idx.saturating_add(1);
         if self.t_idx >= self.targets.len() {
-            self.idx = self.idx.saturating_add(1);
-            self.phase = Phase::Load;
+            self.skip_operand();
         } else {
             self.enter_target();
         }
     }
     fn skip_operand(&mut self) {
         self.idx = self.idx.saturating_add(1);
-        self.phase = Phase::Load;
+        self.stage = S_LOAD;
     }
+    fn operand_count(&self) -> usize { self.ops.len().saturating_sub(1) }
 }
 
 impl CmdFrame for Chmod {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
-            if let Some(mut vfs) = self.in_flight.take() {
+            if let Some((_, mut vfs)) = self.probe.take() {
                 match vfs.poll(ctx, outcome.take())? {
-                    VfsPoll::Pending(p) => { self.in_flight = Some(vfs); return Ok(p); }
+                    VfsPoll::Pending(p) => { self.probe = Some((super::cmd_mkdir::Phase::Load(u32::from(self.stage)), vfs)); return Ok(p); }
                     VfsPoll::Ready(reply) => {
-                        match (self.phase, reply) {
-                            (Phase::StatRoot, Ok(VfsReply::Info(st))) => {
+                        match (self.stage, reply) {
+                            (S_ROOT, Ok(VfsReply::Info(st))) => {
                                 if self.recursive && st.kind == Kind::Dir {
-                                    self.phase = Phase::Walk;
+                                    self.stage = S_WALK;
                                 } else {
                                     self.t_idx = 0;
                                     self.enter_target();
                                 }
                             }
-                            (Phase::StatRoot, Err(code)) => {
+                            (S_ROOT, Err(code)) => {
                                 let p = owned(self.operand(), ctx)?;
                                 diag(ctx, &mut self.tail, &p, code)?;
                                 self.failed = true;
                                 self.skip_operand();
                             }
-                            (Phase::Walk, Ok(VfsReply::EntriesPlus(entries))) => {
+                            (S_WALK, Ok(VfsReply::EntriesPlus(entries))) => {
                                 self.targets.clear();
                                 let root = owned(self.operand(), ctx)?;
                                 self.targets.try_push(root)?;
@@ -221,37 +230,42 @@ impl CmdFrame for Chmod {
                                 self.t_idx = 0;
                                 self.enter_target();
                             }
-                            (Phase::Walk, Err(Code::TooLarge)) => {
+                            (S_WALK, Err(Code::TooLarge)) => {
                                 let ix = crate::limits::index_of("maxTraversalEntries").unwrap_or(0);
                                 return Err(MemError::Limit(crate::limits::id_of_index(ix)).into());
                             }
-                            (Phase::Walk, Err(code)) => {
+                            (S_WALK, Err(code)) => {
                                 let p = owned(self.operand(), ctx)?;
                                 diag(ctx, &mut self.tail, &p, code)?;
                                 self.failed = true;
                                 self.skip_operand();
                             }
-                            (Phase::StatOne, Ok(VfsReply::Info(st))) => {
-                                self.pending = match &self.parsed {
-                                    Parsed::Sym(clauses) => apply_sym(clauses, st.mode, st.kind == Kind::Dir),
-                                    Parsed::Oct(v) => *v,
+                            (S_STAT, Ok(VfsReply::Info(st))) => {
+                                let parsed = {
+                                    let w = self.ops.get(0).map_or(b"".as_slice(), KBytes::as_slice);
+                                    parse_mode(w, ctx.live_budget())?
                                 };
-                                self.phase = Phase::ChmodOne;
+                                self.pending = match parsed {
+                                    Some(Parsed::Sym(clauses)) => apply_sym(&clauses, st.mode, st.kind == Kind::Dir),
+                                    Some(Parsed::Oct(v)) => v,
+                                    None => 0,
+                                };
+                                self.stage = S_CHMOD;
                             }
-                            (Phase::StatOne, Err(code)) => {
+                            (S_STAT, Err(code)) => {
                                 let p = owned(self.target(), ctx)?;
                                 diag(ctx, &mut self.tail, &p, code)?;
                                 self.failed = true;
                                 self.next_target();
                             }
-                            (Phase::ChmodOne, Ok(_)) => {
+                            (S_CHMOD, Ok(_)) => {
                                 if self.verbose {
                                     let line = verbose_line(ctx, self.target(), self.pending)?;
                                     self.tail.try_push(line)?;
                                 }
                                 self.next_target();
                             }
-                            (Phase::ChmodOne, Err(code)) => {
+                            (S_CHMOD, Err(code)) => {
                                 let p = owned(self.target(), ctx)?;
                                 diag(ctx, &mut self.tail, &p, code)?;
                                 self.failed = true;
@@ -263,8 +277,8 @@ impl CmdFrame for Chmod {
                 }
                 continue;
             }
-            if self.phase == Phase::Load {
-                if self.idx >= self.ops.len() {
+            if self.stage == S_LOAD {
+                if self.idx >= self.operand_count() {
                     super::cmd_mkdir::flush_tail(ctx, &self.tail, b"mode of '")?;
                     return Ok(CmdPoll::Done(i32::from(self.failed)));
                 }
@@ -272,17 +286,17 @@ impl CmdFrame for Chmod {
                 let first = owned(self.operand(), ctx)?;
                 self.targets.try_push(first)?;
                 self.t_idx = 0;
-                if self.recursive { self.phase = Phase::StatRoot; } else { self.enter_target(); }
+                if self.recursive { self.stage = S_ROOT; } else { self.enter_target(); }
                 continue;
             }
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
-            self.in_flight = Some(match self.phase {
-                Phase::StatRoot => { let p = owned(self.operand(), ctx)?; VfsAccess::stat(ctx, &p, true)? }
-                Phase::Walk => { let p = owned(self.operand(), ctx)?; VfsAccess::walk(ctx, &p, self.max_depth, self.max_entries)? }
-                Phase::StatOne => { let p = owned(self.target(), ctx)?; VfsAccess::stat(ctx, &p, true)? }
+            self.probe = Some((super::cmd_mkdir::Phase::Load(u32::from(self.stage)), match self.stage {
+                S_ROOT => { let p = owned(self.operand(), ctx)?; VfsAccess::stat(ctx, &p, true)? }
+                S_WALK => { let p = owned(self.operand(), ctx)?; VfsAccess::walk(ctx, &p, self.max_depth, self.max_entries)? }
+                S_STAT => { let p = owned(self.target(), ctx)?; VfsAccess::stat(ctx, &p, true)? }
                 _ => { let p = owned(self.target(), ctx)?; VfsAccess::chmod(ctx, &p, self.pending)? }
-            });
+            }));
         }
     }
 }
@@ -316,23 +330,26 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         None => return support::usage_error(ctx, "chmod", b"missing operand", 1),
     };
     let mode_word: &[u8] = args.get(mi).map_or(b"", KBytes::as_slice);
-    let parsed = match parse_mode(mode_word, budget)? {
-        Some(p) => p,
+    let oct = match parse_mode(mode_word, budget)? {
+        Some(Parsed::Oct(v)) => Some(v),
+        Some(Parsed::Sym(_)) => None,
         None => return mode_error(ctx, mode_word),
     };
     if mi.saturating_add(1) >= args.len() { return support::usage_error(ctx, "chmod", b"missing operand", 1); }
     let mut ops = KVec::<KBytes>::new_in(budget);
+    let mode_owned = crate::util::bytes_in(mode_word, budget)?;
+    ops.try_push(mode_owned)?;
     let mut j = mi.saturating_add(1);
     while j < args.len() {
         if let Some(w) = args.get(j) { let o = crate::util::bytes_in(w.as_slice(), budget)?; ops.try_push(o)?; }
         j = j.saturating_add(1);
     }
     let mut frame = Chmod {
-        ops, parsed, idx: 0, phase: Phase::Load, in_flight: None, failed: false,
-        targets: KVec::new_in(budget), t_idx: 0, pending: 0,
+        ops, targets: KVec::new_in(budget), tail: KVec::new_in(budget), probe: None,
+        idx: 0, t_idx: 0, pending: 0, stage: S_LOAD, oct,
         max_depth: limit_u32(ctx, "maxTraversalDepth", u32::MAX),
         max_entries: limit_u32(ctx, "maxTraversalEntries", u32::MAX),
-        recursive, verbose, tail: KVec::new_in(budget),
+        recursive, verbose, failed: false,
     };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
