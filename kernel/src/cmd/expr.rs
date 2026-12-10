@@ -16,6 +16,10 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
     start,
 }];
 
+const CMP_OPS: &[&[u8]] = &[b"=", b"!=", b"<", b"<=", b">", b">="];
+const ADD_OPS: &[&[u8]] = &[b"+", b"-"];
+const MUL_OPS: &[&[u8]] = &[b"*", b"/", b"%"];
+
 /// A kernel failure, or one `expr: <text>` diagnostic line with status 2 (spec 5.5.5).
 enum XErr {
     Fail(Fail),
@@ -194,54 +198,53 @@ impl Parser<'_, '_> {
         Ok(left)
     }
 
-    fn parse_cmp(&mut self, live: bool) -> XResult<KBytes> {
-        let mut left = self.parse_add(live)?;
+    /// One left-associative binary level: `sub (op sub)*` over `ops`.
+    fn parse_bin(
+        &mut self,
+        live: bool,
+        sub: fn(&mut Self, bool) -> XResult<KBytes>,
+        ops: &[&[u8]],
+        apply: fn(&Self, &[u8], &[u8], &[u8]) -> XResult<KBytes>,
+    ) -> XResult<KBytes> {
+        let args = self.args;
+        let mut left = sub(self, live)?;
         loop {
-            let want = match self.peek() {
-                Some(b"=") => Ordering::Equal,
-                Some(b"!=") => Ordering::Equal,
-                Some(b"<") => Ordering::Less,
-                Some(b"<=") => Ordering::Less,
-                Some(b">") => Ordering::Greater,
-                Some(b">=") => Ordering::Greater,
-                _ => break,
-            };
-            let strict = matches!(self.peek(), Some(b"=") | Some(b"!=") | Some(b"<") | Some(b">"));
-            let negate = self.at(b"!=");
+            let Some(op) = args.get(self.pos).map(KBytes::as_slice) else { break };
+            if !ops.contains(&op) { break; }
             self.pos = self.pos.saturating_add(1);
-            let right = self.parse_add(live)?;
-            if live {
-                let ord = cmp_values(left.as_slice(), right.as_slice());
-                let hit = ord == want || (!strict && ord == Ordering::Equal);
-                left = self.const_value(if hit != negate { b"1" } else { b"0" })?;
-            }
+            let right = sub(self, live)?;
+            if live { left = apply(self, left.as_slice(), right.as_slice(), op)?; }
         }
         Ok(left)
+    }
+
+    fn apply_cmp(&self, left: &[u8], right: &[u8], op: &[u8]) -> XResult<KBytes> {
+        let (want, strict) = match op {
+            b"=" | b"!=" => (Ordering::Equal, true),
+            b"<" => (Ordering::Less, true),
+            b"<=" => (Ordering::Less, false),
+            b">" => (Ordering::Greater, true),
+            _ => (Ordering::Greater, false),
+        };
+        let ord = cmp_values(left, right);
+        let hit = ord == want || (!strict && ord == Ordering::Equal);
+        self.const_value(if hit != (op == b"!=") { b"1" } else { b"0" })
+    }
+
+    fn apply_arith(&self, left: &[u8], right: &[u8], op: &[u8]) -> XResult<KBytes> {
+        self.arith(left, right, op.first().copied().unwrap_or(b'*'))
+    }
+
+    fn parse_cmp(&mut self, live: bool) -> XResult<KBytes> {
+        self.parse_bin(live, Self::parse_add, CMP_OPS, Self::apply_cmp)
     }
 
     fn parse_add(&mut self, live: bool) -> XResult<KBytes> {
-        let mut left = self.parse_mul(live)?;
-        while matches!(self.peek(), Some(b"+") | Some(b"-")) {
-            let op = if self.at(b"-") { b'-' } else { b'+' };
-            self.pos = self.pos.saturating_add(1);
-            let right = self.parse_mul(live)?;
-            if live { left = self.arith(left.as_slice(), right.as_slice(), op)?; }
-        }
-        Ok(left)
+        self.parse_bin(live, Self::parse_mul, ADD_OPS, Self::apply_arith)
     }
 
     fn parse_mul(&mut self, live: bool) -> XResult<KBytes> {
-        let mut left = self.parse_colon(live)?;
-        while matches!(self.peek(), Some(b"*") | Some(b"/") | Some(b"%")) {
-            let op = match self.peek().and_then(|t| t.first()) {
-                Some(&b) => b,
-                None => b'*',
-            };
-            self.pos = self.pos.saturating_add(1);
-            let right = self.parse_colon(live)?;
-            if live { left = self.arith(left.as_slice(), right.as_slice(), op)?; }
-        }
-        Ok(left)
+        self.parse_bin(live, Self::parse_colon, MUL_OPS, Self::apply_arith)
     }
 
     /// Checked signed 64-bit arithmetic; `/` truncates toward zero, `%` takes the
