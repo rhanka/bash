@@ -141,16 +141,9 @@ pub(crate) fn start_loop(
 }
 
 fn constructed_dest(dest: &[u8], src: &[u8], budget: &crate::mem::Budget) -> Result<KBytes, Fail> {
-    let mut trimmed = src;
-    while let Some(rest) = trimmed.strip_suffix(b"/") {
-        trimmed = rest;
-    }
-    let base = match trimmed.iter().rposition(|&b| b == b'/') {
-        Some(pos) => trimmed.get(pos.saturating_add(1)..).unwrap_or(b""),
-        None => trimmed,
-    };
+    let base = super::cmd_basename::compute_basename(src, b"");
     let mut out = bytes_in(dest, budget)?;
-    if base.is_empty() {
+    if base.is_empty() || base == b"/" {
         return Ok(out);
     }
     out.try_extend_from_slice(b"/")?;
