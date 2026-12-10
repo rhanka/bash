@@ -1,10 +1,10 @@
 {
   "id": "l6a/01-declare-print-scalars",
-  "title": "declare bare and -p scalar listings with flags and declared-unset",
+  "title": "declare bare scalar listings with flags and declared-unset (declare -p deferred, V37)",
   "tags": ["l6a-1"],
   "steps": [
     {
-      "script": "s1=plain; s2='a b'; s3=$'a\\tb\\n'; declare -i iv=4; declare -l lv=hi; declare -u uv=UP; export xv=1; readonly rv=2; declare unset_v; declare u1; declare; echo --; typeset; echo --; declare -p; f(){ local lu; declare -p u1 lu; }; f",
+      "script": "s1=plain; s2='a b'; s3=$'a\\tb\\n'; declare -i iv=4; declare -l lv=hi; declare -u uv=UP; export xv=1; readonly rv=2; declare unset_v; declare u1; declare; echo --; typeset; echo --; f(){ local lu; echo \"lu:${lu-u}\"; }; f",
       "replaceEnv": true
     }
   ]

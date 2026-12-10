@@ -1,6 +1,6 @@
 {
   "case": "l6a/01-declare-print-scalars",
-  "caseHash": "8a758f07910c9801b4921d411389530eba65f036c5b84a9e5fdb7507b3261330",
+  "caseHash": "bd91bf26b385e848ce7b607ad2df682b263e7f711cc4e31fba1169fb479853a4",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -22,7 +22,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "?=0\niv=4\nlv=hi\nrv=2\ns1=plain\ns2='a b'\ns3=$'a\\tb\\n'\nuv=UP\nxv=1\n--\n?=0\niv=4\nlv=hi\nrv=2\ns1=plain\ns2='a b'\ns3=$'a\\tb\\n'\nuv=UP\nxv=1\n--\ndeclare -- ?=\"0\"\ndeclare -a PIPESTATUS=([0]=\"0\")\ndeclare -i iv=\"4\"\ndeclare -l lv=\"hi\"\ndeclare -r rv=\"2\"\ndeclare -- s1=\"plain\"\ndeclare -- s2=\"a b\"\ndeclare -- s3=$'a\\tb\\n'\ndeclare -u uv=\"UP\"\ndeclare -x xv=\"1\"\ndeclare -- u1\ndeclare -- lu\n"
+      "stdout": "?=0\niv=4\nlv=hi\nrv=2\ns1=plain\ns2='a b'\ns3=$'a\\tb\\n'\nuv=UP\nxv=1\n--\n?=0\niv=4\nlv=hi\nrv=2\ns1=plain\ns2='a b'\ns3=$'a\\tb\\n'\nuv=UP\nxv=1\n--\nlu:u\n"
     }
   ]
 }

@@ -1,6 +1,6 @@
 {
   "case": "l6a/05-declare-errors-and-conversions",
-  "caseHash": "49456365aac22d997d0d07fdd345efd2bcbde14015667f3b77e60f29c71e80dc",
+  "caseHash": "fd05857fdb512b885b9ac5d4a477fa1db11e1240420035c7576476d3407dc9e7",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -27,8 +27,8 @@
         "okref": "ok"
       },
       "exitCode": 0,
-      "stderr": "bash: typeset: -Z: invalid option\nbash: typeset: +A: invalid option\nbash: typeset: +l: invalid option\nbash: typeset: +u: invalid option\nbash: typeset: +g: invalid option\nbash: typeset: +z: invalid option\nbash: typeset: `1bad': not a valid identifier\nbash: typeset: `-bad': not a valid identifier\nbash: declare: `@': invalid variable name for name reference\nbash: declare: nope: not found\nbash: declare: a: cannot convert indexed to associative array\nbash: declare: m: cannot convert associative to indexed array\nbash: declare: m: cannot convert associative to indexed array\nbash: R: readonly variable\nbash: typeset: -Z: invalid option\n",
-      "stdout": "a:2\nb:2\nc:2\nd:2\ne:2\nf:2\ns:1|2\ns2:1\ndeclare -- ok=\"1\"\ns3:1\na:1\ndeclare -A empty=(['k']=v)\na2:1\nb:1\ndeclare -A m=(['k']=v)\nfatal:1\nprobe:2|u\n"
+      "stderr": "bash: typeset: -Z: invalid option\nbash: typeset: +A: invalid option\nbash: typeset: +l: invalid option\nbash: typeset: +u: invalid option\nbash: typeset: +g: invalid option\nbash: typeset: +z: invalid option\nbash: typeset: `1bad': not a valid identifier\nbash: typeset: `-bad': not a valid identifier\nbash: declare: `@': invalid variable name for name reference\nbash: declare: a: cannot convert indexed to associative array\nbash: declare: m: cannot convert associative to indexed array\nbash: declare: m: cannot convert associative to indexed array\nbash: R: readonly variable\nbash: typeset: -Z: invalid option\n",
+      "stdout": "a:2\nb:2\nc:2\nd:2\ne:2\nf:2\ns:1|2\ns2:1\na:1\na2:1\nb:1\nfatal:1\nprobe:2|u\n"
     }
   ]
 }

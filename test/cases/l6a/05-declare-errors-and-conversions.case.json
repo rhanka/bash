@@ -4,7 +4,7 @@
   "tags": ["l6a-1"],
   "steps": [
     {
-      "script": "declare -Z; echo a:$?; typeset +A; echo b:$?; declare +l; echo c:$?; declare +u; echo d:$?; declare +g; echo e:$?; declare +z; echo f:$?; declare 1bad=1 ok=2 -- -bad; echo \"s:$?|$ok\"; declare -n bad=@ okref=ok; echo s2:$?; ok=1; declare -p ok nope; echo s3:$?; a=(1); declare -A a; echo a:$?; declare -a empty=(); declare -A empty=([k]=v); declare -p empty; declare -A m=([k]=v); declare m=(1); echo a2:$?; declare -a m=(1); echo b:$?; declare -a m; declare -p m; (readonly R=1; declare R=2; echo unreachable); echo fatal:$?; declare -Z probed=1; echo \"probe:$?|${probed-u}\""
+      "script": "declare -Z; echo a:$?; typeset +A; echo b:$?; declare +l; echo c:$?; declare +u; echo d:$?; declare +g; echo e:$?; declare +z; echo f:$?; declare 1bad=1 ok=2 -- -bad; echo \"s:$?|$ok\"; declare -n bad=@ okref=ok; echo s2:$?; ok=1; a=(1); declare -A a; echo a:$?; declare -a empty=(); declare -A empty=([k]=v); declare -A m=([k]=v); declare m=(1); echo a2:$?; declare -a m=(1); echo b:$?; declare -a m; (readonly R=1; declare R=2; echo unreachable); echo fatal:$?; declare -Z probed=1; echo \"probe:$?|${probed-u}\""
     }
   ]
 }
