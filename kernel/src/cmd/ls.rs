@@ -93,7 +93,7 @@ struct Frame {
     pos: usize, checked: bool, fail2: bool, emitted: bool,
     files_idx: KVec<usize>, dirs_idx: KVec<usize>, all_idx: KVec<usize>,
     build_idx: usize, cur_idx: usize, cur_path: KBytes,
-    dir_scanned: bool, dir_work: u64, dir_count: u64, dir_err: Option<Code>,
+    dir_scanned: bool, dir_work: u64, dir_count: u64, dir_err: Option<Code>, dir_real_done: bool,
     sub: u8, entries: KVec<Entry>, order: KVec<usize>, follow_idx: usize, now_ms: i64,
     clock_asked: bool, clock_done: bool,
     stack: KVec<DirJob>, cur_display: KBytes, cur_fs: KBytes,
@@ -275,12 +275,30 @@ impl Frame {
                                     self.dir_work = 0;
                                     self.dir_count = 0;
                                     self.dir_err = None;
+                                    self.dir_real_done = false;
                                     self.entries.clear();
                                     self.sub = 1;
                                 }
                             }
                         }
                         1 => {
+                            if !self.dir_scanned && !self.dir_real_done {
+                                if let Some(vfs) = self.in_flight.as_mut() {
+                                    match vfs.poll(ctx, outcome.take())? {
+                                        VfsPoll::Pending(poll) => return Ok(poll),
+                                        VfsPoll::Ready(reply) => {
+                                            self.in_flight = None;
+                                            self.dir_real_done = true;
+                                            if let Ok(VfsReply::Path(p)) = reply { self.cur_path = p; }
+                                        }
+                                    }
+                                } else {
+                                    if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                                    ctx.charge_work(1)?;
+                                    match VfsAccess::real_path(ctx, &self.cur_fs) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
+                                    continue;
+                                }
+                            }
                             if !self.dir_scanned {
                                 if let Some(vfs) = self.in_flight.as_mut() {
                                     match vfs.poll(ctx, outcome.take())? {
@@ -434,6 +452,7 @@ impl Frame {
                         continue;
                     }
                     self.phase = 5;
+                    self.pos = 0;
                 }
                 _ => {
                     if !self.checked { self.checked = true; if !ctx.fiber.out_len_ok(self.diags.len() as u64) { return Err(Fail::Output); } }
@@ -611,7 +630,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         pos: 0, checked: false, fail2: false, emitted: false,
         files_idx: KVec::new_in(budget), dirs_idx: KVec::new_in(budget), all_idx: KVec::new_in(budget),
         build_idx: 0, cur_idx: 0, cur_path: KBytes::new_in(budget),
-        dir_scanned: false, dir_work: 0, dir_count: 0, dir_err: None,
+        dir_scanned: false, dir_work: 0, dir_count: 0, dir_err: None, dir_real_done: false,
         sub: 0, entries: KVec::new_in(budget), order: KVec::new_in(budget), follow_idx: 0,
         now_ms: ctx.fiber.shell.virt_ms.get() as i64, clock_asked: false, clock_done: false,
         stack: KVec::new_in(budget), cur_display: KBytes::new_in(budget), cur_fs: KBytes::new_in(budget),
