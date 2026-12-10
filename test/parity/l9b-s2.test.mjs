@@ -1,5 +1,6 @@
-// L9b S2 parity replay + Group D direct asserts (case 33, proposed S-L9b-4;
-// case 22, proposed P-L9b-18/P-L9b-19).
+// L9b S2 parity replay + Group D direct asserts (case 33, proposed S-L9b-4).
+// Case 22 steps 4-5 now match the recorded snapshots (nameref chase and array
+// scalar read fixed under BR01-EX1), so no exclusion row is keyed for them.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -25,15 +26,6 @@ defineParityTests({
       // "bash: seq: output size limit exceeded (25 bytes)". Divergent steps:
       // 0 and 2 (stderr text only; stdout, status 126 and limitName match).
       "l9b-s2/33-seq-outputcap": "S-L9b-4",
-      // Group D (proposed P-L9b-18, P-L9b-19): step 4, printf -v on an array
-      // name — the reference reads $a as the new scalar while ${a[0]} keeps
-      // its element; the kernel scalar read prefers element 0. Step 5,
-      // printf -v on a nameref — the reference writes through to the target
-      // ($r and $target both newval) and `declare -p r` prints the nameref;
-      // the kernel sets the nameref entry itself with no chase in the
-      // command (section 5.11), so $r reads empty, $target keeps its value,
-      // and `declare -p r` prints nothing. Divergent steps: 4 and 5.
-      "l9b-s2/22-printf-v-scope": "P-L9b-18, P-L9b-19",
     },
   },
   reportPath: path("../../tmp/parity-report-l9b-s2.json"),
@@ -60,7 +52,7 @@ test("l9b-s2/33-seq-outputcap (Group D S-L9b-4): Fail::Output text, step 1 stric
   }
 });
 
-test("l9b-s2/22-printf-v-scope (Group D P-L9b-18, P-L9b-19): steps 0-3 strict, 4-5 kernel", async () => {
+test("l9b-s2/22-printf-v-scope: every step matches the snapshot (BR01-EX1)", async () => {
   const c = JSON.parse(readFileSync(path("../cases/l9b-s2/22-printf-v-scope.case.json"), "utf8"));
   const snap = JSON.parse(readFileSync(path("../cases/l9b-s2/22-printf-v-scope.snap.json"), "utf8"));
   const flags = [];
@@ -68,16 +60,13 @@ test("l9b-s2/22-printf-v-scope (Group D P-L9b-18, P-L9b-19): steps 0-3 strict, 4
     cwd: c.cwd,
     coverage: { hit: (f) => { if (f.startsWith("cmd:flag:")) flags.push(f); } },
   });
-  // Steps 0-3 are unaffected: assert snapshot equality for them
-  // (section 2.4 item 5). Steps 4-5 assert the kernel values exactly.
-  const kernelSteps = {
-    4: ["[one][one][two]", "", 0],
-    5: ["[][old]", "", 0],
-  };
+  // Every step asserts snapshot equality, steps 4-5 included: step 4 reads
+  // the new scalar while ${a[0]} keeps its element, and step 5 writes through
+  // the nameref to its target (BR01-EX1).
   for (let i = 0; i < c.steps.length; i++) {
     const step = c.steps[i];
     const r = await bash.exec(step.script, step.stdin !== undefined ? { stdin: step.stdin } : {});
-    const expected = kernelSteps[i] ?? [snap.steps[i].stdout, snap.steps[i].stderr, snap.steps[i].exitCode];
+    const expected = [snap.steps[i].stdout, snap.steps[i].stderr, snap.steps[i].exitCode];
     assert.deepEqual([r.stdout, r.stderr, r.exitCode], expected, `step ${i}: ${step.script}`);
   }
   assert.deepEqual(flags, [
