@@ -36,7 +36,10 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         } else { ops.try_push(i)?; }
         i = i.saturating_add(1);
     }
-    if ops.is_empty() { return support::usage_error(ctx, "rm", b"missing operand", 1); }
+    if ops.is_empty() {
+        if force { return Ok(CmdPoll::Done(0)); }
+        return support::usage_error(ctx, "rm", b"missing operand", 1);
+    }
     let mut frame = Rm { args, ops, idx: 0, recursive, force, verbose, phase: Phase::Load, in_flight: None, failed: false, cur: KBytes::new_in(budget), out: KBytes::new_in(budget), out_pos: 0 };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
