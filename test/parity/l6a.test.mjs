@@ -1,4 +1,5 @@
-// L6a-1 parity replay (declare/typeset, local, readonly, export) + direct Group D assertions (V31–V34).
+// L6a-1 parity replay (declare/typeset, local) + direct Group D assertions (V31–V34).
+// readonly/export L6a semantics move to the L6a-1b follow-up patch (tmp/readonly-export-followup.patch).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -23,17 +24,13 @@ test("l6a/43-div-declare-g-shadowed-local (V31): declare -g updates the hidden g
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["inner:inner_loc\nouter:outer_loc\ntop:newglob_tail\nin:loc\nout:glob1 glob2\n", "", 0]);
 });
 
-test("l6a/44-div-nameref-readonly-and-cycles (V32): readonly referent fatal, cycle recoverable", async () => {
+test("l6a/44-div-nameref-readonly-and-cycles (V32): readonly referent fatal via declare, cycle recoverable", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec(
-    "(readonly R=keep; declare -n nr=R; declare nr=hack; echo no); echo d:$?; (readonly R=keep; declare -n nr=R; export nr=hack; echo no); echo x:$?; (readonly R=keep; declare -n nr=R; readonly nr=hack; echo no); echo r:$?; dest=old; declare -n nr=dest; export nr=new; echo \"dest=$dest\"; declare -n c1=c2 c2=c1; declare c1=x; echo cyc:$?",
+    "(readonly R=keep; declare -n nr=R; declare nr=hack; echo no); echo d:$?; dest=old; declare -n nr=dest; declare nr=new; echo \"dest=$dest\"; declare -n c1=c2 c2=c1; declare c1=x; echo cyc:$?",
   );
   assert.deepEqual(
     [r.stdout, r.stderr, r.exitCode],
-    [
-      "d:1\nx:1\nr:1\ndest=new\ncyc:1\n",
-      "bash: R: readonly variable\nbash: R: readonly variable\nbash: R: readonly variable\nbash: c1: circular name reference\n",
-      0,
-    ],
+    ["d:1\ndest=new\ncyc:1\n", "bash: R: readonly variable\nbash: c1: circular name reference\n", 0],
   );
 });
 
@@ -44,27 +41,17 @@ test("l6a/48-div-cap-decl-export-append (V33): declaration caps exit 126 with ro
       executionLimits: { maxStringLength: 16, maxArrayElements: 3 },
       env: { x: "0123456789", d: "0123456789" },
     });
-  const r0 = await capped().exec("keep=ok; export y=changed x+=abcdefg");
-  assert.deepEqual([r0.stdout, r0.stderr, r0.exitCode], ["", "bash: export: string length limit exceeded (16 bytes)\n", 126]);
-  assert.equal(r0.env.keep, "ok");
-  assert.equal(r0.env.y, undefined);
-  assert.equal(r0.env.x, "0123456789");
   const r1 = await capped().exec("declare d+=abcdefg");
   assert.deepEqual([r1.stderr, r1.exitCode], ["bash: declare: string length limit exceeded (16 bytes)\n", 126]);
   assert.equal(r1.env.d, "0123456789");
   const r2 = await capped().exec("f(){ local l=0123456789; local l+=abcdefg; }; f");
   assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["", "bash: local: string length limit exceeded (16 bytes)\n", 126]);
-  const r3 = await capped().exec("readonly r=0123456789; readonly r+=abcdefg");
-  assert.deepEqual([r3.stderr, r3.exitCode], ["bash: readonly: string length limit exceeded (16 bytes)\n", 126]);
   const r4 = await capped().exec("keep=ok; declare -a a=(1 2 3 4)");
   assert.deepEqual([r4.stderr, r4.exitCode], ["bash: array element limit exceeded (3)\n", 126]);
   assert.equal(r4.env.keep, "ok");
   const r5 = await capped().exec("keep=ok; f(){ local -a a=(1 2 3 4); }; f");
   assert.deepEqual([r5.stderr, r5.exitCode], ["bash: array element limit exceeded (3)\n", 126]);
   assert.equal(r5.env.keep, "ok");
-  const r6 = await capped().exec("keep=ok; readonly -a a=(1 2 3 4)");
-  assert.deepEqual([r6.stderr, r6.exitCode], ["bash: array element limit exceeded (3)\n", 126]);
-  assert.equal(r6.env.keep, "ok");
 });
 
 test("l6a/04b-declare-f-listings-deferred (V35): -f/-F rejected as unknown, no side effects", async () => {
@@ -91,11 +78,9 @@ test("l6a/02-declare-print-arrays-filters (V37): declare -p rejected, bare -a/-A
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["pi:a|b c\np:2\na:0\nA:0\n", "bash: typeset: -p: invalid option\n", 0]);
 });
 
-test("l6a/01-declare-print-scalars (V38): bare declare/readonly/export listings deferred", async () => {
-  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
-    "s1=x; declare; echo \"d:$?|$s1\"; ro=v; readonly; echo \"r:$?|$ro\"; export EX=1; export; echo \"e:$?|$EX\"",
-  );
-  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["d:0|x\nr:0|v\ne:0|1\n", "", 0]);
+test("l6a/01-declare-print-scalars (V38): bare declare listings deferred", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec("s1=x; declare; echo \"d:$?|$s1\"");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["d:0|x\n", "", 0]);
 });
 
 test("l6a/52-div-subscript-above-max-safe-int (V34): oversized declaration subscript rejected", async () => {
