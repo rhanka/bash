@@ -186,7 +186,7 @@ impl Fiber {
         entry.attrs = attrs.map_or(0, |a| a.0);
         entry.has_attrs = attrs.is_some();
         entry.array_pending = true;
-        drop(undo.insert(name, entry)?);
+        let _ = undo.insert(name, entry)?;
         Ok(())
     }
 
@@ -219,7 +219,7 @@ impl Fiber {
         entry.array = a;
         entry.was_exported = exported;
         entry.was_global_declared = declared;
-        drop(undo.insert(name, entry)?);
+        let _ = undo.insert(name, entry)?;
         Ok(())
     }
 
@@ -1029,7 +1029,7 @@ impl Fiber {
 
 }
 impl Fiber {
-    pub(super) fn listing_no_operands(&mut self, kind: DeclKind, flags: &DeclFlags) -> Result<(), Fail> {
+    pub(super) fn listing_no_operands(&mut self, kind: DeclKind, _flags: &DeclFlags) -> Result<(), Fail> {
         match kind {
             DeclKind::Local => {
                 self.print_locals()?;
