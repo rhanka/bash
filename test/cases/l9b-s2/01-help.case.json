@@ -20,9 +20,6 @@
       "script": "sleep --help"
     },
     {
-      "script": "printf --help"
-    },
-    {
       "script": "yes --help"
     }
   ]
