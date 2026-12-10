@@ -1,6 +1,6 @@
 {
   "case": "l9b-s6/05-cp-dirs",
-  "caseHash": "e2ecdd3ceff1562d08db83fa76978a35178dc92eaafd1ff2147e968153aca8c0",
+  "caseHash": "0b13e8bbd1eb5b7fbb868dbe56281bcb813bbdcf2dbda5b83ab8ae5a498b7490",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -33,6 +33,24 @@
       "mode": 493
     },
     "/home/user/copy3/g.txt": {
+      "content": {
+        "base64": "Z2VlCg=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/parent/d/f.txt": {
+      "content": {
+        "base64": "ZWZmCg=="
+      },
+      "kind": "file",
+      "mode": 420
+    },
+    "/home/user/parent/d/sub": {
+      "kind": "directory",
+      "mode": 493
+    },
+    "/home/user/parent/d/sub/g.txt": {
       "content": {
         "base64": "Z2VlCg=="
       },
@@ -147,6 +165,46 @@
       },
       "exitCode": 1,
       "stderr": "cp: target 'copy4' is not a directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "keep\neff\n"
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 1,
+      "stderr": "cp: cannot copy 'd': EEXIST: file already exists, mkdir '/home/user/a.txt'\n",
       "stdout": ""
     }
   ]

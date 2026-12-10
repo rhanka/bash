@@ -1,12 +1,12 @@
 {
   "case": "l9b-s6/30-pipeline",
-  "caseHash": "f2f9896a870d6a22a2f543eed537f348edf4822d8c1ad3add2655198a24936a8",
+  "caseHash": "a35c2e751df826ee78fe5fdac51f22aeee2528dac31a3e5b790981a650ce0845",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
   },
   "fs": {
-    "/home/user/p2.txt": {
+    "/home/user/p1.txt": {
       "content": {
         "base64": "YWxwaGEK"
       },
@@ -19,10 +19,6 @@
       },
       "kind": "file",
       "mode": 420
-    },
-    "/home/user/plink": {
-      "kind": "symlink",
-      "target": "p2.txt"
     }
   },
   "status": "recorded",
@@ -46,66 +42,6 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "alpha\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "p2.txt\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "7\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "6\n"
     },
     {
       "env": {
