@@ -1,0 +1,49 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": {
+      "content": "h",
+      "mode": 420
+    },
+    "/w/a.txt": {
+      "content": "a",
+      "mode": 420
+    },
+    "/w/b.txt": {
+      "content": "b",
+      "mode": 420
+    },
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/test-file-binary",
+  "steps": [
+    {
+      "script": "for l in f e ./f missing '' .; do for r in f e ./f missing '' .; do test \"$l\" -ef \"$r\"; echo \"ef:$l:$r:$?\"; done; done; for p in 'f|f' 'f|./f' './f|f' 'e|e' 'd|d' '|' '|.' '.|' '.|.' 'f|missing' 'missing|f' 'e|missing' 'missing|e' 'missing|missing' '|missing' 'missing|' '.|missing' 'missing|.' 'd|missing' 'missing|d' './f|missing'; do l=${p%%|*}; r=${p#*|}; test \"$l\" -nt \"$r\"; n=$?; test \"$l\" -ot \"$r\"; o=$?; echo \"cmp:$l:$r:$n$o\"; done"
+    }
+  ],
+  "tags": [
+    "l6b1-s1",
+    "test",
+    "fs"
+  ],
+  "title": "test -nt, -ot, and -ef over same-mtime fixtures"
+}
