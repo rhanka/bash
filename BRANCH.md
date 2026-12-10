@@ -50,14 +50,14 @@ slice S4, with their 16 oracle cases recorded against just-bash.
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree `tmp/l9b-s4` on `feat/l9b-s4-cat-tee` (base `spec/l9b`).
   - [x] Baseline gzip 406139 bytes, R4 panic sites 3596.
-- [ ] **Lot 1 — Oracle cases**
-  - [ ] Write the 16 cases of section 6.4 in `test/cases/l9b-s4/`.
-  - [ ] Record snapshots with `tools/parity-record.mjs` (just-bash adapter, black box).
-- [ ] **Lot 2 — Commands**
-  - [ ] `support/fs_err.rs` (section 4.2 text), `cat` completion, new `tee`.
-  - [ ] Registry counts: coverage features 225 + 8 = 233, names + `tee`.
-  - [ ] Lot gate: `node tools/build.mjs`, narrow cargo and node tests.
+- [x] **Lot 1 — Oracle cases**
+  - [x] Write the 16 cases of section 6.4 in `test/cases/l9b-s4/`.
+  - [x] Record snapshots with `tools/parity-record.mjs` (just-bash adapter, black box).
+- [x] **Lot 2 — Commands**
+  - [x] `support/fs_err.rs` (section 4.2 text), `cat` completion, new `tee`.
+  - [x] Registry counts: coverage features 225 + 8 = 233, names + `tee`.
+  - [x] Lot gate: `node tools/build.mjs`, narrow cargo and node tests.
 - [ ] **Lot N — Final validation**
-  - [ ] Parity replay green (Group A exact, Group D `P-L9b-9` excluded with direct tests).
-  - [ ] Bundle the branch for the conductor; write `tmp/REPORT.md`.
+  - [x] Parity replay green (Group A exact, Group D `P-L9b-9` excluded with direct tests).
+  - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
