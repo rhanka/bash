@@ -88,7 +88,7 @@ struct Frame {
     pos: usize, checked: bool, fail2: bool, emitted: bool,
     files_idx: KVec<usize>, dirs_idx: KVec<usize>, all_idx: KVec<usize>,
     build_idx: usize, cur_idx: usize, cur_path: KBytes, listing: Option<Listing>,
-    sub: u8, entries: KVec<Entry>, follow_idx: usize,
+    sub: u8, entries: KVec<Entry>, follow_idx: usize, now_ms: i64,
 }
 
 #[allow(dead_code)]
@@ -159,7 +159,7 @@ impl Frame {
                     let mut block = KVec::new_in(ctx.live_budget());
                     let list: &[usize] = if self.opts.dir { &self.all_idx } else { &self.files_idx };
                     for &i in list {
-                        if let Some(it) = self.items.get(i) { block.try_extend_from_slice(&it.typed)?; block.try_push(b'\n')?; }
+                        if let Some(it) = self.items.get(i) { render_item(ctx, &self.opts, it, self.now_ms, &mut block)?; }
                     }
                     self.append_block(&block)?;
                     self.phase = 2;
@@ -262,7 +262,12 @@ impl Frame {
                                 block.try_extend_from_slice(self.items.get(self.cur_idx).map_or(b"".as_slice(), |it| it.typed.as_slice()))?;
                                 block.try_extend_from_slice(b":\n")?;
                             }
-                            for e in self.entries.as_slice() { block.try_extend_from_slice(&e.name)?; block.try_push(b'\n')?; }
+                            if self.opts.long {
+                                block.try_extend_from_slice(b"total ")?;
+                                push_plain_u64(&mut block, self.entries.len() as u64)?;
+                                block.try_push(b'\n')?;
+                            }
+                            for e in self.entries.as_slice() { render_entry(ctx, &self.opts, e, self.now_ms, &mut block)?; }
                             self.append_block(&block)?;
                             self.entries.clear();
                             self.sub = 0;
@@ -302,6 +307,120 @@ impl CmdFrame for Frame {
     }
 }
 
+fn indicator(kind: Kind, mode: u32) -> Option<u8> {
+    match kind {
+        Kind::Dir => Some(b'/'),
+        Kind::Symlink => Some(b'@'),
+        Kind::File => if mode & 0o111 != 0 { Some(b'*') } else { None },
+    }
+}
+
+fn fall_stat() -> Stat {
+    Stat { kind: Kind::File, size: 0, mode: 0o644, mtime_ms: 0, dev: 0, ino: 0 }
+}
+
+fn push_plain_u64(out: &mut KVec<u8>, n: u64) -> Result<(), Fail> {
+    let mut buf = [0u8; 20];
+    out.try_extend_from_slice(support::fmt_u64(n, &mut buf))?;
+    Ok(())
+}
+
+fn push_size(out: &mut KVec<u8>, ctx: &CmdCtx<'_>, size: u64, human: bool) -> Result<(), Fail> {
+    let mut tmp = KVec::new_in(ctx.live_budget());
+    if human && size >= 1024 {
+        let mut v = size as f64;
+        let mut unit = b'K';
+        loop {
+            v /= 1024.0;
+            if v < 1024.0 || unit == b'E' { break; }
+            unit = match unit { b'K' => b'M', b'M' => b'G', b'G' => b'T', b'T' => b'P', _ => b'E' };
+        }
+        let prec = if v < 100.0 { 1 } else { 0 };
+        let s = crate::num::fmt_f64_fixed(v, prec, ctx.live_budget()).map_err(|e| match e {
+            crate::num::FloatFmtError::Mem(m) => Fail::Mem(m),
+            _ => Fail::Mem(MemError::Ceiling),
+        })?;
+        tmp.try_extend_from_slice(s.as_bytes())?;
+        tmp.try_push(unit)?;
+    } else {
+        push_plain_u64(&mut tmp, size)?;
+    }
+    for _ in 0..5usize.saturating_sub(tmp.len()) { out.try_push(b' ')?; }
+    out.try_extend_from_slice(&tmp)?;
+    Ok(())
+}
+
+fn push_padded(out: &mut KVec<u8>, n: u64, width: usize) -> Result<(), Fail> {
+    let mut buf = [0u8; 20];
+    let digits = support::fmt_u64(n, &mut buf);
+    for _ in digits.len()..width { out.try_push(b'0')?; }
+    out.try_extend_from_slice(digits)?;
+    Ok(())
+}
+
+fn push_date(out: &mut KVec<u8>, mtime_ms: i64, now_ms: i64) -> Result<(), Fail> {
+    let c = crate::format::civil_from_timestamp(mtime_ms.div_euclid(1000), 0);
+    const MONTHS: [&[u8]; 12] = [b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec"];
+    out.try_extend_from_slice(MONTHS.get(usize::from(c.month.saturating_sub(1) % 12)).copied().unwrap_or(b"Jan"))?;
+    out.try_push(b' ')?;
+    if c.day < 10 { out.try_push(b' ')?; }
+    push_plain_u64(out, u64::from(c.day))?;
+    if now_ms.saturating_sub(mtime_ms) < 15_778_476_000 {
+        out.try_push(b' ')?;
+        push_padded(out, u64::from(c.hour), 2)?;
+        out.try_push(b':')?;
+        push_padded(out, u64::from(c.minute), 2)?;
+    } else {
+        out.try_extend_from_slice(b"  ")?;
+        if (0..=9999).contains(&c.year) {
+            push_padded(out, c.year as u64, 4)?;
+        } else if c.year < 0 {
+            out.try_push(b'-')?;
+            push_padded(out, c.year.unsigned_abs(), 6)?;
+        } else {
+            out.try_push(b'+')?;
+            push_padded(out, c.year as u64, 6)?;
+        }
+    }
+    Ok(())
+}
+
+fn push_long_head(out: &mut KVec<u8>, ctx: &CmdCtx<'_>, opts: &Opts, f: &Stat, now_ms: i64) -> Result<(), Fail> {
+    let mut mode = [0u8; 10];
+    support::mode_fmt::mode_string(f.kind, f.mode, &mut mode);
+    out.try_extend_from_slice(&mode)?;
+    out.try_extend_from_slice(b" 1 user user ")?;
+    push_size(out, ctx, f.size, opts.human)?;
+    out.try_push(b' ')?;
+    push_date(out, f.mtime_ms, now_ms)?;
+    out.try_push(b' ')?;
+    Ok(())
+}
+
+fn render_entry(ctx: &CmdCtx<'_>, opts: &Opts, e: &Entry, now_ms: i64, block: &mut KVec<u8>) -> Result<(), Fail> {
+    if opts.long {
+        let f = e.followed.unwrap_or_else(fall_stat);
+        push_long_head(block, ctx, opts, &f, now_ms)?;
+    }
+    block.try_extend_from_slice(&e.name)?;
+    if opts.classify {
+        if let Some(ind) = indicator(e.node.kind, e.node.mode) { block.try_push(ind)?; }
+    }
+    block.try_push(b'\n')?;
+    Ok(())
+}
+
+fn render_item(ctx: &CmdCtx<'_>, opts: &Opts, it: &Item, now_ms: i64, block: &mut KVec<u8>) -> Result<(), Fail> {
+    if opts.long { push_long_head(block, ctx, opts, &it.stat, now_ms)?; }
+    block.try_extend_from_slice(&it.typed)?;
+    if opts.classify {
+        let own = it.own.unwrap_or(it.stat);
+        if let Some(ind) = indicator(own.kind, own.mode) { block.try_push(ind)?; }
+    }
+    block.try_push(b'\n')?;
+    Ok(())
+}
+
 fn name_cmp(a: &[u8], b: &[u8]) -> Ordering {
     utf16(a).cmp(utf16(b)).then_with(|| a.cmp(b))
 }
@@ -324,6 +443,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         files_idx: KVec::new_in(budget), dirs_idx: KVec::new_in(budget), all_idx: KVec::new_in(budget),
         build_idx: 0, cur_idx: 0, cur_path: KBytes::new_in(budget), listing: None,
         sub: 0, entries: KVec::new_in(budget), follow_idx: 0,
+        now_ms: ctx.fiber.shell.virt_ms.get() as i64,
     };
     let poll = frame.run(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
