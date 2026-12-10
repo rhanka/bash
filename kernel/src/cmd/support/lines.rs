@@ -1,13 +1,13 @@
 //! One line index for the whole-input filters of spec L9b section 4.2 (slice S3):
 //! `uniq`, `tac`, `rev`, `nl` and `paste` agree byte for byte on what a line is.
-//! The five commands also share one resumable frame type (`LineFrame`), so the
-//! slice pays one frame instantiation instead of five.
-use super::super::{CmdCtx, CmdFrame, CmdPoll, Outcome, VfsAccess};
+//! The five commands share the `head`/`tail` frame type (`slice::SliceFrame`),
+//! so the slice pays no extra frame instantiation and a frame dropped while
+//! suspended drops every buffer through the one existing drop glue.
+use super::super::CmdCtx;
 use super::utf8::Utf8Scan;
 use super::Inputs;
 use crate::fiber::{Fail, BYTE_CHUNK};
-use crate::mem::{Budget, KBytes, KChunks, KVec, MemResult};
-use core::mem::ManuallyDrop;
+use crate::mem::{Budget, KChunks, KVec, MemResult};
 
 /// A line is the half-open byte range `[start, end)` of the input without its `\n`; `had_nl` keeps
 /// whether that `\n` was present. An empty input has no line; a final `\n` does not add a line.
@@ -98,96 +98,16 @@ pub(crate) const K_REV: u8 = 2;
 pub(crate) const K_NL: u8 = 3;
 pub(crate) const K_PASTE: u8 = 4;
 
-/// The one resumable frame of the five S3 filters. Fields are grouped by the
-/// command that reads them; every field starts empty and `start` of each
-/// command fills only its own group. `paste` never polls `inputs` (it acquires
-/// its operands itself, section 5.17.2); its `Inputs` is inert state.
-///
-/// Owned fields are `ManuallyDrop` so the frame type itself needs no drop
-/// glue (SZ rule r10: the slice must not add a `drop_in_place` function).
-/// `drop_fields` runs them exactly once, from `resume` on every terminal
-/// result (`Done` or `Err`); the VM never resumes a frame after either. A
-/// frame dropped while suspended (instance teardown) leaks its buffers with
-/// the instance, like every other frame allocation of that exec.
-pub(crate) struct LineFrame {
-    pub kind: u8, pub inputs: ManuallyDrop<Inputs>, pub phase: u8, pub idx: usize, pub li: usize,
-    pub lines: ManuallyDrop<KVec<u64>>, pub lines_for: usize,
-    pub out_buf: ManuallyDrop<KChunks>, pub written: u64,
-    pub line: ManuallyDrop<KVec<u8>>, pub rev: usize, pub text: bool,
-    pub starts: ManuallyDrop<KVec<usize>>,
-    pub run_len: u64, pub count: bool, pub repeated: bool, pub unique: bool, pub fold: bool,
-    pub run_first: ManuallyDrop<KVec<u8>>, pub cur: ManuallyDrop<KVec<u8>>,
-    pub output: ManuallyDrop<Option<KBytes>>,
-    pub write: ManuallyDrop<Option<VfsAccess>>, pub write_failed: bool,
-    pub style: u8, pub fmt: u8, pub width: u64, pub sep: ManuallyDrop<KBytes>,
-    pub num: f64, pub incr: f64,
-    pub operands: ManuallyDrop<KVec<KBytes>>, pub delims: ManuallyDrop<KVec<KBytes>>,
-    pub serial: bool, pub cursor: usize,
-    pub in_flight: ManuallyDrop<Option<VfsAccess>>, pub aggregate: u64,
-    pub blob: ManuallyDrop<KChunks>,
-    pub src_stdin: ManuallyDrop<KVec<u8>>, pub failed: ManuallyDrop<KVec<usize>>,
-    pub stdin_data: ManuallyDrop<Option<KChunks>>,
-    pub stdin_lines: ManuallyDrop<KVec<u64>>, pub scratch: ManuallyDrop<KVec<u64>>,
-    pub stdin_cursor: usize,
-    pub line_off: ManuallyDrop<KVec<u32>>, pub row: usize, pub sidx: usize,
-    pub cleaned: bool,
-}
+/// The resumable frame of the five S3 filters: the shared slice frame, with
+/// its field groups filled only by the command that reads them. `paste` never
+/// polls `inputs` (it acquires its operands itself, section 5.17.2); its
+/// `Inputs` is inert state.
+pub(crate) type LineFrame = super::slice::SliceFrame;
 
-impl LineFrame {
-    pub(crate) fn new(kind: u8, inputs: Inputs, b: &Budget) -> Self {
-        Self {
-            kind, inputs: ManuallyDrop::new(inputs), phase: 0, idx: 0, li: 0,
-            lines: ManuallyDrop::new(KVec::new_in(b)), lines_for: usize::MAX,
-            out_buf: ManuallyDrop::new(KChunks::new_in(b)), written: 0,
-            line: ManuallyDrop::new(KVec::new_in(b)),
-            rev: 0, text: false, starts: ManuallyDrop::new(KVec::new_in(b)),
-            run_len: 0, count: false, repeated: false, unique: false, fold: false,
-            run_first: ManuallyDrop::new(KVec::new_in(b)), cur: ManuallyDrop::new(KVec::new_in(b)),
-            output: ManuallyDrop::new(None), write: ManuallyDrop::new(None), write_failed: false,
-            style: b't', fmt: b'r', width: 6, sep: ManuallyDrop::new(KBytes::new_in(b)), num: 1.0, incr: 1.0,
-            operands: ManuallyDrop::new(KVec::new_in(b)), delims: ManuallyDrop::new(KVec::new_in(b)),
-            serial: false, cursor: 0,
-            in_flight: ManuallyDrop::new(None), aggregate: 0, blob: ManuallyDrop::new(KChunks::new_in(b)),
-            src_stdin: ManuallyDrop::new(KVec::new_in(b)),
-            failed: ManuallyDrop::new(KVec::new_in(b)), stdin_data: ManuallyDrop::new(None),
-            stdin_lines: ManuallyDrop::new(KVec::new_in(b)), scratch: ManuallyDrop::new(KVec::new_in(b)),
-            stdin_cursor: 0,
-            line_off: ManuallyDrop::new(KVec::new_in(b)), row: 0, sidx: 0, cleaned: false,
-        }
-    }
+impl super::slice::SliceFrame {
+    pub(crate) fn new(kind: u8, inputs: Inputs, b: &Budget) -> Self { super::slice::line_frame(kind, inputs, b) }
 
-    /// Drops every owned field once. Called on terminal resume results and
-    /// by `start` when boxing the frame fails.
-    pub(crate) fn drop_fields(&mut self) {
-        if self.cleaned { return; }
-        self.cleaned = true;
-        // SAFETY: `cleaned` starts false, is set before any drop, and every
-        // caller drops the frame itself right after (terminal resume, or the
-        // boxing failure in `start`), so each field is dropped exactly once
-        // and none is read afterwards.
-        unsafe {
-            ManuallyDrop::drop(&mut self.inputs);
-            ManuallyDrop::drop(&mut self.lines);
-            ManuallyDrop::drop(&mut self.out_buf);
-            ManuallyDrop::drop(&mut self.line);
-            ManuallyDrop::drop(&mut self.starts);
-            ManuallyDrop::drop(&mut self.run_first);
-            ManuallyDrop::drop(&mut self.cur);
-            ManuallyDrop::drop(&mut self.output);
-            ManuallyDrop::drop(&mut self.write);
-            ManuallyDrop::drop(&mut self.sep);
-            ManuallyDrop::drop(&mut self.operands);
-            ManuallyDrop::drop(&mut self.delims);
-            ManuallyDrop::drop(&mut self.in_flight);
-            ManuallyDrop::drop(&mut self.blob);
-            ManuallyDrop::drop(&mut self.src_stdin);
-            ManuallyDrop::drop(&mut self.failed);
-            ManuallyDrop::drop(&mut self.stdin_data);
-            ManuallyDrop::drop(&mut self.stdin_lines);
-            ManuallyDrop::drop(&mut self.scratch);
-            ManuallyDrop::drop(&mut self.line_off);
-        }
-    }
+    pub(crate) fn drop_fields(&mut self) {}
 
     /// Indexes input `idx` once and caches it in `lines` across yields.
     pub(crate) fn ensure_lines(&mut self, ctx: &mut CmdCtx<'_>, idx: usize) -> Result<bool, Fail> {
@@ -201,21 +121,6 @@ impl LineFrame {
                 Ok(true)
             }
         }
-    }
-}
-
-impl CmdFrame for LineFrame {
-    #[inline(never)]
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        let result = match self.kind {
-            K_UNIQ => super::super::cmd_uniq::resume(self, ctx, outcome),
-            K_TAC => super::super::cmd_tac::resume(self, ctx, outcome),
-            K_REV => super::super::cmd_rev::resume(self, ctx, outcome),
-            K_NL => super::super::cmd_nl::resume(self, ctx, outcome),
-            _ => super::super::cmd_paste::resume(self, ctx, outcome),
-        };
-        if !matches!(result, Ok(CmdPoll::Yield | CmdPoll::Host(_))) { self.drop_fields(); }
-        result
     }
 }
 
