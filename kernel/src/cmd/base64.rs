@@ -90,7 +90,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         i += 1;
     }
     let inputs = Inputs::new(ctx, "base64", operands, Dash::Stdin)?;
-    let mut frame = Base64 { inputs, decode: decode_flag, wrap, out: None, written: 0, acquired: false };
+    let mut frame = Base64 { inputs, decode: decode_flag, wrap, out: KChunks::new_in(&budget), written: 0, acquired: false };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -103,7 +103,7 @@ struct Base64 {
     inputs: Inputs,
     decode: bool,
     wrap: usize,
-    out: Option<KChunks>,
+    out: KChunks,
     written: u64,
     acquired: bool,
 }
@@ -189,9 +189,8 @@ impl CmdFrame for Base64 {
             if !ctx.fiber.out_len_ok(bytes.len() as u64) { return Err(Fail::Output); }
             let mut chunks = KChunks::new_in(&budget);
             chunks.try_append(&bytes)?;
-            self.out = Some(chunks);
+            self.out = chunks;
         }
-        let out = self.out.as_ref().ok_or(Fail::Output)?;
-        support::flush_chunks(ctx, out, &mut self.written)
+        support::flush_chunks(ctx, &self.out, &mut self.written)
     }
 }
