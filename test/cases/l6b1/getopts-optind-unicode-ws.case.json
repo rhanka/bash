@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/getopts-optind-unicode-ws",
+  "steps": [
+    {
+      "script": "set -- -a -b; OPTIND=\" 1\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"1:$?:$o:$OPTIND\"; set -- -a -b; OPTIND=\" 2\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"2:$?:$o:$OPTIND\"; set -- -a -b; OPTIND=\"　1\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"3:$?:$o:$OPTIND\"; set -- -a -b; OPTIND=\"﻿1\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"4:$?:$o:$OPTIND\"; set -- -a -b; OPTIND=\" 1\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"5:$?:$o\"; set -- -a -b; OPTIND=\"1\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"6:$?:$o\"; set -- -a -b; OPTIND=\"​1\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"7:$?:$o\"; set -- -a -b; OPTIND=\"  1\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"8:$?:$o\"; set -- -a -b; OPTIND=\" +2\"; __GETOPTS_CHARINDEX=; getopts \"ab\" o; echo \"9:$?:$o:$OPTIND\"; set -- -ab; OPTIND=1; __GETOPTS_CHARINDEX=\" 2\"; getopts \"ab\" o; echo \"10:$?:$o:$OPTIND:$__GETOPTS_CHARINDEX\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "getopts"
+  ],
+  "title": "getopts OPTIND and charindex prefix parse skips only JS whitespace (NBSP, em space, ideographic space, BOM, line separator; not NEL or zero-width space)"
+}
