@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/.hid": "",
+    "/w/a.txt": "A",
+    "/w/b.txt": "B",
+    "/w/d/k": "",
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    }
+  },
+  "id": "l6b1/compgen-scan-errors",
+  "steps": [
+    {
+      "script": "compgen -A nosuchact -- x; echo rc:$?; echo ---; compgen -o nosort -- x; echo rc:$?; echo ---; compgen -o nosuchopt; echo rc:$?; echo ---; compgen -W; echo rc:$?; compgen -F; echo rc:$?; compgen -A; echo rc:$?; compgen -o; echo rc:$?; echo ---; compgen -Z -W 'aa' -- a; echo rc:$?; compgen -Z; echo rc:$?; echo ---; compgen -G '/w' -W 'aa' -- a; echo rc:$?; echo ---; compgen -W 'aa' -A badact -- a; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "title": "compgen option scan errors, missing option values, ignored unknown options"
+}
