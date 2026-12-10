@@ -876,3 +876,74 @@ impl SortFrame {
         })
     }
 
+    fn sep(&self) -> Option<&[u8]> {
+        self.sep.as_ref().map(|s| s.as_slice())
+    }
+
+    fn last_resort(&self) -> bool {
+        self.global & (S | U) == 0
+    }
+
+    /// True when 1 024 comparisons have passed and the caller must yield now.
+    fn yield_due(&mut self, ctx: &mut CmdCtx<'_>) -> bool {
+        if self.since_yield >= 1024 {
+            self.since_yield = 0;
+            ctx.should_yield()
+        } else {
+            false
+        }
+    }
+
+    fn after_cmp(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        self.since_yield += 1;
+        self.since_charge += 1;
+        if self.since_charge >= 64 {
+            self.since_charge = 0;
+            ctx.charge_work(1)?;
+        }
+        Ok(())
+    }
+
+    fn cmp_at(&self, ia: u32, ib: u32, last_resort: bool) -> Result<Ordering, Fail> {
+        let a = self.lines.get(ia as usize).map(|l| l.as_slice()).unwrap_or(b"");
+        let b = self.lines.get(ib as usize).map(|l| l.as_slice()).unwrap_or(b"");
+        cmp_lines(a, b, self.keys.as_slice(), self.sep(), self.global & R != 0, last_resort, &self.budget)
+    }
+
+    fn range_at(&self, line_idx: u32, key_idx: usize) -> (usize, usize) {
+        let stride = self.keys.len().max(1);
+        let at = (line_idx as usize).saturating_mul(stride).saturating_add(key_idx);
+        let (s, e) = self.ranges.get(at).copied().unwrap_or((0, 0));
+        (s as usize, e as usize)
+    }
+
+    fn cmp_at_ranges(&self, ia: u32, ib: u32, last_resort: bool) -> Result<Ordering, Fail> {
+        let a = self.lines.get(ia as usize).map(|l| l.as_slice()).unwrap_or(b"");
+        let b = self.lines.get(ib as usize).map(|l| l.as_slice()).unwrap_or(b"");
+        for (ki, key) in self.keys.as_slice().iter().enumerate() {
+            let (sa, ea) = self.range_at(ia, ki);
+            let (sb, eb) = self.range_at(ib, ki);
+            let ka = a.get(sa..ea).unwrap_or(b"");
+            let kb = b.get(sb..eb).unwrap_or(b"");
+            let c = cmp_key(ka, kb, key.opts, &self.budget)?;
+            let c = if key.opts & R != 0 { c.reverse() } else { c };
+            if c != Ordering::Equal {
+                return Ok(c);
+            }
+        }
+        if last_resort {
+            let c = a.cmp(b);
+            return Ok(if self.global & R != 0 { c.reverse() } else { c });
+        }
+        Ok(Ordering::Equal)
+    }
+
+    fn order_len(&self) -> usize {
+        if self.use_kept { self.kept.len() } else { self.sorted.len() }
+    }
+
+    fn order_at(&self, pos: usize) -> u32 {
+        let v = if self.use_kept { &self.kept } else { &self.sorted };
+        v.get(pos).copied().unwrap_or(0)
+    }
+
