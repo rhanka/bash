@@ -459,20 +459,19 @@ impl Fiber {
     }
 
     /// Takes the saved binding out of the innermost active cell for `name`, if any.
-    pub(super) fn take_innermost_binding(&mut self, name: &[u8]) -> Option<(Option<EnvValue>, Option<ShellArray>)> {
-        let at = self.vm.frames.iter().rposition(|f| matches!(f, Frame::Func(_)))?;
+    pub(super) fn take_innermost_binding(&mut self, name: &[u8], s_out: &mut Option<EnvValue>, a_out: &mut Option<ShellArray>) -> bool {
+        let Some(at) = self.vm.frames.iter().rposition(|f| matches!(f, Frame::Func(_))) else { return false };
         let slot = match &self.vm.frames[at] {
-            Frame::Func(f) => f.cells.position(name)?,
-            _ => return None,
+            Frame::Func(f) => f.cells.position(name),
+            _ => None,
         };
-        let mut taken_s: Option<EnvValue> = None;
-        let mut taken_a: Option<ShellArray> = None;
+        let Some(slot) = slot else { return false };
         let _ = self.with_cell_at(at, slot, |cell| {
-            taken_s = cell.scalar.take();
-            taken_a = cell.array.take();
+            *s_out = cell.scalar.take();
+            *a_out = cell.array.take();
             Ok(())
         });
-        Some((taken_s, taken_a))
+        true
     }
 
     /// Runs `f` on the outermost shadowing cell for `name`; false when there is none.

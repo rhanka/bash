@@ -644,20 +644,21 @@ impl Fiber {
 
 impl Fiber {
     /// Takes the hidden global binding out of the outermost shadowing cell (no clone).
-    fn take_hidden(&mut self, base: &[u8]) -> (Option<EnvValue>, Option<ShellArray>) {
-        let mut taken = (None, None);
+    fn take_hidden(&mut self, base: &[u8], s_out: &mut Option<EnvValue>, a_out: &mut Option<ShellArray>) {
         let _ = self.with_hidden_cell(base, |cell| {
-            taken = (cell.scalar.take(), cell.array.take());
+            *s_out = cell.scalar.take();
+            *a_out = cell.array.take();
             Ok(())
         });
-        taken
     }
 
     /// Stores a binding back into the outermost shadowing cell with its exported/declared state.
     fn put_hidden(&mut self, base: &[u8], s: Option<EnvValue>, a: Option<ShellArray>, exported: bool, declared: bool) -> Result<(), Fail> {
+        let mut s = s;
+        let mut a = a;
         let _ = self.with_hidden_cell(base, |cell| {
-            cell.scalar = s;
-            cell.array = a;
+            cell.scalar = s.take();
+            cell.array = a.take();
             cell.was_exported = exported;
             cell.was_global_declared = declared;
             Ok(())
@@ -666,12 +667,12 @@ impl Fiber {
     }
 
     /// Removes the live scalar/array pair for `base` by move (no clone).
-    fn live_pair_take(&mut self, base: &[u8]) -> (Option<EnvValue>, Option<ShellArray>) {
-        let s = match self.env.position(base) {
+    fn live_pair_take(&mut self, base: &[u8], s_out: &mut Option<EnvValue>, a_out: &mut Option<ShellArray>) {
+        *s_out = match self.env.position(base) {
             Some(p) => Some(self.env.remove_at(p).1),
             None => None,
         };
-        (s, self.arrays.arrays.remove(base))
+        *a_out = self.arrays.arrays.remove(base);
     }
 
     /// Installs a scalar/array pair into the live stores by move (no clone).
@@ -688,37 +689,45 @@ impl Fiber {
     }
 
     /// Moves the hidden global binding of `base` into the live stores for a `declare -g`
-    /// literal operand, saving the visible (shadowing) binding. Returns the saved visible pair.
-    fn swap_in_global(&mut self, base: &[u8]) -> Result<(Option<EnvValue>, Option<ShellArray>), Fail> {
-        let vis = self.live_pair_take(base);
-        let hidden = self.take_hidden(base);
-        match self.live_pair_put(base, hidden.0, hidden.1) {
-            Ok(()) => Ok(vis),
+    /// literal operand, saving the visible (shadowing) binding into the out-params.
+    fn swap_in_global(&mut self, base: &[u8], vis_s: &mut Option<EnvValue>, vis_a: &mut Option<ShellArray>) -> Result<(), Fail> {
+        self.live_pair_take(base, vis_s, vis_a);
+        let mut hidden_s: Option<EnvValue> = None;
+        let mut hidden_a: Option<ShellArray> = None;
+        self.take_hidden(base, &mut hidden_s, &mut hidden_a);
+        match self.live_pair_put(base, hidden_s, hidden_a) {
+            Ok(()) => Ok(()),
             Err(f) => {
-                let cur = self.live_pair_take(base);
-                let exported = cur.0.as_ref().map_or_else(|| self.arrays.has_attr(base, VarAttrs::EXPORTED), |e| e.exported);
-                let declared = cur.0.is_none() && cur.1.is_none() && self.arrays.has_attr(base, VarAttrs::DECLARED);
-                let _ = self.put_hidden(base, cur.0, cur.1, exported, declared);
-                let _ = self.live_pair_put(base, vis.0, vis.1);
+                let mut cur_s: Option<EnvValue> = None;
+                let mut cur_a: Option<ShellArray> = None;
+                self.live_pair_take(base, &mut cur_s, &mut cur_a);
+                let exported = cur_s.as_ref().map_or_else(|| self.arrays.has_attr(base, VarAttrs::EXPORTED), |e| e.exported);
+                let declared = cur_s.is_none() && cur_a.is_none() && self.arrays.has_attr(base, VarAttrs::DECLARED);
+                let _ = self.put_hidden(base, cur_s, cur_a, exported, declared);
+                let _ = self.live_pair_put(base, vis_s.take(), vis_a.take());
                 Err(f)
             }
         }
     }
 
     /// Captures the live binding back into the hidden cell and restores the visible binding.
-    fn swap_out_global(&mut self, base: &[u8], saved_visible: (Option<EnvValue>, Option<ShellArray>), pre_cells: usize) -> Result<(), Fail> {
-        let (mut cap_s, mut cap_a) = self.live_pair_take(base);
+    fn swap_out_global(&mut self, base: &[u8], vis_s: Option<EnvValue>, vis_a: Option<ShellArray>, pre_cells: usize) -> Result<(), Fail> {
+        let mut cap_s: Option<EnvValue> = None;
+        let mut cap_a: Option<ShellArray> = None;
+        self.live_pair_take(base, &mut cap_s, &mut cap_a);
         if self.frame_cells() > pre_cells {
-            if let Some((s, a)) = self.take_innermost_binding(base) {
-                if cap_s.is_none() { cap_s = s; }
-                if cap_a.is_none() { cap_a = a; }
+            let mut inner_s: Option<EnvValue> = None;
+            let mut inner_a: Option<ShellArray> = None;
+            if self.take_innermost_binding(base, &mut inner_s, &mut inner_a) {
+                if cap_s.is_none() { cap_s = inner_s; }
+                if cap_a.is_none() { cap_a = inner_a; }
             }
             self.truncate_cells(pre_cells);
         }
         let exported_now = cap_s.as_ref().map_or_else(|| self.arrays.has_attr(base, VarAttrs::EXPORTED), |e| e.exported);
         let declared_now = cap_s.is_none() && cap_a.is_none() && self.arrays.has_attr(base, VarAttrs::DECLARED);
         self.put_hidden(base, cap_s, cap_a, exported_now, declared_now)?;
-        drop(self.live_pair_put(base, saved_visible.0, saved_visible.1));
+        drop(self.live_pair_put(base, vis_s, vis_a));
         Ok(())
     }
 
@@ -727,7 +736,9 @@ impl Fiber {
     #[allow(clippy::too_many_arguments)]
     fn apply_hidden_global(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs: Option<&[u8]>, append: bool, sub: Option<(&[u8], &[u8])>, undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
         self.snapshot_hidden(base, undo)?;
-        let (mut taken_s, mut taken_a) = self.take_hidden(base);
+        let mut taken_s: Option<EnvValue> = None;
+        let mut taken_a: Option<ShellArray> = None;
+        self.take_hidden(base, &mut taken_s, &mut taken_a);
         let rebinding_n = flags.set & VarAttrs::NAMEREF != 0;
         let assoc_eff = flags.assoc || matches!(taken_a, Some(ShellArray::Assoc(_)));
         let res = self.mutate_hidden(kind, flags, base, rhs, append, sub, rebinding_n, assoc_eff, &mut taken_s, &mut taken_a);
@@ -941,7 +952,9 @@ impl Fiber {
     #[allow(clippy::too_many_arguments)]
     fn apply_hidden_literal(&mut self, flags: &DeclFlags, ast: &Ast, target: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
         self.snapshot_hidden(target, undo)?;
-        let saved = self.swap_in_global(target)?;
+        let mut saved_s: Option<EnvValue> = None;
+        let mut saved_a: Option<ShellArray> = None;
+        self.swap_in_global(target, &mut saved_s, &mut saved_a)?;
         let pre_cells = self.frame_cells();
         let mut local_undo: KVec<DeclUndo> = KVec::new_in(&self.live);
         let mut flags2 = *flags;
@@ -952,7 +965,7 @@ impl Fiber {
                 self.rollback_undo(&mut local_undo, pre_cells, true);
             }
         }
-        self.swap_out_global(target, saved, pre_cells)?;
+        self.swap_out_global(target, saved_s, saved_a, pre_cells)?;
         match res {
             Ok(()) => Ok(()),
             Err(f) => Err(f),
