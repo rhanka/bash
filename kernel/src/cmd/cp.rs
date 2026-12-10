@@ -433,3 +433,113 @@ impl Loop {
         if src_lex.as_slice() == dst_lex.as_slice() {
             if mv {
                 self.next_src();
+            } else {
+                self.diag_cp(ctx, 2, Code::Invalid)?;
+                self.next_src();
+            }
+            return Ok(());
+        }
+        let dir_check = (mv || self.flags & F_RECURSIVE != 0) && self.src_kind == Kind::Dir;
+        if dir_check && inside(src_lex.as_slice(), dst_lex.as_slice()) {
+            self.diag_cp(ctx, 3, Code::Invalid)?;
+            self.next_src();
+            return Ok(());
+        }
+        if self.flags & F_NO_CLOBBER != 0 && local_exists(ctx, self.cur_dest.as_slice()) {
+            self.next_src();
+            return Ok(());
+        }
+        self.phase = P_ACT;
+        Ok(())
+    }
+}
+
+impl CmdFrame for Loop {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            if self.phase == P_DONE {
+                return Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }));
+            }
+            if let Some(access) = self.access.as_mut() {
+                let phase = self.phase;
+                match access.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => return Ok(poll),
+                    VfsPoll::Ready(reply) => {
+                        self.access = None;
+                        match reply {
+                            Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
+                            ready => match self.mode {
+                                Mode::Cp | Mode::Mv => self.reply_cp(ctx, phase, ready)?,
+                                Mode::Ln => self.reply_ln(ctx, phase, ready)?,
+                                Mode::Readlink => self.reply_readlink(ctx, ready)?,
+                                Mode::Stat => self.reply_stat(ctx, ready)?,
+                            },
+                        }
+                    }
+                }
+                continue;
+            }
+            if ctx.should_yield() {
+                return Ok(CmdPoll::Yield);
+            }
+            ctx.charge_work(1)?;
+            self.access = Some(self.build(ctx)?);
+        }
+    }
+}
+
+impl Loop {
+    fn reply_cp(&mut self, ctx: &mut CmdCtx<'_>, phase: u8, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        let mv = self.mode == Mode::Mv;
+        match phase {
+            P_SRC_STAT => {
+                let info = match reply {
+                    Ok(VfsReply::Info(info)) => info,
+                    Ok(_) => return self.cp_checks(ctx),
+                    Err(code) => {
+                        self.diag_cp(ctx, 0, code)?;
+                        self.next_src();
+                        return Ok(());
+                    }
+                };
+                self.src_kind = info.kind;
+                self.cur_dest = if self.args.len() > 2 || self.dest_is_dir {
+                    constructed_dest(self.dest(), self.src(), ctx.live_budget())?
+                } else {
+                    bytes_in(self.dest(), ctx.live_budget())?
+                };
+                if !mv && info.kind == Kind::Dir && self.flags & F_RECURSIVE == 0 {
+                    self.diag_cp(ctx, 1, Code::Invalid)?;
+                    self.next_src();
+                    return Ok(());
+                }
+                self.cp_checks(ctx)
+            }
+            _ => {
+                match reply {
+                    Ok(_) => {
+                        if self.flags & F_VERBOSE != 0 {
+                            let src = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
+                            let dst = self.cur_dest.as_slice();
+                            let pre: &[u8] = if mv { b"renamed '" } else { b"'" };
+                            wout(ctx, &[pre, src, b"' -> '", dst, b"'\n"])?;
+                        }
+                        self.next_src();
+                    }
+                    Err(code) => {
+                        if !mv && code == Code::Exists && self.src_kind == Kind::Dir {
+                            self.diag_cp(ctx, 6, code)?;
+                        } else {
+                            self.diag_cp(ctx, 4, code)?;
+                        }
+                        self.next_src();
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+
+
