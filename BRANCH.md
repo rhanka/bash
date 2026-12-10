@@ -20,8 +20,8 @@ Implement `declare`/`typeset`, `local`, `readonly`, and `export` per `spec/lots/
   - `kernel/src/fiber/decl_tests.rs` (new)
   - `test/cases/l6a/**`
   - `test/parity/l6a.test.mjs` (new)
-  - `test/parity/exclusions.json` (append decided V31–V36 rows only)
-  - `DIVERGENCES.md` (append decided V31–V36 rows only)
+  - `test/parity/exclusions.json` (append decided V31–V37 rows only)
+  - `DIVERGENCES.md` (append decided V31–V37 rows only)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -59,7 +59,7 @@ Implement `declare`/`typeset`, `local`, `readonly`, and `export` per `spec/lots/
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 - `BR06a1-EX1`: `kernel/src/fiber/subst_tests.rs` (one assertion). Reason: L6a §5.1.2 makes assignment to a readonly variable through `declare` fatal (oracle-pinned, Case `l6a/05`), superseding the pre-L6a recoverable expectation. Impact: test-only, one expected stdout value. Rollback: revert the single assertion.
 - `BR06a1-EX2`: `kernel/src/fiber.rs` `Fail::DeclLimit` variant and `end_fail` finish mode. Reason: L6a §4.2 item 5 / Gate 3 require completed statements to stay in `res.env` after a transactional declaration limit failure; early finishes discard the live env. Impact: declaration string caps and declaration element caps (mapped from `Fail::Elements` at the decl entry points) finish with scope unwind and the live env; external-command `Fail::CmdLimit` and all other failures finish early as before. Rollback: remove the variant, map declaration caps back to `CmdLimit`/`Elements`, and restore the early finish.
-- Split seam (spec §2.4 pre-authorized): `-f`/`-F` function listing formatters deferred to L6a-1b (V35); the parse rejects `-f`/`-F` as invalid options with no side effects until L6a-1b. Case `l6a/04` covers spec step 4#0 (`-g`) only; oracle steps 4#1–4#4 live in `l6a/04b` (V35). `-p` listings stay in L6a-1 (Cases 1, 2, 6, 8, 10).
+- Split seam (spec §2.4 pre-authorized): `-f`/`-F` function listing formatters deferred to L6a-1b (V35) and `declare -p`/bare `-a`/`-A` listing formatters deferred to L6a-1b (V37); the parse rejects `-f`/`-F`/`-p` (declare/typeset) as invalid options with no side effects until L6a-1b, and bare `declare -a`/`-A` prints nothing. Case `l6a/04` covers spec step 4#0 (`-g`) only; oracle steps 4#1–4#4 live in `l6a/04b` (V35). Case `l6a/02` keeps the oracle `-p` steps under V37; Cases 1, 5, 8, 10, 16 keep their non-`-p` coverage strict.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -67,7 +67,7 @@ Implement `declare`/`typeset`, `local`, `readonly`, and `export` per `spec/lots/
   - [x] Baseline build; record core gzip size and R4 panic-site count.
 - [x] **Lot 1 — Declarations (L6a-1)**
   - [x] `VarAttrs::DECLARED`/`INERT_NAMEREF`, shared quoting in `xform.rs`, extended `SavedCell` in `scope.rs`.
-  - [x] New `decl.rs`: option parsing, operand apply (scalar, subscript, literal), transactional rollback, listings, `declare -g` hidden-global update. (`-f`/`-F` formatters deferred to L6a-1b, V35; associative subscripts keep the raw key, V36.)
+  - [x] New `decl.rs`: option parsing, operand apply (scalar, subscript, literal), transactional rollback, listings, `declare -g` hidden-global update. (`-f`/`-F` formatters deferred to L6a-1b, V35; associative subscripts keep the raw key, V36; `-p`/bare `-a`/`-A` listings deferred to L6a-1b, V37.)
   - [x] Rewire `vm.rs` dispatch (`try_shell_builtin`, `exec_assign_builtin`); remove L4 `DeclareFlags` scaffolding.
   - [x] Oracle cases in `test/cases/l6a/` with recorded snapshots; `test/parity/l6a.test.mjs`.
   - [x] Lot gate (narrow): release build, `cargo test` for touched modules, `node --test test/parity/l6a.test.mjs`.

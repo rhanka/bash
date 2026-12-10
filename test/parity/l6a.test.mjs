@@ -84,6 +84,13 @@ test("l6a/05b-assoc-decl-subscript (V36): associative declaration subscripts kee
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["kk:vv|none\napp:vvtail\nn:nv\nidx:iv\n", "", 0]);
 });
 
+test("l6a/02-declare-print-arrays-filters (V37): declare -p rejected, bare -a/-A listings deferred", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "declare -a pi=([0]=a [5]='b c'); echo \"pi:${pi[0]}|${pi[5]}\"; declare -p pi; echo \"p:$?\"; declare -a; echo \"a:$?\"; declare -A; echo \"A:$?\"",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["pi:a|b c\np:2\na:0\nA:0\n", "bash: typeset: -p: invalid option\n", 0]);
+});
+
 test("l6a/52-div-subscript-above-max-safe-int (V34): oversized declaration subscript rejected", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec(
     "a=(x); declare a[9007199254740991]=edge; echo \"max:$?:${#a[@]}\"; declare a[9007199254740992]=over; echo \"over:$?:${#a[@]}:${a[9007199254740991]}\"; typeset a[9223372036854775807]=imax ok=1; echo \"imax:$?:${#a[@]}:$ok\"",

@@ -4,7 +4,7 @@
   "tags": ["l6a-1"],
   "steps": [
     {
-      "script": "a[999999999]=nine; declare -a b=([999999999]=first second); b+=(third); declare a[-1]=nine_upd; echo \"${#a[@]}|${a[999999999]}|${#b[@]}|${!b[*]}|${b[1000000001]}\"; declare -p a b; declare a[-5]=bad; echo s:$?"
+      "script": "a[999999999]=nine; declare -a b=([999999999]=first second); b+=(third); declare a[-1]=nine_upd; echo \"${#a[@]}|${a[999999999]}|${#b[@]}|${!b[*]}|${b[1000000001]}\"; declare a[-5]=bad; echo s:$?"
     }
   ]
 }

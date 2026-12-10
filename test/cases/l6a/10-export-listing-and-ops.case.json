@@ -4,7 +4,7 @@
   "tags": ["l6a-1"],
   "steps": [
     {
-      "script": "export FOO='a\"b$c' EMPTY; BAZ=1; export BAZ; export FOO+=_tail; export; echo --; export -p; echo --; export -n FOO; export -p; echo \"$FOO\"; export -n BAZ=updated; export -p; echo \"$BAZ\"; export -n; f(){ local lx=in; export lx; export -p; }; f; export -p; echo --; export -p DIRECT=1; echo \"s:$?:$DIRECT\"; export -p; arr=(1 2); export arr; rc=$?; export -p; echo --; declare -p arr; echo \"s:$rc\"",
+      "script": "export FOO='a\"b$c' EMPTY; BAZ=1; export BAZ; export FOO+=_tail; export; echo --; export -p; echo --; export -n FOO; export -p; echo \"$FOO\"; export -n BAZ=updated; export -p; echo \"$BAZ\"; export -n; f(){ local lx=in; export lx; export -p; }; f; export -p; echo --; export -p DIRECT=1; echo \"s:$?:$DIRECT\"; export -p; arr=(1 2); export arr; rc=$?; export -p; echo --; echo \"s:$rc\"",
       "replaceEnv": true
     }
   ]

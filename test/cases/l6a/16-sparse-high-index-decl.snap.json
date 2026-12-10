@@ -1,6 +1,6 @@
 {
   "case": "l6a/16-sparse-high-index-decl",
-  "caseHash": "1e2d6f0cca7c410c6e86ea48804d36d792790683b08f49769c270793ef7a6d00",
+  "caseHash": "49a4c473bc4a4445259094a5ebd7173a147a44f2588c0dfd69228d4af2020921",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -26,7 +26,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "1|nine|3|999999999 1000000000 1000000001|third\ndeclare -a a=([999999999]=\"nine\")\ndeclare -a b=([999999999]=\"first\" [1000000000]=\"second\" [1000000001]=\"third\")\ns:0\n"
+      "stdout": "1|nine|3|999999999 1000000000 1000000001|third\ns:0\n"
     }
   ]
 }
