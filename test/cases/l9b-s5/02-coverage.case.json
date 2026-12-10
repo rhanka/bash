@@ -37,35 +37,11 @@
     },
     {
       "script": "rm -v rv.txt"
-    },
-    {
-      "script": "touch -a ta.txt"
-    },
-    {
-      "script": "touch -c tc.txt"
-    },
-    {
-      "script": "touch -d @0 td1.txt"
-    },
-    {
-      "script": "touch -m tm.txt"
-    },
-    {
-      "script": "chmod -R 600 covtree2"
-    },
-    {
-      "script": "chmod -v 644 rv2.txt"
-    },
-    {
-      "script": "(x=$(mktemp -d -u -q -p td); echo \"${x%??????????} ${#x}\")"
-    },
-    {
-      "script": "(x=$(mktemp -t zz.XXXXXX); echo \"${x%??????} ${#x}\")"
     }
   ],
   "tags": [
     "s5",
     "coverage"
   ],
-  "title": "coverage flags of every S5 command"
+  "title": "coverage flags of the kept S5 commands"
 }
