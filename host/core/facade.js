@@ -349,7 +349,7 @@ export function createFacade(loader, { browser = false } = {}) {
           hooks.moduleProvider !== undefined || hooks.ceilingBytes !== undefined ||
           hooks.snapshotCapture === true)) &&
         effective === SNAPSHOT_CEILING && profile === "contain" &&
-        Object.keys(overrides).length === 0 &&
+        !Object.keys(overrides).length &&
         !PREDICATE_OPTIONS.some((name) => v[name] !== undefined);
       // A supplied volume keeps its contents: `files` only affects the default
       // cwd/layout choice. A separate shell gets a fresh execution holder and a

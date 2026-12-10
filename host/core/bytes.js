@@ -28,7 +28,7 @@ export function decodeBytesToUtf8(bytes) {
 export function latin1FromBytes(bytes) {
   checkSize(bytes.length);
   const parts = [];
-  for (let i = 0; i < bytes.length; i += CHUNK) parts.push(String.fromCharCode.apply(null, bytes.slice(i, i + CHUNK)));
+  for (let i = 0; i < bytes.length; i += CHUNK) parts.push(String.fromCharCode(...bytes.slice(i, i + CHUNK)));
   return parts.join("");
 }
 
@@ -62,7 +62,7 @@ export function stdoutAsBytes(result) {
 
 /** Decodes bytes by the rule of Annex D.2: valid UTF-8 sequences, else one character per byte. */
 export function decodeUtf8(bytes, countBytes) {
-  if (bytes.length === 0) {
+  if (!bytes.length) {
     countBytes?.(0);
     return "";
   }

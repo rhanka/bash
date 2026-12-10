@@ -303,7 +303,7 @@ function finish(x, er) {
   const { meter } = x;
   let stderr = decodeUtf8(concat(x.err), meter && ((bytes) => { meter.stderrBytes = bytes; }));
   const aborted = er.status === "aborted" || er.status === "deadline";
-  if (x.err.length === 0) {
+  if (!x.err.length) {
     if (er.status === "limit-exceeded" && er.limitName) {
       stderr = `bash: ${er.limitName} exceeded\n`;
     }
@@ -346,7 +346,7 @@ function finish(x, er) {
 /** Served outcome of one synchronous volume batch; exported for the L7c bound tests. */
 export function serveKernelVolume(x, pc, volFs) {
   const ops = pc.req.val.ops;
-  const bound = Math.min(1 << 20, Math.floor(x.B.headroom / 2));
+  const bound = Math.min(1 << 20, x.B.headroom / 2);
   const st = fsState(volFs);
   // A lazy holder behind a mount is never attached from here: an unattached one gives `io` per op, as a
   // lost one does.

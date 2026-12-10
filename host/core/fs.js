@@ -23,7 +23,7 @@ export function encodeContent(content, encoding) {
   if (content instanceof Uint8Array) return content;
   if (typeof content !== "string") throw new TypeError("file content must be a string or a Uint8Array");
   if (encoding === "latin1" || encoding === "binary") {
-    return content.length > 65536 ? unsafeBytesFromLatin1(content) : Uint8Array.from(Array.from(content), (c) => c.charCodeAt(0));
+    return content.length > 65536 ? unsafeBytesFromLatin1(content) : Uint8Array.from(content, (c) => c.charCodeAt(0));
   }
   if (encoding === "base64") {
     const s = content.replace(/[^A-Za-z0-9+/]/g, "");
