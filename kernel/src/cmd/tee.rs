@@ -17,12 +17,6 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 
 const HELP: &str = "tee - read from stdin and write to stdout and files\n\nUsage: tee [OPTION]... [FILE]...\n\nOptions:\n  -a, --append     append to the given FILEs, do not overwrite\n      --help       display this help and exit\n";
 
-struct Sink {
-    name: KBytes,
-    dash: bool,
-    alive: bool,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Setup,
@@ -47,7 +41,8 @@ enum OpPoll {
 }
 
 struct Tee {
-    sinks: KVec<Sink>,
+    names: KVec<KBytes>,
+    alive: KVec<u8>,
     append: bool,
     failed: bool,
     phase: Phase,
@@ -70,25 +65,22 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if wants_help(&args) {
         return help(ctx, HELP);
     }
-    let (mask, mut operands) = match scan_mixed(ctx, "tee", args, TEE_LONGS, tee_short_bit)? {
+    let (mask, operands) = match scan_mixed(ctx, "tee", args, TEE_LONGS, tee_short_bit)? {
         Ok(v) => v,
         Err(poll) => return Ok(poll),
     };
     let append = mask & 1 != 0;
     let budget = ctx.live_budget().clone();
-    let mut sinks = KVec::new_in(&budget);
+    let mut alive = KVec::new_in(&budget);
     let mut oi = 0usize;
     while oi < operands.len() {
         let dash = operands.get(oi).map_or(false, |op| op.as_slice() == b"-");
-        let name = match operands.get_mut(oi) {
-            Some(slot) => core::mem::replace(slot, KBytes::new_in(&budget)),
-            None => break,
-        };
-        sinks.try_push(Sink { name, dash, alive: dash })?;
+        alive.try_push(dash as u8)?;
         oi = oi.saturating_add(1);
     }
     let mut tee = Tee {
-        sinks,
+        names: operands,
+        alive,
         append,
         failed: false,
         phase: Phase::Setup,
@@ -110,18 +102,21 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 
 impl Tee {
     fn poll_op(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<OpPoll, Fail> {
-        let Some(vfs) = self.in_flight.as_mut() else {
+        let Some(mut vfs) = self.in_flight.take() else {
             return Ok(OpPoll::Ready(Err(Code::Io)));
         };
         Ok(match vfs.poll(ctx, outcome)? {
-            VfsPoll::Pending(poll) => OpPoll::Pending(poll),
+            VfsPoll::Pending(poll) => {
+                self.in_flight = Some(vfs);
+                OpPoll::Pending(poll)
+            }
             VfsPoll::Ready(reply) => OpPoll::Ready(reply),
         })
     }
 
     fn diag_at(&mut self, ctx: &mut CmdCtx<'_>, idx: usize, code: Code) -> Result<(), Fail> {
-        if let Some(sink) = self.sinks.get(idx) {
-            let op = sink.name.as_slice();
+        if let Some(name) = self.names.get(idx) {
+            let op = name.as_slice();
             fs_err::diag(ctx, "tee", "write", op, code)?;
         }
         Ok(())
@@ -129,9 +124,9 @@ impl Tee {
 
     #[inline(never)]
     fn setup_step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
-        while self.setup_idx < self.sinks.len() {
-            let Some(sink) = self.sinks.get(self.setup_idx) else { break };
-            if sink.dash {
+        while self.setup_idx < self.names.len() {
+            let Some(name) = self.names.get(self.setup_idx) else { break };
+            if name.as_slice() == b"-" {
                 self.setup_idx = self.setup_idx.saturating_add(1);
                 continue;
             }
@@ -141,15 +136,14 @@ impl Tee {
                 }
                 ctx.charge_work(1)?;
                 let op = match self.setup_stage {
-                    SetupStage::Stat => VfsAccess::stat(ctx, sink.name.as_slice(), true),
-                    SetupStage::Create => VfsAccess::write_all(ctx, sink.name.as_slice(), b"", self.append, false, None, None),
+                    SetupStage::Stat => VfsAccess::stat(ctx, name.as_slice(), true),
+                    SetupStage::Create => VfsAccess::write_all(ctx, name.as_slice(), b"", self.append, false, None, None),
                 }?;
                 self.in_flight = Some(op);
             }
             match self.poll_op(ctx, outcome.take())? {
                 OpPoll::Pending(poll) => return Ok(Some(poll)),
                 OpPoll::Ready(reply) => {
-                    self.in_flight = None;
                     match self.setup_stage {
                         SetupStage::Stat => match reply {
                             Ok(VfsReply::Info(stat)) if stat.kind == Kind::Dir => {
@@ -164,8 +158,8 @@ impl Tee {
                         },
                         SetupStage::Create => match reply {
                             Ok(_) => {
-                                if let Some(s) = self.sinks.get_mut(self.setup_idx) {
-                                    s.alive = true;
+                                if let Some(a) = self.alive.get_mut(self.setup_idx) {
+                                    *a = 1;
                                 }
                                 self.advance_setup();
                             }
@@ -213,23 +207,19 @@ impl Tee {
                     self.stage = Stage::Sinks;
                 }
                 Stage::Sinks => {
-                    if self.sink_cursor >= self.sinks.len() {
+                    if self.sink_cursor >= self.names.len() {
                         self.chunk_len = 0;
                         self.stage = Stage::Read;
                         continue;
                     }
-                    let Some(sink) = self.sinks.get(self.sink_cursor) else {
-                        self.chunk_len = 0;
-                        self.stage = Stage::Read;
-                        continue;
-                    };
-                    if sink.dash {
+                    let dash = self.names.get(self.sink_cursor).map_or(false, |name| name.as_slice() == b"-");
+                    if dash {
                         let n = self.chunk_len;
                         ctx.stdout(self.chunk.get(..n).unwrap_or(b""))?;
                         self.sink_cursor = self.sink_cursor.saturating_add(1);
                         continue;
                     }
-                    if !sink.alive {
+                    if self.alive.get(self.sink_cursor) != Some(&1) {
                         self.sink_cursor = self.sink_cursor.saturating_add(1);
                         continue;
                     }
@@ -241,9 +231,9 @@ impl Tee {
                         let data = self.chunk;
                         let n = self.chunk_len;
                         let op = {
-                            let s = self.sinks.get(self.sink_cursor);
+                            let s = self.names.get(self.sink_cursor);
                             match s {
-                                Some(s) => VfsAccess::write_all(ctx, s.name.as_slice(), data.get(..n).unwrap_or(b""), true, false, None, None),
+                                Some(s) => VfsAccess::write_all(ctx, s.as_slice(), data.get(..n).unwrap_or(b""), true, false, None, None),
                                 None => VfsAccess::write_all(ctx, b"", b"", true, false, None, None),
                             }
                         }?;
@@ -252,7 +242,6 @@ impl Tee {
                     match self.poll_op(ctx, outcome.take())? {
                         OpPoll::Pending(poll) => return Ok(poll),
                         OpPoll::Ready(reply) => {
-                            self.in_flight = None;
                             match reply {
                                 Ok(_) => {
                                     self.sink_cursor = self.sink_cursor.saturating_add(1);
@@ -261,8 +250,8 @@ impl Tee {
                                 Err(code) => {
                                     let idx = self.sink_cursor;
                                     self.diag_at(ctx, idx, code)?;
-                                    if let Some(s) = self.sinks.get_mut(self.sink_cursor) {
-                                        s.alive = false;
+                                    if let Some(a) = self.alive.get_mut(self.sink_cursor) {
+                                        *a = 0;
                                     }
                                     self.failed = true;
                                     self.sink_cursor = self.sink_cursor.saturating_add(1);
