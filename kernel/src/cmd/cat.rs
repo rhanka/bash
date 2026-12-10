@@ -1,7 +1,5 @@
-use super::support::{help, invalid_bundle_opt, unknown_option, wants_help};
-use super::{
-    CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome,
-};
+use super::support::{fmt_u64, help, invalid_bundle_opt, unknown_option, wants_help};
+use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
 use crate::fiber::{io, BYTE_CHUNK};
 use crate::fs::Code;
 use crate::mem::MemError;
@@ -97,10 +95,15 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if wants_help(&args) {
         return help(ctx, HELP);
     }
-    let (opts, operands) = match scan(ctx, args)? {
+    let (opts, mut operands) = match scan(ctx, args)? {
         Ok(v) => v,
         Err(poll) => return Ok(poll),
     };
+    if operands.is_empty() {
+        let mut dash = KBytes::new_in(ctx.live_budget());
+        dash.try_extend_from_slice(b"-")?;
+        operands.try_push(dash)?;
+    }
     let mut cat = Cat {
         opts,
         operands,
@@ -108,11 +111,14 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         path: None,
         offset: 0,
         failed: false,
+        next_no: 1,
+        at_start: true,
+        prev_blank: false,
     };
     let poll = cat.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let frame = KBox::try_new_in(cat, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(crate::kbox_unsize!(frame, dyn CmdFrame));
+        ctx.suspend(dyn_frame(frame));
     }
     Ok(poll)
 }
@@ -124,19 +130,42 @@ struct Cat {
     path: Option<KBytes>,
     offset: u64,
     failed: bool,
+    next_no: u64,
+    at_start: bool,
+    prev_blank: bool,
 }
 
 impl Cat {
+    fn transform(&mut self, ctx: &mut CmdCtx<'_>, bytes: &[u8]) -> Result<(), Fail> {
+        ctx.stdout(bytes)
+    }
+
     fn read_file<'a>(
         &mut self,
         ctx: &CmdCtx<'_>,
         outcome: Option<Outcome<'a>>,
     ) -> Result<io::Read<'a>, Code> {
         if self.path.is_none() {
-            self.path = Some(ctx.vfs().resolve(ctx.cwd(), &self.operands[self.index])?);
+            let resolved = match self.operands.get(self.index) {
+                Some(op) => ctx.vfs().resolve(ctx.cwd(), op.as_slice())?,
+                None => return Err(Code::NotFound),
+            };
+            self.path = Some(resolved);
         }
-        let path = self.path.as_deref().expect("resolved path");
+        let Some(path) = self.path.as_deref() else {
+            return Err(Code::NotFound);
+        };
         io::read_file(ctx, path, self.offset, outcome)
+    }
+
+    fn diagnose(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        ctx.stderr(b"cat: ")?;
+        if let Some(op) = self.operands.get(self.index).map(KBytes::as_slice) {
+            ctx.stderr(op)?;
+        }
+        ctx.stderr(b": No such file or directory\n")?;
+        self.failed = true;
+        Ok(())
     }
 }
 
@@ -146,29 +175,43 @@ impl CmdFrame for Cat {
         ctx: &mut CmdCtx<'_>,
         mut outcome: Option<Outcome<'_>>,
     ) -> Result<CmdPoll, Fail> {
-        if self.operands.is_empty() {
-            let mut buffer = [0; BYTE_CHUNK];
-            while !ctx.stdin().is_empty() {
+        while let Some(operand) = self.operands.get(self.index).map(KBytes::as_slice) {
+            if operand == b"-" {
+                if ctx.stdin().is_empty() {
+                    self.index = self.index.saturating_add(1);
+                    continue;
+                }
                 if ctx.should_yield() {
                     return Ok(CmdPoll::Yield);
                 }
                 ctx.charge_work(1)?;
+                let mut buffer = [0u8; BYTE_CHUNK];
                 let len = ctx.stdin().read_at(0, &mut buffer);
-                ctx.stdout(&buffer[..len])?;
                 ctx.stdin().drain_front(len, |_| {});
+                if len > 0 {
+                    let chunk = buffer.get(..len).unwrap_or(b"");
+                    self.transform(ctx, chunk)?;
+                }
+                if len < BYTE_CHUNK {
+                    self.index = self.index.saturating_add(1);
+                }
+                continue;
             }
-            return Ok(CmdPoll::Done(0));
-        }
-
-        while let Some(arg) = self.operands.get(self.index) {
             if outcome.is_none() {
                 if ctx.should_yield() {
                     return Ok(CmdPoll::Yield);
                 }
+                if operand.is_empty() || operand.contains(&0) {
+                    self.diagnose(ctx)?;
+                    self.index = self.index.saturating_add(1);
+                    self.path = None;
+                    self.offset = 0;
+                    continue;
+                }
                 if let Some(path) = &self.path {
                     io::charge_path(ctx, path.len())?;
                 } else {
-                    io::charge_resolve(ctx, arg)?;
+                    io::charge_resolve(ctx, operand)?;
                 }
             }
             let read = self.read_file(ctx, outcome.take());
@@ -178,19 +221,17 @@ impl CmdFrame for Cat {
                 Ok(io::Read::Host(req)) => return Ok(CmdPoll::Host(req)),
                 Err(Code::NoSpace) => return Err(MemError::Ceiling.into()),
                 Err(_) => {
-                    ctx.stderr(b"cat: ")?;
-                    ctx.stderr(&self.operands[self.index])?;
-                    ctx.stderr(b": No such file or directory\n")?;
-                    self.failed = true;
+                    self.diagnose(ctx)?;
                     &[]
                 }
             };
-            ctx.stdout(bytes)?;
-            if bytes.len() == BYTE_CHUNK {
-                self.offset += BYTE_CHUNK as u64;
+            let blen = bytes.len();
+            self.transform(ctx, bytes)?;
+            if blen == BYTE_CHUNK {
+                self.offset = self.offset.saturating_add(BYTE_CHUNK as u64);
                 continue;
             }
-            self.index += 1;
+            self.index = self.index.saturating_add(1);
             self.path = None;
             self.offset = 0;
         }
