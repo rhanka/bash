@@ -85,6 +85,12 @@ mod program_tests;
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
 #[cfg(test)]
+#[path = "let_tests.rs"]
+mod let_tests;
+#[cfg(test)]
+#[path = "getopts_tests.rs"]
+mod getopts_tests;
+#[cfg(test)]
 #[path = "trap_tests.rs"]
 mod trap_tests;
 #[cfg(test)]
