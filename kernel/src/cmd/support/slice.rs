@@ -1,7 +1,7 @@
 //! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7),
 //! plus the folded state of the L9b S3 line filters (one drop glue for every frame).
 use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
-use super::lines::{K_REV, K_TAC};
+use super::lines::{K_PASTE, K_REV, K_TAC};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{check_out_cap, help, wants_help, Count, Dash, Inputs};
@@ -12,9 +12,13 @@ enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64
 
 pub(crate) const K_SLICE: u8 = 255;
 
-/// The one frame type of `head`/`tail` and the two S3 line filters. `sphase`
+/// The one frame type of `head`/`tail` and the three S3 line filters. `sphase`
 /// drives `head`/`tail`; `phase` (a small integer) drives the line filters,
 /// whose groups of fields are filled only by the command that owns them.
+/// `paste` reuses `idx` (build cursor, then serial index), `li` (parallel
+/// row), `rev` and `lines_for` (stdin queue segment bounds in `lines`),
+/// `text` (its serial flag), `range_starts` (per-source line offsets) and
+/// `range_ends` (index scratch); its own field is `delims` below `starts`.
 pub(crate) struct SliceFrame {
     pub(crate) cmd: &'static str, pub(crate) head: bool, pub(crate) mode: SliceMode, pub(crate) slice_count: Count, pub(crate) show_headers: bool,
     pub(crate) inputs: Inputs, pub(crate) range_starts: KVec<u64>, pub(crate) range_ends: KVec<u64>, pub(crate) scan: RangeScan, pub(crate) sphase: Phase,
@@ -23,6 +27,7 @@ pub(crate) struct SliceFrame {
     pub(crate) out_buf: KChunks, pub(crate) written: u64,
     pub(crate) line: KVec<u8>, pub(crate) rev: usize, pub(crate) text: bool,
     pub(crate) starts: KVec<usize>,
+    pub(crate) delims: KVec<KBytes>,
 }
 
 /// A frame of the given line kind (`K_SLICE` for `head`/`tail`), all state empty.
@@ -35,6 +40,7 @@ pub(crate) fn line_frame(kind: u8, inputs: Inputs, b: &Budget) -> SliceFrame {
         out_buf: KChunks::new_in(b), written: 0,
         line: KVec::new_in(b), rev: 0, text: false,
         starts: KVec::new_in(b),
+        delims: KVec::new_in(b),
     }
 }
 
@@ -140,6 +146,7 @@ impl CmdFrame for SliceFrame {
         match self.lkind {
             K_TAC => super::super::cmd_tac::resume(self, ctx, outcome),
             K_REV => super::super::cmd_rev::resume(self, ctx, outcome),
+            K_PASTE => super::super::cmd_paste::resume(self, ctx, outcome),
             _ => self.resume_slice(ctx, outcome),
         }
     }
