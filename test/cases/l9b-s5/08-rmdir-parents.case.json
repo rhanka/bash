@@ -1,0 +1,32 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "hello\n",
+    "/home/user/d/f.txt": "data\n",
+    "/home/user/d/sub/g.txt": "deep\n"
+  },
+  "id": "l9b-s5/08-rmdir-parents",
+  "steps": [
+    {
+      "script": "mkdir -p pa/pb/pc"
+    },
+    {
+      "script": "rmdir -pv pa/pb/pc"
+    },
+    {
+      "script": "mkdir -p qa/qb"
+    },
+    {
+      "script": "touch qa/keep.txt"
+    },
+    {
+      "script": "rmdir -p qa/qb; echo rc=$?"
+    }
+  ],
+  "tags": [
+    "s5",
+    "rmdir",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b-10): rmdir -p chain and failing ancestor"
+}
