@@ -210,15 +210,12 @@ impl Fiber {
                             else if let Err(e) = bytes_in(name.bytes(), &self.live).and_then(|k| self.arrays.arrays.try_insert(k, a)) { err.get_or_insert(e); },
                         None => drop(self.arrays.arrays.remove(name.bytes())),
                     }
-                    if cell.was_global_declared {
-                        if let Err(e) = self.arrays.set_attr(name.bytes(), VarAttrs::DECLARED, &self.live) { err.get_or_insert(e); }
-                    } else {
-                        self.arrays.clear_attr(name.bytes(), VarAttrs::DECLARED);
-                    }
-                    if cell.was_exported {
-                        if let Err(e) = self.arrays.set_attr(name.bytes(), VarAttrs::EXPORTED, &self.live) { err.get_or_insert(e); }
-                    } else {
-                        self.arrays.clear_attr(name.bytes(), VarAttrs::EXPORTED);
+                    for (was, bit) in [(cell.was_global_declared, VarAttrs::DECLARED), (cell.was_exported, VarAttrs::EXPORTED)] {
+                        if was {
+                            if let Err(e) = self.arrays.set_attr(name.bytes(), bit, &self.live) { err.get_or_insert(e); }
+                        } else {
+                            self.arrays.clear_attr(name.bytes(), bit);
+                        }
                     }
                 }
             }
@@ -358,19 +355,25 @@ impl Fiber {
         let Some(Frame::Func(frame)) = self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))) else {
             return Ok(());
         };
-        let mut pairs: KVec<(KBytes, KBytes)> = KVec::new_in(&self.scratch);
+        let mut names: KVec<KBytes> = KVec::new_in(&self.scratch);
         for (name, _) in frame.cells.iter() {
-            if let Some(v) = self.env.get(name.bytes()) {
-                let mut line = bytes_in(name.bytes(), &self.scratch)?;
+            if self.env.get(name.bytes()).is_some() {
+                names.try_push(bytes_in(name.bytes(), &self.scratch)?)?;
+            }
+        }
+        self.charge_work(1 + (names.len() as u64 * (1 + u64::from((names.len().max(1) as u64).ilog2()))) / 16)?;
+        Self::sort_kbytes(names.as_mut_slice());
+        let mut lines: KVec<KBytes> = KVec::new_in(&self.scratch);
+        for name in names.iter() {
+            if let Some(v) = self.env.get(name) {
+                let mut line = bytes_in(name, &self.scratch)?;
                 for part in [b"=".as_slice(), &v.value, b"\n"] {
                     line.try_extend_from_slice(part)?;
                 }
-                pairs.try_push((bytes_in(name.bytes(), &self.scratch)?, line))?;
+                lines.try_push(line)?;
             }
         }
-        self.charge_work(1 + (pairs.len() as u64 * (1 + u64::from((pairs.len().max(1) as u64).ilog2()))) / 16)?;
-        pairs.as_mut_slice().sort_unstable_by(|a, b| a.0.as_slice().cmp(b.0.as_slice()));
-        for (_, line) in pairs.iter() {
+        for line in lines.iter() {
             self.write_out(Chan::Stdout, line)?;
         }
         Ok(())
