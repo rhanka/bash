@@ -9,7 +9,7 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "chmod", kind: CommandKin
 const HELP: &str = "chmod - change file mode bits\n\nUsage: chmod [OPTIONS] MODE FILE...\n\nOptions:\n  -R      change files recursively\n  -v      output a diagnostic for every file processed\n      --help display this help and exit\n";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase { Load, StatOp, RealPath, Walk, Act, StatOne, ChmodOne }
+enum Phase { Load, StatOp, Walk, Act, StatOne, ChmodOne }
 
 #[derive(Clone, Copy)]
 struct Clause { who: u8, op: u8, perm: u8 }
@@ -120,24 +120,6 @@ fn limit_u32(ctx: &CmdCtx<'_>, name: &str, fallback: u32) -> u32 {
     crate::limits::index_of(name).and_then(|i| lim.vals.get(i)).map_or(fallback, |&v| v.min(u64::from(u32::MAX)) as u32)
 }
 
-/// The display path of a walk descendant: the operand as typed joined with the part below the
-/// operand's canonical path, or the walk key itself when that does not apply (section 5.24).
-fn make_disp(operand: &[u8], real: &[u8], key: &[u8], budget: &Budget) -> Result<KBytes, MemError> {
-    if real.len() > 1 {
-        if let Some(suffix) = key.strip_prefix(real) {
-            let mut end = operand.len();
-            while end > 1 && operand.get(end - 1) == Some(&b'/') { end -= 1; }
-            if let Some(base) = operand.get(..end) {
-                let mut d = KBytes::new_in(budget);
-                d.try_extend_from_slice(base)?;
-                d.try_extend_from_slice(suffix)?;
-                return Ok(d);
-            }
-        }
-    }
-    crate::util::bytes_in(key, budget)
-}
-
 fn flush_out(ctx: &mut CmdCtx<'_>, out: &KBytes, pos: &mut usize, failed: bool) -> Result<CmdPoll, Fail> {
     if *pos == 0 && !out.is_empty() && !ctx.fiber.out_len_ok(out.len() as u64) { return Err(Fail::Output); }
     while *pos < out.len() {
@@ -198,13 +180,13 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         Some(p) => p,
         None => return mode_error(ctx, b"invalid mode: '", mode_word),
     };
-    if mi.saturating_add(1) >= args.len() { return mode_error(ctx, b"missing operand after '", mode_word); }
+    if mi.saturating_add(1) >= args.len() { return support::usage_error(ctx, "chmod", b"missing operand", 1); }
     let mut ops = KVec::<usize>::new_in(budget);
     let mut j = mi.saturating_add(1);
     while j < args.len() { ops.try_push(j)?; j = j.saturating_add(1); }
     let max_depth = limit_u32(ctx, "maxTraversalDepth", 256);
     let max_entries = limit_u32(ctx, "maxTraversalEntries", 100000);
-    let mut frame = Chmod { args, ops, idx: 0, phase: Phase::Load, in_flight: None, failed: false, cur: KBytes::new_in(budget), real: KBytes::new_in(budget), op_mode: 0, targets: KVec::new_in(budget), t_idx: 0, mode: parsed, recursive, verbose, pending: 0, max_depth, max_entries, out: KBytes::new_in(budget), out_pos: 0 };
+    let mut frame = Chmod { args, ops, idx: 0, phase: Phase::Load, in_flight: None, failed: false, cur: KBytes::new_in(budget), op_mode: 0, targets: KVec::new_in(budget), t_idx: 0, mode: parsed, recursive, verbose, pending: 0, max_depth, max_entries, out: KBytes::new_in(budget), out_pos: 0 };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
@@ -220,7 +202,6 @@ struct Chmod {
     in_flight: Option<VfsAccess>,
     failed: bool,
     cur: KBytes,
-    real: KBytes,
     op_mode: u32,
     targets: KVec<Target>,
     t_idx: usize,
@@ -262,7 +243,7 @@ impl CmdFrame for Chmod {
                             (Phase::StatOp, Ok(VfsReply::Info(st))) => {
                                 if self.recursive && st.kind == Kind::Dir {
                                     self.op_mode = st.mode;
-                                    self.phase = Phase::RealPath;
+                                    self.phase = Phase::Walk;
                                 } else {
                                     if let Some(tg) = self.targets.get_mut(0) {
                                         tg.mode = Some(st.mode);
@@ -272,17 +253,13 @@ impl CmdFrame for Chmod {
                                 }
                             }
                             (Phase::StatOp, Err(code)) => { let cur = crate::util::bytes_in(&self.cur, ctx.live_budget())?; self.diag(ctx, &cur, code)?; self.idx = self.idx.saturating_add(1); self.phase = Phase::Load; }
-                            (Phase::RealPath, Ok(VfsReply::Path(p))) => { self.real = p; self.phase = Phase::Walk; }
-                            (Phase::RealPath, Err(Code::NoSpace)) => return Err(fs_err::fail_of(Code::NoSpace)),
-                            (Phase::RealPath, _) => { self.real.clear(); self.phase = Phase::Walk; }
                             (Phase::Walk, Ok(VfsReply::EntriesPlus(entries))) => {
                                 let budget = ctx.live_budget().clone();
                                 let mut nt = KVec::<Target>::new_in(&budget);
                                 nt.try_push(Target { path: crate::util::bytes_in(&self.cur, &budget)?, disp: crate::util::bytes_in(&self.cur, &budget)?, mode: Some(self.op_mode), dir: true })?;
                                 for ei in 0..entries.len() {
                                     let (key, st) = match entries.get(ei) { Some(pair) => pair, None => continue };
-                                    let disp = make_disp(&self.cur, &self.real, key, &budget)?;
-                                    nt.try_push(Target { path: crate::util::bytes_in(key, &budget)?, disp, mode: Some(st.mode), dir: st.kind == Kind::Dir })?;
+                                    nt.try_push(Target { path: crate::util::bytes_in(key, &budget)?, disp: crate::util::bytes_in(key, &budget)?, mode: Some(st.mode), dir: st.kind == Kind::Dir })?;
                                 }
                                 self.targets = nt;
                                 self.t_idx = 0;
@@ -353,7 +330,6 @@ impl CmdFrame for Chmod {
             ctx.charge_work(1)?;
             self.in_flight = Some(match self.phase {
                 Phase::StatOp => VfsAccess::stat(ctx, &self.cur, true)?,
-                Phase::RealPath => VfsAccess::real_path(ctx, &self.cur)?,
                 Phase::Walk => VfsAccess::walk(ctx, &self.cur, self.max_depth, self.max_entries)?,
                 Phase::StatOne => {
                     let ti = self.t_idx;
