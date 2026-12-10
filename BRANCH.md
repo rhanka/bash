@@ -48,6 +48,13 @@ whole-input line filters `uniq`, `tac`, `rev`, `nl`, `paste`, plus the shared
 - Conditional path used as pre-declared above: `spec/lots/L9b.md` amended for
   the rows the snapshots pinned (5.13 non-ASCII fold, 5.15 `rev` scan, 5.16
   `nl` START text and `2.5` width). No other conditional path touched.
+- Size gate: r10 sits at the 266 ceiling because the five commands share one
+  `ManuallyDrop` frame (`support/lines.rs::LineFrame`, fields dropped once
+  from `resume` on terminal results; one contained `unsafe` block). Node
+  no-growth vs the main base build still needs an owner `sizeRaise`
+  decision (core +13,089 gz, eager +15 gz); none exists in the base Track
+  store, so `size-budget.json` is untouched and the exact request is in
+  `tmp/REPORT.md` for the conductor.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
