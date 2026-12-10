@@ -28,6 +28,14 @@ function anySignal(a, b) {
   return c.signal;
 }
 
+async function resolveCommand(entry) {
+  if (!entry.cmd) {
+    entry.cmd = typeof entry.src.execute === "function" ? entry.src : await entry.src.load();
+    if (entry.cmd !== entry.src) checkCommand(entry.cmd);
+  }
+  return entry.cmd;
+}
+
 const PATH_TAIL = String.raw`[^\s'":<>|]*`;
 const GENERIC_HOST_PREFIX = String.raw`file:\/\/(?:(?:[^\s/'":<>|]*\/)?[A-Za-z]:)?|[A-Za-z]:[\\/]|\/(?:Users|root|var|tmp|private|opt|mnt|usr|srv|etc|workspace|app|nix|proc|run)\/|\/home\/(?!user(?:\/|\b))`;
 let hostPath;
@@ -221,11 +229,7 @@ export function* serveCustom(x, epoch, call) {
         /^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`).join(" "), { cwd: ctx.cwd, bypass: name }, anySignal, scope, x));
       let r;
       try {
-        if (!entry.cmd) {
-          entry.cmd = typeof entry.src.execute === "function" ? entry.src : await entry.src.load();
-          if (entry.cmd !== entry.src) checkCommand(entry.cmd);
-        }
-        const cmd = entry.cmd;
+        const cmd = await resolveCommand(entry);
         if (cancelReason(x)) scope.revoke();
         scope.check();
         r = await cmd.execute(call.args.map((a) => decodeUtf8(a)), ctx);
