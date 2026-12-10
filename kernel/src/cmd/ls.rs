@@ -183,7 +183,7 @@ impl Frame {
                                     } else {
                                         let mut block = KVec::new_in(ctx.live_budget());
                                         if self.given > 1 { block.try_extend_from_slice(typed)?; block.try_extend_from_slice(b":\n")?; }
-                                        for name in listing.collected.as_slice() { block.try_extend_from_slice(name)?; block.try_push(b'\n')?; }
+                                        for e in listing.collected.as_slice() { block.try_extend_from_slice(&e.name)?; block.try_push(b'\n')?; }
                                         self.append_block(&block)?;
                                     }
                                 }
@@ -305,8 +305,19 @@ impl PartialOrd for Name {
     }
 }
 
+struct Entry {
+    name: KBytes,
+    node: Stat,
+    followed: Option<Stat>,
+    pseudo: bool,
+}
+
+fn pseudo_stat() -> Stat {
+    Stat { kind: Kind::Dir, size: 0, mode: 0o755, mtime_ms: 0, dev: 0, ino: 0 }
+}
+
 struct Listing {
-    names: KMap<(Name, usize), ()>,
+    names: KMap<(Name, usize), Stat>,
     in_flight: Option<VfsAccess>,
     scanned: bool,
     next_name: Option<(Name, usize)>,
@@ -315,7 +326,7 @@ struct Listing {
     pseudo_done: bool,
     err: Option<Code>,
     collect: bool,
-    collected: KVec<KBytes>,
+    collected: KVec<Entry>,
 }
 
 impl Listing {
@@ -345,11 +356,12 @@ impl Listing {
                                 let passes = u64::from(list.len().max(1).ilog2()) + 1;
                                 for i in 0..list.len() {
                                     let Some(slot) = list.as_mut_slice().get_mut(i) else { continue; };
+                                    let st = slot.1;
                                     let name = core::mem::replace(&mut slot.0, KBytes::new_in(ctx.live_budget()));
                                     self.work = self.work.saturating_add(1).saturating_add((1 + name.len() as u64).saturating_mul(passes));
                                     if self.work > limit_val(ctx, work) { return Err(traversal_limit(work)); }
                                     ctx.charge_work(1 + (1 + name.len() as u64).saturating_mul(passes))?;
-                                    self.names.try_insert((Name(name), 0), ())?;
+                                    self.names.try_insert((Name(name), 0), st)?;
                                 }
                             }
                             Ok(_) => self.err = Some(Code::Io),
@@ -373,22 +385,22 @@ impl Listing {
         if self.all == 2 && !self.pseudo_done {
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             if self.collect {
-                self.collected.try_push(bytes_in(b".", ctx.live_budget())?)?;
-                self.collected.try_push(bytes_in(b"..", ctx.live_budget())?)?;
+                self.collected.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: pseudo_stat(), followed: None, pseudo: true })?;
+                self.collected.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: pseudo_stat(), followed: None, pseudo: true })?;
             } else {
                 ctx.stdout(b".\n..\n")?;
             }
             self.pseudo_done = true;
         }
         let start = self.next_name.take();
-        for ((name, index), _) in self.names.iter_from(start.as_ref()) {
+        for ((name, index), stat) in self.names.iter_from(start.as_ref()) {
             if ctx.should_yield() {
                 self.next_name = Some((Name(bytes_in(&name.0, ctx.live_budget())?), *index));
                 return Ok(CmdPoll::Yield);
             }
             if self.all != 0 || !name.0.starts_with(b".") {
                 if self.collect {
-                    self.collected.try_push(bytes_in(&name.0, ctx.live_budget())?)?;
+                    self.collected.try_push(Entry { name: bytes_in(&name.0, ctx.live_budget())?, node: *stat, followed: None, pseudo: false })?;
                 } else {
                     ctx.stdout(&name.0)?;
                     ctx.stdout(b"\n")?;
