@@ -28,22 +28,15 @@ impl Fiber {
 
     fn type_files(&self, name: &[u8], all: bool) -> Result<KVec<KBytes>, Fail> {
         let mut hits = KVec::new_in(&self.live);
-        let mut entries: KVec<KBytes> = KVec::new_in(&self.scratch);
         let path_val = self.env.get(b"PATH").map(|e| e.value.as_slice());
         if path_val.is_none() || (all && path_val.is_some_and(|v| v.is_empty())) {
-            entries.try_push(bytes_in(b"/usr/bin", &self.scratch)?)?;
-            entries.try_push(bytes_in(b"/bin", &self.scratch)?)?;
-        } else if let Some(v) = path_val {
-            let path = bytes_in(v, &self.scratch)?;
-            for entry in path.split(|&b| b == b':') {
-                if !entry.is_empty() {
-                    entries.try_push(bytes_in(entry, &self.scratch)?)?;
-                }
+            for entry in [b"/usr/bin".as_slice(), b"/bin".as_slice()] {
+                self.type_probe(entry, name, &mut hits)?;
             }
-        }
-        for i in 0..entries.len() {
-            let entry = bytes_in(&entries[i], &self.scratch)?;
-            self.type_probe(&entry, name, &mut hits)?;
+        } else if let Some(v) = path_val {
+            for entry in v.split(|&b| b == b':') {
+                self.type_probe(entry, name, &mut hits)?;
+            }
         }
         if !all && hits.is_empty() && self.active_command(name).is_some() {
             let mut disp = KBytes::new_in(&self.live);
@@ -77,13 +70,9 @@ impl Fiber {
 
     pub(super) fn exec_type(&mut self, args: &[KBytes]) -> Result<(), Fail> {
         let (mut all, mut tflag, mut pflag, mut pbig) = (false, false, false, false);
-        let mut idx = 0usize;
-        while let Some(a) = args.get(idx) {
+        let mut names: KVec<KBytes> = KVec::new_in(&self.scratch);
+        for a in args {
             let s = a.as_slice();
-            if s == b"--" {
-                idx += 1;
-                break;
-            }
             if s.len() > 1 && s[0] == b'-' {
                 for &c in &s[1..] {
                     match c {
@@ -94,19 +83,17 @@ impl Fiber {
                         _ => {}
                     }
                 }
-                idx += 1;
                 continue;
             }
-            break;
+            names.try_push(bytes_in(s, &self.scratch)?)?;
         }
-        let names = &args[idx..];
         if names.is_empty() {
             self.last_exit = 0;
             return Ok(());
         }
         let mut failed = false;
         let mut found_any = false;
-        for name_arg in names {
+        for name_arg in names.iter() {
             let name = bytes_in(name_arg, &self.scratch)?;
             if name.contains(&b'/') {
                 let resolved = self.resolve_path(&self.cwd, &name)?;

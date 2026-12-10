@@ -7,7 +7,7 @@ impl Fiber {
         self.shell.root.stat_normalized(resolved).is_ok_and(|st| st.kind == Kind::Dir)
     }
 
-    pub(super) fn real_path(&self, path: &[u8]) -> Result<KBytes, Fail> {
+    pub(crate) fn real_path(&self, path: &[u8]) -> Result<KBytes, Fail> {
         match self.shell.root.op(Op::RealPath(path)) {
             Ok(Ok_::Path(p)) => Ok(bytes_in(&p, &self.live)?),
             _ => Ok(bytes_in(path, &self.live)?),
@@ -45,13 +45,7 @@ impl Fiber {
         let mut n: u64 = 1;
         if let Some(a0) = args.first() {
             let raw = a0.as_slice();
-            let mut s = raw;
-            while matches!(s.first(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-                s = &s[1..];
-            }
-            while matches!(s.last(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-                s = &s[..s.len() - 1];
-            }
+            let s = raw.trim_ascii();
             let (neg, digs) = match s.first() {
                 Some(b'-') => (true, &s[1..]),
                 Some(b'+') => (false, &s[1..]),
@@ -61,10 +55,7 @@ impl Fiber {
             if ndigits == 0 {
                 return self.diag(&[b"shift: ", raw, b": numeric argument required"], 1);
             }
-            let mut v: u64 = 0;
-            for &d in &digs[..ndigits] {
-                v = v.saturating_mul(10).saturating_add(u64::from(d - b'0'));
-            }
+            let v = digs[..ndigits].iter().fold(0u64, |v, &d| v.saturating_mul(10).saturating_add(u64::from(d - b'0')));
             if neg && v > 0 {
                 return self.diag(&[b"shift: ", raw, b": numeric argument required"], 1);
             }
@@ -74,12 +65,8 @@ impl Fiber {
             return self.diag(&[b"shift: shift count out of range"], 1);
         }
         let old = self.params.len();
-        if n > 0 {
-            let mut next = KVec::with_capacity_in(old - n as usize, &self.live)?;
-            for p in self.params[n as usize..].iter() {
-                next.try_push(bytes_in(p, &self.live)?)?;
-            }
-            self.params = next;
+        for _ in 0..n {
+            self.params.remove(0);
         }
         // The reference leaves `$*` stale across `shift` (only `set --` rewrites it).
         self.sync_positional_env(old, false)?;
