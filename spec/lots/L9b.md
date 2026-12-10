@@ -748,7 +748,7 @@ an operand; a third operand is rejected, below).
 | `-c`, `--count` | Prefix each printed line with its run count (§5.13 output) |
 | `-d`, `--repeated` | Print only runs of length at least 2 |
 | `-u`, `--unique` | Print only runs of length 1 |
-| `-i`, `--ignore-case` | Compare lines after Unicode case folding (the reference folds by JavaScript `toLowerCase`: `ref`, pinned by S3 case 23 — `É`/`é` and the `İ` expansion fold together; invalid UTF-8 falls back to ASCII folding per byte; the Greek final-sigma context of `toLowerCase` is not modelled, `unverified`) |
+| `-i`, `--ignore-case` | Compare lines after Unicode case folding (the reference folds by JavaScript `toLowerCase`: `ref`, pinned by S3 cases 23 and 27 — `É`/`é` and the `İ` expansion fold together, and `Σ` follows the Final_Sigma context (word-final `ς`, medial `σ`); invalid UTF-8 falls back to ASCII folding per byte) |
 | Another `X` in a bundle (`-D`, `-f`, `-s`, `-w` included) | `uniq: invalid option -- 'X'`, status 1 |
 | Another word starting with `--` | `uniq: unrecognized option '<word>'`, status 1 |
 
