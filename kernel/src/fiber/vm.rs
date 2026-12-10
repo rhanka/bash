@@ -2366,46 +2366,118 @@ impl Fiber {
             }
             return Ok(true);
         }
+        self.assign_operands(ast, words, s, AssignMode::Decl(kind, &flags))
+    }
+
+    /// Runs the operand loop of an assignment builtin for either dispatch flavour
+    /// (legacy `export`/`readonly` or the declaration kinds); `false` means an operand
+    /// waits on a substitution (resumed by the caller at `s.arg_idx`).
+    #[inline(never)]
+    fn assign_operands(&mut self, ast: &Ast, words: &[WordId], s: &mut Simple, mode: AssignMode) -> Result<bool, Fail> {
         while let Some(&w) = words.get(s.arg_idx) {
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
-            let Some((name, append, groups)) = (if flags.suppress_array { None } else { split_builtin_array_arg(ast, parts, &self.scratch)? }) else {
+            let suppress = matches!(mode, AssignMode::Decl(_, f) if f.suppress_array);
+            let split = if suppress { None } else { split_builtin_array_arg(ast, parts, &self.scratch)? };
+            let Some((name, append, groups)) = split else {
                 let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
                 s.arg_idx += 1;
-                if kind.is_declare() && item.as_slice() == b"--" {
-                    continue;
-                }
-                self.last_exit = 0;
-                if self.apply_operand(kind, &flags, item.as_slice())? {
-                    s.decl_exit = 1;
-                    break;
-                }
-                if self.last_exit != 0 {
-                    s.decl_exit = self.last_exit;
+                match mode {
+                    AssignMode::Legacy(flags) => {
+                        self.last_exit = 0;
+                        self.apply_declare_item(&item, flags)?;
+                        if self.last_exit != 0 && s.decl_exit == 0 {
+                            s.decl_exit = 1;
+                        }
+                    }
+                    AssignMode::Decl(kind, flags) => {
+                        if kind.is_declare() && item.as_slice() == b"--" {
+                            continue;
+                        }
+                        self.last_exit = 0;
+                        if self.apply_operand(kind, flags, item.as_slice())? {
+                            s.decl_exit = 1;
+                            break;
+                        }
+                        if self.last_exit != 0 {
+                            s.decl_exit = self.last_exit;
+                        }
+                    }
                 }
                 continue;
             };
-            let assoc = flags.assoc || self.arrays.is_assoc(&name);
-            while let Some(g) = groups.get(s.arr_vals.len()).filter(|_| !assoc) {
-                let mut vals = None;
-                if self.elem_needs_job(ast, g) {
-                    let mut out = KVec::new_in(&self.live);
-                    if !self.fields_src_job(ast, Src::Parts(g), &mut s.ev, &mut out)? {
-                        return Ok(false);
-                    }
-                    vals = Some(out);
-                }
-                s.arr_vals.try_push(vals)?;
+            let assoc = (match mode {
+                AssignMode::Legacy(f) => f.assoc,
+                AssignMode::Decl(_, f) => f.assoc,
+            }) || self.arrays.is_assoc(&name);
+            if !self.prefill_literal(ast, assoc, &groups, &mut s.arr_vals, &mut s.ev)? {
+                return Ok(false);
             }
             let mut pre = core::mem::replace(&mut s.arr_vals, KVec::new_in(&self.live));
             s.arg_idx += 1;
             self.last_exit = 0;
-            self.apply_literal_operand(kind, &flags, ast, name.as_slice(), append, &groups, &mut pre)?;
-            if self.last_exit != 0 {
-                s.decl_exit = self.last_exit;
+            match mode {
+                AssignMode::Legacy(flags) => {
+                    if self.is_readonly(&name) {
+                        if flags.is_local {
+                            return Err(Fail::Readonly(name));
+                        }
+                        return self.command_error(&name, b"readonly variable", 1).map(|()| true);
+                    }
+                    if flags.local {
+                        self.declare_local(&name)?;
+                    }
+                    if flags.set != 0 {
+                        self.arrays.set_attr(&name, flags.set, &self.live)?;
+                    }
+                    self.arrays.clear_attr(&name, flags.clear);
+                    self.fill_literal(ast, &name, assoc, append, &groups, &mut pre, false)?;
+                    if self.last_exit != 0 && s.decl_exit == 0 {
+                        s.decl_exit = 1;
+                    }
+                }
+                AssignMode::Decl(kind, flags) => {
+                    self.apply_literal_operand(kind, flags, ast, name.as_slice(), append, &groups, &mut pre)?;
+                    if self.last_exit != 0 {
+                        s.decl_exit = self.last_exit;
+                    }
+                }
             }
         }
         self.last_exit = s.decl_exit;
         Ok(true)
+    }
+
+    /// Expands unkeyed literal elements that need a substitution job into `arr_vals`;
+    /// `false` means an element waits on a substitution (resumed by the caller).
+    #[inline(never)]
+    fn prefill_literal(&mut self, ast: &Ast, assoc: bool, groups: &[KVec<WordPart>], arr_vals: &mut KVec<Option<KVec<KBytes>>>, ev: &mut Option<KBox<WordEval>>) -> Result<bool, Fail> {
+        while let Some(g) = groups.get(arr_vals.len()).filter(|_| !assoc) {
+            let mut vals = None;
+            if self.elem_needs_job(ast, g) {
+                let mut out = KVec::new_in(&self.live);
+                if !self.fields_src_job(ast, Src::Parts(g), ev, &mut out)? {
+                    return Ok(false);
+                }
+                vals = Some(out);
+            }
+            arr_vals.try_push(vals)?;
+        }
+        Ok(true)
+    }
+
+    /// Prepares the literal array `name` and fills it from `groups` (both assign-builtin paths).
+    #[inline(never)]
+    fn fill_literal(&mut self, ast: &Ast, name: &[u8], assoc: bool, append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], raw: bool) -> Result<(), Fail> {
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        self.prepare_array(name, assoc, !append, None, cap)?;
+        if let Some(pos) = self.env.position(name) {
+            drop(self.env.remove_at(pos));
+        }
+        let mut slices: KVec<&[WordPart]> = KVec::with_capacity_in(groups.len(), &self.scratch)?;
+        for g in groups {
+            slices.try_push(g.as_slice())?;
+        }
+        self.fill_array(ast, name, assoc, &slices, None, pre, raw)
     }
 
     /// An unkeyed, brace-free array-literal element that may substitute or glob: it expands
@@ -3094,6 +3166,13 @@ fn split_builtin_array_arg(
         groups.try_push(cur)?;
     }
     Ok(Some((bytes_in(name, budget)?, append, groups)))
+}
+
+/// Operand flavour of `assign_operands`: the legacy `export`/`readonly` flags or a declaration kind.
+#[derive(Clone, Copy)]
+enum AssignMode<'a> {
+    Legacy(&'a DeclareFlags),
+    Decl(decl::DeclKind, &'a decl::DeclFlags),
 }
 
 /// Attribute options of the legacy `export`/`readonly` path (until L6a-1b).
