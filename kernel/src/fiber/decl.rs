@@ -299,16 +299,14 @@ impl Fiber {
         };
         let sub = Self::split_operand_sub(lhs);
         let base = sub.map_or(lhs, |(b, _)| b);
-        match kind {
-            DeclKind::Declare | DeclKind::Typeset if !identifier(base) => {
-                self.diag(&[b"typeset: `", lhs, b"': not a valid identifier"], 1)?;
-                return Ok(false);
-            }
-            DeclKind::Local if !identifier(base) => {
-                self.diag(&[b"local: `", item, b"': not a valid identifier"], 1)?;
-                return Ok(false);
-            }
-            _ => {}
+        let invalid = match kind {
+            DeclKind::Declare | DeclKind::Typeset if !identifier(base) => Some((&b"typeset"[..], lhs)),
+            DeclKind::Local if !identifier(base) => Some((&b"local"[..], item)),
+            _ => None,
+        };
+        if let Some((prefix, shown)) = invalid {
+            self.ident_diag(prefix, shown)?;
+            return Ok(false);
         }
         let rebinding_n = flags.set & VarAttrs::NAMEREF != 0 && (kind.is_declare() || kind == DeclKind::Local);
         if rebinding_n {
@@ -326,12 +324,9 @@ impl Fiber {
         let target: KBytes = if rebinding {
             bytes_in(base, &self.live)?
         } else {
-            let end = match self.ref_chain(base)? {
+            let end = match self.ref_end(base)? {
                 Some(e) => e,
-                None => {
-                    self.diag(&[base, b": circular name reference"], 1)?;
-                    return Ok(false);
-                }
+                None => return Ok(false),
             };
             if end.as_slice() == base {
                 if sub.is_none() && rhs.is_some() && self.arrays.has_attr(base, VarAttrs::NAMEREF) && !self.arrays.has_attr(base, VarAttrs::INERT_NAMEREF) {
@@ -365,13 +360,13 @@ impl Fiber {
                 }
             }
         }
-        if rhs.is_some() && self.is_readonly(target.as_slice()) {
-            return Err(Fail::Readonly(bytes_in(target.as_slice(), &self.live)?));
+        if rhs.is_some() {
+            self.readonly_fail(target.as_slice())?;
         }
         if kind.is_declare() && flags.assoc {
             if let Some(ShellArray::Indexed(v)) = self.arrays.arrays.get(target.as_slice()) {
                 if !v.is_empty() {
-                    self.diag(&[b"declare: ", target.as_slice(), b": cannot convert indexed to associative array"], 1)?;
+                    self.convert_diag(target.as_slice(), true)?;
                     return Ok(false);
                 }
             }
