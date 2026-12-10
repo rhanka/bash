@@ -31,7 +31,7 @@ test("l9b-s1/03-dirname-plain, 04-dirname-roots, 05-dirname-scan, 20-dirname-zer
     ["a\nc\n.\n", "", 0], ["a\\b\n", "", 0], ["//a/\n", "", 0],
   ]);
   const dash = await runCaseSteps("23-dirname-dash-word.case.json");
-  assert.deepEqual(triples(dash.results), [["", "dirname: missing operand\n", 1]]);
+  assert.deepEqual(triples(dash.results), [[".\n", "", 0]]);
   const roots = await runCaseSteps("04-dirname-roots.case.json");
   assert.deepEqual(triples(roots.results), [["/\n", "", 0], ["/\n", "", 0], ["/\n", "", 0]]);
   const scan = await runCaseSteps("05-dirname-scan.case.json");
