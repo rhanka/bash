@@ -122,7 +122,7 @@ impl Loop {
                         Err(c) => return Err(fs_err::fail_of(c)),
                     }
                 };
-                let seen = self.dst_real.as_ref().map_or(false, |visited| visited.split(|&c| c == b'\n').any(|seg| seg == q.as_slice()));
+                let seen = self.dst_real.as_ref().is_some_and(|visited| visited.split(|&c| c == b'\n').any(|seg| seg == q.as_slice()));
                 if seen {
                     buf_to(&mut self.out, ctx, &[&q, b"\n"])?;
                     return self.advance_rl(ctx);

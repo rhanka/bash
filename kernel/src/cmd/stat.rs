@@ -42,7 +42,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         }
     }
     if operands.is_empty() { return support::usage_error(ctx, "stat", b"missing operand", 1); }
-    if format.as_ref().map_or(false, |f| f.is_empty()) { format = None; }
+    if format.as_ref().is_some_and(|f| f.is_empty()) { format = None; }
     let mut frame = cp_frame(ctx, "stat", 0, operands, false, P_ACT, format)?;
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
