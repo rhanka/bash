@@ -53,13 +53,6 @@ impl DeclFlags {
     }
 }
 
-/// Element selector for `prev_elem`.
-enum ElemKey<'a> {
-    Zero,
-    Idx(u64),
-    Key(&'a [u8]),
-}
-
 fn is_flag_word(arg: &[u8]) -> bool {
     arg.len() >= 2 && matches!(arg[0], b'-' | b'+') && !arg.contains(&b'=')
 }
@@ -128,32 +121,13 @@ fn valid_ref_target(s: &[u8]) -> bool {
 }
 
 impl Fiber {
-    /// Current element value for `key`, or empty when absent. With no array, `Zero`/`Idx(0)`
-    /// fall back to the scalar env value; other selectors stay empty.
-    fn prev_elem(&self, target: &[u8], key: ElemKey) -> Result<KBytes, Fail> {
-        let arr = self.arrays.arrays.get(target);
-        let num = match (&key, arr) {
-            (ElemKey::Idx(i), Some(ShellArray::Assoc(_))) => Some(super::super::expand::number(*i as i64)),
-            _ => None,
-        };
-        let found: Option<&[u8]> = match arr {
-            Some(a @ ShellArray::Indexed(_)) => match key {
-                ElemKey::Zero => a.get_indexed(0),
-                ElemKey::Idx(i) => a.get_indexed(i),
-                ElemKey::Key(_) => None,
-            },
-            Some(a @ ShellArray::Assoc(_)) => {
-                let k: &[u8] = match key {
-                    ElemKey::Zero => b"0",
-                    ElemKey::Key(k) => k,
-                    ElemKey::Idx(_) => num.as_ref().map_or(b"", |n| n.bytes()),
-                };
-                a.get_assoc(k)
-            }
-            None => match key {
-                ElemKey::Zero | ElemKey::Idx(0) => self.env.get(target).map(|e| e.value.as_slice()),
-                _ => None,
-            },
+    /// Current scalar value of `target` for `+=`: element 0 (key `0`) of an existing
+    /// array, else the scalar env value, else empty.
+    fn prev0(&self, target: &[u8]) -> Result<KBytes, Fail> {
+        let found: Option<&[u8]> = match self.arrays.arrays.get(target) {
+            Some(a @ ShellArray::Indexed(_)) => a.get_indexed(0),
+            Some(a @ ShellArray::Assoc(_)) => a.get_assoc(b"0"),
+            None => self.env.get(target).map(|e| e.value.as_slice()),
         };
         Ok(match found {
             Some(v) => bytes_in(v, &self.live)?,
@@ -161,11 +135,9 @@ impl Fiber {
         })
     }
 
-    /// Computes the stored value for `=`/`+=` (transform, optional integer sum, join, charge).
-    /// `sum_int` (scalar path only) sums integer appends; `charge_sub` selects the subscript
-    /// charge (always, after the join) over the scalar append charge (before the extend).
-    fn decl_final(&mut self, target: &[u8], prev: &[u8], rhs: &[u8], append: bool, rebinding_n: bool, sum_int: bool, charge_sub: bool) -> Result<KBytes, Fail> {
-        if sum_int && append && !rebinding_n && self.arrays.has_attr(target, VarAttrs::INTEGER) {
+    /// Computes the stored scalar value for `=`/`+=` (transform, integer-sum appends, join, charge).
+    fn decl_final(&mut self, target: &[u8], prev: &[u8], rhs: &[u8], append: bool, rebinding_n: bool) -> Result<KBytes, Fail> {
+        if append && !rebinding_n && self.arrays.has_attr(target, VarAttrs::INTEGER) {
             let a = self.eval_arith_str(prev).unwrap_or(0.0);
             let b = self.eval_arith_str(rhs).unwrap_or(0.0);
             return Ok(crate::num::f64_to_js_text(a + b, &self.live)?.into_bytes());
@@ -173,54 +145,29 @@ impl Fiber {
         let transformed = if rebinding_n { bytes_in(rhs, &self.live)? } else { self.apply_var_attrs(target, bytes_in(rhs, &self.live)?)? };
         let final_val = if append {
             let mut joined = bytes_in(prev, &self.live)?;
-            if !charge_sub {
-                self.charge_work(1 + ((joined.len() + transformed.len()) / BYTE_CHUNK) as u64)?;
-            }
+            self.charge_work(1 + ((joined.len() + transformed.len()) / BYTE_CHUNK) as u64)?;
             joined.try_extend_from_slice(&transformed)?;
             joined
         } else {
             transformed
         };
-        if charge_sub {
-            self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
-        }
         Ok(final_val)
     }
 
-    /// Stores `val` as element `key`/`idx` of `target` through `prepare_array`, folding the
-    /// ensure/set tails of the subscript and scalar-into-array paths. `mode` selects the env
-    /// tail: 0 removes a scalar env entry left without an array, 1 promotes it to element 0,
-    /// 2 always removes it, 3 leaves it. `key=None` keys an associative store by `idx`.
+    /// Stores `val` as element 0 (key `0`) of `target` through `prepare_array`, for a
+    /// scalar operand whose target is (or must become, under `-A`) an array.
+    /// `remove_env` drops the scalar env entry (the `-A` scalar form).
     #[inline(never)]
-    fn store_elem(&mut self, target: &[u8], assoc: bool, key: Option<&[u8]>, idx: u64, val: &[u8], cap: u64, mode: u8) -> Result<(), Fail> {
-        let had = self.arrays.arrays.contains_key(target);
-        let mut promoted: Option<EnvValue> = None;
-        if mode == 1 && !had {
-            if let Some(pos) = self.env.position(target) {
-                promoted = Some(self.env.remove_at(pos).1);
-            }
-        }
-        self.prepare_array(target, assoc, false, promoted.as_ref().map(|e| e.value.as_slice()), cap)?;
-        if (mode == 0 && !had) || mode == 2 {
+    fn store_elem0(&mut self, target: &[u8], assoc: bool, val: &[u8], cap: u64, remove_env: bool) -> Result<(), Fail> {
+        self.prepare_array(target, assoc, false, None, cap)?;
+        if remove_env {
             if let Some(pos) = self.env.position(target) {
                 drop(self.env.remove_at(pos));
             }
         }
         match self.arrays.arrays.get_mut(target) {
-            Some(arr) => match arr {
-                ShellArray::Assoc(_) => {
-                    let num;
-                    let k: &[u8] = match key {
-                        Some(k) => k,
-                        None => {
-                            num = super::super::expand::number(idx as i64);
-                            num.bytes()
-                        }
-                    };
-                    arr.set_assoc(k, val, false, cap, &self.live)
-                }
-                ShellArray::Indexed(_) => arr.set_indexed(idx, val, false, cap, &self.live),
-            },
+            Some(arr @ ShellArray::Assoc(_)) => arr.set_assoc(b"0", val, false, cap, &self.live),
+            Some(arr @ ShellArray::Indexed(_)) => arr.set_indexed(0, val, false, cap, &self.live),
             None => Ok(()),
         }
     }
@@ -345,17 +292,17 @@ impl Fiber {
             return Ok(false);
         }
         let rhs_val = rhs.unwrap_or(b"");
-        let prev0 = self.prev_elem(target.as_slice(), ElemKey::Zero)?;
-        let final_val = self.decl_final(target.as_slice(), prev0.as_slice(), rhs_val, append, rebinding_n, true, false)?;
+        let prev0 = self.prev0(target.as_slice())?;
+        let final_val = self.decl_final(target.as_slice(), prev0.as_slice(), rhs_val, append, rebinding_n)?;
         self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
         let prev_exported = self.env.get(target.as_slice()).is_some_and(|e| e.exported);
         let exported = self.exported_for(flags, target.as_slice(), prev_exported);
         if kind.is_declare() && flags.assoc && !rebinding {
-            self.store_elem(target.as_slice(), true, None, 0, final_val.as_slice(), cap, 2)?;
+            self.store_elem0(target.as_slice(), true, final_val.as_slice(), cap, true)?;
         } else if rebinding_n {
             self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
         } else if self.arrays.arrays.contains_key(target.as_slice()) {
-            self.store_elem(target.as_slice(), self.arrays.is_assoc(target.as_slice()), None, 0, final_val.as_slice(), cap, 3)?;
+            self.store_elem0(target.as_slice(), self.arrays.is_assoc(target.as_slice()), final_val.as_slice(), cap, false)?;
         } else {
             self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
         }
