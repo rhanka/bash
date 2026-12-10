@@ -16,21 +16,19 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 }
 
 fn push_num(out: &mut KBytes, mut n: u64, base: u64, width: usize) -> Result<(), Fail> {
-    if base == 10 {
-        let mut buf = [0u8; 20];
-        let digits = support::fmt_u64(n, &mut buf);
-        for _ in digits.len()..width { out.try_push(b'0')?; }
-        return out.try_extend_from_slice(digits).map_err(Into::into);
-    }
-    let mut buf = [0u8; 64];
-    let mut i = buf.len();
-    loop {
-        i = i.saturating_sub(1);
-        if let Some(slot) = buf.get_mut(i) { *slot = b'0' + (n % base) as u8; }
-        n /= base;
-        if n == 0 { break; }
-    }
-    let digits = buf.get(i..).unwrap_or(b"0");
+    let (mut dec, mut oct) = ([0u8; 20], [0u8; 64]);
+    let digits: &[u8] = if base == 10 {
+        support::fmt_u64(n, &mut dec)
+    } else {
+        let mut i = oct.len();
+        loop {
+            i = i.saturating_sub(1);
+            if let Some(slot) = oct.get_mut(i) { *slot = b'0' + (n % base) as u8; }
+            n /= base;
+            if n == 0 { break; }
+        }
+        oct.get(i..).unwrap_or(b"0")
+    };
     for _ in digits.len()..width { out.try_push(b'0')?; }
     out.try_extend_from_slice(digits)?;
     Ok(())
