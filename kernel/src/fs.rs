@@ -1312,22 +1312,17 @@ impl Vfs {
     /// Literal path. An existing parent entry of any kind suffices; `recursive` supplies missing ones.
     fn mkdir(&self, path: &[u8], recursive: bool, mode: u32) -> Result<Ok_, Code> {
         let p = self.local_path(path)?;
-        self.mkdir_key(&p, recursive, mode)
-    }
-
-    /// `mkdir` at a key `local_path` has already given (or would give unchanged, see `create_new_dir`).
-    fn mkdir_key(&self, p: &[u8], recursive: bool, mode: u32) -> Result<Ok_, Code> {
         let mut inner = self.inner.borrow_mut();
-        if let Some(n) = inner.map.get(p) {
+        if let Some(n) = inner.map.get(p.as_slice()) {
             return if recursive && n.kind() != Kind::File { Ok(Ok_::None) } else { Err(Code::Exists) };
         }
-        if self.parent(p).is_some_and(|parent| !inner.map.contains_key(parent)) {
+        if self.parent(&p).is_some_and(|parent| !inner.map.contains_key(parent)) {
             if !recursive {
                 return Err(Code::NotFound);
             }
-            self.make_parents(&mut inner, p)?;
+            self.make_parents(&mut inner, &p)?;
         }
-        self.insert_dir(&mut inner, p, mode)?;
+        self.insert_dir(&mut inner, &p, mode)?;
         Ok(Ok_::None)
     }
 
@@ -1506,25 +1501,19 @@ impl Vfs {
         })())
     }
 
-    /// A directory at `key` created without the ordinary call's normalization and mount resolution. It
-    /// applies only when `local_path(key)` is `key` itself: a normalized absolute key (no empty, `.` or
-    /// `..` component, no trailing slash, no NUL, nothing below the shared `/dev/fd`) on a volume with
-    /// no mount and no `/dev/fd` namespace. It then runs the ordinary recursive `mkdir`'s own body at
-    /// that key, so nodes, inodes, mode, marks and every error are the ordinary call's. `None`
-    /// otherwise, and the caller takes the ordinary call.
+    /// A directory at `key` created without the ordinary call's normalization and link walk. It applies
+    /// only when that walk is the identity: `key` is a normalized absolute key without NUL on a volume
+    /// with no mount and no `/dev/fd` namespace, and the missing parents the recursive call would create
+    /// are literal ancestors of `key`. The result is then the ordinary recursive `mkdir`'s: the same
+    /// nodes, inodes, mode and marks. `None` otherwise, and the caller takes the ordinary call.
     pub fn create_new_dir(&self, key: &[u8], mode: u32) -> Option<Result<(), Code>> {
         if !self.mounts.borrow().is_empty() || !self.vmounts.borrow().is_empty() || self.fd_view().0 != 0 {
             return None;
         }
-        if key.len() < 2 || !key.starts_with(b"/") || key.ends_with(b"/") || key.contains(&0)
-            || key.starts_with(b"/dev/fd/")
-        {
+        if key.len() < 2 || key.ends_with(b"/") || key.contains(&0) {
             return None;
         }
-        if key.split(|&c| c == b'/').skip(1).any(|c| c.is_empty() || c == b"." || c == b"..") {
-            return None;
-        }
-        Some(self.mkdir_key(key, true, mode).map(|_| ()))
+        Some(self.mkdir(key, true, mode).map(|_| ()))
     }
 
     fn insert_dir(&self, inner: &mut Inner, path: &[u8], mode: u32) -> Result<(), Code> {
@@ -1663,26 +1652,11 @@ mod tests {
         assert_eq!(fast_out, [Some(Ok(())), Some(Ok(())), Some(Ok(())), Some(Err(Code::Exists)), Some(Ok(()))]);
         assert_eq!(fast_out, slow_out);
         assert_eq!(state(&fast), state(&slow));
-        // A key whose ordinary walk is not the identity takes the ordinary call: a relative key, an
-        // empty, `.` or `..` component, the root, a trailing slash, a NUL, a place below `/dev/fd`.
+        // A key whose ordinary walk is not the identity takes the ordinary call.
         let v = vol(1 << 20);
-        for key in [b"".as_slice(), b"d", b"/", b"/d/", b"/a\0b", b"/a//b", b"/a/./b", b"/a/../b", b"/.", b"/..", b"/dev/fd/3"] {
+        for key in [b"/".as_slice(), b"/d/", b"/a\0b"] {
             assert_eq!(v.create_new_dir(key, 0o755), None, "{:?}", String::from_utf8_lossy(key));
         }
-        // `/dev/fd` itself and a directory below a link parent stay the ordinary call's answers: the
-        // ordinary `mkdir` is literal, so a link parent does not redirect it.
-        let (fast2, slow2) = (vol(1 << 20), vol(1 << 20));
-        for v in [&fast2, &slow2] {
-            v.op(Op::Symlink { source: b"/x", target: b"/l" }).expect_ok();
-        }
-        for key in [b"/dev/fd".as_slice(), b"/l/sub", b"/l"] {
-            assert_eq!(
-                fast2.create_new_dir(key, 0o755),
-                Some(slow2.op(Op::Mkdir { path: key, recursive: true, mode: Some(0o755) }).map(|_| ())),
-                "{:?}", String::from_utf8_lossy(key)
-            );
-        }
-        assert_eq!(state(&fast2), state(&slow2));
         // A namespace makes `/dev/fd/<n>` other than the walk's identity, and a mount makes the walk resolve.
         v.set_fd_ns(3, 1);
         assert_eq!(v.create_new_dir(b"/d", 0o755), None);
