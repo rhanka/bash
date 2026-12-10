@@ -1,0 +1,100 @@
+// `stat` (spec L9b section 5.30) on the shared machine in `cp`.
+use super::cmd_cp::{start_generic, wout, Loop, Mode, ScanSpec, Shape, P_DONE};
+use super::support::{fs_err, mode_fmt};
+use super::{support, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, VfsReply};
+use crate::format::civil_from_timestamp;
+use crate::fs::{Code, Stat};
+
+pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "stat", kind: CommandKind::Standard, flags: &["-c", "-L"], start }];
+
+const HELP: &str = "stat - display file or file system status\n\nUsage: stat [OPTION]... FILE...\n\nOptions:\n  -c FORMAT   use the specified FORMAT instead of the default\n      --help  display this help and exit\n";
+
+const ST_SPEC: ScanSpec = ScanSpec { shorts: &[], longs: &[], has_c: true };
+
+fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    start_generic(ctx, args, "stat", HELP, &ST_SPEC, Mode::Stat, Shape::Plain)
+}
+
+fn push_num(out: &mut KBytes, mut n: u64, base: u64, width: usize) -> Result<(), Fail> {
+    let mut buf = [0u8; 64];
+    let mut i = buf.len();
+    loop {
+        i = i.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(i) {
+            *slot = b'0' + (n % base) as u8;
+        }
+        n /= base;
+        if n == 0 {
+            break;
+        }
+    }
+    let digits = buf.get(i..).unwrap_or(b"0");
+    for _ in digits.len()..width {
+        out.try_push(b'0')?;
+    }
+    out.try_extend_from_slice(digits)?;
+    Ok(())
+}
+
+#[inline(never)]
+fn push_iso(out: &mut KBytes, mtime_ms: i64) -> Result<(), Fail> {
+    let sec = mtime_ms.div_euclid(1000);
+    let ms = mtime_ms.rem_euclid(1000) as u64;
+    let dt = civil_from_timestamp(sec, 0);
+    if (0..=9999).contains(&dt.year) {
+        push_num(out, dt.year as u64, 10, 4)?;
+    } else if dt.year < 0 {
+        out.try_push(b'-')?;
+        push_num(out, dt.year.unsigned_abs(), 10, 6)?;
+    } else {
+        out.try_push(b'+')?;
+        push_num(out, dt.year as u64, 10, 6)?;
+    }
+    let fields: [(u64, usize, u8); 6] = [
+        (u64::from(dt.month), 2, b'-'),
+        (u64::from(dt.day), 2, b'-'),
+        (u64::from(dt.hour), 2, b'T'),
+        (u64::from(dt.minute), 2, b':'),
+        (u64::from(dt.second), 2, b':'),
+        (ms, 3, b'.'),
+    ];
+    for (v, w, sep) in fields {
+        out.try_push(sep)?;
+        push_num(out, v, 10, w)?;
+    }
+    out.try_extend_from_slice(b"Z")?;
+    Ok(())
+}
+
+impl Loop {
+    fn expand_fmt(&self, temp: &mut KBytes, fmt: &[u8], operand: &[u8], info: &Stat) -> Result<(), Fail> {
+        let mut i = 0usize;
+        while let Some(&b) = fmt.get(i) {
+            if b != b'%' {
+                temp.try_push(b)?;
+                i = i.saturating_add(1);
+                continue;
+            }
+            match fmt.get(i.saturating_add(1)) {
+                None => {
+                    temp.try_push(b'%')?;
+                    i = i.saturating_add(1);
+                }
+                Some(directive) => {
+                    match directive {
+                        b'n' => temp.try_extend_from_slice(operand)?,
+                        b'N' => {
+                            temp.try_push(b'\'')?;
+                            temp.try_extend_from_slice(operand)?;
+                            temp.try_push(b'\'')?;
+                        }
+                        b's' | b'u' | b'g' => push_num(temp, if *directive == b's' { info.size } else { 1000 }, 10, 0)?,
+                        b'a' => push_num(temp, u64::from(info.mode), 8, 0)?,
+                        b'A' => {
+                            let mut mode = [0u8; 10];
+                            mode_fmt::mode_string(info.kind, info.mode, &mut mode);
+                            temp.try_extend_from_slice(&mode)?;
+                        }
+                        b'F' => temp.try_extend_from_slice(mode_fmt::kind_words(info.kind).as_bytes())?,
+                        b'U' | b'G' => temp.try_extend_from_slice(if *directive == b'U' { b"user" } else { b"group" })?,
+                        _ => {
