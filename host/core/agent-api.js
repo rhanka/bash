@@ -89,7 +89,8 @@ export function agentApi(Bash, InMemoryFs) {
     }).finally(() => snapshot.clear());
     ready.catch(() => {});
     const readDir = (path) => {
-      const inst = state.holder.instance;
+      const inst = state.holder.attachNow();
+      if (!inst) throw new TypeError("the kernel module is not compiled yet: call `await Bash.precompile()` first");
       const { result, visited } = inst.call(() => state.vfs.op({ tag: "read-dir", val: utf8(path) },
         BigInt(limits.maxTraversalWork), BigInt(limits.maxTraversalEntries)));
       if (visited < 0n || (result.tag === "err" && result.val.code === "too-large")) {

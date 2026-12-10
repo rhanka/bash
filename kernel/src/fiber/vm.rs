@@ -441,6 +441,20 @@ enum Find {
 }
 
 impl Fiber {
+    /// Pushes a fresh statement-list frame (index 0, not top-level).
+    #[inline(never)]
+    pub(super) fn push_stmt_list(&mut self, list: Span, in_cond: bool) -> Result<(), Fail> {
+        self.vm.frames.try_push(Frame::StmtList { list, index: 0, top: false, in_cond })?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn push_loop_frame(&mut self, until: bool, cond: Span, body: Span, phase: LoopPhase, iter: u64, last_body_exit: i32, in_cond: bool) -> Result<(), Fail> {
+        self.vm.frames.try_push(Frame::Loop { until, cond, body, phase, iter, last_body_exit, in_cond })?;
+        Ok(())
+    }
+
     pub(super) fn start_vm(&mut self, root: Span) -> Result<(), Fail> {
         if !root.is_empty() {
             self.vm.frames.try_push(Frame::StmtList {
@@ -784,7 +798,7 @@ impl Fiber {
                     }
                     self.hit("bash:cmd:FunctionDef")?;
                     let Command::FunctionDef { name, body, redirs } = ast.commands[def.0 as usize] else {
-                        unreachable!()
+                        return Err(Fail::Unsupported("internal: function definition frame"));
                     };
                     if self.opts.posix && is_special_builtin(ast.bytes(name)) {
                         return self.special_name_def(ast, name);
@@ -794,7 +808,7 @@ impl Fiber {
                     self.vm.functions.try_insert(key, FuncBody { prog, body, redirs })?;
                     self.last_exit = 0;
                 }
-                _ => unreachable!(),
+                _ => return Err(Fail::Unsupported("internal: io frame")),
         }
         Ok(None)
     }
@@ -909,31 +923,16 @@ impl Fiber {
                                 checking_cond: false,
                                 in_cond,
                             })?;
-                            self.vm.frames.try_push(Frame::StmtList {
-                                list: slice[index].cond,
-                                index: 0,
-                                top: false,
-                                in_cond: true,
-                            })?;
+                            self.push_stmt_list(slice[index].cond, true)?;
                         } else if let Some(eb) = else_body {
                             self.vm.frames.try_push(Frame::BodyCatch)?;
-                            self.vm.frames.try_push(Frame::StmtList {
-                                list: eb,
-                                index: 0,
-                                top: false,
-                                in_cond,
-                            })?;
+                            self.push_stmt_list(eb, in_cond)?;
                         } else {
                             self.last_exit = 0;
                         }
                     } else if self.last_exit == 0 {
                         self.vm.frames.try_push(Frame::BodyCatch)?;
-                        self.vm.frames.try_push(Frame::StmtList {
-                            list: slice[index].body,
-                            index: 0,
-                            top: false,
-                            in_cond,
-                        })?;
+                        self.push_stmt_list(slice[index].body, in_cond)?;
                     } else {
                         self.vm.frames.try_push(Frame::If {
                             clauses,
@@ -1060,12 +1059,7 @@ impl Fiber {
                     let body = fl.body;
                     let in_cond = fl.in_cond;
                     self.vm.frames.try_push(Frame::ForLoop(fl))?;
-                    self.vm.frames.try_push(Frame::StmtList {
-                        list: body,
-                        index: 0,
-                        top: false,
-                        in_cond,
-                    })?;
+                    self.push_stmt_list(body, in_cond)?;
                 }
                 Frame::CStyleFor(mut cf) => {
                     self.current_line = cf.line;
@@ -1113,12 +1107,7 @@ impl Fiber {
                             let in_cond = cf.in_cond;
                             cf.phase = CForPhase::AfterBody;
                             self.vm.frames.try_push(Frame::CStyleFor(cf))?;
-                            self.vm.frames.try_push(Frame::StmtList {
-                                list: body,
-                                index: 0,
-                                top: false,
-                                in_cond,
-                            })?;
+                            self.push_stmt_list(body, in_cond)?;
                         }
                         CForPhase::AfterBody => {
                             cf.last_body_exit = self.last_exit;
@@ -1149,15 +1138,7 @@ impl Fiber {
                 } => match phase {
                     LoopPhase::CondStart => {
                         if !self.tick() {
-                            self.vm.frames.try_push(Frame::Loop {
-                                until,
-                                cond,
-                                body,
-                                phase,
-                                iter,
-                                last_body_exit,
-                                in_cond,
-                            })?;
+                            self.push_loop_frame(until, cond, body, phase, iter, last_body_exit, in_cond)?;
                             return Ok(Some(Step::OutOfFuel));
                         }
                         iter += 1;
@@ -1166,21 +1147,8 @@ impl Fiber {
                         if iter > max_iter {
                             return Err(Fail::LoopLimit(if until { "until" } else { "while" }));
                         }
-                        self.vm.frames.try_push(Frame::Loop {
-                            until,
-                            cond,
-                            body,
-                            phase: LoopPhase::AfterCond,
-                            iter,
-                            last_body_exit,
-                            in_cond,
-                        })?;
-                        self.vm.frames.try_push(Frame::StmtList {
-                            list: cond,
-                            index: 0,
-                            top: false,
-                            in_cond: true,
-                        })?;
+                        self.push_loop_frame(until, cond, body, LoopPhase::AfterCond, iter, last_body_exit, in_cond)?;
+                        self.push_stmt_list(cond, true)?;
                     }
                     LoopPhase::AfterCond => {
                         let done = if until {
@@ -1191,34 +1159,13 @@ impl Fiber {
                         if done {
                             self.last_exit = last_body_exit;
                         } else {
-                            self.vm.frames.try_push(Frame::Loop {
-                                until,
-                                cond,
-                                body,
-                                phase: LoopPhase::AfterBody,
-                                iter,
-                                last_body_exit,
-                                in_cond,
-                            })?;
-                            self.vm.frames.try_push(Frame::StmtList {
-                                list: body,
-                                index: 0,
-                                top: false,
-                                in_cond,
-                            })?;
+                            self.push_loop_frame(until, cond, body, LoopPhase::AfterBody, iter, last_body_exit, in_cond)?;
+                            self.push_stmt_list(body, in_cond)?;
                         }
                     }
                     LoopPhase::AfterBody => {
                         last_body_exit = self.last_exit;
-                        self.vm.frames.try_push(Frame::Loop {
-                            until,
-                            cond,
-                            body,
-                            phase: LoopPhase::CondStart,
-                            iter,
-                            last_body_exit,
-                            in_cond,
-                        })?;
+                        self.push_loop_frame(until, cond, body, LoopPhase::CondStart, iter, last_body_exit, in_cond)?;
                     }
                 },
                 Frame::SimpleResume(cmd_id, simple) => {
@@ -1398,27 +1345,11 @@ impl Fiber {
             }
             Command::While { cond, body, .. } => {
                 self.hit("bash:cmd:While")?;
-                self.vm.frames.try_push(Frame::Loop {
-                    until: false,
-                    cond,
-                    body,
-                    phase: LoopPhase::CondStart,
-                    iter: 0,
-                    last_body_exit: 0,
-                    in_cond,
-                })?;
+                self.push_loop_frame(false, cond, body, LoopPhase::CondStart, 0, 0, in_cond)?;
             }
             Command::Until { cond, body, .. } => {
                 self.hit("bash:cmd:Until")?;
-                self.vm.frames.try_push(Frame::Loop {
-                    until: true,
-                    cond,
-                    body,
-                    phase: LoopPhase::CondStart,
-                    iter: 0,
-                    last_body_exit: 0,
-                    in_cond,
-                })?;
+                self.push_loop_frame(true, cond, body, LoopPhase::CondStart, 0, 0, in_cond)?;
             }
             Command::Subshell { body, .. } => {
                 self.hit("bash:cmd:Subshell")?;
@@ -1434,12 +1365,7 @@ impl Fiber {
                 let saved = KBox::try_new_in(SubshellEnd { env, state, parent_in_loop }, &self.live).map_err(|(_, e)| e)?;
                 self.vm.frames.try_push(Frame::SubshellEnd(saved))?;
                 self.vm.frames.try_push(Frame::BodyCatch)?;
-                self.vm.frames.try_push(Frame::StmtList {
-                    list: body,
-                    index: 0,
-                    top: false,
-                    in_cond,
-                })?;
+                self.push_stmt_list(body, in_cond)?;
             }
             Command::Group { body, .. } => {
                 self.hit("bash:cmd:Group")?;
@@ -1447,12 +1373,7 @@ impl Fiber {
                     self.last_exit = 0;
                 } else {
                     self.vm.frames.try_push(Frame::BodyCatch)?;
-                    self.vm.frames.try_push(Frame::StmtList {
-                        list: body,
-                        index: 0,
-                        top: false,
-                        in_cond,
-                    })?;
+                    self.push_stmt_list(body, in_cond)?;
                 }
             }
             Command::FunctionDef { name, .. } => {
