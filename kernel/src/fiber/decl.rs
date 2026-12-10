@@ -966,73 +966,92 @@ impl Fiber {
     }
 
     fn p_entry(&mut self, name: &[u8]) -> Result<(), Fail> {
-        let mut line = KBytes::new_in(&self.scratch);
-        match self.arrays.arrays.get(name) {
-            Some(ShellArray::Indexed(v)) => {
-                line.try_extend_from_slice(b"declare -a ")?;
-                line.try_extend_from_slice(name)?;
-                line.try_extend_from_slice(b"=(")?;
-                for (i, (idx, val)) in v.iter().enumerate() {
-                    if i > 0 {
-                        line.try_push(b' ')?;
+        // Streams the entry segment by segment instead of building the whole line in scratch.
+        let kind = match self.arrays.arrays.get(name) {
+            Some(ShellArray::Indexed(_)) => 0,
+            Some(ShellArray::Assoc(_)) => 1,
+            None => 2,
+        };
+        if kind == 2 {
+            let bits = self.arrays.attrs.get(name).map_or(0, |a| a.0);
+            let exported = self.name_exported(name);
+            let letters = [
+                (bits & VarAttrs::INTEGER != 0, b'i'),
+                (bits & VarAttrs::LOWER != 0, b'l'),
+                (bits & VarAttrs::NAMEREF != 0, b'n'),
+                (bits & VarAttrs::READONLY != 0, b'r'),
+                (bits & VarAttrs::UPPER != 0, b'u'),
+                (exported, b'x'),
+            ];
+            let mut flags_buf = [0u8; 7];
+            let mut fl = 0;
+            if letters.iter().all(|(on, _)| !on) {
+                flags_buf[..2].copy_from_slice(b"--");
+                fl = 2;
+            } else {
+                flags_buf[0] = b'-';
+                fl = 1;
+                for (on, c) in letters {
+                    if on {
+                        flags_buf[fl] = c;
+                        fl += 1;
                     }
-                    line.try_push(b'[')?;
-                    line.try_extend_from_slice(super::super::expand::number(*idx as i64).bytes())?;
-                    line.try_extend_from_slice(b"]=")?;
-                    super::super::xform::dq_value(val.as_slice(), &mut line)?;
                 }
-                line.try_push(b')')?;
             }
-            Some(ShellArray::Assoc(v)) => {
-                line.try_extend_from_slice(b"declare -A ")?;
-                line.try_extend_from_slice(name)?;
-                line.try_extend_from_slice(b"=(")?;
-                for (i, (key, val)) in v.iter().enumerate() {
-                    if i > 0 {
-                        line.try_push(b' ')?;
-                    }
-                    line.try_push(b'[')?;
-                    super::super::xform::assoc_key_value(key.as_slice(), &mut line)?;
-                    line.try_extend_from_slice(b"]=")?;
-                    super::super::xform::shell_word_value(val.as_slice(), &mut line)?;
+            self.charge_work(1 + ((8 + fl + 1 + name.len()) / BYTE_CHUNK) as u64)?;
+            self.write_line(&[b"declare ".as_slice(), &flags_buf[..fl], b" ".as_slice(), name])?;
+            let seg_opt = match self.env.get(name) {
+                Some(e) => {
+                    let mut seg = KBytes::new_in(&self.scratch);
+                    seg.try_push(b'=')?;
+                    super::super::xform::dq_value(e.value.as_slice(), &mut seg)?;
+                    Some(seg)
                 }
-                line.try_push(b')')?;
+                None => None,
+            };
+            match seg_opt {
+                Some(seg) => {
+                    self.charge_work(1 + (seg.len() / BYTE_CHUNK) as u64)?;
+                    self.write_line(&[seg.as_slice(), b"\n".as_slice()])
+                }
+                None => self.write_line(&[b"\n".as_slice()]),
             }
-            None => {
-                line.try_extend_from_slice(b"declare ")?;
-                let bits = self.arrays.attrs.get(name).map_or(0, |a| a.0);
-                let exported = self.name_exported(name);
-                let letters = [
-                    (bits & VarAttrs::INTEGER != 0, b'i'),
-                    (bits & VarAttrs::LOWER != 0, b'l'),
-                    (bits & VarAttrs::NAMEREF != 0, b'n'),
-                    (bits & VarAttrs::READONLY != 0, b'r'),
-                    (bits & VarAttrs::UPPER != 0, b'u'),
-                    (exported, b'x'),
-                ];
-                if letters.iter().all(|(on, _)| !on) {
-                    line.try_extend_from_slice(b"--")?;
-                } else {
-                    line.try_push(b'-')?;
-                    for (on, c) in letters {
-                        if on {
-                            line.try_push(c)?;
-                        }
-                    }
+        } else {
+            let assoc = kind == 1;
+            let prefix: &[u8] = if assoc { b"declare -A " } else { b"declare -a " };
+            self.charge_work(1 + ((prefix.len() + name.len() + 2) / BYTE_CHUNK) as u64)?;
+            self.write_line(&[prefix, name, b"=("])?;
+            let len = match self.arrays.arrays.get(name) {
+                Some(ShellArray::Indexed(v)) => v.len(),
+                Some(ShellArray::Assoc(v)) => v.len(),
+                None => 0,
+            };
+            for i in 0..len {
+                let mut seg = KBytes::new_in(&self.scratch);
+                if i > 0 {
+                    seg.try_push(b' ')?;
                 }
-                line.try_push(b' ')?;
-                line.try_extend_from_slice(name)?;
-                match self.env.get(name) {
-                    Some(e) => {
-                        line.try_push(b'=')?;
-                        super::super::xform::dq_value(e.value.as_slice(), &mut line)?;
+                seg.try_push(b'[')?;
+                match self.arrays.arrays.get(name) {
+                    Some(ShellArray::Indexed(v)) => {
+                        let (idx, val) = &v.as_slice()[i];
+                        seg.try_extend_from_slice(super::super::expand::number(*idx as i64).bytes())?;
+                        seg.try_extend_from_slice(b"]=")?;
+                        super::super::xform::dq_value(val.as_slice(), &mut seg)?;
+                    }
+                    Some(ShellArray::Assoc(v)) => {
+                        let (key, val) = &v.as_slice()[i];
+                        super::super::xform::assoc_key_value(key.as_slice(), &mut seg)?;
+                        seg.try_extend_from_slice(b"]=")?;
+                        super::super::xform::shell_word_value(val.as_slice(), &mut seg)?;
                     }
                     None => {}
                 }
+                self.charge_work(1 + (seg.len() / BYTE_CHUNK) as u64)?;
+                self.write_line(&[seg.as_slice()])?;
             }
+            self.write_line(&[b")\n".as_slice()])
         }
-        self.charge_work(1 + (line.len() / BYTE_CHUNK) as u64)?;
-        self.write_line(&[line.as_slice(), b"\n".as_slice()])
     }
 
     pub(super) fn print_named_p(&mut self, name: &[u8]) -> Result<bool, Fail> {
