@@ -197,44 +197,13 @@ pub(super) fn quote_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
 /// GNU bash `@K` quoting of one key or value (`V14`).
 fn quote_kv(s: &[u8], key: bool, out: &mut KBytes) -> Result<(), Fail> {
     if s.iter().any(|&b| ctrl(b)) {
-        out.try_extend_from_slice(b"$'")?;
-        for &b in s {
-            let esc = match b {
-                b'\'' => b'\'',
-                b'\\' => b'\\',
-                7 => b'a',
-                8 => b'b',
-                0x1b => b'E',
-                0x0c => b'f',
-                b'\n' => b'n',
-                b'\r' => b'r',
-                b'\t' => b't',
-                0x0b => b'v',
-                b if ctrl(b) => {
-                    octal(out, b)?;
-                    continue;
-                }
-                b => {
-                    out.try_push(b)?;
-                    continue;
-                }
-            };
-            out.try_extend_from_slice(&[b'\\', esc])?;
-        }
-        return Ok(out.try_push(b'\'')?);
+        return ansi_c_value(s, out);
     }
     let meta = s.is_empty() || s == b"@" || s.iter().any(|b| b" \t\n|&;()<>'\"\\$`*?[]#~=%{}".contains(b));
     if key && !meta {
         return Ok(out.try_extend_from_slice(s)?);
     }
-    out.try_push(b'"')?;
-    for &b in s {
-        if matches!(b, b'"' | b'\\' | b'$' | b'`') {
-            out.try_push(b'\\')?;
-        }
-        out.try_push(b)?;
-    }
-    Ok(out.try_push(b'"')?)
+    dq_body(s, out)
 }
 
 /// True when any byte needs ANSI-C quoting (L6a §5.0).
@@ -271,11 +240,8 @@ pub(super) fn ansi_c_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     Ok(out.try_push(b'\'')?)
 }
 
-/// Double-quoted declaration value: ANSI-C form when a control byte is present (L6a §5.0).
-pub(super) fn dq_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
-    if has_ctrl(s) {
-        return ansi_c_value(s, out);
-    }
+/// Double-quoted body without the control-byte dispatch (shared with `@K` quoting).
+fn dq_body(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     out.try_push(b'"')?;
     for &b in s {
         if matches!(b, b'\\' | b'"' | b'$' | b'`') {
@@ -284,6 +250,27 @@ pub(super) fn dq_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
         out.try_push(b)?;
     }
     Ok(out.try_push(b'"')?)
+}
+
+/// Double-quoted declaration value: ANSI-C form when a control byte is present (L6a §5.0).
+pub(super) fn dq_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    if has_ctrl(s) {
+        return ansi_c_value(s, out);
+    }
+    dq_body(s, out)
+}
+
+/// Single-quoted body with `'\''` escapes (shared by bare values and associative keys).
+fn sq_body(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    out.try_push(b'\'')?;
+    for &b in s {
+        if b == b'\'' {
+            out.try_extend_from_slice(b"'\\''")?;
+        } else {
+            out.try_push(b)?;
+        }
+    }
+    Ok(out.try_push(b'\'')?)
 }
 
 /// Bare-word declaration value: ANSI-C form for controls, raw for the safe set, else single-quoted.
@@ -295,15 +282,7 @@ pub(super) fn shell_word_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     if !s.is_empty() && s.iter().all(|&b| safe(b)) {
         return Ok(out.try_extend_from_slice(s)?);
     }
-    out.try_push(b'\'')?;
-    for &b in s {
-        if b == b'\'' {
-            out.try_extend_from_slice(b"'\\''")?;
-        } else {
-            out.try_push(b)?;
-        }
-    }
-    Ok(out.try_push(b'\'')?)
+    sq_body(s, out)
 }
 
 /// Associative key in declaration listings: always single-quoted form (L6a §5.0).
@@ -311,15 +290,7 @@ pub(super) fn assoc_key_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     if has_ctrl(s) {
         return ansi_c_value(s, out);
     }
-    out.try_push(b'\'')?;
-    for &b in s {
-        if b == b'\'' {
-            out.try_extend_from_slice(b"'\\''")?;
-        } else {
-            out.try_push(b)?;
-        }
-    }
-    Ok(out.try_push(b'\'')?)
+    sq_body(s, out)
 }
 
 /// `@E`: backslash escapes of `$'...'` strings (unknown escapes stay as written).
