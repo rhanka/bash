@@ -124,20 +124,21 @@ impl Shell {
             custom: RefCell::new(custom), env, cwd, live, meta,
             virt_ms: Cell::new(0), rng: Cell::new(0x9E37_79B9_7F4A_7C15),
         };
-        // Layout dirt is cleared on a fresh volume, so a fresh layout does not record it; pending
-        // changes of a seeded one are recorded and kept. A layout that fails part-way records what it
-        // created, exactly as the recorded form would have left it.
+        // Layout dirt is cleared on a fresh volume, so a layout on a bare root does not record it;
+        // every other volume records as before, and its pending changes are kept. A bare-root layout
+        // that fails part-way records what it created (on a bare root that is every entry but the
+        // root), exactly as the recorded form would have left it.
         let fresh = shell.root.is_pristine();
-        let laid = if fresh {
+        let bare = shell.root.only_root();
+        let laid = if bare {
             shell.root.untracked(|| shell.layout(cfg.default_layout))
         } else {
             shell.layout(cfg.default_layout)
         };
-        if fresh {
-            match laid {
-                Ok(()) => shell.root.clear_dirty(),
-                Err(_) => shell.root.mark_all(),
-            }
+        if bare && laid.is_err() {
+            shell.root.mark_all();
+        } else if fresh && laid.is_ok() {
+            shell.root.clear_dirty();
         }
         laid?;
         Ok(shell)
@@ -193,8 +194,8 @@ impl Shell {
     }
 
     /// A system directory of the layout: a literal, normalized path, so the volume's create skips the
-    /// normalization and the link walk, and the ordinary call covers every case that fast path declines
-    /// (a seeded volume, a mount, the `/dev/fd` namespace) and every failure it reports.
+    /// normalization and mount resolution, and the ordinary call covers every case that fast path
+    /// declines (a mount, the `/dev/fd` namespace, a key the ordinary walk would rewrite).
     fn sysdir(&self, path: &[u8]) -> Result<Ok_, Code> {
         if let Some(r) = self.root.create_new_dir(path, 0o755) {
             return r.map(|()| Ok_::None);
@@ -208,9 +209,9 @@ impl Shell {
             return Ok(());
         }
         let invalid = |_| CreateError::Invalid("cannot initialize system filesystem layout");
-        // A pristine volume holds only `/`, so no system directory can be a file yet; a seeded one still
+        // A bare root holds only `/`, so no system directory can be a file yet; any other volume still
         // meets every probe before the first creation.
-        if !self.root.is_pristine() {
+        if !self.root.only_root() {
             let dirs: [&[u8]; 8] = [b"/bin", b"/usr", b"/usr/bin", b"/dev", b"/dev/fd", b"/proc", b"/proc/self", b"/proc/self/fd"];
             for dir in dirs {
                 if matches!(self.root.stat_normalized(dir), Ok(s) if s.kind == Kind::File) {

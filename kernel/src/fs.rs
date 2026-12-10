@@ -492,6 +492,16 @@ impl Vfs {
         self.inner.borrow().map.len() == 1 && self.dirty.borrow().is_empty()
     }
 
+    /// The single entry is the root directory, with nothing pending. Stricter than `is_pristine`: a
+    /// volume whose root was renamed away and whose dirt was then drained counts one entry too, and
+    /// only a bare root proves a layout creates every entry it will be asked to account for.
+    pub(crate) fn only_root(&self) -> bool {
+        let inner = self.inner.borrow();
+        inner.map.len() == 1
+            && matches!(inner.map.get(b"/".as_slice()), Some(n) if n.kind() == Kind::Dir)
+            && self.dirty.borrow().is_empty()
+    }
+
     /// Exact sum of unique materialized file bytes.
     pub fn retained_content_bytes(&self) -> u64 {
         self.inner.borrow().content
@@ -1776,6 +1786,82 @@ mod tests {
         let names: std::vec::Vec<&str> = shell.commands.iter().map(|c| c.name).collect();
         ordinary_default_layout(&ordinary, &names);
         assert_eq!(state(&fast), state(&ordinary));
+    }
+
+    /// The recorded form of the default layout, stopped at its first refusal and with no dirt cleared:
+    /// the state a layout refused part-way must leave, changed set included. The stubs stay best effort
+    /// and run only once every step before them held, as in `Shell::layout`.
+    fn recorded_default_layout(v: &Vfs, commands: &[&str]) {
+        let steps = || -> Result<(), Code> {
+            let mkdir = |p: &[u8]| v.op(Op::Mkdir { path: p, recursive: true, mode: Some(0o755) }).map(drop);
+            mkdir(b"/bin")?;
+            mkdir(b"/usr/bin")?;
+            mkdir(b"/home/user")?;
+            mkdir(b"/tmp")?;
+            mkdir(b"/dev/fd")?;
+            for p in [b"/dev/null".as_slice(), b"/dev/zero", b"/dev/stdin", b"/dev/stdout", b"/dev/stderr"] {
+                write(v, p, b"")?;
+            }
+            mkdir(b"/proc/self/fd")?;
+            for (p, d) in [
+                (b"/proc/version".as_slice(), b"Linux version 5.15.0-generic (just-bash) #1 SMP PREEMPT\n".as_slice()),
+                (b"/proc/self/exe", b"/bin/bash"),
+                (b"/proc/self/cmdline", b"bash\0"),
+                (b"/proc/self/comm", b"bash\n"),
+                (b"/proc/self/status", b"Name:\tbash\nState:\tR (running)\nPid:\t1\nPPid:\t0\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"),
+                (b"/proc/self/fd/0", b"/dev/stdin"),
+                (b"/proc/self/fd/1", b"/dev/stdout"),
+                (b"/proc/self/fd/2", b"/dev/stderr"),
+            ] {
+                write(v, p, d)?;
+            }
+            Ok(())
+        };
+        if steps().is_err() {
+            return;
+        }
+        for name in commands {
+            let body = format!("#!/bin/bash\n# Built-in command: {name}\n");
+            for dir in ["/bin", "/usr/bin"] {
+                let _ = write(v, format!("{dir}/{name}").as_bytes(), body.as_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_default_layout_matches_the_recorded_call_sequence() {
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
+        let big = KRc::try_new_in(vol(1 << 20), &meta).ok().expect_ok();
+        let shell = crate::shell::Shell::create(big, &default_cfg(), 1 << 40).expect_ok();
+        let names: std::vec::Vec<&str> = shell.commands.iter().map(|c| c.name).collect();
+        let fast = KRc::try_new_in(vol(4096), &meta).ok().expect_ok();
+        assert!(crate::shell::Shell::create(fast.clone(), &default_cfg(), 1 << 40).is_err());
+        let recorded = vol(4096);
+        recorded_default_layout(&recorded, &names);
+        // Entries, inodes, the content account and the changed set of the refused fast layout are the
+        // recorded sequence's, dirty path for dirty path.
+        assert_eq!(state(&fast), state(&recorded));
+    }
+
+    #[test]
+    fn a_single_entry_volume_that_is_not_the_root_keeps_the_recorded_layout() {
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
+        let v = KRc::try_new_in(vol(1 << 20), &meta).ok().expect_ok();
+        {
+            let mut inner = v.inner.borrow_mut();
+            inner.map.remove(b"/".as_slice());
+            let body = new_body(&v.budget).expect_ok();
+            let key = bytes_in(b"/bin", &v.budget).expect_ok();
+            inner.map.try_insert(key, Node { content: Content::File(body), mode: 0o644, mtime_ms: 0, ino: 2 }).expect_ok();
+            inner.next_ino = 3;
+        }
+        // One entry and nothing pending, so `is_pristine`, but the entry is a file where a system
+        // directory belongs: the probes and the recorded marks of the ordinary layout still apply.
+        assert!(v.is_pristine() && !v.only_root());
+        let before = state(&v);
+        let err = crate::shell::Shell::create(v.clone(), &default_cfg(), 1 << 40).err().expect_ok();
+        assert!(format!("{err:?}").contains("system directory is a file"), "{err:?}");
+        assert_eq!(state(&v), before);
     }
 
     #[test]
