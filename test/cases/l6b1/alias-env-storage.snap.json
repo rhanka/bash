@@ -1,6 +1,6 @@
 {
   "case": "l6b1/alias-env-storage",
-  "caseHash": "edf1d0d0fabaf665d3985c4972090bdbe450706a484e5fa9dd45b0f675373196",
+  "caseHash": "1ceefa88cd0f33a7b0d826cb0679d94a12958a65558b51a62db71e8fa9974eb2",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:cmd:SimpleCommand",
@@ -11,8 +11,8 @@
     "bash:expansion:word_glob",
     "bash:builtin:alias",
     "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:builtin:unset",
+    "bash:cmd:SimpleCommand",
+    "bash:builtin:alias",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:builtin:alias",
@@ -62,6 +62,7 @@
         "?": "0",
         "BASHOPTS": "globskipdots",
         "BASH_ALIAS_r": "echo NEW",
+        "BASH_ALIAS_x": "",
         "HOME": "/",
         "HOSTNAME": "localhost",
         "HOSTTYPE": "x86_64",
@@ -76,7 +77,7 @@
       },
       "exitCode": 0,
       "stderr": "alias: x: not found\n",
-      "stdout": "alias x='echo ENVX'\nalias x='echo CHANGED'\nrc:1\nst:0\nalias r='echo NEW'\nval:echo NEW\n0\ngrep:1\n"
+      "stdout": "alias x='echo ENVX'\nalias x='echo CHANGED'\nalias x=''\nrc:1\nst:0\nalias r='echo NEW'\nval:echo NEW\n0\ngrep:1\n"
     }
   ]
 }
