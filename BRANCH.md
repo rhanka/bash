@@ -46,7 +46,18 @@ parity replay file and direct tests. The review split (PR #109) moves `mv`+`ln` 
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
-- No exception declared.
+- `BR109-EX1` (round-2 review on PR #109): fold the `cp` resumable state into
+  the existing `support::slice::SliceFrame` and add the traversal limit indices
+  beside the existing `I_` set. Reason: a `ManuallyDrop` frame leaks its buffers
+  when the fiber cancels a suspended `cp`; a plain new frame type would add a
+  `drop_in_place` instantiation and breach rule r10 (266) under the existing
+  ceiling, which this fix must not raise. Impact: `kernel/src/cmd/support/slice.rs`
+  gains the `cp` fields, a `cp_frame` constructor and a `cmd == "cp"` dispatch in
+  `SliceFrame::resume`; `kernel/src/cmd/support/mod.rs` re-exports the frame type
+  and constructor; `kernel/src/limits.rs` gains `I_TRAVERSAL_ENTRIES` and
+  `I_TRAVERSAL_DEPTH`. Head/tail behaviour is unchanged (the new fields stay
+  empty under `head`/`tail`). Rollback: revert the fold commits; the plain-field
+  `Loop` commit before them keeps the leak fix at r10 267 for a conductor raise.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
