@@ -1,3 +1,4 @@
+use super::cmd_mkdir::{Phase, Task};
 use super::support::fs_err;
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fs::{Code, Kind};
@@ -7,20 +8,16 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "chmod", kind: CommandKin
 
 const HELP: &str = "chmod - change file mode bits\n\nUsage: chmod [OPTIONS] MODE FILE...\n\nOptions:\n  -R      change files recursively\n  -v      output a diagnostic for every file processed\n      --help display this help and exit\n";
 
-/// Frame stages: 0 load, 1 stat the recursive root, 2 walk it, 3 fresh stat of one
+/// Frame stages, carried in the probe phase payload and in the second state task:
+/// 0 load the next operand, 1 stat the recursive root, 2 walk it, 3 fresh stat of one
 /// symbolic target, 4 chmod one target.
-const S_LOAD: u8 = 0;
-const S_ROOT: u8 = 1;
-const S_WALK: u8 = 2;
-const S_STAT: u8 = 3;
-const S_CHMOD: u8 = 4;
+const S_LOAD: u32 = 0;
+const S_ROOT: u32 = 1;
+const S_WALK: u32 = 2;
+const S_STAT: u32 = 3;
+const S_CHMOD: u32 = 4;
 
-#[derive(Clone, Copy)]
-struct Clause { who: u8, op: u8, perm: u8 }
-
-enum Parsed { Oct(u32), Sym(KVec<Clause>) }
-
-fn parse_clause(seg: &[u8]) -> Option<Clause> {
+fn parse_clause(seg: &[u8]) -> Option<(u8, u8, u8)> {
     let (mut p, mut who) = (0usize, 0u8);
     while let Some(&b) = seg.get(p) {
         match b {
@@ -49,62 +46,67 @@ fn parse_clause(seg: &[u8]) -> Option<Clause> {
         }
         p = p.saturating_add(1);
     }
-    Some(Clause { who, op, perm })
+    Some((who, op, perm))
 }
 
-fn parse_mode(w: &[u8], budget: &Budget) -> Result<Option<Parsed>, MemError> {
+/// Parses a MODE word (spec section 5.24): `(1, value)` octal, `(2, 0)` symbolic with the
+/// clauses packed as `(who, op, perm)` triples in `out`, `(0, 0)` invalid.
+fn parse_packed(w: &[u8], budget: &Budget, out: &mut KVec<u8>) -> Result<(u8, u32), MemError> {
     if !w.is_empty() && w.iter().all(|b| b.is_ascii_digit()) {
-        if w.iter().any(|&b| (b'8'..=b'9').contains(&b)) { return Ok(None); }
+        if w.iter().any(|&b| (b'8'..=b'9').contains(&b)) { return Ok((0, 0)); }
         let mut v: u64 = 0;
         for &b in w {
             v = v * 8 + u64::from(b - b'0');
-            if v > u64::from(u32::MAX) { return Ok(None); }
+            if v > u64::from(u32::MAX) { return Ok((0, 0)); }
         }
-        return Ok(Some(Parsed::Oct(v as u32)));
+        return Ok((1, v as u32));
     }
-    let mut clauses = KVec::<Clause>::new_in(budget);
     let mut i = 0usize;
     loop {
         let start = i;
         while matches!(w.get(i), Some(&b) if b != b',') { i = i.saturating_add(1); }
-        let seg = match w.get(start..i) { Some(s) => s, None => return Ok(None) };
-        if seg.is_empty() { return Ok(None); }
-        match parse_clause(seg) {
-            Some(c) => clauses.try_push(c)?,
-            None => return Ok(None),
-        }
+        let seg = match w.get(start..i) { Some(s) => s, None => return Ok((0, 0)) };
+        if seg.is_empty() { return Ok((0, 0)); }
+        let (who, op, perm) = match parse_clause(seg) { Some(c) => c, None => return Ok((0, 0)) };
+        out.try_push(who)?;
+        out.try_push(op)?;
+        out.try_push(perm)?;
         if i >= w.len() { break; }
         i = i.saturating_add(1);
     }
-    Ok(Some(Parsed::Sym(clauses)))
+    Ok((2, 0))
 }
 
-fn apply_sym(clauses: &[Clause], cur: u32, is_dir: bool) -> u32 {
+fn apply_packed(packed: &[u8], cur: u32, is_dir: bool) -> u32 {
     let mut mode = cur;
-    for c in clauses {
+    let mut i = 0usize;
+    while let Some(&who) = packed.get(i) {
+        let op = packed.get(i.saturating_add(1)).copied().unwrap_or(b'+');
+        let perm = packed.get(i.saturating_add(2)).copied().unwrap_or(0);
         let x_ok = is_dir || mode & 0o111 != 0;
         let mut bits = 0u32;
-        if c.perm & 1 != 0 { bits |= 4; }
-        if c.perm & 2 != 0 { bits |= 2; }
-        if c.perm & 4 != 0 || (c.perm & 8 != 0 && x_ok) { bits |= 1; }
+        if perm & 1 != 0 { bits |= 4; }
+        if perm & 2 != 0 { bits |= 2; }
+        if perm & 4 != 0 || (perm & 8 != 0 && x_ok) { bits |= 1; }
         for (class, shift) in [(1u8, 6u32), (2, 3), (4, 0)] {
-            if c.who & class == 0 { continue; }
-            match c.op {
+            if who & class == 0 { continue; }
+            match op {
                 b'+' => mode |= bits << shift,
                 b'-' => mode &= !(bits << shift),
                 _ => mode = (mode & !(7 << shift)) | (bits << shift),
             }
         }
         let mut sb = 0u32;
-        if c.perm & 16 != 0 {
-            if c.who & 1 != 0 { sb |= 0o4000; }
-            if c.who & 2 != 0 { sb |= 0o2000; }
+        if perm & 16 != 0 {
+            if who & 1 != 0 { sb |= 0o4000; }
+            if who & 2 != 0 { sb |= 0o2000; }
         }
-        if c.perm & 32 != 0 { sb |= 0o1000; }
-        match c.op {
+        if perm & 32 != 0 { sb |= 0o1000; }
+        match op {
             b'-' => mode &= !sb,
             _ => mode |= sb,
         }
+        i = i.saturating_add(3);
     }
     mode
 }
