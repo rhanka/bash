@@ -827,6 +827,105 @@ impl Fiber {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn mutate_hidden_scalar(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs_val: &[u8], append: bool, rebinding_n: bool, rebinding: bool, taken_s: &mut Option<EnvValue>, taken_a: &mut Option<ShellArray>) -> Result<(), Fail> {
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let prev0 = self.taken_elem0(taken_s, taken_a)?;
+        let final_val = self.scalar_final(base, prev0.as_slice(), rhs_val, append, rebinding_n)?;
+        self.check_value_len(kind, final_val.as_slice())?;
+        self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
+        if flags.assoc && !rebinding {
+            *taken_s = None;
+            self.taken_ensure_assoc(taken_s, taken_a, true);
+            if let Some(a) = taken_a.as_mut() {
+                a.set_assoc(b"0", final_val.as_slice(), false, cap, &self.live)?;
+            }
+        } else if rebinding_n {
+            let prev_exported = taken_s.as_ref().map_or(false, |e| e.exported);
+            let exported = self.exported_for(kind, flags, base, prev_exported);
+            *taken_s = Some(self.plain_env_value(final_val, exported)?);
+        } else if taken_a.is_some() {
+            if let Some(a) = taken_a.as_mut() {
+                match a {
+                    ShellArray::Indexed(_) => a.set_indexed(0, final_val.as_slice(), false, cap, &self.live)?,
+                    ShellArray::Assoc(_) => a.set_assoc(b"0", final_val.as_slice(), false, cap, &self.live)?,
+                }
+            }
+        } else {
+            let prev_exported = taken_s.as_ref().map_or(false, |e| e.exported);
+            let exported = self.exported_for(kind, flags, base, prev_exported);
+            *taken_s = Some(self.plain_env_value(final_val, exported)?);
+        }
+        self.arrays.clear_attr(base, VarAttrs::DECLARED);
+        Ok(())
+    }
+
+    /// Ensures the taken binding is associative (dropping a lone scalar when `drop_scalar`).
+    fn taken_ensure_assoc(&self, taken_s: &mut Option<EnvValue>, taken_a: &mut Option<ShellArray>, drop_scalar: bool) {
+        match taken_a {
+            Some(ShellArray::Assoc(_)) => {}
+            Some(ShellArray::Indexed(_)) => { *taken_a = Some(ShellArray::Assoc(KVec::new_in(&self.live))); }
+            None => {
+                if drop_scalar {
+                    *taken_s = None;
+                }
+                *taken_a = Some(ShellArray::Assoc(KVec::new_in(&self.live)));
+            }
+        }
+    }
+
+    fn taken_elem0(&self, taken_s: &Option<EnvValue>, taken_a: &Option<ShellArray>) -> Result<KBytes, Fail> {
+        match taken_a {
+            Some(a) => {
+                let v = match a {
+                    ShellArray::Indexed(_) => a.get_indexed(0),
+                    ShellArray::Assoc(_) => a.get_assoc(b"0"),
+                };
+                Ok(match v {
+                    Some(v) => bytes_in(v, &self.live)?,
+                    None => KBytes::new_in(&self.live),
+                })
+            }
+            None => Ok(match taken_s {
+                Some(e) => bytes_in(e.value.as_slice(), &self.live)?,
+                None => KBytes::new_in(&self.live),
+            }),
+        }
+    }
+
+    fn plain_env_value(&self, value: KBytes, exported: bool) -> Result<EnvValue, Fail> {
+        Ok(EnvValue { value: KRc::try_new_in(value, &self.live).map_err(|(_, e)| Fail::Mem(e))?, exported })
+    }
+
+    /// Validates an indexed declaration subscript; `None` skips the operand (diagnostic emitted
+    /// for oversized subscripts, silent for negative values).
+    fn subscript_idx(&mut self, lhs: &[u8], raw_sub: &[u8]) -> Result<Option<u64>, Fail> {
+        if !raw_sub.is_empty() && raw_sub.iter().all(|b| b.is_ascii_digit()) {
+            let mut v: u64 = 0;
+            for &b in raw_sub {
+                v = v.saturating_mul(10).saturating_add(u64::from(b - b'0'));
+            }
+            if v > MAX_SAFE_INT {
+                let line = super::super::expand::number(i64::from(self.current_line.max(1)));
+                self.diag(&[b"line ", line.bytes(), b": ", lhs, b": bad array subscript"], 1)?;
+                return Ok(None);
+            }
+            return Ok(Some(v));
+        }
+        let v = self.eval_arith_str(raw_sub)?;
+        if v < 0.0 {
+            return Ok(None);
+        }
+        if v > MAX_SAFE_INT as f64 {
+            let line = super::super::expand::number(i64::from(self.current_line.max(1)));
+            self.diag(&[b"line ", line.bytes(), b": ", lhs, b": bad array subscript"], 1)?;
+            return Ok(None);
+        }
+        Ok(Some(v as u64))
+    }
+
+    /// `declare -g` array literal via the same binding swap.
+
     /// `declare -g` array literal via the same binding swap.
     #[allow(clippy::too_many_arguments)]
     fn apply_hidden_literal(&mut self, flags: &DeclFlags, ast: &Ast, target: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
