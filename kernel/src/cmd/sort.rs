@@ -559,26 +559,27 @@ fn cmp_human(a: &[u8], b: &[u8]) -> Ordering {
 
 fn month_rank(s: &[u8]) -> u8 {
     let start = skip_blanks(s, 0);
-    let months: [&[u8]; 12] = [
-        b"JAN", b"FEB", b"MAR", b"APR", b"MAY", b"JUN", b"JUL", b"AUG", b"SEP", b"OCT", b"NOV",
-        b"DEC",
-    ];
-    for (idx, m) in months.iter().enumerate() {
-        let mut ok = true;
-        for (k, &want) in m.iter().enumerate() {
-            match s.get(start + k) {
-                Some(&c) if c.to_ascii_uppercase() == want => {}
-                _ => {
-                    ok = false;
-                    break;
-                }
-            }
+    let folded = |i: usize| -> u32 {
+        match s.get(start + i) {
+            Some(&c) => u32::from(c.to_ascii_uppercase()),
+            None => 0,
         }
-        if ok {
-            return (idx + 1) as u8;
-        }
+    };
+    match (folded(0) << 16) | (folded(1) << 8) | folded(2) {
+        0x4a_41_4e => 1,
+        0x46_45_42 => 2,
+        0x4d_41_52 => 3,
+        0x41_50_52 => 4,
+        0x4d_41_59 => 5,
+        0x4a_55_4e => 6,
+        0x4a_55_4c => 7,
+        0x41_55_47 => 8,
+        0x53_45_50 => 9,
+        0x4f_43_54 => 10,
+        0x4e_4f_56 => 11,
+        0x44_45_43 => 12,
+        _ => 0,
     }
-    0
 }
 
 fn ver_weight(s: &[u8], i: usize) -> u32 {
