@@ -1,23 +1,26 @@
-# feat: L9b slice S2 — seq sleep yes (split part 1 of 3)
+# feat: L9b slice S2 follow-up — date and support/date_parse (split part 3 of 3)
 
 ## Objective
-Implement L9b slice S2 part 1 (§§5.7, 5.10, 5.12, 5.32–5.34): `seq`, `sleep`, `yes`, plus virtual-clock accessors. Three new names, two new flag ids. The full slice measured +12,308 B against the 4,500 cap, so review #108 splits it: (a) this PR, (b) base64+printf and (c) date+`support/date_parse` as follow-up patches under `tmp/` (stamp parser to S5).
+Implement the `date` part of L9b slice S2 (spec sections 5.8, 5.8.1, 5.32 rows 5-6,
+5.33, 5.34 and the section 6.2 date cases) from the follow-up patch that PR #108
+moved out to fit its stop line: `date` plus `support/date_parse`, stacked on
+`feat/l9b-s2-num-time`. One new name (`date`), four new flag ids (`-d -u -I -R`).
 
 ## Scope / Guardrails
-- Worktree `tmp/l9b-s2`, branch `feat/l9b-s2-num-time` (base `spec/l9b`).
+- Worktree `tmp/l9b-s2c`, branch `feat/l9b-s2c-date` (base `feat/l9b-s2-num-time`, PR #108).
 - Zero Python, no Docker. All text in English. No AI attribution in commits.
-- Behaviour authority is the oracle cases recorded black-box with `tools/parity-record.mjs`; no reference source is read. Size tracked against the 4500 slice cap.
+- Behaviour authority is the oracle cases recorded black-box with `tools/parity-record.mjs`; no reference source is read. Size tracked against the 4500 slice cap and the 1200 hand-written line stop line of spec section 2.3.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `kernel/src/cmd/mod.rs` (only spec §2.4 items 1–2: virtual-clock
-    accessors and the coverage-count literal)
-  - `kernel/src/cmd/{seq,sleep,yes}.rs`
+  - `kernel/src/cmd/mod.rs` (only spec §2.4 item 1: the coverage-count literal)
+  - `kernel/src/cmd/date.rs`
+  - `kernel/src/cmd/support/date_parse.rs`
+  - `kernel/src/cmd/support/mod.rs` (only the `date_parse` module line, §2.4 item 3)
   - `test/cases/l9b-s2/**`, `test/parity/l9b-s2.test.mjs`,
     `test/l9b-s2-*.test.mjs`
   - `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (only spec §2.4 item 4)
-  - `test/parity/exclusions.json` (only removal of this slice's own
-    `pending-l9b-s2` entries; none present at branch time)
+  - `spec/lots/L9b.md` (only the narrow `unverified` amendments of spec §3, if a recording pins one)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**`,
@@ -25,8 +28,9 @@ Implement L9b slice S2 part 1 (§§5.7, 5.10, 5.12, 5.32–5.34): `seq`, `sleep`
     `kernel/src/limits.rs`, `kernel/src/num/**`, `kernel/src/format/**`,
     `kernel/src/base64.rs`, `kernel/src/regex/**`, `kernel/src/glob/**`,
     `kernel/src/fiber/**`, `kernel/src/fiber.rs`, every other file of
-    `kernel/src/cmd/`, `host/**`, `types/**`, `wit/**`, `tools/**`,
-    `harness/**`, `DIVERGENCES.md`
+    `kernel/src/cmd/` (including the other `support/` files),
+    `host/**`, `types/**`, `wit/**`, `tools/**`, `harness/**`, `DIVERGENCES.md`,
+    `test/parity/exclusions.json`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - None for this slice.
 - **Exception process**:
@@ -36,25 +40,22 @@ Implement L9b slice S2 part 1 (§§5.7, 5.10, 5.12, 5.32–5.34): `seq`, `sleep`
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
-- No exception declared. No `BR<n>-EX<k>` scope exception is expected; the
-  pre-authorised candidate of spec section 3 (`printf -v` inside a function
-  local) is only raised if the gate case fails on the base.
+- No exception declared. No `BR<n>-EX<k>` scope exception is expected.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm branch `feat/l9b-s2-num-time` at `spec/l9b` (PR #103).
-  - [x] Baseline gzip size of `kernel.core.wasm` recorded (406139 bytes).
-- [x] **Lot 1 — Kernel support**
-  - [x] `CmdCtx` virtual-clock accessors; coverage count 225 → 227.
-  - [ ] `support/date_parse` (date grammar §5.8.1 and POSIX stamp §5.23) — follow-up patches (b)/(c), stamp to S5.
+  - [x] Confirm branch `feat/l9b-s2c-date` stacked on `feat/l9b-s2-num-time` (PR #108).
+  - [x] Baseline gzip size of `kernel.core.wasm` recorded (402558 bytes).
+- [ ] **Lot 1 — Kernel support**
+  - [ ] `support/date_parse` (date grammar §5.8.1, errata E22 bounds).
+  - [ ] Coverage count recomputed (227 + 4 date flags = 231 on this base).
   - [ ] Lot gate: `cargo test` for touched modules.
-- [x] **Lot 2 — Commands (this PR)**
-  - [x] `seq`, `sleep`, `yes`.
-  - [ ] `date`, `printf` completion (`-v`, `--help`, virtual now) — follow-up patch (b)/(c).
-  - [ ] `base64` over `Inputs` and the L8b kernel — follow-up patch (b).
-  - [x] Lot gate: `node tools/build.mjs` green.
-- [x] **Lot 3 — Oracle cases and tests**
-  - [x] `test/cases/l9b-s2/` cases recorded black-box; parity replay and
-    direct tests green; registry assertions updated.
+- [ ] **Lot 2 — Commands (this PR)**
+  - [ ] `date` (word scan §5.8.2, virtual clock §5.8.0, limits §5.32 rows 5-6).
+  - [ ] Lot gate: `node tools/build.mjs` green.
+- [ ] **Lot 3 — Oracle cases and tests**
+  - [ ] `test/cases/l9b-s2/` date cases recorded black-box; parity replay and
+    direct tests green; registry assertions updated; Group D cases proved by
+    exact per-step direct assertions plus negative controls.
 - [ ] **Lot N — Final validation**: narrow tests, size/R4 reported in
-  `tmp/REPORT-fix.md`; conductor removes `BRANCH.md` before merge.
+  `tmp/REPORT.md`; conductor removes `BRANCH.md` before merge.
