@@ -2279,7 +2279,6 @@ impl Fiber {
             s.arg_idx = s.arg_idx.max(i);
             return self.assign_operands(ast, words, s, AssignMode::Legacy(&flags));
         }
-        let kind = decl::DeclKind::from_name(builtin).unwrap_or(decl::DeclKind::Declare);
         let mut flag_words: KVec<&[u8]> = KVec::new_in(&self.scratch);
         for w in words {
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
@@ -2288,29 +2287,29 @@ impl Fiber {
                 _ => break,
             }
         }
-        let (flags, consumed) = decl::parse_flag_words(kind, flag_words.as_slice());
-        if self.decl_precheck(kind, &flags, &mut s.decl_exit)? {
+        let (flags, consumed) = decl::parse_flag_words(flag_words.as_slice());
+        if self.decl_precheck(&flags, &mut s.decl_exit)? {
             return Ok(true);
         }
         s.arg_idx = s.arg_idx.max(consumed);
         if consumed >= words.len() {
-            self.listing_no_operands(kind, &flags)?;
+            self.listing_no_operands()?;
             if self.last_exit != 0 {
                 s.decl_exit = self.last_exit;
             }
             return Ok(true);
         }
-        self.assign_operands(ast, words, s, AssignMode::Decl(kind, &flags))
+        self.assign_operands(ast, words, s, AssignMode::Decl(&flags))
     }
 
     /// Runs the operand loop of an assignment builtin for either dispatch flavour
-    /// (legacy `export`/`readonly`/`local` or the declaration kinds); `false` means an operand
+    /// (legacy `export`/`readonly`/`local` or `declare`/`typeset`); `false` means an operand
     /// waits on a substitution (resumed by the caller at `s.arg_idx`).
     #[inline(never)]
     fn assign_operands(&mut self, ast: &Ast, words: &[WordId], s: &mut Simple, mode: AssignMode) -> Result<bool, Fail> {
         while let Some(&w) = words.get(s.arg_idx) {
             let parts = &ast.parts[ast.words[w.0 as usize].parts.range()];
-            let suppress = matches!(mode, AssignMode::Decl(_, f) if f.suppress_array);
+            let suppress = matches!(mode, AssignMode::Decl(f) if f.suppress_array);
             let split = if suppress { None } else { split_builtin_array_arg(ast, parts, &self.scratch)? };
             let Some((name, append, groups)) = split else {
                 let Some(item) = self.take_assign_arg(ast, w, s)? else { return Ok(false) };
@@ -2323,12 +2322,12 @@ impl Fiber {
                             s.decl_exit = 1;
                         }
                     }
-                    AssignMode::Decl(kind, flags) => {
-                        if kind.is_declare() && item.as_slice() == b"--" {
+                    AssignMode::Decl(flags) => {
+                        if item.as_slice() == b"--" {
                             continue;
                         }
                         self.last_exit = 0;
-                        if self.apply_operand(kind, flags, item.as_slice())? {
+                        if self.apply_operand(flags, item.as_slice())? {
                             s.decl_exit = 1;
                             break;
                         }
@@ -2341,7 +2340,7 @@ impl Fiber {
             };
             let assoc = (match mode {
                 AssignMode::Legacy(f) => f.assoc,
-                AssignMode::Decl(_, f) => f.assoc,
+                AssignMode::Decl(f) => f.assoc,
             }) || self.arrays.is_assoc(&name);
             if !self.prefill_literal(ast, assoc, &groups, &mut s.arr_vals, &mut s.ev)? {
                 return Ok(false);
@@ -2351,7 +2350,7 @@ impl Fiber {
             self.last_exit = 0;
             let (set, clear, make_local, local_fatal) = match mode {
                 AssignMode::Legacy(f) => (f.set, f.clear, f.local, f.is_local),
-                AssignMode::Decl(kind, f) => (f.set, f.clear, f.local_effective(kind, self.vm.call_depth), false),
+                AssignMode::Decl(f) => (f.set, f.clear, f.local_effective(self.vm.call_depth), false),
             };
             if self.is_readonly(&name) {
                 if local_fatal {
@@ -2370,7 +2369,7 @@ impl Fiber {
             if self.last_exit != 0 {
                 match mode {
                     AssignMode::Legacy(_) if s.decl_exit == 0 => s.decl_exit = 1,
-                    AssignMode::Decl(_, _) => s.decl_exit = self.last_exit,
+                    AssignMode::Decl(_) => s.decl_exit = self.last_exit,
                     _ => {}
                 }
             }
@@ -3100,11 +3099,11 @@ fn split_builtin_array_arg(
     Ok(Some((bytes_in(name, budget)?, append, groups)))
 }
 
-/// Operand flavour of `assign_operands`: the legacy `export`/`readonly`/`local` flags or a declaration kind.
+/// Operand flavour of `assign_operands`: the legacy `export`/`readonly`/`local` flags or the `declare` flags.
 #[derive(Clone, Copy)]
 enum AssignMode<'a> {
     Legacy(&'a DeclareFlags),
-    Decl(decl::DeclKind, &'a decl::DeclFlags),
+    Decl(&'a decl::DeclFlags),
 }
 
 /// Attribute options of the legacy `export`/`readonly`/`local` path (until L6a-1b).

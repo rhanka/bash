@@ -9,33 +9,13 @@
 //! declaration caps (V33) are in `tmp/declare-g-caps-followup.patch`.
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum DeclKind {
-    Declare,
-    Typeset,
-}
-
-impl DeclKind {
-    pub(super) fn from_name(name: &[u8]) -> Option<Self> {
-        match name {
-            b"declare" => Some(Self::Declare),
-            b"typeset" => Some(Self::Typeset),
-            _ => None,
-        }
-    }
-
-    pub(super) fn is_declare(self) -> bool {
-        matches!(self, Self::Declare | Self::Typeset)
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct DeclFlags {
     pub(super) set: u8,
     pub(super) clear: u8,
     /// `-a` seen.
     pub(super) indexed: bool,
-    /// `-A` seen (declare/typeset only forces the kind).
+    /// `-A` seen.
     pub(super) assoc: bool,
     /// `+a`: array literals stay literal scalars (declare/typeset).
     pub(super) suppress_array: bool,
@@ -52,8 +32,8 @@ impl DeclFlags {
         Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, global: false, no_export: false, err: None }
     }
 
-    pub(super) fn local_effective(&self, kind: DeclKind, call_depth: u64) -> bool {
-        kind.is_declare() && call_depth > 0 && !self.global
+    pub(super) fn local_effective(&self, call_depth: u64) -> bool {
+        call_depth > 0 && !self.global
     }
 }
 
@@ -62,7 +42,7 @@ fn is_flag_word(arg: &[u8]) -> bool {
 }
 
 /// Scans leading `declare`/`typeset` option words; returns the flags and the operand index.
-pub(super) fn parse_flag_words(_kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, usize) {
+pub(super) fn parse_flag_words(words: &[&[u8]]) -> (DeclFlags, usize) {
     let mut flags = DeclFlags::blank();
     let mut i = 0;
     while i < words.len() {
@@ -157,7 +137,7 @@ impl Fiber {
 
     /// Applies one scalar or bare operand.
     #[inline(never)]
-    pub(super) fn apply_operand(&mut self, kind: DeclKind, flags: &DeclFlags, item: &[u8]) -> Result<bool, Fail> {
+    pub(super) fn apply_operand(&mut self, flags: &DeclFlags, item: &[u8]) -> Result<bool, Fail> {
         let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
             Some(p) if p > 0 && item[p - 1] == b'+' => (&item[..p - 1], Some(&item[p + 1..]), true),
             Some(p) => (&item[..p], Some(&item[p + 1..]), false),
@@ -167,7 +147,7 @@ impl Fiber {
             self.diag(&[b"typeset", b": `", lhs, b"': not a valid identifier"], 1)?;
             return Ok(false);
         }
-        let rebinding_n = flags.set & VarAttrs::NAMEREF != 0 && kind.is_declare();
+        let rebinding_n = flags.set & VarAttrs::NAMEREF != 0;
         if rebinding_n {
             if let Some(t) = rhs.filter(|t| !t.is_empty()) {
                 if !valid_ref_target(t) {
@@ -176,8 +156,8 @@ impl Fiber {
                 }
             }
         }
-        let local_eff = flags.local_effective(kind, self.vm.call_depth);
-        let rebinding = rebinding_n || (flags.clear & VarAttrs::NAMEREF != 0 && kind.is_declare());
+        let local_eff = flags.local_effective(self.vm.call_depth);
+        let rebinding = rebinding_n || flags.clear & VarAttrs::NAMEREF != 0;
         let target: KBytes = bytes_in(lhs, &self.live)?;
         if rhs.is_some() {
             self.readonly_fail(target.as_slice())?;
@@ -195,7 +175,7 @@ impl Fiber {
             }
         }
         if rhs.is_none() {
-            if kind.is_declare() && flags.assoc {
+            if flags.assoc {
                 if let Some(pos) = self.env.position(target.as_slice()) {
                     drop(self.env.remove_at(pos));
                 }
@@ -212,7 +192,7 @@ impl Fiber {
             if local_eff {
                 return Ok(false);
             }
-            if kind.is_declare() && flags.set & VarAttrs::EXPORTED != 0 {
+            if flags.set & VarAttrs::EXPORTED != 0 {
                 self.env.set(target.as_slice(), b"", true)?;
                 return Ok(false);
             }
@@ -227,7 +207,7 @@ impl Fiber {
         self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
         let prev_exported = self.env.get(target.as_slice()).is_some_and(|e| e.exported);
         let exported = self.exported_for(flags, target.as_slice(), prev_exported);
-        if kind.is_declare() && flags.assoc && !rebinding {
+        if flags.assoc && !rebinding {
             if let Some(pos) = self.env.position(target.as_slice()) {
                 drop(self.env.remove_at(pos));
             }
@@ -239,10 +219,10 @@ impl Fiber {
 }
 
 impl Fiber {
-    /// Shared option-error and outside-function checks for both dispatch paths; `true`: done.
+    /// Shared option-error check for both dispatch paths; `true`: done.
     /// The invalid-option branch records exit 2 in `decl_exit` (the expanded path discards it).
     #[inline(never)]
-    pub(super) fn decl_precheck(&mut self, kind: DeclKind, flags: &DeclFlags, decl_exit: &mut i32) -> Result<bool, Fail> {
+    pub(super) fn decl_precheck(&mut self, flags: &DeclFlags, decl_exit: &mut i32) -> Result<bool, Fail> {
         if let Some((plus, c)) = flags.err {
             let sign = if plus { b'+' } else { b'-' };
             let opt = [sign, c];
@@ -250,7 +230,6 @@ impl Fiber {
             *decl_exit = 2;
             return Ok(true);
         }
-        let _ = kind;
         Ok(false)
     }
 
@@ -264,20 +243,20 @@ impl Fiber {
         }
     }
 
-    pub(super) fn listing_no_operands(&mut self, _kind: DeclKind, _flags: &DeclFlags) -> Result<(), Fail> {
+    pub(super) fn listing_no_operands(&mut self) -> Result<(), Fail> {
         // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
         self.last_exit = 0;
         Ok(())
     }
 
-    fn run_decl_operands(&mut self, kind: DeclKind, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
+    fn run_decl_operands(&mut self, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
         let mut sticky = 0;
         for item in operands {
-            if kind.is_declare() && item.as_slice() == b"--" {
+            if item.as_slice() == b"--" {
                 continue;
             }
             self.last_exit = 0;
-            if self.apply_operand(kind, flags, item.as_slice())? {
+            if self.apply_operand(flags, item.as_slice())? {
                 sticky = 1;
                 break;
             }
@@ -292,24 +271,24 @@ impl Fiber {
     /// Entry point for the already-expanded dispatch path (`try_shell_builtin`).
     #[inline(never)]
     pub(super) fn exec_decl_cmd(&mut self, builtin: &[u8], args: &[KBytes]) -> Result<(), Fail> {
-        let Some(kind) = DeclKind::from_name(builtin) else {
+        if !matches!(builtin, b"declare" | b"typeset") {
             self.last_exit = 0;
             return Ok(());
-        };
+        }
         let mut words: KVec<&[u8]> = KVec::new_in(&self.scratch);
         for a in args {
             words.try_push(a.as_slice())?;
         }
-        let (flags, start) = parse_flag_words(kind, words.as_slice());
+        let (flags, start) = parse_flag_words(words.as_slice());
         let mut discard_exit = 0;
-        if self.decl_precheck(kind, &flags, &mut discard_exit)? {
+        if self.decl_precheck(&flags, &mut discard_exit)? {
             return Ok(());
         }
         let operands = &args[start..];
         if operands.is_empty() {
-            return self.listing_no_operands(kind, &flags);
+            return self.listing_no_operands();
         }
-        self.run_decl_operands(kind, &flags, operands)
+        self.run_decl_operands(&flags, operands)
     }
 }
 
