@@ -14,24 +14,23 @@ const SCAN_STEP: usize = 16_384;
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
-    let (mut delim_loc, mut field_loc, mut char_loc, mut only_delimited) = (None, None, None, false);
+    // Option-argument locations for -d, -f, -c (slots 0, 1, 2): shared scan for the separate
+    // and attached forms; an empty separate -d argument clears the delimiter location.
+    let mut locs: [Option<(usize, usize)>; 3] = [None, None, None];
+    let mut only_delimited = false;
     let mut operands = KVec::new_in(ctx.live_budget());
     let mut i = 0usize;
     while let Some(arg) = args.get(i) {
         let w = arg.as_slice();
-        if w == b"-d" {
-            if i.saturating_add(1) < args.len() {
-                i = i.saturating_add(1);
-                delim_loc = if args.get(i).is_some_and(|a| !a.is_empty()) { Some((i, 0)) } else { None };
-            } else { delim_loc = None; }
-        } else if w.starts_with(b"-d") && w.len() > 2 { delim_loc = Some((i, 2)); }
-        else if w == b"-f" {
-            if i.saturating_add(1) < args.len() { i = i.saturating_add(1); field_loc = Some((i, 0)); } else { field_loc = None; }
-        } else if w.starts_with(b"-f") && w.len() > 2 { field_loc = Some((i, 2)); }
-        else if w == b"-c" {
-            if i.saturating_add(1) < args.len() { i = i.saturating_add(1); char_loc = Some((i, 0)); } else { char_loc = None; }
-        } else if w.starts_with(b"-c") && w.len() > 2 { char_loc = Some((i, 2)); }
-        else if w == b"-s" || w == b"--only-delimited" { only_delimited = true; }
+        let slot = if w.len() >= 2 && w[0] == b'-' { [b'd', b'f', b'c'].iter().position(|&c| c == w[1]) } else { None };
+        if let Some(k) = slot {
+            if w.len() == 2 {
+                if i.saturating_add(1) < args.len() {
+                    i = i.saturating_add(1);
+                    locs[k] = if k == 0 && args.get(i).is_some_and(|a| a.is_empty()) { None } else { Some((i, 0)) };
+                } else { locs[k] = None; }
+            } else { locs[k] = Some((i, 2)); }
+        } else if w == b"-s" || w == b"--only-delimited" { only_delimited = true; }
         else if w.starts_with(b"--") { return support::unknown_option(ctx, "cut", w); }
         else if w == b"-" { operands.try_push(arg.try_clone()?)?; }
         else if w.starts_with(b"-") {
@@ -41,6 +40,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         } else { operands.try_push(arg.try_clone()?)?; }
         i = i.saturating_add(1);
     }
+    let (delim_loc, field_loc, char_loc) = (locs[0], locs[1], locs[2]);
     let (char_spec, field_spec) = (support::slice_loc(&args, char_loc), support::slice_loc(&args, field_loc));
     let (char_mode, list_spec) = if !char_spec.is_empty() {
         (true, if !field_spec.is_empty() { field_spec } else { char_spec })

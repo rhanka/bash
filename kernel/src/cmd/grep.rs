@@ -115,6 +115,31 @@ fn parse_max_count(s: &[u8]) -> Option<u64> {
     if !any || neg || val == 0 { None } else { Some(val) }
 }
 
+/// Long options sorted by name, with their slot: 0 = help, 1 = file, 2..14 = boolean flags, 15 = quiet.
+const LONG_OPTS: &[(&[u8], u8)] = &[
+    (b"--count", 9),
+    (b"--extended-regexp", 2),
+    (b"--file", 1),
+    (b"--files-with-matches", 10),
+    (b"--files-without-match", 11),
+    (b"--fixed-strings", 3),
+    (b"--help", 0),
+    (b"--ignore-case", 5),
+    (b"--invert-match", 6),
+    (b"--line-number", 12),
+    (b"--line-regexp", 8),
+    (b"--no-filename", 13),
+    (b"--only-matching", 14),
+    (b"--perl-regexp", 4),
+    (b"--quiet", 15),
+    (b"--silent", 15),
+    (b"--word-regexp", 7),
+];
+
+fn long_slot(arg: &[u8]) -> Option<u8> {
+    LONG_OPTS.binary_search_by(|(name, _)| name.cmp(&arg)).ok().map(|i| LONG_OPTS[i].1)
+}
+
 #[inline(never)]
 fn parse_args(ctx: &mut CmdCtx<'_>, args: &[KBytes], forced: Mode) -> Result<Result<ParsedArgs, CmdPoll>, Fail> {
     let b = ctx.live_budget().clone();
@@ -135,30 +160,32 @@ fn parse_args(ctx: &mut CmdCtx<'_>, args: &[KBytes], forced: Mode) -> Result<Res
         }
         if arg == b"--" { ended = true; idx += 1; continue; }
         if arg.starts_with(b"--") {
-            match arg {
-                b"--help" => return Ok(Err(support::help(ctx, HELP)?)),
-                b"--extended-regexp" => has_e = true,
-                b"--fixed-strings" => has_f = true,
-                b"--perl-regexp" => has_p = true,
-                b"--ignore-case" => ignore_case = true,
-                b"--invert-match" => invert_match = true,
-                b"--word-regexp" => whole_word = true,
-                b"--line-regexp" => line_regexp = true,
-                b"--count" => count = true,
-                b"--files-with-matches" => files_match = true,
-                b"--files-without-match" => files_nomatch = true,
-                b"--line-number" => line_number = true,
-                b"--no-filename" => no_filename = true,
-                b"--only-matching" => only_matching = true,
-                b"--quiet" | b"--silent" => quiet = true,
-                b"--file" => {
+            match long_slot(arg) {
+                Some(0) => return Ok(Err(support::help(ctx, HELP)?)),
+                Some(1) => {
                     let Some(next) = args.get(idx + 1) else {
                         return Ok(Err(support::usage_error(ctx, "grep", b"option '--file' requires an argument", 2)?));
                     };
                     idx += 1;
                     pattern_files.try_push(bytes_in(next, &b)?)?;
                 }
-                _ => {
+                Some(slot) => match slot {
+                    2 => has_e = true,
+                    3 => has_f = true,
+                    4 => has_p = true,
+                    5 => ignore_case = true,
+                    6 => invert_match = true,
+                    7 => whole_word = true,
+                    8 => line_regexp = true,
+                    9 => count = true,
+                    10 => files_match = true,
+                    11 => files_nomatch = true,
+                    12 => line_number = true,
+                    13 => no_filename = true,
+                    14 => only_matching = true,
+                    _ => quiet = true,
+                },
+                None => {
                     if let Some(v) = arg.strip_prefix(b"--file=") { pattern_files.try_push(bytes_in(v, &b)?)?; }
                     else if let Some(v) = arg.strip_prefix(b"--max-count=") { max_count = parse_max_count(v); }
                     else { return Ok(Err(support::unknown_option(ctx, "grep", arg)?)); }
@@ -989,6 +1016,13 @@ mod tests {
     use crate::shell::{Config, Shell, G_HOST_FS};
 
     const CEIL: u64 = 1 << 30;
+    #[test]
+    fn long_opts_sorted_and_complete() {
+        assert!(LONG_OPTS.windows(2).all(|w| w[0].0 < w[1].0));
+        for (name, slot) in [(b"--help".as_slice(), Some(0)), (b"--file".as_slice(), Some(1)), (b"--extended-regexp".as_slice(), Some(2)), (b"--fixed-strings".as_slice(), Some(3)), (b"--perl-regexp".as_slice(), Some(4)), (b"--ignore-case".as_slice(), Some(5)), (b"--invert-match".as_slice(), Some(6)), (b"--word-regexp".as_slice(), Some(7)), (b"--line-regexp".as_slice(), Some(8)), (b"--count".as_slice(), Some(9)), (b"--files-with-matches".as_slice(), Some(10)), (b"--files-without-match".as_slice(), Some(11)), (b"--line-number".as_slice(), Some(12)), (b"--no-filename".as_slice(), Some(13)), (b"--only-matching".as_slice(), Some(14)), (b"--quiet".as_slice(), Some(15)), (b"--silent".as_slice(), Some(15)), (b"--file=x".as_slice(), None), (b"--unknown".as_slice(), None)] {
+            assert_eq!(long_slot(name), slot);
+        }
+    }
     fn budget() -> Budget { crate::mem::testing::reset(CEIL); Budget::root(LimitId::HEADROOM, u64::MAX).unwrap() }
     fn mk_args(b: &Budget, list: &[&[u8]]) -> KVec<KBytes> {
         let mut out = KVec::new_in(b);
