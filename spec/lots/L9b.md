@@ -24,6 +24,40 @@ differ, stop and raise a spec issue.
   (`test/cases/l9b-s1/` to `test/cases/l9b-s7/`). At the exit of S7 every tier-1 leaf of section 2.1 is
   registered: 42 names in `getCommandNames()`.
 
+## Errata vs first revision (review fixes; lanes S1-S7 check their work against this list)
+
+Cross-cutting (every slice): **(E1)** `CommandSpec` has no `help` field (fields `name, kind, flags,
+start`, `kernel/src/cmd/mod.rs`): help is a per-file `HELP` const printed with
+`support::wants_help`/`support::help` (§4.1, §5.34); delete any `help: ""` from `SPEC` literals.
+**(E2)** No cases are pre-recorded and no `pending-l9b-s<n>` entries or `V` numbers exist yet: each lane
+records its own cases (§1) and its parity test file carries the local exclusion map (§2.4 item 5);
+`test/parity/exclusions.json` is read-only for lanes (§3). **(E3)** The byte-identical-file rule is
+dropped: the first slice to merge that needs a §4.2 module creates it, later slices rebase onto it
+(§2.4 item 3). **(E4)** `VfsAccess` calls in §5 omit the leading `ctx` and the poll loop (§4.1);
+constructors take `ctx` first. **(E5)** Slice gzip caps are core-delta stop lines only; SZ family fit is
+the conductor's gate at name registration (§2.3, §7 gate 8), and `HELP` literal bytes are reported
+separately (§8 item 1).
+
+- **S1**: E1 only (plus: the inner-slash examples of §5.1.2 are `unverified`, case 03 pins them).
+- **S2**: §5.9/`base64` limits rewritten on the real `Base64Error` variants (`WrappedLineLimit` counts
+  newlines against `maxArrayElements`; `OutputSizeLimit` mapped); no `LimitExceeded` exists (§§5.9, 5.32
+  rows 7-8). `date`'s closed grammar is now proposed row `P-L9b-16` with a Group D case (§§5.8.1, 6.2,
+  9.1). `date` limit mapping fixed (§5.32 rows 5-6; `printf` unchanged). `sleep` grammar widened to
+  `parse_f64_strict` (`.5`, `1e-3`, `+1` are legal; §5.10, case 20). `printf` gains its `HELP` const
+  (§5.11).
+- **S3**: `lines::is_text` replaced by `lines::text_and_bom` on `support::utf8::Utf8Scan`;
+  `line_bytes` takes the work callback (§4.2, §5.32 row 3). `rev` drops a text BOM, never prints or
+  reverses it (§5.15). §5.32 row 1 is `maxInputBytes` with the `aggregate input size` text (case 22);
+  row 2 has no command output cap in this lot. `paste`'s own reads spell out the same aggregate rule
+  (§5.17.2).
+- **S4**: E3 for `fs_err` (S4 merges first ⇒ S4 creates it).
+- **S5**: `mktemp` file create is `create_exclusive(ctx, path, 0o600, false)` (§5.25); `chmod -R` walk
+  args, its root handling and its `real_path` call fixed (§5.24).
+- **S6**: `copy` takes `recursive`; `symlink(link_target, link_path)` and `hard_link(existing, new)`
+  argument order corrected (§§5.26-5.28); same-file test uses two-argument `real_path` (§5.26);
+  `stat %u/%g` read the shell process info, not `Stat` (§5.30).
+- **S7**: E2/E3 only (fixture cases excluded locally in S7's test file, §6.7).
+
 ## 1. Lane rules
 
 Rules 1 to 6 of `spec/lots/L9b-1.md` section 1 apply unchanged, with rule 1 replaced by the conductor's
@@ -40,7 +74,10 @@ probes recorded for this spec, 09/12-10/12, and fixed by a snapshot of section 6
 divergence row of section 9.1, asserted by a Group D case), `sandbox` (a limit of section 5.32 or a
 proposed `sandbox` row), or `unverified` (the probe could not decide it; the first slice that records a
 case on it amends this spec in its PR). A behaviour the spec does not state is a spec issue, not a choice
-of the builder.
+of the builder. Evidence note: the probe snapshots behind the `ref` tags are not retained (the probe
+generator deletes its directory per batch; only the help batch survives, and §5.34 was re-verified
+against it), so the section 6 recordings are the first auditable evidence for every other `ref` row —
+the stop-and-report rule above is what protects them.
 
 ## 2. Scope
 
@@ -98,7 +135,11 @@ Each slice shares one contract, so one design decision is paid once per slice, n
 ### 2.3 Slice plan (one PR per slice, each at most 1 200 hand-written changed lines, tests and case files included; recorded `*.snap.json` are generated output and are reviewed as evidence, not counted)
 
 Size deltas are gzip bytes of `dist/js/kernel/kernel.core.wasm` (`gzip -9c … | wc -c` before and after,
-§7 gate 8); the cap is a stop line, not a target (section 8, item 1).
+§7 gate 8); the cap is a stop line, not a target (section 8, item 1). The caps are core-delta stop lines
+only: they include the §5.34 `HELP` literals (about 10 KB raw lot-wide, reported separately per §8 item 1,
+with no second usage string anywhere), and they are not the SZ family caps of `size-budget.json` (the
+families are unbuilt there; family fit is checked by the conductor when it registers the names, §7
+gate 8) — a slice inside its cap here is not thereby inside its future family cap.
 
 | Slice | Branch slug | Commands | New names | Flag ids | Cases | Est. lines | gzip cap |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -130,26 +171,32 @@ six things are shared; each has the rule stated here and nothing else is shared:
    source, for `mktemp`). The two methods are in disjoint places of the `impl` and combine freely.
 3. **`kernel/src/cmd/support/mod.rs`, module declarations.** Four new modules (section 4.2): S2 owns
    `date_parse`, S3 owns `lines`, S5 owns `fs_err`, S6 owns `mode_fmt`. Declarations are added in module
-   name order. A consumer slice (`touch` uses `date_parse`; `tee`, S6 and `ls` use `fs_err`; `ls` uses
-   `mode_fmt`) that merges before the owner creates the file itself, byte-identical to section 4.2; the
-   owner then drops its copy at rebase. A consumer never widens a helper: a missing case is a spec issue.
+   name order. Section 4.2 fixes each module's whole surface and behaviour (the `fs_err` table, the
+   §5.8.1/§5.23 grammars, the line definition, §5.30's rendering) but not its body text, so there is no
+   identical-file rule: the first slice to merge that needs a module creates it (the owner when it
+   merges first, else the consumer — `touch` uses `date_parse`; `tee`, S6 and `ls` use `fs_err`; `ls`
+   uses `mode_fmt`), and every later slice rebases onto the merged file and deletes its own copy. Once
+   merged, a helper is read-only for the other slices: a missing case is a spec issue, never a widening.
 4. **Registry assertions in JS tests**: `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (the expected lists
    of `getCommandNames()` — 14 names today — plus there the `coverageFeatures()` length and the
    `names.slice(181)` flag-tail), and any other test a `getCommandNames` search finds at rebase time.
    Each slice inserts only its own names and flag identifiers (sorted positions of sections 5.33 and the
    slice table) and recomputes counts from the built registry. `test/la1-*.test.mjs` constructs restricted
    shells (`forAgent`) with their own name lists and does not change.
-5. **`test/parity/exclusions.json`.** When the conductor opens a slice, its cases of a later slice are
-   already recorded and excluded under `pending-l9b-s<n>`; the delivering slice removes exactly its own
-   entries. Divergence `V` numbers are registered by the conductor in `DIVERGENCES.md` before the
-   consuming slice branches (section 9.1); no lane edits that file.
+5. **Cases, exclusions and `V` numbers.** Nothing is pre-recorded and no `pending-*` entries exist:
+   each slice writes and records its own cases (§1, §6). A slice's Group D cases are excluded from the
+   strict replay by the local exclusion map inside its own parity test file (the `test/parity/l9b1.test.mjs`
+   pattern: case id → this spec's `P-L9b-<n>`/`S-L9b-<n>` ids), never by `test/parity/exclusions.json`,
+   which no lane edits. The conductor maps each accepted row to a `V` number of `DIVERGENCES.md` at
+   merge time (section 9.1) and moves the entry then; no lane edits that file either.
 6. **`test/cases/l9b-s<n>/` directories are per-slice** and the parity file `test/parity/l9b-s<n>.test.mjs`
    is per-slice, so a slice never skips another slice's cases (the L9a-1 pattern). Cases of one slice
    never use a command of another unmerged slice (section 6.0 rule 2), except the two fixture-creating
    needs named there (`ln -s` inside S7 cases, delivered by S6; `touch -d` inside S7 cases, delivered
-   by S5: those `ls -l` cases carry the exclusion `pending-l9b-s5` as well as `pending-l9b-s7`
-   and replay strictly only once both are merged — the code of S7 does not depend on S5; the two
-   exceptions are exactly these: S7's `touch -d` (S5) and S7's `ln -s` (S6), section 6.0 rule 2).
+   by S5: S7 records those cases normally and excludes them in its own test file's local map under
+   `pending-fixtures-s5-s6` until S5 and S6 have merged into its base, then removes that entry — the
+   code of S7 does not depend on S5; the two exceptions are exactly these: S7's `touch -d` (S5) and
+   S7's `ln -s` (S6), section 6.0 rule 2).
 
 **Merge order.** Any order. No slice's code reads another slice's file. The only order-visible effects
 are the recomputed counts of item 1 and the sorted insertions of item 4.
@@ -181,10 +228,9 @@ Global for every slice (plus its own row below). A path not listed is read-only.
 ```
 kernel/src/cmd/mod.rs            (only §2.4 items 1-2)
 kernel/src/cmd/support/mod.rs    (only the module line of a §4.2 helper the slice owns or
-                                  creates under the identical-file rule)
+                                  creates first under §2.4 item 3)
 test/l1b-exec.test.mjs, test/l2.test.mjs
                                  (only §2.4 item 4)
-test/parity/exclusions.json      (only the removal of the slice's own pending-l9b-s<n> entries)
 BRANCH.md
 ```
 
@@ -193,10 +239,10 @@ BRANCH.md
 | S1 | `kernel/src/cmd/{dirname,printenv,which,whoami,hostname,clear}.rs`, `test/cases/l9b-s1/**`, `test/parity/l9b-s1.test.mjs`, `test/l9b-s1-*.test.mjs` |
 | S2 | `kernel/src/cmd/{seq,date,base64,sleep,printf,yes}.rs`, `kernel/src/cmd/support/date_parse.rs`, `test/cases/l9b-s2/**`, `test/parity/l9b-s2.test.mjs`, `test/l9b-s2-*.test.mjs` |
 | S3 | `kernel/src/cmd/{uniq,tac,rev,nl,paste}.rs`, `kernel/src/cmd/support/lines.rs`, `test/cases/l9b-s3/**`, `test/parity/l9b-s3.test.mjs`, `test/l9b-s3-*.test.mjs` |
-| S4 | `kernel/src/cmd/{cat,tee}.rs`, `kernel/src/cmd/support/fs_err.rs` (only under the identical-file rule of §2.4 item 3), `test/cases/l9b-s4/**`, `test/parity/l9b-s4.test.mjs`, `test/l9b-s4-*.test.mjs` |
-| S5 | `kernel/src/cmd/{mkdir,rmdir,rm,touch,chmod,mktemp}.rs`, `kernel/src/cmd/support/fs_err.rs`, `kernel/src/cmd/support/date_parse.rs` (identical-file rule), `test/cases/l9b-s5/**`, `test/parity/l9b-s5.test.mjs`, `test/l9b-s5-*.test.mjs` |
-| S6 | `kernel/src/cmd/{cp,mv,ln,readlink,stat}.rs`, `kernel/src/cmd/support/{fs_err,mode_fmt}.rs` (`fs_err` by the identical-file rule), `test/cases/l9b-s6/**`, `test/parity/l9b-s6.test.mjs`, `test/l9b-s6-*.test.mjs` |
-| S7 | `kernel/src/cmd/ls.rs`, `kernel/src/cmd/support/{fs_err,mode_fmt}.rs` (identical-file rule), `test/cases/l9b-s7/**`, `test/parity/l9b-s7.test.mjs`, `test/l9b-s7-*.test.mjs` |
+| S4 | `kernel/src/cmd/{cat,tee}.rs`, `kernel/src/cmd/support/fs_err.rs` (only as first creator under §2.4 item 3), `test/cases/l9b-s4/**`, `test/parity/l9b-s4.test.mjs`, `test/l9b-s4-*.test.mjs` |
+| S5 | `kernel/src/cmd/{mkdir,rmdir,rm,touch,chmod,mktemp}.rs`, `kernel/src/cmd/support/fs_err.rs`, `kernel/src/cmd/support/date_parse.rs` (only as first creator), `test/cases/l9b-s5/**`, `test/parity/l9b-s5.test.mjs`, `test/l9b-s5-*.test.mjs` |
+| S6 | `kernel/src/cmd/{cp,mv,ln,readlink,stat}.rs`, `kernel/src/cmd/support/{fs_err,mode_fmt}.rs` (`fs_err` only as first creator), `test/cases/l9b-s6/**`, `test/parity/l9b-s6.test.mjs`, `test/l9b-s6-*.test.mjs` |
+| S7 | `kernel/src/cmd/ls.rs`, `kernel/src/cmd/support/{fs_err,mode_fmt}.rs` (only as first creator), `test/cases/l9b-s7/**`, `test/parity/l9b-s7.test.mjs`, `test/l9b-s7-*.test.mjs` |
 
 Native unit tests of a command live in its own file under `#[cfg(test)]` (the pattern of
 `kernel/src/cmd/support/tests_*.rs`); a slice may instead add `kernel/src/cmd/support/tests_<slice>.rs`
@@ -205,7 +251,7 @@ plus one line in `support/mod.rs`. Read-only for this lot: `kernel/build.rs`, `k
 `kernel/src/base64.rs`, `kernel/src/regex/**`, `kernel/src/glob/**`, `kernel/src/fiber/**`,
 `kernel/src/fiber.rs`, every other file of `kernel/src/cmd/` (in particular the `support/` files of
 L9b-1 and the command files of other slices), `host/**`, `types/**`, `wit/**`, `tools/**`, `harness/**`,
-`DIVERGENCES.md` and every other entry of `test/parity/exclusions.json`. No `BR<n>-EX<k>` scope exception
+`DIVERGENCES.md` and `test/parity/exclusions.json` (both conductor-owned, §2.4 item 5). No `BR<n>-EX<k>` scope exception
 is expected; the one pre-authorised candidate is named in section 5.11 (`printf -v` inside a function
 whose local it would have to set, if the gate there fails on `main`).
 
