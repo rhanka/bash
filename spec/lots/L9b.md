@@ -138,3 +138,143 @@ six things are shared; each has the rule stated here and nothing else is shared:
    `names.slice(181)` flag-tail), and any other test a `getCommandNames` search finds at rebase time.
    Each slice inserts only its own names and flag identifiers (sorted positions of sections 5.33 and the
    slice table) and recomputes counts from the built registry. `test/la1-*.test.mjs` constructs restricted
+   shells (`forAgent`) with their own name lists and does not change.
+5. **`test/parity/exclusions.json`.** When the conductor opens a slice, its cases of a later slice are
+   already recorded and excluded under `pending-l9b-s<n>`; the delivering slice removes exactly its own
+   entries. Divergence `V` numbers are registered by the conductor in `DIVERGENCES.md` before the
+   consuming slice branches (section 9.1); no lane edits that file.
+6. **`test/cases/l9b-s<n>/` directories are per-slice** and the parity file `test/parity/l9b-s<n>.test.mjs`
+   is per-slice, so a slice never skips another slice's cases (the L9a-1 pattern). Cases of one slice
+   never use a command of another unmerged slice (section 6.0 rule 2), except the two fixture-creating
+   needs named there (`ln -s` inside S7 cases, delivered by S6; `touch -d` inside S7 cases, delivered
+   by S5: those `ls -l` cases carry the exclusion `pending-l9b-s5` as well as `pending-l9b-s7`
+   and replay strictly only once both are merged — the code of S7 does not depend on S5; the two
+   exceptions are exactly these: S7's `touch -d` (S5) and S7's `ln -s` (S6), section 6.0 rule 2).
+
+**Merge order.** Any order. No slice's code reads another slice's file. The only order-visible effects
+are the recomputed counts of item 1 and the sorted insertions of item 4.
+
+### 2.5 Out of scope
+
+- `env` command form (L9b-1 S4, gated on L9a-2), `printenv` running a command (it has none), `xargs`-style
+  re-entry anywhere, and every command of section 2.1 rows 1-5.
+- Serving `HostReq::Clock` and `HostReq::Entropy` in the host driver, and the `real-clock`, `real-sleep`
+  and `entropy` facade grants (EVOL D9): on `main` the driver answers both requests `denied` and the
+  facade never sets those grants. `date`, `sleep` and `mktemp` are specified on the virtual clock and
+  the kernel generator, with the granted path written so that lot needs no command change (sections
+  5.8, 5.10 and 5.25) — wiring the driver is a later lot's work.
+- Any change to the interpreter, the VM dispatch, the VFS, the host, the WIT or the facade. The coverage
+  hit of a command flag is emitted by the existing dispatch (section 5.33); no command of this lot calls
+  `hit_coverage`. Known VFS behaviours the commands are built on (write creates missing parents,
+  `transfer` keeps source mode and mtime, a literal path key map where a parent may be a file) are L7a
+  decisions, not rows of this lot.
+- GNU options the reference does not have (for example `uniq -D`, `cat --show-nonprinting` long-tail
+  spellings are present but `tac -s`, `mkdir -m`, `ls -i` are not): they fail exactly as section 5 states
+  (features keep parity, L9b-1 section 9.1 rule).
+- Locale and timezone databases: no command reads `LANG` or `LC_*`; `date` and every time rendering is
+  UTC (EVOL D9, invariant S11; the `TZ` variable is ignored by `date`, section 5.8).
+
+## 3. Allowed paths
+
+Global for every slice (plus its own row below). A path not listed is read-only.
+
+```
+kernel/src/cmd/mod.rs            (only §2.4 items 1-2)
+kernel/src/cmd/support/mod.rs    (only the module line of a §4.2 helper the slice owns or
+                                  creates under the identical-file rule)
+test/l1b-exec.test.mjs, test/l2.test.mjs
+                                 (only §2.4 item 4)
+test/parity/exclusions.json      (only the removal of the slice's own pending-l9b-s<n> entries)
+BRANCH.md
+```
+
+| Slice | Allowed paths (in addition to the global list) |
+|---|---|
+| S1 | `kernel/src/cmd/{dirname,printenv,which,whoami,hostname,clear}.rs`, `test/cases/l9b-s1/**`, `test/parity/l9b-s1.test.mjs`, `test/l9b-s1-*.test.mjs` |
+| S2 | `kernel/src/cmd/{seq,date,base64,sleep,printf,yes}.rs`, `kernel/src/cmd/support/date_parse.rs`, `test/cases/l9b-s2/**`, `test/parity/l9b-s2.test.mjs`, `test/l9b-s2-*.test.mjs` |
+| S3 | `kernel/src/cmd/{uniq,tac,rev,nl,paste}.rs`, `kernel/src/cmd/support/lines.rs`, `test/cases/l9b-s3/**`, `test/parity/l9b-s3.test.mjs`, `test/l9b-s3-*.test.mjs` |
+| S4 | `kernel/src/cmd/{cat,tee}.rs`, `kernel/src/cmd/support/fs_err.rs` (only under the identical-file rule of §2.4 item 3), `test/cases/l9b-s4/**`, `test/parity/l9b-s4.test.mjs`, `test/l9b-s4-*.test.mjs` |
+| S5 | `kernel/src/cmd/{mkdir,rmdir,rm,touch,chmod,mktemp}.rs`, `kernel/src/cmd/support/fs_err.rs`, `kernel/src/cmd/support/date_parse.rs` (identical-file rule), `test/cases/l9b-s5/**`, `test/parity/l9b-s5.test.mjs`, `test/l9b-s5-*.test.mjs` |
+| S6 | `kernel/src/cmd/{cp,mv,ln,readlink,stat}.rs`, `kernel/src/cmd/support/{fs_err,mode_fmt}.rs` (`fs_err` by the identical-file rule), `test/cases/l9b-s6/**`, `test/parity/l9b-s6.test.mjs`, `test/l9b-s6-*.test.mjs` |
+| S7 | `kernel/src/cmd/ls.rs`, `kernel/src/cmd/support/{fs_err,mode_fmt}.rs` (identical-file rule), `test/cases/l9b-s7/**`, `test/parity/l9b-s7.test.mjs`, `test/l9b-s7-*.test.mjs` |
+
+Native unit tests of a command live in its own file under `#[cfg(test)]` (the pattern of
+`kernel/src/cmd/support/tests_*.rs`); a slice may instead add `kernel/src/cmd/support/tests_<slice>.rs`
+plus one line in `support/mod.rs`. Read-only for this lot: `kernel/build.rs`, `kernel/src/mem/**`,
+`kernel/src/fs.rs`, `kernel/src/limits.rs`, `kernel/src/num/**`, `kernel/src/format/**`,
+`kernel/src/base64.rs`, `kernel/src/regex/**`, `kernel/src/glob/**`, `kernel/src/fiber/**`,
+`kernel/src/fiber.rs`, every other file of `kernel/src/cmd/` (in particular the `support/` files of
+L9b-1 and the command files of other slices), `host/**`, `types/**`, `wit/**`, `tools/**`, `harness/**`,
+`DIVERGENCES.md` and every other entry of `test/parity/exclusions.json`. No `BR<n>-EX<k>` scope exception
+is expected; the one pre-authorised candidate is named in section 5.11 (`printf -v` inside a function
+whose local it would have to set, if the gate there fails on `main`).
+
+## 4. Interfaces
+
+### 4.1 Command contract and existing helpers (on `main`, unchanged)
+
+The contract is L9b-1 section 4.1 (`CommandSpec`, `CmdFrame`, `CmdCtx`, `VfsAccess`) with its seven rules
+(one file one `SPEC`, resumable frames, `should_yield` cadence, work charging, no partial output, stdout
+before stderr, byte strings). Rules 5 and 6 need two clarifications for this lot, which narrow and do not
+replace them:
+
+- **Rule 5 (no partial output)** binds every command of S1, S2, S3 and S6 and the *stdout shape* of S7:
+  the command knows the full length of its stdout before the first `stdout` call. It does not bind the
+  VFS effects of S4 (`tee`), S5 and S6: those are visible operand by operand (§4.3 rule 2), as they are
+  in the reference, and the `fs` diff of section 6 cases records them. `cat` and `tee` stream (§4.3 rule
+  3): they write stdout chunk by chunk as in the LA1 pilot, which is the one exception to rule 5, granted
+  because their transformation is chunk-local and their input has no aggregate cap (L9b-1 §9.3 item 4 is
+  the same exception for `cat` on `main` today).
+- **Exit status aggregation** for multi-operand commands: a *usage error* (option scan, missing operand,
+  a value that fails its grammar) ends the command before any operand is touched, with the status of its
+  row. An *operand failure* is diagnosed, the other operands are still processed, and the final status is
+  the slice's stated failure status when at least one operand failed (1 everywhere except `ls`, section
+  5.31, which uses 2). Diagnostics print after the whole stdout, in operand order (rule 6).
+
+Existing shared code the slices consume unchanged (read-only): `support::{Inputs, Dash, wants_help,
+help, unknown_option, invalid_bundle_opt, usage_error, limit, parse_count, Count, fmt_u64, flush_chunks}`
+(L9b-1 §4.2), `VfsAccess::{stat, exists, read_link, real_path, read_dir, walk, read_all, write_all,
+create_exclusive, mkdir, remove, copy, rename, symlink, hard_link, chmod, utimes}` with `poll`/`VfsReply`
+(L9b-1 §4.1, L7a), `crate::fs::{Code, Stat, Kind}`, `crate::num::{parse_f64_prefix, parse_f64_strict,
+f64_to_js_string, fmt_f64_fixed}`, `crate::format::{format_strftime, civil_from_timestamp, resume_printf
+…}` as already wrapped by `kernel/src/cmd/printf.rs`, and `crate::base64::{encode, decode,
+encoded_output_len, Base64DecodeMode::Permissive, Base64Error, Base64Limits}` (L8b; its error texts are
+section 5.9's). Limit indices come from `crate::limits::{I_INPUT_BYTES, I_OUTPUT_SIZE, I_STRING_LENGTH,
+I_ARRAY_ELEMENTS}` and `crate::limits::index_of("maxLoopIterations")` etc.; no limit value is written as a
+literal in a command file.
+
+### 4.2 New shared support modules (fixed text, one owner each)
+
+Each module is new, small, and written once. The signatures below are the whole allowed surface; a
+consumer slice that needs more raises a spec issue instead of extending. Sizes are inside the owner
+slice's budget (section 2.3).
+
+**`support/fs_err.rs`** (owner S5; consumers S4 `tee`, S6, S7) — the one place that turns a `Code` into the
+words the reference uses after its `cannot <verb>` prefixes, and the three diagnostic shapes of §4.3:
+
+```rust
+use super::super::CmdCtx;
+use crate::fiber::Fail;
+use crate::fs::Code;
+
+/// The reason words of a filesystem failure, `ref` (§4.2 table).
+pub(crate) fn reason(code: Code) -> &'static str;
+/// `<cmd>: cannot <verb> '<operand>': <reason>\n` on stderr, status `status` returned by the caller.
+pub(crate) fn diag(ctx: &mut CmdCtx<'_>, cmd: &str, verb: &str, operand: &[u8], code: Code) -> Result<(), Fail>;
+/// The `Fail` of a memory-class filesystem failure: `NoSpace` is a memory ceiling (S4), not a
+/// diagnostic. A command writes `Err(fail_of(code))` for `NoSpace` and diagnoses every other code.
+pub(crate) fn fail_of(code: Code) -> Fail;
+```
+
+| `Code` | `reason` | `Code` | `reason` |
+|---|---|---|---|
+| `NotFound` | `No such file or directory` | `TooLarge` | `File too large` |
+| `Exists` | `File exists` | `NoSpace` | never diagnosed (`fail_of`) |
+| `NotDirectory` | `Not a directory` | `Busy` | `Device or resource busy` |
+| `IsDirectory` | `Is a directory` | `CrossDevice` | `Invalid cross-device link` |
+| `NotEmpty` | `Directory not empty` | `ReadOnly` | `Read-only file system` |
+| `Permission` | `Permission denied` | `Unsupported`, `Io` | `Input/output error` |
+| `Invalid` | `Invalid argument` | `LinkLoop` | `Too many levels of symbolic links` |
+
+**`support/date_parse.rs`** (owner S2; consumer S5 `touch`) — the single date grammar of sections 5.8 and
+5.23. It contains no command name and prints nothing:
