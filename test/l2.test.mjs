@@ -18,9 +18,9 @@ test("the probe lives exclusively in the test build", () => {
 test("the generated registry sorts standard commands and filters each shell", async () => {
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
-  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "wc"]);
+  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "tr", "wc"]);
   const bash = new Bash();
-  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "wc"]);
+  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "tail", "tr", "wc"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -71,7 +71,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [225, 225]);
+  assert.deepEqual([names.length, new Set(names).size], [229, 229]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
     "cmd:flag:basename:-a", "cmd:flag:basename:-s",
@@ -86,6 +86,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:grep:-f",
     "cmd:flag:head:-n", "cmd:flag:head:-c", "cmd:flag:head:-q", "cmd:flag:head:-v",
     "cmd:flag:tail:-n", "cmd:flag:tail:-c", "cmd:flag:tail:-q", "cmd:flag:tail:-v",
+    "cmd:flag:tr:-c", "cmd:flag:tr:-C", "cmd:flag:tr:-d", "cmd:flag:tr:-s",
     "cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c", "cmd:flag:wc:-m",
   ]);
   const fs = engine.Vfs.create(128n << 20n);
