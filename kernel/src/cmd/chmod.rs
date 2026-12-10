@@ -9,13 +9,15 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "chmod", kind: CommandKin
 const HELP: &str = "chmod - change file mode bits\n\nUsage: chmod [OPTIONS] MODE FILE...\n\nOptions:\n  -R      change files recursively\n  -v      output a diagnostic for every file processed\n      --help display this help and exit\n";
 
 /// Frame stages, carried in the probe phase payload and in the second state task:
-/// 0 load the next operand, 1 stat the recursive root, 2 walk it, 3 fresh stat of one
-/// symbolic target, 4 chmod one target.
+/// 0 load the next operand, 1 stat the recursive root, 2 walk it at the depth
+/// limit, 5 walk it again past the depth limit (the depth probe of section
+/// 5.32 row 12), 3 fresh stat of one symbolic target, 4 chmod one target.
 const S_LOAD: u32 = 0;
 const S_ROOT: u32 = 1;
 const S_WALK: u32 = 2;
 const S_STAT: u32 = 3;
 const S_CHMOD: u32 = 4;
+const S_PROBE: u32 = 5;
 
 fn parse_clause(seg: &[u8]) -> Option<(u8, u8, u8)> {
     let (mut p, mut who) = (0usize, 0u8);
@@ -171,9 +173,13 @@ fn owned(slice: &[u8], ctx: &CmdCtx<'_>) -> Result<KBytes, MemError> {
 /// `args` holds the packed clauses, the operands as typed, the current walk pack
 /// (descendant keys joined by NUL bytes — walk keys never contain one) and the buffered
 /// tail lines; `tasks` holds one marker per operand plus two state slots
-/// (`Eval(pending, octal)` and `Eval(stage, 0)`); `vals` holds the flags
-/// `[recursive, verbose, symbolic, root_done, op_failed]` plus one outcome bool per
-/// settled operand; `probe` the in-flight access, its phase payload the stage.
+/// (`Eval(pending, octal)` and `Eval(stage, aux))`, where `aux` is the base-walk
+/// entry count while the depth probe runs and the walk-pack cursor afterwards;
+/// `vals` holds the flags
+/// `[recursive, verbose, symbolic, root_done, op_failed, root_base]` plus one outcome
+/// bool per settled operand; `probe` the in-flight access, its phase payload the stage.
+/// `root_base` marks a symbolic `-R` root whose pending mode was computed from the
+/// followed root stat (section 5.24: no mutation intervenes before its chmod).
 struct Chmod {
     args: KVec<KBytes>,
     tasks: KVec<Task>,
@@ -187,7 +193,7 @@ impl Chmod {
     fn put_flag(&mut self, i: usize, v: bool) {
         if let Some(slot) = self.vals.as_mut_slice().get_mut(i) { *slot = v; }
     }
-    fn settled(&self) -> usize { self.vals.len().saturating_sub(5) }
+    fn settled(&self) -> usize { self.vals.len().saturating_sub(6) }
     fn state(&self, slot: usize) -> (usize, usize) {
         match self.tasks.get(self.nops().saturating_add(slot)) {
             Some(Task::Eval(a, b)) => (*a, *b),
@@ -209,19 +215,24 @@ impl Chmod {
     fn target(&self) -> &[u8] {
         if self.flag(3) {
             let p = self.pack();
-            let end = p.iter().position(|&b| b == 0).unwrap_or(p.len());
-            p.get(..end).unwrap_or(b"")
+            let cur = self.state(1).1.min(p.len());
+            let rest = p.get(cur..).unwrap_or(b"");
+            let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+            rest.get(..end).unwrap_or(b"")
         } else {
             self.operand(self.settled())
         }
     }
     fn enter_target(&mut self) {
-        if self.flag(2) {
-            self.put_state(1, S_STAT as usize, 0);
+        let aux = self.state(1).1;
+        if self.flag(2) && !self.flag(5) {
+            self.put_state(1, S_STAT as usize, aux);
+        } else if self.flag(2) {
+            self.put_state(1, S_CHMOD as usize, aux);
         } else {
             let (_, oct) = self.state(0);
             self.put_state(0, oct, oct);
-            self.put_state(1, S_CHMOD as usize, 0);
+            self.put_state(1, S_CHMOD as usize, aux);
         }
     }
     fn settle(&mut self) -> Result<(), Fail> {
@@ -231,18 +242,20 @@ impl Chmod {
         self.put_state(1, S_LOAD as usize, 0);
         Ok(())
     }
-    fn advance(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+    fn advance(&mut self, _ctx: &CmdCtx<'_>) -> Result<(), Fail> {
         if self.flag(3) {
-            let rest = {
+            let next = {
                 let p = self.pack();
-                let from = p.iter().position(|&b| b == 0).map_or(p.len(), |e| e.saturating_add(1));
-                owned(p.get(from..).unwrap_or(b""), ctx)?
+                let cur = self.state(1).1.min(p.len());
+                p.get(cur..).unwrap_or(b"").iter().position(|&b| b == 0).map_or(p.len(), |e| cur.saturating_add(e).saturating_add(1))
             };
-            self.set_pack(rest);
+            self.put_state(1, self.stage() as usize, next);
         } else {
             self.put_flag(3, true);
+            self.put_flag(5, false);
+            self.put_state(1, self.stage() as usize, 0);
         }
-        if self.flag(3) && !self.pack().is_empty() {
+        if self.flag(3) && self.state(1).1 < self.pack().len() {
             self.enter_target();
         } else {
             self.settle()?;
@@ -261,6 +274,12 @@ impl CmdFrame for Chmod {
                         match (phase, reply) {
                             (Phase::Load(S_ROOT), Ok(VfsReply::Info(st))) => {
                                 if self.flag(0) && st.kind == Kind::Dir {
+                                    if self.flag(2) {
+                                        let pending = apply_packed(self.clauses(), st.mode, true);
+                                        let (_, oct) = self.state(0);
+                                        self.put_state(0, pending as usize, oct);
+                                        self.put_flag(5, true);
+                                    }
                                     self.put_state(1, S_WALK as usize, 0);
                                 } else {
                                     self.enter_target();
@@ -278,14 +297,28 @@ impl CmdFrame for Chmod {
                                     pack.try_extend_from_slice(e.0.as_slice())?;
                                     pack.try_push(0)?;
                                 }
+                                let base_len = entries.len();
                                 self.set_pack(pack);
+                                if limit_u32(ctx, "maxTraversalDepth", u32::MAX) == u32::MAX {
+                                    ctx.charge_work(base_len as u64)?;
+                                    self.enter_target();
+                                } else {
+                                    self.put_state(1, S_PROBE as usize, base_len);
+                                }
+                            }
+                            (Phase::Load(S_PROBE), Ok(VfsReply::EntriesPlus(entries))) => {
+                                if entries.len() > self.state(1).1 {
+                                    let ix = crate::limits::index_of("maxTraversalDepth").unwrap_or(0);
+                                    return Err(MemError::Limit(crate::limits::id_of_index(ix)).into());
+                                }
+                                ctx.charge_work(self.state(1).1 as u64)?;
                                 self.enter_target();
                             }
-                            (Phase::Load(S_WALK), Err(Code::TooLarge)) => {
+                            (Phase::Load(S_WALK) | Phase::Load(S_PROBE), Err(Code::TooLarge)) => {
                                 let ix = crate::limits::index_of("maxTraversalEntries").unwrap_or(0);
                                 return Err(MemError::Limit(crate::limits::id_of_index(ix)).into());
                             }
-                            (Phase::Load(S_WALK), Err(code)) => {
+                            (Phase::Load(S_WALK) | Phase::Load(S_PROBE), Err(code)) => {
                                 let p = owned(self.operand(self.settled()), ctx)?;
                                 self.put_flag(4, true);
                                 diag(ctx, &mut self.args, &p, code)?;
@@ -295,7 +328,7 @@ impl CmdFrame for Chmod {
                                 let pending = apply_packed(self.clauses(), st.mode, st.kind == Kind::Dir);
                                 let (_, oct) = self.state(0);
                                 self.put_state(0, pending as usize, oct);
-                                self.put_state(1, S_CHMOD as usize, 0);
+                                self.put_state(1, S_CHMOD as usize, self.state(1).1);
                             }
                             (Phase::Load(S_STAT), Err(code)) => {
                                 let p = owned(self.target(), ctx)?;
@@ -325,7 +358,7 @@ impl CmdFrame for Chmod {
             }
             if self.stage() == S_LOAD {
                 if self.settled() >= self.nops() {
-                    let failed = self.vals.iter().skip(5).any(|b| *b);
+                    let failed = self.vals.iter().skip(6).any(|b| *b);
                     let start = self.nops().saturating_add(2);
                     if let Some(tail) = self.args.get(start..) { super::cmd_mkdir::flush_tail(ctx, tail, b"mode of '")?; }
                     return Ok(CmdPoll::Done(i32::from(failed)));
@@ -333,6 +366,7 @@ impl CmdFrame for Chmod {
                 let empty = KBytes::new_in(ctx.live_budget());
                 self.set_pack(empty);
                 self.put_flag(3, false);
+                self.put_flag(5, false);
                 if self.flag(0) { self.put_state(1, S_ROOT as usize, 0); } else { self.enter_target(); }
                 continue;
             }
@@ -340,12 +374,12 @@ impl CmdFrame for Chmod {
             ctx.charge_work(1)?;
             let stage = self.stage();
             let pending = self.state(0).0 as u32;
-            let p = owned(if stage == S_ROOT || stage == S_WALK { self.operand(self.settled()) } else { self.target() }, ctx)?;
             let access = match stage {
-                S_ROOT => VfsAccess::stat(ctx, &p, true)?,
-                S_WALK => VfsAccess::walk(ctx, &p, limit_u32(ctx, "maxTraversalDepth", u32::MAX), limit_u32(ctx, "maxTraversalEntries", u32::MAX))?,
-                S_STAT => VfsAccess::stat(ctx, &p, true)?,
-                _ => VfsAccess::chmod(ctx, &p, pending)?,
+                S_ROOT => VfsAccess::stat(ctx, self.operand(self.settled()), true)?,
+                S_WALK => VfsAccess::walk(ctx, self.operand(self.settled()), limit_u32(ctx, "maxTraversalDepth", u32::MAX), limit_u32(ctx, "maxTraversalEntries", u32::MAX))?,
+                S_PROBE => VfsAccess::walk(ctx, self.operand(self.settled()), limit_u32(ctx, "maxTraversalDepth", u32::MAX).saturating_add(1), limit_u32(ctx, "maxTraversalEntries", u32::MAX))?,
+                S_STAT => VfsAccess::stat(ctx, self.target(), true)?,
+                _ => VfsAccess::chmod(ctx, self.target(), pending)?,
             };
             self.probe = Some((Phase::Load(stage), access));
         }
@@ -402,7 +436,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     tasks.try_push(Task::Eval(oct as usize, oct as usize))?;
     tasks.try_push(Task::Eval(S_LOAD as usize, 0))?;
     let mut vals = KVec::<bool>::new_in(budget);
-    for f in [recursive, verbose, symbolic, false, false] { vals.try_push(f)?; }
+    for f in [recursive, verbose, symbolic, false, false, false] { vals.try_push(f)?; }
     let mut frame = Chmod { args: new_args, tasks, vals, probe: None };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
