@@ -90,15 +90,12 @@ impl Drop for Credit {
     }
 }
 
-/// The visible binding of one name before a `local` of this frame shadowed it (L6a §4.1).
+/// The visible binding of one name before a `local` of this frame shadowed it. Attributes are
+/// global (§5.2 item 6), so only the values are saved.
 pub(super) struct SavedCell {
     pub(super) scalar: Option<EnvValue>,
     pub(super) array: Option<ShellArray>,
     pub(super) restore_credit: Credit,
-    /// Prior `VarAttrs::EXPORTED` bit before this local scope.
-    pub(super) was_exported: bool,
-    /// Prior `VarAttrs::DECLARED` bit before this local scope.
-    pub(super) was_global_declared: bool,
 }
 
 impl Fiber {
@@ -210,13 +207,6 @@ impl Fiber {
                             else if let Err(e) = bytes_in(name.bytes(), &self.live).and_then(|k| self.arrays.arrays.try_insert(k, a)) { err.get_or_insert(e); },
                         None => drop(self.arrays.arrays.remove(name.bytes())),
                     }
-                    for (was, bit) in [(cell.was_global_declared, VarAttrs::DECLARED), (cell.was_exported, VarAttrs::EXPORTED)] {
-                        if was {
-                            if let Err(e) = self.arrays.set_attr(name.bytes(), bit, &self.live) { err.get_or_insert(e); }
-                        } else {
-                            self.arrays.clear_attr(name.bytes(), bit);
-                        }
-                    }
                 }
             }
         });
@@ -325,11 +315,9 @@ impl Fiber {
         let mut restore_credit = Credit::new(&self.live);
         let extra_key = if has_array { name.len() as u64 } else { 0 };
         restore_credit.charge(self.restore_credit_bytes(pos.is_some(), has_array) + extra_key)?;
-        let was_exported = self.arrays.has_attr(name, VarAttrs::EXPORTED);
-        let was_global_declared = self.arrays.has_attr(name, VarAttrs::DECLARED);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
         let slot = frame.cells.len();
-        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live), was_exported: false, was_global_declared: false };
+        let placeholder = SavedCell { scalar: None, array: None, restore_credit: Credit::new(&self.live) };
         match &existing_name {
             Some(shared) => { frame.cells.insert_shared(shared, placeholder)?; }
             None => { frame.cells.insert(name, placeholder)?; }
@@ -341,7 +329,7 @@ impl Fiber {
         };
         let array = self.arrays.arrays.remove(name);
         let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
-        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit, was_exported, was_global_declared }));
+        drop(frame.cells.replace_at(slot, SavedCell { scalar, array, restore_credit }));
         Ok(())
     }
 

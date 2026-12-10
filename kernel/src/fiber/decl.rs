@@ -239,9 +239,6 @@ impl Fiber {
                 self.env.set(target.as_slice(), b"", true)?;
                 return Ok(false);
             }
-            if self.env.get(target.as_slice()).is_none() {
-                self.arrays.set_attr(target.as_slice(), VarAttrs::DECLARED, &self.live)?;
-            }
             return Ok(false);
         }
         let rhs_val = rhs.unwrap_or(b"");
@@ -260,7 +257,6 @@ impl Fiber {
             self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
         }
         self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
-        self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
         Ok(false)
     }
 }
