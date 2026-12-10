@@ -319,15 +319,12 @@ fn inside(src_real: &[u8], dst_real: &[u8]) -> bool {
 }
 
 impl Loop {
-    #[inline(never)]
     pub(crate) fn src(&self) -> &[u8] {
         self.inputs.operands().get(self.inputs.index()).map_or(b"".as_slice(), KBytes::as_slice)
     }
-    #[inline(never)]
     pub(crate) fn dest(&self) -> &[u8] {
         self.inputs.operands().last().map_or(b"".as_slice(), KBytes::as_slice)
     }
-    #[inline(never)]
     pub(crate) fn target(&self) -> &[u8] {
         self.inputs.operands().first().map_or(b"".as_slice(), KBytes::as_slice)
     }
@@ -383,7 +380,6 @@ impl Loop {
     /// cp/mv diagnostics (section 5.26-5.27 rows), appended to the error buffer: 0 stat
     /// (the `fs_err::diag` shape), 1 omit, 2 same file, 3 into itself, 4 cannot
     /// copy/move, 6 EEXIST mkdir leak.
-    #[inline(never)]
     fn diag_cp(&mut self, ctx: &mut CmdCtx<'_>, what: u8, code: Code) -> Result<(), Fail> {
         self.failed = true;
         let cmd = self.cmd();
@@ -415,7 +411,6 @@ impl Loop {
         }
     }
     /// Same-file and into-itself checks on lexically canonical paths, then the act phase.
-    #[inline(never)]
     fn cp_checks(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let mv = self.mode() == Mode::Mv;
         let src_lex = match ctx.vfs().resolve(ctx.cwd(), self.src()) {
@@ -489,7 +484,6 @@ impl Loop {
         }
     }
     /// Writes both buffers now: a traversal limit keeps earlier operands' output (section 5.32 row 12).
-    #[inline(never)]
     fn flush_now(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         self.cphase = P_FLUSH_OUT;
         self.pos = 0;
@@ -519,10 +513,10 @@ impl Loop {
                         *self.inputs.access() = None;
                         match reply {
                             Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
-                            ready => self.reply_cp(ctx, phase, ready)?,
-
-
-
+                            ready => match self.mode() {
+                                Mode::Cp | Mode::Mv => self.reply_cp(ctx, phase, ready)?,
+                                Mode::Ln => self.reply_ln(ctx, phase, ready)?,
+                            },
                         }
                     }
                 }
