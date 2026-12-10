@@ -116,7 +116,18 @@ fn declare_plus_i_is_ignored() -> Result<(), String> {
 
 #[test]
 fn declare_plus_x_suppresses_allexport() -> Result<(), String> {
-    check("set -a; declare +x loc_only=1; set +a; export -p; echo \"v:$loc_only\"", 0, "v:1\n", "")?;
+    // Observable exported state: res.env flags, not just the value. The `set -a`
+    // twin without `+x` proves the allexport export is visible to the same assert.
+    let (res, _, _) = run("set -a; declare +x loc_only=1; set +a")?;
+    match res.env.get(b"loc_only") {
+        Some(v) if v.value.as_slice() == b"1" && !v.exported => {}
+        _ => return Err(String::from("+x under set -a left loc_only unexported mismatch")),
+    }
+    let (res, _, _) = run("set -a; declare loc_only=1; set +a")?;
+    match res.env.get(b"loc_only") {
+        Some(v) if v.value.as_slice() == b"1" && v.exported => {}
+        _ => return Err(String::from("set -a without +x did not export loc_only")),
+    }
     check("declare +x -x reex=3; echo \"v:$reex\"", 0, "v:3\n", "")
 }
 
@@ -262,7 +273,8 @@ fn readonly_literal_is_raw_indexed() -> Result<(), String> {
 
 #[test]
 fn readonly_p_with_operands_marks_readonly() -> Result<(), String> {
-    check("R=val; readonly -p R; echo \"v:$R\"", 0, "v:val\n", "")
+    // Observable readonly state: a later declare assignment is fatal iff `-p R` marked R.
+    check("(R=val; readonly -p R; echo \"v:$R\"; declare R=new; echo no); echo d:$?", 0, "v:val\nd:1\n", "bash: R: readonly variable\n")
 }
 
 #[test]
