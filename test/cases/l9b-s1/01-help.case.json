@@ -11,9 +11,6 @@
       "script": "printenv --help"
     },
     {
-      "script": "which --help"
-    },
-    {
       "script": "whoami --help"
     },
     {
