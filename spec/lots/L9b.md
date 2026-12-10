@@ -717,8 +717,9 @@ Field rules (round-2 probe, all rows): the month must be 1 to 12; the day must b
 **rolls over** into the next month through `days_from_civil` (2024-02-30 is 2024-03-01, 2024-02-31 is
 2024-03-02, 2024-04-31 is 2024-05-01; day 32 or more — at most 99 in the 1-to-2-digit field — is
 invalid in rows 4-7 alike); minutes and seconds are 0 to 59 (second 60 is invalid, no leap roll);
-hours are 0 to 23, plus the single instant `24:00` (with `:00` seconds if present and no fraction),
-which is the next day at 00:00 — any other hour-24 form and any hour above 24 is invalid. The
+hours are 0 to 23, plus the single instant `24:00` (with `:00` seconds if present and no fraction — a
+zero fraction there is `unverified`), which is the next day at 00:00 — any other hour-24 form and any
+hour above 24 is invalid. The
 resulting instant must lie in the JS date range, |ms| ≤ 8 640 000 000 000 000, or it is invalid. Every
 other string — a bare time, `next day`, `+1 day`, `1 day ago`, relative chains, weekday words, two-digit
 years outside row 6/7's four-digit place — is invalid (`ref` for the probed ones; the rest is the closed
@@ -2373,20 +2374,30 @@ three-level tree with a failing operand in front. Named at record time.
 
 1. `make check` green (clippy zero warnings on the slice's files), and the lane's size and R4 reports
    delivered (§8).
-2. `node --test test/parity/l9b-s<n>.test.mjs`: every Group A case of the slice diffs empty with no
-   local exclusions loaded; every Group D case passes under its row in the test file's local map
-   (§2.4 item 5) and **fails** when the same case is run with that map emptied (negative control, run
-   once per row and quoted in the report); the global replay over every existing lot stays at zero
-   divergence.
+2. `node --test test/parity/l9b-s<n>.test.mjs`: every Group A case diffs empty with no local key
+   loaded (S7 only: its pending set of §2.4 item 6 may instead report *pending* before base `B`, and
+   must diff empty at the post-S5/S6 replay gate there); every Group D case (a) reports `excluded`
+   under its row key — never counted as a pass — and (b) passes the exact positive per-step
+   assertions of §2.4 item 5 in the same file, unaffected steps by snapshot equality; and, as a
+   negative control quoted in the report, strict replay of that case with its row key removed **fails**
+   with every diff path inside the listed divergent steps/fields (a diff on an unaffected step fails
+   this gate). The global replay over every existing lot stays at zero divergence.
 3. The slice's direct tests `node --test test/l9b-s<n>*.test.mjs` cover, file by file: every exit code of
-   §5 (1 and 2 where they exist), every `unverified` the slice recorded (now pinned by the snapshot, and
-   this spec amended in the same PR when the recorded text differs), and the `sandbox` subjects its
-   cases cannot record (`S-L9b-1` for S2 — virtual `date`/`sleep`/`SECONDS`/`printf %(…)T`; touch's
-   actual stored ms for S5 (through `Bash`'s `fs.stat`), mktemp's modes 0600/0700, charset `A-Za-z0-9_`,
-   draw order and collision retry for S5; ls's two date forms against mtimes of 1969-12 and 1969-01 for
-   S7).
+   §5 (1 and 2 where they exist), every `unverified` the slice recorded (now pinned by the snapshot,
+   with only the narrow amendment of §3 when the recorded text differs), and the subjects its cases
+   cannot record (`S-L9b-1` for S2 — virtual `date`/`sleep`/`SECONDS`/`printf %(…)T` incl. `-2` at
+   shell start, case 25; for S5 — touch's actual stored ms through `Bash`'s `fs.stat`, mktemp's modes
+   0600/0700, charset `A-Za-z0-9_`, draw order, collision retry and status-1 exhaustion at a small
+   `maxLoopIterations` (never 126), and symbolic `chmod -R` over a tree whose symlink (made with the
+   JS `fs.symlink` API) points at a file of a different mode, asserting the target's resulting mode;
+   for S6 — directory metadata through the JS `fs` API (fresh `0o755` destination directories,
+   merged destinations keeping their mode, `P-L9b-17`); ls's two date forms against mtimes of 1969-12
+   and 1969-01 for S7).
 4. Limits: each §5.32 row claimed by the slice asserts its `limitName`+126 pair directly; `seq`/`yes`
    total-stdout-empty checks hold; `base64` checks run against a fresh `Bash` (never the shared one).
+   Row 12 is asserted with one limit small at a time — `chmod -R` (S5) and `cp`/`mv` (S6) depth and
+   entries on fixture trees (the current operand's tree unmutated on failure), `ls` (S7) entries,
+   depth and work — because entries are judged before depth (§5.32).
 5. `getCommandNames()` and `coverageFeatures()` in the updated JS assertions equal the registry the
    slice builds (counts recomputed, never copied from this spec), and `bash.getCommandNames()` of
    `options.commands` including one new name returns only that name.
@@ -2400,17 +2411,19 @@ three-level tree with a failing operand in front. Named at record time.
    and the conductor checks family fit when it registers the names.
 9. R4: no new panic site (`unwrap`/`expect`/`panic!`/`assert!`/indexing panic path named by the SZ
    rules) outside `#[cfg(test)]` in the slice's diff; the test-code delta is reported, not hidden.
-10. Scope: `git diff --stat` against the base touches only the slice's allowed paths (§3); any extra is
-    removed before review, not justified after the fact.
+10. Scope: `git diff --stat` against the base touches only the slice's allowed paths (§3), and any
+    `spec/lots/L9b.md` hunk is inside the narrow amendment of §3; any extra is removed before review,
+    not justified after the fact.
 
 ## 8. Builder reports
 
 Each slice's PR description carries, in this order (the conductor rejects a PR without them):
 (1) the gzip delta against its cap, with the `HELP` literals' raw bytes split out (and the per-command
 split when the rest is over half the cap);
-(2) the R4 delta split production/test; (3) per `P-L9b-`/`S-L9b-` row it ships: the Group D case id, the
-negative-control output of §7 gate 2, and the rollback switch taken from §9.1's table (what to flip if
-the conductor refuses the row); (4) every `unverified` it pinned and the spec lines it amended;
+(2) the R4 delta split production/test; (3) per `P-L9b-`/`S-L9b-` row it ships: the Group D case id,
+its divergent step indices, the positive-assertion test that proves §5, the negative-control diff
+paths of §7 gate 2, and the rollback switch taken from §9.1's table (what to flip if the conductor
+refuses the row); (4) every `unverified` it pinned and the narrow spec lines it amended (§3);
 (5) the unverified remainder in plain words (what no case and no test exercised: for example `renamed`
 into the sandbox root, a 25-digit `nl -v`, `cp` of `/`); (6) any case it had to exclude and why, with
 the exclusion id it requests.
@@ -2421,9 +2434,10 @@ Row ids here are this spec's (`P-L9b-<n>`, `S-L9b-<n>`); no `V` numbers exist ye
 each accepted row to a `V` number of `DIVERGENCES.md` at merge time, and lanes key their test-file
 exclusions by the `P-`/`S-` ids (§2.4 item 5). The rule of choice is L9b-1 §9.1's: a GNU row is proposed
 only where the reference silently returns other data on a valid GNU invocation (or destroys data);
-everything else keeps parity (§9.2). `P-L9b-16` is the one deliberate exception in kind (a closed
-grammar where the reference is open-ended), proposed because reproducing a JavaScript `Date` parse is
-out of scope for a leaf lot and every rejected string fails with a diagnostic, never with other data.
+everything else keeps parity (§9.2). `P-L9b-16` and `P-L9b-17` are deliberate exceptions in kind (a
+closed grammar where the reference is open-ended; the L7a literal-key transfer model where a VFS
+change is out of scope), proposed because reproducing a JavaScript `Date` parse is out of scope for a
+leaf lot and every rejected string fails with a diagnostic, never with other data.
 
 ### 9.1 Proposed rows
 
@@ -2441,10 +2455,11 @@ out of scope for a leaf lot and every rejected string fails with a diagnostic, n
 | `P-L9b-10` | `rmdir -p` | Ancestor failures (incl. not-empty) diagnosed, status 1 (§5.21). Rollback: stop silently at the first failing ancestor |
 | `P-L9b-11` | `touch` | `-d` uses §5.8.1 (so `@N` is epoch), `-t` parses stamps, `-r` reads the reference file, with their error rows (§5.23). Rollback: `-r`/`-t` consumed and ignored, `-d` keeps reference texts only where its JS-year read is also ours — there is no cheap exact rollback for the `@` forms; refusing this row keeps `touch -d` on the §5.8.1 grammar minus `@` (invalid) |
 | `P-L9b-12` | `chmod` | `X` conditional (dir or already executable) (§5.24). Rollback: `X` is `x` |
-| `P-L9b-13` | `cp`, `mv` | All two-path messages quote the constructed destination, never a resolved absolute path (§§5.26-5.27). Rollback: print the `real_path` form |
+| `P-L9b-13` | `cp`, `mv` | Same-file and into-itself compare literal normalized keys (never `real_path`), and all two-path messages quote the constructed destination, never a resolved absolute path (§§5.26-5.27). Rollback: resolved-path comparison and printing (mismatches literal-key `transfer` on link cases) |
 | `P-L9b-14` | `ls -R` | Descends below symlinked directories (§5.31). Rollback: error on the second level below any operand reached through a symlink |
 | `P-L9b-15` | `ls -l` | Prints true permission bits via the shared mode string (§5.31). Rollback: constant per-kind strings via `mode_fmt` flag |
-| `P-L9b-16` | `date`, `touch -d` | The `-d` grammar is the closed table of §5.8.1; strings the reference's JavaScript `Date` parse accepts outside it (RFC/GMT forms, loose spacing, over-long fractions) answer "invalid date" (§§5.8.1, 5.23). Rollback: widen `parse_date_ms` row by row toward the JS grammar (no cheap exact rollback; refusing this row blocks `date -d` on those forms in a later lot instead) |
+| `P-L9b-16` | `date`, `touch -d` | The `-d` grammar is the closed table of §5.8.1 with its probed field bounds (day 1-31, no second 60, hour 24 only as `24:00`); strings the reference's JavaScript `Date` parse accepts outside it (RFC/GMT forms, loose spacing, over-long fractions) answer "invalid date", and any kernel-accepts/reference-rejects string a §6 recording finds joins this row's Group D steps (§§5.8.1, 5.23, 6.2, 6.5). Rollback: widen `parse_date_ms` row by row toward the JS grammar (no cheap exact rollback; refusing this row blocks `date -d` on those forms in a later lot instead) |
+| `P-L9b-17` | `cp`, `mv` | Directory transfers merge into an existing directory/symlink node (its metadata and extra entries kept), create fresh `0o755`/epoch directories otherwise, and replace only the exact destination node — directory metadata is never preserved and no subtree is replaced wholesale (§5.26). Rollback: a VFS `transfer` change preserving directory metadata and replacing subtrees wholesale (out of scope here; refusing this row blocks the S6 directory cases until that lot) |
 | `S-L9b-1` | `date`, `sleep`, `printf` | "Now" is the virtual clock unless granted (§§5.8.0, 5.10, 5.11) — EVOL D9/S11, a `sandbox` row by design, no rollback inside the sandbox |
 | `S-L9b-2` | `ls -l` dates | The recent/old window is measured against the same virtual now (§5.31); a consequence of `S-L9b-1` registered separately because scripts can observe it without `date` |
 | `S-L9b-3` | `mktemp` | Names are deterministic per shell (fixed seed generator, §5.25); `sandbox` (S11 entropy is virtual). Uniqueness within the volume is enforced by exclusive create, not by entropy |
@@ -2464,7 +2479,8 @@ out of scope for a leaf lot and every rejected string fails with a diagnostic, n
   even for an unchanged mode; `stat %A` without `s`/`t` letters; `ls -l total` as an entry count; the
   `ls` dangling-entry fallback fields; `readlink -f` resolving only the final component and printing the
   loop-closing path; `which`'s existence-only test (no execute bit); `sleep`'s `Number`-plus-one-suffix interval grammar (§5.10);
-  `cp`'s always-preserve mode (which coincides with the kernel `transfer`, so `-p` is honest there).
+  `cp` file mode/mtime preservation with or without `-p` (the file row of kernel `transfer`, §5.26;
+  directories are row `P-L9b-17`, not this list).
 - The `printf` format-kernel messages and statuses (L8b territory, e.g. `%n` ⇒ `[sprintf] unexpected
   placeholder`, status 1) — S2 changes nothing there.
 
@@ -2487,13 +2503,13 @@ out of scope for a leaf lot and every rejected string fails with a diagnostic, n
    not in the test.
 5. **Sort keys of symlinks in `ls`** (size = target-string length, time = link time, from the entry's
    *node* stat) are marked `unverified` in §5.31 because the reference could follow the link for the
-   sort key instead; S7 case 07/09 records it one way or the other and the spec is amended in that PR.
+   sort key instead; S7 case 07/09 records it one way or the other under the narrow amendment of §3.
 6. **`printf -v` in a function that hides the name behind a `local`** is asserted by case 22 as a gate;
    the fallback candidate of §3 stays unbuilt unless that gate fails.
 7. **`env` command form** remains L9b-1's gated S4 and is deliberately absent here; `printenv` has no
    command form in either engine.
 8. **Open `unverified` points** are tagged inline where they live (values of `nl` START/INCR errors,
-   `mktemp` extra-operand text, `date -I` vs `-R` precedence, `touch` requires-an-argument text, `chmod`
+   `mktemp` extra-operand text, `date -I` vs `-R` precedence and hour-24 with a zero fraction, `touch` requires-an-argument text, `chmod`
    options-after-MODE, `ln`'s cannot-stat text, `ls` `-a`/`-A` order and `-S`/`-t` order, `uniq -i`
    non-ASCII folding, `rev`'s `-xy` quote and absent `--`, stat's trailing `-c`, `dirname` inner-slash
    composition, `printf -v` on a nameref). Each owner slice pins its own by recording (§7 gate 3);
