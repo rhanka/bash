@@ -62,8 +62,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
                     b'm' => m_flag = true,
                     b'c' => nocreate = true,
                     b'd' | b't' | b'r' => {
-                        let loc = if p.saturating_add(1) < w.len() { (i, p.saturating_add(1)) }
-                            else if i.saturating_add(1) < args.len() { i = i.saturating_add(1); (i, 0) }
+                        let loc = if i.saturating_add(1) < args.len() { i = i.saturating_add(1); (i, 0) }
                             else { return requires_arg(ctx, b); };
                         sel = Some(match b {
                             b'd' => TimeSel::Date(loc.0, loc.1),
@@ -82,7 +81,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         ops.try_push(i)?;
         i = i.saturating_add(1);
     }
-    if ops.is_empty() { return support::usage_error(ctx, "touch", b"missing operand", 1); }
+    if ops.is_empty() { return support::usage_error(ctx, "touch", b"missing file operand", 1); }
     let now_ms = i64::try_from(ctx.fiber.shell.virt_ms.get()).unwrap_or(i64::MAX);
     let mut t = now_ms;
     let mut phase = Phase::Load;
