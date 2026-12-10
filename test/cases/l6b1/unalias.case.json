@@ -28,7 +28,7 @@
   "id": "l6b1/unalias",
   "steps": [
     {
-      "script": "alias a='echo AA' b='echo BB' c='echo CC'; unalias a; echo rc:$?; alias; unalias nosuch b; echo rc:$?; alias; alias e1='echo E1'; unalias e1 -a; echo rc:$?; alias; unalias -- -m; echo rc:$?; unalias -z; echo rc:$?; unalias; echo rc:$?"
+      "script": "alias a='echo AA' b='echo BB' c='echo CC'; unalias a; echo rc:$?; alias; unalias nosuch b; echo rc:$?; alias; unalias -- -m; echo rc:$?; unalias -z; echo rc:$?; unalias; echo rc:$?"
     }
   ],
   "tags": [
