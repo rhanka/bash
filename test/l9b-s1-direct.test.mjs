@@ -28,8 +28,10 @@ test("l9b-s1/03-dirname-plain, 04-dirname-roots, 05-dirname-scan, 20-dirname-zer
   assert.deepEqual(triples(plain.results), [
     ["/a/b\n", "", 0], ["relative\n", "", 0], [".\n", "", 0], [".\n", "", 0], ["a/\n", "", 0],
     [".\n", "", 0], [".\n", "", 0], [".\n", "", 0], [".\n", "", 0], ["..\n", "", 0],
-    [".\n", "", 0], ["a\nc\n.\n", "", 0], ["a\\b\n", "", 0], ["//a/\n", "", 0],
+    ["a\nc\n.\n", "", 0], ["a\\b\n", "", 0], ["//a/\n", "", 0],
   ]);
+  const dash = await runCaseSteps("23-dirname-dash-word.case.json");
+  assert.deepEqual(triples(dash.results), [["", "dirname: missing operand\n", 1]]);
   const roots = await runCaseSteps("04-dirname-roots.case.json");
   assert.deepEqual(triples(roots.results), [["/\n", "", 0], ["/\n", "", 0], ["/\n", "", 0]]);
   const scan = await runCaseSteps("05-dirname-scan.case.json");
@@ -46,8 +48,10 @@ test("l9b-s1/06-printenv-list and 08-printenv-export-set (P-L9b1-1)", async () =
   const listing = "HOME=/home/user\nPATH=/usr/bin:/bin\nPWD=/home/user\nOLDPWD=/home/user\nMYA=1\nMYB=two\n";
   const list = await runCaseSteps("06-printenv-list.case.json");
   assert.deepEqual(triples(list.results), [
-    [listing, "", 0], ["1\ntwo\n", "", 0], ["/home/user\n", "", 0], ["", "", 1], ["", "", 1],
+    ["1\ntwo\n", "", 0], ["/home/user\n", "", 0], ["", "", 1], ["", "", 1],
   ]);
+  const bare = await runCaseSteps("24-printenv-list-bare.case.json");
+  assert.deepEqual(triples(bare.results), [[listing, "", 0]]);
   const exp = await runCaseSteps("08-printenv-export-set.case.json");
   const base = "HOME=/home/user\nPATH=/usr/bin:/bin\nPWD=/home/user\nOLDPWD=/home/user\n";
   assert.deepEqual(triples(exp.results), [
@@ -71,14 +75,19 @@ test("l9b-s1/13-which-slash and 17-cwd-relative (P-L9b-3)", async () => {
   const cwd = await runCaseSteps("17-cwd-relative.case.json");
   assert.deepEqual(triples(cwd.results), [["../d\n", "", 0], [".\n", "", 0], ["../mytool\n", "", 0]]);
 });
-test("l9b-s1/12-which-path steps except the unset step", async () => {
+test("l9b-s1/12-which-path (all steps strict)", async () => {
   const { results } = await runCaseSteps("12-which-path.case.json");
+  assert.deepEqual(triples(results), [
+    ["", "", 1], ["/home/user/mytool\n", "", 0], ["", "", 1], ["/usr/bin/cat\n", "", 0],
+    ["", "", 1], ["/usr/bin/echo\n", "", 0], ["/usr/bin/printf\n", "", 0],
+  ]);
+});
+test("l9b-s1/25-which-unset-path (direct-only: unset builtin pending)", async () => {
+  const { results } = await runCaseSteps("25-which-unset-path.case.json");
   const t = triples(results);
-  assert.deepEqual(t.slice(0, 4), [["", "", 1], ["/home/user/mytool\n", "", 0], ["", "", 1], ["/usr/bin/cat\n", "", 0]]);
-  // Step 4 (`unset PATH; which cat`): the unset builtin is not implemented
-  // on main yet, so stderr and the step env diverge; stdout and status match.
-  assert.deepEqual([t[4][0], t[4][2]], ["/usr/bin/cat\n", 0]);
-  assert.deepEqual(t.slice(5), [["", "", 1], ["/usr/bin/echo\n", "", 0], ["/usr/bin/printf\n", "", 0]]);
+  // `unset PATH; which cat`: the unset builtin is not implemented on main
+  // yet, so stderr and the step env diverge; stdout and status match.
+  assert.deepEqual([t[0][0], t[0][2]], ["/usr/bin/cat\n", 0]);
 });
 test("l9b-s1/02-coverage flag hits", async () => {
   const { hits } = await runCaseSteps("02-coverage.case.json");
