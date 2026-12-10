@@ -1,6 +1,6 @@
 //! Iterative, host-suspendable evaluator for the `test` and `[` builtins.
 use super::file_pred::{file_bin_op_of, FileBinProbe};
-use super::predicate::{binary_op_of_arg, cmp_utf16_bytes, eval_binary_simple, is_char_device, parse_test_int, test_op_of_arg, test_predicate, TestOp};
+use super::predicate::{binary_op_of_arg, cmp_utf16_bytes, is_char_device, parse_test_int, test_op_of_arg, test_predicate, TestOp};
 use super::syntax::CondBinOp;
 use super::*;
 use crate::cmd::{VfsAccess, VfsPoll, VfsReply};
@@ -143,7 +143,7 @@ fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) 
     Ok(Ok(root))
 }
 
-enum TestTask { Eval(usize, usize), EvalNode(usize), Not, Logic { and: bool, rhs: (usize, usize) }, LogicNode { and: bool, rhs: usize } }
+enum TestTask { EvalNode(usize), Not, LogicNode { and: bool, rhs: usize } }
 
 fn unary2_node(args: &[KBytes], nodes: &mut KVec<Node>, budget: &Budget) -> Result<usize, Fail> {
     let a0 = args[0].as_slice();
@@ -183,65 +183,6 @@ struct TestFrame {
     probe: Option<Probe>,
     parsed: bool,
     done: Option<i32>,
-}
-
-fn is_unary_flag(arg: &[u8]) -> bool {
-    matches!(arg, b"-z" | b"-n" | b"-v" | b"-t") || test_op_of_arg(arg).is_some()
-}
-
-fn wrapped_in_parens(s: &[KBytes]) -> bool {
-    if s.len() < 2 || s[0].as_slice() != b"(" || s[s.len() - 1].as_slice() != b")" { return false; }
-    let mut depth = 0usize;
-    for a in &s[1..s.len() - 1] {
-        match a.as_slice() {
-            b"(" => depth += 1,
-            b")" => if let Some(d) = depth.checked_sub(1) { depth = d; } else { return false; }
-            _ => {}
-        }
-    }
-    depth == 0
-}
-
-/// Finds the first top-level `-o` or `-a` in operator position by walking primaries left-to-right.
-fn split_logic(s: &[KBytes], op: &[u8]) -> Option<usize> {
-    let (mut i, mut depth, mut expect, mut found) = (0usize, 0usize, true, None);
-    while i < s.len() {
-        if expect {
-            while i + 1 < s.len()
-                && s[i].as_slice() == b"!"
-                && !(depth > 0 && s[i + 1].as_slice() == b")")
-                && !(i + 2 < s.len() && binary_op_of_arg(&s[i + 1]).is_some())
-            {
-                i += 1;
-            }
-            if i >= s.len() || (depth > 0 && s[i].as_slice() == b")") { return None; }
-            if i + 2 < s.len() && binary_op_of_arg(&s[i + 1]).is_some() {
-                i += 3;
-                expect = false;
-            } else if s[i].as_slice() == b"(" {
-                depth += 1;
-                i += 1;
-            } else if i + 1 < s.len() && !(depth > 0 && s[i + 1].as_slice() == b")") && is_unary_flag(&s[i]) {
-                i += 2;
-                expect = false;
-            } else {
-                i += 1;
-                expect = false;
-            }
-        } else if depth > 0 && s[i].as_slice() == b")" {
-            depth -= 1;
-            i += 1;
-        } else if matches!(s[i].as_slice(), b"-a" | b"-o") {
-            if depth == 0 && s[i].as_slice() == op && i + 1 < s.len() {
-                found.get_or_insert(i);
-            }
-            i += 1;
-            expect = true;
-        } else {
-            return None;
-        }
-    }
-    found.filter(|_| depth == 0 && !expect)
 }
 
 impl TestFrame {
@@ -348,59 +289,6 @@ impl TestFrame {
                     let lhs = self.vals.pop().unwrap_or(false);
                     if (and && !lhs) || (!and && lhs) { self.vals.try_push(lhs)?; }
                     else { self.tasks.try_push(TestTask::EvalNode(rhs))?; }
-                }
-                TestTask::Logic { and, rhs } => {
-                    let lhs = self.vals.pop().unwrap_or(false);
-                    if (and && !lhs) || (!and && lhs) { self.vals.try_push(lhs)?; }
-                    else { self.tasks.try_push(TestTask::Eval(rhs.0, rhs.1))?; }
-                }
-                TestTask::Eval(mut start, end) => {
-                    let s = &self.args[start..end];
-                    match s.len() {
-                        0 => self.vals.try_push(false)?,
-                        1 => self.vals.try_push(!s[0].is_empty())?,
-                        2 => match s[0].as_slice() {
-                            b"!" | b"-z" => self.vals.try_push(s[1].is_empty())?,
-                            b"-n" => self.vals.try_push(!s[1].is_empty())?,
-                            b"-v" => self.vals.try_push(ctx.fiber.env.get(&s[1]).is_some() || ctx.fiber.arrays.arrays.contains_key(&s[1]))?,
-                            b"-t" => self.vals.try_push(false)?,
-                            flag => match test_op_of_arg(flag) {
-                                Some(TestOp::NotStored) => self.vals.try_push(false)?,
-                                Some(_) if s[1].is_empty() || s[1].contains(&0) => self.vals.try_push(false)?,
-                                Some(op) => self.probe = Some(Probe::Stat(op, VfsAccess::stat(ctx, &s[1], op.follow())?)),
-                                None => return Ok(CmdPoll::Done(2)),
-                            },
-                        },
-                        3 => if let Some(op) = binary_op_of_arg(&s[1]) {
-                            self.vals.try_push(eval_binary_simple(op, &s[0], &s[2]))?;
-                        } else if s[0].as_slice() == b"!" {
-                            self.tasks.try_push(TestTask::Not)?;
-                            self.tasks.try_push(TestTask::Eval(start + 1, end))?;
-                        } else if s[0].as_slice() == b"(" && s[2].as_slice() == b")" {
-                            self.tasks.try_push(TestTask::Eval(start + 1, end - 1))?;
-                        } else if matches!(s[1].as_slice(), b"-a" | b"-o") {
-                            self.tasks.try_push(TestTask::Logic { and: s[1].as_slice() == b"-a", rhs: (start + 2, end) })?;
-                            self.tasks.try_push(TestTask::Eval(start, start + 1))?;
-                        } else { return Ok(CmdPoll::Done(2)); }
-                        4 if s[0].as_slice() == b"!" => {
-                            self.tasks.try_push(TestTask::Not)?;
-                            self.tasks.try_push(TestTask::Eval(start + 1, end))?;
-                        }
-                        4 if s[0].as_slice() == b"(" && s[3].as_slice() == b")" => {
-                            self.tasks.try_push(TestTask::Eval(start + 1, end - 1))?;
-                        }
-                        _ => if let Some(i) = split_logic(s, b"-o").or_else(|| split_logic(s, b"-a")) {
-                            self.tasks.try_push(TestTask::Logic { and: s[i].as_slice() == b"-a", rhs: (start + i + 1, end) })?;
-                            self.tasks.try_push(TestTask::Eval(start, start + i))?;
-                        } else if wrapped_in_parens(s) {
-                            self.tasks.try_push(TestTask::Eval(start + 1, end - 1))?;
-                        } else if s[0].as_slice() == b"!" {
-                            let mut flip = false;
-                            while start + 1 < end && self.args[start].as_slice() == b"!" { start += 1; flip = !flip; }
-                            if flip { self.tasks.try_push(TestTask::Not)?; }
-                            self.tasks.try_push(TestTask::Eval(start, end))?;
-                        } else { return Ok(CmdPoll::Done(2)); }
-                    }
                 }
             }
         }
