@@ -1,15 +1,18 @@
-# feat: L9b slice S6 — cp (split from cp, mv, ln, readlink, stat)
+# feat: L9b slice S6b — mv and ln (follow-up of S6 cp, PR #109)
 
 ## Objective
-Implement slice S6 of lot L9b (`spec/lots/L9b.md` section 5.26): `cp` alone, with
-the shared `support/fs_err` module, 9 oracle cases under `test/cases/l9b-s6/`, a
-parity replay file and direct tests. The review split (PR #109) moves `mv`+`ln` to
-`tmp/l9b-s6b-mv-ln.patch` and `readlink`+`stat` (with `support/mode_fmt`) to
-`tmp/l9b-s6c-readlink-stat.patch` for follow-up branches, applied in that order.
+Apply the follow-up slice cut from PR #109 (`tmp/l9b-s6b-mv-ln.patch`): `mv` and
+`ln` (spec L9b sections 5.27-5.28) on the shared resumable machine in `cp.rs`,
+with oracle cases under `test/cases/l9b-s6/`, parity replay and direct tests.
+`readlink`+`stat` stay with the S6c follow-up branch. The four cases that probed
+links with `readlink` (08, 13, 14, 28) drop that probe in this slice: the
+snapshot filesystem diff already carries the exact link targets, and the
+`readlink` cases of section 6.6 (ids 16-19) land with S6c.
 
 ## Scope / Guardrails
-- Scope limited to slice S6 of spec L9b; branch `feat/l9b-s6-copy-meta`.
-- Make-only workflow; branch work in worktree `tmp/l9b-s6`.
+- Scope limited to slice S6b of spec L9b; branch `feat/l9b-s6b-mv-ln`, stacked
+  on `feat/l9b-s6-copy-meta` (PR #109).
+- Make-only workflow; branch work in worktree `tmp/l9b-s6b`.
 - Commits via the lane clone and bundle; no AI/agent attribution (hook + CI).
 - Zero Python. All new text in English.
 - Behaviour evidence comes only from the lot spec and black-box oracle recordings
@@ -19,8 +22,13 @@ parity replay file and direct tests. The review split (PR #109) moves `mv`+`ln` 
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/mod.rs` (only section 2.4 item 1: the `COVERAGE_FEATURES.len()` literal)
   - `kernel/src/cmd/support/mod.rs` (only the module line of `fs_err`)
-  - `kernel/src/cmd/support/fs_err.rs`
+  - `kernel/src/cmd/support/fs_err.rs` (read-only on this base; already merged by S6)
   - `kernel/src/cmd/cp.rs`
+  - `kernel/src/cmd/mv.rs`
+  - `kernel/src/cmd/ln.rs`
+  - `kernel/src/cmd/support/slice.rs` (only under BR109-EX1 below: `pos`/`checked`
+    flush fields, the `cp`/`mv`/`ln` resume dispatch, the `cmd` parameter of
+    `cp_frame`, and the `cmd` field visibility)
   - `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (only section 2.4 item 4)
   - `test/parity/exclusions.json` (only removal of this slice's own pending entries; none present on this base)
   - `test/cases/l9b-s6/**`
@@ -64,6 +72,14 @@ parity replay file and direct tests. The review split (PR #109) moves `mv`+`ln` 
   never runs under `cp`, so the slot stays free. The slice `count` slot likewise
   holds the walk entry count and then the failed traversal limit index under
   `cp` only. Rollback: revert the addendum commits and restore the frame fields.
+  S6b addendum (this branch): `mv` and `ln` ride the same folded frame instead of
+  the patch's separate `Loop` struct, so no new `drop_in_place` instantiation is
+  added (rule r10). `slice.rs` gains only the chunked-flush `pos`/`checked`
+  fields, the three-command resume dispatch, and the `cmd` parameter of
+  `cp_frame`; the mode derives from the frame `cmd` name, the operand index and
+  access ride `Inputs`, and the walk count rides the `count` slot. The patch's
+  standalone `Loop` is not taken. Rollback: revert the S6b machine commits; `cp`
+  keeps the PR #109 form.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
