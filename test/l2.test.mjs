@@ -18,9 +18,9 @@ test("the probe lives exclusively in the test build", () => {
 test("the generated registry sorts standard commands and filters each shell", async () => {
   const dir = fileURLToPath(new URL("./fixtures/cmd-scan/", import.meta.url));
   assert.deepEqual(scanCommandFiles(dir), ["alpha", "zeta"]);
-  assert.deepEqual(getCommandNames(), ["base64", "basename", "cat", "cut", "date", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
+  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
   const bash = new Bash();
-  assert.deepEqual(bash.getCommandNames(), ["base64", "basename", "cat", "cut", "date", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
+  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -71,13 +71,11 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [234, 234]);
+  assert.deepEqual([names.length, new Set(names).size], [227, 227]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
-    "cmd:flag:base64:-d", "cmd:flag:base64:-w",
     "cmd:flag:basename:-a", "cmd:flag:basename:-s",
     "cmd:flag:cut:-d", "cmd:flag:cut:-f", "cmd:flag:cut:-c", "cmd:flag:cut:-s",
-    "cmd:flag:date:-d", "cmd:flag:date:-u", "cmd:flag:date:-I", "cmd:flag:date:-R",
     "cmd:flag:echo:-n", "cmd:flag:echo:-e", "cmd:flag:echo:-E",
     "cmd:flag:env:-i", "cmd:flag:env:-u",
     "cmd:flag:grep:-E", "cmd:flag:grep:-F", "cmd:flag:grep:-P", "cmd:flag:grep:-i",
@@ -87,7 +85,6 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:grep:-A", "cmd:flag:grep:-B", "cmd:flag:grep:-C", "cmd:flag:grep:-e",
     "cmd:flag:grep:-f",
     "cmd:flag:head:-n", "cmd:flag:head:-c", "cmd:flag:head:-q", "cmd:flag:head:-v",
-    "cmd:flag:printf:-v",
     "cmd:flag:seq:-w", "cmd:flag:seq:-s",
     "cmd:flag:tail:-n", "cmd:flag:tail:-c", "cmd:flag:tail:-q", "cmd:flag:tail:-v",
     "cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c", "cmd:flag:wc:-m",
