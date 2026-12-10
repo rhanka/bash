@@ -182,7 +182,6 @@ impl Loop {
         self.dst_real = None;
         self.cphase = if self.i.saturating_add(1) >= self.inputs.operands().len() { P_DONE } else { P_SRC_STAT };
     }
-#[inline(never)]
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
         Ok(match self.cphase {
             P_SRC_STAT => VfsAccess::stat(ctx, self.src(), true)?,
@@ -248,7 +247,6 @@ impl Loop {
     }
     /// Flush phases (section 4.1 rules 5-6): the whole stdout first, its length checked
     /// before the first write, then the diagnostics in operand order.
-    #[inline(never)]
     fn flush_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         if self.cphase == P_FLUSH_OUT {
             if ctx.should_yield() {
@@ -314,7 +312,6 @@ pub(crate) fn resume_cp(frame: &mut SliceFrame, ctx: &mut CmdCtx<'_>, outcome: O
 impl Loop {
     /// Traversal pre-flight replies (section 5.32 row 12): entries judged before depth,
     /// one work unit per base entry, and no mutation of the current operand on failure.
-    #[inline(never)]
     fn reply_walk(&mut self, ctx: &mut CmdCtx<'_>, phase: u8, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match reply {
             Ok(VfsReply::EntriesPlus(entries)) => {
@@ -352,7 +349,6 @@ impl Loop {
             }
         }
     }
-#[inline(never)]
     fn reply_cp(&mut self, ctx: &mut CmdCtx<'_>, phase: u8, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match phase {
             P_SRC_STAT => {
