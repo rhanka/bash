@@ -270,3 +270,47 @@ fn render_entry(span: &[u8], out: &mut KBytes, budget: &Budget, join: bool) -> R
     }
 }
 
+/// Calls `visit(index, start, end)` per array entry of the top-level JSON array
+/// in `raw`; `Ok(None)` when the text is not exactly one valid JSON array.
+fn array_pass<F: FnMut(usize, usize, usize) -> Result<(), Fail>>(
+    raw: &[u8],
+    visit: &mut F,
+) -> Result<Option<usize>, Fail> {
+    let mut p = skip_ws(raw, 0);
+    if raw.get(p) != Some(&b'[') {
+        return Ok(None);
+    }
+    p = skip_ws(raw, p + 1);
+    if raw.get(p) == Some(&b']') {
+        return Ok(if skip_ws(raw, p + 1) == raw.len() { Some(0) } else { None });
+    }
+    let mut index = 0usize;
+    loop {
+        let start = p;
+        let Some(end) = scan_value(raw, start, 0) else { return Ok(None) };
+        visit(index, start, end)?;
+        index += 1;
+        p = skip_ws(raw, end);
+        match raw.get(p) {
+            Some(b',') => p = skip_ws(raw, p + 1),
+            Some(b']') => {
+                return Ok(if skip_ws(raw, p + 1) == raw.len() { Some(index) } else { None });
+            }
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// The `<n>` count form: a first argument of ASCII digits only.
+fn digit_count(arg: Option<&[u8]>) -> Option<usize> {
+    let bytes = arg?;
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut value: usize = 0;
+    for &digit in bytes {
+        value = value.saturating_mul(10).saturating_add((digit - b'0') as usize);
+    }
+    Some(value)
+}
+
