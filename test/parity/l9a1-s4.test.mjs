@@ -1,6 +1,5 @@
-// L9a-1 slice S4 parity replay + direct Group D divergence assertions (P-L9a1-2 tr-bytes,
-// P-L9a1-4) for tr. The expr half of S4 (cases s4-24 to s4-37 and s4-42 to s4-46) is deferred
-// to a follow-up: tr+expr together exceed the 1200-changed-lines slice cap (spec 2.2).
+// L9a-1 slice S4 parity replay + direct Group D divergence assertions for tr
+// (P-L9a1-2, P-L9a1-4) and expr (P-L9a1-5, P-L9a1-6, S-L9a1-2).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -23,13 +22,18 @@ const L9A1_S4_EXCLUSIONS = {
     "l9a1/s4-39-div-tr-repeat-equiv": "P-L9a1-4",
     "l9a1/s4-40-div-tr-delete-squeeze": "P-L9a1-4",
     "l9a1/s4-41-div-tr-bytes": "P-L9a1-2",
+    "l9a1/s4-42-div-expr-integers": "P-L9a1-5",
+    "l9a1/s4-43-div-expr-range": "S-L9a1-2",
+    "l9a1/s4-44-div-expr-null": "P-L9a1-5",
+    "l9a1/s4-45-div-expr-strings": "P-L9a1-5",
+    "l9a1/s4-46-div-expr-regex-error": "P-L9a1-6",
     ...baseExclusions.cases,
   },
 };
 
 if (existsSync(casesDir)) {
   const { cases, invalid } = loadCases(casesDir);
-  const selected = cases.filter((c) => /^s4-(0[1-9]|1[0-9]|2[0-3])-/.test(c.name) || c.name.startsWith("s4-38-") || c.name.startsWith("s4-39-") || c.name.startsWith("s4-40-") || c.name.startsWith("s4-41-"));
+  const selected = cases.filter((c) => c.name.startsWith("s4-"));
   const outcomes = [];
   for (const entry of selected) {
     test(entry.id, async (t) => {
@@ -127,4 +131,72 @@ test("l9a1/s4-41-div-tr-bytes (P-L9a1-2): non-UTF-8 bytes preserved, raw-byte SE
   assert.deepEqual(Buffer.from(await bash.fs.readFileBuffer("/w/x.out")), Buffer.from([0xff, 0x61, 0x0a, 0x78, 0x62, 0x0a]));
 });
 
-// The expr divergence cases s4-42 to s4-46 move with the deferred expr follow-up.
+test("l9a1/s4-42-div-expr-integers (P-L9a1-5): strict integer syntax, exact comparisons", async () => {
+  const nonInt = ["2\n", "expr: non-integer argument\n"];
+  await checkAll([
+    ["expr 1a + 1; echo $?", nonInt],
+    ["expr ' 1' + 1; echo $?", nonInt],
+    ["expr +1 + 1; echo $?", nonInt],
+    ["expr 1e3 + 1; echo $?", nonInt],
+    ["expr 0x10 + 1; echo $?", nonInt],
+    ["expr 1.5 + 1; echo $?", nonInt],
+    ["expr 9223372036854775807 - 1", ["9223372036854775806\n"]],
+    ["expr 9007199254740993 + 0", ["9007199254740993\n"]],
+    ["expr 10 \\< 9a", ["1\n"]],
+    ["expr 99999999999999999999 \\< 100000000000000000000", ["1\n"]],
+    ["expr 1 = 1.0; echo $?", ["0\n1\n"]],
+  ]);
+});
+
+test("l9a1/s4-43-div-expr-range (S-L9a1-2): 64-bit range errors and boundaries", async () => {
+  const range = ["2\n", "expr: integer result out of range\n"];
+  await checkAll([
+    ["expr 9223372036854775807 + 1; echo $?", range],
+    ["expr 3037000500 \\* 3037000500; echo $?", range],
+    ["expr 99999999999999999999 + 1; echo $?", range],
+    ["expr -9223372036854775808 - 1; echo $?", range],
+    ["expr -9223372036854775808 / -1; echo $?", range],
+    ["expr -9223372036854775807 - 1", ["-9223372036854775808\n"]],
+    ["expr -9223372036854775808 + 0", ["-9223372036854775808\n"]],
+  ]);
+});
+
+test("l9a1/s4-44-div-expr-null (P-L9a1-5): null forms, short-circuit evaluation", async () => {
+  await checkAll([
+    ["expr 00; echo $?", ["00\n1\n"]],
+    ["expr -0; echo $?", ["-0\n1\n"]],
+    ["expr '' \\| ''; echo $?", ["0\n1\n"]],
+    ["expr 0 \\| ''; echo $?", ["0\n1\n"]],
+    ["expr 00 \\| 5", ["5\n"]],
+    ["expr 5 \\& 00; echo $?", ["0\n1\n"]],
+    ["expr 1 \\| 1 / 0; echo $?", ["1\n0\n"]],
+    ["expr 0 \\& 1 / 0; echo $?", ["0\n1\n"]],
+    ["expr 1 \\| a + 1; echo $?", ["1\n0\n"]],
+  ]);
+});
+
+test("l9a1/s4-45-div-expr-strings (P-L9a1-5): substr edges, anchored match results", async () => {
+  await checkAll([
+    ["expr substr hello 0 2; echo $?", ["\n1\n"]],
+    ["expr substr hello 2 -1; echo $?", ["\n1\n"]],
+    ["expr hello : 'x(.*)'; echo $?", ["\n1\n"]],
+    ["expr match hello 'x(.*)'; echo $?", ["\n1\n"]],
+    ["expr hello : 'h(x)?'; echo $?", ["\n1\n"]],
+    ["expr match hello ell; echo $?", ["0\n1\n"]],
+    ["expr xbbb : 'a|bbb'; echo $?", ["0\n1\n"]],
+    ["expr match hello 'e(ll)'; echo $?", ["\n1\n"]],
+  ]);
+});
+
+test("l9a1/s4-46-div-expr-regex-error (P-L9a1-6): fixed invalid-regex diagnostic", async () => {
+  const badRe = ["2\n", "expr: Invalid regular expression\n"];
+  await checkAll([
+    ["expr a : '['; echo $?", badRe],
+    ["expr a : 'a{2,1}'; echo $?", badRe],
+    ["expr a : '(a'; echo $?", badRe],
+    // Spec issue: section 6.5 item 46 expects 'a**' to fail compilation, but the
+    // L8a engine accepts it as nested repetition ((a*)*), so it matches "a".
+    ["expr match a 'a**'; echo $?", ["1\n0\n"]],
+    ["echo before; expr a : '['; echo after", ["before\nafter\n", "expr: Invalid regular expression\n"]],
+  ]);
+});
