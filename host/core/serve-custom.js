@@ -50,10 +50,6 @@ function sanitizeMessage(text) {
   return String(text).replace(hostPath, "<path>");
 }
 
-function shellQuote(s) {
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`;
-}
-
 // Setup and extensions share the absolute clock. Observe late rejections after detaching the wait.
 export function raceExec(x, promise) {
   return new Promise((resolve) => {
@@ -96,7 +92,7 @@ function pushText(x, epoch, channel, text) {
   if (text) pushBytes(x, epoch, channel, utf8(text));
 }
 
-function pushBytes(x, epoch, channel, bytes) {
+export function pushBytes(x, epoch, channel, bytes) {
   for (let pos = 0; pos < bytes.length; pos += CHUNK) {
     const chunk = bytes.subarray(pos, pos + CHUNK);
     x.inst.call(() => x.fiber.pushCallData(epoch, channel, chunk));
@@ -127,20 +123,24 @@ export function* serveExtension(x, start, onError) {
   return { outcome: r.value };
 }
 
+export const limitExceeded = (val) => ({ tag: "limit-exceeded", val });
+
+const ENV_READONLY = "ctx.env of an untrusted command is read-only";
+
 class FrozenMap extends Map {
   constructor(entries) {
     super(entries);
     this.frozen = true;
   }
   set(k, v) {
-    if (this.frozen) throw new TypeError("ctx.env of an untrusted command is read-only");
+    if (this.frozen) throw new TypeError(ENV_READONLY);
     return super.set(k, v);
   }
   delete() {
-    throw new TypeError("ctx.env of an untrusted command is read-only");
+    throw new TypeError(ENV_READONLY);
   }
   clear() {
-    throw new TypeError("ctx.env of an untrusted command is read-only");
+    throw new TypeError(ENV_READONLY);
   }
 }
 
@@ -225,7 +225,8 @@ export function* serveCustom(x, epoch, call) {
         if (envFlags.get(n)) ctx.exportedEnv[n] = v;
       };
       ctx.exec = scope.guard((command, options) => B.runChild(command, options, anySignal, scope, x));
-      ctx.origCommand = scope.guard((args) => B.runChild([name, ...args].map(shellQuote).join(" "), { cwd: ctx.cwd, bypass: name }, anySignal, scope, x));
+      ctx.origCommand = scope.guard((args) => B.runChild([name, ...args].map((s) =>
+        /^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`).join(" "), { cwd: ctx.cwd, bypass: name }, anySignal, scope, x));
       let r;
       try {
         const cmd = await resolveCommand(entry);
@@ -242,7 +243,7 @@ export function* serveCustom(x, epoch, call) {
     { failed: "command failed" },
   );
   if (result.cancel) return result;
-  if (assignmentLimit) return { outcome: { tag: "limit-exceeded", val: assignmentLimit } };
+  if (assignmentLimit) return { outcome: limitExceeded(assignmentLimit) };
   const out = result.outcome;
   if (out.failed !== undefined) {
     pushText(x, epoch, "stderr", `${out.failed}\n`);
@@ -257,13 +258,13 @@ export function* serveCustom(x, epoch, call) {
     if (changed.length || reordered) {
       const limit = stringLimit(changed.flat(), B.limits.maxStringLength, B.headroom) ??
         stringLimit(entries.flat(), Infinity, B.headroom, entries.length * 20);
-      if (limit) return { outcome: { tag: "limit-exceeded", val: limit } };
+      if (limit) return { outcome: limitExceeded(limit) };
       const list = entries.map(([k, v]) => ({ name: utf8(k), value: utf8(v), exported: envFlags.get(k) ?? false }));
       try {
         inst.call(() => x.fiber.setCallEnv(epoch, list));
       } catch (e) {
         if (e?.code !== "ceiling") throw e;
-        return { outcome: { tag: "limit-exceeded", val: e.detail || "memory-ceiling" } };
+        return { outcome: limitExceeded(e.detail || "memory-ceiling") };
       }
     }
   }

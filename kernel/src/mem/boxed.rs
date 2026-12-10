@@ -1,8 +1,8 @@
 //! `KBox`: a fallible owning pointer charged to a budget (spec 5.6).
-use super::budget::Budget;
+use super::budget::{alloc_charged, free_charged, Budget};
 use super::error::{MemError, MemResult};
-use super::alloc::alloc::{alloc, dealloc, Layout};
-use core::mem::{size_of, ManuallyDrop};
+use super::alloc::alloc::Layout;
+use core::mem::{align_of, size_of, ManuallyDrop};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
 
@@ -24,21 +24,16 @@ impl<T> KBox<T> {
             unsafe { ptr.as_ptr().write(value) };
             return Ok(KBox { ptr, budget: budget.clone() });
         }
-        if let Err(e) = budget.charge(size as u64) {
-            return Err((value, e));
-        }
-        // SAFETY: `size` is non-zero and the layout of `T` is valid.
-        let raw = unsafe { alloc(Layout::new::<T>()) } as *mut T;
-        match NonNull::new(raw) {
-            Some(ptr) => {
+        match alloc_charged(size, align_of::<T>(), budget) {
+            Ok(raw) => {
+                let raw = raw as *mut T;
                 // SAFETY: `raw` is a fresh allocation for one `T`.
                 unsafe { raw.write(value) };
+                // SAFETY: `alloc_charged` returns only a checked non-null block.
+                let ptr = unsafe { NonNull::new_unchecked(raw) };
                 Ok(KBox { ptr, budget: budget.clone() })
             }
-            None => {
-                budget.release(size as u64);
-                Err((value, MemError::Ceiling))
-            }
+            Err(e) => Err((value, e)),
         }
     }
 
@@ -48,12 +43,9 @@ impl<T> KBox<T> {
         // SAFETY: `this` is never dropped, so the value is read exactly once; the budget handle is read
         // exactly once and dropped below.
         let (value, budget) = unsafe { (this.ptr.as_ptr().read(), ptr::read(&this.budget)) };
-        let size = size_of::<T>();
-        if size != 0 {
-            // SAFETY: the block was allocated in `try_new_in` with the layout of `T`.
-            unsafe { dealloc(this.ptr.as_ptr() as *mut u8, Layout::new::<T>()) };
-            budget.release(size as u64);
-        }
+        // The block was allocated in `try_new_in` with the layout of `T`; `free_charged` is a no-op
+        // for a zero-sized `T`, whose pointer is dangling.
+        free_charged(this.ptr.as_ptr() as *mut u8, size_of::<T>(), align_of::<T>(), &budget);
         value
     }
 }
@@ -87,11 +79,9 @@ impl<T: ?Sized> Drop for KBox<T> {
         let layout = unsafe { Layout::for_value(self.ptr.as_ref()) };
         // SAFETY: the value is initialised and dropped exactly once.
         unsafe { ptr::drop_in_place(self.ptr.as_ptr()) };
-        if layout.size() != 0 {
-            // SAFETY: the block was allocated with this layout (the layout of the original sized type).
-            unsafe { dealloc(self.ptr.as_ptr() as *mut u8, layout) };
-            self.budget.release(layout.size() as u64);
-        }
+        // SAFETY: the block was allocated with this layout (the layout of the original sized type);
+        // `free_charged` is a no-op when that layout has size zero.
+        free_charged(self.ptr.as_ptr() as *mut u8, layout.size(), layout.align(), &self.budget);
     }
 }
 

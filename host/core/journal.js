@@ -49,6 +49,7 @@ function describe(st, path) {
  */
 function checkpointVolume(vol, fresh) {
   const st = fsState(vol);
+  // An unattached (lazy) volume has nothing to checkpoint yet; it is never attached from here.
   const inst = st.holder.instance;
   if (!inst) return;
   let cp = VOLUMES.get(vol);
@@ -76,6 +77,8 @@ const state = (S) => {
 function checkpoint(B) {
   const vol = volumeOf(B);
   if (vol) checkpointVolume(vol);
+  // A lazy shell that was never used has no live state to keep and is not instantiated for a checkpoint.
+  B.holder.attachNow();
   if (B.holder.instance) B.saved = state(B);
 }
 
@@ -190,6 +193,11 @@ async function idle(shells) {
  */
 export async function compact(bash) {
   const B = bashState(bash);
+  // A deferred default shell that was never used has no store to compact and none to rebuild: nothing
+  // is instantiated for it. Every other holder, an eager or browser one included, keeps today's path.
+  // A failed deferred attach is reported, never skipped as an unused shell.
+  if (B.holder.failed) throw B.holder.failed[0];
+  if (B.holder.deferred && !B.holder.instance && !B.volumeHolder?.instance) return;
   const vs = fsState(B.volumeFs ?? B.rootFs);
   const shells = peers(B, vs);
   let open;

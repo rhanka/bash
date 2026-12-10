@@ -425,6 +425,29 @@ impl Heap {
         self.footprint()
     }
 
+    /// Makes sure the reserve page exists, growing memory for it when the initial pages do not cover it.
+    pub(crate) fn settle_reserve<P: Pages>(&mut self, pages: &mut P, ceiling: u64) -> bool {
+        self.reserve.tail != 0 || self.reserve.grow(pages, MIN_BLOCK, ceiling.min(RESERVE as u64), false)
+    }
+
+    /// Grows the ordinary arena once, without amortization, to `bytes` above the reserve: the certified
+    /// footprint of a whole setup, so a setup that fits finishes without asking for another page. The
+    /// margin left over stays in the free lists, exactly as an amortized growth would leave it.
+    pub(crate) fn grow_ordinary<P: Pages>(&mut self, pages: &mut P, bytes: u64, ceiling: u64) -> bool {
+        if !self.settle_reserve(pages, ceiling) {
+            return false;
+        }
+        let room = ceiling.saturating_sub(RESERVE as u64);
+        let missing = bytes.min(room).saturating_sub(self.ordinary.footprint);
+        if missing == 0 {
+            return true;
+        }
+        // In pages: `grow` rounds its request up and adds the two sentinel headers of a new region, so
+        // asking for the missing bytes would reserve a page more than the setup needs.
+        let needed = missing.div_ceil(PAGE as u64) as usize;
+        self.ordinary.grow(pages, needed * PAGE, room, false)
+    }
+
     fn in_reserve(&self, addr: usize) -> bool {
         addr < self.reserve.tail && self.reserve.tail - addr < RESERVE
     }
@@ -555,28 +578,6 @@ mod wasm {
             WasmHeap(UnsafeCell::new(Heap::new()))
         }
 
-        /// Grows linear memory by exactly `pages` for a snapshot restore, without touching the free
-        /// lists: the restored image carries the heap metadata itself. Checks the final linear-memory
-        /// byte size against the explicit 268,435,456 B default cap with non-wrapping arithmetic.
-        /// Returns false (growing nothing) when the cap would be exceeded or the engine refuses.
-        pub(crate) fn restore_grow(&self, pages: usize) -> bool {
-            const DEFAULT_CAP: u64 = 268_435_456;
-            let Some(want) = (pages as u64).checked_mul(PAGE as u64) else { return false };
-            let current = (core::arch::wasm32::memory_size(0) as u64).saturating_mul(PAGE as u64);
-            let Some(final_bytes) = current.checked_add(want) else { return false };
-            if final_bytes > DEFAULT_CAP {
-                return false;
-            }
-            if Memory.grow(pages).is_none() {
-                return false;
-            }
-            // The grown bytes hold restored live data, not free blocks; only the footprint moves,
-            // by exactly the grown amount (every page since start was grown, so this rejoins the
-            // capture; the restored arenas keep their own split once the image is installed).
-            self.heap().ordinary.footprint += want;
-            true
-        }
-
         fn heap(&self) -> &mut Heap {
             // SAFETY: single-threaded, and no allocator method re-enters another one while it holds this
             // reference (the heap calls no allocation function).
@@ -589,6 +590,11 @@ mod wasm {
 
         pub(crate) fn footprint_high_water(&self) -> u64 {
             self.heap().footprint_high_water()
+        }
+
+        /// Grows linear memory once for a whole default setup, without amortization.
+        pub(crate) fn grow_for(&self, bytes: u64, ceiling: u64) -> bool {
+            self.heap().grow_ordinary(&mut Memory, bytes, ceiling)
         }
 
         /// Sets whether this live block carries a canonical ABI transfer charge.
