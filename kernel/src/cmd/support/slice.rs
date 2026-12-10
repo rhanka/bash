@@ -4,9 +4,8 @@ use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess};
 use super::lines::{K_NL, K_PASTE, K_REV, K_TAC, K_UNIQ};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
-use super::{help, limit, wants_help, Count, Dash, Inputs};
+use super::{check_out_cap, help, wants_help, Count, Dash, Inputs};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
-use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{Budget, KBox, KBytes, KChunks, KVec};
 
 enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64 } }
@@ -87,12 +86,11 @@ impl SliceFrame {
             }
             total = total.checked_add(end.saturating_sub(start)).ok_or(Fail::Output)?;
         }
-        if !self.inputs.operands().is_empty() {
-            let (max_out, max_str) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
-            let (cap, lim) = if max_out <= max_str { (max_out, "maxOutputSize") } else { (max_str, "maxStringLength") };
-            if total > cap { return Err(limit(ctx, self.cmd, "output size", cap, true, lim)); }
+        if self.inputs.operands().is_empty() {
+            if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
+        } else {
+            check_out_cap(ctx, self.cmd, total)?;
         }
-        if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
         let write_work = total.div_ceil(BYTE_CHUNK as u64).saturating_add(
             if self.show_headers { self.inputs.inputs().len() as u64 } else { 0 },
         );
