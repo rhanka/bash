@@ -28,7 +28,8 @@ the sibling follow-up slice and are not implemented here.
   - `kernel/src/cmd/readlink.rs`
   - `kernel/src/cmd/stat.rs`
   - `kernel/src/cmd/cp.rs` (only the shared-machine dispatch: `F_CANON`, the
-    `readlink`/`stat` arms of `build` and of the reply dispatch in `run_once`)
+    `readlink`/`stat` arms of `build` and of the reply dispatch in `run_once`, and
+    routing the `start_loop` suspend tail through `SliceFrame::finish`)
   - `kernel/src/cmd/support/mode_fmt.rs`
   - `kernel/src/cmd/support/mod.rs` (only the `mode_fmt` module line)
   - `kernel/src/cmd/mod.rs` (only section 2.4 item 1: the `COVERAGE_FEATURES.len()` literal)
@@ -66,8 +67,10 @@ the sibling follow-up slice and are not implemented here.
   `dst_real` the visited set or the `stat` format, `count.value` the hop count).
   Reason: a separate frame type would add a `drop_in_place` instantiation and breach
   rule r10 (266) under the existing ceiling, which this slice must not raise, and a
-  `ManuallyDrop`-style frame would leak buffers on a fiber cancel. Impact:
-  `kernel/src/cmd/support/slice.rs` only; `cp` and `head`/`tail` behaviour is unchanged
+  `ManuallyDrop`-style frame would leak buffers on a fiber cancel. The review
+  fix on PR #123 adds `SliceFrame::finish` there (the shared
+  resume-then-box-suspend tail, used by `cp`/`readlink`/`stat` and `run_slice`).
+  Impact: `kernel/src/cmd/support/slice.rs` only; `cp` and `head`/`tail` behaviour is unchanged
   (the dispatch matches on the existing `cmd` strings). Rollback: revert the fold
   commit and give `readlink`/`stat` their own frame at the r10 cost.
 
@@ -78,18 +81,18 @@ the sibling follow-up slice and are not implemented here.
   - [x] Baseline build green; gzip 403685 bytes, R4 panic sites 3164 (same grep method
     before and after).
   - [x] Confirm scope boundaries; `BR-s6c-EX1` declared above.
-- [ ] **Lot 1 — Commands and support module**
-  - [ ] `support/mode_fmt`, `readlink`, `stat` on the folded machine (buffered output,
+- [x] **Lot 1 — Commands and support module**
+  - [x] `support/mode_fmt`, `readlink`, `stat` on the folded machine (buffered output,
     `fs_err` diagnostics, section 5.32 row 11 limit).
-  - [ ] Lot gate: build (`node tools/build.mjs`) and `cargo test` for the touched modules.
-- [ ] **Lot 2 — Oracle cases**
-  - [ ] Cases 16-24 and 29 recorded against the just-bash adapter (black box); cases 01,
+  - [x] Lot gate: build (`node tools/build.mjs`) and `cargo test` for the touched modules.
+- [x] **Lot 2 — Oracle cases**
+  - [x] Cases 16-24 and 29 recorded against the just-bash adapter (black box); cases 01,
     02 and 30 extended with the readlink/stat steps this base can replay.
-  - [ ] `test/parity/l9b-s6.test.mjs` replay plus direct proof of the pending
+  - [x] `test/parity/l9b-s6.test.mjs` replay plus direct proof of the pending
     `ln`-fixture cases (16, 17, 18, 22) and the `stat` Modify line.
-  - [ ] `test/l9b-s6-*.test.mjs` direct tests (row 11 limit, snapshot-pinned texts).
+  - [x] `test/l9b-s6-*.test.mjs` direct tests (row 11 limit, snapshot-pinned texts).
 - [ ] **Lot N — Final validation**
-  - [ ] Narrow tests green; gzip delta against the 4500-byte cap and R4 delta reported.
-  - [ ] Merge `origin/main`, size gate green under the existing caps (no-growth rule
+  - [x] Narrow tests green; gzip delta against the 4500-byte cap and R4 delta reported.
+  - [x] Merge `origin/main`, size gate green under the existing caps (no-growth rule
     reported as measured delta); bundle the branch and write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
