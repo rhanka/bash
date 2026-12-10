@@ -24,6 +24,12 @@
       "script": "mkdir -v covb"
     },
     {
+      "script": "rmdir -p cov/a"
+    },
+    {
+      "script": "rmdir -v covb"
+    },
+    {
       "script": "rm -r covtree"
     },
     {

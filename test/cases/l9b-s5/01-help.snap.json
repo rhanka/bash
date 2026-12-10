@@ -1,6 +1,6 @@
 {
   "case": "l9b-s5/01-help",
-  "caseHash": "1c9af8e70f74cf2d619237ccf0c207dc173c420642ad6ff9f81ce50a58a7bbc4",
+  "caseHash": "9c7f2ec29c02e3c3a19e903afe77926e487a75f6b3b98177fb0baaaf067d1c11",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -8,6 +8,26 @@
   "fs": {},
   "status": "recorded",
   "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "Usage: rmdir [-pv] DIRECTORY...\nRemove empty directories.\n\nOptions:\n  -p, --parents   Remove DIRECTORY and its ancestors\n  -v, --verbose   Output a diagnostic for every directory processed\n"
+    },
     {
       "env": {
         "?": "1",
