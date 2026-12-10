@@ -61,8 +61,9 @@ parity replay file and direct tests. The review split (PR #109) moves `mv`+`ln` 
   Round-3 addendum: `cp` also rides the existing `Inputs` cursor and in-flight
   slot (`kernel/src/cmd/support/inputs.rs` gains `index`/`advance`/`access`
   accessors), so the frame carries no duplicate index or access field; `poll`
-  never runs under `cp`, so the slot stays free. Rollback: revert the addendum
-  commit and restore the two frame fields.
+  never runs under `cp`, so the slot stays free. The slice `count` slot likewise
+  holds the walk entry count and then the failed traversal limit index under
+  `cp` only. Rollback: revert the addendum commits and restore the frame fields.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
