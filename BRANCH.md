@@ -1,27 +1,35 @@
-# feat: L9b slice S3 line filters (uniq tac rev nl paste)
+# feat: L9b slice S3 follow-up — nl
 
 ## Objective
-Implement slice S3 of lot L9b (`spec/lots/L9b.md` section 5.13-5.17): the two
-whole-input line filters `tac`, `rev` (`paste`, `nl` and `uniq` moved to
-follow-up patches, see BR03-EX1/BR04-EX1 below), plus `support/lines`,
-to just-bash parity proven by the recorded oracle cases.
+Land the `nl` follow-up slice of lot L9b (`spec/lots/L9b.md` section 5.16):
+apply `tmp/followup-nl.patch` from the parent PR #111 onto
+`feat/l9b-s3-line-filters`, adapted to the current code and to the spec
+errata on `main`, proven by the recorded oracle cases and direct
+Group D assertions.
 
 ## Scope / Guardrails
-- Scope limited to the five command files, `support/lines.rs`, its `mod.rs`
-  declaration, registry counts, the slice cases and parity test (see below).
-- Make-only workflow; branch work in worktree `tmp/l9b-s3`.
-- Commits via the lane clone (worktree index is read-only): atomic, at most
-  150 changed lines each, author/committer Fabien Antoine, no AI attribution.
+- Scope limited to `nl`, its `K_NL` kind in `support/lines`, the shared
+  frame fields in `support/slice` (BR01-EX1), registry counts, the slice
+  cases and the parity test (see below).
+- Make-only workflow; branch work in worktree `tmp/l9b-s3c`.
+- Commits via the lane clone (worktree index is read-only): atomic, at
+  most 150 hand-written changed lines each, author/committer
+  Fabien Antoine, no AI attribution.
 - Zero Python. All new text in English.
-- Clean room: behaviour from the lot spec, existing tests and black-box runs
-  of the parity recorder only; no reference source is read or copied.
+- Clean room: behaviour from the lot spec, existing tests and
+  black-box runs of the parity recorder only; no reference source is
+  read or copied.
+- Stop lines of spec section 2.3 apply to this slice against its base
+  `feat/l9b-s3-line-filters`: at most 1,200 hand-written changed lines
+  (recorded `*.snap.json` excluded) and at most 3,800 gzip bytes of
+  `dist/js/kernel/kernel.core.wasm` growth.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/mod.rs` (only the `COVERAGE_FEATURES.len()` literal, spec 2.4 item 1)
-  - `kernel/src/cmd/support/mod.rs` (only the `lines` module declaration, spec 2.4 item 3)
-  - `kernel/src/cmd/{uniq,tac,rev,nl,paste}.rs`
-  - `kernel/src/cmd/support/lines.rs`
+  - `kernel/src/cmd/nl.rs`
+  - `kernel/src/cmd/support/lines.rs` (only the `K_NL` kind and its comments)
+  - `kernel/src/cmd/support/slice.rs` (only under BR01-EX1 below)
   - `test/cases/l9b-s3/**`, `test/parity/l9b-s3.test.mjs`, `test/l9b-s3-*.test.mjs`
   - `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (only spec 2.4 item 4 registry lists)
   - `test/parity/exclusions.json` (only removal of this slice's own pending entries)
@@ -31,10 +39,12 @@ to just-bash parity proven by the recorded oracle cases.
   - `kernel/build.rs`, `kernel/src/mem/**`, `kernel/src/fs.rs`, `kernel/src/limits.rs`,
     `kernel/src/num/**`, `kernel/src/format/**`, `kernel/src/base64.rs`,
     `kernel/src/regex/**`, `kernel/src/glob/**`, `kernel/src/fiber/**`, `kernel/src/fiber.rs`
-  - every other file of `kernel/src/cmd/` (including `support/` files of L9b-1)
+  - every other file of `kernel/src/cmd/` (including `support/` files other
+    than `lines.rs`/`slice.rs` above)
   - `host/**`, `types/**`, `wit/**`, `tools/**`, `harness/**`, `DIVERGENCES.md`
+  - `size-budget.json`, `tools/size-gate.mjs` (never edit, never raise a cap)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `spec/lots/L9b.md` (unverified rows of 5.16 are amended only if a snapshot differs; see Feedback Loop)
+  - `spec/lots/L9b.md` (only if a recorded snapshot differs from its rows)
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
@@ -42,57 +52,30 @@ to just-bash parity proven by the recorded oracle cases.
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
-- `BR01-EX1` (review-111-r1 fix round): reason — Blocking 2 needs the S3 state
-  folded into the existing `SliceFrame` (`kernel/src/cmd/support/slice.rs`, the
-  PR #101 pattern) and the review's non-blocking output-cap helper in
-  `kernel/src/cmd/support/mod.rs`, both outside the allowed list above; impact —
-  `slice.rs` gains fields and kind dispatch only, `head`/`tail` behaviour is
-  unchanged, and no frame leaks when dropped while suspended; rollback — revert
-  the fix-round commits.
-- `BR03-EX1` (review-111-r2 fix round): reason — the slice breaches the
-  spec 2.3 stop lines (3,800 gz, 1,200 hand lines); impact — `paste` is
-  removed from this branch and kept as a follow-up patch at
-  `tmp/followup-paste.patch` for a follow-up PR judged vs its successive
-  base; rollback — apply that patch.
-- `BR04-EX1` (review-111-r2 fix round, continued): reason — the remaining
-  four commands still breach both stop lines, and after `nl` removal the
-  three remaining still breach the 3,800 gz cap; impact — `nl` is removed
-  to `tmp/followup-nl.patch` and `uniq` (with its `fs_err` consumer copy)
-  to `tmp/followup-uniq.patch`, leaving `tac` and `rev` on this branch;
-  rollback — apply the uniq, nl and paste patches in that order.
-- `BR02-EX1` (review-111-r2 fix round): reason — NB1 needs uniq's private
-  errno words replaced by the shared `support/fs_err` (spec 2.4 item 3
-  consumer-creates rule); impact — `fs_err.rs` is created byte-identical to
-  the S5 owner copy (`reason`/`fail_of`), `uniq` calls it, and S5 drops its
-  copy at rebase; rollback — revert the fix-round commits. This replaces the
-  earlier local rendering of the same words in `uniq.rs`.
-- Conditional path used as pre-declared above: `spec/lots/L9b.md` amended for
-  the rows the snapshots pinned (5.13 non-ASCII fold, 5.15 `rev` scan, 5.16
-  `nl` START text and `2.5` width). No other conditional path touched.
-- Size gate (review fix round): the five commands now fold into the shared
-  `SliceFrame` (`support/slice.rs`, `BR01-EX1` above) with plain owned fields —
-  no `ManuallyDrop`, no `unsafe`, and a frame dropped while suspended drops
-  every buffer. r10 stays 266/266 (ranges became parallel `KVec<u64>` vectors).
-  Caps and rule ceilings all pass under the existing budget; node no-growth vs
-  the main base build still needs an owner `sizeRaise` decision (core
-  +13,550 gz, eager +15 gz at `d2b4c49d`); none exists in the base Track
-  store, so `size-budget.json` is untouched and the exact request is in
-  `tmp/REPORT-fix.md` for the conductor.
+- `BR01-EX1` (shared frame): reason — `nl` state (style, format, width,
+  separator, counter, increment) folds into the existing `SliceFrame`
+  (`kernel/src/cmd/support/slice.rs`, the parent PR #101/#111 pattern),
+  outside the spec section 3 list; impact — `slice.rs` gains plain
+  fields and one kind dispatch only, `head`/`tail`/`tac`/`rev`
+  behaviour is unchanged, and a frame dropped while suspended drops
+  every buffer through the one existing drop glue; rollback — revert
+  the `nl` commits.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm worktree `tmp/l9b-s3` (branch `feat/l9b-s3-line-filters`, at `spec/l9b`).
-  - [x] Baseline build; gzip size and R4 count recorded before changes.
-- [x] **Lot 1 — Shared line index**
-  - [x] `kernel/src/cmd/support/lines.rs` (spec 4.2 surface) + `mod.rs` declaration.
-  - [x] Lot gate: build + `cargo test` for the touched module.
-- [x] **Lot 2 — Commands**
-  - [x] `tac`, `rev`, `uniq` (incl. OUTPUT write), `nl`, `paste`.
-  - [x] Registry count 225 -> 237; `test/l1b-exec.test.mjs`, `test/l2.test.mjs` lists.
-- [x] **Lot 3 — Oracle cases**
-  - [x] 26 cases under `test/cases/l9b-s3/`, snapshots recorded black-box.
-  - [x] `test/parity/l9b-s3.test.mjs`; Group D rows asserted directly.
-- [x] **Lot N — Final validation**
-  - [x] `node tools/build.mjs`; narrow tests green; size and R4 deltas measured.
-  - [x] Bundle for the conductor; `tmp/REPORT.md`.
+- [ ] **Lot 0 — Baseline & constraints**
+  - [ ] Confirm worktree `tmp/l9b-s3c` (branch `feat/l9b-s3c-nl`, stacked
+    on `feat/l9b-s3-line-filters` = PR #111).
+  - [ ] Baseline build; gzip size and R4 count recorded before changes.
+- [ ] **Lot 1 — Merge `origin/main`** (size-gate base; spec errata E1-E26)
+- [ ] **Lot 2 — `nl` command** on the shared `SliceFrame` (`K_NL` kind).
+  - [ ] Lot gate: build + `cargo test` for the touched modules.
+- [ ] **Lot 3 — Oracle cases**: `01`/`02`/`12`-`16`/`22`/`25`/`26` under
+  `test/cases/l9b-s3/`, snapshots recorded black-box; Group D
+  `P-L9b-6` (case `16`) and the limits row (case `22`) asserted
+  directly, with negative controls.
+- [ ] **Lot N — Final validation**
+  - [ ] `node tools/build.mjs`; narrow tests green; size gate vs
+    `origin/main` (every rule but no-growth-over-base, which has no
+    signed raise yet; the measured delta is reported).
+  - [ ] Bundle for the conductor; `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
