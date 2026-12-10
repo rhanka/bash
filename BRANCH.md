@@ -1,22 +1,21 @@
-# feat: L9b slice S5 — mkdir rm (rmdir, touch, chmod, mktemp split out)
+# feat: L9b slice S5b — rmdir (follow-up slice split out of S5)
 
 ## Objective
-Implement the first group of slice S5 of lot L9b (spec/lots/L9b.md sections
-5.20-5.22): the create/remove commands `mkdir` and `rm`, with the shared
-support module `fs_err`, oracle cases in `test/cases/l9b-s5/`, a parity replay
-test and direct tests. The review of 09/12 split the original six-command
-slice three ways for size: `touch`, `chmod` and `mktemp` moved to follow-up
-branches as patches under `tmp/` (`l9b-s5-touch.patch`, `l9b-s5-chmod.patch`,
-`l9b-s5-mktemp.patch`). The round-2 review (10/12) split `rmdir` out the same
-way (`l9b-s5-rmdir.patch`) to meet both slice stop lines (1200 hand-written
-lines and 5300 gzip bytes). Size cap for the slice: 5300 gzip bytes on
-`dist/js/kernel/kernel.core.wasm`; at most 1200 hand-written changed lines
-(recorded snapshots are generated output).
+Build the follow-up slice from `tmp/l9b-s5-rmdir.patch` (moved out of the
+parent slice `feat/l9b-s5-create-remove`, PR #107, to meet its stop lines):
+apply the `rmdir` command (spec/lots/L9b.md section 5.21) onto the stacked
+base, record and pass its oracle cases (sections 06, 07, 08, 32, 36 of slice
+S5, plus the `rmdir` steps restored in cases 01-help and 02-coverage), and
+keep the section 2.3 slice stop lines for this command (at most 1200
+hand-written changed lines and 5300 gzip bytes on
+`gzip -9c dist/js/kernel/kernel.core.wasm | wc -c`; recorded `*.snap.json`
+are generated output, not counted).
 
 ## Scope / Guardrails
-- Scope limited to the Allowed Paths below; spec/lots/L9b.md is the contract.
-- Make-only workflow; branch work in worktree `tmp/l9b-s5` (branch
-  `feat/l9b-s5-create-remove`, based on `spec/l9b`).
+- Scope limited to the Allowed Paths below; spec/lots/L9b.md section 5.21
+  (on `main`, with its errata) is the contract.
+- Make-only workflow; branch work in worktree `tmp/l9b-s5b` (branch
+  `feat/l9b-s5b-rmdir`, stacked on `feat/l9b-s5-create-remove`).
 - Commits via the lane clone (`tmp/lane-clone`), at most 150 changed lines
   each, author/committer `Fabien Antoine <fabien.antoine@m4x.org>`, no
   AI/agent attribution (hook + CI).
@@ -28,11 +27,8 @@ lines and 5300 gzip bytes). Size cap for the slice: 5300 gzip bytes on
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/mod.rs` (only spec section 2.4 item 1: the
-    `COVERAGE_FEATURES.len()` literal and its lookup table)
-  - `kernel/src/cmd/support/mod.rs` (only the module line of `fs_err`;
-    the `date_parse` line left with `touch` to its follow-up patch)
-  - `kernel/src/cmd/{mkdir,rm}.rs`
-  - `kernel/src/cmd/support/fs_err.rs`
+    `COVERAGE_FEATURES.len()` literal)
+  - `kernel/src/cmd/rmdir.rs`
   - `test/cases/l9b-s5/**`
   - `test/parity/l9b-s5.test.mjs`
   - `test/l9b-s5-*.test.mjs`
@@ -47,11 +43,12 @@ lines and 5300 gzip bytes). Size cap for the slice: 5300 gzip bytes on
   - `.githooks/**`
   - `LICENSE`
   - `DIVERGENCES.md` (rows are registered by the conductor, never here)
+  - `size-budget.json`, `tools/**`
   - `kernel/build.rs`, `kernel/src/mem/**`, `kernel/src/fs.rs`,
     `kernel/src/limits.rs`, `kernel/src/num/**`, `kernel/src/format/**`,
     `kernel/src/base64.rs`, `kernel/src/regex/**`, `kernel/src/glob/**`,
     `kernel/src/fiber/**`, `kernel/src/fiber.rs`, every other file of
-    `kernel/src/cmd/` (including other slices' files and the L9b-1 support
+    `kernel/src/cmd/` (including `mkdir.rs`, `rm.rs` and the `support/`
     files), `host/**`, `types/**`, `wit/**`, `tools/**`, `harness/**`, and
     every other entry of `test/parity/exclusions.json`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -67,28 +64,20 @@ lines and 5300 gzip bytes). Size cap for the slice: 5300 gzip bytes on
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm worktree `tmp/l9b-s5`, branch `feat/l9b-s5-create-remove` on `spec/l9b`.
+  - [x] Confirm worktree `tmp/l9b-s5b`, branch `feat/l9b-s5b-rmdir` stacked on `feat/l9b-s5-create-remove`.
   - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
-  - [x] Baseline build: `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c` = 406139; R4 panic sites = 3596.
-- [x] **Lot 1 — Support**
-  - [x] Coverage count recomputed per kept command set (the `CmdCtx::next_random` accessor of section 4.4 was dropped in the round-2 fix and returns with `mktemp`).
-  - [x] `kernel/src/cmd/support/fs_err.rs` (spec section 4.2).
-  - [x] `kernel/src/cmd/support/date_parse.rs` (sections 5.8.1 and 5.23).
-  - [x] Lot gate: `cargo test` for the kernel compiles; narrow `cargo test cmd` green.
-- [x] **Lot 2 — mkdir, rm (rmdir split out in the round-2 fix)**
-  - [x] The command files (sections 5.20-5.22) on the section 4.3 pattern.
-  - [x] Lot gate: release build (`node tools/build.mjs`) green; manual smoke in node.
-- [x] **Lot 3 — touch, chmod, mktemp (split out by the 09/12 review)**
-  - [x] The three command files (sections 5.23-5.25), with the review cuts;
-    reverted here by fix-forward commits and kept as patches under `tmp/`.
-  - [x] Lot gate: release build green; manual smoke in node.
-- [x] **Lot 4 — Cases and tests**
-  - [x] Case files `test/cases/l9b-s5/` (section 6.5), snapshots recorded with the oracle.
-  - [x] `test/parity/l9b-s5.test.mjs` modelled on `test/parity/l9b1.test.mjs`, Group D direct assertions.
-  - [x] `test/l9b-s5-direct.test.mjs`: restricted registry for the kept commands.
-  - [x] Registry assertions in `test/l2.test.mjs` / `test/l1b-exec.test.mjs` recomputed from the built registry.
-  - [x] Lot gate: `node --test test/parity/l9b-s5.test.mjs test/l9b-s5-direct.test.mjs` green; negative controls quoted in the report.
+  - [x] Baseline build: `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c` = 403859; R4 panic sites = 3466.
+- [ ] **Lot 1 — rmdir command**
+  - [ ] `kernel/src/cmd/rmdir.rs` (section 5.21) on the shared `cmd_mkdir` helpers of `mkdir.rs`.
+  - [ ] Coverage count recomputed (230 -> 232) and command lists updated (section 2.4 items 1 and 4).
+  - [ ] Lot gate: release build (`node tools/build.mjs`) green; narrow `cargo test` for touched modules.
+- [ ] **Lot 2 — Cases and tests**
+  - [ ] Case files 01-help and 02-coverage regain their `rmdir` steps; cases 06, 07, 08, 32, 36 added; snapshots recorded with the oracle.
+  - [ ] `test/parity/l9b-s5.test.mjs`: Group D direct assertion for case 08 (P-L9b-10) restored; report count 15 -> 20.
+  - [ ] `test/l9b-s5-direct.test.mjs`: restricted registry gains `rmdir`.
+  - [ ] Lot gate: `node --test test/parity/l9b-s5.test.mjs test/l9b-s5-direct.test.mjs` green.
 - [ ] **Lot N — Final validation**
-  - [ ] Size delta at or under the 5300-byte cap; R4 delta reported (production/test split). (Over cap: see `tmp/REPORT.md`.)
-  - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
+  - [ ] Size delta at or under the 5300-byte cap for this command; R4 delta reported.
+  - [ ] Merge `origin/main` in the lane clone; `make size` green except the no-growth-over-base rule (report the measured delta).
+  - [ ] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
