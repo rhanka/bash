@@ -1,0 +1,26 @@
+{
+  "case": "l6a/10-export-listing-and-ops",
+  "caseHash": "63280f5ca97b1d9e441ff30c42a133ef1ca237f9a2d6fc707535d453c7754b85",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BAZ": "updated",
+        "DIRECT": "1",
+        "EMPTY": "",
+        "FOO": "a\"b$c_tail",
+        "arr": "",
+        "rc": "0"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "declare -x BAZ=\"1\"\ndeclare -x EMPTY=\"\"\ndeclare -x FOO=\"a\\\"b\\$c_tail\"\n--\ndeclare -x BAZ=\"1\"\ndeclare -x EMPTY=\"\"\ndeclare -x FOO=\"a\\\"b\\$c_tail\"\n--\ndeclare -x BAZ=\"1\"\ndeclare -x EMPTY=\"\"\na\"b$c_tail\ndeclare -x EMPTY=\"\"\nupdated\ndeclare -x EMPTY=\"\"\ndeclare -x lx=\"in\"\ndeclare -x EMPTY=\"\"\n--\ns:0:1\ndeclare -x DIRECT=\"1\"\ndeclare -x EMPTY=\"\"\ndeclare -x DIRECT=\"1\"\ndeclare -x EMPTY=\"\"\ndeclare -x arr=\"\"\n--\ndeclare -a arr=([0]=\"1\" [1]=\"2\")\ns:0\n"
+    }
+  ]
+}
