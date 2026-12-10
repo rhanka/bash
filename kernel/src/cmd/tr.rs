@@ -511,7 +511,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         out: KBytes::new_in(&budget),
         written: 0,
     };
-    let poll = frame.resume(ctx, None)?;
+    let poll = frame.resume_inner(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
         ctx.suspend(dyn_frame(boxed));
@@ -682,10 +682,8 @@ impl TrFrame {
         self.prev = candidate;
         Ok(())
     }
-}
 
-impl CmdFrame for TrFrame {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    fn resume_inner(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         if !self.started {
             self.started = true;
             if let Some(poll) = self.init(ctx)? {
@@ -733,5 +731,144 @@ impl CmdFrame for TrFrame {
             self.written = end;
         }
         Ok(CmdPoll::Done(0))
+    }
+}
+
+impl CmdFrame for TrFrame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        self.resume_inner(ctx, outcome)
+    }
+}
+
+// The suspended frame is a plain `KVec<KBytes>` (slots: args, s1, s2, input,
+// prev, out, state) so boxing it reuses the existing `KVec<KBytes>` drop
+// glue instead of adding a `drop_in_place<TrFrame>` instance (size rule r10).
+fn slot_take(frame: &mut KVec<KBytes>, idx: usize) -> KBytes {
+    let budget = frame.budget().clone();
+    match frame.get_mut(idx) {
+        Some(slot) => core::mem::replace(slot, KBytes::new_in(&budget)),
+        None => KBytes::new_in(&budget),
+    }
+}
+
+fn slot_put(frame: &mut KVec<KBytes>, idx: usize, value: KBytes) {
+    if let Some(slot) = frame.get_mut(idx) {
+        *slot = value;
+    }
+}
+
+fn args_append(out: &mut KBytes, items: &[KBytes]) -> Result<(), Fail> {
+    for it in items {
+        let n = u32::try_from(it.len()).map_err(|_| Fail::Output)?;
+        out.try_extend_from_slice(&n.to_le_bytes())?;
+        out.try_extend_from_slice(it.as_slice())?;
+    }
+    Ok(())
+}
+
+fn args_restore(flat: &[u8], budget: &Budget) -> Result<KVec<KBytes>, Fail> {
+    let mut out: KVec<KBytes> = KVec::new_in(budget);
+    let mut pos = 0usize;
+    while pos < flat.len() {
+        let Some(h) = flat.get(pos..pos.saturating_add(4)) else { break };
+        let mut a = [0u8; 4];
+        if let Some(d) = a.get_mut(..h.len()) {
+            d.copy_from_slice(h);
+        }
+        let n = usize::try_from(u32::from_le_bytes(a)).map_err(|_| Fail::Output)?;
+        let start = pos.saturating_add(4);
+        let end = start.saturating_add(n);
+        let Some(item) = flat.get(start..end) else { break };
+        out.try_push(bytes_in(item, budget)?)?;
+        pos = end;
+    }
+    Ok(out)
+}
+
+fn state_read(frame: &KVec<KBytes>) -> (u64, u64, u64, u8) {
+    let s: &[u8] = match frame.get(6) {
+        Some(v) => v.as_slice(),
+        None => b"",
+    };
+    let num = |off: usize| -> u64 {
+        match s.get(off..off.saturating_add(8)) {
+            Some(h) => {
+                let mut a = [0u8; 8];
+                if let Some(d) = a.get_mut(..h.len()) {
+                    d.copy_from_slice(h);
+                }
+                u64::from_le_bytes(a)
+            }
+            None => 0,
+        }
+    };
+    (num(0), num(8), num(16), s.get(24).copied().unwrap_or(0))
+}
+
+fn state_write(frame: &mut KVec<KBytes>, in_pos: u64, scanned: u64, written: u64, flags: u8) {
+    if let Some(slot) = frame.get_mut(6) {
+        let bytes = slot.as_mut_slice();
+        for (off, v) in [(0usize, in_pos), (8, scanned), (16, written)] {
+            if let Some(d) = bytes.get_mut(off..off.saturating_add(8)) {
+                d.copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        if let Some(f) = bytes.get_mut(24) {
+            *f = flags;
+        }
+    }
+}
+
+fn frame_decode(frame: &mut KVec<KBytes>) -> Result<TrFrame, Fail> {
+    let budget = frame.budget().clone();
+    let args = args_restore(slot_take(frame, 0).as_slice(), &budget)?;
+    let (in_pos, scanned, written, flags) = state_read(frame);
+    Ok(TrFrame {
+        args,
+        started: flags & 1 != 0,
+        finalized: flags & 2 != 0,
+        complement: flags & 4 != 0,
+        delete: flags & 8 != 0,
+        has_second: flags & 16 != 0,
+        squeeze_kind: (flags >> 5) & 3,
+        s1: slot_take(frame, 1),
+        s2: slot_take(frame, 2),
+        input: slot_take(frame, 3),
+        in_pos: usize::try_from(in_pos).map_err(|_| Fail::Output)?,
+        scanned: usize::try_from(scanned).map_err(|_| Fail::Output)?,
+        prev: slot_take(frame, 4),
+        out: slot_take(frame, 5),
+        written: usize::try_from(written).map_err(|_| Fail::Output)?,
+    })
+}
+
+fn frame_encode(frame: &mut KVec<KBytes>, f: TrFrame) {
+    let TrFrame {
+        args, started, finalized, complement, delete, has_second, squeeze_kind, s1, s2, input, in_pos, scanned, prev, out, written,
+    } = f;
+    let budget = frame.budget().clone();
+    let mut flat: KBytes = KBytes::new_in(&budget);
+    let _ = args_append(&mut flat, args.as_slice());
+    slot_put(frame, 0, flat);
+    slot_put(frame, 1, s1);
+    slot_put(frame, 2, s2);
+    slot_put(frame, 3, input);
+    slot_put(frame, 4, prev);
+    slot_put(frame, 5, out);
+    let flags = u8::from(started)
+        | (u8::from(finalized) << 1)
+        | (u8::from(complement) << 2)
+        | (u8::from(delete) << 3)
+        | (u8::from(has_second) << 4)
+        | (squeeze_kind << 5);
+    state_write(frame, in_pos as u64, scanned as u64, written as u64, flags);
+}
+
+impl CmdFrame for KVec<KBytes> {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        let mut f = frame_decode(self)?;
+        let r = f.resume_inner(ctx, outcome);
+        frame_encode(self, f);
+        r
     }
 }
