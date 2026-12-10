@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/let-forms-errors",
+  "steps": [
+    {
+      "script": "let; echo \"0:$?\"; let --; echo \"1:$?\"; let -- x=5; echo \"2:$x:$?\"; x=7; let -x; echo \"3:$?\"; let --help; echo \"4:$help:$?\"; let \"\"; echo \"5:$?\"; let \" \"; echo \"6:$?\"; let '1 2'; echo \"7:$?\"; let a = 1; echo \"8:$?:${a-unset}\"; let a=1/0 b=2; echo \"9:$?:${b-unset}\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "let"
+  ],
+  "title": "let forms and errors: no args, leading --, dash expressions, empty expressions, syntax errors stop evaluation"
+}

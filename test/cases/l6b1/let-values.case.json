@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/let-values",
+  "steps": [
+    {
+      "script": "let a=1; echo \"1:$a:$?\"; let a+=4; echo \"2:$a:$?\"; let 'sp = 9'; echo \"3:$sp:$?\"; c=0; let 's = c ? 42 : 9'; echo \"4:$s:$?\"; c=1; let 's = c ? 42 : 9'; echo \"5:$s:$?\"; let 0; echo \"6:$?\"; let a=0; echo \"7:$?:$a\"; let 1 0; echo \"8:$?\"; let 0 1; echo \"9:$?\"; let 'm=1' 'm+=2' 'm*10'; echo \"10:$m:$?\"; let x=3; let x++; echo \"11:$?:$x\"; let ++x; echo \"12:$?:$x\"; let 'qq=never_defined+2'; echo \"13:$qq:$?\"; declare -i di=3; let 'di+=4'; echo \"14:$di:$?\"; let 'arr[1]=7'; echo \"15:$?\"; let 'arr[9]=1'; echo \"16:${arr[1]}:${arr[9]}:${#arr[@]}:${!arr[@]}\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "let"
+  ],
+  "title": "let values: assignment, sequencing, last-expression exit, ternary, increments, arrays"
+}
