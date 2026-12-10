@@ -22,7 +22,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         if force { return Ok(CmdPoll::Done(0)); }
         return support::usage_error(ctx, "rm", b"missing operand", 1);
     }
-    let mut frame = Rm { args, ops, idx: 0, flags: u8::from(recursive) | u8::from(force) << 1 | u8::from(verbose) << 2, phase: Phase::Load, in_flight: None, failed: false, cur: KBytes::new_in(budget), out: KBytes::new_in(budget), out_pos: 0, errs: KVec::new_in(budget) };
+    let mut frame = Rm { args, ops, idx: 0, flags: u8::from(recursive) | u8::from(force) << 1 | u8::from(verbose) << 2, in_flight: None, failed: false, cur: KBytes::new_in(budget), out: KBytes::new_in(budget), out_pos: 0, errs: KVec::new_in(budget) };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
@@ -36,7 +36,6 @@ struct Rm {
     ops: KVec<usize>,
     idx: usize,
     flags: u8,
-    phase: Phase,
     in_flight: Option<VfsAccess>,
     failed: bool,
     cur: KBytes,
@@ -45,9 +44,16 @@ struct Rm {
     errs: KVec<KBytes>,
 }
 impl Rm {
+    fn phase(&self) -> Phase {
+        match self.flags >> 3 { 1 => Phase::Stat, 2 => Phase::Remove, _ => Phase::Load }
+    }
+    fn set_phase(&mut self, phase: Phase) {
+        let bits = match phase { Phase::Stat => 1, Phase::Remove => 2, Phase::Load => 0 };
+        self.flags = (self.flags & 7) | bits << 3;
+    }
     fn advance(&mut self) {
         self.idx = self.idx.saturating_add(1);
-        self.phase = Phase::Load;
+        self.set_phase(Phase::Load);
     }
     fn fail_diag(&mut self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<(), Fail> {
         if code == Code::NoSpace { return Err(fs_err::fail_of(code)); }
@@ -64,12 +70,12 @@ impl CmdFrame for Rm {
                     VfsPoll::Pending(p) => return Ok(p),
                     VfsPoll::Ready(reply) => {
                         self.in_flight = None;
-                        match (self.phase, reply) {
+                        match (self.phase(), reply) {
                             (Phase::Stat, Ok(VfsReply::Info(st))) => {
                                 if st.kind == Kind::Dir && self.flags & 1 == 0 {
                                     self.fail_diag(ctx, Code::IsDirectory)?;
                                     self.advance();
-                                } else { self.phase = Phase::Remove; }
+                                } else { self.set_phase(Phase::Remove); }
                             }
                             (Phase::Stat, Err(Code::NotFound)) if self.flags & 2 != 0 => self.advance(),
                             (Phase::Stat, Err(code)) => { self.fail_diag(ctx, code)?; self.advance(); }
@@ -94,15 +100,15 @@ impl CmdFrame for Rm {
                     other => Ok(other),
                 };
             }
-            if self.phase == Phase::Load {
+            if self.phase() == Phase::Load {
                 let oi = self.ops.get(self.idx).copied().unwrap_or(0);
                 self.cur.clear();
                 if let Some(a) = self.args.get(oi) { self.cur.try_extend_from_slice(a.as_slice())?; }
-                self.phase = Phase::Stat;
+                self.set_phase(Phase::Stat);
             }
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
-            self.in_flight = Some(match self.phase {
+            self.in_flight = Some(match self.phase() {
                 Phase::Remove => VfsAccess::remove(ctx, &self.cur, self.flags & 1 != 0, self.flags & 2 != 0)?,
                 _ => VfsAccess::stat(ctx, &self.cur, false)?,
             });
