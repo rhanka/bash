@@ -20,11 +20,6 @@ impl DeclKind {
         }
     }
 
-    /// Prefix for invalid-identifier diagnostics (`declare` reports as `typeset`, §5.1.2).
-    fn ident_prefix(self) -> &'static [u8] {
-        b"typeset"
-    }
-
     pub(super) fn is_declare(self) -> bool {
         matches!(self, Self::Declare | Self::Typeset)
     }
@@ -274,34 +269,7 @@ impl Fiber {
         let pre_val: Option<KBytes> = self.env.get(base).map(|e| bytes_in(&e.value, &self.live)).transpose()?;
         let local_eff = flags.local_effective(kind, self.vm.call_depth);
         let rebinding = rebinding_n || (flags.clear & VarAttrs::NAMEREF != 0 && kind.is_declare());
-        let target: KBytes = if rebinding {
-            bytes_in(base, &self.live)?
-        } else {
-            let end = match self.ref_end(base)? {
-                Some(e) => e,
-                None => return Ok(false),
-            };
-            if end.as_slice() == base {
-                if rhs.is_some() && self.arrays.has_attr(base, VarAttrs::NAMEREF) && !self.arrays.has_attr(base, VarAttrs::INERT_NAMEREF) {
-                    if self.env.get(base).is_some_and(|e| e.value.is_empty()) {
-                        let v = rhs.unwrap_or(b"");
-                        if identifier(v) && (self.env.get(v).is_some() || self.arrays.arrays.contains_key(v)) {
-                            let exported = self.exported_for(flags, base, false);
-                            self.env.set(base, v, exported)?;
-                        }
-                        return Ok(false);
-                    }
-                }
-                bytes_in(base, &self.live)?
-            } else if split_sub(&end).is_some() {
-                if rhs.is_some() {
-                    return Ok(false);
-                }
-                bytes_in(base, &self.live)?
-            } else {
-                end
-            }
-        };
+        let target: KBytes = bytes_in(base, &self.live)?;
         if rhs.is_some() {
             self.readonly_fail(target.as_slice())?;
         }
@@ -401,15 +369,7 @@ impl Fiber {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_literal_operand(&mut self, kind: DeclKind, flags: &DeclFlags, ast: &Ast, name: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>]) -> Result<(), Fail> {
-        let end = match self.ref_end(name)? {
-            Some(e) => e,
-            None => return Ok(()),
-        };
-        if end.as_slice() != name && split_sub(&end).is_some() {
-            self.ident_diag(kind.ident_prefix(), name)?;
-            return Ok(());
-        }
-        let target: KBytes = if end.as_slice() == name { bytes_in(name, &self.live)? } else { end };
+        let target: KBytes = bytes_in(name, &self.live)?;
         let existing_assoc = self.arrays.is_assoc(target.as_slice());
         let assoc_eff = flags.assoc || existing_assoc;
         let raw = false;
@@ -457,18 +417,6 @@ impl Fiber {
     #[inline(never)]
     fn ident_diag(&mut self, prefix: &[u8], shown: &[u8]) -> Result<(), Fail> {
         self.diag(&[prefix, b": `", shown, b"': not a valid identifier"], 1)
-    }
-
-    /// Follows the nameref chain for `name`; `None` after emitting the circular diagnostic.
-    #[inline(never)]
-    fn ref_end(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
-        match self.ref_chain(name)? {
-            Some(e) => Ok(Some(e)),
-            None => {
-                self.diag(&[name, b": circular name reference"], 1)?;
-                Ok(None)
-            }
-        }
     }
 
     /// Fatal readonly-assignment failure for `target`, if it is readonly.
