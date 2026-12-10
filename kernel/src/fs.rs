@@ -1445,6 +1445,37 @@ impl Vfs {
         Ok(Ok_::None)
     }
 
+    /// A whole write of `data` at `key` that creates a new file, taken without the ordinary path's
+    /// normalization and link walk. It applies only when that walk is the identity: `key` is a
+    /// normalized absolute key on a volume with no mount, no pending write total, no entry at `key`
+    /// and a directory at its parent. The result is then the ordinary write's: the same node, inode,
+    /// mode, content account and mark. `None` otherwise, and the caller takes the ordinary write.
+    pub fn create_new_file(&self, key: &[u8], data: &[u8]) -> Option<Result<(), Code>> {
+        if !self.mounts.borrow().is_empty() || !self.vmounts.borrow().is_empty() || self.write_total.get() != u64::MAX {
+            return None;
+        }
+        let parent = self.parent(key).filter(|_| key.len() > 1 && !key.ends_with(b"/"))?;
+        let mut inner = self.inner.borrow_mut();
+        if inner.map.contains_key(key) || !inner.map.get(parent).is_some_and(|n| n.kind() == Kind::Dir) {
+            return None;
+        }
+        Some((|| {
+            let retained = inner.content + data.len() as u64;
+            if retained > self.content_cap.get() {
+                return Err(Code::NoSpace);
+            }
+            let body = new_body(&self.budget)?;
+            body.borrow_mut().try_write_at(0, data).map_err(map_mem)?;
+            let k = bytes_in(key, &self.budget).map_err(map_mem)?;
+            let ino = inner.next_ino;
+            inner.map.try_insert(k, Node { content: Content::File(body), mode: 0o644, mtime_ms: 0, ino }).map_err(map_mem)?;
+            inner.next_ino += 1;
+            inner.content = retained;
+            drop(inner);
+            self.mark(key, false)
+        })())
+    }
+
     fn insert_dir(&self, inner: &mut Inner, path: &[u8], mode: u32) -> Result<(), Code> {
         let key = bytes_in(path, &self.budget).map_err(map_mem)?;
         let ino = inner.next_ino;
@@ -1491,54 +1522,297 @@ fn stat_of(n: &Node, dev: u64) -> Stat {
 mod tests {
     use super::*;
 
+    /// The one place test unwraps panic: `expect_ok` fails the test with the error shown.
+    trait ExpectOk<T> {
+        fn expect_ok(self) -> T;
+    }
+    impl<T, E: std::fmt::Debug> ExpectOk<T> for Result<T, E> {
+        fn expect_ok(self) -> T {
+            match self {
+                Ok(v) => v,
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+    }
+    impl<T> ExpectOk<T> for Option<T> {
+        fn expect_ok(self) -> T {
+            match self {
+                Some(v) => v,
+                None => panic!("none"),
+            }
+        }
+    }
+
     fn vol(max: u64) -> Vfs {
         crate::mem::testing::reset(1 << 30);
-        Vfs::create(max, LimitId(30)).unwrap()
+        Vfs::create(max, LimitId(30)).expect_ok()
     }
 
     fn write(v: &Vfs, p: &[u8], d: &[u8]) -> Result<Ok_, Code> {
         v.op(Op::WriteFile { path: p, data: d, offset: Some(0), truncate: true, mode: None, mtime_ms: None })
     }
 
+    /// Every observable of a volume: each entry with its kind, inode, mode, mtime and bytes, the
+    /// content account, the next inode and the changed set.
+    fn state(v: &Vfs) -> std::vec::Vec<std::vec::Vec<u8>> {
+        let inner = v.inner.borrow();
+        let mut out = std::vec::Vec::new();
+        for (k, n) in inner.map.iter() {
+            let mut row = k.as_slice().to_vec();
+            row.extend(format!(" {:?} {} {:o} {}", n.kind(), n.ino, n.mode, n.mtime_ms).bytes());
+            if let Content::File(b) = &n.content {
+                let b = b.borrow();
+                let mut buf = std::vec![0u8; b.len() as usize];
+                b.read_at(0, &mut buf);
+                row.push(b' ');
+                row.extend(buf);
+            }
+            out.push(row);
+        }
+        out.push(format!("content {} next {}", inner.content, inner.next_ino).into_bytes());
+        drop(inner);
+        for e in v.peek_dirty().expect_ok().iter() {
+            out.push([b"dirty ".as_slice(), e.path.as_slice(), if e.removed { b" -" } else { b" +" }].concat());
+        }
+        out
+    }
+
+    #[test]
+    fn create_new_file_matches_the_ordinary_whole_write() {
+        let setup = |v: &Vfs| {
+            v.op(Op::Mkdir { path: b"/bin", recursive: true, mode: Some(0o755) }).expect_ok();
+            v.op(Op::Mkdir { path: b"/usr/bin", recursive: true, mode: Some(0o755) }).expect_ok();
+        };
+        let files: [(&[u8], &[u8]); 4] = [(b"/bin/ls", b"#!/bin/bash\nls\n"), (b"/usr/bin/ls", b"x"), (b"/bin/empty", b""), (b"/top", b"t")];
+        let (fast, slow) = (vol(1 << 20), vol(1 << 20));
+        setup(&fast);
+        setup(&slow);
+        let mut results = std::vec::Vec::new();
+        for (path, data) in files {
+            results.push(fast.create_new_file(path, data));
+            write(&slow, path, data).expect_ok();
+        }
+        assert_eq!(results, [Some(Ok(())); 4]);
+        assert_eq!(state(&fast), state(&slow));
+    }
+
+    #[test]
+    fn create_new_file_declines_every_case_the_path_walk_could_change() {
+        let v = vol(1 << 20);
+        v.op(Op::Mkdir { path: b"/d", recursive: true, mode: None }).expect_ok();
+        write(&v, b"/f", b"f").expect_ok();
+        v.op(Op::Symlink { source: b"/d", target: b"/l" }).expect_ok();
+        // An existing entry, a missing parent, a file parent, a link parent, the root, a trailing slash.
+        for key in [b"/f".as_slice(), b"/missing/x", b"/f/x", b"/l/x", b"/", b"/d/"] {
+            assert_eq!(v.create_new_file(key, b"y"), None, "{}", String::from_utf8_lossy(key));
+        }
+        // A pending write total belongs to the ordinary write that consumes it.
+        v.write_total.set(1);
+        let mut declined = std::vec![v.create_new_file(b"/d/x", b"y")];
+        v.write_total.set(u64::MAX);
+        // A mount anywhere, a kernel volume mount or a host mount, declines: the ordinary walk resolves it.
+        let k = vol(1 << 20);
+        k.op(Op::Mkdir { path: b"/d", recursive: true, mode: None }).expect_ok();
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
+        k.mount_vfs(b"/k", KRc::try_new_in(vol(1 << 20), &meta).ok().expect_ok()).expect_ok();
+        declined.push(k.create_new_file(b"/d/x", b"y"));
+        v.mount_host(b"/m", 1).expect_ok();
+        declined.push(v.create_new_file(b"/d/x", b"y"));
+        assert_eq!(declined, [None, None, None]);
+        // The content cap still binds on the fast path.
+        let small = vol(1 << 20);
+        small.content_cap.set(4);
+        small.op(Op::Mkdir { path: b"/d", recursive: true, mode: None }).expect_ok();
+        assert_eq!(
+            (small.create_new_file(b"/d/x", b"12345"), write(&small, b"/d/x", b"12345").err()),
+            (Some(Err(Code::NoSpace)), Some(Code::NoSpace))
+        );
+    }
+
+    /// The default shell configuration of `__restore_default`, for the layout tests below.
+    fn default_cfg() -> crate::shell::Config<'static> {
+        crate::shell::Config {
+            profile: 1, grants: crate::shell::G_CUSTOM, default_layout: true, cwd: Some(b"/home/user"),
+            ..Default::default()
+        }
+    }
+
+    /// The ordinary calls `Shell::create` issues for the default layout, in its order: the reference the
+    /// fast default layout must reproduce entry for entry, inode for inode, byte for byte.
+    fn ordinary_default_layout(v: &Vfs, commands: &[&str]) {
+        let mkdir = |p: &[u8]| v.op(Op::Mkdir { path: p, recursive: true, mode: Some(0o755) }).expect_ok();
+        mkdir(b"/bin");
+        mkdir(b"/usr/bin");
+        mkdir(b"/home/user");
+        mkdir(b"/tmp");
+        mkdir(b"/dev/fd");
+        for p in [b"/dev/null".as_slice(), b"/dev/zero", b"/dev/stdin", b"/dev/stdout", b"/dev/stderr"] {
+            write(v, p, b"").expect_ok();
+        }
+        mkdir(b"/proc/self/fd");
+        for (p, d) in [
+            (b"/proc/version".as_slice(), b"Linux version 5.15.0-generic (just-bash) #1 SMP PREEMPT\n".as_slice()),
+            (b"/proc/self/exe", b"/bin/bash"),
+            (b"/proc/self/cmdline", b"bash\0"),
+            (b"/proc/self/comm", b"bash\n"),
+            (b"/proc/self/status", b"Name:\tbash\nState:\tR (running)\nPid:\t1\nPPid:\t0\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"),
+            (b"/proc/self/fd/0", b"/dev/stdin"),
+            (b"/proc/self/fd/1", b"/dev/stdout"),
+            (b"/proc/self/fd/2", b"/dev/stderr"),
+        ] {
+            write(v, p, d).expect_ok();
+        }
+        for name in commands {
+            let body = format!("#!/bin/bash\n# Built-in command: {name}\n");
+            for dir in ["/bin", "/usr/bin"] {
+                write(v, format!("{dir}/{name}").as_bytes(), body.as_bytes()).expect_ok();
+            }
+        }
+        // `Shell::create` clears the layout dirt of a volume that started pristine.
+        v.clear_dirty();
+    }
+
+    #[test]
+    fn the_default_layout_matches_the_ordinary_call_sequence() {
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
+        let fast = KRc::try_new_in(vol(1 << 20), &meta).ok().expect_ok();
+        let ordinary = vol(1 << 20);
+        let shell = crate::shell::Shell::create(fast.clone(), &default_cfg(), 1 << 40).expect_ok();
+        let names: std::vec::Vec<&str> = shell.commands.iter().map(|c| c.name).collect();
+        ordinary_default_layout(&ordinary, &names);
+        assert_eq!(state(&fast), state(&ordinary));
+    }
+
+    #[test]
+    fn a_refused_default_layout_records_the_dirt_it_created() {
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
+        let v = KRc::try_new_in(vol(4096), &meta).ok().expect_ok();
+        assert!(crate::shell::Shell::create(v.clone(), &default_cfg(), 1 << 40).is_err());
+        let created: std::vec::Vec<std::vec::Vec<u8>> =
+            v.inner.borrow().map.keys().map(|k| k.as_slice().to_vec()).filter(|k| k != b"/").collect();
+        let dirt: std::vec::Vec<std::vec::Vec<u8>> =
+            v.peek_dirty().expect_ok().iter().map(|e| e.path.as_slice().to_vec()).collect();
+        assert!(created.len() < 40 && !created.is_empty(), "{} entries", created.len());
+        assert_eq!(dirt, created);
+    }
+
+    /// A two-command default configuration: the whole layout shape, small enough to sweep byte by byte.
+    fn small_cfg() -> crate::shell::Config<'static> {
+        crate::shell::Config { commands: Some(&["cat", "ls"]), ..default_cfg() }
+    }
+
+    /// The ordinary layout with `Shell::create`'s failure shape: directories and system files stop at
+    /// the first refusal, command stubs stay best-effort, and dirt is cleared only on success.
+    fn ordinary_layout_fallible(v: &Vfs, commands: &[&str]) -> Result<(), &'static str> {
+        let stop = "cannot initialize system filesystem layout";
+        let mkdir = |p: &[u8]| v.op(Op::Mkdir { path: p, recursive: true, mode: Some(0o755) }).map_err(|_| stop);
+        mkdir(b"/bin")?;
+        mkdir(b"/usr/bin")?;
+        mkdir(b"/home/user")?;
+        mkdir(b"/tmp")?;
+        mkdir(b"/dev/fd")?;
+        for p in [b"/dev/null".as_slice(), b"/dev/zero", b"/dev/stdin", b"/dev/stdout", b"/dev/stderr"] {
+            write(v, p, b"").map_err(|_| stop)?;
+        }
+        mkdir(b"/proc/self/fd")?;
+        for (p, d) in [
+            (b"/proc/version".as_slice(), b"Linux version 5.15.0-generic (just-bash) #1 SMP PREEMPT\n".as_slice()),
+            (b"/proc/self/exe", b"/bin/bash"),
+            (b"/proc/self/cmdline", b"bash\0"),
+            (b"/proc/self/comm", b"bash\n"),
+            (b"/proc/self/status", b"Name:\tbash\nState:\tR (running)\nPid:\t1\nPPid:\t0\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"),
+            (b"/proc/self/fd/0", b"/dev/stdin"),
+            (b"/proc/self/fd/1", b"/dev/stdout"),
+            (b"/proc/self/fd/2", b"/dev/stderr"),
+        ] {
+            write(v, p, d).map_err(|_| stop)?;
+        }
+        for name in commands {
+            let body = format!("#!/bin/bash\n# Built-in command: {name}\n");
+            for dir in ["/bin", "/usr/bin"] {
+                let _ = write(v, format!("{dir}/{name}").as_bytes(), body.as_bytes());
+            }
+        }
+        v.clear_dirty();
+        Ok(())
+    }
+
+    /// One layout attempt under a volume budget and a heap ceiling: the exact refusal and the full state.
+    /// `None` when the volume itself cannot be built at that budget, which both paths share.
+    fn layout_outcome(max: u64, heap: u64, fast: bool) -> Option<(std::string::String, std::vec::Vec<std::vec::Vec<u8>>)> {
+        crate::mem::testing::reset(heap);
+        let v = Vfs::create(max, LimitId(30)).ok()?;
+        let (err, peek) = if fast {
+            let meta = Budget::root(LimitId::HEADROOM, u64::MAX).ok()?;
+            let root = KRc::try_new_in(v, &meta).ok()?;
+            let err = match crate::shell::Shell::create(root.clone(), &small_cfg(), 1 << 40) {
+                Ok(_) => std::string::String::from("ok"),
+                Err(e) => format!("{e:?}"),
+            };
+            (err, root)
+        } else {
+            let err = match ordinary_layout_fallible(&v, &["cat", "ls"]) {
+                Ok(()) => std::string::String::from("ok"),
+                Err(s) => format!("Invalid({s:?})"),
+            };
+            crate::mem::testing::reset(1 << 30);
+            let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
+            (err, KRc::try_new_in(v, &meta).ok().expect_ok())
+        };
+        crate::mem::testing::reset(1 << 30);
+        Some((err, state(&peek)))
+    }
+
+    #[test]
+    fn the_default_layout_matches_the_ordinary_sequence_at_every_volume_budget() {
+        let used = layout_outcome(1 << 20, 1 << 30, true).expect_ok().1.len();
+        assert!(used > 20, "{used} state rows");
+        // The budget a successful layout charges, measured on a roomy volume.
+        crate::mem::testing::reset(1 << 30);
+        let probe = Vfs::create(1 << 20, LimitId(30)).expect_ok();
+        ordinary_layout_fallible(&probe, &["cat", "ls"]).expect_ok();
+        for max in 0..=probe.used_bytes() + 64 {
+            assert_eq!(layout_outcome(max, 1 << 30, true), layout_outcome(max, 1 << 30, false), "volume budget {max}");
+        }
+    }
+
+
     #[test]
     fn host_view_needs_exactly_one_waiter_with_live_fds() {
         let (a, b, c) = ((3, 1u64 << 63), (4, 1u64 << 62), (5, 0u64));
-        assert_eq!(host_view(0, &[]), (0, 0));
-        assert_eq!(host_view(1, &[a]), a);
-        assert_eq!(host_view(1, &[c]), (0, 0));
-        assert_eq!(host_view(1, &[]), (0, 0), "unrecorded waiter");
-        for two in [[a, b], [a, c], [c, a], [c, c]] {
-            assert_eq!(host_view(2, &two), (0, 0));
-        }
-        assert_eq!(host_view(2, &[a]), (0, 0), "one waiter unrecorded");
-        assert_eq!(host_view(3, &[a, b, c]), (0, 0));
+        let pairs: std::vec::Vec<_> = [[a, b], [a, c], [c, a], [c, c]].iter().map(|two| host_view(2, two)).collect();
+        assert_eq!(
+            [host_view(0, &[]), host_view(1, &[a]), host_view(1, &[c]), host_view(1, &[]), host_view(2, &[a]), host_view(3, &[a, b, c])],
+            [(0, 0), a, (0, 0), (0, 0), (0, 0), (0, 0)]
+        );
+        assert_eq!(pairs, [(0, 0); 4]);
     }
 
     #[test]
     fn dev_fd_is_private_to_its_namespace() {
         let v = vol(1 << 20);
         v.set_fd_ns(3, 1 << 63);
-        v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).unwrap();
-        write(&v, b"/dev/fd/63", b"A").unwrap();
+        v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).expect_ok();
+        write(&v, b"/dev/fd/63", b"A").expect_ok();
         assert!(matches!(write(&v, b"/dev/fd/a", b"x"), Err(Code::NotFound)));
-        assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
+        assert_eq!(read(&v, b"/dev/fd/63").expect_ok(), b"A");
         v.set_fd_ns(4, 1 << 63);
         assert_eq!(read(&v, b"/dev/fd/63"), Err(Code::NotFound));
         assert_eq!(read(&v, b"/dev/fd\x003/63"), Err(Code::NotFound));
-        let Ok(Ok_::Entries(list)) = v.op(Op::ReadDir(b"/dev")) else { panic!("list") };
+        let list = entries(&v, Op::ReadDir(b"/dev")).expect_ok();
         assert!(list.iter().all(|(n, _)| !n.contains(&0)));
         // Between slices only a fiber waiting on a custom command lends its view to host calls.
         v.set_fd_ns(0, 0);
         v.host_wait(3, 1 << 63, true);
-        assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
+        assert_eq!(read(&v, b"/dev/fd/63").expect_ok(), b"A");
         // A second waiter, even one without live fds, hides it from every host call.
         v.host_wait(4, 0, true);
         assert_eq!(read(&v, b"/dev/fd/63"), Err(Code::NotFound));
         v.host_release(4);
-        assert_eq!(read(&v, b"/dev/fd/63").unwrap(), b"A");
+        assert_eq!(read(&v, b"/dev/fd/63").expect_ok(), b"A");
         v.host_release(3);
         assert_eq!(read(&v, b"/dev/fd/63"), Err(Code::NotFound));
-        v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).unwrap();
+        v.op(Op::Mkdir { path: b"/dev/fd", recursive: true, mode: None }).expect_ok();
         // With no live entry a fiber sees the shared, empty `/dev/fd` and nothing below it.
         v.set_fd_ns(4, 0);
         assert!(matches!(v.op(Op::ReadDir(b"/dev/fd")), Ok(Ok_::Entries(l)) if l.is_empty()));
@@ -1566,6 +1840,27 @@ mod tests {
         }
     }
 
+    fn entries(v: &Vfs, op: Op<'_>) -> Result<KVec<(KBytes, Kind)>, Code> {
+        match v.op(op)? {
+            Ok_::Entries(e) => Ok(e),
+            _ => unreachable!(),
+        }
+    }
+
+    fn entries_plus(v: &Vfs, op: Op<'_>) -> Result<KVec<(KBytes, Stat)>, Code> {
+        match v.op(op)? {
+            Ok_::EntriesPlus(e) => Ok(e),
+            _ => unreachable!(),
+        }
+    }
+
+    fn all_paths(v: &Vfs) -> Result<KVec<KBytes>, Code> {
+        match v.op(Op::AllPaths)? {
+            Ok_::Paths(p) => Ok(p),
+            _ => unreachable!(),
+        }
+    }
+
     fn link(v: &Vfs, target: &[u8], at: &[u8]) -> Result<Ok_, Code> {
         v.op(Op::Symlink { source: target, target: at })
     }
@@ -1573,26 +1868,26 @@ mod tests {
     #[test]
     fn symlinks_resolve_per_component_and_by_whole_key() {
         let v = vol(1 << 20);
-        write(&v, b"/dir/target.txt", b"hello").unwrap();
-        link(&v, b"target.txt", b"/dir/rel.txt").unwrap();
-        link(&v, b"/dir/rel.txt", b"/abs.txt").unwrap();
-        assert_eq!(read(&v, b"/abs.txt").unwrap(), b"hello");
-        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).unwrap().size, 12);
-        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).unwrap().kind, Kind::Symlink);
-        assert_eq!(path_of(&v, Op::RealPath(b"/abs.txt")).unwrap(), b"/dir/target.txt");
-        assert_eq!(path_of(&v, Op::ReadLink(b"/dir/rel.txt")).unwrap(), b"target.txt");
+        write(&v, b"/dir/target.txt", b"hello").expect_ok();
+        link(&v, b"target.txt", b"/dir/rel.txt").expect_ok();
+        link(&v, b"/dir/rel.txt", b"/abs.txt").expect_ok();
+        assert_eq!(read(&v, b"/abs.txt").expect_ok(), b"hello");
+        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).expect_ok().size, 12);
+        assert_eq!(info(&v, Op::Lstat(b"/abs.txt")).expect_ok().kind, Kind::Symlink);
+        assert_eq!(path_of(&v, Op::RealPath(b"/abs.txt")).expect_ok(), b"/dir/target.txt");
+        assert_eq!(path_of(&v, Op::ReadLink(b"/dir/rel.txt")).expect_ok(), b"target.txt");
         assert!(matches!(v.op(Op::ReadLink(b"/dir")), Err(Code::Invalid)));
-        link(&v, b"/nope", b"/dangling").unwrap();
+        link(&v, b"/nope", b"/dangling").expect_ok();
         assert!(matches!(v.op(Op::Exists(b"/dangling")), Ok(Ok_::Flag(false))));
         assert!(matches!(link(&v, b"/x", b"/dangling"), Err(Code::Exists)));
         assert!(matches!(v.op(Op::Exists(b"/bad\0")), Ok(Ok_::Flag(false))));
         // A parent alias resolves for reads but not for a literal directory listing.
-        link(&v, b"dir", b"/alias").unwrap();
-        assert_eq!(read(&v, b"/alias/target.txt").unwrap(), b"hello");
+        link(&v, b"dir", b"/alias").expect_ok();
+        assert_eq!(read(&v, b"/alias/target.txt").expect_ok(), b"hello");
         assert!(matches!(v.op(Op::ReadDir(b"/alias")), Ok(Ok_::Entries(_))));
         // A link to the root makes child lookups miss (strict case 006).
-        link(&v, b"/", b"/r").unwrap();
-        write(&v, b"/f", b"present").unwrap();
+        link(&v, b"/", b"/r").expect_ok();
+        write(&v, b"/f", b"present").expect_ok();
         assert!(matches!(v.op(Op::Exists(b"/r/f")), Ok(Ok_::Flag(false))));
         assert!(matches!(v.op(Op::Lstat(b"/r/f")), Err(Code::NotFound)));
     }
@@ -1600,18 +1895,18 @@ mod tests {
     #[test]
     fn link_loops_and_depth() {
         let v = vol(1 << 20);
-        link(&v, b"/b", b"/a").unwrap();
-        link(&v, b"/a", b"/b").unwrap();
+        link(&v, b"/b", b"/a").expect_ok();
+        link(&v, b"/a", b"/b").expect_ok();
         assert!(matches!(v.op(Op::Stat(b"/a")), Err(Code::LinkLoop)));
         assert!(matches!(v.op(Op::ReadDir(b"/a")), Err(Code::LinkLoop)));
         assert!(matches!(v.op(Op::Lstat(b"/a/child")), Err(Code::LinkLoop)));
         assert!(matches!(v.op(Op::Exists(b"/a")), Ok(Ok_::Flag(false))));
-        write(&v, b"/end", b"ok").unwrap();
+        write(&v, b"/end", b"ok").expect_ok();
         for i in 0..42 {
             let next = if i == 41 { std::string::String::from("/end") } else { std::format!("/s{}", i + 1) };
-            link(&v, next.as_bytes(), std::format!("/s{i}").as_bytes()).unwrap();
+            link(&v, next.as_bytes(), std::format!("/s{i}").as_bytes()).expect_ok();
         }
-        assert_eq!(read(&v, b"/s3").unwrap(), b"ok");
+        assert_eq!(read(&v, b"/s3").expect_ok(), b"ok");
         assert!(matches!(v.op(Op::ReadFile { path: b"/s2", offset: 0, len: 9 }), Err(Code::LinkLoop)));
     }
 
@@ -1622,21 +1917,21 @@ mod tests {
         let v = vol(1 << 22);
         let start = |v: &Vfs, cap| v.limit_link_hops(cap);
         // Deep chain: 39 hops resolve, the 40th of one component gives ELOOP.
-        write(&v, b"/end", b"ok").unwrap();
+        write(&v, b"/end", b"ok").expect_ok();
         for i in 0..42 {
             let next = if i == 41 { "/end".into() } else { fmt("/s", i + 1) };
-            link(&v, next.as_bytes(), fmt("/s", i).as_bytes()).unwrap();
+            link(&v, next.as_bytes(), fmt("/s", i).as_bytes()).expect_ok();
         }
         start(&v, u64::MAX);
-        assert_eq!(read(&v, b"/s3").unwrap(), b"ok");
+        assert_eq!(read(&v, b"/s3").expect_ok(), b"ok");
         assert_eq!(v.take_link_hops(), (39, false));
         assert!(matches!(v.op(Op::ReadFile { path: b"/s2", offset: 0, len: 9 }), Err(Code::LinkLoop)));
         assert_eq!(v.take_link_hops(), (40, false));
         // A listing follows a 42-link acyclic chain (no depth cap), within the window.
-        v.op(Op::Mkdir { path: b"/dir", recursive: false, mode: None }).unwrap();
+        v.op(Op::Mkdir { path: b"/dir", recursive: false, mode: None }).expect_ok();
         for i in 0..42 {
             let next = if i == 41 { "/dir".into() } else { fmt("/d", i + 1) };
-            link(&v, next.as_bytes(), fmt("/d", i).as_bytes()).unwrap();
+            link(&v, next.as_bytes(), fmt("/d", i).as_bytes()).expect_ok();
         }
         start(&v, u64::MAX);
         assert!(matches!(v.op(Op::ReadDir(b"/d0")), Ok(Ok_::Entries(_))));
@@ -1647,38 +1942,38 @@ mod tests {
         // Long path: three components of 39 hops each resolve (117 units); a 100-unit window refuses.
         for (j, (from, to)) in [("/a", "/A"), ("/A/b", "/B"), ("/B/c", "/C")].into_iter().enumerate() {
             if j < 2 {
-                v.op(Op::Mkdir { path: to.as_bytes(), recursive: false, mode: None }).unwrap();
+                v.op(Op::Mkdir { path: to.as_bytes(), recursive: false, mode: None }).expect_ok();
             }
             for i in 0..39 {
                 let next = if i == 38 { to.into() } else { fmt(from, i + 1) };
-                link(&v, next.as_bytes(), fmt(from, i).as_bytes()).unwrap();
+                link(&v, next.as_bytes(), fmt(from, i).as_bytes()).expect_ok();
             }
         }
-        write(&v, b"/C", b"ok").unwrap();
+        write(&v, b"/C", b"ok").expect_ok();
         start(&v, u64::MAX);
-        assert_eq!(read(&v, b"/a0/b0/c0").unwrap(), b"ok");
+        assert_eq!(read(&v, b"/a0/b0/c0").expect_ok(), b"ok");
         assert_eq!(v.take_link_hops(), (117, false));
         start(&v, 100);
         assert!(matches!(v.op(Op::Stat(b"/a0/b0/c0")), Err(Code::TooLarge)));
         assert_eq!(v.take_link_hops(), (100, true));
         // A 1000-component path through a link back to its parent repeats at once: ELOOP in 2 hops.
-        link(&v, b"/dir", b"/dir/l").unwrap();
+        link(&v, b"/dir", b"/dir/l").expect_ok();
         let long = std::format!("/dir{}", "/l".repeat(1000));
         start(&v, u64::MAX);
         assert!(matches!(v.op(Op::Stat(long.as_bytes())), Err(Code::LinkLoop)));
         assert_eq!(v.take_link_hops(), (2, false));
         // Loop: the repeat is the third lookup, for resolution and for listings alike.
-        link(&v, b"/y", b"/x").unwrap();
-        link(&v, b"/x", b"/y").unwrap();
+        link(&v, b"/y", b"/x").expect_ok();
+        link(&v, b"/x", b"/y").expect_ok();
         for op in [Op::Stat(b"/x"), Op::ReadDir(b"/x")] {
             start(&v, u64::MAX);
             assert!(matches!(v.op(op), Err(Code::LinkLoop)));
             assert_eq!(v.take_link_hops(), (3, false));
         }
         // A kernel mount charges its hops to the volume that routed the operation.
-        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
         let w = vol(1 << 20);
-        w.mount_vfs(b"/m", KRc::try_new_in(v, &meta).ok().unwrap()).unwrap();
+        w.mount_vfs(b"/m", KRc::try_new_in(v, &meta).ok().expect_ok()).expect_ok();
         start(&w, u64::MAX);
         assert!(matches!(w.op(Op::Stat(b"/m/x")), Err(Code::LinkLoop)));
         assert_eq!(w.take_link_hops(), (3, false));
@@ -1689,15 +1984,15 @@ mod tests {
         let v = vol(1 << 20);
         v.set_content_cap(12);
         // A reserved chunked write that cannot fit fails on its first chunk and keeps the prior bytes.
-        write(&v, b"/r", b"prior").unwrap();
+        write(&v, b"/r", b"prior").expect_ok();
         v.reserve_write(13);
         assert!(matches!(write(&v, b"/r", b"1234"), Err(Code::NoSpace)));
         v.reserve_write(8);
         let append = Op::WriteFile { path: b"/r", data: b"+", offset: None, truncate: false, mode: None, mtime_ms: None };
         assert!(matches!(v.op(append), Err(Code::NoSpace)));
-        assert_eq!(read(&v, b"/r").unwrap(), b"prior");
+        assert_eq!(read(&v, b"/r").expect_ok(), b"prior");
         v.reserve_write(12);
-        write(&v, b"/r", b"123").unwrap();
+        write(&v, b"/r", b"123").expect_ok();
         assert_eq!(v.retained_content_bytes(), 3);
     }
 
@@ -1705,41 +2000,47 @@ mod tests {
     fn hard_links_share_until_written_and_count_once() {
         let v = vol(1 << 20);
         v.set_content_cap(12);
-        write(&v, b"/a", b"12345678").unwrap();
-        v.op(Op::HardLink { source: b"/a", target: b"/sub/b" }).unwrap();
-        assert_eq!(info(&v, Op::Stat(b"/a")).unwrap().ino, info(&v, Op::Stat(b"/sub/b")).unwrap().ino);
-        assert_eq!(v.retained_content_bytes(), 8);
-        v.op(Op::Remove { path: b"/a", recursive: false, force: false }).unwrap();
+        write(&v, b"/a", b"12345678").expect_ok();
+        v.op(Op::HardLink { source: b"/a", target: b"/sub/b" }).expect_ok();
+        let (ia, ib) = (info(&v, Op::Stat(b"/a")).expect_ok().ino, info(&v, Op::Stat(b"/sub/b")).expect_ok().ino);
+        assert_eq!((ia == ib, v.retained_content_bytes()), (true, 8));
+        v.op(Op::Remove { path: b"/a", recursive: false, force: false }).expect_ok();
         assert!(matches!(write(&v, b"/c", b"12345"), Err(Code::NoSpace)));
-        write(&v, b"/c", b"1234").unwrap();
-        v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }).unwrap();
+        write(&v, b"/c", b"1234").expect_ok();
+        v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }).expect_ok();
         assert!(matches!(v.op(Op::HardLink { source: b"/d", target: b"/d2" }), Err(Code::Permission)));
         let v = vol(1 << 20);
-        write(&v, b"/x", b"old").unwrap();
-        v.op(Op::HardLink { source: b"/x", target: b"/y" }).unwrap();
-        v.op(Op::WriteFile { path: b"/y", data: b"+", offset: None, truncate: false, mode: None, mtime_ms: None }).unwrap();
-        assert_eq!((read(&v, b"/x").unwrap(), read(&v, b"/y").unwrap()), (b"old".to_vec(), b"old+".to_vec()));
-        assert_ne!(info(&v, Op::Stat(b"/x")).unwrap().ino, info(&v, Op::Stat(b"/y")).unwrap().ino);
+        write(&v, b"/x", b"old").expect_ok();
+        v.op(Op::HardLink { source: b"/x", target: b"/y" }).expect_ok();
+        v.op(Op::WriteFile { path: b"/y", data: b"+", offset: None, truncate: false, mode: None, mtime_ms: None }).expect_ok();
+        assert_eq!(
+            (
+                read(&v, b"/x").expect_ok(),
+                read(&v, b"/y").expect_ok(),
+                info(&v, Op::Stat(b"/x")).expect_ok().ino != info(&v, Op::Stat(b"/y")).expect_ok().ino
+            ),
+            (b"old".to_vec(), b"old+".to_vec(), true)
+        );
     }
 
     #[test]
     fn writes_chmod_and_utimes_follow_links() {
         let v = vol(1 << 20);
-        write(&v, b"/f", b"old").unwrap();
-        link(&v, b"/f", b"/s").unwrap();
-        write(&v, b"/s", b"new").unwrap();
-        assert_eq!(read(&v, b"/f").unwrap(), b"new");
-        v.op(Op::Chmod { path: b"/s", mode: 0o600 }).unwrap();
-        v.op(Op::Utimes { path: b"/s", atime_ms: 0, mtime_ms: 17 }).unwrap();
-        assert!(matches!(info(&v, Op::Stat(b"/f")), Ok(Stat { mode: 0o600, mtime_ms: 17, .. })));
-        assert!(matches!(info(&v, Op::Lstat(b"/s")), Ok(Stat { kind: Kind::Symlink, mode: 0o777, .. })));
-        link(&v, b"/new/file", b"/d").unwrap();
-        write(&v, b"/d", b"created").unwrap();
-        assert_eq!(read(&v, b"/new/file").unwrap(), b"created");
-        v.op(Op::Mkdir { path: b"/tmp", recursive: false, mode: None }).unwrap();
-        link(&v, b"/tmp", b"/tl").unwrap();
-        v.op(Op::CreateExclusive { path: b"/tl/priv", mode: 0o600, directory: false }).unwrap();
-        assert_eq!(info(&v, Op::Stat(b"/tmp/priv")).unwrap().mode, 0o600);
+        write(&v, b"/f", b"old").expect_ok();
+        link(&v, b"/f", b"/s").expect_ok();
+        write(&v, b"/s", b"new").expect_ok();
+        assert_eq!(read(&v, b"/f").expect_ok(), b"new");
+        v.op(Op::Chmod { path: b"/s", mode: 0o600 }).expect_ok();
+        v.op(Op::Utimes { path: b"/s", atime_ms: 0, mtime_ms: 17 }).expect_ok();
+        let (f, s) = (info(&v, Op::Stat(b"/f")).expect_ok(), info(&v, Op::Lstat(b"/s")).expect_ok());
+        assert_eq!((f.mode, f.mtime_ms, s.kind, s.mode), (0o600, 17, Kind::Symlink, 0o777));
+        link(&v, b"/new/file", b"/d").expect_ok();
+        write(&v, b"/d", b"created").expect_ok();
+        assert_eq!(read(&v, b"/new/file").expect_ok(), b"created");
+        v.op(Op::Mkdir { path: b"/tmp", recursive: false, mode: None }).expect_ok();
+        link(&v, b"/tmp", b"/tl").expect_ok();
+        v.op(Op::CreateExclusive { path: b"/tl/priv", mode: 0o600, directory: false }).expect_ok();
+        assert_eq!(info(&v, Op::Stat(b"/tmp/priv")).expect_ok().mode, 0o600);
         assert!(matches!(v.op(Op::CreateExclusive { path: b"/d", mode: 0, directory: false }), Err(Code::Exists)));
         assert!(matches!(v.op(Op::CreateExclusive { path: b"/no/f", mode: 0, directory: false }), Err(Code::NotFound)));
     }
@@ -1748,28 +2049,27 @@ mod tests {
     fn copy_and_rename() {
         let v = vol(1 << 20);
         v.set_content_cap(10);
-        write(&v, b"/big", b"0123456789").unwrap();
-        v.op(Op::Rename { source: b"/big", target: b"/sub/moved" }).unwrap();
-        assert_eq!(read(&v, b"/sub/moved").unwrap(), b"0123456789");
+        write(&v, b"/big", b"0123456789").expect_ok();
+        v.op(Op::Rename { source: b"/big", target: b"/sub/moved" }).expect_ok();
+        assert_eq!(read(&v, b"/sub/moved").expect_ok(), b"0123456789");
         assert!(matches!(v.op(Op::Copy { source: b"/sub/moved", target: b"/c", recursive: false }), Err(Code::NoSpace)));
         assert!(matches!(v.op(Op::Copy { source: b"/sub", target: b"/s2", recursive: false }), Err(Code::IsDirectory)));
         assert!(matches!(v.op(Op::Rename { source: b"/sub", target: b"/sub/x" }), Err(Code::Invalid)));
-        v.op(Op::Rename { source: b"/sub", target: b"/dst" }).unwrap();
+        v.op(Op::Rename { source: b"/sub", target: b"/dst" }).expect_ok();
         assert!(matches!(v.op(Op::Exists(b"/sub")), Ok(Ok_::Flag(false))));
-        link(&v, b"/target", b"/l").unwrap();
-        v.op(Op::Copy { source: b"/l", target: b"/l2", recursive: false }).unwrap();
-        assert_eq!(path_of(&v, Op::ReadLink(b"/l2")).unwrap(), b"/target");
+        link(&v, b"/target", b"/l").expect_ok();
+        v.op(Op::Copy { source: b"/l", target: b"/l2", recursive: false }).expect_ok();
+        assert_eq!(path_of(&v, Op::ReadLink(b"/l2")).expect_ok(), b"/target");
         v.set_content_cap(100);
-        v.op(Op::Copy { source: b"/dst", target: b"/l", recursive: true }).unwrap();
-        assert_eq!(path_of(&v, Op::ReadLink(b"/l")).unwrap(), b"/target");
+        v.op(Op::Copy { source: b"/dst", target: b"/l", recursive: true }).expect_ok();
+        assert_eq!(path_of(&v, Op::ReadLink(b"/l")).expect_ok(), b"/target");
         assert!(matches!(v.op(Op::Lstat(b"/l/moved")), Err(Code::NotFound)));
     }
 
     #[test]
     fn lazy_stubs_report_tokens_and_materialize() {
         let v = vol(1 << 20);
-        let Ok(Ok_::Path(token)) = v.op(Op::WriteLazy { path: b"/dir/lazy", mode: 0o640, mtime_ms: Some(5) }) else { panic!() };
-        let token = token.as_slice().to_vec();
+        let token = path_of(&v, Op::WriteLazy { path: b"/dir/lazy", mode: 0o640, mtime_ms: Some(5) }).expect_ok();
         assert_eq!(token.split(|&c| c == 0).nth(4), Some(&b"/dir/lazy"[..]));
         assert!(matches!(v.op(Op::Exists(b"/dir/lazy")), Ok(Ok_::Flag(true))));
         assert!(matches!(v.op(Op::ReadDir(b"/dir")), Ok(Ok_::Entries(_))));
@@ -1778,22 +2078,20 @@ mod tests {
             _ => panic!(),
         }
         assert!(matches!(v.op_detailed(Op::ReadDirPlus(b"/dir")), Err((Code::Unsupported, _))));
-        v.op(Op::Copy { source: b"/dir/lazy", target: b"/copy", recursive: false }).unwrap();
+        v.op(Op::Copy { source: b"/dir/lazy", target: b"/copy", recursive: false }).expect_ok();
         let mut body = KChunks::new_in(&v.scratch);
-        body.try_append(b"computed").unwrap();
-        v.materialize_lazy(&token, &mut body).unwrap();
-        assert_eq!(read(&v, b"/dir/lazy").unwrap(), b"computed");
+        body.try_append(b"computed").expect_ok();
+        v.materialize_lazy(&token, &mut body).expect_ok();
+        assert_eq!(read(&v, b"/dir/lazy").expect_ok(), b"computed");
         assert!(matches!(info(&v, Op::Stat(b"/dir/lazy")), Ok(Stat { mode: 0o640, mtime_ms: 5, size: 8, .. })));
         assert!(matches!(v.op(Op::ReadFile { path: b"/copy", offset: 0, len: 9 }), Err(Code::Unsupported)));
         match v.op(Op::Walk { root: b"/", max_depth: 2, max_entries: 9 }) {
             Err(Code::Unsupported) => {}
             _ => panic!("the copied stub is still lazy"),
         }
-        write(&v, b"/copy", b"x").unwrap();
-        match v.op(Op::Walk { root: b"/", max_depth: 1, max_entries: 9 }).unwrap() {
-            Ok_::EntriesPlus(e) => assert_eq!(e.iter().map(|(p, _)| p.as_slice().to_vec()).collect::<std::vec::Vec<_>>(), [b"/copy".to_vec(), b"/dir".to_vec()]),
-            _ => panic!(),
-        }
+        write(&v, b"/copy", b"x").expect_ok();
+        let walked = entries_plus(&v, Op::Walk { root: b"/", max_depth: 1, max_entries: 9 }).expect_ok();
+        assert_eq!(walked.iter().map(|(p, _)| p.as_slice().to_vec()).collect::<std::vec::Vec<_>>(), [b"/copy".to_vec(), b"/dir".to_vec()]);
         assert!(matches!(v.op(Op::Walk { root: b"/", max_depth: 2, max_entries: 2 }), Err(Code::TooLarge)));
     }
 
@@ -1802,54 +2100,52 @@ mod tests {
         let v = vol(1 << 20);
         assert!(v.is_pristine());
         for _ in 0..1000 {
-            write(&v, b"/a", b"x").unwrap();
+            write(&v, b"/a", b"x").expect_ok();
         }
-        assert_eq!(v.take_dirty().unwrap().len(), 1);
-        v.op(Op::Rename { source: b"/a", target: b"/b" }).unwrap();
-        let d = v.take_dirty().unwrap();
+        assert_eq!(v.take_dirty().expect_ok().len(), 1);
+        v.op(Op::Rename { source: b"/a", target: b"/b" }).expect_ok();
+        let d = v.take_dirty().expect_ok();
         let d: std::vec::Vec<_> = d.iter().map(|e| (e.path.as_slice().to_vec(), e.removed)).collect();
         assert_eq!(d, [(b"/a".to_vec(), true), (b"/b".to_vec(), false)]);
-        assert!(v.take_dirty().unwrap().is_empty());
+        assert!(v.take_dirty().expect_ok().is_empty());
     }
 
     #[test]
     fn kernel_mounts_route_guard_and_cross_copy() {
-        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
-        let a = KRc::try_new_in(vol(1 << 20), &meta).ok().unwrap();
-        let b = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).unwrap(), &meta).ok().unwrap();
-        assert_eq!(a.mount_vfs(b"/", b.clone()), Err(Code::Invalid));
-        assert_eq!(a.mount_vfs(b"/self", a.clone()), Err(Code::Invalid));
-        a.mount_vfs(b"/mnt/b", b.clone()).unwrap();
-        assert_eq!(b.mount_vfs(b"/a", a.clone()), Err(Code::Invalid));
-        assert_eq!(a.mount_vfs(b"/mnt", b.clone()), Err(Code::Invalid));
-        write(&a, b"/mnt/b/f", b"in-b").unwrap();
-        assert_eq!(read(&b, b"/f").unwrap(), b"in-b");
+        let meta = Budget::root(LimitId::HEADROOM, u64::MAX).expect_ok();
+        let a = KRc::try_new_in(vol(1 << 20), &meta).ok().expect_ok();
+        let b = KRc::try_new_in(Vfs::create(1 << 20, LimitId(30)).expect_ok(), &meta).ok().expect_ok();
+        let mut refusals = std::vec![a.mount_vfs(b"/", b.clone()), a.mount_vfs(b"/self", a.clone())];
+        a.mount_vfs(b"/mnt/b", b.clone()).expect_ok();
+        refusals.push(b.mount_vfs(b"/a", a.clone()));
+        refusals.push(a.mount_vfs(b"/mnt", b.clone()));
+        assert_eq!(refusals, [Err(Code::Invalid); 4]);
+        write(&a, b"/mnt/b/f", b"in-b").expect_ok();
+        assert_eq!(read(&b, b"/f").expect_ok(), b"in-b");
         assert!(matches!(a.op(Op::Remove { path: b"/mnt/b", recursive: true, force: false }), Err(Code::Busy)));
         assert!(matches!(a.op(Op::Remove { path: b"/mnt", recursive: true, force: false }), Err(Code::Busy)));
         assert!(matches!(a.op(Op::Rename { source: b"/mnt/b", target: b"/x" }), Err(Code::Busy)));
         assert!(matches!(a.op(Op::HardLink { source: b"/mnt/b/f", target: b"/h" }), Err(Code::CrossDevice)));
-        a.op(Op::HardLink { source: b"/mnt/b/f", target: b"/mnt/b/g" }).unwrap();
-        a.op(Op::Copy { source: b"/mnt/b/f", target: b"/c", recursive: false }).unwrap();
-        a.op(Op::Rename { source: b"/c", target: b"/mnt/b/d/c" }).unwrap();
-        assert_eq!(read(&b, b"/d/c").unwrap(), b"in-b");
+        a.op(Op::HardLink { source: b"/mnt/b/f", target: b"/mnt/b/g" }).expect_ok();
+        a.op(Op::Copy { source: b"/mnt/b/f", target: b"/c", recursive: false }).expect_ok();
+        a.op(Op::Rename { source: b"/c", target: b"/mnt/b/d/c" }).expect_ok();
+        assert_eq!(read(&b, b"/d/c").expect_ok(), b"in-b");
         assert!(matches!(a.op(Op::Exists(b"/c")), Ok(Ok_::Flag(false))));
-        let Ok_::Paths(p) = a.op(Op::AllPaths).unwrap() else { panic!() };
+        let p = all_paths(&a).expect_ok();
         assert!(p.iter().any(|p| p.as_slice() == b"/mnt") && p.iter().any(|p| p.as_slice() == b"/mnt/b/d/c"));
-        a.unmount(b"/mnt/b").unwrap();
+        a.unmount(b"/mnt/b").expect_ok();
         assert!(matches!(a.op(Op::Exists(b"/mnt/b/f")), Ok(Ok_::Flag(false))));
     }
 
     #[test]
     fn write_read_stat_and_paths() {
         let v = vol(1 << 20);
-        write(&v, b"/a.txt", b"hello").unwrap();
-        assert_eq!(read(&v, b"/a.txt").unwrap(), b"hello");
-        assert_eq!(read(&v, b"//x/../a.txt/.").unwrap(), b"hello");
-        match v.op(Op::Stat(b"/a.txt")).unwrap() {
-            Ok_::Info(s) => assert_eq!((s.kind, s.size, s.mode), (Kind::File, 5, 0o644)),
-            _ => panic!(),
-        }
-        write(&v, b"/no/dir/f", b"x").unwrap();
+        write(&v, b"/a.txt", b"hello").expect_ok();
+        assert_eq!(read(&v, b"/a.txt").expect_ok(), b"hello");
+        assert_eq!(read(&v, b"//x/../a.txt/.").expect_ok(), b"hello");
+        let s = info(&v, Op::Stat(b"/a.txt")).expect_ok();
+        assert_eq!((s.kind, s.size, s.mode), (Kind::File, 5, 0o644));
+        write(&v, b"/no/dir/f", b"x").expect_ok();
         assert!(matches!(v.op(Op::Stat(b"/no/dir")), Ok(Ok_::Info(Stat { kind: Kind::Dir, mode: 0o755, .. }))));
         assert!(matches!(v.op(Op::Stat(b"/zzz")), Err(Code::NotFound)));
         assert!(matches!(v.op(Op::Exists(b"/../..")), Ok(Ok_::Flag(true))));
@@ -1858,58 +2154,53 @@ mod tests {
     #[test]
     fn append_and_offset_and_truncate() {
         let v = vol(1 << 20);
-        write(&v, b"/f", b"abc").unwrap();
-        v.op(Op::WriteFile { path: b"/f", data: b"de", offset: None, truncate: false, mode: None, mtime_ms: None }).unwrap();
-        assert_eq!(read(&v, b"/f").unwrap(), b"abcde");
-        v.op(Op::WriteFile { path: b"/f", data: b"X", offset: Some(7), truncate: false, mode: None, mtime_ms: None }).unwrap();
-        assert_eq!(read(&v, b"/f").unwrap(), b"abcde\0\0X");
-        write(&v, b"/f", b"z").unwrap();
-        assert_eq!(read(&v, b"/f").unwrap(), b"z");
+        write(&v, b"/f", b"abc").expect_ok();
+        v.op(Op::WriteFile { path: b"/f", data: b"de", offset: None, truncate: false, mode: None, mtime_ms: None }).expect_ok();
+        assert_eq!(read(&v, b"/f").expect_ok(), b"abcde");
+        v.op(Op::WriteFile { path: b"/f", data: b"X", offset: Some(7), truncate: false, mode: None, mtime_ms: None }).expect_ok();
+        assert_eq!(read(&v, b"/f").expect_ok(), b"abcde\0\0X");
+        write(&v, b"/f", b"z").expect_ok();
+        assert_eq!(read(&v, b"/f").expect_ok(), b"z");
     }
 
     #[test]
     fn mkdir_read_dir_remove() {
         let v = vol(1 << 20);
-        v.op(Op::Mkdir { path: b"/d/e/f", recursive: true, mode: None }).unwrap();
+        v.op(Op::Mkdir { path: b"/d/e/f", recursive: true, mode: None }).expect_ok();
         assert!(matches!(v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }), Err(Code::Exists)));
         assert!(matches!(v.op(Op::Mkdir { path: b"/x/y", recursive: false, mode: None }), Err(Code::NotFound)));
-        write(&v, b"/d/b", b"1").unwrap();
-        write(&v, b"/d/a", b"1").unwrap();
-        match v.op(Op::ReadDir(b"/d")).unwrap() {
-            Ok_::Entries(e) => {
-                let names: std::vec::Vec<_> = e.iter().map(|(n, k)| (n.as_slice().to_vec(), *k)).collect();
-                assert_eq!(names, [(b"a".to_vec(), Kind::File), (b"b".to_vec(), Kind::File), (b"e".to_vec(), Kind::Dir)]);
-            }
-            _ => panic!(),
-        }
+        write(&v, b"/d/b", b"1").expect_ok();
+        write(&v, b"/d/a", b"1").expect_ok();
+        let names: std::vec::Vec<_> = entries(&v, Op::ReadDir(b"/d")).expect_ok().iter().map(|(n, k)| (n.as_slice().to_vec(), *k)).collect();
+        assert_eq!(names, [(b"a".to_vec(), Kind::File), (b"b".to_vec(), Kind::File), (b"e".to_vec(), Kind::Dir)]);
         assert!(matches!(v.op(Op::Remove { path: b"/d", recursive: false, force: false }), Err(Code::NotEmpty)));
-        v.op(Op::Remove { path: b"/d", recursive: true, force: false }).unwrap();
+        v.op(Op::Remove { path: b"/d", recursive: true, force: false }).expect_ok();
         assert!(matches!(v.op(Op::Stat(b"/d/e")), Err(Code::NotFound)));
         assert!(matches!(v.op(Op::Remove { path: b"/d", recursive: false, force: false }), Err(Code::NotFound)));
-        v.op(Op::Remove { path: b"/d", recursive: false, force: true }).unwrap();
+        v.op(Op::Remove { path: b"/d", recursive: false, force: true }).expect_ok();
     }
 
     #[test]
     fn directory_scan_resumes_at_or_after_its_cursor() {
         let v = vol(1 << 20);
-        v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }).unwrap();
+        v.op(Op::Mkdir { path: b"/d", recursive: false, mode: None }).expect_ok();
         let names: std::vec::Vec<_> = (0..128).map(|i| std::format!("/d/{i:03}")).collect();
         for name in &names {
-            write(&v, name.as_bytes(), b"").unwrap();
+            write(&v, name.as_bytes(), b"").expect_ok();
         }
         for (i, name) in names.iter().enumerate() {
             let mut first = None;
             v.scan_dir(b"/d", Some(name.as_bytes()), |key, _| {
                 first = Some(key.to_vec());
                 Ok::<_, Code>(ControlFlow::Break(()))
-            }).unwrap();
+            }).expect_ok();
             assert_eq!(first.as_deref(), Some(name.as_bytes()));
             let after = std::format!("{name}x");
             let mut rest = std::vec::Vec::new();
             v.scan_dir(b"/d", Some(after.as_bytes()), |key, _| {
                 rest.push(key.to_vec());
                 Ok::<_, Code>(ControlFlow::Continue(()))
-            }).unwrap();
+            }).expect_ok();
             assert!(rest.iter().map(|key| key.as_slice()).eq(names[i + 1..].iter().map(|name| name.as_bytes())));
         }
     }
@@ -1918,7 +2209,7 @@ mod tests {
     fn budget_gives_no_space() {
         let v = vol(4096);
         let contents = [42; 64];
-        write(&v, b"/a", &contents).unwrap();
+        write(&v, b"/a", &contents).expect_ok();
         let used = v.used_bytes();
         assert!(matches!(write(&v, b"/b", &[0u8; 4096]), Err(Code::NoSpace)));
         assert!(matches!(v.op(Op::Exists(b"/b")), Ok(Ok_::Flag(false))));
@@ -1926,7 +2217,7 @@ mod tests {
             path: b"/a", data: &[0; 4096], offset: Some(7), truncate: true, mode: Some(0o600), mtime_ms: Some(17),
         }), Err(Code::NoSpace)));
         assert_eq!(v.used_bytes(), used);
-        assert_eq!(read(&v, b"/a").unwrap(), contents);
+        assert_eq!(read(&v, b"/a").expect_ok(), contents);
         assert!(matches!(v.op(Op::Stat(b"/a")), Ok(Ok_::Info(Stat { mode: 0o644, mtime_ms: 0, .. }))));
     }
 
@@ -1935,7 +2226,7 @@ mod tests {
     fn test_file_allocator_charges_the_key_and_preserves_directories() {
         let v = vol(4096);
         assert_eq!(v.allocate_file(b"/", 0), Ok(false));
-        assert_eq!(v.stat_normalized(b"/").unwrap().kind, Kind::Dir);
+        assert_eq!(v.stat_normalized(b"/").expect_ok().kind, Kind::Dir);
         let path = [b"/".as_slice(), &[b'x'; 4096]].concat();
         let used = v.used_bytes();
         assert_eq!(v.allocate_file(&path, 0), Err(MemError::Limit(LimitId(30))));

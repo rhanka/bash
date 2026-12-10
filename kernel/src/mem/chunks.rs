@@ -12,7 +12,7 @@ use super::budget::Budget;
 use super::clone::TryClone;
 use super::error::{MemError, MemResult};
 use super::vec::KVec;
-use super::alloc::alloc::{alloc, dealloc, realloc, Layout};
+use super::alloc::alloc::{realloc, Layout};
 use core::ptr::{self, NonNull};
 
 /// Growable byte sequence stored in chunks. Growth keeps existing full chunks in place. Not `Send`.
@@ -64,36 +64,28 @@ impl KChunks {
     }
 
     fn block_alloc(&self, cap: usize) -> MemResult<NonNull<u8>> {
-        self.budget.charge(cap as u64)?;
-        // SAFETY: `cap` is non-zero.
-        let p = unsafe { alloc(layout(cap)) };
-        match NonNull::new(p) {
-            Some(p) => Ok(p),
-            None => {
-                self.budget.release(cap as u64);
-                Err(MemError::Ceiling)
+        // `cap` is non-zero (at least `MIN_BLOCK`).
+        match super::budget::alloc_charged(cap, 1, &self.budget) {
+            Ok(raw) => {
+                // SAFETY: `alloc_charged` returns only a checked non-null block.
+                Ok(unsafe { NonNull::new_unchecked(raw) })
             }
+            Err(e) => Err(e),
         }
     }
 
     fn block_free(&self, p: NonNull<u8>, cap: usize) {
-        // SAFETY: `p` is a live block of `cap` bytes obtained from `block_alloc`/`block_resize`.
-        unsafe { dealloc(p.as_ptr(), layout(cap)) };
-        self.budget.release(cap as u64);
+        // `p` is a live block of `cap` bytes obtained from `block_alloc`/`block_resize`.
+        super::budget::free_charged(p.as_ptr(), cap, 1, &self.budget);
     }
 
     /// Grows a block to `new` bytes (charging first).
     fn block_grow(&self, p: NonNull<u8>, old: usize, new: usize) -> MemResult<NonNull<u8>> {
-        self.budget.charge((new - old) as u64)?;
-        // SAFETY: `p` is a live block of `old` bytes; `new` is larger and non-zero.
-        let q = unsafe { realloc(p.as_ptr(), layout(old), new) };
-        match NonNull::new(q) {
-            Some(q) => Ok(q),
-            None => {
-                self.budget.release((new - old) as u64);
-                Err(MemError::Ceiling)
-            }
-        }
+        // `p` is a live block of `old` bytes; `new` is larger and non-zero. Bytes are elements of
+        // size 1 at alignment 1 for the shared growth inner.
+        let raw = super::vec::grow_raw(p.as_ptr(), old, new, 1, 1, &self.budget)?;
+        // SAFETY: `grow_raw` returns only a checked non-null block.
+        Ok(unsafe { NonNull::new_unchecked(raw) })
     }
 
     /// Shrinks a block to `new` bytes; returns the block and its capacity (unchanged if the allocator refused).

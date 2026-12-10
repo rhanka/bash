@@ -497,5 +497,6 @@ mod tests {
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
+        assert_eq!(coverage_id("bash:cmd:NoSuchFeature"), None);
     }
 }

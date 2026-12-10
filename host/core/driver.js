@@ -53,7 +53,7 @@ export function envToObject(list) {
 }
 
 export function fatalResult(B, meter) {
-  const r = { stdout: "", stderr: FATAL_STDERR, exitCode: 1, env: nullObject(Object.entries(B.initialEnv)) };
+  const r = { stdout: "", stderr: FATAL_STDERR, exitCode: 1, env: earlyEnv(B, []) };
   Object.defineProperty(r, "fatal", { value: true, enumerable: false });
   if (meter) Object.assign(meter, { status: "failed", stderrBytes: r.stderr.length });
   return r;
@@ -111,7 +111,8 @@ export function runSync(gen) {
  * @param {object} o normalized options: { env: [name, value][], envGiven, replaceEnv, cwd, rawScript, stdin: Uint8Array, args: string[], signal, bypass, parent }
  */
 export function* execLoop(B, script, o) {
-  const inst = B.holder.instance;
+  // Only a lazy holder reaches this point unattached (a first `exec`); the setup has already run.
+  const inst = B.holder.attachNow();
   inst.check();
   const L = B.limits;
   // Pre-checks (7.3 step 1): nothing is lowered, no kernel call is made.
@@ -176,7 +177,10 @@ export function* execLoop(B, script, o) {
         // (spec L7a 7.23). A missing directory or a lost separate volume keeps the request.
         const st = fsState(B.volumeFs ?? B.rootFs);
         try {
-          const r = st.holder.instance.call(() => st.vfs.op({ tag: "real-path", val: utf8(candidate) }));
+          // The fiber's store is attached by now; a lazy holder is taken as it is, never attached here.
+          const target = st.holder.instance;
+          if (!target) throw new KernelPoisonedError();
+          const r = target.call(() => st.vfs.op({ tag: "real-path", val: utf8(candidate) }));
           const path = r.tag === "ok" && decodeUtf8(r.val.val);
           if (path && !stringLimit([path], L.maxStringLength, B.headroom)) cwd = path;
         } catch {
@@ -298,11 +302,12 @@ function finish(x, er) {
   const env = envToObject(er.env);
   const { meter } = x;
   let stderr = decodeUtf8(concat(x.err), meter && ((bytes) => { meter.stderrBytes = bytes; }));
-  if (x.err.length === 0) {
+  const aborted = er.status === "aborted" || er.status === "deadline";
+  if (!x.err.length) {
     if (er.status === "limit-exceeded" && er.limitName) {
       stderr = `bash: ${er.limitName} exceeded\n`;
     }
-    if (er.status === "aborted" || er.status === "deadline") stderr = "bash: execution aborted\n";
+    if (aborted) stderr = "bash: execution aborted\n";
     if (meter) meter.stderrBytes = stderr.length;
   }
   const bytes = concat(x.out);
@@ -317,7 +322,7 @@ function finish(x, er) {
   if (er.stdoutKind === "bytes") r.stdoutKind = "bytes";
   if (meter) {
     meter.status = er.status;
-    meter.limitReason = er.status === "aborted" || er.status === "deadline" ? er.status : er.limitName;
+    meter.limitReason = aborted ? er.status : er.limitName;
     if (er.stdoutKind === "bytes") meter.stdoutBytes = bytes.length;
   }
   return r;
@@ -341,10 +346,14 @@ function finish(x, er) {
 /** Served outcome of one synchronous volume batch; exported for the L7c bound tests. */
 export function serveKernelVolume(x, pc, volFs) {
   const ops = pc.req.val.ops;
-  const bound = Math.min(1 << 20, Math.floor(x.B.headroom / 2));
+  const bound = Math.min(1 << 20, x.B.headroom / 2);
   const st = fsState(volFs);
+  // A lazy holder behind a mount is never attached from here: an unattached one gives `io` per op, as a
+  // lost one does.
   const target = st.holder.instance;
-  const io = (op) => ({ tag: "err", val: { code: "io", path: batchOpPath(op) } });
+  const io = (op) => ({ tag: "err", val: { code: "io",
+    path: op.tag === "symlink" ? op.val.target : op.val instanceof Uint8Array ? op.val
+      : op.val?.path ?? op.val?.root ?? op.val?.source ?? utf8("/") } });
   if (!target || target.poisoned) return { outcome: { tag: "fs", val: ops.map(io) } };
   let request = 0;
   for (const op of ops) request += REQ_FIXED + payloadBytes(op.val);
@@ -409,10 +418,6 @@ function resultSize(r) {
   return RES_FIXED + 32;
 }
 
-function batchOpPath({ tag, val }) {
-  return tag === "symlink" ? val.target : val instanceof Uint8Array ? val : val?.path ?? val?.root ?? val?.source ?? utf8("/");
-}
-
 function* serve(x, pc) {
   const B = x.B;
   const req = pc.req;
@@ -457,4 +462,3 @@ export function addHostPathHints(...paths) {
     if (p && p !== "/") hostPathHints.add(p);
   }
 }
-

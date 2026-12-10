@@ -147,7 +147,7 @@ impl<V> OrderedNames<V> {
         let replaced = self.index.try_insert(key.clone(), seq)?;
         debug_assert!(replaced.is_none());
         self.entries.try_push((seq, key.clone(), value))?;
-        Ok(&self.entries.last().expect("just appended").1)
+        Ok(&self.entries[self.entries.len() - 1].1)
     }
 
     pub(crate) fn removal_bytes(&self, key: &Name) -> usize {
