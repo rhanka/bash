@@ -67,24 +67,24 @@ hand-written changed lines (recorded snapshots are generated output).
   - [x] Confirm worktree `tmp/l9b-s5`, branch `feat/l9b-s5-create-remove` on `spec/l9b`.
   - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
   - [x] Baseline build: `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c` = 406139; R4 panic sites = 3596.
-- [ ] **Lot 1 — Support**
-  - [ ] `CmdCtx::next_random` (spec section 4.4) and coverage count 225 -> 243.
-  - [ ] `kernel/src/cmd/support/fs_err.rs` (spec section 4.2).
-  - [ ] `kernel/src/cmd/support/date_parse.rs` (sections 5.8.1 and 5.23).
-  - [ ] Lot gate: `cargo test` for the kernel compiles; narrow `cargo test cmd` green.
-- [ ] **Lot 2 — mkdir, rmdir, rm**
-  - [ ] The three command files (sections 5.20-5.22) on the section 4.3 pattern.
-  - [ ] Lot gate: release build (`node tools/build.mjs`) green; manual smoke in node.
-- [ ] **Lot 3 — touch, chmod, mktemp**
-  - [ ] The three command files (sections 5.23-5.25).
-  - [ ] Lot gate: release build green; manual smoke in node.
-- [ ] **Lot 4 — Cases and tests**
-  - [ ] 30 case files `test/cases/l9b-s5/` (section 6.5), snapshots recorded with the oracle.
-  - [ ] `test/parity/l9b-s5.test.mjs` modelled on `test/parity/l9b1.test.mjs`, Group D direct assertions.
-  - [ ] `test/l9b-s5-direct.test.mjs`: stored touch times, mktemp modes/charset, exit codes, limitName.
-  - [ ] Registry assertions in `test/l2.test.mjs` / `test/l1b-exec.test.mjs` recomputed from the built registry.
-  - [ ] Lot gate: `node --test test/parity/l9b-s5.test.mjs test/l9b-s5-direct.test.mjs` green; negative controls quoted in the report.
+- [x] **Lot 1 — Support**
+  - [x] `CmdCtx::next_random` (spec section 4.4) and coverage count 225 -> 243 (landed per command, Lot 2/3).
+  - [x] `kernel/src/cmd/support/fs_err.rs` (spec section 4.2).
+  - [x] `kernel/src/cmd/support/date_parse.rs` (sections 5.8.1 and 5.23).
+  - [x] Lot gate: `cargo test` for the kernel compiles; narrow `cargo test cmd` green.
+- [x] **Lot 2 — mkdir, rmdir, rm**
+  - [x] The three command files (sections 5.20-5.22) on the section 4.3 pattern.
+  - [x] Lot gate: release build (`node tools/build.mjs`) green; manual smoke in node.
+- [x] **Lot 3 — touch, chmod, mktemp**
+  - [x] The three command files (sections 5.23-5.25).
+  - [x] Lot gate: release build green; manual smoke in node.
+- [x] **Lot 4 — Cases and tests**
+  - [x] 30 case files `test/cases/l9b-s5/` (section 6.5), snapshots recorded with the oracle.
+  - [x] `test/parity/l9b-s5.test.mjs` modelled on `test/parity/l9b1.test.mjs`, Group D direct assertions.
+  - [x] `test/l9b-s5-direct.test.mjs`: stored touch times, mktemp modes/charset, exit codes, limitName.
+  - [x] Registry assertions in `test/l2.test.mjs` / `test/l1b-exec.test.mjs` recomputed from the built registry.
+  - [x] Lot gate: `node --test test/parity/l9b-s5.test.mjs test/l9b-s5-direct.test.mjs` green; negative controls quoted in the report.
 - [ ] **Lot N — Final validation**
-  - [ ] Size delta at or under the 5300-byte cap; R4 delta reported (production/test split).
-  - [ ] Bundle the branch for the conductor; write `tmp/REPORT.md`.
+  - [ ] Size delta at or under the 5300-byte cap; R4 delta reported (production/test split). (Over cap: see `tmp/REPORT.md`.)
+  - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
