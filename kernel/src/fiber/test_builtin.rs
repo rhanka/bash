@@ -145,11 +145,44 @@ fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) 
 
 enum TestTask { Eval(usize, usize), Not, Logic { and: bool, rhs: (usize, usize) } }
 
+fn unary2_node(args: &[KBytes], nodes: &mut KVec<Node>, budget: &Budget) -> Result<usize, Fail> {
+    let a0 = args[0].as_slice();
+    if a0 == b"!" {
+        let s = push_node(nodes, budget, NodeKind::Str(1))?;
+        return push_node(nodes, budget, NodeKind::Not(s));
+    }
+    if a0.len() == 2 && a0[0] == b'-' {
+        if let Some(u) = unary_kind(a0) { return push_node(nodes, budget, NodeKind::Unary(u, 1)); }
+    }
+    push_node(nodes, budget, NodeKind::False)
+}
+
+fn parse_entry(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) -> Result<Result<usize, ParseErr>, Fail> {
+    let budget = ctx.live_budget().clone();
+    let n = args.len();
+    if n == 0 { return Ok(Ok(push_node(nodes, &budget, NodeKind::False)?)); }
+    if n == 1 { return Ok(Ok(push_node(nodes, &budget, NodeKind::Str(0))?)); }
+    if n == 2 && args[0].as_slice() != b"(" { return Ok(Ok(unary2_node(args, nodes, &budget)?)); }
+    if n == 3 {
+        if let Some(op) = binary_op_of_arg(args[1].as_slice()) { return Ok(Ok(push_node(nodes, &budget, NodeKind::Binary(op, 0, 2, true))?)); }
+    }
+    if n == 4 && args[0].as_slice() == b"!" {
+        if let Some(op) = binary_op_of_arg(args[2].as_slice()) {
+            let b = push_node(nodes, &budget, NodeKind::Binary(op, 1, 3, true))?;
+            return Ok(Ok(push_node(nodes, &budget, NodeKind::Not(b))?));
+        }
+    }
+    parse_descent(ctx, args, nodes)
+}
+
 struct TestFrame {
     args: KVec<KBytes>,
+    nodes: KVec<Node>,
     tasks: KVec<TestTask>,
     vals: KVec<bool>,
-    probe: Option<(TestOp, VfsAccess)>,
+    probe: Option<Probe>,
+    parsed: bool,
+    done: Option<i32>,
 }
 
 fn is_unary_flag(arg: &[u8]) -> bool {
@@ -212,15 +245,27 @@ fn split_logic(s: &[KBytes], op: &[u8]) -> Option<usize> {
 }
 
 impl TestFrame {
+    fn abort(&mut self, code: i32) {
+        self.done = Some(code);
+        self.tasks.clear();
+    }
+
     fn step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
-            if let Some((op, mut access)) = self.probe.take() {
-                match access.poll(ctx, outcome.take())? {
-                    VfsPoll::Pending(poll) => { self.probe = Some((op, access)); return Ok(poll); }
-                    VfsPoll::Ready(res) => {
-                        let info = match res { Ok(VfsReply::Info(s)) => Some(s), _ => None };
-                        self.vals.try_push(test_predicate(op, info))?;
-                    }
+            if let Some(code) = self.done { return Ok(CmdPoll::Done(code)); }
+            if let Some(probe) = self.probe.take() {
+                match probe {
+                    Probe::Stat(op, mut access) => match access.poll(ctx, outcome.take())? {
+                        VfsPoll::Pending(poll) => { self.probe = Some(Probe::Stat(op, access)); return Ok(poll); }
+                        VfsPoll::Ready(res) => {
+                            let info = match res { Ok(VfsReply::Info(s)) => Some(s), _ => None };
+                            self.vals.try_push(test_predicate(op, info))?;
+                        }
+                    },
+                    Probe::Bin(mut probe) => match probe.poll_step(ctx, outcome.take())? {
+                        VfsPoll::Pending(poll) => { self.probe = Some(Probe::Bin(probe)); return Ok(poll); }
+                        VfsPoll::Ready(res) => { let v = match res { Ok(b) => b, Err(_) => false }; self.vals.try_push(v)?; }
+                    },
                 }
             }
             let Some(task) = self.tasks.pop() else {
@@ -247,7 +292,7 @@ impl TestFrame {
                             flag => match test_op_of_arg(flag) {
                                 Some(TestOp::NotStored) => self.vals.try_push(false)?,
                                 Some(_) if s[1].is_empty() || s[1].contains(&0) => self.vals.try_push(false)?,
-                                Some(op) => self.probe = Some((op, VfsAccess::stat(ctx, &s[1], op.follow())?)),
+                                Some(op) => self.probe = Some(Probe::Stat(op, VfsAccess::stat(ctx, &s[1], op.follow())?)),
                                 None => return Ok(CmdPoll::Done(2)),
                             },
                         },
@@ -299,7 +344,7 @@ impl Fiber {
         for a in raw { args.try_push(bytes_in(a, &self.live)?)?; }
         let mut tasks = KVec::new_in(&self.live);
         tasks.try_push(TestTask::Eval(0, args.len()))?;
-        let mut frame = TestFrame { args, tasks, vals: KVec::new_in(&self.live), probe: None };
+        let mut frame = TestFrame { args, nodes: KVec::new_in(&self.live), tasks, vals: KVec::new_in(&self.live), probe: None, parsed: false, done: None };
         let poll = frame.step(&mut CmdCtx { fiber: self, xpg_echo: false }, None)?;
         Ok(match poll {
             CmdPoll::Done(code) => { self.last_exit = code; Flow::Next }
