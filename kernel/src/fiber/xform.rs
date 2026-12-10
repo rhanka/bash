@@ -169,6 +169,47 @@ fn octal(out: &mut KBytes, b: u8) -> Result<(), Fail> {
     Ok(out.try_extend_from_slice(&[b'\\', b'0' + (b >> 6), b'0' + ((b >> 3) & 7), b'0' + (b & 7)])?)
 }
 
+/// Shell-word quoting (L6b-1 §4.7): bare when safe, else single-quoted with `'\''`,
+/// or `$'...'` ANSI-C when a control byte is present.
+pub(super) fn quote_shell_word(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    if s.is_empty() {
+        return Ok(out.try_extend_from_slice(b"''")?);
+    }
+    if !s.iter().any(|&b| ctrl(b)) {
+        let bare = s.iter().all(|&b| b.is_ascii_alphanumeric() || b"_/.:-@%+,=".contains(&b));
+        if bare {
+            return Ok(out.try_extend_from_slice(s)?);
+        }
+        out.try_push(b'\'')?;
+        for &b in s {
+            if b == b'\'' {
+                out.try_extend_from_slice(b"'\\''")?;
+            } else {
+                out.try_push(b)?;
+            }
+        }
+        return Ok(out.try_push(b'\'')?);
+    }
+    out.try_extend_from_slice(b"$'")?;
+    for &b in s {
+        match b {
+            7 => out.try_extend_from_slice(b"\\a")?,
+            8 => out.try_extend_from_slice(b"\\b")?,
+            b'\t' => out.try_extend_from_slice(b"\\t")?,
+            b'\n' => out.try_extend_from_slice(b"\\n")?,
+            0x0b => out.try_extend_from_slice(b"\\v")?,
+            0x0c => out.try_extend_from_slice(b"\\f")?,
+            b'\r' => out.try_extend_from_slice(b"\\r")?,
+            0x1b => out.try_extend_from_slice(b"\\e")?,
+            b'\'' => out.try_extend_from_slice(b"\\'")?,
+            b'\\' => out.try_extend_from_slice(b"\\\\")?,
+            b if ctrl(b) => octal(out, b)?,
+            b => out.try_push(b)?,
+        }
+    }
+    Ok(out.try_push(b'\'')?)
+}
+
 /// `@Q`: `'...'`, or `$'...'` with `\'` and octal control bytes when needed.
 pub(super) fn quote_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     if s.is_empty() {

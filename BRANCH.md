@@ -57,8 +57,11 @@ alias expansion, with just-bash 3.6.0 parity except rows V31-V33 (§9).
 - [ ] **Lot N — Final validation**: merge `origin/main`, `make size`, `tmp/REPORT.md`
 
 ## Size measurement (§3 measure-first, §8)
-- Base core gzip: pending measurement (see REPORT.md at exit).
-- §4.7 helper-only delta: pending (recorded before expansion logic, per §3).
+- Base (main `1b6d32f3a2`): core Wasm raw 987484 B, gzip-9 399401 B.
+- §4.7 helper-only delta (unused `quote_shell_word` added, dead-stripped at link):
+  raw +0 B, gzip +0 B (987484 / 399401). The helper ships inside the S3 cap
+  (+4000 B raw / +1400 B gzip, §3) once expansion calls it.
+- Exit measurement: see `tmp/REPORT.md`.
 
 ## Feedback Loop entries
 - none
