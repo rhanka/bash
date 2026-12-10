@@ -70,29 +70,29 @@ round-2 fix of the parent had dropped with its only caller.
   - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
   - [x] Baseline: `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c` = 403859;
     R4 panic sites = 3466 (ceiling 3599).
-- [ ] **Lot 1 — Kernel**
-  - [ ] `kernel/src/cmd/support/date_parse.rs` (sections 5.8.1 and 5.23,
+- [x] **Lot 1 — Kernel**
+  - [x] `kernel/src/cmd/support/date_parse.rs` (sections 5.8.1 and 5.23,
     round-2 field bounds: day 1-31, second 60 rejected, hour 24 only `24:00`).
-  - [ ] `kernel/src/cmd/support/fs_err.rs`: restore the section 4.2 `diag`.
-  - [ ] `kernel/src/cmd/touch.rs` (section 5.23, E16 scan rows) on the shared
+  - [x] `kernel/src/cmd/support/fs_err.rs`: restore the section 4.2 `diag`.
+  - [x] `kernel/src/cmd/touch.rs` (section 5.23, E16 scan rows) on the shared
     mkdir frame layout; coverage count 230 -> 234.
-  - [ ] Lot gate: release build (`node tools/build.mjs`) green; narrow
+  - [x] Lot gate: release build (`node tools/build.mjs`) green; narrow
     `cargo test` for the touched modules green.
-- [ ] **Lot 2 — Cases and tests**
-  - [ ] Case files 13-17 in `test/cases/l9b-s5/`, touch rows restored in
+- [x] **Lot 2 — Cases and tests**
+  - [x] Case files 13-17 in `test/cases/l9b-s5/`, touch rows restored in
     01-help and 02-coverage, snapshots recorded with the oracle.
-  - [ ] `test/parity/l9b-s5.test.mjs`: case 15 keyed `P-L9b-11`/`P-L9b-16`
+  - [x] `test/parity/l9b-s5.test.mjs`: case 15 keyed `P-L9b-11`/`P-L9b-16`
     with the Group D direct assertions; recount 20 cases.
-  - [ ] `test/l9b-s5-direct.test.mjs`: stored touch times, `-a`/`-m`
+  - [x] `test/l9b-s5-direct.test.mjs`: stored touch times, `-a`/`-m`
     selectivity, dangling-link creation; restricted registry with `touch`.
-  - [ ] Registry assertions in `test/l1b-exec.test.mjs` / `test/l2.test.mjs`
+  - [x] Registry assertions in `test/l1b-exec.test.mjs` / `test/l2.test.mjs`
     recomputed from the built registry (+4 touch flag ids).
-  - [ ] Lot gate: `node --test` on the touched test files green; negative
+  - [x] Lot gate: `node --test` on the touched test files green; negative
     control (strict replay of case 15 without its key fails only on the
     divergent steps) quoted in the report.
-- [ ] **Lot N — Final validation**
-  - [ ] Size gate in the clone (`tmp/size-base` judges): every cap and rule
+- [x] **Lot N — Final validation**
+  - [x] Size gate in the clone (`tmp/size-base` judges): every cap and rule
     passes except the no-growth-over-base rule (no signed raise yet; the
     measured delta is reported). R4 delta reported (production/test split).
-  - [ ] Bundle the branch for the conductor; write `tmp/REPORT.md`.
+  - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
