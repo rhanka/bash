@@ -6,9 +6,6 @@
   "id": "l9b-s1/06-printenv-list",
   "steps": [
     {
-      "script": "printenv"
-    },
-    {
       "script": "printenv MYA MYB"
     },
     {
