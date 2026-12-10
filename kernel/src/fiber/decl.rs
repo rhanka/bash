@@ -474,43 +474,37 @@ impl Fiber {
     /// Validates an indexed declaration subscript; `None` skips the operand (diagnostic emitted
     /// for oversized subscripts, silent for negative values).
     fn subscript_idx(&mut self, lhs: &[u8], raw_sub: &[u8]) -> Result<Option<u64>, Fail> {
-        if !raw_sub.is_empty() && raw_sub.iter().all(|b| b.is_ascii_digit()) {
+        let v: u64 = if !raw_sub.is_empty() && raw_sub.iter().all(|b| b.is_ascii_digit()) {
             let mut v: u64 = 0;
             for &b in raw_sub {
                 v = v.saturating_mul(10).saturating_add(u64::from(b - b'0'));
             }
-            if v > MAX_SAFE_INT {
-                let line = super::super::expand::number(i64::from(self.current_line.max(1)));
-                self.diag(&[b"line ", line.bytes(), b": ", lhs, b": bad array subscript"], 1)?;
+            v
+        } else {
+            let f = self.eval_arith_str(raw_sub)?;
+            if f < 0.0 {
                 return Ok(None);
             }
-            return Ok(Some(v));
-        }
-        let v = self.eval_arith_str(raw_sub)?;
-        if v < 0.0 {
-            return Ok(None);
-        }
-        if v > MAX_SAFE_INT as f64 {
+            if f > MAX_SAFE_INT as f64 { u64::MAX } else { f as u64 }
+        };
+        if v > MAX_SAFE_INT {
             let line = super::super::expand::number(i64::from(self.current_line.max(1)));
             self.diag(&[b"line ", line.bytes(), b": ", lhs, b": bad array subscript"], 1)?;
             return Ok(None);
         }
-        Ok(Some(v as u64))
+        Ok(Some(v))
     }
 
     /// Applies one `name=(...)` / `name+=(...)` operand (literal-assign builtin path).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_literal_operand(&mut self, kind: DeclKind, flags: &DeclFlags, ast: &Ast, name: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>]) -> Result<(), Fail> {
-        let end = match self.ref_chain(name)? {
+        let end = match self.ref_end(name)? {
             Some(e) => e,
-            None => {
-                self.diag(&[name, b": circular name reference"], 1)?;
-                return Ok(());
-            }
+            None => return Ok(()),
         };
         if end.as_slice() != name && split_sub(&end).is_some() {
-            self.diag(&[kind.ident_prefix(), b": `", name, b"': not a valid identifier"], 1)?;
+            self.ident_diag(kind.ident_prefix(), name)?;
             return Ok(());
         }
         let target: KBytes = if end.as_slice() == name { bytes_in(name, &self.live)? } else { end };
