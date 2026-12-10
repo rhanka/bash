@@ -15,6 +15,8 @@ use crate::mem::{KChunks, KVec, MemResult};
 pub(crate) struct LineIx { pub start: u64, pub end: u64, pub had_nl: bool }
 
 /// Indexes every line of `data`, charging one work unit per 256 bytes scanned through `work`.
+/// Test-only: production commands use the flat `index_into` form.
+#[cfg(test)]
 pub(crate) fn index_lines(data: &KChunks, work: &mut dyn FnMut(u64) -> Result<(), Fail>) -> Result<KVec<LineIx>, Fail> {
     let mut flat = KVec::new_in(data.budget());
     index_into(data, work, &mut flat, 0)?;
