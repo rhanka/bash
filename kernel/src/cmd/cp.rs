@@ -105,12 +105,6 @@ fn limit_u32(ctx: &CmdCtx<'_>, ix: usize) -> u32 {
     u32::try_from(ctx.limits().vals[ix]).unwrap_or(u32::MAX)
 }
 
-/// The traversal failure of section 5.32 row 12: `Fail::Mem` of the exceeded limit's id.
-#[inline(never)]
-fn traversal_fail(ix: usize) -> Fail {
-    crate::mem::MemError::Limit(crate::limits::id_of_index(ix)).into()
-}
-
 /// The resumable machine of `cp` (spec section 4.3): one in-flight `VfsAccess` at a
 /// time, stdout and diagnostics buffered until the last operand. Its state is the
 /// folded `support::SliceFrame` (BR109-EX1): plain fields on an existing frame type,
@@ -191,11 +185,7 @@ impl Loop {
         let src = self.inputs.operands().get(self.inputs.index()).map_or(b"".as_slice(), KBytes::as_slice);
         let dst = self.cur_dest.as_slice();
         match what {
-            0 => {
-                let before = self.err.len();
-                fs_err::diag_to(&mut self.err, "cp", "stat", src, code)?;
-                ctx.charge_work(((self.err.len() - before) as u64).div_ceil(BYTE_CHUNK as u64).max(1))
-            }
+            0 => buf_to(&mut self.err, ctx, &[b"cp: cannot stat '", src, b"': ", fs_err::reason(code).as_bytes(), b"\n"]),
             1 => buf_to(&mut self.err, ctx, &[b"cp: -r not specified; omitting directory '", src, b"'\n"]),
             2 => buf_to(&mut self.err, ctx, &[b"cp: '", src, b"' and '", dst, b"' are the same file\n"]),
             3 => buf_to(&mut self.err, ctx, &[b"cp: cannot copy a directory, '", src, b"', into itself, '", dst, b"'\n"]),
@@ -258,15 +248,15 @@ impl Loop {
             return Err(Fail::Output);
         }
         ctx.stderr(&self.err)?;
-        if let Some(ix) = self.fail_ix {
-            return Err(traversal_fail(ix));
+        if self.count.from_start {
+            return Err(crate::mem::MemError::Limit(crate::limits::id_of_index(self.count.value as usize)).into());
         }
         Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }))
     }
 }
 
 impl Loop {
-    fn run_once(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    pub(crate) fn run_once(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             if self.cphase == P_DONE {
                 self.cphase = P_FLUSH_OUT;
@@ -298,11 +288,6 @@ impl Loop {
     }
 }
 
-/// The `CmdFrame::resume` dispatch target for the folded frame (see `support::slice`).
-pub(crate) fn resume_cp(frame: &mut SliceFrame, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-    frame.run_once(ctx, outcome)
-}
-
 impl Loop {
     /// Traversal pre-flight replies (section 5.32 row 12): entries judged before depth,
     /// one work unit per base entry, and no mutation of the current operand on failure.
@@ -310,19 +295,20 @@ impl Loop {
         match reply {
             Ok(VfsReply::EntriesPlus(entries)) => {
                 if phase == P_WALK1 {
-                    self.walk_n = entries.len();
+                    self.count.value = entries.len() as u64;
                     if limit_u32(ctx, I_TRAVERSAL_DEPTH) == u32::MAX {
-                        ctx.charge_work(self.walk_n as u64)?;
+                        ctx.charge_work(self.count.value)?;
                         self.cphase = P_ACT;
                     } else {
                         self.cphase = P_WALK2;
                     }
-                } else if entries.len() > self.walk_n {
+                } else if (entries.len() as u64) > self.count.value {
                     // Flush earlier operands' output, then fail (section 5.32 row 12).
-                    self.fail_ix = Some(I_TRAVERSAL_DEPTH);
+                    self.count.value = I_TRAVERSAL_DEPTH as u64;
+                    self.count.from_start = true;
                     self.cphase = P_FLUSH_OUT;
                 } else {
-                    ctx.charge_work(self.walk_n as u64)?;
+                    ctx.charge_work(self.count.value)?;
                     self.cphase = P_ACT;
                 }
                 Ok(())
@@ -332,7 +318,8 @@ impl Loop {
                 Ok(())
             }
             Err(Code::TooLarge) => {
-                self.fail_ix = Some(I_TRAVERSAL_ENTRIES);
+                self.count.value = I_TRAVERSAL_ENTRIES as u64;
+                self.count.from_start = true;
                 self.cphase = P_FLUSH_OUT;
                 Ok(())
             }

@@ -11,11 +11,13 @@ use crate::mem::{KBox, KBytes, KVec};
 enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64 } }
 
 pub(crate) struct SliceFrame {
-    cmd: &'static str, head: bool, mode: SliceMode, count: Count, show_headers: bool,
+    cmd: &'static str, head: bool, mode: SliceMode, pub(crate) count: Count, show_headers: bool,
     pub(crate) inputs: Inputs, ranges: KVec<(u64, u64)>, scan: RangeScan, phase: Phase,
     // `cp` state folded in from the former `cmd_cp::Loop` (BR109-EX1): plain fields
     // on this existing frame type, so a suspended `cp` dropped by the fiber releases
-    // them without a new `drop_in_place` instantiation (rule r10).
+    // them without a new `drop_in_place` instantiation (rule r10). The operand index
+    // and in-flight access ride `Inputs`, and under `cp` the slice `count` slot holds
+    // first the walk entry count, then (`from_start`) the failed traversal limit index.
     pub(crate) flags: u8,
     pub(crate) cphase: u8,
     pub(crate) failed: bool,
@@ -25,8 +27,6 @@ pub(crate) struct SliceFrame {
     pub(crate) dst_real: Option<KBytes>,
     pub(crate) out: KVec<u8>,
     pub(crate) err: KVec<u8>,
-    pub(crate) walk_n: usize,
-    pub(crate) fail_ix: Option<usize>,
 }
 
 fn copy_seg(dst: &mut [u8], filled: &mut usize, seg: &[u8], seg_start: usize, pos: usize) {
@@ -102,7 +102,7 @@ impl SliceFrame {
 
 impl CmdFrame for SliceFrame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        if self.cmd == "cp" { return super::super::cmd_cp::resume_cp(self, ctx, outcome); }
+        if self.cmd == "cp" { return self.run_once(ctx, outcome); }
         if matches!(self.phase, Phase::Acquire) {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
             self.phase = Phase::Compute;
@@ -134,7 +134,7 @@ pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, flags: u8, operands: KVec<KBytes>, 
         cmd: "cp", head: false, mode: SliceMode::Lines, count: Count { value: 0, from_start: false }, show_headers: false,
         inputs: Inputs::new(ctx, "cp", operands, Dash::Path)?, ranges: KVec::new_in(&budget), scan: RangeScan::default(), phase: Phase::Acquire,
         flags, cphase, failed: false, dest_is_dir, src_kind: Kind::File,
-        cur_dest: KBytes::new_in(&budget), dst_real: None, out: KVec::new_in(&budget), err: KVec::new_in(&budget), walk_n: 0, fail_ix: None,
+        cur_dest: KBytes::new_in(&budget), dst_real: None, out: KVec::new_in(&budget), err: KVec::new_in(&budget),
     })
 }
 
@@ -152,7 +152,7 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
         cmd, head, mode: opts.mode, count: opts.count, show_headers, inputs, ranges, scan: RangeScan::default(), phase: Phase::Acquire,
         flags: 0, cphase: 0, failed: false, dest_is_dir: false,
         src_kind: Kind::File, cur_dest: KBytes::new_in(ctx.live_budget()), dst_real: None,
-        out: KVec::new_in(ctx.live_budget()), err: KVec::new_in(ctx.live_budget()), walk_n: 0, fail_ix: None,
+        out: KVec::new_in(ctx.live_budget()), err: KVec::new_in(ctx.live_budget()),
     };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
