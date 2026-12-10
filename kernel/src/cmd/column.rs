@@ -4,7 +4,7 @@ use super::support::{
     Dash, Inputs,
 };
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
-use super::support::{fields::split_fields, utf8::utf16_len};
+use super::support::{fields::{is_blank_line, split_fields}, utf8::utf16_len};
 use crate::mem::TryClone;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "column", kind: CommandKind::Standard, flags: &["-t", "-s", "-o", "-c", "-n"], start }];
@@ -114,8 +114,9 @@ impl ColumnFrame {
         let out_sep: &[u8] = match &self.out_sep { Some(s) => s.as_slice(), None => b"  " };
         let mut rows: KVec<KVec<KBytes>> = KVec::new_in(&budget);
         for line in self.text_lines.as_slice() {
+            if is_blank_line(line.as_slice()) { continue; }
             let fields = split_fields(line.as_slice(), sep, self.no_merge, &budget)?;
-            if !fields.is_empty() { rows.try_push(fields)?; }
+            rows.try_push(fields)?;
         }
         let mut widths: KVec<u64> = KVec::new_in(&budget);
         for row in rows.as_slice() {
@@ -152,6 +153,7 @@ impl ColumnFrame {
         let out_sep: &[u8] = match &self.out_sep { Some(s) => s.as_slice(), None => b"  " };
         let mut tokens: KVec<KBytes> = KVec::new_in(&budget);
         for line in self.text_lines.as_slice() {
+            if is_blank_line(line.as_slice()) { continue; }
             // Fill tokens never keep empty fields, whatever -n says.
             let fields = split_fields(line.as_slice(), sep, false, &budget)?;
             for f in fields.as_slice() { tokens.try_push(f.try_clone()?)?; }

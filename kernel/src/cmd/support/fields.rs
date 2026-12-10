@@ -2,7 +2,12 @@
 use crate::fiber::Fail;
 use crate::mem::{Budget, KBytes, KVec};
 
-pub(crate) const fn is_ws(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\r' | 0x0b | 0x0c) }
+pub(crate) const fn is_ws(b: u8) -> bool { matches!(b, b' ' | b'\t') }
+
+/// True when `line` holds only trim whitespace (space, tab, CR, VT, FF), as the oracle drops such lines.
+pub(crate) fn is_blank_line(line: &[u8]) -> bool {
+    line.iter().all(|&b| matches!(b, b' ' | b'\t' | b'\r' | 0x0b | 0x0c))
+}
 
 /// First index of `needle` (non-empty) in `hay`, or `None` when absent or `needle` is empty.
 pub(crate) fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
