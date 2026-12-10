@@ -110,16 +110,10 @@ impl Fiber {
                 let items = self.positional()?;
                 return Ok(Some(self.join_items(&items, name == b"*")?));
             }
-            // A scalar entry beside an array of the same name (only `printf -v` on an array
-            // name leaves both) reads first, per case 22 step 4; array creation elsewhere
-            // removes the scalar entry, so plain arrays still read element 0.
-            _ if identifier(name) => match self.env.get(name) {
-                Some(e) => Some(e.value.as_slice()),
-                None => match self.arrays.arrays.get(name) {
-                    Some(arr @ ShellArray::Indexed(_)) => arr.get_indexed(0),
-                    Some(arr) => arr.get_assoc(b"0"),
-                    None => None,
-                },
+            _ if identifier(name) => match self.arrays.arrays.get(name) {
+                Some(arr @ ShellArray::Indexed(_)) => arr.get_indexed(0),
+                Some(arr) => arr.get_assoc(b"0"),
+                None => self.env.get(name).map(|e| e.value.as_slice()),
             },
             _ if !name[0].is_ascii_alphanumeric() && !b"_?$!#@*-".contains(&name[0]) => {
                 return Err(Fail::BadSubstitution(bytes_in(name, &self.live)?));
@@ -268,16 +262,6 @@ impl Fiber {
                         (None, None) => usize::from(self.env.get(base).is_some()),
                     }
                 }
-            }
-            // With both a scalar entry and an array (case 26 step 7), `${#a}` still measures
-            // element 0; only that hybrid takes this branch, plain names keep the pval path.
-            Target::Other if self.env.get(&name).is_some() && self.arrays.arrays.contains_key(&name) => {
-                let v = match self.arrays.arrays.get(&name) {
-                    Some(arr @ ShellArray::Indexed(_)) => arr.get_indexed(0),
-                    Some(arr) => arr.get_assoc(b"0"),
-                    None => None,
-                };
-                v.map_or(0, char_count)
             }
             Target::Other => match self.pval(&name, true)? {
                 PVal::Str(s) => char_count(&s),

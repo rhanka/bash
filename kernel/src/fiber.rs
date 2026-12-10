@@ -1907,38 +1907,6 @@ impl Fiber {
         readonly(name) || self.arrays.has_attr(name, VarAttrs::READONLY)
     }
 
-    /// Assigns `value` for a leaf command naming a variable (`printf -v`, spec section 5.11 as
-    /// probed by cases 22 and 26): chases a nameref chain to its end — an element target assigns
-    /// that element through `assign_subscript`, a plain name is the plain env set with the end
-    /// entry's export flag and no attribute evaluation, leaving an array of the same name
-    /// untouched. An empty nameref target retargets only to an existing variable named by the
-    /// value. A circular chain and a read-only named variable or chain end assign nothing.
-    pub(crate) fn assign_from_command(&mut self, name: &[u8], value: &[u8]) -> Result<PlainAssign, Fail> {
-        let Some(end) = self.ref_chain(name)? else { return Ok(PlainAssign::Circular) };
-        let base = param::split_sub(&end).map_or(&end[..], |(b, _)| b);
-        if self.is_readonly(name) || self.is_readonly(base) {
-            return Ok(PlainAssign::Readonly(bytes_in(base, &self.live)?));
-        }
-        if self.arrays.has_attr(&end, VarAttrs::NAMEREF) {
-            if syntax::identifier(value)
-                && (self.env.get(value).is_some() || self.arrays.arrays.contains_key(value))
-            {
-                let exported = self.opts.allexport
-                    || self.arrays.has_attr(&end, VarAttrs::EXPORTED)
-                    || self.env.get(&end).is_some_and(|e| e.exported);
-                self.env.set(&end, value, exported)?;
-            }
-            return Ok(PlainAssign::Done);
-        }
-        if let Some((base, sub)) = param::split_sub(&end) {
-            self.assign_subscript(base, sub, value, false)?;
-        } else {
-            let exported = self.env.get(&end).is_some_and(|e| e.exported);
-            self.env.set(&end, value, exported)?;
-        }
-        Ok(PlainAssign::Done)
-    }
-
     pub(crate) fn sync_shellopts(&mut self) -> Result<(), Fail> {
         let mut buf = KBytes::new_in(&self.live);
         self.opts.format_shellopts(&mut buf)?;
@@ -1977,13 +1945,6 @@ fn first_chunk(buf: &KChunks, max: usize) -> &[u8] {
 
 fn readonly(name: &[u8]) -> bool {
     matches!(name, b"SHELLOPTS" | b"BASHOPTS")
-}
-
-/// Outcome of `Fiber::assign_from_command` that the calling command reports itself.
-pub(crate) enum PlainAssign {
-    Done,
-    Circular,
-    Readonly(KBytes),
 }
 
 pub(crate) enum CompleteError {
