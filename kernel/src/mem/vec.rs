@@ -23,6 +23,30 @@ pub struct KVec<T> {
 /// Byte buffers are the kernel's native data type.
 pub type KBytes = KVec<u8>;
 
+/// Shared growth core for every element type: charges `new_bytes - old_bytes`, then allocates or
+/// reallocates. On failure nothing stays charged. `new_bytes` must exceed `old_bytes` and be valid
+/// for `align`; `ptr` must be the live block for `(old_bytes, align)` when `old_bytes` is non-zero.
+fn grow_core(budget: &Budget, ptr: *mut u8, old_bytes: usize, new_bytes: usize, align: usize) -> MemResult<NonNull<u8>> {
+    let layout = Layout::from_size_align(new_bytes, align).map_err(|_| MemError::Overflow)?;
+    let delta = (new_bytes - old_bytes) as u64;
+    budget.charge(delta)?;
+    let raw = if old_bytes == 0 {
+        // SAFETY: `layout` has a non-zero size (callers guarantee `new_bytes > old_bytes >= 0`).
+        unsafe { alloc(layout) }
+    } else {
+        // SAFETY: `ptr` is the live block allocated with `(old_bytes, align)`; the new size is
+        // non-zero and the layout was checked above to be valid for it.
+        unsafe { realloc(ptr, Layout::from_size_align_unchecked(old_bytes, align), new_bytes) }
+    };
+    match NonNull::new(raw) {
+        Some(p) => Ok(p),
+        None => {
+            budget.release(delta);
+            Err(MemError::Ceiling)
+        }
+    }
+}
+
 impl<T> KVec<T> {
     const ZST: bool = size_of::<T>() == 0;
 
@@ -45,28 +69,11 @@ impl<T> KVec<T> {
             return Ok(());
         }
         let bytes = new_cap.checked_mul(size_of::<T>()).ok_or(MemError::Overflow)?;
-        let layout = Layout::from_size_align(bytes, align_of::<T>()).map_err(|_| MemError::Overflow)?;
-        let delta = (bytes - self.cap * size_of::<T>()) as u64;
-        self.budget.charge(delta)?;
-        let raw = if self.cap == 0 {
-            // SAFETY: `layout` has a non-zero size (`new_cap > cap >= 0` and `T` is not zero-sized).
-            unsafe { alloc(layout) }
-        } else {
-            // SAFETY: `ptr` is the live block allocated with layout (`cap`, align of T); the new size is
-            // non-zero and the layout was checked above to be valid for it.
-            unsafe { realloc(self.ptr.as_ptr() as *mut u8, Layout::from_size_align_unchecked(self.cap * size_of::<T>(), align_of::<T>()), bytes) }
-        };
-        match NonNull::new(raw as *mut T) {
-            Some(p) => {
-                self.ptr = p;
-                self.cap = new_cap;
-                Ok(())
-            }
-            None => {
-                self.budget.release(delta);
-                Err(MemError::Ceiling)
-            }
-        }
+        let raw = grow_core(&self.budget, self.ptr.as_ptr() as *mut u8, self.cap * size_of::<T>(), bytes, align_of::<T>())?;
+        // SAFETY: `grow_core` only returns a non-null pointer.
+        self.ptr = unsafe { NonNull::new_unchecked(raw.as_ptr() as *mut T) };
+        self.cap = new_cap;
+        Ok(())
     }
 
     fn grow_amortized(&mut self, need: usize) -> MemResult<()> {
