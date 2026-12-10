@@ -1,0 +1,41 @@
+{
+  "case": "l6a/11-export-errors-and-posix",
+  "caseHash": "b494bf6766136d277795657856c6a840d4704c585c99d37ec9871c22c17a3944",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "A": "1",
+        "B": "2",
+        "BASHOPTS": "globskipdots",
+        "E1": "b",
+        "GOOD": "2",
+        "HOME": "/home/user",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OK": "3",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "P1": "a",
+        "P2": "c",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "R2": "d",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments:posix",
+        "rc": "1"
+      },
+      "exitCode": 0,
+      "stderr": "bash: export: `1bad=1': not a valid identifier\nbash: export: `-z': not a valid identifier\nbash: export: `1bad': not a valid identifier\nbash: R: readonly variable\nbash: export: `1bad=1': not a valid identifier\n",
+      "stdout": "s:1|2\nz:1\n3\ndeclare -x A=\"1\"\ndeclare -x B=\"2\"\ndeclare -x GOOD=\"2\"\ndeclare -x HOME=\"/home/user\"\ndeclare -x OK=\"3\"\ndeclare -x OLDPWD=\"/home/user\"\ndeclare -x PATH=\"/usr/bin:/bin\"\ndeclare -x PWD=\"/home/user\"\ns:1\nr:1\na|c\nunreachable\nposix_fatal:0\n"
+    }
+  ]
+}
