@@ -33,7 +33,7 @@ const U: u16 = 512;
 const ORDERING_FROM_GLOBAL: u16 = D | F | N | H | M | V | R;
 
 #[derive(Clone, Copy)]
-struct RawKey {
+struct EffKey {
     f1: u32,
     c1: u32,
     start_b: bool,
@@ -44,20 +44,9 @@ struct RawKey {
     opts: u16,
 }
 
-#[derive(Clone, Copy)]
-struct EffKey {
-    f1: u32,
-    c1: u32,
-    start_b: bool,
-    f2: Option<u32>,
-    c2: u32,
-    end_b: bool,
-    opts: u16,
-}
-
 struct Parsed {
     global: u16,
-    keys: KVec<RawKey>,
+    keys: KVec<EffKey>,
     sep: Option<KBytes>,
     operands: KVec<KBytes>,
 }
@@ -129,7 +118,7 @@ fn parse_key_part(s: &[u8], pos: &mut usize) -> Option<(u32, u32, bool, u16, boo
 }
 
 /// `KEYDEF` is `F[.C][OPTS][,F[.C][OPTS]]`; anything else (or an `F` of 0) is ignored.
-fn parse_keydef(s: &[u8]) -> Option<RawKey> {
+fn parse_keydef(s: &[u8]) -> Option<EffKey> {
     let mut pos = 0usize;
     let (f1, c1, start_b, opts1, letters1) = parse_key_part(s, &mut pos)?;
     if f1 == 0 {
@@ -150,7 +139,7 @@ fn parse_keydef(s: &[u8]) -> Option<RawKey> {
     if pos != s.len() {
         return None;
     }
-    Some(RawKey {
+    Some(EffKey {
         f1,
         c1,
         start_b,
@@ -746,6 +735,7 @@ impl SortFrame {
                 f2: None,
                 c2: 0,
                 end_b: false,
+                has_letter: false,
                 opts: parsed.global & ORDERING_FROM_GLOBAL,
             })?;
         }
@@ -758,6 +748,7 @@ impl SortFrame {
                 f2: raw.f2,
                 c2: raw.c2,
                 end_b: raw.end_b || (inherits && parsed.global & B != 0),
+                has_letter: false,
                 opts: if inherits {
                     parsed.global & ORDERING_FROM_GLOBAL
                 } else {
@@ -1232,7 +1223,7 @@ mod tests {
     }
 
     fn eff(f1: u32, c1: u32, start_b: bool, f2: Option<u32>, c2: u32, end_b: bool, opts: u16) -> EffKey {
-        EffKey { f1, c1, start_b, f2, c2, end_b, opts }
+        EffKey { f1, c1, start_b, f2, c2, end_b, has_letter: false, opts }
     }
 
     fn key_slice<'a>(line: &'a [u8], key: &EffKey, sep: Option<&[u8]>) -> &'a [u8] {
