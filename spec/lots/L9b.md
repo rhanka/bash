@@ -1258,3 +1258,143 @@ Per operand: `stat(follow = true)`; on failure `stat: cannot stat '<operand>': <
 `fs_err`), the others still print, final status 1. On success, with a FORMAT, one formatted line per
 operand (FORMAT plus `\n`); without, the default block below.
 
+**Format directives** (everything else is literal — an unknown directive or a trailing `%` prints as
+itself and `%%` prints `%`, `ref`; width and flags between `%` and the letter are not supported and
+print literally, `ref` for `%05s` and `%-10n`):
+
+| Directive | Prints |
+|---|---|
+| `%n` | the operand as typed |
+| `%N` | the operand in single quotes: `'<operand>'` |
+| `%s` | `Stat.size` decimal |
+| `%a` | `Stat.mode` in octal, no leading zeros (so a mode stored from `chmod 12345` prints `12345`) |
+| `%A` | `mode_fmt::mode_string` (10 bytes) |
+| `%F` | `mode_fmt::kind_words` of the followed kind |
+| `%U`, `%G` | the literal words `user` and `group` |
+| `%u`, `%g` | `Stat.uid`, `Stat.gid` decimal |
+
+**Default block** (exactly four lines; the time is the one time-bearing field and is pinned only through
+its shape in cases, §6.0 rule 3):
+
+```
+  File: <operand as typed>
+  Size: <size>\t\tBlocks: <(size + 511) / 512>
+Access: (<mode as %a, zero-padded to at least 4 octal digits>/<mode string as %A>)
+Modify: <mtime_ms rendered UTC as YYYY-MM-DDTHH:MM:SS.mmmZ>
+```
+
+The year of the Modify line is zero-padded to four digits inside `0..=9999` and printed as a sign and six
+digits outside (the JavaScript `toISOString` shape; `unverified` outside that range). Note the reference
+supports **no time, block or link-count directive** in `-c` (`%Y %X %Z %W %h %b %B %o %i %d` all print
+literally, `ref`), so scripts read times only from this block; and inode numbers never appear in any
+output of the command, which §6.0 rule 1 relies on.
+
+### 5.31 `ls` (S7, completion of the LA1 pilot)
+
+Usage: `ls [OPTION]... [FILE]...`. The pilot (last-operand-only, `flags = &[]`, its own diagnostic text)
+is replaced whole; its two direct cases of LA1 (plain names, one per line) stay green. Scan (`ref`):
+`--help` rule first; bundles letter by letter; the long forms of the table are accepted; first `--` ends
+options; unknown options fail at once with the usual two forms, status 1, nothing listed.
+
+| Flag | Effect |
+|---|---|
+| `-a`, `--all` | List dot-entries, `.` and `..` first |
+| `-A`, `--almost-all` | List dot-entries except `.` and `..` (the later of `-a`/`-A` wins, `unverified`) |
+| `-d`, `--directory` | Operands themselves, not their contents |
+| `-F`, `--classify` | Append an indicator to each printed name (`/` directory, `@` symbolic link, `*` an other kind with any execute bit, none otherwise) |
+| `-h`, `--human-readable` | With `-l`: human sizes (below); without `-l`: no effect |
+| `-l` | Long format (below) |
+| `-r`, `--reverse` | Reverse each sorted sequence |
+| `-R`, `--recursive` | Recurse into subdirectories |
+| `-S` | Sort by size, largest first |
+| `-t` | Sort by modification time, newest first |
+| `-1` | One entry per line (already the plain layout; accepted, no effect) |
+
+**Classification (pass 1).** With no operand there is one operand: `.`. Each operand is
+`stat(follow = true)`-ed (so a symlink operand is its target, and a dangling symlink is an error):
+failures are diagnosed — `ls: cannot access '<operand>': <reason>` with `-d`, else
+`ls: <operand>: <reason>` (two forms, `ref`) — and set the final status to 2; `NoSpace` is `Fail::Mem`.
+With `-d` every remaining operand is one printed item. Without it, operands split into *files*
+(anything but `Dir`) and *directories*, each class sorted by the order below on the operand as typed;
+files print first as one block, then each directory's listing in that order. A directory gets a header
+`<operand as typed>:\n` when more than one operand was **given** (a failed operand still counts, `ref`),
+and under `-R` every directory block — operands included, alone or not — is headed. Blocks are
+separated by one empty line (after the files block and between directory blocks, never before the
+first block). An empty operand names the cwd (§4.3 rule 2). Exit: 2 when any
+operand failed, else 0 (usage errors are 1 — the one place the two statuses split).
+
+**Entries (pass 2).** A directory's entries come from `VfsAccess::read_dir(dir, plus = true)`; the
+*names* are entries' names; hidden filter: names starting with `.` are dropped without `-a`/`-A`; with
+`-a`, the two pseudo-entries `.` and `..` (the directory itself, and its parent — the root's parent is
+itself) are prepended before sorting (they sort first naturally). Indicators (for `-F` and for `-l`'s name part) use
+the entry's own node kind from the `plus` stat (a dangling link is `@`); sorting keys and sizes/times
+for `-S`/`-t` also come from the entry node stat (a symlink's size is its target length, its time is its
+own, `unverified` against a probed alternative — §9.3 item 5). Recursion (`-R`): after a directory's own
+entries, each sub-**directory entry by followed kind** (`stat(follow = true)` of the entry: `Dir`)
+recurses with header `<display path>:\n` where a display path is built byte-wise: an operand's display
+path is the operand as typed (`sub/` keeps its slash, and its children then show `sub//deep`), a child's
+is `<parent display>/<entry name>`, and the default operand's is `.`; one empty line precedes each
+recursed block; the operand itself is followed like any entry. Descending **below** a directory reached through a symlink
+works (`GNU`, `P-L9b-14`: the reference errors `<path>: No such file or directory` on the second level).
+Depth and total entries are the pilot's traversal limits (§5.32 row 12), as are the pseudo-entries
+(never recursed into): `.` and `..` may not be descended.
+
+**Order.** Name order is the pilot's comparator, kept (`ls.rs` `name_less`: compare the valid-UTF-8
+names by UTF-16 code units, then by raw bytes; an invalid-UTF-8 name compares as empty): printable
+evidence is `Å < é < 😀 < ﬀ < z` (`ref`, UTF-16, not byte order). `-S`: by descending size, ties by name;
+`-t`: by descending `mtime_ms`, ties by name; when both are given the later flag wins (`unverified`);
+`-r` reverses the finished sequence (ties included).
+
+**Plain layout**: one name per line, indicator appended under `-F`.
+
+**Long layout (`-l`)**: for a directory listing, first one line `total <number of listed entries>\n`
+(a count, not blocks, `ref`); never for file/operand items. Each item line is
+
+```
+<mode string> 1 user user <size field> <date> <name><indicator under -F>\n
+```
+
+- Mode string: `mode_fmt::mode_string` of the **followed** stat — for an operand or an entry, `ls -l`
+  always shows the target (a symlink line shows its target's kind, mode, size and time and
+  **no `-> target` part, ever**), except a **dangling** one, which falls back to kind `File`, mode
+  `0o644`, size 0 and time **0 ms** (each `ref`; the reference prints a constant `-rw-r--r--`/`drwxr-xr-x`
+  mode per kind instead of the true bits — showing the true bits through `mode_string` is `GNU`,
+  `P-L9b-15`, so a mode-0000 file shows `----------`).
+- The link-count, owner and group fields are the constants `1 user user` (`ref`).
+- Size field: the decimal size, right-aligned in at least 5 columns (growing with the number). With
+  `-h`: below 1024 the number itself; else divide by 1024 per step while the value is at least 1024,
+  units `K M G T P E` (the last unit clamps), formatted with one decimal (`fmt_f64_fixed(v, 1)`) below
+  100 and zero decimals at or above 100, unit appended — 1024 → `1.0K`, 1999 → `2.0K`, 123456 → `121K`,
+  1048575 → `1024K` (`ref`). Rounding of a `.x5` tail follows `fmt_f64_fixed` (JS `toFixed`).
+- Date: two forms over the UTC civil time of `mtime_ms` (`civil_from_timestamp`, offset 0): the
+  *recent* form `%b %e %H:%M` (`Jan  2 03:04`) and the *old* form `%b %e  %Y` (`Jan  2  2020`), English
+  month abbreviations, blank-padded day. The form is **recent iff `now_ms - mtime_ms < 15_778_476_000`**
+  (half of 31 556 952 s, GNU's six months, one-sided: the reference shows the recent form also years in
+  the future, `ref`), where `now_ms` is the `date` rule (§5.8.0: granted wall clock else `virt_ms()`),
+  taken once per invocation. With the virtual clock at 0 the recent window opens at 1969-07-03; §6.0
+  rule 3 designs the cases around that (`sandbox`, `S-L9b-2`).
+
+**Whole-output shape.** Everything is computed and checked under rule 5 except that diagnostics appear
+as they are found in pass 1 (snapshot fields are separate, rule 6 is satisfied by printing stdout after
+the classification diagnostics list is built: collect diagnostics, print stdout, then the diagnostics in
+classification order).
+
+### 5.32 Limits (each: ends the exec, exit code 126, nothing of the command's stdout is written unless the row says so)
+
+| # | Scope | Text and trigger (with `N` the profile value of the limit named) | Mechanism |
+|---|---|---|---|
+| 1 | Whole input of S3 and `base64` (L9b-1 §5.11 row 2) | `bash: <cmd>: input byte limit exceeded (N bytes), increase executionLimits.maxInputBytes` where N = `min(maxInputBytes, maxStringLength)`, hit when the summed readable operands exceed it | `support::Inputs` (unchanged) |
+| 2 | Computed output of a command that computes then writes once (L9b-1 row 3) | `bash: <cmd>: output size limit exceeded (N bytes)… maxOutputSize` when the computed length passes `sorted_limits(out_len)` | `support::flush_chunks` (unchanged). Exceptions file by file: `cat`/`tee` stream (Fail::Output from the channel), `seq` computes (this row), `yes` row 10, `mktemp` name output is small by construction |
+| 3 | Work units (L9b-1 row 4) | `bash: <cmd>: work unit limit exceeded (N units)… maxWorkUnits`; S3 line work is charged per input byte (1 per 256 through `index_lines`, `line_bytes` at 1 per line plus length/256), `paste` per output row, `cat`/`tee` per chunk | `ctx.charge` |
+| 4 | String length of an evaluated expression (L9b-1 row 5) | as there | kernel, unchanged |
+| 5 | `date` and `printf %(fmt)T` strftime iteration | `bash: <cmd>: iteration limit exceeded (N iterations)… maxLoopIterations` when the format is scanned more than that | `format_strftime`'s own counter through the existing mapping |
+| 6 | `date` output | `bash: date: string length limit exceeded (N bytes)… maxStringLength` over the formatted line | same mapping as `printf` on `main` |
+| 7 | `base64` encoded size | `bash: base64: encoded size limit exceeded (N bytes)… maxStringLength`, `N` = that limit, hit when `encoded_output_len(input_len, wrap) > N` before any copy | `Fail::CmdLimit { id "cmdlimit:base64:encoded-size", limit "maxStringLength" }` via `support::limit` with the label `encoded size` (L8b's own breakdown) |
+| 8 | `base64` decoded size, and its wrapped-line length | `decoded size` / `wrapped line` labels of L8b §(limits): decoded length over maxStringLength, per-line length over `min(wrap ≥ 1 ? wrap : N, maxStringLength)` — the kernel's own computation, triggered by its error return, never precomputed differently | `Fail::CmdLimit` from `Base64Error::LimitExceeded`, mapped 1:1 |
+| 9 | `seq` generation | `bash: seq: iteration limit exceeded (N iterations)… maxLoopIterations` when the loop would take a (`maxLoopIterations` + 1)-th step; stdout of the whole invocation stays empty | `Fail::CmdLimit` label `iteration`; counted by the frame per generated value |
+| 10 | `yes` line longer than `C` (§5.12) | `bash: yes: output size limit exceeded (N bytes)… maxOutputSize` with `N` = maxOutputSize (the label and fallback of `support::limit`, `ref`) | `Fail::CmdLimit` label `output size` |
+| 11 | `mktemp` retries, `readlink -f` chain | `bash: <cmd>: iteration limit exceeded (N iterations)… maxLoopIterations` per created candidate / followed link | `Fail::CmdLimit` label `iteration` |
+| 12 | `cp` (through `transfer`), `chmod -R`, `ls -R` traversal | `maxTraversalDepth` / `maxTraversalEntries` with the texts the pilot already produces (`MemError::Limit` of the named id) | unchanged kernel behaviour; `chmod -R`/`ls` keep their own counters and fail the same way the `ls` pilot does today |
+
+Exec output cap (§5.32 row 2's channel side) and the recorded snapshot compare on **limitName**: every
+row above carries the `limit` name of its `Fail` as built (`maxInputBytes`, `maxStringLength`,
