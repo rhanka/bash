@@ -41,4 +41,50 @@ impl Fiber {
         Ok(())
     }
 
+    pub(super) fn exec_shift(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        let mut n: u64 = 1;
+        if let Some(a0) = args.first() {
+            let raw = a0.as_slice();
+            let mut s = raw;
+            while matches!(s.first(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                s = &s[1..];
+            }
+            while matches!(s.last(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                s = &s[..s.len() - 1];
+            }
+            let (neg, digs) = match s.first() {
+                Some(b'-') => (true, &s[1..]),
+                Some(b'+') => (false, &s[1..]),
+                _ => (false, s),
+            };
+            let ndigits = digs.iter().take_while(|b| b.is_ascii_digit()).count();
+            if ndigits == 0 {
+                return self.diag(&[b"shift: ", raw, b": numeric argument required"], 1);
+            }
+            let mut v: u64 = 0;
+            for &d in &digs[..ndigits] {
+                v = v.saturating_mul(10).saturating_add(u64::from(d - b'0'));
+            }
+            if neg && v > 0 {
+                return self.diag(&[b"shift: ", raw, b": numeric argument required"], 1);
+            }
+            n = v;
+        }
+        if n > self.params.len() as u64 {
+            return self.diag(&[b"shift: shift count out of range"], 1);
+        }
+        let old = self.params.len();
+        if n > 0 {
+            let mut next = KVec::with_capacity_in(old - n as usize, &self.live)?;
+            for p in self.params[n as usize..].iter() {
+                next.try_push(bytes_in(p, &self.live)?)?;
+            }
+            self.params = next;
+        }
+        // The reference leaves `$*` stale across `shift` (only `set --` rewrites it).
+        self.sync_positional_env(old, false)?;
+        self.last_exit = 0;
+        Ok(())
+    }
+
 }

@@ -5,6 +5,9 @@ use super::*;
 pub(super) struct FuncFrame {
     /// Positionals restored on return.
     prior_params: KVec<KBytes>,
+    /// Which positional env mirrors (`1`..`9`, `#`, `@`, `*`) existed at entry; absent ones are
+    /// removed again on return so the caller's env is restored exactly.
+    pos_env: u16,
     /// `FUNCNAME[0]` while the body runs.
     name: KBytes,
     /// `BASH_LINENO[0]`.
@@ -142,8 +145,15 @@ impl Fiber {
         }
         let in_cond = self.cur_in_cond();
         let prog = func.prog.clone();
+        let mut pos_env: u16 = 0;
+        for (bit, key) in [b"1".as_slice(), b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9", b"#", b"@", b"*"].iter().enumerate() {
+            if self.env.get(key).is_some() {
+                pos_env |= 1u16 << bit;
+            }
+        }
         let frame = FuncFrame {
             prior_params: core::mem::replace(&mut self.params, args),
+            pos_env,
             name: bytes_in(name, &self.live)?,
             call_line: self.vm.call_line,
             prior_prog: self.switch_program(func.prog),
@@ -182,7 +192,7 @@ impl Fiber {
 
     #[inline(never)]
     fn restore_frame(&mut self, frame: KBox<FuncFrame>, check_budget: bool) -> Result<(), Fail> {
-        let FuncFrame { prior_params, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
+        let FuncFrame { prior_params, pos_env, name, prior_prog, mut cells, .. } = KBox::into_inner(frame);
         let old_params = core::mem::replace(&mut self.params, prior_params).len();
         self.switch_program(prior_prog);
         self.vm.call_depth -= 1;
@@ -218,6 +228,13 @@ impl Fiber {
             let res = self.sync_positional_env(old_params, false);
             if check_budget {
                 res?;
+            }
+        }
+        for (bit, key) in [b"1".as_slice(), b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9", b"#", b"@", b"*"].iter().enumerate() {
+            if pos_env & (1u16 << bit) == 0 {
+                if let Some(pos) = self.env.position(key) {
+                    drop(self.env.remove_at(pos));
+                }
             }
         }
         Ok(())

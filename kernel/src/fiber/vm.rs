@@ -2286,6 +2286,8 @@ impl Fiber {
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
+            b"shift" => return self.exec_shift(args).map(|()| Some(Flow::Next)),
+            b"wait" => 0,
             b"export" | b"readonly" | b"declare" | b"typeset" | b"local" => {
                 let mut flags = DeclareFlags::new(name, self.vm.call_depth > 0);
                 let start = args.iter().take_while(|a| flags.parse(a)).count();
