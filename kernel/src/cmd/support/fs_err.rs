@@ -4,7 +4,7 @@ use super::super::CmdCtx;
 use super::write_stderr_parts;
 use crate::fiber::Fail;
 use crate::fs::Code;
-use crate::mem::MemError;
+use crate::mem::{KVec, MemError};
 
 /// The reason words of a filesystem failure, `ref` (section 4.2 table).
 pub(crate) fn reason(code: Code) -> &'static str {
@@ -26,6 +26,14 @@ pub(crate) fn reason(code: Code) -> &'static str {
     }
 }
 
+/// Appends `<cmd>: cannot <verb> '<operand>': <reason>\n` to `out` (the buffered form of `diag`).
+pub(crate) fn diag_to(out: &mut KVec<u8>, cmd: &str, verb: &str, operand: &[u8], code: Code) -> Result<(), Fail> {
+    for part in [cmd.as_bytes(), b": cannot ".as_slice(), verb.as_bytes(), b" '".as_slice(), operand, b"': ".as_slice(), reason(code).as_bytes(), b"\n".as_slice()] {
+        out.try_extend_from_slice(part)?;
+    }
+    Ok(())
+}
+
 /// `<cmd>: cannot <verb> '<operand>': <reason>\n` on stderr, status `status` returned by the caller.
 #[allow(dead_code)]
 pub(crate) fn diag(
@@ -35,19 +43,9 @@ pub(crate) fn diag(
     operand: &[u8],
     code: Code,
 ) -> Result<(), Fail> {
-    write_stderr_parts(
-        ctx,
-        &[
-            cmd.as_bytes(),
-            b": cannot ",
-            verb.as_bytes(),
-            b" '",
-            operand,
-            b"': ",
-            reason(code).as_bytes(),
-            b"\n",
-        ],
-    )
+    let mut out = KVec::new_in(ctx.live_budget());
+    diag_to(&mut out, cmd, verb, operand, code)?;
+    write_stderr_parts(ctx, &[&out])
 }
 
 /// The `Fail` of a memory-class filesystem failure: `NoSpace` is a memory ceiling (S4), not a
