@@ -105,7 +105,7 @@ impl Fiber {
         };
         let empty = KBytes::new_in(&self.live);
         let question = bytes_in(b"?", &self.live)?;
-        let mut out: Outcome = match ind0 {
+        let out: Outcome = match ind0 {
             // Invalid OPTIND: end without touching OPTIND or the charindex.
             None => Outcome { name: question, optarg: empty, optind: None, ci: None, code: 1, diag: None },
             Some(start) => {
@@ -121,7 +121,10 @@ impl Fiber {
                             break Outcome { name: question, optarg: bytes_in(b"", &self.live)?, optind: Some(ind + 1), ci: Some(0), code: 1, diag: None };
                         }
                         if !w.starts_with(b"-") || w.as_slice() == b"-" {
-                            break Outcome { name: question, optarg: bytes_in(b"", &self.live)?, optind: Some(ind), ci: Some(0), code: 1, diag: None };
+                            // Recorded behaviour: this end path writes only
+                            // the name and OPTARG; OPTIND and the charindex
+                            // are left exactly as they were.
+                            break Outcome { name: question, optarg: bytes_in(b"", &self.live)?, optind: None, ci: None, code: 1, diag: None };
                         }
                     }
                     let count = char_count(&w);
