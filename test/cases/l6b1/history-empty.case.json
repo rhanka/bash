@@ -1,0 +1,12 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "id": "l6b1/history-empty",
+  "steps": [
+    {
+      "script": "unset BASH_HISTORY; history; echo rc:$?; history 2; echo rc:$?; history -a; echo rc:$?; history -r; echo rc:$?; history -z; echo rc:$?; history --; echo rc:$?; echo v:${BASH_HISTORY-unset}; history -c; echo rc:$?; echo v:${BASH_HISTORY-unset}; history; echo rc:$?; unset BASH_HISTORY; history -s -c; echo rc:$?; echo v:${BASH_HISTORY-unset}; history -awrnpdsc; echo rc:$?; echo v:${BASH_HISTORY-unset}; history -c extra; echo rc:$?; echo v:${BASH_HISTORY-unset}"
+    }
+  ],
+  "title": "history with BASH_HISTORY unset, every form"
+}
