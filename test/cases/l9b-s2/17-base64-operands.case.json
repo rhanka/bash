@@ -1,0 +1,43 @@
+{
+  "id": "l9b-s2/17-base64-operands",
+  "title": "base64 operand stream and errors",
+  "tags": [
+    "s2",
+    "base64",
+    "errors"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/short.txt": "hello\n",
+    "/home/user/sixty.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "/home/user/bin.dat": {
+      "base64": "AP8KYYD/Cg=="
+    },
+    "/home/user/enc.txt": "AAEC\n",
+    "/home/user/d/k.txt": "k\n"
+  },
+  "steps": [
+    {
+      "script": "base64 missing.txt"
+    },
+    {
+      "script": "base64 d"
+    },
+    {
+      "script": "base64 short.txt enc.txt"
+    },
+    {
+      "script": "base64 short.txt missing.txt"
+    },
+    {
+      "script": "base64 -",
+      "stdin": "hello\n"
+    },
+    {
+      "script": "base64 -- short.txt"
+    }
+  ]
+}
