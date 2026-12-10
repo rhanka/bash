@@ -1,6 +1,6 @@
 {
   "case": "l9b-s3/26-pipelines",
-  "caseHash": "3a7ab612feac7bd4e1e7289a1146e4d39da571343175940567ab2359257f4c77",
+  "caseHash": "424eab8e7d055bd6f139c7afa13e340b03a9a47d6468fdf724c265a665b2ac43",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -66,7 +66,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "f1a\nf1b\nf1c\nf1d\n"
+      "stdout": "f1d\tf1d\nf1c\tf1c\nf1b\tf1b\nf1a\tf1a\n"
     },
     {
       "env": {
