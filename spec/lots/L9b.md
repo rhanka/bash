@@ -899,12 +899,16 @@ whole stdout on one bad operand and reports it as an `ENOENT … open '<resolved
 leaks the resolved path, S7).
 
 Reversal: the line **without** its `\n` is reversed, the `\n` is re-attached exactly when the input line
-had one — an unterminated final line stays unterminated (`ref`). On a *text* input (L9b-1 §5.6 test on
-the whole input, one leading U+FEFF skipped as there) reversal is by Unicode scalar value (a combining
-mark therefore leaves its base letter, `ref`); on a *bytes* input reversal is by byte and every byte is
-written unchanged (`GNU`, `P-L9b-7`: the reference decodes as UTF-8 with replacement, so a `0xff` byte
-comes back as three bytes and `0x80` as U+FFFD — the same corruption family as `P-L9b1-13`). Lines are
-reversed in place in a per-line buffer (`line_bytes`) charged per byte; a `\r` is an ordinary byte.
+had one — an unterminated final line stays unterminated (`ref`). Each input is classified once with
+`lines::text_and_bom` (§4.2). On a *text* input reversal is by Unicode scalar value (the bytes of each
+scalar unchanged; a combining mark therefore leaves its base letter, `ref`), and a leading U+FEFF is
+**dropped**: when `has_bom` the first line's range starts three bytes later, so the BOM is neither
+reversed nor printed (L9b-1 §5.6, where `cut -c` neither numbers nor writes it) — an input of only
+`BOM\n` prints one empty line, and a bare `BOM` prints nothing. On a *bytes* input reversal is by byte
+and every byte is written unchanged, BOM bytes included (`GNU`, `P-L9b-7`: the reference decodes as
+UTF-8 with replacement, so a `0xff` byte comes back as three bytes and `0x80` as U+FFFD — the same
+corruption family as `P-L9b1-13`). Lines are reversed in a per-line buffer filled by `line_bytes`
+(charges of §4.2); a `\r` is an ordinary byte or scalar.
 
 ### 5.16 `nl` (S3)
 
@@ -974,10 +978,16 @@ per column gap; in serial mode it advances per line gap and restarts for each in
 #### 5.17.2 Joining
 
 Inputs are **not** acquired through `support::Inputs`: `-` operands share stdin as one line stream, so
-`paste` reads each file operand itself with `VfsAccess::read_all` under the aggregate rule and the
-unreadable-operand diagnostic of L9b-1 §5.2 (same counter, same `Fail::CmdLimit` text), and holds the
-stdin lines as one queue. Any unreadable file operand cancels all output: only its diagnostic (one per
-bad operand, in order) and status 1 (`ref`; a missing column has no meaning, §9.2).
+`paste` reads each file operand itself with `VfsAccess::read_all`, replicating the `Inputs` rules of
+L9b-1 §4.2 exactly: empty and NUL-containing operands are unreadable before any read; each read's
+`max_bytes` is `maxInputBytes - aggregate` (file bytes only, stdin uncounted); a `Code::TooLarge`
+answer is `Err(support::limit(ctx, "paste", "aggregate input size", maxInputBytes, true,
+"maxInputBytes"))` (§5.32 row 1); `Code::NoSpace` is `Fail::Mem`; work is charged as `Inputs` charges
+it: one unit per operand before its read, the read length in `BYTE_CHUNK` units (ceiling division)
+after it, and the stdin length likewise, once, when the queue is taken. It holds the stdin lines as
+one queue. Any unreadable file operand cancels all output: only its diagnostic
+(`paste: <operand as typed>: No such file or directory`, one per bad operand, in order) and status 1
+(`ref`; a missing column has no meaning, §9.2).
 
 - **Parallel mode**: let each operand contribute its lines (`support/lines`); a `-` operand contributes
   **one line per row**, drawn from the shared queue in operand order within the row (so `paste - -`
@@ -1489,18 +1499,18 @@ classification order).
 
 | # | Scope | Text and trigger (with `N` the profile value of the limit named) | Mechanism |
 |---|---|---|---|
-| 1 | Whole input of S3 and `base64` (L9b-1 §5.11 row 2) | `bash: <cmd>: input byte limit exceeded (N bytes), increase executionLimits.maxInputBytes` where N = `min(maxInputBytes, maxStringLength)`, hit when the summed readable operands exceed it | `support::Inputs` (unchanged) |
-| 2 | Computed output of a command that computes then writes once (L9b-1 row 3) | `bash: <cmd>: output size limit exceeded (N bytes)… maxOutputSize` when the computed length passes `sorted_limits(out_len)` | `support::flush_chunks` (unchanged). Exceptions file by file: `cat`/`tee` stream (Fail::Output from the channel), `seq` computes (this row), `yes` row 10, `mktemp` name output is small by construction |
-| 3 | Work units (L9b-1 row 4) | `bash: <cmd>: work unit limit exceeded (N units)… maxWorkUnits`; S3 line work is charged per input byte (1 per 256 through `index_lines`, `line_bytes` at 1 per line plus length/256), `paste` per output row, `cat`/`tee` per chunk | `ctx.charge` |
-| 4 | String length of an evaluated expression (L9b-1 row 5) | as there | kernel, unchanged |
-| 5 | `date` and `printf %(fmt)T` strftime iteration | `bash: <cmd>: iteration limit exceeded (N iterations)… maxLoopIterations` when the format is scanned more than that | `format_strftime`'s own counter through the existing mapping |
-| 6 | `date` output | `bash: date: string length limit exceeded (N bytes)… maxStringLength` over the formatted line | same mapping as `printf` on `main` |
-| 7 | `base64` encoded size | `bash: base64: encoded size limit exceeded (N bytes)… maxStringLength`, `N` = that limit, hit when `encoded_output_len(input_len, wrap) > N` before any copy | `Fail::CmdLimit { id "cmdlimit:base64:encoded-size", limit "maxStringLength" }` via `support::limit` with the label `encoded size` (L8b's own breakdown) |
-| 8 | `base64` decoded size, and its wrapped-line length | `decoded size` / `wrapped line` labels of L8b §(limits): decoded length over maxStringLength, per-line length over `min(wrap ≥ 1 ? wrap : N, maxStringLength)` — the kernel's own computation, triggered by its error return, never precomputed differently | `Fail::CmdLimit` from `Base64Error::LimitExceeded`, mapped 1:1 |
+| 1 | Whole input of S3 and `base64` (L9b-1 §5.7, aggregate input row) | `bash: <cmd>: aggregate input size limit exceeded (N bytes)` with N = `maxInputBytes`, hit when the file operands read so far plus the next one exceed it (stdin is not counted; it was bounded when the exec started) | `support::Inputs` (unchanged; `paste` replicates it, §5.17.2) |
+| 2 | Computed output | No command of this lot adds a command output cap of the L9b-1 §5.7 kind. A computed stdout is checked once with `ctx.fiber.out_len_ok(total)` before its first write (rule 5) and the channel then bounds it; `seq` and the S3 filters rely on this row alone | `Fail::Output` (existing text). Exceptions: `cat`/`tee` stream (channel only), `yes` row 10, `date` row 6, `base64` rows 7-8, `mktemp`'s name output is small by construction |
+| 3 | Work units (L9b-1 §4.1 rule 4, §5.7 work row) | the existing `Fail::Work` text; S3 line work follows §4.2 (`index_lines`/`text_and_bom` 1 unit per `BYTE_CHUNK` piece, `line_bytes` 1 per call plus 1 per piece), `paste` charges 1 per output row on top of its read charges, `cat`/`tee` 1 per chunk | `ctx.charge_work` (through the `work` callbacks of §4.2/§5.9) |
+| 4 | String length of an evaluated expression | as on `main` | kernel (`Fail::StringLength`), unchanged |
+| 5 | `date` strftime iteration | `bash: date: iteration limit exceeded (N)` with N = `maxLoopIterations`, when `format_strftime` returns `StrftimeIterations` (its operation counter passed `maxLoopIterations`). `printf %(fmt)T` is **not** this row: it keeps the pilot's mapping (`Fail::StringLength`/`Fail::Output`), §5.11 | `support::limit(ctx, "date", "iteration", N, false, "maxLoopIterations")`; a `charge_work` failure inside the call wins as `Fail::Work` (§5.8.2) |
+| 6 | `date` output | `bash: date: output size limit exceeded (N bytes)` with N = `min(maxOutputSize, maxStringLength)` (the cap passed to `format_strftime`, §5.8.0), when it returns `StrftimeOutputSize`; the limit name is `maxOutputSize` when it is the lower or equal value, else `maxStringLength` (the `slice.rs` rule) | `support::limit(ctx, "date", "output size", N, true, <that name>)` |
+| 7 | `base64` encode gates, in kernel order | `bash: base64: wrapped line limit exceeded (N)` (N = `maxArrayElements`, newline **count**), then `encoded size limit exceeded (N bytes)` (N = `maxStringLength`, encoded length without newlines), then `output size limit exceeded (N bytes)` (N = `maxOutputSize`, total with newlines) — formulas of §5.9, checked before the flattening copy and again by the kernel | `support::limit` per the §5.9 table (`WrappedLineLimit`/`EncodedSizeLimit`/`OutputSizeLimit`) |
+| 8 | `base64` decode gates, in kernel order | `bash: base64: decoded size limit exceeded (N bytes)` (N = `maxStringLength`), then `output size limit exceeded (N bytes)` (N = `maxOutputSize`), over the kernel's decoded-length estimate; never precomputed by the command | `support::limit` per the §5.9 table (`DecodedSizeLimit`/`OutputSizeLimit`) |
 | 9 | `seq` generation | `bash: seq: iteration limit exceeded (N iterations)… maxLoopIterations` when the loop would take a (`maxLoopIterations` + 1)-th step; stdout of the whole invocation stays empty | `Fail::CmdLimit` label `iteration`; counted by the frame per generated value |
 | 10 | `yes` line longer than `C` (§5.12) | `bash: yes: output size limit exceeded (N bytes)… maxOutputSize` with `N` = maxOutputSize (the label and fallback of `support::limit`, `ref`) | `Fail::CmdLimit` label `output size` |
 | 11 | `mktemp` retries, `readlink -f` chain | `bash: <cmd>: iteration limit exceeded (N iterations)… maxLoopIterations` per created candidate / followed link | `Fail::CmdLimit` label `iteration` |
-| 12 | `cp` (through `transfer`), `chmod -R`, `ls -R` traversal | `maxTraversalDepth` / `maxTraversalEntries` with the texts the pilot already produces (`MemError::Limit` of the named id) | unchanged kernel behaviour; `chmod -R`/`ls` keep their own counters and fail the same way the `ls` pilot does today |
+| 12 | `cp` (through `transfer`), `chmod -R`, `ls -R` traversal | `maxTraversalDepth` / `maxTraversalEntries` with the texts the pilot already produces (`MemError::Limit` of the named id) | `cp`: inside the kernel `transfer`, unchanged. `chmod -R`: `VfsAccess::walk` with `maxTraversalDepth`/`maxTraversalEntries` saturated into `u32` (depth silently bounds the walk, as the kernel does); its `Code::TooLarge` answer becomes `Fail::Mem(MemError::Limit(id_of_index("maxTraversalEntries")))`. `ls`: the pilot's counters and failure, unchanged |
 
 Exec output cap (§5.32 row 2's channel side) and the recorded snapshot compare on **limitName**: every
 row above carries the `limit` name of its `Fail` as built (`maxInputBytes`, `maxStringLength`,
@@ -1508,7 +1518,7 @@ row above carries the `limit` name of its `Fail` as built (`maxInputBytes`, `max
 
 ### 5.33 Coverage
 
-The hit rule is L9b-1 §5.13 unchanged (the VM dispatch emits `cmd:<name>` and, per executed simple
+The hit rule is L9b-1 §5.8 unchanged (the VM dispatch emits `cmd:<name>` and, per executed simple
 command, one `cmd:flag:<name>:<flag>` per exact flag word found in its words). Each command table below
 is the `SPEC.flags` array, in its stored order (counted in §2.3). It was fixed behaviourally: with an
 oracle probe every row's flag as an exact word (`mkdir -m 755 d` produces no `cmd:flag:mkdir:-m`; the
@@ -1530,14 +1540,15 @@ words must be exact). Two entries deliberately exist for words the command rejec
 
 ### 5.34 `--help` texts
 
-The texts below are exact (each recorded byte for byte from the reference), each a single string
-literal in its command file, printed with status 0 when the `--help` row of its command applies.
-Commands not listed keep `help: ""` in their `SPEC` and never print one (§5.0): `whoami`, `hostname`,
-`mkdir`, `rm`, `touch`, `seq`, `tac`; the reference's own `help` builtin has no topic for any of the
-seven either. Two notes: the `printf` text is new with §5.11 (the pilot ships `help: ""` on `main`), and
-the `yes` text is the only one that documents a limit (§5.32 row 10 derives from it). A help text that
-promises what the command does not do (the `paste` "With no FILE" line) is still printed verbatim: the
-help is data, the sections above are the behaviour.
+The texts below are exact (each recorded byte for byte from the reference). Each is the content of its
+command file's `const HELP: &str` (§4.1) — `SPEC` has no `help` field — printed with status 0 through
+`support::help` when the `--help` row of its command applies. Commands not listed define no `HELP` and
+never print one (§5.0): `whoami`, `hostname`, `mkdir`, `rm`, `touch`, `seq`, `tac`; the reference's own
+`help` builtin has no topic for any of the seven either. Two notes: the `printf` text is new with
+§5.11 (the pilot on `main` has no `HELP` and answers no `--help`), and the `yes` text is the only one
+that documents a limit (§5.32 row 10 derives from it). A help text that promises what the command does
+not do (the `paste` "With no FILE" line) is still printed verbatim: the help is data, the sections
+above are the behaviour.
 
 `dirname`:
 
