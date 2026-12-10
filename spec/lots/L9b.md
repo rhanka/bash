@@ -2232,7 +2232,7 @@ Shared files: `short.txt` (`hello\n`), `sixty.txt` (60 times `a`), `bin.dat` (ba
 | 22-printf-v-scope | array untouched (`${a[0]}`/`${a[1]}`/`$a`), function local not leaked, function new variable, `declare -i` literal `2+3`, pipeline stage assignment invisible afterwards, nameref step (`declare -n r=target; target=old; printf -v r newval`, then print `$r`, `$target` and `declare -p r` — §5.11) |
 | 23-printf-v-errors | missing var word (1), `1bad` (2), `a-b` (2), `-v v` no format (2), read-only variable (1) |
 | 24-printf-forms | `printf -- '-%s\n' x`, `printf '-%s' x` (format), `printf -x`, `printf '%s' --help` (help), `printf -v v -- 'q'`, bare `printf` (2) |
-| 25-virtclock | Direct-only, no snapshot and no negative control (§6 introduction; no oracle recording is possible against a real clock): exact direct assertions in a fresh shell (§7 gate 3) — `date -u` at epoch, `sleep 3661` then `date -u` and `printf '%(%H:%M:%S)T' -1` both at `01:01:01` while `printf '%(%H:%M:%S)T' -2` stays at `00:00:00` (shell start, §5.11), `sleep 90; echo $SECONDS` → 90, a bad interval after a good one advances nothing (`S-L9b-1`) |
+| 25-virtclock | Direct-only, no snapshot and no negative control (§6 introduction; no oracle recording is possible against a real clock): exact direct assertions in a fresh shell (§7 gate 3) — `date -u` at epoch, `sleep 3661` then `date -u` and `printf '%(%H:%M:%S)T' -1` both at `01:01:01` while `printf '%(%H:%M:%S)T' -2` stays at `00:00:00` (shell start, §5.11), in a separate fresh shell `sleep 90; echo $SECONDS` → 90, a bad interval after a good one advances nothing (`S-L9b-1`) |
 | 26-yes-basic | `yes \| head -n 3`, `yes abc \| head -n 2`, `yes a b c \| head -n 1`, `yes '' \| head -n 2`, `yes -- x \| head -n 1` |
 | 27-yes-scan | `yes -n \| head -n 1` (the dash-quoting message), `yes --bogus \| head -n 1` (unrecognized), `yes -- abc \| head -n 1` |
 | 28-yes-loopcap | `maxLoopIterations: 5`: `yes`, `yes hello`, `yes \| wc -l` |
@@ -2454,7 +2454,9 @@ three-level tree with a failing operand in front. Named at record time.
    `stdout`, empty `stderr` and `exitCode` 0 at each step unless stated: `date -u` is
    `Thu Jan  1 00:00:00 UTC 1970\n`; after `sleep 3661`, `date -u '+%H:%M:%S'` and
    `printf '%(%H:%M:%S)T' -1` are both `01:01:01` (with their §5 newline behaviour) while
-   `printf '%(%H:%M:%S)T' -2` stays `00:00:00` at shell start; `sleep 90; echo $SECONDS` is `90\n`;
+   `printf '%(%H:%M:%S)T' -2` stays `00:00:00` at shell start; `sleep 90; echo $SECONDS` is `90\n`,
+   and this assertion requires a separate fresh shell — it must not reuse the shell already advanced
+   by `sleep 3661` above, because in that shell `$SECONDS` would not be 90;
    a bad interval after a good one is status 1 with the §5.10 diagnostic and advances nothing (a
    following clock read is unchanged); for S5 — touch's actual stored ms through `Bash`'s `fs.stat`, mktemp's modes
    0600/0700, charset `A-Za-z0-9_`, draw order, collision retry and status-1 exhaustion at a small
