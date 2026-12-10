@@ -76,12 +76,6 @@ impl Fiber {
     }
 
     pub(super) fn exec_type(&mut self, args: &[KBytes]) -> Result<(), Fail> {
-        enum Hit {
-            Keyword,
-            Function(KBytes),
-            Builtin,
-            File(KBytes),
-        }
         let (mut all, mut tflag, mut pflag, mut pbig) = (false, false, false, false);
         let mut idx = 0usize;
         while let Some(a) = args.get(idx) {
@@ -139,35 +133,65 @@ impl Fiber {
             }
             let files = self.type_files(&name, all)?;
             let func = self.func_source(&name)?;
-            let mut hits: KVec<Hit> = KVec::new_in(&self.scratch);
-            if pbig {
-                for f in files.iter() {
-                    hits.try_push(Hit::File(bytes_in(f, &self.scratch)?))?;
+            let pmode = pflag || pbig;
+            let mut found = false;
+            let mut printed_file = false;
+            for tag in 0..4u8 {
+                if found && !all {
+                    break;
                 }
-            } else if all {
-                // `-a` reports every category: keyword, function, builtin, then files.
-                if is_keyword(&name) {
-                    hits.try_push(Hit::Keyword)?;
+                match tag {
+                    0 => {
+                        if !pbig && is_keyword(&name) {
+                            found = true;
+                            if tflag && !pmode {
+                                self.write_out(Chan::Stdout, b"keyword\n")?;
+                            } else if !pmode {
+                                self.write_parts(Chan::Stdout, &[&name, b" is a shell keyword\n"])?;
+                            }
+                        }
+                    }
+                    1 => {
+                        if !pbig {
+                            if let Some(inner) = &func {
+                                found = true;
+                                if tflag && !pmode {
+                                    self.write_out(Chan::Stdout, b"function\n")?;
+                                } else if !pmode {
+                                    self.write_parts(Chan::Stdout, &[&name, b" is a function\n", &name, b" () \n{ \n    ", inner, b"\n}\n"])?;
+                                }
+                            }
+                        }
+                    }
+                    2 => {
+                        if !pbig && super::builtins::lookup(&name).is_some() {
+                            found = true;
+                            if tflag && !pmode {
+                                self.write_out(Chan::Stdout, b"builtin\n")?;
+                            } else if !pmode {
+                                self.write_parts(Chan::Stdout, &[&name, b" is a shell builtin\n"])?;
+                            }
+                        }
+                    }
+                    _ => {
+                        let n = if all { files.len() } else { files.len().min(1) };
+                        for path in files.iter().take(n) {
+                            found = true;
+                            if pmode {
+                                if all || !printed_file {
+                                    self.write_parts(Chan::Stdout, &[path, b"\n"])?;
+                                    printed_file = true;
+                                }
+                            } else if tflag {
+                                self.write_out(Chan::Stdout, b"file\n")?;
+                            } else {
+                                self.write_parts(Chan::Stdout, &[&name, b" is ", path, b"\n"])?;
+                            }
+                        }
+                    }
                 }
-                if let Some(inner) = &func {
-                    hits.try_push(Hit::Function(bytes_in(inner, &self.scratch)?))?;
-                }
-                if super::builtins::lookup(&name).is_some() {
-                    hits.try_push(Hit::Builtin)?;
-                }
-                for f in files.iter() {
-                    hits.try_push(Hit::File(bytes_in(f, &self.scratch)?))?;
-                }
-            } else if is_keyword(&name) {
-                hits.try_push(Hit::Keyword)?;
-            } else if let Some(inner) = &func {
-                hits.try_push(Hit::Function(bytes_in(inner, &self.scratch)?))?;
-            } else if super::builtins::lookup(&name).is_some() {
-                hits.try_push(Hit::Builtin)?;
-            } else if let Some(f) = files.first() {
-                hits.try_push(Hit::File(bytes_in(f, &self.scratch)?))?;
             }
-            if hits.is_empty() {
+            if !found {
                 failed = true;
                 if !tflag && !pflag && !pbig {
                     self.diag(&[b"type: ", &name, b": not found"], 1)?;
@@ -175,48 +199,6 @@ impl Fiber {
                 continue;
             }
             found_any = true;
-            let limit = if all { hits.len() } else { 1 };
-            let mut printed_file = false;
-            for hit in hits.iter().take(limit) {
-                match hit {
-                    Hit::Keyword => {
-                        if tflag && !pflag && !pbig {
-                            self.write_out(Chan::Stdout, b"keyword\n")?;
-                        } else if !pflag && !pbig {
-                            self.write_parts(Chan::Stdout, &[&name, b" is a shell keyword\n"])?;
-                        }
-                    }
-                    Hit::Function(inner) => {
-                        if tflag && !pflag && !pbig {
-                            self.write_out(Chan::Stdout, b"function\n")?;
-                        } else if !pflag && !pbig {
-                            self.write_parts(Chan::Stdout, &[&name, b" is a function\n", &name, b" () \n{ \n    ", inner, b"\n}\n"])?;
-                        }
-                    }
-                    Hit::Builtin => {
-                        if tflag && !pflag && !pbig {
-                            self.write_out(Chan::Stdout, b"builtin\n")?;
-                        } else if !pflag && !pbig {
-                            self.write_parts(Chan::Stdout, &[&name, b" is a shell builtin\n"])?;
-                        }
-                    }
-                    Hit::File(path) => {
-                        if pflag || pbig {
-                            if all || !printed_file {
-                                self.write_parts(Chan::Stdout, &[path, b"\n"])?;
-                                printed_file = true;
-                            }
-                        } else if tflag {
-                            self.write_out(Chan::Stdout, b"file\n")?;
-                        } else {
-                            self.write_parts(Chan::Stdout, &[&name, b" is ", path, b"\n"])?;
-                        }
-                    }
-                }
-            }
-            if (pflag || pbig) && !all {
-                // Plain `-p`/`-P` prints at most the first file hit, already handled above.
-            }
         }
         self.last_exit = if pbig {
             i32::from(failed)
