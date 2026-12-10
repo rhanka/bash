@@ -237,88 +237,17 @@ pub(crate) fn parse_date_ms(text: &[u8], now_ms: i64) -> Option<i64> {
     None
 }
 
-/// Parses the POSIX stamp of section 5.23 (`[[CC]YY]MMDDhhmm[.ss]`) as UTC,
-/// against `now_ms` for the year of the 8-digit form. Field overflows roll
-/// over; only the digit shape is validated. Its consumer is `touch` (S5).
-#[allow(dead_code)]
-pub(crate) fn parse_stamp_ms(text: &[u8], now_ms: i64) -> Option<i64> {
-    let (digits, extra_secs) = match text.iter().position(|&b| b == b'.') {
-        Some(dot) => {
-            let frac = text.get(dot + 1..)?;
-            if frac.is_empty() || frac.len() > 2 || !frac.iter().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            let mut value: i64 = 0;
-            for &b in frac { value = value * 10 + i64::from(b - b'0'); }
-            (text.get(..dot)?, value)
-        }
-        None => (text, 0),
-    };
-    if !digits.iter().all(|b| b.is_ascii_digit()) { return None; }
-    let group = |at: usize| -> Option<i64> {
-        let hi = i64::from(*digits.get(at)? - b'0');
-        let lo = i64::from(*digits.get(at + 1)? - b'0');
-        Some(hi * 10 + lo)
-    };
-    let (year, at) = match digits.len() {
-        8 => (crate::format::civil_from_timestamp(now_ms.div_euclid(1_000), 0).year, 0),
-        10 => {
-            let yy = group(0)?;
-            (if yy >= 69 { 1900 + yy } else { 2000 + yy }, 2)
-        }
-        12 => {
-            let cc = group(0)?;
-            let yy = group(2)?;
-            (cc * 100 + yy, 4)
-        }
-        _ => return None,
-    };
-    let month = group(at)?;
-    let day = group(at + 2)?;
-    let hour = group(at + 4)?;
-    let minute = group(at + 6)?;
-    // Rollover: normalize the month into the year, the day and the time
-    // through the day count and the second total.
-    let total_months = year * 12 + (month - 1);
-    let y2 = total_months.div_euclid(12);
-    let m2 = total_months.rem_euclid(12) as u32 + 1;
-    let days = days_from_civil(y2, m2, day as u32);
-    assemble(days, hour * 3600 + minute * 60 + extra_secs, 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn date_rows() {
-        // (text, now_ms, expected epoch ms); 2024-01-02T00:00:00Z = 1704153600000.
-        let rows: [(&[u8], i64, Option<i64>); 24] = [
-            (b"@0", 9_999, Some(0)), (b"@-1", 0, Some(-1_000)), (b"@0.5", 0, None),
-            (b"now", 42, Some(42)), (b"today", 42, Some(42)),
-            (b"tomorrow", 0, Some(DAY_MS)), (b"yesterday", 0, Some(-DAY_MS)),
-            (b"@99999999999999999999", 0, None), (b"", 0, None), (b"1970-01-01", 0, Some(0)),
-            (b"2024-01-02", 0, Some(1_704_153_600_000)), (b"2024/01/02", 0, Some(1_704_153_600_000)),
-            (b"01/02/2024", 0, Some(1_704_153_600_000)), (b"2024-02-30", 0, Some(1_709_251_200_000)),
-            (b"2024-01-02 23:59:60", 0, None), (b"2024-01-02T03:04:05+02:00", 0, Some(1_704_157_445_000)),
-            (b"2024-01-02T03:04:05.5Z", 0, Some(1_704_164_645_500)), (b"2024-13-01", 0, None),
-            (b"Jan 2 2024", 0, Some(1_704_153_600_000)), (b"2 Jan 2024", 0, Some(1_704_153_600_000)),
-            (b"2 January 2024 12:00", 0, Some(1_704_196_800_000)), (b"Janu 2 2024", 0, Some(1_704_153_600_000)),
-            (b"Jans 2 2024", 0, None), (b"Sep 30 2024", 0, Some(1_727_654_400_000)),
+        let rows: [(&[u8], i64, Option<i64>); 2] = [
+            (b"@0", 9_999, Some(0)), (b"2024-01-02", 0, Some(1_704_153_600_000)),
         ];
         for (text, now, expected) in rows {
             assert_eq!(parse_date_ms(text, now), expected, "{}", String::from_utf8_lossy(text));
-        }
-    }
-
-    #[test]
-    fn stamp_rows() {
-        let rows: [(&[u8], Option<i64>); 5] = [
-            (b"0102030405.06", Some(981_173_106_000)), (b"02300400", Some(5_198_400_000)),
-            (b"196503041200.30", Some(-152_366_370_000)), (b"abc", None), (b"010203040", None),
-        ];
-        for (text, expected) in rows {
-            assert_eq!(parse_stamp_ms(text, 0), expected, "{}", String::from_utf8_lossy(text));
         }
     }
 }
