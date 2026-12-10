@@ -45,8 +45,17 @@ only for the narrow `unverified` amendments of §3; a `ref` contradiction still 
 **(E8)** Except §5.34, every `ref` tag is audit-`unverified` until the owning slice commits its §6
 snapshot (§1); treat it as a hypothesis at record time.
 
+Round 3 (every slice): **(E9)** The narrow amendment of §3 covers §9.3 items 5 and 8 by name — `ls`
+symlink sort keys (§5.31), `chmod -R -v` descendant display (§5.24), `cp`/`mv` basename empty-part
+(§§5.26-5.27) and the now-exhaustive item-8 list; a pin outside those hunks still fails §7 gate 10.
+**(E10)** Only snapshot Group D has a negative control: the two direct-only ids (§6,
+`S-L9b-1`/`S-L9b-2`) have no snapshot, no key and no control, and pass only on the exact direct
+assertions of §7 gate 3 with the §8 direct-only report line (§6.0 rule 7, §7 gate 2). **(E11)** A
+reverse `P-L9b-16` finding (kernel accepts, reference rejects) stops the lane (§§1, 5.8.1); it joins
+Group D only with architect approval in the report — never by local keying alone.
+
 - **S1**: E1 only (plus: the inner-slash examples of §5.1.2 are `unverified`, case 03 pins them).
-  Round 2: E6-E8 only.
+  Round 2: E6-E8 only. Round 3: E9 only.
 - **S2**: §5.9/`base64` limits rewritten on the real `Base64Error` variants (`WrappedLineLimit` counts
   newlines against `maxArrayElements`; `OutputSizeLimit` mapped); no `LimitExceeded` exists (§§5.9, 5.32
   rows 7-8). `date`'s closed grammar is now proposed row `P-L9b-16` with a Group D case (§§5.8.1, 6.2,
@@ -55,26 +64,35 @@ snapshot (§1); treat it as a hypothesis at record time.
   (§5.11). Round 2: `printf %(…)T` on `-1` follows `sleep`, on `-2` stays at shell start (§5.11,
   case 25); `-v` on a nameref is pinned by case 22 (§5.11); `seq` has no output `CmdLimit` (whole
   output, then `Fail::Output`; §5.32 row 2). Date bounds by probe: day 1-31, second 60 invalid, hour
-  24 only as `24:00` (§5.8.1, cases 10-11).
+  24 only as `24:00` (§5.8.1, cases 10-11). Round 3: case 25 is direct-only with exact
+  epoch/`01:01:01`/`00:00:00`/`90` assertions and no negative control (E10, §7 gate 3); reverse date
+  strings need E11 approval.
 - **S3**: `lines::is_text` replaced by `lines::text_and_bom` on `support::utf8::Utf8Scan`;
   `line_bytes` takes the work callback (§4.2, §5.32 row 3). `rev` drops a text BOM, never prints or
   reverses it (§5.15). §5.32 row 1 is `maxInputBytes` with the `aggregate input size` text (case 22);
   row 2 has no command output cap in this lot. `paste`'s own reads spell out the same aggregate rule
   (§5.17.2). Round 2: case 10 uses direct byte snapshots and `wc -c`, never S2 `base64` (§6.3).
-- **S4**: E3 for `fs_err` (S4 merges first ⇒ S4 creates it). Round 2: E6-E8 only.
+  Round 3: E9 only (its `unverified` points are now named in §9.3 item 8).
+- **S4**: E3 for `fs_err` (S4 merges first ⇒ S4 creates it). Round 2: E6-E8 only. Round 3: E9 only.
 - **S5**: `mktemp` file create is `create_exclusive(ctx, path, 0o600, false)` (§5.25); `chmod -R` walk
   args, its root handling and its `real_path` call fixed (§5.24). Round 2: `touch -d` shares
   `P-L9b-16` with `date` (case 15); symbolic `chmod` needs a fresh followed stat per mutation (§5.24);
   `chmod -R` depth is probed, never truncated (§5.32 row 12); `mktemp` exhaustion is status 1, not
-  126 (§§5.25, 5.32 row 11).
+  126 (§§5.25, 5.32 row 11). Round 3: `chmod` descendant display is amendable by name (E9);
+  `touch -d` reverse strings need E11 approval.
 - **S6**: `copy` takes `recursive`; `symlink(link_target, link_path)` and `hard_link(existing, new)`
   argument order corrected (§§5.26-5.28); `stat %u/%g` read the shell process info, not `Stat`
   (§5.30). Round 2: same-file/self-copy compare literal normalized keys, never `real_path`
   (§§5.26-5.27); directory merge/metadata contract with row `P-L9b-17` (§5.26); traversal bound is a
-  pre-flight walk, not a `transfer` counter (§5.32 row 12).
+  pre-flight walk, not a `transfer` counter (§5.32 row 12). Round 3: `cp` basename empty-part is
+  amendable by name (E9); §7 gate 3 asserts exact mode and mtime for fresh and merged directories
+  under both `cp` and `mv` (§§6.6, 7).
 - **S7**: E2/E3 only (fixture cases excluded locally in S7's test file, §6.7). Round 2: that pending
   exclusion expires at the post-S5/S6 replay gate (§2.4 item 6, §7 gate 2); `-R` counters are owned by
-  the S7 frame (§§5.31, 5.32 row 12).
+  the S7 frame (§§5.31, 5.32 row 12). Round 3: the pending set covers Group D case 15 (`P-L9b-14`,
+  `ln -s`) as *pending* before `B` with row key, assertions and control all deferred, then proved in
+  full after `B` (§2.4 item 6, §7 gate 2); case 13 is direct-only (E10); symlink sort keys are
+  amendable by name (E9).
 
 ## 1. Lane rules
 
