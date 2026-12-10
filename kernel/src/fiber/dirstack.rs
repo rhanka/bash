@@ -27,21 +27,11 @@ impl Fiber {
         if verbose {
             for i in 0..self.dirs.len() {
                 buf.clear();
-                let mut tmp = [0u8; 10];
-                let mut p = 10usize;
-                let mut m = i;
-                loop {
-                    p -= 1;
-                    tmp[p] = b'0' + (m % 10) as u8;
-                    m /= 10;
-                    if m == 0 {
-                        break;
-                    }
-                }
+                let mut tmp = [0u8; 20];
                 if i < 10 {
                     buf.try_push(b' ')?;
                 }
-                buf.try_extend_from_slice(&tmp[p..])?;
+                buf.try_extend_from_slice(crate::cmd::support::fmt_u64(i as u64, &mut tmp))?;
                 buf.try_extend_from_slice(b"  ")?;
                 self.dir_display(&self.dirs[i], long, &mut buf)?;
                 buf.try_push(b'\n')?;
@@ -148,18 +138,14 @@ impl Fiber {
             if self.dirs.len() < 3 {
                 return self.diag(&[b"pushd: no other directory"], 1);
             }
-            let d2 = bytes_in(&self.dirs[2], &self.live)?;
-            let mut next = KVec::with_capacity_in(self.dirs.len() + 1, &self.live)?;
-            next.try_push(bytes_in(&d2, &self.live)?)?;
-            next.try_push(bytes_in(&self.dirs[0], &self.live)?)?;
-            next.try_push(bytes_in(&d2, &self.live)?)?;
-            for i in 1..self.dirs.len() {
-                if i != 2 {
-                    next.try_push(bytes_in(&self.dirs[i], &self.live)?)?;
-                }
-            }
-            self.dirs = next;
-            self.apply_cwd(&d2, false)?;
+            let top = bytes_in(&self.dirs[2], &self.live)?;
+            let first = bytes_in(&top, &self.live)?;
+            let again = bytes_in(&top, &self.live)?;
+            self.dirs.try_reserve(1)?;
+            self.dirs.remove(2);
+            self.dirs.try_insert(0, first)?;
+            self.dirs.try_insert(2, again)?;
+            self.apply_cwd(&top, false)?;
             return self.print_dirs(false, false, false);
         }
         let target = bytes_in(&ops[0], &self.scratch)?;
