@@ -67,6 +67,9 @@ mod cond_tests;
 #[path = "pred_tests.rs"]
 mod pred_tests;
 #[cfg(test)]
+#[path = "test_tests.rs"]
+mod test_tests;
+#[cfg(test)]
 #[path = "redir_tests.rs"]
 mod redir_tests;
 #[cfg(test)]
