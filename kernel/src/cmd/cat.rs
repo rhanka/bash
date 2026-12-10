@@ -135,9 +135,122 @@ struct Cat {
     prev_blank: bool,
 }
 
+struct OutBuf {
+    buf: [u8; 1024],
+    len: usize,
+}
+
+impl OutBuf {
+    fn push(&mut self, ctx: &mut CmdCtx<'_>, data: &[u8]) -> Result<(), Fail> {
+        let mut rest = data;
+        while !rest.is_empty() {
+            if self.len == self.buf.len() {
+                let full = self.len;
+                ctx.stdout(self.buf.get(..full).unwrap_or(b""))?;
+                self.len = 0;
+            }
+            let take = rest.len().min(self.buf.len().saturating_sub(self.len));
+            if let (Some(dst), Some(src)) = (self.buf.get_mut(self.len..self.len.saturating_add(take)), rest.get(..take)) {
+                dst.copy_from_slice(src);
+            }
+            self.len = self.len.saturating_add(take);
+            rest = rest.get(take..).unwrap_or(b"");
+        }
+        Ok(())
+    }
+    fn flush(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        if self.len > 0 {
+            ctx.stdout(self.buf.get(..self.len).unwrap_or(b""))?;
+            self.len = 0;
+        }
+        Ok(())
+    }
+}
+
 impl Cat {
+    fn numbering(&self) -> u8 {
+        if self.opts.nonblank {
+            2
+        } else if self.opts.number {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn emit_field(&mut self, ctx: &mut CmdCtx<'_>, out: &mut OutBuf) -> Result<(), Fail> {
+        let mut nb = [0u8; 20];
+        let digits = fmt_u64(self.next_no, &mut nb);
+        self.next_no = self.next_no.saturating_add(1);
+        let pad = 6usize.saturating_sub(digits.len());
+        if pad > 0 {
+            out.push(ctx, b"      ".get(..pad).unwrap_or(b""))?;
+        }
+        out.push(ctx, digits)?;
+        out.push(ctx, b"\t")
+    }
+
+    fn emit_byte(&mut self, ctx: &mut CmdCtx<'_>, out: &mut OutBuf, b: u8) -> Result<(), Fail> {
+        if b == b'\t' {
+            return if self.opts.tabs { out.push(ctx, b"^I") } else { out.push(ctx, b"\t") };
+        }
+        if !self.opts.nonprinting {
+            return out.push(ctx, &[b]);
+        }
+        if b >= 0x80 {
+            out.push(ctx, b"M-")?;
+            let x = b - 0x80;
+            if (0x20..=0x7e).contains(&x) {
+                return out.push(ctx, &[x]);
+            }
+            if x == 0x7f {
+                return out.push(ctx, b"^?");
+            }
+            return out.push(ctx, &[b'^', x.saturating_add(64)]);
+        }
+        if b < 0x20 {
+            return out.push(ctx, &[b'^', b.saturating_add(64)]);
+        }
+        if b == 0x7f {
+            return out.push(ctx, b"^?");
+        }
+        out.push(ctx, &[b])
+    }
+
     fn transform(&mut self, ctx: &mut CmdCtx<'_>, bytes: &[u8]) -> Result<(), Fail> {
-        ctx.stdout(bytes)
+        let mut out = OutBuf { buf: [0u8; 1024], len: 0 };
+        for &b in bytes {
+            if self.at_start {
+                if b == b'\n' {
+                    if !(self.opts.squeeze && self.prev_blank) {
+                        if self.numbering() == 1 {
+                            self.emit_field(ctx, &mut out)?;
+                        }
+                        if self.opts.ends {
+                            out.push(ctx, b"$")?;
+                        }
+                        out.push(ctx, b"\n")?;
+                        self.prev_blank = true;
+                    }
+                } else {
+                    if self.numbering() != 0 {
+                        self.emit_field(ctx, &mut out)?;
+                    }
+                    self.at_start = false;
+                    self.emit_byte(ctx, &mut out, b)?;
+                }
+            } else if b == b'\n' {
+                if self.opts.ends {
+                    out.push(ctx, b"$")?;
+                }
+                out.push(ctx, b"\n")?;
+                self.at_start = true;
+                self.prev_blank = false;
+            } else {
+                self.emit_byte(ctx, &mut out, b)?;
+            }
+        }
+        out.flush(ctx)
     }
 
     fn read_file<'a>(
