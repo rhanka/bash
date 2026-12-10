@@ -29,18 +29,21 @@ fn field_error(ctx: &mut CmdCtx<'_>, what: &[u8], val: &[u8]) -> Result<CmdPoll,
     support::usage_error(ctx, "join", &text, 1)
 }
 
-fn parse_format(ctx: &mut CmdCtx<'_>, val: &[u8]) -> Result<Result<KVec<(u8, u64)>, CmdPoll>, Fail> {
+fn parse_entry(entry: &[u8]) -> Option<(u8, u64)> {
+    entry.iter().position(|&b| b == b'.').and_then(|dot| {
+        let file = digits_val(entry.get(..dot).unwrap_or(b""))?;
+        let field = digits_val(entry.get(dot.saturating_add(1)..).unwrap_or(b""))?;
+        if file == 1 || file == 2 { Some((file as u8, field)) } else { None }
+    })
+}
+
+fn parse_format(ctx: &mut CmdCtx<'_>, val: &[u8]) -> Result<Result<KVec<KBytes>, CmdPoll>, Fail> {
     let mut fmt = KVec::new_in(ctx.live_budget());
     for entry in val.split(|&b| b == b',') {
-        let parsed = entry.iter().position(|&b| b == b'.').and_then(|dot| {
-            let file = digits_val(entry.get(..dot).unwrap_or(b""))?;
-            let field = digits_val(entry.get(dot.saturating_add(1)..).unwrap_or(b""))?;
-            if file == 1 || file == 2 { Some((file as u8, field)) } else { None }
-        });
-        match parsed {
-            Some(e) => fmt.try_push(e)?,
-            None => return field_error(ctx, b"invalid field spec: '", val).map(|p| Err(p)),
+        if parse_entry(entry).is_none() {
+            return field_error(ctx, b"invalid field spec: '", val).map(|p| Err(p));
         }
+        fmt.try_push(crate::util::bytes_in(entry, ctx.live_budget())?)?;
     }
     if fmt.is_empty() {
         return field_error(ctx, b"invalid field spec: '", val).map(|p| Err(p));
@@ -54,7 +57,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
     let (mut f1, mut f2, mut ignore, mut after_dd) = (1u64, 1u64, false, false);
     let (mut a_flag, mut v_flag) = ([false; 2], [false; 2]);
-    let (mut sep, mut e_str, mut format): (Option<KBytes>, Option<KBytes>, Option<KVec<(u8, u64)>>) = (None, None, None);
+    let (mut sep, mut e_str): (Option<KBytes>, Option<KBytes>) = (None, None);
+    let mut format: KVec<KBytes> = KVec::new_in(ctx.live_budget());
     let mut operands = KVec::new_in(ctx.live_budget());
     let mut i = 0usize;
     while let Some(arg) = args.get(i) {
@@ -92,7 +96,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
                 b't' => sep = Some(crate::util::bytes_in(val, ctx.live_budget())?),
                 b'e' => e_str = Some(crate::util::bytes_in(val, ctx.live_budget())?),
                 _ => match parse_format(ctx, val)? {
-                    Ok(f) => format = Some(f),
+                    Ok(f) => format = f,
                     Err(poll) => return Ok(poll),
                 },
             }
@@ -131,7 +135,7 @@ enum Phase { Acquire, Collect, Merge, Flush }
 
 struct JoinFrame {
     inputs: Inputs, f1: u64, f2: u64, ignore: bool, a_flag: [bool; 2], v_flag: [bool; 2],
-    sep: Option<KBytes>, e_str: Option<KBytes>, format: Option<KVec<(u8, u64)>>, out_sep: KBytes,
+    sep: Option<KBytes>, e_str: Option<KBytes>, format: KVec<KBytes>, out_sep: KBytes,
     lines: LineScan, phase: Phase,
     left_fields: KVec<KVec<KBytes>>, left_keys: KVec<KBytes>,
     right_fields: KVec<KVec<KBytes>>, right_keys: KVec<KBytes>,
@@ -170,19 +174,18 @@ impl JoinFrame {
         );
         let missing = self.e_str.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
         let mut first = true;
-        match &self.format {
-            Some(fmt) => {
-                for &(file, num) in fmt.iter() {
-                    if num == 0 {
-                        put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, k1)?;
-                    } else {
-                        let fields = if file == 1 { f1v } else { f2v };
-                        let v = usize::try_from(num.saturating_sub(1)).ok().and_then(|i| fields.get(i)).map_or(missing, KBytes::as_slice);
-                        put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, v)?;
-                    }
+        if !self.format.is_empty() {
+            for entry in self.format.as_slice() {
+                let Some((file, num)) = parse_entry(entry.as_slice()) else { continue; };
+                if num == 0 {
+                    put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, k1)?;
+                } else {
+                    let fields = if file == 1 { f1v } else { f2v };
+                    let v = usize::try_from(num.saturating_sub(1)).ok().and_then(|i| fields.get(i)).map_or(missing, KBytes::as_slice);
+                    put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, v)?;
                 }
             }
-            None => {
+        } else {
                 put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, k1)?;
                 for (n, f) in f1v.iter().enumerate() {
                     if (n as u64).saturating_add(1) != self.f1 { put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, f.as_slice())?; }
@@ -190,7 +193,6 @@ impl JoinFrame {
                 for (n, f) in f2v.iter().enumerate() {
                     if (n as u64).saturating_add(1) != self.f2 { put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, f.as_slice())?; }
                 }
-            }
         }
         self.out_buf.try_append(b"\n")?;
         Ok(())
@@ -206,25 +208,23 @@ impl JoinFrame {
         let fnum = if side == 0 { self.f1 } else { self.f2 };
         let missing = self.e_str.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
         let mut first = true;
-        match &self.format {
-            Some(fmt) => {
-                for &(file, num) in fmt.iter() {
-                    let here = (file as usize) == side.saturating_add(1);
-                    if num == 0 && here {
-                        put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, key_out)?;
-                    } else if here {
-                        let v = usize::try_from(num.saturating_sub(1)).ok().and_then(|i| fields.get(i)).map_or(missing, KBytes::as_slice);
-                        put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, v)?;
-                    } else {
-                        put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, missing)?;
-                    }
+        if !self.format.is_empty() {
+            for entry in self.format.as_slice() {
+                let Some((file, num)) = parse_entry(entry.as_slice()) else { continue; };
+                let here = (file as usize) == side.saturating_add(1);
+                if num == 0 && here {
+                    put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, key_out)?;
+                } else if here {
+                    let v = usize::try_from(num.saturating_sub(1)).ok().and_then(|i| fields.get(i)).map_or(missing, KBytes::as_slice);
+                    put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, v)?;
+                } else {
+                    put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, missing)?;
                 }
             }
-            None => {
-                put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, key_out)?;
-                for (n, f) in fields.iter().enumerate() {
-                    if (n as u64).saturating_add(1) != fnum { put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, f.as_slice())?; }
-                }
+        } else {
+            put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, key_out)?;
+            for (n, f) in fields.iter().enumerate() {
+                if (n as u64).saturating_add(1) != fnum { put_part(&mut self.out_buf, self.out_sep.as_slice(), &mut first, f.as_slice())?; }
             }
         }
         self.out_buf.try_append(b"\n")?;
