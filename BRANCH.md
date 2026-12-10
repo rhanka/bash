@@ -1,10 +1,11 @@
-# feat: L9b slice S6 — cp, mv, ln, readlink, stat
+# feat: L9b slice S6 — cp (split from cp, mv, ln, readlink, stat)
 
 ## Objective
-Implement slice S6 of lot L9b (`spec/lots/L9b.md` sections 5.26-5.30): the two-path
-transfer commands `cp` and `mv`, `ln`, `readlink` and `stat`, with the shared
-`support/fs_err` and `support/mode_fmt` modules, 30 oracle cases under
-`test/cases/l9b-s6/`, a parity replay file and direct tests.
+Implement slice S6 of lot L9b (`spec/lots/L9b.md` section 5.26): `cp` alone, with
+the shared `support/fs_err` module, 9 oracle cases under `test/cases/l9b-s6/`, a
+parity replay file and direct tests. The review split (PR #109) moves `mv`+`ln` to
+`tmp/l9b-s6b-mv-ln.patch` and `readlink`+`stat` (with `support/mode_fmt`) to
+`tmp/l9b-s6c-readlink-stat.patch` for follow-up branches, applied in that order.
 
 ## Scope / Guardrails
 - Scope limited to slice S6 of spec L9b; branch `feat/l9b-s6-copy-meta`.
@@ -17,14 +18,9 @@ transfer commands `cp` and `mv`, `ln`, `readlink` and `stat`, with the shared
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/mod.rs` (only section 2.4 item 1: the `COVERAGE_FEATURES.len()` literal)
-  - `kernel/src/cmd/support/mod.rs` (only the module lines of `fs_err` and `mode_fmt`)
+  - `kernel/src/cmd/support/mod.rs` (only the module line of `fs_err`)
   - `kernel/src/cmd/support/fs_err.rs`
-  - `kernel/src/cmd/support/mode_fmt.rs`
   - `kernel/src/cmd/cp.rs`
-  - `kernel/src/cmd/mv.rs`
-  - `kernel/src/cmd/ln.rs`
-  - `kernel/src/cmd/readlink.rs`
-  - `kernel/src/cmd/stat.rs`
   - `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (only section 2.4 item 4)
   - `test/parity/exclusions.json` (only removal of this slice's own pending entries; none present on this base)
   - `test/cases/l9b-s6/**`
@@ -57,14 +53,15 @@ transfer commands `cp` and `mv`, `ln`, `readlink` and `stat`, with the shared
   - [x] Confirm worktree `tmp/l9b-s6`, branch `feat/l9b-s6-copy-meta`, at `spec/l9b`.
   - [x] Baseline build green; gzip 406139 bytes, R4 panic sites 3596.
   - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
-- [ ] **Lot 1 — Commands and support modules**
-  - [ ] `support/fs_err`, `support/mode_fmt`, `cp`, `mv`, `ln`, `readlink`, `stat`.
-  - [ ] Lot gate: build (`node tools/build.mjs`) and `cargo test` for the touched modules.
-- [ ] **Lot 2 — Oracle cases**
-  - [ ] 30 cases `test/cases/l9b-s6/` recorded against the just-bash adapter (black box).
-  - [ ] `test/parity/l9b-s6.test.mjs` replay plus Group D (`P-L9b-13`) direct assertions.
-  - [ ] `test/l9b-s6-*.test.mjs` direct tests (exit codes, `stat` Modify line, limits).
+- [x] **Lot 1 — Commands and support modules**
+  - [x] `support/fs_err`, `cp` (buffered output, traversal pre-flight, `fs_err` diagnostics).
+  - [x] Lot gate: build (`node tools/build.mjs`) and `cargo test` for the touched modules.
+- [x] **Lot 2 — Oracle cases**
+  - [x] 9 cases `test/cases/l9b-s6/` recorded against the just-bash adapter (black box);
+    the `P-L9b-17` merge steps ride in case 05 and replay strict (see `tmp/REPORT-fix.md`).
+  - [x] `test/parity/l9b-s6.test.mjs` replay plus Group D (`P-L9b-13`) direct assertions.
+  - [x] `test/l9b-s6-*.test.mjs` direct tests (traversal limits, directory metadata).
 - [ ] **Lot N — Final validation**
   - [ ] Narrow tests green; gzip delta against the 4500-byte cap and R4 delta reported.
-  - [ ] Bundle the branch for the conductor; write `tmp/REPORT.md`.
+  - [ ] Bundle the branch for the conductor; write `tmp/REPORT-fix.md` and the split patches.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.

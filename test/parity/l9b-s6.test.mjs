@@ -1,4 +1,5 @@
-// L9b S6 parity replay (cp, mv, ln, readlink, stat) + direct Group D assertions (P-L9b-13).
+// L9b S6 parity replay (cp) + direct Group D assertions (P-L9b-13). The P-L9b-17 merge
+// steps ride in case 05 and replay strict; directory modes are asserted in the direct tests.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
