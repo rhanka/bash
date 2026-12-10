@@ -2,7 +2,6 @@ use super::{
     dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes,
     KChunks, KVec, Outcome,
 };
-use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::num::{f64_to_js_string, fmt_f64_fixed, parse_f64_prefix};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -165,13 +164,9 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if steps > 0 {
         out.try_append(b"\n")?;
     }
-    let total = out.len();
-    let (max_out, max_str) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
-    let (cap, lim) = if max_out <= max_str { (max_out, "maxOutputSize") } else { (max_str, "maxStringLength") };
-    if total > cap {
-        return Err(support::limit(ctx, "seq", "output size", cap, true, lim));
-    }
-    if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
+    // No output CmdLimit (spec section 5.32 row 2): the whole output is built
+    // first, then the exec output rule rejects it as Fail::Output.
+    if !ctx.fiber.out_len_ok(out.len()) { return Err(Fail::Output); }
     let mut frame = SeqFrame { data: out, written: 0 };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
