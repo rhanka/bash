@@ -1,5 +1,5 @@
 // `cp` (spec L9b section 5.26) and its resumable machine (section 4.3), with buffered output.
-use super::support::fs_err;
+use super::support::{cp_frame, fs_err, SliceFrame};
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::{Code, Kind};
@@ -162,25 +162,12 @@ fn traversal_fail(name: &str) -> Fail {
 }
 
 /// The resumable machine of `cp` (spec section 4.3): one in-flight `VfsAccess` at a
-/// time, stdout and diagnostics buffered until the last operand. The owned fields are
-/// plain, so dropping the boxed frame on any path (Done, error, or a fiber cancel or
-/// deadline that discards `active`) releases every buffer and its live-budget credit.
-pub(crate) struct Loop {
-    pub(crate) flags: u8,
-    pub(crate) args: KVec<KBytes>,
-    pub(crate) i: usize,
-    pub(crate) phase: u8,
-    pub(crate) access: Option<VfsAccess>,
-    pub(crate) failed: bool,
-    pub(crate) dest_is_dir: bool,
-    pub(crate) src_kind: Kind,
-    pub(crate) cur_dest: KBytes,
-    pub(crate) dst_real: Option<KBytes>,
-    pub(crate) out: KVec<u8>,
-    pub(crate) err: KVec<u8>,
-    pub(crate) walk_n: usize,
-    pub(crate) fail_name: Option<&'static str>,
-}
+/// time, stdout and diagnostics buffered until the last operand. Its state is the
+/// folded `support::SliceFrame` (BR109-EX1): plain fields on an existing frame type,
+/// so dropping the boxed frame on any path (Done, error, or a fiber cancel or
+/// deadline that discards `active`) releases every buffer and its live-budget
+/// credit, with no new `drop_in_place` instantiation (rule r10).
+pub(crate) type Loop = SliceFrame;
 
 #[inline(never)]
 pub(crate) fn start_loop(
@@ -188,29 +175,13 @@ pub(crate) fn start_loop(
     flags: u8,
     operands: KVec<KBytes>,
 ) -> Result<CmdPoll, Fail> {
-    let budget = ctx.live_budget().clone();
     let dest = operands.last().map_or(b"".as_slice(), KBytes::as_slice);
     let dest_is_dir = local_kind(ctx, dest, true) == Some(Kind::Dir);
     if operands.len() > 2 && !dest_is_dir {
         support::write_stderr_parts(ctx, &[b"cp", b": target '", dest, b"' is not a directory\n"])?;
         return Ok(CmdPoll::Done(1));
     }
-    let mut frame = Loop {
-        flags,
-        args: operands,
-        i: 0,
-        phase: P_SRC_STAT,
-        access: None,
-        failed: false,
-        dest_is_dir,
-        src_kind: Kind::File,
-        cur_dest: KBytes::new_in(&budget),
-        dst_real: None,
-        out: KVec::new_in(&budget),
-        err: KVec::new_in(&budget),
-        walk_n: 0,
-        fail_name: None,
-    };
+    let mut frame = cp_frame(ctx, flags, operands, dest_is_dir, P_SRC_STAT)?;
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -259,13 +230,13 @@ impl Loop {
     pub(crate) fn next_src(&mut self) {
         self.i = self.i.saturating_add(1);
         self.dst_real = None;
-        self.phase = if self.i.saturating_add(1) >= self.args.len() { P_DONE } else { P_SRC_STAT };
+        self.cphase = if self.i.saturating_add(1) >= self.args.len() { P_DONE } else { P_SRC_STAT };
     }
 #[inline(never)]
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
-        Ok(match self.phase {
+        Ok(match self.cphase {
             P_SRC_STAT => VfsAccess::stat(ctx, self.src(), true)?,
-            P_WALK1 | P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth").saturating_add(u32::from(self.phase - P_WALK1)), limit_u32(ctx, "maxTraversalEntries"))?,
+            P_WALK1 | P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth").saturating_add(u32::from(self.cphase - P_WALK1)), limit_u32(ctx, "maxTraversalEntries"))?,
             _ => VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?,
         })
     }
@@ -322,14 +293,14 @@ impl Loop {
         // Row 7 pre-flight (section 5.32 row 12) applies to a literal directory source only.
         let literal_dir = self.src_kind == Kind::Dir && local_kind(ctx, self.src(), false) == Some(Kind::Dir);
         self.dst_real = Some(dst_lex);
-        self.phase = if literal_dir { P_WALK1 } else { P_ACT };
+        self.cphase = if literal_dir { P_WALK1 } else { P_ACT };
         Ok(())
     }
     /// Flush phases (section 4.1 rules 5-6): the whole stdout first, its length checked
     /// before the first write, then the diagnostics in operand order.
     #[inline(never)]
     fn flush_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
-        if self.phase == P_FLUSH_OUT {
+        if self.cphase == P_FLUSH_OUT {
             if ctx.should_yield() {
                 return Ok(CmdPoll::Yield);
             }
@@ -337,7 +308,7 @@ impl Loop {
                 return Err(Fail::Output);
             }
             ctx.stdout(&self.out)?;
-            self.phase = P_FLUSH_ERR;
+            self.cphase = P_FLUSH_ERR;
         }
         if ctx.should_yield() {
             return Ok(CmdPoll::Yield);
@@ -356,14 +327,14 @@ impl Loop {
 impl Loop {
     fn run_once(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
-            if self.phase == P_DONE {
-                self.phase = P_FLUSH_OUT;
+            if self.cphase == P_DONE {
+                self.cphase = P_FLUSH_OUT;
             }
-            if self.phase >= P_FLUSH_OUT {
+            if self.cphase >= P_FLUSH_OUT {
                 return self.flush_step(ctx);
             }
             if let Some(access) = self.access.as_mut() {
-                let phase = self.phase;
+                let phase = self.cphase;
                 match access.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(poll),
                     VfsPoll::Ready(reply) => {
@@ -385,10 +356,9 @@ impl Loop {
     }
 }
 
-impl CmdFrame for Loop {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        self.run_once(ctx, outcome)
-    }
+/// The `CmdFrame::resume` dispatch target for the folded frame (see `support::slice`).
+pub(crate) fn resume_cp(frame: &mut SliceFrame, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    frame.run_once(ctx, outcome)
 }
 
 impl Loop {
@@ -402,27 +372,27 @@ impl Loop {
                     self.walk_n = entries.len();
                     if limit_u32(ctx, "maxTraversalDepth") == u32::MAX {
                         ctx.charge_work(self.walk_n as u64)?;
-                        self.phase = P_ACT;
+                        self.cphase = P_ACT;
                     } else {
-                        self.phase = P_WALK2;
+                        self.cphase = P_WALK2;
                     }
                 } else if entries.len() > self.walk_n {
                     // Flush earlier operands' output, then fail (section 5.32 row 12).
                     self.fail_name = Some("maxTraversalDepth");
-                    self.phase = P_FLUSH_OUT;
+                    self.cphase = P_FLUSH_OUT;
                 } else {
                     ctx.charge_work(self.walk_n as u64)?;
-                    self.phase = P_ACT;
+                    self.cphase = P_ACT;
                 }
                 Ok(())
             }
             Ok(_) => {
-                self.phase = P_ACT;
+                self.cphase = P_ACT;
                 Ok(())
             }
             Err(Code::TooLarge) => {
                 self.fail_name = Some("maxTraversalEntries");
-                self.phase = P_FLUSH_OUT;
+                self.cphase = P_FLUSH_OUT;
                 Ok(())
             }
             Err(code) => {

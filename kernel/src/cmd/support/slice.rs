@@ -1,17 +1,35 @@
 //! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7).
-use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
+use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{help, limit, wants_help, Count, Dash, Inputs};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
+use crate::fs::Kind;
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::mem::{KBox, KBytes, KVec};
 
 enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64 } }
 
-struct SliceFrame {
+pub(crate) struct SliceFrame {
     cmd: &'static str, head: bool, mode: SliceMode, count: Count, show_headers: bool,
     inputs: Inputs, ranges: KVec<(u64, u64)>, scan: RangeScan, phase: Phase,
+    // `cp` state folded in from the former `cmd_cp::Loop` (BR109-EX1): plain fields
+    // on this existing frame type, so a suspended `cp` dropped by the fiber releases
+    // them without a new `drop_in_place` instantiation (rule r10).
+    pub(crate) flags: u8,
+    pub(crate) args: KVec<KBytes>,
+    pub(crate) i: usize,
+    pub(crate) cphase: u8,
+    pub(crate) access: Option<VfsAccess>,
+    pub(crate) failed: bool,
+    pub(crate) dest_is_dir: bool,
+    pub(crate) src_kind: Kind,
+    pub(crate) cur_dest: KBytes,
+    pub(crate) dst_real: Option<KBytes>,
+    pub(crate) out: KVec<u8>,
+    pub(crate) err: KVec<u8>,
+    pub(crate) walk_n: usize,
+    pub(crate) fail_name: Option<&'static str>,
 }
 
 fn copy_seg(dst: &mut [u8], filled: &mut usize, seg: &[u8], seg_start: usize, pos: usize) {
@@ -87,6 +105,7 @@ impl SliceFrame {
 
 impl CmdFrame for SliceFrame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if self.cmd == "cp" { return super::super::cmd_cp::resume_cp(self, ctx, outcome); }
         if matches!(self.phase, Phase::Acquire) {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
             self.phase = Phase::Compute;
@@ -111,6 +130,17 @@ impl CmdFrame for SliceFrame {
     }
 }
 
+/// The folded `cp` frame (BR109-EX1): the slice fields stay empty and `phase` never advances.
+pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, flags: u8, operands: KVec<KBytes>, dest_is_dir: bool, cphase: u8) -> Result<SliceFrame, Fail> {
+    let budget = ctx.live_budget().clone();
+    Ok(SliceFrame {
+        cmd: "cp", head: false, mode: SliceMode::Lines, count: Count { value: 0, from_start: false }, show_headers: false,
+        inputs: Inputs::new(ctx, "cp", KVec::new_in(&budget), Dash::Path)?, ranges: KVec::new_in(&budget), scan: RangeScan::default(), phase: Phase::Acquire,
+        flags, args: operands, i: 0, cphase, access: None, failed: false, dest_is_dir, src_kind: Kind::File,
+        cur_dest: KBytes::new_in(&budget), dst_real: None, out: KVec::new_in(&budget), err: KVec::new_in(&budget), walk_n: 0, fail_name: None,
+    })
+}
+
 /// Entry point shared by `head` (`head = true`) and `tail` (`head = false`).
 #[inline(never)]
 pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static str, head: bool, help_text: &'static str) -> Result<CmdPoll, Fail> {
@@ -121,7 +151,12 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
         && (opts.headers == HeaderMode::Always || (opts.headers == HeaderMode::Auto && opts.operands.len() >= 2));
     let inputs = Inputs::new(ctx, cmd, opts.operands, Dash::Path)?;
     let ranges = KVec::new_in(ctx.live_budget());
-    let mut frame = SliceFrame { cmd, head, mode: opts.mode, count: opts.count, show_headers, inputs, ranges, scan: RangeScan::default(), phase: Phase::Acquire };
+    let mut frame = SliceFrame {
+        cmd, head, mode: opts.mode, count: opts.count, show_headers, inputs, ranges, scan: RangeScan::default(), phase: Phase::Acquire,
+        flags: 0, args: KVec::new_in(ctx.live_budget()), i: 0, cphase: 0, access: None, failed: false, dest_is_dir: false,
+        src_kind: Kind::File, cur_dest: KBytes::new_in(ctx.live_budget()), dst_real: None,
+        out: KVec::new_in(ctx.live_budget()), err: KVec::new_in(ctx.live_budget()), walk_n: 0, fail_name: None,
+    };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
