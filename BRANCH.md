@@ -79,6 +79,15 @@ at most 1,200 hand-written changed lines and at most 3,800 gzip bytes of
   the S5 owner copy (`reason`/`fail_of`), `uniq` calls it, and S5 drops its
   copy at rebase; rollback — revert the fix-round commits. This replaces the
   earlier local rendering of the same words in `uniq.rs`.
+- `BR06-EX1` (review-117-r1 fix round): reason — Blocking 1 (the OUTPUT
+  clone must not swallow allocation failure) and the review's three size
+  savings need `uniq` to split its operand vector by move, flatten output
+  through `KChunks::chunks()`, and reuse `SliceFrame.line` instead of the
+  second `cur` field; impact — `slice.rs` loses the `cur` field only
+  (`tac`/`rev` already use `line`), no behaviour change beyond `Fail::Mem`
+  no longer becoming stdout, plus the S3 case 28 oracle rows for the
+  Final_Sigma ignorable gap (non-blocking residual); rollback — revert the
+  fix-round commits.
 - Conditional path used as pre-declared above: `spec/lots/L9b.md` amended for
   the rows the snapshots pinned (5.13 non-ASCII fold, 5.15 `rev` scan, 5.16
   `nl` START text and `2.5` width). No other conditional path touched.
