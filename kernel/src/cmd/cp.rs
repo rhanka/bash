@@ -245,7 +245,7 @@ fn limit_u32(ctx: &CmdCtx<'_>, name: &str) -> u32 {
 
 /// The traversal failure of section 5.32 row 12: `Fail::Mem` of the exceeded limit's id.
 #[inline(never)]
-fn traversal_fail(ctx: &CmdCtx<'_>, name: &str) -> Fail {
+fn traversal_fail(name: &str) -> Fail {
     let ix = crate::limits::index_of(name).unwrap_or(0);
     crate::mem::MemError::Limit(crate::limits::id_of_index(ix)).into()
 }
@@ -614,7 +614,7 @@ impl Loop {
                     }
                 } else if entries.len() > self.walk_n {
                     self.flush_now(ctx)?;
-                    return Err(traversal_fail(ctx, "maxTraversalDepth"));
+                    return Err(traversal_fail("maxTraversalDepth"));
                 } else {
                     ctx.charge_work(self.walk_n as u64)?;
                     self.phase = P_ACT;
@@ -627,7 +627,7 @@ impl Loop {
             }
             Err(Code::TooLarge) => {
                 self.flush_now(ctx)?;
-                Err(traversal_fail(ctx, "maxTraversalEntries"))
+                Err(traversal_fail("maxTraversalEntries"))
             }
             Err(code) => {
                 self.diag_cp(ctx, 4, code)?;
