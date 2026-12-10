@@ -6,8 +6,9 @@ Apply the follow-up slice cut from PR #109 (`tmp/l9b-s6b-mv-ln.patch`): `mv` and
 with oracle cases under `test/cases/l9b-s6/`, parity replay and direct tests.
 `readlink`+`stat` stay with the S6c follow-up branch. The four cases that probed
 links with `readlink` (08, 13, 14, 28) drop that probe in this slice: the
-snapshot filesystem diff already carries the exact link targets, and the
-`readlink` cases of section 6.6 (ids 16-19) land with S6c.
+snapshot filesystem diff already carries the exact link targets. S6c lands the
+section 6.6 cases for `readlink` and `stat` (ids 16-24 and 29) and restores the
+dropped `readlink` probes in cases 08, 13, 14 and 28, not only ids 16-19.
 
 ## Scope / Guardrails
 - Scope limited to slice S6b of spec L9b; branch `feat/l9b-s6b-mv-ln`, stacked
@@ -80,17 +81,23 @@ snapshot filesystem diff already carries the exact link targets, and the
   access ride `Inputs`, and the walk count rides the `count` slot. The patch's
   standalone `Loop` is not taken. Rollback: revert the S6b machine commits; `cp`
   keeps the PR #109 form.
+- `BR119-EX1` (round-1 review on PR #119): widen the `P-L9b-13` row of section 9.1
+  in `spec/lots/L9b.md` (not in the allowed list above) to name the into-itself
+  wording difference of cases 06/10. Reason: section 9.1 is the registration source
+  the conductor copies into `DIVERGENCES.md` at registration; as written it
+  understates the divergence. Impact: documentation only, one row; `DIVERGENCES.md`
+  itself stays untouched here. Rollback: revert the row hunk.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm worktree `tmp/l9b-s6`, branch `feat/l9b-s6-copy-meta`, at `spec/l9b`.
+  - [x] Confirm worktree `tmp/l9b-s6b`, branch `feat/l9b-s6b-mv-ln`, stacked on `feat/l9b-s6-copy-meta`.
   - [x] Baseline build green; gzip 406139 bytes, R4 panic sites 3596.
   - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
 - [x] **Lot 1 — Commands and support modules**
   - [x] `support/fs_err`, `cp` (buffered output, traversal pre-flight, `fs_err` diagnostics).
   - [x] Lot gate: build (`node tools/build.mjs`) and `cargo test` for the touched modules.
 - [x] **Lot 2 — Oracle cases**
-  - [x] 9 cases `test/cases/l9b-s6/` recorded against the just-bash adapter (black box);
+  - [x] Oracle cases `test/cases/l9b-s6/` recorded against the just-bash adapter (black box);
     the `P-L9b-17` merge steps ride in case 05 and replay strict (see `tmp/REPORT-fix.md`).
   - [x] `test/parity/l9b-s6.test.mjs` replay plus Group D (`P-L9b-13`) direct assertions.
   - [x] `test/l9b-s6-*.test.mjs` direct tests (traversal limits, directory metadata).
