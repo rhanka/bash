@@ -405,7 +405,7 @@ test("the runner stages entries through exports and samples each engine in its o
   // order is shared across engines (thermal conditions), the samples are not.
   assert.match(src, /for \(let r = 0; r < names\.length; r\+\+\)/);
   assert.match(src, /next\(\) % \(i \+ 1\)/);
-  assert.match(src, /samples\[name\]\.push\(\.\.\.JSON\.parse\(run\(work\.engineProgram/);
+  assert.match(src, /appendSamples\(samples\[name\], run\(work\.engineProgram/);
 });
 
 test("entry containment blocks escapes and allows inside", () => {

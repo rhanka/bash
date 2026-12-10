@@ -16,7 +16,7 @@ function coreModules(main, shims) {
     let m = cache.get(path);
     if (!m) {
       const bytes = shims?.[path];
-      if (!bytes) throw new Error(`unknown core module ${path}`);
+      if (!bytes) throw new Error(`unknown module ${path}`);
       m = new WebAssembly.Module(bytes);
       cache.set(path, m);
     }

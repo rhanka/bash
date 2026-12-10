@@ -10,7 +10,7 @@ import { createMountableFs } from "./mountable-fs.js";
 import { DEFAULT_PROFILE, PROFILE_NAMES, PROFILES, resolveLimits, stringLimit } from "./limits.js";
 import { dirname, resolvePath } from "./paths.js";
 import { INTERNAL } from "./instance.js";
-import { PREDICATE_OPTIONS, isDefaultSnapshotConfig } from "./snapshot.js";
+import { PREDICATE_OPTIONS, SNAPSHOT_CEILING } from "./snapshot.js";
 
 const OPTION_NAMES = new Set([
   ...PREDICATE_OPTIONS, "executionLimits", "executionLimitProfile", "maxCallDepth", "maxCommandCount", "maxLoopIterations", "logger",
@@ -36,6 +36,11 @@ export function deadlineFor(B, timeoutMs, start) {
 const later = (B, f) => (B.seeded = Promise.all([B.seeded, loadExt()]).then(([, { ext }]) => f(ext)));
 
 export async function setupReason(B, control, ready) {
+  // A deferred holder with nothing to await attaches here, synchronously when its module is compiled, so
+  // the cold path stays off `ext.js`; with no compiled module it falls through to the awaited setup.
+  if (!ready && !B.seeded && !B.volumeHolder && !B.holder.instance && B.holder.deferred && !cancelReason(control)) {
+    B.holder.attachNow();
+  }
   if (ready || B.seeded || !B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
     const early = cancelReason(control);
     if (early) return early;
@@ -248,6 +253,13 @@ function seedVolumeStubs(vfs, inst, names) {
 }
 
 /**
+ * The one-call default setup: the kernel's `__restore_default` builds the volume and the shell with
+ * the values it holds for a default `new Bash()` and registers both handles (spec L2c 4.4-4.6).
+ * Every core exports it, so eligibility is the provenance check plus the default-config predicate in the constructor.
+ * A loader that cannot vouch for its core being the package's own only takes the ordinary path.
+ */
+
+/**
  * Builds the facade classes for one loader.
  * @param {{ syncModule(): any, asyncModule(): Promise<any>, precompile(source?: unknown): Promise<void> }} loader
  */
@@ -323,24 +335,22 @@ export function createFacade(loader, { browser = false } = {}) {
           envEntries.length * 20 + commands.length * 8 + Object.keys(overrides).length * 16);
       if (limit) throw new RangeError(`shell configuration: ${limit} exceeded`);
 
-      // Provenance and predicate for the Wasm-owned default snapshot (spec L2c 4.5-4.6): only
-      // the default binding with the package's own production loader core may restore, and only
-      // for a validated ordinary `contain` default. Any `fs`, explicit `isolation`, or host
-      // mount takes the ordinary path. Eligibility is decided before any heavy work; the
-      // restorable path defers the shellConfig encoding to the fallback.
+      // Provenance and predicate for the one-call default setup (spec L2c 4.5-4.6): only the
+      // default binding with the package's own production loader core may restore, and only for a
+      // validated ordinary `contain` default. Any `fs`, explicit `isolation` or host mount takes
+      // the ordinary path. Eligibility is decided before any heavy work; the restorable path
+      // defers the shellConfig encoding to the fallback.
       const bindingRestore = loader.defaultBinding === true && loader.customized !== true;
-      const restorable = bindingRestore && given === undefined && userFs === null && !separate && !branded && isDefaultSnapshotConfig({
-        profile,
-        overridesEmpty: Object.keys(overrides).length === 0,
-        ceiling: effective,
-        // Only behavior-changing internal overrides disqualify; passive observers do not.
-        // The snapshot capture tool forces ordinary setup explicitly.
-        hasHooks: hooks !== undefined && (hooks.kernel !== undefined ||
+      // Only behavior-changing internal overrides disqualify; passive observers do not
+      // (the snapshot capture tool forces ordinary setup explicitly). A validated host-only
+      // logger may be present, so `v.logger` never disqualifies.
+      const restorable = bindingRestore && given === undefined && userFs === null && !separate && !branded &&
+        !(hooks !== undefined && (hooks.kernel !== undefined ||
           hooks.moduleProvider !== undefined || hooks.ceilingBytes !== undefined ||
-          hooks.snapshotCapture === true),
-        present: Object.fromEntries(PREDICATE_OPTIONS.map((name) => [name, v[name] !== undefined])),
-        loggerPresent: v.logger !== undefined,
-      });
+          hooks.snapshotCapture === true)) &&
+        effective === SNAPSHOT_CEILING && profile === "contain" &&
+        !Object.keys(overrides).length &&
+        !PREDICATE_OPTIONS.some((name) => v[name] !== undefined);
       // A supplied volume keeps its contents: `files` only affects the default
       // cwd/layout choice. A separate shell gets a fresh execution holder and a
       // local root mounted over the volume; a shared shell joins the volume's holder.
@@ -358,7 +368,7 @@ export function createFacade(loader, { browser = false } = {}) {
         holder = volumeHolder;
         rootFs = branded;
       } else {
-        rootFs = new InMemoryFs(undefined, { [INTERNAL]: { hooks, profile, maxFileSystemBytes: limits.maxFileSystemBytes, maxStringLength: limits.maxStringLength, deferVfs: restorable } });
+        rootFs = new InMemoryFs(undefined, { [INTERNAL]: { hooks, profile, maxFileSystemBytes: limits.maxFileSystemBytes, maxStringLength: limits.maxStringLength, deferVfs: restorable, deferAttach: restorable } });
         holder = fsState(rootFs).holder;
       }
       if (hooks?.ceilingBytes === undefined && isolation === "shared") volumeHolder?.raiseCeiling(effective);
@@ -423,10 +433,11 @@ export function createFacade(loader, { browser = false } = {}) {
         st.holder.stage((volInst) => seedVolumeLayout(st.vfs, volInst, layout));
       }
       if (restorable) {
-        // One restore call replaces configure, Vfs.create and Shell.create. A `0n` refusal is
-        // a normal return and falls back to the ordinary setup in the same staged step.
-        // Restorable implies no branded volume, no separate store, and no host mount,
-        // so the fallback needs no volume layout and no mountHost.
+        // One restore call replaces configure, Vfs.create and Shell.create. A `0n` refusal is a
+        // normal return and falls back to the ordinary setup in the same staged step, which is
+        // also what a core without the entry takes (the binding installs no util for it).
+        // Restorable implies no branded volume, no separate store and no host mount, so the
+        // fallback needs no volume layout and no mountHost.
         const restoreFirst = (inst) => {
           const restored = inst.util.restoreDefault?.();
           if (restored) {
@@ -442,6 +453,11 @@ export function createFacade(loader, { browser = false } = {}) {
         restoreFirst.restoreFirst = true;
         B.holder.stage(restoreFirst);
       } else {
+        // A non-default shell is eager even when it shares the volume of an unused default shell: the
+        // borrowed store attaches first, so this shell's construction errors stay in its constructor
+        // and never discard the other shell's store. attachNow() only attaches a deferred holder.
+        B.volumeHolder?.attachNow();
+        B.holder.attachNow();
         const shellConfig = buildShellConfig();
         B.holder.stage((inst) => {
           const { vfs } = fsState(rootFs);
@@ -476,7 +492,9 @@ export function createFacade(loader, { browser = false } = {}) {
     registerCommand(command) {
       const B = STATE.get(this);
       if (B.agentExec) throw fail("invalid agent option");
-      B.holder.instance?.check();
+      // A deferred holder attaches here: registering a command is a synchronous requirement of the
+      // kernel, so the attach happens at this call and the new name reaches the shell it just created.
+      B.holder.attachNow()?.check();
       this.#register(B, command, true);
     }
 
@@ -486,7 +504,7 @@ export function createFacade(loader, { browser = false } = {}) {
 
     getCwd() {
       const B = STATE.get(this);
-      const inst = B.holder.instance;
+      const inst = B.holder.attachNow();
       if (!inst) return B.initialCwd;
       inst.check();
       return decodeUtf8(inst.call(() => B.shell.cwd()));
@@ -494,7 +512,7 @@ export function createFacade(loader, { browser = false } = {}) {
 
     getEnv() {
       const B = STATE.get(this);
-      const inst = B.holder.instance;
+      const inst = B.holder.attachNow();
       if (!inst) return nullObject(Object.entries(B.initialEnv));
       inst.check();
       return envToObject(inst.call(() => B.shell.env()));
@@ -510,7 +528,9 @@ export function createFacade(loader, { browser = false } = {}) {
 
     async #file(method, path, ...rest) {
       const B = STATE.get(this);
-      B.holder.instance?.check();
+      // A lazy holder attaches before the await: a caller's write must be visible to a later synchronous
+      // read of the same shell, exactly as it is on an eager one.
+      B.holder.attachNow()?.check();
       if (B.agentExec) return B.userFs[method](path, ...rest);
       if (B.seeded) await B.seeded;
       return this.fs[method](resolvePath(B.initialCwd, path), ...rest);
@@ -579,13 +599,13 @@ export function createFacade(loader, { browser = false } = {}) {
     execSync(commandLine, options) {
       const B = STATE.get(this);
       if (typeof commandLine !== "string") throw fail("the command line must be a string");
-      B.holder.instance?.check();
+      const inst = B.holder.attachNow();
+      inst?.check();
       if (B.seeded || B.userFs || B.fetch || B.sleep || B.commands.size > 0 || B.network !== undefined) throw new AsyncCapabilityError();
-      if (!B.holder.instance || (B.volumeHolder && !B.volumeHolder.instance)) {
+      if (!inst || (B.volumeHolder && !B.volumeHolder.instance)) {
         throw new AsyncCapabilityError("execSync needs the kernel module: call `await Bash.precompile()` first");
       }
       const o = this.#normalize(B, options, true);
-      B.holder.instance.check();
       return this.#runLogged(B, commandLine, o, true);
     }
 
