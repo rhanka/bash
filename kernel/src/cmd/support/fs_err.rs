@@ -26,6 +26,8 @@ pub(crate) fn reason(code: Code) -> &'static str {
 }
 
 /// `<cmd>: cannot <verb> '<operand>': <reason>\n` on stderr, status `status` returned by the caller.
+// Consumer lands with S4 (unzip); kept warning-free until then.
+#[allow(dead_code)]
 pub(crate) fn diag(ctx: &mut CmdCtx<'_>, cmd: &str, verb: &str, operand: &[u8], code: Code) -> Result<(), Fail> {
     write_stderr_parts(ctx, &[cmd.as_bytes(), b": cannot ", verb.as_bytes(), b" '", operand, b"': ", reason(code).as_bytes(), b"\n"])
 }

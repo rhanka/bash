@@ -24,6 +24,8 @@ pub(crate) fn mode_string(kind: Kind, mode: u32, out: &mut [u8; 10]) {
 }
 
 /// File-type words of `stat %F` and the long format: directory / regular file / symbolic link.
+// Consumer lands with S5 (stat); kept warning-free until then.
+#[allow(dead_code)]
 pub(crate) fn kind_words(kind: Kind) -> &'static str {
     match kind {
         Kind::Dir => "directory",

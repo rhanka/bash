@@ -151,7 +151,7 @@ impl Frame {
         loop {
             if self.opts.long && !self.clock_done {
                 if self.clock_asked {
-                    if let Some(Outcome::Clock { wall_ms, .. }) = outcome.take() { self.now_ms = wall_ms as i64; }
+                    if let Some(Outcome::Clock { wall_ms, .. }) = outcome.take() { self.now_ms = wall_ms; }
                     self.clock_done = true;
                 } else if ctx.grants() & crate::shell::G_REAL_CLOCK != 0 {
                     self.clock_asked = true;
@@ -427,7 +427,7 @@ impl Frame {
                                     if e.pseudo { continue; }
                                     let is_dir = match e.node.kind {
                                         Kind::Dir => true,
-                                        Kind::Symlink => e.followed.map_or(false, |s| s.kind == Kind::Dir),
+                                        Kind::Symlink => e.followed.is_some_and(|s| s.kind == Kind::Dir),
                                         Kind::File => false,
                                     };
                                     if !is_dir { continue; }
