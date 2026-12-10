@@ -48,6 +48,9 @@ fn dir_stack_push_pop_and_tilde() {
     check_seeded(&format!("{home}cd /home; dirs; cd /tmp; dirs"), "/home\n/tmp\n", "");
     check_seeded(&format!("{home}pushd /tmp; (cd /; dirs; popd); dirs; pwd"), "/tmp ~\n/ ~\n~\n/tmp ~\n/tmp\n", "");
     check_seeded(&format!("{home}pushd /; pushd /home; pushd; dirs; pwd"), "/ ~\n/home / ~\n~ /home ~ /\n~ /home ~ /\n/home/user\n", "");
+    check_seeded("HOME=/; dirs; cd /; dirs; pushd /home; dirs", "~\n~\n/home ~\n/home ~\n", "");
+    check_seeded("HOME=/home/user/; cd /home/user; dirs; pushd /home; dirs", "/home/user\n/home /home/user\n/home /home/user\n", "");
+    check_seeded("HOME=; cd /home/user; dirs; cd /; dirs", "/home/user\n/\n", "");
 }
 
 #[test]

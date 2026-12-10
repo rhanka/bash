@@ -5,8 +5,7 @@ impl Fiber {
     fn dir_display(&self, path: &[u8], long: bool, out: &mut KBytes) -> Result<(), Fail> {
         if !long {
             if let Some(home) = self.env.get(b"HOME").map(|e| e.value.as_slice()) {
-                let home = if home.len() > 1 { home.strip_suffix(b"/").unwrap_or(home) } else { home };
-                if !home.is_empty() && home != b"/" {
+                if !home.is_empty() {
                     if path == home {
                         out.try_push(b'~')?;
                         return Ok(());
