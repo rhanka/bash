@@ -157,6 +157,11 @@ impl Shell {
     }
 
     fn file(&self, path: &[u8], data: &[u8]) -> Result<Ok_, Code> {
+        // A new file under an existing directory of a mount-free volume skips the path walk; the
+        // result is the ordinary write's (see `Vfs::create_new_file`).
+        if let Some(r) = self.root.create_new_file(path, data) {
+            return r.map(|()| Ok_::None);
+        }
         self.root.op(Op::WriteFile { path, data, offset: Some(0), truncate: true, mode: Some(0o644), mtime_ms: None })
     }
 
