@@ -2419,32 +2419,20 @@ impl Fiber {
             let mut pre = core::mem::replace(&mut s.arr_vals, KVec::new_in(&self.live));
             s.arg_idx += 1;
             self.last_exit = 0;
-            if self.is_readonly(&name) {
-                if flags.is_local {
-                    return Err(Fail::Readonly(name));
+            match self.apply_literal_operand(kind, &flags, ast, name.as_slice(), append, &groups, &mut pre, &mut s.decl_undo) {
+                Ok(()) => {}
+                Err(f) if f.is_limit() => {
+                    let truncate = flags.local_effective(kind, self.vm.call_depth);
+                    self.rollback_undo(&mut s.decl_undo, s.decl_pre_cells, truncate);
+                    return Err(f);
                 }
-                return self.command_error(&name, b"readonly variable", 1).map(|()| true);
+                Err(f) => return Err(f),
             }
-            if flags.local {
-                self.declare_local(&name)?;
+            if self.last_exit != 0 {
+                s.decl_exit = self.last_exit;
             }
-            if flags.set != 0 {
-                self.arrays.set_attr(&name, flags.set, &self.live)?;
-            }
-            self.arrays.clear_attr(&name, flags.clear);
-            let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
-            self.prepare_array(&name, assoc, !append, None, cap)?;
-            if let Some(pos) = self.env.position(&name) {
-                self.env.remove_at(pos);
-            }
-            let mut slices = KVec::with_capacity_in(groups.len(), &self.scratch)?;
-            for g in groups.iter() {
-                slices.try_push(g.as_slice())?;
-            }
-            self.fill_array(ast, &name, assoc, &slices, None, &mut pre)?;
-            s.decl_failed |= self.last_exit != 0;
         }
-        self.last_exit = i32::from(s.decl_failed);
+        self.last_exit = s.decl_exit;
         Ok(true)
     }
 
@@ -2453,66 +2441,6 @@ impl Fiber {
     fn elem_needs_job(&self, ast: &Ast, parts: &[WordPart]) -> bool {
         let keyed = matches!(parts.first(), Some(WordPart::Literal(l)) if ast.bytes(*l).starts_with(b"["));
         !keyed && !parts.iter().any(|p| matches!(p, WordPart::BraceExpand(_))) && self.parts_need_mut(ast, parts)
-    }
-
-    /// Applies one `name`, `name=value` or `name+=value` operand of an assignment builtin.
-    fn apply_declare_item(&mut self, item: &[u8], flags: &DeclareFlags) -> Result<(), Fail> {
-        let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
-            Some(p) if p > 0 && item[p - 1] == b'+' => (&item[..p - 1], Some(&item[p + 1..]), true),
-            Some(p) => (&item[..p], Some(&item[p + 1..]), false),
-            None => (item, None, false),
-        };
-        if !identifier(lhs) {
-            if flags.is_local {
-                return self.diag(&[b"local: `", item, b"': not a valid identifier"], 1);
-            }
-            return Ok(());
-        }
-        if let Some(t) = rhs.filter(|t| flags.set & VarAttrs::NAMEREF != 0 && !t.is_empty()) {
-            if !split_sub(t).map_or(identifier(t), |(base, _)| identifier(base)) {
-                return self.diag(&[flags.builtin(), b": `", t, b"': invalid variable name for name reference"], 1);
-            }
-        }
-        if rhs.is_some() && self.is_readonly(lhs) {
-            if flags.is_local {
-                return Err(Fail::Readonly(bytes_in(lhs, &self.live)?));
-            }
-            return self.command_error(lhs, b"readonly variable", 1);
-        }
-        if flags.local {
-            self.declare_local(lhs)?;
-        }
-        if flags.set != 0 {
-            self.arrays.set_attr(lhs, flags.set, &self.live)?;
-        }
-        self.arrays.clear_attr(lhs, flags.clear);
-        if flags.assoc {
-            if let Some(pos) = self.env.position(lhs) {
-                self.env.remove_at(pos);
-            }
-            self.arrays.ensure_assoc(lhs, &self.live)?;
-        } else if flags.indexed {
-            self.arrays.ensure_indexed(lhs, &self.live)?;
-        }
-        let previous = self.env.get(lhs).map(|e| (bytes_in(&e.value, &self.live), e.exported));
-        let exported = self.opts.allexport
-            || self.arrays.has_attr(lhs, VarAttrs::EXPORTED)
-            || previous.as_ref().is_some_and(|p| p.1);
-        let value = match (rhs, previous) {
-            (Some(val), Some((prev, _))) if append => {
-                let mut buf = prev?;
-                buf.try_extend_from_slice(val)?;
-                buf
-            }
-            (Some(val), _) => bytes_in(val, &self.live)?,
-            (None, Some((prev, _))) if flags.set & VarAttrs::EXPORTED != 0 => prev?,
-            (None, None) if flags.set & VarAttrs::EXPORTED != 0 && !self.arrays.arrays.contains_key(lhs) => {
-                KBytes::new_in(&self.live)
-            }
-            (None, _) => return Ok(()),
-        };
-        let value = if rhs.is_some() { self.apply_var_attrs(lhs, value)? } else { value };
-        Ok(self.env.set(lhs, &value, exported)?)
     }
 
     /// Mirrors `set --` into the `1..N`, `#`, `*` (when `include_star`) and `@` env variables.
