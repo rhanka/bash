@@ -51,6 +51,13 @@ conductor-delegated prerequisite before code.
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
+- `BR06b1-EX1` (declared by this lane, pending conductor approval): update stale expectations in
+  `kernel/src/fiber/tests.rs` (3 assertions) and `kernel/src/fiber/cond_tests.rs` (1 assertion)
+  that encode pre-S1 `test`/`[` behaviour. Reason: the deliberate spec 5.1 behaviour changes
+  (empty path stats the cwd for `test`/`[`, invalid integer operands exit 2, unknown 2-argument
+  unary is false, shared file-probe empty operands) invalidate them, and spec 7.6 requires
+  `cargo test --lib` green. Impact: test expectations and one comment only, no production code.
+  Rollback: revert the four expectation lines.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline & constraints**

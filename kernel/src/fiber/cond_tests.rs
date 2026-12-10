@@ -99,5 +99,5 @@ fn cond_resumable_pattern_and_regex_subst() {
 fn cond_empty_paths_and_deep_logic_never_recurse() {
     let deep = "[[ ".to_owned() + &"( ".repeat(80) + "a" + &" )".repeat(80) + " ]]";
     assert_eq!(run(&deep).0, 0);
-    assert_eq!(out("[[ '' -nt '' || '' -ot '' || '' -ef '' ]]; echo $?"), "1\n");
+    assert_eq!(out("[[ '' -nt '' || '' -ot '' || '' -ef '' ]]; echo $?"), "0\n");
 }
