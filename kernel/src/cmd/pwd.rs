@@ -1,7 +1,5 @@
 use super::{CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec};
 use crate::fiber::BYTE_CHUNK;
-use crate::fs::{Ok_, Op};
-use crate::util::bytes_in;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "pwd",
@@ -28,22 +26,16 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             }
         }
     }
-    let cwd_owned: KBytes = if physical {
-        match ctx.vfs().op(Op::RealPath(ctx.cwd())) {
-            Ok(Ok_::Path(p)) => bytes_in(&p, ctx.live_budget())?,
-            _ => bytes_in(ctx.cwd(), ctx.live_budget())?,
-        }
-    } else {
-        bytes_in(ctx.cwd(), ctx.live_budget())?
-    };
-    let len = cwd_owned.len() + 1;
+    let physical_path: Option<KBytes> = if physical { Some(ctx.fiber.real_path(ctx.cwd())?) } else { None };
+    let src: &[u8] = physical_path.as_deref().unwrap_or_else(|| ctx.cwd());
+    let len = src.len() + 1;
     if !ctx.fiber.out_len_ok(len as u64) {
         return Err(Fail::Output);
     }
     ctx.fiber.charge_work(len.div_ceil(BYTE_CHUNK) as u64)?;
     let mut line = KBytes::new_in(ctx.live_budget());
     line.try_reserve_exact(len)?;
-    line.try_extend_from_slice(&cwd_owned)?;
+    line.try_extend_from_slice(src)?;
     line.try_push(b'\n')?;
     ctx.stdout(&line)?;
     Ok(CmdPoll::Done(0))

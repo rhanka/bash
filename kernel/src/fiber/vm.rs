@@ -1548,22 +1548,24 @@ impl Fiber {
         Ok(())
     }
 
+    fn clone_bytes(&self, src: &[KBytes]) -> Result<KVec<KBytes>, Fail> {
+        let mut out = KVec::with_capacity_in(src.len(), &self.live)?;
+        for b in src.iter() {
+            out.try_push(bytes_in(b, &self.live)?)?;
+        }
+        Ok(out)
+    }
+
     /// Copies the state a subshell or pipeline stage may change, and gives the child its own
     /// `BASHPID`.
     fn save_state(&mut self) -> Result<ShellState, Fail> {
         self.charge_work(self.state_cost())?;
-        let mut params = KVec::with_capacity_in(self.params.len(), &self.live)?;
-        for p in self.params.iter() {
-            params.try_push(bytes_in(p, &self.live)?)?;
-        }
+        let params = self.clone_bytes(&self.params)?;
         let mut functions = KMap::new_in(&self.live);
         for (k, v) in self.vm.functions.iter() {
             functions.try_insert(bytes_in(k, &self.live)?, v.clone())?;
         }
-        let mut dirs = KVec::with_capacity_in(self.dirs.len(), &self.live)?;
-        for d in self.dirs.iter() {
-            dirs.try_push(bytes_in(d, &self.live)?)?;
-        }
+        let dirs = self.clone_bytes(&self.dirs)?;
         let state = ShellState {
             arrays: self.arrays.try_clone_in(&self.live)?,
             opts: self.opts,
@@ -1588,11 +1590,8 @@ impl Fiber {
     fn state_cost(&self) -> u64 {
         let bytes = |b: &[u8]| 1 + (b.len() / BYTE_CHUNK) as u64;
         let mut cost = 1 + bytes(&self.cwd);
-        for d in self.dirs.iter() {
-            cost = cost.wrapping_add(bytes(d));
-        }
-        for p in self.params.iter() {
-            cost = cost.wrapping_add(bytes(p));
+        for b in self.dirs.iter().chain(self.params.iter()) {
+            cost = cost.wrapping_add(bytes(b));
         }
         cost = cost.wrapping_add((self.vm.functions.len() + self.arrays.attrs.len() + self.fds.user.len()) as u64);
         cost = cost.wrapping_add(self.traps.state_cost());
@@ -2513,63 +2512,44 @@ impl Fiber {
     }
 
     fn exec_cd_builtin(&mut self, args: &[KBytes]) -> Result<(), Fail> {
-        let (mut idx, mut physical) = (0usize, false);
-        while let Some(a) = args.get(idx) {
-            let a = a.as_slice();
-            if a == b"--" {
-                idx += 1;
-                break;
-            }
-            if a.len() > 1 && a[0] == b'-' {
-                for &c in &a[1..] {
-                    if c == b'P' {
-                        physical = true;
-                    } else if c == b'L' {
-                        physical = false;
-                    }
-                }
-                idx += 1;
-                continue;
-            }
-            break;
-        }
+        let (idx, _, last) = opts::scan_flags(args, b"PL");
+        let physical = last == Some(b'P');
         let arg = args.get(idx).map(KBytes::as_slice);
         if arg == Some(b"") {
             self.last_exit = 0;
             return Ok(());
         }
         let mut print = false;
-        let target: KBytes = match arg {
+        let target: &[u8] = match arg {
             None => match self.env.get(b"HOME") {
-                Some(e) if !e.value.is_empty() => bytes_in(&e.value, &self.scratch)?,
-                _ => bytes_in(b"/", &self.scratch)?,
+                Some(e) if !e.value.is_empty() => e.value.as_slice(),
+                _ => b"/",
             },
             Some(b"-") => {
                 print = true;
                 match self.env.get(b"OLDPWD") {
-                    Some(e) => bytes_in(&e.value, &self.scratch)?,
-                    None => bytes_in(&self.cwd, &self.scratch)?,
+                    Some(e) => e.value.as_slice(),
+                    None => self.cwd.as_slice(),
                 }
             }
-            Some(p) => bytes_in(p, &self.scratch)?,
+            Some(p) => p,
         };
         let explicit = matches!(arg, Some(p) if p != b"-");
         let skip_cdpath = target.starts_with(b"/")
-            || target.as_slice() == b"."
-            || target.as_slice() == b".."
+            || target == b".".as_slice()
+            || target == b"..".as_slice()
             || target.starts_with(b"./")
             || target.starts_with(b"../");
         let mut resolved: Option<KBytes> = None;
         if explicit && !skip_cdpath {
-            if let Some(cp) = self.env.get(b"CDPATH").map(|e| e.value.clone()) {
-                let cp = bytes_in(&cp, &self.scratch)?;
+            if let Some(cp) = self.env.get(b"CDPATH").map(|e| e.value.as_slice()) {
                 for entry in cp.split(|&b| b == b':') {
-                    let base = if entry.is_empty() {
-                        bytes_in(&self.cwd, &self.scratch)?
+                    let cand = if entry.is_empty() {
+                        self.resolve_path(&self.cwd, target)?
                     } else {
-                        self.resolve_path(&self.cwd, entry)?
+                        let base = self.resolve_path(&self.cwd, entry)?;
+                        self.resolve_path(&base, target)?
                     };
-                    let cand = self.resolve_path(&base, &target)?;
                     if self.dir_exists(&cand) {
                         print = print || !entry.is_empty();
                         resolved = Some(cand);
@@ -2581,9 +2561,9 @@ impl Fiber {
         let resolved = match resolved {
             Some(r) => r,
             None => {
-                let cand = self.resolve_path(&self.cwd, &target)?;
+                let cand = self.resolve_path(&self.cwd, target)?;
                 if !self.dir_exists(&cand) {
-                    let mut msg = bytes_in(&target, &self.scratch)?;
+                    let mut msg = bytes_in(target, &self.scratch)?;
                     msg.try_extend_from_slice(b": No such file or directory")?;
                     self.last_exit = 1;
                     return self.write_error(b"cd", &msg);
