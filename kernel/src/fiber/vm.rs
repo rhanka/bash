@@ -2293,10 +2293,8 @@ impl Fiber {
         }
         s.arg_idx = s.arg_idx.max(consumed);
         if consumed >= words.len() {
-            self.listing_no_operands()?;
-            if self.last_exit != 0 {
-                s.decl_exit = self.last_exit;
-            }
+            // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
+            self.last_exit = 0;
             return Ok(true);
         }
         self.assign_operands(ast, words, s, AssignMode::Decl(&flags))
@@ -2327,10 +2325,7 @@ impl Fiber {
                             continue;
                         }
                         self.last_exit = 0;
-                        if self.apply_operand(flags, item.as_slice())? {
-                            s.decl_exit = 1;
-                            break;
-                        }
+                        self.apply_operand(flags, item.as_slice())?;
                         if self.last_exit != 0 {
                             s.decl_exit = self.last_exit;
                         }

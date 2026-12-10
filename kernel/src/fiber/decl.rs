@@ -137,7 +137,7 @@ impl Fiber {
 
     /// Applies one scalar or bare operand.
     #[inline(never)]
-    pub(super) fn apply_operand(&mut self, flags: &DeclFlags, item: &[u8]) -> Result<bool, Fail> {
+    pub(super) fn apply_operand(&mut self, flags: &DeclFlags, item: &[u8]) -> Result<(), Fail> {
         let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
             Some(p) if p > 0 && item[p - 1] == b'+' => (&item[..p - 1], Some(&item[p + 1..]), true),
             Some(p) => (&item[..p], Some(&item[p + 1..]), false),
@@ -145,14 +145,14 @@ impl Fiber {
         };
         if !identifier(lhs) {
             self.diag(&[b"typeset", b": `", lhs, b"': not a valid identifier"], 1)?;
-            return Ok(false);
+            return Ok(());
         }
         let rebinding_n = flags.set & VarAttrs::NAMEREF != 0;
         if rebinding_n {
             if let Some(t) = rhs.filter(|t| !t.is_empty()) {
                 if !valid_ref_target(t) {
                     self.diag(&[b"declare", b": `", t, b"': invalid variable name for name reference"], 1)?;
-                    return Ok(false);
+                    return Ok(());
                 }
             }
         }
@@ -180,23 +180,23 @@ impl Fiber {
                     drop(self.env.remove_at(pos));
                 }
                 self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
-                return Ok(false);
+                return Ok(());
             }
             if self.arrays.arrays.contains_key(target.as_slice()) {
-                return Ok(false);
+                return Ok(());
             }
             if flags.indexed {
                 self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
-                return Ok(false);
+                return Ok(());
             }
             if local_eff {
-                return Ok(false);
+                return Ok(());
             }
             if flags.set & VarAttrs::EXPORTED != 0 {
                 self.env.set(target.as_slice(), b"", true)?;
-                return Ok(false);
+                return Ok(());
             }
-            return Ok(false);
+            return Ok(());
         }
         let rhs_val = rhs.unwrap_or(b"");
         let prev = match self.env.get(target.as_slice()) {
@@ -214,7 +214,7 @@ impl Fiber {
             self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
         }
         self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
-        Ok(false)
+        Ok(())
     }
 }
 
@@ -243,12 +243,6 @@ impl Fiber {
         }
     }
 
-    pub(super) fn listing_no_operands(&mut self) -> Result<(), Fail> {
-        // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
-        self.last_exit = 0;
-        Ok(())
-    }
-
     fn run_decl_operands(&mut self, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
         let mut sticky = 0;
         for item in operands {
@@ -256,10 +250,7 @@ impl Fiber {
                 continue;
             }
             self.last_exit = 0;
-            if self.apply_operand(flags, item.as_slice())? {
-                sticky = 1;
-                break;
-            }
+            self.apply_operand(flags, item.as_slice())?;
             if self.last_exit != 0 {
                 sticky = self.last_exit;
             }
@@ -286,7 +277,9 @@ impl Fiber {
         }
         let operands = &args[start..];
         if operands.is_empty() {
-            return self.listing_no_operands();
+            // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
+            self.last_exit = 0;
+            return Ok(());
         }
         self.run_decl_operands(&flags, operands)
     }
