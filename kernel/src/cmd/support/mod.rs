@@ -7,6 +7,7 @@ mod count;
 pub(crate) mod cut_list;
 pub(crate) mod cut_ops;
 mod inputs;
+pub(crate) mod lines;
 mod slice;
 mod slice_opts;
 mod slice_scan;
