@@ -1,5 +1,5 @@
 //! One line index for the whole-input filters of spec L9b section 4.2 (slice S3):
-//! `uniq`, `tac` and `rev` agree byte for byte on what a line is.
+//! `tac` and `rev` agree byte for byte on what a line is.
 //! The five commands share the `head`/`tail` frame type (`slice::SliceFrame`),
 //! so the slice pays no extra frame instantiation and a frame dropped while
 //! suspended drops every buffer through the one existing drop glue.
@@ -40,7 +40,7 @@ pub(crate) fn ix_at(flat: &KVec<u64>, i: usize) -> Option<LineIx> {
 }
 
 /// `index_lines` into a caller-owned flat buffer (cleared first), offset by
-/// `base`: the form the three commands use, so the frame holds plain `u64`
+/// `base`: the form the two commands use, so the frame holds plain `u64`
 /// triples and pays no per-type vector drop for the index.
 pub(crate) fn index_into(data: &KChunks, work: &mut dyn FnMut(u64) -> Result<(), Fail>, out: &mut KVec<u64>, base: u64) -> Result<(), Fail> {
     out.clear();
@@ -94,11 +94,10 @@ pub(crate) fn is_text(data: &KChunks, work: &mut dyn FnMut(u64) -> Result<(), Fa
     Ok(scan.finish(data.len()).0)
 }
 
-pub(crate) const K_UNIQ: u8 = 0;
 pub(crate) const K_TAC: u8 = 1;
 pub(crate) const K_REV: u8 = 2;
 
-/// The resumable frame of the three S3 filters: the shared slice frame, with
+/// The resumable frame of the two S3 filters: the shared slice frame, with
 /// its field groups filled only by the command that reads them.
 pub(crate) type LineFrame = super::slice::SliceFrame;
 pub(crate) use super::slice::line_frame;
@@ -159,8 +158,8 @@ mod tests {
         let budget = f.live_budget().clone();
         let before = budget.used();
         let ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
-        let inputs = Inputs::new(&ctx, "uniq", KVec::new_in(ctx.live_budget()), crate::cmd::support::Dash::Stdin).map_err(|_| "inputs")?;
-        let mut frame = line_frame(K_UNIQ, inputs, ctx.live_budget());
+        let inputs = Inputs::new(&ctx, "tac", KVec::new_in(ctx.live_budget()), crate::cmd::support::Dash::Stdin).map_err(|_| "inputs")?;
+        let mut frame = line_frame(K_TAC, inputs, ctx.live_budget());
         frame.out_buf.try_append(b"0123456789abcdef").map_err(|_| "append")?;
         frame.lines.try_push(7u64).map_err(|_| "push")?;
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e).map_err(|_| "box")?;

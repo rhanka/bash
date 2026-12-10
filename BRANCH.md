@@ -1,8 +1,8 @@
 # feat: L9b slice S3 line filters (uniq tac rev nl paste)
 
 ## Objective
-Implement slice S3 of lot L9b (`spec/lots/L9b.md` section 5.13-5.17): the three
-whole-input line filters `uniq`, `tac`, `rev` (`paste` and `nl` moved to
+Implement slice S3 of lot L9b (`spec/lots/L9b.md` section 5.13-5.17): the two
+whole-input line filters `tac`, `rev` (`paste`, `nl` and `uniq` moved to
 follow-up patches, see BR03-EX1/BR04-EX1 below), plus `support/lines`,
 to just-bash parity proven by the recorded oracle cases.
 
@@ -55,10 +55,11 @@ to just-bash parity proven by the recorded oracle cases.
   `tmp/followup-paste.patch` for a follow-up PR judged vs its successive
   base; rollback — apply that patch.
 - `BR04-EX1` (review-111-r2 fix round, continued): reason — the remaining
-  four commands still breach both stop lines; impact — `nl` is likewise
-  removed to `tmp/followup-nl.patch` (and `rev` to
-  `tmp/followup-rev.patch` if its split proves necessary to reach the
-  3,800 gz cap); rollback — apply those patches in order.
+  four commands still breach both stop lines, and after `nl` removal the
+  three remaining still breach the 3,800 gz cap; impact — `nl` is removed
+  to `tmp/followup-nl.patch` and `uniq` (with its `fs_err` consumer copy)
+  to `tmp/followup-uniq.patch`, leaving `tac` and `rev` on this branch;
+  rollback — apply those patches in order.
 - `BR02-EX1` (review-111-r2 fix round): reason — NB1 needs uniq's private
   errno words replaced by the shared `support/fs_err` (spec 2.4 item 3
   consumer-creates rule); impact — `fs_err.rs` is created byte-identical to
