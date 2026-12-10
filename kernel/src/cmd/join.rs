@@ -115,7 +115,9 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let mut frame = JoinFrame {
         inputs, f1, f2, ignore, a_flag, v_flag, sep, e_str, format, out_sep: out_sep_b,
         lines: LineScan::new(ctx.live_budget()), phase: Phase::Acquire,
-        left: KVec::new_in(&b), right: KVec::new_in(&b), matched: KVec::new_in(&b), mi: 0, mj: 0, out_buf: KChunks::new_in(&b), written: 0,
+        left_fields: KVec::new_in(&b), left_keys: KVec::new_in(&b),
+        right_fields: KVec::new_in(&b), right_keys: KVec::new_in(&b),
+        matched: KVec::new_in(&b), mi: 0, mj: 0, out_buf: KChunks::new_in(&b), written: 0,
     };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
@@ -127,13 +129,13 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 
 enum Phase { Acquire, Collect, Merge, Flush }
 
-struct JoinRow { fields: KVec<KBytes>, key: KBytes }
-
 struct JoinFrame {
     inputs: Inputs, f1: u64, f2: u64, ignore: bool, a_flag: [bool; 2], v_flag: [bool; 2],
     sep: Option<KBytes>, e_str: Option<KBytes>, format: Option<KVec<(u8, u64)>>, out_sep: KBytes,
     lines: LineScan, phase: Phase,
-    left: KVec<JoinRow>, right: KVec<JoinRow>, matched: KVec<bool>, mi: usize, mj: usize, out_buf: KChunks, written: u64,
+    left_fields: KVec<KVec<KBytes>>, left_keys: KVec<KBytes>,
+    right_fields: KVec<KVec<KBytes>>, right_keys: KVec<KBytes>,
+    matched: KVec<bool>, mi: usize, mj: usize, out_buf: KChunks, written: u64,
 }
 
 fn lowered(v: &[u8], budget: &Budget) -> Result<KBytes, Fail> {
@@ -162,9 +164,9 @@ impl JoinFrame {
     fn emit_paired(&mut self, li: usize, rj: usize) -> Result<(), Fail> {
         let empty: &[KBytes] = &[];
         let (f1v, f2v, k1) = (
-            self.left.get(li).map_or(empty, |r| r.fields.as_slice()),
-            self.right.get(rj).map_or(empty, |r| r.fields.as_slice()),
-            self.left.get(li).map_or(b"".as_slice(), |r| r.key.as_slice()),
+            self.left_fields.get(li).map_or(empty, |f| f.as_slice()),
+            self.right_fields.get(rj).map_or(empty, |f| f.as_slice()),
+            self.left_keys.get(li).map_or(b"".as_slice(), KBytes::as_slice),
         );
         let missing = self.e_str.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
         let mut first = true;
@@ -196,10 +198,12 @@ impl JoinFrame {
 
     fn emit_unpaired(&mut self, side: usize, idx: usize) -> Result<(), Fail> {
         let empty: &[KBytes] = &[];
-        let row = if side == 0 { self.left.get(idx) } else { self.right.get(idx) };
-        let fields = row.map_or(empty, |r| r.fields.as_slice());
+        let (fields, key_out) = if side == 0 {
+            (self.left_fields.get(idx).map_or(empty, |f| f.as_slice()), self.left_keys.get(idx).map_or(b"".as_slice(), KBytes::as_slice))
+        } else {
+            (self.right_fields.get(idx).map_or(empty, |f| f.as_slice()), self.right_keys.get(idx).map_or(b"".as_slice(), KBytes::as_slice))
+        };
         let fnum = if side == 0 { self.f1 } else { self.f2 };
-        let key_out = row.map_or(b"".as_slice(), |r| r.key.as_slice());
         let missing = self.e_str.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
         let mut first = true;
         match &self.format {
@@ -253,8 +257,13 @@ impl CmdFrame for JoinFrame {
                         let keep_empty = matches!(self.sep.as_ref(), Some(s) if !s.is_empty());
                         let fields = split_fields(text.as_slice(), self.sep.as_ref().map(KBytes::as_slice), keep_empty, &budget)?;
                         let key = key_of(fields.as_slice(), if side { self.f1 } else { self.f2 }, self.ignore, &budget)?;
-                        let row = JoinRow { fields, key };
-                        if side { self.left.try_push(row)?; } else { self.right.try_push(row)?; }
+                        if side {
+                            self.left_fields.try_push(fields)?;
+                            self.left_keys.try_push(key)?;
+                        } else {
+                            self.right_fields.try_push(fields)?;
+                            self.right_keys.try_push(key)?;
+                        }
                     }
                 }
             }
@@ -262,16 +271,16 @@ impl CmdFrame for JoinFrame {
         }
         if matches!(self.phase, Phase::Merge) {
             let print_paired = !self.v_flag[0] && !self.v_flag[1];
-            while self.matched.len() < self.right.len() { self.matched.try_push(false)?; }
-            while self.mi < self.left.len() {
+            while self.matched.len() < self.right_keys.len() { self.matched.try_push(false)?; }
+            while self.mi < self.left_keys.len() {
                 if ctx.should_yield() { return Ok(CmdPoll::Yield); }
                 ctx.charge_work(1)?;
                 let i = self.mi;
                 let mut any = false;
-                for j in 0..self.right.len() {
+                for j in 0..self.right_keys.len() {
                     let eq = {
-                        let k1 = self.left.get(i).map_or(b"".as_slice(), |r| r.key.as_slice());
-                        let k2 = self.right.get(j).map_or(b"".as_slice(), |r| r.key.as_slice());
+                        let k1 = self.left_keys.get(i).map_or(b"".as_slice(), KBytes::as_slice);
+                        let k2 = self.right_keys.get(j).map_or(b"".as_slice(), KBytes::as_slice);
                         k1 == k2
                     };
                     if eq {
@@ -286,7 +295,7 @@ impl CmdFrame for JoinFrame {
                 if !any && (self.a_flag[0] || self.v_flag[0]) { self.emit_unpaired(0, i)?; }
                 self.mi = i.saturating_add(1);
             }
-            while self.mj < self.right.len() {
+            while self.mj < self.right_keys.len() {
                 if ctx.should_yield() { return Ok(CmdPoll::Yield); }
                 let j = self.mj;
                 let is_matched = self.matched.get(j).copied().unwrap_or(false);
