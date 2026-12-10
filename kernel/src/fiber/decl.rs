@@ -120,7 +120,8 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
                         (true, b'x') => { flags.clear |= VarAttrs::EXPORTED; flags.set &= !VarAttrs::EXPORTED; flags.no_export = true; }
                         (false, b'n') => { flags.set |= VarAttrs::NAMEREF; flags.clear &= !VarAttrs::NAMEREF; }
                         (true, b'n') => { flags.clear |= VarAttrs::NAMEREF | VarAttrs::INERT_NAMEREF; flags.set &= !VarAttrs::NAMEREF; }
-                        (false, b'p') => flags.print = true,
+                        // `-p` listing formatters deferred to L6a-1b (V37): reject as unknown.
+                        (false, b'p') => { flags.err = Some((false, b'p')); break; }
                         // `-f`/`-F` listing formatters deferred to L6a-1b (V35): reject as unknown, no side effects.
                         (false, b'f') => { flags.err = Some((false, b'f')); break; }
                         (true, b'f') => {}
@@ -370,6 +371,29 @@ impl Fiber {
         Ok(final_val)
     }
 
+    /// Applies the flag attribute masks for `kind` to `target`; returns `(set, clear)` as applied.
+    fn apply_flag_attrs(&mut self, kind: DeclKind, flags: &DeclFlags, target: &[u8]) -> Result<(u8, u8), Fail> {
+        let mut set_mask = flags.set;
+        let mut clear_mask = flags.clear;
+        if kind == DeclKind::Readonly {
+            set_mask |= VarAttrs::READONLY;
+        }
+        if kind == DeclKind::Export && flags.unexport {
+            set_mask &= !VarAttrs::EXPORTED;
+            clear_mask |= VarAttrs::EXPORTED;
+        }
+        if kind == DeclKind::Export && !flags.unexport {
+            set_mask |= VarAttrs::EXPORTED;
+        }
+        if set_mask != 0 {
+            self.arrays.set_attr(target, set_mask, &self.live)?;
+        }
+        if clear_mask != 0 {
+            self.arrays.clear_attr(target, clear_mask);
+        }
+        Ok((set_mask, clear_mask))
+    }
+
     fn exported_for(&self, kind: DeclKind, flags: &DeclFlags, name: &[u8], prev_exported: bool) -> bool {
         if kind == DeclKind::Export {
             return !flags.unexport;
@@ -509,24 +533,7 @@ impl Fiber {
         if local_eff {
             self.declare_local(target.as_slice())?;
         }
-        let mut set_mask = flags.set;
-        let mut clear_mask = flags.clear;
-        if kind == DeclKind::Readonly {
-            set_mask |= VarAttrs::READONLY;
-        }
-        if kind == DeclKind::Export && flags.unexport {
-            set_mask &= !VarAttrs::EXPORTED;
-            clear_mask |= VarAttrs::EXPORTED;
-        }
-        if kind == DeclKind::Export && !flags.unexport {
-            set_mask |= VarAttrs::EXPORTED;
-        }
-        if set_mask != 0 {
-            self.arrays.set_attr(target.as_slice(), set_mask, &self.live)?;
-        }
-        if clear_mask != 0 {
-            self.arrays.clear_attr(target.as_slice(), clear_mask);
-        }
+        let (_, clear_mask) = self.apply_flag_attrs(kind, flags, target.as_slice())?;
         if clear_mask & VarAttrs::EXPORTED != 0 {
             if let Some(pos) = self.env.position(target.as_slice()) {
                 if let Some((_, e)) = self.env.entry(pos) {
@@ -825,12 +832,7 @@ impl Fiber {
             }
         }
         let rebinding = rebinding_n || (flags.clear & VarAttrs::NAMEREF != 0);
-        if flags.set != 0 {
-            self.arrays.set_attr(base, flags.set, &self.live)?;
-        }
-        if flags.clear != 0 {
-            self.arrays.clear_attr(base, flags.clear);
-        }
+        self.apply_flag_attrs(kind, flags, base)?;
         if rebinding_n {
             if rhs.is_some() {
                 self.arrays.clear_attr(base, VarAttrs::INERT_NAMEREF);
@@ -1071,24 +1073,7 @@ impl Fiber {
         if flags.local_effective(kind, self.vm.call_depth) {
             self.declare_local(target.as_slice())?;
         }
-        let mut set_mask = flags.set;
-        let mut clear_mask = flags.clear;
-        if kind == DeclKind::Readonly {
-            set_mask |= VarAttrs::READONLY;
-        }
-        if kind == DeclKind::Export && flags.unexport {
-            set_mask &= !VarAttrs::EXPORTED;
-            clear_mask |= VarAttrs::EXPORTED;
-        }
-        if kind == DeclKind::Export && !flags.unexport {
-            set_mask |= VarAttrs::EXPORTED;
-        }
-        if set_mask != 0 {
-            self.arrays.set_attr(target.as_slice(), set_mask, &self.live)?;
-        }
-        if clear_mask != 0 {
-            self.arrays.clear_attr(target.as_slice(), clear_mask);
-        }
+        self.apply_flag_attrs(kind, flags, target.as_slice())?;
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         self.prepare_array(target.as_slice(), assoc_eff, !append, None, cap)?;
         if let Some(pos) = self.env.position(target.as_slice()) {
