@@ -1,6 +1,5 @@
 use super::{
-    dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes,
-    KVec, Outcome,
+    support, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec,
 };
 use crate::fiber::BYTE_CHUNK;
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
@@ -64,41 +63,31 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     let total = count * line_len;
     if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
-    let mut frame = Yes { line, remaining: count, pos: 0 };
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(dyn_frame(boxed));
-    }
-    Ok(poll)
-}
-
-struct Yes { line: KBytes, remaining: u64, pos: usize }
-
-impl CmdFrame for Yes {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        let mut buf = [0u8; BYTE_CHUNK];
-        while self.remaining > 0 {
-            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-            let mut n = 0usize;
-            while n < BYTE_CHUNK && self.remaining > 0 {
-                let src = self.line.get(self.pos..).unwrap_or(b"");
-                let take = src.len().min(BYTE_CHUNK - n);
-                if take == 0 { break; }
-                if let Some(dst) = buf.get_mut(n..n + take) {
-                    dst.copy_from_slice(src.get(..take).unwrap_or(b""));
-                }
-                n += take;
-                self.pos += take;
-                if self.pos >= self.line.len() {
-                    self.pos = 0;
-                    self.remaining = self.remaining.saturating_sub(1);
-                }
+    // The total is already bounded by the check above and each chunk charges
+    // work, so the loop runs to completion here instead of suspending a frame
+    // (a new frame type would also add a drop_in_place instantiation, r10).
+    let mut buf = [0u8; BYTE_CHUNK];
+    let mut remaining = count;
+    let mut pos = 0usize;
+    while remaining > 0 {
+        let mut n = 0usize;
+        while n < BYTE_CHUNK && remaining > 0 {
+            let src = line.get(pos..).unwrap_or(b"");
+            let take = src.len().min(BYTE_CHUNK - n);
+            if take == 0 { break; }
+            if let Some(dst) = buf.get_mut(n..n + take) {
+                dst.copy_from_slice(src.get(..take).unwrap_or(b""));
             }
-            if n == 0 { break; }
-            ctx.charge_work(1)?;
-            if let Some(chunk) = buf.get(..n) { ctx.stdout(chunk)?; }
+            n += take;
+            pos += take;
+            if pos >= line.len() {
+                pos = 0;
+                remaining = remaining.saturating_sub(1);
+            }
         }
-        Ok(CmdPoll::Done(0))
+        if n == 0 { break; }
+        ctx.charge_work(1)?;
+        if let Some(chunk) = buf.get(..n) { ctx.stdout(chunk)?; }
     }
+    Ok(CmdPoll::Done(0))
 }

@@ -1,7 +1,7 @@
 use super::{
-    dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes,
-    KChunks, KVec, Outcome,
+    support, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KChunks, KVec,
 };
+use crate::fiber::BYTE_CHUNK;
 use crate::num::{f64_to_js_string, fmt_f64_fixed, parse_f64_prefix};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
@@ -165,21 +165,18 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         out.try_append(b"\n")?;
     }
     // No output CmdLimit (spec section 5.32 row 2): the whole output is built
-    // first, then the exec output rule rejects it as Fail::Output.
+    // first, then the exec output rule rejects it as Fail::Output. The total
+    // is already bounded by that check and generation charged work per value,
+    // so the flush runs to completion here instead of suspending a frame
+    // (a new frame type would also add a drop_in_place instantiation, r10).
     if !ctx.fiber.out_len_ok(out.len()) { return Err(Fail::Output); }
-    let mut frame = SeqFrame { data: out, written: 0 };
-    let poll = frame.resume(ctx, None)?;
-    if !matches!(poll, CmdPoll::Done(_)) {
-        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
-        ctx.suspend(dyn_frame(boxed));
+    let mut buf = [0u8; BYTE_CHUNK];
+    let mut written: u64 = 0;
+    while written < out.len() {
+        let n = out.read_at(written, &mut buf);
+        if n == 0 { break; }
+        if let Some(chunk) = buf.get(..n) { ctx.stdout(chunk)?; }
+        written = written.saturating_add(n as u64);
     }
-    Ok(poll)
-}
-
-struct SeqFrame { data: KChunks, written: u64 }
-
-impl CmdFrame for SeqFrame {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        support::flush_chunks(ctx, &self.data, &mut self.written)
-    }
+    Ok(CmdPoll::Done(0))
 }
