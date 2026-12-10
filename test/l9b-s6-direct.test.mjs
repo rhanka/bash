@@ -226,6 +226,48 @@ test("readlink -f chain past maxLoopIterations ends the exec with limit name", a
   assert.deepEqual([r2.stdout, r2.exitCode], ["/home/user/a.txt\n", 0]);
 });
 
+// Review Blocking 1 (PR #123): the visited set holds exact paths, so a newline in a
+// link name or target can neither forge a visited hit nor hide a loop close.
+test("readlink -f newline name does not forge a visited hit", async () => {
+  const bash = new Bash({ cwd: "/home/user", files: FILES });
+  await bash.fs.symlink("a", "/home/user/a\nb");
+  await bash.fs.symlink("real.txt", "/home/user/a");
+  const r = await bash.exec("readlink -f 'a\nb'");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["/home/user/real.txt\n", "", 0]);
+});
+
+test("readlink -f newline-bearing target is followed exactly", async () => {
+  const bash = new Bash({ cwd: "/home/user", files: FILES });
+  await bash.fs.symlink("real.txt", "/home/user/a\nb");
+  await bash.fs.symlink("a\nb", "/home/user/x");
+  const r = await bash.exec("readlink -f x");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["/home/user/real.txt\n", "", 0]);
+});
+
+test("readlink -f self-loop with newline name and target closes at status 0", async () => {
+  const { bash } = probed({ maxLoopIterations: 5 });
+  await bash.fs.symlink("lo\nop", "/home/user/lo\nop");
+  const r = await bash.exec("readlink -f 'lo\nop'");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["/home/user/lo\nop\n", "", 0]);
+});
+
+test("readlink -f two-link loop with newline names and targets closes exactly", async () => {
+  const bash = new Bash({ cwd: "/home/user", files: FILES });
+  await bash.fs.symlink("l\nb", "/home/user/l\na");
+  await bash.fs.symlink("l\na", "/home/user/l\nb");
+  const r = await bash.exec("readlink -f 'l\na'");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["/home/user/l\na\n", "", 0]);
+});
+
+// Review Blocking 2 (PR #123): a live process-substitution path prints in its
+// logical `/dev/fd/63` form, never the kernel-private `/dev/fd\0<ns>` key.
+test("readlink -f of a process substitution prints the logical /dev/fd/63 form", async () => {
+  const bash = new Bash({ cwd: "/home/user", files: FILES });
+  const r = await bash.exec("readlink -f <(printf x)");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["/dev/fd/63\n", "", 0]);
+  assert.equal(r.stdout.includes("\0"), false);
+});
+
 // Cases 16/17/18/22 replay-pending on `ln -s` fixtures (S6b): the same steps with
 // links built through the JS fs API, exact stdout/stderr/exitCode per step plus the
 // final fs link targets (section 2.4 item 5 assertion shape, section 7 gate 3).
