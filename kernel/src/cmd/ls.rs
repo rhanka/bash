@@ -298,10 +298,18 @@ impl Frame {
                                             let widx = limit_idx("maxTraversalWork");
                                             if self.trav_work > limit_val(ctx, widx) { return Err(traversal_limit(widx)); }
                                             let dir_stat = self.cur_stat;
-                                            self.entries = listing.collected;
-                                            for e in self.entries.as_mut_slice().iter_mut() {
-                                                if e.pseudo { e.node = dir_stat; e.followed = Some(dir_stat); }
+                                            let mut raw = listing.collected;
+                                            let mut entries = KVec::new_in(ctx.live_budget());
+                                            if self.opts.all == 2 {
+                                                entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: Some(dir_stat), pseudo: true })?;
+                                                entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: Some(dir_stat), pseudo: true })?;
                                             }
+                                            for slot in raw.as_mut_slice().iter_mut() {
+                                                if self.opts.all == 0 && slot.name.starts_with(b".") { continue; }
+                                                let name = core::mem::replace(&mut slot.name, KBytes::new_in(ctx.live_budget()));
+                                                entries.try_push(Entry { name, node: slot.node, followed: slot.followed, pseudo: false })?;
+                                            }
+                                            self.entries = entries;
                                             self.entries.as_mut_slice().sort_unstable_by(|x, y| entry_cmp(self.opts.sort, x, y));
                                             if self.opts.reverse { self.entries.as_mut_slice().reverse(); }
                                             self.follow_idx = 0;
@@ -656,8 +664,8 @@ impl Listing {
     }
 
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, path: &[u8], mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        if self.next_name.is_some() {
-            return self.print(ctx);
+        if self.scanned {
+            return Ok(CmdPoll::Done(if self.err.is_some() { 2 } else { 0 }));
         }
         if !self.scanned {
             if let Some(vfs) = self.in_flight.as_mut() {
@@ -679,7 +687,7 @@ impl Listing {
                                     self.work = self.work.saturating_add(1).saturating_add((1 + name.len() as u64).saturating_mul(passes));
                                     if self.work > limit_val(ctx, work) { return Err(traversal_limit(work)); }
                                     ctx.charge_work(1 + (1 + name.len() as u64).saturating_mul(passes))?;
-                                    self.names.try_insert((Name(name), 0), st)?;
+                                    self.collected.try_push(Entry { name, node: st, followed: None, pseudo: false })?;
                                 }
                             }
                             Ok(_) => self.err = Some(Code::Io),
@@ -688,7 +696,7 @@ impl Listing {
                         self.scanned = true;
                     }
                 }
-                return self.print(ctx);
+                return Ok(CmdPoll::Done(if self.err.is_some() { 2 } else { 0 }));
             }
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
@@ -696,37 +704,9 @@ impl Listing {
             match VfsAccess::read_dir(ctx, path, true) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
             return Ok(CmdPoll::Yield);
         }
-        self.print(ctx)
+        Ok(CmdPoll::Done(if self.err.is_some() { 2 } else { 0 }))
     }
 
-    fn print(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
-        if self.all == 2 && !self.pseudo_done {
-            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
-            if self.collect {
-                self.collected.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: pseudo_stat(), followed: None, pseudo: true })?;
-                self.collected.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: pseudo_stat(), followed: None, pseudo: true })?;
-            } else {
-                ctx.stdout(b".\n..\n")?;
-            }
-            self.pseudo_done = true;
-        }
-        let start = self.next_name.take();
-        for ((name, index), stat) in self.names.iter_from(start.as_ref()) {
-            if ctx.should_yield() {
-                self.next_name = Some((Name(bytes_in(&name.0, ctx.live_budget())?), *index));
-                return Ok(CmdPoll::Yield);
-            }
-            if self.all != 0 || !name.0.starts_with(b".") {
-                if self.collect {
-                    self.collected.try_push(Entry { name: bytes_in(&name.0, ctx.live_budget())?, node: *stat, followed: None, pseudo: false })?;
-                } else {
-                    ctx.stdout(&name.0)?;
-                    ctx.stdout(b"\n")?;
-                }
-            }
-        }
-        Ok(CmdPoll::Done(0))
-    }
 }
 
 fn utf16(name: &[u8]) -> core::str::EncodeUtf16<'_> {
