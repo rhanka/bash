@@ -14,7 +14,13 @@
       "script": "seq --help"
     },
     {
+      "script": "base64 --help"
+    },
+    {
       "script": "sleep --help"
+    },
+    {
+      "script": "printf --help"
     },
     {
       "script": "yes --help"

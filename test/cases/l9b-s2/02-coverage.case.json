@@ -18,6 +18,19 @@
     },
     {
       "script": "seq -s , 1"
+    },
+    {
+      "script": "base64 -d enc.txt"
+    },
+    {
+      "script": "base64 -w 4 short.txt"
+    },
+    {
+      "script": "printf -v v x; printf '%s' \"$v\""
     }
-  ]
+  ],
+  "files": {
+    "/home/user/short.txt": "hello\n",
+    "/home/user/enc.txt": "AAEC\n"
+  }
 }
