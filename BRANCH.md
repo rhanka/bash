@@ -51,6 +51,9 @@ gate, and record the change as Amendment A1 in the errata list (§10).
 - [x] **Lot 2 — GPT review fixes (Amendment A2)**
   - [x] Apply every `CHANGES-REQUIRED` item of `review-l6a-split-gpt.out.md` to `spec/lots/L6a.md` only and record it as Amendment A2 in §10.
   - [x] Lot gate: `node tmp/check-fix.mjs` (review-item, count, cap and cross-reference checks).
+- [x] **Lot 3 — GPT round-2 review fixes (Amendment A3)**
+  - [x] Apply every `CHANGES-REQUIRED` item of `review-l6a-split-r2-gpt.out.md` to `spec/lots/L6a.md` only and record it as Amendment A3 in §10.
+  - [x] Lot gate: `node tmp/check-fix2.mjs` (round-2 review-item and cross-reference checks).
 - [ ] **Lot N — Final validation**
   - [x] `node tools/build.mjs`
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
