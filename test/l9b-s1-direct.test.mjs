@@ -4,6 +4,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Bash, getCommandNames } from "../host/index.js";
 import { Instance } from "../host/core/instance.js";
+import { evaluateCase } from "../harness/parity/replay.mjs";
+import sentropic from "../harness/parity/sentropic-adapter.mjs";
+import { loadCases } from "../harness/parity/validate.mjs";
 import { internal, module } from "./kt.mjs";
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
@@ -19,7 +22,7 @@ async function runCaseSteps(file) {
   const bash = new Bash(options);
   const results = [];
   for (const s of c.steps) results.push(await bash.exec(s.script));
-  return { results, hits };
+  return { results, hits, bash };
 }
 const triples = (results) => results.map((r) => [r.stdout, r.stderr, r.exitCode]);
 
@@ -67,7 +70,51 @@ test("l9b-s1/09-printenv-scan (P-L9b-2)", async () => {
     ["1\n", "", 0],
   ]);
 });
-test("l9b-s1 direct edges: bundles and arrays", async () => {
+test("l9b-s1/13-which-slash and 17-cwd-relative (P-L9b-3)", async () => {
+  const slash = await runCaseSteps("13-which-slash.case.json");
+  assert.deepEqual(triples(slash.results), [
+    ["/home/user/mytool\n", "", 0], ["./mytool\n", "", 0], ["/usr/bin/cat\n", "", 0], ["", "", 1], ["./mytool\n", "", 0],
+  ]);
+  const cwd = await runCaseSteps("17-cwd-relative.case.json");
+  assert.deepEqual(triples(cwd.results), [["../d\n", "", 0], [".\n", "", 0], ["../mytool\n", "", 0]]);
+  // Final fs after the Group D steps: `which` writes nothing, fixtures intact.
+  assert.deepEqual((await slash.bash.fs.readdir("/home/user")).sort(), ["mytool", "notexec"]);
+  assert.equal(await slash.bash.fs.readFile("/home/user/mytool"), "x\n");
+  assert.equal((await slash.bash.fs.stat("/home/user/mytool")).mode, 0o755);
+  assert.equal((await slash.bash.fs.stat("/home/user/notexec")).mode, 0o644);
+  assert.deepEqual((await cwd.bash.fs.readdir("/home/user")).sort(), ["d", "mytool"]);
+  assert.equal(await cwd.bash.fs.readFile("/home/user/d/f"), "x\n");
+  assert.equal(await cwd.bash.fs.readFile("/home/user/mytool"), "x\n");
+  assert.equal((await cwd.bash.fs.stat("/home/user/mytool")).mode, 0o755);
+});
+test("l9b-s1 Group D negative controls (P-L9b-3): emptied exclusions fail", async () => {
+  const { cases } = loadCases(path("cases/l9b-s1"));
+  for (const id of ["l9b-s1/13-which-slash", "l9b-s1/17-cwd-relative"]) {
+    const entry = cases.find((c) => c.id === id);
+    const o = await evaluateCase({ adapter: sentropic, entry, snapshotsDir: path("cases/l9b-s1"), exclusions: { cases: {}, divergences: {} } });
+    assert.equal(o.status, "failed", `${id}: ${o.message}`);
+  }
+});
+test("l9b-s1/12-which-path (all steps strict)", async () => {
+  const { results } = await runCaseSteps("12-which-path.case.json");
+  assert.deepEqual(triples(results), [
+    ["", "", 1], ["/home/user/mytool\n", "", 0], ["", "", 1], ["/usr/bin/cat\n", "", 0],
+    ["", "", 1], ["/usr/bin/echo\n", "", 0], ["/usr/bin/printf\n", "", 0],
+  ]);
+});
+test("l9b-s1/25-which-unset-path (direct-only: unset builtin pending)", async () => {
+  const { results } = await runCaseSteps("25-which-unset-path.case.json");
+  const t = triples(results);
+  // `unset PATH; which cat`: the unset builtin is not implemented on main
+  // yet, so stderr and the step env diverge; stdout and status match.
+  assert.deepEqual([t[0][0], t[0][2]], ["/usr/bin/cat\n", 0]);
+});
+test("l9b-s1/02-coverage flag hits", async () => {
+  const { hits } = await runCaseSteps("02-coverage.case.json");
+  assert.ok(hits.includes("cmd:flag:which:-a"));
+  assert.ok(hits.includes("cmd:flag:which:-s"));
+});
+test("l9b-s1 direct edges: bundles, double slash, directory candidate, arrays", async () => {
   const bash = new Bash({ cwd: "/home/user", files: { "/home/user/adir/f": "x\n" } });
   const run = async (s) => {
     const r = await bash.exec(s);
@@ -75,17 +122,22 @@ test("l9b-s1 direct edges: bundles and arrays", async () => {
   };
   assert.deepEqual(await run("dirname -zz a/b"), ["a\0", "", 0]);
   assert.deepEqual(await run("MYA=1 printenv -00 MYA"), ["1\0", "", 0]);
+  assert.deepEqual(await run("PATH=/usr/bin/ which cat"), ["/usr/bin//cat\n", "", 0]);
+  assert.deepEqual(await run("PATH=/home/user which adir"), ["", "", 1]);
+  assert.deepEqual(await run("which -a /usr/bin/cat"), ["/usr/bin/cat\n", "", 0]);
   assert.deepEqual(await run("arr=(x y); export arr; printenv arr; echo \"[$?]\""), ["[1]\n", "", 0]);
   const listing = await run("arr=(x y); printenv");
   assert.ok(!listing[0].includes("arr="));
 });
 test("l9b-s1 registry: command names and coverage features", async () => {
-  const expected = ["basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "fgrep", "grep", "head", "hostname", "ls", "printenv", "printf", "pwd", "tail", "wc", "whoami"];
+  const expected = ["basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "fgrep", "grep", "head", "hostname", "ls", "printenv", "printf", "pwd", "tail", "wc", "which", "whoami"];
   assert.deepEqual(getCommandNames(), expected);
   assert.deepEqual(new Bash().getCommandNames(), expected);
+  assert.deepEqual(new Bash({ commands: ["which"] }).getCommandNames(), ["which"]);
   assert.deepEqual(new Bash({ commands: ["dirname"] }).getCommandNames(), ["dirname"]);
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [225, 225]);
+  assert.deepEqual([names.length, new Set(names).size], [227, 227]);
+  assert.deepEqual(names.slice(-2), ["cmd:flag:which:-a", "cmd:flag:which:-s"]);
 });
