@@ -1,6 +1,8 @@
-//! Native tests of L6a-1: declaration builtins (§5.1–§5.2). The hidden-global
+//! Native tests of L6a-1: `declare`/`typeset` (§5.1). The hidden-global
 //! `declare -g` tests and the caps/rollback tests move with those seams to
-//! the follow-up patch `tmp/declare-g-caps-followup.patch`.
+//! the follow-up patch `tmp/declare-g-caps-followup.patch`; the `local`,
+//! subscript, array-target, conversion and nameref-resolution tests move
+//! to `tmp/local-array-followup.patch`.
 use super::super::*;
 use crate::fs::Vfs;
 use crate::shell::Config;
@@ -117,93 +119,13 @@ fn declare_plus_x_suppresses_allexport() -> Result<(), String> {
 }
 
 #[test]
-fn declare_nameref_inert_and_plus_n() -> Result<(), String> {
-    check("bad='1+1'; declare -n bad; echo \"$bad|${bad@a}\"", 0, "1+1|n\n", "")?;
-    check("t=9; declare -n nr=t; declare +n nr; echo $nr", 0, "t\n", "")
-}
-
-#[test]
-fn declare_conversion_errors_continue() -> Result<(), String> {
-    check(
-        "a=(1); declare -A a; echo a:$?; declare -A m=([k]=v); declare m=(1); echo b:$?; declare -a m; echo c:$?",
-        0,
-        "a:1\nb:1\nc:0\n",
-        "bash: declare: a: cannot convert indexed to associative array\nbash: declare: m: cannot convert associative to indexed array\n",
-    )
-}
-
-#[test]
 fn declare_readonly_assignment_is_fatal() -> Result<(), String> {
     check("readonly R=1; declare R=2; echo no", 1, "", "bash: R: readonly variable\n")
 }
 
 #[test]
-fn declare_negative_subscript_operand_is_noop() -> Result<(), String> {
-    check("a[5]=five; declare a[-1]=upd; echo \"$?|${a[5]}|${#a[@]}\"", 0, "0|five|1\n", "")
-}
-
-#[test]
-fn declare_subscript_above_max_safe_int_rejected() -> Result<(), String> {
-    check(
-        "a=(x); declare a[9007199254740992]=over; echo \"s:$?|${#a[@]}\"",
-        0,
-        "s:1|1\n",
-        "bash: line 1: a[9007199254740992]: bad array subscript\n",
-    )
-}
-
-#[test]
 fn declare_inside_function_and_global_flag() -> Result<(), String> {
     check("loc=0; f(){ declare loc=1; declare -g glob=2; typeset tloc=3; }; f; echo \"$loc|$glob|${tloc-u}\"", 0, "0|2|u\n", "")
-}
-
-#[test]
-fn assoc_decl_subscript_keeps_raw_key() -> Result<(), String> {
-    // V36: 3.6.0 arith-evaluates declaration subscripts (key "0") and rejects name[sub]+=;
-    // associative targets keep the raw key and appends work, indexed subscripts stay arithmetic.
-    check(
-        "declare -A m=(); declare m[kk]=vv; echo \"kk:${m[kk]}|${m[0]-none}\"; declare m[kk]+=tail; echo \"app:${m[kk]}\"; declare -A n[kk]=nv; echo \"n:${n[kk]}\"; declare -a a=(); declare a[1+2]=iv; echo \"idx:${a[3]}\"",
-        0,
-        "kk:vv|none\napp:vvtail\nn:nv\nidx:iv\n",
-        "",
-    )
-}
-
-#[test]
-fn local_listing_is_sorted_and_raw() -> Result<(), String> {
-    check("f(){ local b=2 a=1 unset_l; local; }; f", 0, "a=1\nb=2\n", "")
-}
-
-#[test]
-fn local_outside_function_rejected() -> Result<(), String> {
-    check("local x=1; echo s:$?", 0, "s:1\n", "bash: local: can only be used in a function\n")?;
-    check("(local sub=1); echo s:$?", 0, "s:1\n", "bash: local: can only be used in a function\n")
-}
-
-#[test]
-fn local_bare_readonly_shadow_is_empty() -> Result<(), String> {
-    check("readonly R=1; f(){ local R; echo \"bare:$?:[$R]\"; }; f", 0, "bare:0:[]\n", "")
-}
-
-#[test]
-fn local_readonly_assignment_is_fatal() -> Result<(), String> {
-    check("readonly R=1; f(){ local R=2; echo no; }; f; echo after", 1, "", "bash: R: readonly variable\n")
-}
-
-#[test]
-fn local_ignored_flag_chars_and_double_dash() -> Result<(), String> {
-    check("f(){ local -z -- -r g=ok; echo $g; }; f", 0, "ok\n", "")
-}
-
-#[test]
-fn local_invalid_ident_and_nameref_target() -> Result<(), String> {
-    check(
-        "f(){ local 1bad=3 good=4 +x; echo \"s:$?|$good\"; }; f",
-        0,
-        "s:1|4\n",
-        "bash: local: `1bad=3': not a valid identifier\nbash: local: `+x': not a valid identifier\n",
-    )?;
-    check("f(){ local -n r=@; echo s:$?; }; f", 0, "s:1\n", "bash: local: `@': invalid variable name for name reference\n")
 }
 
 #[test]
@@ -220,16 +142,3 @@ fn func_mode_flags_rejected_until_l6a_1b() -> Result<(), String> {
     check("beta(){ :; }; declare -F beta; echo \"f:$?|[${beta-u}]\"", 0, "f:2|[u]\n", "bash: typeset: -F: invalid option\n")?;
     check("zz=1; declare +f +F; echo done", 0, "done\n", "")
 }
-
-#[test]
-fn nameref_readonly_referent_is_fatal() -> Result<(), String> {
-    // The export/readonly referent checks move with readonly/export to L6a-1b.
-    check("(readonly R=keep; declare -n nr=R; declare nr=hack; echo no); echo d:$?", 0, "d:1\n", "bash: R: readonly variable\n")
-}
-
-#[test]
-fn nameref_cycle_and_dangling() -> Result<(), String> {
-    check("declare -n c1=c2 c2=c1; declare c1=x; echo cyc:$?", 0, "cyc:1\n", "bash: c1: circular name reference\n")?;
-    check("declare -n r=missing; declare r=hi; echo \"$missing|$r\"", 0, "hi|hi\n", "")
-}
-
