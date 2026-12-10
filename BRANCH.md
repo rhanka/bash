@@ -1,0 +1,99 @@
+# Feat: L6b-1 slice S6 — `complete` and `compopt` builtins
+
+## Objective
+Implement slice S6 of lot L6b-1 (`spec/lots/L6b-1.md` §5.7): the `complete` and
+`compopt` fiber builtins with a `Vm.comps` registry, `just-bash@3.6.0` strict
+parity on Cases 44–48, plus the shared `completion.rs` option table and the
+§4.7 `quote_shell_word` helper in `xform.rs` (S6 merges first on this base).
+
+## Scope / Guardrails
+- Scope limited to the S6 allowed paths below (spec §3.1, S6 row).
+- Make-only workflow; branch work in worktree `tmp/l6b1-s6-complete`.
+- Commits via local lane clone bundle; no AI/agent attribution (hook + CI).
+- Zero Python. All new text in English.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `kernel/src/fiber/complete.rs`
+  - `kernel/src/fiber/complete_tests.rs` (unit tests, spec §7 item 6)
+  - `kernel/src/fiber/completion.rs` (shared §4.5 tables; S6 creates on this base)
+  - `kernel/src/fiber/vm.rs` (dispatch arms for `complete`/`compopt`, `mod`
+    declarations, `Vm.comps`/`Vm.comp_default` fields, `ShellState` clone
+    lines, and the pipeline/substitution restore wiring the Case 48 snapshot
+    requires, see Snapshot-vs-spec notes)
+  - `kernel/src/fiber/xform.rs` (§4.7 `quote_shell_word` helper only)
+  - `kernel/src/fiber.rs` (one `mod` line per new module, next to `mod test_builtin;`)
+  - `test/parity/l6b1-s6.test.mjs`
+  - `test/parity/exclusions.json` (Room 1: add own `pending-l6b1-s6` entries;
+    implementation exit: remove only those)
+  - `test/cases/l6b1/**` (Room 1 cases 44–48 and their recorded snapshots,
+    delegated to this lane by the conductor brief)
+  - `BRANCH.md`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `package.json`
+  - `.github/workflows/**`
+  - `.githooks/**`
+  - `LICENSE`
+  - `host/**`, `wit/**`, `tools/**`, `kernel/src/cmd/**`, `DIVERGENCES.md`
+    (S6 registers no §9 divergence rows; Cases 44–48 are strict parity)
+  - `kernel/src/fiber/syntax/**`, `kernel/src/fiber/shopt.rs` (S5-only edits)
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - none planned
+- **Exception process**:
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+
+## Snapshot-vs-spec notes (Room 1 findings; snapshot wins per spec §1)
+Recorded against `just-bash@3.6.0` before code (Cases 44–48). Where the
+snapshot and spec §5.7 text disagree, the implementation follows the snapshot
+and this list is the spec-issue report:
+
+1. `-p` field order is `-o`, `-A`, `-W`, `-F`, `-C` (Case 44), not
+   `-o`, `-A`, `-W`, `-C`, `-F` (§5.7.3 guess).
+2. `-p <names...>` stops at the first missing name (Case 44: `alpha` after
+   `nosuch` is not printed); §5.7.1 says remaining names still print.
+3. `-p -D` prints every spec (named in insertion order, default last);
+   `-D` is ignored in print mode (§5.7.1 says it prints only the default).
+4. `-r -D` deletes every spec including named ones (Case 46 -> bare `-p`
+   empty); `-D` is ignored in remove mode (§5.7.1 says only the default).
+5. `-E` and `-I` are accepted no-op flags: registration with names stores
+   specs normally (Case 46: `-E -W ew ecmd` prints back); §5.7.1 says they
+   store nothing.
+6. Glued value forms do not exist: `-Wglued`, `-ofoo`, `-pW`, `-DW` are
+   ignored words (no value consumed, no mode set); value options consume a
+   value only as the exact two-byte words `-W` etc. (§5.7.1 bundle claim).
+   Mode words are exact `-p`/`-r` only; any other dash word is ignored and
+   registration proceeds. Bundled `-pr`/`-rp` is therefore an ignored word
+   whose outcome is an ordinary registration of the scanned spec.
+7. Separate `-p` and `-r` words: remove beats print regardless of order
+   (probe: `-r -p c` deletes), not last-wins (§5.7.1 unverified row).
+8. Registry isolation (Case 48): a subshell `(...)` isolates, but pipeline
+   stages and `$(...)` do NOT — registrations leak out. §4.2/§5.7.1 claim
+   pipeline/substitution isolation via the `ShellState` clone.
+9. Bare `-p` order is insertion order (Case 44: `delta` before `alpha`),
+   so `Vm.comps` uses an insertion-ordered map rather than the `KMap`
+   named in §4.2.
+
+## Feedback Loop
+- subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
+- conductor/owner: `clarification` / `acknowledge` / `refuse`
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Confirm worktree and declare scope boundaries in this file.
+  - [x] Baseline core size measured (raw 987484 B, gzip 399401 B at b284057f).
+- [ ] **Lot 1 — Room 1 oracle cases (Cases 44–48)**
+  - [ ] Record snapshots with the black-box oracle adapter; register
+    `pending-l6b1-s6` exclusions; no S6 divergence rows exist in §9.
+- [ ] **Lot 2 — Shared tables and quoting helper**
+  - [ ] `kernel/src/fiber/completion.rs` (§4.5 stored tables) and
+    `quote_shell_word` in `xform.rs` (§4.7); measure table/helper bytes first.
+- [ ] **Lot 3 — `complete`/`compopt` implementation**
+  - [ ] `complete.rs` scan/storage/print/edit logic; `vm.rs` fields, clone
+    wiring and dispatch arms; unit tests (spec §7 item 6: S6 >= 12).
+- [ ] **Lot 4 — Final validation**
+  - [ ] Parity replay green with zero failed/not-covered; remove own
+    pending exclusions; narrow cargo/node tests; size gate vs `origin/main`.
+  - [ ] PR body = this `BRANCH.md`; CI green on the PR.
+  - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
