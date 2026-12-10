@@ -398,16 +398,25 @@ impl Loop {
         Ok(())
     }
     /// Flush phases (section 4.1 rules 5-6): the whole stdout first, its length checked
-    /// before the first write, then the diagnostics in operand order.
+    /// before the first write, then the diagnostics in operand order. Each buffer is
+    /// written in `BYTE_CHUNK` pieces with a yield check per piece; the `pos`/`checked`
+    /// cursor rides the frame, so a yield suspends the flush and the next resume
+    /// continues at the chunk boundary instead of rewriting (or spinning here while
+    /// the yield condition can only clear once control returns to the host). A pending
+    /// traversal-limit failure (`count.from_start`) is raised only after both buffers
+    /// have been flushed.
     fn flush_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
         loop {
             let err = self.cphase == P_FLUSH_ERR;
             let len = if err { self.err.len() } else { self.out.len() };
             if !self.checked {
-                self.checked = true;
+                if ctx.should_yield() {
+                    return Ok(CmdPoll::Yield);
+                }
                 if !ctx.fiber.out_len_ok(len as u64) {
                     return Err(Fail::Output);
                 }
+                self.checked = true;
             }
             if self.pos < len {
                 if ctx.should_yield() {
@@ -431,18 +440,10 @@ impl Loop {
                 self.checked = false;
                 continue;
             }
-            return Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }));
-        }
-    }
-    /// Writes both buffers now: a traversal limit keeps earlier operands' output (section 5.32 row 12).
-    fn flush_now(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        self.cphase = P_FLUSH_OUT;
-        self.pos = 0;
-        self.checked = false;
-        loop {
-            if matches!(self.flush_step(ctx)?, CmdPoll::Done(_)) {
-                return Ok(());
+            if self.count.from_start {
+                return Err(traversal_fail(self.count.value as usize));
             }
+            return Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }));
         }
     }
 }
@@ -498,8 +499,11 @@ impl Loop {
                         self.cphase = P_WALK2;
                     }
                 } else if (entries.len() as u64) > self.count.value {
-                    self.flush_now(ctx)?;
-                    return Err(traversal_fail(I_TRAVERSAL_DEPTH));
+                    // Flush earlier operands' output, then fail (section 5.32 row 12): defer
+                    // the failure in the count slot so the flush can suspend on a yield.
+                    self.count.value = I_TRAVERSAL_DEPTH as u64;
+                    self.count.from_start = true;
+                    self.cphase = P_FLUSH_OUT;
                 } else {
                     ctx.charge_work(self.count.value)?;
                     self.cphase = P_ACT;
@@ -511,8 +515,10 @@ impl Loop {
                 Ok(())
             }
             Err(Code::TooLarge) => {
-                self.flush_now(ctx)?;
-                Err(traversal_fail(I_TRAVERSAL_ENTRIES))
+                self.count.value = I_TRAVERSAL_ENTRIES as u64;
+                self.count.from_start = true;
+                self.cphase = P_FLUSH_OUT;
+                Ok(())
             }
             Err(code) => {
                 self.diag_cp(ctx, 4, code)?;

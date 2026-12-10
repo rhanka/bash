@@ -81,6 +81,14 @@ dropped `readlink` probes in cases 08, 13, 14 and 28, not only ids 16-19.
   access ride `Inputs`, and the walk count rides the `count` slot. The patch's
   standalone `Loop` is not taken. Rollback: revert the S6b machine commits; `cp`
   keeps the PR #109 form.
+  Round-4 addendum (fix4, merged from the parent): the shared `cp`/`mv`/`ln`
+  flush rides the single `pos`/`checked` cursor pair above, so the chunked flush
+  suspends on `CmdPoll::Yield` and resumes at the chunk boundary instead of
+  spinning inside the call while the yield condition (fuel, or full observability
+  buffers) can only clear after returning to the host; `reply_walk` defers a
+  traversal failure behind the flush (limit index in the `count` slot,
+  `P_FLUSH_OUT`) instead of writing both buffers inline. Head/tail never touch
+  the cursor. Rollback: revert the parent merge and restore the inline flush.
 - `BR119-EX1` (round-1 review on PR #119): widen the `P-L9b-13` row of section 9.1
   in `spec/lots/L9b.md` (not in the allowed list above) to name the into-itself
   wording difference of cases 06/10. Reason: section 9.1 is the registration source

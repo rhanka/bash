@@ -27,6 +27,8 @@ pub(crate) struct SliceFrame {
     pub(crate) dst_real: Option<KBytes>,
     pub(crate) out: KVec<u8>,
     pub(crate) err: KVec<u8>,
+    // Chunked-flush cursor (BR109-EX1 addenda): chunk offset and whole-buffer length
+    // check done, so a yield mid-flush resumes the flush without rewriting.
     pub(crate) pos: usize,
     pub(crate) checked: bool,
 }
