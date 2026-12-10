@@ -56,6 +56,8 @@ wire `let` to the existing arithmetic evaluator and add a stateless-over-env
   - [x] `let_builtin.rs` over `Fiber::eval_arith_str`; `vm.rs` arm.
 - [x] **Lot 3 — `getopts` builtin**
   - [x] `getopts.rs` stateless state machine; `vm.rs` arm.
-- [ ] **Lot 4 — Tests and size gate**
+- [x] **Lot 4 — Tests and size gate**
   - [x] Native unit tests (20), parity replay, direct divergence assertions.
-  - [ ] Merge `origin/main`, run `make size`, bundle for the conductor.
+  - [x] Merge `origin/main` (already up to date at fetch time), run `make size`
+        (all rules pass; only the no-growth-over-base rows fail, as expected
+        without a signed raise), bundle for the conductor.
