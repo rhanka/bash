@@ -96,6 +96,97 @@ fn int_value(budget: &Budget, n: i64) -> XResult<KBytes> {
     Ok(out)
 }
 
+/// Recursive descent over the argument tokens, evaluating as it parses (spec 5.5.1).
+/// With `live` false the operand is only parsed: the short-circuited right side of
+/// `|` or `&` reports syntax errors but applies no operator (spec 5.5.3).
+struct Parser<'a, 'b> {
+    ctx: &'a mut CmdCtx<'b>,
+    args: &'a [KBytes],
+    pos: usize,
+    depth: u32,
+}
+
+impl Parser<'_, '_> {
+    fn budget(&self) -> Budget { self.ctx.live_budget().clone() }
+
+    fn peek(&self) -> Option<&[u8]> { self.args.get(self.pos).map(KBytes::as_slice) }
+
+    fn at(&self, tok: &[u8]) -> bool { self.peek() == Some(tok) }
+
+    fn const_value(&self, text: &[u8]) -> XResult<KBytes> { Ok(bytes_in(text, &self.budget())?) }
+
+    fn parse_or(&mut self, live: bool) -> XResult<KBytes> {
+        let mut left = self.parse_and(live)?;
+        while self.at(b"|") {
+            self.pos = self.pos.saturating_add(1);
+            let right = self.parse_and(live && is_null(left.as_slice()))?;
+            if live && is_null(left.as_slice()) {
+                left = if is_null(right.as_slice()) { self.const_value(b"0")? } else { right };
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_and(&mut self, live: bool) -> XResult<KBytes> {
+        let mut left = self.parse_cmp(live)?;
+        while self.at(b"&") {
+            self.pos = self.pos.saturating_add(1);
+            let right = self.parse_cmp(live && !is_null(left.as_slice()))?;
+            if live && (is_null(left.as_slice()) || is_null(right.as_slice())) {
+                left = self.const_value(b"0")?;
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_cmp(&mut self, live: bool) -> XResult<KBytes> {
+        let mut left = self.parse_primary(live)?;
+        loop {
+            let want = match self.peek() {
+                Some(b"=") => Ordering::Equal,
+                Some(b"!=") => Ordering::Equal,
+                Some(b"<") => Ordering::Less,
+                Some(b"<=") => Ordering::Less,
+                Some(b">") => Ordering::Greater,
+                Some(b">=") => Ordering::Greater,
+                _ => break,
+            };
+            let strict = matches!(self.peek(), Some(b"=") | Some(b"!=") | Some(b"<") | Some(b">"));
+            let negate = self.at(b"!=");
+            self.pos = self.pos.saturating_add(1);
+            let right = self.parse_primary(live)?;
+            if live {
+                let ord = cmp_values(left.as_slice(), right.as_slice());
+                let hit = ord == want || (!strict && ord == Ordering::Equal);
+                left = self.const_value(if hit != negate { b"1" } else { b"0" })?;
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_primary(&mut self, live: bool) -> XResult<KBytes> {
+        let args = self.args;
+        let Some(arg) = args.get(self.pos) else { return Err(syntax()) };
+        match arg.as_slice() {
+            b"(" => {
+                self.pos = self.pos.saturating_add(1);
+                self.depth = self.depth.saturating_add(1);
+                if self.depth > 100 { return Err(syntax()); }
+                let v = self.parse_or(live);
+                self.depth = self.depth.saturating_sub(1);
+                let v = v?;
+                if !self.at(b")") { return Err(syntax()); }
+                self.pos = self.pos.saturating_add(1);
+                Ok(v)
+            }
+            tok => {
+                self.pos = self.pos.saturating_add(1);
+                Ok(bytes_in(tok, &self.budget())?)
+            }
+        }
+    }
+}
+
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if args.is_empty() { return support::usage_error(ctx, "expr", b"missing operand", 2); }
     let budget = ctx.live_budget().clone();
@@ -106,7 +197,18 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             None => KBytes::new_in(&budget),
         }
     } else {
-        return support::usage_error(ctx, "expr", b"syntax error", 2);
+        let parsed = {
+            let mut parser = Parser { ctx: &mut *ctx, args: &args, pos: 0, depth: 0 };
+            match parser.parse_or(true) {
+                Ok(_) if parser.pos != parser.args.len() => Err(syntax()),
+                other => other,
+            }
+        };
+        match parsed {
+            Ok(v) => v,
+            Err(XErr::Diag(text)) => return support::usage_error(ctx, "expr", text, 2),
+            Err(XErr::Fail(f)) => return Err(f),
+        }
     };
     let total = (value.len() as u64).saturating_add(1);
     ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64).max(1))?;
