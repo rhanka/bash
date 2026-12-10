@@ -313,26 +313,31 @@ impl CmdFrame for Chmod {
                 }
                 continue;
             }
-            if self.stage == S_LOAD {
-                if self.idx >= self.operand_count() {
-                    super::cmd_mkdir::flush_tail(ctx, &self.tail, b"mode of '")?;
-                    return Ok(CmdPoll::Done(i32::from(self.failed)));
+            if self.stage() == S_LOAD {
+                if self.settled() >= self.nops() {
+                    let failed = self.vals.iter().skip(5).any(|b| *b);
+                    let start = self.nops().saturating_add(2);
+                    if let Some(tail) = self.args.get(start..) { super::cmd_mkdir::flush_tail(ctx, tail, b"mode of '")?; }
+                    return Ok(CmdPoll::Done(i32::from(failed)));
                 }
-                self.targets.clear();
-                let first = owned(self.operand(), ctx)?;
-                self.targets.try_push(first)?;
-                self.t_idx = 0;
-                if self.recursive { self.stage = S_ROOT; } else { self.enter_target(); }
+                let empty = KBytes::new_in(ctx.live_budget());
+                self.set_pack(empty);
+                self.put_flag(3, false);
+                if self.flag(0) { self.put_state(1, S_ROOT as usize, 0); } else { self.enter_target(); }
                 continue;
             }
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
-            self.probe = Some((super::cmd_mkdir::Phase::Load(u32::from(self.stage)), match self.stage {
-                S_ROOT => { let p = owned(self.operand(), ctx)?; VfsAccess::stat(ctx, &p, true)? }
-                S_WALK => { let p = owned(self.operand(), ctx)?; VfsAccess::walk(ctx, &p, self.max_depth, self.max_entries)? }
-                S_STAT => { let p = owned(self.target(), ctx)?; VfsAccess::stat(ctx, &p, true)? }
-                _ => { let p = owned(self.target(), ctx)?; VfsAccess::chmod(ctx, &p, self.pending)? }
-            }));
+            let stage = self.stage();
+            let pending = self.state(0).0 as u32;
+            let p = owned(if stage == S_ROOT || stage == S_WALK { self.operand(self.settled()) } else { self.target() }, ctx)?;
+            let access = match stage {
+                S_ROOT => VfsAccess::stat(ctx, &p, true)?,
+                S_WALK => VfsAccess::walk(ctx, &p, limit_u32(ctx, "maxTraversalDepth", u32::MAX), limit_u32(ctx, "maxTraversalEntries", u32::MAX))?,
+                S_STAT => VfsAccess::stat(ctx, &p, true)?,
+                _ => VfsAccess::chmod(ctx, &p, pending)?,
+            };
+            self.probe = Some((Phase::Load(stage), access));
         }
     }
 }
@@ -366,27 +371,29 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         None => return support::usage_error(ctx, "chmod", b"missing operand", 1),
     };
     let mode_word: &[u8] = args.get(mi).map_or(b"", KBytes::as_slice);
-    let oct = match parse_mode(mode_word, budget)? {
-        Some(Parsed::Oct(v)) => Some(v),
-        Some(Parsed::Sym(_)) => None,
-        None => return mode_error(ctx, mode_word),
+    let mut packed = KVec::<u8>::new_in(budget);
+    let (code, oct) = parse_packed(mode_word, budget, &mut packed)?;
+    let symbolic = match code {
+        1 => false,
+        2 => true,
+        _ => return mode_error(ctx, mode_word),
     };
     if mi.saturating_add(1) >= args.len() { return support::usage_error(ctx, "chmod", b"missing operand", 1); }
-    let mut ops = KVec::<KBytes>::new_in(budget);
-    let mode_owned = crate::util::bytes_in(mode_word, budget)?;
-    ops.try_push(mode_owned)?;
+    let mut new_args = KVec::<KBytes>::new_in(budget);
+    new_args.try_push(packed)?;
+    let mut tasks = KVec::<Task>::new_in(budget);
     let mut j = mi.saturating_add(1);
     while j < args.len() {
-        if let Some(w) = args.get(j) { let o = crate::util::bytes_in(w.as_slice(), budget)?; ops.try_push(o)?; }
+        if let Some(w) = args.get(j) { let o = crate::util::bytes_in(w.as_slice(), budget)?; new_args.try_push(o)?; tasks.try_push(Task::Not)?; }
         j = j.saturating_add(1);
     }
-    let mut frame = Chmod {
-        ops, targets: KVec::new_in(budget), tail: KVec::new_in(budget), probe: None,
-        idx: 0, t_idx: 0, pending: 0, stage: S_LOAD, oct,
-        max_depth: limit_u32(ctx, "maxTraversalDepth", u32::MAX),
-        max_entries: limit_u32(ctx, "maxTraversalEntries", u32::MAX),
-        recursive, verbose, failed: false,
-    };
+    let empty_pack = KBytes::new_in(budget);
+    new_args.try_push(empty_pack)?;
+    tasks.try_push(Task::Eval(oct as usize, oct as usize))?;
+    tasks.try_push(Task::Eval(S_LOAD as usize, 0))?;
+    let mut vals = KVec::<bool>::new_in(budget);
+    for f in [recursive, verbose, symbolic, false, false] { vals.try_push(f)?; }
+    let mut frame = Chmod { args: new_args, tasks, vals, probe: None };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
