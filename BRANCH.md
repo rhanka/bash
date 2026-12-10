@@ -26,7 +26,8 @@ Register the `expr` kernel command per `spec/lots/L9a-1.md` sections 2.2, 5.5, 5
   - `LICENSE`
   - `kernel/build.rs`, `kernel/src/cmd/mod.rs`, `kernel/src/mem/**`, `kernel/src/fs.rs`, `kernel/src/limits.rs`, `kernel/src/regex/**`, `kernel/src/num/**`, `kernel/src/fiber/**`, `kernel/src/glob/**`, every other file of `kernel/src/cmd/**` (including `kernel/src/cmd/support/**`), `host/**`, `types/**`, `wit/**`, `tools/**`, `harness/**`, `test/parity/exclusions.json`, `DIVERGENCES.md` (divergence rows are registered by the conductor), `bench/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - none for this follow-up (the `kernel/src/glob/**` exception `BR<n>-EX1` belongs to slice S2)
+  - `kernel/src/cmd/mod.rs` (only the `COVERAGE_BY_NAME` table, under `BR9-EX1` below: a merge adaptation for `origin/main`, not an `expr` change)
+  - no other conditional path for this follow-up (the `kernel/src/glob/**` exception `BR<n>-EX1` belongs to slice S2)
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
@@ -36,6 +37,7 @@ Register the `expr` kernel command per `spec/lots/L9a-1.md` sections 2.2, 5.5, 5
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 - Note: `Fail::CmdLimit` and `kernel/src/cmd/support/` are already on the base; this follow-up reuses the support helpers and adds nothing there.
 - `attention` (spec issue, no scope exception taken): spec section 6.5 item 46 expects `expr match a 'a**'` to end with `expr: Invalid regular expression`, but the merged L8a engine accepts `a**` as nested repetition and the pattern compiles (`kernel/src/regex/**` is a forbidden path here). The parity test asserts the engine result (`1`) for that one step and `tmp/REPORT.md` records the open divergence; rejecting doubled quantifiers belongs to an L8a follow-up.
+- **BR9-EX1** `kernel/src/cmd/mod.rs`: regenerate the `COVERAGE_BY_NAME` table, which is a merge adaptation with no behaviour change. Reason: `origin/main` adds a 225-entry name-sorted index for `coverage_lookup`, but this branch holds 229 coverage features because the delivered `tr` adds four flags, so the merged table cannot find the `tr` flags. Impact: the table grows to 229 entries and inserts the four `tr` indices in name order; the `wc` indices shift by four, and the registry test and the `tr` parity coverage hits pass again. Rollback: revert the table commit; `coverage_lookup` then misses the `tr` flags again.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
