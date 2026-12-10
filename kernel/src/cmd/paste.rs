@@ -124,9 +124,13 @@ fn src_range(f: &LineFrame, s: usize) -> (usize, usize) {
     (lo, hi)
 }
 
-fn cell(f: &mut LineFrame, s: usize, ix: &LineIx) -> Result<(), Fail> {
+fn cell(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, s: usize, ix: &LineIx) -> Result<(), Fail> {
     match f.inputs.inputs().get(s) {
-        Some(inp) => { line_bytes(&inp.data, ix, &mut f.line)?; f.out_buf.try_append(&f.line)?; }
+        Some(inp) => {
+            line_bytes(&inp.data, ix, &mut f.line)?;
+            ctx.charge_work(1u64.saturating_add(ix.end.saturating_sub(ix.start).div_ceil(256)))?;
+            f.out_buf.try_append(&f.line)?;
+        }
         None => {}
     }
     Ok(())
@@ -184,14 +188,14 @@ pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Optio
                 let mut j = 0usize;
                 while f.rev.saturating_add(k).saturating_add(j.saturating_mul(m)) < f.lines_for {
                     if j > 0 { delim(f, j.saturating_sub(1))?; }
-                    if let Some(ix) = ix_at(&f.lines, f.rev.saturating_add(k).saturating_add(j.saturating_mul(m))) { cell(f, q, &ix)?; }
+                    if let Some(ix) = ix_at(&f.lines, f.rev.saturating_add(k).saturating_add(j.saturating_mul(m))) { cell(f, ctx, q, &ix)?; }
                     j = j.saturating_add(1);
                 }
             } else {
                 let (lo, hi) = src_range(f, s);
                 for j in 0..hi.saturating_sub(lo) {
                     if j > 0 { delim(f, j.saturating_sub(1))?; }
-                    if let Some(ix) = ix_at(&f.lines, lo.saturating_add(j)) { cell(f, s, &ix)?; }
+                    if let Some(ix) = ix_at(&f.lines, lo.saturating_add(j)) { cell(f, ctx, s, &ix)?; }
                 }
             }
             f.out_buf.try_append(b"\n")?;
@@ -218,7 +222,7 @@ pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Optio
                 };
                 if let Some(ix) = cell_ix {
                     let data_s = if is_stdin(f, s) { stdin_src(f).unwrap_or(s) } else { s };
-                    cell(f, data_s, &ix)?;
+                    cell(f, ctx, data_s, &ix)?;
                 }
             }
             f.out_buf.try_append(b"\n")?;
