@@ -43,6 +43,7 @@ Build the unmerged spike C0 of spec/lots/SZ.md §6.4: a frozen Stage A/B subset 
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 - No exceptions declared as of freeze; any new exception is `BR78-EX1` and must be added here before touching conditional/forbidden paths.
+- BR78-EX1 (declared before touch): `kernel/src/fiber/syntax.rs` changes `mod lexer;` to `pub(crate) mod lexer;` so `kernel/src/fiber/sh2.rs` can store tokens in the existing `lexer::Token` vec type, reusing its existing drop instantiation for size-gate r10. Reason: a new sh2 token type adds a new `drop_in_place` function over the ceiling. Impact: crate-private visibility only, no behavior change. Rollback: revert the visibility word and the sh2 token storage.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline & freeze**
