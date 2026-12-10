@@ -384,6 +384,8 @@ pub struct Vfs {
     link_budget: Cell<u64>,
     /// Set when a resolution was refused because the cap was reached.
     link_exhausted: Cell<bool>,
+    /// Set while `untracked` runs: the changed set is not recorded.
+    quiet: Cell<bool>,
 }
 
 pub struct ChangedEntry {
@@ -424,7 +426,7 @@ impl Vfs {
         let host_fd = RefCell::new(KVec::new_in(&scratch));
         Ok(Vfs { dev, budget, scratch, inner: RefCell::new(Inner { map, next_ino: 2, content: 0 }), mounts, vmounts, content_cap: Cell::new(u64::MAX),
             write_total: Cell::new(u64::MAX), next_lazy: Cell::new(1), lazy_hit: RefCell::new(None), dirty,
-            link_hops: Cell::new(0), link_budget: Cell::new(u64::MAX), link_exhausted: Cell::new(false), fd_ns: Cell::new((0, 0)), host_waits: Cell::new(0), host_fd })
+            link_hops: Cell::new(0), link_budget: Cell::new(u64::MAX), link_exhausted: Cell::new(false), fd_ns: Cell::new((0, 0)), host_waits: Cell::new(0), host_fd, quiet: Cell::new(false) })
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -433,6 +435,9 @@ impl Vfs {
 
     /// Records a change, coalesced per path.
     fn mark(&self, path: &[u8], removed: bool) -> Result<(), Code> {
+        if self.quiet.get() {
+            return Ok(());
+        }
         let mut dirty = self.dirty.borrow_mut();
         if let Some(r) = dirty.get_mut(path) {
             *r = removed;
@@ -440,6 +445,26 @@ impl Vfs {
         }
         let key = bytes_in(path, &self.scratch).map_err(map_mem)?;
         dirty.try_insert(key, removed).map(drop).map_err(map_mem)
+    }
+
+    /// Runs `f` without recording the changed set: for a fresh volume whose layout dirt is cleared at
+    /// the end, so the marks would only be built to be dropped. `mark_all` rebuilds that dirt.
+    pub(crate) fn untracked<R>(&self, f: impl FnOnce() -> R) -> R {
+        let was = self.quiet.replace(true);
+        let r = f();
+        self.quiet.set(was);
+        r
+    }
+
+    /// Marks every entry but the root as new: the dirt `untracked` did not record. Best effort, like
+    /// the marks it restores.
+    pub(crate) fn mark_all(&self) {
+        let inner = self.inner.borrow();
+        for k in inner.map.keys() {
+            if k.as_slice() != b"/".as_slice() {
+                let _ = self.mark(k.as_slice(), false);
+            }
+        }
     }
 
     /// A copy of the changed paths; the set stays pending until `clear_dirty`.
