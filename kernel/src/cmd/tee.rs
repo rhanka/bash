@@ -38,12 +38,10 @@ enum SetupStage {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Read,
-    Stdout,
     Sinks,
 }
 
 enum OpPoll {
-    Idle,
     Pending(CmdPoll),
     Ready(Result<VfsReply, Code>),
 }
@@ -113,7 +111,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 impl Tee {
     fn poll_op(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<OpPoll, Fail> {
         let Some(vfs) = self.in_flight.as_mut() else {
-            return Ok(OpPoll::Idle);
+            return Ok(OpPoll::Ready(Err(Code::Io)));
         };
         Ok(match vfs.poll(ctx, outcome)? {
             VfsPoll::Pending(poll) => OpPoll::Pending(poll),
@@ -129,6 +127,7 @@ impl Tee {
         Ok(())
     }
 
+    #[inline(never)]
     fn setup_step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<Option<CmdPoll>, Fail> {
         while self.setup_idx < self.sinks.len() {
             let Some(sink) = self.sinks.get(self.setup_idx) else { break };
@@ -148,7 +147,6 @@ impl Tee {
                 self.in_flight = Some(op);
             }
             match self.poll_op(ctx, outcome.take())? {
-                OpPoll::Idle => {}
                 OpPoll::Pending(poll) => return Ok(Some(poll)),
                 OpPoll::Ready(reply) => {
                     self.in_flight = None;
@@ -192,6 +190,7 @@ impl Tee {
         self.setup_stage = SetupStage::Stat;
     }
 
+    #[inline(never)]
     fn stream_step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             match self.stage {
@@ -206,15 +205,11 @@ impl Tee {
                     let len = ctx.stdin().read_at(0, &mut self.chunk);
                     ctx.stdin().drain_front(len, |_| {});
                     self.chunk_len = len;
-                    self.sink_cursor = 0;
                     if len == 0 {
                         return Ok(CmdPoll::Done(i32::from(self.failed)));
                     }
-                    self.stage = Stage::Stdout;
-                }
-                Stage::Stdout => {
-                    let n = self.chunk_len;
-                    ctx.stdout(self.chunk.get(..n).unwrap_or(b""))?;
+                    ctx.stdout(self.chunk.get(..len).unwrap_or(b""))?;
+                    self.sink_cursor = 0;
                     self.stage = Stage::Sinks;
                 }
                 Stage::Sinks => {
@@ -255,9 +250,6 @@ impl Tee {
                         self.in_flight = Some(op);
                     }
                     match self.poll_op(ctx, outcome.take())? {
-                        OpPoll::Idle => {
-                            self.sink_cursor = self.sink_cursor.saturating_add(1);
-                        }
                         OpPoll::Pending(poll) => return Ok(poll),
                         OpPoll::Ready(reply) => {
                             self.in_flight = None;
