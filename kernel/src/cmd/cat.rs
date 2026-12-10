@@ -329,18 +329,25 @@ impl CmdFrame for Cat {
                 }
             }
             let read = self.read_file(ctx, outcome.take());
-            let bytes = match read {
-                Ok(io::Read::Local(ref bytes)) => bytes.as_slice(),
-                Ok(io::Read::Mounted(bytes)) => bytes,
+            let blen = match read {
+                Ok(io::Read::Local(bytes)) => {
+                    let len = bytes.len();
+                    self.transform(ctx, bytes.as_slice())?;
+                    len
+                }
+                Ok(io::Read::Mounted(bytes)) => {
+                    let len = bytes.len();
+                    self.transform(ctx, bytes)?;
+                    len
+                }
                 Ok(io::Read::Host(req)) => return Ok(CmdPoll::Host(req)),
                 Err(Code::NoSpace) => return Err(MemError::Ceiling.into()),
                 Err(_) => {
                     self.diagnose(ctx)?;
-                    &[]
+                    self.transform(ctx, b"")?;
+                    0
                 }
             };
-            let blen = bytes.len();
-            self.transform(ctx, bytes)?;
             if blen == BYTE_CHUNK {
                 self.offset = self.offset.saturating_add(BYTE_CHUNK as u64);
                 continue;
