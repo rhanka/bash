@@ -2167,8 +2167,8 @@ Shared files: `short.txt` (`hello\n`), `sixty.txt` (60 times `a`), `bin.dat` (ba
 | 07-seq-limit | `maxLoopIterations: 1000`: `seq 9999999999999998 10000000000000000` (nothing on stdout, 126), `seq 2000 \| wc -l` (126), `seq 1000 \| wc -l` (1000) |
 | 08-date-epoch | `date -u -d @0` default plus `'+%F %T %s'`, `'+%a %b %e %j %u %w %Z %z'`, `'+%c'`, `'+%D %r %R'`; `@-1`, `@1700000000`, `@253402300799`, `--date=@86400 +%F`, `--date @86400 +%F` |
 | 09-date-grammar | strict (day-safe values): `2024-01-02T03:04:05Z`, `2024-01-02T03:04:05+02:00`, `2024/01/02`, `01/02/2024`, `2024-01-02`, `2024-01-02 12:00` (naive, `'+%F'`), `Jan 2 2024`, `2 Jan 2024` |
-| 10-date-invalid | `garbage`, `''`, `@0.5`, `@ 5`, `2024-13-01`, `2024-01-02 25:00`, `-d` with no word, `@99999999999999999999` |
-| 11-date-rollover | `2024-02-30` → `2024-03-01`, `2023-02-29` → `2023-03-01`, `23:59:60` rolls (with `-u '+%F %T'`) |
+| 10-date-invalid | `garbage`, `''`, `@0.5`, `@ 5`, `2024-13-01`, `2024-01-32`, `2024-01-02T23:59:60Z`, `2024-01-02 25:00`, `-d` with no word, `@99999999999999999999` |
+| 11-date-rollover | `2024-02-30` → `2024-03-01`, `2023-02-29` → `2023-03-01`, `2024-02-31` → `2024-03-02`, `2024-04-31` → `2024-05-01`, `2024-01-02T24:00:00Z` → next day (all with `-u '+%F %T'`) |
 | 12-date-forms | `-I`, `--iso-8601`, `-R`, `--rfc-email` on `@0`; bare `+`; `+a +%Y` last wins; `'+%Q %% %'` literals |
 | 13-date-scan | `date -x`, `date --bogus`, `date -Iseconds`, `date -s x` (bundle `s`), `date foo` with a boolean same-day check, `TZ=EST5 date -d '2024-06-15 12:00:00' '+%F'` |
 | 14-date-relative | booleans in-step: `now` same `%F` as no `-d`; `today` same; `tomorrow` different; `yesterday` different; statuses of `next day`, `+1 day`, `1 day ago`, bare `03:04:05` (invalid dates) |
@@ -2179,10 +2179,10 @@ Shared files: `short.txt` (`hello\n`), `sixty.txt` (60 times `a`), `bin.dat` (ba
 | 19-sleep-basic | `sleep 0`, `sleep 0.01`, `sleep 0.01 0.02`, suffixes `0.01s`, `0.0001m`, each `; echo ok` (never a real-second assert) |
 | 20-sleep-grammar | bare, `abc`, `-1`, `1x`, `0.01S`, `0.01sm`, `Infinity`, `''`, bare `s` (invalid); `.5`, `1e-3`, `+0.01`, `0.`, `00.10` (legal, each `; echo ok`); bad second word after good first |
 | 21-printf-v-basic | the five §5.11 happy steps: assign+echo, value reuse inside a later `-v`, exported stays exported (`env \| grep '^ev=new'`), newline inside value counted by `wc -c`, `_underscore` and `A1` names |
-| 22-printf-v-scope | array untouched (`${a[0]}`/`${a[1]}`/`$a`), function local not leaked, function new variable, `declare -i` literal `2+3`, pipeline stage assignment invisible afterwards |
+| 22-printf-v-scope | array untouched (`${a[0]}`/`${a[1]}`/`$a`), function local not leaked, function new variable, `declare -i` literal `2+3`, pipeline stage assignment invisible afterwards, nameref step (`declare -n r=target; target=old; printf -v r newval`, then print `$r`, `$target` and `declare -p r` — §5.11) |
 | 23-printf-v-errors | missing var word (1), `1bad` (2), `a-b` (2), `-v v` no format (2), read-only variable (1) |
 | 24-printf-forms | `printf -- '-%s\n' x`, `printf '-%s' x` (format), `printf -x`, `printf '%s' --help` (help), `printf -v v -- 'q'`, bare `printf` (2) |
-| 25-virtclock | JS direct test only (no oracle recording is possible against a real clock): `date -u` at epoch, `sleep 3661` then `date -u` and `printf '%(%H:%M:%S)T' -1` both at `01:01:01`, `sleep 90; echo $SECONDS` → 90, a bad interval after a good one advances nothing (`S-L9b-1`) |
+| 25-virtclock | JS direct test only (no oracle recording is possible against a real clock): `date -u` at epoch, `sleep 3661` then `date -u` and `printf '%(%H:%M:%S)T' -1` both at `01:01:01` while `printf '%(%H:%M:%S)T' -2` stays at `00:00:00` (shell start, §5.11), `sleep 90; echo $SECONDS` → 90, a bad interval after a good one advances nothing (`S-L9b-1`) |
 | 26-yes-basic | `yes \| head -n 3`, `yes abc \| head -n 2`, `yes a b c \| head -n 1`, `yes '' \| head -n 2`, `yes -- x \| head -n 1` |
 | 27-yes-scan | `yes -n \| head -n 1` (the dash-quoting message), `yes --bogus \| head -n 1` (unrecognized), `yes -- abc \| head -n 1` |
 | 28-yes-loopcap | `maxLoopIterations: 5`: `yes`, `yes hello`, `yes \| wc -l` |
@@ -2216,7 +2216,7 @@ Shared files: `dup.txt` (`a a b a c c c b`), `case.txt` (`A a B b`), `nonl.txt` 
 | 07-tac-basic | one file, no-final-newline file, empty file, stdin (`1 2 3` and unterminated), `tac -` |
 | 08-tac-multi | Group D `P-L9b-5`: `tac f1.txt f2.txt` (both reversed in order), missing middle file (`f1 nope f2`, status 1, both printed), `tac -s : f1` (file `-s`), `tac -- f1` (file `--`) |
 | 09-rev-basic | files, unicode lines, blank lines, unterminated, empty, stdin unterminated |
-| 10-rev-text-vs-bytes | strict: combining-mark line through `\| base64` (scalar order); Group D `P-L9b-7`: `rev bin.dat \| base64` (bytes preserved); `\r\n` line through `\| cat` once `cat` is not needed — plain step |
+| 10-rev-text-vs-bytes | strict: combining-mark line as direct snapshot bytes (scalar order in the recorded stdout; no other slice's command); Group D `P-L9b-7`: `rev bin.dat` as direct snapshot bytes plus `rev bin.dat \| wc -c` (length unchanged — bytes preserved, never `base64`); `\r\n` line as a plain `rev` step |
 | 11-rev-operands | Group D `P-L9b-6`: missing file (operand-as-typed message), `f1 nope` (first still prints), `-x` invalid, two files concatenated in order |
 | 12-nl-styles | default, `-ba`, `-bt`, `-bn`, `-b a` attached/separate, blank-line field spaces, `sect.txt` (delimiters as data) |
 | 13-nl-format | `-n ln/rn/rz`, `-w 2`, `-w 1 -ba`, width overflow (`-v 9998` across two files), `-s ': '`, `-s ''`, `-ba -w3 -s:`, stdin unterminated |
@@ -2281,7 +2281,7 @@ Shared files: `a.txt`, `d/f.txt`, `d/sub/g.txt`. mktemp cases set `"capture": { 
 | 12-rm-cwd | from cwd `d`: `rm f.txt`, `rm -r sub`, `rm ../a.txt`, then `rm .` and `rm ..` from inside (both the `Is a directory` row, nothing removed) |
 | 13-touch-create | new file (fs, mode 0644), existing file content untouched, two operands, nested `dir1/sub/f.txt` (parents made), directory operand ok, empty operand ok |
 | 14-touch-date-strings | `-d '1965-03-04 12:00:00'` and `-d @0` succeed and create (fs diffs carry no times, so the stored instants themselves are asserted in JS direct tests; no S2/S6 command is used to read them back) |
-| 15-touch-ref-stamp | Group D `P-L9b-11` (direct-verified times): `-r ref.txt file` where `ref.txt` was `-d`-set (asserted in direct tests), missing reference diagnostic (oracle step), `-t 196503041200.30` (direct), `-t abc` diagnostic (oracle) |
+| 15-touch-ref-stamp | Group D `P-L9b-11` + `P-L9b-16` (direct-verified times): `-r ref.txt file` where `ref.txt` was `-d`-set (asserted in direct tests), missing reference diagnostic (oracle step), `-t 196503041200.30` (direct), `-t abc` diagnostic (oracle), `touch -d '<RFC/GMT form outside §5.8.1>' file` → `invalid date format`, status 1, nothing touched (`P-L9b-16`; the reference accepts and stamps) |
 | 16-touch-flags | `-c` missing (silent), `--no-create` missing, `-a` only / `-m` only (mtime change asserted via direct tests; oracle steps pin statuses), no operand |
 | 17-touch-scan | unknown `--bogus`, `-x`, `-h` (invalid), missing value row |
 | 18-chmod-octal | `600`, `64`, `0644`, `4755`, `0000`, `12345`, `0` (fs modes), several files, directory operand |
@@ -2310,8 +2310,8 @@ Shared files: `a.txt`, `b.txt`, `d/f.txt`, `d/sub/g.txt`, `modefile` (mode 384).
 | 02-coverage | exact words: `cp -r -R -n -p -v`, `mv -f -n -v`, `ln -s -f -n -v`, `readlink -f -e`, `stat -c %s`, `stat -L` |
 | 03-cp-basic | file→new, file→existing (mode becomes source's — fs), file→dir, file→`d/`, modes travel (`modefile` plain and `-p`) |
 | 04-cp-multi | two files→dir, two files→file (target error), missing source among several |
-| 05-cp-dirs | dir without `-r` (omitted line), `-r` tree fs, `-R` file, `-r d/sub` copy, `-r` file+dir mixed onto a new name (target error) |
-| 06-cp-checks | same file (D `P-L9b-13` quoting), into-itself (D), `-n` existing (silent, content kept), `-n` fresh, auto-parent destination `no/dir/f` |
+| 05-cp-dirs | dir without `-r` (omitted line), `-r` tree fs, `-R` file, `-r d/sub` copy, `-r` file+dir mixed onto a new name (target error); Group D `P-L9b-17` steps: `-r` onto an existing dir with a destination-only file (merge: extra file stays — fs), dir onto existing file (`File exists`, earlier placements stay) |
+| 06-cp-checks | same literal key incl. `./`/`..` spellings (D `P-L9b-13`), into-itself literal (D), file onto its own symlink (link node replaced, not same-file), symlink-to-dir with `-r` (link copied, no into-itself), `-n` existing (silent, content kept), `-n` fresh, auto-parent destination `no/dir/f` |
 | 07-cp-verbose-scan | `-v` one file and `-v` into a dir (D quoting), `--verbose`, `-a`/`-f` invalid, `--bogus`, bare `cp`, one operand, `--` |
 | 08-cp-symlink | link copied as link (fs kind+target), tree with an inner link (`readlink` proves it) |
 | 09-mv-basic | rename, move into dir, overwrite existing, mode travels, `-f` plain |
@@ -2331,18 +2331,21 @@ Shared files: `a.txt`, `b.txt`, `d/f.txt`, `d/sub/g.txt`, `modefile` (mode 384).
 | 23-stat-default | default block via `grep -v '^Modify:'` for file and dir; Blocks of 0/511/512/513/3000-byte fixtures in the same case |
 | 24-stat-operands | missing middle (others print, 1), `.`, `/`, several with one format |
 
-Ids 25-30: `cp` of a directory onto an existing file and vice versa (VFS answer recorded), `mv` of a
-directory over a non-empty directory (into-it form), `ln` where LINK_NAME's parent is missing, `cp -r`
-where a source is a symlink to a directory, `stat` of `/home` and `.` (kinds only), one pipeline per
-command. Named at record time.
+Ids 25-30: `cp` of a file onto an existing directory key (node replaced, descendants stay — fs,
+`P-L9b-17`), `mv` of a directory over a non-empty directory (into-it/merge form), `ln` where
+LINK_NAME's parent is missing, `cp`/`mv` traversal-limit cases with small
+`maxTraversalDepth`/`maxTraversalEntries` (126, `limitName` asserted directly, §5.32 row 12), `stat`
+of `/home` and `.` (kinds only), one pipeline per command. Named at record time. Directory-mode
+preservation itself (fresh `0o755` vs merged-kept) is asserted in JS direct tests through the `fs`
+API, because case `files` cannot fixture a directory mode without S5 `chmod` (§7 gate 3).
 
 ### 6.7 Slice S7 (18 cases)
 
 Shared files: `banana.txt`, `Apple.txt`, `cherry.txt`, `.dotfile`, `.dotdir/x`, `sub/inner.txt`,
 `sub/deep/leaf.txt`, `exec.sh` (mode 493), `small` (1 byte), size fixtures for 10. Link fixtures come
 from `ln -s` in-step; mtime fixtures from `touch -d '1965-03-04 12:00:00'`-style steps (§6.0 rule 3) —
-those cases are excluded under `pending-fixtures-s5-s6` in S7's own test file until both slices land
-(§2.4 item 6).
+exactly the cases whose scripts use those words (at minimum 07, 09, 10, 11, 12, 15) are pending under
+`pending-fixtures-s5-s6` in S7's own test file until the post-S5/S6 replay gate (§2.4 item 6).
 
 | Id | What |
 |---|---|
