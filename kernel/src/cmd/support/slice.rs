@@ -1,17 +1,69 @@
-//! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7).
-use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
+//! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7),
+//! plus the folded state of the L9b S3 line filters (one drop glue for every frame).
+use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{help, limit, wants_help, Count, Dash, Inputs};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
-use crate::mem::{KBox, KBytes, KVec};
+use crate::mem::{Budget, KBox, KBytes, KChunks, KVec};
 
 enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64 } }
 
-struct SliceFrame {
-    cmd: &'static str, head: bool, mode: SliceMode, count: Count, show_headers: bool,
-    inputs: Inputs, ranges: KVec<(u64, u64)>, scan: RangeScan, phase: Phase,
+pub(crate) const K_SLICE: u8 = 255;
+
+/// The one frame type of `head`/`tail` and the five S3 line filters. `sphase`
+/// drives `head`/`tail`; `phase` (a small integer) drives the line filters,
+/// whose groups of fields are filled only by the command that owns them.
+pub(crate) struct SliceFrame {
+    pub(crate) cmd: &'static str, pub(crate) head: bool, pub(crate) mode: SliceMode, pub(crate) slice_count: Count, pub(crate) show_headers: bool,
+    pub(crate) inputs: Inputs, pub(crate) ranges: KVec<(u64, u64)>, pub(crate) scan: RangeScan, pub(crate) sphase: Phase,
+    pub(crate) lkind: u8, pub(crate) phase: u8, pub(crate) idx: usize, pub(crate) li: usize,
+    pub(crate) lines: KVec<u64>, pub(crate) lines_for: usize,
+    pub(crate) out_buf: KChunks, pub(crate) written: u64,
+    pub(crate) line: KVec<u8>, pub(crate) rev: usize, pub(crate) text: bool,
+    pub(crate) starts: KVec<usize>,
+    pub(crate) run_len: u64, pub(crate) count: bool, pub(crate) repeated: bool, pub(crate) unique: bool, pub(crate) fold: bool,
+    pub(crate) run_first: KVec<u8>, pub(crate) cur: KVec<u8>,
+    pub(crate) output: Option<KBytes>, pub(crate) write: Option<VfsAccess>, pub(crate) write_failed: bool,
+    pub(crate) style: u8, pub(crate) fmt: u8, pub(crate) width: u64, pub(crate) sep: KBytes,
+    pub(crate) num: f64, pub(crate) incr: f64,
+    pub(crate) operands: KVec<KBytes>, pub(crate) delims: KVec<KBytes>,
+    pub(crate) serial: bool, pub(crate) cursor: usize,
+    pub(crate) in_flight: Option<VfsAccess>, pub(crate) aggregate: u64,
+    pub(crate) blob: KChunks,
+    pub(crate) src_stdin: KVec<u8>, pub(crate) failed: KVec<usize>,
+    pub(crate) stdin_data: Option<KChunks>,
+    pub(crate) stdin_lines: KVec<u64>, pub(crate) scratch: KVec<u64>,
+    pub(crate) stdin_cursor: usize,
+    pub(crate) line_off: KVec<u32>, pub(crate) row: usize, pub(crate) sidx: usize,
+}
+
+/// A frame of the given line kind (`K_SLICE` for `head`/`tail`), all state empty.
+pub(crate) fn line_frame(kind: u8, inputs: Inputs, b: &Budget) -> SliceFrame {
+    SliceFrame {
+        cmd: "", head: false, mode: SliceMode::Lines, slice_count: Count { value: 0, from_start: false }, show_headers: false,
+        inputs, ranges: KVec::new_in(b), scan: RangeScan::default(), sphase: Phase::Acquire,
+        lkind: kind, phase: 0, idx: 0, li: 0,
+        lines: KVec::new_in(b), lines_for: usize::MAX,
+        out_buf: KChunks::new_in(b), written: 0,
+        line: KVec::new_in(b), rev: 0, text: false,
+        starts: KVec::new_in(b),
+        run_len: 0, count: false, repeated: false, unique: false, fold: false,
+        run_first: KVec::new_in(b), cur: KVec::new_in(b),
+        output: None, write: None, write_failed: false,
+        style: b't', fmt: b'r', width: 6, sep: KBytes::new_in(b),
+        num: 1.0, incr: 1.0,
+        operands: KVec::new_in(b), delims: KVec::new_in(b),
+        serial: false, cursor: 0,
+        in_flight: None, aggregate: 0,
+        blob: KChunks::new_in(b),
+        src_stdin: KVec::new_in(b), failed: KVec::new_in(b),
+        stdin_data: None,
+        stdin_lines: KVec::new_in(b), scratch: KVec::new_in(b),
+        stdin_cursor: 0,
+        line_off: KVec::new_in(b), row: 0, sidx: 0,
+    }
 }
 
 fn copy_seg(dst: &mut [u8], filled: &mut usize, seg: &[u8], seg_start: usize, pos: usize) {
@@ -57,7 +109,7 @@ impl SliceFrame {
                 let (prefix, suffix): (&[u8], &[u8]) = (if idx > 0 { b"\n==> " } else { b"==> " }, b" <==\n");
                 let hdr_len = prefix.len().saturating_add(op.len()).saturating_add(suffix.len());
                 while hdr_pos < hdr_len {
-                    if ctx.should_yield() { self.phase = Phase::Write { idx, hdr_pos, data_pos }; return Ok(CmdPoll::Yield); }
+                    if ctx.should_yield() { self.sphase = Phase::Write { idx, hdr_pos, data_pos }; return Ok(CmdPoll::Yield); }
                     let mut filled = 0usize;
                     copy_seg(&mut buf, &mut filled, prefix, 0, hdr_pos);
                     copy_seg(&mut buf, &mut filled, op, prefix.len(), hdr_pos);
@@ -69,7 +121,7 @@ impl SliceFrame {
             }
             if data_pos < start { data_pos = start; }
             while data_pos < end {
-                if ctx.should_yield() { self.phase = Phase::Write { idx, hdr_pos, data_pos }; return Ok(CmdPoll::Yield); }
+                if ctx.should_yield() { self.sphase = Phase::Write { idx, hdr_pos, data_pos }; return Ok(CmdPoll::Yield); }
                 let want = end.saturating_sub(data_pos).min(BYTE_CHUNK as u64) as usize;
                 let got = inp.data.read_at(data_pos, buf.get_mut(..want).unwrap_or(&mut []));
                 if got == 0 { break; }
@@ -85,29 +137,36 @@ impl SliceFrame {
     }
 }
 
-impl CmdFrame for SliceFrame {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        if matches!(self.phase, Phase::Acquire) {
+impl SliceFrame {
+    fn resume_slice(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if matches!(self.sphase, Phase::Acquire) {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
-            self.phase = Phase::Compute;
+            self.sphase = Phase::Compute;
         }
-        if matches!(self.phase, Phase::Compute) {
+        if matches!(self.sphase, Phase::Compute) {
             while self.ranges.len() < self.inputs.inputs().len() {
                 let idx = self.ranges.len();
                 let Some(inp) = self.inputs.inputs().get(idx) else { break; };
-                match poll_range(ctx, &inp.data, self.head, self.mode, self.count, &mut self.scan)? {
+                match poll_range(ctx, &inp.data, self.head, self.mode, self.slice_count, &mut self.scan)? {
                     Some(range) => { self.ranges.try_push(range)?; self.scan = RangeScan::default(); }
                     None => return Ok(CmdPoll::Yield),
                 }
             }
             self.prepare_output(ctx)?;
             let init_pos = self.ranges.first().map_or(0, |&(s, _)| s);
-            self.phase = Phase::Write { idx: 0, hdr_pos: 0, data_pos: init_pos };
+            self.sphase = Phase::Write { idx: 0, hdr_pos: 0, data_pos: init_pos };
         }
-        if let Phase::Write { idx, hdr_pos, data_pos } = self.phase {
+        if let Phase::Write { idx, hdr_pos, data_pos } = self.sphase {
             return self.write_step(ctx, idx, hdr_pos, data_pos);
         }
         Ok(CmdPoll::Done(0))
+    }
+}
+
+impl CmdFrame for SliceFrame {
+    #[inline(never)]
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        self.resume_slice(ctx, outcome)
     }
 }
 
@@ -120,8 +179,12 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
     let show_headers = !opts.operands.is_empty()
         && (opts.headers == HeaderMode::Always || (opts.headers == HeaderMode::Auto && opts.operands.len() >= 2));
     let inputs = Inputs::new(ctx, cmd, opts.operands, Dash::Path)?;
-    let ranges = KVec::new_in(ctx.live_budget());
-    let mut frame = SliceFrame { cmd, head, mode: opts.mode, count: opts.count, show_headers, inputs, ranges, scan: RangeScan::default(), phase: Phase::Acquire };
+    let mut frame = line_frame(K_SLICE, inputs, ctx.live_budget());
+    frame.cmd = cmd;
+    frame.head = head;
+    frame.mode = opts.mode;
+    frame.slice_count = opts.count;
+    frame.show_headers = show_headers;
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;

@@ -8,7 +8,7 @@ pub(crate) mod cut_list;
 pub(crate) mod cut_ops;
 mod inputs;
 pub(crate) mod lines;
-mod slice;
+pub(crate) mod slice;
 mod slice_opts;
 mod slice_scan;
 pub(crate) mod utf8;
