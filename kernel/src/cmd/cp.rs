@@ -80,11 +80,13 @@ pub(crate) fn scan(
         }
         if w.starts_with(b"--") {
             let mut bit = None;
-            for &(name, b) in spec.longs {
-                if name == w {
-                    bit = Some(b);
+            let mut j = 0usize;
+            while let Some((name, b)) = spec.longs.get(j) {
+                if *name == w {
+                    bit = Some(*b);
                     break;
                 }
+                j = j.saturating_add(1);
             }
             match bit {
                 Some(b) => flags |= b,
@@ -96,11 +98,13 @@ pub(crate) fn scan(
         let mut p = 1usize;
         while let Some(&b) = w.get(p) {
             let mut bit = None;
-            for &(ch, fb) in spec.shorts {
-                if ch == b {
-                    bit = Some(fb);
+            let mut j = 0usize;
+            while let Some((ch, fb)) = spec.shorts.get(j) {
+                if *ch == b {
+                    bit = Some(*fb);
                     break;
                 }
+                j = j.saturating_add(1);
             }
             match bit {
                 Some(fb) => flags |= fb,
