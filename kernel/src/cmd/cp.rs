@@ -53,7 +53,6 @@ pub(crate) enum Mode {
     Mv,
     Ln,
     Readlink,
-    Stat,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -313,7 +312,6 @@ pub(crate) fn start_loop(
             }
         }
         Mode::Readlink => P_READLINK,
-        Mode::Stat => P_STAT,
     };
     let mut frame = Loop {
         mode,
@@ -394,7 +392,6 @@ impl Loop {
             Mode::Mv => "mv",
             Mode::Ln => "ln",
             Mode::Readlink => "readlink",
-            Mode::Stat => "stat",
         }
     }
     pub(crate) fn next_src(&mut self) {
@@ -434,7 +431,6 @@ impl Loop {
                     VfsAccess::read_link(ctx, self.src())?
                 }
             }
-            Mode::Stat => VfsAccess::stat(ctx, self.src(), true)?,
         })
     }
     /// cp/mv diagnostics (section 5.26-5.27 rows), appended to the error buffer: 0 stat
@@ -581,7 +577,6 @@ impl CmdFrame for Loop {
                                 Mode::Cp | Mode::Mv => self.reply_cp(ctx, phase, ready)?,
                                 Mode::Ln => self.reply_ln(ctx, phase, ready)?,
                                 Mode::Readlink => self.reply_readlink(ctx, ready)?,
-                                Mode::Stat => self.reply_stat(ctx, ready)?,
                             },
                         }
                     }
