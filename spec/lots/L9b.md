@@ -256,9 +256,10 @@ pending key in item 6.
   5.8, 5.10 and 5.25) — wiring the driver is a later lot's work.
 - Any change to the interpreter, the VM dispatch, the VFS, the host, the WIT or the facade. The coverage
   hit of a command flag is emitted by the existing dispatch (section 5.33); no command of this lot calls
-  `hit_coverage`. Known VFS behaviours the commands are built on (write creates missing parents,
-  `transfer` keeps source mode and mtime, a literal path key map where a parent may be a file) are L7a
-  decisions, not rows of this lot.
+  `hit_coverage`. Known VFS behaviours the commands are built on (write creates missing parents; the
+  literal-key `transfer` contract of §5.26 — file mode/mtime kept, directories merged or created
+  fresh, no subtree replaced wholesale; a literal path key map where a parent may be a file) are L7a
+  decisions, recorded for `cp`/`mv` only as row `P-L9b-17` where a script can observe them.
 - GNU options the reference does not have (for example `uniq -D`, `cat --show-nonprinting` long-tail
   spellings are present but `tac -s`, `mkdir -m`, `ls -i` are not): they fail exactly as section 5 states
   (features keep parity, L9b-1 section 9.1 rule).
@@ -1334,11 +1335,27 @@ output.
 ### 5.26 `cp` (S6)
 
 Usage: `cp [OPTION]... SOURCE... DEST`. The transfer itself is `VfsAccess::copy(src, dst, recursive)`
-once per source, `recursive` being the `-r`/`-R` flag as given — content, mode and mtime travel with
-the node (L7a `transfer`), a symlink source is copied as a
-symlink, a missing destination parent is created by the VFS write rule, and an existing destination is
-replaced wholesale (`ref` on each point). `-p` is therefore accepted and changes nothing observable
-(§9.2). The command owns only destination resolution, the rejections below, and the messages.
+once per source, `recursive` being the `-r`/`-R` flag as given, on **literal keys**: `VfsAccess`
+makes each path absolute against the cwd and lexically normalizes it (`.` dropped, `..` pops, `//`
+collapses — the §5.29 step-1 normalization), and kernel `transfer` (`kernel/src/fs.rs`) then reads
+and writes exactly those map keys without following any symlink component. Its contract, which this
+command neither widens nor repairs (`P-L9b-17` for the directory rows), is:
+
+- A file, link or lazy source is copied as that kind with its mode and `mtime_ms` preserved and a new
+  inode; `mv` moves the node itself. A missing destination parent is created (`0o755`, mtime 0).
+- A directory source onto a missing destination creates fresh directory nodes (`0o755`, mtime 0) —
+  source directory mode and mtime are **not** preserved, for `mv` as for `cp`. Onto an existing
+  directory or symlink node it **merges**: that destination node (its mode and mtime included) is kept
+  untouched and destination-only descendants stay. Onto an existing file it fails `Exists`.
+- A non-directory source replaces the destination *node at its exact key* (a destination symlink is
+  replaced itself, never followed); descendants of a replaced directory node stay in the map. Nothing
+  is ever replaced wholesale as a subtree.
+- Entries are placed in key order, directory before descendants; a failure mid-transfer keeps the
+  placements already made (a copy is not atomic), which the `fs` diff of section 6 records.
+
+`-p` is accepted and adds nothing to this contract: files keep mode/mtime with or without it, and it
+does not preserve directory metadata (§9.2, row `P-L9b-17`). The command owns destination
+construction, the rejections below, the traversal pre-flights of §5.32 row 12, and the messages.
 
 Scan (`ref`): `--help` rule first; left to right, options and operands mixed, first `--` ends options;
 bundles letter by letter. `-r` and `-R` (also `--recursive`) are the same flag with two coverage ids;
@@ -1355,42 +1372,56 @@ Operand shape, in this order (status 1, nothing copied, each `ref`):
 Per SOURCE (in order; later sources still run after a failure, final status 1 if any failed):
 
 1. **Final destination**: when there are several operands, or DEST resolves to a directory
-   (`stat(follow = true)`), it is `<DEST>/<basename of SOURCE as typed>` — the operand minus trailing
+   (`stat(follow = true)` — classification only; the constructed path still names the literal
+   `<DEST>/…` key), it is `<DEST>/<basename of SOURCE as typed>` — the operand minus trailing
    slashes, then the part after its last `/`, kept byte for byte; when that part is empty (SOURCE is `/`
    or ends in `/.` shapes) the destination is DEST itself (`unverified`). Otherwise DEST as typed.
-2. `stat(follow = false)` SOURCE: fails → `cp: cannot stat '<SOURCE>': <reason>`.
+2. `stat(follow = false)` SOURCE: fails → `cp: cannot stat '<SOURCE>': <reason>`. Every `Dir` test
+   below reads this literal kind, exactly as `transfer` does: a symlink to a directory is a `Symlink`,
+   copied or moved as a link node even with `-r`, and never triggers rows 3 or 5.
 3. SOURCE is a `Dir` and not recursive → `cp: -r not specified; omitting directory '<SOURCE>'`, skip.
-4. SOURCE and final destination resolve to the same key (compare the `VfsReply::Path` of
-   `VfsAccess::real_path(SOURCE)` and of the final destination byte for byte; any error from either
-   call means "cannot tell, proceed", except `Code::NoSpace`, which is `fs_err::fail_of`):
-   `cp: '<SOURCE as typed>' and '<final destination as constructed>' are the same file`, skip (`GNU`
-   quoting, `P-L9b-13`: the reference prints the second path resolved absolute).
-5. Recursive, SOURCE is a `Dir`, and the destination's canonical path (the same two `real_path`
-   results; when the destination does not exist yet, its absolute normalization against the cwd — the
-   normalization `VfsAccess` itself applies) is the source's plus a `/…` suffix:
+4. **Same file (literal keys)**: let `ks` and `kd` be SOURCE and the final destination made absolute
+   against `ctx.cwd()` and lexically normalized as in the opening paragraph (no link is followed, no
+   `real_path` call is made; the destination need not exist). When `ks == kd` byte for byte:
+   `cp: '<SOURCE as typed>' and '<final destination as constructed>' are the same file`, skip (a
+   failure; `P-L9b-13` for the constructed quoting and for this literal comparison where the
+   reference compares resolved paths). Distinct keys are never the same file here — hard-linked names
+   and a link versus its target included — because `transfer` would place the source node over the
+   destination key in those cases.
+5. **Into itself (literal keys)**: recursive, SOURCE is a `Dir` (row 2), and `kd == ks` or `kd` is
+   `ks` plus a `/…` suffix (with `ks == "/"` every other absolute key qualifies):
    `cp: cannot copy a directory, '<SOURCE>', into itself, '<destination as constructed>'`,
-   skip (`GNU` quoting, same row).
+   skip (`P-L9b-13`, same row). A destination under the source only through a symlinked component has
+   a different literal key and does not trigger this row; `transfer` decides it by the same prefix
+   test (`Invalid` where its own check fires first is then row 7's diagnostic, never a second text).
 6. `-n` and the destination exists (`stat(follow = false)` succeeds): silent skip, not a failure.
-7. `VfsAccess::copy(SOURCE, final destination, recursive)`; on error
-   `cp: cannot copy '<SOURCE>' to '<final destination>': <reason>` (a `fs_err` reason after a custom
-   prefix — the one two-operand diagnostic shape of this slice, written inline, not via `diag`).
+7. For a `Dir` source, the traversal pre-flight of §5.32 row 12 on SOURCE (its limit failure ends the
+   exec; it is not this row's diagnostic). Then `VfsAccess::copy(SOURCE, final destination,
+   recursive)`; on error `cp: cannot copy '<SOURCE>' to '<final destination>': <reason>` (a `fs_err`
+   reason after a custom prefix — the one two-operand diagnostic shape of this slice, written inline,
+   not via `diag`; `Code::NoSpace` is `fs_err::fail_of`, never this text, §4.2). Placements already
+   made by a failed directory transfer stay (opening contract).
 8. On success with `-v`: `'<SOURCE as typed>' -> '<final destination as constructed>'\n` on stdout
-   (`GNU` quoting, `P-L9b-13`: the reference prints the destination resolved absolute). The kernel
-   `transfer` counts its own nodes against `maxTraversalEntries` (§5.32 row 12 applies through it).
+   (`P-L9b-13`: the reference prints the destination resolved absolute). Kernel `transfer` itself has
+   no traversal counters; row 7's pre-flight is the only traversal bound on it (§5.32 row 12).
 
 ### 5.27 `mv` (S6)
 
-`cp`'s shape with `VfsAccess::rename`, minus recursion (a directory moves without any flag) and minus
-`-r`/`-R`/`-p` (unknown options). Differences, each `ref`:
-scan options are `-f` (accepted, no observable effect — an existing destination is replaced anyway),
-`-n` (silent skip when the final destination exists; the SOURCE stays), `-v`, `--verbose`;
-missing-word texts read `mv: missing file operand` and `mv: missing destination file operand after
-'<operand>'`; the per-source rows read: cannot-stat → `mv: cannot stat '<SOURCE>': <reason>`; same file
-→ `mv: '<SOURCE>' and '<destination>' are the same file` (`P-L9b-13`); into itself →
-`mv: cannot move '<SOURCE>' to a subdirectory of itself, '<destination>'` (`P-L9b-13`); copy failure →
-`mv: cannot move '<SOURCE>' to '<destination>': <reason>`; verbose success →
-`renamed '<SOURCE as typed>' -> '<final destination as constructed>'\n`. Rows 1 (destination
-construction) and 6 of §5.26 apply verbatim.
+`cp`'s shape with `VfsAccess::rename` and the same literal-key opening contract (directory merge and
+fresh directory nodes included, `P-L9b-17`), minus recursion (a directory moves without any flag) and
+minus `-r`/`-R`/`-p` (unknown options). Differences, each `ref` unless its row id says otherwise:
+scan options are `-f` (accepted, no observable effect — `rename`'s `transfer` already replaces a
+destination node or merges a directory as in §5.26), `-n` (silent skip when the final destination
+exists; the SOURCE stays), `-v`, `--verbose`; missing-word texts read `mv: missing file operand` and
+`mv: missing destination file operand after '<operand>'`; the per-source rows read: cannot-stat →
+`mv: cannot stat '<SOURCE>': <reason>`; same literal key →
+`mv: '<SOURCE>' and '<destination>' are the same file` (`P-L9b-13`; the command diagnoses it itself —
+left to `transfer`, `mv` on one key would silently succeed as a no-op); into itself (literal prefix,
+every `Dir` source) → `mv: cannot move '<SOURCE>' to a subdirectory of itself, '<destination>'`
+(`P-L9b-13`); rename failure → `mv: cannot move '<SOURCE>' to '<destination>': <reason>`; verbose
+success → `renamed '<SOURCE as typed>' -> '<final destination as constructed>'\n`. Rows 1, 2, 4, 5
+(without its recursive condition), 6, 7 (pre-flight for every `Dir` source, then `rename`) and 8 of
+§5.26 apply with those texts.
 
 ### 5.28 `ln` (S6)
 
