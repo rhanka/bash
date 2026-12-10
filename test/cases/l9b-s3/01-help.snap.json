@@ -1,0 +1,112 @@
+{
+  "case": "l9b-s3/01-help",
+  "caseHash": "53f9bed91a48493ffdf04664ce52634d1d8c9c2db9ebfb39de91e885cc7f7ef2",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "uniq - report or omit repeated lines\n\nUsage: uniq [OPTION]... [INPUT [OUTPUT]]\n\nOptions:\n  -c, --count        prefix lines by the number of occurrences\n  -d, --repeated     only print duplicate lines\n  -i, --ignore-case  ignore case when comparing\n  -u, --unique       only print unique lines\n      --help         display this help and exit\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "rev - reverse lines characterwise\n\nUsage: rev [file ...]\n\nDescription:\n  Copies the specified files to standard output, reversing the order of characters in every line. If no files are specified, standard input is read.\n\nExamples:\n  echo 'hello' | rev     # Output: olleh\n  rev file.txt           # Reverse each line in file\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "nl - number lines of files\n\nUsage: nl [OPTION]... [FILE]...\n\nDescription:\n  Write each FILE to standard output, with line numbers added. If no FILE is specified, standard input is read.\n\nOptions:\n  -b STYLE     Body numbering style: a (all), t (non-empty), n (none)\n  -n FORMAT    Number format: ln (left), rn (right), rz (right zeros)\n  -w WIDTH     Number width (default: 6)\n  -s SEP       Separator after number (default: TAB)\n  -v START     Starting line number (default: 1)\n  -i INCR      Line number increment (default: 1)\n\nExamples:\n  nl file.txt              # Number non-empty lines\n  nl -ba file.txt          # Number all lines\n  nl -n rz -w 3 file.txt   # Right-justified with zeros\n  nl -s ': ' file.txt      # Use ': ' as separator\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "paste - merge lines of files\n\nUsage: paste [OPTION]... [FILE]...\n\nDescription:\n  Write lines consisting of the sequentially corresponding lines from\n  each FILE, separated by TABs, to standard output.\n\n  With no FILE, or when FILE is -, read standard input.\n\nOptions:\n  -d, --delimiters=LIST   reuse characters from LIST instead of TABs\n  -s, --serial            paste one file at a time instead of in parallel\n      --help              display this help and exit\n\nExamples:\n  paste file1 file2       Merge file1 and file2 side by side\n  paste -d, file1 file2   Use comma as delimiter\n  paste -s file1          Paste all lines of file1 on one line\n  paste - - < file        Paste pairs of lines from file\n"
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 1,
+      "stderr": "tac: --help: No such file or directory\n",
+      "stdout": ""
+    }
+  ]
+}
