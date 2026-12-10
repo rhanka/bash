@@ -90,12 +90,43 @@ impl Drop for Credit {
     }
 }
 
-/// The visible binding of one name before a `local` of this frame shadowed it. Attributes are
-/// global (§5.2 item 6), so only the values are saved.
+/// The visible binding of one name before a `local` of this frame shadowed it (L6a §4.1).
 pub(super) struct SavedCell {
-    scalar: Option<EnvValue>,
-    array: Option<ShellArray>,
+    pub(super) scalar: Option<EnvValue>,
+    pub(super) array: Option<ShellArray>,
     pub(super) restore_credit: Credit,
+    /// Prior `VarAttrs::EXPORTED` bit before this local scope.
+    pub(super) was_exported: bool,
+    /// Prior `VarAttrs::DECLARED` bit before this local scope.
+    pub(super) was_global_declared: bool,
+    /// `name` is declared local in this frame; cleared by a same-frame `unset` (L6a-2).
+    pub(super) local_declared: bool,
+    /// A prefix temp-env binding was read or mutated before the `local` (L6a §4.1).
+    #[allow(dead_code)]
+    pub(super) temp_env_revealed: bool,
+    /// Non-restoring tombstone set only by `unset` retire (L6a-2); always false in L6a-1.
+    pub(super) fully_unset: bool,
+}
+
+/// Snapshot of the hidden global binding held by the outermost shadowing cell.
+pub(super) struct SavedSnap {
+    pub(super) scalar: Option<EnvValue>,
+    pub(super) array: Option<ShellArray>,
+    pub(super) was_exported: bool,
+    pub(super) was_global_declared: bool,
+}
+
+fn blank_cell(live: &Budget) -> SavedCell {
+    SavedCell {
+        scalar: None,
+        array: None,
+        restore_credit: Credit::new(live),
+        was_exported: false,
+        was_global_declared: false,
+        local_declared: false,
+        temp_env_revealed: false,
+        fully_unset: false,
+    }
 }
 
 impl Fiber {
@@ -197,6 +228,9 @@ impl Fiber {
         reserve_scope(|| {
             while let Some((name, mut cell)) = cells.pop() {
                 cell.restore_credit.release_all();
+                if cell.fully_unset {
+                    continue;
+                }
                 match cell.scalar {
                     Some(v) => self.restore_env_slot(&name, Some(v), &mut err),
                     None => if let Some(pos) = self.env.position(name.bytes()) { drop(self.env.remove_at(pos)); },
@@ -206,6 +240,16 @@ impl Fiber {
                         Some(a) => if let Some(s) = self.arrays.arrays.get_mut(name.bytes()) { *s = a; }
                             else if let Err(e) = bytes_in(name.bytes(), &self.live).and_then(|k| self.arrays.arrays.try_insert(k, a)) { err.get_or_insert(e); },
                         None => drop(self.arrays.arrays.remove(name.bytes())),
+                    }
+                    if cell.was_global_declared {
+                        if let Err(e) = self.arrays.set_attr(name.bytes(), VarAttrs::DECLARED, &self.live) { err.get_or_insert(e); }
+                    } else {
+                        self.arrays.clear_attr(name.bytes(), VarAttrs::DECLARED);
+                    }
+                    if cell.was_exported {
+                        if let Err(e) = self.arrays.set_attr(name.bytes(), VarAttrs::EXPORTED, &self.live) { err.get_or_insert(e); }
+                    } else {
+                        self.arrays.clear_attr(name.bytes(), VarAttrs::EXPORTED);
                     }
                 }
             }
@@ -288,6 +332,7 @@ impl Fiber {
 
     /// `local name` in the innermost frame (§4.2): the first declaration of `name` there saves
     /// its visible binding and unsets it, unless a prefix assignment of the call binds it.
+    /// A later declaration in the same frame only re-marks the cell (L6a §4.1 item 5).
     #[inline(never)]
     pub(super) fn declare_local(&mut self, name: &[u8]) -> Result<(), Fail> {
         let Some(at) = self.vm.frames.iter().rposition(|f| matches!(f, Frame::Func(_))) else {
@@ -301,11 +346,27 @@ impl Fiber {
                 Frame::SetLastArg(_) | Frame::Restore { .. } | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
             ))
             .any(|f| matches!(f, Frame::Restore { undo, .. } if undo.position(name).is_some()));
-        let Frame::Func(frame) = &self.vm.frames[at] else { unreachable!() };
-        if frame.cells.position(name).is_some() {
-            return Ok(());
+        let existing_slot = match &self.vm.frames[at] {
+            Frame::Func(frame) => frame.cells.position(name),
+            _ => None,
+        };
+        if let Some(slot) = existing_slot {
+            let active = match &self.vm.frames[at] {
+                Frame::Func(frame) => frame.cells.entry(slot).is_some_and(|(_, c)| !c.fully_unset),
+                _ => false,
+            };
+            if active {
+                let _ = self.with_cell_at(at, slot, |cell| {
+                    cell.local_declared = true;
+                    Ok(())
+                });
+                return Ok(());
+            }
         }
-        let cells = frame.cells.len();
+        let cells = match &self.vm.frames[at] {
+            Frame::Func(frame) => frame.cells.len(),
+            _ => 0,
+        };
         self.charge_work((1 + Self::name_work(name.len(), cells, 3) + 2 * Self::name_work(name.len(), self.env.len(), 3)) as u64)?;
         let pos = self.env.position(name);
         let existing_name = pos.and_then(|p| self.env.entry(p).map(|(n, _)| n.clone()));
