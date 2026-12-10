@@ -26,6 +26,16 @@ const L9A1_S3_EXCLUSIONS = {
     "l9a1/s3-39-div-sort-version": "P-L9a1-3",
     "l9a1/s3-40-div-sort-input": "P-L9a1-9",
     "l9a1/s3-41-div-sort-bytes": "P-L9a1-2",
+    // -c/-o moved to a follow-up slice (spec 2.2 relief valve); recorded snapshots stay for that slice.
+    "l9a1/s3-12-sort-flag-c": "deferred-c-o-follow-up",
+    "l9a1/s3-15-sort-flag-o": "deferred-c-o-follow-up",
+    "l9a1/s3-16-sort-long-options": "deferred-c-o-follow-up",
+    "l9a1/s3-17-sort-clusters-attached": "deferred-c-o-follow-up",
+    "l9a1/s3-22-sort-check-forms": "deferred-c-o-follow-up",
+    "l9a1/s3-25-sort-err-file": "deferred-c-o-follow-up",
+    "l9a1/s3-27-sort-lenient-options": "deferred-c-o-follow-up",
+    "l9a1/s3-28-sort-help": "deferred-c-o-follow-up",
+    "l9a1/s3-31-sort-limit-output-size": "deferred-c-o-follow-up",
     ...baseExclusions.cases,
   },
 };
@@ -107,8 +117,6 @@ test("l9a1/s3-35-div-sort-unique (P-L9a1-3): unique keeps first of each key run"
     ["sort -u -n", "B 1\n"],
     ["sort -u -k 2,2", "a 01\nB 1\n"],
   ], stdin);
-  const r = await bash.exec("printf 'a\\na\\n' | sort -c -u; echo $?", { stdin });
-  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["1\n", "sort: -:2: disorder: a\n", 0]);
 });
 
 test("l9a1/s3-36-div-sort-numeric (P-L9a1-3): exact decimal comparison", async () => {
@@ -168,8 +176,6 @@ test("l9a1/s3-40-div-sort-input (P-L9a1-9): dash operand and per-operand lines",
     ["sort s2.txt s1.txt", "a\nb\nc\nd\ne\n"],
     ["sort -u s2.txt s2.txt", "b\nd\n"],
   ], stdin);
-  const r = await bash.exec("sort -c s2.txt s1.txt; echo $?", { stdin });
-  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["1\n", "sort: s2.txt:3: disorder: a\n", 0]);
 });
 
 test("l9a1/s3-41-div-sort-bytes (P-L9a1-2): non-UTF-8 bytes preserved unchanged", async () => {

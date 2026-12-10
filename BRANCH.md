@@ -9,8 +9,9 @@ Implement the `sort` kernel command exactly as specified in `spec/lots/L9a-1.md`
 - Scope limited to the paths below. Branch work in worktree `tmp/l9a1-s3`.
 - Commits via local lane clone bundle (conductor fetches); no AI/agent attribution.
 - Zero Python. All new text in English.
-- If the slice would exceed 1 200 changed lines, `-c` and `-o` move to a follow-up
-  (spec section 2.2); current estimate fits, so both are included.
+- The slice exceeds 1 200 changed lines even after the spec 2.2 relief valve:
+  `-c` and `-o` move to a follow-up PR (review fix round). The remaining total
+  still needs a conductor split-or-accept decision at review.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
