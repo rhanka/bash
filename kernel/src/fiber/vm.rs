@@ -440,6 +440,13 @@ impl Fiber {
         Ok(())
     }
 
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn push_loop_frame(&mut self, until: bool, cond: Span, body: Span, phase: LoopPhase, iter: u64, last_body_exit: i32, in_cond: bool) -> Result<(), Fail> {
+        self.vm.frames.try_push(Frame::Loop { until, cond, body, phase, iter, last_body_exit, in_cond })?;
+        Ok(())
+    }
+
     pub(super) fn start_vm(&mut self, root: Span) -> Result<(), Fail> {
         if !root.is_empty() {
             self.vm.frames.try_push(Frame::StmtList {
@@ -1121,15 +1128,7 @@ impl Fiber {
                 } => match phase {
                     LoopPhase::CondStart => {
                         if !self.tick() {
-                            self.vm.frames.try_push(Frame::Loop {
-                                until,
-                                cond,
-                                body,
-                                phase,
-                                iter,
-                                last_body_exit,
-                                in_cond,
-                            })?;
+                            self.push_loop_frame(until, cond, body, phase, iter, last_body_exit, in_cond)?;
                             return Ok(Some(Step::OutOfFuel));
                         }
                         iter += 1;
@@ -1138,15 +1137,7 @@ impl Fiber {
                         if iter > max_iter {
                             return Err(Fail::LoopLimit(if until { "until" } else { "while" }));
                         }
-                        self.vm.frames.try_push(Frame::Loop {
-                            until,
-                            cond,
-                            body,
-                            phase: LoopPhase::AfterCond,
-                            iter,
-                            last_body_exit,
-                            in_cond,
-                        })?;
+                        self.push_loop_frame(until, cond, body, LoopPhase::AfterCond, iter, last_body_exit, in_cond)?;
                         self.push_stmt_list(cond, true)?;
                     }
                     LoopPhase::AfterCond => {
@@ -1158,29 +1149,13 @@ impl Fiber {
                         if done {
                             self.last_exit = last_body_exit;
                         } else {
-                            self.vm.frames.try_push(Frame::Loop {
-                                until,
-                                cond,
-                                body,
-                                phase: LoopPhase::AfterBody,
-                                iter,
-                                last_body_exit,
-                                in_cond,
-                            })?;
+                            self.push_loop_frame(until, cond, body, LoopPhase::AfterBody, iter, last_body_exit, in_cond)?;
                             self.push_stmt_list(body, in_cond)?;
                         }
                     }
                     LoopPhase::AfterBody => {
                         last_body_exit = self.last_exit;
-                        self.vm.frames.try_push(Frame::Loop {
-                            until,
-                            cond,
-                            body,
-                            phase: LoopPhase::CondStart,
-                            iter,
-                            last_body_exit,
-                            in_cond,
-                        })?;
+                        self.push_loop_frame(until, cond, body, LoopPhase::CondStart, iter, last_body_exit, in_cond)?;
                     }
                 },
                 Frame::SimpleResume(cmd_id, simple) => {
@@ -1360,27 +1335,11 @@ impl Fiber {
             }
             Command::While { cond, body, .. } => {
                 self.hit("bash:cmd:While")?;
-                self.vm.frames.try_push(Frame::Loop {
-                    until: false,
-                    cond,
-                    body,
-                    phase: LoopPhase::CondStart,
-                    iter: 0,
-                    last_body_exit: 0,
-                    in_cond,
-                })?;
+                self.push_loop_frame(false, cond, body, LoopPhase::CondStart, 0, 0, in_cond)?;
             }
             Command::Until { cond, body, .. } => {
                 self.hit("bash:cmd:Until")?;
-                self.vm.frames.try_push(Frame::Loop {
-                    until: true,
-                    cond,
-                    body,
-                    phase: LoopPhase::CondStart,
-                    iter: 0,
-                    last_body_exit: 0,
-                    in_cond,
-                })?;
+                self.push_loop_frame(true, cond, body, LoopPhase::CondStart, 0, 0, in_cond)?;
             }
             Command::Subshell { body, .. } => {
                 self.hit("bash:cmd:Subshell")?;
