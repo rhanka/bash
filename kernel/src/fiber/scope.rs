@@ -348,75 +348,9 @@ impl Fiber {
         Ok(())
     }
 
-    /// Runs `f` on the cell at `frames[at]` slot `pos`, restoring the cell even on error.
-    fn with_cell_at(&mut self, at: usize, pos: usize, f: impl FnOnce(&mut SavedCell) -> Result<(), Fail>) -> Result<(), Fail> {
-        let Frame::Func(frame) = &mut self.vm.frames[at] else { return Ok(()) };
-        let blank = blank_cell(&self.live);
-        let mut cell = frame.cells.replace_at(pos, blank);
-        let res = f(&mut cell);
-        let Frame::Func(frame) = &mut self.vm.frames[at] else { return res };
-        frame.cells.replace_at(pos, cell);
-        res
-    }
-
-    /// Index of the first frame at or after `start` holding an active cell for `name`.
-    fn hidden_global_at(&self, name: &[u8]) -> Option<(usize, usize)> {
-        let start = self.vm.frames.iter().rposition(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_))).map_or(0, |i| i + 1);
-        for (at, frame) in self.vm.frames.iter().enumerate().skip(start) {
-            if let Frame::Func(f) = frame {
-                if let Some(slot) = f.cells.position(name) {
-                    if f.cells.entry(slot).is_some_and(|(_, c)| !c.fully_unset) {
-                        return Some((at, slot));
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// True when an outermost shadowing cell hides the global `name` (L6a §4.1 item 3).
-    pub(super) fn has_hidden_global(&self, name: &[u8]) -> bool {
-        self.hidden_global_at(name).is_some()
-    }
-
     /// True when the innermost function frame already holds a cell for `name`.
     pub(super) fn innermost_has_cell(&self, name: &[u8]) -> bool {
         matches!(self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))), Some(Frame::Func(fr)) if fr.cells.position(name).is_some())
-    }
-
-    /// Takes the saved binding out of the innermost active cell for `name`, if any.
-    pub(super) fn take_innermost_binding(&mut self, name: &[u8], s_out: &mut Option<EnvValue>, a_out: &mut Option<ShellArray>) -> bool {
-        let Some(at) = self.vm.frames.iter().rposition(|f| matches!(f, Frame::Func(_))) else { return false };
-        let slot = match &self.vm.frames[at] {
-            Frame::Func(f) => f.cells.position(name),
-            _ => None,
-        };
-        let Some(slot) = slot else { return false };
-        let _ = self.with_cell_at(at, slot, |cell| {
-            *s_out = cell.scalar.take();
-            *a_out = cell.array.take();
-            Ok(())
-        });
-        true
-    }
-
-    /// Runs `f` on the outermost shadowing cell for `name`; false when there is none.
-    pub(super) fn with_hidden_cell(&mut self, name: &[u8], f: impl FnOnce(&mut SavedCell) -> Result<(), Fail>) -> Result<bool, Fail> {
-        let Some((at, slot)) = self.hidden_global_at(name) else { return Ok(false) };
-        self.with_cell_at(at, slot, f)?;
-        Ok(true)
-    }
-
-    /// Clones the hidden global binding of `name` for transactional rollback; false when none.
-    pub(super) fn hidden_clone_into(&self, name: &[u8], s_out: &mut Option<EnvValue>, a_out: &mut Option<ShellArray>, exported_out: &mut bool, declared_out: &mut bool) -> Result<bool, Fail> {
-        let Some((at, slot)) = self.hidden_global_at(name) else { return Ok(false) };
-        let Frame::Func(frame) = &self.vm.frames[at] else { return Ok(false) };
-        let Some((_, cell)) = frame.cells.entry(slot) else { return Ok(false) };
-        *s_out = cell.scalar.clone();
-        *a_out = cell.array.as_ref().map(|a| a.try_clone_in(&self.live)).transpose()?;
-        *exported_out = cell.was_exported;
-        *declared_out = cell.was_global_declared;
-        Ok(true)
     }
 
     /// `local` with no operand: the innermost frame's set scalar locals as sorted `name=value`.
