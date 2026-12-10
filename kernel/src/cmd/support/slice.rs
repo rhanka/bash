@@ -151,7 +151,6 @@ impl CmdFrame for SliceFrame {
             K_UNIQ => super::super::cmd_uniq::resume(self, ctx, outcome),
             K_TAC => super::super::cmd_tac::resume(self, ctx, outcome),
             K_REV => super::super::cmd_rev::resume(self, ctx, outcome),
-            K_NL => super::super::cmd_nl::resume(self, ctx, outcome),
             _ => self.resume_slice(ctx, outcome),
         }
     }
