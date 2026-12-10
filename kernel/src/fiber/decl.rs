@@ -289,7 +289,25 @@ impl Fiber {
         text.try_extend_from_slice(b": string length limit exceeded (")?;
         text.try_extend_from_slice(cap_text.bytes())?;
         text.try_extend_from_slice(b" bytes)")?;
-        Ok(Fail::CmdLimit { text, limit: "maxStringLength" })
+        Ok(Fail::DeclLimit { text, limit: "maxStringLength" })
+    }
+
+    fn elem_limit_fail(&self) -> Result<Fail, Fail> {
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let cap_text = super::super::expand::number(cap as i64);
+        let mut text = bytes_in(b"array element limit exceeded (", &self.live)?;
+        text.try_extend_from_slice(cap_text.bytes())?;
+        text.try_push(b')')?;
+        Ok(Fail::DeclLimit { text, limit: "maxArrayElements" })
+    }
+
+    /// Maps a declaration `Fail::Elements` to the non-early `DeclLimit` finish (V33).
+    pub(super) fn decl_limit_of(&self, fail: Fail) -> Result<Fail, Fail> {
+        if matches!(fail, Fail::Elements) {
+            self.elem_limit_fail()
+        } else {
+            Ok(fail)
+        }
     }
 
     fn check_value_len(&self, kind: DeclKind, val: &[u8]) -> Result<(), Fail> {
@@ -370,7 +388,7 @@ impl Fiber {
         if !local_eff {
             return true;
         }
-        matches!(self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))), Some(Frame::Func(fr)) if fr.cells.position(target).is_some())
+        self.innermost_has_cell(target)
     }
 
     /// Splits `name[sub]` into base and subscript; `None` for plain names.
@@ -1228,7 +1246,7 @@ impl Fiber {
                 Ok(false) => {}
                 Err(f) if f.is_limit() => {
                     self.rollback_undo(&mut undo, pre_cells, truncate);
-                    return Err(f);
+                    return Err(self.decl_limit_of(f)?);
                 }
                 Err(f) => return Err(f),
             }

@@ -56,12 +56,15 @@ test("l6a/48-div-cap-decl-export-append (V33): declaration caps exit 126 with ro
   assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["", "bash: local: string length limit exceeded (16 bytes)\n", 126]);
   const r3 = await capped().exec("readonly r=0123456789; readonly r+=abcdefg");
   assert.deepEqual([r3.stderr, r3.exitCode], ["bash: readonly: string length limit exceeded (16 bytes)\n", 126]);
-  const r4 = await capped().exec("declare -a a=(1 2 3 4)");
+  const r4 = await capped().exec("keep=ok; declare -a a=(1 2 3 4)");
   assert.deepEqual([r4.stderr, r4.exitCode], ["bash: array element limit exceeded (3)\n", 126]);
-  const r5 = await capped().exec("f(){ local -a a=(1 2 3 4); }; f");
+  assert.equal(r4.env.keep, "ok");
+  const r5 = await capped().exec("keep=ok; f(){ local -a a=(1 2 3 4); }; f");
   assert.deepEqual([r5.stderr, r5.exitCode], ["bash: array element limit exceeded (3)\n", 126]);
-  const r6 = await capped().exec("readonly -a a=(1 2 3 4)");
+  assert.equal(r5.env.keep, "ok");
+  const r6 = await capped().exec("keep=ok; readonly -a a=(1 2 3 4)");
   assert.deepEqual([r6.stderr, r6.exitCode], ["bash: array element limit exceeded (3)\n", 126]);
+  assert.equal(r6.env.keep, "ok");
 });
 
 test("l6a/04b-declare-f-listings-deferred (V35): -f/-F rejected as unknown, no side effects", async () => {

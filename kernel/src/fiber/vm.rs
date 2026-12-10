@@ -2395,7 +2395,7 @@ impl Fiber {
                     Err(f) if f.is_limit() => {
                         let truncate = flags.local_effective(kind, self.vm.call_depth);
                         self.rollback_undo(&mut s.decl_undo, s.decl_pre_cells, truncate);
-                        return Err(f);
+                        return Err(self.decl_limit_of(f)?);
                     }
                     Err(f) => return Err(f),
                 }
@@ -2424,7 +2424,7 @@ impl Fiber {
                 Err(f) if f.is_limit() => {
                     let truncate = flags.local_effective(kind, self.vm.call_depth);
                     self.rollback_undo(&mut s.decl_undo, s.decl_pre_cells, truncate);
-                    return Err(f);
+                    return Err(self.decl_limit_of(f)?);
                 }
                 Err(f) => return Err(f),
             }

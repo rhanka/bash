@@ -344,12 +344,16 @@ fn caps_export_append_rolls_back_operands() -> Result<(), String> {
 
 #[test]
 fn caps_declare_elements_limit() -> Result<(), String> {
-    let (res, _, e) = run_env_lim(&[("maxStringLength", 16), ("maxArrayElements", 3)], &[], "declare -a a=(1 2 3 4)")?;
+    let (res, _, e) = run_env_lim(&[("maxStringLength", 16), ("maxArrayElements", 3)], &[], "keep=ok; declare -a a=(1 2 3 4)")?;
     if (res.exit, res.status, res.limit_name.as_deref()) != (126, Status::LimitExceeded, Some("maxArrayElements")) {
         return Err(format!("limit mismatch exit {} err {e:?}", res.exit));
     }
     if e != "bash: array element limit exceeded (3)\n" {
         return Err(format!("stderr mismatch {e:?}"));
+    }
+    // V33 §4.2 item 5: completed statements stay in res.env on the element path too.
+    if res.env.get(b"keep").map(|v| v.value.as_slice()) != Some(b"ok".as_slice()) {
+        return Err(String::from("keep lost on element-cap finish"));
     }
     Ok(())
 }
