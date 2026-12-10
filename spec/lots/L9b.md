@@ -205,22 +205,45 @@ six things are shared; each has the rule stated here and nothing else is shared:
    slice table) and recomputes counts from the built registry. `test/la1-*.test.mjs` constructs restricted
    shells (`forAgent`) with their own name lists and does not change.
 5. **Cases, exclusions and `V` numbers.** Nothing is pre-recorded and no `pending-*` entries exist:
-   each slice writes and records its own cases (§1, §6). A slice's Group D cases are excluded from the
-   strict replay by the local exclusion map inside its own parity test file (the `test/parity/l9b1.test.mjs`
-   pattern: case id → this spec's `P-L9b-<n>`/`S-L9b-<n>` ids), never by `test/parity/exclusions.json`,
-   which no lane edits. The conductor maps each accepted row to a `V` number of `DIVERGENCES.md` at
-   merge time (section 9.1) and moves the entry then; no lane edits that file either.
+   each slice writes and records its own cases (§1, §6). The local exclusion map inside a slice's own
+   parity test file (case id → this spec's `P-L9b-<n>`/`S-L9b-<n>` ids) suppresses only the strict
+   snapshot diff for that case — the replay runner returns `excluded` without running it
+   (`harness/parity/replay.mjs`), so the map alone verifies nothing and a `t.skip` is never evidence.
+   Correctness of a Group D case comes from direct positive assertions in the same test file (the
+   second half of the `test/parity/l9b1.test.mjs` pattern): for every mapped case the file executes
+   every step script in order on `@sentropic/bash` with the case's files, cwd and limits, and asserts
+   exact `stdout`, `stderr` and `exitCode` for every step (as bytes where the case captures bytes),
+   plus the final `fs` state where `capture.fs` is not `false` and the `cmd:flag:*` hits where
+   `capture.coverage` is set. Expected values are transcribed from §5, never from the divergent
+   snapshot fields. A step whose §5 output equals its snapshot is *unaffected*: its direct assertion
+   must instead assert equality with that snapshot step (strict replay of that step), and the builder
+   lists the divergent step indices per case in the report (§8). No step — setup steps included — may
+   be left unasserted or covered only by the negative control of §7 gate 2, which proves only that the
+   snapshot diverges. Group D is never excluded through `test/parity/exclusions.json`, which no lane
+   edits. The conductor maps each accepted row to a `V` number of `DIVERGENCES.md` at merge time
+   (section 9.1) and moves the entry then; no lane edits that file either.
 6. **`test/cases/l9b-s<n>/` directories are per-slice** and the parity file `test/parity/l9b-s<n>.test.mjs`
    is per-slice, so a slice never skips another slice's cases (the L9a-1 pattern). Cases of one slice
    never use a command of another unmerged slice (section 6.0 rule 2), except the two fixture-creating
    needs named there (`ln -s` inside S7 cases, delivered by S6; `touch -d` inside S7 cases, delivered
-   by S5: S7 records those cases normally and excludes them in its own test file's local map under
-   `pending-fixtures-s5-s6` until S5 and S6 have merged into its base, then removes that entry — the
-   code of S7 does not depend on S5; the two exceptions are exactly these: S7's `touch -d` (S5) and
-   S7's `ln -s` (S6), section 6.0 rule 2).
+   by S5). The pending set is exactly the S7 cases whose scripts contain `touch -d` or `ln -s` — at
+   minimum cases 07, 09, 10, 11, 12 and 15 of §6.7, plus any tail case the builder writes with those
+   words — listed by id in S7's test file under the single local key `pending-fixtures-s5-s6`. Those
+   Group A cases are *pending*, not passing, while the key is present (§7 gate 2), which is the one
+   exception to unconditional Group A replay. **Post-S5/S6 replay gate (mandatory).** Let `B` be the
+   first `main` commit containing both S5 and S6. If S7 has not merged by `B`, the S7 lane rebases on
+   `B`, deletes the pending key, and its PR may not merge until
+   `node --test test/parity/l9b-s7.test.mjs` passes with no pending key (Group D keys and their
+   positive assertions of item 5 remain). If S7 merged before `B`, the lot stays open at `B`: the
+   conductor lands a one-file integration PR (`test/parity/l9b-s7.test.mjs` only) that deletes the
+   pending key, gated on the same command; a failure is assigned by reproducer to the owning slice
+   (`touch`/`ln` fixture vs `ls`) as a bugfix PR and the key stays until the rerun is green. The
+   42-names lot exit of the header may not be claimed before this gate is green. The code of S7 does
+   not depend on S5 or S6; the two exceptions are exactly these fixture words.
 
-**Merge order.** Any order. No slice's code reads another slice's file. The only order-visible effects
-are the recomputed counts of item 1 and the sorted insertions of item 4.
+**Merge order.** Any order for code. No slice's code reads another slice's file. The order-visible
+effects are the recomputed counts of item 1, the sorted insertions of item 4, and the expiry of the
+pending key in item 6.
 
 ### 2.5 Out of scope
 
@@ -252,8 +275,17 @@ kernel/src/cmd/support/mod.rs    (only the module line of a §4.2 helper the sli
                                   creates first under §2.4 item 3)
 test/l1b-exec.test.mjs, test/l2.test.mjs
                                  (only §2.4 item 4)
+spec/lots/L9b.md                 (only a narrow unverified amendment, below)
 BRANCH.md
 ```
+
+A **narrow unverified amendment** to `spec/lots/L9b.md` touches only: the `unverified` sentence(s)
+§9.3 item 8 assigns to the slice, the §5 row and §6 case line they belong to, that item-8 list entry,
+and one Errata line recording the pin. It replaces the `unverified` text and tag with the recorded
+snapshot's text and cites the case id in the report (§8 item 4). It may never change a `ref` row,
+another slice's sections, §§2-4 interfaces, §5.32 limits, §5.33 flag tables or §9.1 rows; a recording
+that contradicts a `ref` row or needs wider change stops the lane as a spec issue (§1) and is not
+amended around. A spec diff outside those hunks fails §7 gate 10.
 
 | Slice | Allowed paths (in addition to the global list) |
 |---|---|
@@ -1978,10 +2010,11 @@ Options:
 
 ## 6. Oracle cases
 
-The builder of each slice writes these cases and records them (§1). Group A is strict (empty diff);
-Group D asserts a proposed divergence of §9.1 by the row's `P-L9b-<n>` id and runs with the divergences
-of that slice loaded; the limit cases carry `engine.executionLimits` and also get a direct `limitName`
-assert (§7 gate 4). Case ids are `l9b-s<n>/NN-<slug>`.
+The builder of each slice writes these cases and records them (§1). Group A is strict (empty diff, no
+local key); Group D records the same snapshot, keys it locally by its `P-L9b-<n>`/`S-L9b-<n>` id, and
+proves §5 by the positive per-step assertions of §2.4 item 5 (unaffected steps by snapshot equality);
+the limit cases carry `engine.executionLimits` and also get a direct `limitName` assert (§7 gate 4).
+Case ids are `l9b-s<n>/NN-<slug>`.
 
 ### 6.0 Case-design rules (binding on every list below)
 
@@ -1991,9 +2024,10 @@ assert (§7 gate 4). Case ids are `l9b-s<n>/NN-<slug>`.
    the virtual clock; `ls -l` strict cases fix every listed mtime first (rule 3).
 2. Scripts use only what is on `main` (`echo printf cat head tail wc cut grep egrep fgrep env basename
    pwd` and the shell's builtins) plus the slice's own commands — except S7's two fixture needs
-   (`touch -d` of S5 for mtimes, `ln -s` of S6 for link entries), whose cases carry the matching second
-   exclusion (§2.4 item 6). A second `-` after stdin was drained never appears (except `paste`, whose
-   shared queue is the point of §5.17.2).
+   (`touch -d` of S5 for mtimes, `ln -s` of S6 for link entries), whose cases carry the pending key
+   (§2.4 item 6). In particular no case pipes through another slice's command to observe bytes (S3
+   never uses S2 `base64`; byte outputs are compared as snapshot bytes and by `wc -c`). A second `-`
+   after stdin was drained never appears (except `paste`, whose shared queue is the point of §5.17.2).
 3. Mtimes are fixed only by `touch -d '<datetime string>'` — never by `-d @N` (`P-L9b-11` makes `@`
    differ). For strict `ls -l` the datetime is before 1969-07-03 (the *old* form on both clocks) and in
    the middle of a day (`1965-03-04 12:00:00`) so the UTC day both engines render is the same. `stat`'s
@@ -2006,6 +2040,10 @@ assert (§7 gate 4). Case ids are `l9b-s<n>/NN-<slug>`.
 5. Each slice opens with `01-help` (`--help` of every command that has one, plus the rejection row of
    those that do not) and a `02-coverage` case with `"capture": { "coverage": true }` whose steps use
    each flag of §5.33 for the slice once as that exact word.
+6. Group D isolation: a case keyed in the local map lists its divergent step indices (in the test file
+   and the report); every other step of that case is asserted by snapshot equality (§2.4 item 5). A
+   builder who cannot state the indices splits the case so the strict steps become their own Group A
+   case within the slice's tail ids — whole-case skip without per-step proof is forbidden.
 
 ### 6.1 Slice S1 (22 cases)
 
