@@ -54,6 +54,13 @@ assertions of §7 gate 3 with the §8 direct-only report line (§6.0 rule 7, §7
 reverse `P-L9b-16` finding (kernel accepts, reference rejects) stops the lane (§§1, 5.8.1); it joins
 Group D only with architect approval in the report — never by local keying alone.
 
+Round 4 (S2 and S7 only; S1 and S3-S6 unchanged): **(E12)** The pending Group D cases of S7 are cases
+12 and 15, not case 15 alone: case 12 is Group D on true modes (`P-L9b-15`) and case 15 is Group D
+(`P-L9b-14`), so both are *pending* before `B`, with row key, assertions and control all deferred, and
+both must meet the post-`B` duties in full under their own row keys (§2.4 item 6, §6.7, §7 gate 2).
+**(E13)** The `$SECONDS` check of case 25 requires a separate fresh shell: `sleep 90; echo $SECONDS`
+is `90` only there, and never in the shell already advanced by `sleep 3661` (§6.2 case 25, §7 gate 3).
+
 - **S1**: E1 only (plus: the inner-slash examples of §5.1.2 are `unverified`, case 03 pins them).
   Round 2: E6-E8 only. Round 3: E9 only.
 - **S2**: §5.9/`base64` limits rewritten on the real `Base64Error` variants (`WrappedLineLimit` counts
@@ -66,7 +73,8 @@ Group D only with architect approval in the report — never by local keying alo
   output, then `Fail::Output`; §5.32 row 2). Date bounds by probe: day 1-31, second 60 invalid, hour
   24 only as `24:00` (§5.8.1, cases 10-11). Round 3: case 25 is direct-only with exact
   epoch/`01:01:01`/`00:00:00`/`90` assertions and no negative control (E10, §7 gate 3); reverse date
-  strings need E11 approval.
+  strings need E11 approval. Round 4: the `90` (`$SECONDS`) assertion requires a separate fresh shell,
+  never the shell advanced by `sleep 3661` (E13, §6.2 case 25, §7 gate 3).
 - **S3**: `lines::is_text` replaced by `lines::text_and_bom` on `support::utf8::Utf8Scan`;
   `line_bytes` takes the work callback (§4.2, §5.32 row 3). `rev` drops a text BOM, never prints or
   reverses it (§5.15). §5.32 row 1 is `maxInputBytes` with the `aggregate input size` text (case 22);
@@ -92,7 +100,8 @@ Group D only with architect approval in the report — never by local keying alo
   the S7 frame (§§5.31, 5.32 row 12). Round 3: the pending set covers Group D case 15 (`P-L9b-14`,
   `ln -s`) as *pending* before `B` with row key, assertions and control all deferred, then proved in
   full after `B` (§2.4 item 6, §7 gate 2); case 13 is direct-only (E10); symlink sort keys are
-  amendable by name (E9).
+  amendable by name (E9). Round 4: the pending Group D cases are 12 (`P-L9b-15`) and 15 (`P-L9b-14`),
+  not case 15 alone, and both defer then prove in full as Round 3 states for case 15 (E12, §6.7).
 
 ## 1. Lane rules
 
