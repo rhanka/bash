@@ -1597,6 +1597,9 @@ impl Fiber {
 
     #[inline(never)]
     fn end_fail(&mut self, fail: Fail) -> Step {
+        // Declaration caps (CmdLimit) finish like a normal exit: scopes unwind
+        // and completed statements stay in the result env (L6a §4.2 item 5).
+        let early = !matches!(fail, Fail::CmdLimit { .. });
         let lim = self.shell.lim.vals;
         let mut text = Diagnostic::new();
         let label = match fail {
@@ -1795,7 +1798,7 @@ impl Fiber {
             text.push(label.as_bytes());
             text.push(b" exceeded\n");
         }
-        self.finish_msg(126, Status::LimitExceeded, Some(label), true, &[text.bytes()]);
+        self.finish_msg(126, Status::LimitExceeded, Some(label), early, &[text.bytes()]);
         self.done_step()
     }
 
