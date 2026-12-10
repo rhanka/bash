@@ -583,3 +583,112 @@ fn month_rank(s: &[u8]) -> u8 {
     0
 }
 
+fn ver_weight(s: &[u8], i: usize) -> u32 {
+    match s.get(i) {
+        None => 1,
+        Some(&c) if c.is_ascii_digit() => 2,
+        Some(&b'~') => 0,
+        Some(&c) if c.is_ascii_alphabetic() => 1000 + u32::from(c),
+        Some(&c) => 2000 + u32::from(c),
+    }
+}
+
+fn cmp_version_scan(a: &[u8], b: &[u8]) -> Ordering {
+    let (mut i, mut j) = (0usize, 0usize);
+    loop {
+        loop {
+            let (wa, wb) = (ver_weight(a, i), ver_weight(b, j));
+            if wa != wb {
+                return wa.cmp(&wb);
+            }
+            if i >= a.len() && j >= b.len() {
+                return Ordering::Equal;
+            }
+            let da = a.get(i).is_some_and(|c| c.is_ascii_digit());
+            let db = b.get(j).is_some_and(|c| c.is_ascii_digit());
+            if da && db {
+                break;
+            }
+            i += 1;
+            j += 1;
+        }
+        while a.get(i) == Some(&b'0') {
+            i += 1;
+        }
+        while b.get(j) == Some(&b'0') {
+            j += 1;
+        }
+        let (sa, sb) = (i, j);
+        while a.get(i).is_some_and(|c| c.is_ascii_digit()) {
+            i += 1;
+        }
+        while b.get(j).is_some_and(|c| c.is_ascii_digit()) {
+            j += 1;
+        }
+        let (ra, rb) = (a.get(sa..i).unwrap_or(b""), b.get(sb..j).unwrap_or(b""));
+        let c = ra.len().cmp(&rb.len()).then_with(|| ra.cmp(rb));
+        if c != Ordering::Equal {
+            return c;
+        }
+    }
+}
+
+fn version_prefix_end(s: &[u8]) -> usize {
+    let mut end = s.len();
+    loop {
+        let mut dot: Option<usize> = None;
+        let mut i = 0;
+        while i < end {
+            if s.get(i) == Some(&b'.') {
+                let rest = s.get(i + 1..end).unwrap_or(b"");
+                let first_ok = rest
+                    .first()
+                    .is_some_and(|&c| c.is_ascii_alphabetic() || c == b'~');
+                let rest_ok = rest.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'~');
+                if first_ok && rest_ok {
+                    dot = Some(i);
+                }
+            }
+            i += 1;
+        }
+        match dot {
+            Some(d) => end = d,
+            None => return end,
+        }
+    }
+}
+
+fn version_category(s: &[u8]) -> u8 {
+    if s.is_empty() {
+        0
+    } else if s == b"." {
+        1
+    } else if s == b".." {
+        2
+    } else if s.first() == Some(&b'.') {
+        3
+    } else {
+        4
+    }
+}
+
+fn cmp_version(a: &[u8], b: &[u8]) -> Ordering {
+    if a == b {
+        return Ordering::Equal;
+    }
+    let (ca, cb) = (version_category(a), version_category(b));
+    if ca != cb {
+        return ca.cmp(&cb);
+    }
+    if ca < 3 {
+        return Ordering::Equal;
+    }
+    let pa = a.get(..version_prefix_end(a)).unwrap_or(b"");
+    let pb = b.get(..version_prefix_end(b)).unwrap_or(b"");
+    let c = cmp_version_scan(pa, pb);
+    if c != Ordering::Equal {
+        return c;
+    }
+    cmp_version_scan(a, b)
+}
+
