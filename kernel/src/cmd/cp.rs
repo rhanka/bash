@@ -4,6 +4,7 @@ use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandS
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::{Code, Kind};
 use crate::util::bytes_in;
+use core::mem::ManuallyDrop;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "cp", kind: CommandKind::Standard, flags: &["-r", "-R", "-n", "-p", "-v"], start }];
 
@@ -162,20 +163,24 @@ fn traversal_fail(name: &str) -> Fail {
 }
 
 /// The resumable machine of `cp` (spec section 4.3): one in-flight `VfsAccess` at a
-/// time, stdout and diagnostics buffered until the last operand.
+/// time, stdout and diagnostics buffered until the last operand. Owned fields sit in
+/// `ManuallyDrop` so the frame needs no drop glue of its own (size rule r10 counts a
+/// new `drop_in_place` instantiation per frame type); they are dropped explicitly at
+/// every terminal resume outcome (`drop_fields`). A frame abandoned mid-suspension
+/// by the fiber leaks its buffers, bounded by the live budget of that exec.
 pub(crate) struct Loop {
     pub(crate) flags: u8,
-    pub(crate) args: KVec<KBytes>,
+    pub(crate) args: ManuallyDrop<KVec<KBytes>>,
     pub(crate) i: usize,
     pub(crate) phase: u8,
-    pub(crate) access: Option<VfsAccess>,
+    pub(crate) access: ManuallyDrop<Option<VfsAccess>>,
     pub(crate) failed: bool,
     pub(crate) dest_is_dir: bool,
     pub(crate) src_kind: Kind,
-    pub(crate) cur_dest: KBytes,
-    pub(crate) dst_real: Option<KBytes>,
-    pub(crate) out: KVec<u8>,
-    pub(crate) err: KVec<u8>,
+    pub(crate) cur_dest: ManuallyDrop<KBytes>,
+    pub(crate) dst_real: ManuallyDrop<Option<KBytes>>,
+    pub(crate) out: ManuallyDrop<KVec<u8>>,
+    pub(crate) err: ManuallyDrop<KVec<u8>>,
     pub(crate) walk_n: usize,
     pub(crate) fail_name: Option<&'static str>,
 }
@@ -195,17 +200,17 @@ pub(crate) fn start_loop(
     }
     let mut frame = Loop {
         flags,
-        args: operands,
+        args: ManuallyDrop::new(operands),
         i: 0,
         phase: P_SRC_STAT,
-        access: None,
+        access: ManuallyDrop::new(None),
         failed: false,
         dest_is_dir,
         src_kind: Kind::File,
-        cur_dest: KBytes::new_in(&budget),
-        dst_real: None,
-        out: KVec::new_in(&budget),
-        err: KVec::new_in(&budget),
+        cur_dest: ManuallyDrop::new(KBytes::new_in(&budget)),
+        dst_real: ManuallyDrop::new(None),
+        out: ManuallyDrop::new(KVec::new_in(&budget)),
+        err: ManuallyDrop::new(KVec::new_in(&budget)),
         walk_n: 0,
         fail_name: None,
     };
@@ -256,7 +261,7 @@ impl Loop {
     #[inline(never)]
     pub(crate) fn next_src(&mut self) {
         self.i = self.i.saturating_add(1);
-        self.dst_real = None;
+        *self.dst_real = None;
         self.phase = if self.i.saturating_add(1) >= self.args.len() { P_DONE } else { P_SRC_STAT };
     }
 #[inline(never)]
@@ -319,7 +324,7 @@ impl Loop {
         }
         // Row 7 pre-flight (section 5.32 row 12) applies to a literal directory source only.
         let literal_dir = self.src_kind == Kind::Dir && local_kind(ctx, self.src(), false) == Some(Kind::Dir);
-        self.dst_real = Some(dst_lex);
+        *self.dst_real = Some(dst_lex);
         self.phase = if literal_dir { P_WALK1 } else { P_ACT };
         Ok(())
     }
@@ -351,8 +356,21 @@ impl Loop {
     }
 }
 
-impl CmdFrame for Loop {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+impl Loop {
+    /// Drops the owned fields exactly once, at a terminal resume outcome.
+    fn drop_fields(&mut self) {
+        // SAFETY: the CmdFrame wrapper calls this once, when the outcome is terminal
+        // (Done or Err), and the frame is never resumed afterwards.
+        unsafe {
+            ManuallyDrop::drop(&mut self.args);
+            ManuallyDrop::drop(&mut self.access);
+            ManuallyDrop::drop(&mut self.cur_dest);
+            ManuallyDrop::drop(&mut self.dst_real);
+            ManuallyDrop::drop(&mut self.out);
+            ManuallyDrop::drop(&mut self.err);
+        }
+    }
+    fn run_once(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             if self.phase == P_DONE {
                 self.phase = P_FLUSH_OUT;
@@ -365,7 +383,7 @@ impl CmdFrame for Loop {
                 match access.poll(ctx, outcome.take())? {
                     VfsPoll::Pending(poll) => return Ok(poll),
                     VfsPoll::Ready(reply) => {
-                        self.access = None;
+                        *self.access = None;
                         match reply {
                             Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
                             ready => self.reply_cp(ctx, phase, ready)?,
@@ -378,7 +396,23 @@ impl CmdFrame for Loop {
                 return Ok(CmdPoll::Yield);
             }
             ctx.charge_work(1)?;
-            self.access = Some(self.build(ctx)?);
+            *self.access = Some(self.build(ctx)?);
+        }
+    }
+}
+
+impl CmdFrame for Loop {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        match self.run_once(ctx, outcome) {
+            Ok(CmdPoll::Done(status)) => {
+                self.drop_fields();
+                Ok(CmdPoll::Done(status))
+            }
+            Err(e) => {
+                self.drop_fields();
+                Err(e)
+            }
+            other => other,
         }
     }
 }
@@ -438,7 +472,7 @@ impl Loop {
                     }
                 };
                 self.src_kind = info.kind;
-                self.cur_dest = if self.args.len() > 2 || self.dest_is_dir {
+                *self.cur_dest = if self.args.len() > 2 || self.dest_is_dir {
                     constructed_dest(self.dest(), self.src(), ctx.live_budget())?
                 } else {
                     bytes_in(self.dest(), ctx.live_budget())?
