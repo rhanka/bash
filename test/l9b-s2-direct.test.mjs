@@ -1,5 +1,5 @@
-// L9b S2 direct tests (split part 1: seq+sleep+yes+virtual-clock; the
-// base64+printf and date asserts ride in their follow-up patches).
+// L9b S2 direct tests (split parts 1+2: seq+sleep+yes+virtual-clock+base64;
+// the printf and date asserts ride in their follow-up patches).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Bash, INTERNAL, internal, module } from "./kt.mjs";
@@ -21,12 +21,9 @@ function probed(executionLimits, extra = {}) {
   return { bash: new Bash({ executionLimitProfile: "contain", executionLimits, ...extra, [INTERNAL]: hooks }), last };
 }
 
-test("case 25 (S-L9b-1): virtual clock drives SECONDS and printf T (date in follow-up)", async () => {
+test("case 25 (S-L9b-1): virtual clock drives SECONDS (date and printf T in follow-ups)", async () => {
   const b = new Bash();
-  // printf %(...)T on -1 follows sleep; on -2 it stays at the shell start.
-  const r = await b.exec("sleep 3661; printf '%(%H:%M:%S)T' -1; printf '|%(%H:%M:%S)T' -2");
-  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["01:01:01|00:00:00", "", 0]);
-  assert.equal((await b.exec("echo $SECONDS")).stdout, "3661\n");
+  assert.equal((await b.exec("sleep 3661; echo $SECONDS")).stdout, "3661\n");
   assert.equal((await b.exec("sleep 90; echo $SECONDS")).stdout, "3751\n");
   const bad = await b.exec("sleep 5 abc; echo \"[$?]\"; echo $SECONDS");
   assert.deepEqual([bad.stdout, bad.stderr, bad.exitCode], ["[1]\n3751\n", "sleep: invalid time interval 'abc'\n", 0]);

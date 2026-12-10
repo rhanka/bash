@@ -1,6 +1,4 @@
 // L9b S2 parity replay + Group D direct asserts (case 33, proposed S-L9b-4).
-// Case 22 steps 4-5 now match the recorded snapshots (nameref chase and array
-// scalar read fixed under BR01-EX1), so no exclusion row is keyed for them.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -50,30 +48,4 @@ test("l9b-s2/33-seq-outputcap (Group D S-L9b-4): Fail::Output text, step 1 stric
     const r = await bash.exec(c.steps[i].script);
     assert.deepEqual([r.stdout, r.stderr, r.exitCode], expected[i], `step ${i}: ${c.steps[i].script}`);
   }
-});
-
-test("l9b-s2/22-printf-v-scope: every step matches the snapshot (BR01-EX1)", async () => {
-  const c = JSON.parse(readFileSync(path("../cases/l9b-s2/22-printf-v-scope.case.json"), "utf8"));
-  const snap = JSON.parse(readFileSync(path("../cases/l9b-s2/22-printf-v-scope.snap.json"), "utf8"));
-  const flags = [];
-  const bash = new Bash({
-    cwd: c.cwd,
-    coverage: { hit: (f) => { if (f.startsWith("cmd:flag:")) flags.push(f); } },
-  });
-  // Every step asserts snapshot equality, steps 4-5 included: step 4 reads
-  // the new scalar while ${a[0]} keeps its element, and step 5 writes through
-  // the nameref to its target (BR01-EX1).
-  for (let i = 0; i < c.steps.length; i++) {
-    const step = c.steps[i];
-    const r = await bash.exec(step.script, step.stdin !== undefined ? { stdin: step.stdin } : {});
-    const expected = [snap.steps[i].stdout, snap.steps[i].stderr, snap.steps[i].exitCode];
-    assert.deepEqual([r.stdout, r.stderr, r.exitCode], expected, `step ${i}: ${step.script}`);
-  }
-  assert.deepEqual(flags, [
-    "cmd:flag:printf:-v", "cmd:flag:printf:-v", "cmd:flag:printf:-v",
-    "cmd:flag:printf:-v", "cmd:flag:printf:-v", "cmd:flag:printf:-v",
-  ]);
-  // The snapshot's final fs is empty and no step writes a file.
-  assert.deepEqual(snap.fs, {});
-  assert.deepEqual(await bash.fs.readdir("/home/user"), []);
 });
