@@ -90,3 +90,108 @@ fn clear_only_for_exact_first_dash_c() -> Result<(), String> {
     )
 }
 
+#[test]
+fn json_string_escapes_decode() -> Result<(), String> {
+    check_stdout(
+        "history",
+        &[(b"BASH_HISTORY", b"[\"a\\nb\",\"q\\\"x\",\"back\\\\slash\",\"slash\\/y\",\"\\u0041\\u00e9\",\"pair\\ud83d\\ude00\"]", false)],
+        "    1  a\nb\n    2  q\"x\n    3  back\\slash\n    4  slash/y\n    5  A\u{e9}\n    6  pair\u{1f600}\n",
+    )
+}
+
+#[test]
+fn json_lone_surrogates_become_replacement() -> Result<(), String> {
+    check_stdout(
+        "history",
+        &[(b"BASH_HISTORY", b"[\"lone\\ud83dX\",\"low\\ude00\",\"\\ud83d\\u0041\"]", false)],
+        "    1  lone\u{fffd}X\n    2  low\u{fffd}\n    3  \u{fffd}A\n",
+    )
+}
+
+#[test]
+fn json_nul_escape_prints_nul_byte() -> Result<(), String> {
+    check_stdout("history", &[(b"BASH_HISTORY", b"[\"a\\u0000b\"]", false)], "    1  a\0b\n")
+}
+
+#[test]
+fn json_numbers_use_js_formatting() -> Result<(), String> {
+    check_stdout(
+        "history",
+        &[(b"BASH_HISTORY", b"[1,-1,1.5,0,-0,1e21,1e-7,123456789012345678,1e999,-1e999,0.1,100]", false)],
+        "    1  1\n    2  -1\n    3  1.5\n    4  0\n    5  0\n    6  1e+21\n    7  1e-7\n    8  123456789012345680\n    9  Infinity\n   10  -Infinity\n   11  0.1\n   12  100\n",
+    )
+}
+
+#[test]
+fn json_literals_and_compound_entries() -> Result<(), String> {
+    check_stdout(
+        "history",
+        &[(b"BASH_HISTORY", b"[true,false,null,[1,2],{\"a\":1},[],{},[1,[2,null],true]]", false)],
+        "    1  true\n    2  false\n    3  null\n    4  1,2\n    5  [object Object]\n    6  \n    7  [object Object]\n    8  1,2,,true\n",
+    )
+}
+
+#[test]
+fn json_non_array_top_level_values() -> Result<(), String> {
+    for value in [&b"{}"[..], b"{\"a\":1}", b"42", b"true", b"1.5"] {
+        check_stdout("history; echo rc:$?", &[(b"BASH_HISTORY", value, false)], "rc:0\n")?;
+    }
+    check_stdout(
+        "history; echo rc:$?; history 2; echo rc:$?",
+        &[(b"BASH_HISTORY", b"\"text\"", false)],
+        "    1  t\n    2  e\n    3  x\n    4  t\nrc:0\n    3  x\n    4  t\nrc:0\n",
+    )
+}
+
+#[test]
+fn json_top_level_null_reports_reference_diagnostic() -> Result<(), String> {
+    let (code, out, err, _) = run("history; echo rc:$?", &[(b"BASH_HISTORY", b"null", false)])?;
+    let want_err = "history: Cannot read properties of null (reading 'length')\n";
+    if (code, out.as_str(), err.as_str()) == (0, "rc:1\n", want_err) {
+        Ok(())
+    } else {
+        Err(std::format!("null top level: got code={code} out={out:?} err={err:?}"))
+    }
+}
+
+#[test]
+fn json_invalid_texts_list_nothing() -> Result<(), String> {
+    for value in [
+        &b"notjson"[..],
+        b"",
+        b"   ",
+        b"[\"a\"] trailing",
+        b"[\"a\",]",
+        b"[1,2",
+        b"[\"a\"]x",
+        b"[\"a\tb\"]",
+        b"[01]",
+        b"{\"a\":}",
+        b"nul",
+        b"[1e]",
+    ] {
+        check_stdout("history; echo rc:$?", &[(b"BASH_HISTORY", value, false)], "rc:0\n")?;
+    }
+    check_stdout("history", &[(b"BASH_HISTORY", b"[ \"a\" , \"b\" ]", false)], "    1  a\n    2  b\n")
+}
+
+#[test]
+fn json_deep_nesting_is_bounded() -> Result<(), String> {
+    let deep = std::format!("[{}1{}]", "[".repeat(300), "]".repeat(300));
+    check_stdout("history; echo rc:$?", &[(b"BASH_HISTORY", deep.as_bytes(), false)], "rc:0\n")?;
+    let nested = std::format!("[{}1{}]", "[".repeat(10), "]".repeat(10));
+    check_stdout("history", &[(b"BASH_HISTORY", nested.as_bytes(), false)], "    1  1\n")
+}
+
+#[test]
+fn clear_preserves_exported_flag() -> Result<(), String> {
+    let (_, _, _, exported) = run("export BASH_HISTORY='[\"a\"]'; history -c", &[])?;
+    if exported != Some(true) {
+        return Err(std::format!("exported after clear of exported var: {exported:?}"));
+    }
+    let (_, _, _, created) = run("history -c", &[])?;
+    if created != Some(false) {
+        return Err(std::format!("exported after clear creating the var: {created:?}"));
+    }
+    Ok(())
+}
