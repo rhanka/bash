@@ -1,0 +1,45 @@
+{
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/mytool": {
+      "content": "x\n",
+      "mode": 493
+    },
+    "/home/user/notexec": {
+      "content": "x\n",
+      "mode": 420
+    }
+  },
+  "id": "l9b-s1/12-which-path",
+  "steps": [
+    {
+      "script": "which mytool"
+    },
+    {
+      "script": "PATH=/home/user:/usr/bin:/bin which mytool"
+    },
+    {
+      "script": "PATH=:/usr/bin which mytool"
+    },
+    {
+      "script": "PATH= which cat"
+    },
+    {
+      "script": "unset PATH; which cat"
+    },
+    {
+      "script": "which cd"
+    },
+    {
+      "script": "which echo"
+    },
+    {
+      "script": "which printf"
+    }
+  ],
+  "tags": [
+    "s1",
+    "which"
+  ],
+  "title": "which PATH handling and builtin exclusion"
+}
