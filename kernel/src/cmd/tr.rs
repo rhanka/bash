@@ -494,24 +494,17 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         return support::help(ctx, HELP);
     }
     let budget = ctx.live_budget().clone();
-    let mut frame = TrFrame {
-        args,
-        started: false,
-        finalized: false,
-        complement: false,
-        delete: false,
-        has_second: false,
-        squeeze_kind: 0,
-        s1: KBytes::new_in(&budget),
-        s2: KBytes::new_in(&budget),
-        input: KBytes::new_in(&budget),
-        in_pos: 0,
-        scanned: 0,
-        prev: KBytes::new_in(&budget),
-        out: KBytes::new_in(&budget),
-        written: 0,
-    };
-    let poll = frame.resume_inner(ctx, None)?;
+    let mut frame: KVec<KBytes> = KVec::new_in(&budget);
+    let mut args_flat: KBytes = KBytes::new_in(&budget);
+    args_append(&mut args_flat, args.as_slice())?;
+    frame.try_push(args_flat)?;
+    for _ in 0..5 {
+        frame.try_push(KBytes::new_in(&budget))?;
+    }
+    let mut state: KBytes = KBytes::new_in(&budget);
+    state.try_extend_from_slice(&[0u8; 25])?;
+    frame.try_push(state)?;
+    let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
         ctx.suspend(dyn_frame(boxed));
@@ -731,12 +724,6 @@ impl TrFrame {
             self.written = end;
         }
         Ok(CmdPoll::Done(0))
-    }
-}
-
-impl CmdFrame for TrFrame {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        self.resume_inner(ctx, outcome)
     }
 }
 
