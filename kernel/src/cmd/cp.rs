@@ -114,20 +114,6 @@ pub(crate) fn scan(
     Ok(Ok(Scanned { flags, operands }))
 }
 
-/// Appends `parts` to a buffered output, charging one work unit per chunk (section 4.1 rule 5).
-#[inline(never)]
-pub(crate) fn buf_to(buf: &mut KVec<u8>, ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
-    let mut total = 0u64;
-    for part in parts {
-        total = total.checked_add(part.len() as u64).ok_or(Fail::Output)?;
-    }
-    ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64).max(1))?;
-    for part in parts {
-        buf.try_extend_from_slice(part)?;
-    }
-    Ok(())
-}
-
 pub(crate) const P_SRC_STAT: u8 = 1;
 pub(crate) const P_WALK1: u8 = 2;
 pub(crate) const P_WALK2: u8 = 3;
@@ -245,21 +231,19 @@ impl Loop {
         self.failed = true;
         let src = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
         let dst = self.cur_dest.as_slice();
+        let before = self.err.len();
         match what {
-            0 => {
-                let before = self.err.len();
-                fs_err::diag_to(&mut self.err, "cp", "stat", src, code)?;
-                ctx.charge_work(((self.err.len() - before) as u64).div_ceil(BYTE_CHUNK as u64).max(1))
-            }
-            1 => buf_to(&mut self.err, ctx, &[b"cp: -r not specified; omitting directory '", src, b"'\n"]),
-            2 => buf_to(&mut self.err, ctx, &[b"cp: '", src, b"' and '", dst, b"' are the same file\n"]),
-            3 => buf_to(&mut self.err, ctx, &[b"cp: cannot copy a directory, '", src, b"', into itself, '", dst, b"'\n"]),
+            0 => fs_err::diag_to(&mut self.err, "cp", "stat", src, code)?,
+            1 => fs_err::append_parts(&mut self.err, &[b"cp: -r not specified; omitting directory '".as_slice(), src, b"'\n".as_slice()])?,
+            2 => fs_err::append_parts(&mut self.err, &[b"cp: '".as_slice(), src, b"' and '".as_slice(), dst, b"' are the same file\n".as_slice()])?,
+            3 => fs_err::append_parts(&mut self.err, &[b"cp: cannot copy a directory, '".as_slice(), src, b"', into itself, '".as_slice(), dst, b"'\n".as_slice()])?,
             6 => {
                 let real = self.dst_real.as_ref().map_or(dst, KBytes::as_slice);
-                buf_to(&mut self.err, ctx, &[b"cp: cannot copy '", src, b"': EEXIST: file already exists, mkdir '", real, b"'\n"])
+                fs_err::append_parts(&mut self.err, &[b"cp: cannot copy '".as_slice(), src, b"': EEXIST: file already exists, mkdir '".as_slice(), real, b"'\n".as_slice()])?
             }
-            _ => buf_to(&mut self.err, ctx, &[b"cp: cannot copy '", src, b"' to '", dst, b"': ", fs_err::reason(code).as_bytes(), b"\n"]),
+            _ => fs_err::cannot_to(&mut self.err, "cp", "copy", src, dst, code)?,
         }
+        ctx.charge_work(((self.err.len() - before) as u64).div_ceil(BYTE_CHUNK as u64).max(1))
     }
     /// Same-file and into-itself checks on lexically canonical paths, then the act phase.
     #[inline(never)]
@@ -432,7 +416,9 @@ impl Loop {
                         if self.flags & F_VERBOSE != 0 {
                             let src = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
                             let dst = self.cur_dest.as_slice();
-                            buf_to(&mut self.out, ctx, &[b"'", src, b"' -> '", dst, b"'\n"])?;
+                            let before = self.out.len();
+                            fs_err::append_parts(&mut self.out, &[b"'".as_slice(), src, b"' -> '".as_slice(), dst, b"'\n".as_slice()])?;
+                            ctx.charge_work(((self.out.len() - before) as u64).div_ceil(BYTE_CHUNK as u64).max(1))?;
                         }
                         self.next_src();
                     }

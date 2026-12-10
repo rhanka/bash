@@ -26,12 +26,24 @@ pub(crate) fn reason(code: Code) -> &'static str {
     }
 }
 
-/// Appends `<cmd>: cannot <verb> '<operand>': <reason>\n` to `out` (the buffered form of `diag`).
-pub(crate) fn diag_to(out: &mut KVec<u8>, cmd: &str, verb: &str, operand: &[u8], code: Code) -> Result<(), Fail> {
-    for part in [cmd.as_bytes(), b": cannot ".as_slice(), verb.as_bytes(), b" '".as_slice(), operand, b"': ".as_slice(), reason(code).as_bytes(), b"\n".as_slice()] {
+/// Appends every part to `out` (the shared buffered append behind the builders below).
+#[inline(never)]
+pub(crate) fn append_parts(out: &mut KVec<u8>, parts: &[&[u8]]) -> Result<(), Fail> {
+    for part in parts {
         out.try_extend_from_slice(part)?;
     }
     Ok(())
+}
+
+/// Appends `<cmd>: cannot <verb> '<operand>': <reason>\n` to `out` (the buffered form of `diag`).
+pub(crate) fn diag_to(out: &mut KVec<u8>, cmd: &str, verb: &str, operand: &[u8], code: Code) -> Result<(), Fail> {
+    append_parts(out, &[cmd.as_bytes(), b": cannot ".as_slice(), verb.as_bytes(), b" '".as_slice(), operand, b"': ".as_slice(), reason(code).as_bytes(), b"\n".as_slice()])
+}
+
+/// Appends `<cmd>: cannot <verb> '<src>' to '<dst>': <reason>\n` to `out` (the two-operand form of `diag_to`).
+#[inline(never)]
+pub(crate) fn cannot_to(out: &mut KVec<u8>, cmd: &str, verb: &str, src: &[u8], dst: &[u8], code: Code) -> Result<(), Fail> {
+    append_parts(out, &[cmd.as_bytes(), b": cannot ".as_slice(), verb.as_bytes(), b" '".as_slice(), src, b"' to '".as_slice(), dst, b"': ".as_slice(), reason(code).as_bytes(), b"\n".as_slice()])
 }
 
 /// `<cmd>: cannot <verb> '<operand>': <reason>\n` on stderr, status `status` returned by the caller.
