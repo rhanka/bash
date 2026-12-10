@@ -2,24 +2,12 @@ use super::support::{self, lines::{ix_at, ix_count, line_bytes, line_frame, Line
 use super::{dyn_frame, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll};
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::Code;
-use crate::mem::{MemError, TryClone};
+use crate::mem::TryClone;
 use crate::util::bytes_in;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "uniq", kind: CommandKind::Standard, flags: &["-c", "-d", "-u", "-i"], start }];
 
 const HELP: &str = "uniq - report or omit repeated lines\n\nUsage: uniq [OPTION]... [INPUT [OUTPUT]]\n\nOptions:\n  -c, --count        prefix lines by the number of occurrences\n  -d, --repeated     only print duplicate lines\n  -i, --ignore-case  ignore case when comparing\n  -u, --unique       only print unique lines\n      --help         display this help and exit\n";
-
-fn reason(code: Code) -> &'static str {
-    match code {
-        Code::NotFound => "No such file or directory", Code::Exists => "File exists",
-        Code::NotDirectory => "Not a directory", Code::IsDirectory => "Is a directory",
-        Code::NotEmpty => "Directory not empty", Code::Permission => "Permission denied",
-        Code::Invalid => "Invalid argument", Code::TooLarge => "File too large",
-        Code::Busy => "Device or resource busy", Code::CrossDevice => "Invalid cross-device link",
-        Code::ReadOnly => "Read-only file system", Code::LinkLoop => "Too many levels of symbolic links",
-        _ => "Input/output error",
-    }
-}
 
 #[inline(never)]
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
@@ -209,11 +197,11 @@ pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Optio
                     VfsPoll::Pending(poll) => return Ok(poll),
                     VfsPoll::Ready(res) => match res {
                         Ok(_) => {}
-                        Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
+                        Err(Code::NoSpace) => return Err(support::fs_err::fail_of(Code::NoSpace)),
                         Err(code) => {
                             f.write_failed = true;
                             let out = f.output.as_ref().map_or(b"".as_slice(), KBytes::as_slice);
-                            support::write_stderr_parts(ctx, &[b"uniq: cannot write '", out, b"': ", reason(code).as_bytes(), b"\n"])?;
+                            support::write_stderr_parts(ctx, &[b"uniq: cannot write '", out, b"': ", support::fs_err::reason(code).as_bytes(), b"\n"])?;
                         }
                     },
                 }

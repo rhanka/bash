@@ -48,10 +48,12 @@ whole-input line filters `uniq`, `tac`, `rev`, `nl`, `paste`, plus the shared
   `slice.rs` gains fields and kind dispatch only, `head`/`tail` behaviour is
   unchanged, and no frame leaks when dropped while suspended; rollback — revert
   the fix-round commits.
-- Note: the `uniq` OUTPUT write diagnostic of spec 5.13
-  names `fs_err::diag` (owner S5, not on this base and not in this slice's
-  allowed paths); it is rendered locally in `uniq.rs` with the identical words
-  of the 4.2 table, so no `fs_err.rs` file is created here.
+- `BR02-EX1` (review-111-r2 fix round): reason — NB1 needs uniq's private
+  errno words replaced by the shared `support/fs_err` (spec 2.4 item 3
+  consumer-creates rule); impact — `fs_err.rs` is created byte-identical to
+  the S5 owner copy (`reason`/`fail_of`), `uniq` calls it, and S5 drops its
+  copy at rebase; rollback — revert the fix-round commits. This replaces the
+  earlier local rendering of the same words in `uniq.rs`.
 - Conditional path used as pre-declared above: `spec/lots/L9b.md` amended for
   the rows the snapshots pinned (5.13 non-ASCII fold, 5.15 `rev` scan, 5.16
   `nl` START text and `2.5` width). No other conditional path touched.
