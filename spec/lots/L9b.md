@@ -85,7 +85,9 @@ running the recorder against the just-bash adapter from outside the worktree
 --out test/cases/l9b-s<n>`, black box; the builder never reads the adapter or any reference source and
 never edits a snapshot after recording it). A snapshot that contradicts a row tagged `ref` below is a spec
 issue: stop and report it; do not adapt the row and do not re-record to make a run pass (L9b-1 section 8,
-item 4).
+item 4). This stop covers a reverse `P-L9b-16` finding (kernel accepts, reference rejects, §5.8.1) with
+no exception: such a string is never reclassified as Group D on the lane's own authority, and joins
+`P-L9b-16` only with architect approval recorded in the report.
 
 Every behaviour below is tagged by its basis: `ref` (claimed observed on `just-bash@3.6.0` with
 black-box oracle probes for this spec, 09/12-10/12), `GNU` (a proposed divergence row of section 9.1,
@@ -739,10 +741,16 @@ years outside row 6/7's four-digit place — is invalid (`ref` for the probed on
 grammar's). The reference's own parser is a JavaScript `Date` parse and accepts strings outside this
 grammar (loose spacing, `GMT` suffixes, RFC forms, more than three fraction digits); reproducing it is
 out of scope, so every such string answers "invalid date" here — an intended divergence, proposed row
-`P-L9b-16` (§9.1), asserted by its Group D cases (§§6.2, 6.5). The row is bidirectional in obligation:
+`P-L9b-16` (§9.1), asserted by its Group D cases (§§6.2, 6.5). That forward direction (reference
+accepts, this grammar rejects) is the pre-authorized scope of the row. The reverse direction is not:
 the bounds above were tightened so no known kernel-accepts/reference-rejects string remains (day above
-31 and second 60 now reject on both sides), and any §6 recording that finds another one is added as a
-Group D step of this row, never left strict. This row also governs `touch -d`, which shares
+31 and second 60 now reject on both sides), so a §6 recording that finds another such string
+contradicts a `ref` field-bounds row and stops the lane as a spec issue (§1). The lane reports the
+reproducer and does not key it, re-record it or add it as a Group D step on its own authority. Only
+with architect approval, recorded in the report (§8), may such a string be reclassified as a
+`P-L9b-16` Group D step (with its §2.4 item 5 assertions and §7 gate 2 control); without that
+approval the grammar or the bounds row is fixed by spec amendment first, and the case stays strict
+until then. This row also governs `touch -d`, which shares
 `parse_date_ms` (§5.23 keeps its own `P-L9b-11` for the `@`/`-t`/`-r` behaviour on top of it).
 
 #### 5.8.2 Word scan and output forms (`ref`)
@@ -2499,7 +2507,7 @@ leaf lot and every rejected string fails with a diagnostic, never with other dat
 | `P-L9b-13` | `cp`, `mv` | Same-file and into-itself compare literal normalized keys (never `real_path`), and all two-path messages quote the constructed destination, never a resolved absolute path (§§5.26-5.27). Rollback: resolved-path comparison and printing (mismatches literal-key `transfer` on link cases) |
 | `P-L9b-14` | `ls -R` | Descends below symlinked directories (§5.31). Rollback: error on the second level below any operand reached through a symlink |
 | `P-L9b-15` | `ls -l` | Prints true permission bits via the shared mode string (§5.31). Rollback: constant per-kind strings via `mode_fmt` flag |
-| `P-L9b-16` | `date`, `touch -d` | The `-d` grammar is the closed table of §5.8.1 with its probed field bounds (day 1-31, no second 60, hour 24 only as `24:00`); strings the reference's JavaScript `Date` parse accepts outside it (RFC/GMT forms, loose spacing, over-long fractions) answer "invalid date", and any kernel-accepts/reference-rejects string a §6 recording finds joins this row's Group D steps (§§5.8.1, 5.23, 6.2, 6.5). Rollback: widen `parse_date_ms` row by row toward the JS grammar (no cheap exact rollback; refusing this row blocks `date -d` on those forms in a later lot instead) |
+| `P-L9b-16` | `date`, `touch -d` | The `-d` grammar is the closed table of §5.8.1 with its probed field bounds (day 1-31, no second 60, hour 24 only as `24:00`); strings the reference's JavaScript `Date` parse accepts outside it (RFC/GMT forms, loose spacing, over-long fractions) answer "invalid date" (§§5.8.1, 5.23, 6.2, 6.5). A reverse (kernel-accepts/reference-rejects) string a §6 recording finds does not join this row by itself: it stops the lane (§1, §5.8.1) and joins only with architect approval recorded in the report. Rollback: widen `parse_date_ms` row by row toward the JS grammar (no cheap exact rollback; refusing this row blocks `date -d` on those forms in a later lot instead) |
 | `P-L9b-17` | `cp`, `mv` | Directory transfers merge into an existing directory/symlink node (its metadata and extra entries kept), create fresh `0o755`/epoch directories otherwise, and replace only the exact destination node — directory metadata is never preserved and no subtree is replaced wholesale (§5.26). Rollback: a VFS `transfer` change preserving directory metadata and replacing subtrees wholesale (out of scope here; refusing this row blocks the S6 directory cases until that lot) |
 | `S-L9b-1` | `date`, `sleep`, `printf` | "Now" is the virtual clock unless granted (§§5.8.0, 5.10, 5.11) — EVOL D9/S11, a `sandbox` row by design, no rollback inside the sandbox |
 | `S-L9b-2` | `ls -l` dates | The recent/old window is measured against the same virtual now (§5.31); a consequence of `S-L9b-1` registered separately because scripts can observe it without `date` |
