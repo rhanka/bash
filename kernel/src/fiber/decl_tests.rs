@@ -195,6 +195,16 @@ fn assoc_decl_subscript_keeps_raw_key() -> Result<(), String> {
 }
 
 #[test]
+fn declare_g_direct_hidden_paths() -> Result<(), String> {
+    check("arr=(a b); f(){ local -a arr=(loc); declare -g arr[1]=G1; echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\"", 0, "in:loc\nout:a G1\n", "")?;
+    check("arr=(a b); f(){ local -a arr=(loc); declare -g arr[-1]=G; echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\"", 0, "in:loc\nout:a b\n", "")?;
+    check("f(){ local q=loc; declare -g q; echo \"in:$q\"; }; f; declare -p q; echo \"s:$?\"", 0, "in:loc\ndeclare -- q\ns:0\n", "")?;
+    check("declare -A m=([k]=glob); f(){ local m=locscalar; declare -g m[k2]=new; echo \"in:$m\"; }; f; echo \"out:${m[k2]}:${m[k]}\"", 0, "in:locscalar\nout:new:glob\n", "")?;
+    check("arr=(a); f(){ local arr=x; declare -g -A arr; echo \"in:$arr\"; }; f; echo \"out:${arr[*]}\"", 0, "in:x\nout:a\n", "bash: declare: arr: cannot convert indexed to associative array\n")?;
+    check("(readonly R=keep; f(){ local R=loc; declare -g R=hack; echo no; }; f; echo unreachable); echo d:$?", 0, "d:1\n", "bash: R: readonly variable\n")
+}
+
+#[test]
 fn declare_g_updates_hidden_global_array() -> Result<(), String> {
     check("arr=(a); f(){ local -a arr=(loc); declare -g -a arr=(glob1 glob2); echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\"", 0, "in:loc\nout:glob1 glob2\n", "")
 }

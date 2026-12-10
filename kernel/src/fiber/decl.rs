@@ -828,6 +828,129 @@ impl Fiber {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
+    fn mutate_hidden(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs: Option<&[u8]>, append: bool, sub: Option<(&[u8], &[u8])>, rebinding_n: bool, assoc_eff: bool, taken_s: &mut Option<EnvValue>, taken_a: &mut Option<ShellArray>) -> Result<(), Fail> {
+        let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        let mut idx_opt: Option<u64> = None;
+        let mut skip_sub = false;
+        if let (Some((_, raw_sub)), Some(_)) = (sub, rhs) {
+            if !assoc_eff {
+                let mut lhs = bytes_in(base, &self.live)?;
+                lhs.try_push(b'[')?;
+                lhs.try_extend_from_slice(raw_sub)?;
+                lhs.try_push(b']')?;
+                match self.subscript_idx(lhs.as_slice(), raw_sub)? {
+                    Some(v) => idx_opt = Some(v),
+                    None => skip_sub = true,
+                }
+            }
+        }
+        if skip_sub {
+            return Ok(());
+        }
+        if append && rhs.is_some() && sub.is_none() {
+            let prev_len = self.taken_elem0(taken_s, taken_a)?.len() as u64;
+            if prev_len + rhs.unwrap_or(b"").len() as u64 > self.shell.lim.vals[I_STRING_LENGTH] {
+                return Err(self.string_limit_fail(kind)?);
+            }
+        }
+        if rhs.is_some() && self.is_readonly(base) {
+            return Err(Fail::Readonly(bytes_in(base, &self.live)?));
+        }
+        if flags.assoc {
+            if let Some(ShellArray::Indexed(v)) = taken_a.as_ref() {
+                if !v.is_empty() {
+                    self.diag(&[b"declare: ", base, b": cannot convert indexed to associative array"], 1)?;
+                    return Ok(());
+                }
+            }
+        }
+        let rebinding = rebinding_n || (flags.clear & VarAttrs::NAMEREF != 0);
+        if flags.set != 0 {
+            self.arrays.set_attr(base, flags.set, &self.live)?;
+        }
+        if flags.clear != 0 {
+            self.arrays.clear_attr(base, flags.clear);
+        }
+        if rebinding_n {
+            if rhs.is_some() {
+                self.arrays.clear_attr(base, VarAttrs::INERT_NAMEREF);
+            } else if let Some(ev) = taken_s.as_ref() {
+                if !ev.value.is_empty() {
+                    if valid_ref_target(ev.value.as_slice()) {
+                        self.arrays.clear_attr(base, VarAttrs::INERT_NAMEREF);
+                    } else {
+                        self.arrays.set_attr(base, VarAttrs::INERT_NAMEREF, &self.live)?;
+                    }
+                }
+            }
+        }
+        if let (Some((_, raw_sub)), Some(rhs_val)) = (sub, rhs) {
+            if assoc_eff {
+                let key = super::super::expand::strip_key_quotes(raw_sub);
+                let prev_at: KBytes = match taken_a.as_ref() {
+                    Some(a) => match a.get_assoc(key) {
+                        Some(v) => bytes_in(v, &self.live)?,
+                        None => KBytes::new_in(&self.live),
+                    },
+                    None => KBytes::new_in(&self.live),
+                };
+                let final_val = self.subscript_final(kind, base, prev_at.as_slice(), rhs_val, append)?;
+                self.taken_ensure_assoc(taken_s, taken_a, true);
+                if let Some(a) = taken_a.as_mut() {
+                    a.set_assoc(key, final_val.as_slice(), false, cap, &self.live)?;
+                }
+            } else if let Some(idx) = idx_opt {
+                let prev_at: KBytes = match taken_a.as_ref() {
+                    Some(a) => match a.get_indexed(idx) {
+                        Some(v) => bytes_in(v, &self.live)?,
+                        None => KBytes::new_in(&self.live),
+                    },
+                    None => {
+                        if idx == 0 {
+                            match taken_s.as_ref() {
+                                Some(e) => bytes_in(e.value.as_slice(), &self.live)?,
+                                None => KBytes::new_in(&self.live),
+                            }
+                        } else {
+                            KBytes::new_in(&self.live)
+                        }
+                    }
+                };
+                let final_val = self.subscript_final(kind, base, prev_at.as_slice(), rhs_val, append)?;
+                if taken_a.is_none() {
+                    if let Some(ev) = taken_s.take() {
+                        let mut arr = ShellArray::Indexed(KVec::new_in(&self.live));
+                        arr.set_indexed(0, ev.value.as_slice(), false, cap, &self.live)?;
+                        *taken_a = Some(arr);
+                    } else {
+                        *taken_a = Some(ShellArray::Indexed(KVec::new_in(&self.live)));
+                    }
+                }
+                if let Some(a) = taken_a.as_mut() {
+                    a.set_indexed(idx, final_val.as_slice(), false, cap, &self.live)?;
+                }
+            }
+            self.arrays.clear_attr(base, VarAttrs::DECLARED);
+            return Ok(());
+        }
+        if rhs.is_none() {
+            if flags.assoc {
+                self.taken_ensure_assoc(taken_s, taken_a, true);
+            } else if taken_a.is_some() {
+                // Existing array binding stays (mirrors the live contains-key return).
+            } else if flags.indexed {
+                *taken_a = Some(ShellArray::Indexed(KVec::new_in(&self.live)));
+            } else if flags.set & VarAttrs::EXPORTED != 0 {
+                *taken_s = Some(self.plain_env_value(bytes_in(b"", &self.live)?, true)?);
+            } else if taken_s.is_none() {
+                self.arrays.set_attr(base, VarAttrs::DECLARED, &self.live)?;
+            }
+            return Ok(());
+        }
+        self.mutate_hidden_scalar(kind, flags, base, rhs.unwrap_or(b""), append, rebinding_n, rebinding, taken_s, taken_a)
+    }
+
     fn mutate_hidden_scalar(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs_val: &[u8], append: bool, rebinding_n: bool, rebinding: bool, taken_s: &mut Option<EnvValue>, taken_a: &mut Option<ShellArray>) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         let prev0 = self.taken_elem0(taken_s, taken_a)?;
