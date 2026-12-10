@@ -1,12 +1,16 @@
+use super::support::date_parse::{parse_date_ms, parse_stamp_ms};
 use super::support::fs_err;
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fs::Code;
+
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "touch", kind: CommandKind::Standard, flags: &["-a", "-c", "-d", "-m"], start }];
-#[allow(dead_code)]
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase { Load, RefStat, Stat, Utimes, Write }
+
 #[derive(Clone, Copy)]
 enum TimeSel { Date(usize, usize), Stamp(usize, usize), Ref(usize, usize) }
+
 fn requires_arg(ctx: &mut CmdCtx<'_>, letter: u8) -> Result<CmdPoll, Fail> {
     let text: &[u8] = match letter {
         b'd' => b"option requires an argument -- 'd'",
@@ -15,6 +19,19 @@ fn requires_arg(ctx: &mut CmdCtx<'_>, letter: u8) -> Result<CmdPoll, Fail> {
     };
     support::usage_error(ctx, "touch", text, 1)
 }
+
+fn invalid_date(ctx: &mut CmdCtx<'_>, text: &[u8]) -> Result<CmdPoll, Fail> {
+    let mut msg = KBytes::new_in(ctx.live_budget());
+    msg.try_extend_from_slice(b"invalid date format '")?;
+    msg.try_extend_from_slice(text)?;
+    msg.try_push(b'\'')?;
+    support::usage_error(ctx, "touch", &msg, 1)
+}
+
+fn sel_loc(args: &[KBytes], i: usize, off: usize) -> &[u8] {
+    args.get(i).and_then(|a| a.get(off..)).unwrap_or(b"")
+}
+
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     ctx.charge_work((args.len() as u64).saturating_add(1))?;
     let budget = ctx.live_budget();
@@ -67,10 +84,24 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     if ops.is_empty() { return support::usage_error(ctx, "touch", b"missing operand", 1); }
     let now_ms = i64::try_from(ctx.fiber.shell.virt_ms.get()).unwrap_or(i64::MAX);
-    let t = now_ms;
-    let phase = Phase::Load;
-    let cur = KBytes::new_in(budget);
-    let _ = sel;
+    let mut t = now_ms;
+    let mut phase = Phase::Load;
+    let mut cur = KBytes::new_in(budget);
+    match sel {
+        Some(TimeSel::Date(i, off)) => match parse_date_ms(sel_loc(&args, i, off), now_ms) {
+            Some(v) => t = v,
+            None => return invalid_date(ctx, sel_loc(&args, i, off)),
+        },
+        Some(TimeSel::Stamp(i, off)) => match parse_stamp_ms(sel_loc(&args, i, off), now_ms) {
+            Some(v) => t = v,
+            None => return invalid_date(ctx, sel_loc(&args, i, off)),
+        },
+        Some(TimeSel::Ref(i, off)) => {
+            cur.try_extend_from_slice(sel_loc(&args, i, off))?;
+            phase = Phase::RefStat;
+        }
+        None => {}
+    }
     let neither = !a_flag && !m_flag;
     let mut frame = Touch { args, ops, idx: 0, phase, in_flight: None, failed: false, cur, t, change_a: a_flag || neither, change_m: m_flag || neither, nocreate, atime: 0, mtime: 0 };
     let poll = frame.resume(ctx, None)?;
@@ -80,6 +111,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     Ok(poll)
 }
+
 struct Touch {
     args: KVec<KBytes>,
     ops: KVec<usize>,
@@ -116,13 +148,28 @@ impl CmdFrame for Touch {
                     VfsPoll::Ready(reply) => {
                         self.in_flight = None;
                         match (self.phase, reply) {
-                            (Phase::Stat, Ok(VfsReply::Info(_))) => self.advance(),
+                            (Phase::RefStat, Ok(VfsReply::Info(st))) => {
+                                self.t = st.mtime_ms;
+                                self.phase = Phase::Load;
+                            }
+                            (Phase::RefStat, Err(code)) => {
+                                if code == Code::NoSpace { return Err(fs_err::fail_of(code)); }
+                                support::write_stderr_parts(ctx, &[b"touch: failed to get attributes of '", &self.cur, b"': ", fs_err::reason(code).as_bytes(), b"\n"])?;
+                                return Ok(CmdPoll::Done(1));
+                            }
+                            (Phase::Stat, Ok(VfsReply::Info(st))) => {
+                                self.atime = if self.change_a { self.t } else { st.mtime_ms };
+                                self.mtime = if self.change_m { self.t } else { st.mtime_ms };
+                                self.phase = Phase::Utimes;
+                            }
                             (Phase::Stat, Err(Code::NotFound)) => {
                                 if self.nocreate { self.advance(); } else { self.phase = Phase::Write; }
                             }
                             (Phase::Stat, Err(code)) => { self.fail_diag(ctx, code)?; self.advance(); }
-                            (Phase::Utimes | Phase::Write, Ok(_)) => self.advance(),
-                            (Phase::Utimes | Phase::Write, Err(code)) => { self.fail_diag(ctx, code)?; self.advance(); }
+                            (Phase::Utimes, Ok(_)) => self.advance(),
+                            (Phase::Utimes, Err(code)) => { self.fail_diag(ctx, code)?; self.advance(); }
+                            (Phase::Write, Ok(_)) => self.advance(),
+                            (Phase::Write, Err(code)) => { self.fail_diag(ctx, code)?; self.advance(); }
                             _ => self.advance(),
                         }
                     }
