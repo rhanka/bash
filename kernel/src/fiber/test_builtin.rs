@@ -143,7 +143,7 @@ fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) 
     Ok(Ok(root))
 }
 
-enum TestTask { Eval(usize, usize), Not, Logic { and: bool, rhs: (usize, usize) } }
+enum TestTask { Eval(usize, usize), EvalNode(usize), Not, Logic { and: bool, rhs: (usize, usize) }, LogicNode { and: bool, rhs: usize } }
 
 fn unary2_node(args: &[KBytes], nodes: &mut KVec<Node>, budget: &Budget) -> Result<usize, Fail> {
     let a0 = args[0].as_slice();
@@ -250,6 +250,67 @@ impl TestFrame {
         self.tasks.clear();
     }
 
+    fn eval_node(&mut self, ctx: &mut CmdCtx<'_>, id: usize) -> Result<(), Fail> {
+        match self.nodes[id].kind {
+            NodeKind::False | NodeKind::Missing => self.vals.try_push(false)?,
+            NodeKind::Str(i) => { let v = !self.args[i].is_empty(); self.vals.try_push(v)?; }
+            NodeKind::Group(c) => self.tasks.try_push(TestTask::EvalNode(c))?,
+            NodeKind::Not(c) => { self.tasks.try_push(TestTask::Not)?; self.tasks.try_push(TestTask::EvalNode(c))?; }
+            NodeKind::And(l, r) => { self.tasks.try_push(TestTask::LogicNode { and: true, rhs: r })?; self.tasks.try_push(TestTask::EvalNode(l))?; }
+            NodeKind::Or(l, r) => { self.tasks.try_push(TestTask::LogicNode { and: false, rhs: r })?; self.tasks.try_push(TestTask::EvalNode(l))?; }
+            NodeKind::Unary(u, ai) => match u {
+                UnKind::Z => { let v = self.args[ai].is_empty(); self.vals.try_push(v)?; }
+                UnKind::N => { let v = !self.args[ai].is_empty(); self.vals.try_push(v)?; }
+                UnKind::Opt => { let v = ctx.fiber.eval_cond_option(&self.args[ai]); self.vals.try_push(v)?; }
+                UnKind::Var => match ctx.fiber.eval_cond_var_set(&self.args[ai]) {
+                    Ok(v) => self.vals.try_push(v)?,
+                    Err(e) if e.is_limit() => return Err(e),
+                    Err(Fail::Arith(m)) => { ctx.fiber.diag(&[b"conditional expression: ", &m], 1)?; self.abort(1); }
+                    Err(Fail::Nounset(n)) => { ctx.fiber.diag(&[b"conditional expression: ", &n, b": unbound variable"], 2)?; self.abort(2); }
+                    Err(Fail::BadSubstitution(t)) => { ctx.fiber.diag(&[b"conditional expression: ", &t], 2)?; self.abort(2); }
+                    Err(Fail::ParamExit(_)) => { ctx.fiber.diag(&[b"conditional expression: exit"], 2)?; self.abort(2); }
+                    Err(Fail::IndirectUnset(n)) => { ctx.fiber.diag(&[b"conditional expression: ", &n, b": invalid variable name"], 2)?; self.abort(2); }
+                    Err(other) => return Err(other),
+                },
+                UnKind::File(TestOp::CharDevice) => { let v = is_char_device(ctx.vfs(), ctx.cwd(), &self.args[ai]); self.vals.try_push(v)?; }
+                UnKind::File(TestOp::NotStored) => self.vals.try_push(false)?,
+                UnKind::File(op) => {
+                    if self.args[ai].contains(&0) { self.vals.try_push(false)?; }
+                    else { let access = VfsAccess::stat(ctx, &self.args[ai], op.follow())?; self.probe = Some(Probe::Stat(op, access)); }
+                }
+            },
+            NodeKind::Binary(op, l, r, entry) => {
+                if let Some(fop) = file_bin_op_of(op) {
+                    let lhs = bytes_in(&self.args[l], ctx.live_budget())?;
+                    let rhs = bytes_in(&self.args[r], ctx.live_budget())?;
+                    self.probe = Some(Probe::Bin(FileBinProbe::new(fop, lhs, rhs)));
+                    return Ok(());
+                }
+                let v = match op {
+                    CondBinOp::StrEq => self.args[l].as_slice() == self.args[r].as_slice(),
+                    CondBinOp::StrNe => self.args[l].as_slice() != self.args[r].as_slice(),
+                    CondBinOp::StrLt => cmp_utf16_bytes(&self.args[l], &self.args[r]) == Ordering::Less,
+                    CondBinOp::StrGt => cmp_utf16_bytes(&self.args[l], &self.args[r]) == Ordering::Greater,
+                    CondBinOp::Eq | CondBinOp::Ne | CondBinOp::Lt | CondBinOp::Le | CondBinOp::Gt | CondBinOp::Ge => {
+                        match (parse_test_int(&self.args[l]), parse_test_int(&self.args[r])) {
+                            (Some(a), Some(b)) => match op {
+                                CondBinOp::Eq => a == b, CondBinOp::Ne => a != b, CondBinOp::Lt => a < b,
+                                CondBinOp::Le => a <= b, CondBinOp::Gt => a > b, _ => a >= b,
+                            },
+                            _ => {
+                                if entry { self.abort(2); } else { self.vals.try_push(false)?; }
+                                return Ok(());
+                            }
+                        }
+                    }
+                    _ => false,
+                };
+                self.vals.try_push(v)?;
+            }
+        }
+        Ok(())
+    }
+
     fn step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
             if let Some(code) = self.done { return Ok(CmdPoll::Done(code)); }
@@ -274,6 +335,12 @@ impl TestFrame {
             if !ctx.fiber.tick() { self.tasks.try_push(task)?; return Ok(CmdPoll::Yield); }
             match task {
                 TestTask::Not => if let Some(v) = self.vals.last_mut() { *v = !*v; }
+                TestTask::EvalNode(id) => self.eval_node(ctx, id)?,
+                TestTask::LogicNode { and, rhs } => {
+                    let lhs = self.vals.pop().unwrap_or(false);
+                    if (and && !lhs) || (!and && lhs) { self.vals.try_push(lhs)?; }
+                    else { self.tasks.try_push(TestTask::EvalNode(rhs))?; }
+                }
                 TestTask::Logic { and, rhs } => {
                     let lhs = self.vals.pop().unwrap_or(false);
                     if (and && !lhs) || (!and && lhs) { self.vals.try_push(lhs)?; }
