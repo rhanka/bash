@@ -78,7 +78,7 @@ impl Fiber {
         }
     }
 
-    pub(super) fn exec_dirs(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+    fn exec_dirs(&mut self, args: &[KBytes]) -> Result<(), Fail> {
         let (mut verbose, mut long, mut per_line, mut clear, mut operands) = (false, false, false, false, 0usize);
         let mut end = false;
         for a in args {
@@ -118,6 +118,79 @@ impl Fiber {
             return Ok(());
         }
         self.print_dirs(verbose, long, per_line)
+    }
+
+    /// Operands of `pushd`/`popd`: any `-x` cluster is an invalid option, `--` ends options.
+    fn stack_ops(&mut self, cmd: &[u8], args: &[KBytes]) -> Result<Option<KVec<KBytes>>, Fail> {
+        let mut ops = KVec::new_in(&self.scratch);
+        let mut end = false;
+        for a in args {
+            let s = a.as_slice();
+            if !end && s == b"--" {
+                end = true;
+                continue;
+            }
+            if !end && s.len() > 1 && s[0] == b'-' {
+                self.diag(&[cmd, b": -", &s[1..2], b": invalid option"], 2)?;
+                return Ok(None);
+            }
+            ops.try_push(bytes_in(s, &self.scratch)?)?;
+        }
+        Ok(Some(ops))
+    }
+
+    fn exec_pushd(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        let Some(ops) = self.stack_ops(b"pushd", args)? else { return Ok(()); };
+        if ops.len() > 1 {
+            return self.diag(&[b"pushd: too many arguments"], 2);
+        }
+        self.dirs_sync_top()?;
+        if ops.is_empty() {
+            if self.dirs.len() < 3 {
+                return self.diag(&[b"pushd: no other directory"], 1);
+            }
+            let d2 = bytes_in(&self.dirs[2], &self.live)?;
+            let mut next = KVec::with_capacity_in(self.dirs.len() + 1, &self.live)?;
+            next.try_push(bytes_in(&d2, &self.live)?)?;
+            next.try_push(bytes_in(&self.dirs[0], &self.live)?)?;
+            next.try_push(bytes_in(&d2, &self.live)?)?;
+            for i in 1..self.dirs.len() {
+                if i != 2 {
+                    next.try_push(bytes_in(&self.dirs[i], &self.live)?)?;
+                }
+            }
+            self.dirs = next;
+            self.apply_cwd(&d2, false)?;
+            return self.print_dirs(false, false, false);
+        }
+        let target = bytes_in(&ops[0], &self.scratch)?;
+        let resolved = self.resolve_path(&self.cwd, &target)?;
+        if !self.dir_exists(&resolved) {
+            let mut msg = bytes_in(&target, &self.scratch)?;
+            msg.try_extend_from_slice(b": No such file or directory")?;
+            self.last_exit = 1;
+            return self.write_error(b"pushd", &msg);
+        }
+        let new_cwd = bytes_in(&resolved, &self.live)?;
+        let old_top = bytes_in(&self.dirs[0], &self.live)?;
+        self.dirs.try_insert(0, old_top)?;
+        self.apply_cwd(&new_cwd, false)?;
+        self.print_dirs(false, false, false)
+    }
+
+    fn exec_popd(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        let Some(ops) = self.stack_ops(b"popd", args)? else { return Ok(()); };
+        if !ops.is_empty() {
+            return self.diag(&[b"popd: too many arguments"], 2);
+        }
+        self.dirs_sync_top()?;
+        if self.dirs.len() < 2 {
+            return self.diag(&[b"popd: directory stack empty"], 1);
+        }
+        self.dirs.remove(0);
+        let top = bytes_in(&self.dirs[0], &self.live)?;
+        self.apply_cwd(&top, false)?;
+        self.print_dirs(false, false, false)
     }
 
 }
