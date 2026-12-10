@@ -266,7 +266,8 @@ impl Fiber {
     }
 
     /// Exec-time alias expansion (§4.4): builds the joined program text from the alias
-    /// value and the already-expanded argument words, then enters it as `ProgKind::Alias`.
+    /// value and the already-expanded argument words, then enters it with the name on
+    /// the active set and an `AliasPop` frame below its program.
     /// Returns `false` when the command is not an expandable alias call.
     #[inline(never)]
     pub(super) fn try_expand_alias(
@@ -345,10 +346,10 @@ impl Fiber {
             self.hit_coverage("bash:builtin:eval")?;
         }
         let live_text = bytes_in(&text, &self.live)?;
-        self.vm.alias_enter = Some(eff_name);
-        let res = self.parse_and_enter(live_text, b"eval", None, None);
-        drop(self.vm.alias_enter.take());
-        res?;
+        let active = bytes_in(&eff_name, &self.live)?;
+        self.vm.alias_active.try_push(active)?;
+        self.vm.frames.try_push(super::vm::Frame::AliasPop)?;
+        self.parse_and_enter(live_text, b"eval", None, None)?;
         Ok(true)
     }
 

@@ -103,7 +103,7 @@ pub(super) struct FuncBody {
 }
 
 pub(super) struct Vm {
-    frames: KVec<Frame>,
+    pub(super) frames: KVec<Frame>,
     /// The program whose AST ids the running frames hold.
     pub(super) cur: Option<KRc<Program>>,
     /// Set when a frame switched `cur`: `run_vm` re-enters with the new program.
@@ -117,8 +117,6 @@ pub(super) struct Vm {
     pub(super) source_tail: KVec<KBytes>,
     /// Names whose alias expansion is currently running (§4.4 active set).
     pub(super) alias_active: KVec<KBytes>,
-    /// Set by alias expansion so `parse_and_enter_kind` selects `ProgKind::Alias`.
-    pub(super) alias_enter: Option<KBytes>,
     pub(super) saved_source_tails: KVec<(u64, KVec<KBytes>)>,
     /// Line of the simple command being dispatched (`BASH_LINENO`).
     call_line: u32,
@@ -162,7 +160,6 @@ impl Vm {
             cur_source: None,
             source_tail: KVec::new_in(live),
             alias_active: KVec::new_in(live),
-            alias_enter: None,
             saved_source_tails: KVec::new_in(live),
             call_line: 0,
             pipes: KVec::new_in(live),
@@ -197,7 +194,7 @@ impl Drop for Vm {
     }
 }
 
-enum Frame {
+pub(super) enum Frame {
     StmtList {
         list: Span,
         index: usize,
@@ -279,6 +276,8 @@ enum Frame {
     Func(KBox<scope::FuncFrame>),
     ProgEnd(KBox<program::ProgEnd>),
     SourceLoad(KBox<source_io::SourceLoad>),
+    /// Pushed below an alias expansion's program; pops its name from the active set.
+    AliasPop,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -736,6 +735,9 @@ impl Fiber {
                     }
                 }
                 Frame::SetLastArg(arg) => self.last_arg = arg,
+                Frame::AliasPop => {
+                    drop(self.vm.alias_active.pop());
+                }
                 frame @ (Frame::StageEnd(_) | Frame::RedirSetup(_) | Frame::FdRestore(_) | Frame::ProcCleanup { .. }
                 | Frame::ShorthandRead | Frame::Define { .. }) => {
                     if let Some(step) = self.step_cold_io(program, frame)? { return Ok(Some(step)); }
