@@ -1,0 +1,11 @@
+{
+  "id": "l6a/52-div-subscript-above-max-safe-int",
+  "title": "Expected divergence V34 (S-L6a-5): declaration subscript above MAX_SAFE_INT rejected",
+  "tags": ["l6a-1", "divergence", "sandbox"],
+  "divergence": "V34",
+  "steps": [
+    {
+      "script": "a=(x); declare a[9007199254740991]=edge; echo \"max:$?:${#a[@]}\"; declare a[9007199254740992]=over; echo \"over:$?:${#a[@]}:${a[9007199254740991]}\"; typeset a[9223372036854775807]=imax ok=1; echo \"imax:$?:${#a[@]}:$ok\""
+    }
+  ]
+}
