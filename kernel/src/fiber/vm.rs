@@ -2193,6 +2193,7 @@ impl Fiber {
                 }
             }
             b"test" => return self.exec_test_builtin(args).map(Some),
+            b"let" => return self.exec_let_builtin(args).map(Some),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),
