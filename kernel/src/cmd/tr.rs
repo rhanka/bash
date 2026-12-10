@@ -404,8 +404,67 @@ fn expand_set(
     Ok(exp.out)
 }
 
-fn contains(set: &[KBytes], ch: &[u8]) -> bool {
-    set.iter().any(|c| c.as_slice() == ch)
+fn flat_append(out: &mut KBytes, items: &[KBytes]) -> Result<(), Fail> {
+    for it in items {
+        let n = u8::try_from(it.len()).map_err(|_| Fail::Output)?;
+        out.try_push(n)?;
+        out.try_extend_from_slice(it.as_slice())?;
+    }
+    Ok(())
+}
+
+fn flat_len(flat: &[u8]) -> usize {
+    let mut n = 0usize;
+    let mut pos = 0usize;
+    while let Some(&len) = flat.get(pos) {
+        pos = pos.saturating_add(1).saturating_add(usize::from(len));
+        n = n.saturating_add(1);
+    }
+    n
+}
+
+fn flat_get(flat: &[u8], idx: usize) -> Option<&[u8]> {
+    let mut pos = 0usize;
+    let mut i = 0usize;
+    while let Some(&len) = flat.get(pos) {
+        let start = pos.saturating_add(1);
+        let end = start.saturating_add(usize::from(len));
+        if i == idx {
+            return flat.get(start..end);
+        }
+        pos = end;
+        i = i.saturating_add(1);
+    }
+    None
+}
+
+fn flat_contains(flat: &[u8], ch: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while let Some(&len) = flat.get(pos) {
+        let start = pos.saturating_add(1);
+        let end = start.saturating_add(usize::from(len));
+        if flat.get(start..end) == Some(ch) {
+            return true;
+        }
+        pos = end;
+    }
+    false
+}
+
+fn flat_last_index(flat: &[u8], ch: &[u8]) -> Option<usize> {
+    let mut pos = 0usize;
+    let mut i = 0usize;
+    let mut found: Option<usize> = None;
+    while let Some(&len) = flat.get(pos) {
+        let start = pos.saturating_add(1);
+        let end = start.saturating_add(usize::from(len));
+        if flat.get(start..end) == Some(ch) {
+            found = Some(i);
+        }
+        pos = end;
+        i = i.saturating_add(1);
+    }
+    found
 }
 
 fn clone_char(budget: &Budget, ch: &[u8]) -> Result<KBytes, Fail> {
@@ -420,8 +479,8 @@ struct TrFrame {
     delete: bool,
     has_second: bool,
     squeeze_kind: u8,
-    s1: KVec<KBytes>,
-    s2: KVec<KBytes>,
+    s1: KBytes,
+    s2: KBytes,
     input: KBytes,
     in_pos: usize,
     scanned: usize,
@@ -443,8 +502,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         delete: false,
         has_second: false,
         squeeze_kind: 0,
-        s1: KVec::new_in(&budget),
-        s2: KVec::new_in(&budget),
+        s1: KBytes::new_in(&budget),
+        s2: KBytes::new_in(&budget),
         input: KBytes::new_in(&budget),
         in_pos: 0,
         scanned: 0,
@@ -462,7 +521,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 
 impl TrFrame {
     fn in_set1(&self, ch: &[u8]) -> bool {
-        contains(&self.s1, ch) != self.complement
+        flat_contains(self.s1.as_slice(), ch) != self.complement
     }
 
     fn init(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
@@ -514,14 +573,20 @@ impl TrFrame {
         }
         let has_second = operands.len() >= 2;
         let mut counter: u64 = 0;
-        let s1 = match operands.first() {
+        let set1 = match operands.first() {
             Some(first_set) => expand_set(ctx, first_set.as_slice(), false, 0, &mut counter)?,
             None => KVec::new_in(&budget),
         };
-        let mut s2: KVec<KBytes> = KVec::new_in(&budget);
+        let count1 = set1.len();
+        let mut s1: KBytes = KBytes::new_in(&budget);
+        flat_append(&mut s1, set1.as_slice())?;
+        let mut s2: KBytes = KBytes::new_in(&budget);
+        let mut count2 = 0usize;
         if has_second {
             if let Some(second) = operands.get(1) {
-                s2 = expand_set(ctx, second.as_slice(), true, s1.len(), &mut counter)?;
+                let set2 = expand_set(ctx, second.as_slice(), true, count1, &mut counter)?;
+                count2 = set2.len();
+                flat_append(&mut s2, set2.as_slice())?;
             }
         }
         let input_len = ctx.stdin().len();
@@ -533,7 +598,7 @@ impl TrFrame {
             return Err(support::limit(ctx, "tr", "input size", c_in, true, name));
         }
         let max_array = lim(ctx, I_ARRAY_ELEMENTS);
-        if s1.len() as u64 > max_array || s2.len() as u64 > max_array {
+        if count1 as u64 > max_array || count2 as u64 > max_array {
             return Err(support::limit(ctx, "tr", "array element", max_array, false, "maxArrayElements"));
         }
         let chunks = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
@@ -575,26 +640,20 @@ impl TrFrame {
             return clone_char(budget, ch);
         }
         if self.complement {
-            if contains(&self.s1, ch) {
+            if flat_contains(self.s1.as_slice(), ch) {
                 return clone_char(budget, ch);
             }
-            let last = self.s2.len().saturating_sub(1);
-            return match self.s2.get(last) {
-                Some(c) => clone_char(budget, c.as_slice()),
+            let last = flat_len(self.s2.as_slice()).saturating_sub(1);
+            return match flat_get(self.s2.as_slice(), last) {
+                Some(c) => clone_char(budget, c),
                 None => clone_char(budget, ch),
             };
         }
-        let mut found: Option<usize> = None;
-        for (idx, c) in self.s1.iter().enumerate() {
-            if c.as_slice() == ch {
-                found = Some(idx);
-            }
-        }
-        match found {
+        match flat_last_index(self.s1.as_slice(), ch) {
             Some(idx) => {
-                let pick = idx.min(self.s2.len().saturating_sub(1));
-                match self.s2.get(pick) {
-                    Some(c) => clone_char(budget, c.as_slice()),
+                let pick = idx.min(flat_len(self.s2.as_slice()).saturating_sub(1));
+                match flat_get(self.s2.as_slice(), pick) {
+                    Some(c) => clone_char(budget, c),
                     None => clone_char(budget, ch),
                 }
             }
@@ -612,7 +671,7 @@ impl TrFrame {
             self.translate(budget, ch)?
         };
         let squeezed = match self.squeeze_kind {
-            1 => contains(&self.s2, candidate.as_slice()),
+            1 => flat_contains(self.s2.as_slice(), candidate.as_slice()),
             2 => self.in_set1(candidate.as_slice()),
             _ => false,
         };
