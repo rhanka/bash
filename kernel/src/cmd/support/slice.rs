@@ -1,7 +1,7 @@
 //! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7),
 //! plus the folded state of the L9b S3 line filters (one drop glue for every frame).
 use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
-use super::lines::{K_REV, K_TAC};
+use super::lines::{K_NL, K_REV, K_TAC};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{check_out_cap, help, wants_help, Count, Dash, Inputs};
@@ -12,7 +12,7 @@ enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64
 
 pub(crate) const K_SLICE: u8 = 255;
 
-/// The one frame type of `head`/`tail` and the two S3 line filters. `sphase`
+/// The one frame type of `head`/`tail` and the three S3 line filters. `sphase`
 /// drives `head`/`tail`; `phase` (a small integer) drives the line filters,
 /// whose groups of fields are filled only by the command that owns them.
 pub(crate) struct SliceFrame {
@@ -23,6 +23,8 @@ pub(crate) struct SliceFrame {
     pub(crate) out_buf: KChunks, pub(crate) written: u64,
     pub(crate) line: KVec<u8>, pub(crate) rev: usize, pub(crate) text: bool,
     pub(crate) starts: KVec<usize>,
+    pub(crate) style: u8, pub(crate) fmt: u8, pub(crate) width: u64, pub(crate) sep: KBytes,
+    pub(crate) num: f64, pub(crate) incr: f64,
 }
 
 /// A frame of the given line kind (`K_SLICE` for `head`/`tail`), all state empty.
@@ -35,6 +37,8 @@ pub(crate) fn line_frame(kind: u8, inputs: Inputs, b: &Budget) -> SliceFrame {
         out_buf: KChunks::new_in(b), written: 0,
         line: KVec::new_in(b), rev: 0, text: false,
         starts: KVec::new_in(b),
+        style: b't', fmt: b'r', width: 6, sep: KBytes::new_in(b),
+        num: 1.0, incr: 1.0,
     }
 }
 
@@ -140,6 +144,7 @@ impl CmdFrame for SliceFrame {
         match self.lkind {
             K_TAC => super::super::cmd_tac::resume(self, ctx, outcome),
             K_REV => super::super::cmd_rev::resume(self, ctx, outcome),
+            K_NL => super::super::cmd_nl::resume(self, ctx, outcome),
             _ => self.resume_slice(ctx, outcome),
         }
     }
