@@ -477,33 +477,15 @@ impl Fiber {
                 end
             }
         };
+        // V36: associative declaration subscripts keep the raw key (plain-assign path).
         let assoc_sub = sub.is_some() && rhs.is_some() && self.assoc_eff_pre(kind, flags, target.as_slice(), local_eff);
         let mut idx_opt: Option<u64> = None;
         if let (Some((_, raw_sub)), Some(_)) = (sub, rhs) {
-            if assoc_sub {
-                // V36: associative declaration subscripts keep the raw key (plain-assign path).
-            } else if !raw_sub.is_empty() && raw_sub.iter().all(|b| b.is_ascii_digit()) {
-                let mut v: u64 = 0;
-                for &b in raw_sub {
-                    v = v.saturating_mul(10).saturating_add(u64::from(b - b'0'));
+            if !assoc_sub {
+                match self.subscript_idx(lhs, raw_sub)? {
+                    Some(v) => idx_opt = Some(v),
+                    None => return Ok(false),
                 }
-                if v > MAX_SAFE_INT {
-                    let line = super::super::expand::number(i64::from(self.current_line.max(1)));
-                    self.diag(&[b"line ", line.bytes(), b": ", lhs, b": bad array subscript"], 1)?;
-                    return Ok(false);
-                }
-                idx_opt = Some(v);
-            } else {
-                let v = self.eval_arith_str(raw_sub)?;
-                if v < 0.0 {
-                    return Ok(false);
-                }
-                if v > MAX_SAFE_INT as f64 {
-                    let line = super::super::expand::number(i64::from(self.current_line.max(1)));
-                    self.diag(&[b"line ", line.bytes(), b": ", lhs, b": bad array subscript"], 1)?;
-                    return Ok(false);
-                }
-                idx_opt = Some(v as u64);
             }
         }
         if append && rhs.is_some() && idx_opt.is_none() && sub.is_none() {
@@ -790,44 +772,21 @@ impl Fiber {
         Ok(())
     }
 
-    /// `declare -g` via a binding swap: run the normal operand logic on the hidden
-    /// global installed live, then swap it back into the outermost cell (P-L6a-5).
+    /// `declare -g` scalar/subscript/bare operands update the outermost shadowing cell
+    /// directly (§4.1 item 3, P-L6a-5): the visible local binding stays untouched.
     #[allow(clippy::too_many_arguments)]
     fn apply_hidden_global(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs: Option<&[u8]>, append: bool, sub: Option<(&[u8], &[u8])>, undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
         self.snapshot_hidden(base, undo)?;
-        let mut item = bytes_in(base, &self.live)?;
-        if let Some((_, raw_sub)) = sub {
-            item.try_push(b'[')?;
-            item.try_extend_from_slice(raw_sub)?;
-            item.try_push(b']')?;
-        }
-        if let Some(v) = rhs {
-            if append {
-                item.try_push(b'+')?;
-            }
-            item.try_push(b'=')?;
-            item.try_extend_from_slice(v)?;
-        }
-        let saved = self.swap_in_global(base)?;
-        let pre_cells = self.frame_cells();
-        let mut local_undo: KVec<DeclUndo> = KVec::new_in(&self.live);
-        let mut flags2 = *flags;
-        flags2.global = false;
-        let res = self.apply_operand(kind, &flags2, item.as_slice(), &mut local_undo);
-        if let Err(f) = &res {
-            if f.is_limit() {
-                let truncate = flags2.local_effective(kind, self.vm.call_depth);
-                self.rollback_undo(&mut local_undo, pre_cells, truncate);
-            }
-        }
-        self.swap_out_global(base, saved, pre_cells)?;
-        match res {
-            Ok(_) => Ok(()),
-            Err(f) => Err(f),
-        }
+        let (mut taken_s, mut taken_a) = self.take_hidden(base);
+        let rebinding_n = flags.set & VarAttrs::NAMEREF != 0;
+        let assoc_eff = flags.assoc || matches!(taken_a, Some(ShellArray::Assoc(_)));
+        let res = self.mutate_hidden(kind, flags, base, rhs, append, sub, rebinding_n, assoc_eff, &mut taken_s, &mut taken_a);
+        let exported_now = taken_s.as_ref().map_or_else(|| self.arrays.has_attr(base, VarAttrs::EXPORTED), |e| e.exported);
+        let declared_now = taken_s.is_none() && taken_a.is_none() && self.arrays.has_attr(base, VarAttrs::DECLARED);
+        self.put_hidden(base, taken_s, taken_a, exported_now, declared_now)?;
+        res
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     fn mutate_hidden(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs: Option<&[u8]>, append: bool, sub: Option<(&[u8], &[u8])>, rebinding_n: bool, assoc_eff: bool, taken_s: &mut Option<EnvValue>, taken_a: &mut Option<ShellArray>) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
@@ -951,6 +910,7 @@ impl Fiber {
         self.mutate_hidden_scalar(kind, flags, base, rhs.unwrap_or(b""), append, rebinding_n, rebinding, taken_s, taken_a)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn mutate_hidden_scalar(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs_val: &[u8], append: bool, rebinding_n: bool, rebinding: bool, taken_s: &mut Option<EnvValue>, taken_a: &mut Option<ShellArray>) -> Result<(), Fail> {
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
         let prev0 = self.taken_elem0(taken_s, taken_a)?;
@@ -1046,8 +1006,6 @@ impl Fiber {
         }
         Ok(Some(v as u64))
     }
-
-    /// `declare -g` array literal via the same binding swap.
 
     /// `declare -g` array literal via the same binding swap.
     #[allow(clippy::too_many_arguments)]
