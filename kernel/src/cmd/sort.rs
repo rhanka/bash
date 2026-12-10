@@ -1022,3 +1022,83 @@ impl SortFrame {
         Ok(())
     }
 
+    fn step_read(
+        &mut self,
+        ctx: &mut CmdCtx<'_>,
+        outcome: &mut Option<Outcome<'_>>,
+    ) -> Result<Option<CmdPoll>, Fail> {
+        loop {
+            if self.operands.is_empty() {
+                if self.stdin_taken {
+                    return self.finish_read(ctx).map(|_| None);
+                }
+                if ctx.should_yield() {
+                    return Ok(Some(CmdPoll::Yield));
+                }
+                self.take_stdin(ctx)?;
+                self.stdin_taken = true;
+                return self.finish_read(ctx).map(|_| None);
+            }
+            if self.read_cursor >= self.operands.len() {
+                return self.finish_read(ctx).map(|_| None);
+            }
+            if let Some(vfs) = self.read_in_flight.as_mut() {
+                match vfs.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(p) => return Ok(Some(p)),
+                    VfsPoll::Ready(reply) => {
+                        self.read_in_flight = None;
+                        match reply {
+                            Ok(VfsReply::Bytes(data)) => {
+                                ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64))?;
+                                let mut body = KBytes::new_in(&self.budget);
+                                for chunk in data.chunks() {
+                                    body.try_extend_from_slice(chunk)?;
+                                }
+                                self.push_body_lines(body.as_slice())?;
+                                self.read_cursor += 1;
+                            }
+                            Ok(_) => {
+                                let op = self.operand_at(self.read_cursor);
+                                return Ok(Some(self.file_error(ctx, op.as_slice())?));
+                            }
+                            Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
+                            Err(_) => {
+                                let op = self.operand_at(self.read_cursor);
+                                return Ok(Some(self.file_error(ctx, op.as_slice())?));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if ctx.should_yield() {
+                return Ok(Some(CmdPoll::Yield));
+            }
+            let op = self.operand_at(self.read_cursor);
+            if op.as_slice() == b"-" {
+                self.take_stdin(ctx)?;
+                self.read_cursor += 1;
+                continue;
+            }
+            if op.is_empty() || op.as_slice().contains(&0) {
+                return Ok(Some(self.file_error(ctx, op.as_slice())?));
+            }
+            self.read_in_flight = Some(VfsAccess::read_all(ctx, op.as_slice(), u64::MAX)?);
+        }
+    }
+
+    fn operand_at(&self, idx: usize) -> KBytes {
+        let slice = self.operands.get(idx).map(|o| o.as_slice()).unwrap_or(b"");
+        bytes_in(slice, &self.budget).unwrap_or_else(|_| KBytes::new_in(&self.budget))
+    }
+
+    fn finish_read(&mut self, _ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        if self.global & C != 0 {
+            self.phase = Phase::Check;
+            Ok(())
+        } else {
+            self.begin_sort()
+        }
+    }
+}
+
