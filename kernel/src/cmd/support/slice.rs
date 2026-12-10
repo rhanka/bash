@@ -17,7 +17,7 @@ pub(crate) enum LeafKind { Head, Comm, Expand, Unexpand, Fold, Column, Join }
 pub(crate) struct SliceFrame {
     pub kind: LeafKind,
     cmd: &'static str, head: bool, mode: SliceMode, count: Count, show_headers: bool,
-    pub inputs: Inputs, ranges: KVec<(u64, u64)>, scan: RangeScan, pub phase: Phase,
+    pub inputs: Inputs, range_starts: KVec<u64>, range_ends: KVec<u64>, scan: RangeScan, pub phase: Phase,
     pub lines: LineScan,
     pub out_buf: KChunks, pub written: u64,
     pub sep: Option<KBytes>, pub out_sep: Option<KBytes>,
@@ -36,7 +36,7 @@ pub(crate) struct SliceFrame {
 pub(crate) fn leaf_frame(kind: LeafKind, inputs: Inputs, budget: &Budget) -> SliceFrame {
     SliceFrame {
         kind, cmd: "", head: false, mode: SliceMode::Lines, count: Count { value: 0, from_start: false }, show_headers: false,
-        inputs, ranges: KVec::new_in(budget), scan: RangeScan::default(), phase: LeafPhase::Acquire,
+        inputs, range_starts: KVec::new_in(budget), range_ends: KVec::new_in(budget), scan: RangeScan::default(), phase: LeafPhase::Acquire,
         lines: LineScan::new(budget),
         out_buf: KChunks::new_in(budget), written: 0,
         sep: None, out_sep: None,
@@ -66,7 +66,7 @@ fn copy_seg(dst: &mut [u8], filled: &mut usize, seg: &[u8], seg_start: usize, po
 impl SliceFrame {
     fn prepare_output(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let mut total: u64 = 0;
-        for (i, (inp, &(start, end))) in self.inputs.inputs().iter().zip(self.ranges.iter()).enumerate() {
+        for (i, ((inp, &start), &end)) in self.inputs.inputs().iter().zip(self.range_starts.iter()).zip(self.range_ends.iter()).enumerate() {
             if self.show_headers {
                 let op_len = inp.operand.and_then(|oi| self.inputs.operands().get(oi)).map_or(0, KBytes::len) as u64;
                 total = total.checked_add(op_len.checked_add(9 + u64::from(i > 0)).ok_or(Fail::Output)?).ok_or(Fail::Output)?;
@@ -90,7 +90,7 @@ impl SliceFrame {
         let mut buf = [0u8; BYTE_CHUNK];
         while idx < self.inputs.inputs().len() {
             let Some(inp) = self.inputs.inputs().get(idx) else { break; };
-            let Some(&(start, end)) = self.ranges.get(idx) else { break; };
+            let (Some(&start), Some(&end)) = (self.range_starts.get(idx), self.range_ends.get(idx)) else { break; };
             if self.show_headers {
                 let op = inp.operand.and_then(|oi| self.inputs.operands().get(oi)).map_or(b"".as_slice(), KBytes::as_slice);
                 let (prefix, suffix): (&[u8], &[u8]) = (if idx > 0 { b"\n==> " } else { b"==> " }, b" <==\n");
@@ -117,7 +117,7 @@ impl SliceFrame {
             }
             idx = idx.saturating_add(1);
             hdr_pos = 0;
-            data_pos = self.ranges.get(idx).map_or(0, |&(s, _)| s);
+            data_pos = self.range_starts.get(idx).copied().unwrap_or(0);
         }
         self.inputs.write_failures(ctx)?;
         Ok(CmdPoll::Done(i32::from(self.inputs.any_failed())))
@@ -131,16 +131,16 @@ impl SliceFrame {
             self.phase = Phase::Compute;
         }
         if matches!(self.phase, Phase::Compute) {
-            while self.ranges.len() < self.inputs.inputs().len() {
-                let idx = self.ranges.len();
+            while self.range_starts.len() < self.inputs.inputs().len() {
+                let idx = self.range_starts.len();
                 let Some(inp) = self.inputs.inputs().get(idx) else { break; };
                 match poll_range(ctx, &inp.data, self.head, self.mode, self.count, &mut self.scan)? {
-                    Some(range) => { self.ranges.try_push(range)?; self.scan = RangeScan::default(); }
+                    Some(range) => { self.range_starts.try_push(range.0)?; self.range_ends.try_push(range.1)?; self.scan = RangeScan::default(); }
                     None => return Ok(CmdPoll::Yield),
                 }
             }
             self.prepare_output(ctx)?;
-            let init_pos = self.ranges.first().map_or(0, |&(s, _)| s);
+            let init_pos = self.range_starts.first().copied().unwrap_or(0);
             self.phase = Phase::Write { idx: 0, hdr_pos: 0, data_pos: init_pos };
         }
         if let Phase::Write { idx, hdr_pos, data_pos } = self.phase {
@@ -174,14 +174,12 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
     let show_headers = !opts.operands.is_empty()
         && (opts.headers == HeaderMode::Always || (opts.headers == HeaderMode::Auto && opts.operands.len() >= 2));
     let inputs = Inputs::new(ctx, cmd, opts.operands, Dash::Path)?;
-    let ranges = KVec::new_in(ctx.live_budget());
     let mut frame = leaf_frame(LeafKind::Head, inputs, ctx.live_budget());
     frame.cmd = cmd;
     frame.head = head;
     frame.mode = opts.mode;
     frame.count = opts.count;
     frame.show_headers = show_headers;
-    frame.ranges = ranges;
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
