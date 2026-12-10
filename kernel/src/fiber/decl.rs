@@ -61,57 +61,53 @@ fn is_flag_word(arg: &[u8]) -> bool {
     arg.len() >= 2 && matches!(arg[0], b'-' | b'+') && !arg.contains(&b'=')
 }
 
-/// Scans leading option words for `kind`; returns the flags and the operand index.
-pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, usize) {
+/// Scans leading `declare`/`typeset` option words; returns the flags and the operand index.
+pub(super) fn parse_flag_words(_kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, usize) {
     let mut flags = DeclFlags::blank();
     let mut i = 0;
     while i < words.len() {
         let arg = words[i];
-        match kind {
-            DeclKind::Declare | DeclKind::Typeset => {
-                if arg == b"--" {
-                    i += 1;
-                    break;
-                }
-                if arg == b"-" || arg == b"+" {
-                    i += 1;
-                    continue;
-                }
-                if !is_flag_word(arg) {
-                    break;
-                }
-                let plus = arg[0] == b'+';
-                for &c in &arg[1..] {
-                    match (plus, c) {
-                        (false, b'a') => flags.indexed = true,
-                        (true, b'a') => flags.suppress_array = true,
-                        (false, b'A') => flags.assoc = true,
-                        (false, b'i') => flags.set |= VarAttrs::INTEGER,
-                        (true, b'i') => {}
-                        (false, b'l') => { flags.set |= VarAttrs::LOWER; flags.set &= !VarAttrs::UPPER; flags.clear |= VarAttrs::UPPER; flags.clear &= !VarAttrs::LOWER; }
-                        (false, b'u') => { flags.set |= VarAttrs::UPPER; flags.set &= !VarAttrs::LOWER; flags.clear |= VarAttrs::LOWER; flags.clear &= !VarAttrs::UPPER; }
-                        (false, b'r') => flags.set |= VarAttrs::READONLY,
-                        (true, b'r') => {}
-                        (false, b'x') => { flags.set |= VarAttrs::EXPORTED; flags.clear &= !VarAttrs::EXPORTED; flags.no_export = false; }
-                        (true, b'x') => { flags.clear |= VarAttrs::EXPORTED; flags.set &= !VarAttrs::EXPORTED; flags.no_export = true; }
-                        (false, b'n') => { flags.set |= VarAttrs::NAMEREF; flags.clear &= !VarAttrs::NAMEREF; }
-                        (true, b'n') => { flags.clear |= VarAttrs::NAMEREF; flags.set &= !VarAttrs::NAMEREF; }
-                        // `-p` listing formatters deferred to L6a-1b (V37): reject as unknown.
-                        (false, b'p') => { flags.err = Some((false, b'p')); break; }
-                        // `-f`/`-F` listing formatters deferred to L6a-1b (V35): reject as unknown, no side effects.
-                        (false, b'f') => { flags.err = Some((false, b'f')); break; }
-                        (true, b'f') => {}
-                        (false, b'F') => { flags.err = Some((false, b'F')); break; }
-                        (true, b'F') => {}
-                        (false, b'g') => flags.global = true,
-                        _ => { flags.err = Some((plus, c)); break; }
-                    }
-                }
-                i += 1;
-                if flags.err.is_some() {
-                    break;
-                }
+        if arg == b"--" {
+            i += 1;
+            break;
+        }
+        if arg == b"-" || arg == b"+" {
+            i += 1;
+            continue;
+        }
+        if !is_flag_word(arg) {
+            break;
+        }
+        let plus = arg[0] == b'+';
+        for &c in &arg[1..] {
+            match (plus, c) {
+                (false, b'a') => flags.indexed = true,
+                (true, b'a') => flags.suppress_array = true,
+                (false, b'A') => flags.assoc = true,
+                (false, b'i') => flags.set |= VarAttrs::INTEGER,
+                (true, b'i') => {}
+                (false, b'l') => { flags.set |= VarAttrs::LOWER; flags.set &= !VarAttrs::UPPER; flags.clear |= VarAttrs::UPPER; flags.clear &= !VarAttrs::LOWER; }
+                (false, b'u') => { flags.set |= VarAttrs::UPPER; flags.set &= !VarAttrs::LOWER; flags.clear |= VarAttrs::LOWER; flags.clear &= !VarAttrs::UPPER; }
+                (false, b'r') => flags.set |= VarAttrs::READONLY,
+                (true, b'r') => {}
+                (false, b'x') => { flags.set |= VarAttrs::EXPORTED; flags.clear &= !VarAttrs::EXPORTED; flags.no_export = false; }
+                (true, b'x') => { flags.clear |= VarAttrs::EXPORTED; flags.set &= !VarAttrs::EXPORTED; flags.no_export = true; }
+                (false, b'n') => { flags.set |= VarAttrs::NAMEREF; flags.clear &= !VarAttrs::NAMEREF; }
+                (true, b'n') => { flags.clear |= VarAttrs::NAMEREF; flags.set &= !VarAttrs::NAMEREF; }
+                // `-p` listing formatters deferred to L6a-1b (V37): reject as unknown.
+                (false, b'p') => { flags.err = Some((false, b'p')); break; }
+                // `-f`/`-F` listing formatters deferred to L6a-1b (V35): reject as unknown, no side effects.
+                (false, b'f') => { flags.err = Some((false, b'f')); break; }
+                (true, b'f') => {}
+                (false, b'F') => { flags.err = Some((false, b'F')); break; }
+                (true, b'F') => {}
+                (false, b'g') => flags.global = true,
+                _ => { flags.err = Some((plus, c)); break; }
             }
+        }
+        i += 1;
+        if flags.err.is_some() {
+            break;
         }
     }
     (flags, i)
