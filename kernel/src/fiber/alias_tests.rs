@@ -148,7 +148,7 @@ fn quote_shell_word_table() {
         (b"a b", b"'a b'"),
         (b"a'b", b"'a'\\''b'"),
         (b"a\tb", b"$'a\\tb'"),
-        (b"a\nb\x07c\x1bd\x01e", b"$'a\\nb\\a\\xe\\d\\001e'"),
+        (b"a\nb\x07c\x1bd\x01e", b"$'a\\nb\\ac\\ed\\001e'"),
         (&[0x80, 0xff], &[b'\'', 0x80, 0xff, b'\'']),
         (b"~user", b"'~user'"),
     ];
