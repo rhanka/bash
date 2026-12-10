@@ -1,5 +1,6 @@
-//! The single date grammar of sections 5.8.1 and 5.23 (owner S2; created here under the
-//! identical-file rule for S5 `touch`). It contains no command name and prints nothing.
+//! The single date grammar of sections 5.8.1 and 5.23 (owner S2; created here by `touch`, the
+//! first slice to need it — erratum E3, section 2.4 item 3: later slices rebase onto this file).
+//! It contains no command name and prints nothing.
 use crate::format::civil_from_timestamp;
 
 /// The JavaScript date bound: a result must satisfy |ms| <= MAX_MS or it is invalid.
@@ -204,39 +205,32 @@ pub(crate) fn parse_date_ms(text: &[u8], now_ms: i64) -> Option<i64> {
         .or_else(|| parse_month_name(text))
 }
 
-/// Exactly `len` ASCII digits at `at` in `t`, as a value.
-fn num_at(t: &[u8], at: usize, len: usize) -> Option<i64> {
-    let mut n = 0i64;
-    for i in at..at.saturating_add(len) {
-        let b = *t.get(i)?;
-        if !b.is_ascii_digit() { return None; }
-        n = n * 10 + i64::from(b - b'0');
-    }
-    Some(n)
-}
-
 /// Parses the POSIX stamp of section 5.23 (`[[CC]YY]MMDDhhmm[.ss]`) as UTC, against `now_ms`
-/// for the year. Field overflows roll over like section 5.8.1; the seconds default to 0.
+/// for the year. The seconds part is exactly two digits when present. Field overflows roll
+/// over like section 5.8.1; the seconds default to 0.
 pub(crate) fn parse_stamp_ms(text: &[u8], now_ms: i64) -> Option<i64> {
     let (main, sec) = match text.iter().position(|&b| b == b'.') {
         Some(p) => {
-            let f = text.get(p + 1..)?;
-            if f.is_empty() || f.len() > 2 || !f.iter().all(|b| b.is_ascii_digit()) { return None; }
-            (text.get(..p)?, num_at(f, 0, f.len())?)
+            let (sec, rest) = digits(text.get(p + 1..)?, 2, 2)?;
+            if !rest.is_empty() { return None; }
+            (text.get(..p)?, sec)
         }
         None => (text, 0),
     };
-    if sec > 59 || !main.iter().all(|b| b.is_ascii_digit()) { return None; }
+    if sec > 59 { return None; }
     let (year, f) = match main.len() {
         8 => (civil_from_timestamp(now_ms.div_euclid(1000), 0).year, main),
         10 => {
-            let yy = num_at(main, 0, 2)?;
+            let yy = digits(main, 2, 2)?.0;
             (if yy < 69 { 2000 + yy } else { 1900 + yy }, main.get(2..)?)
         }
-        12 => (num_at(main, 0, 4)?, main.get(4..)?),
+        12 => (digits(main, 4, 4)?.0, main.get(4..)?),
         _ => return None,
     };
-    let (mo, d, h, mi) = (num_at(f, 0, 2)?, num_at(f, 2, 2)?, num_at(f, 4, 2)?, num_at(f, 6, 2)?);
+    let (mo, f) = digits(f, 2, 2)?;
+    let (d, f) = digits(f, 2, 2)?;
+    let (h, f) = digits(f, 2, 2)?;
+    let (mi, _) = digits(f, 2, 2)?;
     if mi > 59 || h > 24 || (h == 24 && (mi != 0 || sec != 0)) { return None; }
     fields_ms(year, mo, d, (h * 3600 + mi * 60 + sec) * 1000)
 }
@@ -272,6 +266,9 @@ mod tests {
         if days_from_civil(1970, 1, 1) != 0 { return Err("days_from_civil epoch".into()); }
         if parse_stamp_ms(b"196503041200.30", 0) != Some(-152_366_370_000) { return Err("stamp".into()); }
         if parse_stamp_ms(b"196503041200.60", 0).is_some() { return Err("stamp second 60".into()); }
+        if parse_stamp_ms(b"196503041200.5", 0).is_some() { return Err("stamp one-digit seconds".into()); }
+        if parse_stamp_ms(b"196503041200.300", 0).is_some() { return Err("stamp three-digit seconds".into()); }
+        if parse_stamp_ms(b"196503041200.", 0).is_some() { return Err("stamp empty seconds".into()); }
         if parse_stamp_ms(b"abc", 0).is_some() { return Err("stamp garbage".into()); }
         Ok(())
     }
