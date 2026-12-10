@@ -40,6 +40,15 @@ test("touch -a/-m selectivity, -r missing and -t garbage create nothing", async 
   const r2 = await bash.exec("touch -t abc out2.txt");
   assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["", "touch: invalid date format 'abc'\n", 1]);
   assert.equal(await bash.fs.exists("/home/user/out2.txt"), false);
+  const r3 = await bash.exec("touch -t 202401021200.5 out3.txt");
+  assert.deepEqual([r3.stdout, r3.stderr, r3.exitCode],
+    ["", "touch: invalid date format '202401021200.5'\n", 1]);
+  assert.equal(await bash.fs.exists("/home/user/out3.txt"), false);
+  for (const [script, letter] of [["touch -t", "t"], ["touch -r", "r"], ["touch --date", "d"]]) {
+    const rm = await bash.exec(script);
+    assert.deepEqual([rm.stdout, rm.stderr, rm.exitCode],
+      ["", `touch: option requires an argument -- '${letter}'\n`, 1], script);
+  }
 });
 
 test("touch -d errata bounds: 24:00 rolls, day 32 and second 60 rejected", async () => {
