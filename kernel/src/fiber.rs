@@ -223,9 +223,6 @@ pub enum Fail {
     /// A limit raised by a command with its own text. `end_fail` writes `bash: <text>\n` to stderr, ends the
     /// exec with exit code 126 and `Status::LimitExceeded`, and reports `limit` as the limit name.
     CmdLimit { text: KBytes, limit: &'static str },
-    /// A declaration-builtin limit (L6a §4.2 item 5, V33): like `CmdLimit`, but `end_fail` finishes
-    /// with scope unwind and the live env so completed statements stay in the result.
-    DeclLimit { text: KBytes, limit: &'static str },
     Mem(MemError),
 }
 
@@ -255,7 +252,6 @@ impl Fail {
             | Self::SubstDepth { .. }
             | Self::ProcSubstCap(_)
             | Self::CmdLimit { .. }
-            | Self::DeclLimit { .. }
             | Self::Mem(_) => true,
             Self::GlobHost
             | Self::DeferredSyntax(_)
@@ -1601,10 +1597,6 @@ impl Fiber {
 
     #[inline(never)]
     fn end_fail(&mut self, fail: Fail) -> Step {
-        // Declaration caps (DeclLimit) finish like a normal exit: scopes unwind
-        // and completed statements stay in the result env (L6a §4.2 item 5, V33).
-        // External-command CmdLimit finishes early and discards the live env.
-        let early = !matches!(fail, Fail::DeclLimit { .. });
         let lim = self.shell.lim.vals;
         let mut text = Diagnostic::new();
         let label = match fail {
@@ -1787,7 +1779,7 @@ impl Fiber {
                 self.finish_msg(1, Status::Completed, None, true, &[b"bash: ", b"glob: host mount not supported in this context\n"]);
                 return self.done_step();
             }
-            Fail::CmdLimit { text: msg, limit } | Fail::DeclLimit { text: msg, limit } => {
+            Fail::CmdLimit { text: msg, limit } => {
                 let msg = core::str::from_utf8(&msg).unwrap_or("?");
                 let msg = msg.get(..msg.floor_char_boundary(msg.len().min(96))).unwrap_or(msg);
                 text.push(b"bash: ");
@@ -1803,7 +1795,7 @@ impl Fiber {
             text.push(label.as_bytes());
             text.push(b" exceeded\n");
         }
-        self.finish_msg(126, Status::LimitExceeded, Some(label), early, &[text.bytes()]);
+        self.finish_msg(126, Status::LimitExceeded, Some(label), true, &[text.bytes()]);
         self.done_step()
     }
 
