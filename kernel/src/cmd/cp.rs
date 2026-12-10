@@ -52,7 +52,6 @@ pub(crate) enum Mode {
     Cp,
     Mv,
     Ln,
-    Readlink,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -311,7 +310,6 @@ pub(crate) fn start_loop(
                 P_TARGET_STAT
             }
         }
-        Mode::Readlink => P_READLINK,
     };
     let mut frame = Loop {
         mode,
@@ -335,9 +333,6 @@ pub(crate) fn start_loop(
         checked: false,
         walk_n: 0,
     };
-    if mode == Mode::Readlink && flags & F_CANON != 0 {
-        frame.begin_canon(ctx)?;
-    }
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -391,7 +386,6 @@ impl Loop {
             Mode::Cp => "cp",
             Mode::Mv => "mv",
             Mode::Ln => "ln",
-            Mode::Readlink => "readlink",
         }
     }
     pub(crate) fn next_src(&mut self) {
@@ -424,13 +418,6 @@ impl Loop {
                     }
                 }
             },
-            Mode::Readlink => {
-                if self.flags & F_CANON != 0 {
-                    VfsAccess::read_link(ctx, &self.cur)?
-                } else {
-                    VfsAccess::read_link(ctx, self.src())?
-                }
-            }
         })
     }
     /// cp/mv diagnostics (section 5.26-5.27 rows), appended to the error buffer: 0 stat
@@ -576,7 +563,6 @@ impl CmdFrame for Loop {
                             ready => match self.mode {
                                 Mode::Cp | Mode::Mv => self.reply_cp(ctx, phase, ready)?,
                                 Mode::Ln => self.reply_ln(ctx, phase, ready)?,
-                                Mode::Readlink => self.reply_readlink(ctx, ready)?,
                             },
                         }
                     }
