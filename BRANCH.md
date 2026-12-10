@@ -65,12 +65,12 @@ Implement `declare`/`typeset`, `local`, `readonly`, and `export` per `spec/lots/
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree `tmp/l6a-1` on `feat/l6a-1` and scope boundaries.
   - [x] Baseline build; record core gzip size and R4 panic-site count.
-- [ ] **Lot 1 — Declarations (L6a-1)**
-  - [ ] `VarAttrs::DECLARED`/`INERT_NAMEREF`, shared quoting in `xform.rs`, extended `SavedCell` in `scope.rs`.
-  - [ ] New `decl.rs`: option parsing, operand apply (scalar, subscript, literal), transactional rollback, listings, `declare -g` hidden-global update.
-  - [ ] Rewire `vm.rs` dispatch (`try_shell_builtin`, `exec_assign_builtin`); remove L4 `DeclareFlags` scaffolding.
-  - [ ] Oracle cases in `test/cases/l6a/` with recorded snapshots; `test/parity/l6a.test.mjs`.
-  - [ ] Lot gate (narrow): release build, `cargo test` for touched modules, `node --test test/parity/l6a.test.mjs`.
-- [ ] **Lot N — Final validation**
-  - [ ] Release build green; gzip size delta and R4 delta recorded in `tmp/REPORT.md`.
-  - [ ] Lane-clone commits (at most 150 lines each) bundled to `tmp/lane.bundle` for the conductor.
+- [x] **Lot 1 — Declarations (L6a-1)**
+  - [x] `VarAttrs::DECLARED`/`INERT_NAMEREF`, shared quoting in `xform.rs`, extended `SavedCell` in `scope.rs`.
+  - [x] New `decl.rs`: option parsing, operand apply (scalar, subscript, literal), transactional rollback, listings, `declare -g` hidden-global update. (`-f`/`-F` formatters deferred to L6a-1b, split seam.)
+  - [x] Rewire `vm.rs` dispatch (`try_shell_builtin`, `exec_assign_builtin`); remove L4 `DeclareFlags` scaffolding.
+  - [x] Oracle cases in `test/cases/l6a/` with recorded snapshots; `test/parity/l6a.test.mjs`.
+  - [x] Lot gate (narrow): release build, `cargo test` for touched modules, `node --test test/parity/l6a.test.mjs`.
+- [x] **Lot N — Final validation**
+  - [x] Release build green; gzip size delta and R4 delta recorded in `tmp/REPORT.md`.
+  - [x] Lane-clone commits (at most 150 lines each) bundled to `tmp/lane.bundle` for the conductor.
