@@ -31,6 +31,18 @@
     },
     {
       "script": "rm -v rv.txt"
+    },
+    {
+      "script": "touch -a ta.txt"
+    },
+    {
+      "script": "touch -c tc.txt"
+    },
+    {
+      "script": "touch -d @0 td1.txt"
+    },
+    {
+      "script": "touch -m tm.txt"
     }
   ],
   "tags": [

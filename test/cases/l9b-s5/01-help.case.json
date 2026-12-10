@@ -12,12 +12,16 @@
     },
     {
       "script": "rm --help"
+    },
+    {
+      "script": "touch --help"
     }
   ],
   "tags": [
     "s5",
     "mkdir",
-    "rm"
+    "rm",
+    "touch"
   ],
   "title": "help texts and --help rejections"
 }
