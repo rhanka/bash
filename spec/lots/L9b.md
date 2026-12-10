@@ -1398,3 +1398,143 @@ classification order).
 
 Exec output cap (§5.32 row 2's channel side) and the recorded snapshot compare on **limitName**: every
 row above carries the `limit` name of its `Fail` as built (`maxInputBytes`, `maxStringLength`,
+`maxOutputSize`, `maxWorkUnits`, `maxLoopIterations`, `maxTraversalDepth`, `maxTraversalEntries`).
+
+### 5.33 Coverage
+
+The hit rule is L9b-1 §5.13 unchanged (the VM dispatch emits `cmd:<name>` and, per executed simple
+command, one `cmd:flag:<name>:<flag>` per exact flag word found in its words). Each command table below
+is the `SPEC.flags` array, in its stored order (counted in §2.3). It was fixed behaviourally: with an
+oracle probe every row's flag as an exact word (`mkdir -m 755 d` produces no `cmd:flag:mkdir:-m`; the
+words must be exact). Two entries deliberately exist for words the command rejects: `readlink: -e` and
+`stat: -L` (`ref`).
+
+- S1: `dirname &[]`, `printenv &[]`, `which &["-a", "-s"]`, `whoami &[]`, `hostname &[]`, `clear &[]`
+- S2: `seq &["-w", "-s"]`, `date &["-d", "-u", "-I", "-R"]`, `base64 &["-d", "-w"]`, `sleep &[]`,
+  `printf &["-v"]`, `yes &[]`
+- S3: `uniq &["-c", "-d", "-u", "-i"]`, `tac &[]`, `rev &[]`, `nl &["-b", "-n", "-w", "-s", "-v", "-i"]`,
+  `paste &["-d", "-s"]`
+- S4: `cat &["-A", "-b", "-e", "-n", "-s", "-t", "-v"]` (not `-E`, `-T`, `-u`), `tee &["-a"]`
+- S5: `mkdir &["-p", "-v"]`, `rmdir &["-p", "-v"]`, `rm &["-r", "-f", "-v"]`,
+  `touch &["-a", "-c", "-d", "-m"]` (not `-r`, `-t`, `-h`), `chmod &["-R", "-v"]`,
+  `mktemp &["-d", "-u", "-q", "-p", "-t"]`
+- S6: `cp &["-r", "-R", "-n", "-p", "-v"]`, `mv &["-f", "-n", "-v"]`, `ln &["-s", "-f", "-n", "-v"]`,
+  `readlink &["-f", "-e"]`, `stat &["-c", "-L"]`
+- S7: `ls &["-a", "-d", "-l", "-r", "-t", "-S", "-R", "-A", "-1", "-F", "-h"]` (the help order)
+
+### 5.34 `--help` texts
+
+The texts below are exact (each recorded byte for byte from the reference), each a single string
+literal in its command file, printed with status 0 when the `--help` row of its command applies.
+Commands not listed keep `help: ""` in their `SPEC` and never print one (§5.0): `whoami`, `hostname`,
+`mkdir`, `rm`, `touch`, `seq`, `tac`; the reference's own `help` builtin has no topic for any of the
+seven either. Two notes: the `printf` text is new with §5.11 (the pilot ships `help: ""` on `main`), and
+the `yes` text is the only one that documents a limit (§5.32 row 10 derives from it). A help text that
+promises what the command does not do (the `paste` "With no FILE" line) is still printed verbatim: the
+help is data, the sections above are the behaviour.
+
+`dirname`:
+
+```
+dirname - strip last component from file name
+
+Usage: dirname [OPTION] NAME...
+
+Options:
+      --help       display this help and exit
+```
+
+`printenv`:
+
+```
+printenv - print all or part of environment
+
+Usage: printenv [OPTION]... [VARIABLE]...
+
+Options:
+      --help       display this help and exit
+```
+
+`which`:
+
+```
+which - locate a command
+
+Usage: which [-as] program ...
+
+Options:
+  -a         List all instances of executables found
+  -s         No output, just return 0 if found, 1 if not
+  --help     display this help and exit
+```
+
+`clear`:
+
+```
+clear - clear the terminal screen
+
+Usage: clear [OPTIONS]
+
+Options:
+      --help display this help and exit
+```
+
+`date`:
+
+```
+date - display the current time in the given FORMAT
+
+Usage: date [OPTION]... [+FORMAT]
+
+Options:
+  -d, --date=STRING   display time described by STRING, not 'now'
+  -u, --utc           print Coordinated Universal Time (UTC)
+  -I, --iso-8601      output date/time in ISO 8601 format
+  -R, --rfc-email     output RFC 5322 date format
+      --help          display this help and exit
+```
+
+`base64`:
+
+```
+base64 - base64 encode/decode data and print to standard output
+
+Usage: base64 [OPTION]... [FILE]
+
+Options:
+  -d, --decode    decode data
+  -w, --wrap=COLS wrap encoded lines after COLS character (default 76, 0 to disable)
+      --help      display this help and exit
+```
+
+`sleep`:
+
+```
+sleep - delay for a specified amount of time
+
+Usage: sleep NUMBER[SUFFIX]
+
+Description:
+  Pause for NUMBER seconds. SUFFIX may be:
+    s - seconds (default)
+    m - minutes
+    h - hours
+    d - days
+
+  NUMBER may be a decimal number.
+
+Options:
+      --help display this help and exit
+```
+
+`printf`:
+
+```
+printf - format and print data
+
+Usage: printf [-v var] FORMAT [ARGUMENT...]
+
+Options:
+      -v var     assign the output to shell variable VAR rather than display it
+      --help     display this help and exit
+
