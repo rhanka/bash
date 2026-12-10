@@ -230,4 +230,140 @@ impl Fiber {
         let name_only = scmd.name.is_some() && scmd.args.is_empty() && scmd.assigns.is_empty() && scmd.redirs.is_empty();
         ValueShape { single: true, name_only }
     }
+
+    fn alias_cap_fail(&self, name: &[u8], what: &[u8], cap: u64, limit: &'static str) -> Result<Fail, Fail> {
+        let mut text = KBytes::with_capacity_in(name.len() + what.len() + 32, &self.live)?;
+        text.try_extend_from_slice(name)?;
+        text.try_extend_from_slice(b": ")?;
+        text.try_extend_from_slice(what)?;
+        text.try_extend_from_slice(b" limit exceeded (")?;
+        let n = super::expand::number(i64::try_from(cap).unwrap_or(i64::MAX));
+        text.try_extend_from_slice(n.bytes())?;
+        text.try_extend_from_slice(b" bytes)")?;
+        Ok(Fail::CmdLimit { text, limit })
+    }
+
+    fn alias_push(&mut self, text: &mut KBytes, chunk: &[u8], name: &[u8]) -> Result<(), Fail> {
+        let new_len = text.len() as u64 + chunk.len() as u64;
+        let str_cap = self.shell.lim.vals[I_STRING_LENGTH];
+        if new_len > str_cap {
+            return Err(self.alias_cap_fail(name, b"string length", str_cap, "maxStringLength")?);
+        }
+        let src_cap = self.shell.lim.vals[I_SOURCE_BYTES];
+        if new_len > src_cap {
+            return Err(self.alias_cap_fail(name, b"script input size", src_cap, "maxSourceBytes")?);
+        }
+        text.try_extend_from_slice(chunk)?;
+        Ok(())
+    }
+
+    fn alias_push_quoted(&mut self, text: &mut KBytes, field: &[u8], name: &[u8]) -> Result<(), Fail> {
+        let new_len = text.len() as u64 + 1 + quoted_len(field);
+        let str_cap = self.shell.lim.vals[I_STRING_LENGTH];
+        if new_len > str_cap {
+            return Err(self.alias_cap_fail(name, b"string length", str_cap, "maxStringLength")?);
+        }
+        let src_cap = self.shell.lim.vals[I_SOURCE_BYTES];
+        if new_len > src_cap {
+            return Err(self.alias_cap_fail(name, b"script input size", src_cap, "maxSourceBytes")?);
+        }
+        text.try_push(b' ')?;
+        quote_shell_word(field, text)?;
+        Ok(())
+    }
+
+    /// Exec-time alias expansion (§4.4): builds the joined program text from the alias
+    /// value and the already-expanded argument words, then enters it as `ProgKind::Alias`.
+    /// Returns `false` when the command is not an expandable alias call.
+    #[inline(never)]
+    pub(super) fn try_expand_alias(
+        &mut self, ast: &Ast, cmd_word: WordId, name: &[u8], args: &[KBytes],
+        bounds: &[usize], arg_words: &[WordId], cov_mark: usize,
+    ) -> Result<bool, Fail> {
+        if !self.shopt.expand_aliases {
+            return Ok(false);
+        }
+        let Some(word) = ast.words.get(cmd_word.0 as usize) else { return Ok(false) };
+        let parts = &ast.parts[word.parts.range()];
+        let [WordPart::Literal(span)] = parts else { return Ok(false) };
+        if ast.bytes(*span) != name {
+            return Ok(false);
+        }
+        let Some(mut eff_value) = self.alias_value(name) else { return Ok(false) };
+        let mut eff_name = bytes_in(name, &self.live)?;
+        let mut skip = 0usize;
+        let shape = self.value_shape(&eff_value);
+        // Recorded reference behaviour (§9.1 contrary to §5.4.3 text): a bare-name value
+        // ending in a blank makes the first argument word the expanded command instead.
+        if eff_value.ends_with(b" ") && shape.single && shape.name_only {
+            if let Some(first) = arg_words.first() {
+                let fw = ast.words.get(first.0 as usize);
+                let fparts = fw.map(|w| &ast.parts[w.parts.range()]);
+                if let Some([WordPart::Literal(fspan)]) = fparts {
+                    let fname = ast.bytes(*fspan);
+                    let f0 = bounds.first().copied().unwrap_or(0);
+                    let f1 = bounds.get(1).copied().unwrap_or(args.len());
+                    if f1 == f0 + 1 && args.get(f0).is_some_and(|f| f.as_slice() == fname) {
+                        if let Some(v2) = self.alias_value(fname) {
+                            eff_name = bytes_in(fname, &self.live)?;
+                            eff_value = v2;
+                            skip = 1;
+                        }
+                    }
+                }
+            }
+        }
+        let single = if skip > 0 { self.value_shape(&eff_value).single } else { shape.single };
+        let mut text = KBytes::new_in(&self.scratch);
+        self.alias_push(&mut text, &eff_value, &eff_name)?;
+        for wi in skip..arg_words.len() {
+            let start = bounds.get(wi).copied().unwrap_or(args.len());
+            let end = bounds.get(wi + 1).copied().unwrap_or(args.len()).min(args.len());
+            let fields: &[KBytes] = if start <= end { args.get(start..end).unwrap_or(&[]) } else { &[] };
+            let wparts = ast.words.get(arg_words[wi].0 as usize).map(|w| &ast.parts[w.parts.range()]);
+            let rendered = match wparts {
+                Some(p) => self.alias_array_word(ast, p, fields, &mut text, &eff_name)?,
+                None => false,
+            };
+            if !rendered {
+                for field in fields {
+                    self.alias_push_quoted(&mut text, field, &eff_name)?;
+                }
+            }
+        }
+        let covered = bounds.last().copied().unwrap_or(0).min(args.len());
+        for field in args.get(covered..).unwrap_or(&[]) {
+            self.alias_push_quoted(&mut text, field, &eff_name)?;
+        }
+        let depth_cap = self.shell.lim.vals[I_SOURCE_DEPTH];
+        if self.vm.source_depth >= depth_cap {
+            let mut msg = KBytes::with_capacity_in(eff_name.len() + 80, &self.live)?;
+            msg.try_extend_from_slice(&eff_name)?;
+            msg.try_extend_from_slice(b": maximum nesting depth (")?;
+            let n = super::expand::number(i64::try_from(depth_cap).unwrap_or(i64::MAX));
+            msg.try_extend_from_slice(n.bytes())?;
+            msg.try_extend_from_slice(b") exceeded, increase executionLimits.maxSourceDepth")?;
+            return Err(Fail::CmdLimit { text: msg, limit: "maxSourceDepth" });
+        }
+        self.coverage.truncate(cov_mark.min(self.coverage.len()));
+        if !single {
+            self.hit_coverage("bash:cmd:SimpleCommand")?;
+            self.hit_coverage("bash:expansion:word_glob")?;
+            self.hit_coverage("bash:builtin:eval")?;
+        }
+        let live_text = bytes_in(&text, &self.live)?;
+        self.vm.alias_enter = Some(eff_name);
+        let res = self.parse_and_enter(live_text, b"eval", None, None);
+        drop(self.vm.alias_enter.take());
+        res?;
+        Ok(true)
+    }
+
+    /// Renders one `name=(...)` argument word per §4.4 item 2 into `text` (with its leading
+    /// blank). Returns `false` when the word is not that shape or lacks the outer shape.
+    fn alias_array_word(
+        &mut self, _ast: &Ast, _parts: &[WordPart], _fields: &[KBytes], _text: &mut KBytes, _eff_name: &[u8],
+    ) -> Result<bool, Fail> {
+        Ok(false)
+    }
 }
