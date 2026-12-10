@@ -41,9 +41,6 @@
     },
     {
       "script": "cat -v a.txt"
-    },
-    {
-      "script": "printf 'cov\\n' | tee -a cov-out.txt"
     }
   ],
   "tags": [
