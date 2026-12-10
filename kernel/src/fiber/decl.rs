@@ -1,14 +1,40 @@
-//! Declaration builtins: `declare`/`typeset` (L6a-1, §5.1).
-//! `local` (§5.2), declaration subscript operands, scalar writes to array
-//! targets, array-literal conversion checks, nameref resolution on
-//! declaration writes, and declared-unset scope restoration move to
-//! `tmp/local-array-followup.patch` until L6a-1b (`local` and declaration
-//! array literals keep their pre-L6a-1 paths in `vm.rs` until then);
+//! Declaration builtins: `declare`/`typeset`, `local` (L6a-1, §5.1–§5.2).
 //! `readonly`/`export` keep their pre-L6a-1 paths in `vm.rs` until L6a-1b
 //! (follow-up patch under `tmp/readonly-export-followup.patch`); the
 //! `declare -g` hidden-global update (V31) and the transactional
 //! declaration caps (V33) are in `tmp/declare-g-caps-followup.patch`.
+use super::array::MAX_SAFE_INT;
 use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeclKind {
+    Declare,
+    Typeset,
+    Local,
+}
+
+impl DeclKind {
+    pub(super) fn from_name(name: &[u8]) -> Option<Self> {
+        match name {
+            b"declare" => Some(Self::Declare),
+            b"typeset" => Some(Self::Typeset),
+            b"local" => Some(Self::Local),
+            _ => None,
+        }
+    }
+
+    /// Prefix for invalid-identifier diagnostics (`declare` reports as `typeset`, §5.1.2).
+    fn ident_prefix(self) -> &'static [u8] {
+        match self {
+            Self::Declare | Self::Typeset => b"typeset",
+            Self::Local => b"local",
+        }
+    }
+
+    pub(super) fn is_declare(self) -> bool {
+        matches!(self, Self::Declare | Self::Typeset)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct DeclFlags {
@@ -16,7 +42,7 @@ pub(super) struct DeclFlags {
     pub(super) clear: u8,
     /// `-a` seen.
     pub(super) indexed: bool,
-    /// `-A` seen.
+    /// `-A` seen (declare/typeset only forces the kind).
     pub(super) assoc: bool,
     /// `+a`: array literals stay literal scalars (declare/typeset).
     pub(super) suppress_array: bool,
