@@ -13,6 +13,139 @@ const HELP: &str = "cp - copy files and directories\n\nUsage: cp [OPTION]... SOU
 pub(crate) const F_RECURSIVE: u8 = 1;
 pub(crate) const F_NO_CLOBBER: u8 = 2;
 pub(crate) const F_VERBOSE: u8 = 4;
+pub(crate) const F_SYMBOLIC: u8 = 8;
+pub(crate) const F_FORCE: u8 = 16;
+pub(crate) const F_CANON: u8 = 32;
+
+/// Cold scan-error writers kept out of line so each support writer body is compiled once.
+#[inline(never)]
+fn err_unknown(ctx: &mut CmdCtx<'_>, cmd: &str, word: &[u8]) -> Result<CmdPoll, Fail> {
+    support::unknown_option(ctx, cmd, word)
+}
+
+#[inline(never)]
+fn err_invalid(ctx: &mut CmdCtx<'_>, cmd: &str, rest: &[u8]) -> Result<CmdPoll, Fail> {
+    support::invalid_bundle_opt(ctx, cmd, rest)
+}
+
+#[inline(never)]
+fn err_usage(ctx: &mut CmdCtx<'_>, cmd: &str, text: &[u8], status: i32) -> Result<CmdPoll, Fail> {
+    support::usage_error(ctx, cmd, text, status)
+}
+
+#[inline(never)]
+fn err_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
+    support::write_stderr_parts(ctx, parts)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Cp,
+    Mv,
+    Ln,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shape {
+    Dest,
+    Ln,
+    Plain,
+}
+
+pub(crate) struct ScanSpec {
+    pub(crate) shorts: &'static [(u8, u8)],
+    pub(crate) longs: &'static [(&'static [u8], u8)],
+    pub(crate) has_c: bool,
+}
+
+pub(crate) struct Scanned {
+    pub(crate) flags: u8,
+    pub(crate) operands: KVec<KBytes>,
+    pub(crate) format: Option<KBytes>,
+}
+
+/// Shared option scan of the five S6 commands: options and operands mixed, first `--`
+/// ends options, bundles letter by letter, `-c` consumes the rest of its word or the next.
+/// An empty `-c` value means no format. Operands are copied owned.
+pub(crate) fn scan(
+    ctx: &mut CmdCtx<'_>,
+    cmd: &str,
+    args: &[KBytes],
+    spec: &ScanSpec,
+) -> Result<Result<Scanned, CmdPoll>, Fail> {
+    let budget = ctx.live_budget();
+    let mut flags = 0u8;
+    let mut operands = KVec::new_in(budget);
+    let mut format: Option<KBytes> = None;
+    let mut options_done = false;
+    let mut i = 0usize;
+    while let Some(arg) = args.get(i) {
+        let w = arg.as_slice();
+        if options_done || w == b"-" || !w.starts_with(b"-") {
+            operands.try_push(bytes_in(w, budget)?)?;
+            i = i.saturating_add(1);
+            continue;
+        }
+        if w == b"--" {
+            options_done = true;
+            i = i.saturating_add(1);
+            continue;
+        }
+        if w.starts_with(b"--") {
+            let mut bit = None;
+            let mut j = 0usize;
+            while let Some((name, b)) = spec.longs.get(j) {
+                if *name == w {
+                    bit = Some(*b);
+                    break;
+                }
+                j = j.saturating_add(1);
+            }
+            match bit {
+                Some(b) => flags |= b,
+                None => return Ok(Err(err_unknown(ctx, cmd, w)?)),
+            }
+            i = i.saturating_add(1);
+            continue;
+        }
+        let mut p = 1usize;
+        let mut consumed_next = false;
+        while let Some(&b) = w.get(p) {
+            if spec.has_c && b == b'c' {
+                let rest = w.get(p.saturating_add(1)..).unwrap_or(b"");
+                if !rest.is_empty() {
+                    format = Some(bytes_in(rest, budget)?);
+                } else if let Some(next) = args.get(i.saturating_add(1)) {
+                    let value = bytes_in(next.as_slice(), budget)?;
+                    format = if value.is_empty() { None } else { Some(value) };
+                    consumed_next = true;
+                } else {
+                    return Ok(Err(err_usage(ctx, cmd, b"option requires an argument -- 'c'", 1)?));
+                }
+                break;
+            }
+            let mut bit = None;
+            let mut j = 0usize;
+            while let Some((ch, fb)) = spec.shorts.get(j) {
+                if *ch == b {
+                    bit = Some(*fb);
+                    break;
+                }
+                j = j.saturating_add(1);
+            }
+            match bit {
+                Some(fb) => flags |= fb,
+                None => return Ok(Err(err_invalid(ctx, cmd, w.get(p..).unwrap_or(b""))?)),
+            }
+            p = p.saturating_add(1);
+        }
+        i = i.saturating_add(1);
+        if consumed_next {
+            i = i.saturating_add(1);
+        }
+    }
+    Ok(Ok(Scanned { flags, operands, format }))
+}
 
 /// Option scan and entry point of `cp` alone (spec section 5.26): options and operands
 /// mixed, first `--` ends options, bundles letter by letter. Operands are copied owned.
@@ -85,6 +218,11 @@ pub(crate) const P_SRC_STAT: u8 = 1;
 pub(crate) const P_WALK1: u8 = 2;
 pub(crate) const P_WALK2: u8 = 3;
 pub(crate) const P_ACT: u8 = 4;
+pub(crate) const P_REMOVE_LINK: u8 = 5;
+pub(crate) const P_TARGET_STAT: u8 = 6;
+pub(crate) const P_CREATE: u8 = 7;
+pub(crate) const P_READLINK: u8 = 8;
+pub(crate) const P_STAT: u8 = 9;
 pub(crate) const P_DONE: u8 = 10;
 pub(crate) const P_FLUSH_OUT: u8 = 11;
 pub(crate) const P_FLUSH_ERR: u8 = 12;
