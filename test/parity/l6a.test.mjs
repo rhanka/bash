@@ -1,5 +1,6 @@
-// L6a-1 parity replay (declare/typeset, local) + direct Group D assertions (V31–V34).
-// readonly/export L6a semantics move to the L6a-1b follow-up patch (tmp/readonly-export-followup.patch).
+// L6a-1 parity replay (declare/typeset, local) + direct Group D assertions (V32, V34–V38).
+// readonly/export L6a semantics move to the L6a-1b follow-up patch (tmp/readonly-export-followup.patch);
+// the declare -g hidden-global update (V31) and declaration caps (V33) move to tmp/declare-g-caps-followup.patch.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,13 +18,6 @@ defineParityTests({
   reportPath: path("../../tmp/parity-report-l6a.json"),
 });
 
-test("l6a/43-div-declare-g-shadowed-local (V31): declare -g updates the hidden global", async () => {
-  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
-    "g=orig; outer(){ local g=outer_loc; inner; echo \"outer:$g\"; }; inner(){ local g=inner_loc; declare -g g=newglob; declare -g g+=_tail; echo \"inner:$g\"; }; outer; echo \"top:$g\"; arr=(a); f(){ local -a arr=(loc); declare -g -a arr=(glob1 glob2); echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\"",
-  );
-  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["inner:inner_loc\nouter:outer_loc\ntop:newglob_tail\nin:loc\nout:glob1 glob2\n", "", 0]);
-});
-
 test("l6a/44-div-nameref-readonly-and-cycles (V32): readonly referent fatal via declare, cycle recoverable", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec(
     "(readonly R=keep; declare -n nr=R; declare nr=hack; echo no); echo d:$?; dest=old; declare -n nr=dest; declare nr=new; echo \"dest=$dest\"; declare -n c1=c2 c2=c1; declare c1=x; echo cyc:$?",
@@ -32,26 +26,6 @@ test("l6a/44-div-nameref-readonly-and-cycles (V32): readonly referent fatal via 
     [r.stdout, r.stderr, r.exitCode],
     ["d:1\ndest=new\ncyc:1\n", "bash: R: readonly variable\nbash: c1: circular name reference\n", 0],
   );
-});
-
-test("l6a/48-div-cap-decl-export-append (V33): declaration caps exit 126 with rollback", async () => {
-  const capped = () =>
-    new Bash({
-      executionLimitProfile: "normal",
-      executionLimits: { maxStringLength: 16, maxArrayElements: 3 },
-      env: { x: "0123456789", d: "0123456789" },
-    });
-  const r1 = await capped().exec("declare d+=abcdefg");
-  assert.deepEqual([r1.stderr, r1.exitCode], ["bash: declare: string length limit exceeded (16 bytes)\n", 126]);
-  assert.equal(r1.env.d, "0123456789");
-  const r2 = await capped().exec("f(){ local l=0123456789; local l+=abcdefg; }; f");
-  assert.deepEqual([r2.stdout, r2.stderr, r2.exitCode], ["", "bash: local: string length limit exceeded (16 bytes)\n", 126]);
-  const r4 = await capped().exec("keep=ok; declare -a a=(1 2 3 4)");
-  assert.deepEqual([r4.stderr, r4.exitCode], ["bash: array element limit exceeded (3)\n", 126]);
-  assert.equal(r4.env.keep, "ok");
-  const r5 = await capped().exec("keep=ok; f(){ local -a a=(1 2 3 4); }; f");
-  assert.deepEqual([r5.stderr, r5.exitCode], ["bash: array element limit exceeded (3)\n", 126]);
-  assert.equal(r5.env.keep, "ok");
 });
 
 test("l6a/04b-declare-f-listings-deferred (V35): -f/-F rejected as unknown, no side effects", async () => {
