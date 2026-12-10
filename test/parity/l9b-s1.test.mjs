@@ -16,16 +16,16 @@ const baseExclusions = JSON.parse(readFileSync(path("./exclusions.json"), "utf8"
 const S1_EXCLUSIONS = {
   divergences: { ...baseExclusions.divergences },
   cases: {
-    "l9b-s1/03-dirname-plain": "P-L9b-1",
     "l9b-s1/04-dirname-roots": "P-L9b-1",
     "l9b-s1/05-dirname-scan": "P-L9b-1",
     "l9b-s1/20-dirname-zero-five": "P-L9b-1",
-    "l9b-s1/06-printenv-list": "P-L9b1-1",
+    "l9b-s1/23-dirname-dash-word": "P-L9b-1",
+    "l9b-s1/24-printenv-list-bare": "P-L9b1-1",
     "l9b-s1/08-printenv-export-set": "P-L9b1-1",
     "l9b-s1/09-printenv-scan": "P-L9b-2",
     "l9b-s1/13-which-slash": "P-L9b-3",
     "l9b-s1/17-cwd-relative": "P-L9b-3",
-    "l9b-s1/12-which-path": "unset builtin not implemented on main yet (step 4 only)",
+    "l9b-s1/25-which-unset-path": "unset builtin not implemented on main yet (direct-only case)",
     ...baseExclusions.cases,
   },
 };
