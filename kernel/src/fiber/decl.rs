@@ -402,48 +402,19 @@ impl Fiber {
             }
         }
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
-        if let (Some((_, raw_sub)), Some(rhs_val)) = (sub, rhs) {
-            if self.assoc_eff_pre(kind, flags, target.as_slice(), local_eff) {
-                let key = super::super::expand::strip_key_quotes(raw_sub);
-                let prev_at = self.assoc_elem(target.as_slice(), key)?;
-                let final_val = self.subscript_final(target.as_slice(), prev_at.as_slice(), rhs_val, append)?;
-                if !self.arrays.arrays.contains_key(target.as_slice()) {
-                    if let Some(pos) = self.env.position(target.as_slice()) {
-                        drop(self.env.remove_at(pos));
-                    }
-                }
-                let arr = self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
-                arr.set_assoc(key, final_val.as_slice(), false, cap, &self.live)?;
-                self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
-                return Ok(false);
-            }
-        }
-        if let (Some(idx), Some(rhs_val)) = (idx_opt, rhs) {
-            let assoc = self.arrays.is_assoc(target.as_slice());
-            let prev_at: KBytes = match self.arrays.arrays.get(target.as_slice()) {
-                Some(_) if assoc => self.assoc_elem(target.as_slice(), super::super::expand::number(idx as i64).bytes())?,
-                Some(a) => match a.get_indexed(idx) {
-                    Some(v) => bytes_in(v, &self.live)?,
-                    None => KBytes::new_in(&self.live),
-                },
-                None => if idx == 0 { self.elem0_of(target.as_slice())? } else { KBytes::new_in(&self.live) },
-            };
-            let final_val = self.subscript_final(target.as_slice(), prev_at.as_slice(), rhs_val, append)?;
-            if assoc {
-                let key = super::super::expand::number(idx as i64);
-                let arr = self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
-                arr.set_assoc(key.bytes(), final_val.as_slice(), false, cap, &self.live)?;
-            } else {
-                if self.env.position(target.as_slice()).is_some() && !self.arrays.arrays.contains_key(target.as_slice()) {
-                    let prev_scalar = self.env.position(target.as_slice()).map(|p| self.env.remove_at(p).1);
-                    if let Some(prev) = prev_scalar {
-                        let arr = self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
-                        arr.set_indexed(0, prev.value.as_slice(), false, cap, &self.live)?;
-                    }
-                }
-                let arr = self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
-                arr.set_indexed(idx, final_val.as_slice(), false, cap, &self.live)?;
-            }
+        let sub_args: Option<(ElemKey, Option<&[u8]>, u64, bool, u8)> = if assoc_sub {
+            let key = super::super::expand::strip_key_quotes(sub.map_or(b"", |(_, s)| s));
+            Some((ElemKey::Key(key), Some(key), 0, true, 0))
+        } else {
+            idx_opt.map(|idx| {
+                let assoc = self.arrays.is_assoc(target.as_slice());
+                (ElemKey::Idx(idx), None, idx, assoc, if assoc { 3 } else { 1 })
+            })
+        };
+        if let (Some((sel, key, idx, assoc, mode)), Some(rhs_val)) = (sub_args, rhs) {
+            let prev_at = self.prev_elem(target.as_slice(), sel)?;
+            let final_val = self.decl_final(target.as_slice(), prev_at.as_slice(), rhs_val, append, false, false, true)?;
+            self.store_elem(target.as_slice(), assoc, key, idx, final_val.as_slice(), cap, mode)?;
             self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
             return Ok(false);
         }
@@ -468,7 +439,7 @@ impl Fiber {
             if self.arrays.arrays.contains_key(target.as_slice()) {
                 return Ok(false);
             }
-            if (kind.is_declare() && flags.indexed) || (kind == DeclKind::Local && flags.indexed) {
+            if flags.indexed {
                 self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
                 return Ok(false);
             }
@@ -485,29 +456,18 @@ impl Fiber {
             return Ok(false);
         }
         let rhs_val = rhs.unwrap_or(b"");
-        let prev0 = self.elem0_of(target.as_slice())?;
-        let final_val = self.scalar_final(target.as_slice(), prev0.as_slice(), rhs_val, append, rebinding_n)?;
+        let prev0 = self.prev_elem(target.as_slice(), ElemKey::Zero)?;
+        let final_val = self.decl_final(target.as_slice(), prev0.as_slice(), rhs_val, append, rebinding_n, true, false)?;
         self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
         let prev_exported = self.env.get(target.as_slice()).is_some_and(|e| e.exported);
+        let exported = self.exported_for(flags, target.as_slice(), prev_exported);
         if kind.is_declare() && flags.assoc && !rebinding {
-            if let Some(pos) = self.env.position(target.as_slice()) {
-                drop(self.env.remove_at(pos));
-            }
-            let arr = self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
-            arr.set_assoc(b"0", final_val.as_slice(), false, cap, &self.live)?;
+            self.store_elem(target.as_slice(), true, None, 0, final_val.as_slice(), cap, 2)?;
         } else if rebinding_n {
-            let exported = self.exported_for(flags, target.as_slice(), prev_exported);
             self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
         } else if self.arrays.arrays.contains_key(target.as_slice()) {
-            match self.arrays.arrays.get_mut(target.as_slice()) {
-                Some(arr) => match arr {
-                    ShellArray::Indexed(_) => arr.set_indexed(0, final_val.as_slice(), false, cap, &self.live)?,
-                    ShellArray::Assoc(_) => arr.set_assoc(b"0", final_val.as_slice(), false, cap, &self.live)?,
-                },
-                None => {}
-            }
+            self.store_elem(target.as_slice(), self.arrays.is_assoc(target.as_slice()), None, 0, final_val.as_slice(), cap, 3)?;
         } else {
-            let exported = self.exported_for(flags, target.as_slice(), prev_exported);
             self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
         }
         self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
