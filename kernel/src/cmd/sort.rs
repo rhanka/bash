@@ -705,8 +705,6 @@ enum Phase {
     Check,
     Sort,
     Unique,
-    BuildOut,
-    WriteFile,
     WriteStdout,
     Done,
 }
@@ -716,7 +714,6 @@ struct SortFrame {
     global: u16,
     keys: KVec<EffKey>,
     sep: Option<KBytes>,
-    output: Option<KBytes>,
     operands: KVec<KBytes>,
     lines: KVec<KBytes>,
     phase: Phase,
@@ -743,10 +740,6 @@ struct SortFrame {
     unique_pos: usize,
     unique_prev: u32,
     unique_has_prev: bool,
-    out_buf: KBytes,
-    build_pos: usize,
-    build_since_yield: usize,
-    write_in_flight: Option<VfsAccess>,
     write_pos: usize,
     write_off: usize,
     since_yield: u32,
@@ -789,7 +782,6 @@ impl SortFrame {
             global: parsed.global,
             keys,
             sep: parsed.sep,
-            output: parsed.output,
             operands: parsed.operands,
             lines: KVec::new_in(&budget),
             phase: Phase::Read,
@@ -816,10 +808,6 @@ impl SortFrame {
             unique_pos: 0,
             unique_prev: 0,
             unique_has_prev: false,
-            out_buf: KBytes::new_in(&budget),
-            build_pos: 0,
-            build_since_yield: 0,
-            write_in_flight: None,
             write_pos: 0,
             write_off: 0,
             since_yield: 0,
@@ -1210,13 +1198,6 @@ impl SortFrame {
     }
 
     fn begin_output(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
-        if self.output.is_some() {
-            self.out_buf.clear();
-            self.build_pos = 0;
-            self.build_since_yield = 0;
-            self.phase = Phase::BuildOut;
-            return Ok(None);
-        }
         let mut total: u64 = 0;
         for pos in 0..self.order_len() {
             let idx = self.order_at(pos) as usize;
@@ -1232,96 +1213,6 @@ impl SortFrame {
         self.write_pos = 0;
         self.write_off = 0;
         self.phase = Phase::WriteStdout;
-        Ok(None)
-    }
-
-    fn step_build_out(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
-        while self.build_pos < self.order_len() {
-            let idx = self.order_at(self.build_pos) as usize;
-            let line = self.lines.get(idx).map(|l| l.as_slice()).unwrap_or(b"");
-            self.out_buf.try_extend_from_slice(line)?;
-            self.out_buf.try_push(b'\n')?;
-            self.build_pos += 1;
-            self.build_since_yield += line.len() + 1;
-            if self.build_since_yield >= 16_384 {
-                self.build_since_yield = 0;
-                if ctx.should_yield() {
-                    return Ok(Some(CmdPoll::Yield));
-                }
-            }
-        }
-        let total = self.out_buf.len() as u64;
-        if total > 0 {
-            ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64))?;
-        }
-        self.phase = Phase::WriteFile;
-        Ok(None)
-    }
-
-    fn write_error(
-        &self,
-        ctx: &mut CmdCtx<'_>,
-        file: &[u8],
-        code: Code,
-    ) -> Result<CmdPoll, Fail> {
-        let what: &[u8] = match code {
-            Code::IsDirectory => b"Is a directory",
-            Code::NotDirectory => b"Not a directory",
-            Code::Permission | Code::ReadOnly => b"Permission denied",
-            _ => b"No such file or directory",
-        };
-        let mut text = KBytes::new_in(&self.budget);
-        text.try_extend_from_slice(file)?;
-        text.try_extend_from_slice(b": ")?;
-        text.try_extend_from_slice(what)?;
-        support::usage_error(ctx, "sort", text.as_slice(), 1)
-    }
-
-    fn step_write_file(
-        &mut self,
-        ctx: &mut CmdCtx<'_>,
-        outcome: &mut Option<Outcome<'_>>,
-    ) -> Result<Option<CmdPoll>, Fail> {
-        let file_owned = match self.output.as_ref() {
-            Some(f) => bytes_in(f.as_slice(), &self.budget)?,
-            None => {
-                self.phase = Phase::Done;
-                self.status = 0;
-                return Ok(Some(CmdPoll::Done(0)));
-            }
-        };
-        let file = file_owned.as_slice();
-        if file.contains(&0) {
-            return Ok(Some(self.write_error(ctx, file, Code::Invalid)?));
-        }
-        if self.write_in_flight.is_none() {
-            self.write_in_flight = Some(VfsAccess::write_all(
-                ctx,
-                file,
-                self.out_buf.as_slice(),
-                false,
-                true,
-                None,
-                None,
-            )?);
-        }
-        if let Some(vfs) = self.write_in_flight.as_mut() {
-            match vfs.poll(ctx, outcome.take())? {
-                VfsPoll::Pending(p) => return Ok(Some(p)),
-                VfsPoll::Ready(reply) => {
-                    self.write_in_flight = None;
-                    return match reply {
-                        Ok(_) => {
-                            self.phase = Phase::Done;
-                            self.status = 0;
-                            Ok(Some(CmdPoll::Done(0)))
-                        }
-                        Err(Code::NoSpace) => Err(Fail::Mem(MemError::Ceiling)),
-                        Err(code) => Ok(Some(self.write_error(ctx, file, code)?)),
-                    };
-                }
-            }
-        }
         Ok(None)
     }
 
@@ -1361,8 +1252,6 @@ impl CmdFrame for SortFrame {
                 Phase::Check => self.step_check(ctx)?,
                 Phase::Sort => self.step_sort(ctx)?,
                 Phase::Unique => self.step_unique(ctx)?,
-                Phase::BuildOut => self.step_build_out(ctx)?,
-                Phase::WriteFile => self.step_write_file(ctx, &mut outcome)?,
                 Phase::WriteStdout => self.step_write_stdout(ctx)?,
                 Phase::Done => Some(CmdPoll::Done(self.status)),
             };
@@ -1652,16 +1541,12 @@ mod tests {
         if e3 != b"sort: -:2: disorder: a\n" {
             return Err("check-mode stderr differs");
         }
-        let (c4, o4, e4) = run_sort_script(b"printf 'b\\na\\n' | sort -o out.txt; cat out.txt", 3)?;
-        if c4 != 0 || o4 != b"a\nb\n" || !e4.is_empty() {
-            return Err("output-file resumed run differs");
-        }
         Ok(())
     }
 
     #[test]
     fn single_line_inputs() -> Result<(), &'static str> {
-        // One terminated or unterminated line must reach the output (stdin, file, -u, -o).
+        // One terminated or unterminated line must reach the output (stdin, file, -u).
         let cases: &[(&[u8], &[u8])] = &[
             (b"printf 'x\\n' | sort", b"x\n"),
             (b"printf 'x' | sort", b"x\n"),
@@ -1669,7 +1554,6 @@ mod tests {
             (b"printf 'only' > one.txt; sort one.txt", b"only\n"),
             (b"printf 'only\\n' | sort -u", b"only\n"),
             (b"printf 'only\\n' > one.txt; sort -u one.txt", b"only\n"),
-            (b"printf 'only\\n' | sort -o out.txt; cat out.txt", b"only\n"),
             (b"printf '' | sort", b""),
             (b"printf 'b\\na\\n' | sort", b"a\nb\n"),
         ];
