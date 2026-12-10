@@ -229,29 +229,53 @@ impl Loop {
         Ok(())
     }
     /// Flush phases (section 4.1 rules 5-6): the whole stdout first, its length checked
-    /// before the first write, then the diagnostics in operand order.
+    /// before the first write, then the diagnostics in operand order. Each buffer is
+    /// written in `BYTE_CHUNK` pieces with a yield check per piece; the `fpos`/`fchecked`
+    /// cursor rides the frame, so a yield suspends the flush and the next resume
+    /// continues at the chunk boundary instead of rewriting (or spinning here while
+    /// the yield condition can only clear once control returns to the host). A pending
+    /// traversal-limit failure (`count.from_start`) is raised only after both buffers
+    /// have been flushed.
     fn flush_step(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
-        if self.cphase == P_FLUSH_OUT {
-            if ctx.should_yield() {
-                return Ok(CmdPoll::Yield);
+        loop {
+            let err = self.cphase == P_FLUSH_ERR;
+            let len = if err { self.err.len() } else { self.out.len() };
+            if !self.fchecked {
+                if ctx.should_yield() {
+                    return Ok(CmdPoll::Yield);
+                }
+                if !ctx.fiber.out_len_ok(len as u64) {
+                    return Err(Fail::Output);
+                }
+                self.fchecked = true;
             }
-            if !ctx.fiber.out_len_ok(self.out.len() as u64) {
-                return Err(Fail::Output);
+            if self.fpos < len {
+                if ctx.should_yield() {
+                    return Ok(CmdPoll::Yield);
+                }
+                let end = self.fpos.saturating_add(BYTE_CHUNK).min(len);
+                let chunk = if err { self.err.get(self.fpos..end) } else { self.out.get(self.fpos..end) };
+                if let Some(chunk) = chunk {
+                    if err {
+                        ctx.stderr(chunk)?;
+                    } else {
+                        ctx.stdout(chunk)?;
+                    }
+                }
+                self.fpos = end;
+                continue;
             }
-            ctx.stdout(&self.out)?;
-            self.cphase = P_FLUSH_ERR;
+            if !err {
+                self.cphase = P_FLUSH_ERR;
+                self.fpos = 0;
+                self.fchecked = false;
+                continue;
+            }
+            if self.count.from_start {
+                return Err(crate::mem::MemError::Limit(crate::limits::id_of_index(self.count.value as usize)).into());
+            }
+            return Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }));
         }
-        if ctx.should_yield() {
-            return Ok(CmdPoll::Yield);
-        }
-        if !ctx.fiber.out_len_ok(self.err.len() as u64) {
-            return Err(Fail::Output);
-        }
-        ctx.stderr(&self.err)?;
-        if self.count.from_start {
-            return Err(crate::mem::MemError::Limit(crate::limits::id_of_index(self.count.value as usize)).into());
-        }
-        Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }))
     }
 }
 

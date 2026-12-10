@@ -27,6 +27,10 @@ pub(crate) struct SliceFrame {
     pub(crate) dst_real: Option<KBytes>,
     pub(crate) out: KVec<u8>,
     pub(crate) err: KVec<u8>,
+    // `cp` flush cursor (BR109-EX1 addendum): chunk offset and whole-buffer length
+    // check done, so a yield mid-flush resumes the chunked flush without rewriting.
+    pub(crate) fpos: usize,
+    pub(crate) fchecked: bool,
 }
 
 fn copy_seg(dst: &mut [u8], filled: &mut usize, seg: &[u8], seg_start: usize, pos: usize) {
@@ -135,6 +139,7 @@ pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, flags: u8, operands: KVec<KBytes>, 
         inputs: Inputs::new(ctx, "cp", operands, Dash::Path)?, ranges: KVec::new_in(&budget), scan: RangeScan::default(), phase: Phase::Acquire,
         flags, cphase, failed: false, dest_is_dir, src_kind: Kind::File,
         cur_dest: KBytes::new_in(&budget), dst_real: None, out: KVec::new_in(&budget), err: KVec::new_in(&budget),
+        fpos: 0, fchecked: false,
     })
 }
 
@@ -153,6 +158,7 @@ pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static 
         flags: 0, cphase: 0, failed: false, dest_is_dir: false,
         src_kind: Kind::File, cur_dest: KBytes::new_in(ctx.live_budget()), dst_real: None,
         out: KVec::new_in(ctx.live_budget()), err: KVec::new_in(ctx.live_budget()),
+        fpos: 0, fchecked: false,
     };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
