@@ -2,6 +2,7 @@
   "capture": {
     "coverage": true
   },
+  "divergence": "V31",
   "id": "l6b1/history-json",
   "steps": [
     {
