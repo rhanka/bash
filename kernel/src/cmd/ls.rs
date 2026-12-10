@@ -1,6 +1,7 @@
-use super::{support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
+use super::{support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::io;
-use crate::fs::{BatchOk, BatchOp, Code, HostKind, Kind, Ok_, Op};
+use crate::fiber::BYTE_CHUNK;
+use crate::fs::{BatchOk, BatchOp, Code, HostKind, Kind, Ok_, Op, Stat};
 use crate::limits;
 use crate::mem::{KMap, MemError};
 use crate::util::bytes_in;
@@ -60,6 +61,137 @@ fn scan(ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<Result<(Opts, KVec<usiz
         i = i.saturating_add(1);
     }
     Ok(Ok((o, ops)))
+}
+
+struct Item { typed: KBytes, stat: Stat, own: Option<Stat> }
+
+fn push_diag(diags: &mut KVec<u8>, dir_form: bool, typed: &[u8], code: Code) -> Result<(), Fail> {
+    if dir_form {
+        diags.try_extend_from_slice(b"ls: cannot access '")?;
+        diags.try_extend_from_slice(typed)?;
+        diags.try_extend_from_slice(b"': ")?;
+    } else {
+        diags.try_extend_from_slice(b"ls: ")?;
+        diags.try_extend_from_slice(typed)?;
+        diags.try_extend_from_slice(b": ")?;
+    }
+    diags.try_extend_from_slice(support::fs_err::reason(code).as_bytes())?;
+    diags.try_extend_from_slice(b"\n")?;
+    Ok(())
+}
+
+/// One executed `ls`: classify operands, build the whole stdout, then write it and the diagnostics.
+#[allow(dead_code)]
+struct Frame {
+    opts: Opts, ops: KVec<KBytes>, given: usize, phase: u8, idx: usize,
+    in_flight: Option<VfsAccess>, items: KVec<Item>, diags: KVec<u8>, out: KVec<u8>,
+    pos: usize, checked: bool, fail2: bool, emitted: bool,
+    files_idx: KVec<usize>, dirs_idx: KVec<usize>, all_idx: KVec<usize>,
+}
+
+#[allow(dead_code)]
+impl Frame {
+    fn append_block(&mut self, block: &[u8]) -> Result<(), Fail> {
+        if block.is_empty() { return Ok(()); }
+        if self.emitted { self.out.try_push(b'\n')?; }
+        self.out.try_extend_from_slice(block)?;
+        self.emitted = true;
+        Ok(())
+    }
+
+    fn typed_at(&self, idx: usize) -> &[u8] {
+        self.ops.get(idx).map_or(b"".as_slice(), KBytes::as_slice)
+    }
+
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            match self.phase {
+                0 => {
+                    if let Some(vfs) = self.in_flight.as_mut() {
+                        match vfs.poll(ctx, outcome.take())? {
+                            VfsPoll::Pending(poll) => return Ok(poll),
+                            VfsPoll::Ready(reply) => {
+                                self.in_flight = None;
+                                match reply {
+                                    Ok(VfsReply::Info(stat)) => {
+                                        let typed = bytes_in(self.typed_at(self.idx), ctx.live_budget())?;
+                                        self.items.try_push(Item { typed, stat, own: None })?;
+                                    }
+                                    Ok(_) => { self.fail2 = true; push_diag(&mut self.diags, self.opts.dir, self.ops.get(self.idx).map_or(b"".as_slice(), KBytes::as_slice), Code::Io)?; }
+                                    Err(code) => {
+                                        if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
+                                        self.fail2 = true;
+                                        push_diag(&mut self.diags, self.opts.dir, self.ops.get(self.idx).map_or(b"".as_slice(), KBytes::as_slice), code)?;
+                                    }
+                                }
+                                self.idx = self.idx.saturating_add(1);
+                            }
+                        }
+                        continue;
+                    }
+                    if self.idx < self.ops.len() {
+                        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                        ctx.charge_work(1)?;
+                        let op = self.typed_at(self.idx);
+                        match VfsAccess::stat(ctx, op, true) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
+                        continue;
+                    }
+                    self.phase = 1;
+                }
+                1 => {
+                    for i in 0..self.items.len() {
+                        let s = self.items.get(i).map_or(Kind::File, |it| it.stat.kind);
+                        if s == Kind::Dir { self.dirs_idx.try_push(i)?; } else { self.files_idx.try_push(i)?; }
+                        self.all_idx.try_push(i)?;
+                    }
+                    let items = &self.items;
+                    let by_name = |a: &usize, b: &usize| name_cmp(&items.get(*a).map_or(b"".as_slice(), |it| it.typed.as_slice()), &items.get(*b).map_or(b"".as_slice(), |it| it.typed.as_slice()));
+                    self.files_idx.as_mut_slice().sort_unstable_by(by_name);
+                    self.dirs_idx.as_mut_slice().sort_unstable_by(by_name);
+                    self.all_idx.as_mut_slice().sort_unstable_by(by_name);
+                    if self.opts.reverse {
+                        self.files_idx.as_mut_slice().reverse();
+                        self.dirs_idx.as_mut_slice().reverse();
+                        self.all_idx.as_mut_slice().reverse();
+                    }
+                    let mut block = KVec::new_in(ctx.live_budget());
+                    let list: &[usize] = if self.opts.dir { &self.all_idx } else { &self.files_idx };
+                    for &i in list {
+                        if let Some(it) = self.items.get(i) { block.try_extend_from_slice(&it.typed)?; block.try_push(b'\n')?; }
+                    }
+                    self.append_block(&block)?;
+                    self.phase = 2;
+                }
+                2 => { self.phase = 3; }
+                3 => {
+                    if !self.checked { self.checked = true; if !ctx.fiber.out_len_ok(self.out.len() as u64) { return Err(Fail::Output); } }
+                    if self.pos < self.out.len() {
+                        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                        let end = self.pos.saturating_add(BYTE_CHUNK).min(self.out.len());
+                        if let Some(s) = self.out.get(self.pos..end) { ctx.stdout(s)?; }
+                        self.pos = end;
+                        continue;
+                    }
+                    self.phase = 4;
+                }
+                _ => {
+                    if !self.checked { self.checked = true; if !ctx.fiber.out_len_ok(self.diags.len() as u64) { return Err(Fail::Output); } }
+                    if self.pos < self.diags.len() {
+                        if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                        let end = self.pos.saturating_add(BYTE_CHUNK).min(self.diags.len());
+                        if let Some(s) = self.diags.get(self.pos..end) { ctx.stderr(s)?; }
+                        self.pos = end;
+                        continue;
+                    }
+                    return Ok(CmdPoll::Done(if self.fail2 { 2 } else { 0 }));
+                }
+            }
+        }
+    }
+}
+
+fn name_cmp(a: &[u8], b: &[u8]) -> Ordering {
+    utf16(a).cmp(utf16(b)).then_with(|| a.cmp(b))
 }
 
 fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
