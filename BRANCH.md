@@ -78,3 +78,15 @@ output and do not count).
   - [x] Size delta at or under the 5300-byte stop line; hand-written lines at or under 1200; R4 delta reported (production/test split). (See `tmp/REPORT.md`.)
   - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
+- [x] **Review fix (r1) — traversal limits, equals special bits, test pins**
+  - [x] `chmod -R` runs the two walks of spec section 5.32 row 12 (base at
+    `maxTraversalDepth`, probe at depth + 1) before any mutation of the
+    operand: entries failures from either walk, a depth failure when the
+    probe is longer, and one work unit per base entry charged before the
+    root chmod. Direct tests pin depth, entries (judged first) and the
+    work charge with limitName + 126 + no-mutation assertions.
+  - [x] Symbolic `=` clauses clear the special bits they govern (oracle
+    case 24 recorded from the reference adapter; kernel matched to it).
+  - [x] Negative control in `test/parity/l9b-s5.test.mjs` quotes the exact
+    diff path. Root symbolic base reuses the followed root stat; walk-pack
+    descendants use a cursor instead of copying the pack tail.
