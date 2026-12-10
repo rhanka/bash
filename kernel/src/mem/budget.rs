@@ -143,9 +143,13 @@ pub(crate) fn alloc_charged(size: usize, align: usize, budget: &Budget) -> MemRe
 }
 
 /// Frees one block from `alloc_charged` and releases its charge. The caller passes the exact size
-/// and alignment the block was allocated with.
+/// and alignment the block was allocated with. A zero `size` (a zero-sized value, which owns no
+/// block) is a no-op, so every caller can share this one inner without its own guard.
 #[inline(never)]
 pub(crate) fn free_charged(ptr: *mut u8, size: usize, align: usize, budget: &Budget) {
+    if size == 0 {
+        return;
+    }
     // SAFETY: by the caller's contract the layout matches the allocation at `ptr`.
     unsafe { dealloc(ptr, Layout::from_size_align_unchecked(size, align)) };
     budget.release(size as u64);
