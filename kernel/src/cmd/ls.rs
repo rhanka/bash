@@ -475,7 +475,7 @@ fn push_size(out: &mut KVec<u8>, ctx: &CmdCtx<'_>, size: u64, human: bool) -> Re
 fn push_date(out: &mut KVec<u8>, ctx: &CmdCtx<'_>, mtime_ms: i64, now_ms: i64) -> Result<(), Fail> {
     let fmt: &[u8] = if now_ms.saturating_sub(mtime_ms) < 15_778_476_000 { b"%b %e %H:%M" } else { b"%b %e  %Y" };
     let mut noop = |_: u64| Ok(());
-    let s = crate::format::format_strftime(fmt, mtime_ms.div_euclid(1000), None, 1024, usize::MAX, &ctx.live_budget(), &mut noop).map_err(|e| match e {
+    let s = crate::format::format_strftime(fmt, mtime_ms.div_euclid(1000), None, 1024, usize::MAX, ctx.live_budget(), &mut noop).map_err(|e| match e {
         crate::format::FormatLimitKind::Mem(m) => Fail::Mem(m),
         _ => Fail::Mem(MemError::Ceiling),
     })?;
