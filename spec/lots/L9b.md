@@ -712,16 +712,22 @@ A text is valid when it matches exactly one row (first match wins); anything els
 | 6 | `MM/DD/YYYY`, optionally followed by one space and `HH:MM` or `HH:MM:SS` | as row 4/5 without offset |
 | 7 | `D Mon YYYY` or `Mon D YYYY` with an optional `,` after the day in the second form, optionally followed by one space and `HH:MM` or `HH:MM:SS` | `Mon` is the first three letters, case-insensitive, of an English month name, optionally followed by more letters of that name; as row 6 |
 
-Field rules: the month must be 1 to 12; the day must be at least 1 and **rolls over** into the next
-month through `days_from_civil` (2024-02-30 is 2024-03-01, `ref`); hours are 0 to 23, minutes 0 to 59,
-seconds 0 to 60 (60 is one leap roll into the next minute); an hour of 24 or more is invalid. The
+Field rules (round-2 probe, all rows): the month must be 1 to 12; the day must be 1 to 31 and then
+**rolls over** into the next month through `days_from_civil` (2024-02-30 is 2024-03-01, 2024-02-31 is
+2024-03-02, 2024-04-31 is 2024-05-01; day 32 or more — at most 99 in the 1-to-2-digit field — is
+invalid in rows 4-7 alike); minutes and seconds are 0 to 59 (second 60 is invalid, no leap roll);
+hours are 0 to 23, plus the single instant `24:00` (with `:00` seconds if present and no fraction),
+which is the next day at 00:00 — any other hour-24 form and any hour above 24 is invalid. The
 resulting instant must lie in the JS date range, |ms| ≤ 8 640 000 000 000 000, or it is invalid. Every
 other string — a bare time, `next day`, `+1 day`, `1 day ago`, relative chains, weekday words, two-digit
 years outside row 6/7's four-digit place — is invalid (`ref` for the probed ones; the rest is the closed
 grammar's). The reference's own parser is a JavaScript `Date` parse and accepts strings outside this
 grammar (loose spacing, `GMT` suffixes, RFC forms, more than three fraction digits); reproducing it is
 out of scope, so every such string answers "invalid date" here — an intended divergence, proposed row
-`P-L9b-16` (§9.1), asserted by its Group D case (§6.2). This row also governs `touch -d`, which shares
+`P-L9b-16` (§9.1), asserted by its Group D cases (§§6.2, 6.5). The row is bidirectional in obligation:
+the bounds above were tightened so no known kernel-accepts/reference-rejects string remains (day above
+31 and second 60 now reject on both sides), and any §6 recording that finds another one is added as a
+Group D step of this row, never left strict. This row also governs `touch -d`, which shares
 `parse_date_ms` (§5.23 keeps its own `P-L9b-11` for the `@`/`-t`/`-r` behaviour on top of it).
 
 #### 5.8.2 Word scan and output forms (`ref`)
@@ -862,8 +868,11 @@ slice adds exactly four things, all inside `kernel/src/cmd/printf.rs`:
    Assignment is one `ctx.env().set(name, &bytes, exported)` where `exported` is the named entry's
    current export flag (`false` for a new name) — deliberately the plain env set, not the VM's
    attribute-applying assignment helpers (which would evaluate `declare -i` values and write array
-   element 0, both contrary to the probed rows below), and with no nameref chase: a nameref's own
-   scalar is replaced (`unverified`, case 22 pins it). Stderr of the formatting step is still written, the
+   element 0, both contrary to the probed rows below), and with no nameref chase in the command: the
+   named entry itself is set, whatever attributes it carries (`unverified` in its observable effect —
+   through-write to the target, retargeting, and plain replacement are distinguished by the nameref
+   step of case 22, which prints the nameref, its target, and `declare -p` of the name; no §9.1 row
+   covers a mismatch, so a snapshot that shows a chase stops the lane as a spec issue, §1). Stderr of the formatting step is still written, the
    status is the formatting status (0 or 1 as today), and the exec output check counts only the stderr
    part. This reproduces the probed scope behaviour by construction: a function local is the same env
    slot the VM shadow-saves (so `out:` stays `global`), a pipeline stage's assignment dies with the
@@ -1188,7 +1197,7 @@ Usage: `touch [OPTION]... FILE...`. No `--help` (`unrecognized option '--help'`,
 | `-a`, `-m` | Change only the access time / only the modification time (both together = both, the default) |
 | `-c`, `--no-create` | Do not create a missing file (silent, still success, `ref`) |
 | `-d STRING`, `--date STRING` (attached, `=` and separate forms) | The time is `parse_date_ms(STRING, now)` (§5.8.1) instead of now |
-| `-t STAMP` (attached or separate) | The time is `parse_stamp_ms(STAMP, now)`: `[[CC]YY]MMDDhhmm[.ss]` read as UTC against the current virtual year; field overflows roll over like §5.8.1 and the seconds default to 0 |
+| `-t STAMP` (attached or separate) | The time is `parse_stamp_ms(STAMP, now)`: `[[CC]YY]MMDDhhmm[.ss]` read as UTC against the current virtual year; the §5.8.1 field bounds apply (`DD` 01-31 then rollover, `hh` as there, `mm`/`ss` 00-59) and the seconds default to 0 |
 | `-r REFFILE` (attached or separate) | The time is REFFILE's `stat(follow = true).mtime_ms` |
 
 `-d`, `-t` and `-r`: the last one given wins. This is `GNU` where it counts (`P-L9b-11`): the reference
@@ -1302,7 +1311,9 @@ template error below; the slice records it and amends). A template (after suffix
 component does not end with a run of at least three `X`:
 `mktemp: too few X's in template '<template as typed>'`. A suffix containing `/`:
 `mktemp: invalid suffix '<suffix>', contains directory separator`. Creation: try up to
-`maxLoopIterations` minted names (§5.32 row 11) with `VfsAccess::create_exclusive(path, 0o600, false)`
+`maxLoopIterations` minted names (that profile value is only the attempt count here — exhaustion is
+this status-1 failure with reason `File exists`, the exec continues, and §5.32 row 11 does not apply
+to `mktemp`) with `VfsAccess::create_exclusive(path, 0o600, false)`
 for a file (the `directory` argument of the kernel call), `VfsAccess::mkdir(path, false, Some(0o700))`
 for `-d`; `Exists` retries with fresh draws, any
 other code (or exhaustion) gives `mktemp: failed to create file via template '<template as typed>':
