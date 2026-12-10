@@ -59,7 +59,7 @@ to just-bash parity proven by the recorded oracle cases.
   three remaining still breach the 3,800 gz cap; impact — `nl` is removed
   to `tmp/followup-nl.patch` and `uniq` (with its `fs_err` consumer copy)
   to `tmp/followup-uniq.patch`, leaving `tac` and `rev` on this branch;
-  rollback — apply those patches in order.
+  rollback — apply the uniq, nl and paste patches in that order.
 - `BR02-EX1` (review-111-r2 fix round): reason — NB1 needs uniq's private
   errno words replaced by the shared `support/fs_err` (spec 2.4 item 3
   consumer-creates rule); impact — `fs_err.rs` is created byte-identical to
