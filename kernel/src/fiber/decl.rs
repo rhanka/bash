@@ -202,6 +202,26 @@ pub(super) struct DeclUndo {
     snap: Option<SavedSnap>,
 }
 
+/// Element 0 of a scalar/array binding pair (live stores or a taken hidden binding).
+fn elem0_from(s: Option<&EnvValue>, a: Option<&ShellArray>, live: &Budget) -> Result<KBytes, Fail> {
+    match a {
+        Some(arr) => {
+            let v = match arr {
+                ShellArray::Indexed(_) => arr.get_indexed(0),
+                ShellArray::Assoc(_) => arr.get_assoc(b"0"),
+            };
+            Ok(match v {
+                Some(v) => bytes_in(v, live)?,
+                None => KBytes::new_in(live),
+            })
+        }
+        None => Ok(match s {
+            Some(e) => bytes_in(&e.value, live)?,
+            None => KBytes::new_in(live),
+        }),
+    }
+}
+
 fn valid_ref_target(s: &[u8]) -> bool {
     match split_sub(s) {
         Some((base, _)) => identifier(base),
@@ -332,22 +352,7 @@ impl Fiber {
     }
 
     fn elem0_of(&self, name: &[u8]) -> Result<KBytes, Fail> {
-        match self.arrays.arrays.get(name) {
-            Some(a) => {
-                let v = match a {
-                    ShellArray::Indexed(_) => a.get_indexed(0),
-                    ShellArray::Assoc(_) => a.get_assoc(b"0"),
-                };
-                Ok(match v {
-                    Some(v) => bytes_in(v, &self.live)?,
-                    None => KBytes::new_in(&self.live),
-                })
-            }
-            None => Ok(match self.env.get(name) {
-                Some(e) => bytes_in(&e.value, &self.live)?,
-                None => KBytes::new_in(&self.live),
-            }),
-        }
+        elem0_from(self.env.get(name), self.arrays.arrays.get(name), &self.live)
     }
 
     /// Computes the stored scalar for `=`/`+=` (transform, integer sum, len charge).
@@ -980,22 +985,7 @@ impl Fiber {
     }
 
     fn taken_elem0(&self, taken_s: &Option<EnvValue>, taken_a: &Option<ShellArray>) -> Result<KBytes, Fail> {
-        match taken_a {
-            Some(a) => {
-                let v = match a {
-                    ShellArray::Indexed(_) => a.get_indexed(0),
-                    ShellArray::Assoc(_) => a.get_assoc(b"0"),
-                };
-                Ok(match v {
-                    Some(v) => bytes_in(v, &self.live)?,
-                    None => KBytes::new_in(&self.live),
-                })
-            }
-            None => Ok(match taken_s {
-                Some(e) => bytes_in(e.value.as_slice(), &self.live)?,
-                None => KBytes::new_in(&self.live),
-            }),
-        }
+        elem0_from(taken_s.as_ref(), taken_a.as_ref(), &self.live)
     }
 
     fn plain_env_value(&self, value: KBytes, exported: bool) -> Result<EnvValue, Fail> {
