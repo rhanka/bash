@@ -141,6 +141,94 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     } else {
         join(&tempdir, &tmpl_word, budget)?
     };
-    let _ = (&full, dir_flag, dry, quiet, run_len);
-    support::usage_error(ctx, "mktemp", b"missing operand", 1)
+    let run_start = full.len().saturating_sub(run_len);
+    full.try_extend_from_slice(&suffix)?;
+    let max_attempts = crate::limits::index_of("maxLoopIterations")
+        .and_then(|ix| ctx.limits().vals.get(ix))
+        .map_or(100000u64, |&v| v.min(1_000_000));
+    let mut frame = Mktemp { tmpl: full, disp: tmpl_word, run_start, run_len, cand: KBytes::new_in(budget), phase: Phase::Create, in_flight: None, attempt: 0, max_attempts: u32::try_from(max_attempts).unwrap_or(u32::MAX), directory: dir_flag, dry, quiet };
+    let poll = frame.resume(ctx, None)?;
+    if !matches!(poll, CmdPoll::Done(_)) {
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
+        ctx.suspend(dyn_frame(boxed));
+    }
+    Ok(poll)
+}
+struct Mktemp {
+    tmpl: KBytes,
+    disp: KBytes,
+    run_start: usize,
+    run_len: usize,
+    cand: KBytes,
+    phase: Phase,
+    in_flight: Option<VfsAccess>,
+    attempt: u32,
+    max_attempts: u32,
+    directory: bool,
+    dry: bool,
+    quiet: bool,
+}
+impl Mktemp {
+    fn mint(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        self.cand.clear();
+        if let Some(head) = self.tmpl.get(..self.run_start) { self.cand.try_extend_from_slice(head)?; }
+        for _ in 0..self.run_len {
+            let ix = (ctx.next_random() % 63) as usize;
+            self.cand.try_push(ALPHA.get(ix).copied().unwrap_or(b'A'))?;
+        }
+        let tail_start = self.run_start.saturating_add(self.run_len);
+        if let Some(tail) = self.tmpl.get(tail_start..) { self.cand.try_extend_from_slice(tail)?; }
+        Ok(())
+    }
+    fn fail_create(&self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<CmdPoll, Fail> {
+        if !self.quiet {
+            support::write_stderr_parts(ctx, &[b"mktemp: failed to create ", if self.directory { b"directory" } else { b"file" }, b" via template '", &self.disp, b"': ", fs_err::reason(code).as_bytes(), b"\n"])?;
+        }
+        Ok(CmdPoll::Done(1))
+    }
+}
+impl CmdFrame for Mktemp {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            if let Some(vfs) = self.in_flight.as_mut() {
+                match vfs.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(p) => return Ok(p),
+                    VfsPoll::Ready(reply) => {
+                        self.in_flight = None;
+                        match reply {
+                            Ok(_) => self.phase = Phase::Print,
+                            Err(Code::Exists) => self.attempt = self.attempt.saturating_add(1),
+                            Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
+                            Err(code) => return self.fail_create(ctx, code),
+                        }
+                    }
+                }
+                continue;
+            }
+            match self.phase {
+                Phase::Print => {
+                    ctx.charge_work(1)?;
+                    ctx.stdout(&self.cand)?;
+                    ctx.stdout(b"\n")?;
+                    return Ok(CmdPoll::Done(0));
+                }
+                Phase::Create => {
+                    if self.dry {
+                        self.mint(ctx)?;
+                        self.phase = Phase::Print;
+                        continue;
+                    }
+                    if self.attempt >= self.max_attempts { return self.fail_create(ctx, Code::Exists); }
+                    if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                    ctx.charge_work(1)?;
+                    self.mint(ctx)?;
+                    self.in_flight = Some(if self.directory {
+                        VfsAccess::mkdir(ctx, &self.cand, false, Some(0o700))?
+                    } else {
+                        VfsAccess::create_exclusive(ctx, &self.cand, 0o600, false)?
+                    });
+                }
+            }
+        }
+    }
 }
