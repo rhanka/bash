@@ -1,0 +1,12 @@
+{
+  "id": "l6b2/type-function",
+  "title": "type prints function definitions",
+  "tags": [
+    "l6b2"
+  ],
+  "steps": [
+    {
+      "script": "f(){ echo hi; echo bye; }; type f; type -t f; g(){ :; }; type -a g"
+    }
+  ]
+}
