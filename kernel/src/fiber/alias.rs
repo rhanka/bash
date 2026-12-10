@@ -362,8 +362,75 @@ impl Fiber {
     /// Renders one `name=(...)` argument word per §4.4 item 2 into `text` (with its leading
     /// blank). Returns `false` when the word is not that shape or lacks the outer shape.
     fn alias_array_word(
-        &mut self, _ast: &Ast, _parts: &[WordPart], _fields: &[KBytes], _text: &mut KBytes, _eff_name: &[u8],
+        &mut self, ast: &Ast, parts: &[WordPart], fields: &[KBytes], text: &mut KBytes, eff_name: &[u8],
     ) -> Result<bool, Fail> {
-        Ok(false)
+        let Some((aname, append, _groups)) = split_builtin_array_arg(ast, parts, &self.scratch)? else {
+            return Ok(false);
+        };
+        let str_cap = self.shell.lim.vals[I_STRING_LENGTH];
+        let mut joined = KBytes::new_in(&self.scratch);
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                joined.try_push(b' ')?;
+            }
+            if text.len() as u64 + joined.len() as u64 + f.len() as u64 > str_cap {
+                return Err(self.alias_cap_fail(eff_name, b"string length", str_cap, "maxStringLength")?);
+            }
+            joined.try_extend_from_slice(f)?;
+        }
+        let mut prefix = KBytes::new_in(&self.scratch);
+        prefix.try_extend_from_slice(&aname)?;
+        prefix.try_extend_from_slice(if append { b"+=(" } else { b"=(" })?;
+        let j = joined.as_slice();
+        if !j.starts_with(prefix.as_slice()) || !j.ends_with(b")") {
+            return Ok(false);
+        }
+        let inner = &j[prefix.len()..j.len() - 1];
+        let mut word = KBytes::new_in(&self.scratch);
+        word.try_push(b' ')?;
+        word.try_extend_from_slice(&prefix)?;
+        let mut first = true;
+        let mut i = 0;
+        while i < inner.len() {
+            while i < inner.len() && matches!(inner[i], b' ' | b'\t') {
+                i += 1;
+            }
+            if i >= inner.len() {
+                break;
+            }
+            let start = i;
+            while i < inner.len() && !matches!(inner[i], b' ' | b'\t') {
+                i += 1;
+            }
+            let piece = &inner[start..i];
+            if !first {
+                word.try_push(b' ')?;
+            }
+            first = false;
+            let keyed = if piece.first() == Some(&b'[') {
+                piece.iter().position(|&b| b == b']').filter(|&p| piece.get(p + 1) == Some(&b'='))
+            } else {
+                None
+            };
+            match keyed {
+                Some(p) => {
+                    let (pre, rest) = piece.split_at(p + 2);
+                    if text.len() as u64 + word.len() as u64 + pre.len() as u64 + quoted_len(rest) > str_cap {
+                        return Err(self.alias_cap_fail(eff_name, b"string length", str_cap, "maxStringLength")?);
+                    }
+                    word.try_extend_from_slice(pre)?;
+                    quote_shell_word(rest, &mut word)?;
+                }
+                None => {
+                    if text.len() as u64 + word.len() as u64 + quoted_len(piece) > str_cap {
+                        return Err(self.alias_cap_fail(eff_name, b"string length", str_cap, "maxStringLength")?);
+                    }
+                    quote_shell_word(piece, &mut word)?;
+                }
+            }
+        }
+        word.try_push(b')')?;
+        self.alias_push(text, &word, eff_name)?;
+        Ok(true)
     }
 }
