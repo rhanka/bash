@@ -704,23 +704,39 @@ fn emit_simple(p: &mut P, c: &mut Vm, work: &mut u64) -> ShRes<()> {
     }
     c.u8(OP_CALL)?; c.u32(argc)?; Ok(())
 }
-pub fn compile(src: &[u8], budget: &Budget) -> ShRes<Chunk> {
-    let mut ch = Chunk::new_in(budget); compile_into(&mut ch, src, budget)?; Ok(ch)
+#[inline(never)]
+fn exec_step(vm: &mut Vm, src: &[u8], keys: &[KBytes], vals: &[KBytes], svc: &mut dyn CmdSvc, cap: &mut Option<KBytes>) -> ShRes<i32> {
+    let mut i = 0;
+    while i < keys.len() {
+        let k = match keys.get(i) { Some(x) => x, None => return Err(err(E_SYNTAX)) };
+        let v = match vals.get(i) { Some(x) => x, None => return Err(err(E_SYNTAX)) };
+        vm.env_set(k.as_slice(), v.as_slice())?; i = nx(i)?;
+    }
+    let b = vm.budget.clone();
+    compile_into(vm, src, &b)?;
+    vm.run(svc, cap)
 }
-pub fn compile_into(chunk: &mut Chunk, src: &[u8], budget: &Budget) -> ShRes<()> {
+#[inline(never)]
+fn exec_inner(src: &[u8], budget: &Budget, keys: &[KBytes], vals: &[KBytes], svc: &mut dyn CmdSvc, cap: &mut Option<KBytes>) -> ShRes<i32> {
+    let mut vm = Vm::new_in(budget);
+    let r = exec_step(&mut vm, src, keys, vals, svc, cap);
+    r
+}
+#[inline(never)]
+pub fn compile_into(vm: &mut Vm, src: &[u8], budget: &Budget) -> ShRes<()> {
     let mut work: u64 = 0; let toks = lex(src, budget, &mut work)?;
     let mut p = P { t: toks, pos: 0, src };
-    emit_all(&mut p, chunk, &mut work, 0)?; chunk.u8(OP_HALT)?; Ok(())
+    emit_all(&mut p, vm, &mut work, 0)?; vm.u8(OP_HALT)?; Ok(())
 }
 pub fn sh2_exec(src: &[u8], budget: &Budget, svc: &mut dyn CmdSvc) -> ShRes<i32> {
-    let ch = compile(src, budget)?;
-    let mut vm = Vm::new_in(budget); vm.take_chunk(ch); vm.run(svc)
+    let mut nocap: Option<KBytes> = None;
+    exec_inner(src, budget, &[], &[], svc, &mut nocap)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mem::LimitId;
-    fn bud() -> Budget { Budget::root(LimitId::HEADROOM, u64::MAX).unwrap() }
+    fn bud() -> ShRes<Budget> { Ok(Budget::root(LimitId::HEADROOM, u64::MAX)?) }
     struct Mock { out: KBytes, files: KVec<(KBytes, KBytes)>, b: Budget }
     impl Mock { fn new(b: &Budget) -> Self { Mock { out: KVec::new_in(b), files: KVec::new_in(b), b: b.clone() } } }
     impl CmdSvc for Mock {
@@ -788,41 +804,53 @@ mod tests {
         }
         false
     }
-    fn run(src: &str) -> (Mock, i32) {
-        let b = bud(); let mut m = Mock::new(&b);
-        let c = sh2_exec(src.as_bytes(), &b, &mut m).unwrap_or(999);
-        (m, c)
+    fn run(src: &str) -> ShRes<(Mock, i32)> {
+        let b = bud()?; let mut m = Mock::new(&b);
+        let c = sh2_exec(src.as_bytes(), &b, &mut m)?;
+        Ok((m, c))
+    }
+    fn want(src: &str, code: i32, bytes: &[u8]) -> ShRes<()> {
+        let (m, c) = run(src)?;
+        if c != code || out(&m) != bytes { return Err(err(E_SYNTAX)); }
+        Ok(())
+    }
+    fn want_out(src: &str, bytes: &[u8]) -> ShRes<()> {
+        let (m, _) = run(src)?;
+        if out(&m) != bytes { return Err(err(E_SYNTAX)); }
+        Ok(())
     }
     fn out(m: &Mock) -> &[u8] { m.out.as_slice() }
     #[test]
-    fn r2_size() { assert!(core::mem::size_of::<Result<(), ShErr>>() <= 4); }
+    fn r2_size() -> ShRes<()> { if core::mem::size_of::<Result<(), ShErr>>() <= 4 { Ok(()) } else { Err(err(E_SYNTAX)) } }
     #[test]
-    fn stage_a() {
-        let (m, c) = run("x=hi\necho $x\n"); assert_eq!(c, 0); assert_eq!(out(&m), b"hi\n");
-        let (m, c) = run("echo hi | cat\n"); assert_eq!(c, 0); assert_eq!(out(&m), b"hi\n");
-        let (m, _) = run("if true; then echo t; else echo f; fi\n"); assert_eq!(out(&m), b"t\n");
-        let (m, _) = run("for v in a b; do echo $v; done\n"); assert_eq!(out(&m), b"a\nb\n");
-        let (m, _) = run("echo 'q q' \"d d\"\n"); assert_eq!(out(&m), b"q q d d\n");
-        let (m, _) = run("true && echo yes\n"); assert_eq!(out(&m), b"yes\n");
+    fn stage_a() -> ShRes<()> {
+        want("x=hi\necho $x\n", 0, b"hi\n")?;
+        want("echo hi | cat\n", 0, b"hi\n")?;
+        want_out("if true; then echo t; else echo f; fi\n", b"t\n")?;
+        want_out("for v in a b; do echo $v; done\n", b"a\nb\n")?;
+        want_out("echo 'q q' \"d d\"\n", b"q q d d\n")?;
+        want_out("true && echo yes\n", b"yes\n")?;
+        Ok(())
     }
     #[test]
-    fn stage_b() {
-        let (m, _) = run("echo $(echo inner)\n"); assert_eq!(out(&m), b"inner\n");
-        let (m, _) = run("echo ${UNSET_V:-dflt}\n"); assert_eq!(out(&m), b"dflt\n");
-        let (m, _) = run("echo $((2+3))\n"); assert_eq!(out(&m), b"5\n");
-        let (m, _) = run("if [[ a == a ]]; then echo eq; fi\n"); assert_eq!(out(&m), b"eq\n");
-        let (m, _) = run("echo -n hi; echo there\n"); assert_eq!(out(&m), b"hithere\n");
-        let (m, _) = run("echo hello > g.txt\ngrep hello g.txt\n"); assert_eq!(out(&m), b"hello\n");
+    fn stage_b() -> ShRes<()> {
+        want_out("echo $(echo inner)\n", b"inner\n")?;
+        want_out("echo ${UNSET_V:-dflt}\n", b"dflt\n")?;
+        want_out("echo $((2+3))\n", b"5\n")?;
+        want_out("if [[ a == a ]]; then echo eq; fi\n", b"eq\n")?;
+        want_out("echo -n hi; echo there\n", b"hithere\n")?;
+        want_out("echo hello > g.txt\ngrep hello g.txt\n", b"hello\n")?;
+        Ok(())
     }
     #[test]
-    fn caps_are_results() {
-        let b = bud(); let mut m = Mock::new(&b);
+    fn caps_are_results() -> ShRes<()> {
+        let b = bud()?; let mut m = Mock::new(&b);
         let mut s: KBytes = KVec::new_in(&b);
         let mut i = 0;
-        while i < 80 { s.try_extend_from_slice(b"if true; then ").unwrap(); i = nx(i).unwrap(); }
+        while i < 80 { s.try_extend_from_slice(b"if true; then ")?; i = nx(i)?; }
         let mut j = 0;
-        while j < 80 { s.try_extend_from_slice(b"fi ").unwrap(); j = nx(j).unwrap(); }
-        assert!(sh2_exec(s.as_slice(), &b, &mut m).is_err());
+        while j < 80 { s.try_extend_from_slice(b"fi ")?; j = nx(j)?; }
+        if sh2_exec(s.as_slice(), &b, &mut m).is_err() { Ok(()) } else { Err(err(E_SYNTAX)) }
     }
 }
 // Retention for spike file-delta: enabled flag keeps sh2 live without changing behavior when off.
