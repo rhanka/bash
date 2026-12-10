@@ -187,10 +187,11 @@ impl Frame {
                         self.all_idx.try_push(i)?;
                     }
                     let items = &self.items;
-                    let by_name = |a: &usize, b: &usize| name_cmp(&items.get(*a).map_or(b"".as_slice(), |it| it.typed.as_slice()), &items.get(*b).map_or(b"".as_slice(), |it| it.typed.as_slice()));
-                    self.files_idx.as_mut_slice().sort_unstable_by(by_name);
-                    self.dirs_idx.as_mut_slice().sort_unstable_by(by_name);
-                    self.all_idx.as_mut_slice().sort_unstable_by(by_name);
+                    let sort = self.opts.sort;
+                    let by_key = |a: &usize, b: &usize| item_cmp(sort, items, *a, *b);
+                    self.files_idx.as_mut_slice().sort_unstable_by(by_key);
+                    self.dirs_idx.as_mut_slice().sort_unstable_by(by_key);
+                    self.all_idx.as_mut_slice().sort_unstable_by(by_key);
                     if self.opts.reverse {
                         self.files_idx.as_mut_slice().reverse();
                         self.dirs_idx.as_mut_slice().reverse();
@@ -253,6 +254,8 @@ impl Frame {
                                             for e in self.entries.as_mut_slice().iter_mut() {
                                                 if e.pseudo { e.node = dir_stat; e.followed = Some(dir_stat); }
                                             }
+                                            self.entries.as_mut_slice().sort_unstable_by(|x, y| entry_cmp(self.opts.sort, x, y));
+                                            if self.opts.reverse { self.entries.as_mut_slice().reverse(); }
                                             self.follow_idx = 0;
                                             self.sub = 2;
                                         }
@@ -459,6 +462,25 @@ fn render_item(ctx: &CmdCtx<'_>, opts: &Opts, it: &Item, now_ms: i64, block: &mu
     }
     block.try_push(b'\n')?;
     Ok(())
+}
+
+fn item_cmp(sort: u8, items: &[Item], a: usize, b: usize) -> Ordering {
+    let (ia, ib) = (items.get(a), items.get(b));
+    let name = name_cmp(ia.map_or(b"".as_slice(), |it| it.typed.as_slice()), ib.map_or(b"".as_slice(), |it| it.typed.as_slice()));
+    match sort {
+        1 => ib.map_or(0, |it| it.stat.size).cmp(&ia.map_or(0, |it| it.stat.size)).then(name),
+        2 => ib.map_or(0, |it| it.stat.mtime_ms).cmp(&ia.map_or(0, |it| it.stat.mtime_ms)).then(name),
+        _ => name,
+    }
+}
+
+fn entry_cmp(sort: u8, a: &Entry, b: &Entry) -> Ordering {
+    let name = name_cmp(&a.name, &b.name);
+    match sort {
+        1 => b.node.size.cmp(&a.node.size).then(name),
+        2 => b.node.mtime_ms.cmp(&a.node.mtime_ms).then(name),
+        _ => name,
+    }
 }
 
 fn name_cmp(a: &[u8], b: &[u8]) -> Ordering {
