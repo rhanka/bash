@@ -1,4 +1,6 @@
-//! Native tests of L6a-1: declaration builtins (§5.1–§5.4), caps and rollback.
+//! Native tests of L6a-1: declaration builtins (§5.1–§5.2). The hidden-global
+//! `declare -g` tests and the caps/rollback tests move with those seams to
+//! the follow-up patch `tmp/declare-g-caps-followup.patch`.
 use super::super::*;
 use crate::fs::Vfs;
 use crate::shell::Config;
@@ -39,22 +41,6 @@ fn check(script: &str, exit: i32, out: &str, err: &str) -> Result<(), String> {
     let (res, o, e) = run(script)?;
     if (res.exit, o.as_str(), e.as_str()) != (exit, out, err) {
         return Err(format!("{script} => exit {} out {o:?} err {e:?}", res.exit));
-    }
-    Ok(())
-}
-
-fn check_contains(script: &str, needle: &str) -> Result<(), String> {
-    let (_, o, _) = run(script)?;
-    if !o.contains(needle) {
-        return Err(format!("{script} => stdout missing {needle:?} in {o:?}"));
-    }
-    Ok(())
-}
-
-fn check_lacks(script: &str, needle: &str) -> Result<(), String> {
-    let (_, o, _) = run(script)?;
-    if o.contains(needle) {
-        return Err(format!("{script} => stdout has {needle:?} in {o:?}"));
     }
     Ok(())
 }
@@ -172,26 +158,6 @@ fn declare_inside_function_and_global_flag() -> Result<(), String> {
 }
 
 #[test]
-fn declare_g_updates_hidden_global_scalar() -> Result<(), String> {
-    check(
-        "g=orig; outer(){ local g=outer_loc; inner; echo \"outer:$g\"; }; inner(){ local g=inner_loc; declare -g g=newglob; declare -g g+=_tail; echo \"inner:$g\"; }; outer; echo \"top:$g\"",
-        0,
-        "inner:inner_loc\nouter:outer_loc\ntop:newglob_tail\n",
-        "",
-    )
-}
-
-#[test]
-fn declare_g_from_deeper_frame_without_local_cell() -> Result<(), String> {
-    check(
-        "g=orig; outer(){ local g=ol; inner; echo \"outer:$g\"; }; inner(){ declare -g g=new; echo \"inner:$g\"; }; outer; echo \"top:$g\"",
-        0,
-        "inner:ol\nouter:ol\ntop:new\n",
-        "",
-    )
-}
-
-#[test]
 fn assoc_decl_subscript_keeps_raw_key() -> Result<(), String> {
     // V36: 3.6.0 arith-evaluates declaration subscripts (key "0") and rejects name[sub]+=;
     // associative targets keep the raw key and appends work, indexed subscripts stay arithmetic.
@@ -201,21 +167,6 @@ fn assoc_decl_subscript_keeps_raw_key() -> Result<(), String> {
         "kk:vv|none\napp:vvtail\nn:nv\nidx:iv\n",
         "",
     )
-}
-
-#[test]
-fn declare_g_direct_hidden_paths() -> Result<(), String> {
-    check("arr=(a b); f(){ local -a arr=(loc); declare -g arr[1]=G1; echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\"", 0, "in:loc\nout:a G1\n", "")?;
-    check("arr=(a b); f(){ local -a arr=(loc); declare -g arr[-1]=G; echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\"", 0, "in:loc\nout:a b\n", "")?;
-    check("f(){ local q=loc; declare -g q; echo \"in:$q\"; }; f; echo \"q:[${q-u}]\"", 0, "in:loc\nq:[u]\n", "")?;
-    check("declare -A m=([k]=glob); f(){ local m=locscalar; declare -g m[k2]=new; echo \"in:$m\"; }; f; echo \"out:${m[k2]}:${m[k]}\"", 0, "in:locscalar\nout:new:glob\n", "")?;
-    check("arr=(a); f(){ local arr=x; declare -g -A arr; echo \"in:$arr\"; }; f; echo \"out:${arr[*]}\"", 0, "in:x\nout:a\n", "bash: declare: arr: cannot convert indexed to associative array\n")?;
-    check("(readonly R=keep; f(){ local R=loc; declare -g R=hack; echo no; }; f; echo unreachable); echo d:$?", 0, "d:1\n", "bash: R: readonly variable\n")
-}
-
-#[test]
-fn declare_g_updates_hidden_global_array() -> Result<(), String> {
-    check("arr=(a); f(){ local -a arr=(loc); declare -g -a arr=(glob1 glob2); echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\"", 0, "in:loc\nout:glob1 glob2\n", "")
 }
 
 #[test]
