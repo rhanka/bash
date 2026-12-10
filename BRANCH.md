@@ -1,31 +1,42 @@
-# docs: L9b lot spec, remaining leaf tier-1 commands
+# feat: complete the ls command (L9b slice S7)
 
 ## Objective
-Write `spec/lots/L9b.md`, the lot spec for the leaf tier-1 commands that remain
-after L9b-1 slices S1-S3 merged, split into parallel Ember build slices.
+Complete the LA1 pilot `ls` to full just-bash parity per `spec/lots/L9b.md`
+section 5.31 (slice S7): flags `-a -A -d -F -h -l -r -R -S -t -1`, operand
+classification, name/size/time ordering, plain and long layouts, recursion,
+18 oracle cases in `test/cases/l9b-s7/`, gzip cap 2 800 bytes.
 
 ## Scope / Guardrails
-- Scope limited to one new spec file and this branch file. No code, no cases.
-- Make-only workflow; branch work in worktree `tmp/spec-l9b`.
+- Scope limited to slice S7 of `spec/lots/L9b.md` section 3 (table row S7)
+  plus the global list there. No other command, no interpreter/VFS/host change.
+- Make-only workflow; branch work in worktree `tmp/l9b-s7`.
 - Commits via `make commit`; no AI/agent attribution (hook + CI).
 - Zero Python. All new text in English.
-- Behaviour evidence comes only from black-box oracle probes run in
-  `tmp/probe/` (case files recorded with `tools/parity-record.mjs` against the
-  just-bash adapter); no reference source was read.
+- Behaviour evidence: the lot spec rows plus black-box oracle recordings
+  (`tools/parity-record.mjs` against the just-bash adapter); no reference
+  source was read.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `spec/lots/L9b.md`
+  - `kernel/src/cmd/ls.rs`
+  - `kernel/src/cmd/support/fs_err.rs`, `kernel/src/cmd/support/mode_fmt.rs`
+    (identical-file rule, spec section 2.4 item 3)
+  - `kernel/src/cmd/mod.rs` (only the `COVERAGE_FEATURES.len()` literal)
+  - `kernel/src/cmd/support/mod.rs` (only the two module declarations)
+  - `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (only registry counts/lists)
+  - `test/parity/exclusions.json` (only the slice's own entries; none needed
+    on this base, Group D exclusions live in the parity test file)
+  - `test/cases/l9b-s7/**`, `test/parity/l9b-s7.test.mjs`,
+    `test/l9b-s7-*.test.mjs`
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
-  - `package.json`
-  - `.github/workflows/**`
-  - `.githooks/**`
-  - `LICENSE`
-  - `kernel/**`, `host/**`, `test/**`, `tools/**`, `harness/**`, `spec/lots/L9b-1.md`
+  - `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**`,
+    `LICENSE`, `kernel/build.rs`, `kernel/src/mem/**`, `kernel/src/fs.rs`,
+    `kernel/src/limits.rs`, `kernel/src/num/**`, `kernel/src/format/**`,
+    `host/**`, `types/**`, `wit/**`, `tools/**`, `harness/**`,
+    `DIVERGENCES.md`, every other file of `kernel/src/cmd/`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `DIVERGENCES.md` (divergence rows are registered by the conductor, never here)
+  - none
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
@@ -36,15 +47,24 @@ after L9b-1 slices S1-S3 merged, split into parallel Ember build slices.
 - No exception declared.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm worktree `tmp/spec-l9b` (branch `spec/l9b`, at `origin/main`).
-  - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
-- [x] **Lot 1 — Evidence**
-  - [x] Tier-1 accounting against study 3.1, `spec/lots/L9b-1.md` and `main`.
-  - [x] Black-box oracle probes in `tmp/probe/` (help, s1-s7, m1-m9, coverage).
-- [x] **Lot 2 — Spec**
-  - [x] Write `spec/lots/L9b.md` in commits of at most 150 changed lines.
-  - [x] Lot gate: links, tables and case ids are internally consistent.
+- [ ] **Lot 0 — Baseline & constraints**
+  - [ ] Confirm worktree `tmp/l9b-s7`, branch `feat/l9b-s7-ls`, scope above.
+  - [ ] Baseline gzip size and R4 panic-site count recorded for the report.
+- [ ] **Lot 1 — Shared support** (`support/fs_err`, `support/mode_fmt`)
+  - [ ] Create both modules per spec section 4.2 and declare them.
+- [ ] **Lot 2 — `ls` completion** (spec section 5.31)
+  - [ ] Option scan, `--help`, SPEC flags; classification pass and diagnostics.
+  - [ ] Ordering (name pilot comparator, `-S`, `-t`, `-r`), plain layout.
+  - [ ] Long layout (`total` count, true mode bits, human sizes, recent/old dates).
+  - [ ] `-R` recursion with display paths and traversal limits.
+  - [ ] Lot gate: `cargo test` for the touched module + `node tools/build.mjs`.
+- [ ] **Lot 3 — Oracle cases and registry** (spec sections 6.7, 5.33)
+  - [ ] 18 cases in `test/cases/l9b-s7/`, snapshots recorded black-box.
+  - [ ] `test/parity/l9b-s7.test.mjs` (Group A replay + Group D direct) and
+    `test/l9b-s7-ls.test.mjs` (direct, incl. the recent-window case 13).
+  - [ ] `COVERAGE_FEATURES.len()` 225 -> 236; l1b/l2 registry lists updated.
 - [ ] **Lot N — Final validation**
-  - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
+  - [ ] `node --test test/parity/l9b-s7.test.mjs test/l9b-s7-ls.test.mjs`
+    plus touched registry tests; size delta vs cap; R4 delta.
+  - [ ] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
