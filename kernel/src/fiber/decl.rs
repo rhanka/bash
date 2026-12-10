@@ -195,6 +195,8 @@ pub(super) struct DeclUndo {
     name: KBytes,
     scalar: Option<EnvValue>,
     array: Option<ShellArray>,
+    /// Array not cloned yet: clone at the first array mutation (`clone_array_snap`).
+    array_pending: bool,
     attrs: u8,
     has_attrs: bool,
     snap: Option<SavedSnap>,
@@ -213,16 +215,25 @@ impl Fiber {
             return Ok(());
         }
         let scalar = self.env.get(name).cloned();
-        let array = self.arrays.arrays.get(name).map(|a| a.try_clone_in(&self.live)).transpose()?;
         let entry = self.arrays.attrs.get(name).copied();
         undo.try_push(DeclUndo {
             name: bytes_in(name, &self.live)?,
             scalar,
-            array,
+            array: None,
+            array_pending: true,
             attrs: entry.map_or(0, |a| a.0),
             has_attrs: entry.is_some(),
             snap: None,
         })?;
+        Ok(())
+    }
+
+    /// Clones the live array into the undo entry on its first mutation (lazy snapshot).
+    fn clone_array_snap(&mut self, name: &[u8], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
+        if let Some(u) = undo.iter_mut().find(|u| u.name.as_slice() == name && u.snap.is_none() && u.array_pending) {
+            u.array = self.arrays.arrays.get(name).map(|a| a.try_clone_in(&self.live)).transpose()?;
+            u.array_pending = false;
+        }
         Ok(())
     }
 
@@ -231,7 +242,7 @@ impl Fiber {
             return Ok(());
         }
         let Some(snap) = self.hidden_snapshot(name)? else { return Ok(()) };
-        undo.try_push(DeclUndo { name: bytes_in(name, &self.live)?, scalar: None, array: None, attrs: 0, has_attrs: false, snap: Some(snap) })?;
+        undo.try_push(DeclUndo { name: bytes_in(name, &self.live)?, scalar: None, array: None, array_pending: false, attrs: 0, has_attrs: false, snap: Some(snap) })?;
         Ok(())
     }
 
@@ -258,15 +269,17 @@ impl Fiber {
                 (None, Some(v)) => { let val = v.value.clone(); let _ = self.env.set(&u.name, &val, v.exported); }
                 (None, None) => {}
             }
-            match u.array {
-                Some(a) => {
-                    if let Some(s) = self.arrays.arrays.get_mut(&u.name) {
-                        *s = a;
-                    } else if let Ok(k) = bytes_in(&u.name, &self.live) {
-                        let _ = self.arrays.arrays.try_insert(k, a);
+            if !u.array_pending {
+                match u.array {
+                    Some(a) => {
+                        if let Some(s) = self.arrays.arrays.get_mut(&u.name) {
+                            *s = a;
+                        } else if let Ok(k) = bytes_in(&u.name, &self.live) {
+                            let _ = self.arrays.arrays.try_insert(k, a);
+                        }
                     }
+                    None => { drop(self.arrays.arrays.remove(&u.name)); }
                 }
-                None => { drop(self.arrays.arrays.remove(&u.name)); }
             }
             if u.has_attrs {
                 match self.arrays.attrs.get_mut(&u.name) {
@@ -531,6 +544,7 @@ impl Fiber {
         }
         self.snapshot_undo(target.as_slice(), undo)?;
         if local_eff {
+            self.clone_array_snap(target.as_slice(), undo)?;
             self.declare_local(target.as_slice())?;
         }
         let (_, clear_mask) = self.apply_flag_attrs(kind, flags, target.as_slice())?;
@@ -567,6 +581,7 @@ impl Fiber {
                     None => KBytes::new_in(&self.live),
                 };
                 let final_val = self.subscript_final(kind, target.as_slice(), prev_at.as_slice(), rhs_val, append)?;
+                self.clone_array_snap(target.as_slice(), undo)?;
                 if !self.arrays.arrays.contains_key(target.as_slice()) {
                     if let Some(pos) = self.env.position(target.as_slice()) {
                         drop(self.env.remove_at(pos));
@@ -592,6 +607,7 @@ impl Fiber {
                 None => if idx == 0 { self.elem0_of(target.as_slice())? } else { KBytes::new_in(&self.live) },
             };
             let final_val = self.subscript_final(kind, target.as_slice(), prev_at.as_slice(), rhs_val, append)?;
+            self.clone_array_snap(target.as_slice(), undo)?;
             if assoc {
                 let key = super::super::expand::number(idx as i64);
                 let arr = self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
@@ -631,6 +647,7 @@ impl Fiber {
                 return Ok(false);
             }
             if kind.is_declare() && flags.assoc {
+                self.clone_array_snap(target.as_slice(), undo)?;
                 match self.arrays.arrays.get(target.as_slice()) {
                     Some(ShellArray::Assoc(_)) => return Ok(false),
                     Some(ShellArray::Indexed(_)) => {
@@ -652,6 +669,7 @@ impl Fiber {
                 return Ok(false);
             }
             if (kind.is_declare() && flags.indexed) || (kind == DeclKind::Local && flags.indexed) {
+                self.clone_array_snap(target.as_slice(), undo)?;
                 self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
                 return Ok(false);
             }
@@ -674,6 +692,7 @@ impl Fiber {
         self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
         let prev_exported = self.env.get(target.as_slice()).is_some_and(|e| e.exported);
         if kind.is_declare() && flags.assoc && !rebinding {
+            self.clone_array_snap(target.as_slice(), undo)?;
             if let Some(pos) = self.env.position(target.as_slice()) {
                 drop(self.env.remove_at(pos));
             }
@@ -683,6 +702,7 @@ impl Fiber {
             let exported = self.exported_for(kind, flags, target.as_slice(), prev_exported);
             self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
         } else if self.arrays.arrays.contains_key(target.as_slice()) {
+            self.clone_array_snap(target.as_slice(), undo)?;
             match self.arrays.arrays.get_mut(target.as_slice()) {
                 Some(arr) => match arr {
                     ShellArray::Indexed(_) => arr.set_indexed(0, final_val.as_slice(), false, cap, &self.live)?,
@@ -1071,10 +1091,12 @@ impl Fiber {
         }
         self.snapshot_undo(target.as_slice(), undo)?;
         if flags.local_effective(kind, self.vm.call_depth) {
+            self.clone_array_snap(target.as_slice(), undo)?;
             self.declare_local(target.as_slice())?;
         }
         self.apply_flag_attrs(kind, flags, target.as_slice())?;
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        self.clone_array_snap(target.as_slice(), undo)?;
         self.prepare_array(target.as_slice(), assoc_eff, !append, None, cap)?;
         if let Some(pos) = self.env.position(target.as_slice()) {
             drop(self.env.remove_at(pos));
