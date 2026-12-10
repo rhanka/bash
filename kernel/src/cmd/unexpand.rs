@@ -1,6 +1,6 @@
 use super::support::{
     self,
-    leaf::{leaf_frame, LeafFrame, LeafKind, LeafPhase as Phase},
+    slice::{leaf_frame, LeafKind, LeafPhase as Phase, SliceFrame as LeafFrame},
     lines::{LineOut, LineStep},
     tabs::{next_stop, parse_tab_list},
     Dash, Inputs,

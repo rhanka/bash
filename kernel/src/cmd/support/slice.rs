@@ -12,12 +12,12 @@ pub(crate) enum LeafPhase { Acquire, Collect, Process, Merge, Emit, Flush, Compu
 
 type Phase = LeafPhase;
 
-pub(crate) enum LeafKind { Head }
+pub(crate) enum LeafKind { Head, Comm, Expand, Unexpand, Fold, Column, Join }
 
 pub(crate) struct SliceFrame {
     pub kind: LeafKind,
     cmd: &'static str, head: bool, mode: SliceMode, count: Count, show_headers: bool,
-    inputs: Inputs, ranges: KVec<(u64, u64)>, scan: RangeScan, phase: Phase,
+    pub inputs: Inputs, ranges: KVec<(u64, u64)>, scan: RangeScan, pub phase: Phase,
     pub lines: LineScan,
     pub out_buf: KChunks, pub written: u64,
     pub sep: Option<KBytes>, pub out_sep: Option<KBytes>,
@@ -155,6 +155,12 @@ impl CmdFrame for SliceFrame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         match self.kind {
             LeafKind::Head => self.resume_slice(ctx, outcome),
+            LeafKind::Comm => self.resume_comm(ctx, outcome),
+            LeafKind::Expand => self.resume_expand(ctx, outcome),
+            LeafKind::Unexpand => self.resume_unexpand(ctx, outcome),
+            LeafKind::Fold => self.resume_fold(ctx, outcome),
+            LeafKind::Column => self.resume_column(ctx, outcome),
+            LeafKind::Join => self.resume_join(ctx, outcome),
         }
     }
 }

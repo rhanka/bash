@@ -1,7 +1,7 @@
 use super::support::{
     self,
     fields::split_fields,
-    leaf::{leaf_frame, LeafFrame, LeafKind, LeafPhase as Phase},
+    slice::{leaf_frame, LeafKind, LeafPhase as Phase, SliceFrame as LeafFrame},
     lines::{LineOut, LineStep},
     Dash, Inputs,
 };
