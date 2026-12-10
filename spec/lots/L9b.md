@@ -2365,9 +2365,11 @@ Ids 25-30: `cp` of a file onto an existing directory key (node replaced, descend
 `P-L9b-17`), `mv` of a directory over a non-empty directory (into-it/merge form), `ln` where
 LINK_NAME's parent is missing, `cp`/`mv` traversal-limit cases with small
 `maxTraversalDepth`/`maxTraversalEntries` (126, `limitName` asserted directly, §5.32 row 12), `stat`
-of `/home` and `.` (kinds only), one pipeline per command. Named at record time. Directory-mode
-preservation itself (fresh `0o755` vs merged-kept) is asserted in JS direct tests through the `fs`
-API, because case `files` cannot fixture a directory mode without S5 `chmod` (§7 gate 3).
+of `/home` and `.` (kinds only), one pipeline per command. Named at record time. Directory mode
+and mtime themselves (fresh `0o755` with mtime 0 vs merged mode and mtime kept, `P-L9b-17`) are
+asserted exactly in JS direct tests through the `fs`
+API for `cp` and `mv`, fresh and merged alike, because case `files` cannot fixture a directory mode
+without S5 `chmod` and the `fs` diff carries no times (§7 gate 3).
 
 ### 6.7 Slice S7 (18 cases)
 
@@ -2431,8 +2433,15 @@ three-level tree with a failing operand in front. Named at record time.
    `maxLoopIterations` (never 126), and symlink operands made with the JS `fs.symlink` API (never S6
    `ln`): symbolic `chmod -R` asserting the target's resulting mode, `rm` removing the link itself,
    `touch` on a dangling link creating its target;
-   for S6 — directory metadata through the JS `fs` API (fresh `0o755` destination directories,
-   merged destinations keeping their mode, `P-L9b-17`); for S7, case 13 (`S-L9b-2`), by exact direct
+   for S6 — directory metadata through the JS `fs` API with exact mode and mtime assertions
+   (`(await fs.stat(p)).mode` and `(await fs.stat(p)).mtime.getTime()`, `P-L9b-17`), in all four
+   combinations: `cp` onto a missing destination and `mv` onto a missing destination each create
+   fresh directories (destination root and one nested fresh subdirectory asserted at mode `0o755`
+   and mtime `0`, although the source directories carry different known values); `cp` onto an
+   existing destination directory and `mv` onto an existing destination directory each merge (the
+   test first sets that destination directory to known distinctive mode and mtime values by the JS
+   `fs` API, with source values different again, and asserts both are unchanged exactly after the
+   transfer, with a destination-only file still present); for S7, case 13 (`S-L9b-2`), by exact direct
    `ls -l` line assertions (full-line `stdout`, empty `stderr`, `exitCode` 0): an untouched epoch-0
    file shows `Jan  1 00:00`; a file whose `mtime_ms` the test sets by the JS `fs.utimes` API to
    1969-12-01T00:00:00Z shows `Dec  1 00:00` (recent); the same file set to 1969-01-01T00:00:00Z
