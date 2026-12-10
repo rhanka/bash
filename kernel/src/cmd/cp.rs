@@ -55,6 +55,7 @@ pub(crate) fn start_generic(
 
 /// Option scan of `cp`: options and operands mixed, first `--` ends options,
 /// bundles letter by letter. Operands are copied owned.
+#[inline(never)]
 pub(crate) fn scan(
     ctx: &mut CmdCtx<'_>,
     cmd: &str,
@@ -179,6 +180,7 @@ pub(crate) struct Loop {
     pub(crate) fail_name: Option<&'static str>,
 }
 
+#[inline(never)]
 pub(crate) fn start_loop(
     ctx: &mut CmdCtx<'_>,
     flags: u8,
@@ -257,6 +259,7 @@ impl Loop {
         self.dst_real = None;
         self.phase = if self.i.saturating_add(1) >= self.args.len() { P_DONE } else { P_SRC_STAT };
     }
+#[inline(never)]
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
         Ok(match self.phase {
             P_SRC_STAT => VfsAccess::stat(ctx, self.src(), true)?,
@@ -421,6 +424,7 @@ impl Loop {
             }
         }
     }
+#[inline(never)]
     fn reply_cp(&mut self, ctx: &mut CmdCtx<'_>, phase: u8, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         match phase {
             P_SRC_STAT => {
