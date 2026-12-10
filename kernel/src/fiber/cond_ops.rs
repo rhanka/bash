@@ -11,7 +11,7 @@ use core::cmp::Ordering;
 
 impl Fiber {
     /// `-o opt`: true only for active `errexit`/`e`, `nounset`/`u`, `pipefail`, `xtrace`/`x` (§5.7.3).
-    pub(super) fn eval_cond_option(&self, opt: &[u8]) -> bool {
+    pub(crate) fn eval_cond_option(&self, opt: &[u8]) -> bool {
         match opt {
             b"errexit" | b"e" => self.opts.errexit, b"nounset" | b"u" => self.opts.nounset,
             b"pipefail" => self.opts.pipefail, b"xtrace" | b"x" => self.opts.xtrace,
@@ -22,7 +22,7 @@ impl Fiber {
     /// `-v name` / `-v name[idx]` with array subscript and out-of-range negative subscript
     /// diagnostic (§5.7.3).
     #[inline(never)]
-    pub(super) fn eval_cond_var_set(&mut self, name: &[u8]) -> Result<bool, Fail> {
+    pub(crate) fn eval_cond_var_set(&mut self, name: &[u8]) -> Result<bool, Fail> {
         let resolved = self.deref_name(name)?;
         if resolved.is_empty() { return Ok(false); }
         if resolved.starts_with(b"PIPESTATUS") && self.arrays.pipestatus.is_some() {

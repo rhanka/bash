@@ -31,7 +31,7 @@ enum Probe { Stat(TestOp, VfsAccess), Bin(FileBinProbe) }
 #[derive(Clone, Copy)]
 enum PTask { Or, And, Unary, ContOr(Option<usize>), ContAnd(Option<usize>), ContGroup, ApplyNot }
 
-fn push_node(nodes: &mut KVec<Node>, budget: &Budget, kind: NodeKind) -> Result<usize, Fail> {
+fn push_node(nodes: &mut KVec<Node>, _budget: &Budget, kind: NodeKind) -> Result<usize, Fail> {
     let id = nodes.len();
     nodes.try_push(Node { kind })?;
     Ok(id)
@@ -191,6 +191,16 @@ impl TestFrame {
         self.tasks.clear();
     }
 
+    fn cond_abort(&mut self, ctx: &mut CmdCtx<'_>, msg: &[u8], suffix: &[u8], code: i32) -> Result<(), Fail> {
+        if !ctx.fiber.out_len_ok((31 + msg.len() + suffix.len()) as u64) { return Err(Fail::Output); }
+        ctx.fiber.write_out(Chan::Stderr, b"bash: conditional expression: ")?;
+        ctx.fiber.write_out(Chan::Stderr, msg)?;
+        ctx.fiber.write_out(Chan::Stderr, suffix)?;
+        ctx.fiber.write_out(Chan::Stderr, b"\n")?;
+        self.abort(code);
+        Ok(())
+    }
+
     fn eval_node(&mut self, ctx: &mut CmdCtx<'_>, id: usize) -> Result<(), Fail> {
         match self.nodes[id].kind {
             NodeKind::False | NodeKind::Missing => self.vals.try_push(false)?,
@@ -206,11 +216,11 @@ impl TestFrame {
                 UnKind::Var => match ctx.fiber.eval_cond_var_set(&self.args[ai]) {
                     Ok(v) => self.vals.try_push(v)?,
                     Err(e) if e.is_limit() => return Err(e),
-                    Err(Fail::Arith(m)) => { ctx.fiber.diag(&[b"conditional expression: ", &m], 1)?; self.abort(1); }
-                    Err(Fail::Nounset(n)) => { ctx.fiber.diag(&[b"conditional expression: ", &n, b": unbound variable"], 2)?; self.abort(2); }
-                    Err(Fail::BadSubstitution(t)) => { ctx.fiber.diag(&[b"conditional expression: ", &t], 2)?; self.abort(2); }
-                    Err(Fail::ParamExit(_)) => { ctx.fiber.diag(&[b"conditional expression: exit"], 2)?; self.abort(2); }
-                    Err(Fail::IndirectUnset(n)) => { ctx.fiber.diag(&[b"conditional expression: ", &n, b": invalid variable name"], 2)?; self.abort(2); }
+                    Err(Fail::Arith(m)) => self.cond_abort(ctx, &m, b"", 1)?,
+                    Err(Fail::Nounset(n)) => self.cond_abort(ctx, &n, b": unbound variable", 2)?,
+                    Err(Fail::BadSubstitution(t)) => self.cond_abort(ctx, &t, b"", 2)?,
+                    Err(Fail::ParamExit(_)) => self.cond_abort(ctx, b"exit", b"", 2)?,
+                    Err(Fail::IndirectUnset(n)) => self.cond_abort(ctx, &n, b": invalid variable name", 2)?,
                     Err(other) => return Err(other),
                 },
                 UnKind::File(TestOp::CharDevice) => { let v = is_char_device(ctx.vfs(), ctx.cwd(), &self.args[ai]); self.vals.try_push(v)?; }
