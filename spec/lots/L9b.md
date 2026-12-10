@@ -1566,8 +1566,10 @@ path is the operand as typed (`sub/` keeps its slash, and its children then show
 is `<parent display>/<entry name>`, and the default operand's is `.`; one empty line precedes each
 recursed block; the operand itself is followed like any entry. Descending **below** a directory reached through a symlink
 works (`GNU`, `P-L9b-14`: the reference errors `<path>: No such file or directory` on the second level).
-Depth and total entries are the pilot's traversal limits (§5.32 row 12), as are the pseudo-entries
-(never recursed into): `.` and `..` may not be descended.
+Traversal is bounded by the S7 frame's own counters (§5.32 row 12: entries and work as the pilot
+counts them, depth by operand-relative recursion level, all summed over the invocation and never
+truncated — an overflow ends the exec before any stdout, under the whole-output shape below). The
+pseudo-entries `.` and `..` are listed under `-a` but never recursed into and never counted.
 
 **Order.** Name order is the pilot's comparator, kept (`ls.rs` `name_less`: compare the valid-UTF-8
 names by UTF-16 code units, then by raw bytes; an invalid-UTF-8 name compares as empty): printable
@@ -1623,12 +1625,33 @@ classification order).
 | 8 | `base64` decode gates, in kernel order | `bash: base64: decoded size limit exceeded (N bytes)` (N = `maxStringLength`), then `output size limit exceeded (N bytes)` (N = `maxOutputSize`), over the kernel's decoded-length estimate; never precomputed by the command | `support::limit` per the §5.9 table (`DecodedSizeLimit`/`OutputSizeLimit`) |
 | 9 | `seq` generation | `bash: seq: iteration limit exceeded (N iterations)… maxLoopIterations` when the loop would take a (`maxLoopIterations` + 1)-th step; stdout of the whole invocation stays empty | `Fail::CmdLimit` label `iteration`; counted by the frame per generated value |
 | 10 | `yes` line longer than `C` (§5.12) | `bash: yes: output size limit exceeded (N bytes)… maxOutputSize` with `N` = maxOutputSize (the label and fallback of `support::limit`, `ref`) | `Fail::CmdLimit` label `output size` |
-| 11 | `mktemp` retries, `readlink -f` chain | `bash: <cmd>: iteration limit exceeded (N iterations)… maxLoopIterations` per created candidate / followed link | `Fail::CmdLimit` label `iteration` |
-| 12 | `cp` (through `transfer`), `chmod -R`, `ls -R` traversal | `maxTraversalDepth` / `maxTraversalEntries` with the texts the pilot already produces (`MemError::Limit` of the named id) | `cp`: inside the kernel `transfer`, unchanged. `chmod -R`: `VfsAccess::walk` with `maxTraversalDepth`/`maxTraversalEntries` saturated into `u32` (depth silently bounds the walk, as the kernel does); its `Code::TooLarge` answer becomes the pilot's traversal failure (`Fail::Mem(MemError::Limit(limits::id_of_index(index)))` with `index = limits::index_of("maxTraversalEntries")`, as `ls.rs` resolves it). `ls`: the pilot's counters and failure, unchanged |
+| 11 | `readlink -f` chain | `bash: readlink: iteration limit exceeded (N iterations)… maxLoopIterations` per followed link. `mktemp` is **not** this row: its `maxLoopIterations` is only an attempt count and exhaustion is status 1 (§5.25) | `Fail::CmdLimit` label `iteration` |
+| 12 | `cp`/`mv` directory transfer, `chmod -R`, `ls` (incl. `-R`) traversal | The pilot's traversal failure for the exceeded name (`maxTraversalEntries`, `maxTraversalDepth`, or `ls`-only `maxTraversalWork`); ends the exec. For `cp`/`mv`/`chmod` the current operand contributes no stdout and no mutation (earlier operands keep theirs); for `ls` no stdout at all. Nothing is ever silently truncated at depth | Command-layer procedure below (kernel `transfer` has no counters and kernel `walk` alone truncates depth — neither is used unbounded) |
+
+**Row 12 procedure (binding).** Let `D` be `maxTraversalDepth` and `E` be `maxTraversalEntries`, each
+read from `ctx.limits()` by `limits::index_of` and saturated into `u32`. A traversal failure is
+`Fail::Mem(MemError::Limit(limits::id_of_index(index)))` with `index` of the exceeded name (the pilot
+`ls.rs` shape). For a directory root (`cp`/`mv` literal-`Dir` source, §5.26 row 2; `chmod -R`
+followed-`Dir` operand, §5.24) the command first obtains `base = walk(root, D, E)` and
+`probe = walk(root, D + 1, E)` (saturating; `probe` is `base` when `D == u32::MAX`). Kernel `walk`
+yields descendants only, a direct child counting as depth 1, in key order. A `Code::TooLarge` from
+either walk is the entries failure; `Code::NoSpace` is `fs_err::fail_of`; any other walk code is the
+command's ordinary per-operand diagnostic for that root with no transfer/chmod for it. Otherwise
+`probe.len() > base.len()` is the depth failure (entries are therefore always judged first; a
+depth-only test keeps its tree under `E`). The command then charges one work unit per `base` entry
+(row 3) and only then mutates: `chmod` processes root plus `base` keys (§5.24), `cp`/`mv` call the
+single `copy`/`rename` — safe without `transfer` counters because this exec is the only writer of
+its fiber (§4.3), so the tree `transfer` visits is the tree the pre-flight just bounded. For `ls`
+there is no walk: the S7 frame carries the pilot's counters across every operand and directory —
+entries per entry examined (hidden-filtered ones included, `.`/`..` excluded), work per scanned key
+plus the pilot's per-name ordering charge, and depth per recursion level below its operand (operand
+= 0; descending to `D + 1` fails before that directory is listed) — each against its profile value,
+with the same failure shape.
 
 Exec output cap (§5.32 row 2's channel side) and the recorded snapshot compare on **limitName**: every
 row above carries the `limit` name of its `Fail` as built (`maxInputBytes`, `maxStringLength`,
-`maxOutputSize`, `maxWorkUnits`, `maxLoopIterations`, `maxTraversalDepth`, `maxTraversalEntries`).
+`maxOutputSize`, `maxWorkUnits`, `maxLoopIterations`, `maxTraversalDepth`, `maxTraversalEntries`,
+`maxTraversalWork`).
 
 ### 5.33 Coverage
 
