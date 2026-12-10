@@ -165,6 +165,13 @@ impl E::Guest for Kernel {
 
 pub struct VfsRes(KRc<Vfs>);
 
+impl VfsRes {
+    /// The volume this resource owns, cloned for the shell that mounts it.
+    pub fn root(&self) -> KRc<Vfs> {
+        self.0.clone()
+    }
+}
+
 // The host binding exchanges the scan limits and visited count around one vfs.op.
 static READ_DIR_WORK: AtomicU64 = AtomicU64::new(u64::MAX);
 static READ_DIR_ENTRIES: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -459,8 +466,73 @@ fn create_shell(vfs: KRc<Vfs>, config: &T::ShellConfig) -> Result<Shell, T::Kern
     Shell::create(vfs, &cfg, mem::usage().ceiling).map_err(create_err)
 }
 
-impl E::GuestShell for ShellRes {
-    fn create(root: E::VfsBorrow<'_>, config: T::ShellConfig) -> Result<E::Shell, T::KernelError> {
+// --------------------------------------------------------------- one-call default setup (L2c 4)
+
+/// The volume `__restore_default` builds: the same `Vfs::create` call the facade makes, without
+/// registering a handle yet (the caller registers both resources together).
+pub fn create_volume(max_bytes: u64) -> Result<KRc<Vfs>, T::KernelError> {
+    configured()?;
+    let v = Vfs::create(max_bytes, limits::id_of_index(limits::I_FS_BYTES)).map_err(mem_err)?;
+    rc(v)
+}
+
+/// The default environment of `initialEnvEntries`, in its order, with its `exported` flags: only
+/// `HOME`, `PATH`, `PWD` and `OLDPWD` are exported. The container modelling keeps it out of the
+/// Wasm `.data` section, so the loader core stores each name once.
+const DEFAULT_ENV: [(&[u8], &[u8], bool); 12] = [
+    (b"HOME", b"/home/user", true),
+    (b"PATH", b"/usr/bin:/bin", true),
+    (b"IFS", b" \t\n", false),
+    (b"OSTYPE", b"linux-gnu", false),
+    (b"MACHTYPE", b"x86_64-pc-linux-gnu", false),
+    (b"HOSTTYPE", b"x86_64", false),
+    (b"HOSTNAME", b"localhost", false),
+    (b"PWD", b"/home/user", true),
+    (b"OLDPWD", b"/home/user", true),
+    (b"OPTIND", b"1", false),
+    (b"SHELLOPTS", b"braceexpand:hashall:interactive-comments", false),
+    (b"BASHOPTS", b"globskipdots", false),
+];
+
+/// The shell `__restore_default` builds over `volume`, from the configuration the facade passes to
+/// `Shell::create` for a default shell: `contain`, no override, no command filter, no custom
+/// command, the default layout and cwd, the default process info, no trace and no coverage, and
+/// `Grants { custom-commands: true, real-sleep: false, host-fs: false }`. Nothing is registered.
+pub fn create_default_shell(volume: KRc<Vfs>) -> Result<KRc<Shell>, T::KernelError> {
+    let cfg = Config {
+        profile: 1, overrides: &[], grants: crate::shell::G_CUSTOM, default_layout: true,
+        commands: None, process_info: None, trace: false, coverage: false, custom_commands: &[],
+        env: &DEFAULT_ENV, cwd: Some(b"/home/user"),
+    };
+    let shell = Shell::create(volume, &cfg, mem::usage().ceiling).map_err(create_err)?;
+    rc(shell)
+}
+
+/// Registers a volume representation with `[resource-new]`, the way `Vfs::create` does, and keeps
+/// the handle: the store owns it until the facade lifts it and eventually drops it.
+pub fn register_volume(volume: KRc<Vfs>) -> Option<u32> {
+    let vfs = rt::new_resource(VfsRes(volume), |ptr| {
+        // SAFETY: `ptr` is an owned VfsRes with the layout expected by the generated destructor.
+        unsafe { E::Vfs::from_handle(<VfsRes as E::GuestVfs>::_resource_new(ptr)) }
+    }).ok()?;
+    let handle = vfs.handle();
+    core::mem::forget(vfs);
+    Some(handle)
+}
+
+/// Registers a shell representation with `[resource-new]`, the way `Shell::create` does, and keeps
+/// the handle: the store owns it until the facade lifts it and eventually drops it.
+pub fn register_shell(shell: KRc<Shell>) -> Option<u32> {
+    let shell = rt::new_resource(ShellRes(shell), |ptr| {
+        // SAFETY: `ptr` is an owned ShellRes with the layout expected by the generated destructor.
+        unsafe { E::Shell::from_handle(<ShellRes as E::GuestShell>::_resource_new(ptr)) }
+    }).ok()?;
+    let handle = shell.handle();
+    core::mem::forget(shell);
+    Some(handle)
+}
+
+impl E::GuestShell for ShellRes {    fn create(root: E::VfsBorrow<'_>, config: T::ShellConfig) -> Result<E::Shell, T::KernelError> {
         configured()?;
         let vfs = root.get::<VfsRes>().0.clone();
         let sh = create_shell(vfs, &config)?;

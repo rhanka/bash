@@ -12,9 +12,9 @@
 //! the layout of `Leaf` (height 0) or `Internal` (height > 0, which starts with its `Leaf` part); entries
 //! `0..len` are initialised; an internal node has edges `0..=len` initialised, each pointing to a node one
 //! level lower; the tree owns every node and entry.
-use super::alloc::alloc::{alloc, dealloc, Layout};
+use super::alloc::alloc::Layout;
 use super::budget::Budget;
-use super::error::{MemError, MemResult};
+use super::error::MemResult;
 use core::borrow::Borrow;
 use core::cmp::Ordering;
 use core::marker::PhantomData;
@@ -107,31 +107,21 @@ fn node_layout<K, V>(internal: bool) -> Layout {
 }
 
 fn alloc_node<K, V>(budget: &Budget, internal: bool) -> MemResult<Node<K, V>> {
+    // `Leaf` and `Internal` have a non-zero size (the `len` field).
     let layout = node_layout::<K, V>(internal);
-    budget.charge(layout.size() as u64)?;
-    // SAFETY: `Leaf` and `Internal` have a non-zero size (the `len` field).
-    let raw = unsafe { alloc(layout) } as *mut Leaf<K, V>;
-    match NonNull::new(raw) {
-        Some(n) => {
-            // SAFETY: a fresh allocation of at least the size of a `Leaf`; only `len` needs initialising.
-            unsafe { ptr::addr_of_mut!((*n.as_ptr()).len).write(0) };
-            Ok(n)
-        }
-        None => {
-            budget.release(layout.size() as u64);
-            Err(MemError::Ceiling)
-        }
-    }
+    let raw = super::budget::alloc_charged(layout.size(), layout.align(), budget)? as *mut Leaf<K, V>;
+    // SAFETY: `alloc_charged` returns only a checked non-null block.
+    let n = unsafe { NonNull::new_unchecked(raw) };
+    // SAFETY: a fresh allocation of at least the size of a `Leaf`; only `len` needs initialising.
+    unsafe { ptr::addr_of_mut!((*n.as_ptr()).len).write(0) };
+    Ok(n)
 }
 
 unsafe fn free_node<K, V>(budget: &Budget, n: Node<K, V>, internal: bool) {
     // SAFETY: the caller upholds this function's contract (live nodes of the tree, indexes within the node
     // bounds, ranges that fit), which is what every operation below relies on.
-    unsafe {
-        let layout = node_layout::<K, V>(internal);
-        dealloc(n.as_ptr() as *mut u8, layout);
-        budget.release(layout.size() as u64);
-    }
+    let layout = node_layout::<K, V>(internal);
+    super::budget::free_charged(n.as_ptr() as *mut u8, layout.size(), layout.align(), budget);
 }
 
 /// Drops every entry below `n` and frees its nodes.
