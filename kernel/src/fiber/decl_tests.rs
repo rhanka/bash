@@ -183,6 +183,18 @@ fn declare_g_from_deeper_frame_without_local_cell() -> Result<(), String> {
 }
 
 #[test]
+fn assoc_decl_subscript_keeps_raw_key() -> Result<(), String> {
+    // V36: 3.6.0 arith-evaluates declaration subscripts (key "0") and rejects name[sub]+=;
+    // associative targets keep the raw key and appends work, indexed subscripts stay arithmetic.
+    check(
+        "declare -A m=(); declare m[kk]=vv; echo \"kk:${m[kk]}|${m[0]-none}\"; declare m[kk]+=tail; echo \"app:${m[kk]}\"; declare -A n[kk]=nv; echo \"n:${n[kk]}\"; declare -a a=(); declare a[1+2]=iv; echo \"idx:${a[3]}\"",
+        0,
+        "kk:vv|none\napp:vvtail\nn:nv\nidx:iv\n",
+        "",
+    )
+}
+
+#[test]
 fn declare_g_updates_hidden_global_array() -> Result<(), String> {
     check("arr=(a); f(){ local -a arr=(loc); declare -g -a arr=(glob1 glob2); echo \"in:${arr[*]}\"; }; f; echo \"out:${arr[*]}\"", 0, "in:loc\nout:glob1 glob2\n", "")
 }

@@ -439,6 +439,11 @@ impl Fiber {
         self.hidden_global_at(name).is_some()
     }
 
+    /// True when the innermost function frame already holds a cell for `name`.
+    pub(super) fn innermost_has_cell(&self, name: &[u8]) -> bool {
+        matches!(self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))), Some(Frame::Func(fr)) if fr.cells.position(name).is_some())
+    }
+
     /// True when the innermost active cell for `name` is declared local in its frame.
     pub(super) fn local_declared(&self, name: &[u8]) -> bool {
         for frame in self.vm.frames.iter().rev() {

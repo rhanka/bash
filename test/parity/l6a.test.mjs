@@ -74,6 +74,13 @@ test("l6a/04b-declare-f-listings-deferred (V35): -f/-F rejected as unknown, no s
   );
 });
 
+test("l6a/05b-assoc-decl-subscript (V36): associative declaration subscripts keep the raw key", async () => {
+  const r = await new Bash({ executionLimitProfile: "normal" }).exec(
+    "declare -A m=(); declare m[kk]=vv; echo \"kk:${m[kk]}|${m[0]-none}\"; declare m[kk]+=tail; echo \"app:${m[kk]}\"; declare -A n[kk]=nv; echo \"n:${n[kk]}\"; declare -a a=(); declare a[1+2]=iv; echo \"idx:${a[3]}\"",
+  );
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["kk:vv|none\napp:vvtail\nn:nv\nidx:iv\n", "", 0]);
+});
+
 test("l6a/52-div-subscript-above-max-safe-int (V34): oversized declaration subscript rejected", async () => {
   const r = await new Bash({ executionLimitProfile: "normal" }).exec(
     "a=(x); declare a[9007199254740991]=edge; echo \"max:$?:${#a[@]}\"; declare a[9007199254740992]=over; echo \"over:$?:${#a[@]}:${a[9007199254740991]}\"; typeset a[9223372036854775807]=imax ok=1; echo \"imax:$?:${#a[@]}:$ok\"",

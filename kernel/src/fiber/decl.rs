@@ -357,6 +357,22 @@ impl Fiber {
         (self.opts.allexport && !flags.no_export) || self.arrays.has_attr(name, VarAttrs::EXPORTED) || (prev_exported && flags.clear & VarAttrs::EXPORTED == 0)
     }
 
+    /// Effective associative kind for a subscript operand (V36): `-A` on declare/typeset, or an
+    /// existing associative target that a fresh local cell does not drop. Stable across
+    /// `declare_local`, so callers may evaluate it before or after that call.
+    fn assoc_eff_pre(&self, kind: DeclKind, flags: &DeclFlags, target: &[u8], local_eff: bool) -> bool {
+        if kind.is_declare() && flags.assoc {
+            return true;
+        }
+        if !self.arrays.is_assoc(target) {
+            return false;
+        }
+        if !local_eff {
+            return true;
+        }
+        matches!(self.vm.frames.iter().rev().find(|f| matches!(f, Frame::Func(_))), Some(Frame::Func(fr)) if fr.cells.position(target).is_some())
+    }
+
     /// Splits `name[sub]` into base and subscript; `None` for plain names.
     fn split_operand_sub(lhs: &[u8]) -> Option<(&[u8], &[u8])> {
         let open = lhs.iter().position(|&b| b == b'[')?;
@@ -441,9 +457,12 @@ impl Fiber {
                 end
             }
         };
+        let assoc_sub = sub.is_some() && rhs.is_some() && self.assoc_eff_pre(kind, flags, target.as_slice(), local_eff);
         let mut idx_opt: Option<u64> = None;
         if let (Some((_, raw_sub)), Some(_)) = (sub, rhs) {
-            if !raw_sub.is_empty() && raw_sub.iter().all(|b| b.is_ascii_digit()) {
+            if assoc_sub {
+                // V36: associative declaration subscripts keep the raw key (plain-assign path).
+            } else if !raw_sub.is_empty() && raw_sub.iter().all(|b| b.is_ascii_digit()) {
                 let mut v: u64 = 0;
                 for &b in raw_sub {
                     v = v.saturating_mul(10).saturating_add(u64::from(b - b'0'));
@@ -467,7 +486,7 @@ impl Fiber {
                 idx_opt = Some(v as u64);
             }
         }
-        if append && rhs.is_some() && idx_opt.is_none() {
+        if append && rhs.is_some() && idx_opt.is_none() && sub.is_none() {
             let prev_len = self.elem0_of(target.as_slice())?.len() as u64;
             if prev_len + rhs.unwrap_or(b"").len() as u64 > self.shell.lim.vals[I_STRING_LENGTH] {
                 return Err(self.string_limit_fail(kind)?);
@@ -528,6 +547,28 @@ impl Fiber {
             }
         }
         let cap = self.shell.lim.vals[I_ARRAY_ELEMENTS];
+        if let (Some((_, raw_sub)), Some(rhs_val)) = (sub, rhs) {
+            if self.assoc_eff_pre(kind, flags, target.as_slice(), local_eff) {
+                let key = super::super::expand::strip_key_quotes(raw_sub);
+                let prev_at: KBytes = match self.arrays.arrays.get(target.as_slice()) {
+                    Some(a) => match a.get_assoc(key) {
+                        Some(v) => bytes_in(v, &self.live)?,
+                        None => KBytes::new_in(&self.live),
+                    },
+                    None => KBytes::new_in(&self.live),
+                };
+                let final_val = self.subscript_final(kind, target.as_slice(), prev_at.as_slice(), rhs_val, append)?;
+                if !self.arrays.arrays.contains_key(target.as_slice()) {
+                    if let Some(pos) = self.env.position(target.as_slice()) {
+                        drop(self.env.remove_at(pos));
+                    }
+                }
+                let arr = self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
+                arr.set_assoc(key, final_val.as_slice(), false, cap, &self.live)?;
+                self.arrays.clear_attr(target.as_slice(), VarAttrs::DECLARED);
+                return Ok(false);
+            }
+        }
         if let (Some(idx), Some(rhs_val)) = (idx_opt, rhs) {
             let assoc = self.arrays.is_assoc(target.as_slice());
             let prev_at: KBytes = match self.arrays.arrays.get(target.as_slice()) {
