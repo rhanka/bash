@@ -194,58 +194,58 @@ fn acquire(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, outcome: &mut Option<Outcome
             f.phase = 1;
             Ok(None)
 }
-
-impl CmdFrame for PasteFrame {
-    #[inline(never)]
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        if self.phase == 0 {
-            while self.cursor < self.operands.len() {
-                if let Some(vfs) = self.in_flight.as_mut() {
-                    match vfs.poll(ctx, outcome.take())? {
-                        VfsPoll::Pending(poll) => return Ok(poll),
-                        VfsPoll::Ready(reply) => {
-                            self.in_flight = None;
-                            match reply {
-                                Ok(VfsReply::Bytes(data)) => {
-                                    ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64))?;
-                                    self.aggregate = self.aggregate.saturating_add(data.len());
-                                    self.src_data.try_push(data)?;
-                                    self.src_stdin.try_push(0)?;
-                                }
-                                Ok(_) => { self.failed.try_push(self.cursor)?; self.src_data.try_push(KChunks::new_in(ctx.live_budget()))?; self.src_stdin.try_push(0)?; }
-                                Err(Code::TooLarge) => { let max = ctx.limits().vals[I_INPUT_BYTES]; return Err(support::limit(ctx, "paste", "aggregate input size", max, true, "maxInputBytes")); }
-                                Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
-                                Err(_) => { self.failed.try_push(self.cursor)?; self.src_data.try_push(KChunks::new_in(ctx.live_budget()))?; self.src_stdin.try_push(0)?; }
-                            }
-                            self.cursor = self.cursor.saturating_add(1);
-                        }
-                    }
-                    continue;
-                }
+#[inline(never)]
+pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if f.phase == 0 {
+            if let Some(poll) = acquire(f, ctx, &mut outcome)? { return Ok(poll); }
+        }
+        if f.phase == 1 && f.serial {
+            while f.sidx < f.operands.len() {
                 if ctx.should_yield() { return Ok(CmdPoll::Yield); }
                 ctx.charge_work(1)?;
-                let op = match self.operands.get(self.cursor) { Some(o) => o.try_clone()?, None => KBytes::new_in(ctx.live_budget()) };
-                if op.as_slice() == b"-" {
-                    if self.stdin_data.is_none() {
-                        let budget = ctx.live_budget().clone();
-                        let data = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
-                        ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64).max(1))?;
-                        self.stdin_data = Some(data);
+                let s = f.sidx;
+                if is_stdin(f, s) {
+                    let m = f.src_stdin.iter().filter(|&&f| f == 1).count().max(1);
+                    let k = f.src_stdin.iter().take(s).filter(|&&f| f == 1).count();
+                    let mut j = 0usize;
+                    while let Some(ix) = ix_at(&f.stdin_lines, k.saturating_add(j.saturating_mul(m))) {
+                        if j > 0 { delim(f, j.saturating_sub(1))?; }
+                        cell(f, s, &ix)?;
+                        j = j.saturating_add(1);
                     }
-                    self.src_data.try_push(KChunks::new_in(ctx.live_budget()))?;
-                    self.src_stdin.try_push(1)?;
-                    self.cursor = self.cursor.saturating_add(1);
-                    continue;
+                } else {
+                    let (lo, hi) = src_range(f, s);
+                    for j in 0..hi.saturating_sub(lo) {
+                        if j > 0 { delim(f, j.saturating_sub(1))?; }
+                        if let Some(ix) = ix_at(&f.lines, lo.saturating_add(j)) { cell(f, s, &ix)?; }
+                    }
                 }
-                if op.is_empty() || op.as_slice().contains(&0) {
-                    self.failed.try_push(self.cursor)?;
-                    self.src_data.try_push(KChunks::new_in(ctx.live_budget()))?;
-                    self.src_stdin.try_push(0)?;
-                    self.cursor = self.cursor.saturating_add(1);
-                    continue;
+                f.out_buf.try_append(b"\n")?;
+                f.sidx = f.sidx.saturating_add(1);
+            }
+            f.phase = 2;
+        }
+        if f.phase == 1 && !f.serial {
+            loop {
+                let any_file = (0..f.operands.len()).any(|s| { let (lo, hi) = src_range(f, s); !is_stdin(f, s) && hi.saturating_sub(lo) > f.row });
+                let any_stdin = f.src_stdin.iter().any(|&f| f == 1) && f.stdin_cursor < ix_count(&f.stdin_lines);
+                if !any_file && !any_stdin { break; }
+                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                ctx.charge_work(1)?;
+                for s in 0..f.operands.len() {
+                    if s > 0 { delim(f, s.saturating_sub(1))?; }
+                    let cell_ix = if is_stdin(f, s) {
+                        let ix = ix_at(&f.stdin_lines, f.stdin_cursor);
+                        if ix.is_some() { f.stdin_cursor = f.stdin_cursor.saturating_add(1); }
+                        ix
+                    } else { let (lo, _) = src_range(f, s); ix_at(&f.lines, lo.saturating_add(f.row)).filter(|_| { let (lo2, hi2) = src_range(f, s); f.row < hi2.saturating_sub(lo2) }) };
+                    match cell_ix { Some(ix) => cell(f, s, &ix)?, None => {} }
                 }
-                let max = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(self.aggregate);
-                self.in_flight = Some(VfsAccess::read_all(ctx, &op, max)?);
+                f.out_buf.try_append(b"\n")?;
+                f.row = f.row.saturating_add(1);
+            }
+            f.phase = 2;
+        }
             }
             if !self.failed.is_empty() {
                 for &idx in self.failed.iter() {
