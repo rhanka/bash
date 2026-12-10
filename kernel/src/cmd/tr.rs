@@ -278,3 +278,143 @@ fn repeat_copies(digits: &[u8], is_second: bool, first_len: usize, current: usiz
     }
     value
 }
+
+fn produce_range(exp: &mut Expander<'_>, lo_atom: &Atom, hi_atom: &Atom) -> Result<(), Fail> {
+    let lo = if lo_atom.raw { lo_atom.scalar & 0xff } else { lo_atom.scalar };
+    let hi = if hi_atom.raw { hi_atom.scalar & 0xff } else { hi_atom.scalar };
+    if lo > hi {
+        return Ok(());
+    }
+    let mut v = lo;
+    loop {
+        let mut buf = [0u8; 4];
+        let blen = if lo_atom.raw || hi_atom.raw {
+            buf[0] = v as u8;
+            1
+        } else {
+            match char::from_u32(v) {
+                Some(c) => {
+                    let text = c.encode_utf8(&mut buf);
+                    text.len()
+                }
+                None => {
+                    if v == hi {
+                        return Ok(());
+                    }
+                    v += 1;
+                    continue;
+                }
+            }
+        };
+        if let Some(bytes) = buf.get(..blen) {
+            exp.push_counted(bytes)?;
+        }
+        if v == hi {
+            return Ok(());
+        }
+        v += 1;
+    }
+}
+
+fn expand_set(
+    ctx: &CmdCtx<'_>,
+    set: &[u8],
+    is_second: bool,
+    first_len: usize,
+    counter: &mut u64,
+) -> Result<KVec<KBytes>, Fail> {
+    let max_string = lim(ctx, I_STRING_LENGTH);
+    let max_input = lim(ctx, I_INPUT_BYTES);
+    let mut exp = Expander {
+        ctx,
+        counter,
+        loop_max: loop_limit(ctx),
+        str_max: max_string.min(max_input),
+        str_limit_name: if max_string <= max_input { "maxStringLength" } else { "maxInputBytes" },
+        out: KVec::new_in(ctx.live_budget()),
+    };
+    let mut pos = 0usize;
+    let mut first = true;
+    let mut prev_range = false;
+    while pos < set.len() {
+        if set.get(pos).copied() == Some(b'[') {
+            if let Some((name_start, end)) = class_at(set, pos) {
+                let nm = set.get(name_start..end - 2).unwrap_or(b"");
+                push_class(&mut exp, nm)?;
+                pos = end;
+                first = false;
+                prev_range = false;
+                continue;
+            }
+            if set.get(pos + 1).copied() == Some(b'=') {
+                if let Some(at) = atom_at(set, pos + 2) {
+                    let n = at.next;
+                    if set.get(n).copied() == Some(b'=') && set.get(n + 1).copied() == Some(b']') {
+                        exp.bump()?;
+                        exp.push_raw(at.bytes())?;
+                        pos = n + 2;
+                        first = false;
+                        prev_range = false;
+                        continue;
+                    }
+                }
+            }
+            if let Some(at) = atom_at(set, pos + 1) {
+                let n = at.next;
+                if set.get(n).copied() == Some(b'*') {
+                    let mut j = n + 1;
+                    while set.get(j).is_some_and(|d| d.is_ascii_digit()) {
+                        j += 1;
+                    }
+                    if set.get(j).copied() == Some(b']') {
+                        let copies = repeat_copies(set.get(n + 1..j).unwrap_or(b""), is_second, first_len, exp.out.len());
+                        exp.bump()?;
+                        let mut made = 0u64;
+                        while made < copies {
+                            exp.push_counted(at.bytes())?;
+                            made += 1;
+                        }
+                        pos = j + 1;
+                        first = false;
+                        prev_range = false;
+                        continue;
+                    }
+                }
+            }
+        }
+        let Some(at) = atom_at(set, pos) else { break };
+        let suppress = at.plain_hyphen && (first || prev_range);
+        let mut ranged = false;
+        if !suppress && set.get(at.next).copied() == Some(b'-') && at.next + 1 < set.len() {
+            if let Some(ep) = atom_at(set, at.next + 1) {
+                exp.bump()?;
+                produce_range(&mut exp, &at, &ep)?;
+                pos = ep.next;
+                ranged = true;
+            }
+        }
+        if !ranged {
+            exp.bump()?;
+            exp.push_raw(at.bytes())?;
+            pos = at.next;
+        }
+        first = false;
+        prev_range = ranged;
+    }
+    Ok(exp.out)
+}
+
+fn contains(set: &[KBytes], ch: &[u8]) -> bool {
+    set.iter().any(|c| c.as_slice() == ch)
+}
+
+fn clone_char(budget: &Budget, ch: &[u8]) -> Result<KBytes, Fail> {
+    Ok(bytes_in(ch, budget)?)
+}
+
+struct TrFrame {
+    args: KVec<KBytes>,
+    started: bool,
+    finalized: bool,
+    complement: bool,
+    delete: bool,
