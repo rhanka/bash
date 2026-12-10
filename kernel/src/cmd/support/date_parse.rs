@@ -19,11 +19,14 @@ pub(crate) fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 }
 
 fn assemble(days: i64, secs: i64, ms_part: i64) -> Option<i64> {
-    let ms = (i128::from(days) * 86_400 + i128::from(secs)) * 1_000 + i128::from(ms_part);
-    if ms.abs() > i128::from(MAX_MS) { None } else { Some(ms as i64) }
+    // A 6-digit year bounds the day count, so the product fits in i64.
+    let secs_ms = secs.checked_mul(1_000)?.checked_add(ms_part)?;
+    let ms = days.checked_mul(DAY_MS)?.checked_add(secs_ms)?;
+    if ms > MAX_MS || ms < -MAX_MS { None } else { Some(ms) }
 }
 
 /// Reads `min..=max` ASCII digits at `pos`; returns the value and the next position.
+#[inline(never)]
 fn digits_at(text: &[u8], pos: usize, min: usize, max: usize) -> Option<(i64, usize)> {
     let mut value: i64 = 0;
     let mut count = 0usize;
@@ -76,6 +79,7 @@ fn month_of(token: &[u8]) -> Option<u32> {
 }
 
 /// The run of ASCII letters at `pos` and the position after it.
+#[inline(never)]
 fn letter_run(text: &[u8], pos: usize) -> (&[u8], usize) {
     let mut p = pos;
     while matches!(text.get(p), Some(&b) if b.is_ascii_alphabetic()) { p += 1; }
@@ -83,6 +87,7 @@ fn letter_run(text: &[u8], pos: usize) -> (&[u8], usize) {
 }
 
 /// Validates month and day fields and converts them to days since the epoch.
+#[inline(never)]
 fn date_days(year: i64, month: i64, day: i64) -> Option<i64> {
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) { return None; }
     Some(days_from_civil(year, month as u32, day as u32))
@@ -202,12 +207,14 @@ pub(crate) fn parse_date_ms(text: &[u8], now_ms: i64) -> Option<i64> {
             None => (false, rest),
         };
         if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) { return None; }
-        let mut seconds: i128 = 0;
+        // The cap keeps the accumulator far inside i64 before the range test.
+        let cap = MAX_MS / 1_000 + 1;
+        let mut seconds: i64 = 0;
         for &b in digits {
-            seconds = (seconds * 10 + i128::from(b - b'0')).min(i128::from(MAX_MS) / 1_000 + 1);
+            seconds = (seconds * 10 + i64::from(b - b'0')).min(cap);
         }
-        let ms = if negative { -seconds } else { seconds } * 1_000;
-        return if ms.abs() > i128::from(MAX_MS) { None } else { Some(ms as i64) };
+        let ms = (if negative { -seconds } else { seconds }).checked_mul(1_000)?;
+        return if ms > MAX_MS || ms < -MAX_MS { None } else { Some(ms) };
     }
     match text {
         b"now" | b"today" => return Some(now_ms),
