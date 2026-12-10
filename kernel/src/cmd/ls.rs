@@ -3,7 +3,7 @@ use crate::fiber::io;
 use crate::fiber::BYTE_CHUNK;
 use crate::fs::{Code, Kind, Stat};
 use crate::limits;
-use crate::mem::{KMap, MemError};
+use crate::mem::MemError;
 use crate::util::bytes_in;
 use core::cmp::Ordering;
 
@@ -268,8 +268,7 @@ impl Frame {
                                     self.cur_depth = job.depth;
                                     self.cur_headed = job.headed;
                                     self.cur_stat = job.dir_stat;
-                                    let mut listing = Listing::new(ctx, self.opts.all);
-                                    listing.collect = true;
+                                    let listing = Listing::new(ctx);
                                     self.listing = Some(listing);
                                     self.sub = 1;
                                 }
@@ -614,21 +613,6 @@ fn traversal_limit(index: usize) -> Fail {
     MemError::Limit(limits::id_of_index(index)).into()
 }
 
-#[derive(Eq, PartialEq)]
-struct Name(KBytes);
-
-impl Ord for Name {
-    fn cmp(&self, other: &Self) -> Ordering {
-        utf16(&self.0).cmp(utf16(&other.0)).then_with(|| self.0.cmp(&other.0))
-    }
-}
-
-impl PartialOrd for Name {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 struct Entry {
     name: KBytes,
     node: Stat,
@@ -641,25 +625,19 @@ fn pseudo_stat() -> Stat {
 }
 
 struct Listing {
-    names: KMap<(Name, usize), Stat>,
     in_flight: Option<VfsAccess>,
     scanned: bool,
-    next_name: Option<(Name, usize)>,
     work: u64,
-    all: u8,
-    pseudo_done: bool,
     err: Option<Code>,
-    collect: bool,
     collected: KVec<Entry>,
     scanned_count: u64,
 }
 
 impl Listing {
-    fn new(ctx: &CmdCtx<'_>, all: u8) -> Self {
+    fn new(ctx: &CmdCtx<'_>) -> Self {
         Self {
-            names: KMap::new_in(ctx.live_budget()), in_flight: None, scanned: false,
-            next_name: None, work: 0, all, pseudo_done: false, err: None,
-            collect: false, collected: KVec::new_in(ctx.live_budget()), scanned_count: 0,
+            in_flight: None, scanned: false, work: 0, err: None,
+            collected: KVec::new_in(ctx.live_budget()), scanned_count: 0,
         }
     }
 
