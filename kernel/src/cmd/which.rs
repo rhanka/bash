@@ -134,3 +134,87 @@ impl Which {
     }
 }
 
+impl CmdFrame for Which {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            if self.flushing {
+                return match support::flush_chunks(ctx, &self.out, &mut self.written)? {
+                    CmdPoll::Done(_) => Ok(CmdPoll::Done(self.status)),
+                    poll => Ok(poll),
+                };
+            }
+            if let Some(mut acc) = self.access.take() {
+                let reply = match acc.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => {
+                        self.access = Some(acc);
+                        return Ok(poll);
+                    }
+                    VfsPoll::Ready(reply) => reply,
+                };
+                match reply {
+                    Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
+                    Ok(VfsReply::Info(st)) if st.kind == Kind::File => {
+                        self.matched = true;
+                        let extra = (self.cur.len() as u64).checked_add(1).ok_or(Fail::Output)?;
+                        self.total = self.total.checked_add(extra).ok_or(Fail::Output)?;
+                        self.out.try_append(&self.cur)?;
+                        self.out.try_append(b"\n")?;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let Some(&prog_ix) = self.progs.get(self.pi) else {
+                self.status = if self.any_fail || self.progs.is_empty() { 1 } else { 0 };
+                if self.silent { return Ok(CmdPoll::Done(self.status)); }
+                if !ctx.fiber.out_len_ok(self.total) { return Err(Fail::Output); }
+                self.flushing = true;
+                continue;
+            };
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            let has_slash = self.args.get(prog_ix).is_some_and(|p| p.as_slice().contains(&b'/'));
+            if has_slash {
+                if self.slash_tried {
+                    self.finish_program();
+                    continue;
+                }
+                self.slash_tried = true;
+                let budget = ctx.live_budget().clone();
+                match self.args.get(prog_ix) {
+                    Some(p) if p.as_slice().contains(&0) => continue,
+                    Some(p) => self.cur = bytes_in(p.as_slice(), &budget)?,
+                    None => {
+                        self.finish_program();
+                        continue;
+                    }
+                }
+                ctx.charge_work(1)?;
+                self.access = Some(VfsAccess::stat(ctx, &self.cur, true)?);
+            } else {
+                if !self.all && self.matched {
+                    self.finish_program();
+                    continue;
+                }
+                let Some((seg, seg_end)) = self.next_elem() else {
+                    self.finish_program();
+                    continue;
+                };
+                let budget = ctx.live_budget().clone();
+                let mut cand = KBytes::new_in(&budget);
+                cand.try_extend_from_slice(self.raw.get(seg..seg_end).unwrap_or(b""))?;
+                cand.try_push(b'/')?;
+                match self.args.get(prog_ix) {
+                    Some(p) => cand.try_extend_from_slice(p.as_slice())?,
+                    None => {
+                        self.finish_program();
+                        continue;
+                    }
+                }
+                self.cur = cand;
+                if self.cur.contains(&0) { continue; }
+                ctx.charge_work(1)?;
+                self.access = Some(VfsAccess::stat(ctx, &self.cur, true)?);
+            }
+        }
+    }
+}
