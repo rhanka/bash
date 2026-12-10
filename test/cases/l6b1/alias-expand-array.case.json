@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/alias-expand-array",
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias d='declare'; d arr=(x y); echo n:${#arr[@]}:${arr[0]}:${arr[1]}; v='a b'; d arr2=($v x); echo n:${#arr2[@]}; printf '[%s]' \"${arr2[@]}\"; echo; declare arr3=('a b' x); echo dn:${#arr3[@]}; d -A m=([k]=v [j]=w); echo ${m[k]}:${m[j]}; alias dl='local'; f28(){ dl larr=(p q); echo ln:${#larr[@]}:${larr[0]}:${larr[1]}; }; f28; alias pf2='printf'; pf2 '[%s]' arr=(x y); echo"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "alias expansion with array-literal arguments: declare and local grouping, blank splitting, associative keys, echo word grouping"
+}
