@@ -1118,3 +1118,143 @@ value only in the `=DIR` form (a separate word after it is the TEMPLATE, `ref`);
 is: the `-p`/`--tmpdir` value when given, else `$TMPDIR` when `-t` or a bare `--tmpdir` is given, else
 `/tmp`; with a bare template and no `-p`/`-t` it is also `/tmp`. When the template contains a `/` it is
 used as written and the temp directory does not apply (unless `-p` is given, which makes it
+`<DIR>/<template>`). When it has no `/` it becomes `<tempdir>/<template>` — except a template given
+without any option at all stays relative to the cwd (`mktemp foo.XXXXXX` prints `foo.AbC…`, while plain
+`mktemp` prints `/tmp/tmp.…`). `-t` strips any directory part from the template (`unverified`). What is
+printed is the path as constructed (relative stays relative). The temp directory is **never created**:
+with no `/tmp` in the volume, plain `mktemp` fails (`ref`).
+
+**Failures** (status 1, suppressed text under `-q`): a second template word →
+`mktemp: too few X's in template '<second word>'` is *not* the text: extra operands are diagnosed as
+`mktemp: extra operand '<second word>'` (`unverified` text, the probe fixed only the status and the
+template error below; the slice records it and amends). A template (after suffix removal) whose final
+component does not end with a run of at least three `X`:
+`mktemp: too few X's in template '<template as typed>'`. A suffix containing `/`:
+`mktemp: invalid suffix '<suffix>', contains directory separator`. Creation: try up to
+`maxLoopIterations` minted names (§5.32 row 11) with `VfsAccess::create_exclusive(path, 0o600)` for a
+file, `VfsAccess::mkdir(path, false, Some(0o700))` for `-d`; `Exists` retries with fresh draws, any
+other code (or exhaustion) gives `mktemp: failed to create file via template '<template as typed>':
+<reason>` (`directory` for `-d`), the §4.2 reason words, status 1. With `-u` one name is minted and
+printed with no creation and no existence check. On success the printed name plus `\n` is the only
+output.
+
+### 5.26 `cp` (S6)
+
+Usage: `cp [OPTION]... SOURCE... DEST`. The transfer itself is `VfsAccess::copy(src, dst)` once per
+source — content, mode and mtime travel with the node (L7a `transfer`), a symlink source is copied as a
+symlink, a missing destination parent is created by the VFS write rule, and an existing destination is
+replaced wholesale (`ref` on each point). `-p` is therefore accepted and changes nothing observable
+(§9.2). The command owns only destination resolution, the rejections below, and the messages.
+
+Scan (`ref`): `--help` rule first; left to right, options and operands mixed, first `--` ends options;
+bundles letter by letter. `-r` and `-R` (also `--recursive`) are the same flag with two coverage ids;
+`-n` is no-clobber, `-v`, `--verbose` is verbose. Unknown options fail at once, status 1.
+
+Operand shape, in this order (status 1, nothing copied, each `ref`):
+
+| Shape | stderr |
+|---|---|
+| No operand | `cp: missing file operand` |
+| One operand | `cp: missing destination file operand after '<operand>'` |
+| More than two operands and DEST does not resolve to an existing directory | `cp: target '<DEST as typed>' is not a directory` |
+
+Per SOURCE (in order; later sources still run after a failure, final status 1 if any failed):
+
+1. **Final destination**: when there are several operands, or DEST resolves to a directory
+   (`stat(follow = true)`), it is `<DEST>/<basename of SOURCE as typed>` — the operand minus trailing
+   slashes, then the part after its last `/`, kept byte for byte; when that part is empty (SOURCE is `/`
+   or ends in `/.` shapes) the destination is DEST itself (`unverified`). Otherwise DEST as typed.
+2. `stat(follow = false)` SOURCE: fails → `cp: cannot stat '<SOURCE>': <reason>`.
+3. SOURCE is a `Dir` and not recursive → `cp: -r not specified; omitting directory '<SOURCE>'`, skip.
+4. SOURCE and final destination resolve to the same key (compare
+   `VfsAccess::real_path(..., false)` of both, `None` on either side meaning "cannot tell, proceed"):
+   `cp: '<SOURCE as typed>' and '<final destination as constructed>' are the same file`, skip (`GNU`
+   quoting, `P-L9b-13`: the reference prints the second path resolved absolute).
+5. Recursive, SOURCE is a `Dir`, and the destination's canonical path is the source's plus a `/…`
+   suffix: `cp: cannot copy a directory, '<SOURCE>', into itself, '<destination as constructed>'`,
+   skip (`GNU` quoting, same row).
+6. `-n` and the destination exists (`stat(follow = false)` succeeds): silent skip, not a failure.
+7. `VfsAccess::copy(SOURCE, final destination)`; on error
+   `cp: cannot copy '<SOURCE>' to '<final destination>': <reason>` (a `fs_err` reason after a custom
+   prefix — the one two-operand diagnostic shape of this slice, written inline, not via `diag`).
+8. On success with `-v`: `'<SOURCE as typed>' -> '<final destination as constructed>'\n` on stdout
+   (`GNU` quoting, `P-L9b-13`: the reference prints the destination resolved absolute). The kernel
+   `transfer` counts its own nodes against `maxTraversalEntries` (§5.32 row 12 applies through it).
+
+### 5.27 `mv` (S6)
+
+`cp`'s shape with `VfsAccess::rename`, minus recursion (a directory moves without any flag) and minus
+`-r`/`-R`/`-p` (unknown options). Differences, each `ref`:
+scan options are `-f` (accepted, no observable effect — an existing destination is replaced anyway),
+`-n` (silent skip when the final destination exists; the SOURCE stays), `-v`, `--verbose`;
+missing-word texts read `mv: missing file operand` and `mv: missing destination file operand after
+'<operand>'`; the per-source rows read: cannot-stat → `mv: cannot stat '<SOURCE>': <reason>`; same file
+→ `mv: '<SOURCE>' and '<destination>' are the same file` (`P-L9b-13`); into itself →
+`mv: cannot move '<SOURCE>' to a subdirectory of itself, '<destination>'` (`P-L9b-13`); copy failure →
+`mv: cannot move '<SOURCE>' to '<destination>': <reason>`; verbose success →
+`renamed '<SOURCE as typed>' -> '<final destination as constructed>'\n`. Rows 1 (destination
+construction) and 6 of §5.26 apply verbatim.
+
+### 5.28 `ln` (S6)
+
+Usage: `ln [OPTION]... TARGET LINK_NAME` — exactly two operands (the one-operand and directory-target
+GNU forms are rejected with diagnostics in the reference and stay rejected, §9.2). Scan (`ref`): `--help`
+rule first; bundles; `-s`, `--symbolic`; `-f`, `--force`; `-n`, `--no-dereference` (accepted; the
+destination is never dereferenced anyway, below); `-v`, `--verbose`. Missing words: `ln: missing file
+operand` (none), the same with one operand (TARGET alone is not a form), and a third operand:
+`ln: extra operand '<third>'`; all status 1 before any VFS call.
+
+Per invocation:
+
+1. Without `-f`: `stat(LINK_NAME, follow = false)` succeeds → `ln: failed to create link
+   '<LINK_NAME>': File exists`, status 1. (A hard-link target that is a directory is found in step 3.)
+2. With `-f`: `VfsAccess::remove(LINK_NAME, recursive = false, force = true)` first; a failure other
+   than `NotFound` is `ln: failed to create link '<LINK_NAME>': <reason>`, status 1. This is what makes
+   `-n` a no-op: the link node itself is removed, never its target directory's contents (`ref`).
+3. Symlink: `VfsAccess::symlink(LINK_NAME, TARGET)` — TARGET stored byte for byte, never resolved.
+   Hard link: `stat(TARGET, follow = false)`: missing → cannot-stat row
+   (`ln: failed to create hard link '<LINK_NAME>' => '<TARGET>'` is **not** used; the row is
+   `ln: cannot stat '<TARGET>': <reason>`, `unverified` text); a `Dir` →
+   `ln: '<TARGET>': hard link not allowed for directory`; else `VfsAccess::hard_link(LINK_NAME, TARGET)`
+   (content is shared until first write, L7a; its `Permission` answer maps to the cannot-create row).
+4. Create failure: `ln: failed to create link '<LINK_NAME>': <reason>`, status 1 (a `fs_err` reason
+   after this prefix).
+5. With `-v`: `'<LINK_NAME as typed>' -> '<TARGET as typed>'\n`, status 0.
+
+### 5.29 `readlink` (S6)
+
+Usage: `readlink [OPTION]... FILE...`. No operand: `readlink: missing operand`, 1. Scan: `--help` rule
+first; `-f`, `--canonicalize` is the one mode flag; `-e` has a coverage id but is not accepted (it fails
+as an invalid option, §5.33); every other letter (`-m -n -q -v -z` included) likewise. Unknown options
+fail at once, status 1, nothing printed.
+
+- **Plain** (per operand, in order): `VfsAccess::read_link(operand)`; on success print the stored bytes
+  plus `\n`; on any failure print nothing for that operand, diagnose **nothing**, and remember the
+  failure. Final status 1 when any operand failed (`ref`).
+- **`-f`**: print the canonical path of each operand, computed by this loop and nothing else. It never
+  fails on a missing final component and never resolves a non-final component (each `ref`:
+  `dirlink/f.txt` keeps `dirlink`; a missing name prints its would-be absolute path; a link loop prints
+  the path where the loop closes):
+  1. `p` := the operand made absolute against `ctx.cwd()` and lexically normalized (`.` dropped, `..`
+     pops a component, a leading `//` collapses to `/`; do not use `real_path` here — it resolves
+     every component).
+  2. Keep the visited absolute strings (at most `maxLoopIterations`, §5.32 row 11). Loop:
+     `read_link(p)`: on failure, stop. On success, let `q` be the target made absolute against the
+     directory part of `p` (when it is relative) and normalized; if `q` was visited, print `q` and
+     stop; otherwise record `q`, set `p := q`, repeat.
+  3. Print `p` plus `\n`. Status 0 per operand (the loop outcomes are all successes); the command
+     status is 0 unless an internal limit fails.
+
+### 5.30 `stat` (S6)
+
+Usage: `stat [OPTION]... FILE...`. Always follows a final symlink (`stat(follow = true)`); there is no
+link-itself mode. Scan: `--help` rule first; `-c FORMAT` (attached or separate; there is no `--format`,
+which is an unrecognized option, `ref`) is the one working option and may repeat (the last wins); `-L`
+has a coverage id but is rejected like every
+other option letter (§5.33); a `-c` standing last with no word after it has the empty format, so
+`stat -c` alone is the missing-operand row (`unverified`). No operand: `stat: missing operand`, 1.
+
+Per operand: `stat(follow = true)`; on failure `stat: cannot stat '<operand>': <reason>` (with
+`fs_err`), the others still print, final status 1. On success, with a FORMAT, one formatted line per
+operand (FORMAT plus `\n`); without, the default block below.
+
