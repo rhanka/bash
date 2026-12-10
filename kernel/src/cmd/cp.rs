@@ -150,6 +150,7 @@ fn local_kind(ctx: &mut CmdCtx<'_>, path: &[u8], follow: bool) -> Option<Kind> {
 }
 
 /// A traversal limit value read from the profile, saturated into `u32` (section 5.32 row 12).
+#[inline(never)]
 fn limit_u32(ctx: &CmdCtx<'_>, name: &str) -> u32 {
     match crate::limits::index_of(name) {
         Some(i) => ctx.limits().vals.get(i).map_or(u32::MAX, |&v| u32::try_from(v).unwrap_or(u32::MAX)),
@@ -253,12 +254,15 @@ fn inside(src_real: &[u8], dst_real: &[u8]) -> bool {
 }
 
 impl Loop {
+    #[inline(never)]
     pub(crate) fn src(&self) -> &[u8] {
         self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice)
     }
+    #[inline(never)]
     pub(crate) fn dest(&self) -> &[u8] {
         self.args.last().map_or(b"".as_slice(), KBytes::as_slice)
     }
+    #[inline(never)]
     pub(crate) fn next_src(&mut self) {
         self.i = self.i.saturating_add(1);
         self.dst_real = None;
