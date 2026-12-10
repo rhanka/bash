@@ -1,0 +1,134 @@
+use super::support::{
+    self,
+    lines::{LineOut, LineScan, LineStep},
+    Dash, Inputs,
+};
+use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
+use crate::mem::{Budget, TryClone};
+
+pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "column", kind: CommandKind::Standard, flags: &["-t", "-s", "-o", "-c", "-n"], start }];
+
+const HELP: &str = "column - columnate lists\n\nUsage: column [OPTION]... [FILE]...\n\nDescription:\n  Format input into multiple columns. By default, fills rows first. Use -t to create a table based on whitespace-delimited input.\n\nOptions:\n  -t           Create a table (determine columns from input)\n  -s SEP       Input field delimiter (default: whitespace)\n  -o SEP       Output field delimiter (default: two spaces)\n  -c WIDTH     Output width for fill mode (default: 80)\n  -n           Don't merge multiple adjacent delimiters\n\nExamples:\n  ls | column              # Fill columns with ls output\n  cat data | column -t     # Format as table\n  column -t -s ',' file    # Format CSV as table\n  column -c 40 file        # Fill 40-char wide columns\n";
+
+#[inline(never)]
+fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    if support::wants_help(&args) { return support::help(ctx, HELP); }
+    ctx.charge_work((args.len() as u64).saturating_add(1))?;
+    let (mut table, mut no_merge, mut after_dd) = (false, false, false);
+    let (mut width, mut sep, mut out_sep): (u64, Option<KBytes>, Option<KBytes>) = (80, None, None);
+    let mut operands = KVec::new_in(ctx.live_budget());
+    let mut i = 0usize;
+    while let Some(arg) = args.get(i) {
+        let w = arg.as_slice();
+        if after_dd || w == b"-" || !w.starts_with(b"-") {
+            operands.try_push(arg.try_clone()?)?;
+        } else if w == b"--" {
+            after_dd = true;
+        } else if w == b"--table" {
+            table = true;
+        } else if w.starts_with(b"--") {
+            return support::unknown_option(ctx, "column", w);
+        } else {
+            let mut p = 1usize;
+            while let Some(&c) = w.get(p) {
+                match c {
+                    b't' => table = true,
+                    b'n' => no_merge = true,
+                    b's' | b'o' | b'c' => {
+                        let val: &[u8] = if p.saturating_add(1) < w.len() {
+                            w.get(p.saturating_add(1)..).unwrap_or(b"")
+                        } else if let Some(next) = args.get(i.saturating_add(1)) {
+                            i = i.saturating_add(1);
+                            next.as_slice()
+                        } else {
+                            support::write_stderr_parts(ctx, &[b"column: option requires an argument -- '", &[c], b"'\n"])?;
+                            return Ok(CmdPoll::Done(1));
+                        };
+                        match c {
+                            b's' => sep = Some(crate::util::bytes_in(val, ctx.live_budget())?),
+                            b'o' => out_sep = Some(crate::util::bytes_in(val, ctx.live_budget())?),
+                            _ => match support::parse_js_int(val) {
+                                Some(v) if v > 0 => width = v as u64,
+                                _ => return support::usage_error(ctx, "column", b"invalid width", 1),
+                            },
+                        }
+                        break;
+                    }
+                    _ => return support::invalid_bundle_opt(ctx, "column", w.get(p..).unwrap_or(b"")),
+                }
+                p = p.saturating_add(1);
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    let inputs = Inputs::new(ctx, "column", operands, Dash::Path)?;
+    let b = ctx.live_budget().clone();
+    let mut frame = ColumnFrame {
+        inputs, table, no_merge, width, sep, out_sep,
+        lines: LineScan::new(ctx.live_budget()), phase: Phase::Acquire,
+        text_lines: KVec::new_in(&b), cur: KBytes::new_in(&b), cur_open: false,
+        out_buf: KChunks::new_in(&b), written: 0,
+    };
+    let poll = frame.resume(ctx, None)?;
+    if !matches!(poll, CmdPoll::Done(_)) {
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
+        ctx.suspend(dyn_frame(boxed));
+    }
+    Ok(poll)
+}
+
+enum Phase { Acquire, Collect, Emit, Flush }
+
+struct ColumnFrame {
+    inputs: Inputs, table: bool, no_merge: bool, width: u64,
+    sep: Option<KBytes>, out_sep: Option<KBytes>,
+    lines: LineScan, phase: Phase,
+    text_lines: KVec<KBytes>, cur: KBytes, cur_open: bool,
+    out_buf: KChunks, written: u64,
+}
+
+impl CmdFrame for ColumnFrame {
+    #[inline(never)]
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        if matches!(self.phase, Phase::Acquire) {
+            if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
+            if let Some(idx) = self.inputs.first_failed() {
+                let op = self.inputs.operands().get(idx).map_or(b"".as_slice(), KBytes::as_slice);
+                return support::enoent_error(ctx, "column", op);
+            }
+            self.phase = Phase::Collect;
+        }
+        if matches!(self.phase, Phase::Collect) {
+            loop {
+                match self.lines.poll_line(ctx, &self.inputs)? {
+                    LineStep::Yield => return Ok(CmdPoll::Yield),
+                    LineStep::Done => break,
+                    LineStep::Line(out) => {
+                        let LineOut { text, newline, .. } = out;
+                        if self.cur_open {
+                            self.cur.try_extend_from_slice(text.as_slice())?;
+                            if newline {
+                                let done = core::mem::replace(&mut self.cur, KBytes::new_in(ctx.live_budget()));
+                                self.text_lines.try_push(done)?;
+                                self.cur_open = false;
+                            }
+                        } else if newline {
+                            self.text_lines.try_push(text)?;
+                        } else {
+                            self.cur = text;
+                            self.cur_open = true;
+                        }
+                    }
+                }
+            }
+            if self.cur_open {
+                let done = core::mem::replace(&mut self.cur, KBytes::new_in(ctx.live_budget()));
+                self.text_lines.try_push(done)?;
+                self.cur_open = false;
+            }
+            self.phase = Phase::Flush;
+        }
+        if matches!(support::flush_chunks(ctx, &self.out_buf, &mut self.written)?, CmdPoll::Yield) { return Ok(CmdPoll::Yield); }
+        Ok(CmdPoll::Done(0))
+    }
+}
