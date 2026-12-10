@@ -177,28 +177,7 @@ pub(crate) fn scan(
     Ok(Ok(Scanned { flags, operands, format }))
 }
 
-/// Stdout twin of `support::write_stderr_parts`: charge and length-check the whole
-/// part list, then write it.
-#[inline(never)]
-pub(crate) fn wout(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
-    let mut total = 0u64;
-    for part in parts {
-        total = match total.checked_add(part.len() as u64) {
-            Some(t) => t,
-            None => return Err(Fail::Output),
-        };
-    }
-    ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64).max(1))?;
-    if !ctx.fiber.out_len_ok(total) {
-        return Err(Fail::Output);
-    }
-    for part in parts {
-        ctx.stdout(part)?;
-    }
-    Ok(())
-}
-
-/// Appends `parts` to a buffered output, charging work per chunk like `wout` (section 4.1 rule 5).
+/// Appends `parts` to a buffered output, charging one work unit per chunk (section 4.1 rule 5).
 #[inline(never)]
 pub(crate) fn buf_to(buf: &mut KVec<u8>, ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
     let mut total = 0u64;
