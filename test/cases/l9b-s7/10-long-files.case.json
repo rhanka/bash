@@ -1,0 +1,41 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/Apple.txt": "abc",
+    "/home/user/cherry.txt": "0123456789",
+    "/home/user/sub/inner.txt": "inner\n",
+    "/home/user/sub/deep/leaf.txt": "leaf\n",
+    "/home/user/exec.sh": {
+      "content": "#!/bin/sh\n",
+      "mode": 493
+    },
+    "/home/user/small": "x"
+  },
+  "id": "l9b-s7/10-long-files",
+  "steps": [
+    {
+      "script": "printf '%123456s' '' > big.txt"
+    },
+    {
+      "script": "touch -d '1965-03-04 12:00:00' banana.txt Apple.txt cherry.txt small exec.sh big.txt sub sub/deep sub/inner.txt sub/deep/leaf.txt"
+    },
+    {
+      "script": "ls -l banana.txt"
+    },
+    {
+      "script": "ls -l banana.txt Apple.txt cherry.txt small big.txt sub"
+    },
+    {
+      "script": "ls -l big.txt"
+    },
+    {
+      "script": "ls -l sub/deep"
+    }
+  ],
+  "tags": [
+    "ls",
+    "pending-s5"
+  ],
+  "title": "ls -l long format on touched files (pending touch, S5)",
+  "cwd": "/home/user"
+}

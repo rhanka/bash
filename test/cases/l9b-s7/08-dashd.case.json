@@ -1,0 +1,31 @@
+{
+  "files": {
+    "/home/user/banana.txt": "0123456789",
+    "/home/user/Apple.txt": "abc",
+    "/home/user/sub/inner.txt": "inner\n",
+    "/home/user/small": "x"
+  },
+  "id": "l9b-s7/08-dashd",
+  "steps": [
+    {
+      "script": "ls -d sub"
+    },
+    {
+      "script": "ls -d banana.txt sub Apple.txt"
+    },
+    {
+      "script": "ls --directory ."
+    },
+    {
+      "script": "ls -d missing.txt; echo rc:$?"
+    },
+    {
+      "script": "ls -d ''"
+    }
+  ],
+  "tags": [
+    "ls"
+  ],
+  "title": "ls -d operand listing and cannot access form",
+  "cwd": "/home/user"
+}
