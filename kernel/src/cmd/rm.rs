@@ -22,7 +22,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         if force { return Ok(CmdPoll::Done(0)); }
         return support::usage_error(ctx, "rm", b"missing operand", 1);
     }
-    let mut frame = Rm { args, ops, idx: 0, recursive, force, verbose, phase: Phase::Load, in_flight: None, failed: false, cur: KBytes::new_in(budget), out: KBytes::new_in(budget), out_pos: 0, errs: KVec::new_in(budget) };
+    let mut frame = Rm { args, ops, idx: 0, flags: u8::from(recursive) | u8::from(force) << 1, verbose, phase: Phase::Load, in_flight: None, failed: false, cur: KBytes::new_in(budget), out: KBytes::new_in(budget), out_pos: 0, errs: KVec::new_in(budget) };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
@@ -35,8 +35,7 @@ struct Rm {
     args: KVec<KBytes>,
     ops: KVec<usize>,
     idx: usize,
-    recursive: bool,
-    force: bool,
+    flags: u8,
     verbose: bool,
     phase: Phase,
     in_flight: Option<VfsAccess>,
@@ -68,12 +67,12 @@ impl CmdFrame for Rm {
                         self.in_flight = None;
                         match (self.phase, reply) {
                             (Phase::Stat, Ok(VfsReply::Info(st))) => {
-                                if st.kind == Kind::Dir && !self.recursive {
+                                if st.kind == Kind::Dir && self.flags & 1 == 0 {
                                     self.fail_diag(ctx, Code::IsDirectory)?;
                                     self.advance();
                                 } else { self.phase = Phase::Remove; }
                             }
-                            (Phase::Stat, Err(Code::NotFound)) if self.force => self.advance(),
+                            (Phase::Stat, Err(Code::NotFound)) if self.flags & 2 != 0 => self.advance(),
                             (Phase::Stat, Err(code)) => { self.fail_diag(ctx, code)?; self.advance(); }
                             (Phase::Remove, Ok(_)) => {
                                 if self.verbose {
@@ -105,7 +104,7 @@ impl CmdFrame for Rm {
             if ctx.should_yield() { return Ok(CmdPoll::Yield); }
             ctx.charge_work(1)?;
             self.in_flight = Some(match self.phase {
-                Phase::Remove => VfsAccess::remove(ctx, &self.cur, self.recursive, self.force)?,
+                Phase::Remove => VfsAccess::remove(ctx, &self.cur, self.flags & 1 != 0, self.flags & 2 != 0)?,
                 _ => VfsAccess::stat(ctx, &self.cur, false)?,
             });
         }
