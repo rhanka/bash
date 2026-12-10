@@ -110,7 +110,7 @@ fn parse_max_count(s: &[u8]) -> Option<u64> {
 
 /// Reads the arguments of `grep`, `egrep` or `fgrep`. `Err(E_USAGE)` names a command line the family does
 /// not serve; the caller then reports it the way `grep` reports a usage error.
-pub fn parse(argv: &[KBytes], forced: Mode, b: &Budget) -> Result<Args, i32> {
+pub fn parse(argv: &[&[u8]], forced: Mode, b: &Budget) -> Result<Args, i32> {
     let mut args = Args {
         opts: Options { mode: forced, ..Options::DEFAULT },
         patterns: KVec::new_in(b),
@@ -120,7 +120,7 @@ pub fn parse(argv: &[KBytes], forced: Mode, b: &Budget) -> Result<Args, i32> {
     let mut only_operands = false;
     while let Some(arg) = argv.get(i) {
         i += 1;
-        let bytes = arg.as_slice();
+        let bytes = *arg;
         if only_operands || bytes.len() < 2 || bytes.first() != Some(&b'-') {
             push_operand(&mut args.operands, bytes)?;
             continue;
@@ -155,13 +155,13 @@ pub fn parse(argv: &[KBytes], forced: Mode, b: &Budget) -> Result<Args, i32> {
                     let Some(next) = argv.get(i) else { return Err(invalid()) };
                     i += 1;
                     let target = if name == b"regexp" { &mut args.patterns } else { &mut args.pattern_files };
-                    push_copy(target, next.as_slice())?;
+                    push_copy(target, *next)?;
                 }
                 (b"max-count", Some(v)) => args.opts.max_count = Some(parse_max_count(v).ok_or(E_USAGE)?),
                 (b"max-count", None) => {
                     let Some(next) = argv.get(i) else { return Err(invalid()) };
                     i += 1;
-                    args.opts.max_count = Some(parse_max_count(next.as_slice()).ok_or(E_USAGE)?);
+                    args.opts.max_count = Some(parse_max_count(*next).ok_or(E_USAGE)?);
                 }
                 _ => return Err(invalid()),
             }
@@ -178,7 +178,7 @@ pub fn parse(argv: &[KBytes], forced: Mode, b: &Budget) -> Result<Args, i32> {
                 }
                 let Some(next) = argv.get(*i) else { return Err(invalid()) };
                 *i += 1;
-                Ok(next.as_slice())
+                Ok(*next)
             };
             match c {
                 b'E' => args.opts.mode = Mode::Extended,

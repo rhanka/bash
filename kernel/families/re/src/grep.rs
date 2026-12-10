@@ -6,7 +6,7 @@
 //! exit status is `grep`'s: 0 when a line was selected, 1 when none was, 2 when a pattern or an input was
 //! refused.
 
-use crate::mem::{Budget, TryClone};
+use crate::mem::Budget;
 use crate::regex::RegexFlags;
 
 use crate::argv::{Args, Options, Output};
@@ -97,11 +97,10 @@ pub fn run(args: &Args, input: Input<'_>, name_override: Option<&[u8]>, b: &Budg
         Ok(Err(_refused)) => return refused(E_USAGE),
         Err(_) => return refused(E_USAGE),
     };
-    let needles = match matcher.prefilter().map(TryClone::try_clone) {
-        Some(Ok(list)) => Some(list),
-        Some(Err(_)) => return refused(E_USAGE),
-        None => None,
-    };
+    // With an exact literal the matcher's own shortcut already searches for that one needle, so
+    // the prefilter would only repeat the search on matching lines. Otherwise take (never clone)
+    // the prefilter: the scan holds it while `is_match` borrows the matcher mutably.
+    let needles = if matcher.exact().is_some() { None } else { matcher.take_prefilter() };
     let icase = args.opts.ignore_case;
     // A caller running one file per call names each input itself (`name_override`); its presence
     // means the full multi-file command had several operands, so names print as they would there.

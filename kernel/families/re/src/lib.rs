@@ -88,7 +88,7 @@ fn run(tuple: u32) -> i32 {
         internal();
         return grep::E_USAGE;
     };
-    let Some(argv) = layout::arguments(&tuple, &b) else {
+    let Some(argv) = layout::argument_views(&tuple, &b) else {
         internal();
         return grep::E_USAGE;
     };

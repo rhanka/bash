@@ -65,6 +65,12 @@ impl Matcher {
         self.prefilter.as_ref()
     }
 
+    /// Takes the literal prefilter out of the matcher (the scan holds it while `is_match` borrows
+    /// the matcher mutably; `is_match` itself never reads the prefilter).
+    pub fn take_prefilter(&mut self) -> Option<KVec<KBytes>> {
+        self.prefilter.take()
+    }
+
     /// True when the whole pattern is one literal, which the exact-ASCII shortcut searches for directly.
     pub fn exact(&self) -> Option<&[u8]> {
         self.exact_ascii.as_deref()

@@ -6,7 +6,7 @@
 //! is refused, so a family and a core of different builds never read each other's memory as each other's
 //! fields.
 
-use crate::mem::{Budget, KBytes, KVec};
+use crate::mem::{Budget, KVec};
 
 /// The layout id of the run tuple, written by both sides.
 pub const LAYOUT: u32 = 0x0000_B1_01;
@@ -73,11 +73,14 @@ pub fn arena(ptr: u32, len: u32) -> Option<&'static [u8]> {
     Some(unsafe { core::slice::from_raw_parts(start as *const u8, len) })
 }
 
-/// The argument words of a run: each argument is a `u32` address, a `u32` length, then its bytes in the
-/// arena. `None` when a word leaves the block, an argument leaves the arena, or the count disagrees.
-pub fn arguments(run: &Run, b: &Budget) -> Option<KVec<KBytes>> {
+/// The argument views of a run: each argument is a `u32` address, a `u32` length, then its bytes in the
+/// arena. The views borrow the arena bytes directly (no per-argument copy): the parser copies only the
+/// patterns and operands it keeps. `None` when a word leaves the block, an argument leaves the arena, or
+/// the count disagrees.
+pub fn argument_views(run: &Run, b: &Budget) -> Option<KVec<&'static [u8]>> {
     let bytes = arena(run.argv, run.argv_len)?;
     let mut out = KVec::new_in(b);
+    out.try_reserve(run.argc as usize).ok()?;
     let mut at = 0usize;
     while at + 8 <= bytes.len() {
         let head = bytes.get(at..at + 4)?;
@@ -85,9 +88,7 @@ pub fn arguments(run: &Run, b: &Budget) -> Option<KVec<KBytes>> {
         let addr = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
         let size = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
         let text = arena(addr, size)?;
-        let mut copy = KBytes::new_in(b);
-        copy.try_extend_from_slice(text).ok()?;
-        out.try_push(copy).ok()?;
+        out.try_push(text).ok()?;
         at += 8;
     }
     (out.len() as u32 == run.argc).then_some(out)
