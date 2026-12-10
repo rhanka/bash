@@ -55,6 +55,9 @@ after L9b-1 slices S1-S3 merged, split into parallel Ember build slices.
 - [x] **Lot 5 — Review fixes, round 3** (GPT review of PR #103, CHANGES-REQUIRED)
   - [x] S7 pending fixtures for Group D, amendment scope, direct-only cases, date approval, `cp`/`mv` mtimes.
   - [x] Errata extended for round 3; report in `tmp/REPORT-fix3.md`.
+- [x] **Lot 6 — Review fixes, round 4** (GPT review of PR #103, CHANGES-REQUIRED)
+  - [x] Cases 12 and 15 both pending Group D; separate fresh shell for the `$SECONDS` check.
+  - [x] Errata extended for round 4; report in `tmp/REPORT-fix4.md`.
 - [ ] **Lot N — Final validation**
   - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
