@@ -14,13 +14,13 @@ pub const SPEC: &[CommandSpec] = &[CommandSpec {
 const HELP: &str = "cat - concatenate files and print on the standard output\n\nUsage: cat [OPTION]... [FILE]...\n\nOptions:\n  -A, --show-all         equivalent to -vET\n  -b, --number-nonblank  number nonempty output lines, overrides -n\n  -e                     equivalent to -vE\n  -E, --show-ends        display $ at end of each line\n  -n, --number           number all output lines\n  -s, --squeeze-blank    suppress repeated empty output lines\n  -t                     equivalent to -vT\n  -T, --show-tabs        display TAB characters as ^I\n  -u                     (ignored)\n  -v, --show-nonprinting use ^ and M- notation, except for LFD and TAB\n      --help             display this help and exit\n";
 
 const LONGS: &[(&[u8], u8)] = &[
-    (b"--number", 1),
-    (b"--number-nonblank", 2),
-    (b"--squeeze-blank", 4),
-    (b"--show-ends", 8),
-    (b"--show-tabs", 16),
-    (b"--show-nonprinting", 32),
-    (b"--show-all", 56),
+    (b"--number", b'n'),
+    (b"--number-nonblank", b'b'),
+    (b"--squeeze-blank", b's'),
+    (b"--show-ends", b'E'),
+    (b"--show-tabs", b'T'),
+    (b"--show-nonprinting", b'v'),
+    (b"--show-all", b'A'),
 ];
 
 fn short_bit(c: u8) -> u8 {
@@ -40,8 +40,8 @@ fn short_bit(c: u8) -> u8 {
 }
 
 /// Mixed option/operand scan shared by the streaming commands: options and operands may be
-/// interleaved until the first `--`; `longs` maps long words to mask bits and `short_bit`
-/// maps a bundle letter to its bit (255 = invalid). The scan completes before any output.
+/// interleaved until the first `--`; `longs` maps long words to their bundle letter and
+/// `short_bit` maps a letter to its mask bit (255 = invalid). The scan completes before output.
 pub(crate) fn scan_mixed(
     ctx: &mut CmdCtx<'_>,
     cmd: &str,
@@ -63,10 +63,13 @@ pub(crate) fn scan_mixed(
             is_operand = false;
             if w.starts_with(b"--") {
                 let mut found = false;
-                for &(word, bit) in longs.iter() {
+                for &(word, letter) in longs.iter() {
                     if w == word {
-                        mask |= bit;
-                        found = true;
+                        let bit = short_bit(letter);
+                        if bit != 255 {
+                            mask |= bit;
+                            found = true;
+                        }
                     }
                 }
                 if !found {
@@ -165,24 +168,8 @@ impl OutBuf {
     }
 }
 
-/// Caret notation for bytes below 0x80: control bytes (TAB and LF included, for the inner
-/// form of meta bytes) as `^` plus byte+64, DEL as `^?`, printable bytes as themselves
-/// padded with a zero second byte.
-const NOTATION: [[u8; 2]; 128] = {
-    let mut table = [[0u8; 2]; 128];
-    let mut i = 0usize;
-    while i < 128 {
-        table[i] = if i < 0x20 {
-            [b'^', (i as u8).saturating_add(64)]
-        } else if i == 0x7f {
-            [b'^', b'?']
-        } else {
-            [i as u8, 0]
-        };
-        i += 1;
-    }
-    table
-};
+/// Caret notation for bytes below 0x80, computed: a byte below 0x20 (TAB and LF included,
+/// for the inner form of meta bytes) is `^` plus byte+64, DEL is `^?`, others are themselves.
 
 impl Cat {
     fn numbering(&self) -> u8 {
@@ -199,21 +186,10 @@ impl Cat {
         let mut nb = [0u8; 20];
         let digits = fmt_u64(self.next_no, &mut nb);
         self.next_no = self.next_no.saturating_add(1);
-        let mut tmp = [0u8; 28];
         let pad = 6usize.saturating_sub(digits.len());
-        if let Some(head) = tmp.get_mut(..pad) {
-            for slot in head.iter_mut() {
-                *slot = b' ';
-            }
-        }
-        let end = pad.saturating_add(digits.len());
-        if let Some(dst) = tmp.get_mut(pad..end) {
-            dst.copy_from_slice(digits);
-        }
-        if let Some(tab) = tmp.get_mut(end) {
-            *tab = b'\t';
-        }
-        out.push(ctx, tmp.get(..end.saturating_add(1)).unwrap_or(b""))
+        out.push(ctx, b"      ".get(..pad).unwrap_or(b""))?;
+        out.push(ctx, digits)?;
+        out.push(ctx, b"\t")
     }
 
     fn emit_byte(&mut self, ctx: &mut CmdCtx<'_>, out: &mut OutBuf, b: u8) -> Result<(), Fail> {
@@ -229,9 +205,15 @@ impl Cat {
         } else {
             b
         };
-        let entry = NOTATION.get(usize::from(x)).copied().unwrap_or([x, 0]);
-        let take = usize::from(entry[1] != 0).saturating_add(1);
-        out.push(ctx, entry.get(..take).unwrap_or(b""))
+        let pair = if x < 0x20 {
+            [b'^', x.saturating_add(64)]
+        } else if x == 0x7f {
+            [b'^', b'?']
+        } else {
+            [x, 0]
+        };
+        let take = usize::from(pair[1] != 0).saturating_add(1);
+        out.push(ctx, pair.get(..take).unwrap_or(b""))
     }
 
     fn transform(&mut self, ctx: &mut CmdCtx<'_>, bytes: &[u8]) -> Result<(), Fail> {

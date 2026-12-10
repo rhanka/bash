@@ -60,7 +60,7 @@ struct Tee {
     chunk_len: usize,
 }
 
-const TEE_LONGS: &[(&[u8], u8)] = &[(b"--append", 1)];
+const TEE_LONGS: &[(&[u8], u8)] = &[(b"--append", b'a')];
 
 fn tee_short_bit(c: u8) -> u8 {
     if c == b'a' { 1 } else { 255 }
