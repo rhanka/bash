@@ -14,7 +14,9 @@
     "l5/74-redir-fd-bounds": "V19",
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
-    "l5/81-div-rematch-array-cap": "V26"
+    "l5/81-div-rematch-array-cap": "V26",
+    "l6b1/test-coverage": "pending-l6a: command lands in L6a",
+    "l6b1/test-file-symlink": "pending-fs-fixture: symlink fixtures land with the conductor fixture shape"
   },
   "divergences": {
     "V11": "sandbox",
