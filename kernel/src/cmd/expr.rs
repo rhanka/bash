@@ -4,7 +4,7 @@ use crate::limits::I_WORK_UNITS;
 use crate::mem::{Budget, MemError};
 use crate::regex::{
     decode_scalar, BreDialect, CompileLimits, CompiledRegex, MatchError, RegexError, RegexFlags,
-    RegexMode,
+    RegexMode, Span,
 };
 use crate::util::bytes_in;
 use core::cmp::Ordering;
@@ -129,16 +129,21 @@ fn substr_value(budget: &Budget, s: &[u8], pos: i64, len: i64) -> XResult<KBytes
 }
 
 fn index_value(budget: &Budget, s: &[u8], chars: &[u8]) -> XResult<KBytes> {
+    // Decode CHARS once into budgeted spans, then test each scalar of `s`.
+    let mut units = KVec::new_in(budget);
+    let mut c = 0usize;
+    while c < chars.len() {
+        let cs = decode_scalar(chars, c).1;
+        units.try_push(Span { start: c, end: c.saturating_add(cs) })?;
+        c = c.saturating_add(cs);
+    }
     let (mut at, mut idx) = (0usize, 0u64);
     while at < s.len() {
         let step = decode_scalar(s, at).1;
         idx = idx.saturating_add(1);
         if let Some(unit) = s.get(at..at.saturating_add(step)) {
-            let mut c = 0usize;
-            while c < chars.len() {
-                let cs = decode_scalar(chars, c).1;
-                if chars.get(c..c.saturating_add(cs)) == Some(unit) { return num_value(budget, idx); }
-                c = c.saturating_add(cs);
+            for sp in units.as_slice() {
+                if chars.get(sp.start..sp.end) == Some(unit) { return num_value(budget, idx); }
             }
         }
         at = at.saturating_add(step);
