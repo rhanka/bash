@@ -1,11 +1,11 @@
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
 use crate::fiber::io;
 use crate::fiber::BYTE_CHUNK;
-use crate::fs::{BatchOk, BatchOp, Code, HostKind, Kind, Ok_, Op, Stat};
+use crate::fs::{Code, Kind, Stat};
 use crate::limits;
 use crate::mem::{KMap, MemError};
 use crate::util::bytes_in;
-use core::{cmp::Ordering, ops::ControlFlow};
+use core::cmp::Ordering;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "ls", kind: CommandKind::Standard, flags: &["-a", "-d", "-l", "-r", "-t", "-S", "-R", "-A", "-1", "-F", "-h"], start }];
 
@@ -278,17 +278,6 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
 
 
 
-enum ListError {
-    Fs(Code),
-    Execution(Fail),
-}
-
-impl From<Code> for ListError {
-    fn from(code: Code) -> Self {
-        Self::Fs(code)
-    }
-}
-
 fn limit_idx(name: &str) -> usize {
     limits::index_of(name).unwrap_or(usize::MAX)
 }
@@ -318,7 +307,6 @@ impl PartialOrd for Name {
 
 struct Listing {
     names: KMap<(Name, usize), ()>,
-    pending: Option<KVec<KBytes>>,
     in_flight: Option<VfsAccess>,
     scanned: bool,
     next_name: Option<(Name, usize)>,
@@ -333,7 +321,7 @@ struct Listing {
 impl Listing {
     fn new(ctx: &CmdCtx<'_>, all: u8) -> Self {
         Self {
-            names: KMap::new_in(ctx.live_budget()), pending: None, in_flight: None, scanned: false,
+            names: KMap::new_in(ctx.live_budget()), in_flight: None, scanned: false,
             next_name: None, work: 0, all, pseudo_done: false, err: None,
             collect: false, collected: KVec::new_in(ctx.live_budget()),
         }
@@ -341,18 +329,6 @@ impl Listing {
 
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, path: &[u8], mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         if self.next_name.is_some() {
-            return self.print(ctx);
-        }
-        if let Some(pending) = &mut self.pending {
-            while !pending.is_empty() {
-                if ctx.should_yield() {
-                    return Ok(CmdPoll::Yield);
-                }
-                let index = pending.len();
-                let name = pending.pop().expect("pending name");
-                self.names.try_insert((Name(name), index), ())?;
-            }
-            self.pending = None;
             return self.print(ctx);
         }
         if !self.scanned {
@@ -421,32 +397,6 @@ impl Listing {
         }
         Ok(CmdPoll::Done(0))
     }
-}
-
-fn mounted_names(ctx: &mut CmdCtx<'_>, reply: Outcome<'_>) -> Result<Result<KVec<KBytes>, Code>, Fail> {
-    let entries = match io::reply(reply) {
-        Ok(BatchOk::Entries(entries)) => entries,
-        Ok(_) => return Ok(Err(Code::Io)),
-        Err(code) => return Ok(Err(code)),
-    };
-    for name in ["maxTraversalEntries", "maxTraversalWork"] {
-        let index = limits::index_of(name).expect("traversal limit");
-        if entries.len() as u64 > ctx.limits().vals[index] {
-            return Err(traversal_limit(index));
-        }
-    }
-    let mut names = KVec::new_in(ctx.live_budget());
-    let passes = u64::from(entries.len().max(1).ilog2()) + 1;
-    // The host reply is borrowed for this call. Save owned names with work
-    // prepaid for the copy and the resumable ordering pass.
-    for i in 0..entries.len() {
-        let Some((name, _)) = entries.at(i) else {
-            return Ok(Err(Code::Io));
-        };
-        ctx.charge_work((1 + name.len() as u64) * passes)?;
-        names.try_push(bytes_in(name, ctx.live_budget())?)?;
-    }
-    Ok(Ok(names))
 }
 
 fn utf16(name: &[u8]) -> core::str::EncodeUtf16<'_> {
