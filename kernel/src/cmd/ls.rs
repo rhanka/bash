@@ -472,39 +472,14 @@ fn push_size(out: &mut KVec<u8>, ctx: &CmdCtx<'_>, size: u64, human: bool) -> Re
     Ok(())
 }
 
-fn push_padded(out: &mut KVec<u8>, n: u64, width: usize) -> Result<(), Fail> {
-    let mut buf = [0u8; 20];
-    let digits = support::fmt_u64(n, &mut buf);
-    for _ in digits.len()..width { out.try_push(b'0')?; }
-    out.try_extend_from_slice(digits)?;
-    Ok(())
-}
-
-fn push_date(out: &mut KVec<u8>, mtime_ms: i64, now_ms: i64) -> Result<(), Fail> {
-    let c = crate::format::civil_from_timestamp(mtime_ms.div_euclid(1000), 0);
-    const MONTHS: &[u8] = b"JanFebMarAprMayJunJulAugSepOctNovDec";
-    let mi = usize::from(c.month.saturating_sub(1) % 12).saturating_mul(3);
-    out.try_extend_from_slice(MONTHS.get(mi..mi.saturating_add(3)).unwrap_or(b"Jan"))?;
-    out.try_push(b' ')?;
-    if c.day < 10 { out.try_push(b' ')?; }
-    push_plain_u64(out, u64::from(c.day))?;
-    if now_ms.saturating_sub(mtime_ms) < 15_778_476_000 {
-        out.try_push(b' ')?;
-        push_padded(out, u64::from(c.hour), 2)?;
-        out.try_push(b':')?;
-        push_padded(out, u64::from(c.minute), 2)?;
-    } else {
-        out.try_extend_from_slice(b"  ")?;
-        if (0..=9999).contains(&c.year) {
-            push_padded(out, c.year as u64, 4)?;
-        } else if c.year < 0 {
-            out.try_push(b'-')?;
-            push_padded(out, c.year.unsigned_abs(), 6)?;
-        } else {
-            out.try_push(b'+')?;
-            push_padded(out, c.year as u64, 6)?;
-        }
-    }
+fn push_date(out: &mut KVec<u8>, ctx: &CmdCtx<'_>, mtime_ms: i64, now_ms: i64) -> Result<(), Fail> {
+    let fmt: &[u8] = if now_ms.saturating_sub(mtime_ms) < 15_778_476_000 { b"%b %e %H:%M" } else { b"%b %e  %Y" };
+    let mut noop = |_: u64| Ok(());
+    let s = crate::format::format_strftime(fmt, mtime_ms.div_euclid(1000), None, 1024, usize::MAX, &ctx.live_budget(), &mut noop).map_err(|e| match e {
+        crate::format::FormatLimitKind::Mem(m) => Fail::Mem(m),
+        _ => Fail::Mem(MemError::Ceiling),
+    })?;
+    out.try_extend_from_slice(s.as_slice())?;
     Ok(())
 }
 
@@ -515,7 +490,7 @@ fn push_long_head(out: &mut KVec<u8>, ctx: &CmdCtx<'_>, opts: &Opts, f: &Stat, n
     out.try_extend_from_slice(b" 1 user user ")?;
     push_size(out, ctx, f.size, opts.human)?;
     out.try_push(b' ')?;
-    push_date(out, f.mtime_ms, now_ms)?;
+    push_date(out, ctx, f.mtime_ms, now_ms)?;
     out.try_push(b' ')?;
     Ok(())
 }
