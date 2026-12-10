@@ -1,0 +1,11 @@
+{
+  "id": "l6a/44-div-nameref-readonly-and-cycles",
+  "title": "Expected divergence V32 (P-L6a-6): nameref referent readonly enforcement and cycles in declaration builtins",
+  "tags": ["l6a-1", "divergence"],
+  "divergence": "V32",
+  "steps": [
+    {
+      "script": "(readonly R=keep; declare -n nr=R; declare nr=hack; echo no); echo d:$?; (readonly R=keep; declare -n nr=R; export nr=hack; echo no); echo x:$?; (readonly R=keep; declare -n nr=R; readonly nr=hack; echo no); echo r:$?; dest=old; declare -n nr=dest; export nr=new; echo \"dest=$dest\"; declare -n c1=c2 c2=c1; declare c1=x; echo cyc:$?"
+    }
+  ]
+}
