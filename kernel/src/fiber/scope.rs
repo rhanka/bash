@@ -583,22 +583,6 @@ impl Fiber {
         Ok(())
     }
 
-    /// `local` outside a function fails; with no operand it lists the frame's locals. `false`:
-    /// the builtin is done.
-    pub(super) fn local_prelude(&mut self, flags: &DeclareFlags, operands: bool) -> Result<bool, Fail> {
-        if !flags.is_local {
-            return Ok(true);
-        }
-        if self.vm.call_depth == 0 {
-            self.diag(&[b"local: can only be used in a function"], 1)?;
-            return Ok(false);
-        }
-        if !operands {
-            self.last_exit = 0;
-            self.print_locals()?;
-        }
-        Ok(operands)
-    }
 }
 
 /// Links followed through `declare -n` references before a chain counts as circular (§5.5).
@@ -611,7 +595,7 @@ impl Fiber {
     pub(in super::super) fn ref_chain(&self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
         let mut cur = bytes_in(name, &self.live)?;
         for _ in 0..=NAMEREF_MAX_CHAIN {
-            if !identifier(&cur) || !self.arrays.has_attr(&cur, VarAttrs::NAMEREF) {
+            if !identifier(&cur) || !self.arrays.has_attr(&cur, VarAttrs::NAMEREF) || self.arrays.has_attr(&cur, VarAttrs::INERT_NAMEREF) {
                 return Ok(Some(cur));
             }
             match self.env.get(&cur) {
