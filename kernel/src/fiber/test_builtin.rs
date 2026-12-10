@@ -329,6 +329,14 @@ impl TestFrame {
                     },
                 }
             }
+            if !self.parsed {
+                self.parsed = true;
+                match parse_entry(ctx, &self.args, &mut self.nodes)? {
+                    Ok(root) => self.tasks.try_push(TestTask::EvalNode(root))?,
+                    Err(ParseErr::TooMany) => { ctx.fiber.write_out(Chan::Stderr, b"test: too many arguments\n")?; return Ok(CmdPoll::Done(2)); }
+                    Err(ParseErr::MissingParen) => { ctx.fiber.write_out(Chan::Stderr, b"test: '(' without matching ')'\n")?; return Ok(CmdPoll::Done(2)); }
+                }
+            }
             let Some(task) = self.tasks.pop() else {
                 return Ok(CmdPoll::Done(i32::from(!self.vals.pop().unwrap_or(false))));
             };
@@ -409,8 +417,7 @@ impl Fiber {
     pub(super) fn exec_test_builtin(&mut self, raw: &[KBytes]) -> Result<Flow, Fail> {
         let mut args = KVec::with_capacity_in(raw.len(), &self.live)?;
         for a in raw { args.try_push(bytes_in(a, &self.live)?)?; }
-        let mut tasks = KVec::new_in(&self.live);
-        tasks.try_push(TestTask::Eval(0, args.len()))?;
+        let tasks = KVec::new_in(&self.live);
         let mut frame = TestFrame { args, nodes: KVec::new_in(&self.live), tasks, vals: KVec::new_in(&self.live), probe: None, parsed: false, done: None };
         let poll = frame.step(&mut CmdCtx { fiber: self, xpg_echo: false }, None)?;
         Ok(match poll {
