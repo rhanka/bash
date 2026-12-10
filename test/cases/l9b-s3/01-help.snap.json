@@ -1,6 +1,6 @@
 {
   "case": "l9b-s3/01-help",
-  "caseHash": "c501cf696507b14b77cb17e71c7ca1f0fc01042453c79112c1577a7138617c42",
+  "caseHash": "bc8b97bd735821c31faafed0a57de698f5bbee8259c0d749d1495a30968fe76d",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -27,6 +27,26 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "rev - reverse lines characterwise\n\nUsage: rev [file ...]\n\nDescription:\n  Copies the specified files to standard output, reversing the order of characters in every line. If no files are specified, standard input is read.\n\nExamples:\n  echo 'hello' | rev     # Output: olleh\n  rev file.txt           # Reverse each line in file\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "paste - merge lines of files\n\nUsage: paste [OPTION]... [FILE]...\n\nDescription:\n  Write lines consisting of the sequentially corresponding lines from\n  each FILE, separated by TABs, to standard output.\n\n  With no FILE, or when FILE is -, read standard input.\n\nOptions:\n  -d, --delimiters=LIST   reuse characters from LIST instead of TABs\n  -s, --serial            paste one file at a time instead of in parallel\n      --help              display this help and exit\n\nExamples:\n  paste file1 file2       Merge file1 and file2 side by side\n  paste -d, file1 file2   Use comma as delimiter\n  paste -s file1          Paste all lines of file1 on one line\n  paste - - < file        Paste pairs of lines from file\n"
     },
     {
       "env": {
