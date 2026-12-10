@@ -947,3 +947,78 @@ impl SortFrame {
         v.get(pos).copied().unwrap_or(0)
     }
 
+    fn push_body_lines(&mut self, body: &[u8]) -> Result<(), Fail> {
+        let mut start = 0usize;
+        for i in 0..body.len() {
+            if body.get(i) == Some(&b'\n') {
+                let line = body.get(start..i).unwrap_or(b"");
+                self.lines.try_push(bytes_in(line, &self.budget)?)?;
+                start = i + 1;
+            }
+        }
+        if start < body.len() {
+            let line = body.get(start..).unwrap_or(b"");
+            self.lines.try_push(bytes_in(line, &self.budget)?)?;
+        }
+        Ok(())
+    }
+
+    fn take_stdin(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
+        let budget = self.budget.clone();
+        let data = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
+        ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64))?;
+        let mut body = KBytes::new_in(&budget);
+        for chunk in data.chunks() {
+            body.try_extend_from_slice(chunk)?;
+        }
+        self.push_body_lines(body.as_slice())
+    }
+
+    fn file_error(&self, ctx: &mut CmdCtx<'_>, operand: &[u8]) -> Result<CmdPoll, Fail> {
+        let mut text = KBytes::new_in(&self.budget);
+        text.try_extend_from_slice(operand)?;
+        text.try_extend_from_slice(b": No such file or directory")?;
+        support::usage_error(ctx, "sort", text.as_slice(), 1)
+    }
+
+    fn setup_run(&mut self) {
+        let n = self.sorted.len();
+        self.mid = self.lo.saturating_add(self.width).min(n);
+        self.hi = self.lo.saturating_add(self.width.saturating_mul(2)).min(n);
+        self.merge_i = self.lo;
+        self.merge_j = self.mid;
+        self.merge_k = self.lo;
+        self.copying = false;
+        self.copy_pos = self.lo;
+    }
+
+    fn begin_sort(&mut self) -> Result<(), Fail> {
+        let n = self.lines.len();
+        self.ranges.clear();
+        for li in 0..n {
+            let line = self.lines.get(li).map(|l| l.as_slice()).unwrap_or(b"");
+            for key in self.keys.as_slice() {
+                let (s, e) = key_bounds(line, key, self.sep());
+                self.ranges.try_push((
+                    u32::try_from(s).unwrap_or(u32::MAX),
+                    u32::try_from(e).unwrap_or(u32::MAX),
+                ))?;
+            }
+        }
+        if n > 1 {
+            self.sorted.clear();
+            for v in 0..n {
+                self.sorted.try_push(v as u32)?;
+            }
+            self.aux.clear();
+            self.aux.try_resize(n, 0)?;
+            self.width = 1;
+            self.lo = 0;
+            self.setup_run();
+            self.phase = Phase::Sort;
+        } else {
+            self.phase = Phase::Unique;
+        }
+        Ok(())
+    }
+
