@@ -289,8 +289,7 @@ impl<T> Drop for KVec<T> {
         if !Self::ZST && self.cap != 0 {
             let bytes = self.cap * size_of::<T>();
             // SAFETY: the block was allocated with exactly this layout and is live.
-            unsafe { dealloc(self.ptr.as_ptr() as *mut u8, Layout::from_size_align_unchecked(bytes, align_of::<T>())) };
-            self.budget.release(bytes as u64);
+            super::budget::free_charged(self.ptr.as_ptr() as *mut u8, bytes, align_of::<T>(), &self.budget);
         }
     }
 }
