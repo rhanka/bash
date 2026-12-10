@@ -27,32 +27,22 @@ fn scan(ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<Result<(Opts, KVec<usiz
             return Ok(Ok((o, ops)));
         }
         if w.starts_with(b"--") {
-            match w {
-                b"--all" => o.all = 2,
-                b"--almost-all" => o.all = 1,
-                b"--directory" => o.dir = true,
-                b"--classify" => o.classify = true,
-                b"--human-readable" => o.human = true,
-                b"--reverse" => o.reverse = true,
-                b"--recursive" => o.recursive = true,
+            let c = match w {
+                b"--all" => b'a',
+                b"--almost-all" => b'A',
+                b"--directory" => b'd',
+                b"--classify" => b'F',
+                b"--human-readable" => b'h',
+                b"--reverse" => b'r',
+                b"--recursive" => b'R',
                 _ => return Ok(Err(support::unknown_option(ctx, "ls", w)?)),
-            }
+            };
+            set_flag(&mut o, c);
         } else if w.len() > 1 && w.starts_with(b"-") {
             let mut p = 1usize;
             while let Some(&b) = w.get(p) {
-                match b {
-                    b'a' => o.all = 2,
-                    b'A' => o.all = 1,
-                    b'd' => o.dir = true,
-                    b'F' => o.classify = true,
-                    b'h' => o.human = true,
-                    b'l' => o.long = true,
-                    b'r' => o.reverse = true,
-                    b'R' => o.recursive = true,
-                    b'S' => o.sort = 1,
-                    b't' => o.sort = 2,
-                    b'1' => {}
-                    _ => return Ok(Err(support::invalid_bundle_opt(ctx, "ls", w.get(p..).unwrap_or(b""))?)),
+                if !set_flag(&mut o, b) {
+                    return Ok(Err(support::invalid_bundle_opt(ctx, "ls", w.get(p..).unwrap_or(b""))?));
                 }
                 p = p.saturating_add(1);
             }
@@ -70,24 +60,38 @@ enum StatStep {
 }
 
 fn push_diag(diags: &mut KVec<u8>, dir_form: bool, typed: &[u8], code: Code) -> Result<(), Fail> {
-    if dir_form {
-        diags.try_extend_from_slice(b"ls: cannot access '")?;
-        diags.try_extend_from_slice(typed)?;
-        diags.try_extend_from_slice(b"': ")?;
-    } else {
-        diags.try_extend_from_slice(b"ls: ")?;
-        diags.try_extend_from_slice(typed)?;
-        diags.try_extend_from_slice(b": ")?;
-    }
+    diags.try_extend_from_slice(b"ls: ")?;
+    if dir_form { diags.try_extend_from_slice(b"cannot access '")?; }
+    diags.try_extend_from_slice(typed)?;
+    if dir_form { diags.try_extend_from_slice(b"'")?; }
+    diags.try_extend_from_slice(b": ")?;
     diags.try_extend_from_slice(support::fs_err::reason(code).as_bytes())?;
     diags.try_extend_from_slice(b"\n")?;
     Ok(())
 }
 
+fn set_flag(o: &mut Opts, c: u8) -> bool {
+    match c {
+        b'a' => o.all = 2,
+        b'A' => o.all = 1,
+        b'd' => o.dir = true,
+        b'F' => o.classify = true,
+        b'h' => o.human = true,
+        b'l' => o.long = true,
+        b'r' => o.reverse = true,
+        b'R' => o.recursive = true,
+        b'S' => o.sort = 1,
+        b't' => o.sort = 2,
+        b'1' => {}
+        _ => return false,
+    }
+    true
+}
+
 /// One executed `ls`: classify operands, build the whole stdout, then write it and the diagnostics.
 #[allow(dead_code)]
 struct Frame {
-    opts: Opts, ops: KVec<KBytes>, given: usize, phase: u8, idx: usize,
+    opts: Opts, args: KVec<KBytes>, op_idx: KVec<usize>, given: usize, phase: u8, idx: usize,
     in_flight: Option<VfsAccess>, diags: KVec<u8>, out: KVec<u8>,
     pos: usize, checked: bool, fail2: bool, emitted: bool,
     cur_path: KBytes,
@@ -116,7 +120,10 @@ impl Frame {
     }
 
     fn typed_at(&self, idx: usize) -> &[u8] {
-        self.ops.get(idx).map_or(b"".as_slice(), KBytes::as_slice)
+        match self.op_idx.get(idx) {
+            Some(&ai) => if ai == usize::MAX { b".".as_slice() } else { self.args.get(ai).map_or(b"".as_slice(), KBytes::as_slice) },
+            None => b"",
+        }
     }
 
     fn stat_step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>, path: &[u8], follow: bool) -> Result<StatStep, Fail> {
@@ -158,11 +165,11 @@ impl Frame {
             }
             match self.phase {
                 0 => {
-                    if self.idx < self.ops.len() {
+                    if self.idx < self.op_idx.len() {
                         let p = bytes_in(self.typed_at(self.idx), ctx.live_budget())?;
                         match self.stat_step(ctx, outcome.take(), &p, true)? {
                             StatStep::Wait(poll) => return Ok(poll),
-                            StatStep::Done(Ok(stat)) => { self.entries.try_push(Entry { name: p, node: stat, followed: Some(stat), pseudo: false })?; }
+                            StatStep::Done(Ok(stat)) => { self.entries.try_push(Entry { name: p, node: stat, followed: None, pseudo: false })?; }
                             StatStep::Done(Err(code)) => {
                                 if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
                                 self.fail2 = true;
@@ -310,8 +317,8 @@ impl Frame {
                                 }
                                 if self.opts.all == 2 {
                                     let dir_stat = self.cur.dir_stat;
-                                    self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: Some(dir_stat), pseudo: true })?;
-                                    self.entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: Some(dir_stat), pseudo: true })?;
+                                    self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true })?;
+                                    self.entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: None, pseudo: true })?;
                                 }
                                 self.order.clear();
                                 for i in 0..self.entries.len() { self.order.try_push(i)?; }
@@ -329,7 +336,7 @@ impl Frame {
                             loop {
                                 if self.follow_idx >= self.entries.len() { break; }
                                 let need = match self.entries.as_slice().get(self.follow_idx) {
-                                    Some(e) => !e.pseudo && e.followed.is_none() && (self.opts.long || (self.opts.recursive && e.node.kind == Kind::Symlink)),
+                                    Some(e) => !e.pseudo && e.followed.is_none() && e.node.kind == Kind::Symlink && (self.opts.long || self.opts.recursive),
                                     None => false,
                                 };
                                 if !need { self.follow_idx = self.follow_idx.saturating_add(1); continue; }
@@ -440,19 +447,27 @@ fn push_plain_u64(out: &mut KVec<u8>, n: u64) -> Result<(), Fail> {
 fn push_size(out: &mut KVec<u8>, ctx: &CmdCtx<'_>, size: u64, human: bool) -> Result<(), Fail> {
     let mut tmp = KVec::new_in(ctx.live_budget());
     if human && size >= 1024 {
-        let mut v = size as f64;
+        let mut div: u64 = 1024;
         let mut unit = b'K';
-        loop {
-            v /= 1024.0;
-            if v < 1024.0 || unit == b'E' { break; }
+        while unit != b'E' && size >= div.saturating_mul(1024) {
+            div = div.saturating_mul(1024);
             unit = match unit { b'K' => b'M', b'M' => b'G', b'G' => b'T', b'T' => b'P', _ => b'E' };
         }
-        let prec = if v < 100.0 { 1 } else { 0 };
-        let s = crate::num::fmt_f64_fixed(v, prec, ctx.live_budget()).map_err(|e| match e {
-            crate::num::FloatFmtError::Mem(m) => Fail::Mem(m),
-            _ => Fail::Mem(MemError::Ceiling),
-        })?;
-        tmp.try_extend_from_slice(s.as_bytes())?;
+        let q = size / div;
+        let r = size % div;
+        if unit == b'E' || size < div.saturating_mul(100) {
+            let r10 = r.saturating_mul(10);
+            let mut t = r10 / div;
+            if (r10 % div).saturating_mul(2) >= div { t = t.saturating_add(1); }
+            let (iq, fq) = if t >= 10 { (q.saturating_add(1), 0) } else { (q, t) };
+            push_plain_u64(&mut tmp, iq)?;
+            tmp.try_push(b'.')?;
+            tmp.try_push(b'0'.saturating_add(fq as u8))?;
+        } else {
+            let mut iq = q;
+            if r.saturating_mul(2) >= div { iq = iq.saturating_add(1); }
+            push_plain_u64(&mut tmp, iq)?;
+        }
         tmp.try_push(unit)?;
     } else {
         push_plain_u64(&mut tmp, size)?;
@@ -512,7 +527,10 @@ fn push_long_head(out: &mut KVec<u8>, ctx: &CmdCtx<'_>, opts: &Opts, f: &Stat, n
 
 fn render_entry(ctx: &CmdCtx<'_>, opts: &Opts, e: &Entry, now_ms: i64, block: &mut KVec<u8>) -> Result<(), Fail> {
     if opts.long {
-        let f = e.followed.unwrap_or_else(fall_stat);
+        let f = match e.followed {
+            Some(s) => s,
+            None => if e.node.kind == Kind::Symlink { fall_stat() } else { e.node },
+        };
         push_long_head(block, ctx, opts, &f, now_ms)?;
     }
     block.try_extend_from_slice(&e.name)?;
@@ -561,17 +579,12 @@ fn name_cmp(a: &[u8], b: &[u8]) -> Ordering {
 
 fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     if support::wants_help(&args) { return support::help(ctx, HELP); }
-    let (opts, op_idx) = match scan(ctx, &args)? { Ok(v) => v, Err(poll) => return Ok(poll) };
+    let (opts, mut op_idx) = match scan(ctx, &args)? { Ok(v) => v, Err(poll) => return Ok(poll) };
     let budget = ctx.live_budget();
-    let mut ops = KVec::new_in(budget);
-    for &i in op_idx.as_slice() {
-        let w = args.get(i).map_or(b"".as_slice(), KBytes::as_slice);
-        ops.try_push(bytes_in(w, budget)?)?;
-    }
-    let given = ops.len();
-    if given == 0 { ops.try_push(bytes_in(b".", budget)?)?; }
+    let given = op_idx.len();
+    if given == 0 { op_idx.try_push(usize::MAX)?; }
     let mut frame = Frame {
-        opts, ops, given, phase: 0, idx: 0, in_flight: None,
+        opts, args, op_idx, given, phase: 0, idx: 0, in_flight: None,
         diags: KVec::new_in(budget), out: KVec::new_in(budget),
         pos: 0, checked: false, fail2: false, emitted: false,
         cur_path: KBytes::new_in(budget),
