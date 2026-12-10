@@ -2563,10 +2563,7 @@ impl Fiber {
         if explicit && !skip_cdpath {
             if let Some(cp) = self.env.get(b"CDPATH").map(|e| e.value.clone()) {
                 let cp = bytes_in(&cp, &self.scratch)?;
-                let mut start = 0usize;
-                loop {
-                    let end = cp[start..].iter().position(|&b| b == b':').map_or(cp.len(), |p| start + p);
-                    let entry = &cp[start..end];
+                for entry in cp.split(|&b| b == b':') {
                     let base = if entry.is_empty() {
                         bytes_in(&self.cwd, &self.scratch)?
                     } else {
@@ -2578,10 +2575,6 @@ impl Fiber {
                         resolved = Some(cand);
                         break;
                     }
-                    if end == cp.len() {
-                        break;
-                    }
-                    start = end + 1;
                 }
             }
         }

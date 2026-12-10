@@ -34,7 +34,7 @@ pub(self) fn nul_next<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
         None => Some(core::mem::take(rest)),
     }
 }
-pub(self) fn nul_lookup(mut table: &[u8], name: &[u8]) -> Option<usize> {
+pub(super) fn nul_lookup(mut table: &[u8], name: &[u8]) -> Option<usize> {
     let mut i = 0usize;
     while let Some(entry) = nul_next(&mut table) { if entry == name { return Some(i); } i = i.saturating_add(1); }
     None

@@ -4,18 +4,7 @@ use super::*;
 const KEYWORDS: &[u8] = b"if\0then\0else\0elif\0fi\0case\0esac\0for\0while\0until\0do\0done\0{\0}\0!\0[[\0]]\0function\0select\0time\0in";
 
 fn is_keyword(name: &[u8]) -> bool {
-    let mut rest = KEYWORDS;
-    while !rest.is_empty() {
-        let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
-        if &rest[..end] == name {
-            return true;
-        }
-        rest = rest.get(end.saturating_add(1)..).unwrap_or(b"");
-        if end == 0 && rest.is_empty() {
-            break;
-        }
-    }
-    false
+    super::opts::nul_lookup(KEYWORDS, name).is_some()
 }
 
 impl Fiber {
@@ -55,14 +44,8 @@ impl Fiber {
         match self.env.get(b"PATH") {
             Some(e) => {
                 let path = bytes_in(&e.value, &self.scratch)?;
-                let mut start = 0usize;
-                loop {
-                    let end = path[start..].iter().position(|&b| b == b':').map_or(path.len(), |p| start + p);
-                    entries.try_push(bytes_in(&path[start..end], &self.scratch)?)?;
-                    if end == path.len() {
-                        break;
-                    }
-                    start = end + 1;
+                for entry in path.split(|&b| b == b':') {
+                    entries.try_push(bytes_in(entry, &self.scratch)?)?;
                 }
             }
             None => {
