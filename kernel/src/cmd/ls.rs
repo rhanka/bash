@@ -1,4 +1,4 @@
-use super::{CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
+use super::{support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
 use crate::fiber::io;
 use crate::fs::{BatchOk, BatchOp, Code, HostKind, Kind, Ok_, Op};
 use crate::limits;
@@ -6,9 +6,65 @@ use crate::mem::{KMap, MemError};
 use crate::util::bytes_in;
 use core::{cmp::Ordering, ops::ControlFlow};
 
-pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "ls", kind: CommandKind::Standard, flags: &[], start }];
+pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "ls", kind: CommandKind::Standard, flags: &["-a", "-d", "-l", "-r", "-t", "-S", "-R", "-A", "-1", "-F", "-h"], start }];
+
+const HELP: &str = "ls - list directory contents\n\nUsage: ls [OPTION]... [FILE]...\n\nOptions:\n  -a, --all            do not ignore entries starting with .\n  -A, --almost-all     do not list . and ..\n  -d, --directory      list directories themselves, not their contents\n  -F, --classify       append indicator (one of */=>@) to entries\n  -h, --human-readable with -l, print sizes like 1K 234M 2G etc.\n  -l                   use a long listing format\n  -r, --reverse        reverse order while sorting\n  -R, --recursive      list subdirectories recursively\n  -S                   sort by file size, largest first\n  -t                   sort by time, newest first\n  -1                   list one file per line\n      --help           display this help and exit\n";
+
+/// Hidden-entry mode: 0 = none, 1 = almost-all (`-A`), 2 = all (`-a`); the later flag wins.
+#[derive(Clone, Copy)]
+struct Opts { all: u8, dir: bool, classify: bool, human: bool, long: bool, reverse: bool, recursive: bool, sort: u8 }
+
+fn scan(ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<Result<(Opts, KVec<usize>), CmdPoll>, Fail> {
+    let (mut o, mut i) = (Opts { all: 0, dir: false, classify: false, human: false, long: false, reverse: false, recursive: false, sort: 0 }, 0usize);
+    let mut ops = KVec::new_in(ctx.live_budget());
+    while let Some(arg) = args.get(i) {
+        let w = arg.as_slice();
+        if w == b"--" {
+            i = i.saturating_add(1);
+            while i < args.len() { ops.try_push(i)?; i = i.saturating_add(1); }
+            return Ok(Ok((o, ops)));
+        }
+        if w.starts_with(b"--") {
+            match w {
+                b"--all" => o.all = 2,
+                b"--almost-all" => o.all = 1,
+                b"--directory" => o.dir = true,
+                b"--classify" => o.classify = true,
+                b"--human-readable" => o.human = true,
+                b"--reverse" => o.reverse = true,
+                b"--recursive" => o.recursive = true,
+                _ => return Ok(Err(support::unknown_option(ctx, "ls", w)?)),
+            }
+        } else if w.len() > 1 && w.starts_with(b"-") {
+            let mut p = 1usize;
+            while let Some(&b) = w.get(p) {
+                match b {
+                    b'a' => o.all = 2,
+                    b'A' => o.all = 1,
+                    b'd' => o.dir = true,
+                    b'F' => o.classify = true,
+                    b'h' => o.human = true,
+                    b'l' => o.long = true,
+                    b'r' => o.reverse = true,
+                    b'R' => o.recursive = true,
+                    b'S' => o.sort = 1,
+                    b't' => o.sort = 2,
+                    b'1' => {}
+                    _ => return Ok(Err(support::invalid_bundle_opt(ctx, "ls", w.get(p..).unwrap_or(b""))?)),
+                }
+                p = p.saturating_add(1);
+            }
+        } else {
+            ops.try_push(i)?;
+        }
+        i = i.saturating_add(1);
+    }
+    Ok(Ok((o, ops)))
+}
 
 fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    if support::wants_help(&args) { return support::help(ctx, HELP); }
+    let (opts, _op_idx) = match scan(ctx, &args)? { Ok(v) => v, Err(poll) => return Ok(poll) };
     let operand = args.pop();
     let spelling = operand.as_deref().unwrap_or(b".");
     io::charge_resolve(ctx, spelling)?;
@@ -16,7 +72,7 @@ fn start(ctx: &mut CmdCtx<'_>, mut args: KVec<KBytes>) -> Result<CmdPoll, Fail> 
         Ok(path) => path,
         Err(code) => return missing(ctx, spelling, code),
     };
-    let mut ls = Ls { operand, path, listing: false, entries: None };
+    let mut ls = Ls { operand, path, listing: false, entries: None, opts };
     let poll = ls.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let frame = KBox::try_new_in(ls, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -30,6 +86,7 @@ struct Ls {
     path: KBytes,
     listing: bool,
     entries: Option<Listing>,
+    opts: Opts,
 }
 
 fn missing(ctx: &mut CmdCtx<'_>, operand: &[u8], code: Code) -> Result<CmdPoll, Fail> {
@@ -67,11 +124,11 @@ impl CmdFrame for Ls {
                         Ok(entries) => entries,
                         Err(code) => return missing(ctx, operand, code),
                     };
-                    let mut listing = Listing::new(ctx);
+                    let mut listing = Listing::new(ctx, self.opts.all);
                     listing.pending = Some(entries);
                     self.entries = Some(listing);
                 }
-                let entries = self.entries.get_or_insert_with(|| Listing::new(ctx));
+                let entries = self.entries.get_or_insert_with(|| Listing::new(ctx, self.opts.all));
                 return entries.resume(ctx, &self.path, operand);
             }
             let dir = match outcome.take() {
@@ -132,13 +189,15 @@ struct Listing {
     next_key: Option<KBytes>,
     next_name: Option<(Name, usize)>,
     work: u64,
+    all: u8,
+    pseudo_done: bool,
 }
 
 impl Listing {
-    fn new(ctx: &CmdCtx<'_>) -> Self {
+    fn new(ctx: &CmdCtx<'_>, all: u8) -> Self {
         Self {
             names: KMap::new_in(ctx.live_budget()), pending: None, next_key: None,
-            next_name: None, work: 0,
+            next_name: None, work: 0, all, pseudo_done: false,
         }
     }
 
@@ -194,13 +253,18 @@ impl Listing {
     }
 
     fn print(&mut self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
+        if self.all == 2 && !self.pseudo_done {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.stdout(b".\n..\n")?;
+            self.pseudo_done = true;
+        }
         let start = self.next_name.take();
         for ((name, index), _) in self.names.iter_from(start.as_ref()) {
             if ctx.should_yield() {
                 self.next_name = Some((Name(bytes_in(&name.0, ctx.live_budget())?), *index));
                 return Ok(CmdPoll::Yield);
             }
-            if !name.0.starts_with(b".") {
+            if self.all != 0 || !name.0.starts_with(b".") {
                 ctx.stdout(&name.0)?;
                 ctx.stdout(b"\n")?;
             }
