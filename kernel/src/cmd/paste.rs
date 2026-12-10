@@ -89,8 +89,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let delims = if let Some(loc) = delim_loc { parse_delims(ctx, support::slice_loc(&args, Some(loc)))? } else { parse_delims(ctx, b"\t")? };
     let inert = Inputs::new(ctx, "paste", KVec::new_in(ctx.live_budget()), Dash::Stdin)?;
     let mut frame = LineFrame::new(K_PASTE, inert, ctx.live_budget());
-    *frame.operands = operands;
-    *frame.delims = delims;
+    frame.operands = operands;
+    frame.delims = delims;
     frame.serial = serial;
     let poll = <LineFrame as super::CmdFrame>::resume(&mut frame, ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
@@ -135,7 +135,7 @@ fn acquire(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, outcome: &mut Option<Outcome
                     match vfs.poll(ctx, outcome.take())? {
                         VfsPoll::Pending(poll) => return Ok(Some(poll)),
                         VfsPoll::Ready(Ok(VfsReply::Bytes(data))) => {
-                            *f.in_flight = None;
+                            f.in_flight = None;
                             ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64))?;
                             f.aggregate = f.aggregate.saturating_add(data.len());
                             let base = f.blob.len();
@@ -149,7 +149,7 @@ fn acquire(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, outcome: &mut Option<Outcome
                         VfsPoll::Ready(Err(Code::TooLarge)) => { let max = ctx.limits().vals[I_INPUT_BYTES]; return Err(support::limit(ctx, "paste", "aggregate input size", max, true, "maxInputBytes")); }
                         VfsPoll::Ready(Err(Code::NoSpace)) => return Err(Fail::Mem(MemError::Ceiling)),
                         VfsPoll::Ready(_) => {
-                            *f.in_flight = None;
+                            f.in_flight = None;
                             f.failed.try_push(f.cursor)?;
                             f.line_off.try_push(ix_count(&f.lines) as u32)?;
                             f.src_stdin.try_push(0)?;
@@ -166,7 +166,7 @@ fn acquire(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, outcome: &mut Option<Outcome
                         let budget = ctx.live_budget().clone();
                         let data = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
                         ctx.charge_work(data.len().div_ceil(BYTE_CHUNK as u64).max(1))?;
-                        *f.stdin_data = Some(data);
+                        f.stdin_data = Some(data);
                     }
                     f.line_off.try_push(ix_count(&f.lines) as u32)?;
                     f.src_stdin.try_push(1)?;
@@ -181,7 +181,7 @@ fn acquire(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, outcome: &mut Option<Outcome
                     continue;
                 }
                 let max = ctx.limits().vals[I_INPUT_BYTES].saturating_sub(f.aggregate);
-                *f.in_flight = Some(VfsAccess::read_all(ctx, &op, max)?);
+                f.in_flight = Some(VfsAccess::read_all(ctx, &op, max)?);
             }
             if !f.failed.is_empty() {
                 for &idx in f.failed.iter() {
