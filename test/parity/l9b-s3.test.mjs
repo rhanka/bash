@@ -1,4 +1,4 @@
-// L9b S3 parity replay (strict cases) + direct Group D assertions (05, 08, 10, 11, 16, 18, 22).
+// L9b S3 parity replay (strict cases) + direct Group D assertions (05, 08, 10, 11, 16, 22).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -20,7 +20,6 @@ const EXCLUSIONS = {
     "l9b-s3/10-rev-text-vs-bytes": "P-L9b-7",
     "l9b-s3/11-rev-operands": "P-L9b-6",
     "l9b-s3/16-nl-operands": "P-L9b-6",
-    "l9b-s3/18-paste-delims": "P-L9b-8",
     "l9b-s3/22-limits-input": "S-L9b-2 sandbox aggregate input limit",
     ...baseExclusions.cases,
   },
@@ -128,19 +127,11 @@ test("l9b-s3/16-nl-operands (P-L9b-6)", () => runCaseDirect("16-nl-operands.case
   ["", "nl: nope.txt: No such file or directory\n", 1],
 ]));
 
-test("l9b-s3/18-paste-delims (P-L9b-8)", () => runCaseDirect("18-paste-delims.case.json", [
-  ["f1a,f2a\nf1b,f2b\nf1c,\nf1d,\n"], ["f1a,f2a\nf1b,f2b\nf1c,\nf1d,\n"], ["f1af2a\nf1bf2b\nf1c\nf1d\n"],
-  ["f1a,f2a\nf1b,f2b\nf1c,\nf1d,\n"], ["f1a\nf2a\nf1b\nf2b\nf1c\n\nf1d\n\n"], ["f1a\tf2a\nf1b\tf2b\nf1c\t\nf1d\t\n"],
-  ["f1a\\f2a\nf1b\\f2b\nf1c\\\nf1d\\\n"], ["f1af2a\nf1bf2b\nf1c\nf1d\n"],
-  ["f1a,f2a:f1a\nf1b,f2b:f1b\nf1c,:f1c\nf1d,:f1d\n"], ["f1aéf2a\nf1béf2b\nf1cé\nf1dé\n"],
-]));
-
 test("l9b-s3/22-limits-input (sandbox row)", () => runCaseDirect("22-limits-input.case.json", [
   ["", "bash: uniq: aggregate input size limit exceeded (12 bytes)\n", 126],
   ["", "bash: tac: aggregate input size limit exceeded (12 bytes)\n", 126],
   ["", "bash: rev: aggregate input size limit exceeded (12 bytes)\n", 126],
   ["", "bash: nl: aggregate input size limit exceeded (12 bytes)\n", 126],
-  ["", "bash: paste: aggregate input size limit exceeded (12 bytes)\n", 126],
 ]));
 
 test("l9b-s3 repeated execs incl. failures stay stable in one shell", async () => {
@@ -155,9 +146,7 @@ test("l9b-s3 repeated execs incl. failures stay stable in one shell", async () =
       ["tac f1.txt", "f1b\nf1a\n", "", 0],
       ["rev f1.txt", "a1f\nb1f\n", "", 0],
       ["nl f2.txt", "     1\tf2a\n", "", 0],
-      ["paste f1.txt f2.txt", "f1a\tf2a\nf1b\t\n", "", 0],
       ["uniq nope.txt", "", "uniq: nope.txt: No such file or directory\n", 1],
-      ["paste nope.txt", "", "paste: nope.txt: No such file or directory\n", 1],
     ]) {
       const r = await bash.exec(script);
       assert.deepEqual([r.stdout, r.stderr, r.exitCode], [out, err, code], `${script} iteration ${i}`);
@@ -184,4 +173,8 @@ test("l9b-s3 restricted shell returns only the granted new name", () => {
 
 test("l9b-s3/23-uniq-non-ascii-fold (Unicode fold)", () => runCaseDirect("23-uniq-non-ascii-fold.case.json", [
   ["É\n"], ["É\né\n"],
+]));
+
+test("l9b-s3/27-uniq-sigma-fold (Final_Sigma)", () => runCaseDirect("27-uniq-sigma-fold.case.json", [
+  ["ΑΣ\nΑΣΑ\nΣ\n"], ["ΑΣ\nας\nΑΣΑ\nασα\nΣ\nσ\n"],
 ]));

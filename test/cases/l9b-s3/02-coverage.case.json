@@ -10,7 +10,5 @@
   {"script":"nl -w 3 f1.txt"},
   {"script":"nl -s : f1.txt"},
   {"script":"nl -v 2 f1.txt"},
-  {"script":"nl -i 2 f1.txt"},
-  {"script":"paste -d , f1.txt f2.txt"},
-  {"script":"paste -s f1.txt"}
+  {"script":"nl -i 2 f1.txt"}
 ]}

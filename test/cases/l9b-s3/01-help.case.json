@@ -3,6 +3,5 @@
   {"script":"uniq --help"},
   {"script":"rev --help"},
   {"script":"nl --help"},
-  {"script":"paste --help"},
   {"script":"tac --help"}
 ]}

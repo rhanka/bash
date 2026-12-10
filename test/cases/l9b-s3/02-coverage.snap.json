@@ -1,6 +1,6 @@
 {
   "case": "l9b-s3/02-coverage",
-  "caseHash": "540e91f0ec3201a3a99374d4f869ca6082cd8aaceca33adf8cd9d55708e72748",
+  "caseHash": "d407c3e3af9532743913187398335ba9c8082f2f821f88c60eec6e308fc40d7c",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
@@ -47,17 +47,7 @@
     "bash:expansion:word_glob",
     "bash:expansion:word_glob",
     "bash:expansion:word_glob",
-    "cmd:flag:nl:-i",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "cmd:flag:paste:-d",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "cmd:flag:paste:-s"
+    "cmd:flag:nl:-i"
   ],
   "engine": {
     "name": "just-bash",
@@ -265,46 +255,6 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "     1\tf1a\n     3\tf1b\n     5\tf1c\n     7\tf1d\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "f1a,f2a\nf1b,f2b\nf1c,\nf1d,\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "f1a\tf1b\tf1c\tf1d\n"
     }
   ]
 }
