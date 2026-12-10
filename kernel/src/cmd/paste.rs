@@ -100,22 +100,32 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(poll)
 }
 
-struct PasteFrame {
-    operands: KVec<KBytes>, delims: KVec<KBytes>, serial: bool, phase: u8, cursor: usize,
-    in_flight: Option<VfsAccess>, aggregate: u64, src_data: KVec<KChunks>, src_stdin: KVec<u8>,
-    failed: KVec<usize>, stdin_data: Option<KChunks>, stdin_lines: KVec<LineIx>, stdin_cursor: usize,
-    src_lines: KVec<KVec<LineIx>>, dealt: KVec<KVec<LineIx>>, row: usize, sidx: usize,
-    out_buf: KChunks, written: u64, line: KVec<u8>,
+fn is_stdin(f: &LineFrame, s: usize) -> bool { f.src_stdin.get(s).copied() == Some(1) }
+
+fn src_range(f: &LineFrame, s: usize) -> (usize, usize) {
+    let lo = f.line_off.get(s).copied().unwrap_or(0) as usize;
+    let hi = f.line_off.get(s.saturating_add(1)).copied().unwrap_or(0) as usize;
+    (lo, hi)
 }
 
-impl PasteFrame {
-    fn cell(&mut self, s: usize, ix: &LineIx) -> Result<(), Fail> {
-        let data = if self.src_stdin.get(s).copied() == Some(1) { self.stdin_data.as_ref() } else { self.src_data.get(s) };
-       match data {
-            Some(d) => { line_bytes(d, ix, &mut self.line)?; self.out_buf.try_append(&self.line)?; Ok(()) }
-            None => Ok(()),
+fn cell(f: &mut LineFrame, s: usize, ix: &LineIx) -> Result<(), Fail> {
+    if is_stdin(f, s) {
+        match f.stdin_data.as_ref() {
+            Some(d) => { line_bytes(d, ix, &mut f.line)?; f.out_buf.try_append(&f.line)?; }
+            None => {}
         }
+    } else {
+        line_bytes(&f.blob, ix, &mut f.line)?;
+        f.out_buf.try_append(&f.line)?;
     }
+    Ok(())
+}
+
+fn delim(f: &mut LineFrame, gap: usize) -> Result<(), Fail> {
+    let dn = f.delims.len();
+    let d: &[u8] = if dn == 0 { b"" } else { f.delims.get(gap % dn).map_or(b"".as_slice(), KBytes::as_slice) };
+    f.out_buf.try_append(d)?;
+    Ok(())
 }
 
 impl CmdFrame for PasteFrame {
