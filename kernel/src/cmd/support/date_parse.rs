@@ -41,17 +41,17 @@ fn digits_at(text: &[u8], pos: usize, min: usize, max: usize) -> Option<(i64, us
     if count < min { None } else { Some((value, p)) }
 }
 
-/// Parses `HH:MM` or `HH:MM:SS` (1–2 digits per field) with the field ranges
-/// the oracle records (hour ≤ 23, minute ≤ 59, second ≤ 59; a leap second
-/// `60` is invalid), plus the single instant `24:00` (with `:00` seconds if
-/// present), which is the next day at 00:00. Returns seconds of day and
-/// whether the `24:00` form was used.
+/// Parses `HH:MM` or `HH:MM:SS` (two digits per field, as section 5.8.1
+/// writes the forms) with the field ranges the oracle records (hour ≤ 23,
+/// minute ≤ 59, second ≤ 59; a leap second `60` is invalid), plus the single
+/// instant `24:00` (with `:00` seconds if present), which is the next day
+/// at 00:00. Returns seconds of day and whether the `24:00` form was used.
 fn parse_hms(text: &[u8], pos: usize) -> Option<(i64, usize, bool)> {
-    let (hour, p) = digits_at(text, pos, 1, 2)?;
+    let (hour, p) = digits_at(text, pos, 2, 2)?;
     if text.get(p) != Some(&b':') { return None; }
-    let (minute, p) = digits_at(text, p + 1, 1, 2)?;
+    let (minute, p) = digits_at(text, p + 1, 2, 2)?;
     let (second, p) = match text.get(p) {
-        Some(&b':') => digits_at(text, p + 1, 1, 2)?,
+        Some(&b':') => digits_at(text, p + 1, 2, 2)?,
         _ => (0, p),
     };
     if minute > 59 || second > 59 { return None; }
@@ -162,17 +162,13 @@ fn row5_tail(text: &[u8], pos: usize, days: i64) -> Option<i64> {
         }
         Some(&sign @ (b'+' | b'-')) => {
             let (oh, p) = digits_at(text, p + 1, 2, 2)?;
-            let (offset_secs, p) = match text.get(p) {
-                Some(&b':') => {
-                    let (om, p) = digits_at(text, p + 1, 2, 2)?;
-                    (oh * 3600 + om * 60, p)
-                }
-                _ => {
-                    let (om, p) = digits_at(text, p, 2, 2)?;
-                    (oh * 3600 + om * 60, p)
-                }
+            let (om, p) = match text.get(p) {
+                Some(&b':') => digits_at(text, p + 1, 2, 2)?,
+                _ => digits_at(text, p, 2, 2)?,
             };
+            if oh > 23 || om > 59 { return None; }
             if p != text.len() { return None; }
+            let offset_secs = oh * 3600 + om * 60;
             offset = if sign == b'-' { -offset_secs } else { offset_secs };
         }
         _ => return None,
@@ -249,7 +245,7 @@ mod tests {
     #[test]
     fn date_rows() -> Result<(), String> {
         // (text, now_ms, expected epoch ms); 2024-01-02T00:00:00Z = 1704153600000.
-        let rows: [(&[u8], i64, Option<i64>); 28] = [
+        let rows: [(&[u8], i64, Option<i64>); 33] = [
             (b"@0", 9_999, Some(0)), (b"@-1", 0, Some(-1_000)), (b"@0.5", 0, None),
             (b"now", 42, Some(42)), (b"today", 42, Some(42)),
             (b"tomorrow", 0, Some(DAY_MS)), (b"yesterday", 0, Some(-DAY_MS)),
@@ -263,6 +259,9 @@ mod tests {
             (b"Jans 2 2024", 0, None), (b"Sep 30 2024", 0, Some(1_727_654_400_000)),
             (b"2024-01-32", 0, None), (b"2024-04-31", 0, Some(1_714_521_600_000)),
             (b"2024-01-02T24:00:00Z", 0, Some(1_704_240_000_000)), (b"2024-01-02T24:00:01Z", 0, None),
+            (b"2024-01-02T03:04:05+99:99", 0, None), (b"2024-01-02T03:04:05+24:00", 0, None),
+            (b"2024-01-02T03:04:05+23:60", 0, None), (b"2024-01-02T3:4:5Z", 0, None),
+            (b"2024-01-02T03:04:05+23:59", 0, Some(1_704_078_305_000)),
         ];
         for (text, now, expected) in rows {
             let got = parse_date_ms(text, now);
