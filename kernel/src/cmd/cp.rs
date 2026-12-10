@@ -172,6 +172,10 @@ impl Loop {
         self.cphase = if self.inputs.index().saturating_add(1) >= self.inputs.operands().len() { P_DONE } else { P_SRC_STAT };
     }
     fn build(&mut self, ctx: &mut CmdCtx<'_>) -> Result<VfsAccess, Fail> {
+        if self.cmd == "readlink" {
+            let path = if self.flags & F_CANON != 0 { self.cur_dest.as_slice() } else { self.src() };
+            return Ok(VfsAccess::read_link(ctx, path)?);
+        }
         Ok(match self.cphase {
             P_SRC_STAT => VfsAccess::stat(ctx, self.src(), true)?,
             P_WALK1 | P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, I_TRAVERSAL_DEPTH).saturating_add(u32::from(self.cphase - P_WALK1)), limit_u32(ctx, I_TRAVERSAL_ENTRIES))?,
@@ -298,7 +302,10 @@ impl Loop {
                         *self.inputs.access() = None;
                         match reply {
                             Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
-                            ready => self.reply_cp(ctx, phase, ready)?,
+                            ready => match self.cmd {
+                                "readlink" => self.reply_readlink(ctx, ready)?,
+                                _ => self.reply_cp(ctx, phase, ready)?,
+                            },
                         }
                     }
                 }

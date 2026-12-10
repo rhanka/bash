@@ -11,7 +11,7 @@ use crate::mem::{KBox, KBytes, KVec};
 enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64 } }
 
 pub(crate) struct SliceFrame {
-    cmd: &'static str, head: bool, mode: SliceMode, pub(crate) count: Count, show_headers: bool,
+    pub(crate) cmd: &'static str, head: bool, mode: SliceMode, pub(crate) count: Count, show_headers: bool,
     pub(crate) inputs: Inputs, ranges: KVec<(u64, u64)>, scan: RangeScan, phase: Phase,
     // `cp` state folded in from the former `cmd_cp::Loop` (BR109-EX1): plain fields
     // on this existing frame type, so a suspended `cp` dropped by the fiber releases
