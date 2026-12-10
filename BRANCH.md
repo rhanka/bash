@@ -1,9 +1,13 @@
-# feat: L9b slice S1 — dirname printenv which whoami hostname clear
+# feat: L9b slice S1 — dirname printenv whoami hostname clear
 
 ## Objective
 Implement L9b slice S1 exactly as specified in `spec/lots/L9b.md` sections
-5.1-5.6, 5.33, 5.34 and 6.1: six new leaf commands (28-name lot, slice S1),
-22 oracle cases in `test/cases/l9b-s1/`, parity and direct tests.
+5.1-5.6, 5.33, 5.34 and 6.1: five new leaf commands (28-name lot, slice S1),
+oracle cases in `test/cases/l9b-s1/`, parity and direct tests.
+Fix-forward on PR #105 (review of 10/12): `which` moves to the follow-up
+branch `feat/l9b-s1b-which` (its code is kept in `tmp/which.patch`) so this
+slice stays inside the 2600-byte gzip stop line; the coverage count stays
+225 here and `which` raises it to 227 on the follow-up.
 
 ## Scope / Guardrails
 - Scope limited to slice S1 allowed paths below; behaviour authority is
@@ -28,10 +32,10 @@ Implement L9b slice S1 exactly as specified in `spec/lots/L9b.md` sections
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `kernel/src/cmd/mod.rs` (only the `COVERAGE_FEATURES.len()` literal of
-    spec section 2.4 item 1: 225 to 227)
+    spec section 2.4 item 1: stays 225 here; 227 belongs to the `which`
+    follow-up)
   - `kernel/src/cmd/dirname.rs`
   - `kernel/src/cmd/printenv.rs`
-  - `kernel/src/cmd/which.rs`
   - `kernel/src/cmd/whoami.rs`
   - `kernel/src/cmd/hostname.rs`
   - `kernel/src/cmd/clear.rs`
@@ -73,12 +77,14 @@ Implement L9b slice S1 exactly as specified in `spec/lots/L9b.md` sections
   - [x] Confirm worktree and branch; record baseline gzip size and R4 count.
   - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
 - [ ] **Lot 1 — Commands**
-  - [ ] `dirname`, `printenv`, `which`, `whoami`, `hostname`, `clear`
+  - [ ] `dirname`, `printenv`, `whoami`, `hostname`, `clear`
     per spec sections 5.1-5.6, reusing `kernel/src/cmd/support/` helpers.
-  - [ ] `COVERAGE_FEATURES.len()` 225 to 227 (`which` adds `-a` and `-s`).
+  - [ ] `COVERAGE_FEATURES.len()` stays 225 (`which` adds `-a` and `-s` on
+    the follow-up branch `feat/l9b-s1b-which`).
   - [ ] Lot gate: `node tools/build.mjs` green; gzip delta at most 2600.
 - [ ] **Lot 2 — Oracle cases**
-  - [ ] 22 case files in `test/cases/l9b-s1/` per spec section 6.1.
+  - [ ] Case files in `test/cases/l9b-s1/` per spec section 6.1 (`which`
+    cases move to the follow-up with the command).
   - [ ] Record snapshots by running the parity recorder (black box).
   - [ ] `test/parity/l9b-s1.test.mjs` plus direct tests.
   - [ ] Lot gate: narrow `cargo test` and `node --test` green.
