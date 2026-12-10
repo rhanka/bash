@@ -15,7 +15,7 @@ pub struct KBox<T: ?Sized> {
 
 /// Shared allocation core for every pointee type: charges `size`, then allocates. On failure
 /// nothing stays charged. `size` must be non-zero and valid for `align`.
-fn alloc_boxed(budget: &Budget, size: usize, align: usize) -> Result<NonNull<u8>, MemError> {
+pub(super) fn alloc_boxed(budget: &Budget, size: usize, align: usize) -> Result<NonNull<u8>, MemError> {
     budget.charge(size as u64)?;
     // SAFETY: `size` is non-zero and the layout was checked by the caller to be valid for its type.
     let raw = unsafe { alloc(Layout::from_size_align_unchecked(size, align)) };
@@ -29,7 +29,7 @@ fn alloc_boxed(budget: &Budget, size: usize, align: usize) -> Result<NonNull<u8>
 }
 
 /// Shared free core: releases a block allocated by [`alloc_boxed`] (no-op for zero-sized types).
-fn free_boxed(budget: &Budget, ptr: *mut u8, size: usize, align: usize) {
+pub(super) fn free_boxed(budget: &Budget, ptr: *mut u8, size: usize, align: usize) {
     if size != 0 {
         // SAFETY: the block was allocated with `(size, align)` by `alloc_boxed`.
         unsafe { dealloc(ptr, Layout::from_size_align_unchecked(size, align)) };
