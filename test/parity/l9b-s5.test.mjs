@@ -1,5 +1,5 @@
-// L9b S5 parity replay (mkdir rmdir rm touch chmod mktemp) + direct Group D assertions
-// (cases 08, 15, 20: P-L9b-10, P-L9b-11, P-L9b-12).
+// L9b S5 parity replay (mkdir rmdir rm; touch, chmod and mktemp moved to follow-up
+// branches by the three-way split) + direct Group D assertion (case 08: P-L9b-10).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -18,8 +18,6 @@ const L9BS5_EXCLUSIONS = {
   divergences: { ...baseExclusions.divergences },
   cases: {
     "l9b-s5/08-rmdir-parents": "P-L9b-10",
-    "l9b-s5/15-touch-ref-stamp": "P-L9b-11",
-    "l9b-s5/20-chmod-x": "P-L9b-12",
     ...baseExclusions.cases,
   },
 };
@@ -40,7 +38,7 @@ test("l9b-s5 parity report", () => {
   writeReport(report, reportPath);
   assert.equal(report.failed, 0);
   assert.equal(report.notCovered, 0);
-  assert.equal(report.cases, 30);
+  assert.equal(report.cases, 17);
 });
 
 async function runCaseDirect(caseFile, expectedSteps, wantFlags) {
@@ -78,24 +76,3 @@ test("l9b-s5/08-rmdir-parents (P-L9b-10)", () => runCaseDirect("08-rmdir-parents
   ["", "", 0],
   ["rc=1\n", "rmdir: failed to remove 'qa': Directory not empty\n", 0],
 ], ["cmd:flag:mkdir:-p", "cmd:flag:mkdir:-p", "cmd:flag:rmdir:-p"]));
-
-test("l9b-s5/15-touch-ref-stamp (P-L9b-11)", async () => {
-  const bash = await runCaseDirect("15-touch-ref-stamp.case.json", [
-    ["rc=0\n", "", 0],
-    ["rc=1\n", "touch: failed to get attributes of 'missing-ref.txt': No such file or directory\n", 0],
-    ["rc=0\n", "", 0],
-    ["rc=1\n", "touch: invalid date format 'abc'\n", 0],
-  ], ["cmd:flag:touch:-d"]);
-  assert.equal((await bash.fs.stat("/home/user/stamped.txt")).mtime.getTime(), -152366400000);
-  assert.equal((await bash.fs.stat("/home/user/stamped3.txt")).mtime.getTime(), -152366370000);
-  assert.equal(await bash.fs.exists("/home/user/stamped2.txt"), false);
-  assert.equal(await bash.fs.exists("/home/user/stamped4.txt"), false);
-});
-
-test("l9b-s5/20-chmod-x (P-L9b-12)", async () => {
-  const bash = await runCaseDirect("20-chmod-x.case.json", [
-    ["", "", 0], ["", "", 0], ["", "", 0], ["", "", 0],
-  ], []);
-  assert.equal((await bash.fs.stat("/home/user/xfile.txt")).mode, 0o640);
-  assert.equal((await bash.fs.stat("/home/user/xdir")).mode, 0o755);
-});
