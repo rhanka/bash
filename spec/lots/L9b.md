@@ -1818,3 +1818,143 @@ Options:
   -a, --all            do not ignore entries starting with .
   -A, --almost-all     do not list . and ..
   -d, --directory      list directories themselves, not their contents
+  -F, --classify       append indicator (one of */=>@) to entries
+  -h, --human-readable with -l, print sizes like 1K 234M 2G etc.
+  -l                   use a long listing format
+  -r, --reverse        reverse order while sorting
+  -R, --recursive      list subdirectories recursively
+  -S                   sort by file size, largest first
+  -t                   sort by time, newest first
+  -1                   list one file per line
+      --help           display this help and exit
+```
+
+## 6. Oracle cases
+
+The builder of each slice writes these cases and records them (§1). Group A is strict (empty diff);
+Group D asserts a proposed divergence of §9.1 by the row's `P-L9b-<n>` id and runs with the divergences
+of that slice loaded; the limit cases carry `engine.executionLimits` and also get a direct `limitName`
+assert (§7 gate 4). Case ids are `l9b-s<n>/NN-<slug>`.
+
+### 6.0 Case-design rules (binding on every list below)
+
+1. A case never compares a reference "now", a minted random name, an inode number or a host timezone
+   effect against a literal: `date` without `-d` and the relative keywords are asserted only by
+   booleans inside one step (comparing two `date` outputs of the same exec) or in direct tests against
+   the virtual clock; `ls -l` strict cases fix every listed mtime first (rule 3).
+2. Scripts use only what is on `main` (`echo printf cat head tail wc cut grep egrep fgrep env basename
+   pwd` and the shell's builtins) plus the slice's own commands — except S7's two fixture needs
+   (`touch -d` of S5 for mtimes, `ln -s` of S6 for link entries), whose cases carry the matching second
+   exclusion (§2.4 item 6). A second `-` after stdin was drained never appears (except `paste`, whose
+   shared queue is the point of §5.17.2).
+3. Mtimes are fixed only by `touch -d '<datetime string>'` — never by `-d @N` (`P-L9b-11` makes `@`
+   differ). For strict `ls -l` the datetime is before 1969-07-03 (the *old* form on both clocks) and in
+   the middle of a day (`1965-03-04 12:00:00`) so the UTC day both engines render is the same. `stat`'s
+   Modify line is never snapshot-compared: the block case drops it with `grep -v '^Modify:'` and direct
+   tests assert it exactly.
+4. `mktemp` steps run in a subshell `( … )`, print only shapes (prefix with the random tail removed by
+   expansion, lengths, existence booleans), and those cases set `"capture": { "fs": false }`. Mode,
+   charset and draw order are direct-test subjects. The same subshell wraps any step that would leave a
+   now- or random-bearing variable in the step environment (the replay compares whole step envs).
+5. Each slice opens with `01-help` (`--help` of every command that has one, plus the rejection row of
+   those that do not) and a `02-coverage` case with `"capture": { "coverage": true }` whose steps use
+   each flag of §5.33 for the slice once as that exact word.
+
+### 6.1 Slice S1 (22 cases)
+
+Shared files (a case adds what it names): none by default; `12`/`13` add `mytool` (mode 493) and
+`notexec`; `17` has `d/f`.
+
+| Id | What (steps in order) |
+|---|---|
+| 01-help | `dirname --help`, `dirname /a/b --help`, and one `--help` step per other S1 command |
+| 02-coverage | coverage capture: `which -a cat`, `which -s cat` |
+| 03-dirname-plain | the §5.1.2 rows one per step: absolute, relative, `a`, `a/`, `a//b//`, `''`, `.`, `..`, `./a`, `../a`, `-`, three operands at once, backslash bytes, `//a//b` |
+| 04-dirname-roots | Group D `P-L9b-1`: `dirname /`, `dirname //`, `dirname /a` |
+| 05-dirname-scan | Group D `P-L9b-1`: `dirname -z /a/b /c` (NUL bytes), `dirname --zero a/b`, `dirname -- -a/b`, `dirname --bogus x`, `dirname -x /a`, bare `dirname` |
+| 06-printenv-list | case env `{MYA:1, MYB:two}`: full listing, `printenv MYA MYB`, `printenv HOME`, `printenv ''`, `printenv A=1` |
+| 07-printenv-missing | `printenv NOPE` (1), `printenv MYA NOPE MYB` (prints two, 1), `C=3 printenv C` (prefix prints) |
+| 08-printenv-export-set | Group D on the `env` row `P-L9b1-1` (§9.3 item 1): `U=3; printenv U; echo $?` prints nothing and 1, `U=3; printenv` has no `U=`, `export U=3; printenv U` prints 3, `export U=3; printenv` lists it |
+| 09-printenv-scan | Group D `P-L9b-2`: `printenv -0 MYA` (NUL bytes, stdoutKind), `printenv --null MYA MYB`, `printenv -0` listing, `printenv --bogus`, `printenv -x HOME`, `printenv -- MYA` |
+| 10-which-basic | `which cat`, `which cat ls`, `which nosuchcmd` (1), `which cat nosuchcmd ls`, `which` alone |
+| 11-which-all-silent | `which -a cat` (two paths), `which -a grep`, `which -s cat`, `which -s nosuchcmd`, `which -as cat` |
+| 12-which-path | fixture files: `which mytool` (not found), `PATH=/home/user:/usr/bin:/bin which mytool`, `PATH=:/usr/bin which mytool`, `PATH= which cat`, `unset PATH; which cat`, `which cd` (1), `which echo`, `which printf` |
+| 13-which-slash | Group D `P-L9b-3`: `which /home/user/mytool`, `which ./mytool`, `which /usr/bin/cat`, `which /usr/bin/nosuchcmd`, `which -- ./mytool` |
+| 14-which-scan | `which --bogus cat`, `which -x cat`, `which -- cat` |
+| 15-whoami-hostname | bare, with words, with `-x`/`--bogus`, step envs `USER=alice`, `HOSTNAME=myhost`, one `replaceEnv` step with both empty |
+| 16-clear | bare (bytes), with words, with `-x`, `TERM` empty, `TERM=dumb` |
+| 17-cwd-relative | cwd `/home/user/d`: `dirname ../d/f`, `dirname f`; Group D step: `which ../mytool` |
+| 18-pipeline | `dirname /a/b/c \| cat`, `printenv MYA \| wc -c`, `which cat \| head -n 1` |
+
+Ids 19-22 are the sharpening repeats the table in §2.3 allows: `which` with ten mixed programs, `dirname`
+of `-z` on five operands, `printenv` of ten mixed hit/miss names, and `whoami`/`hostname`/`clear` inside
+command substitution and a pipeline. The builder names and fills them; their behaviours are all pinned
+by the rows above.
+
+### 6.2 Slice S2 (34 cases)
+
+Shared files: `short.txt` (`hello\n`), `sixty.txt` (60 times `a`), `bin.dat` (base64 of
+`00 ff 0a 61 80 ff 0a`), `enc.txt` (`AAEC\n`), `d/k.txt`.
+
+| Id | What |
+|---|---|
+| 01-help | one `--help` step per command; `seq --help` records its number error |
+| 02-coverage | exact words: `seq -w 1`, `seq -s , 1`, `date -d @0 +%s`, `date -u +%s` replaced by `date -u -d @0 +%s`, `date -I -d @0`, `date -R -d @0`, `base64 -d short.txt`, `base64 -w 4 short.txt`, `printf -v v x` |
+| 03-seq-basic | `3`, `2 4`, `1 2 7`, `5 -1 1`, `0`, `-3`, `3 1`, `2 2`, `0 0`, `10 -2 0` |
+| 04-seq-decimals | `1.5 3`, `0.1 0.1 0.3`, `0.3 -0.1 0.1`, `1 0.01 1.03`, `1.50 2.5`, `1e-2 3e-2`, `1e-7 2e-7`, `0.000001 0.000002`, `1 2 5.5`, `-0.5 0.5`, `007 9`, `+1 +3`, `5.`, `.5 2`, `1e2 \| wc -l` |
+| 05-seq-width-sep | `-w` rows: `8 10`, `99 100`, `-100 -99`, `-1 1`, `100 -1 98`, `1.5 2.5`; separators: `-s , 3`, `-s ', ' 3`, `-s '' 3`, `-s, 3`, `-s '\n' 3` (literal), options between operands (`seq 1 -w 3`, `seq 1 -s , 3`), `seq -- 3` |
+| 06-seq-errors | bare, `a`, `1 a 3`, `3abc`, `0x10` (empty), `1e` (prints 1), `''`, `' 3'`, zero increments (`1 0 5`, `1 0.0 5` quoted as typed), fourth word ignored, `--separator=: 3`, `-f %g 3`, `-s` last word |
+| 07-seq-limit | `maxLoopIterations: 1000`: `seq 9999999999999998 10000000000000000` (nothing on stdout, 126), `seq 2000 \| wc -l` (126), `seq 1000 \| wc -l` (1000) |
+| 08-date-epoch | `date -u -d @0` default plus `'+%F %T %s'`, `'+%a %b %e %j %u %w %Z %z'`, `'+%c'`, `'+%D %r %R'`; `@-1`, `@1700000000`, `@253402300799`, `--date=@86400 +%F`, `--date @86400 +%F` |
+| 09-date-grammar | strict (day-safe values): `2024-01-02T03:04:05Z`, `2024-01-02T03:04:05+02:00`, `2024/01/02`, `01/02/2024`, `2024-01-02`, `2024-01-02 12:00` (naive, `'+%F'`), `Jan 2 2024`, `2 Jan 2024` |
+| 10-date-invalid | `garbage`, `''`, `@0.5`, `@ 5`, `2024-13-01`, `2024-01-02 25:00`, `-d` with no word, `@99999999999999999999` |
+| 11-date-rollover | `2024-02-30` → `2024-03-01`, `2023-02-29` → `2023-03-01`, `23:59:60` rolls (with `-u '+%F %T'`) |
+| 12-date-forms | `-I`, `--iso-8601`, `-R`, `--rfc-email` on `@0`; bare `+`; `+a +%Y` last wins; `'+%Q %% %'` literals |
+| 13-date-scan | `date -x`, `date --bogus`, `date -Iseconds`, `date -s x` (bundle `s`), `date foo` with a boolean same-day check, `TZ=EST5 date -d '2024-06-15 12:00:00' '+%F'` |
+| 14-date-relative | booleans in-step: `now` same `%F` as no `-d`; `today` same; `tomorrow` different; `yesterday` different; statuses of `next day`, `+1 day`, `1 day ago`, bare `03:04:05` (invalid dates) |
+| 15-base64-encode | stdin via `printf`, `short.txt`, empty stdin (`; echo end`), `sixty.txt` default wrap, `-w 0` (no trailing newline), `-w10`, `--wrap=10`, `--wrap 10`, `-w 1.5` |
+| 16-base64-decode | `aGVsbG8K`, embedded newline and space, `!!!` (empty), `====` (empty), `YWI` → `ab`, `YQ` byte count, `enc.txt` byte count through `wc -c`, `-d bin.dat`-style binary round trip (`base64 bin.dat \| base64 -d \| base64`) |
+| 17-base64-operands | missing file, directory operand `d`, two files = one stream, file then missing file (no stdout), `-` stdin operand, `-- short.txt` |
+| 18-base64-scan | `-w abc`, `-w -1`, trailing `-w`, `-i`, `--ignore-garbage`, `--decode short.txt` (works), `-x`, `--bogus`, `-dw0` bundle on stdin |
+| 19-sleep-basic | `sleep 0`, `sleep 0.01`, `sleep 0.01 0.02`, suffixes `0.01s`, `0.0001m`, each `; echo ok` (never a real-second assert) |
+| 20-sleep-grammar | bare, `abc`, `-1`, `1x`, `.5`, `1e-3`, `+0.01`, `0.01S`, `0.01sm`, `0.` (legal), `00.10` (legal), bad second word after good first |
+| 21-printf-v-basic | the five §5.11 happy steps: assign+echo, value reuse inside a later `-v`, exported stays exported (`env \| grep '^ev=new'`), newline inside value counted by `wc -c`, `_underscore` and `A1` names |
+| 22-printf-v-scope | array untouched (`${a[0]}`/`${a[1]}`/`$a`), function local not leaked, function new variable, `declare -i` literal `2+3`, pipeline stage assignment invisible afterwards |
+| 23-printf-v-errors | missing var word (1), `1bad` (2), `a-b` (2), `-v v` no format (2), read-only variable (1) |
+| 24-printf-forms | `printf -- '-%s\n' x`, `printf '-%s' x` (format), `printf -x`, `printf '%s' --help` (help), `printf -v v -- 'q'`, bare `printf` (2) |
+| 25-virtclock | JS direct test only (no oracle recording is possible against a real clock): `date -u` at epoch, `sleep 3661` then `date -u` and `printf '%(%H:%M:%S)T' -1` both at `01:01:01`, `sleep 90; echo $SECONDS` → 90, a bad interval after a good one advances nothing (`S-L9b-1`) |
+| 26-yes-basic | `yes \| head -n 3`, `yes abc \| head -n 2`, `yes a b c \| head -n 1`, `yes '' \| head -n 2`, `yes -- x \| head -n 1` |
+| 27-yes-scan | `yes -n \| head -n 1` (the dash-quoting message), `yes --bogus \| head -n 1` (unrecognized), `yes -- abc \| head -n 1` |
+| 28-yes-loopcap | `maxLoopIterations: 5`: `yes`, `yes hello`, `yes \| wc -l` |
+| 29-yes-outputcap | `maxOutputSize: 25` (`yes abcdefghij` two lines, `yes x \| wc -c` = 24), `maxOutputSize: 5` (126 row), `maxStringLength: 25, maxOutputSize: 1000` (two lines) |
+
+Ids 30-34: `date` civil corners (`seconds` leap day 2000 vs 1900, `@-86400`, year padding `%Y` of 999 and
+10000 through grammar row 4), `seq` output-cap behaviour under `maxOutputSize: 25` (this Case records
+whichever of "126 with no stdout" the reference gives and amends §5.32 row 2's `seq` mention if needed),
+`base64 -d -w0` on a file, `sleep` big-suffix saturations (`sleep 1e1` is an error, `sleep 100000000d` is
+immediate virtual), and one shared mixed pipeline case per command. The builder names them at record time.
+
+### 6.3 Slice S3 (26 cases)
+
+Shared files: `dup.txt` (`a a b a c c c b`), `case.txt` (`A a B b`), `nonl.txt` (`x x y` no final newline),
+`lines.txt` (blank-line mix), `f1.txt` (4 lines), `f2.txt` (2 lines), `f3.txt` (3, no final newline),
+`uni.txt` (`héllo`, `☃ab`), `bin.dat` (base64 of `61 ff 62 0a 63 80 0a`), `e.txt` (empty), `many.txt`
+(12 times `q`, then `z`), `sect.txt` (nl delimiter shapes as data).
+
+| Id | What |
+|---|---|
+| 01-help | `--help` per command (tac records its missing-file answer) |
+| 02-coverage | exact words: `uniq -c`, `-d`, `-u`, `-i`; `nl -b a`, `-n ln`, `-w 3`, `-s :`, `-v 2`, `-i 2`; `paste -d ,`, `-s` — one step each on `dup.txt`/`f1.txt` |
+| 03-uniq-basic | plain, stdin, `-i case.txt`, `nonl.txt`, empty input, empty stdin with `-c` |
+| 04-uniq-count-filter | `-c` (width 4, count 12 in `many.txt`), `-d`, `-u`, `-dc`, `-du`, `-ud`, `--count`, `--repeated`, `--unique`, `--ignore-case`, `-i -c` on `a/A` |
+| 05-uniq-operands | Group D `P-L9b-4`: `uniq dup.txt out.txt; cat out.txt` (fs diff), `uniq a b c` (extra operand), `uniq in.txt in.txt` in place, `uniq in.txt d` (write error), `uniq - out.txt` with stdin, missing input |
+| 06-uniq-scan | `-x`, `--bogus`, `-D`, `-f 1`, `-s 1`, `-w 1`, `uniq -- -c` (file named `-c` missing) |
+| 07-tac-basic | one file, no-final-newline file, empty file, stdin (`1 2 3` and unterminated), `tac -` |
+| 08-tac-multi | Group D `P-L9b-5`: `tac f1.txt f2.txt` (both reversed in order), missing middle file (`f1 nope f2`, status 1, both printed), `tac -s : f1` (file `-s`), `tac -- f1` (file `--`) |
+| 09-rev-basic | files, unicode lines, blank lines, unterminated, empty, stdin unterminated |
+| 10-rev-text-vs-bytes | strict: combining-mark line through `\| base64` (scalar order); Group D `P-L9b-7`: `rev bin.dat \| base64` (bytes preserved); `\r\n` line through `\| cat` once `cat` is not needed — plain step |
+| 11-rev-operands | Group D `P-L9b-6`: missing file (operand-as-typed message), `f1 nope` (first still prints), `-x` invalid, two files concatenated in order |
+| 12-nl-styles | default, `-ba`, `-bt`, `-bn`, `-b a` attached/separate, blank-line field spaces, `sect.txt` (delimiters as data) |
+| 13-nl-format | `-n ln/rn/rz`, `-w 2`, `-w 1 -ba`, width overflow (`-v 9998` across two files), `-s ': '`, `-s ''`, `-ba -w3 -s:`, stdin unterminated |
+| 14-nl-numbers | `-v 10`, `-i 5`, `-v -3`, `-i 0`, counter carries across `f1 f2`, `rz` of a negative start |
+| 15-nl-errors | `-b xyz`, bare `-b`, `-n xx`, `-w abc`, `-w 0`, `-x`, `--bogus`, `-h a`, `-p` (all invalid) |
