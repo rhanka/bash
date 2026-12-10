@@ -294,14 +294,19 @@ impl Parser<'_, '_> {
                 Err(_) => return Err(Fail::Work.into()),
             }
         };
-        let matched = caps.as_ref().filter(|c| c.full().start == 0);
-        match (grouped, matched) {
-            (true, Some(c)) => match c.group(1) {
+        // Reduce the captures to `Copy` spans at once; holding the owned capture
+        // value across the allocations below would add a drop glue function.
+        let (full_end, group1) = match caps {
+            Some(c) if c.full().start == 0 => (Some(c.full().end), c.group(1)),
+            _ => (None, None),
+        };
+        match (grouped, full_end) {
+            (true, Some(_)) => match group1 {
                 Some(sp) => Ok(bytes_in(string.get(sp.start..sp.end).unwrap_or(b""), &budget)?),
                 None => Ok(KBytes::new_in(&budget)),
             },
             (true, None) => Ok(KBytes::new_in(&budget)),
-            (false, Some(c)) => num_value(&budget, count_chars(string.get(..c.full().end).unwrap_or(b""))),
+            (false, Some(end)) => num_value(&budget, count_chars(string.get(..end).unwrap_or(b""))),
             (false, None) => num_value(&budget, 0),
         }
     }
