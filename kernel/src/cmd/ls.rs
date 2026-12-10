@@ -167,7 +167,7 @@ impl Frame {
                     if self.opts.dir { self.phase = 3; continue; }
                     if self.listing.is_some() {
                         let poll = match self.listing.as_mut() {
-                            Some(listing) => listing.resume(ctx, &self.cur_path, b""),
+                            Some(listing) => listing.resume(ctx, &self.cur_path, outcome.take()),
                             None => Ok(CmdPoll::Done(0)),
                         }?;
                         match poll {
@@ -289,6 +289,14 @@ impl From<Code> for ListError {
     }
 }
 
+fn limit_idx(name: &str) -> usize {
+    limits::index_of(name).unwrap_or(usize::MAX)
+}
+
+fn limit_val(ctx: &CmdCtx<'_>, idx: usize) -> u64 {
+    if idx == usize::MAX { u64::MAX } else { ctx.limits().vals[idx] }
+}
+
 fn traversal_limit(index: usize) -> Fail {
     MemError::Limit(limits::id_of_index(index)).into()
 }
@@ -311,7 +319,8 @@ impl PartialOrd for Name {
 struct Listing {
     names: KMap<(Name, usize), ()>,
     pending: Option<KVec<KBytes>>,
-    next_key: Option<KBytes>,
+    in_flight: Option<VfsAccess>,
+    scanned: bool,
     next_name: Option<(Name, usize)>,
     work: u64,
     all: u8,
@@ -324,13 +333,13 @@ struct Listing {
 impl Listing {
     fn new(ctx: &CmdCtx<'_>, all: u8) -> Self {
         Self {
-            names: KMap::new_in(ctx.live_budget()), pending: None, next_key: None,
+            names: KMap::new_in(ctx.live_budget()), pending: None, in_flight: None, scanned: false,
             next_name: None, work: 0, all, pseudo_done: false, err: None,
             collect: false, collected: KVec::new_in(ctx.live_budget()),
         }
     }
 
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, path: &[u8], operand: &[u8]) -> Result<CmdPoll, Fail> {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, path: &[u8], mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         if self.next_name.is_some() {
             return self.print(ctx);
         }
@@ -346,36 +355,39 @@ impl Listing {
             self.pending = None;
             return self.print(ctx);
         }
-        let entries = limits::index_of("maxTraversalEntries").expect("entry limit");
-        let work = limits::index_of("maxTraversalWork").expect("work limit");
-        let start = self.next_key.take();
-        match ctx.vfs().scan_dir(path, start.as_deref(), |key, entry| {
-            if ctx.should_yield() {
-                self.next_key = Some(bytes_in(key, ctx.live_budget()).map_err(|e| ListError::Execution(e.into()))?);
-                return Ok(ControlFlow::Break(()));
+        if !self.scanned {
+            if let Some(vfs) = self.in_flight.as_mut() {
+                match vfs.poll(ctx, outcome)? {
+                    VfsPoll::Pending(poll) => return Ok(poll),
+                    VfsPoll::Ready(reply) => {
+                        self.in_flight = None;
+                        match reply {
+                            Ok(VfsReply::EntriesPlus(mut list)) => {
+                                let entries = limit_idx("maxTraversalEntries");
+                                let work = limit_idx("maxTraversalWork");
+                                if list.len() as u64 > limit_val(ctx, entries) { return Err(traversal_limit(entries)); }
+                                let passes = u64::from(list.len().max(1).ilog2()) + 1;
+                                for i in 0..list.len() {
+                                    let Some(slot) = list.as_mut_slice().get_mut(i) else { continue; };
+                                    let name = core::mem::replace(&mut slot.0, KBytes::new_in(ctx.live_budget()));
+                                    self.work = self.work.saturating_add(1).saturating_add((1 + name.len() as u64).saturating_mul(passes));
+                                    if self.work > limit_val(ctx, work) { return Err(traversal_limit(work)); }
+                                    ctx.charge_work(1 + (1 + name.len() as u64).saturating_mul(passes))?;
+                                    self.names.try_insert((Name(name), 0), ())?;
+                                }
+                            }
+                            Ok(_) => self.err = Some(Code::Io),
+                            Err(code) => self.err = Some(code),
+                        }
+                        self.scanned = true;
+                    }
+                }
+                return self.print(ctx);
             }
-            if entry.is_some() && self.names.len() as u64 >= ctx.limits().vals[entries] {
-                return Err(ListError::Execution(traversal_limit(entries)));
-            }
-            if self.work >= ctx.limits().vals[work] {
-                return Err(ListError::Execution(traversal_limit(work)));
-            }
-            self.work += 1;
-            ctx.fiber.charge_work(1).map_err(ListError::Execution)?;
-            if let Some((name, _)) = entry {
-                let passes = u64::from((self.names.len() + 1).ilog2()) + 1;
-                ctx.fiber.charge_work((1 + name.len() as u64) * passes).map_err(ListError::Execution)?;
-                let name = bytes_in(name, ctx.live_budget()).map_err(|e| ListError::Execution(e.into()))?;
-                // Build the output order within the scan's fuel checkpoints.
-                self.names.try_insert((Name(name), 0), ()).map_err(|e| ListError::Execution(e.into()))?;
-            }
-            Ok(ControlFlow::Continue(()))
-        }) {
-            Ok(()) => {}
-            Err(ListError::Fs(code)) => { self.err = Some(code); return Ok(CmdPoll::Done(2)); }
-            Err(ListError::Execution(fail)) => return Err(fail),
-        }
-        if self.next_key.is_some() {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            io::charge_path(ctx, path.len())?;
+            match VfsAccess::read_dir(ctx, path, true) { Ok(a) => self.in_flight = Some(a), Err(e) => return Err(e.into()) }
             return Ok(CmdPoll::Yield);
         }
         self.print(ctx)
