@@ -1,13 +1,15 @@
-# feat: L9b slice S5 — mkdir rmdir rm touch chmod mktemp
+# feat: L9b slice S5 — mkdir rmdir rm (touch chmod mktemp split out)
 
 ## Objective
-Implement slice S5 of lot L9b (spec/lots/L9b.md sections 5.20-5.25): the six
-create/remove/metadata commands `mkdir`, `rmdir`, `rm`, `touch`, `chmod`,
-`mktemp`, with the shared support modules `fs_err` (owner) and `date_parse`
-(identical-file rule), the `CmdCtx::next_random` accessor, 30 oracle cases in
-`test/cases/l9b-s5/`, a parity replay test and direct tests. Size cap for the
-slice: 5300 gzip bytes on `dist/js/kernel/kernel.core.wasm`; at most 1200
-hand-written changed lines (recorded snapshots are generated output).
+Implement the first group of slice S5 of lot L9b (spec/lots/L9b.md sections
+5.20-5.22): the create/remove commands `mkdir`, `rmdir`, `rm`, with the shared
+support module `fs_err`, the `CmdCtx::next_random` accessor, oracle cases in
+`test/cases/l9b-s5/`, a parity replay test and direct tests. The review of
+09/12 split the original six-command slice three ways for size: `touch`,
+`chmod` and `mktemp` moved to follow-up branches as patches under `tmp/`
+(`l9b-s5-touch.patch`, `l9b-s5-chmod.patch`, `l9b-s5-mktemp.patch`). Size cap
+for the slice: 5300 gzip bytes on `dist/js/kernel/kernel.core.wasm`; at most
+1200 hand-written changed lines (recorded snapshots are generated output).
 
 ## Scope / Guardrails
 - Scope limited to the Allowed Paths below; spec/lots/L9b.md is the contract.
@@ -25,11 +27,10 @@ hand-written changed lines (recorded snapshots are generated output).
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/mod.rs` (only spec section 2.4 items 1-2: the
     `COVERAGE_FEATURES.len()` literal and the S5 `CmdCtx` accessor)
-  - `kernel/src/cmd/support/mod.rs` (only module lines of `fs_err` and
-    `date_parse`)
-  - `kernel/src/cmd/{mkdir,rmdir,rm,touch,chmod,mktemp}.rs`
+  - `kernel/src/cmd/support/mod.rs` (only the module line of `fs_err`;
+    the `date_parse` line left with `touch` to its follow-up patch)
+  - `kernel/src/cmd/{mkdir,rmdir,rm}.rs`
   - `kernel/src/cmd/support/fs_err.rs`
-  - `kernel/src/cmd/support/date_parse.rs` (identical-file rule; S2 owns it)
   - `test/cases/l9b-s5/**`
   - `test/parity/l9b-s5.test.mjs`
   - `test/l9b-s5-*.test.mjs`
@@ -75,13 +76,14 @@ hand-written changed lines (recorded snapshots are generated output).
 - [x] **Lot 2 — mkdir, rmdir, rm**
   - [x] The three command files (sections 5.20-5.22) on the section 4.3 pattern.
   - [x] Lot gate: release build (`node tools/build.mjs`) green; manual smoke in node.
-- [x] **Lot 3 — touch, chmod, mktemp**
-  - [x] The three command files (sections 5.23-5.25).
+- [x] **Lot 3 — touch, chmod, mktemp (split out by the 09/12 review)**
+  - [x] The three command files (sections 5.23-5.25), with the review cuts;
+    reverted here by fix-forward commits and kept as patches under `tmp/`.
   - [x] Lot gate: release build green; manual smoke in node.
 - [x] **Lot 4 — Cases and tests**
-  - [x] 30 case files `test/cases/l9b-s5/` (section 6.5), snapshots recorded with the oracle.
+  - [x] Case files `test/cases/l9b-s5/` (section 6.5), snapshots recorded with the oracle.
   - [x] `test/parity/l9b-s5.test.mjs` modelled on `test/parity/l9b1.test.mjs`, Group D direct assertions.
-  - [x] `test/l9b-s5-direct.test.mjs`: stored touch times, mktemp modes/charset, exit codes, limitName.
+  - [x] `test/l9b-s5-direct.test.mjs`: restricted registry for the kept commands.
   - [x] Registry assertions in `test/l2.test.mjs` / `test/l1b-exec.test.mjs` recomputed from the built registry.
   - [x] Lot gate: `node --test test/parity/l9b-s5.test.mjs test/l9b-s5-direct.test.mjs` green; negative controls quoted in the report.
 - [ ] **Lot N — Final validation**
