@@ -164,3 +164,151 @@ fn parse_keydef(s: &[u8]) -> Option<RawKey> {
     })
 }
 
+fn short_bit(b: u8) -> Option<u16> {
+    Some(match b {
+        b'b' => B,
+        b'd' => D,
+        b'f' => F,
+        b'n' => N,
+        b'h' => H,
+        b'M' => M,
+        b'V' => V,
+        b'r' => R,
+        b's' => S,
+        b'u' => U,
+        b'c' => C,
+        _ => return None,
+    })
+}
+
+fn long_bit(name: &[u8]) -> Option<u16> {
+    let bit = if name == b"--ignore-leading-blanks" {
+        B
+    } else if name == b"--dictionary-order" {
+        D
+    } else if name == b"--ignore-case" {
+        F
+    } else if name == b"--numeric-sort" {
+        N
+    } else if name == b"--human-numeric-sort" {
+        H
+    } else if name == b"--month-sort" {
+        M
+    } else if name == b"--version-sort" {
+        V
+    } else if name == b"--reverse" {
+        R
+    } else if name == b"--stable" {
+        S
+    } else if name == b"--unique" {
+        U
+    } else if name == b"--check" {
+        C
+    } else {
+        return None;
+    };
+    Some(bit)
+}
+
+#[inline(never)]
+fn parse_args(
+    ctx: &mut CmdCtx<'_>,
+    args: &[KBytes],
+) -> Result<Result<Parsed, CmdPoll>, Fail> {
+    if support::wants_help(args) {
+        return Ok(Err(support::help(ctx, HELP)?));
+    }
+    let budget = ctx.live_budget().clone();
+    let (mut global, mut keys, mut sep, mut output) =
+        (0u16, KVec::new_in(&budget), None, None);
+    let mut operands = KVec::new_in(&budget);
+    let mut i = 0usize;
+    while i < args.len() {
+        let Some(arg) = args.get(i).map(|a| a.as_slice()) else { break };
+        if arg.starts_with(b"--") {
+            let eq = arg.iter().position(|&c| c == b'=');
+            let name = eq.map_or(arg, |p| arg.get(..p).unwrap_or(arg));
+            if let Some(bit) = long_bit(name) {
+                if eq.is_some() {
+                    return Ok(Err(support::unknown_option(ctx, "sort", arg)?));
+                }
+                global |= bit;
+            } else if name == b"--key" || name == b"--field-separator" || name == b"--output" {
+                let value: Option<&[u8]> = match eq {
+                    Some(p) => arg.get(p + 1..),
+                    None => match args.get(i + 1) {
+                        Some(next) => {
+                            i += 1;
+                            Some(next.as_slice())
+                        }
+                        None => None,
+                    },
+                };
+                if let Some(v) = value {
+                    if name == b"--key" {
+                        if let Some(k) = parse_keydef(v) {
+                            keys.try_push(k)?;
+                        }
+                    } else if name == b"--field-separator" {
+                        if !v.is_empty() {
+                            sep = Some(bytes_in(v, &budget)?);
+                        }
+                    } else if !v.is_empty() {
+                        output = Some(bytes_in(v, &budget)?);
+                    }
+                }
+            } else {
+                return Ok(Err(support::unknown_option(ctx, "sort", arg)?));
+            }
+        } else if arg.len() >= 2
+            && arg.first() == Some(&b'-')
+            && arg.get(1).is_some_and(|&c| matches!(c, b'k' | b't' | b'o'))
+        {
+            let first = arg.get(1).copied().unwrap_or(0);
+            let value: Option<&[u8]> = if arg.len() > 2 {
+                arg.get(2..)
+            } else {
+                match args.get(i + 1) {
+                    Some(next) => {
+                        i += 1;
+                        Some(next.as_slice())
+                    }
+                    None => None,
+                }
+            };
+            if let Some(v) = value {
+                if first == b'k' {
+                    if let Some(k) = parse_keydef(v) {
+                        keys.try_push(k)?;
+                    }
+                } else if first == b't' {
+                    if !v.is_empty() {
+                        sep = Some(bytes_in(v, &budget)?);
+                    }
+                } else if !v.is_empty() {
+                    output = Some(bytes_in(v, &budget)?);
+                }
+            }
+        } else if arg.len() >= 2 && arg.first() == Some(&b'-') {
+            let cluster = arg.get(1..).unwrap_or(b"");
+            let mut bad = false;
+            for &c in cluster {
+                match short_bit(c) {
+                    Some(bit) => global |= bit,
+                    None => {
+                        bad = true;
+                        break;
+                    }
+                }
+            }
+            if bad {
+                return Ok(Err(support::unknown_option(ctx, "sort", arg)?));
+            }
+        } else {
+            operands.try_push(bytes_in(arg, &budget)?)?;
+        }
+        i += 1;
+    }
+    Ok(Ok(Parsed { global, keys, sep, output, operands }))
+}
+
