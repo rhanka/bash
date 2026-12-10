@@ -1204,10 +1204,14 @@ Usage: `rmdir [OPTION]... DIRECTORY...`. Scan as `mkdir`; the `--help` rule of �
 each as the relative path formed by dropping trailing components of the operand as typed — an absolute
 operand stays absolute, `ref`). No operand: `rmdir: missing operand`, 1.
 
-Per operand: `VfsAccess::remove(operand, recursive = false, force = false)`. The reference diagnoses a
+Per operand: `VfsAccess::remove(operand, recursive = false, force = false)`. Every diagnostic of this
+command has the reference's own shape `rmdir: failed to remove '<path as typed>': <reason>` with the
+§4.2 reason words (`ref`, case `l9b-s5/07` for a non-empty, a missing and a file operand alike): it is
+not the `cannot <verb>` shape of `fs_err::diag`, so `rmdir` renders it itself from `fs_err::reason`
+(and `fs_err::fail_of` for `NoSpace`). The reference diagnoses a
 **file** operand as `Not a directory`, which the VFS remove of a file would not do — so first
 `stat(follow = false)`: any kind other than `Dir` (a symlink included, even to a directory) is answered
-through `fs_err::diag(ctx, "rmdir", "remove", operand, NotDirectory)` and never removed (`ref` for a
+with that shape and `NotDirectory` and never removed (`ref` for a
 file operand; the symlink row is `unverified`). When the stat itself fails its code is diagnosed the
 same way and no remove runs. Otherwise the remove runs and its code is diagnosed the same way
 (`NotEmpty` ⇒ `Directory not empty`). With `-p`, after the operand itself the
@@ -1228,7 +1232,8 @@ Usage: `rm [OPTION]... FILE...`. No `--help` (`unrecognized option '--help'`, 1)
 | `-v`, `--verbose` | On each success print `removed '<operand as typed>'\n` — one line per operand, even for a whole `-r` tree (`ref`) |
 | `-d` | Invalid option (as any other letter). `-i` likewise: there is no interactive mode |
 
-No operand (even with `-f` alone): `rm: missing operand`, 1. Per operand, the §4.3 rule-3 shape:
+No operand: with `-f` given, silent with status 0 (`ref`, case `l9b-s5/11`: bare `rm -f` prints
+nothing); without `-f`, `rm: missing operand`, 1 (same case, bare `rm`). Per operand, the §4.3 rule-3 shape:
 
 1. `stat(follow = false)`. On `NotFound`: silent success with `-f`, else `fs_err::diag(ctx, "rm",
    "remove", operand, NotFound)`. Any other error than `NotFound` is diagnosed the same way.
@@ -1248,21 +1253,25 @@ Usage: `touch [OPTION]... FILE...`. No `--help` (`unrecognized option '--help'`,
 |---|---|
 | `-a`, `-m` | Change only the access time / only the modification time (both together = both, the default) |
 | `-c`, `--no-create` | Do not create a missing file (silent, still success, `ref`) |
-| `-d STRING`, `--date STRING` (attached, `=` and separate forms) | The time is `parse_date_ms(STRING, now)` (§5.8.1) instead of now |
-| `-t STAMP` (attached or separate) | The time is `parse_stamp_ms(STAMP, now)`: `[[CC]YY]MMDDhhmm[.ss]` read as UTC against the current virtual year; the §5.8.1 field bounds apply (`DD` 01-31 then rollover, `hh` as there, `mm`/`ss` 00-59) and the seconds default to 0 |
-| `-r REFFILE` (attached or separate) | The time is REFFILE's `stat(follow = true).mtime_ms` |
+| `-d STRING`, `--date STRING`, `--date=STRING` | The time is `parse_date_ms(STRING, now)` (§5.8.1) instead of now |
+| `-t STAMP` | The time is `parse_stamp_ms(STAMP, now)`: `[[CC]YY]MMDDhhmm[.ss]` read as UTC against the current virtual year; the §5.8.1 field bounds apply (`DD` 01-31 then rollover, `hh` as there, `mm`/`ss` 00-59) and the seconds default to 0 |
+| `-r REFFILE` | The time is REFFILE's `stat(follow = true).mtime_ms` |
 
+For a short value option the value is always the **next word**: bytes attached after the option letter
+in the same word are discarded, so `-d1965-03-04` takes the following word as its date text and that
+word is not a FILE operand (`ref` for `-d` and `-t`, case `l9b-s5/14`; `-r` is scanned the same way by
+the same parser shape, `unverified`). The long `--date` keeps its `=` and separate forms (`ref`).
 `-d`, `-t` and `-r`: the last one given wins. This is `GNU` where it counts (`P-L9b-11`): the reference
 consumes `-r` and `-t` **and ignores them** (times stay "now", a missing reference file and a garbage
 stamp are alike silent), and its `-d` reads `@`-numbers as JavaScript year strings (`touch -d @0` sets
 2000-01-01, `@60` sets 1960). The failures of this command (status 1, nothing touched, before any VFS
-call): no FILE operand → `touch: missing operand`; an unparseable `-d` →
+call): no FILE operand → `touch: missing file operand` (`ref`, cases `l9b-s5/14` and `l9b-s5/16`); an unparseable `-d` →
 `touch: invalid date format '<STRING as typed>'` (this text is the reference's own for the strings even
 its parser rejects, `ref`); an unparseable `-t` → `touch: invalid date format '<STAMP>'` (same text,
 `GNU` row); `-r` whose stat fails →
 `touch: failed to get attributes of '<REFFILE>': <reason>` with the §4.2 reason words (`GNU` row). A
 value-taking option with no following word is `touch: option requires an argument -- '<letter>'`,
-status 1 (`unverified`; the slice records it and amends if needed).
+status 1 (`ref`, case `l9b-s5/17` for `-d`).
 
 Per operand (the "now" of §4.4, one time `t` computed once per invocation): `stat(follow = true)`.
 
@@ -1301,8 +1310,8 @@ MODE grammar (`ref`):
 3. Anything else (`999`, `u`, `q+x`, `g=u`): `chmod: invalid mode: '<MODE as typed>'`, status 1,
    nothing touched.
 
-Missing words (`ref`): no MODE → `chmod: missing operand`; MODE and no FILE → `chmod: missing operand
-after '<MODE as typed>'`; both status 1.
+Missing words (`ref`, case `l9b-s5/21`): no MODE and MODE with no FILE both give the plain
+`chmod: missing operand` (no `after '<MODE>'` form); both status 1.
 
 Per FILE: `VfsAccess::chmod(FILE, new_mode)`. The octal form replaces the mode wholesale (the full
 `u32` of row 1) and needs no stat. The symbolic form computes `new_mode` from a **fresh**
@@ -1325,10 +1334,9 @@ target like any operand (V15), never as a link entry. A non-directory operand un
 alone (no walk).
 With `-v`, each success prints `mode of '<path>' changed to <mode>\n` where `<mode>` is the resulting
 mode zero-padded to four octal digits (wider when the value needs it) and `<path>` is the operand as
-typed — under `-R`, the operand joined with the descendant's part below it (the walk key with the
-operand's canonical prefix, from `VfsAccess::real_path(operand)`, stripped — display only, never the
-mutation path or its base mode; any error from that call, or a prefix that does not strip, prints the
-walk key itself; `unverified` for descendants) (`ref` for a
+typed for the operand itself — under `-R` a descendant prints its absolute walk key itself, never an
+operand-joined path and with no `real_path` call (`ref`, case `l9b-s5/22`: `tree3` as typed, then
+`/home/user/tree3/f.txt` and below) (`ref` for a
 plain operand: `0640`; the always-"changed" wording is the reference's, §9.2).
 
 ### 5.25 `mktemp` (S5)
@@ -1342,7 +1350,7 @@ sequence across runs of the same script (`sandbox`, `S-L9b-3`; the reference use
 is enforced by the create itself, below, not by the alphabet.
 
 Scan (`ref`): `--help` rule first; also `-h` prints the help and `--version` prints exactly
-`mktemp (just-bash coreutils) 1.0\n` and exits 0 (both stop wherever they stand, even after the
+`mktemp (just-bash) 9.4\n` and exits 0 (`ref`, case `l9b-s5/28`; both stop wherever they stand, even after the
 template). Bundles are scanned; `p` takes the rest of its word or the next word. `--tmpdir` takes a
 value only in the `=DIR` form (a separate word after it is the TEMPLATE, `ref`); `--suffix` likewise
 (`=` or separate — `unverified` for the separate form, the spec allows it as GNU does).
@@ -1358,18 +1366,19 @@ value only in the `=DIR` form (a separate word after it is the TEMPLATE, `ref`);
 
 **Template resolution** (`ref`). The template defaults to `tmp.XXXXXXXXXX` (ten `X`). The temp directory
 is: the `-p`/`--tmpdir` value when given, else `$TMPDIR` when `-t` or a bare `--tmpdir` is given, else
-`/tmp`; with a bare template and no `-p`/`-t` it is also `/tmp`. When the template contains a `/` it is
+`/tmp`. A **given** template with no `/` stays relative to the cwd unless `-p`, `--tmpdir` or `-t` is
+given — every other option (`-d`, `-u`, `-q`, `--suffix`, or none) keeps it relative (`ref`, cases
+`l9b-s5/25` and `l9b-s5/27`; the §5.34 help text states the same rule): `mktemp foo.XXXXXX` and
+`mktemp -d baz.XXXXXX` print `foo.AbC…`/`baz.…`, while the **default** template (no template word) is
+placed in the temp directory, so plain `mktemp` prints `/tmp/tmp.…`. When the template contains a `/` it is
 used as written and the temp directory does not apply (unless `-p` is given, which makes it
-`<DIR>/<template>`). When it has no `/` it becomes `<tempdir>/<template>` — except a template given
-without any option at all stays relative to the cwd (`mktemp foo.XXXXXX` prints `foo.AbC…`, while plain
-`mktemp` prints `/tmp/tmp.…`). `-t` strips any directory part from the template (`unverified`). What is
+`<DIR>/<template>`). Only under `-p`/`--tmpdir`/`-t` (or for the default template) does a template with
+no `/` become `<tempdir>/<template>`. `-t` strips any directory part from the template (`unverified`). What is
 printed is the path as constructed (relative stays relative). The temp directory is **never created**:
 with no `/tmp` in the volume, plain `mktemp` fails (`ref`).
 
-**Failures** (status 1, suppressed text under `-q`): a second template word →
-`mktemp: too few X's in template '<second word>'` is *not* the text: extra operands are diagnosed as
-`mktemp: extra operand '<second word>'` (`unverified` text, the probe fixed only the status and the
-template error below; the slice records it and amends). A template (after suffix removal) whose final
+**Failures** (status 1, suppressed text under `-q`): a second template word is diagnosed as
+`mktemp: too many templates` with no quoted word (`ref`, case `l9b-s5/25`). A template (after suffix removal) whose final
 component does not end with a run of at least three `X`:
 `mktemp: too few X's in template '<template as typed>'`. A suffix containing `/`:
 `mktemp: invalid suffix '<suffix>', contains directory separator`. Creation: try up to
@@ -1379,7 +1388,8 @@ to `mktemp`) with `VfsAccess::create_exclusive(path, 0o600, false)`
 for a file (the `directory` argument of the kernel call), `VfsAccess::mkdir(path, false, Some(0o700))`
 for `-d`; `Exists` retries with fresh draws, any
 other code (or exhaustion) gives `mktemp: failed to create file via template '<template as typed>':
-<reason>` (`directory` for `-d`), the §4.2 reason words, status 1. With `-u` one name is minted and
+<reason>` (`directory` for `-d`), the §4.2 reason words, status 1; when no template word was given the
+quoted name is the default `tmp.XXXXXXXXXX` (`ref`, case `l9b-s5/26`: `mktemp -p missing`). With `-u` one name is minted and
 printed with no creation and no existence check. On success the printed name plus `\n` is the only
 output.
 
