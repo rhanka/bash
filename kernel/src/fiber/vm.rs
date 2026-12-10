@@ -776,7 +776,7 @@ impl Fiber {
                     }
                     self.hit("bash:cmd:FunctionDef")?;
                     let Command::FunctionDef { name, body, redirs } = ast.commands[def.0 as usize] else {
-                        unreachable!()
+                        return Err(Fail::Unsupported("internal: function definition frame"));
                     };
                     if self.opts.posix && is_special_builtin(ast.bytes(name)) {
                         return self.special_name_def(ast, name);
@@ -786,7 +786,7 @@ impl Fiber {
                     self.vm.functions.try_insert(key, FuncBody { prog, body, redirs })?;
                     self.last_exit = 0;
                 }
-                _ => unreachable!(),
+                _ => return Err(Fail::Unsupported("internal: io frame")),
         }
         Ok(None)
     }
