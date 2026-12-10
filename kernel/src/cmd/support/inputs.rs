@@ -4,7 +4,7 @@ use super::{limit, write_stderr_parts};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::Code;
 use crate::limits::I_INPUT_BYTES;
-use crate::mem::{KBytes, KChunks, KVec, MemError};
+use crate::mem::{KBytes, KChunks, KVec, MemError, TryClone};
 
 /// Meaning of the operand `-` for a command.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub(crate) struct Inputs {
     inputs: KVec<Input>,
     failed: KVec<usize>,
     stdin_done: bool,
+    repeat_stdin: bool,
+    stdin_cache: Option<KChunks>,
 }
 
 impl Inputs {
@@ -34,12 +36,28 @@ impl Inputs {
         Ok(Self {
             cmd, operands, dash, cursor: 0, in_flight: None, aggregate: 0,
             inputs: KVec::new_in(budget), failed: KVec::new_in(budget), stdin_done: false,
+            repeat_stdin: false, stdin_cache: None,
         })
     }
 
+    /// Opt-in: every `-` operand receives the full standard input (the reference behaviour
+    /// of `comm` and `join`), instead of draining it at the first `-`.
+    pub(crate) fn set_repeat_stdin(&mut self) { self.repeat_stdin = true; }
+
     fn take_stdin(&mut self, ctx: &mut CmdCtx<'_>, operand: Option<usize>) -> Result<(), Fail> {
         let budget = ctx.live_budget().clone();
-        let data = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
+        let data = if self.repeat_stdin && operand.is_some() {
+            match &self.stdin_cache {
+                Some(cached) => cached.try_clone()?,
+                None => {
+                    let drained = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
+                    self.stdin_cache = Some(drained.try_clone()?);
+                    drained
+                }
+            }
+        } else {
+            core::mem::replace(ctx.stdin(), KChunks::new_in(&budget))
+        };
         let units = data.len().div_ceil(BYTE_CHUNK as u64);
         ctx.charge_work(if operand.is_none() { units.max(1) } else { units })?;
         self.inputs.try_push(Input { operand, data })?;
@@ -101,6 +119,8 @@ impl Inputs {
         Ok(None)
     }
 
+    /// Index of the first unreadable operand, if any (failures are recorded in operand order).
+    pub(crate) fn first_failed(&self) -> Option<usize> { self.failed.first().copied() }
     #[allow(dead_code)]
     pub(crate) fn operands(&self) -> &[KBytes] { &self.operands }
     /// Inputs that were read, in operand order. Unreadable operands are absent.

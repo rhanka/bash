@@ -7,9 +7,11 @@ mod count;
 pub(crate) mod cut_list;
 pub(crate) mod cut_ops;
 mod inputs;
+pub(crate) mod lines;
 mod slice;
 mod slice_opts;
 mod slice_scan;
+pub(crate) mod tabs;
 pub(crate) mod utf8;
 pub(crate) mod wc_fmt;
 #[allow(unused_imports)]
@@ -111,6 +113,47 @@ pub(crate) fn invalid_bundle_opt(ctx: &mut CmdCtx<'_>, cmd: &str, rest: &[u8]) -
         _ => 1.min(rest.len()),
     };
     invalid_short(ctx, cmd, rest.get(..len).unwrap_or(rest))
+}
+
+/// Status 1 with `<cmd>: ENOENT: no such file or directory, open '<path>'\n`, where
+/// `<path>` is `operand` resolved against the cwd (or the operand itself when resolution fails).
+pub(crate) fn enoent_error(ctx: &mut CmdCtx<'_>, cmd: &str, operand: &[u8]) -> Result<CmdPoll, Fail> {
+    let resolved = ctx.vfs().resolve(ctx.cwd(), operand).unwrap_or_else(|_| {
+        let mut v = KBytes::new_in(ctx.live_budget());
+        let _ = v.try_extend_from_slice(operand);
+        v
+    });
+    write_stderr_parts(ctx, &[cmd.as_bytes(), b": ENOENT: no such file or directory, open '", resolved.as_slice(), b"'\n"])?;
+    Ok(CmdPoll::Done(1))
+}
+
+/// Fails with the output-size limit when `len` exceeds the smaller of the output and string caps.
+pub(crate) fn check_out_cap(ctx: &CmdCtx<'_>, cmd: &str, len: u64) -> Result<(), Fail> {
+    use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
+    let (out_cap, str_cap) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
+    let (cap, cname) = if out_cap <= str_cap { (out_cap, "maxOutputSize") } else { (str_cap, "maxStringLength") };
+    if len > cap { return Err(limit(ctx, cmd, "output size", cap, true, cname)); }
+    Ok(())
+}
+
+/// JS `parseInt(s, 10)` over bytes: skip ASCII whitespace, an optional sign, then digits.
+/// The magnitude saturates at `i64::MAX`; `None` when no digit follows the sign.
+pub(crate) fn parse_js_int(s: &[u8]) -> Option<i64> {
+    let mut i = 0usize;
+    while matches!(s.get(i), Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)) { i = i.saturating_add(1); }
+    let neg = matches!(s.get(i), Some(b'-'));
+    if matches!(s.get(i), Some(b'-' | b'+')) { i = i.saturating_add(1); }
+    let mut v: u64 = 0;
+    let mut any = false;
+    while let Some(&b) = s.get(i) {
+        if !b.is_ascii_digit() { break; }
+        any = true;
+        v = v.saturating_mul(10).saturating_add(u64::from(b - b'0'));
+        i = i.saturating_add(1);
+    }
+    if !any { return None; }
+    let capped = v.min(i64::MAX as u64);
+    Some(if neg { -(capped as i64) } else { capped as i64 })
 }
 
 /// Status `status` with `<cmd>: <text>\n` on stderr.
