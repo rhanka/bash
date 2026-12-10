@@ -201,11 +201,6 @@ fn quote_kv(s: &[u8], key: bool, out: &mut KBytes) -> Result<(), Fail> {
     dq_body(s, out)
 }
 
-/// True when any byte needs ANSI-C quoting (L6a §5.0).
-pub(super) fn has_ctrl(s: &[u8]) -> bool {
-    s.iter().any(|&b| ctrl(b))
-}
-
 /// `$'...'` with named escapes for the usual controls and octal for the rest.
 pub(super) fn ansi_c_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     out.try_extend_from_slice(b"$'")?;
@@ -247,14 +242,6 @@ fn dq_body(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     Ok(out.try_push(b'"')?)
 }
 
-/// Double-quoted declaration value: ANSI-C form when a control byte is present (L6a §5.0).
-pub(super) fn dq_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
-    if has_ctrl(s) {
-        return ansi_c_value(s, out);
-    }
-    dq_body(s, out)
-}
-
 /// Single-quoted body with `'\''` escapes (shared by bare values and associative keys).
 fn sq_body(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     out.try_push(b'\'')?;
@@ -266,26 +253,6 @@ fn sq_body(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
         }
     }
     Ok(out.try_push(b'\'')?)
-}
-
-/// Bare-word declaration value: ANSI-C form for controls, raw for the safe set, else single-quoted.
-pub(super) fn shell_word_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
-    if has_ctrl(s) {
-        return ansi_c_value(s, out);
-    }
-    let safe = |b: u8| b.is_ascii_alphanumeric() || b"_/.:-@%+,=".contains(&b);
-    if !s.is_empty() && s.iter().all(|&b| safe(b)) {
-        return Ok(out.try_extend_from_slice(s)?);
-    }
-    sq_body(s, out)
-}
-
-/// Associative key in declaration listings: always single-quoted form (L6a §5.0).
-pub(super) fn assoc_key_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
-    if has_ctrl(s) {
-        return ansi_c_value(s, out);
-    }
-    sq_body(s, out)
 }
 
 /// `@E`: backslash escapes of `$'...'` strings (unknown escapes stay as written).

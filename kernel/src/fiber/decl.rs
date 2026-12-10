@@ -1090,17 +1090,6 @@ impl Fiber {
 
 }
 impl Fiber {
-    fn write_line(&mut self, parts: &[&[u8]]) -> Result<(), Fail> {
-        let len: usize = parts.iter().map(|p| p.len()).sum();
-        if !self.out_len_ok(len as u64) {
-            return Err(Fail::Output);
-        }
-        for part in parts {
-            self.write_out(Chan::Stdout, part)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn listing_no_operands(&mut self, kind: DeclKind, flags: &DeclFlags) -> Result<(), Fail> {
         match kind {
             DeclKind::Local => {
