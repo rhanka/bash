@@ -40,8 +40,10 @@ test("P-L9b-9: one bad file does not stop a good file", async () => {
   assert.equal(await bash.fs.readFile("/home/user/good.txt"), "hi\n");
 });
 
-test("tee -a on a bad path diagnoses the same way", async () => {
-  const { result } = await run({}, "printf 'hi\\n' | tee -a no/dir/f.txt; echo \"[$?]\"");
+test("tee -a on a bad path diagnoses the same way and creates nothing", async () => {
+  const { bash, result } = await run({}, "printf 'hi\\n' | tee -a no/dir/f.txt; echo \"[$?]\"");
   assert.equal(result.stdout, "hi\n[1]\n");
   assert.equal(result.stderr, "tee: cannot write 'no/dir/f.txt': No such file or directory\n");
+  assert.equal(await bash.fs.exists("/home/user/no/dir/f.txt"), false);
+  assert.equal(await bash.fs.exists("/home/user/no"), false);
 });
