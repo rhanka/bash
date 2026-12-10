@@ -241,3 +241,48 @@ pub(crate) fn parse_date_ms(text: &[u8], now_ms: i64) -> Option<i64> {
 /// against `now_ms` for the year of the 8-digit form. Field overflows roll
 /// over; only the digit shape is validated. Its consumer is `touch` (S5).
 #[allow(dead_code)]
+pub(crate) fn parse_stamp_ms(text: &[u8], now_ms: i64) -> Option<i64> {
+    let (digits, extra_secs) = match text.iter().position(|&b| b == b'.') {
+        Some(dot) => {
+            let frac = text.get(dot + 1..)?;
+            if frac.is_empty() || frac.len() > 2 || !frac.iter().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let mut value: i64 = 0;
+            for &b in frac { value = value * 10 + i64::from(b - b'0'); }
+            (text.get(..dot)?, value)
+        }
+        None => (text, 0),
+    };
+    if !digits.iter().all(|b| b.is_ascii_digit()) { return None; }
+    let group = |at: usize| -> Option<i64> {
+        let hi = i64::from(*digits.get(at)? - b'0');
+        let lo = i64::from(*digits.get(at + 1)? - b'0');
+        Some(hi * 10 + lo)
+    };
+    let (year, at) = match digits.len() {
+        8 => (crate::format::civil_from_timestamp(now_ms.div_euclid(1_000), 0).year, 0),
+        10 => {
+            let yy = group(0)?;
+            (if yy >= 69 { 1900 + yy } else { 2000 + yy }, 2)
+        }
+        12 => {
+            let cc = group(0)?;
+            let yy = group(2)?;
+            (cc * 100 + yy, 4)
+        }
+        _ => return None,
+    };
+    let month = group(at)?;
+    let day = group(at + 2)?;
+    let hour = group(at + 4)?;
+    let minute = group(at + 6)?;
+    // Rollover: normalize the month into the year, the day and the time
+    // through the day count and the second total.
+    let total_months = year * 12 + (month - 1);
+    let y2 = total_months.div_euclid(12);
+    let m2 = total_months.rem_euclid(12) as u32 + 1;
+    let days = days_from_civil(y2, m2, day as u32);
+    assemble(days, hour * 3600 + minute * 60 + extra_secs, 0)
+}
+
