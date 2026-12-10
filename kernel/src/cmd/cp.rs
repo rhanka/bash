@@ -51,7 +51,6 @@ fn err_parts(ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) -> Result<(), Fail> {
 pub(crate) enum Mode {
     Cp,
     Mv,
-    Ln,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,17 +95,6 @@ pub(crate) fn start_generic(
         }
         Shape::Plain if scanned.operands.is_empty() => {
             return err_usage(ctx, cmd, b"missing operand", 1);
-        }
-        Shape::Ln => {
-            if scanned.operands.len() < 2 {
-                return err_usage(ctx, cmd, b"missing file operand", 1);
-            }
-            if scanned.operands.len() > 2 {
-                let third = scanned.operands.get(2).map_or(b"".as_slice(), KBytes::as_slice);
-                ctx.charge_work(1)?;
-                err_parts(ctx, &[cmd.as_bytes(), b": extra operand '", third, b"'\n"])?;
-                return Ok(CmdPoll::Done(1));
-            }
         }
         _ => {}
     }
@@ -299,18 +287,7 @@ pub(crate) fn start_loop(
             return Ok(CmdPoll::Done(1));
         }
     }
-    let phase = match mode {
-        Mode::Cp | Mode::Mv => P_SRC_STAT,
-        Mode::Ln => {
-            if flags & F_FORCE != 0 {
-                P_REMOVE_LINK
-            } else if flags & F_SYMBOLIC != 0 {
-                P_CREATE
-            } else {
-                P_TARGET_STAT
-            }
-        }
-    };
+    let phase = P_SRC_STAT;
     let mut frame = Loop {
         mode,
         flags,
@@ -385,7 +362,6 @@ impl Loop {
         match self.mode {
             Mode::Cp => "cp",
             Mode::Mv => "mv",
-            Mode::Ln => "ln",
         }
     }
     pub(crate) fn next_src(&mut self) {
@@ -404,17 +380,6 @@ impl Loop {
                         VfsAccess::rename(ctx, self.src(), &self.cur_dest)?
                     } else {
                         VfsAccess::copy(ctx, self.src(), &self.cur_dest, self.flags & F_RECURSIVE != 0)?
-                    }
-                }
-            },
-            Mode::Ln => match self.phase {
-                P_REMOVE_LINK => VfsAccess::remove(ctx, self.link(), false, true)?,
-                P_TARGET_STAT => VfsAccess::stat(ctx, self.target(), false)?,
-                _ => {
-                    if self.flags & F_SYMBOLIC != 0 {
-                        VfsAccess::symlink(ctx, self.target(), self.link())?
-                    } else {
-                        VfsAccess::hard_link(ctx, self.target(), self.link())?
                     }
                 }
             },
@@ -562,7 +527,6 @@ impl CmdFrame for Loop {
                             Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
                             ready => match self.mode {
                                 Mode::Cp | Mode::Mv => self.reply_cp(ctx, phase, ready)?,
-                                Mode::Ln => self.reply_ln(ctx, phase, ready)?,
                             },
                         }
                     }
