@@ -1,0 +1,17 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/getopts-function-scope",
+  "steps": [
+    {
+      "script": "g(){ local OPTIND; OPTIND=1; set -- -x -y; while getopts \"xy\" q; do echo \"fn:$q:$OPTIND\"; done; echo \"fnend:$q:$OPTIND\"; }; set -- -a -b; OPTIND=1; unset __GETOPTS_CHARINDEX; g; echo \"outer:$OPTIND:$o:$@\"; getopts \"ab\" o; echo \"resume:$o:$OPTIND\"; f(){ local OPTIND; OPTIND=1; set -- -x -y; while getopts \"xy\" q; do echo \"in:$q\"; done; }; set -- -ab -c; OPTIND=1; unset __GETOPTS_CHARINDEX; getopts \"abc\" o; echo \"o1:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; f; echo \"mid:$OPTIND:${__GETOPTS_CHARINDEX-unset}\"; getopts \"abc\" o; echo \"o2:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; getopts \"abc\" o; echo \"o3:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; set -- -a -b; OPTIND=1; unset __GETOPTS_CHARINDEX; out=$(getopts \"ab\" o; echo \"sub:$o:$OPTIND\"); echo \"cap:$out:$OPTIND:$o\"; getopts \"ab\" o; echo \"after:$o:$OPTIND\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "getopts"
+  ],
+  "title": "getopts function scope: local OPTIND loop, shared charindex cursor across the boundary, command substitution isolation"
+}

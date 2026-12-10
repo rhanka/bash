@@ -1,0 +1,20 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "id": "l6b1/getopts-basic-loop",
+  "steps": [
+    {
+      "script": "set -- -a -b val -c rest; OPTIND=1; unset __GETOPTS_CHARINDEX; while getopts \"ab:c\" o; do echo \"o:$o:$OPTARG:$OPTIND\"; done; echo \"final:$o:$OPTARG:$OPTIND:$@\"; set -- -abval; OPTIND=1; unset __GETOPTS_CHARINDEX; while getopts \"ab:c\" o; do echo \"b2:$o:$OPTARG:$OPTIND:$__GETOPTS_CHARINDEX\"; done; echo \"end2:$OPTIND:$@\"; set -- -ab; OPTIND=1; unset __GETOPTS_CHARINDEX; while getopts \"ab\" o; do echo \"b3:$o:$OPTIND:$__GETOPTS_CHARINDEX\"; done; echo \"end3:$OPTIND:$@\""
+    },
+    {
+      "script": "set -- -a -b val -c rest; OPTIND=1; unset __GETOPTS_CHARINDEX; while getopts \"ab:c\" o; do :; done; shift $((OPTIND-1)); echo \"rem:$?:$@\""
+    }
+  ],
+  "tags": [
+    "l6b1-s2",
+    "getopts"
+  ],
+  "title": "getopts basic loops over positionals, attached and bundled forms; shift finisher step pending L6b-2"
+}
