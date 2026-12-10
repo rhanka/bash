@@ -115,6 +115,76 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
             return support::usage_error(ctx, "seq", &msg, 1);
         }
     }
-    let _ = (first, increment, last);
-    Ok(CmdPoll::Done(0))
+    let decimals = decimals_of(first, ctx)?
+        .max(decimals_of(increment, ctx)?)
+        .max(decimals_of(last, ctx)?);
+    let width = if equal_width {
+        let first_text = fmt_f64_fixed(first, decimals, ctx.live_budget())
+            .map_err(|err| Fail::Mem(err.into_mem_error()))?;
+        let last_text = fmt_f64_fixed(last, decimals, ctx.live_budget())
+            .map_err(|err| Fail::Mem(err.into_mem_error()))?;
+        int_digits(first_text.as_str().as_bytes())
+            .max(int_digits(last_text.as_str().as_bytes()))
+    } else {
+        0
+    };
+    let separator: &[u8] = match sep_loc {
+        Some(_) => support::slice_loc(&args, sep_loc),
+        None => b"\n",
+    };
+    let mut out = KChunks::new_in(&budget);
+    let max_loop = crate::limits::index_of("maxLoopIterations")
+        .and_then(|ix| ctx.limits().vals.get(ix).copied())
+        .unwrap_or(u64::MAX);
+    let mut x = first;
+    let mut steps: u64 = 0;
+    let mut first_value = true;
+    loop {
+        // The reference compares with an absolute 1e-10 tolerance, so a value
+        // accumulated a rounding error past the endpoint is still printed.
+        if increment > 0.0 { if x > last + 1e-10 { break; } } else if x < last - 1e-10 { break; }
+        steps += 1;
+        if steps > max_loop {
+            return Err(support::limit(ctx, "seq", "iteration", max_loop, false, "maxLoopIterations"));
+        }
+        ctx.charge_work(1)?;
+        let text = fmt_f64_fixed(x, decimals, ctx.live_budget())
+            .map_err(|err| Fail::Mem(err.into_mem_error()))?;
+        let bytes = text.as_str().as_bytes();
+        if !first_value {
+            out.try_append(separator)?;
+        }
+        first_value = false;
+        let sign = usize::from(matches!(bytes.first(), Some(&b'-') | Some(&b'+')));
+        let pad = width.saturating_sub(int_digits(bytes));
+        out.try_append(bytes.get(..sign).unwrap_or(b""))?;
+        for _ in 0..pad { out.try_append(b"0")?; }
+        out.try_append(bytes.get(sign..).unwrap_or(b""))?;
+        x += increment;
+    }
+    if steps > 0 {
+        out.try_append(b"\n")?;
+    }
+    let total = out.len();
+    let (max_out, max_str) = (ctx.limits().vals[I_OUTPUT_SIZE], ctx.limits().vals[I_STRING_LENGTH]);
+    let (cap, lim) = if max_out <= max_str { (max_out, "maxOutputSize") } else { (max_str, "maxStringLength") };
+    if total > cap {
+        return Err(support::limit(ctx, "seq", "output size", cap, true, lim));
+    }
+    if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
+    let mut frame = SeqFrame { data: out, written: 0 };
+    let poll = frame.resume(ctx, None)?;
+    if !matches!(poll, CmdPoll::Done(_)) {
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
+        ctx.suspend(dyn_frame(boxed));
+    }
+    Ok(poll)
+}
+
+struct SeqFrame { data: KChunks, written: u64 }
+
+impl CmdFrame for SeqFrame {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        support::flush_chunks(ctx, &self.data, &mut self.written)
+    }
 }
