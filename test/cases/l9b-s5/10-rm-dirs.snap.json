@@ -1,6 +1,6 @@
 {
   "case": "l9b-s5/10-rm-dirs",
-  "caseHash": "b4d00170bfc5b6f069cc894a84a9b3a31dae40713f55035567c04a5a3fa773ae",
+  "caseHash": "437347e48f832d53a64598115c6f8e17f8dbbe54bf095abf9344380a26ca81a7",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
