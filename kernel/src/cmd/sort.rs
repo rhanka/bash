@@ -318,23 +318,10 @@ fn is_blank(b: u8) -> bool {
 
 /// Length in bytes of the character at `pos`: one UTF-8 scalar, or one byte when invalid.
 fn char_len(line: &[u8], pos: usize) -> usize {
-    let Some(&b) = line.get(pos) else { return 0 };
-    if b < 0x80 {
-        return 1;
+    if line.get(pos).is_none() {
+        return 0;
     }
-    let want = match b {
-        0xC2..=0xDF => 2,
-        0xE0..=0xEF => 3,
-        0xF0..=0xF4 => 4,
-        _ => return 1,
-    };
-    match line.get(pos..pos + want) {
-        Some(slice) => match core::str::from_utf8(slice) {
-            Ok(s) if s.chars().count() == 1 => want,
-            _ => 1,
-        },
-        None => 1,
-    }
+    crate::regex::decode_scalar(line, pos).1
 }
 
 fn advance_chars(line: &[u8], mut pos: usize, mut count: u32) -> usize {
