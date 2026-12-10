@@ -1,0 +1,32 @@
+{
+  "id": "l9b-s2/22-printf-v-scope",
+  "title": "printf -v scope behaviour",
+  "tags": [
+    "s2",
+    "printf"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "steps": [
+    {
+      "script": "f() { local out=loc; printf -v out inner; printf '%s' \"$out\"; }; out=glob; f; printf ':%s' \"$out\""
+    },
+    {
+      "script": "g() { printf -v gv made; }; g; printf '%s' \"$gv\""
+    },
+    {
+      "script": "declare -i n=0; printf -v n '2+3'; printf '%s' \"$n\""
+    },
+    {
+      "script": "printf -v pv x | cat; printf '[%s]' \"$pv\""
+    },
+    {
+      "script": "a=(one two); printf -v a newval; printf '[%s][%s][%s]' \"$a\" \"${a[0]}\" \"${a[1]}\""
+    },
+    {
+      "script": "declare -n r=target; target=old; printf -v r newval; printf '[%s][%s]' \"$r\" \"$target\"; declare -p r"
+    }
+  ]
+}
