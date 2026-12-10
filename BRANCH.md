@@ -1,21 +1,41 @@
-# docs: L9b lot spec, remaining leaf tier-1 commands
+# feat: L9b slice S5 — mkdir rmdir rm touch chmod mktemp
 
 ## Objective
-Write `spec/lots/L9b.md`, the lot spec for the leaf tier-1 commands that remain
-after L9b-1 slices S1-S3 merged, split into parallel Ember build slices.
+Implement slice S5 of lot L9b (spec/lots/L9b.md sections 5.20-5.25): the six
+create/remove/metadata commands `mkdir`, `rmdir`, `rm`, `touch`, `chmod`,
+`mktemp`, with the shared support modules `fs_err` (owner) and `date_parse`
+(identical-file rule), the `CmdCtx::next_random` accessor, 30 oracle cases in
+`test/cases/l9b-s5/`, a parity replay test and direct tests. Size cap for the
+slice: 5300 gzip bytes on `dist/js/kernel/kernel.core.wasm`; at most 1200
+hand-written changed lines (recorded snapshots are generated output).
 
 ## Scope / Guardrails
-- Scope limited to one new spec file and this branch file. No code, no cases.
-- Make-only workflow; branch work in worktree `tmp/spec-l9b`.
-- Commits via `make commit`; no AI/agent attribution (hook + CI).
+- Scope limited to the Allowed Paths below; spec/lots/L9b.md is the contract.
+- Make-only workflow; branch work in worktree `tmp/l9b-s5` (branch
+  `feat/l9b-s5-create-remove`, based on `spec/l9b`).
+- Commits via the lane clone (`tmp/lane-clone`), at most 150 changed lines
+  each, author/committer `Fabien Antoine <fabien.antoine@m4x.org>`, no
+  AI/agent attribution (hook + CI).
 - Zero Python. All new text in English.
-- Behaviour evidence comes only from black-box oracle probes run in
-  `tmp/probe/` (case files recorded with `tools/parity-record.mjs` against the
-  just-bash adapter); no reference source was read.
+- Behaviour evidence: the lot spec rows, our case files, and black-box runs
+  of `tools/parity-record.mjs` against the just-bash adapter. No reference
+  source is read or copied.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `spec/lots/L9b.md`
+  - `kernel/src/cmd/mod.rs` (only spec section 2.4 items 1-2: the
+    `COVERAGE_FEATURES.len()` literal and the S5 `CmdCtx` accessor)
+  - `kernel/src/cmd/support/mod.rs` (only module lines of `fs_err` and
+    `date_parse`)
+  - `kernel/src/cmd/{mkdir,rmdir,rm,touch,chmod,mktemp}.rs`
+  - `kernel/src/cmd/support/fs_err.rs`
+  - `kernel/src/cmd/support/date_parse.rs` (identical-file rule; S2 owns it)
+  - `test/cases/l9b-s5/**`
+  - `test/parity/l9b-s5.test.mjs`
+  - `test/l9b-s5-*.test.mjs`
+  - `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (only spec section 2.4 item 4)
+  - `test/parity/exclusions.json` (only removal of this slice's own
+    `pending-l9b-s5` entries, if any are present)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -23,9 +43,16 @@ after L9b-1 slices S1-S3 merged, split into parallel Ember build slices.
   - `.github/workflows/**`
   - `.githooks/**`
   - `LICENSE`
-  - `kernel/**`, `host/**`, `test/**`, `tools/**`, `harness/**`, `spec/lots/L9b-1.md`
+  - `DIVERGENCES.md` (rows are registered by the conductor, never here)
+  - `kernel/build.rs`, `kernel/src/mem/**`, `kernel/src/fs.rs`,
+    `kernel/src/limits.rs`, `kernel/src/num/**`, `kernel/src/format/**`,
+    `kernel/src/base64.rs`, `kernel/src/regex/**`, `kernel/src/glob/**`,
+    `kernel/src/fiber/**`, `kernel/src/fiber.rs`, every other file of
+    `kernel/src/cmd/` (including other slices' files and the L9b-1 support
+    files), `host/**`, `types/**`, `wit/**`, `tools/**`, `harness/**`, and
+    every other entry of `test/parity/exclusions.json`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `DIVERGENCES.md` (divergence rows are registered by the conductor, never here)
+  - none beyond the Forbidden list above
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
@@ -37,14 +64,27 @@ after L9b-1 slices S1-S3 merged, split into parallel Ember build slices.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm worktree `tmp/spec-l9b` (branch `spec/l9b`, at `origin/main`).
+  - [x] Confirm worktree `tmp/l9b-s5`, branch `feat/l9b-s5-create-remove` on `spec/l9b`.
   - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
-- [x] **Lot 1 — Evidence**
-  - [x] Tier-1 accounting against study 3.1, `spec/lots/L9b-1.md` and `main`.
-  - [x] Black-box oracle probes in `tmp/probe/` (help, s1-s7, m1-m9, coverage).
-- [x] **Lot 2 — Spec**
-  - [x] Write `spec/lots/L9b.md` in commits of at most 150 changed lines.
-  - [x] Lot gate: links, tables and case ids are internally consistent.
+  - [x] Baseline build: `gzip -9c dist/js/kernel/kernel.core.wasm | wc -c` = 406139; R4 panic sites = 3596.
+- [ ] **Lot 1 — Support**
+  - [ ] `CmdCtx::next_random` (spec section 4.4) and coverage count 225 -> 243.
+  - [ ] `kernel/src/cmd/support/fs_err.rs` (spec section 4.2).
+  - [ ] `kernel/src/cmd/support/date_parse.rs` (sections 5.8.1 and 5.23).
+  - [ ] Lot gate: `cargo test` for the kernel compiles; narrow `cargo test cmd` green.
+- [ ] **Lot 2 — mkdir, rmdir, rm**
+  - [ ] The three command files (sections 5.20-5.22) on the section 4.3 pattern.
+  - [ ] Lot gate: release build (`node tools/build.mjs`) green; manual smoke in node.
+- [ ] **Lot 3 — touch, chmod, mktemp**
+  - [ ] The three command files (sections 5.23-5.25).
+  - [ ] Lot gate: release build green; manual smoke in node.
+- [ ] **Lot 4 — Cases and tests**
+  - [ ] 30 case files `test/cases/l9b-s5/` (section 6.5), snapshots recorded with the oracle.
+  - [ ] `test/parity/l9b-s5.test.mjs` modelled on `test/parity/l9b1.test.mjs`, Group D direct assertions.
+  - [ ] `test/l9b-s5-direct.test.mjs`: stored touch times, mktemp modes/charset, exit codes, limitName.
+  - [ ] Registry assertions in `test/l2.test.mjs` / `test/l1b-exec.test.mjs` recomputed from the built registry.
+  - [ ] Lot gate: `node --test test/parity/l9b-s5.test.mjs test/l9b-s5-direct.test.mjs` green; negative controls quoted in the report.
 - [ ] **Lot N — Final validation**
-  - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
+  - [ ] Size delta at or under the 5300-byte cap; R4 delta reported (production/test split).
+  - [ ] Bundle the branch for the conductor; write `tmp/REPORT.md`.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
