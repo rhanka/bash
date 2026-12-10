@@ -40,11 +40,22 @@ Stacked on `feat/l9b-s2-num-time`. `date` + `support/date_parse` stay in the S2c
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
-- No exception declared. No `BR<n>-EX<k>` scope exception is expected; the
-  pre-authorised candidate of spec section 3 (`printf -v` inside a function
-  local) is not needed: the recorded case 22 steps 0-3 match the plain env-set
-  construction, and steps 4-5 are keyed locally as proposed rows
-  `P-L9b-18`/`P-L9b-19` in `test/parity/l9b-s2.test.mjs` (see `tmp/REPORT.md`).
+- `BR01-EX1` (review 118-r1 blocking 1): `kernel/src/fiber.rs` and
+  `kernel/src/fiber/vars.rs` may change. Reason: case 22 steps 4-5 as recorded
+  show `printf -v` chasing a nameref and `$a` reading the scalar set on an array
+  name; spec section 5.11 stops the lane on a chasing snapshot and no section
+  9.1 row covers the mismatch, so the behaviour is fixed instead of keying
+  invented rows `P-L9b-18`/`P-L9b-19`. The chase needs the fiber-private
+  nameref chain and subscript assignment, so it lands as the bounded
+  `Fiber::assign_from_command` helper pre-authorised in spec section 3 /
+  section 5.11; the scalar read lives in `vars.rs`. Impact: only `printf -v`
+  assignment targets and plain reads of a name carrying both a scalar and an
+  array change. Rollback: revert the exception commits; case 22 steps 4-5 then
+  need spec rows before they can be keyed. The `declare -p` tail of case 22
+  step 5 (and of the new case 26) is dropped instead: `declare -p` prints
+  nothing for every variable in the kernel today (probed), and print-mode
+  declare is the L6a lot's scope (`spec/lots/L6a.md` section 5.1), not S2b's;
+  the nameref proof stays in the step output and the env snapshots.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
