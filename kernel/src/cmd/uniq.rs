@@ -1,6 +1,5 @@
 use super::support::{self, lines::{ix_at, ix_count, line_bytes, line_frame, LineFrame, K_UNIQ}, Dash, Inputs};
 use super::{dyn_frame, CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome, VfsAccess, VfsPoll};
-use crate::fiber::BYTE_CHUNK;
 use crate::fs::Code;
 use crate::mem::TryClone;
 use crate::util::bytes_in;
@@ -164,14 +163,14 @@ pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Optio
                     if ctx.should_yield() { return Ok(CmdPoll::Yield); }
                     let Some(ix) = ix_at(&f.lines, f.li) else { break; };
                     let Some(inp) = f.inputs.inputs().first() else { break; };
-                    line_bytes(&inp.data, &ix, &mut f.cur)?;
+                    line_bytes(&inp.data, &ix, &mut f.line)?;
                     ctx.charge_work(1u64.saturating_add((ix.end.saturating_sub(ix.start)).div_ceil(256)))?;
-                    if f.run_len > 0 && same_line(f.fold, &f.run_first, &f.cur) {
+                    if f.run_len > 0 && same_line(f.fold, &f.run_first, &f.line) {
                         f.run_len = f.run_len.saturating_add(1);
                     } else {
                         emit_run(&mut f.out_buf, &f.run_first, f.run_len, f.count, f.repeated, f.unique)?;
                         f.run_first.clear();
-                        f.run_first.try_extend_from_slice(&f.cur)?;
+                        f.run_first.try_extend_from_slice(&f.line)?;
                         f.run_len = 1;
                     }
                     f.li = f.li.saturating_add(1);
@@ -184,14 +183,7 @@ pub(crate) fn resume(f: &mut LineFrame, ctx: &mut CmdCtx<'_>, mut outcome: Optio
         if f.phase == 2 {
             if f.write.is_none() {
                 let mut data = KBytes::new_in(ctx.live_budget());
-                let mut pos = 0u64;
-                let mut buf = [0u8; BYTE_CHUNK];
-                while pos < f.out_buf.len() {
-                    let n = f.out_buf.read_at(pos, &mut buf);
-                    if n == 0 { break; }
-                    data.try_extend_from_slice(buf.get(..n).unwrap_or(b""))?;
-                    pos = pos.saturating_add(n as u64);
-                }
+                for chunk in f.out_buf.chunks() { data.try_extend_from_slice(chunk)?; }
                 let path = match f.output.as_ref() { Some(o) => o.try_clone()?, None => bytes_in(b"", ctx.live_budget())? };
                 f.write = Some(VfsAccess::write_all(ctx, &path, &data, false, true, None, None)?);
             }

@@ -24,7 +24,7 @@ pub(crate) struct SliceFrame {
     pub(crate) line: KVec<u8>, pub(crate) rev: usize, pub(crate) text: bool,
     pub(crate) starts: KVec<usize>,
     pub(crate) run_len: u64, pub(crate) count: bool, pub(crate) repeated: bool, pub(crate) unique: bool, pub(crate) fold: bool,
-    pub(crate) run_first: KVec<u8>, pub(crate) cur: KVec<u8>,
+    pub(crate) run_first: KVec<u8>,
     pub(crate) output: Option<KBytes>, pub(crate) write: Option<VfsAccess>, pub(crate) write_failed: bool,
 }
 
@@ -39,7 +39,7 @@ pub(crate) fn line_frame(kind: u8, inputs: Inputs, b: &Budget) -> SliceFrame {
         line: KVec::new_in(b), rev: 0, text: false,
         starts: KVec::new_in(b),
         run_len: 0, count: false, repeated: false, unique: false, fold: false,
-        run_first: KVec::new_in(b), cur: KVec::new_in(b),
+        run_first: KVec::new_in(b),
         output: None, write: None, write_failed: false,
     }
 }
