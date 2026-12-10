@@ -418,3 +418,143 @@ struct TrFrame {
     finalized: bool,
     complement: bool,
     delete: bool,
+    has_second: bool,
+    squeeze_kind: u8,
+    s1: KVec<KBytes>,
+    s2: KVec<KBytes>,
+    input: KBytes,
+    in_pos: usize,
+    scanned: usize,
+    prev: KBytes,
+    out: KBytes,
+    written: usize,
+}
+
+fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
+    if support::wants_help(&args) {
+        return support::help(ctx, HELP);
+    }
+    let budget = ctx.live_budget().clone();
+    let mut frame = TrFrame {
+        args,
+        started: false,
+        finalized: false,
+        complement: false,
+        delete: false,
+        has_second: false,
+        squeeze_kind: 0,
+        s1: KVec::new_in(&budget),
+        s2: KVec::new_in(&budget),
+        input: KBytes::new_in(&budget),
+        in_pos: 0,
+        scanned: 0,
+        prev: KBytes::new_in(&budget),
+        out: KBytes::new_in(&budget),
+        written: 0,
+    };
+    let poll = frame.resume(ctx, None)?;
+    if !matches!(poll, CmdPoll::Done(_)) {
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
+        ctx.suspend(dyn_frame(boxed));
+    }
+    Ok(poll)
+}
+
+impl TrFrame {
+    fn in_set1(&self, ch: &[u8]) -> bool {
+        contains(&self.s1, ch) != self.complement
+    }
+
+    fn init(&mut self, ctx: &mut CmdCtx<'_>) -> Result<Option<CmdPoll>, Fail> {
+        let budget = ctx.live_budget().clone();
+        let (mut complement, mut delete, mut squeeze) = (false, false, false);
+        let mut operands: KVec<KBytes> = KVec::new_in(&budget);
+        let mut ended = false;
+        let mut i = 0usize;
+        while let Some(arg) = self.args.get(i) {
+            let a = arg.as_slice();
+            if ended || a == b"-" || !a.starts_with(b"-") {
+                operands.try_push(bytes_in(a, &budget)?)?;
+                i += 1;
+                continue;
+            }
+            if a == b"--" {
+                ended = true;
+                i += 1;
+                continue;
+            }
+            if a.starts_with(b"--") {
+                match a {
+                    b"--complement" => complement = true,
+                    b"--delete" => delete = true,
+                    b"--squeeze-repeats" => squeeze = true,
+                    _ => return Ok(Some(support::unknown_option(ctx, "tr", a)?)),
+                }
+                i += 1;
+                continue;
+            }
+            let rest = a.get(1..).unwrap_or(b"");
+            let mut j = 0usize;
+            while let Some(&c) = rest.get(j) {
+                match c {
+                    b'c' | b'C' => complement = true,
+                    b'd' => delete = true,
+                    b's' => squeeze = true,
+                    _ => return Ok(Some(support::invalid_bundle_opt(ctx, "tr", rest.get(j..).unwrap_or(b""))?)),
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        if operands.is_empty() {
+            return Ok(Some(support::usage_error(ctx, "tr", b"missing operand", 1)?));
+        }
+        if operands.len() == 1 && !delete && !squeeze {
+            return Ok(Some(support::usage_error(ctx, "tr", b"missing operand after SET1", 1)?));
+        }
+        let has_second = operands.len() >= 2;
+        let mut counter: u64 = 0;
+        let s1 = match operands.first() {
+            Some(first_set) => expand_set(ctx, first_set.as_slice(), false, 0, &mut counter)?,
+            None => KVec::new_in(&budget),
+        };
+        let mut s2: KVec<KBytes> = KVec::new_in(&budget);
+        if has_second {
+            if let Some(second) = operands.get(1) {
+                s2 = expand_set(ctx, second.as_slice(), true, s1.len(), &mut counter)?;
+            }
+        }
+        let input_len = ctx.stdin().len();
+        let max_input = lim(ctx, I_INPUT_BYTES);
+        let max_string = lim(ctx, I_STRING_LENGTH);
+        let c_in = max_input.min(max_string);
+        if input_len > c_in {
+            let name = if max_input <= max_string { "maxInputBytes" } else { "maxStringLength" };
+            return Err(support::limit(ctx, "tr", "input size", c_in, true, name));
+        }
+        let max_array = lim(ctx, I_ARRAY_ELEMENTS);
+        if s1.len() as u64 > max_array || s2.len() as u64 > max_array {
+            return Err(support::limit(ctx, "tr", "array element", max_array, false, "maxArrayElements"));
+        }
+        let chunks = core::mem::replace(ctx.stdin(), KChunks::new_in(&budget));
+        ctx.charge_work(input_len.div_ceil(BYTE_CHUNK as u64))?;
+        let mut input: KBytes = KBytes::new_in(&budget);
+        let mut buf = [0u8; BYTE_CHUNK];
+        let mut off: u64 = 0;
+        while off < input_len {
+            let n = chunks.read_at(off, &mut buf);
+            if n == 0 {
+                break;
+            }
+            if let Some(part) = buf.get(..n) {
+                input.try_extend_from_slice(part)?;
+            }
+            off += n as u64;
+        }
+        drop(chunks);
+        self.complement = complement;
+        self.delete = delete;
+        self.has_second = has_second;
+        self.squeeze_kind = if !squeeze {
+            0
+        } else if delete {
