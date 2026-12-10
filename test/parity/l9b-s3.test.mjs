@@ -7,6 +7,7 @@ import { Bash } from "@sentropic/bash";
 import { buildReport, evaluateCase, writeReport } from "../../harness/parity/replay.mjs";
 import sentropic from "../../harness/parity/sentropic-adapter.mjs";
 import { loadCases } from "../../harness/parity/validate.mjs";
+import { bash as ktBash } from "../kt.mjs";
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const casesDir = path("../cases/l9b-s3");
@@ -113,11 +114,75 @@ test("l9b-s3 rev scan rows pinned by probe", async () => {
   }
 });
 
+function statusProbe() {
+  const last = {};
+  const hooks = {
+    onEngine({ Fiber }) {
+      for (const name of ["run", "resume"]) {
+        const orig = Fiber.prototype[name];
+        Fiber.prototype[name] = function (...args) {
+          const r = orig.apply(this, args);
+          if (r.tag === "done") Object.assign(last, { status: r.val.status, limit: r.val.limitName });
+          return r;
+        };
+      }
+    },
+  };
+  return { last, hooks };
+}
+
 test("l9b-s3/22-limits-input (sandbox row)", () => runCaseDirect("22-limits-input.case.json", [
   ["", "bash: tac: aggregate input size limit exceeded (12 bytes)\n", 126],
   ["", "bash: rev: aggregate input size limit exceeded (12 bytes)\n", 126],
   ["", "bash: paste: aggregate input size limit exceeded (12 bytes)\n", 126],
 ]));
+
+test("l9b-s3/22 paste limitName is maxInputBytes", async () => {
+  const probe = statusProbe();
+  const bash = ktBash(
+    { executionLimitProfile: "normal", executionLimits: { maxInputBytes: 12, maxStringLength: 1048576 }, cwd: "/home/user", files: { "/home/user/big.txt": "abcdefghijklm" } },
+    probe.hooks,
+  );
+  const r = await bash.exec("paste big.txt");
+  assert.deepEqual(
+    [r.stdout, r.stderr, r.exitCode, probe.last.status, probe.last.limit],
+    ["", "bash: paste: aggregate input size limit exceeded (12 bytes)\n", 126, "limit-exceeded", "maxInputBytes"],
+  );
+});
+
+// Spec 4.2 and 5.32 row 3: every paste cell copy charges 1 unit plus 1 per
+// 256-byte piece (the tac/rev `line_bytes` charge), on top of the 1 unit per
+// output row. On this 840-byte 40-line file the smallest succeeding
+// maxWorkUnits rises from 92 to 412 for the four-file paste (160 cells at
+// 2 units each) and from 32 to 192 for the serial two-file paste, so the
+// limits below fail with 126 only because the cells are charged.
+test("l9b-s3 paste work limit (5.32 row 3)", async () => {
+  const cellText = "0123456789abcdefghij";
+  const files = { "/home/user/f.txt": `${cellText}\n`.repeat(40) };
+  for (const [script, units] of [
+    ["paste f.txt f.txt f.txt f.txt", 200],
+    ["paste -s f.txt f.txt", 100],
+  ]) {
+    const probe = statusProbe();
+    const bash = ktBash(
+      { executionLimitProfile: "normal", executionLimits: { maxWorkUnits: units }, cwd: "/home/user", files },
+      probe.hooks,
+    );
+    const r = await bash.exec(script);
+    assert.deepEqual(
+      [r.stdout, r.stderr, r.exitCode, probe.last.status, probe.last.limit],
+      ["", `bash: execution: aggregate work limit exceeded (${units})\n`, 126, "limit-exceeded", "maxWorkUnits"],
+      script,
+    );
+    assert.equal((await bash.exec("echo ok")).stdout, "ok\n", script);
+  }
+  const bash = new Bash({ executionLimitProfile: "normal", cwd: "/home/user", files });
+  const row = [cellText, cellText, cellText, cellText].join("\t") + "\n";
+  const par = await bash.exec("paste f.txt f.txt f.txt f.txt");
+  assert.deepEqual([par.stdout, par.stderr, par.exitCode], [row.repeat(40), "", 0]);
+  const ser = await bash.exec("paste -s f.txt");
+  assert.deepEqual([ser.stdout, ser.stderr, ser.exitCode], [Array(40).fill(cellText).join("\t") + "\n", "", 0]);
+});
 
 test("l9b-s3/17-paste-parallel", () => runCaseDirect("17-paste-parallel.case.json", [
   ["f1a\tf2a\nf1b\tf2b\nf1c\t\nf1d\t\n"],
