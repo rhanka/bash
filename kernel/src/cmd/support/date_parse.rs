@@ -138,3 +138,138 @@ fn finish_row7(text: &[u8], pos: usize, days: i64) -> Option<i64> {
     if p != text.len() { return None; }
     assemble(days, secs, 0)
 }
+
+/// Row 5 tail after the date: `T` or one space, a time, an optional fraction
+/// and an optional `Z` or numeric offset. A present offset is subtracted.
+fn row5_tail(text: &[u8], pos: usize, days: i64) -> Option<i64> {
+    if !matches!(text.get(pos), Some(&b'T') | Some(&b' ')) { return None; }
+    let (secs, mut p, at_24) = parse_hms(text, pos + 1)?;
+    let mut ms_part: i64 = 0;
+    if at_24 && text.get(p) == Some(&b'.') { return None; }
+    if text.get(p) == Some(&b'.') {
+        let start = p + 1;
+        let (frac, next) = digits_at(text, start, 1, 3)?;
+        // Right-pad the 1–3 fraction digits to milliseconds.
+        ms_part = frac * match next - start { 1 => 100, 2 => 10, _ => 1 };
+        p = next;
+    }
+    let mut offset: i64 = 0;
+    match text.get(p) {
+        None => {}
+        Some(&b'Z') => {
+            p += 1;
+            if p != text.len() { return None; }
+        }
+        Some(&sign @ (b'+' | b'-')) => {
+            let (oh, p) = digits_at(text, p + 1, 2, 2)?;
+            let (offset_secs, p) = match text.get(p) {
+                Some(&b':') => {
+                    let (om, p) = digits_at(text, p + 1, 2, 2)?;
+                    (oh * 3600 + om * 60, p)
+                }
+                _ => {
+                    let (om, p) = digits_at(text, p, 2, 2)?;
+                    (oh * 3600 + om * 60, p)
+                }
+            };
+            if p != text.len() { return None; }
+            offset = if sign == b'-' { -offset_secs } else { offset_secs };
+        }
+        _ => return None,
+    }
+    assemble(days, secs - offset, ms_part)
+}
+
+/// Row 6: `MM/DD/YYYY` with an optional ` HH:MM[:SS]`, without offset.
+fn slash_row6(text: &[u8]) -> Option<i64> {
+    let (month, p) = digits_at(text, 0, 1, 2)?;
+    if text.get(p) != Some(&b'/') { return None; }
+    let (day, p) = digits_at(text, p + 1, 1, 2)?;
+    if text.get(p) != Some(&b'/') { return None; }
+    let (year, p) = digits_at(text, p + 1, 4, 4)?;
+    let days = date_days(year, month, day)?;
+    if p == text.len() { return assemble(days, 0, 0); }
+    if text.get(p) != Some(&b' ') { return None; }
+    let (secs, end, _) = parse_hms(text, p + 1)?;
+    if end != text.len() { return None; }
+    assemble(days, secs, 0)
+}
+
+/// Parses the date grammar of section 5.8.1 against `now_ms` (for the four
+/// relative keywords), as UTC. `Some(ms)` is a Unix epoch millisecond value
+/// inside the JS date range; `None` is "invalid date".
+pub(crate) fn parse_date_ms(text: &[u8], now_ms: i64) -> Option<i64> {
+    if let Some(rest) = text.strip_prefix(b"@") {
+        // Row 1: `@` then an optional `-` then one or more ASCII digits.
+        let (negative, digits) = match rest.strip_prefix(b"-") {
+            Some(d) => (true, d),
+            None => (false, rest),
+        };
+        if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) { return None; }
+        let mut seconds: i128 = 0;
+        for &b in digits {
+            seconds = (seconds * 10 + i128::from(b - b'0')).min(i128::from(MAX_MS) / 1_000 + 1);
+        }
+        let ms = if negative { -seconds } else { seconds } * 1_000;
+        return if ms.abs() > i128::from(MAX_MS) { None } else { Some(ms as i64) };
+    }
+    match text {
+        b"now" | b"today" => return Some(now_ms),
+        b"tomorrow" => return now_ms.checked_add(DAY_MS).and_then(|ms| {
+            if ms.abs() <= MAX_MS { Some(ms) } else { None }
+        }),
+        b"yesterday" => return now_ms.checked_sub(DAY_MS).and_then(|ms| {
+            if ms.abs() <= MAX_MS { Some(ms) } else { None }
+        }),
+        _ => {}
+    }
+    // Rows 4–6 need a digit first; row 7 month-first needs a letter.
+    if matches!(text.first(), Some(&b) if b.is_ascii_digit()) {
+        if let Some((days, p)) = numeric_date(text, b'-') {
+            if p == text.len() { return assemble(days, 0, 0); }
+            if let Some(ms) = row5_tail(text, p, days) { return Some(ms); }
+        }
+        // Row 4 with slashes is date-only; row 6 is month first.
+        if let Some((days, p)) = numeric_date(text, b'/') {
+            if p == text.len() { return assemble(days, 0, 0); }
+        }
+        if let Some(ms) = slash_row6(text) { return Some(ms); }
+        return month_row_day_first(text);
+    }
+    if matches!(text.first(), Some(&b) if b.is_ascii_alphabetic()) {
+        return month_row_month_first(text);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_rows() -> Result<(), String> {
+        // (text, now_ms, expected epoch ms); 2024-01-02T00:00:00Z = 1704153600000.
+        let rows: [(&[u8], i64, Option<i64>); 28] = [
+            (b"@0", 9_999, Some(0)), (b"@-1", 0, Some(-1_000)), (b"@0.5", 0, None),
+            (b"now", 42, Some(42)), (b"today", 42, Some(42)),
+            (b"tomorrow", 0, Some(DAY_MS)), (b"yesterday", 0, Some(-DAY_MS)),
+            (b"@99999999999999999999", 0, None), (b"", 0, None), (b"1970-01-01", 0, Some(0)),
+            (b"2024-01-02", 0, Some(1_704_153_600_000)), (b"2024/01/02", 0, Some(1_704_153_600_000)),
+            (b"01/02/2024", 0, Some(1_704_153_600_000)), (b"2024-02-30", 0, Some(1_709_251_200_000)),
+            (b"2024-01-02 23:59:60", 0, None), (b"2024-01-02T03:04:05+02:00", 0, Some(1_704_157_445_000)),
+            (b"2024-01-02T03:04:05.5Z", 0, Some(1_704_164_645_500)), (b"2024-13-01", 0, None),
+            (b"Jan 2 2024", 0, Some(1_704_153_600_000)), (b"2 Jan 2024", 0, Some(1_704_153_600_000)),
+            (b"2 January 2024 12:00", 0, Some(1_704_196_800_000)), (b"Janu 2 2024", 0, Some(1_704_153_600_000)),
+            (b"Jans 2 2024", 0, None), (b"Sep 30 2024", 0, Some(1_727_654_400_000)),
+            (b"2024-01-32", 0, None), (b"2024-04-31", 0, Some(1_714_521_600_000)),
+            (b"2024-01-02T24:00:00Z", 0, Some(1_704_240_000_000)), (b"2024-01-02T24:00:01Z", 0, None),
+        ];
+        for (text, now, expected) in rows {
+            let got = parse_date_ms(text, now);
+            if got != expected {
+                return Err(format!("{}: got {got:?}, want {expected:?}", String::from_utf8_lossy(text)));
+            }
+        }
+        Ok(())
+    }
+}
