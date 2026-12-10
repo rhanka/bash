@@ -102,9 +102,9 @@ impl CmdFrame for ExpandFrame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         if matches!(self.phase, Phase::Acquire) {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
-            if let Some(idx) = self.inputs.first_failed() {
+            if let Some((idx, code)) = self.inputs.first_failed() {
                 let op = self.inputs.operands().get(idx).map_or(b"".as_slice(), KBytes::as_slice);
-                return support::enoent_error(ctx, "expand", op);
+                return support::input_error(ctx, "expand", op, code);
             }
             self.phase = Phase::Process;
         }

@@ -58,7 +58,7 @@ impl CmdFrame for CommFrame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         if matches!(self.phase, Phase::Acquire) {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
-            if let Some(idx) = self.inputs.first_failed() {
+            if let Some((idx, _)) = self.inputs.first_failed() {
                 let op = self.inputs.operands().get(idx).map_or(b"".as_slice(), KBytes::as_slice);
                 support::write_stderr_parts(ctx, &[b"comm: ", op, b": No such file or directory\n"])?;
                 return Ok(CmdPoll::Done(1));

@@ -23,7 +23,7 @@ pub(crate) struct Inputs {
     in_flight: Option<VfsAccess>,
     aggregate: u64,
     inputs: KVec<Input>,
-    failed: KVec<usize>,
+    failed: KVec<(usize, Code)>,
     stdin_done: bool,
     repeat_stdin: bool,
     stdin_cache: Option<KChunks>,
@@ -86,13 +86,13 @@ impl Inputs {
                                 self.aggregate = self.aggregate.saturating_add(data.len());
                                 self.inputs.try_push(Input { operand: Some(self.cursor), data })?;
                             }
-                            Ok(_) => self.failed.try_push(self.cursor)?,
+                            Ok(_) => self.failed.try_push((self.cursor, Code::Io))?,
                             Err(Code::TooLarge) => {
                                 let max = ctx.limits().vals[I_INPUT_BYTES];
                                 return Err(limit(ctx, self.cmd, "aggregate input size", max, true, "maxInputBytes"));
                             }
                             Err(Code::NoSpace) => return Err(Fail::Mem(MemError::Ceiling)),
-                            Err(_) => self.failed.try_push(self.cursor)?,
+                            Err(code) => self.failed.try_push((self.cursor, code))?,
                         }
                         self.cursor += 1;
                     }
@@ -109,7 +109,7 @@ impl Inputs {
             }
             // Reject empty and NUL-containing operands before VfsAccess::read_all (spec §4.2, S7).
             if op.is_empty() || op.contains(&0) {
-                self.failed.try_push(self.cursor)?;
+                self.failed.try_push((self.cursor, Code::NotFound))?;
                 self.cursor += 1;
                 continue;
             }
@@ -119,8 +119,8 @@ impl Inputs {
         Ok(None)
     }
 
-    /// Index of the first unreadable operand, if any (failures are recorded in operand order).
-    pub(crate) fn first_failed(&self) -> Option<usize> { self.failed.first().copied() }
+    /// Index and failure code of the first unreadable operand, if any (failures are recorded in operand order).
+    pub(crate) fn first_failed(&self) -> Option<(usize, Code)> { self.failed.first().copied() }
     #[allow(dead_code)]
     pub(crate) fn operands(&self) -> &[KBytes] { &self.operands }
     /// Inputs that were read, in operand order. Unreadable operands are absent.
@@ -129,7 +129,7 @@ impl Inputs {
 
     /// Writes `<cmd>: <operand>: No such file or directory\n` to stderr for each unreadable operand.
     pub(crate) fn write_failures(&self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        for &idx in self.failed.iter() {
+        for &(idx, _) in self.failed.iter() {
             let op = self.operands[idx].as_slice();
             write_stderr_parts(ctx, &[self.cmd.as_bytes(), b": ", op, b": No such file or directory\n"])?;
         }

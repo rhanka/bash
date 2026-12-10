@@ -1,6 +1,7 @@
 //! Shared support helpers and resumable input acquisition for leaf commands (spec L9b-1 §4.2).
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
+use crate::fs::Code;
 use crate::mem::{KBox, KBytes, KChunks, MemError};
 
 mod count;
@@ -115,15 +116,21 @@ pub(crate) fn invalid_bundle_opt(ctx: &mut CmdCtx<'_>, cmd: &str, rest: &[u8]) -
     invalid_short(ctx, cmd, rest.get(..len).unwrap_or(rest))
 }
 
-/// Status 1 with `<cmd>: ENOENT: no such file or directory, open '<path>'\n`, where
+/// Status 1 for an unreadable operand: `<cmd>: EISDIR: illegal operation on a directory, read '<path>'\n`
+/// for a directory, else `<cmd>: ENOENT: no such file or directory, open '<path>'\n`, where
 /// `<path>` is `operand` resolved against the cwd (or the operand itself when resolution fails).
-pub(crate) fn enoent_error(ctx: &mut CmdCtx<'_>, cmd: &str, operand: &[u8]) -> Result<CmdPoll, Fail> {
+pub(crate) fn input_error(ctx: &mut CmdCtx<'_>, cmd: &str, operand: &[u8], code: Code) -> Result<CmdPoll, Fail> {
     let resolved = ctx.vfs().resolve(ctx.cwd(), operand).unwrap_or_else(|_| {
         let mut v = KBytes::new_in(ctx.live_budget());
         let _ = v.try_extend_from_slice(operand);
         v
     });
-    write_stderr_parts(ctx, &[cmd.as_bytes(), b": ENOENT: no such file or directory, open '", resolved.as_slice(), b"'\n"])?;
+    let head: &[u8] = if code == Code::IsDirectory {
+        b": EISDIR: illegal operation on a directory, read '"
+    } else {
+        b": ENOENT: no such file or directory, open '"
+    };
+    write_stderr_parts(ctx, &[cmd.as_bytes(), head, resolved.as_slice(), b"'\n"])?;
     Ok(CmdPoll::Done(1))
 }
 
