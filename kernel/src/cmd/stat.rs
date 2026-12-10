@@ -98,3 +98,58 @@ impl Loop {
                         b'F' => temp.try_extend_from_slice(mode_fmt::kind_words(info.kind).as_bytes())?,
                         b'U' | b'G' => temp.try_extend_from_slice(if *directive == b'U' { b"user" } else { b"group" })?,
                         _ => {
+                            temp.try_push(b'%')?;
+                            i = i.saturating_add(1);
+                            continue;
+                        }
+                    }
+                    i = i.saturating_add(2);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn render(&mut self, ctx: &mut CmdCtx<'_>, info: &Stat) -> Result<(), Fail> {
+        let mut temp = KBytes::new_in(ctx.live_budget());
+        let operand_owned: &[u8] = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
+        match &self.format {
+            Some(fmt) => {
+                let fmt_owned = fmt.as_slice();
+                self.expand_fmt(&mut temp, fmt_owned, operand_owned, info)?;
+                temp.try_push(b'\n')?;
+            }
+            None => {
+                self.expand_fmt(&mut temp, b"  File: %n\n  Size: %s\t\tBlocks: ", operand_owned, info)?;
+                push_num(&mut temp, info.size.saturating_add(511) / 512, 10, 0)?;
+                temp.try_extend_from_slice(b"\nAccess: (")?;
+                push_num(&mut temp, u64::from(info.mode), 8, 4)?;
+                temp.try_push(b'/')?;
+                let mut mode = [0u8; 10];
+                mode_fmt::mode_string(info.kind, info.mode, &mut mode);
+                temp.try_extend_from_slice(&mode)?;
+                temp.try_extend_from_slice(b")\nModify: ")?;
+                push_iso(&mut temp, info.mtime_ms)?;
+                temp.try_push(b'\n')?;
+            }
+        }
+        wout(ctx, &[&temp])?;
+        Ok(())
+    }
+    pub(crate) fn reply_stat(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        match reply {
+            Ok(VfsReply::Info(info)) => self.render(ctx, &info)?,
+            Err(code) => {
+                self.failed = true;
+                let op = self.args.get(self.i).map_or(b"".as_slice(), KBytes::as_slice);
+                support::write_stderr_parts(ctx, &[b"stat: cannot stat '", op, b"': ", fs_err::reason(code).as_bytes(), b"\n"])?;
+            }
+            Ok(_) => {}
+        }
+        self.i = self.i.saturating_add(1);
+        if self.i >= self.args.len() {
+            self.phase = P_DONE;
+        }
+        Ok(())
+    }
+}
+
