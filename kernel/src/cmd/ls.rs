@@ -167,13 +167,28 @@ impl Frame {
                 0 => {
                     if self.idx < self.op_idx.len() {
                         let p = bytes_in(self.typed_at(self.idx), ctx.live_budget())?;
-                        match self.stat_step(ctx, outcome.take(), &p, true)? {
+                        let lstat = self.sub == 1;
+                        match self.stat_step(ctx, outcome.take(), &p, !lstat)? {
                             StatStep::Wait(poll) => return Ok(poll),
-                            StatStep::Done(Ok(stat)) => { self.entries.try_push(Entry { name: p, node: stat, followed: None, pseudo: false })?; }
+                            StatStep::Done(Ok(stat)) => {
+                                if lstat {
+                                    self.sub = 0;
+                                    if let Some(e) = self.entries.as_mut_slice().last_mut() { e.followed = Some(e.node); e.node = stat; }
+                                } else if self.opts.classify {
+                                    self.entries.try_push(Entry { name: p, node: stat, followed: None, pseudo: false })?;
+                                    self.sub = 1;
+                                    continue;
+                                } else {
+                                    self.entries.try_push(Entry { name: p, node: stat, followed: None, pseudo: false })?;
+                                }
+                            }
                             StatStep::Done(Err(code)) => {
                                 if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
-                                self.fail2 = true;
-                                push_diag(&mut self.diags, self.opts.dir, &p, code)?;
+                                self.sub = 0;
+                                if !lstat {
+                                    self.fail2 = true;
+                                    push_diag(&mut self.diags, self.opts.dir, &p, code)?;
+                                }
                             }
                         }
                         self.idx = self.idx.saturating_add(1);
@@ -193,7 +208,7 @@ impl Frame {
                     for p in 0..self.order.len() {
                         if let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) {
                             if let Some(e) = self.entries.get(i) {
-                                if !self.opts.dir && e.node.kind == Kind::Dir { continue; }
+                                if !self.opts.dir && e.followed.unwrap_or(e.node).kind == Kind::Dir { continue; }
                                 render_entry(ctx, &self.opts, e, self.now_ms, &mut block)?;
                             }
                         }
@@ -203,10 +218,11 @@ impl Frame {
                         for p in (0..self.order.len()).rev() {
                             if let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) {
                                 if let Some(e) = self.entries.get(i) {
-                                    if e.node.kind != Kind::Dir { continue; }
+                                    let eff = e.followed.unwrap_or(e.node);
+                                    if eff.kind != Kind::Dir { continue; }
                                     let path = bytes_in(&e.name, ctx.live_budget())?;
                                     let headed = self.opts.recursive || self.given > 1;
-                                    self.stack.try_push(DirJob { path, depth: 0, headed, dir_stat: e.node })?;
+                                    self.stack.try_push(DirJob { path, depth: 0, headed, dir_stat: eff })?;
                                 }
                             }
                         }
