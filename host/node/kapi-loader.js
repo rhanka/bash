@@ -1,7 +1,7 @@
 // B1 spike loader: closed ids, shared memory, direct wasm-to-wasm k.* binding, load-module handler.
 // The caller names the family directory (`opts.root`/`opts.familyDir`); without one it defaults to
 // tmp/spike-b1 beside this file's own tree (host/node/../../tmp/spike-b1), never to the cwd.
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,12 +37,27 @@ export function buildOk(id) {
 // their families through `familyLoader` instead, whose registry lives on the instance it serves.
 const registry = new Map();
 
+// Compiled family modules by file path: every shell load of the same built family reuses one
+// WebAssembly.compile instead of recompiling the same bytes per shell. A failed compile is
+// evicted so a later load retries from disk. A custom `read` bypasses the cache.
+const moduleCache = new Map();
+async function compileFamily(file, read = readFileSync) {
+  if (read !== readFileSync) return WebAssembly.compile(read(file));
+  let pending = moduleCache.get(file);
+  if (!pending) {
+    pending = WebAssembly.compile(readFileSync(file));
+    moduleCache.set(file, pending);
+    pending.catch(() => { if (moduleCache.get(file) === pending) moduleCache.delete(file); });
+  }
+  return pending;
+}
+
 async function instantiateFamily(name, file, coreExports, coreMemory, opts = {}) {
   const id = nameToId(name);
   if (id === null) throw new Error(`load-module: unknown id ${name}`);
   if (!existsSync(file)) throw new Error(`load-module: missing file ${name}`);
-  const bytes = readFileSync(file);
-  const mod = await WebAssembly.compile(bytes);
+  const byteLength = statSync(file).size;
+  const mod = await compileFamily(file);
   const wantBuild = opts.buildId ?? BUILD_ID;
   if (!buildOk(wantBuild)) throw new Error(`load-module: build skew ${wantBuild.toString(16)}`);
   const imports = WebAssembly.Module.imports(mod);
@@ -77,7 +92,7 @@ async function instantiateFamily(name, file, coreExports, coreMemory, opts = {})
   const table = new WebAssembly.Table({ element: "anyfunc", initial: 1, maximum: 4 });
   table.set(0, ex.start);
   registry.set(name, { instance, exports: ex, table });
-  return { instance, exports: ex, table, bytes: bytes.length };
+  return { instance, exports: ex, table, bytes: byteLength };
 }
 
 // Builds the file path of a family module named by id or name. An explicit root (the bench passes
@@ -168,7 +183,7 @@ export function familyLoader(name, instance, { file, allow = ALLOW_SET, read = r
     if (id === null) throw new Error(`load-module: unknown family ${name}`);
     const core = instance._kernel;
     if (!core) throw new Error("load-module: the instance exposes no kernel exports");
-    const mod = await WebAssembly.compile(read(file));
+    const mod = await compileFamily(file, read);
     const k = {};
     for (const imp of WebAssembly.Module.imports(mod)) {
       if (imp.kind === "memory") continue;
