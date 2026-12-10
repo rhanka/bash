@@ -1,9 +1,10 @@
 # feat: L9b slice S3 line filters (uniq tac rev nl paste)
 
 ## Objective
-Implement slice S3 of lot L9b (`spec/lots/L9b.md` section 5.13-5.17): the five
-whole-input line filters `uniq`, `tac`, `rev`, `nl`, `paste`, plus the shared
-`support/lines` module, to just-bash parity proven by 26 recorded oracle cases.
+Implement slice S3 of lot L9b (`spec/lots/L9b.md` section 5.13-5.17): the four
+whole-input line filters `uniq`, `tac`, `rev`, `nl` (`paste` moved to a
+follow-up patch, see BR03-EX1 below), plus the shared `support/lines` module,
+to just-bash parity proven by the recorded oracle cases.
 
 ## Scope / Guardrails
 - Scope limited to the five command files, `support/lines.rs`, its `mod.rs`
@@ -48,6 +49,13 @@ whole-input line filters `uniq`, `tac`, `rev`, `nl`, `paste`, plus the shared
   `slice.rs` gains fields and kind dispatch only, `head`/`tail` behaviour is
   unchanged, and no frame leaks when dropped while suspended; rollback — revert
   the fix-round commits.
+- `BR03-EX1` (review-111-r2 fix round): reason — the slice breaches the
+  spec 2.3 stop lines (3,800 gz, 1,200 hand lines); impact — `paste` is
+  removed from this branch and kept as a follow-up patch at
+  `tmp/followup-paste.patch` for a follow-up PR judged vs its successive
+  base; rollback — apply that patch. The remaining four commands still
+  exceed the 3,800 gz stop line, so a conductor cap exception or a further
+  split is still required before merge (see `tmp/REPORT-fix2.md`).
 - `BR02-EX1` (review-111-r2 fix round): reason — NB1 needs uniq's private
   errno words replaced by the shared `support/fs_err` (spec 2.4 item 3
   consumer-creates rule); impact — `fs_err.rs` is created byte-identical to

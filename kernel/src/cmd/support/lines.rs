@@ -1,5 +1,5 @@
 //! One line index for the whole-input filters of spec L9b section 4.2 (slice S3):
-//! `uniq`, `tac`, `rev`, `nl` and `paste` agree byte for byte on what a line is.
+//! `uniq`, `tac`, `rev` and `nl` agree byte for byte on what a line is.
 //! The five commands share the `head`/`tail` frame type (`slice::SliceFrame`),
 //! so the slice pays no extra frame instantiation and a frame dropped while
 //! suspended drops every buffer through the one existing drop glue.
@@ -40,7 +40,7 @@ pub(crate) fn ix_at(flat: &KVec<u64>, i: usize) -> Option<LineIx> {
 }
 
 /// `index_lines` into a caller-owned flat buffer (cleared first), offset by
-/// `base`: the form the five commands use, so the frame holds plain `u64`
+/// `base`: the form the four commands use, so the frame holds plain `u64`
 /// triples and pays no per-type vector drop for the index.
 pub(crate) fn index_into(data: &KChunks, work: &mut dyn FnMut(u64) -> Result<(), Fail>, out: &mut KVec<u64>, base: u64) -> Result<(), Fail> {
     out.clear();
@@ -98,12 +98,9 @@ pub(crate) const K_UNIQ: u8 = 0;
 pub(crate) const K_TAC: u8 = 1;
 pub(crate) const K_REV: u8 = 2;
 pub(crate) const K_NL: u8 = 3;
-pub(crate) const K_PASTE: u8 = 4;
 
-/// The resumable frame of the five S3 filters: the shared slice frame, with
-/// its field groups filled only by the command that reads them. `paste` never
-/// polls `inputs` (it acquires its operands itself, section 5.17.2); its
-/// `Inputs` is inert state.
+/// The resumable frame of the four S3 filters: the shared slice frame, with
+/// its field groups filled only by the command that reads them.
 pub(crate) type LineFrame = super::slice::SliceFrame;
 pub(crate) use super::slice::line_frame;
 

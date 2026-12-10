@@ -1,7 +1,7 @@
 //! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7),
 //! plus the folded state of the L9b S3 line filters (one drop glue for every frame).
 use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess};
-use super::lines::{K_NL, K_PASTE, K_REV, K_TAC, K_UNIQ};
+use super::lines::{K_NL, K_REV, K_TAC, K_UNIQ};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{check_out_cap, help, wants_help, Count, Dash, Inputs};
@@ -12,7 +12,7 @@ enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64
 
 pub(crate) const K_SLICE: u8 = 255;
 
-/// The one frame type of `head`/`tail` and the five S3 line filters. `sphase`
+/// The one frame type of `head`/`tail` and the four S3 line filters. `sphase`
 /// drives `head`/`tail`; `phase` (a small integer) drives the line filters,
 /// whose groups of fields are filled only by the command that owns them.
 pub(crate) struct SliceFrame {
@@ -28,15 +28,6 @@ pub(crate) struct SliceFrame {
     pub(crate) output: Option<KBytes>, pub(crate) write: Option<VfsAccess>, pub(crate) write_failed: bool,
     pub(crate) style: u8, pub(crate) fmt: u8, pub(crate) width: u64, pub(crate) sep: KBytes,
     pub(crate) num: f64, pub(crate) incr: f64,
-    pub(crate) operands: KVec<KBytes>, pub(crate) delims: KVec<KBytes>,
-    pub(crate) serial: bool, pub(crate) cursor: usize,
-    pub(crate) in_flight: Option<VfsAccess>, pub(crate) aggregate: u64,
-    pub(crate) blob: KChunks,
-    pub(crate) src_stdin: KVec<u8>, pub(crate) failed: KVec<usize>,
-    pub(crate) stdin_data: Option<KChunks>,
-    pub(crate) stdin_lines: KVec<u64>, pub(crate) scratch: KVec<u64>,
-    pub(crate) stdin_cursor: usize,
-    pub(crate) line_off: KVec<u32>, pub(crate) row: usize, pub(crate) sidx: usize,
 }
 
 /// A frame of the given line kind (`K_SLICE` for `head`/`tail`), all state empty.
@@ -54,15 +45,6 @@ pub(crate) fn line_frame(kind: u8, inputs: Inputs, b: &Budget) -> SliceFrame {
         output: None, write: None, write_failed: false,
         style: b't', fmt: b'r', width: 6, sep: KBytes::new_in(b),
         num: 1.0, incr: 1.0,
-        operands: KVec::new_in(b), delims: KVec::new_in(b),
-        serial: false, cursor: 0,
-        in_flight: None, aggregate: 0,
-        blob: KChunks::new_in(b),
-        src_stdin: KVec::new_in(b), failed: KVec::new_in(b),
-        stdin_data: None,
-        stdin_lines: KVec::new_in(b), scratch: KVec::new_in(b),
-        stdin_cursor: 0,
-        line_off: KVec::new_in(b), row: 0, sidx: 0,
     }
 }
 
@@ -170,7 +152,6 @@ impl CmdFrame for SliceFrame {
             K_TAC => super::super::cmd_tac::resume(self, ctx, outcome),
             K_REV => super::super::cmd_rev::resume(self, ctx, outcome),
             K_NL => super::super::cmd_nl::resume(self, ctx, outcome),
-            K_PASTE => super::super::cmd_paste::resume(self, ctx, outcome),
             _ => self.resume_slice(ctx, outcome),
         }
     }
