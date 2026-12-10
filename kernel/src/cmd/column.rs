@@ -1,6 +1,7 @@
 use super::support::{
     self,
-    lines::{LineOut, LineScan, LineStep},
+    leaf::{leaf_frame, LeafFrame, LeafKind, LeafPhase as Phase},
+    lines::{LineOut, LineStep},
     Dash, Inputs,
 };
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
@@ -83,12 +84,12 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     let inputs = Inputs::new(ctx, "column", operands, Dash::Path)?;
     let b = ctx.live_budget().clone();
-    let mut frame = ColumnFrame {
-        inputs, table, no_merge, width, sep, out_sep,
-        lines: LineScan::new(ctx.live_budget()), phase: Phase::Acquire,
-        text_lines: KVec::new_in(&b), cur: KBytes::new_in(&b), cur_open: false,
-        out_buf: KChunks::new_in(&b), written: 0,
-    };
+    let mut frame = leaf_frame(LeafKind::Column, inputs, &b);
+    frame.table = table;
+    frame.no_merge = no_merge;
+    frame.width = width;
+    frame.sep = sep;
+    frame.out_sep = out_sep;
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
@@ -97,17 +98,7 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(poll)
 }
 
-enum Phase { Acquire, Collect, Emit, Flush }
-
-struct ColumnFrame {
-    inputs: Inputs, table: bool, no_merge: bool, width: u64,
-    sep: Option<KBytes>, out_sep: Option<KBytes>,
-    lines: LineScan, phase: Phase,
-    text_lines: KVec<KBytes>, cur: KBytes, cur_open: bool,
-    out_buf: KChunks, written: u64,
-}
-
-impl ColumnFrame {
+impl LeafFrame {
     fn emit_table(&mut self) -> Result<(), Fail> {
         let budget = self.out_buf.budget().clone();
         let sep = self.sep.as_ref().map(KBytes::as_slice);
@@ -190,9 +181,9 @@ impl ColumnFrame {
     }
 }
 
-impl CmdFrame for ColumnFrame {
+impl LeafFrame {
     #[inline(never)]
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    pub(crate) fn resume_column(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         if matches!(self.phase, Phase::Acquire) {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
             if let Some((idx, code)) = self.inputs.first_failed() {
