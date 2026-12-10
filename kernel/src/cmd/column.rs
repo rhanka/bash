@@ -4,7 +4,8 @@ use super::support::{
     Dash, Inputs,
 };
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
-use crate::mem::{Budget, TryClone};
+use super::support::fields::split_fields;
+use crate::mem::TryClone;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "column", kind: CommandKind::Standard, flags: &["-t", "-s", "-o", "-c", "-n"], start }];
 
@@ -120,84 +121,6 @@ fn utf16_len(s: &[u8]) -> u64 {
         }
     }
     n
-}
-
-fn is_ws(b: u8) -> bool { matches!(b, b' ' | b'\t' | b'\r' | 0x0b | 0x0c) }
-
-fn find_sep(line: &[u8], sep: &[u8], from: usize) -> Option<usize> {
-    let mut p = from;
-    while p.saturating_add(sep.len()) <= line.len() {
-        if line.get(p..p.saturating_add(sep.len())) == Some(sep) { return Some(p); }
-        p = p.saturating_add(1);
-    }
-    None
-}
-
-/// Splits `line` into fields. With a non-empty separator, splits on that string;
-/// otherwise on whitespace. `no_merge` keeps empty fields from adjacent delimiters.
-fn split_fields(line: &[u8], sep: Option<&[u8]>, no_merge: bool, budget: &Budget) -> Result<KVec<KBytes>, Fail> {
-    let mut out = KVec::new_in(budget);
-    match sep {
-        Some(s) if !s.is_empty() => {
-            let (mut start, mut p) = (0usize, 0usize);
-            loop {
-                match find_sep(line, s, p) {
-                    Some(at) => {
-                        let mut f = KBytes::new_in(budget);
-                        f.try_extend_from_slice(line.get(start..at).unwrap_or(b""))?;
-                        out.try_push(f)?;
-                        p = at.saturating_add(s.len());
-                        start = p;
-                    }
-                    None => {
-                        let mut f = KBytes::new_in(budget);
-                        f.try_extend_from_slice(line.get(start..).unwrap_or(b""))?;
-                        out.try_push(f)?;
-                        break;
-                    }
-                }
-            }
-        }
-        _ if no_merge => {
-            let (mut start, mut p) = (0usize, 0usize);
-            while p < line.len() {
-                if is_ws(line[p]) {
-                    let mut f = KBytes::new_in(budget);
-                    f.try_extend_from_slice(line.get(start..p).unwrap_or(b""))?;
-                    out.try_push(f)?;
-                    p = p.saturating_add(1);
-                    start = p;
-                } else {
-                    p = p.saturating_add(1);
-                }
-            }
-            let mut f = KBytes::new_in(budget);
-            f.try_extend_from_slice(line.get(start..).unwrap_or(b""))?;
-            out.try_push(f)?;
-        }
-        _ => {
-            let (mut p, n) = (0usize, line.len());
-            while p < n {
-                while p < n && is_ws(line[p]) { p = p.saturating_add(1); }
-                let start = p;
-                while p < n && !is_ws(line[p]) { p = p.saturating_add(1); }
-                if start < p {
-                    let mut f = KBytes::new_in(budget);
-                    f.try_extend_from_slice(line.get(start..p).unwrap_or(b""))?;
-                    out.try_push(f)?;
-                }
-            }
-        }
-    }
-    if !no_merge {
-        // Drop empty fields produced by adjacent explicit separators.
-        let mut idx = out.len();
-        while idx > 0 {
-            idx = idx.saturating_sub(1);
-            if out.get(idx).is_some_and(|f| f.is_empty()) { out.remove(idx); }
-        }
-    }
-    Ok(out)
 }
 
 impl ColumnFrame {
