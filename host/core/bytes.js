@@ -27,9 +27,8 @@ export function decodeBytesToUtf8(bytes) {
 /** `Uint8Array` to a byte string, without interpretation. */
 export function latin1FromBytes(bytes) {
   checkSize(bytes.length);
-  if (bytes.length <= CHUNK) return String.fromCharCode.apply(null, bytes);
   const parts = [];
-  for (let i = 0; i < bytes.length; i += CHUNK) parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
+  for (let i = 0; i < bytes.length; i += CHUNK) parts.push(String.fromCharCode.apply(null, bytes.slice(i, i + CHUNK)));
   return parts.join("");
 }
 

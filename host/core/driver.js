@@ -351,7 +351,9 @@ export function serveKernelVolume(x, pc, volFs) {
   // A lazy holder behind a mount is never attached from here: an unattached one gives `io` per op, as a
   // lost one does.
   const target = st.holder.instance;
-  const io = (op) => ({ tag: "err", val: { code: "io", path: batchOpPath(op) } });
+  const io = (op) => ({ tag: "err", val: { code: "io",
+    path: op.tag === "symlink" ? op.val.target : op.val instanceof Uint8Array ? op.val
+      : op.val?.path ?? op.val?.root ?? op.val?.source ?? utf8("/") } });
   if (!target || target.poisoned) return { outcome: { tag: "fs", val: ops.map(io) } };
   let request = 0;
   for (const op of ops) request += REQ_FIXED + payloadBytes(op.val);
@@ -416,10 +418,6 @@ function resultSize(r) {
   return RES_FIXED + 32;
 }
 
-function batchOpPath({ tag, val }) {
-  return tag === "symlink" ? val.target : val instanceof Uint8Array ? val : val?.path ?? val?.root ?? val?.source ?? utf8("/");
-}
-
 function* serve(x, pc) {
   const B = x.B;
   const req = pc.req;
@@ -464,4 +462,3 @@ export function addHostPathHints(...paths) {
     if (p && p !== "/") hostPathHints.add(p);
   }
 }
-
