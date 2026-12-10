@@ -2098,3 +2098,128 @@ those cases carry `pending-l9b-s5` (and link cases `pending-l9b-s6`) until both 
 | 15-ls-recursive-link | Group D `P-L9b-14`: `-R` on a symlink-to-dir operand descends two levels |
 | 16-ls-errors-scan | unknown long/short options (`--format=long`, `-x`, `-s`, `-i`, `-L` — all unrecognized/invalid with status 1), `--` then operand `-l` (a file), `-l` missing + present (status 2) |
 
+Ids 17-18: `-l` with two directory operands (block separation and per-dir `total`), and a deep `-R`
+three-level tree with a failing operand in front. Named at record time.
+
+## 7. Exit gates (each slice, binary)
+
+1. `make check` green (clippy zero warnings on the slice's files), and the lane's size and R4 reports
+   delivered (§8).
+2. `node --test test/parity/l9b-s<n>.test.mjs`: every Group A case of the slice diffs empty under the
+   empty divergence whitelist; every Group D case passes under its row and **fails** when the same case
+   is run with the divergence file emptied (negative control, run once per row and quoted in the report);
+   the global replay over every existing lot stays at zero divergence.
+3. The slice's direct tests `node --test test/l9b-s<n>*.test.mjs` cover, file by file: every exit code of
+   §5 (1 and 2 where they exist), every `unverified` the slice recorded (now pinned by the snapshot, and
+   this spec amended in the same PR when the recorded text differs), and the `sandbox` subjects its
+   cases cannot record (`S-L9b-1` for S2 — virtual `date`/`sleep`/`SECONDS`/`printf %(…)T`; touch's
+   actual stored ms for S5 (through `Bash`'s `fs.stat`), mktemp's modes 0600/0700, charset `A-Za-z0-9_`,
+   draw order and collision retry for S5; ls's two date forms against mtimes of 1969-12 and 1969-01 for
+   S7).
+4. Limits: each §5.32 row claimed by the slice asserts its `limitName`+126 pair directly; `seq`/`yes`
+   total-stdout-empty checks hold; `base64` checks run against a fresh `Bash` (never the shared one).
+5. `getCommandNames()` and `coverageFeatures()` in the updated JS assertions equal the registry the
+   slice builds (counts recomputed, never copied from this spec), and `bash.getCommandNames()` of
+   `options.commands` including one new name returns only that name.
+6. LA1 acceptance for S4 and S7: the LA1 parity cases for `cat` and `ls` demo flows still pass byte for
+   byte (`ls -A /` cases included), and for S2 the `printf` L8b cases pass with `flags: &["-v"]`.
+7. Determinism (S2): a fixed script over `date`/`sleep`/`printf %(…)T` gives identical output in two
+   fresh shells, and `make fuzz-diff` (600 iterations) is green on the branch.
+8. Size: the gzip delta of `dist/js/kernel/kernel.core.wasm` against the slice's base is at or under
+   its cap of §2.3, and each command of the slice fits its SZ family class (`size-gate` classification:
+   new names added to `size-budget.json` classes **by the conductor**, the slice only reports them).
+9. R4: no new panic site (`unwrap`/`expect`/`panic!`/`assert!`/indexing panic path named by the SZ
+   rules) outside `#[cfg(test)]` in the slice's diff; the test-code delta is reported, not hidden.
+10. Scope: `git diff --stat` against the base touches only the slice's allowed paths (§3); any extra is
+    removed before review, not justified after the fact.
+
+## 8. Builder reports
+
+Each slice's PR description carries, in this order (the conductor rejects a PR without them):
+(1) the gzip delta against its cap, with the per-command split when it is over half the cap;
+(2) the R4 delta split production/test; (3) per `P-L9b-`/`S-L9b-` row it ships: the Group D case id, the
+negative-control output of §7 gate 2, and the rollback switch taken from §9.1's table (what to flip if
+the conductor refuses the row); (4) every `unverified` it pinned and the spec lines it amended;
+(5) the unverified remainder in plain words (what no case and no test exercised: for example `renamed`
+into the sandbox root, a 25-digit `nl -v`, `cp` of `/`); (6) any case it had to exclude and why, with
+the exclusion id it requests.
+
+## 9. Decisions, proposed divergence rows and open points
+
+Row ids here are this spec's (`P-L9b-<n>`, `S-L9b-<n>`); the conductor maps each accepted row to a `V`
+number of `DIVERGENCES.md` before the owning slice branches (§2.4 item 5). The rule of choice is
+L9b-1 §9.1's: a GNU row is proposed only where the reference silently returns other data on a valid GNU
+invocation (or destroys data); everything else keeps parity (§9.2).
+
+### 9.1 Proposed rows
+
+| Row | Command(s) | Proposed (`GNU`/`sandbox`) behaviour; reference behaviour (rollback) |
+|---|---|---|
+| `P-L9b-1` | `dirname` | GNU scan with `-z`/`--zero`, `--`, unknown-option rejects, and `/` for all-slash names (§5.1). Rollback: drop-dash-words scan, `.` for `/` |
+| `P-L9b-2` | `printenv` | `-0`/`--null` separators and unknown-option rejects (§5.2). Rollback: drop option words, newline always |
+| `P-L9b-3` | `which` | A slashed program resolves against the cwd (§5.3). Rollback: absolute operands only |
+| `P-L9b-4` | `uniq` | Second operand is OUTPUT (written after full read), third is an extra-operand error (§5.13). Rollback: every operand is an input |
+| `P-L9b-5` | `tac` | Every operand reversed, errors per operand (§5.14). Rollback: first operand only |
+| `P-L9b-6` | `rev`, `nl` | Unreadable operands diagnosed as typed, others still print (`nl` numbering unaffected) (§§5.15-5.16). Rollback: whole-stdout cancel with a resolved-path `ENOENT` message (also an S7 leak) |
+| `P-L9b-7` | `rev` | Bytes inputs reverse byte for byte (§5.15). Rollback: lossy UTF-8 round trip |
+| `P-L9b-8` | `paste` | `-d` reads `\n \t \\ \0` escapes (§5.17.1). Rollback: raw characters |
+| `P-L9b-9` | `tee` | Write failures diagnosed with status 1 (no parent auto-create, no directory replacement); `-` is a second stdout (§5.19). Rollback: `auto_parents = true`, drop the directory pre-check, ignore failures, `-` is a file name (cannot reproduce the directory replacement through `VfsAccess` — that part stays different and is documented here, not emulated) |
+| `P-L9b-10` | `rmdir -p` | Ancestor failures (incl. not-empty) diagnosed, status 1 (§5.21). Rollback: stop silently at the first failing ancestor |
+| `P-L9b-11` | `touch` | `-d` uses §5.8.1 (so `@N` is epoch), `-t` parses stamps, `-r` reads the reference file, with their error rows (§5.23). Rollback: `-r`/`-t` consumed and ignored, `-d` keeps reference texts only where its JS-year read is also ours — there is no cheap exact rollback for the `@` forms; refusing this row keeps `touch -d` on the §5.8.1 grammar minus `@` (invalid) |
+| `P-L9b-12` | `chmod` | `X` conditional (dir or already executable) (§5.24). Rollback: `X` is `x` |
+| `P-L9b-13` | `cp`, `mv` | All two-path messages quote the constructed destination, never a resolved absolute path (§§5.26-5.27). Rollback: print the `real_path` form |
+| `P-L9b-14` | `ls -R` | Descends below symlinked directories (§5.31). Rollback: error on the second level below any operand reached through a symlink |
+| `P-L9b-15` | `ls -l` | Prints true permission bits via the shared mode string (§5.31). Rollback: constant per-kind strings via `mode_fmt` flag |
+| `S-L9b-1` | `date`, `sleep`, `printf` | "Now" is the virtual clock unless granted (§§5.8.0, 5.10, 5.11) — EVOL D9/S11, a `sandbox` row by design, no rollback inside the sandbox |
+| `S-L9b-2` | `ls -l` dates | The recent/old window is measured against the same virtual now (§5.31); a consequence of `S-L9b-1` registered separately because scripts can observe it without `date` |
+| `S-L9b-3` | `mktemp` | Names are deterministic per shell (fixed seed generator, §5.25); `sandbox` (S11 entropy is virtual). Uniqueness within the volume is enforced by exclusive create, not by entropy |
+
+### 9.2 Parity kept on purpose (no row proposed)
+
+- Accepted-though-GNU-rejects inputs (leniency parity, L9b-1 rule): `seq` ignores operands after the
+  third and parses prefixes; `whoami`/`hostname`/`clear` ignore all words; `date` ignores non-`+` words;
+  `base64` concatenates any number of files into one stream; `ls ''` lists the cwd; the option words the
+  reference *silently accepts* only where §5 says so command by command (never as a family rule — the
+  three drop-dash-words commands that lose real operands are rows `P-L9b-1`/`P-L9b-2`, plus `mkdir`/`rm`'s
+  plain unknown-option behaviour which already matches GNU's shape).
+- Features rejected **with** a diagnostic in the reference (parity absence): `paste` with no FILE, the
+  `ln` one-operand and directory-target forms, `uniq -D/-f/-s/-w`, `nl` sections and `-h/-f/-d/-p`;
+  `stat`'s missing time directives; `cat`'s `-E/-T/-u` having no coverage ids.
+- Reference renderings that differ from GNU but lose no data: `uniq -c` width 4; `chmod -v` "changed to"
+  even for an unchanged mode; `stat %A` without `s`/`t` letters; `ls -l total` as an entry count; the
+  `ls` dangling-entry fallback fields; `readlink -f` resolving only the final component and printing the
+  loop-closing path; `which`'s existence-only test (no execute bit); `sleep`'s closed interval grammar;
+  `cp`'s always-preserve mode (which coincides with the kernel `transfer`, so `-p` is honest there).
+- The `printf` format-kernel messages and statuses (L8b territory, e.g. `%n` ⇒ `[sprintf] unexpected
+  placeholder`, status 1) — S2 changes nothing there.
+
+### 9.3 Cross-lot notes and open points
+
+1. **`printenv` and the already-registered `env` row.** The exported-set correction for `printenv` is
+   the same defect as `P-L9b1-1` (`env`'s listing); whether it shares that row's `V` number or gets a
+   sibling is the conductor's call. The spec keeps the two commands' listed sets identical by
+   construction, so neither outcome changes code.
+2. **Host-timezone portability of recordings.** The oracle host's local zone leaks into naive
+   `date -d` inputs and into `ls -l` times of un-fixed fixtures. Rules 1-3 of §6.0 make every strict
+   case zone-free; if a future oracle runs under another zone and a Group A case changes, that case was
+   mis-designed, not the engine — raise it against §6.0.
+3. **Through-link writes (`utimes`, `chmod`, `touch` on links) follow the existing L7a row V15**; this
+   lot adds no row for them. Correspondingly `stat` and `ls -l` on links follow (reference agrees), and
+   only `rmdir`, `rm` and the link node operations of `ln` address the link itself.
+4. **Pilot replacement (`cat`, `printf`, `ls`).** S4/S7/S2 rewrite LA1 files; the LA1/L2/L8b direct
+   tests that assert the pilots' plain behaviour must stay green without editing the tests — a failing
+   one means the completion changed a behaviour this spec marked `ref`, and is fixed in the command,
+   not in the test.
+5. **Sort keys of symlinks in `ls`** (size = target-string length, time = link time, from the entry's
+   *node* stat) are marked `unverified` in §5.31 because the reference could follow the link for the
+   sort key instead; S7 case 07/09 records it one way or the other and the spec is amended in that PR.
+6. **`printf -v` in a function that hides the name behind a `local`** is asserted by case 22 as a gate;
+   the fallback candidate of §3 stays unbuilt unless that gate fails.
+7. **`env` command form** remains L9b-1's gated S4 and is deliberately absent here; `printenv` has no
+   command form in either engine.
+8. **Open `unverified` points** are tagged inline where they live (values of `nl` START/INCR errors,
+   `mktemp` extra-operand text, `date -I` vs `-R` precedence, `touch` requires-an-argument text, `chmod`
+   options-after-MODE, `ln`'s cannot-stat text, `ls` `-a`/`-A` order and `-S`/`-t` order, `uniq -i`
+   non-ASCII folding, `rev`'s `-xy` quote and absent `--`, stat's trailing `-c`). Each owner slice pins
+   its own by recording (§7 gate 3); none changes a slice boundary.
+
