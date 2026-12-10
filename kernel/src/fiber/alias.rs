@@ -73,10 +73,7 @@ impl Fiber {
         for arg in rest {
             self.charge_work(1 + arg.len() as u64 / BYTE_CHUNK as u64)?;
             if let Some(eq) = arg.iter().position(|&b| b == b'=') {
-                let (name, value) = (&arg[..eq], &arg[eq + 1..]);
-                // Copy before the env write borrows nothing; alias_set copies again into env.
-                let (name, value) = (bytes_in(name, &self.scratch)?, bytes_in(value, &self.scratch)?);
-                self.alias_set(&name, &value)?;
+                self.alias_set(&arg[..eq], &arg[eq + 1..])?;
             }
         }
         let mut failed = false;
@@ -243,30 +240,26 @@ impl Fiber {
         Ok(Fail::CmdLimit { text, limit })
     }
 
-    fn alias_push(&mut self, text: &mut KBytes, chunk: &[u8], name: &[u8]) -> Result<(), Fail> {
-        let new_len = text.len() as u64 + chunk.len() as u64;
+    fn alias_check(&self, total: u64, name: &[u8]) -> Result<(), Fail> {
         let str_cap = self.shell.lim.vals[I_STRING_LENGTH];
-        if new_len > str_cap {
+        if total > str_cap {
             return Err(self.alias_cap_fail(name, b"string length", str_cap, "maxStringLength")?);
         }
         let src_cap = self.shell.lim.vals[I_SOURCE_BYTES];
-        if new_len > src_cap {
+        if total > src_cap {
             return Err(self.alias_cap_fail(name, b"script input size", src_cap, "maxSourceBytes")?);
         }
+        Ok(())
+    }
+
+    fn alias_push(&mut self, text: &mut KBytes, chunk: &[u8], name: &[u8]) -> Result<(), Fail> {
+        self.alias_check(text.len() as u64 + chunk.len() as u64, name)?;
         text.try_extend_from_slice(chunk)?;
         Ok(())
     }
 
     fn alias_push_quoted(&mut self, text: &mut KBytes, field: &[u8], name: &[u8]) -> Result<(), Fail> {
-        let new_len = text.len() as u64 + 1 + quoted_len(field);
-        let str_cap = self.shell.lim.vals[I_STRING_LENGTH];
-        if new_len > str_cap {
-            return Err(self.alias_cap_fail(name, b"string length", str_cap, "maxStringLength")?);
-        }
-        let src_cap = self.shell.lim.vals[I_SOURCE_BYTES];
-        if new_len > src_cap {
-            return Err(self.alias_cap_fail(name, b"script input size", src_cap, "maxSourceBytes")?);
-        }
+        self.alias_check(text.len() as u64 + 1 + quoted_len(field), name)?;
         text.try_push(b' ')?;
         quote_shell_word(field, text)?;
         Ok(())
@@ -367,15 +360,12 @@ impl Fiber {
         let Some((aname, append, _groups)) = split_builtin_array_arg(ast, parts, &self.scratch)? else {
             return Ok(false);
         };
-        let str_cap = self.shell.lim.vals[I_STRING_LENGTH];
         let mut joined = KBytes::new_in(&self.scratch);
         for (i, f) in fields.iter().enumerate() {
             if i > 0 {
                 joined.try_push(b' ')?;
             }
-            if text.len() as u64 + joined.len() as u64 + f.len() as u64 > str_cap {
-                return Err(self.alias_cap_fail(eff_name, b"string length", str_cap, "maxStringLength")?);
-            }
+            self.alias_check(text.len() as u64 + joined.len() as u64 + f.len() as u64, eff_name)?;
             joined.try_extend_from_slice(f)?;
         }
         let mut prefix = KBytes::new_in(&self.scratch);
@@ -415,16 +405,12 @@ impl Fiber {
             match keyed {
                 Some(p) => {
                     let (pre, rest) = piece.split_at(p + 2);
-                    if text.len() as u64 + word.len() as u64 + pre.len() as u64 + quoted_len(rest) > str_cap {
-                        return Err(self.alias_cap_fail(eff_name, b"string length", str_cap, "maxStringLength")?);
-                    }
+                    self.alias_check(text.len() as u64 + word.len() as u64 + pre.len() as u64 + quoted_len(rest), eff_name)?;
                     word.try_extend_from_slice(pre)?;
                     quote_shell_word(rest, &mut word)?;
                 }
                 None => {
-                    if text.len() as u64 + word.len() as u64 + quoted_len(piece) > str_cap {
-                        return Err(self.alias_cap_fail(eff_name, b"string length", str_cap, "maxStringLength")?);
-                    }
+                    self.alias_check(text.len() as u64 + word.len() as u64 + quoted_len(piece), eff_name)?;
                     quote_shell_word(piece, &mut word)?;
                 }
             }
