@@ -1,5 +1,5 @@
 // `readlink` (spec L9b section 5.29) on the shared machine in `cp`.
-use super::cmd_cp::{start_generic, wout, Loop, Mode, ScanSpec, Shape, F_CANON, P_DONE};
+use super::cmd_cp::{buf_to, start_generic, Loop, Mode, ScanSpec, Shape, F_CANON, P_DONE};
 use super::support::fs_err;
 use super::{CmdCtx, CmdPoll, CommandKind, CommandSpec, Fail, KBytes, KVec, VfsReply};
 use crate::fs::Code;
@@ -41,11 +41,12 @@ impl Loop {
         }
         Ok(())
     }
+    #[inline(never)]
     pub(crate) fn reply_readlink(&mut self, ctx: &mut CmdCtx<'_>, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         if self.flags & F_CANON == 0 {
             return match reply {
                 Ok(VfsReply::Path(p)) => {
-                    wout(ctx, &[&p, b"\n"])?;
+                    buf_to(&mut self.out, ctx, &[&p, b"\n"])?;
                     self.advance(ctx)
                 }
                 _ => {
@@ -76,7 +77,7 @@ impl Loop {
                     }
                 };
                 if self.visited.split(|&c| c == b'\n').any(|seg| seg == q.as_slice()) {
-                    wout(ctx, &[&q, b"\n"])?;
+                    buf_to(&mut self.out, ctx, &[&q, b"\n"])?;
                     return self.advance(ctx);
                 }
                 self.visited.try_extend_from_slice(&q)?;
@@ -85,7 +86,7 @@ impl Loop {
                 Ok(())
             }
             _ => {
-                wout(ctx, &[self.cur.as_slice(), b"\n"])?;
+                buf_to(&mut self.out, ctx, &[self.cur.as_slice(), b"\n"])?;
                 self.advance(ctx)
             }
         }
