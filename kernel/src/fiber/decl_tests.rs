@@ -262,45 +262,6 @@ fn readonly_p_with_operands_marks_readonly() -> Result<(), String> {
 }
 
 #[test]
-fn export_bare_array_quirk() -> Result<(), String> {
-    check("arr=(1 2); export arr; echo \"s:$?\"", 0, "s:0\n", "")?;
-    check_contains("arr=(1 2); export arr; echo \"${arr[*]}\"", "1 2\n")
-}
-
-#[test]
-fn export_invalid_ident_continues_without_n() -> Result<(), String> {
-    check("export 1bad=1 GOOD=2; echo \"s:$?|$GOOD\"", 0, "s:1|2\n", "bash: export: `1bad=1': not a valid identifier\n")
-}
-
-#[test]
-fn export_n_invalid_ident_stops_operands() -> Result<(), String> {
-    let (res, o, e) = run("export A=1 B=2; export -n 1bad B; rc=$?; echo \"s:$rc|$B\"")?;
-    if res.exit != 0 || o != "s:1|2\n" {
-        return Err(format!("stdout mismatch {o:?}"));
-    }
-    if e != "bash: export: `1bad': not a valid identifier\n" {
-        return Err(format!("stderr mismatch {e:?}"));
-    }
-    Ok(())
-}
-
-#[test]
-fn export_posix_invalid_ident_is_recoverable_snapshot() -> Result<(), String> {
-    check(
-        "(set -o posix; export 1bad=1; echo unreachable); echo \"posix_fatal:$?\"",
-        0,
-        "unreachable\nposix_fatal:0\n",
-        "bash: export: `1bad=1': not a valid identifier\n",
-    )
-}
-
-#[test]
-fn export_unexport_keeps_value() -> Result<(), String> {
-    check("export FOO=bar; export -n FOO; echo \"$FOO\"; export -p", 0, "bar\n", "")?;
-    check_contains("export FOO=bar; export -n FOO=updated; echo $FOO", "updated")
-}
-
-#[test]
 fn func_mode_flags_rejected_until_l6a_1b() -> Result<(), String> {
     // V35: `-f`/`-F` formatters deferred to L6a-1b; parse rejects as unknown with no side effects.
     check("zz=1; declare -f zz; echo \"s:$?|$zz\"", 0, "s:2|1\n", "bash: typeset: -f: invalid option\n")?;
@@ -311,8 +272,8 @@ fn func_mode_flags_rejected_until_l6a_1b() -> Result<(), String> {
 
 #[test]
 fn nameref_readonly_referent_is_fatal() -> Result<(), String> {
-    check("(readonly R=keep; declare -n nr=R; declare nr=hack; echo no); echo d:$?", 0, "d:1\n", "bash: R: readonly variable\n")?;
-    check("(readonly R=keep; declare -n nr=R; export nr=hack; echo no); echo x:$?", 0, "x:1\n", "bash: R: readonly variable\n")
+    // The export/readonly referent checks move with readonly/export to L6a-1b.
+    check("(readonly R=keep; declare -n nr=R; declare nr=hack; echo no); echo d:$?", 0, "d:1\n", "bash: R: readonly variable\n")
 }
 
 #[test]
@@ -322,16 +283,16 @@ fn nameref_cycle_and_dangling() -> Result<(), String> {
 }
 
 #[test]
-fn caps_export_append_rolls_back_operands() -> Result<(), String> {
+fn caps_declare_append_rolls_back_operands() -> Result<(), String> {
     let (res, o, e) = run_env_lim(
         &[("maxStringLength", 16), ("maxArrayElements", 3)],
         &[(b"x", b"0123456789", true)],
-        "keep=ok; export y=changed x+=abcdefg",
+        "keep=ok; declare y=changed x+=abcdefg",
     )?;
     if (res.exit, res.status, res.limit_name.as_deref()) != (126, Status::LimitExceeded, Some("maxStringLength")) {
         return Err(format!("limit mismatch exit {} err {e:?}", res.exit));
     }
-    if o != "" || e != "bash: export: string length limit exceeded (16 bytes)\n" {
+    if o != "" || e != "bash: declare: string length limit exceeded (16 bytes)\n" {
         return Err(format!("output mismatch out {o:?} err {e:?}"));
     }
     if res.env.get(b"keep").map(|v| v.value.as_slice()) != Some(b"ok".as_slice()) {
