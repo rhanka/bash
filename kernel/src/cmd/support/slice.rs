@@ -144,6 +144,7 @@ impl CmdFrame for SliceFrame {
     #[inline(never)]
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         match self.lkind {
+            K_UNIQ => super::super::cmd_uniq::resume(self, ctx, outcome),
             K_TAC => super::super::cmd_tac::resume(self, ctx, outcome),
             K_REV => super::super::cmd_rev::resume(self, ctx, outcome),
             _ => self.resume_slice(ctx, outcome),
