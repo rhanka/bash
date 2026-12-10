@@ -1,0 +1,13 @@
+{
+  "id": "l6a/48-div-cap-decl-export-append",
+  "title": "Expected divergence V33 (S-L6a-1): declaration string and element caps exit 126 with rollback",
+  "tags": ["l6a-1", "divergence", "sandbox"],
+  "divergence": "V33",
+  "env": { "x": "0123456789", "d": "0123456789" },
+  "engine": { "executionLimits": { "maxStringLength": 16, "maxArrayElements": 3 } },
+  "steps": [
+    { "script": "keep=ok; export y=changed x+=abcdefg" },
+    { "script": "declare d+=abcdefg" },
+    { "script": "declare -a a=(1 2 3 4)" }
+  ]
+}
