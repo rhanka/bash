@@ -44,6 +44,7 @@ support helpers (`Inputs`, line scanning, tab stops).
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
+- Exception `L16CA-EX1`: regenerate the `COVERAGE_BY_NAME` sorted-index table in `kernel/src/cmd/mod.rs` beyond the registry-test count allowance. Reason: merging `origin/main` brought a binary-search coverage lookup whose hardcoded 225-entry table predates this branch's 23 new flag features (248 total); without regeneration, coverage lookups for pre-existing features return wrong ids. Impact: table entries only, no behaviour change beyond restoring the lookup. Rollback: revert the regeneration commit.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
