@@ -711,44 +711,63 @@ impl Fiber {
 }
 
 impl Fiber {
-    /// Moves the hidden global binding of `base` into the live stores for a `declare -g`
-    /// operand, saving the visible (shadowing) binding. Returns the saved visible pair.
-    fn swap_in_global(&mut self, base: &[u8]) -> Result<(Option<EnvValue>, Option<ShellArray>), Fail> {
-        let vis_s = self.env.get(base).cloned();
-        let vis_a = self.arrays.arrays.get(base).map(|a| a.try_clone_in(&self.live)).transpose()?;
-        let mut taken_s: Option<EnvValue> = None;
-        let mut taken_a: Option<ShellArray> = None;
-        self.with_hidden_cell(base, |cell| {
-            taken_s = cell.scalar.take();
-            taken_a = cell.array.take();
+    /// Takes the hidden global binding out of the outermost shadowing cell (no clone).
+    fn take_hidden(&mut self, base: &[u8]) -> (Option<EnvValue>, Option<ShellArray>) {
+        let mut taken = (None, None);
+        let _ = self.with_hidden_cell(base, |cell| {
+            taken = (cell.scalar.take(), cell.array.take());
+            Ok(())
+        });
+        taken
+    }
+
+    /// Stores a binding back into the outermost shadowing cell with its exported/declared state.
+    fn put_hidden(&mut self, base: &[u8], s: Option<EnvValue>, a: Option<ShellArray>, exported: bool, declared: bool) -> Result<(), Fail> {
+        let _ = self.with_hidden_cell(base, |cell| {
+            cell.scalar = s;
+            cell.array = a;
+            cell.was_exported = exported;
+            cell.was_global_declared = declared;
             Ok(())
         })?;
-        let install = (|| -> Result<(), Fail> {
-            match &taken_s {
-                Some(ev) => { let v = ev.value.clone(); self.env.set(base, &v, ev.exported)?; }
-                None => { if let Some(p) = self.env.position(base) { drop(self.env.remove_at(p)); } }
-            }
-            match &taken_a {
-                Some(a) => {
-                    let c = a.try_clone_in(&self.live)?;
-                    if let Some(s) = self.arrays.arrays.get_mut(base) { *s = c; } else { let k = bytes_in(base, &self.live)?; self.arrays.arrays.try_insert(k, c)?; }
-                }
-                None => { drop(self.arrays.arrays.remove(base)); }
-            }
-            Ok(())
-        })();
-        match install {
-            Ok(()) => Ok((vis_s, vis_a)),
+        Ok(())
+    }
+
+    /// Removes the live scalar/array pair for `base` by move (no clone).
+    fn live_pair_take(&mut self, base: &[u8]) -> (Option<EnvValue>, Option<ShellArray>) {
+        let s = match self.env.position(base) {
+            Some(p) => Some(self.env.remove_at(p).1),
+            None => None,
+        };
+        (s, self.arrays.arrays.remove(base))
+    }
+
+    /// Installs a scalar/array pair into the live stores by move (no clone).
+    fn live_pair_put(&mut self, base: &[u8], s: Option<EnvValue>, a: Option<ShellArray>) -> Result<(), Fail> {
+        if let Some(ev) = s {
+            let v = ev.value.clone();
+            self.env.set(base, &v, ev.exported)?;
+        }
+        if let Some(arr) = a {
+            let k = bytes_in(base, &self.live)?;
+            drop(self.arrays.arrays.try_insert(k, arr)?);
+        }
+        Ok(())
+    }
+
+    /// Moves the hidden global binding of `base` into the live stores for a `declare -g`
+    /// literal operand, saving the visible (shadowing) binding. Returns the saved visible pair.
+    fn swap_in_global(&mut self, base: &[u8]) -> Result<(Option<EnvValue>, Option<ShellArray>), Fail> {
+        let vis = self.live_pair_take(base);
+        let hidden = self.take_hidden(base);
+        match self.live_pair_put(base, hidden.0, hidden.1) {
+            Ok(()) => Ok(vis),
             Err(f) => {
-                let _ = self.with_hidden_cell(base, |cell| {
-                    cell.scalar = taken_s;
-                    cell.array = taken_a;
-                    Ok(())
-                });
-                if let Some(ev) = vis_s { let v = ev.value.clone(); let _ = self.env.set(base, &v, ev.exported); }
-                if let Some(a) = vis_a {
-                    if let Some(s) = self.arrays.arrays.get_mut(base) { *s = a; } else if let Ok(k) = bytes_in(base, &self.live) { let _ = self.arrays.arrays.try_insert(k, a); }
-                }
+                let cur = self.live_pair_take(base);
+                let exported = cur.0.as_ref().map_or_else(|| self.arrays.has_attr(base, VarAttrs::EXPORTED), |e| e.exported);
+                let declared = cur.0.is_none() && cur.1.is_none() && self.arrays.has_attr(base, VarAttrs::DECLARED);
+                let _ = self.put_hidden(base, cur.0, cur.1, exported, declared);
+                let _ = self.live_pair_put(base, vis.0, vis.1);
                 Err(f)
             }
         }
@@ -756,8 +775,7 @@ impl Fiber {
 
     /// Captures the live binding back into the hidden cell and restores the visible binding.
     fn swap_out_global(&mut self, base: &[u8], saved_visible: (Option<EnvValue>, Option<ShellArray>), pre_cells: usize) -> Result<(), Fail> {
-        let mut cap_s = self.env.get(base).cloned();
-        let mut cap_a = self.arrays.arrays.get(base).map(|a| a.try_clone_in(&self.live)).transpose()?;
+        let (mut cap_s, mut cap_a) = self.live_pair_take(base);
         if self.frame_cells() > pre_cells {
             if let Some((s, a)) = self.take_innermost_binding(base) {
                 if cap_s.is_none() { cap_s = s; }
@@ -765,24 +783,10 @@ impl Fiber {
             }
             self.truncate_cells(pre_cells);
         }
-        if let Some(p) = self.env.position(base) { drop(self.env.remove_at(p)); }
-        drop(self.arrays.arrays.remove(base));
         let exported_now = cap_s.as_ref().map_or_else(|| self.arrays.has_attr(base, VarAttrs::EXPORTED), |e| e.exported);
         let declared_now = cap_s.is_none() && cap_a.is_none() && self.arrays.has_attr(base, VarAttrs::DECLARED);
-        self.with_hidden_cell(base, |cell| {
-            cell.scalar = cap_s;
-            cell.array = cap_a;
-            cell.was_exported = exported_now;
-            cell.was_global_declared = declared_now;
-            Ok(())
-        })?;
-        if let Some(ev) = saved_visible.0 {
-            let v = ev.value.clone();
-            let _ = self.env.set(base, &v, ev.exported);
-        }
-        if let Some(a) = saved_visible.1 {
-            if let Some(s) = self.arrays.arrays.get_mut(base) { *s = a; } else if let Ok(k) = bytes_in(base, &self.live) { let _ = self.arrays.arrays.try_insert(k, a); }
-        }
+        self.put_hidden(base, cap_s, cap_a, exported_now, declared_now)?;
+        drop(self.live_pair_put(base, saved_visible.0, saved_visible.1));
         Ok(())
     }
 
