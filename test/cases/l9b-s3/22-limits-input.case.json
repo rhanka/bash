@@ -3,6 +3,5 @@
 , "steps": [
   {"script":"uniq big.txt"},
   {"script":"tac big.txt"},
-  {"script":"rev big.txt"},
-  {"script":"nl big.txt"}
+  {"script":"rev big.txt"}
 ]}

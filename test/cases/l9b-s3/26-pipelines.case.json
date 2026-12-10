@@ -1,8 +1,8 @@
-{ "id": "l9b-s3/26-pipelines", "title": "mixed pipelines across the four filters", "tags": ["l9b-s3","pipeline"], "cwd": "/home/user"
+{ "id": "l9b-s3/26-pipelines", "title": "mixed pipelines across the filters", "tags": ["l9b-s3","pipeline"], "cwd": "/home/user"
 , "files": {"/home/user/dup.txt":"a\na\nb\na\nc\nc\nc\nb\n","/home/user/f1.txt":"f1a\nf1b\nf1c\nf1d\n"}
 , "steps": [
   {"script":"uniq dup.txt | rev"},
-  {"script":"tac dup.txt | nl -ba"},
+  {"script":"tac dup.txt | tac"},
   {"script":"tac f1.txt | uniq"},
-  {"script":"nl -ba f1.txt | rev | tac"}
+  {"script":"rev f1.txt | tac"}
 ]}

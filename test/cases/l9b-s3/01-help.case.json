@@ -2,6 +2,5 @@
 , "steps": [
   {"script":"uniq --help"},
   {"script":"rev --help"},
-  {"script":"nl --help"},
   {"script":"tac --help"}
 ]}

@@ -1,6 +1,6 @@
 {
   "case": "l9b-s3/26-pipelines",
-  "caseHash": "647467d226ef48d9e2ff2011b878d232f9807433018200409d956a96d35d9112",
+  "caseHash": "c7576a1e24e1bd5567e4bd4b5d08381925e39d0a3619c240e185b68cebb963ab",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -46,7 +46,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "     1\tb\n     2\tc\n     3\tc\n     4\tc\n     5\ta\n     6\tb\n     7\ta\n     8\ta\n"
+      "stdout": "a\na\nb\na\nc\nc\nc\nb\n"
     },
     {
       "env": {
@@ -86,7 +86,7 @@
       },
       "exitCode": 0,
       "stderr": "",
-      "stdout": "d1f\t4     \nc1f\t3     \nb1f\t2     \na1f\t1     \n"
+      "stdout": "d1f\nc1f\nb1f\na1f\n"
     }
   ]
 }

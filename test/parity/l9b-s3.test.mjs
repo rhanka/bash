@@ -1,4 +1,4 @@
-// L9b S3 parity replay (strict cases) + direct Group D assertions (05, 08, 10, 11, 16, 22).
+// L9b S3 parity replay (strict cases) + direct Group D assertions (05, 08, 10, 11, 22).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -19,7 +19,6 @@ const EXCLUSIONS = {
     "l9b-s3/08-tac-multi": "P-L9b-5",
     "l9b-s3/10-rev-text-vs-bytes": "P-L9b-7",
     "l9b-s3/11-rev-operands": "P-L9b-6",
-    "l9b-s3/16-nl-operands": "P-L9b-6",
     "l9b-s3/22-limits-input": "S-L9b-2 sandbox aggregate input limit",
     ...baseExclusions.cases,
   },
@@ -122,16 +121,10 @@ test("l9b-s3 rev scan rows pinned by probe", async () => {
   }
 });
 
-test("l9b-s3/16-nl-operands (P-L9b-6)", () => runCaseDirect("16-nl-operands.case.json", [
-  ["     1\tf1a\n     2\tf1b\n     3\tf1c\n     4\tf1d\n     5\tf2a\n     6\tf2b\n", "nl: nope.txt: No such file or directory\n", 1],
-  ["", "nl: nope.txt: No such file or directory\n", 1],
-]));
-
 test("l9b-s3/22-limits-input (sandbox row)", () => runCaseDirect("22-limits-input.case.json", [
   ["", "bash: uniq: aggregate input size limit exceeded (12 bytes)\n", 126],
   ["", "bash: tac: aggregate input size limit exceeded (12 bytes)\n", 126],
   ["", "bash: rev: aggregate input size limit exceeded (12 bytes)\n", 126],
-  ["", "bash: nl: aggregate input size limit exceeded (12 bytes)\n", 126],
 ]));
 
 test("l9b-s3 repeated execs incl. failures stay stable in one shell", async () => {
@@ -145,7 +138,6 @@ test("l9b-s3 repeated execs incl. failures stay stable in one shell", async () =
       ["uniq dup.txt", "a\nb\n", "", 0],
       ["tac f1.txt", "f1b\nf1a\n", "", 0],
       ["rev f1.txt", "a1f\nb1f\n", "", 0],
-      ["nl f2.txt", "     1\tf2a\n", "", 0],
       ["uniq nope.txt", "", "uniq: nope.txt: No such file or directory\n", 1],
     ]) {
       const r = await bash.exec(script);

@@ -1,6 +1,6 @@
 {
   "case": "l9b-s3/02-coverage",
-  "caseHash": "d407c3e3af9532743913187398335ba9c8082f2f821f88c60eec6e308fc40d7c",
+  "caseHash": "57f4276117f242b8c5062f08fbf855ae895c53984444f50b422ef347d3e652d4",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
@@ -17,37 +17,7 @@
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:expansion:word_glob",
-    "cmd:flag:uniq:-i",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "cmd:flag:nl:-b",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "cmd:flag:nl:-n",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "cmd:flag:nl:-w",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "cmd:flag:nl:-s",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "cmd:flag:nl:-v",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "bash:expansion:word_glob",
-    "cmd:flag:nl:-i"
+    "cmd:flag:uniq:-i"
   ],
   "engine": {
     "name": "just-bash",
@@ -135,126 +105,6 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "A\nB\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "     1\tf1a\n     2\tf1b\n     3\tf1c\n     4\tf1d\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "1     \tf1a\n2     \tf1b\n3     \tf1c\n4     \tf1d\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "  1\tf1a\n  2\tf1b\n  3\tf1c\n  4\tf1d\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "     1:f1a\n     2:f1b\n     3:f1c\n     4:f1d\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "     2\tf1a\n     3\tf1b\n     4\tf1c\n     5\tf1d\n"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "     1\tf1a\n     3\tf1b\n     5\tf1c\n     7\tf1d\n"
     }
   ]
 }

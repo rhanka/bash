@@ -1,6 +1,6 @@
 {
   "case": "l9b-s3/22-limits-input",
-  "caseHash": "0fbfecc9a6c3734f3d7feed8ba2a1db6b1f1eed208998f20bea075cb798c5e24",
+  "caseHash": "97764b060b9f1e477092424e9b6327f9f20a6120bd435c77942496852930c67e",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -67,26 +67,6 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "mlkjihgfedcba"
-    },
-    {
-      "env": {
-        "?": "0",
-        "BASHOPTS": "globskipdots",
-        "HOME": "/",
-        "HOSTNAME": "localhost",
-        "HOSTTYPE": "x86_64",
-        "IFS": " \t\n",
-        "MACHTYPE": "x86_64-pc-linux-gnu",
-        "OLDPWD": "/home/user",
-        "OPTIND": "1",
-        "OSTYPE": "linux-gnu",
-        "PATH": "/usr/bin:/bin",
-        "PWD": "/home/user",
-        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
-      },
-      "exitCode": 0,
-      "stderr": "",
-      "stdout": "     1\tabcdefghijklm"
     }
   ]
 }

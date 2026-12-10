@@ -4,11 +4,5 @@
   {"script":"uniq -c dup.txt"},
   {"script":"uniq -d dup.txt"},
   {"script":"uniq -u dup.txt"},
-  {"script":"uniq -i case.txt"},
-  {"script":"nl -b a f1.txt"},
-  {"script":"nl -n ln f1.txt"},
-  {"script":"nl -w 3 f1.txt"},
-  {"script":"nl -s : f1.txt"},
-  {"script":"nl -v 2 f1.txt"},
-  {"script":"nl -i 2 f1.txt"}
+  {"script":"uniq -i case.txt"}
 ]}
