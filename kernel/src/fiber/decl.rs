@@ -2,6 +2,7 @@
 //! `readonly`/`export` keep their pre-L6a-1 paths in `vm.rs` until L6a-1b
 //! (follow-up patch under `tmp/readonly-export-followup.patch`).
 use super::array::MAX_SAFE_INT;
+use super::scope::{blank_cell, SavedCell};
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -143,20 +144,9 @@ pub(super) fn parse_flag_words(kind: DeclKind, words: &[&[u8]]) -> (DeclFlags, u
     (flags, i)
 }
 
-/// Per-invocation undo entry for transactional rollback on limit failure (L6a §4.2 item 5).
-pub(super) struct DeclUndo {
-    name: KBytes,
-    scalar: Option<EnvValue>,
-    array: Option<ShellArray>,
-    /// Array not cloned yet: clone at the first array mutation (`clone_array_snap`).
-    array_pending: bool,
-    attrs: u8,
-    has_attrs: bool,
-    /// Hidden-global snapshot entry: `scalar`/`array` hold the cloned hidden binding.
-    is_snap: bool,
-    was_exported: bool,
-    was_global_declared: bool,
-}
+/// Per-invocation undo log for transactional rollback on limit failure (L6a §4.2 item 5):
+/// prior binding per name, stored in a `SavedCell`-shaped entry (name is the key).
+pub(super) type DeclUndoLog = OrderedNames<SavedCell>;
 
 /// Element 0 of a scalar/array binding pair (live stores or a taken hidden binding).
 fn elem0_from(s: Option<&EnvValue>, a: Option<&ShellArray>, live: &Budget) -> Result<KBytes, Fail> {
@@ -186,37 +176,35 @@ fn valid_ref_target(s: &[u8]) -> bool {
 }
 
 impl Fiber {
-    fn snapshot_undo(&mut self, name: &[u8], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
-        if undo.iter().any(|u| u.name.as_slice() == name && !u.is_snap) {
+    fn snapshot_undo(&mut self, name: &[u8], undo: &mut DeclUndoLog) -> Result<(), Fail> {
+        if undo.position(name).is_some() {
             return Ok(());
         }
-        let scalar = self.env.get(name).cloned();
-        let entry = self.arrays.attrs.get(name).copied();
-        undo.try_push(DeclUndo {
-            name: bytes_in(name, &self.live)?,
-            scalar,
-            array: None,
-            array_pending: true,
-            attrs: entry.map_or(0, |a| a.0),
-            has_attrs: entry.is_some(),
-            is_snap: false,
-            was_exported: false,
-            was_global_declared: false,
-        })?;
+        let mut entry = blank_cell(&self.live);
+        entry.scalar = self.env.get(name).cloned();
+        let attrs = self.arrays.attrs.get(name).copied();
+        entry.attrs = attrs.map_or(0, |a| a.0);
+        entry.has_attrs = attrs.is_some();
+        entry.array_pending = true;
+        drop(undo.insert(name, entry)?);
         Ok(())
     }
 
     /// Clones the live array into the undo entry on its first mutation (lazy snapshot).
-    fn clone_array_snap(&mut self, name: &[u8], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
-        if let Some(u) = undo.iter_mut().find(|u| u.name.as_slice() == name && !u.is_snap && u.array_pending) {
-            u.array = self.arrays.arrays.get(name).map(|a| a.try_clone_in(&self.live)).transpose()?;
-            u.array_pending = false;
+    fn clone_array_snap(&mut self, name: &[u8], undo: &mut DeclUndoLog) -> Result<(), Fail> {
+        if let Some(pos) = undo.position(name) {
+            let mut entry = undo.replace_at(pos, blank_cell(&self.live));
+            if entry.array_pending {
+                entry.array = self.arrays.arrays.get(name).map(|a| a.try_clone_in(&self.live)).transpose()?;
+                entry.array_pending = false;
+            }
+            undo.replace_at(pos, entry);
         }
         Ok(())
     }
 
-    fn snapshot_hidden(&mut self, name: &[u8], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
-        if undo.iter().any(|u| u.name.as_slice() == name && u.is_snap) {
+    fn snapshot_hidden(&mut self, name: &[u8], undo: &mut DeclUndoLog) -> Result<(), Fail> {
+        if undo.position(name).is_some() {
             return Ok(());
         }
         let mut s: Option<EnvValue> = None;
@@ -226,49 +214,54 @@ impl Fiber {
         if !self.hidden_clone_into(name, &mut s, &mut a, &mut exported, &mut declared)? {
             return Ok(());
         }
-        undo.try_push(DeclUndo { name: bytes_in(name, &self.live)?, scalar: s, array: a, array_pending: false, attrs: 0, has_attrs: false, is_snap: true, was_exported: exported, was_global_declared: declared })?;
+        let mut entry = blank_cell(&self.live);
+        entry.scalar = s;
+        entry.array = a;
+        entry.was_exported = exported;
+        entry.was_global_declared = declared;
+        drop(undo.insert(name, entry)?);
         Ok(())
     }
 
-    pub(super) fn rollback_undo(&mut self, undo: &mut KVec<DeclUndo>, pre_cells: usize, truncate: bool) {
+    pub(super) fn rollback_undo(&mut self, live: &mut DeclUndoLog, snap: &mut DeclUndoLog, pre_cells: usize, truncate: bool) {
         if truncate {
             self.truncate_cells(pre_cells);
         }
-        while let Some(u) = undo.pop() {
-            if u.is_snap {
-                let _ = self.put_hidden(&u.name, u.scalar, u.array, u.was_exported, u.was_global_declared);
-                continue;
-            }
-            match (self.env.position(&u.name), u.scalar) {
+        while let Some((name, u)) = live.pop() {
+            let nm = name.bytes();
+            match (self.env.position(nm), u.scalar) {
                 (Some(p), Some(v)) => { self.env.replace_at(p, v); }
                 (Some(p), None) => { drop(self.env.remove_at(p)); }
-                (None, Some(v)) => { let val = v.value.clone(); let _ = self.env.set(&u.name, &val, v.exported); }
+                (None, Some(v)) => { let val = v.value.clone(); let _ = self.env.set(nm, &val, v.exported); }
                 (None, None) => {}
             }
             if !u.array_pending {
                 match u.array {
                     Some(a) => {
-                        if let Some(s) = self.arrays.arrays.get_mut(&u.name) {
+                        if let Some(s) = self.arrays.arrays.get_mut(nm) {
                             *s = a;
-                        } else if let Ok(k) = bytes_in(&u.name, &self.live) {
+                        } else if let Ok(k) = bytes_in(nm, &self.live) {
                             let _ = self.arrays.arrays.try_insert(k, a);
                         }
                     }
-                    None => { drop(self.arrays.arrays.remove(&u.name)); }
+                    None => { drop(self.arrays.arrays.remove(nm)); }
                 }
             }
             if u.has_attrs {
-                match self.arrays.attrs.get_mut(&u.name) {
+                match self.arrays.attrs.get_mut(nm) {
                     Some(x) => { x.0 = u.attrs; }
                     None => {
-                        if let Ok(k) = bytes_in(&u.name, &self.live) {
+                        if let Ok(k) = bytes_in(nm, &self.live) {
                             let _ = self.arrays.attrs.try_insert(k, VarAttrs(u.attrs));
                         }
                     }
                 }
             } else {
-                let _ = self.arrays.attrs.remove(&u.name);
+                let _ = self.arrays.attrs.remove(nm);
             }
+        }
+        while let Some((name, u)) = snap.pop() {
+            let _ = self.put_hidden(name.bytes(), u.scalar, u.array, u.was_exported, u.was_global_declared);
         }
     }
 
@@ -390,7 +383,7 @@ impl Fiber {
     /// Applies one scalar, subscript, or bare operand. `true` stops the operand loop
     /// (`export -n` after an invalid identifier, §5.4.2).
     #[inline(never)]
-    pub(super) fn apply_operand(&mut self, kind: DeclKind, flags: &DeclFlags, item: &[u8], undo: &mut KVec<DeclUndo>) -> Result<bool, Fail> {
+    pub(super) fn apply_operand(&mut self, kind: DeclKind, flags: &DeclFlags, item: &[u8], undo: &mut DeclUndoLog, snap: &mut DeclUndoLog) -> Result<bool, Fail> {
         let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
             Some(p) if p > 0 && item[p - 1] == b'+' => (&item[..p - 1], Some(&item[p + 1..]), true),
             Some(p) => (&item[..p], Some(&item[p + 1..]), false),
@@ -421,7 +414,7 @@ impl Fiber {
         }
         let pre_val: Option<KBytes> = self.env.get(base).map(|e| bytes_in(&e.value, &self.live)).transpose()?;
         if kind.is_declare() && flags.global && self.vm.call_depth > 0 && self.has_hidden_global(base) {
-            self.apply_hidden_global(kind, flags, base, rhs, append, sub, undo)?;
+            self.apply_hidden_global(kind, flags, base, rhs, append, sub, snap)?;
             return Ok(false);
         }
         let local_eff = flags.local_effective(kind, self.vm.call_depth);
@@ -736,8 +729,8 @@ impl Fiber {
     /// `declare -g` scalar/subscript/bare operands update the outermost shadowing cell
     /// directly (§4.1 item 3, P-L6a-5): the visible local binding stays untouched.
     #[allow(clippy::too_many_arguments)]
-    fn apply_hidden_global(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs: Option<&[u8]>, append: bool, sub: Option<(&[u8], &[u8])>, undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
-        self.snapshot_hidden(base, undo)?;
+    fn apply_hidden_global(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs: Option<&[u8]>, append: bool, sub: Option<(&[u8], &[u8])>, snap: &mut DeclUndoLog) -> Result<(), Fail> {
+        self.snapshot_hidden(base, snap)?;
         let mut taken_s: Option<EnvValue> = None;
         let mut taken_a: Option<ShellArray> = None;
         self.take_hidden(base, &mut taken_s, &mut taken_a);
@@ -952,19 +945,20 @@ impl Fiber {
 
     /// `declare -g` array literal via the same binding swap.
     #[allow(clippy::too_many_arguments)]
-    fn apply_hidden_literal(&mut self, flags: &DeclFlags, ast: &Ast, target: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
-        self.snapshot_hidden(target, undo)?;
+    fn apply_hidden_literal(&mut self, flags: &DeclFlags, ast: &Ast, target: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], _live: &mut DeclUndoLog, snap: &mut DeclUndoLog) -> Result<(), Fail> {
+        self.snapshot_hidden(target, snap)?;
         let mut saved_s: Option<EnvValue> = None;
         let mut saved_a: Option<ShellArray> = None;
         self.swap_in_global(target, &mut saved_s, &mut saved_a)?;
         let pre_cells = self.frame_cells();
-        let mut local_undo: KVec<DeclUndo> = KVec::new_in(&self.live);
+        let mut local_live: DeclUndoLog = DeclUndoLog::new_in(&self.live);
+        let mut local_snap: DeclUndoLog = DeclUndoLog::new_in(&self.live);
         let mut flags2 = *flags;
         flags2.global = false;
-        let res = self.apply_literal_operand(DeclKind::Declare, &flags2, ast, target, append, groups, pre, &mut local_undo);
+        let res = self.apply_literal_operand(DeclKind::Declare, &flags2, ast, target, append, groups, pre, &mut local_live, &mut local_snap);
         if let Err(f) = &res {
             if f.is_limit() {
-                self.rollback_undo(&mut local_undo, pre_cells, true);
+                self.rollback_undo(&mut local_live, &mut local_snap, pre_cells, true);
             }
         }
         self.swap_out_global(target, saved_s, saved_a, pre_cells)?;
@@ -977,7 +971,7 @@ impl Fiber {
     /// Applies one `name=(...)` / `name+=(...)` operand (literal-assign builtin path).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn apply_literal_operand(&mut self, kind: DeclKind, flags: &DeclFlags, ast: &Ast, name: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
+    pub(super) fn apply_literal_operand(&mut self, kind: DeclKind, flags: &DeclFlags, ast: &Ast, name: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], undo: &mut DeclUndoLog, snap: &mut DeclUndoLog) -> Result<(), Fail> {
         let end = match self.ref_chain(name)? {
             Some(e) => e,
             None => {
@@ -991,7 +985,7 @@ impl Fiber {
         }
         let target: KBytes = if end.as_slice() == name { bytes_in(name, &self.live)? } else { end };
         if kind.is_declare() && flags.global && self.vm.call_depth > 0 && self.has_hidden_global(target.as_slice()) {
-            return self.apply_hidden_literal(flags, ast, target.as_slice(), append, groups, pre, undo);
+            return self.apply_hidden_literal(flags, ast, target.as_slice(), append, groups, pre, undo, snap);
         }
         let existing_assoc = self.arrays.is_assoc(target.as_slice());
         let assoc_eff = if kind == DeclKind::Local { existing_assoc } else { flags.assoc || existing_assoc };
@@ -1052,21 +1046,22 @@ impl Fiber {
     fn run_decl_operands(&mut self, kind: DeclKind, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
         let pre_cells = self.frame_cells();
         let truncate = flags.local_effective(kind, self.vm.call_depth);
-        let mut undo: KVec<DeclUndo> = KVec::new_in(&self.live);
+        let mut undo: DeclUndoLog = DeclUndoLog::new_in(&self.live);
+        let mut snap_undo: DeclUndoLog = DeclUndoLog::new_in(&self.live);
         let mut sticky = 0;
         for item in operands {
             if kind.is_declare() && item.as_slice() == b"--" {
                 continue;
             }
             self.last_exit = 0;
-            match self.apply_operand(kind, flags, item.as_slice(), &mut undo) {
+            match self.apply_operand(kind, flags, item.as_slice(), &mut undo, &mut snap_undo) {
                 Ok(true) => {
                     sticky = 1;
                     break;
                 }
                 Ok(false) => {}
                 Err(f) if f.is_limit() => {
-                    self.rollback_undo(&mut undo, pre_cells, truncate);
+                    self.rollback_undo(&mut undo, &mut snap_undo, pre_cells, truncate);
                     return Err(self.decl_limit_of(f)?);
                 }
                 Err(f) => return Err(f),
