@@ -165,14 +165,6 @@ fn traversal_fail(name: &str) -> Fail {
     crate::mem::MemError::Limit(crate::limits::id_of_index(ix)).into()
 }
 
-fn local_exists(ctx: &mut CmdCtx<'_>, path: &[u8]) -> bool {
-    let abs = match ctx.vfs().resolve(ctx.cwd(), path) {
-        Ok(p) => p,
-        Err(_) => return false,
-    };
-    matches!(ctx.vfs().op(crate::fs::Op::Exists(&abs)), Ok(crate::fs::Ok_::Flag(true)))
-}
-
 /// The resumable machine of `cp` (spec section 4.3): one in-flight `VfsAccess` at a
 /// time, stdout and diagnostics buffered until the last operand.
 pub(crate) struct Loop {
@@ -189,6 +181,7 @@ pub(crate) struct Loop {
     pub(crate) out: KVec<u8>,
     pub(crate) err: KVec<u8>,
     pub(crate) walk_n: usize,
+    pub(crate) fail_name: Option<&'static str>,
 }
 
 pub(crate) fn start_loop(
@@ -217,6 +210,7 @@ pub(crate) fn start_loop(
         out: KVec::new_in(&budget),
         err: KVec::new_in(&budget),
         walk_n: 0,
+        fail_name: None,
     };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
@@ -311,7 +305,6 @@ impl Loop {
             Ok(p) => p,
             Err(c) => return Err(fs_err::fail_of(c)),
         };
-        self.dst_real = Some(bytes_in(&dst_lex, ctx.live_budget())?);
         if src_lex.as_slice() == dst_lex.as_slice() {
             self.diag_cp(ctx, 2, Code::Invalid)?;
             self.next_src();
@@ -323,12 +316,13 @@ impl Loop {
             self.next_src();
             return Ok(());
         }
-        if self.flags & F_NO_CLOBBER != 0 && local_exists(ctx, self.cur_dest.as_slice()) {
+        if self.flags & F_NO_CLOBBER != 0 && matches!(ctx.vfs().op(crate::fs::Op::Exists(&dst_lex)), Ok(crate::fs::Ok_::Flag(true))) {
             self.next_src();
             return Ok(());
         }
         // Row 7 pre-flight (section 5.32 row 12) applies to a literal directory source only.
         let literal_dir = self.src_kind == Kind::Dir && local_kind(ctx, self.src(), false) == Some(Kind::Dir);
+        self.dst_real = Some(dst_lex);
         self.phase = if literal_dir { P_WALK1 } else { P_ACT };
         Ok(())
     }
@@ -353,17 +347,10 @@ impl Loop {
             return Err(Fail::Output);
         }
         ctx.stderr(&self.err)?;
-        Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }))
-    }
-    /// Writes both buffers now: a traversal limit keeps earlier operands' output (section 5.32 row 12).
-    #[inline(never)]
-    fn flush_now(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
-        self.phase = P_FLUSH_OUT;
-        loop {
-            if matches!(self.flush_step(ctx)?, CmdPoll::Done(_)) {
-                return Ok(());
-            }
+        if let Some(name) = self.fail_name {
+            return Err(traversal_fail(name));
         }
+        Ok(CmdPoll::Done(if self.failed { 1 } else { 0 }))
     }
 }
 
@@ -415,8 +402,9 @@ impl Loop {
                         self.phase = P_WALK2;
                     }
                 } else if entries.len() > self.walk_n {
-                    self.flush_now(ctx)?;
-                    return Err(traversal_fail("maxTraversalDepth"));
+                    // Flush earlier operands' output, then fail (section 5.32 row 12).
+                    self.fail_name = Some("maxTraversalDepth");
+                    self.phase = P_FLUSH_OUT;
                 } else {
                     ctx.charge_work(self.walk_n as u64)?;
                     self.phase = P_ACT;
@@ -428,8 +416,9 @@ impl Loop {
                 Ok(())
             }
             Err(Code::TooLarge) => {
-                self.flush_now(ctx)?;
-                Err(traversal_fail("maxTraversalEntries"))
+                self.fail_name = Some("maxTraversalEntries");
+                self.phase = P_FLUSH_OUT;
+                Ok(())
             }
             Err(code) => {
                 self.diag_cp(ctx, 4, code)?;
