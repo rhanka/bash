@@ -288,10 +288,14 @@ BRANCH.md
 ```
 
 A **narrow unverified amendment** to `spec/lots/L9b.md` touches only: the `unverified` sentence(s)
-§9.3 item 8 assigns to the slice, the §5 row and §6 case line they belong to, that item-8 list entry,
+§9.3 items 5 and 8 assign to the slice — by name: the `ls` symlink sort keys of item 5 (§5.31, S7),
+the `chmod -R -v` descendant display path (§5.24, S5), the `cp` basename empty-part rule and its
+`mv` counterpart (§5.26 row 1, §5.27, S6), and every point the item-8 list names — the §5 row and
+§6 case line they belong to, that item-5 or item-8 list entry,
 and one Errata line recording the pin. It replaces the `unverified` text and tag with the recorded
 snapshot's text and cites the case id in the report (§8 item 4). It may never change a `ref` row,
-another slice's sections, §§2-4 interfaces, §5.32 limits, §5.33 flag tables or §9.1 rows; a recording
+another slice's sections, §§2-4 interfaces (this authorization included), §5.32 limits, §5.33 flag
+tables or §9.1 rows; a recording
 that contradicts a `ref` row or needs wider change stops the lane as a spec issue (§1) and is not
 amended around. A spec diff outside those hunks fails §7 gate 10.
 
@@ -2515,15 +2519,25 @@ leaf lot and every rejected string fails with a diagnostic, never with other dat
    not in the test.
 5. **Sort keys of symlinks in `ls`** (size = target-string length, time = link time, from the entry's
    *node* stat) are marked `unverified` in §5.31 because the reference could follow the link for the
-   sort key instead; S7 case 07/09 records it one way or the other under the narrow amendment of §3.
+   sort key instead; S7 case 07/09 records it one way or the other under the narrow amendment of §3,
+   which names this item explicitly (its §5.31 sentence, its §6.7 case line and this entry).
 6. **`printf -v` in a function that hides the name behind a `local`** is asserted by case 22 as a gate;
    the fallback candidate of §3 stays unbuilt unless that gate fails.
 7. **`env` command form** remains L9b-1's gated S4 and is deliberately absent here; `printenv` has no
    command form in either engine.
-8. **Open `unverified` points** are tagged inline where they live (values of `nl` START/INCR errors,
-   `mktemp` extra-operand text, `date -I` vs `-R` precedence and hour-24 with a zero fraction, `touch` requires-an-argument text, `chmod`
-   options-after-MODE, `ln`'s cannot-stat text, `ls` `-a`/`-A` order and `-S`/`-t` order, `uniq -i`
-   non-ASCII folding, `rev`'s `-xy` quote and absent `--`, stat's trailing `-c`, `dirname` inner-slash
-   composition, `printf -v` on a nameref). Each owner slice pins its own by recording (§7 gate 3);
+8. **Open `unverified` points** are tagged inline where they live, and this list is exhaustive for
+   §5 (values of `nl` START/INCR errors and WIDTH `2.5` (§5.16),
+   `mktemp` extra-operand text, `--suffix` separate form and `-t` directory strip (§5.25),
+   `date -I` vs `-R` precedence, hour-24 with a zero fraction and `tomorrow`/`yesterday` time of day
+   (§§5.8.1-5.8.2), `touch` requires-an-argument text (§5.23), `chmod`
+   options-after-MODE and `-R -v` descendant display path (§5.24), `ln`'s cannot-stat text (§5.28),
+   `ls` `-a`/`-A` order and `-S`/`-t` order (§5.31; symlink sort keys are item 5), `uniq -i`
+   non-ASCII folding (§5.13), `rev`'s `-xy` quote and absent `--` (§5.15), `paste` serial
+   empty-operand line (§5.17.2), `rmdir` symlink-operand row and `-p` chain stop (§5.21),
+   `cp` basename empty-part rule and its `mv` counterpart (§5.26 row 1, §5.27),
+   stat's trailing `-c` and Modify year outside `0..=9999` (§5.30), `dirname` inner-slash
+   composition (§5.1.2), `printf -v` on a nameref (§5.11, where a chasing snapshot stops the lane
+   under §1 instead of being amended)). §3 authorizes a narrow amendment for each point it names
+   here and in item 5. Each owner slice pins its own by recording (§7 gate 3);
    none changes a slice boundary.
 
