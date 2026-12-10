@@ -1,4 +1,4 @@
-use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
+use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
 use crate::fiber::BYTE_CHUNK;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "dirname", kind: CommandKind::Standard, flags: &[], start }];
@@ -35,23 +35,15 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     }
     if op_start >= args.len() { return support::usage_error(ctx, "dirname", b"missing operand", 1); }
 
-    let budget = ctx.live_budget().clone();
-    let delim = if zero { b'\0' } else { b'\n' };
-    let mut data = KChunks::new_in(&budget);
     let mut total: u64 = 0;
     for arg in args.iter().skip(op_start) {
-        let base = compute_dirname(arg);
-        total = total
-            .checked_add(base.len() as u64)
-            .and_then(|n| n.checked_add(1))
-            .ok_or(Fail::Output)?;
-        data.try_append(base)?;
-        data.try_append(&[delim])?;
+        let line_len = (compute_dirname(arg).len() as u64).checked_add(1).ok_or(Fail::Output)?;
+        total = total.checked_add(line_len).ok_or(Fail::Output)?;
     }
     ctx.charge_work(total.div_ceil(BYTE_CHUNK as u64).max(1))?;
     if !ctx.fiber.out_len_ok(total) { return Err(Fail::Output); }
 
-    let mut frame = Flush { data, written: 0 };
+    let mut frame = Dirname { args, op_start, delim: if zero { b'\0' } else { b'\n' }, idx: 0, pos: 0 };
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -73,10 +65,36 @@ fn compute_dirname(name: &[u8]) -> &[u8] {
     }
 }
 
-struct Flush { data: KChunks, written: u64 }
+struct Dirname { args: KVec<KBytes>, op_start: usize, delim: u8, idx: usize, pos: usize }
 
-impl CmdFrame for Flush {
+impl CmdFrame for Dirname {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, _: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        support::flush_chunks(ctx, &self.data, &mut self.written)
+        let mut buf = [0u8; BYTE_CHUNK];
+        while let Some(arg) = self.args.get(self.op_start.saturating_add(self.idx)) {
+            let base = compute_dirname(arg);
+            let line_len = base.len().saturating_add(1);
+            while self.pos < line_len {
+                if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+                let mut n = 0usize;
+                if let Some(src) = base.get(self.pos..) {
+                    for (d, s) in buf.iter_mut().zip(src.iter()) {
+                        *d = *s;
+                        n = n.saturating_add(1);
+                    }
+                }
+                if self.pos.saturating_add(n) == base.len() {
+                    if let Some(slot) = buf.get_mut(n) {
+                        *slot = self.delim;
+                        n = n.saturating_add(1);
+                    }
+                }
+                if n == 0 { break; }
+                if let Some(out) = buf.get(..n) { ctx.stdout(out)?; }
+                self.pos = self.pos.saturating_add(n);
+            }
+            self.idx = self.idx.saturating_add(1);
+            self.pos = 0;
+        }
+        Ok(CmdPoll::Done(0))
     }
 }
