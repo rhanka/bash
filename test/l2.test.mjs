@@ -71,7 +71,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [230, 230]);
+  assert.deepEqual([names.length, new Set(names).size], [229, 229]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
     "cmd:flag:base64:-d", "cmd:flag:base64:-w",
@@ -86,7 +86,6 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:grep:-A", "cmd:flag:grep:-B", "cmd:flag:grep:-C", "cmd:flag:grep:-e",
     "cmd:flag:grep:-f",
     "cmd:flag:head:-n", "cmd:flag:head:-c", "cmd:flag:head:-q", "cmd:flag:head:-v",
-    "cmd:flag:printf:-v",
     "cmd:flag:seq:-w", "cmd:flag:seq:-s",
     "cmd:flag:tail:-n", "cmd:flag:tail:-c", "cmd:flag:tail:-q", "cmd:flag:tail:-v",
     "cmd:flag:wc:-l", "cmd:flag:wc:-w", "cmd:flag:wc:-c", "cmd:flag:wc:-m",

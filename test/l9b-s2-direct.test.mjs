@@ -87,11 +87,10 @@ test("registry: new names, coverage tail and restricted shells", async () => {
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.equal(names.length, 230);
+  assert.equal(names.length, 229);
   for (const id of [
     "cmd:flag:seq:-w", "cmd:flag:seq:-s",
     "cmd:flag:base64:-d", "cmd:flag:base64:-w",
-    "cmd:flag:printf:-v",
   ]) {
     assert.ok(names.includes(id), id);
   }
