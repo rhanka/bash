@@ -182,22 +182,25 @@ impl Frame {
                         (Some(x), Some(y)) => entry_cmp(sort, x, y) == Ordering::Less,
                         _ => false,
                     })?;
-                    if self.opts.reverse { self.order.as_mut_slice().reverse(); }
                     let mut block = KVec::new_in(ctx.live_budget());
-                    for &i in self.order.as_slice() {
-                        if let Some(e) = self.entries.get(i) {
-                            if !self.opts.dir && e.node.kind == Kind::Dir { continue; }
-                            render_entry(ctx, &self.opts, e, self.now_ms, &mut block)?;
+                    for p in 0..self.order.len() {
+                        if let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) {
+                            if let Some(e) = self.entries.get(i) {
+                                if !self.opts.dir && e.node.kind == Kind::Dir { continue; }
+                                render_entry(ctx, &self.opts, e, self.now_ms, &mut block)?;
+                            }
                         }
                     }
                     self.append_block(&block)?;
                     if !self.opts.dir {
-                        for &i in self.order.as_slice().iter().rev() {
-                            if let Some(e) = self.entries.get(i) {
-                                if e.node.kind != Kind::Dir { continue; }
-                                let path = bytes_in(&e.name, ctx.live_budget())?;
-                                let headed = self.opts.recursive || self.given > 1;
-                                self.stack.try_push(DirJob { path, depth: 0, headed, dir_stat: e.node })?;
+                        for p in (0..self.order.len()).rev() {
+                            if let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) {
+                                if let Some(e) = self.entries.get(i) {
+                                    if e.node.kind != Kind::Dir { continue; }
+                                    let path = bytes_in(&e.name, ctx.live_budget())?;
+                                    let headed = self.opts.recursive || self.given > 1;
+                                    self.stack.try_push(DirJob { path, depth: 0, headed, dir_stat: e.node })?;
+                                }
                             }
                         }
                     }
@@ -293,19 +296,26 @@ impl Frame {
                                 self.trav_work = self.trav_work.saturating_add(self.dir_work);
                                 let widx = limit_idx("maxTraversalWork");
                                 if self.trav_work > limit_val(ctx, widx) { return Err(traversal_limit(widx)); }
-                                let dir_stat = self.cur.dir_stat;
-                                let mut raw = core::mem::replace(&mut self.entries, KVec::new_in(ctx.live_budget()));
-                                let mut entries = KVec::new_in(ctx.live_budget());
+                                if self.opts.all == 0 {
+                                    let mut w = 0usize;
+                                    let mut r = 0usize;
+                                    while r < self.entries.len() {
+                                        let hide = match self.entries.as_slice().get(r) {
+                                            Some(e) => e.name.starts_with(b"."),
+                                            None => false,
+                                        };
+                                        if hide { r = r.saturating_add(1); continue; }
+                                        if w != r { self.entries.as_mut_slice().swap(w, r); }
+                                        w = w.saturating_add(1);
+                                        r = r.saturating_add(1);
+                                    }
+                                    self.entries.truncate(w);
+                                }
                                 if self.opts.all == 2 {
-                                    entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: Some(dir_stat), pseudo: true })?;
-                                    entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: Some(dir_stat), pseudo: true })?;
+                                    let dir_stat = self.cur.dir_stat;
+                                    self.entries.try_push(Entry { name: bytes_in(b".", ctx.live_budget())?, node: dir_stat, followed: Some(dir_stat), pseudo: true })?;
+                                    self.entries.try_push(Entry { name: bytes_in(b"..", ctx.live_budget())?, node: dir_stat, followed: Some(dir_stat), pseudo: true })?;
                                 }
-                                for slot in raw.as_mut_slice().iter_mut() {
-                                    if self.opts.all == 0 && slot.name.starts_with(b".") { continue; }
-                                    let name = core::mem::replace(&mut slot.name, KBytes::new_in(ctx.live_budget()));
-                                    entries.try_push(Entry { name, node: slot.node, followed: slot.followed, pseudo: false })?;
-                                }
-                                self.entries = entries;
                                 self.order.clear();
                                 for i in 0..self.entries.len() { self.order.try_push(i)?; }
                                 let ents = &self.entries;
@@ -314,7 +324,6 @@ impl Frame {
                                     (Some(x), Some(y)) => entry_cmp(esort, x, y) == Ordering::Less,
                                     _ => false,
                                 })?;
-                                if self.opts.reverse { self.order.as_mut_slice().reverse(); }
                                 self.follow_idx = 0;
                                 self.sub = 2;
                             }
@@ -350,13 +359,16 @@ impl Frame {
                                 push_plain_u64(&mut block, self.entries.len() as u64)?;
                                 block.try_push(b'\n')?;
                             }
-                            for &i in self.order.as_slice() {
-                                if let Some(e) = self.entries.as_slice().get(i) { render_entry(ctx, &self.opts, e, self.now_ms, &mut block)?; }
+                            for p in 0..self.order.len() {
+                                if let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) {
+                                    if let Some(e) = self.entries.as_slice().get(i) { render_entry(ctx, &self.opts, e, self.now_ms, &mut block)?; }
+                                }
                             }
                             self.append_block(&block)?;
                             if self.opts.recursive {
                                 let mut jobs: KVec<DirJob> = KVec::new_in(ctx.live_budget());
-                                for &i in self.order.as_slice() {
+                                for p in 0..self.order.len() {
+                                    let Some(i) = ord_at(self.order.as_slice(), self.opts.reverse, p) else { continue; };
                                     let Some(e) = self.entries.as_slice().get(i) else { continue; };
                                     if e.pseudo { continue; }
                                     let is_dir = match e.node.kind {
@@ -536,6 +548,11 @@ fn insertion_sort(ctx: &mut CmdCtx<'_>, idx: &mut [usize], less: impl Fn(usize, 
         }
     }
     Ok(())
+}
+
+fn ord_at(order: &[usize], reverse: bool, p: usize) -> Option<usize> {
+    let q = if reverse { order.len().saturating_sub(1).saturating_sub(p) } else { p };
+    order.get(q).copied()
 }
 
 fn entry_cmp(sort: u8, a: &Entry, b: &Entry) -> Ordering {
