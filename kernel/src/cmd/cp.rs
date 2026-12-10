@@ -213,6 +213,8 @@ pub(crate) fn buf_to(buf: &mut KVec<u8>, ctx: &mut CmdCtx<'_>, parts: &[&[u8]]) 
 }
 
 pub(crate) const P_SRC_STAT: u8 = 1;
+pub(crate) const P_WALK1: u8 = 2;
+pub(crate) const P_WALK2: u8 = 3;
 pub(crate) const P_ACT: u8 = 4;
 pub(crate) const P_REMOVE_LINK: u8 = 5;
 pub(crate) const P_TARGET_STAT: u8 = 6;
@@ -223,12 +225,28 @@ pub(crate) const P_DONE: u8 = 10;
 pub(crate) const P_FLUSH_OUT: u8 = 11;
 pub(crate) const P_FLUSH_ERR: u8 = 12;
 
-fn local_kind(ctx: &mut CmdCtx<'_>, path: &[u8]) -> Option<Kind> {
+fn local_kind(ctx: &mut CmdCtx<'_>, path: &[u8], follow: bool) -> Option<Kind> {
     let abs = ctx.vfs().resolve(ctx.cwd(), path).ok()?;
-    match ctx.vfs().op(crate::fs::Op::Stat(&abs)) {
+    let op = if follow { crate::fs::Op::Stat(&abs) } else { crate::fs::Op::Lstat(&abs) };
+    match ctx.vfs().op(op) {
         Ok(crate::fs::Ok_::Info(info)) => Some(info.kind),
         _ => None,
     }
+}
+
+/// A traversal limit value read from the profile, saturated into `u32` (section 5.32 row 12).
+fn limit_u32(ctx: &CmdCtx<'_>, name: &str) -> u32 {
+    match crate::limits::index_of(name) {
+        Some(i) => ctx.limits().vals.get(i).map_or(u32::MAX, |&v| u32::try_from(v).unwrap_or(u32::MAX)),
+        None => u32::MAX,
+    }
+}
+
+/// The traversal failure of section 5.32 row 12: `Fail::Mem` of the exceeded limit's id.
+#[inline(never)]
+fn traversal_fail(ctx: &CmdCtx<'_>, name: &str) -> Fail {
+    let ix = crate::limits::index_of(name).unwrap_or(0);
+    crate::mem::MemError::Limit(crate::limits::id_of_index(ix)).into()
 }
 
 fn local_exists(ctx: &mut CmdCtx<'_>, path: &[u8]) -> bool {
@@ -261,6 +279,7 @@ pub(crate) struct Loop {
     pub(crate) err: KVec<u8>,
     pub(crate) pos: usize,
     pub(crate) checked: bool,
+    pub(crate) walk_n: usize,
 }
 
 pub(crate) fn start_loop(
@@ -274,7 +293,7 @@ pub(crate) fn start_loop(
     let mut dest_is_dir = false;
     if mode == Mode::Cp || mode == Mode::Mv {
         let dest = operands.last().map_or(b"".as_slice(), KBytes::as_slice);
-        dest_is_dir = local_kind(ctx, dest) == Some(Kind::Dir);
+        dest_is_dir = local_kind(ctx, dest, true) == Some(Kind::Dir);
         if operands.len() > 2 && !dest_is_dir {
             let cmd: &[u8] = if mode == Mode::Mv { b"mv" } else { b"cp" };
             support::write_stderr_parts(ctx, &[cmd, b": target '", dest, b"' is not a directory\n"])?;
@@ -315,6 +334,7 @@ pub(crate) fn start_loop(
         err: KVec::new_in(&budget),
         pos: 0,
         checked: false,
+        walk_n: 0,
     };
     if mode == Mode::Readlink && flags & F_CANON != 0 {
         frame.begin_canon(ctx)?;
@@ -385,6 +405,8 @@ impl Loop {
         Ok(match self.mode {
             Mode::Cp | Mode::Mv => match self.phase {
                 P_SRC_STAT => VfsAccess::stat(ctx, self.src(), self.mode == Mode::Cp)?,
+                P_WALK1 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth"), limit_u32(ctx, "maxTraversalEntries"))?,
+                P_WALK2 => VfsAccess::walk(ctx, self.src(), limit_u32(ctx, "maxTraversalDepth").saturating_add(1), limit_u32(ctx, "maxTraversalEntries"))?,
                 _ => {
                     if self.mode == Mode::Mv {
                         VfsAccess::rename(ctx, self.src(), &self.cur_dest)?
@@ -479,7 +501,9 @@ impl Loop {
             self.next_src();
             return Ok(());
         }
-        self.phase = P_ACT;
+        // Row 7 pre-flight (section 5.32 row 12) applies to a literal directory source only.
+        let literal_dir = self.src_kind == Kind::Dir && local_kind(ctx, self.src(), false) == Some(Kind::Dir);
+        self.phase = if literal_dir { P_WALK1 } else { P_ACT };
         Ok(())
     }
     /// Flush phases (section 4.1 rules 5-6): the whole stdout first, its length checked
@@ -583,6 +607,44 @@ impl CmdFrame for Loop {
 }
 
 impl Loop {
+    /// Traversal pre-flight replies (section 5.32 row 12): entries judged before depth,
+    /// one work unit per base entry, and no mutation of the current operand on failure.
+    #[inline(never)]
+    fn reply_walk(&mut self, ctx: &mut CmdCtx<'_>, phase: u8, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
+        match reply {
+            Ok(VfsReply::EntriesPlus(entries)) => {
+                if phase == P_WALK1 {
+                    self.walk_n = entries.len();
+                    if limit_u32(ctx, "maxTraversalDepth") == u32::MAX {
+                        ctx.charge_work(self.walk_n as u64)?;
+                        self.phase = P_ACT;
+                    } else {
+                        self.phase = P_WALK2;
+                    }
+                } else if entries.len() > self.walk_n {
+                    self.flush_now(ctx)?;
+                    return Err(traversal_fail(ctx, "maxTraversalDepth"));
+                } else {
+                    ctx.charge_work(self.walk_n as u64)?;
+                    self.phase = P_ACT;
+                }
+                Ok(())
+            }
+            Ok(_) => {
+                self.phase = P_ACT;
+                Ok(())
+            }
+            Err(Code::TooLarge) => {
+                self.flush_now(ctx)?;
+                Err(traversal_fail(ctx, "maxTraversalEntries"))
+            }
+            Err(code) => {
+                self.diag_cp(ctx, 4, code)?;
+                self.next_src();
+                Ok(())
+            }
+        }
+    }
     fn reply_cp(&mut self, ctx: &mut CmdCtx<'_>, phase: u8, reply: Result<VfsReply, Code>) -> Result<(), Fail> {
         let mv = self.mode == Mode::Mv;
         match phase {
@@ -609,6 +671,7 @@ impl Loop {
                 }
                 self.cp_checks(ctx)
             }
+            P_WALK1 | P_WALK2 => self.reply_walk(ctx, phase, reply),
             _ => {
                 match reply {
                     Ok(_) => {
