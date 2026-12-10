@@ -1,9 +1,13 @@
-# feat: L9b slice S2 — seq date base64 sleep printf yes
+# feat: L9b slice S2 — seq sleep yes (split part 1 of 3)
 
 ## Objective
-Implement L9b slice S2 (`spec/lots/L9b.md` sections 5.7–5.12, 5.32–5.34):
-`seq`, `date`, `base64`, `sleep`, completion of `printf`, `yes`, plus
-`support/date_parse`. Five new command names, nine new flag ids.
+Implement L9b slice S2 part 1 (`spec/lots/L9b.md` sections 5.7, 5.10, 5.12,
+5.32–5.34): `seq`, `sleep`, `yes`, plus the `CmdCtx` virtual-clock accessors.
+Three new command names, two new flag ids. The full slice measured +12,308 B
+gzip against the 4,500 cap, so review #108 splits it: (a) this PR keeps
+seq+sleep+yes+virtual-clock, (b) base64+printf completion and (c)
+date+`support/date_parse` move to follow-up patches under `tmp/` (the POSIX
+stamp parser moves with (c) to S5, its only consumer).
 
 ## Scope / Guardrails
 - Worktree `tmp/l9b-s2`, branch `feat/l9b-s2-num-time` (base `spec/l9b`).
@@ -16,9 +20,7 @@ Implement L9b slice S2 (`spec/lots/L9b.md` sections 5.7–5.12, 5.32–5.34):
 - **Allowed Paths (implementation scope)**:
   - `kernel/src/cmd/mod.rs` (only spec §2.4 items 1–2: virtual-clock
     accessors and the coverage-count literal)
-  - `kernel/src/cmd/support/mod.rs` (only the `date_parse` module line)
-  - `kernel/src/cmd/{seq,date,base64,sleep,printf,yes}.rs`
-  - `kernel/src/cmd/support/date_parse.rs`
+  - `kernel/src/cmd/{seq,sleep,yes}.rs`
   - `test/cases/l9b-s2/**`, `test/parity/l9b-s2.test.mjs`,
     `test/l9b-s2-*.test.mjs`
   - `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (only spec §2.4 item 4)
@@ -50,15 +52,15 @@ Implement L9b slice S2 (`spec/lots/L9b.md` sections 5.7–5.12, 5.32–5.34):
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm branch `feat/l9b-s2-num-time` at `spec/l9b` (PR #103).
   - [x] Baseline gzip size of `kernel.core.wasm` recorded (406139 bytes).
-- [ ] **Lot 1 — Kernel support**
-  - [ ] `CmdCtx` virtual-clock accessors; coverage count 225 → 234.
-  - [ ] `support/date_parse` (date grammar §5.8.1 and POSIX stamp §5.23).
+- [x] **Lot 1 — Kernel support**
+  - [x] `CmdCtx` virtual-clock accessors; coverage count 225 → 227.
+  - [ ] `support/date_parse` (date grammar §5.8.1 and POSIX stamp §5.23) — follow-up patches (b)/(c), stamp to S5.
   - [ ] Lot gate: `cargo test` for touched modules.
-- [ ] **Lot 2 — Commands**
-  - [ ] `seq`, `sleep`, `yes`.
-  - [ ] `date`, `printf` completion (`-v`, `--help`, virtual now).
-  - [ ] `base64` over `Inputs` and the L8b kernel.
-  - [ ] Lot gate: `node tools/build.mjs` green.
+- [x] **Lot 2 — Commands (this PR)**
+  - [x] `seq`, `sleep`, `yes`.
+  - [ ] `date`, `printf` completion (`-v`, `--help`, virtual now) — follow-up patch (b)/(c).
+  - [ ] `base64` over `Inputs` and the L8b kernel — follow-up patch (b).
+  - [x] Lot gate: `node tools/build.mjs` green.
 - [ ] **Lot 3 — Oracle cases and tests**
   - [ ] `test/cases/l9b-s2/` cases (spec §6.2), recorded black-box.
   - [ ] `test/parity/l9b-s2.test.mjs` replay green; direct virtual-clock
