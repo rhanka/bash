@@ -138,3 +138,115 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let max_attempts = crate::limits::index_of("maxLoopIterations")
         .and_then(|ix| ctx.limits().vals.get(ix).copied())
         .unwrap_or(u64::MAX);
+    let mut fargs = KVec::<KBytes>::new_in(budget);
+    fargs.try_push(full)?;
+    fargs.try_push(tmpl_word)?;
+    fargs.try_push(KBytes::new_in(budget))?;
+    let mut tasks = KVec::<Task>::new_in(budget);
+    tasks.try_push(Task::Not)?;
+    let mut vals = KVec::<bool>::new_in(budget);
+    push_bits(&mut vals, run_start as u64, 32)?;
+    push_bits(&mut vals, run_len as u64, 32)?;
+    push_bits(&mut vals, 0, 32)?;
+    push_bits(&mut vals, u64::from(u32::try_from(max_attempts).unwrap_or(u32::MAX)), 32)?;
+    for b in [dir_flag, dry, quiet] { vals.try_push(b)?; }
+    let mut frame = Mktemp { args: fargs, tasks, vals, probe: None };
+    let poll = frame.resume(ctx, None)?;
+    if !matches!(poll, CmdPoll::Done(_)) {
+        let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
+        ctx.suspend(dyn_frame(boxed));
+    }
+    Ok(poll)
+}
+/// Same layout as `cmd_mkdir::Mkdir` (mirrors the `test` builtin's frame, rule R10).
+/// `args` holds [template, display template, candidate]; `vals` prefix bits:
+/// 0..32 run start, 32..64 run length, 64..96 attempt, 96..128 attempt ceiling,
+/// 128 directory, 129 dry-run, 130 quiet. The probe phase carries no information
+/// (one create operation); its payload is 0.
+struct Mktemp {
+    args: KVec<KBytes>,
+    #[allow(dead_code)]
+    tasks: KVec<Task>,
+    vals: KVec<bool>,
+    probe: Option<(Phase, VfsAccess)>,
+}
+impl Mktemp {
+    fn flag(&self, bit: usize) -> bool { self.vals.get(128usize.saturating_add(bit)).copied().unwrap_or(false) }
+    fn get_u32(&self, off: usize) -> u32 {
+        let mut v = 0u32;
+        for i in 0..32 {
+            if self.vals.get(off.saturating_add(i)).copied().unwrap_or(false) { v |= 1u32 << i; }
+        }
+        v
+    }
+    fn set_u32(&mut self, off: usize, v: u32) {
+        let s = self.vals.as_mut_slice();
+        for i in 0..32 {
+            if let Some(slot) = s.get_mut(off.saturating_add(i)) { *slot = (v >> i) & 1 == 1; }
+        }
+    }
+    fn mint(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        let run_start = self.get_u32(0) as usize;
+        let run_len = self.get_u32(32) as usize;
+        if self.args.get(2).is_none_or(KBytes::is_empty) {
+            let t = crate::util::bytes_in(self.args.first().map_or(b"".as_slice(), KBytes::as_slice), ctx.live_budget())?;
+            if let Some(c) = self.args.as_mut_slice().get_mut(2) { c.try_extend_from_slice(&t)?; }
+        }
+        if let Some(c) = self.args.as_mut_slice().get_mut(2) {
+            for j in 0..run_len {
+                let ix = (ctx.next_random() % 63) as usize;
+                let pos = run_start.saturating_add(j);
+                if let Some(slot) = c.as_mut_slice().get_mut(pos) { *slot = ALPHA.get(ix).copied().unwrap_or(b'A'); }
+            }
+        }
+        Ok(())
+    }
+    fn fail_create(&self, ctx: &mut CmdCtx<'_>, code: Code) -> Result<CmdPoll, Fail> {
+        if !self.flag(2) {
+            let disp = self.args.get(1).map_or(b"".as_slice(), KBytes::as_slice);
+            support::write_stderr_parts(ctx, &[b"mktemp: failed to create ", if self.flag(0) { b"directory" } else { b"file" }, b" via template '", disp, b"': ", fs_err::reason(code).as_bytes(), b"\n"])?;
+        }
+        Ok(CmdPoll::Done(1))
+    }
+    fn print_cand(&self, ctx: &mut CmdCtx<'_>) -> Result<CmdPoll, Fail> {
+        ctx.charge_work(1)?;
+        let cand = self.args.get(2).map_or(b"".as_slice(), KBytes::as_slice);
+        ctx.stdout(cand)?;
+        ctx.stdout(b"\n")?;
+        Ok(CmdPoll::Done(0))
+    }
+}
+impl CmdFrame for Mktemp {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            if let Some((phase, mut vfs)) = self.probe.take() {
+                match vfs.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(p) => { self.probe = Some((phase, vfs)); return Ok(p); }
+                    VfsPoll::Ready(reply) => {
+                        match reply {
+                            Ok(_) => return self.print_cand(ctx),
+                            Err(Code::Exists) => { let a = self.get_u32(64); self.set_u32(64, a.saturating_add(1)); }
+                            Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
+                            Err(code) => return self.fail_create(ctx, code),
+                        }
+                    }
+                }
+                continue;
+            }
+            if self.flag(1) {
+                self.mint(ctx)?;
+                return self.print_cand(ctx);
+            }
+            if self.get_u32(64) >= self.get_u32(96) { return self.fail_create(ctx, Code::Exists); }
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            ctx.charge_work(1)?;
+            self.mint(ctx)?;
+            let cand = self.args.get(2).map_or(b"".as_slice(), KBytes::as_slice);
+            self.probe = Some((Phase::Stat(0), if self.flag(0) {
+                VfsAccess::mkdir(ctx, cand, false, Some(0o700))?
+            } else {
+                VfsAccess::create_exclusive(ctx, cand, 0o600, false)?
+            }));
+        }
+    }
+}

@@ -107,6 +107,9 @@ impl CmdCtx<'_> {
     ) -> Result<(), Fail> {
         self.fiber.emit_find_trace(raw_search_path, start_ns, end_ns, stats)
     }
+    /// The shell's deterministic generator (`Shell::next_random`, the `$RANDOM` xorshift64 on a fixed
+    /// seed at shell creation). Draws advance the same sequence `$RANDOM` reads (§5.25).
+    pub fn next_random(&self) -> u64 { self.fiber.shell.next_random() }
 }
 
 // ------------------------------------------------------------------------------------- VfsAccess
@@ -486,7 +489,7 @@ mod tests {
         assert!(ALL_COMMANDS
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        assert_eq!(COVERAGE_FEATURES.len(), 230);
+        assert_eq!(COVERAGE_FEATURES.len(), 235);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
         }
