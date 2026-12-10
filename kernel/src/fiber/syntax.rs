@@ -5,7 +5,7 @@ use core::fmt::{self, Write};
 mod arith;
 mod ast;
 mod cond;
-mod lexer;
+pub(crate) mod lexer;
 mod parser;
 mod word;
 
