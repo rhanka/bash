@@ -223,16 +223,106 @@ impl Tee {
         self.setup_stage = SetupStage::Stat;
     }
 
+    fn stream_step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            match self.stage {
+                Stage::Read => {
+                    if ctx.stdin().is_empty() {
+                        return Ok(CmdPoll::Done(i32::from(self.failed)));
+                    }
+                    if ctx.should_yield() {
+                        return Ok(CmdPoll::Yield);
+                    }
+                    ctx.charge_work(1)?;
+                    let len = ctx.stdin().read_at(0, &mut self.chunk);
+                    ctx.stdin().drain_front(len, |_| {});
+                    self.chunk_len = len;
+                    self.sink_cursor = 0;
+                    if len == 0 {
+                        return Ok(CmdPoll::Done(i32::from(self.failed)));
+                    }
+                    self.stage = Stage::Stdout;
+                }
+                Stage::Stdout => {
+                    let n = self.chunk_len;
+                    ctx.stdout(self.chunk.get(..n).unwrap_or(b""))?;
+                    self.stage = Stage::Sinks;
+                }
+                Stage::Sinks => {
+                    if self.sink_cursor >= self.sinks.len() {
+                        self.chunk_len = 0;
+                        self.stage = Stage::Read;
+                        continue;
+                    }
+                    let Some(sink) = self.sinks.get(self.sink_cursor) else {
+                        self.chunk_len = 0;
+                        self.stage = Stage::Read;
+                        continue;
+                    };
+                    if sink.dash {
+                        let n = self.chunk_len;
+                        ctx.stdout(self.chunk.get(..n).unwrap_or(b""))?;
+                        self.sink_cursor = self.sink_cursor.saturating_add(1);
+                        continue;
+                    }
+                    if !sink.alive {
+                        self.sink_cursor = self.sink_cursor.saturating_add(1);
+                        continue;
+                    }
+                    if self.in_flight.is_none() {
+                        if ctx.should_yield() {
+                            return Ok(CmdPoll::Yield);
+                        }
+                        ctx.charge_work(1)?;
+                        let data = self.chunk;
+                        let n = self.chunk_len;
+                        let op = {
+                            let s = self.sinks.get(self.sink_cursor);
+                            match s {
+                                Some(s) => VfsAccess::write_all(ctx, s.name.as_slice(), data.get(..n).unwrap_or(b""), true, false, None, None),
+                                None => VfsAccess::write_all(ctx, b"", b"", true, false, None, None),
+                            }
+                        }?;
+                        self.in_flight = Some(op);
+                    }
+                    match self.poll_op(ctx, outcome.take())? {
+                        OpPoll::Idle => {
+                            self.sink_cursor = self.sink_cursor.saturating_add(1);
+                        }
+                        OpPoll::Pending(poll) => return Ok(poll),
+                        OpPoll::Ready(reply) => {
+                            self.in_flight = None;
+                            match reply {
+                                Ok(_) => {
+                                    self.sink_cursor = self.sink_cursor.saturating_add(1);
+                                }
+                                Err(Code::NoSpace) => return Err(fs_err::fail_of(Code::NoSpace)),
+                                Err(code) => {
+                                    let idx = self.sink_cursor;
+                                    self.diag_at(ctx, idx, code)?;
+                                    if let Some(s) = self.sinks.get_mut(self.sink_cursor) {
+                                        s.alive = false;
+                                    }
+                                    self.failed = true;
+                                    self.sink_cursor = self.sink_cursor.saturating_add(1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl CmdFrame for Tee {
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         if self.phase == Phase::Setup {
-            match self.setup_step(ctx, outcome)? {
+            match self.setup_step(ctx, outcome.take())? {
                 Some(poll) => return Ok(poll),
                 None => {}
             }
         }
-        Ok(CmdPoll::Done(i32::from(self.failed)))
+        self.stream_step(ctx, outcome)
     }
 }
