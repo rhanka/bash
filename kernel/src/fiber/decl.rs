@@ -698,3 +698,143 @@ impl Fiber {
     fn swap_out_global(&mut self, base: &[u8], saved_visible: (Option<EnvValue>, Option<ShellArray>), pre_cells: usize) -> Result<(), Fail> {
         let mut cap_s = self.env.get(base).cloned();
         let mut cap_a = self.arrays.arrays.get(base).map(|a| a.try_clone_in(&self.live)).transpose()?;
+        if self.frame_cells() > pre_cells {
+            if let Some((s, a)) = self.take_innermost_binding(base) {
+                if cap_s.is_none() { cap_s = s; }
+                if cap_a.is_none() { cap_a = a; }
+            }
+            self.truncate_cells(pre_cells);
+        }
+        if let Some(p) = self.env.position(base) { drop(self.env.remove_at(p)); }
+        drop(self.arrays.arrays.remove(base));
+        let exported_now = cap_s.as_ref().map_or_else(|| self.arrays.has_attr(base, VarAttrs::EXPORTED), |e| e.exported);
+        let declared_now = cap_s.is_none() && cap_a.is_none() && self.arrays.has_attr(base, VarAttrs::DECLARED);
+        self.with_hidden_cell(base, |cell| {
+            cell.scalar = cap_s;
+            cell.array = cap_a;
+            cell.was_exported = exported_now;
+            cell.was_global_declared = declared_now;
+            Ok(())
+        })?;
+        if let Some(ev) = saved_visible.0 {
+            let v = ev.value.clone();
+            let _ = self.env.set(base, &v, ev.exported);
+        }
+        if let Some(a) = saved_visible.1 {
+            if let Some(s) = self.arrays.arrays.get_mut(base) { *s = a; } else if let Ok(k) = bytes_in(base, &self.live) { let _ = self.arrays.arrays.try_insert(k, a); }
+        }
+        Ok(())
+    }
+
+    /// `declare -g` via a binding swap: run the normal operand logic on the hidden
+    /// global installed live, then swap it back into the outermost cell (P-L6a-5).
+    #[allow(clippy::too_many_arguments)]
+    fn apply_hidden_global(&mut self, kind: DeclKind, flags: &DeclFlags, base: &[u8], rhs: Option<&[u8]>, append: bool, sub: Option<(&[u8], &[u8])>, undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
+        self.snapshot_hidden(base, undo)?;
+        let mut item = bytes_in(base, &self.live)?;
+        if let Some((_, raw_sub)) = sub {
+            item.try_push(b'[')?;
+            item.try_extend_from_slice(raw_sub)?;
+            item.try_push(b']')?;
+        }
+        if let Some(v) = rhs {
+            if append {
+                item.try_push(b'+')?;
+            }
+            item.try_push(b'=')?;
+            item.try_extend_from_slice(v)?;
+        }
+        let saved = self.swap_in_global(base)?;
+        let pre_cells = self.frame_cells();
+        let mut local_undo: KVec<DeclUndo> = KVec::new_in(&self.live);
+        let mut flags2 = *flags;
+        flags2.global = false;
+        let res = self.apply_operand(kind, &flags2, item.as_slice(), &mut local_undo);
+        if let Err(f) = &res {
+            if f.is_limit() {
+                let truncate = flags2.local_effective(kind, self.vm.call_depth);
+                self.rollback_undo(&mut local_undo, pre_cells, truncate);
+            }
+        }
+        self.swap_out_global(base, saved, pre_cells)?;
+        match res {
+            Ok(_) => Ok(()),
+            Err(f) => Err(f),
+        }
+    }
+
+    /// `declare -g` array literal via the same binding swap.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_hidden_literal(&mut self, flags: &DeclFlags, ast: &Ast, target: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
+        self.snapshot_hidden(target, undo)?;
+        let saved = self.swap_in_global(target)?;
+        let pre_cells = self.frame_cells();
+        let mut local_undo: KVec<DeclUndo> = KVec::new_in(&self.live);
+        let mut flags2 = *flags;
+        flags2.global = false;
+        let res = self.apply_literal_operand(DeclKind::Declare, &flags2, ast, target, append, groups, pre, &mut local_undo);
+        if let Err(f) = &res {
+            if f.is_limit() {
+                self.rollback_undo(&mut local_undo, pre_cells, true);
+            }
+        }
+        self.swap_out_global(target, saved, pre_cells)?;
+        match res {
+            Ok(()) => Ok(()),
+            Err(f) => Err(f),
+        }
+    }
+
+    /// Applies one `name=(...)` / `name+=(...)` operand (literal-assign builtin path).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_literal_operand(&mut self, kind: DeclKind, flags: &DeclFlags, ast: &Ast, name: &[u8], append: bool, groups: &[KVec<WordPart>], pre: &mut [Option<KVec<KBytes>>], undo: &mut KVec<DeclUndo>) -> Result<(), Fail> {
+        let end = match self.ref_chain(name)? {
+            Some(e) => e,
+            None => {
+                self.diag(&[name, b": circular name reference"], 1)?;
+                return Ok(());
+            }
+        };
+        if end.as_slice() != name && split_sub(&end).is_some() {
+            self.diag(&[kind.ident_prefix(), b": `", name, b"': not a valid identifier"], 1)?;
+            return Ok(());
+        }
+        let target: KBytes = if end.as_slice() == name { bytes_in(name, &self.live)? } else { end };
+        if kind.is_declare() && flags.global && self.vm.call_depth > 0 && self.has_hidden_global(target.as_slice()) {
+            return self.apply_hidden_literal(flags, ast, target.as_slice(), append, groups, pre, undo);
+        }
+        let existing_assoc = self.arrays.is_assoc(target.as_slice());
+        let assoc_eff = if matches!(kind, DeclKind::Local | DeclKind::Readonly) { existing_assoc } else { flags.assoc || existing_assoc };
+        let raw = matches!(kind, DeclKind::Local | DeclKind::Readonly) && !assoc_eff;
+        if kind.is_declare() {
+            match self.arrays.arrays.get(target.as_slice()) {
+                Some(ShellArray::Indexed(v)) if flags.assoc && !v.is_empty() => {
+                    self.diag(&[b"declare: ", target.as_slice(), b": cannot convert indexed to associative array"], 1)?;
+                    return Ok(());
+                }
+                Some(ShellArray::Assoc(_)) if !flags.assoc => {
+                    self.diag(&[b"declare: ", target.as_slice(), b": cannot convert associative to indexed array"], 1)?;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        if self.is_readonly(target.as_slice()) {
+            return Err(Fail::Readonly(bytes_in(target.as_slice(), &self.live)?));
+        }
+        self.snapshot_undo(target.as_slice(), undo)?;
+        if flags.local_effective(kind, self.vm.call_depth) {
+            self.declare_local(target.as_slice())?;
+        }
+        let mut set_mask = flags.set;
+        let mut clear_mask = flags.clear;
+        if kind == DeclKind::Readonly {
+            set_mask |= VarAttrs::READONLY;
+        }
+        if kind == DeclKind::Export && flags.unexport {
+            set_mask &= !VarAttrs::EXPORTED;
+            clear_mask |= VarAttrs::EXPORTED;
+        }
+        if kind == DeclKind::Export && !flags.unexport {
+            set_mask |= VarAttrs::EXPORTED;
