@@ -12,10 +12,14 @@
     },
     {
       "script": "rm --help"
+    },
+    {
+      "script": "chmod --help"
     }
   ],
   "tags": [
     "s5",
+    "chmod",
     "mkdir",
     "rm"
   ],
