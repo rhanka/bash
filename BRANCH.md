@@ -1,31 +1,40 @@
-# docs: L9b lot spec, remaining leaf tier-1 commands
+# feat: L9b slice S2 — seq date base64 sleep printf yes
 
 ## Objective
-Write `spec/lots/L9b.md`, the lot spec for the leaf tier-1 commands that remain
-after L9b-1 slices S1-S3 merged, split into parallel Ember build slices.
+Implement L9b slice S2 (`spec/lots/L9b.md` sections 5.7–5.12, 5.32–5.34):
+`seq`, `date`, `base64`, `sleep`, completion of `printf`, `yes`, plus
+`support/date_parse`. Five new command names, nine new flag ids.
 
 ## Scope / Guardrails
-- Scope limited to one new spec file and this branch file. No code, no cases.
-- Make-only workflow; branch work in worktree `tmp/spec-l9b`.
-- Commits via `make commit`; no AI/agent attribution (hook + CI).
-- Zero Python. All new text in English.
-- Behaviour evidence comes only from black-box oracle probes run in
-  `tmp/probe/` (case files recorded with `tools/parity-record.mjs` against the
-  just-bash adapter); no reference source was read.
+- Worktree `tmp/l9b-s2`, branch `feat/l9b-s2-num-time` (base `spec/l9b`).
+- Zero Python, no Docker. All text in English. No AI attribution in commits.
+- Behaviour authority is the oracle cases recorded black-box with
+  `tools/parity-record.mjs` against the just-bash adapter; no reference
+  source is read. Size is tracked against the slice gzip cap (4500).
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `spec/lots/L9b.md`
+  - `kernel/src/cmd/mod.rs` (only spec §2.4 items 1–2: virtual-clock
+    accessors and the coverage-count literal)
+  - `kernel/src/cmd/support/mod.rs` (only the `date_parse` module line)
+  - `kernel/src/cmd/{seq,date,base64,sleep,printf,yes}.rs`
+  - `kernel/src/cmd/support/date_parse.rs`
+  - `test/cases/l9b-s2/**`, `test/parity/l9b-s2.test.mjs`,
+    `test/l9b-s2-*.test.mjs`
+  - `test/l1b-exec.test.mjs`, `test/l2.test.mjs` (only spec §2.4 item 4)
+  - `test/parity/exclusions.json` (only removal of this slice's own
+    `pending-l9b-s2` entries; none present at branch time)
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
-  - `package.json`
-  - `.github/workflows/**`
-  - `.githooks/**`
-  - `LICENSE`
-  - `kernel/**`, `host/**`, `test/**`, `tools/**`, `harness/**`, `spec/lots/L9b-1.md`
+  - `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**`,
+    `LICENSE`, `kernel/build.rs`, `kernel/src/mem/**`, `kernel/src/fs.rs`,
+    `kernel/src/limits.rs`, `kernel/src/num/**`, `kernel/src/format/**`,
+    `kernel/src/base64.rs`, `kernel/src/regex/**`, `kernel/src/glob/**`,
+    `kernel/src/fiber/**`, `kernel/src/fiber.rs`, every other file of
+    `kernel/src/cmd/`, `host/**`, `types/**`, `wit/**`, `tools/**`,
+    `harness/**`, `DIVERGENCES.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `DIVERGENCES.md` (divergence rows are registered by the conductor, never here)
+  - None for this slice.
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
@@ -33,18 +42,29 @@ after L9b-1 slices S1-S3 merged, split into parallel Ember build slices.
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
-- No exception declared.
+- No exception declared. No `BR<n>-EX<k>` scope exception is expected; the
+  pre-authorised candidate of spec section 3 (`printf -v` inside a function
+  local) is only raised if the gate case fails on the base.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm worktree `tmp/spec-l9b` (branch `spec/l9b`, at `origin/main`).
-  - [x] Confirm scope boundaries; no `BRxx-EXn` exception needed.
-- [x] **Lot 1 — Evidence**
-  - [x] Tier-1 accounting against study 3.1, `spec/lots/L9b-1.md` and `main`.
-  - [x] Black-box oracle probes in `tmp/probe/` (help, s1-s7, m1-m9, coverage).
-- [x] **Lot 2 — Spec**
-  - [x] Write `spec/lots/L9b.md` in commits of at most 150 changed lines.
-  - [x] Lot gate: links, tables and case ids are internally consistent.
+  - [x] Confirm branch `feat/l9b-s2-num-time` at `spec/l9b` (PR #103).
+  - [x] Baseline gzip size of `kernel.core.wasm` recorded (406139 bytes).
+- [ ] **Lot 1 — Kernel support**
+  - [ ] `CmdCtx` virtual-clock accessors; coverage count 225 → 234.
+  - [ ] `support/date_parse` (date grammar §5.8.1 and POSIX stamp §5.23).
+  - [ ] Lot gate: `cargo test` for touched modules.
+- [ ] **Lot 2 — Commands**
+  - [ ] `seq`, `sleep`, `yes`.
+  - [ ] `date`, `printf` completion (`-v`, `--help`, virtual now).
+  - [ ] `base64` over `Inputs` and the L8b kernel.
+  - [ ] Lot gate: `node tools/build.mjs` green.
+- [ ] **Lot 3 — Oracle cases and tests**
+  - [ ] `test/cases/l9b-s2/` cases (spec §6.2), recorded black-box.
+  - [ ] `test/parity/l9b-s2.test.mjs` replay green; direct virtual-clock
+    and limit tests in `test/l9b-s2-*.test.mjs`.
+  - [ ] Registry assertions updated (`getCommandNames`, coverage tail).
 - [ ] **Lot N — Final validation**
-  - [x] Bundle the branch for the conductor; write `tmp/REPORT.md`.
-  - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
+  - [ ] Narrow tests of touched modules only (no full `make check`).
+  - [ ] Size delta and R4 delta reported; `tmp/REPORT.md` written.
+  - [ ] Remove `BRANCH.md` in the last commit before merge (conductor).
