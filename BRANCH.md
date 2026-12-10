@@ -76,6 +76,8 @@ Implement `declare`/`typeset` and `local` per `spec/lots/L6a.md` §5.1–§5.2 (
 - [x] **Lot fix3 — Round-3 second split (hidden `-g` + caps out)**
   - [x] Move the hidden-global and caps blocks, their cases and tests, and the `xform.rs` quoting refactor to `tmp/declare-g-caps-followup.patch`; V31/V33 recorded as deferred.
   - [x] Shrink kept code: inline `elem0`, shared `assoc_elem`, clear-mask-only `apply_flag_attrs`, dead test helpers removed.
+- [x] **Lot fix4 — Round-4 gzip shrink (no behaviour change)**
+  - [x] Fold element lookup, final-value and store tails into shared helpers; share diagnostics and dispatch prechecks; unify the assign-builtin operand loop; sort the local listing by name without paired clones. Before/after core bytes in `tmp/REPORT-fix4.md`.
 - [x] **Lot N — Final validation**
   - [x] Release build green; gzip size delta and R4 delta recorded in `tmp/REPORT.md`.
   - [x] Lane-clone commits (at most 150 lines each) bundled to `tmp/lane.bundle` for the conductor.
