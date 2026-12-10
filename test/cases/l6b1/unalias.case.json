@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/unalias",
+  "steps": [
+    {
+      "script": "alias a='echo AA' b='echo BB' c='echo CC'; unalias a; echo rc:$?; alias; unalias nosuch b; echo rc:$?; alias; unalias -a; echo rc:$?; alias; echo empty; alias d='echo DD'; unalias -a d; echo rc:$?; alias; unalias nosuch -a; echo rc:$?; alias e1='echo E1'; unalias e1 -a; echo rc:$?; alias; unalias -- -m; echo rc:$?; unalias -z; echo rc:$?; unalias; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "unalias removal, missing names, -a first argument, -- handling, dash names, usage"
+}
