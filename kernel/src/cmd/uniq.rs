@@ -92,20 +92,11 @@ fn emit_run(out: &mut KChunks, first: &[u8], len: u64, count: bool, repeated: bo
 }
 
 fn lowered_eq(a: &str, b: &str) -> bool {
-    let (mut ia, mut ib) = (a.chars(), b.chars());
+    let (mut la, mut lb) = (a.chars().flat_map(char::to_lowercase), b.chars().flat_map(char::to_lowercase));
     loop {
-        match (ia.next(), ib.next()) {
+        match (la.next(), lb.next()) {
             (None, None) => return true,
-            (Some(ca), Some(cb)) => {
-                let (mut la, mut lb) = (ca.to_lowercase(), cb.to_lowercase());
-                loop {
-                    match (la.next(), lb.next()) {
-                        (None, None) => break,
-                        (Some(x), Some(y)) if x == y => {}
-                        _ => return false,
-                    }
-                }
-            }
+            (Some(x), Some(y)) if x == y => {}
             _ => return false,
         }
     }
