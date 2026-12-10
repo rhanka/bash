@@ -277,6 +277,14 @@ replace them:
   the slice's stated failure status when at least one operand failed (1 everywhere except `ls`, section
   5.31, which uses 2). Diagnostics print after the whole stdout, in operand order (rule 6).
 
+**Help (the pattern on `main`, binding for every command of this lot).** `CommandSpec` has exactly the
+fields `name, kind, flags, start` (`kernel/src/cmd/mod.rs`); there is no `help` field and none is added.
+A command that answers `--help` defines one file-private constant `const HELP: &str = "<text of §5.34>";`
+and its `start` begins with `if support::wants_help(&args) { return support::help(ctx, HELP); }` (the
+`basename.rs`/`env.rs` pattern), except where its scan table restricts the word's position (`env` is the
+model; in this lot only `mktemp` differs, §5.25). A command without help (§5.0) defines no `HELP` and
+never calls `support::help`. No command embeds a second usage string.
+
 Existing shared code the slices consume unchanged (read-only): `support::{Inputs, Dash, wants_help,
 help, unknown_option, invalid_bundle_opt, usage_error, limit, parse_count, Count, fmt_u64, flush_chunks}`
 (L9b-1 §4.2), `VfsAccess::{stat, exists, read_link, real_path, read_dir, walk, read_all, write_all,
@@ -287,9 +295,13 @@ f64_to_js_string, fmt_f64_fixed}`, `crate::format::{format_strftime, civil_from_
 encoded_output_len, Base64DecodeMode::Permissive, Base64Error, Base64Limits}` (L8b; its error texts are
 section 5.9's). Limit indices come from `crate::limits::{I_INPUT_BYTES, I_OUTPUT_SIZE, I_STRING_LENGTH,
 I_ARRAY_ELEMENTS}` and `crate::limits::index_of("maxLoopIterations")` etc.; no limit value is written as a
-literal in a command file.
+literal in a command file. `Stat` has exactly the fields `kind, size, mode, mtime_ms, dev, ino`
+(`kernel/src/fs.rs`) — no `uid`/`gid`; the shell's user ids are `ctx.fiber.shell.process_info.uid` / `.gid`
+(§5.30). Every `VfsAccess` constructor takes `ctx` as its first argument and is driven with `poll`
+until `VfsPoll::Ready`; the calls in section 5 omit `ctx` and that loop, and name the remaining
+arguments in order.
 
-### 4.2 New shared support modules (fixed text, one owner each)
+### 4.2 New shared support modules (fixed surface, one owner each)
 
 Each module is new, small, and written once. The signatures below are the whole allowed surface; a
 consumer slice that needs more raises a spec issue instead of extending. Sizes are inside the owner
@@ -337,21 +349,31 @@ pub(crate) fn days_from_civil(y: i64, m: u32, d: u32) -> i64;
 ```
 
 **`support/lines.rs`** (owner S3) — one line index for the five whole-input filters, so `uniq`, `tac`,
-`rev`, `nl` and `paste` agree byte for byte on what a line is (L9b-1 §5.5.3 carried by `cut`):
+`rev`, `nl` and `paste` agree byte for byte on what a line is (L9b-1 §5.5.3 carried by `cut`). It reuses
+the streaming scanner already on `main` (`support::utf8::Utf8Scan`, whose `finish` returns
+`(is_valid_utf8, starts_with_bom, scalar_count)`) and adds no second UTF-8 validator:
 
 ```rust
 use crate::fiber::Fail;
-use crate::mem::{KChunks, KVec, MemResult};
+use crate::mem::{KChunks, KVec};
 
 /// A line is the half-open byte range `[start, end)` of the input without its `\n`; `had_nl` keeps
 /// whether that `\n` was present. An empty input has no line; a final `\n` does not add a line.
 pub(crate) struct LineIx { pub start: u64, pub end: u64, pub had_nl: bool }
 pub(crate) fn index_lines(data: &KChunks, work: &mut dyn FnMut(u64) -> Result<(), Fail>) -> Result<KVec<LineIx>, Fail>;
-/// Copies the `[start, end)` range of `data` into `buf` (grown on `data`'s budget), clearing it first.
-pub(crate) fn line_bytes(data: &KChunks, ix: &LineIx, buf: &mut KVec<u8>) -> MemResult<()>;
-/// L9b-1 §5.6: `true` when the whole input is valid UTF-8 (one leading U+FEFF is reported separately).
-pub(crate) fn is_text(data: &KChunks, work: &mut dyn FnMut(u64) -> Result<(), Fail>) -> Result<bool, Fail>;
+/// Copies the `[start, end)` range of `data` into `buf` (clearing it first; `buf` keeps its budget).
+pub(crate) fn line_bytes(data: &KChunks, ix: &LineIx, buf: &mut KVec<u8>, work: &mut dyn FnMut(u64) -> Result<(), Fail>) -> Result<(), Fail>;
+/// L9b-1 §5.6 over `Utf8Scan`: `(is_text, has_bom)` for the whole input; `has_bom` is `false`
+/// unless the input is text and starts with the three BOM bytes.
+pub(crate) fn text_and_bom(data: &KChunks, work: &mut dyn FnMut(u64) -> Result<(), Fail>) -> Result<(bool, bool), Fail>;
 ```
+
+All three read with `KChunks::read_at` in `BYTE_CHUNK` pieces (allocation failures surface as
+`Fail::Mem` through `?` on the `KVec` growth, work failures propagate as the callback's `Fail`).
+`index_lines` allocates its index on `data.budget()` and charges `work(1)` per piece read;
+`line_bytes` charges `work(1)` per call plus `work(1)` per piece copied; `text_and_bom` charges
+`work(1)` per piece fed to the scanner (§5.32 row 3). Only `rev` calls `text_and_bom`; the other four
+filters treat BOM bytes as ordinary data.
 
 **`support/mode_fmt.rs`** (owner S6; consumer S7) — mode rendering shared by `stat` and `ls`:
 
@@ -469,9 +491,10 @@ No NAME at all: `dirname: missing operand`, status 1 (`ref`).
 2. Otherwise, if `s` holds no `/`, the result is `.` (an empty NAME included).
 3. Otherwise keep the bytes of `s` before its last `/`; if that leaves nothing, the result is `/`.
 
-So `dirname //a//b` is `//a/` and `dirname a//b//` is `a/` (inner slashes are kept byte for byte), and a
-backslash is an ordinary byte. Each result is written in operand order followed by `\n` (or NUL), under
-rule 5 with the exec output check only. Status 0.
+So `dirname //a//b` is `//a/` and `dirname a//b//` is `a/` (inner slashes are kept byte for byte —
+`unverified` for these two compositions, case 03 pins them and this row is amended in that PR if the
+snapshot differs), and a backslash is an ordinary byte. Each result is written in operand order
+followed by `\n` (or NUL), under rule 5 with the exec output check only. Status 0.
 
 ### 5.2 `printenv` (S1)
 
@@ -643,8 +666,10 @@ resulting instant must lie in the JS date range, |ms| ≤ 8 640 000 000 000 000,
 other string — a bare time, `next day`, `+1 day`, `1 day ago`, relative chains, weekday words, two-digit
 years outside row 6/7's four-digit place — is invalid (`ref` for the probed ones; the rest is the closed
 grammar's). The reference's own parser is a JavaScript `Date` parse and accepts strings outside this
-grammar (loose spacing, `GMT` suffixes, RFC forms); reproducing it is out of scope and every such string
-answers "invalid date" here (§9.2).
+grammar (loose spacing, `GMT` suffixes, RFC forms, more than three fraction digits); reproducing it is
+out of scope, so every such string answers "invalid date" here — an intended divergence, proposed row
+`P-L9b-16` (§9.1), asserted by its Group D case (§6.2). This row also governs `touch -d`, which shares
+`parse_date_ms` (§5.23 keeps its own `P-L9b-11` for the `@`/`-t`/`-r` behaviour on top of it).
 
 #### 5.8.2 Word scan and output forms (`ref`)
 
@@ -668,8 +693,11 @@ After the scan: an invalid date text gives `date: invalid date '<text as typed>'
 the chosen format is used: FORMAT when given, else the `-I` form when selected (it beats `-R` when both
 are given — `unverified`, the probe never combined them), else the `-R` form, else the default
 `%a %b %e %H:%M:%S UTC %Y` with the literal word `UTC`. Unknown `%` directives and a trailing `%` are
-printed literally by the strftime kernel (`ref`). Status 0. `format_strftime` failures are the limits
-of §5.32 rows 5-6, mapped exactly as `printf` maps them today.
+printed literally by the strftime kernel (`ref`). Status 0. `format_strftime` is called directly (not
+through `printf`'s wrapper) with the work closure of the `printf.rs` pattern (a flag records a
+`charge_work` failure, which wins as `Fail::Work`); its `FormatLimitKind` results map as §5.32
+rows 5-6 state, and `FormatLimitKind::Mem` is `Fail::Mem`. No other variant can arise from
+`format_strftime`.
 
 ### 5.9 `base64` (S2)
 
@@ -695,17 +723,38 @@ Inputs go through `support::Inputs` with `Dash::Stdin` (§4.3 rule 5). **All ope
 the readable inputs are concatenated in operand order and encoded or decoded once; when at least one
 operand is unreadable, nothing is written to stdout, the diagnostics of L9b-1 §5.2 are written for each
 unreadable operand, and the status is 1 (`ref`; GNU takes at most one FILE — this stays at parity,
-§9.2). The command flattens the concatenation into one contiguous buffer for `crate::base64` (its slice
-API): first the length pre-checks of the kernel (`encoded_output_len` and its three limit comparisons,
-mirrored in §5.32 rows 7-9) are run on the summed input length, so a limit refusal never pays the copy;
-the aggregate input limit of `Inputs` has already bounded the copy. Encoding of an empty stream writes
-zero bytes (no newline); with wrapping, a final `\n` ends the last line, without it (`-w 0`) there is no
-trailing newline at all (`ref`, both are the kernel's own output). Decoding never errors on the text
-itself (permissive mode: non-alphabet bytes ignored, final 2- or 3-char group decoded, a lone trailing
-char dropped). `Base64Error::Mem` is `Fail::Mem`, `FuelExhausted` is `Fail::Work`, `InvalidInput`
-cannot arise in permissive mode and is mapped to `base64: invalid input`, status 1, so the mapping is
-total. Work is charged by the kernel's own counter through the `work` callback (one unit per 1 024 bytes
-there), plus the `Inputs` acquisition units of L9b-1 §4.2.
+§9.2). The kernel is called with `Base64Limits { max_string_length, max_output_size,
+max_array_elements }` read from `ctx.limits().vals[I_STRING_LENGTH]`, `[I_OUTPUT_SIZE]` and
+`[I_ARRAY_ELEMENTS]`, each saturated into `usize`, and with a `work` closure of the `printf.rs` pattern
+(a flag records a `charge_work` failure, which wins as `Fail::Work`; the kernel charges one unit per
+1 024 bytes it processes), plus the `Inputs` acquisition units of L9b-1 §4.2. The wrap value is the
+truncated f64 cast with `as usize` (saturating).
+
+The concatenation is flattened into one contiguous buffer for the kernel's slice API; the aggregate
+input limit of `Inputs` has already bounded that copy. When encoding, the command first runs the
+kernel's own gate arithmetic on the summed input length, so a refusal never pays the copy: with
+`(total, newlines) = encoded_output_len(len, wrap)` (`None` is `Fail::Mem(MemError::Overflow)`) and
+`encoded = total - newlines`, in this order — `newlines > maxArrayElements`, then
+`encoded > maxStringLength`, then `total > maxOutputSize` — mapped by the table below. The kernel
+repeats the same gates inside `encode`; both paths give the same refusal. When decoding there is no
+pre-check (the kernel's estimate needs its first pass over the bytes): flatten, then `decode` in
+permissive mode, whose own gates fire before it allocates its output. Every `Base64Error` maps exactly
+once (`support::limit(ctx, "base64", what, limit as u64, bytes, name)` unless a row says otherwise):
+
+| `Base64Error` | `what` | `bytes` | limit name |
+|---|---|---|---|
+| `WrappedLineLimit { limit }` (newline count over the limit) | `wrapped line` | false | `maxArrayElements` |
+| `EncodedSizeLimit { limit }` | `encoded size` | true | `maxStringLength` |
+| `DecodedSizeLimit { limit }` | `decoded size` | true | `maxStringLength` |
+| `OutputSizeLimit { limit }` | `output size` | true | `maxOutputSize` |
+| `FuelExhausted` | — | — | `Fail::Work` |
+| `Mem(e)` | — | — | `Fail::Mem(e)` |
+| `InvalidInput` | — | — | `base64: invalid input`, status 1 (unreachable in permissive mode; mapped so the match is total) |
+
+Encoding of an empty stream writes zero bytes (no newline); with wrapping, a final `\n` ends the last
+line, without it (`-w 0`) there is no trailing newline at all (`ref`, both are the kernel's own
+output). Decoding never errors on the text itself (permissive mode: non-alphabet bytes ignored, final
+2- or 3-char group decoded, a lone trailing char dropped).
 
 ### 5.10 `sleep` (S2)
 
@@ -716,9 +765,15 @@ Usage: `sleep NUMBER[SUFFIX]...`. Advances the virtual clock by the sum of the i
 | Situation | stderr, status |
 |---|---|
 | No word | `sleep: missing operand`, 1 |
-| A word that is not `DIGITS[.DIGITS*]` plus at most one suffix letter from `s m h d` (lowercase only; no sign, no exponent, no leading `.`) | `sleep: invalid time interval '<word as typed>'`, 1 — the first bad word; **no interval is waited** (every word parses before any waiting) |
+| A word whose number part does not parse (below), or parses to a negative or non-finite value | `sleep: invalid time interval '<word as typed>'`, 1 — the first bad word; **no interval is waited** (every word parses before any waiting) |
 
-The value of a word is `parse_f64_strict` of its digit part times 1, 60, 3 600 or 86 400 seconds. The
+A word is `NUMBER` plus at most one trailing suffix letter from `s m h d` (lowercase only): when the
+last byte is one of those letters it is the suffix and the rest is `NUMBER`, otherwise the whole word
+is `NUMBER` with the `s` factor. `NUMBER` is read with `kernel::num::parse_f64_strict` (JavaScript
+`Number`): a leading `+`, a leading `.` and an exponent are legal (`.5`, `1e-3`, `+1` and `0.` all
+parse, `ref`), and the value must be finite and at least 0. An empty `NUMBER` (the empty word, or a
+bare suffix letter) is invalid even though `parse_f64_strict` reads empty as 0, and so are `Infinity`
+and any negative value. The value of a word is that number times 1, 60, 3 600 or 86 400 seconds. The
 total is summed in f64 and converted once: `ms = floor(total_seconds × 1000)` saturating into `u64` (a
 total at or beyond 2^64 ms saturates). Then, with `G_REAL_SLEEP`, one `CmdPoll::Host(HostReq::Sleep(ms))`
 is emitted: `Completed` continues; `Denied` or any other outcome also continues (the embedder refused;
@@ -733,10 +788,12 @@ with the right limits; **its formatting semantics, exit codes and stderr texts d
 slice adds exactly four things, all inside `kernel/src/cmd/printf.rs`:
 
 1. **Flags**: `SPEC.flags` becomes `&["-v"]` (it is `&[]` on `main`).
-2. **`--help`**: the rule of §5.0 applies (any word `--help`, even an argument: `printf '%s' --help`
-   prints the help, `ref`).
+2. **`--help`**: a `const HELP: &str` with the §5.34 `printf` text, checked first in `start` with
+   `support::wants_help`/`support::help` (§4.1) — before the empty-args usage row, so `printf --help`
+   and `printf '%s' --help` both print the help (`ref`).
 3. **Virtual now**: `PrintfOpts.now_sec` becomes `(virt_ms() / 1000) as i64` (it is the literal 0 on
-   `main`), so `%(…)T` on `-1` and `-2` follows `sleep` (the L8b §6.1 wiring the pilot skipped).
+   `main`; `start_sec` stays 0, the shell's start on the virtual clock), so `%(…)T` on `-1` follows
+   `sleep` and `-2` stays at the shell start (the L8b §6.1 wiring the pilot skipped).
 4. **`-v var`**: when the first word is exactly `-v`, the second word is the variable name and the third
    is the format; the formatted output is assigned instead of written to stdout. A `--` may stand
    instead of, or after, the `-v var` pair (`printf -- FORMAT`, `printf -v var -- FORMAT`); `-v` is an
@@ -750,7 +807,10 @@ slice adds exactly four things, all inside `kernel/src/cmd/printf.rs`:
      status 1, and the variable is unchanged. This is checked after formatting, before assigning.
 
    Assignment is one `ctx.env().set(name, &bytes, exported)` where `exported` is the named entry's
-   current export flag (`false` for a new name); stderr of the formatting step is still written, the
+   current export flag (`false` for a new name) — deliberately the plain env set, not the VM's
+   attribute-applying assignment helpers (which would evaluate `declare -i` values and write array
+   element 0, both contrary to the probed rows below), and with no nameref chase: a nameref's own
+   scalar is replaced (`unverified`, case 22 pins it). Stderr of the formatting step is still written, the
    status is the formatting status (0 or 1 as today), and the exec output check counts only the stderr
    part. This reproduces the probed scope behaviour by construction: a function local is the same env
    slot the VM shadow-saves (so `out:` stays `global`), a pipeline stage's assignment dies with the
