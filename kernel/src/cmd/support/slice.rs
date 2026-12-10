@@ -18,7 +18,7 @@ pub(crate) const K_SLICE: u8 = 255;
 /// whose groups of fields are filled only by the command that owns them.
 pub(crate) struct SliceFrame {
     pub(crate) cmd: &'static str, pub(crate) head: bool, pub(crate) mode: SliceMode, pub(crate) slice_count: Count, pub(crate) show_headers: bool,
-    pub(crate) inputs: Inputs, pub(crate) ranges: KVec<(u64, u64)>, pub(crate) scan: RangeScan, pub(crate) sphase: Phase,
+    pub(crate) inputs: Inputs, pub(crate) range_starts: KVec<u64>, pub(crate) range_ends: KVec<u64>, pub(crate) scan: RangeScan, pub(crate) sphase: Phase,
     pub(crate) lkind: u8, pub(crate) phase: u8, pub(crate) idx: usize, pub(crate) li: usize,
     pub(crate) lines: KVec<u64>, pub(crate) lines_for: usize,
     pub(crate) out_buf: KChunks, pub(crate) written: u64,
@@ -44,7 +44,7 @@ pub(crate) struct SliceFrame {
 pub(crate) fn line_frame(kind: u8, inputs: Inputs, b: &Budget) -> SliceFrame {
     SliceFrame {
         cmd: "", head: false, mode: SliceMode::Lines, slice_count: Count { value: 0, from_start: false }, show_headers: false,
-        inputs, ranges: KVec::new_in(b), scan: RangeScan::default(), sphase: Phase::Acquire,
+        inputs, range_starts: KVec::new_in(b), range_ends: KVec::new_in(b), scan: RangeScan::default(), sphase: Phase::Acquire,
         lkind: kind, phase: 0, idx: 0, li: 0,
         lines: KVec::new_in(b), lines_for: usize::MAX,
         out_buf: KChunks::new_in(b), written: 0,
@@ -80,7 +80,7 @@ fn copy_seg(dst: &mut [u8], filled: &mut usize, seg: &[u8], seg_start: usize, po
 impl SliceFrame {
     fn prepare_output(&mut self, ctx: &mut CmdCtx<'_>) -> Result<(), Fail> {
         let mut total: u64 = 0;
-        for (i, (inp, &(start, end))) in self.inputs.inputs().iter().zip(self.ranges.iter()).enumerate() {
+        for (i, ((inp, &start), &end)) in self.inputs.inputs().iter().zip(self.range_starts.iter()).zip(self.range_ends.iter()).enumerate() {
             if self.show_headers {
                 let op_len = inp.operand.and_then(|oi| self.inputs.operands().get(oi)).map_or(0, KBytes::len) as u64;
                 total = total.checked_add(op_len.checked_add(9 + u64::from(i > 0)).ok_or(Fail::Output)?).ok_or(Fail::Output)?;
@@ -104,7 +104,7 @@ impl SliceFrame {
         let mut buf = [0u8; BYTE_CHUNK];
         while idx < self.inputs.inputs().len() {
             let Some(inp) = self.inputs.inputs().get(idx) else { break; };
-            let Some(&(start, end)) = self.ranges.get(idx) else { break; };
+            let (Some(&start), Some(&end)) = (self.range_starts.get(idx), self.range_ends.get(idx)) else { break; };
             if self.show_headers {
                 let op = inp.operand.and_then(|oi| self.inputs.operands().get(oi)).map_or(b"".as_slice(), KBytes::as_slice);
                 let (prefix, suffix): (&[u8], &[u8]) = (if idx > 0 { b"\n==> " } else { b"==> " }, b" <==\n");
@@ -131,7 +131,7 @@ impl SliceFrame {
             }
             idx = idx.saturating_add(1);
             hdr_pos = 0;
-            data_pos = self.ranges.get(idx).map_or(0, |&(s, _)| s);
+            data_pos = self.range_starts.get(idx).copied().unwrap_or(0);
         }
         self.inputs.write_failures(ctx)?;
         Ok(CmdPoll::Done(i32::from(self.inputs.any_failed())))
@@ -145,16 +145,16 @@ impl SliceFrame {
             self.sphase = Phase::Compute;
         }
         if matches!(self.sphase, Phase::Compute) {
-            while self.ranges.len() < self.inputs.inputs().len() {
-                let idx = self.ranges.len();
+            while self.range_starts.len() < self.inputs.inputs().len() {
+                let idx = self.range_starts.len();
                 let Some(inp) = self.inputs.inputs().get(idx) else { break; };
                 match poll_range(ctx, &inp.data, self.head, self.mode, self.slice_count, &mut self.scan)? {
-                    Some(range) => { self.ranges.try_push(range)?; self.scan = RangeScan::default(); }
+                    Some(range) => { self.range_starts.try_push(range.0)?; self.range_ends.try_push(range.1)?; self.scan = RangeScan::default(); }
                     None => return Ok(CmdPoll::Yield),
                 }
             }
             self.prepare_output(ctx)?;
-            let init_pos = self.ranges.first().map_or(0, |&(s, _)| s);
+            let init_pos = self.range_starts.first().copied().unwrap_or(0);
             self.sphase = Phase::Write { idx: 0, hdr_pos: 0, data_pos: init_pos };
         }
         if let Phase::Write { idx, hdr_pos, data_pos } = self.sphase {
