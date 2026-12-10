@@ -47,9 +47,18 @@ the `tee` command of spec/lots/L9b.md section 5.19 (flag `-a`/`--append`,
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
-- No exception declared. `test/parity/exclusions.json` is conductor-owned
+- `test/parity/exclusions.json` is conductor-owned
   (errata E2) and untouched here; the `P-L9b-9` Group D cases are keyed in
   the parity test file locally.
+- `BR-s4b-EX1` (declared before touching the path): `kernel/src/cmd/cat.rs`
+  is touched by one behaviour-identical refactor of the read match in
+  `Cat::resume` (consume `io::Read` in the match arms instead of borrowing
+  it), solely to drop the `drop_in_place<io::Read>` instantiation so the
+  size gate R10 ceiling holds with the new `Tee` frame type (see
+  `tmp/REPORT.md`). Reason: the merged base already sits at the R10 ceiling
+  (266) and any new frame type adds one; no budget edit is allowed.
+  Impact: none on behaviour (same bytes, same diagnostics, same statuses;
+  the S4 cat cases pin it). Rollback: revert that single commit.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
