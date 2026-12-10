@@ -64,8 +64,6 @@ fn scan(ctx: &mut CmdCtx<'_>, args: &[KBytes]) -> Result<Result<(Opts, KVec<usiz
     Ok(Ok((o, ops)))
 }
 
-struct Item { typed: KBytes, stat: Stat }
-
 enum StatStep {
     Wait(CmdPoll),
     Done(Result<Stat, Code>),
@@ -90,7 +88,7 @@ fn push_diag(diags: &mut KVec<u8>, dir_form: bool, typed: &[u8], code: Code) -> 
 #[allow(dead_code)]
 struct Frame {
     opts: Opts, ops: KVec<KBytes>, given: usize, phase: u8, idx: usize,
-    in_flight: Option<VfsAccess>, items: KVec<Item>, diags: KVec<u8>, out: KVec<u8>,
+    in_flight: Option<VfsAccess>, items: KVec<Entry>, diags: KVec<u8>, out: KVec<u8>,
     pos: usize, checked: bool, fail2: bool, emitted: bool,
     all_idx: KVec<usize>,
     build_idx: usize, cur_idx: usize, cur_path: KBytes,
@@ -167,7 +165,7 @@ impl Frame {
                         let p = bytes_in(self.typed_at(self.idx), ctx.live_budget())?;
                         match self.stat_step(ctx, outcome.take(), &p, true)? {
                             StatStep::Wait(poll) => return Ok(poll),
-                            StatStep::Done(Ok(stat)) => { self.items.try_push(Item { typed: p, stat })?; }
+                            StatStep::Done(Ok(stat)) => { self.items.try_push(Entry { name: p, node: stat, followed: Some(stat), pseudo: false })?; }
                             StatStep::Done(Err(code)) => {
                                 if code == Code::NoSpace { return Err(support::fs_err::fail_of(code)); }
                                 self.fail2 = true;
@@ -183,20 +181,23 @@ impl Frame {
                     for i in 0..self.items.len() { self.all_idx.try_push(i)?; }
                     let items = &self.items;
                     let sort = self.opts.sort;
-                    insertion_sort(ctx, self.all_idx.as_mut_slice(), |a, b| item_cmp(sort, items, a, b) == Ordering::Less)?;
+                    insertion_sort(ctx, self.all_idx.as_mut_slice(), |a, b| match (items.get(a), items.get(b)) {
+                        (Some(x), Some(y)) => entry_cmp(sort, x, y) == Ordering::Less,
+                        _ => false,
+                    })?;
                     if self.opts.reverse { self.all_idx.as_mut_slice().reverse(); }
                     let mut block = KVec::new_in(ctx.live_budget());
                     for &i in self.all_idx.as_slice() {
                         if let Some(it) = self.items.get(i) {
-                            if !self.opts.dir && it.stat.kind == Kind::Dir { continue; }
-                            render_item(ctx, &self.opts, it, self.now_ms, &mut block)?;
+                            if !self.opts.dir && it.node.kind == Kind::Dir { continue; }
+                            render_entry(ctx, &self.opts, it, self.now_ms, &mut block)?;
                         }
                     }
                     self.append_block(&block)?;
                     if self.opts.recursive && !self.opts.dir {
                         for &i in self.all_idx.as_slice().iter().rev() {
                             let (typed, st) = match self.items.get(i) {
-                                Some(it) if it.stat.kind == Kind::Dir => (it.typed.as_slice(), it.stat),
+                                Some(it) if it.node.kind == Kind::Dir => (it.name.as_slice(), it.node),
                                 _ => continue,
                             };
                             let display = bytes_in(typed, ctx.live_budget())?;
@@ -218,11 +219,11 @@ impl Frame {
                                     let item_idx = self.all_idx.get(self.build_idx).copied().unwrap_or(0);
                                     self.build_idx = self.build_idx.saturating_add(1);
                                     if let Some(it) = self.items.get(item_idx) {
-                                        if it.stat.kind == Kind::Dir {
+                                        if it.node.kind == Kind::Dir {
                                             self.cur_idx = item_idx;
-                                            let display = bytes_in(&it.typed, ctx.live_budget())?;
-                                            let fs = bytes_in(&it.typed, ctx.live_budget())?;
-                                            found = Some(DirJob { display, fs, depth: 0, headed: self.given > 1, dir_stat: it.stat });
+                                            let display = bytes_in(&it.name, ctx.live_budget())?;
+                                            let fs = bytes_in(&it.name, ctx.live_budget())?;
+                                            found = Some(DirJob { display, fs, depth: 0, headed: self.given > 1, dir_stat: it.node });
                                             break;
                                         }
                                     }
@@ -553,16 +554,6 @@ fn render_entry(ctx: &CmdCtx<'_>, opts: &Opts, e: &Entry, now_ms: i64, block: &m
     Ok(())
 }
 
-fn render_item(ctx: &CmdCtx<'_>, opts: &Opts, it: &Item, now_ms: i64, block: &mut KVec<u8>) -> Result<(), Fail> {
-    if opts.long { push_long_head(block, ctx, opts, &it.stat, now_ms)?; }
-    block.try_extend_from_slice(&it.typed)?;
-    if opts.classify {
-        if let Some(ind) = indicator(it.stat.kind, it.stat.mode) { block.try_push(ind)?; }
-    }
-    block.try_push(b'\n')?;
-    Ok(())
-}
-
 #[inline(never)]
 fn insertion_sort(ctx: &mut CmdCtx<'_>, idx: &mut [usize], less: impl Fn(usize, usize) -> bool) -> Result<(), Fail> {
     for i in 1..idx.len() {
@@ -579,16 +570,6 @@ fn insertion_sort(ctx: &mut CmdCtx<'_>, idx: &mut [usize], less: impl Fn(usize, 
         }
     }
     Ok(())
-}
-
-fn item_cmp(sort: u8, items: &[Item], a: usize, b: usize) -> Ordering {
-    let (ia, ib) = (items.get(a), items.get(b));
-    let name = name_cmp(ia.map_or(b"".as_slice(), |it| it.typed.as_slice()), ib.map_or(b"".as_slice(), |it| it.typed.as_slice()));
-    match sort {
-        1 => ib.map_or(0, |it| it.stat.size).cmp(&ia.map_or(0, |it| it.stat.size)).then(name),
-        2 => ib.map_or(0, |it| it.stat.mtime_ms).cmp(&ia.map_or(0, |it| it.stat.mtime_ms)).then(name),
-        _ => name,
-    }
 }
 
 fn entry_cmp(sort: u8, a: &Entry, b: &Entry) -> Ordering {
