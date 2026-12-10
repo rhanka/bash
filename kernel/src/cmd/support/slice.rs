@@ -1,6 +1,7 @@
 //! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7),
 //! plus the folded state of the L9b S3 line filters (one drop glue for every frame).
 use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess};
+use super::lines::{K_NL, K_PASTE, K_REV, K_TAC, K_UNIQ};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{help, limit, wants_help, Count, Dash, Inputs};
@@ -166,7 +167,14 @@ impl SliceFrame {
 impl CmdFrame for SliceFrame {
     #[inline(never)]
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        self.resume_slice(ctx, outcome)
+        match self.lkind {
+            K_UNIQ => super::super::cmd_uniq::resume(self, ctx, outcome),
+            K_TAC => super::super::cmd_tac::resume(self, ctx, outcome),
+            K_REV => super::super::cmd_rev::resume(self, ctx, outcome),
+            K_NL => super::super::cmd_nl::resume(self, ctx, outcome),
+            K_PASTE => super::super::cmd_paste::resume(self, ctx, outcome),
+            _ => self.resume_slice(ctx, outcome),
+        }
     }
 }
 
