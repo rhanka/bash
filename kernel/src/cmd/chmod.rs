@@ -157,49 +157,88 @@ fn owned(slice: &[u8], ctx: &CmdCtx<'_>) -> Result<KBytes, MemError> {
     crate::util::bytes_in(slice, ctx.live_budget())
 }
 
-/// `ops` holds the mode word first, then the operands as typed; `oct` is `Some` for an
-/// octal mode (the wholesale value) and `None` for a symbolic one, re-parsed per target
-/// from the mode word so the frame owns no clause list. `probe` is the in-flight access
-/// with the shared `cmd_mkdir::Phase` payload carrying the stage number.
+/// Same layout as `cmd_mkdir::Mkdir` (mirrors the `test` builtin's frame, rule R10):
+/// `args` holds the packed clauses, the operands as typed, the current walk pack
+/// (descendant keys joined by NUL bytes — walk keys never contain one) and the buffered
+/// tail lines; `tasks` holds one marker per operand plus two state slots
+/// (`Eval(pending, octal)` and `Eval(stage, 0)`); `vals` holds the flags
+/// `[recursive, verbose, symbolic, root_done, op_failed]` plus one outcome bool per
+/// settled operand; `probe` the in-flight access, its phase payload the stage.
 struct Chmod {
-    ops: KVec<KBytes>,
-    targets: KVec<KBytes>,
-    tail: KVec<KBytes>,
-    probe: Option<(super::cmd_mkdir::Phase, VfsAccess)>,
-    idx: usize,
-    t_idx: usize,
-    pending: u32,
-    stage: u8,
-    oct: Option<u32>,
-    max_depth: u32,
-    max_entries: u32,
-    recursive: bool,
-    verbose: bool,
-    failed: bool,
+    args: KVec<KBytes>,
+    tasks: KVec<Task>,
+    vals: KVec<bool>,
+    probe: Option<(Phase, VfsAccess)>,
 }
 
 impl Chmod {
-    fn operand(&self) -> &[u8] { self.ops.get(self.idx.saturating_add(1)).map_or(b"", KBytes::as_slice) }
-    fn target(&self) -> &[u8] { self.targets.get(self.t_idx).map_or(b"", KBytes::as_slice) }
-    fn enter_target(&mut self) {
-        match self.oct {
-            Some(v) => { self.pending = v; self.stage = S_CHMOD; }
-            None => self.stage = S_STAT,
+    fn nops(&self) -> usize { self.tasks.len().saturating_sub(2) }
+    fn flag(&self, i: usize) -> bool { self.vals.get(i).copied().unwrap_or(false) }
+    fn put_flag(&mut self, i: usize, v: bool) {
+        if let Some(slot) = self.vals.as_mut_slice().get_mut(i) { *slot = v; }
+    }
+    fn settled(&self) -> usize { self.vals.len().saturating_sub(5) }
+    fn state(&self, slot: usize) -> (usize, usize) {
+        match self.tasks.get(self.nops().saturating_add(slot)) {
+            Some(Task::Eval(a, b)) => (*a, *b),
+            _ => (0, 0),
         }
     }
-    fn next_target(&mut self) {
-        self.t_idx = self.t_idx.saturating_add(1);
-        if self.t_idx >= self.targets.len() {
-            self.skip_operand();
+    fn put_state(&mut self, slot: usize, a: usize, b: usize) {
+        let idx = self.nops().saturating_add(slot);
+        if let Some(s) = self.tasks.as_mut_slice().get_mut(idx) { *s = Task::Eval(a, b); }
+    }
+    fn stage(&self) -> u32 { self.state(1).0 as u32 }
+    fn clauses(&self) -> &[u8] { self.args.get(0).map_or(b"", KBytes::as_slice) }
+    fn operand(&self, i: usize) -> &[u8] { self.args.get(i.saturating_add(1)).map_or(b"", KBytes::as_slice) }
+    fn pack(&self) -> &[u8] { self.args.get(self.nops().saturating_add(1)).map_or(b"", KBytes::as_slice) }
+    fn set_pack(&mut self, bytes: KBytes) {
+        let idx = self.nops().saturating_add(1);
+        if let Some(s) = self.args.as_mut_slice().get_mut(idx) { *s = bytes; }
+    }
+    fn target(&self) -> &[u8] {
+        if self.flag(3) {
+            let p = self.pack();
+            let end = p.iter().position(|&b| b == 0).unwrap_or(p.len());
+            p.get(..end).unwrap_or(b"")
         } else {
-            self.enter_target();
+            self.operand(self.settled())
         }
     }
-    fn skip_operand(&mut self) {
-        self.idx = self.idx.saturating_add(1);
-        self.stage = S_LOAD;
+    fn enter_target(&mut self) {
+        if self.flag(2) {
+            self.put_state(1, S_STAT as usize, 0);
+        } else {
+            let (_, oct) = self.state(0);
+            self.put_state(0, oct, oct);
+            self.put_state(1, S_CHMOD as usize, 0);
+        }
     }
-    fn operand_count(&self) -> usize { self.ops.len().saturating_sub(1) }
+    fn settle(&mut self) -> Result<(), Fail> {
+        let failed = self.flag(4);
+        self.vals.try_push(failed)?;
+        self.put_flag(4, false);
+        self.put_state(1, S_LOAD as usize, 0);
+        Ok(())
+    }
+    fn advance(&mut self, ctx: &CmdCtx<'_>) -> Result<(), Fail> {
+        if self.flag(3) {
+            let rest = {
+                let p = self.pack();
+                let from = p.iter().position(|&b| b == 0).map_or(p.len(), |e| e.saturating_add(1));
+                owned(p.get(from..).unwrap_or(b""), ctx)?
+            };
+            self.set_pack(rest);
+        } else {
+            self.put_flag(3, true);
+        }
+        if self.flag(3) && !self.pack().is_empty() {
+            self.enter_target();
+        } else {
+            self.settle()?;
+        }
+        Ok(())
+    }
 }
 
 impl CmdFrame for Chmod {
