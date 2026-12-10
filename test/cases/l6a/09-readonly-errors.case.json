@@ -1,0 +1,10 @@
+{
+  "id": "l6a/09-readonly-errors",
+  "title": "readonly reassignment fatal in scalar, append, array and subscript forms; non-identifier parity",
+  "tags": ["l6a-1"],
+  "steps": [
+    {
+      "script": "(readonly R=1; readonly R=2; echo no); echo s0:$?; (readonly R=1; readonly R+=2; echo no); echo s1:$?; (readonly -a A=(1); readonly A=(2); echo no); echo s2:$?; (readonly -a A=(1); readonly A+=(2); echo no); echo s3:$?; (readonly -a A=(1); readonly A[0]=2; echo no); echo s4:$?; readonly 1bad=x; readonly +r; echo s5:$?"
+    }
+  ]
+}
