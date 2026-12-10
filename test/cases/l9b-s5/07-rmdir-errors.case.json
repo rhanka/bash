@@ -11,7 +11,7 @@
       "script": "mkdir ne"
     },
     {
-      "script": "touch ne/f.txt"
+      "script": ": > ne/f.txt"
     },
     {
       "script": "rmdir ne"

@@ -1,6 +1,6 @@
 {
   "case": "l9b-s5/07-rmdir-errors",
-  "caseHash": "922bc6a3a3c92b4519314aa3becceb4a7ac508c25a31220e333e45145d92b913",
+  "caseHash": "079d767d00e38c760bbbf30e39c760b37ecca36dd9a85d3e5abfa43f5a87fee8",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
