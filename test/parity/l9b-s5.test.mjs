@@ -85,4 +85,6 @@ test("l9b-s5/20-chmod-x negative control (empty whitelist fails)", async () => {
     exclusions: { divergences: {}, cases: {} },
   });
   assert.equal(o.status, "failed");
+  assert.deepEqual(o.paths, ['fs["/home/user/xfile.txt"]']);
+  assert.match(o.message, /fs\["\/home\/user\/xfile\.txt"\]/);
 });
