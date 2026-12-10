@@ -1405,3 +1405,140 @@ impl CmdFrame for SortFrame {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::LimitId;
+    use std::vec::Vec;
+
+    fn ceil_budget() -> Result<Budget, &'static str> {
+        crate::mem::testing::reset(1 << 30);
+        Budget::root(LimitId::HEADROOM, u64::MAX).map_err(|_| "budget")
+    }
+
+    fn ord(got: Ordering, want: Ordering) -> Result<(), &'static str> {
+        if got == want { Ok(()) } else { Err("ordering mismatch") }
+    }
+
+    fn num(a: &[u8], b: &[u8]) -> Result<Ordering, &'static str> {
+        Ok(cmp_num(&parse_num(a), &parse_num(b)))
+    }
+
+    fn key_ord(a: &[u8], b: &[u8], opts: u16) -> Result<Ordering, &'static str> {
+        let budget = ceil_budget()?;
+        cmp_key(a, b, opts, &budget).map_err(|_| "cmp")
+    }
+
+    fn eff(f1: u32, c1: u32, start_b: bool, f2: Option<u32>, c2: u32, end_b: bool, opts: u16) -> EffKey {
+        EffKey { f1, c1, start_b, f2, c2, end_b, opts }
+    }
+
+    #[test]
+    fn keydef_valid_forms() -> Result<(), &'static str> {
+        let k = parse_keydef(b"2,2n").ok_or("2,2n")?;
+        if k.f1 != 2 || k.f2 != Some(2) || k.opts & N == 0 || !k.has_letter {
+            return Err("2,2n fields");
+        }
+        let k = parse_keydef(b"1.2,1.3").ok_or("1.2,1.3")?;
+        if k.c1 != 2 || k.c2 != 3 || k.has_letter {
+            return Err("1.2,1.3 fields");
+        }
+        let k = parse_keydef(b"3").ok_or("3")?;
+        if k.f2.is_some() {
+            return Err("3 has end part");
+        }
+        let k = parse_keydef(b"2b").ok_or("2b")?;
+        if !k.start_b || !k.has_letter || k.opts != 0 {
+            return Err("2b fields");
+        }
+        let k = parse_keydef(b"2.0,2.0").ok_or("2.0,2.0")?;
+        if k.c1 != 0 || k.c2 != 0 {
+            return Err("2.0,2.0 fields");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn keydef_invalid_forms() -> Result<(), &'static str> {
+        for bad in [&b""[..], b"0", b"x", b"1.", b".2", b"1,,2", b"1a", b"1,0", b"2,2x", b"1,2,3"] {
+            if parse_keydef(bad).is_some() {
+                return Err("invalid keydef accepted");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fields_without_separator() -> Result<(), &'static str> {
+        let line = b"x  b 10";
+        if field_start(line, 1, None) != 0
+            || field_start(line, 2, None) != 1
+            || field_start(line, 3, None) != 4
+            || field_start(line, 4, None) != line.len()
+            || field_end(line, 1, None) != 1
+            || field_end(line, 2, None) != 4
+        {
+            return Err("blank field layout");
+        }
+        let line = b"  b x";
+        if field_start(line, 2, None) != 3 || field_end(line, 1, None) != 3 {
+            return Err("leading blank field layout");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fields_with_separator() -> Result<(), &'static str> {
+        if field_start(b"b, 2", 2, Some(b", ")) != 3 || field_end(b"b, 2", 1, Some(b", ")) != 1 {
+            return Err("multi-char separator layout");
+        }
+        if field_start(b"a  2", 2, Some(b" ")) != 2 || field_start(b"a  2", 3, Some(b" ")) != 3 {
+            return Err("empty field layout");
+        }
+        if field_start(b"abc", 2, Some(b",")) != 3 {
+            return Err("absent field layout");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn key_spans() -> Result<(), &'static str> {
+        let line = b"x  b 10";
+        let k = eff(2, 1, false, Some(2), 0, false, 0);
+        if key_slice(line, &k, None) != b"  b" {
+            return Err("field keeps blanks");
+        }
+        let k = eff(2, 1, true, Some(2), 0, true, 0);
+        if key_slice(line, &k, None) != b"b" {
+            return Err("b skips blanks");
+        }
+        let k = eff(2, 2, false, Some(2), 2, false, 0);
+        if key_slice(line, &k, None) != b" " {
+            return Err("char span");
+        }
+        let k = eff(9, 1, false, None, 0, false, 0);
+        if !key_slice(line, &k, None).is_empty() {
+            return Err("absent field empty key");
+        }
+        let k = eff(3, 1, false, Some(2), 0, false, 0);
+        if !key_slice(line, &k, None).is_empty() {
+            return Err("end before start empty key");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_exact_compare() -> Result<(), &'static str> {
+        ord(num(b"10", b"9")?, Ordering::Greater)?;
+        ord(num(b"-0", b"0")?, Ordering::Equal)?;
+        ord(num(b"0.10", b"0.9")?, Ordering::Less)?;
+        ord(num(b"99999999999999999999", b"100000000000000000000")?, Ordering::Less)?;
+        ord(num(b"+5", b"0")?, Ordering::Equal)?;
+        ord(num(b"1e3", b"1")?, Ordering::Equal)?;
+        ord(num(b"-5", b"-10")?, Ordering::Greater)?;
+        ord(num(b" 7", b"3")?, Ordering::Greater)?;
+        ord(num(b".5", b"0.25")?, Ordering::Greater)?;
+        Ok(())
+    }
+
+    #[test]
