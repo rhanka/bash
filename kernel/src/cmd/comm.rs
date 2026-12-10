@@ -1,6 +1,7 @@
 use super::support::{
     self,
-    lines::{LineOut, LineScan, LineStep},
+    leaf::{leaf_frame, LeafFrame, LeafKind, LeafPhase as Phase},
+    lines::{LineOut, LineStep},
     Dash, Inputs,
 };
 use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
@@ -34,10 +35,8 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     let mut inputs = Inputs::new(ctx, "comm", operands, Dash::Stdin)?;
     inputs.set_repeat_stdin();
     let b = ctx.live_budget().clone();
-    let mut frame = CommFrame {
-        inputs, suppress, lines: LineScan::new(ctx.live_budget()), phase: Phase::Acquire,
-        left: KVec::new_in(&b), right: KVec::new_in(&b), mi: 0, mj: 0, out_buf: KChunks::new_in(&b), written: 0,
-    };
+    let mut frame = leaf_frame(LeafKind::Comm, inputs, &b);
+    frame.suppress = suppress;
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e)?;
@@ -46,16 +45,9 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(poll)
 }
 
-enum Phase { Acquire, Collect, Merge, Flush }
-
-struct CommFrame {
-    inputs: Inputs, suppress: [bool; 3], lines: LineScan, phase: Phase,
-    left: KVec<KBytes>, right: KVec<KBytes>, mi: usize, mj: usize, out_buf: KChunks, written: u64,
-}
-
-impl CmdFrame for CommFrame {
+impl LeafFrame {
     #[inline(never)]
-    fn resume(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+    pub(crate) fn resume_comm(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         if matches!(self.phase, Phase::Acquire) {
             if let Some(poll) = self.inputs.poll(ctx, outcome.take())? { return Ok(poll); }
             if let Some((idx, _)) = self.inputs.first_failed() {

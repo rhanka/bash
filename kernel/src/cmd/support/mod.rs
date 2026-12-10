@@ -9,6 +9,7 @@ pub(crate) mod cut_list;
 pub(crate) mod fields;
 pub(crate) mod cut_ops;
 mod inputs;
+pub(crate) mod leaf;
 pub(crate) mod lines;
 mod slice;
 mod slice_opts;
