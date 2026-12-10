@@ -16,5 +16,5 @@
     "s5",
     "rmdir"
   ],
-  "title": "rmdir verbose and error share one sink in operand order"
+  "title": "rmdir verbose lines precede the shared-sink diagnostic"
 }
