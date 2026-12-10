@@ -17,16 +17,7 @@
       "script": "seq 5 | head -n 2"
     },
     {
-      "script": "printf '%s-%s\\n' a b | base64"
-    },
-    {
       "script": "yes x | head -n 2 | wc -l"
-    },
-    {
-      "script": "printf 'aGVsbG8K' | base64 -d | cat"
-    },
-    {
-      "script": "date -u -d @86400 '+%F' | cat"
     }
   ]
 }

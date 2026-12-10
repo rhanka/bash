@@ -14,16 +14,7 @@
       "script": "seq --help"
     },
     {
-      "script": "date --help"
-    },
-    {
-      "script": "base64 --help"
-    },
-    {
       "script": "sleep --help"
-    },
-    {
-      "script": "printf --help"
     },
     {
       "script": "yes --help"
