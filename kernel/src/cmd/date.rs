@@ -1,7 +1,8 @@
 use super::{
     dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, HostReq, KBox,
-    KBytes, KChunks, KVec, Outcome,
+    KBytes, KVec, Outcome,
 };
+use crate::fiber::BYTE_CHUNK;
 use crate::format::{format_strftime, FormatLimitKind};
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
 use crate::shell::G_REAL_CLOCK;
@@ -71,9 +72,14 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         }
         i += 1;
     }
-    let mut frame = Date {
-        args, date_loc, format_loc, iso, rfc, asked: false, out: None, written: 0,
-    };
+    let format = chosen_format(ctx, &args, format_loc, iso, rfc)?;
+    let text = support::slice_loc(&args, date_loc);
+    let mut state = KVec::with_capacity_in(text.len() + 9, ctx.live_budget())?;
+    let mut header = [0u8; 9];
+    if date_loc.is_some() { header[0] = HAS_DATE; }
+    state.try_extend_from_slice(&header)?;
+    state.try_extend_from_slice(text)?;
+    let mut frame = (state, format);
     let poll = frame.resume(ctx, None)?;
     if !matches!(poll, CmdPoll::Done(_)) {
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -82,45 +88,42 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
     Ok(poll)
 }
 
-struct Date {
-    args: KVec<KBytes>,
-    date_loc: Option<(usize, usize)>,
-    format_loc: Option<(usize, usize)>,
-    iso: bool,
-    rfc: bool,
-    asked: bool,
-    out: Option<KChunks>,
-    written: u64,
-}
+// The resumable frame reuses the `(KVec<u8>, KVec<u8>)` drop instantiation
+// the kernel already has (no new owned type, r10): byte 0 of the first
+// buffer is a flag set (clock asked, output rendered, a `-d` text follows),
+// bytes 1..9 the flushed count, and the rest the `-d` text; the second
+// buffer holds the format, then the rendered output.
+const ASKED: u8 = 1;
+const RENDERED: u8 = 2;
+const HAS_DATE: u8 = 4;
 
-impl CmdFrame for Date {
+impl CmdFrame for (KVec<u8>, KVec<u8>) {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        if self.out.is_none() {
-            if !self.asked && ctx.grants() & G_REAL_CLOCK != 0 {
-                self.asked = true;
+        let flags = self.0.first().copied().unwrap_or(0);
+        if flags & RENDERED == 0 {
+            if flags & ASKED == 0 && ctx.grants() & G_REAL_CLOCK != 0 {
+                if let Some(flag) = self.0.as_mut_slice().first_mut() { *flag |= ASKED; }
                 return Ok(CmdPoll::Host(HostReq::Clock));
             }
             let now_ms: i64 = match outcome {
                 Some(Outcome::Clock { wall_ms, .. }) => wall_ms,
                 _ => ctx.virt_ms() as i64,
             };
-            let instant_ms = match self.date_loc {
-                Some(loc) => {
-                    let text = support::slice_loc(&self.args, Some(loc));
-                    match support::date_parse::parse_date_ms(text, now_ms) {
-                        Some(ms) => ms,
-                        None => {
-                            let mut msg = KBytes::with_capacity_in(text.len() + 16, ctx.live_budget())?;
-                            msg.try_extend_from_slice(b"invalid date '")?;
-                            msg.try_extend_from_slice(text)?;
-                            msg.try_push(b'\'')?;
-                            return support::usage_error(ctx, "date", &msg, 1);
-                        }
+            let instant_ms = if flags & HAS_DATE != 0 {
+                let text = self.0.get(9..).unwrap_or(b"");
+                match support::date_parse::parse_date_ms(text, now_ms) {
+                    Some(ms) => ms,
+                    None => {
+                        let mut msg = KBytes::with_capacity_in(text.len() + 16, ctx.live_budget())?;
+                        msg.try_extend_from_slice(b"invalid date '")?;
+                        msg.try_extend_from_slice(text)?;
+                        msg.try_push(b'\'')?;
+                        return support::usage_error(ctx, "date", &msg, 1);
                     }
                 }
-                None => now_ms,
+            } else {
+                now_ms
             };
-            let format = self.chosen_format(ctx)?;
             let epoch_sec = instant_ms.div_euclid(1_000);
             let max_loop = crate::limits::index_of("maxLoopIterations")
                 .and_then(|ix| ctx.limits().vals.get(ix).copied())
@@ -133,7 +136,7 @@ impl CmdFrame for Date {
             let mut work = |units: u64| fiber.charge_work(units).map_err(|_| exceeded = true);
             // One byte is reserved for the trailing newline, as the reference does.
             let rendered = format_strftime(
-                &format,
+                &self.1,
                 epoch_sec,
                 None,
                 max_loop.min(usize::MAX as u64) as usize,
@@ -164,28 +167,35 @@ impl CmdFrame for Date {
             };
             bytes.try_push(b'\n')?;
             if !ctx.fiber.out_len_ok(bytes.len() as u64) { return Err(Fail::Output); }
-            let mut chunks = KChunks::new_in(ctx.live_budget());
-            chunks.try_append(&bytes)?;
-            self.out = Some(chunks);
+            if let Some(flag) = self.0.as_mut_slice().first_mut() { *flag |= RENDERED; }
+            self.0.truncate(9);
+            self.1 = bytes;
         }
-        let out = self.out.as_ref().ok_or(Fail::Output)?;
-        support::flush_chunks(ctx, out, &mut self.written)
+        let mut written = u64::from_le_bytes(self.0.get(1..9).and_then(|h| h.try_into().ok()).unwrap_or([0; 8]));
+        while written < self.1.len() as u64 {
+            if ctx.should_yield() { return Ok(CmdPoll::Yield); }
+            let end = written.saturating_add(BYTE_CHUNK as u64).min(self.1.len() as u64);
+            if let Some(chunk) = self.1.get(written as usize..end as usize) { ctx.stdout(chunk)?; }
+            written = end;
+            if let Some(slot) = self.0.as_mut_slice().get_mut(1..9) { slot.copy_from_slice(&written.to_le_bytes()); }
+        }
+        Ok(CmdPoll::Done(0))
     }
 }
 
-impl Date {
-    fn chosen_format(&self, ctx: &CmdCtx<'_>) -> Result<KVec<u8>, Fail> {
-        let chosen: &[u8] = match self.format_loc {
-            Some(loc) => {
-                let bytes = support::slice_loc(&self.args, Some(loc));
-                if bytes.is_empty() { DEFAULT_FMT } else { bytes }
-            }
-            None if self.iso => ISO_FMT,
-            None if self.rfc => RFC_FMT,
-            None => DEFAULT_FMT,
-        };
-        let mut owned = KVec::with_capacity_in(chosen.len(), ctx.live_budget())?;
-        owned.try_extend_from_slice(chosen)?;
-        Ok(owned)
-    }
+fn chosen_format(
+    ctx: &CmdCtx<'_>, args: &[KBytes], format_loc: Option<(usize, usize)>, iso: bool, rfc: bool,
+) -> Result<KVec<u8>, Fail> {
+    let chosen: &[u8] = match format_loc {
+        Some(loc) => {
+            let bytes = support::slice_loc(args, Some(loc));
+            if bytes.is_empty() { DEFAULT_FMT } else { bytes }
+        }
+        None if iso => ISO_FMT,
+        None if rfc => RFC_FMT,
+        None => DEFAULT_FMT,
+    };
+    let mut owned = KVec::with_capacity_in(chosen.len(), ctx.live_budget())?;
+    owned.try_extend_from_slice(chosen)?;
+    Ok(owned)
 }
