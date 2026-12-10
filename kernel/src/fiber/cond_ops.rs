@@ -52,7 +52,7 @@ impl Fiber {
             return Ok(match arr { Some(arr) => arr.get_indexed(u).is_some(), None if u == 0 => self.env.get(base).is_some(), None => false });
         }
         if let Some(list) = self.call_stack(&resolved)? { return Ok(!list.is_empty()); }
-        if matches!(resolved.as_slice(), b"?" | b"#" | b"$" | b"-" | b"BASHPID" | b"RANDOM" | b"SECONDS" | b"PPID" | b"UID" | b"EUID" | b"BASH_VERSION") { return Ok(true); }
+        if matches!(resolved.as_slice(), b"?" | b"#" | b"@" | b"$" | b"-" | b"BASHPID" | b"RANDOM" | b"SECONDS" | b"PPID" | b"UID" | b"EUID" | b"BASH_VERSION") { return Ok(true); }
         if resolved.as_slice() == b"_" { return Ok(self.last_arg.is_some()); }
         if let Some(n) = crate::util::parse_u64(&resolved) { return Ok(n == 0 || n <= self.params.len() as u64); }
         Ok(self.has_var_or_nonempty_array(&resolved))

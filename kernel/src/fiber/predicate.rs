@@ -10,6 +10,7 @@ use core::cmp::Ordering;
 pub(crate) enum TestOp {
     Exists,
     NotStored,
+    CharDevice,
     Dir,
     File,
     Perm(u32),
@@ -41,8 +42,9 @@ pub(crate) fn test_op_of_unary(op: CondUnaryOp) -> Option<TestOp> {
 
 pub(crate) fn test_op_of_arg(arg: &[u8]) -> Option<TestOp> {
     Some(match arg {
-        b"-a" | b"-e" => TestOp::Exists,
-        b"-b" | b"-c" | b"-p" | b"-S" | b"-O" | b"-G" | b"-N" => TestOp::NotStored,
+        b"-a" | b"-e" | b"-O" | b"-G" | b"-N" => TestOp::Exists,
+        b"-b" | b"-p" | b"-S" => TestOp::NotStored,
+        b"-c" => TestOp::CharDevice,
         b"-d" => TestOp::Dir,
         b"-f" => TestOp::File,
         b"-r" => TestOp::Perm(0o400),
@@ -61,7 +63,7 @@ pub(crate) fn test_predicate(op: TestOp, info: Option<Stat>) -> bool {
     let Some(info) = info else { return false };
     match op {
         TestOp::Exists => true,
-        TestOp::NotStored => false,
+        TestOp::NotStored | TestOp::CharDevice => false,
         TestOp::Dir => info.kind == Kind::Dir,
         TestOp::File => info.kind == Kind::File,
         TestOp::Symlink => info.kind == Kind::Symlink,
@@ -110,6 +112,16 @@ impl Iterator for Utf16Units<'_> {
         self.bytes = &self.bytes[1..];
         Some(u16::from(first))
     }
+}
+
+/// The `test` integer grammar (spec L6b-1 5.1.2): trimmed `[+-]?[0-9]+` or empty as 0,
+/// compared as `f64`; anything else is invalid (`None`).
+pub(crate) fn parse_test_int(bytes: &[u8]) -> Option<f64> {
+    let b = bytes.trim_ascii();
+    if b.is_empty() { return Some(0.0); }
+    let digits = match b { [b'-', r @ ..] | [b'+', r @ ..] => r, _ => b };
+    if digits.is_empty() || !digits.iter().all(|c| c.is_ascii_digit()) { return None; }
+    crate::num::parse_f64_strict(b)
 }
 
 pub(crate) fn parse_int(bytes: &[u8]) -> i64 {

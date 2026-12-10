@@ -2186,7 +2186,7 @@ impl Fiber {
             b"false" => 1,
             b"[" => {
                 if args.last().map(KBytes::as_slice) != Some(b"]") {
-                    self.write_out(Chan::Stderr, b"bash: [: missing `]'\n")?;
+                    self.write_out(Chan::Stderr, b"[: missing `]'\n")?;
                     2
                 } else {
                     return self.exec_test_builtin(&args[..args.len() - 1]).map(Some);
