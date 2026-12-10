@@ -65,18 +65,27 @@ impl KChunks {
 
     fn block_alloc(&self, cap: usize) -> MemResult<NonNull<u8>> {
         // `cap` is non-zero (at least `MIN_BLOCK`).
-        super::boxed::alloc_boxed(&self.budget, cap, 1)
+        match super::budget::alloc_charged(cap, 1, &self.budget) {
+            Ok(raw) => {
+                // SAFETY: `alloc_charged` returns only a checked non-null block.
+                Ok(unsafe { NonNull::new_unchecked(raw) })
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn block_free(&self, p: NonNull<u8>, cap: usize) {
         // `p` is a live block of `cap` bytes obtained from `block_alloc`/`block_resize`.
-        super::boxed::free_boxed(&self.budget, p.as_ptr(), cap, 1);
+        super::budget::free_charged(p.as_ptr(), cap, 1, &self.budget);
     }
 
     /// Grows a block to `new` bytes (charging first).
     fn block_grow(&self, p: NonNull<u8>, old: usize, new: usize) -> MemResult<NonNull<u8>> {
-        // `p` is a live block of `old` bytes; `new` is larger and non-zero.
-        super::vec::grow_core(&self.budget, p.as_ptr(), old, new, 1)
+        // `p` is a live block of `old` bytes; `new` is larger and non-zero. Bytes are elements of
+        // size 1 at alignment 1 for the shared growth inner.
+        let raw = super::vec::grow_raw(p.as_ptr(), old, new, 1, 1, &self.budget)?;
+        // SAFETY: `grow_raw` returns only a checked non-null block.
+        Ok(unsafe { NonNull::new_unchecked(raw) })
     }
 
     /// Shrinks a block to `new` bytes; returns the block and its capacity (unchanged if the allocator refused).

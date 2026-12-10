@@ -23,23 +23,27 @@ pub struct KVec<T> {
 /// Byte buffers are the kernel's native data type.
 pub type KBytes = KVec<u8>;
 
-/// Shared growth core for every element type: charges `new_bytes - old_bytes`, then allocates or
-/// reallocates. On failure nothing stays charged. `new_bytes` must exceed `old_bytes` and be valid
-/// for `align`; `ptr` must be the live block for `(old_bytes, align)` when `old_bytes` is non-zero.
-pub(super) fn grow_core(budget: &Budget, ptr: *mut u8, old_bytes: usize, new_bytes: usize, align: usize) -> MemResult<NonNull<u8>> {
-    let layout = Layout::from_size_align(new_bytes, align).map_err(|_| MemError::Overflow)?;
-    let delta = (new_bytes - old_bytes) as u64;
+/// Non-generic inner of the grow paths: charges the delta to `budget`, then reallocates the block at
+/// `ptr` from `cap` to `new_cap` elements of `elem_size` bytes at `align` alignment, returning the
+/// new non-null block. On allocation failure the charge is released and the error is `Ceiling`.
+/// Callers guarantee `new_cap > cap` and a non-zero `elem_size`. Byte blocks (`KChunks`) reuse it
+/// with an element size and alignment of 1, where the counts are byte counts.
+#[inline(never)]
+pub(super) fn grow_raw(ptr: *mut u8, cap: usize, new_cap: usize, elem_size: usize, align: usize, budget: &Budget) -> MemResult<*mut u8> {
+    let bytes = new_cap.checked_mul(elem_size).ok_or(MemError::Overflow)?;
+    let layout = Layout::from_size_align(bytes, align).map_err(|_| MemError::Overflow)?;
+    let delta = (bytes - cap * elem_size) as u64;
     budget.charge(delta)?;
-    let raw = if old_bytes == 0 {
-        // SAFETY: `layout` has a non-zero size (callers guarantee `new_bytes > old_bytes >= 0`).
+    let raw = if cap == 0 {
+        // SAFETY: `layout` has a non-zero size (`new_cap > cap >= 0` and `elem_size` is non-zero).
         unsafe { alloc(layout) }
     } else {
-        // SAFETY: `ptr` is the live block allocated with `(old_bytes, align)`; the new size is
-        // non-zero and the layout was checked above to be valid for it.
-        unsafe { realloc(ptr, Layout::from_size_align_unchecked(old_bytes, align), new_bytes) }
+        // SAFETY: `ptr` is the live block allocated with layout (`cap * elem_size`, `align`); the new
+        // size is non-zero and the layout was checked above to be valid for it.
+        unsafe { realloc(ptr, Layout::from_size_align_unchecked(cap * elem_size, align), bytes) }
     };
     match NonNull::new(raw) {
-        Some(p) => Ok(p),
+        Some(_) => Ok(raw),
         None => {
             budget.release(delta);
             Err(MemError::Ceiling)
@@ -47,6 +51,19 @@ pub(super) fn grow_core(budget: &Budget, ptr: *mut u8, old_bytes: usize, new_byt
     }
 }
 
+/// Non-generic inner of `grow_amortized`: grows to the amortized capacity, falling back to the exact
+/// `need` when the budget refuses the amortized charge. Returns the block and the new capacity.
+#[inline(never)]
+fn grow_amortized_raw(ptr: *mut u8, cap: usize, need: usize, elem_size: usize, align: usize, budget: &Budget) -> MemResult<(*mut u8, usize)> {
+    let amortized = need.max(cap.saturating_add(cap.div_ceil(2))).max(MIN_GROWTH);
+    match grow_raw(ptr, cap, amortized, elem_size, align, budget) {
+        Err(MemError::Limit(_) | MemError::Overflow) if amortized != need => {
+            grow_raw(ptr, cap, need, elem_size, align, budget).map(|p| (p, need))
+        }
+        Ok(p) => Ok((p, amortized)),
+        Err(e) => Err(e),
+    }
+}
 impl<T> KVec<T> {
     const ZST: bool = size_of::<T>() == 0;
 
@@ -68,20 +85,19 @@ impl<T> KVec<T> {
         if Self::ZST || new_cap <= self.cap {
             return Ok(());
         }
-        let bytes = new_cap.checked_mul(size_of::<T>()).ok_or(MemError::Overflow)?;
-        let raw = grow_core(&self.budget, self.ptr.as_ptr() as *mut u8, self.cap * size_of::<T>(), bytes, align_of::<T>())?;
-        // SAFETY: `grow_core` only returns a non-null pointer.
-        self.ptr = unsafe { NonNull::new_unchecked(raw.as_ptr() as *mut T) };
+        let raw = grow_raw(self.ptr.as_ptr() as *mut u8, self.cap, new_cap, size_of::<T>(), align_of::<T>(), &self.budget)?;
+        // SAFETY: `grow_raw` returns only a checked non-null block.
+        self.ptr = unsafe { NonNull::new_unchecked(raw as *mut T) };
         self.cap = new_cap;
         Ok(())
     }
 
     fn grow_amortized(&mut self, need: usize) -> MemResult<()> {
-        let amortized = need.max(self.cap.saturating_add(self.cap.div_ceil(2))).max(MIN_GROWTH);
-        match self.grow_to(amortized) {
-            Err(MemError::Limit(_) | MemError::Overflow) if amortized != need => self.grow_to(need),
-            r => r,
-        }
+        let (raw, cap) = grow_amortized_raw(self.ptr.as_ptr() as *mut u8, self.cap, need, size_of::<T>(), align_of::<T>(), &self.budget)?;
+        // SAFETY: `grow_amortized_raw` returns only a checked non-null block.
+        self.ptr = unsafe { NonNull::new_unchecked(raw as *mut T) };
+        self.cap = cap;
+        Ok(())
     }
 
     /// Makes room for `additional` more elements, growing by max(need, 1.5 x capacity, 4); when the budget
@@ -272,8 +288,8 @@ impl<T> Drop for KVec<T> {
         self.clear();
         if !Self::ZST && self.cap != 0 {
             let bytes = self.cap * size_of::<T>();
-            // The block was allocated with exactly this layout and is live.
-            super::boxed::free_boxed(&self.budget, self.ptr.as_ptr() as *mut u8, bytes, align_of::<T>());
+            // SAFETY: the block was allocated with exactly this layout and is live.
+            super::budget::free_charged(self.ptr.as_ptr() as *mut u8, bytes, align_of::<T>(), &self.budget);
         }
     }
 }

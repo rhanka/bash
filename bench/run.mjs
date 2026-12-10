@@ -118,6 +118,58 @@ export function snapshotMeasured(snapshot) {
   return typeof snapshot?.M1?.plain === "number";
 }
 
+/** M2x (deferred instantiation), info only: no return value here reaches the gate, the verdict or the
+ * exit code. `new Bash()` no longer instantiates the kernel, so the cost the owner must see is the pair
+ * "construction + first exec", measured for ours (and the base when it is staged) and for the reference.
+ * The shape mirrors `snapshotReport`: `info` with per-label medians, or `error`/`unavailable` with the
+ * reason, and never a verdict field. */
+export function m2xReport(outcome) {
+  const note = "info only: M2x never changes the verdict; it shows the cost the deferral moves from M2 to the first exec, against the base and the reference";
+  if (!outcome || outcome.kind === "unavailable") {
+    return { unavailable: true, note: `${outcome?.reason ?? "no engine staged"}; gating metrics unaffected` };
+  }
+  if (outcome.kind === "error") {
+    return { error: String(outcome.error ?? "unknown error").slice(0, 200), stage: outcome.stage ?? null,
+      note: "M2x measurement failed; reported only, gating metrics unaffected" };
+  }
+  const m = outcome.medians ?? {};
+  return { ours: m.ours ?? null, base: m.base ?? null, ref: m.ref ?? null,
+    n: outcome.n ?? null, counts: outcome.counts ?? null, note };
+}
+
+/** Whether the info-only M2x row measured anything usable. */
+export function m2xMeasured(m2x) {
+  return typeof m2x?.ours === "number";
+}
+
+/** M2x rows, info only: one process per engine and per round, each building a fresh shell and timing the
+ * first `exec` after 20 discarded iterations. The rounds interleave the ORDER between engines only, like
+ * `measureWarm`, so the engines share thermal conditions; each engine still runs its own loop. Steps are
+ * isolated so a failure is reported and never fails the job. */
+export async function runM2xComparison({ oursUrl, baseUrl, refUrl, work, gate, prRoot, deps = {} } = {}) {
+  const runFn = deps.run ?? run;
+  const distFn = deps.dist ?? dist;
+  const labels = [["ours", oursUrl], ["base", baseUrl], ["ref", refUrl]].filter(([, u]) => u);
+  if (labels.length === 0) return { kind: "unavailable", reason: "no engine staged" };
+  const names = labels.map(([n]) => n);
+  const samples = Object.fromEntries(names.map((n) => [n, []]));
+  try {
+    for (let r = 0; r < names.length; r++) {
+      const order = names.slice(r).concat(names.slice(0, r));
+      for (const name of order) {
+        const url = labels.find(([n]) => n === name)[1];
+        // A loop, not a spread: one process returns thousands of samples, past the argument limit.
+        for (const x of JSON.parse(runFn(work.m2xWarmProgram(url), ["--expose-gc"], prRoot))) samples[name].push(x);
+      }
+    }
+    const medians = Object.fromEntries(names.map((n) => [n, distFn(samples[n], gate).median]));
+    const counts = Object.fromEntries(names.map((n) => [n, samples[n].length]));
+    return { kind: "info", medians, n: samples.ours.length, counts };
+  } catch (e) {
+    return { kind: "error", stage: "timing", error: e.message };
+  }
+}
+
 /** SZ-A9 rows, info only: the M1/M1c workloads re-measured on the plain kernel
  * (`SZ_NO_SNAPSHOT=1`, artefacts under `tmp/no-snapshot/`) next to the snapshot
  * kernel and the reference, through the same oracle programs and the same runner
@@ -216,6 +268,12 @@ function measureCold(labels, work, gate, workspace, exec = run) {
 // interleave the ORDER between engines (ours, base, ref per round) so they share
 // thermal/turbo conditions; a round-robin over per-sample engines was PR #89's
 // method change and voided every run. `seed` reorders the retry.
+/** Appends a child's JSON sample array to `target` one by one (no spread, whatever the count). */
+export function appendSamples(target, json) {
+  for (const x of JSON.parse(json)) target.push(x);
+  return target;
+}
+
 export function measureWarm(labels, work, gate, workspace, { kind, seed = 1 } = {}) {
   const names = labels.map(([n]) => n);
   const samples = Object.fromEntries(names.map((n) => [n, []]));
@@ -224,7 +282,11 @@ export function measureWarm(labels, work, gate, workspace, { kind, seed = 1 } = 
   for (let r = 0; r < names.length; r++) {
     const order = names.slice();
     for (let i = order.length - 1; i > 0; i--) { const j = next() % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
-    for (const name of order) samples[name].push(...JSON.parse(run(work.engineProgram(kind, labels.find(([n]) => n === name)[1]), ["--expose-gc"], workspace)));
+    // A loop, not a spread: a cheap operation (a deferred `new Bash()`) fills its time budget with
+    // hundreds of thousands of samples, past the argument limit of a spread call.
+    for (const name of order) {
+      appendSamples(samples[name], run(work.engineProgram(kind, labels.find(([n]) => n === name)[1]), ["--expose-gc"], workspace));
+    }
   }
   return samples;
 }
@@ -329,11 +391,14 @@ async function main(argv = process.argv.slice(2)) {
   // measured against the snapshot kernel and the reference through the same
   // M1/M1c workloads. It runs after the gate so it cannot influence it, and every
   // failure is reported in results.json and the summary, never as a job failure.
-  const snapshot = snapshotReport(await runSnapshotComparison({
-    prRoot, oursUrl, refUrl, work, gate,
-    deps: { buildPlain, run, measureWarm, dist },
-  }));
+  // OD12 removed the image: the plain build and the shipped build are the same kernel, so the A9
+  // comparison would compare a build with itself. It is retired and says so in the summary.
+  const snapshot = snapshotReport({ kind: "unavailable", reason: "retired by OD12: no snapshot image exists, the plain and shipped builds are the same kernel" });
   if (snapshot.error) ownerNotices.push(`SZ-A9 snapshot comparison failed at ${snapshot.stage ?? "unknown stage"}: ${snapshot.error} (info only, gating metrics unaffected)`);
+  // M2x (deferred instantiation), info only: "new Bash() + first exec", after the gate so it cannot
+  // influence it. A failure is reported in results.json and in the summary, never as a job failure.
+  const m2x = m2xReport(await runM2xComparison({ oursUrl, baseUrl, refUrl, work, gate, prRoot, deps: { run, dist } }));
+  if (m2x.error) ownerNotices.push(`M2x comparison failed at ${m2x.stage ?? "unknown stage"}: ${m2x.error} (info only, gating metrics unaffected)`);
   const sizes = fetch.referenceFileSizes(refRoot);
   const browserSizes = fetch.referenceBrowserSizes(refRoot);
   if (!browserSizes.entry) ownerNotices.push(`reference browser entry unresolved from package metadata; reporting the whole-package total only (OD1: caps do not move without a decision)`);
@@ -351,6 +416,7 @@ async function main(argv = process.argv.slice(2)) {
     baseSha: (process.env.GITHUB_BASE_SHA ?? "").trim() || null, commit: process.env.GITHUB_SHA ?? null,
     metrics: pass, decision: pass.decision, baseline: g0BaselineProposal(pass),
     snapshot,
+    m2x,
     sizes: {
       totalRaw: sizes.raw, totalGzip: sizes.gzip, files: sizes.files.length,
       browserEntry: browserSizes.entry,
@@ -381,6 +447,11 @@ export function renderMarkdown(r, work) {
   // SZ-A9 info block: rendered after the table, never inside it and never part of
   // the verdict. A missing or failed comparison still prints one line.
   const s = r.snapshot ?? {};
+  // M2x (deferred instantiation), info only: its own line, never in the table.
+  const x = r.m2x ?? {};
+  const m2xLines = m2xMeasured(x) ? [
+    `M2x (deferred instantiation, info only): new Bash() + first exec(\"echo hi\") ours ${fmt(x.ours)} ms, base ${fmt(x.base)} ms, ref ${fmt(x.ref)} ms (samples: ${x.counts ? Object.entries(x.counts).map(([k, v]) => `${k} ${v}`).join(", ") : x.n ?? "?"}); construction and first exec counted together, no gate.`,
+  ] : [`M2x unavailable: ${x.note ?? x.error ?? "no engine staged"}.`];
   const snapLines = snapshotMeasured(s) ? [
     `Snapshot comparison (SZ-A9, OD12, info only): M1 plain ${fmt(s.M1.plain, 1)} ms vs snapshot ${fmt(s.M1.snapshot, 1)} ms (ref ${fmt(s.M1.ref, 1)} ms), delta ${fmt(s.M1.deltaMs, 1)} ms, cap ${fmt(s.M1.cap, 1)} ms; M1c plain ${fmt(s.M1c?.plain)} ms vs snapshot ${fmt(s.M1c?.snapshot)} ms (ref ${fmt(s.M1c?.ref)} ms).`,
     `Plain kernel: ${s.plainOut ?? "?"}; snapshot kernel: ${s.snapshotOut ?? "?"}. Keep/drop per OD12.`,
@@ -395,7 +466,7 @@ export function renderMarkdown(r, work) {
     "| M2 (2 families) | n/a | n/a | n/a | — | 0.20 ms | na |",
     "| M1b | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |",
     "| M1d | follow-up | follow-up | follow-up | provisional 0.50x | set at G-0 | follow-up |", ``,
-    ...snapLines, ``,
+    ...snapLines, ...m2xLines, ``,
     ...openLines, ``,
     `Reference just-bash@3.6.0: ${r.sizes.files} shipped files, total JS ${r.sizes.totalRaw} B raw / ${r.sizes.totalGzip} B gzip; browser entry ${r.sizes.browserEntry ?? "?"} (from package.json metadata only).`,
     `Command names: ours via ${r.names.ours?.via ?? "?"} (${r.names.ours?.count ?? "?"}), ref via ${r.names.ref?.via ?? "?"} (${r.names.ref?.count ?? "?"}).`,

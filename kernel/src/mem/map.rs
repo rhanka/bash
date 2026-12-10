@@ -13,7 +13,6 @@
 //! `0..len` are initialised; an internal node has edges `0..=len` initialised, each pointing to a node one
 //! level lower; the tree owns every node and entry.
 use super::alloc::alloc::Layout;
-use super::boxed::{alloc_boxed, free_boxed};
 use super::budget::Budget;
 use super::error::MemResult;
 use core::borrow::Borrow;
@@ -108,11 +107,11 @@ fn node_layout<K, V>(internal: bool) -> Layout {
 }
 
 fn alloc_node<K, V>(budget: &Budget, internal: bool) -> MemResult<Node<K, V>> {
-    let layout = node_layout::<K, V>(internal);
     // `Leaf` and `Internal` have a non-zero size (the `len` field).
-    let raw = alloc_boxed(budget, layout.size(), layout.align())?;
-    // SAFETY: `alloc_boxed` only returns a non-null pointer.
-    let n = unsafe { NonNull::new_unchecked(raw.as_ptr() as *mut Leaf<K, V>) };
+    let layout = node_layout::<K, V>(internal);
+    let raw = super::budget::alloc_charged(layout.size(), layout.align(), budget)? as *mut Leaf<K, V>;
+    // SAFETY: `alloc_charged` returns only a checked non-null block.
+    let n = unsafe { NonNull::new_unchecked(raw) };
     // SAFETY: a fresh allocation of at least the size of a `Leaf`; only `len` needs initialising.
     unsafe { ptr::addr_of_mut!((*n.as_ptr()).len).write(0) };
     Ok(n)
@@ -122,7 +121,7 @@ unsafe fn free_node<K, V>(budget: &Budget, n: Node<K, V>, internal: bool) {
     // SAFETY: the caller upholds this function's contract (live nodes of the tree, indexes within the node
     // bounds, ranges that fit), which is what every operation below relies on.
     let layout = node_layout::<K, V>(internal);
-    free_boxed(budget, n.as_ptr() as *mut u8, layout.size(), layout.align());
+    super::budget::free_charged(n.as_ptr() as *mut u8, layout.size(), layout.align(), budget);
 }
 
 /// Drops every entry below `n` and frees its nodes.

@@ -1,9 +1,8 @@
 //! `KRc`: single-threaded reference-counted pointer on a budget (spec 5.6). No weak references;
 //! reference cycles are a bug of the caller.
-use super::boxed::{alloc_boxed, free_boxed};
-use super::budget::Budget;
+use super::budget::{alloc_charged, free_charged, Budget};
 use super::error::{MemError, MemResult};
-use super::alloc::alloc::{dealloc, Layout};
+use super::alloc::alloc::Layout;
 use core::cell::Cell;
 use core::mem::{align_of, size_of, ManuallyDrop};
 use core::ops::Deref;
@@ -24,14 +23,16 @@ pub struct KRc<T: ?Sized> {
 impl<T> KRc<T> {
     /// Moves `value` to the heap. On failure the value is returned with the error (`Limit(id)` or `Ceiling`).
     pub fn try_new_in(value: T, budget: &Budget) -> Result<KRc<T>, (T, MemError)> {
-        // `RcInner` holds a `usize`, so its size is non-zero.
-        match alloc_boxed(budget, size_of::<RcInner<T>>(), align_of::<RcInner<T>>()) {
+        // `RcInner` holds a `usize`, so its size is non-zero and the layout is valid.
+        let size = size_of::<RcInner<T>>();
+        match alloc_charged(size, align_of::<RcInner<T>>(), budget) {
             Ok(raw) => {
-                let ptr = raw.as_ptr() as *mut RcInner<T>;
+                let raw = raw as *mut RcInner<T>;
                 // SAFETY: `raw` is a fresh allocation for one `RcInner<T>`.
-                unsafe { ptr.write(RcInner { strong: Cell::new(1), budget: budget.clone(), value }) };
-                // SAFETY: `alloc_boxed` only returns a non-null pointer.
-                Ok(KRc { ptr: unsafe { NonNull::new_unchecked(ptr) } })
+                unsafe { raw.write(RcInner { strong: Cell::new(1), budget: budget.clone(), value }) };
+                // SAFETY: `alloc_charged` returns only a checked non-null block.
+                let ptr = unsafe { NonNull::new_unchecked(raw) };
+                Ok(KRc { ptr })
             }
             Err(e) => Err((value, e)),
         }
@@ -49,8 +50,9 @@ impl<T> KRc<T> {
             let inner = this.ptr.as_ptr();
             (ptr::read(&(*inner).value), ptr::read(&(*inner).budget))
         };
-        // The block was allocated in `try_new_in` with this layout.
-        free_boxed(&budget, this.ptr.as_ptr() as *mut u8, size_of::<RcInner<T>>(), align_of::<RcInner<T>>());
+        let layout = Layout::new::<RcInner<T>>();
+        // SAFETY: the block was allocated in `try_new_in` with this layout.
+        free_charged(this.ptr.as_ptr() as *mut u8, layout.size(), layout.align(), &budget);
         Ok(value)
     }
 }
@@ -110,8 +112,7 @@ impl<T: ?Sized> Drop for KRc<T> {
             let layout = Layout::for_value(&*inner);
             ptr::drop_in_place(ptr::addr_of_mut!((*inner).value));
             let budget = ptr::read(ptr::addr_of!((*inner).budget));
-            dealloc(inner as *mut u8, layout);
-            budget.release(layout.size() as u64);
+            free_charged(inner as *mut u8, layout.size(), layout.align(), &budget);
         }
     }
 }

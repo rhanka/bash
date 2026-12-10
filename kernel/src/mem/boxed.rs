@@ -1,7 +1,7 @@
 //! `KBox`: a fallible owning pointer charged to a budget (spec 5.6).
-use super::budget::Budget;
+use super::budget::{alloc_charged, free_charged, Budget};
 use super::error::{MemError, MemResult};
-use super::alloc::alloc::{alloc, dealloc, Layout};
+use super::alloc::alloc::Layout;
 use core::mem::{align_of, size_of, ManuallyDrop};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
@@ -11,30 +11,6 @@ use core::ptr::{self, NonNull};
 pub struct KBox<T: ?Sized> {
     ptr: NonNull<T>,
     budget: Budget,
-}
-
-/// Shared allocation core for every pointee type: charges `size`, then allocates. On failure
-/// nothing stays charged. `size` must be non-zero and valid for `align`.
-pub(super) fn alloc_boxed(budget: &Budget, size: usize, align: usize) -> Result<NonNull<u8>, MemError> {
-    budget.charge(size as u64)?;
-    // SAFETY: `size` is non-zero and the layout was checked by the caller to be valid for its type.
-    let raw = unsafe { alloc(Layout::from_size_align_unchecked(size, align)) };
-    match NonNull::new(raw) {
-        Some(p) => Ok(p),
-        None => {
-            budget.release(size as u64);
-            Err(MemError::Ceiling)
-        }
-    }
-}
-
-/// Shared free core: releases a block allocated by [`alloc_boxed`] (no-op for zero-sized types).
-pub(super) fn free_boxed(budget: &Budget, ptr: *mut u8, size: usize, align: usize) {
-    if size != 0 {
-        // SAFETY: the block was allocated with `(size, align)` by `alloc_boxed`.
-        unsafe { dealloc(ptr, Layout::from_size_align_unchecked(size, align)) };
-        budget.release(size as u64);
-    }
 }
 
 impl<T> KBox<T> {
@@ -48,13 +24,14 @@ impl<T> KBox<T> {
             unsafe { ptr.as_ptr().write(value) };
             return Ok(KBox { ptr, budget: budget.clone() });
         }
-        match alloc_boxed(budget, size, align_of::<T>()) {
+        match alloc_charged(size, align_of::<T>(), budget) {
             Ok(raw) => {
-                let ptr = raw.as_ptr() as *mut T;
+                let raw = raw as *mut T;
                 // SAFETY: `raw` is a fresh allocation for one `T`.
-                unsafe { ptr.write(value) };
-                // SAFETY: `alloc_boxed` only returns a non-null pointer.
-                Ok(KBox { ptr: unsafe { NonNull::new_unchecked(ptr) }, budget: budget.clone() })
+                unsafe { raw.write(value) };
+                // SAFETY: `alloc_charged` returns only a checked non-null block.
+                let ptr = unsafe { NonNull::new_unchecked(raw) };
+                Ok(KBox { ptr, budget: budget.clone() })
             }
             Err(e) => Err((value, e)),
         }
@@ -66,8 +43,9 @@ impl<T> KBox<T> {
         // SAFETY: `this` is never dropped, so the value is read exactly once; the budget handle is read
         // exactly once and dropped below.
         let (value, budget) = unsafe { (this.ptr.as_ptr().read(), ptr::read(&this.budget)) };
-        // The block was allocated in `try_new_in` with the layout of `T`.
-        free_boxed(&budget, this.ptr.as_ptr() as *mut u8, size_of::<T>(), align_of::<T>());
+        // The block was allocated in `try_new_in` with the layout of `T`; `free_charged` is a no-op
+        // for a zero-sized `T`, whose pointer is dangling.
+        free_charged(this.ptr.as_ptr() as *mut u8, size_of::<T>(), align_of::<T>(), &budget);
         value
     }
 }
@@ -101,11 +79,9 @@ impl<T: ?Sized> Drop for KBox<T> {
         let layout = unsafe { Layout::for_value(self.ptr.as_ref()) };
         // SAFETY: the value is initialised and dropped exactly once.
         unsafe { ptr::drop_in_place(self.ptr.as_ptr()) };
-        if layout.size() != 0 {
-            // SAFETY: the block was allocated with this layout (the layout of the original sized type).
-            unsafe { dealloc(self.ptr.as_ptr() as *mut u8, layout) };
-            self.budget.release(layout.size() as u64);
-        }
+        // SAFETY: the block was allocated with this layout (the layout of the original sized type);
+        // `free_charged` is a no-op when that layout has size zero.
+        free_charged(self.ptr.as_ptr() as *mut u8, layout.size(), layout.align(), &self.budget);
     }
 }
 
