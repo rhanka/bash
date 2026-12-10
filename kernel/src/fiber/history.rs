@@ -99,3 +99,174 @@ fn scan_literal(bytes: &[u8], pos: usize, literal: &[u8]) -> Option<usize> {
 }
 
 /// End of the JSON value at `pos` (first byte, no leading whitespace), validated.
+fn scan_value(bytes: &[u8], pos: usize, depth: usize) -> Option<usize> {
+    if depth > MAX_JSON_DEPTH {
+        return None;
+    }
+    match bytes.get(pos) {
+        Some(b'"') => scan_string(bytes, pos),
+        Some(b't') => scan_literal(bytes, pos, b"true"),
+        Some(b'f') => scan_literal(bytes, pos, b"false"),
+        Some(b'n') => scan_literal(bytes, pos, b"null"),
+        Some(b'-') | Some(b'0'..=b'9') => scan_number(bytes, pos),
+        Some(b'[') => {
+            let mut p = skip_ws(bytes, pos + 1);
+            if bytes.get(p) == Some(&b']') {
+                return Some(p + 1);
+            }
+            loop {
+                p = scan_value(bytes, p, depth + 1)?;
+                p = skip_ws(bytes, p);
+                match bytes.get(p) {
+                    Some(b',') => p = skip_ws(bytes, p + 1),
+                    Some(b']') => return Some(p + 1),
+                    _ => return None,
+                }
+            }
+        }
+        Some(b'{') => {
+            let mut p = skip_ws(bytes, pos + 1);
+            if bytes.get(p) == Some(&b'}') {
+                return Some(p + 1);
+            }
+            loop {
+                if bytes.get(p) != Some(&b'"') {
+                    return None;
+                }
+                p = skip_ws(bytes, scan_string(bytes, p)?);
+                if bytes.get(p) != Some(&b':') {
+                    return None;
+                }
+                p = skip_ws(bytes, scan_value(bytes, skip_ws(bytes, p + 1), depth + 1)?);
+                match bytes.get(p) {
+                    Some(b',') => p = skip_ws(bytes, p + 1),
+                    Some(b'}') => return Some(p + 1),
+                    _ => return None,
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+fn push_codepoint(out: &mut KBytes, cp: u32) -> Result<(), Fail> {
+    if cp < 0x80 {
+        out.try_push(cp as u8)?;
+    } else if cp < 0x800 {
+        out.try_push(0xc0 | (cp >> 6) as u8)?;
+        out.try_push(0x80 | (cp & 0x3f) as u8)?;
+    } else if cp < 0x1_0000 {
+        out.try_push(0xe0 | (cp >> 12) as u8)?;
+        out.try_push(0x80 | ((cp >> 6) & 0x3f) as u8)?;
+        out.try_push(0x80 | (cp & 0x3f) as u8)?;
+    } else {
+        out.try_push(0xf0 | (cp >> 18) as u8)?;
+        out.try_push(0x80 | ((cp >> 12) & 0x3f) as u8)?;
+        out.try_push(0x80 | ((cp >> 6) & 0x3f) as u8)?;
+        out.try_push(0x80 | (cp & 0x3f) as u8)?;
+    }
+    Ok(())
+}
+
+/// Decodes a validated JSON string span (quotes included) into `out`.
+#[inline(never)]
+fn decode_string(span: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    let mut p = 1usize;
+    let mut run = 1usize;
+    while let Some(&c) = span.get(p) {
+        if c == b'"' {
+            out.try_extend_from_slice(&span[run..p])?;
+            return Ok(());
+        }
+        if c != b'\\' {
+            p += 1;
+            continue;
+        }
+        out.try_extend_from_slice(&span[run..p])?;
+        let Some(&escaped) = span.get(p + 1) else { return Ok(()) };
+        p += 2;
+        match escaped {
+            b'"' | b'\\' | b'/' => out.try_push(escaped)?,
+            b'b' => out.try_push(8)?,
+            b'f' => out.try_push(12)?,
+            b'n' => out.try_push(b'\n')?,
+            b'r' => out.try_push(b'\r')?,
+            b't' => out.try_push(b'\t')?,
+            b'u' => {
+                let Some(cp) = hex4(span, p) else { return Ok(()) };
+                p += 4;
+                if (0xd800..0xdc00).contains(&cp) {
+                    let paired = if span.get(p) == Some(&b'\\') && span.get(p + 1) == Some(&b'u') {
+                        hex4(span, p + 2).filter(|low| (0xdc00..0xe000).contains(low))
+                    } else {
+                        None
+                    };
+                    match paired {
+                        Some(low) => {
+                            push_codepoint(out, 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00))?;
+                            p += 6;
+                        }
+                        None => push_codepoint(out, 0xfffd)?,
+                    }
+                } else if (0xdc00..0xe000).contains(&cp) {
+                    push_codepoint(out, 0xfffd)?;
+                } else {
+                    push_codepoint(out, cp)?;
+                }
+            }
+            _ => out.try_push(escaped)?,
+        }
+        run = p;
+    }
+    Ok(())
+}
+
+fn push_number(token: &[u8], out: &mut KBytes, budget: &Budget) -> Result<(), Fail> {
+    let value = crate::num::parse_f64_strict(token).unwrap_or(0.0);
+    let text = crate::num::f64_to_js_text(value, budget)?;
+    out.try_extend_from_slice(text.as_bytes())?;
+    Ok(())
+}
+
+/// Appends one validated entry by JavaScript `String()` rules; inside an array
+/// join (`join`), `null` renders empty.
+fn render_entry(span: &[u8], out: &mut KBytes, budget: &Budget, join: bool) -> Result<(), Fail> {
+    match span.first() {
+        Some(b'"') => decode_string(span, out),
+        Some(b't') => out.try_extend_from_slice(b"true").map_err(Fail::from),
+        Some(b'f') => out.try_extend_from_slice(b"false").map_err(Fail::from),
+        Some(b'n') => {
+            if join {
+                Ok(())
+            } else {
+                out.try_extend_from_slice(b"null").map_err(Fail::from)
+            }
+        }
+        Some(b'-') | Some(b'0'..=b'9') => push_number(span, out, budget),
+        Some(b'{') => out.try_extend_from_slice(b"[object Object]").map_err(Fail::from),
+        Some(b'[') => {
+            let mut p = skip_ws(span, 1);
+            let mut first = true;
+            if span.get(p) == Some(&b']') {
+                return Ok(());
+            }
+            loop {
+                let Some(end) = scan_value(span, p, 0) else { return Ok(()) };
+                if first {
+                    first = false;
+                } else {
+                    out.try_push(b',')?;
+                }
+                render_entry(&span[p..end], out, budget, true)?;
+                p = skip_ws(span, end);
+                if span.get(p) == Some(&b',') {
+                    p = skip_ws(span, p + 1);
+                } else {
+                    return Ok(());
+                }
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
