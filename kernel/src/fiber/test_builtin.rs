@@ -19,7 +19,6 @@ enum NodeKind {
     Not(usize),
     And(usize, usize),
     Or(usize, usize),
-    Group(usize),
 }
 
 struct Node { kind: NodeKind }
@@ -122,7 +121,7 @@ fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) 
                 let v = match v { Some(v) => v, None => push_node(nodes, NodeKind::Missing)? };
                 if matches!(nodes[v].kind, NodeKind::Missing) || !arg_is(args, pos, b")") { return Ok(Err(ParseErr::MissingParen)); }
                 pos += 1;
-                val = Some(push_node(nodes, NodeKind::Group(v))?);
+                val = Some(v);
             }
             PTask::ApplyNot => {
                 let v = val.take();
@@ -204,7 +203,6 @@ impl TestFrame {
         match self.nodes[id].kind {
             NodeKind::False | NodeKind::Missing => self.vals.try_push(false)?,
             NodeKind::Str(i) => { let v = !self.args[i].is_empty(); self.vals.try_push(v)?; }
-            NodeKind::Group(c) => self.tasks.try_push(TestTask::EvalNode(c))?,
             NodeKind::Not(c) => { self.tasks.try_push(TestTask::Not)?; self.tasks.try_push(TestTask::EvalNode(c))?; }
             NodeKind::And(l, r) => { self.tasks.try_push(TestTask::LogicNode { and: true, rhs: r })?; self.tasks.try_push(TestTask::EvalNode(l))?; }
             NodeKind::Or(l, r) => { self.tasks.try_push(TestTask::LogicNode { and: false, rhs: r })?; self.tasks.try_push(TestTask::EvalNode(l))?; }
@@ -242,15 +240,17 @@ impl TestFrame {
                     CondBinOp::StrLt => cmp_utf16_bytes(&self.args[l], &self.args[r]) == Ordering::Less,
                     CondBinOp::StrGt => cmp_utf16_bytes(&self.args[l], &self.args[r]) == Ordering::Greater,
                     CondBinOp::Eq | CondBinOp::Ne | CondBinOp::Lt | CondBinOp::Le | CondBinOp::Gt | CondBinOp::Ge => {
-                        match (parse_test_int(&self.args[l]), parse_test_int(&self.args[r])) {
-                            (Some(a), Some(b)) => match op {
-                                CondBinOp::Eq => a == b, CondBinOp::Ne => a != b, CondBinOp::Lt => a < b,
-                                CondBinOp::Le => a <= b, CondBinOp::Gt => a > b, _ => a >= b,
-                            },
-                            _ => {
-                                if entry { self.abort(2); } else { self.vals.try_push(false)?; }
-                                return Ok(());
-                            }
+                        let ord = match (parse_test_int(&self.args[l]), parse_test_int(&self.args[r])) {
+                            (Some(a), Some(b)) => a.partial_cmp(&b),
+                            _ => None,
+                        };
+                        let Some(o) = ord else {
+                            if entry { self.abort(2); } else { self.vals.try_push(false)?; }
+                            return Ok(());
+                        };
+                        match op {
+                            CondBinOp::Eq => o == Ordering::Equal, CondBinOp::Ne => o != Ordering::Equal, CondBinOp::Lt => o == Ordering::Less,
+                            CondBinOp::Le => o != Ordering::Greater, CondBinOp::Gt => o == Ordering::Greater, _ => o != Ordering::Less,
                         }
                     }
                     _ => false,
