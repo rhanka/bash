@@ -28,11 +28,11 @@ fn opt_valid(name: &[u8]) -> bool {
 
 /// One `-p` line: `complete` fields in `-o`/`-A`/`-W`/`-F`/`-C` order (Case 44),
 /// then the quoted name, or ` -D` for the default spec.
-fn spec_line(name: Option<&[u8]>, spec: &CompSpec, line: &mut KBytes) -> Result<(), Fail> {
-    line.try_extend_from_slice(b"complete")?;
+fn spec_line(name: Option<&[u8]>, spec: &CompSpec, out: &mut KBytes) -> Result<(), Fail> {
+    out.try_extend_from_slice(b"complete")?;
     for o in spec.options.iter() {
-        line.try_extend_from_slice(b" -o ")?;
-        quote_shell_word(o, &mut line)?;
+        out.try_extend_from_slice(b" -o ")?;
+        quote_shell_word(o, out)?;
     }
     let field = |line: &mut KBytes, flag: &[u8], v: &Option<KBytes>| -> Result<(), Fail> {
         if let Some(v) = v {
@@ -41,18 +41,18 @@ fn spec_line(name: Option<&[u8]>, spec: &CompSpec, line: &mut KBytes) -> Result<
         }
         Ok(())
     };
-    field(&mut line, b" -A ", &spec.action)?;
-    field(&mut line, b" -W ", &spec.wordlist)?;
-    field(&mut line, b" -F ", &spec.function)?;
-    field(&mut line, b" -C ", &spec.command)?;
+    field(out, b" -A ", &spec.action)?;
+    field(out, b" -W ", &spec.wordlist)?;
+    field(out, b" -F ", &spec.function)?;
+    field(out, b" -C ", &spec.command)?;
     match name {
         Some(n) => {
-            line.try_push(b' ')?;
-            quote_shell_word(n, &mut line)?;
+            out.try_push(b' ')?;
+            quote_shell_word(n, out)?;
         }
-        None => line.try_extend_from_slice(b" -D")?,
+        None => out.try_extend_from_slice(b" -D")?,
     }
-    line.try_push(b'\n')?;
+    out.try_push(b'\n')?;
     Ok(())
 }
 
