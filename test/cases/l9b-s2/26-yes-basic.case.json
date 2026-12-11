@@ -1,0 +1,29 @@
+{
+  "id": "l9b-s2/26-yes-basic",
+  "title": "yes repeated lines",
+  "tags": [
+    "s2",
+    "yes"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "steps": [
+    {
+      "script": "yes | head -n 3"
+    },
+    {
+      "script": "yes abc | head -n 2"
+    },
+    {
+      "script": "yes a b c | head -n 1"
+    },
+    {
+      "script": "yes '' | head -n 2"
+    },
+    {
+      "script": "yes -- x | head -n 1"
+    }
+  ]
+}

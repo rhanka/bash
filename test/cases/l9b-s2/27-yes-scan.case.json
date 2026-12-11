@@ -1,0 +1,24 @@
+{
+  "id": "l9b-s2/27-yes-scan",
+  "title": "yes word scan errors",
+  "tags": [
+    "s2",
+    "yes",
+    "errors"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "steps": [
+    {
+      "script": "yes -n | head -n 1"
+    },
+    {
+      "script": "yes --bogus | head -n 1"
+    },
+    {
+      "script": "yes -- abc | head -n 1"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "id": "l9b-s2/35-mixed-pipelines",
+  "title": "mixed pipelines over slice commands",
+  "tags": [
+    "s2",
+    "pipelines"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "script": "seq 5 | head -n 2"
+    },
+    {
+      "script": "yes x | head -n 2 | wc -l"
+    }
+  ]
+}

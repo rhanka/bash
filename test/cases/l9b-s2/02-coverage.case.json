@@ -1,0 +1,23 @@
+{
+  "id": "l9b-s2/02-coverage",
+  "title": "flag coverage hits",
+  "tags": [
+    "s2",
+    "coverage"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "steps": [
+    {
+      "script": "seq -w 1"
+    },
+    {
+      "script": "seq -s , 1"
+    }
+  ]
+}

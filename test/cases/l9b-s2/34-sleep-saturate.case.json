@@ -1,0 +1,20 @@
+{
+  "id": "l9b-s2/34-sleep-saturate",
+  "title": "sleep saturating intervals",
+  "tags": [
+    "s2",
+    "sleep"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "steps": [
+    {
+      "script": "sleep 1e1; echo \"[$?]\""
+    },
+    {
+      "script": "sleep 0.00001d; echo ok"
+    }
+  ]
+}
