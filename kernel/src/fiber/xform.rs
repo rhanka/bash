@@ -169,6 +169,35 @@ fn octal(out: &mut KBytes, b: u8) -> Result<(), Fail> {
     Ok(out.try_extend_from_slice(&[b'\\', b'0' + (b >> 6), b'0' + ((b >> 3) & 7), b'0' + (b & 7)])?)
 }
 
+/// `$'...'` rendering shared by `@Q` (`full` false) and shell-word quoting
+/// (`full` true, which also names `\a\b\e\f\v`).
+fn quote_ansi(s: &[u8], out: &mut KBytes, full: bool, esc_e: u8) -> Result<(), Fail> {
+    out.try_extend_from_slice(b"$'")?;
+    for &b in s {
+        let esc = match b {
+            b'\n' => b'n',
+            b'\r' => b'r',
+            b'\t' => b't',
+            b'\'' | b'\\' => b,
+            7 if full => b'a',
+            8 if full => b'b',
+            0x1b if full => esc_e,
+            0x0c if full => b'f',
+            0x0b if full => b'v',
+            b if ctrl(b) => {
+                octal(out, b)?;
+                continue;
+            }
+            b => {
+                out.try_push(b)?;
+                continue;
+            }
+        };
+        out.try_extend_from_slice(&[b'\\', esc])?;
+    }
+    Ok(out.try_push(b'\'')?)
+}
+
 /// `@Q`: `'...'`, or `$'...'` with `\'` and octal control bytes when needed.
 pub(super) fn quote_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     if s.is_empty() {
@@ -179,19 +208,7 @@ pub(super) fn quote_value(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
         out.try_extend_from_slice(s)?;
         return Ok(out.try_push(b'\'')?);
     }
-    out.try_extend_from_slice(b"$'")?;
-    for &b in s {
-        match b {
-            b'\'' => out.try_extend_from_slice(b"\\'")?,
-            b'\\' => out.try_extend_from_slice(b"\\\\")?,
-            b'\n' => out.try_extend_from_slice(b"\\n")?,
-            b'\r' => out.try_extend_from_slice(b"\\r")?,
-            b'\t' => out.try_extend_from_slice(b"\\t")?,
-            b if ctrl(b) => octal(out, b)?,
-            b => out.try_push(b)?,
-        }
-    }
-    Ok(out.try_push(b'\'')?)
+    quote_ansi(s, out, false, b'e')
 }
 
 /// Shell-word quoting (L6b-1 section 4.7): bare when every byte is in
@@ -219,60 +236,13 @@ pub(super) fn quote_shell_word(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
         }
         return Ok(out.try_push(b'\'')?);
     }
-    out.try_extend_from_slice(b"$'")?;
-    for &b in s {
-        let esc = match b {
-            7 => b'a',
-            8 => b'b',
-            0x1b => b'e',
-            0x0c => b'f',
-            b'\n' => b'n',
-            b'\r' => b'r',
-            b'\t' => b't',
-            0x0b => b'v',
-            b'\'' | b'\\' => b,
-            b if ctrl(b) => {
-                octal(out, b)?;
-                continue;
-            }
-            b => {
-                out.try_push(b)?;
-                continue;
-            }
-        };
-        out.try_extend_from_slice(&[b'\\', esc])?;
-    }
-    Ok(out.try_push(b'\'')?)
+    quote_ansi(s, out, true, b'e')
 }
 
 /// GNU bash `@K` quoting of one key or value (`V14`).
 fn quote_kv(s: &[u8], key: bool, out: &mut KBytes) -> Result<(), Fail> {
     if s.iter().any(|&b| ctrl(b)) {
-        out.try_extend_from_slice(b"$'")?;
-        for &b in s {
-            let esc = match b {
-                b'\'' => b'\'',
-                b'\\' => b'\\',
-                7 => b'a',
-                8 => b'b',
-                0x1b => b'E',
-                0x0c => b'f',
-                b'\n' => b'n',
-                b'\r' => b'r',
-                b'\t' => b't',
-                0x0b => b'v',
-                b if ctrl(b) => {
-                    octal(out, b)?;
-                    continue;
-                }
-                b => {
-                    out.try_push(b)?;
-                    continue;
-                }
-            };
-            out.try_extend_from_slice(&[b'\\', esc])?;
-        }
-        return Ok(out.try_push(b'\'')?);
+        return quote_ansi(s, out, true, b'E');
     }
     let meta = s.is_empty() || s == b"@" || s.iter().any(|b| b" \t\n|&;()<>'\"\\$`*?[]#~=%{}".contains(b));
     if key && !meta {
