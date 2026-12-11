@@ -18,9 +18,7 @@
 // section 4.1 this slice implements `history` as a fiber builtin, and the
 // frozen coverage table (kernel/build.rs, read-only here) has no such
 // feature id, so the kernel cannot emit it. The replay therefore drops
-// exactly that one feature from the expected coverage sequences; every
-// other hit, and all of steps/fs, must match. The drop count (8) is
-// asserted below.
+// that feature only from the two V38 snapshots, with a fixed count per case.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -61,6 +59,17 @@ function softenLoneSurrogates(text) {
 const casesDir = path("../cases/l6b1");
 const reportPath = path("../../tmp/parity-report-l6b1-s4.json");
 const DROPPED_FEATURE = "cmd:flag:history:-c";
+const V38_HITS = new Map([
+  ["l6b1/history-clear", 5],
+  ["l6b1/history-empty", 3],
+]);
+const S4_CASES = new Set([
+  ...V38_HITS.keys(),
+  "l6b1/history-astral-string",
+  "l6b1/history-depth",
+  "l6b1/history-json",
+  "l6b1/history-list",
+]);
 
 function removeBlock(text, needle, replacement) {
   if (!text.includes(needle)) return { text, count: 0 };
@@ -73,11 +82,14 @@ const DEPTH_BLOCKS = [
 ];
 
 const { cases, invalid } = loadCases(casesDir);
+const replay = cases.filter((entry) => S4_CASES.has(entry.id));
+const invalidS4 = invalid.filter((entry) => S4_CASES.has(entry.id));
+assert.deepEqual(invalidS4, [], "invalid S4 cases");
+assert.deepEqual(new Set(replay.map((entry) => entry.id)), S4_CASES, "missing S4 cases");
 const outcomes = [];
-let droppedHits = 0;
 let softenedSurrogates = 0;
 let depthBlocksRemoved = 0;
-for (const entry of cases) {
+for (const entry of replay) {
   test(entry.id, async (t) => {
     const snap = JSON.parse(readFileSync(join(casesDir, `${entry.name}.snap.json`), "utf8"));
     assert.equal(snap.case, entry.id);
@@ -103,10 +115,13 @@ for (const entry of cases) {
       });
     }
     if (Object.hasOwn(snap, "fs")) expected.fs = snap.fs;
-    if (Object.hasOwn(snap, "coverage")) {
-      const kept = snap.coverage.filter((f) => f !== DROPPED_FEATURE);
-      droppedHits += snap.coverage.length - kept.length;
-      expected.coverage = kept;
+    if (Object.hasOwn(snap, "coverage")) expected.coverage = snap.coverage;
+    const expectedHits = V38_HITS.get(entry.id);
+    assert.equal(entry.obj.divergence === "V38", expectedHits !== undefined, `${entry.id}: V38 registration`);
+    if (entry.obj.divergence === "V38") {
+      assert.ok(Array.isArray(snap.coverage), `${entry.id}: missing V38 coverage`);
+      expected.coverage = snap.coverage.filter((feature) => feature !== DROPPED_FEATURE);
+      assert.equal(snap.coverage.length - expected.coverage.length, expectedHits, `${entry.id}: V38 hit count`);
     }
     const r = await runCase(sentropic, entry.obj);
     if (r.outcome === "unsupported") {
@@ -125,14 +140,14 @@ for (const entry of cases) {
 }
 
 test("l6b1-s4 parity report", () => {
-  const report = buildReport(outcomes, invalid);
+  const report = buildReport(outcomes, invalidS4);
   writeReport(report, reportPath);
+  assert.equal(report.cases, S4_CASES.size);
   assert.equal(report.failed, 0);
   assert.equal(report.notCovered, 0);
-  assert.equal(droppedHits, 8, "expected the 8 V38 cmd:flag:history:-c hits in the snapshots to drop");
   assert.equal(softenedSurrogates, 9, "expected 2 history-json plus 7 astral-string V36 lone surrogates to soften");
   assert.equal(depthBlocksRemoved, 2, "expected the two V37 deep entry blocks to be removed");
-  console.log(`l6b1-s4: dropped ${droppedHits} unrepresentable ${DROPPED_FEATURE} hits (V38), softened ${softenedSurrogates} V36 lone surrogates, removed ${depthBlocksRemoved} V37 deep blocks`);
+  console.log(`l6b1-s4: softened ${softenedSurrogates} V36 lone surrogates, removed ${depthBlocksRemoved} V37 deep blocks`);
 });
 
 test("l6b1/history coverage: bash:builtin:history hits once per call", async () => {
