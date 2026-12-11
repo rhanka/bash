@@ -1873,21 +1873,21 @@ impl Fiber {
             }
             s.dispatch_ready = true;
             if !scmd.redirs.is_empty() {
-                let policy = if is_redir_exec(s.name.as_deref(), &s.args) { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
+                let policy = if self.unshadowed_exec(s.name.as_deref()) { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
                 self.vm.redir_req = Some((scmd.redirs, policy));
                 return Ok(None);
             }
         }
-        if is_redir_exec(s.name.as_deref(), &s.args) {
+        if self.unshadowed_exec(s.name.as_deref()) && is_redir_exec(s.name.as_deref(), &s.args) {
             self.last_exit = 0;
             return Ok(Some(Flow::Next));
         }
         if self.opts.xtrace && !s.trace.done && !self.trace_simple_cmd(s)? { return Ok(None); }
 
-        let name = s.name.as_ref().expect("command word expanded");
+        let name = s.name.as_mut().expect("command word expanded");
         let last_arg = s.args.last().unwrap_or(name);
         s.last_arg
-            .try_reserve_exact(last_arg.len() - s.last_arg.len())?;
+            .try_reserve_exact(last_arg.len().saturating_sub(s.last_arg.len()))?;
         while s.last_arg.len() < last_arg.len() {
             if !self.tick() {
                 return Ok(None);
@@ -1897,7 +1897,6 @@ impl Fiber {
                 &last_arg[start..(start + BYTE_CHUNK).min(last_arg.len())],
             )?;
         }
-        self.vm.call_line = scmd.line;
         self.dispatch(name, &mut s.args, &mut s.last_arg, &mut s.path)
     }
 
@@ -1915,73 +1914,108 @@ impl Fiber {
         self.last_exit = self.finish_cmd_io(self.last_exit); Ok(Some(Flow::Next))
     }
 
+    fn unshadowed_exec(&self, name: Option<&[u8]>) -> bool {
+        name == Some(b"exec") && (self.opts.posix || !self.vm.functions.contains_key(b"exec".as_slice()))
+    }
+
+    #[inline(never)]
     fn dispatch(
         &mut self,
-        name: &[u8],
+        name: &mut KBytes,
         args: &mut KVec<KBytes>,
         last_arg: &mut KBytes,
         search: &mut PathSearch,
     ) -> Result<Option<Flow>, Fail> {
-        search.local_only = name
-            .rsplit(|&c| c == b'/')
-            .next()
-            .is_some_and(|base| matches!(base, [b'_', b'_', ..]));
+        if !search.prepared {
+            self.peel_wrappers(name, args, &mut search.mode)?;
+            search.prepared = true;
+        }
+        if search.mode.query != 0 {
+            let flow = self.query_command(args, search)?;
+            if matches!(flow, Some(Flow::Next)) {
+                self.finish_dispatch(args, last_arg)?;
+                if search.mode.exec_replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
+            }
+            return Ok(flow);
+        }
+        let replace = search.mode.exec_replace;
+        let only = search.mode.builtin_only;
+        let skip = search.mode.skip_functions;
+        if search.mode.no_operand {
+            self.finish_dispatch(args, last_arg)?;
+            self.last_exit = 0;
+            if replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
+            return Ok(Some(Flow::Next));
+        }
+        search.local_only = name.rsplit(|&c| c == b'/').next().is_some_and(|base| base.starts_with(b"__"));
         if !search.started {
-            if search.explicit_left.is_some() || name.contains(&b'/') {
+            if !only && (search.explicit_left.is_some() || name.contains(&b'/')) {
                 let left = search.explicit_left.get_or_insert_with(|| {
                     name.len() + if name.starts_with(b"/") { 0 } else { self.cwd.len() }
                 });
-                if !self.pay_bytes(left) {
-                    return Ok(None);
-                }
+                if !self.pay_bytes(left) { return Ok(None); }
                 let path = self.resolve_path(&self.cwd, name)?;
-                return self.explicit_path(name, &path, search, args, last_arg);
+                return self.explicit_path(name, path, search, args, last_arg);
             }
             let bid = builtins::lookup(name);
             if let Some(id) = bid {
-                if self.shell.coverage {
-                    self.hit_coverage_id(builtins::cov_id(id))?;
-                }
+                if self.shell.coverage { self.hit_coverage_id(builtins::cov_id(id))?; }
                 if builtins::is_pre(id, self.opts.posix) {
-                    if let Some(flow) = self.dispatch_builtin(id, name, args, last_arg)? {
+                    if let Some(flow) = self.dispatch_wrapped_builtin(replace, id, name, args, last_arg)? {
                         return Ok(Some(flow));
                     }
                 }
             }
-            if !self.vm.functions.is_empty() {
-                if let Some(flow) = self.try_call_function(name, args, last_arg)? {
-                    return Ok(Some(flow));
-                }
+            if !skip && !self.vm.functions.is_empty() {
+                if let Some(flow) = self.try_call_function(name, args, last_arg)? { return Ok(Some(flow)); }
             }
             if let Some(id) = bid.filter(|&id| builtins::is_post(id, self.opts.posix)) {
-                if let Some(flow) = self.dispatch_builtin(id, name, args, last_arg)? {
+                if let Some(flow) = self.dispatch_wrapped_builtin(replace, id, name, args, last_arg)? {
                     return Ok(Some(flow));
                 }
             }
+            if only || (replace && bid.is_some()) {
+                let args = self.finish_dispatch(args, last_arg)?;
+                if matches!(name.as_slice(), b"echo" | b"printf" | b"pwd") {
+                    if let Some(spec) = self.shell.command(name) {
+                        return self.invoke_resolved(replace, Dispatch::Kernel(spec), name, args, None).map(Some);
+                    }
+                }
+                if only && bid.is_none() {
+                    self.diag(&[b"builtin: ", name, b": not a shell builtin"], 1)?;
+                } else {
+                    self.command_error(name, b"command not found", 127)?;
+                }
+                return self.exec_resolution_failure(replace).map(Some);
+            }
         }
-        let Some(found) = self.find_command(name, search)? else {
-            return Ok(None);
-        };
-        let command = match found {
-            Find::Suspend(path) => return self.emit_resolve(path),
-            Find::Ready(command) => command,
+        let command = match self.find_command(name, search)? {
+            None => return Ok(None),
+            Some(Find::Suspend(path)) => return self.emit_resolve(path),
+            Some(Find::Ready(command)) => command,
         };
         let args = self.finish_dispatch(args, last_arg)?;
         if let Some(command) = command {
-            return self.invoke(command, name, args).map(Some);
+            return self.invoke_resolved(replace, command, name, args, search.matched.take()).map(Some);
         }
         #[cfg(feature = "test-commands")]
-        if name.starts_with(b"__") {
+        if !replace && name.starts_with(b"__") {
             let mut borrowed = KVec::new_in(&self.live);
-            for arg in args.iter() {
-                borrowed.try_push(arg.as_slice())?;
-            }
-            if let Some(flow) = self.exec_test(name, &borrowed) {
-                return Ok(Some(flow));
-            }
+            for arg in args.iter() { borrowed.try_push(arg.as_slice())?; }
+            if let Some(flow) = self.exec_test(name, &borrowed) { return Ok(Some(flow)); }
         }
         self.command_error(name, b"command not found", 127)?;
-        Ok(Some(Flow::Next))
+        self.exec_resolution_failure(replace).map(Some)
+    }
+
+    #[inline(never)]
+    fn dispatch_wrapped_builtin(
+        &mut self, replace: bool, id: u8, name: &[u8], args: &mut KVec<KBytes>, last_arg: &mut KBytes,
+    ) -> Result<Option<Flow>, Fail> {
+        if replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
+        let flow = self.dispatch_builtin(id, name, args, last_arg)?;
+        if replace && flow.is_none() { self.vm.frames.pop(); }
+        Ok(flow)
     }
 
     /// Expands one argument word through the mutating L4 path: brace words branch first,
