@@ -1,0 +1,14 @@
+{
+  "id": "l6a/22-command-exec-and-p",
+  "title": "command exec and p",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "files": {"/mybin/ls":{"content":"echo fake-ls\n","mode":493}},
+  "steps": [
+    {"script":"command; echo $?; command --; echo $?; command -p; echo $?; command -v; echo $?"},
+    {"script":"echo(){ printf SHADOW; }; command echo real; command -- echo dd; command - -z echo ign; command command echo nested"},
+    {"script":"PATH=/mybin:/usr/bin; ls; command -p ls"},
+    {"script":"command nosuch_cmd; echo nf:$?"}
+  ]
+}

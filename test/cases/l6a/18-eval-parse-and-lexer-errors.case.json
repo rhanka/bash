@@ -1,0 +1,11 @@
+{
+  "id": "l6a/18-eval-parse-and-lexer-errors",
+  "title": "eval parse and lexer errors",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"eval 'for do done'; echo after:$?"},
+    {"script":"eval \"echo 'open\"; echo unreachable"}
+  ]
+}
