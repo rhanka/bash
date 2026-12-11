@@ -65,6 +65,9 @@ mod scope_tests;
 #[path = "decl_tests.rs"]
 mod decl_tests;
 #[cfg(test)]
+#[path = "unset_tests.rs"]
+mod unset_tests;
+#[cfg(test)]
 #[path = "case_tests.rs"]
 mod case_tests;
 #[cfg(test)]
