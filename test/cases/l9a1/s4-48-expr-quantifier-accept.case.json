@@ -1,0 +1,23 @@
+{
+  "cwd": "/w",
+  "id": "l9a1/s4-48-expr-quantifier-accept",
+  "steps": [
+    {
+      "script": "expr match aaa '(a*)*'; echo $?"
+    },
+    {
+      "script": "expr match 'a**' 'a\\*\\*'; echo $?"
+    },
+    {
+      "script": "expr match aaa 'a*{x}'; echo $?"
+    },
+    {
+      "script": "expr match aaa '[a]*'; echo $?"
+    }
+  ],
+  "tags": [
+    "s4",
+    "expr"
+  ],
+  "title": "expr quantifier on group, escaped stars, literal brace, class star"
+}

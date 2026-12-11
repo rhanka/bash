@@ -1,0 +1,29 @@
+{
+  "id": "l9b-s2/28-yes-loopcap",
+  "title": "yes loop iteration cap",
+  "tags": [
+    "s2",
+    "yes",
+    "limits"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "engine": {
+    "executionLimits": {
+      "maxLoopIterations": 5
+    }
+  },
+  "steps": [
+    {
+      "script": "yes | head -n 10"
+    },
+    {
+      "script": "yes hello"
+    },
+    {
+      "script": "yes | wc -l"
+    }
+  ]
+}

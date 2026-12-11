@@ -2,7 +2,7 @@
   "capture": {
     "coverage": true
   },
-  "divergence": "V36",
+  "divergence": "V42",
   "id": "l6b1/history-astral-string",
   "steps": [
     {

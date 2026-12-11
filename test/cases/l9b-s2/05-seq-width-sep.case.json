@@ -1,0 +1,56 @@
+{
+  "id": "l9b-s2/05-seq-width-sep",
+  "title": "seq equal width and separators",
+  "tags": [
+    "s2",
+    "seq"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "steps": [
+    {
+      "script": "seq -w 8 10"
+    },
+    {
+      "script": "seq -w 99 100"
+    },
+    {
+      "script": "seq -w -100 -99"
+    },
+    {
+      "script": "seq -w -1 1"
+    },
+    {
+      "script": "seq -w 100 -1 98"
+    },
+    {
+      "script": "seq -w 1.5 2.5"
+    },
+    {
+      "script": "seq -s , 3"
+    },
+    {
+      "script": "seq -s ', ' 3"
+    },
+    {
+      "script": "seq -s '' 3"
+    },
+    {
+      "script": "seq -s, 3"
+    },
+    {
+      "script": "seq -s '\\n' 3"
+    },
+    {
+      "script": "seq 1 -w 3"
+    },
+    {
+      "script": "seq 1 -s , 3"
+    },
+    {
+      "script": "seq -- 3"
+    }
+  ]
+}

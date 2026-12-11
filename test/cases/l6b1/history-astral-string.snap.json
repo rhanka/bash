@@ -1,6 +1,6 @@
 {
   "case": "l6b1/history-astral-string",
-  "caseHash": "32eca1c41958f2dfc95ccd474d08325cdc64e764ad3be297a2fa9eb784c4b458",
+  "caseHash": "962eb8e2a91ef403ba71a21a9cfe8790e26d92977f4105152a82e60467ff18a5",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:cmd:SimpleCommand",

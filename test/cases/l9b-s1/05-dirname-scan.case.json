@@ -1,0 +1,29 @@
+{
+  "id": "l9b-s1/05-dirname-scan",
+  "steps": [
+    {
+      "script": "dirname -z /a/b /c"
+    },
+    {
+      "script": "dirname --zero a/b"
+    },
+    {
+      "script": "dirname -- -a/b"
+    },
+    {
+      "script": "dirname --bogus x"
+    },
+    {
+      "script": "dirname -x /a"
+    },
+    {
+      "script": "dirname"
+    }
+  ],
+  "tags": [
+    "s1",
+    "dirname",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b-1): dirname GNU option scan"
+}

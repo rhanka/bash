@@ -1,6 +1,6 @@
 {
   "case": "l6b1/history-depth",
-  "caseHash": "0db9eb73ed70fb39c8e00ee58baa30909a7b52b4ce43b05afe7dd5509c259c45",
+  "caseHash": "c7562a7bc99b845051b6fcf510485743c29b859fd11817a60d685414e4e57bf2",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",

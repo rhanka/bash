@@ -5,7 +5,7 @@ Implement slice S4 of lot L6b-1 (`spec/lots/L6b-1.md` section 5.5): the `history
 builtin over the `BASH_HISTORY` JSON env var, with Room-1 oracle cases 32-35
 recorded against just-bash 3.6.0 and strict parity replay. Fix round for
 review 129 R1: single-pass span collection, shared UTF-8 push, UTF-16 unit
-indexing for top-level strings, and registered divergences V36-V38.
+indexing for top-level strings, and registered divergences V42-V44.
 
 ## Scope / Guardrails
 - Scope limited to the S4 allowed paths below.
@@ -27,14 +27,14 @@ indexing for top-level strings, and registered divergences V36-V38.
   - `kernel/src/fiber/builtins.rs` (only the id 54 EXT -> POST flag)
   - `test/parity/l6b1-s4.test.mjs`
   - `test/parity/exclusions.json` (Room-1 pending entries for cases 32-35,
-    removed at slice exit, plus the V36/V37/V38 divergence kind entries)
-  - `DIVERGENCES.md` (only the V36, V37 and V38 rows)
+    removed at slice exit, plus the V42/V43/V44 divergence kind entries)
+  - `DIVERGENCES.md` (only the V42, V43 and V44 rows)
   - `test/cases/l6b1/history-empty.case.json` + `.snap.json` (Room 1, delegated)
   - `test/cases/l6b1/history-list.case.json` + `.snap.json` (Room 1, delegated)
   - `test/cases/l6b1/history-json.case.json` + `.snap.json` (Room 1, delegated)
   - `test/cases/l6b1/history-clear.case.json` + `.snap.json` (Room 1, delegated)
-  - `test/cases/l6b1/history-depth.case.json` + `.snap.json` (fix round, V37)
-  - `test/cases/l6b1/history-astral-string.case.json` + `.snap.json` (fix round, V36)
+  - `test/cases/l6b1/history-depth.case.json` + `.snap.json` (fix round, V43)
+  - `test/cases/l6b1/history-astral-string.case.json` + `.snap.json` (fix round, V42)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -45,7 +45,7 @@ indexing for top-level strings, and registered divergences V36-V38.
   - `kernel/src/fiber.rs` beyond the one mod line, `host/**`, `wit/**`,
     `tools/**`, `harness/**`, `size-budget.json`, `kernel/src/limits.rs`,
     `kernel/build.rs`, `kernel/src/cmd/mod.rs`
-  - `DIVERGENCES.md` except the V36, V37 and V38 rows
+  - `DIVERGENCES.md` except the V42, V43 and V44 rows
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `kernel/src/fiber/xform.rs` (one-line visibility exception below only)
 - **Exception process**:
@@ -68,8 +68,8 @@ indexing for top-level strings, and registered divergences V36-V38.
   - [x] Baseline core gzip measured: 399401 B (raw 987484 B).
 - [x] **Lot 1 — Room 1 prerequisite (delegated by the lane brief)**
   - [x] Record cases 32-35 with the black-box oracle adapter; no
-    hand-crafted snapshots. Snapshot-forced registrations: V36 (lone
-    surrogates), V37 (scanner depth cap), V38 (dropped flag coverage hits).
+    hand-crafted snapshots. Snapshot-forced registrations: V42 (lone
+    surrogates), V43 (scanner depth cap), V44 (dropped flag coverage hits).
   - [x] Add `pending-l6b1-s4` exclusions for cases 32-35 (removed at exit).
 - [x] **Lot 2 — Implementation**
   - [x] `history.rs` per spec section 5.5 plus >= 10 unit tests (15 tests).
@@ -78,9 +78,9 @@ indexing for top-level strings, and registered divergences V36-V38.
 - [x] **Lot 3 — Review 129 R1 fix round**
   - [x] One-pass span collection (`collect_spans`); shared `push_char`.
   - [x] Top-level strings indexed by UTF-16 unit (oracle case recorded).
-  - [x] Register V37 depth cap and V38 coverage drops; renumber V31 to V36.
+  - [x] Register V43 depth cap and V44 coverage drops; renumber V31 to V42.
 - [ ] **Lot 4 — Review 129 R2 fix round**
-  - Limit replay to the six S4 cases and assert V38 coverage counts per case.
+  - Limit replay to the six S4 cases and assert V44 coverage counts per case.
 - [x] **Lot N — Final validation**
   - [x] Merge `origin/main`; `make size` run: all caps and r1-r10 pass, the
     no-growth rows report +2895 B gzip, which needs a conductor raise.

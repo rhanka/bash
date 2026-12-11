@@ -1,0 +1,72 @@
+{
+  "case": "l9b-s3/01-help",
+  "caseHash": "b6bd3df732cf1761925bc4b5b9929effd74b4b6613c2d81252333a2c1705c1c8",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "rev - reverse lines characterwise\n\nUsage: rev [file ...]\n\nDescription:\n  Copies the specified files to standard output, reversing the order of characters in every line. If no files are specified, standard input is read.\n\nExamples:\n  echo 'hello' | rev     # Output: olleh\n  rev file.txt           # Reverse each line in file\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "nl - number lines of files\n\nUsage: nl [OPTION]... [FILE]...\n\nDescription:\n  Write each FILE to standard output, with line numbers added. If no FILE is specified, standard input is read.\n\nOptions:\n  -b STYLE     Body numbering style: a (all), t (non-empty), n (none)\n  -n FORMAT    Number format: ln (left), rn (right), rz (right zeros)\n  -w WIDTH     Number width (default: 6)\n  -s SEP       Separator after number (default: TAB)\n  -v START     Starting line number (default: 1)\n  -i INCR      Line number increment (default: 1)\n\nExamples:\n  nl file.txt              # Number non-empty lines\n  nl -ba file.txt          # Number all lines\n  nl -n rz -w 3 file.txt   # Right-justified with zeros\n  nl -s ': ' file.txt      # Use ': ' as separator\n"
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 1,
+      "stderr": "tac: --help: No such file or directory\n",
+      "stdout": ""
+    }
+  ]
+}
