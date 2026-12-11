@@ -1,10 +1,50 @@
-{ "id": "l9b-s3/02-coverage", "title": "nl flag coverage hits", "tags": ["l9b-s3","coverage"], "cwd": "/home/user", "capture": {"coverage": true}
-, "files": {"/home/user/f1.txt":"f1a\nf1b\nf1c\nf1d\n"}
-, "steps": [
-  {"script":"nl -b a f1.txt"},
-  {"script":"nl -n ln f1.txt"},
-  {"script":"nl -w 3 f1.txt"},
-  {"script":"nl -s : f1.txt"},
-  {"script":"nl -v 2 f1.txt"},
-  {"script":"nl -i 2 f1.txt"}
-]}
+{
+  "id": "l9b-s3/02-coverage",
+  "title": "nl flag coverage hits",
+  "tags": [
+    "l9b-s3",
+    "coverage"
+  ],
+  "cwd": "/home/user",
+  "capture": {
+    "coverage": true
+  },
+  "files": {
+    "/home/user/f1.txt": "f1a\nf1b\nf1c\nf1d\n",
+    "/home/user/dup.txt": "a\na\nb\na\nc\nc\nc\nb\n",
+    "/home/user/case.txt": "A\na\nB\nb\n",
+    "/home/user/f2.txt": "f2a\nf2b\n"
+  },
+  "steps": [
+    {
+      "script": "nl -b a f1.txt"
+    },
+    {
+      "script": "nl -n ln f1.txt"
+    },
+    {
+      "script": "nl -w 3 f1.txt"
+    },
+    {
+      "script": "nl -s : f1.txt"
+    },
+    {
+      "script": "nl -v 2 f1.txt"
+    },
+    {
+      "script": "nl -i 2 f1.txt"
+    },
+    {
+      "script": "uniq -c dup.txt"
+    },
+    {
+      "script": "uniq -d dup.txt"
+    },
+    {
+      "script": "uniq -u dup.txt"
+    },
+    {
+      "script": "uniq -i case.txt"
+    }
+  ]
+}

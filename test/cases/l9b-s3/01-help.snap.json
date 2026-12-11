@@ -1,6 +1,6 @@
 {
   "case": "l9b-s3/01-help",
-  "caseHash": "b6bd3df732cf1761925bc4b5b9929effd74b4b6613c2d81252333a2c1705c1c8",
+  "caseHash": "9e59bc8d3de29fd324c19a43b656b1930e88a8ada4052da1ff9a5b14ab43ead6",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -8,6 +8,26 @@
   "fs": {},
   "status": "recorded",
   "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "uniq - report or omit repeated lines\n\nUsage: uniq [OPTION]... [INPUT [OUTPUT]]\n\nOptions:\n  -c, --count        prefix lines by the number of occurrences\n  -d, --repeated     only print duplicate lines\n  -i, --ignore-case  ignore case when comparing\n  -u, --unique       only print unique lines\n      --help         display this help and exit\n"
+    },
     {
       "env": {
         "?": "0",

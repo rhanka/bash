@@ -1,7 +1,7 @@
 //! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7),
 //! plus the folded state of the L9b S3 line filters (one drop glue for every frame).
-use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll};
-use super::lines::{K_NL, K_REV, K_TAC};
+use super::super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess};
+use super::lines::{K_NL, K_REV, K_TAC, K_UNIQ};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{check_out_cap, help, wants_help, Count, Dash, Inputs};
@@ -43,6 +43,9 @@ pub(crate) struct SliceFrame {
     // check done, so a yield mid-flush resumes the chunked flush without rewriting.
     pub(crate) fpos: usize,
     pub(crate) fchecked: bool,
+    pub(crate) run_len: u64, pub(crate) count: bool, pub(crate) repeated: bool, pub(crate) unique: bool, pub(crate) fold: bool,
+    pub(crate) run_first: KVec<u8>,
+    pub(crate) output: Option<KBytes>, pub(crate) write: Option<VfsAccess>, pub(crate) write_failed: bool,
 }
 
 /// A frame of the given line kind (`K_SLICE` for `head`/`tail`), all state empty.
@@ -60,6 +63,9 @@ pub(crate) fn line_frame(kind: u8, inputs: Inputs, b: &Budget) -> SliceFrame {
         flags: 0, cphase: 0, failed: false, dest_is_dir: false,
         src_kind: Kind::File, cur_dest: KBytes::new_in(b), dst_real: None,
         out: KVec::new_in(b), err: KVec::new_in(b), fpos: 0, fchecked: false,
+        run_len: 0, count: false, repeated: false, unique: false, fold: false,
+        run_first: KVec::new_in(b),
+        output: None, write: None, write_failed: false,
     }
 }
 
@@ -175,6 +181,7 @@ impl CmdFrame for SliceFrame {
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         match self.lkind {
             K_CP => self.run_once(ctx, outcome),
+            K_UNIQ => super::super::cmd_uniq::resume(self, ctx, outcome),
             K_TAC => super::super::cmd_tac::resume(self, ctx, outcome),
             K_REV => super::super::cmd_rev::resume(self, ctx, outcome),
             K_NL => super::super::cmd_nl::resume(self, ctx, outcome),

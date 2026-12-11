@@ -1,5 +1,5 @@
 //! One line index for the whole-input filters of spec L9b section 4.2 (slice S3):
-//! `tac`, `rev` and `nl` agree byte for byte on what a line is.
+//! `tac`, `rev`, `nl` and `uniq` agree byte for byte on what a line is.
 //! The five commands share the `head`/`tail` frame type (`slice::SliceFrame`),
 //! so the slice pays no extra frame instantiation and a frame dropped while
 //! suspended drops every buffer through the one existing drop glue.
@@ -94,6 +94,7 @@ pub(crate) fn is_text(data: &KChunks, work: &mut dyn FnMut(u64) -> Result<(), Fa
     Ok(scan.finish(data.len()).0)
 }
 
+pub(crate) const K_UNIQ: u8 = 0;
 pub(crate) const K_TAC: u8 = 1;
 pub(crate) const K_REV: u8 = 2;
 pub(crate) const K_NL: u8 = 3;
@@ -159,8 +160,8 @@ mod tests {
         let budget = f.live_budget().clone();
         let before = budget.used();
         let ctx = CmdCtx { fiber: &mut f, xpg_echo: false };
-        let inputs = Inputs::new(&ctx, "tac", KVec::new_in(ctx.live_budget()), crate::cmd::support::Dash::Stdin).map_err(|_| "inputs")?;
-        let mut frame = line_frame(K_TAC, inputs, ctx.live_budget());
+        let inputs = Inputs::new(&ctx, "uniq", KVec::new_in(ctx.live_budget()), crate::cmd::support::Dash::Stdin).map_err(|_| "inputs")?;
+        let mut frame = line_frame(K_UNIQ, inputs, ctx.live_budget());
         frame.out_buf.try_append(b"0123456789abcdef").map_err(|_| "append")?;
         frame.lines.try_push(7u64).map_err(|_| "push")?;
         let boxed = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, e)| e).map_err(|_| "box")?;
