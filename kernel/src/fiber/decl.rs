@@ -1,0 +1,290 @@
+//! Declaration builtins: `declare`/`typeset` (L6a-1, §5.1).
+//! `local` (§5.2), declaration subscript operands, scalar writes to array
+//! targets, array-literal conversion checks, nameref resolution on
+//! declaration writes, and declared-unset scope restoration move to
+//! `tmp/local-array-followup.patch` until L6a-1b (`local` and declaration
+//! array literals keep their pre-L6a-1 paths in `vm.rs` until then);
+//! `readonly`/`export` keep their pre-L6a-1 paths in `vm.rs` until L6a-1b
+//! (follow-up patch under `tmp/readonly-export-followup.patch`); the
+//! `declare -g` hidden-global update (V31) and the transactional
+//! declaration caps (V33) are in `tmp/declare-g-caps-followup.patch`.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct DeclFlags {
+    pub(super) set: u8,
+    pub(super) clear: u8,
+    /// `-a` seen.
+    pub(super) indexed: bool,
+    /// `-A` seen.
+    pub(super) assoc: bool,
+    /// `+a`: array literals stay literal scalars (declare/typeset).
+    pub(super) suppress_array: bool,
+    /// `-g` seen (declare/typeset).
+    pub(super) global: bool,
+    /// A trailing `+x` clears EXPORTED and suppresses `set -a` for this command.
+    pub(super) no_export: bool,
+    /// First invalid option char as `(plus, char)` (declare/typeset).
+    pub(super) err: Option<(bool, u8)>,
+}
+
+impl DeclFlags {
+    fn blank() -> Self {
+        Self { set: 0, clear: 0, indexed: false, assoc: false, suppress_array: false, global: false, no_export: false, err: None }
+    }
+
+    pub(super) fn local_effective(&self, call_depth: u64) -> bool {
+        call_depth > 0 && !self.global
+    }
+}
+
+fn is_flag_word(arg: &[u8]) -> bool {
+    arg.len() >= 2 && matches!(arg[0], b'-' | b'+') && !arg.contains(&b'=')
+}
+
+/// Scans leading `declare`/`typeset` option words; returns the flags and the operand index.
+pub(super) fn parse_flag_words(words: &[&[u8]]) -> (DeclFlags, usize) {
+    let mut flags = DeclFlags::blank();
+    let mut i = 0;
+    while i < words.len() {
+        let arg = words[i];
+        if arg == b"--" {
+            i += 1;
+            break;
+        }
+        if arg == b"-" || arg == b"+" {
+            i += 1;
+            continue;
+        }
+        if !is_flag_word(arg) {
+            break;
+        }
+        let plus = arg[0] == b'+';
+        for &c in &arg[1..] {
+            match (plus, c) {
+                (false, b'a') => flags.indexed = true,
+                (true, b'a') => flags.suppress_array = true,
+                (false, b'A') => flags.assoc = true,
+                (false, b'i') => flags.set |= VarAttrs::INTEGER,
+                (true, b'i') => {}
+                (false, b'l') => { flags.set |= VarAttrs::LOWER; flags.set &= !VarAttrs::UPPER; flags.clear |= VarAttrs::UPPER; flags.clear &= !VarAttrs::LOWER; }
+                (false, b'u') => { flags.set |= VarAttrs::UPPER; flags.set &= !VarAttrs::LOWER; flags.clear |= VarAttrs::LOWER; flags.clear &= !VarAttrs::UPPER; }
+                (false, b'r') => flags.set |= VarAttrs::READONLY,
+                (true, b'r') => {}
+                (false, b'x') => { flags.set |= VarAttrs::EXPORTED; flags.clear &= !VarAttrs::EXPORTED; flags.no_export = false; }
+                (true, b'x') => { flags.clear |= VarAttrs::EXPORTED; flags.set &= !VarAttrs::EXPORTED; flags.no_export = true; }
+                (false, b'n') => { flags.set |= VarAttrs::NAMEREF; flags.clear &= !VarAttrs::NAMEREF; }
+                (true, b'n') => { flags.clear |= VarAttrs::NAMEREF; flags.set &= !VarAttrs::NAMEREF; }
+                // `-p` listing formatters deferred to L6a-1b (V37): reject as unknown.
+                (false, b'p') => { flags.err = Some((false, b'p')); break; }
+                // `-f`/`-F` listing formatters deferred to L6a-1b (V35): reject as unknown, no side effects.
+                (false, b'f') => { flags.err = Some((false, b'f')); break; }
+                (true, b'f') => {}
+                (false, b'F') => { flags.err = Some((false, b'F')); break; }
+                (true, b'F') => {}
+                (false, b'g') => flags.global = true,
+                _ => { flags.err = Some((plus, c)); break; }
+            }
+        }
+        i += 1;
+        if flags.err.is_some() {
+            break;
+        }
+    }
+    (flags, i)
+}
+
+fn valid_ref_target(s: &[u8]) -> bool {
+    match split_sub(s) {
+        Some((base, _)) => identifier(base),
+        None => identifier(s),
+    }
+}
+
+impl Fiber {
+    /// Computes the stored scalar value for `=`/`+=` (transform, integer-sum appends, join, charge).
+    fn decl_final(&mut self, target: &[u8], prev: &[u8], rhs: &[u8], append: bool, rebinding_n: bool) -> Result<KBytes, Fail> {
+        if append && !rebinding_n && self.arrays.has_attr(target, VarAttrs::INTEGER) {
+            let a = self.eval_arith_str(prev).unwrap_or(0.0);
+            let b = self.eval_arith_str(rhs).unwrap_or(0.0);
+            return Ok(crate::num::f64_to_js_text(a + b, &self.live)?.into_bytes());
+        }
+        let transformed = if rebinding_n { bytes_in(rhs, &self.live)? } else { self.apply_var_attrs(target, bytes_in(rhs, &self.live)?)? };
+        let final_val = if append {
+            let mut joined = bytes_in(prev, &self.live)?;
+            self.charge_work(1 + ((joined.len() + transformed.len()) / BYTE_CHUNK) as u64)?;
+            joined.try_extend_from_slice(&transformed)?;
+            joined
+        } else {
+            transformed
+        };
+        Ok(final_val)
+    }
+
+    /// Applies the flag attribute masks to `target`; returns the clear mask.
+    fn apply_flag_attrs(&mut self, flags: &DeclFlags, target: &[u8]) -> Result<u8, Fail> {
+        if flags.set != 0 {
+            self.arrays.set_attr(target, flags.set, &self.live)?;
+        }
+        if flags.clear != 0 {
+            self.arrays.clear_attr(target, flags.clear);
+        }
+        Ok(flags.clear)
+    }
+
+    fn exported_for(&self, flags: &DeclFlags, name: &[u8], prev_exported: bool) -> bool {
+        (self.opts.allexport && !flags.no_export) || self.arrays.has_attr(name, VarAttrs::EXPORTED) || (prev_exported && flags.clear & VarAttrs::EXPORTED == 0)
+    }
+
+    /// Applies one scalar or bare operand.
+    #[inline(never)]
+    pub(super) fn apply_operand(&mut self, flags: &DeclFlags, item: &[u8]) -> Result<(), Fail> {
+        let (lhs, rhs, append) = match item.iter().position(|&b| b == b'=') {
+            Some(p) if p > 0 && item[p - 1] == b'+' => (&item[..p - 1], Some(&item[p + 1..]), true),
+            Some(p) => (&item[..p], Some(&item[p + 1..]), false),
+            None => (item, None, false),
+        };
+        if !identifier(lhs) {
+            self.diag(&[b"typeset", b": `", lhs, b"': not a valid identifier"], 1)?;
+            return Ok(());
+        }
+        let rebinding_n = flags.set & VarAttrs::NAMEREF != 0;
+        if rebinding_n {
+            if let Some(t) = rhs.filter(|t| !t.is_empty()) {
+                if !valid_ref_target(t) {
+                    self.diag(&[b"declare", b": `", t, b"': invalid variable name for name reference"], 1)?;
+                    return Ok(());
+                }
+            }
+        }
+        let local_eff = flags.local_effective(self.vm.call_depth);
+        let rebinding = rebinding_n || flags.clear & VarAttrs::NAMEREF != 0;
+        let target: KBytes = bytes_in(lhs, &self.live)?;
+        if rhs.is_some() {
+            self.readonly_fail(target.as_slice())?;
+        }
+        if local_eff {
+            self.declare_local(target.as_slice())?;
+        }
+        let clear_mask = self.apply_flag_attrs(flags, target.as_slice())?;
+        if clear_mask & VarAttrs::EXPORTED != 0 {
+            if let Some(pos) = self.env.position(target.as_slice()) {
+                if let Some((_, e)) = self.env.entry(pos) {
+                    let val = e.value.clone();
+                    self.env.replace_at(pos, EnvValue { value: val, exported: false });
+                }
+            }
+        }
+        if rhs.is_none() {
+            if flags.assoc {
+                if let Some(pos) = self.env.position(target.as_slice()) {
+                    drop(self.env.remove_at(pos));
+                }
+                self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
+                return Ok(());
+            }
+            if self.arrays.arrays.contains_key(target.as_slice()) {
+                return Ok(());
+            }
+            if flags.indexed {
+                self.arrays.ensure_indexed(target.as_slice(), &self.live)?;
+                return Ok(());
+            }
+            if local_eff {
+                return Ok(());
+            }
+            if flags.set & VarAttrs::EXPORTED != 0 {
+                self.env.set(target.as_slice(), b"", true)?;
+                return Ok(());
+            }
+            return Ok(());
+        }
+        let rhs_val = rhs.unwrap_or(b"");
+        let prev = match self.env.get(target.as_slice()) {
+            Some(e) => bytes_in(&e.value, &self.live)?,
+            None => KBytes::new_in(&self.live),
+        };
+        let final_val = self.decl_final(target.as_slice(), prev.as_slice(), rhs_val, append, rebinding_n)?;
+        self.charge_work(1 + (final_val.len() / BYTE_CHUNK) as u64)?;
+        let prev_exported = self.env.get(target.as_slice()).is_some_and(|e| e.exported);
+        let exported = self.exported_for(flags, target.as_slice(), prev_exported);
+        if flags.assoc && !rebinding {
+            if let Some(pos) = self.env.position(target.as_slice()) {
+                drop(self.env.remove_at(pos));
+            }
+            self.arrays.ensure_assoc(target.as_slice(), &self.live)?;
+        }
+        self.env.set(target.as_slice(), final_val.as_slice(), exported)?;
+        Ok(())
+    }
+}
+
+impl Fiber {
+    /// Shared option-error check for both dispatch paths; `true`: done.
+    /// The invalid-option branch records exit 2 in `decl_exit` (the expanded path discards it).
+    #[inline(never)]
+    pub(super) fn decl_precheck(&mut self, flags: &DeclFlags, decl_exit: &mut i32) -> Result<bool, Fail> {
+        if let Some((plus, c)) = flags.err {
+            let sign = if plus { b'+' } else { b'-' };
+            let opt = [sign, c];
+            self.diag(&[b"typeset: ", opt.as_slice(), b": invalid option"], 2)?;
+            *decl_exit = 2;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Fatal readonly-assignment failure for `target`, if it is readonly.
+    #[inline(never)]
+    fn readonly_fail(&self, target: &[u8]) -> Result<(), Fail> {
+        if self.is_readonly(target) {
+            Err(Fail::Readonly(bytes_in(target, &self.live)?))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn run_decl_operands(&mut self, flags: &DeclFlags, operands: &[KBytes]) -> Result<(), Fail> {
+        let mut sticky = 0;
+        for item in operands {
+            if item.as_slice() == b"--" {
+                continue;
+            }
+            self.last_exit = 0;
+            self.apply_operand(flags, item.as_slice())?;
+            if self.last_exit != 0 {
+                sticky = self.last_exit;
+            }
+        }
+        self.last_exit = sticky;
+        Ok(())
+    }
+
+    /// Entry point for the already-expanded dispatch path (`try_shell_builtin`).
+    #[inline(never)]
+    pub(super) fn exec_decl_cmd(&mut self, builtin: &[u8], args: &[KBytes]) -> Result<(), Fail> {
+        if !matches!(builtin, b"declare" | b"typeset") {
+            self.last_exit = 0;
+            return Ok(());
+        }
+        let mut words: KVec<&[u8]> = KVec::new_in(&self.scratch);
+        for a in args {
+            words.try_push(a.as_slice())?;
+        }
+        let (flags, start) = parse_flag_words(words.as_slice());
+        let mut discard_exit = 0;
+        if self.decl_precheck(&flags, &mut discard_exit)? {
+            return Ok(());
+        }
+        let operands = &args[start..];
+        if operands.is_empty() {
+            // V37/V38: bare declare/typeset listings deferred to L6a-1b (no output until then).
+            self.last_exit = 0;
+            return Ok(());
+        }
+        self.run_decl_operands(&flags, operands)
+    }
+}
+
+
+

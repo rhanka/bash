@@ -1,0 +1,9 @@
+{ "id": "l9b-s3/08-tac-multi", "title": "every operand processed, dash words are files", "tags": ["l9b-s3","tac","divergence"], "cwd": "/home/user"
+, "files": {"/home/user/f1.txt":"f1a\nf1b\nf1c\nf1d\n","/home/user/f2.txt":"f2a\nf2b\n"}
+, "steps": [
+  {"script":"tac f1.txt f2.txt"},
+  {"script":"tac f1.txt nope.txt f2.txt"},
+  {"script":"tac -s : f1.txt"},
+  {"script":"tac -- f1.txt"},
+  {"script":"tac nope.txt"}
+]}

@@ -1035,7 +1035,7 @@ impl Vfs {
             Op::ReadDirPlus(p) => {
                 let p = self.local_path(p)?;
                 let mut out = KVec::new_in(&self.scratch);
-                self.scan_dir(&p, None, |key, entry| {
+                self.scan_dir(&p, None, false, |key, entry| {
                     if let Some((name, _)) = entry {
                         let inner = self.inner.borrow();
                         let n = inner.map.get(key).ok_or(Code::Io)?;
@@ -1053,7 +1053,7 @@ impl Vfs {
             Op::CreateExclusive { path, mode, directory } => self.create_exclusive(path, mode, directory),
             Op::Chmod { path, mode } => self.set_meta(path, Some(mode), None),
             Op::Utimes { path, mtime_ms, .. } => self.set_meta(path, None, Some(mtime_ms)),
-            Op::ReadDir(p) => self.read_dir(p, |_| Ok(())),
+            Op::ReadDir(p) => self.read_dir(p, false, |_| Ok(())),
             Op::AllPaths => {
                 if self.resolve_host_mount(b"/").is_some() {
                     return Err(Code::Unsupported);
@@ -1109,7 +1109,7 @@ impl Vfs {
         let mut entries_exceeded = false;
         // Link hops of the listing lookup share the traversal work.
         self.limit_link_hops(work);
-        let result = self.read_dir(path, |is_entry| {
+        let result = self.read_dir(path, true, |is_entry| {
             if is_entry {
                 let Some(left) = entries.checked_sub(1) else {
                     entries_exceeded = true;
@@ -1127,11 +1127,12 @@ impl Vfs {
     pub(crate) fn read_dir<E: From<Code>>(
         &self,
         p: &[u8],
+        entries_first: bool,
         mut check: impl FnMut(bool) -> Result<(), E>,
     ) -> Result<Ok_, E> {
         let p = self.local_path(p)?;
         let mut out = KVec::new_in(&self.scratch);
-        self.scan_dir(&p, None, |_, entry| {
+        self.scan_dir(&p, None, entries_first, |_, entry| {
             check(entry.is_some())?;
             if let Some((name, kind)) = entry {
                 let name = bytes_in(name, &self.scratch).map_err(map_mem)?;
@@ -1144,19 +1145,29 @@ impl Vfs {
 
     /// Visit volume keys from an inclusive cursor, with names for immediate entries.
     /// The directory path must already be normalized and local.
+    /// A bounded listing starts at its directory prefix, then wraps to account for earlier keys.
     pub(crate) fn scan_dir<E: From<Code>>(
         &self,
         path: &[u8],
         start: Option<&[u8]>,
+        entries_first: bool,
         mut visit: impl FnMut(&[u8], Option<(&[u8], Kind)>) -> Result<ControlFlow<()>, E>,
     ) -> Result<(), E> {
         let inner = self.inner.borrow();
-        let key = self.dir_key(&inner, path)?;
-        let path = key.as_slice();
-        if inner.map.get(path).ok_or(Code::NotFound)?.kind() != Kind::Dir {
+        let mut dir = self.dir_key(&inner, path)?;
+        if inner.map.get(dir.as_slice()).ok_or(Code::NotFound)?.kind() != Kind::Dir {
             return Err(Code::NotDirectory.into());
         }
-        for (key, node) in inner.map.iter_from(start) {
+        let path_len = dir.len();
+        if entries_first && dir.as_slice() != b"/" {
+            dir.try_push(b'/').map_err(map_mem)?;
+        }
+        let path = &dir[..path_len];
+        let prefix = entries_first.then_some(dir.as_slice());
+        let earlier = prefix.into_iter().flat_map(|bound| {
+            inner.map.iter().take_while(move |(key, _)| key.as_slice() < bound)
+        });
+        for (key, node) in inner.map.iter_from(prefix.or(start)).chain(earlier) {
             let entry = key.strip_prefix(path)
                 .and_then(|rest| if path == b"/" { Some(rest) } else { rest.strip_prefix(b"/") })
                 .filter(|rest| !rest.is_empty() && !rest.contains(&b'/') && !rest.contains(&0))
@@ -2190,14 +2201,14 @@ mod tests {
         }
         for (i, name) in names.iter().enumerate() {
             let mut first = None;
-            v.scan_dir(b"/d", Some(name.as_bytes()), |key, _| {
+            v.scan_dir(b"/d", Some(name.as_bytes()), false, |key, _| {
                 first = Some(key.to_vec());
                 Ok::<_, Code>(ControlFlow::Break(()))
             }).expect_ok();
             assert_eq!(first.as_deref(), Some(name.as_bytes()));
             let after = std::format!("{name}x");
             let mut rest = std::vec::Vec::new();
-            v.scan_dir(b"/d", Some(after.as_bytes()), |key, _| {
+            v.scan_dir(b"/d", Some(after.as_bytes()), false, |key, _| {
                 rest.push(key.to_vec());
                 Ok::<_, Code>(ControlFlow::Continue(()))
             }).expect_ok();

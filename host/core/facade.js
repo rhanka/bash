@@ -204,8 +204,8 @@ function seedHostCommand(fs, name) {
  * Vfs's internal `vfs.op`, bypassing the public FS methods (overrides included).
  * Same bytes and order as `Shell::create`: system directories, default home/tmp,
  * device and proc entries, the working directory, then command stubs in both
- * `/bin` and `/usr/bin`. Runs synchronously on a ready store, or staged on the
- * volume's single ordered queue before compilation.
+ * `/bin` and `/usr/bin` with custom commands first. Runs synchronously on a ready
+ * store, or staged on the volume's single ordered queue before compilation.
  */
 function volWrite(vfs, inst, path, contents) {
   return inst.call(() => vfs.op({
@@ -428,7 +428,7 @@ export function createFacade(loader, { browser = false } = {}) {
         const st = fsState(branded);
         const layout = {
           defaultLayout, cwd: B.initialCwd, processInfo: v.processInfo,
-          commandNames: [...B.commandNames, ...customs.map((c) => c.name)],
+          commandNames: [...customs.map((c) => c.name), ...B.commandNames],
         };
         st.holder.stage((volInst) => seedVolumeLayout(st.vfs, volInst, layout));
       }

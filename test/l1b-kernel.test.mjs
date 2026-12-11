@@ -256,9 +256,9 @@ test("a limit result includes its name and diagnostic after ordinary heap growth
   const before = engine.usage().used;
   fiber.pushCallData(epoch, "body", new Uint8Array(2 * 65_536 + 32_768));
   assert.equal(engine.usage().used - before, 163_840n + 3n * 4n);
-  // Smallest fill that blocks the tail, measured: it holds for 147,457..163,840 B (base fb4535f:
-  // 98,305..163,840 B). L7a uses 425 B more kernel heap before this fill (Shell.create and spawn +360 B).
-  assert.equal(fill("/fill2", 147_457n).tag, "ok");
+  // The expanded command layout leaves less space for this fill. This size fits
+  // while still blocking the next tail size class.
+  assert.equal(fill("/fill2", 114_689n).tag, "ok");
   // The one-byte input fits, but the 32 KiB tail cannot grow to its next size class.
   fiber.pushCallData(epoch, "body", enc("x"));
   const result = fiber.resume(epoch, { tag: "command-exit", val: 0 });
