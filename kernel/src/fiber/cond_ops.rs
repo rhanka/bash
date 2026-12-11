@@ -1,5 +1,5 @@
 //! Binary and variable/option evaluators for `[[ ... ]]` (`cond.rs`, §5.7.2–§5.7.3).
-use super::super::array::{index_from_end, ShellArray, VarAttrs};
+use super::super::array::{index_from_end, ShellArray};
 use super::super::expand::{number, strip_key_quotes, BYTE_CHUNK};
 use super::super::param::split_sub;
 use super::super::predicate::{cmp_utf16_bytes, parse_cond_int_fallback};
@@ -54,9 +54,8 @@ impl Fiber {
         if let Some(list) = self.call_stack(&resolved)? { return Ok(!list.is_empty()); }
         if matches!(resolved.as_slice(), b"?" | b"#" | b"@" | b"$" | b"-" | b"BASHPID" | b"RANDOM" | b"SECONDS" | b"PPID" | b"UID" | b"EUID" | b"BASH_VERSION") { return Ok(true); }
         if resolved.as_slice() == b"_" { return Ok(self.last_arg.is_some()); }
-        if let Some(n) = crate::util::parse_u64(&resolved) { return Ok(n != 0 && n <= self.params.len() as u64); }
-        if self.has_var_or_nonempty_array(&resolved) { return Ok(true); }
-        Ok(resolved.as_slice() != name && self.arrays.has_attr(name, VarAttrs::NAMEREF))
+        if let Some(n) = crate::util::parse_u64(&resolved) { return Ok(n == 0 || n <= self.params.len() as u64); }
+        Ok(self.has_var_or_nonempty_array(&resolved))
     }
 
     #[inline(never)]
