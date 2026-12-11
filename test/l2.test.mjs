@@ -37,6 +37,8 @@ test("the generated registry sorts standard commands and filters each shell", as
   assert.deepEqual(bash.getCommandNames(), ["base64", "basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "seq", "sleep", "tail", "wc", "yes"]);
   assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "rev", "tac", "tail", "wc"]);
   assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "printf", "pwd", "rev", "tac", "tail", "wc"]);
+  assert.deepEqual(getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "nl", "printf", "pwd", "rev", "tac", "tail", "wc"]);
+  assert.deepEqual(bash.getCommandNames(), ["basename", "cat", "cut", "echo", "egrep", "env", "fgrep", "grep", "head", "ls", "nl", "printf", "pwd", "rev", "tac", "tail", "wc"]);
   assert.deepEqual(await bash.fs.readdir("/bin"), [...COMMAND_NAMES]);
   const restricted = new Bash({ commands: [] });
   assert.deepEqual(restricted.getCommandNames(), []);
@@ -87,7 +89,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.deepEqual([names.length, new Set(names).size], [229, 229]);
+  assert.deepEqual([names.length, new Set(names).size], [231, 231]);
   assert.equal(names[0], "bash:cmd:SimpleCommand");
   assert.deepEqual(names.slice(181), [
     "cmd:flag:base64:-d", "cmd:flag:base64:-w",
@@ -106,6 +108,7 @@ test("coverage uses stable ids and records flag occurrences in argument order", 
     "cmd:flag:head:-n", "cmd:flag:head:-c", "cmd:flag:head:-q", "cmd:flag:head:-v",
     "cmd:flag:sort:-r", "cmd:flag:sort:-n", "cmd:flag:sort:-u", "cmd:flag:sort:-f", "cmd:flag:sort:-h", "cmd:flag:sort:-V", "cmd:flag:sort:-d", "cmd:flag:sort:-M", "cmd:flag:sort:-b", "cmd:flag:sort:-s", "cmd:flag:sort:-k", "cmd:flag:sort:-t",
     "cmd:flag:seq:-w", "cmd:flag:seq:-s",
+    "cmd:flag:nl:-b", "cmd:flag:nl:-n", "cmd:flag:nl:-w", "cmd:flag:nl:-s", "cmd:flag:nl:-v", "cmd:flag:nl:-i",
     "cmd:flag:tail:-n", "cmd:flag:tail:-c", "cmd:flag:tail:-q", "cmd:flag:tail:-v",
     "cmd:flag:tr:-c", "cmd:flag:tr:-C", "cmd:flag:tr:-d", "cmd:flag:tr:-s",
     "cmd:flag:tee:-a",
