@@ -224,6 +224,28 @@ impl Fiber {
     }
 
     #[inline(never)]
+    fn compgen_push_cand(&mut self, st: &mut CompgenState, cand: &[u8]) -> Result<(), Fail> {
+        self.charge_work(1 + (cand.len() / BYTE_CHUNK) as u64)?;
+        let cap = self.shell.lim.vals[limits::I_ARRAY_ELEMENTS];
+        if st.candidates.len() as u64 >= cap {
+            let mut text = bytes_in(b"compgen: array element limit exceeded (", &self.live)?;
+            text.try_extend_from_slice(super::super::expand::number(cap as i64).bytes())?;
+            text.try_push(b')')?;
+            return Err(Fail::CmdLimit { text, limit: "maxArrayElements" });
+        }
+        st.candidates.try_push(bytes_in(cand, &self.live)?)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn compgen_charge_sort(&mut self, k: usize) -> Result<(), Fail> {
+        if k > 1 {
+            self.charge_work(1 + (k as u64 * (1 + ilog2(k as u64))) / 16)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
     fn compgen_generate(&mut self, _st: &mut CompgenState) -> Result<(), Fail> {
         Ok(())
     }
@@ -239,10 +261,70 @@ impl Fiber {
         Ok(None)
     }
 }
+fn compgen_listing_needed(st: &CompgenState) -> bool {
+    st.opt_default
+        || st.opt_dirnames
+        || st.actions.iter().any(|a| matches!(a.as_slice(), b"file" | b"directory"))
+}
+
 impl CompgenFrame {
-    fn step(&mut self, _ctx: &mut CmdCtx<'_>, _outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
-        _ctx.fiber.compgen_generate(&mut self.state)?;
-        match _ctx.fiber.compgen_advance(&mut self.state)? {
+    fn store(&mut self, fiber: &mut Fiber, kind: u8, res: Result<VfsReply, crate::fs::Code>) -> Result<(), Fail> {
+        if kind == 0 {
+            self.state.main_entries = Some(match res {
+                Ok(VfsReply::Entries(list)) => list,
+                _ => KVec::new_in(&fiber.live),
+            });
+            return Ok(());
+        }
+        self.state.path_idx += 1;
+        if let Ok(VfsReply::EntriesPlus(list)) = res {
+            for (name, stat) in list.iter() {
+                fiber.charge_work(1)?;
+                if stat.kind == Kind::File && stat.mode & 0o111 != 0 {
+                    self.state.path_names.try_push(bytes_in(name, &fiber.live)?)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
+        loop {
+            if let Some((kind, mut access)) = self.probe.take() {
+                match access.poll(ctx, outcome.take())? {
+                    VfsPoll::Pending(poll) => {
+                        self.probe = Some((kind, access));
+                        return Ok(poll);
+                    }
+                    VfsPoll::Ready(res) => self.store(ctx.fiber, kind, res)?,
+                }
+            }
+            if self.probe.is_none() {
+                if self.state.main_entries.is_none() && compgen_listing_needed(&self.state) {
+                    let display: KBytes = match self.state.word.as_ref() {
+                        Some(w) => match w.iter().rposition(|&b| b == b'/') {
+                            Some(i) => bytes_in(&w[..=i], &ctx.fiber.live)?,
+                            None => bytes_in(b".", &ctx.fiber.live)?,
+                        },
+                        None => bytes_in(b".", &ctx.fiber.live)?,
+                    };
+                    ctx.fiber.charge_work(1 + (display.len() / BYTE_CHUNK) as u64)?;
+                    let access = VfsAccess::read_dir(ctx, &display, false)?;
+                    self.probe = Some((0, access));
+                    continue;
+                }
+                if self.state.path_idx < self.state.path_dirs.len() {
+                    let dir = bytes_in(&self.state.path_dirs[self.state.path_idx], &ctx.fiber.live)?;
+                    ctx.fiber.charge_work(1 + (dir.len() / BYTE_CHUNK) as u64)?;
+                    let access = VfsAccess::read_dir(ctx, &dir, true)?;
+                    self.probe = Some((1, access));
+                    continue;
+                }
+            }
+            break;
+        }
+        ctx.fiber.compgen_generate(&mut self.state)?;
+        match ctx.fiber.compgen_advance(&mut self.state)? {
             Advance::Finished(code) => Ok(CmdPoll::Done(code)),
             _ => Ok(CmdPoll::Done(0)),
         }
