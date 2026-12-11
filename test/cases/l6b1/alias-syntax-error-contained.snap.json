@@ -1,0 +1,117 @@
+{
+  "case": "l6b1/alias-syntax-error-contained",
+  "caseHash": "b86f3fd573b19668c1bfafda1e81cc42f35ff715113504c596021ac8f38a76a6",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "expand_aliases:globskipdots",
+        "BASH_ALIAS_bad": "if",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "Parse error at 1:3: Expected THEN, got EOF\n",
+      "stdout": "survived:1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "expand_aliases:globskipdots",
+        "BASH_ALIAS_bad": "if",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "Parse error at 1:3: Expected THEN, got EOF\n",
+      "stdout": "survived:1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "expand_aliases:globskipdots",
+        "BASH_ALIAS_bad": "if",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "Parse error at 1:3: Expected THEN, got EOF\n",
+      "stdout": "survived:1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "expand_aliases:globskipdots",
+        "BASH_ALIAS_bad": "if",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "bash: eval: Parse error at 1:3: Expected THEN, got EOF\n",
+      "stdout": "survived:1\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "expand_aliases:globskipdots",
+        "BASH_ALIAS_bad": "if",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/w",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/w",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "bash: ./s.sh: Parse error at 1:3: Expected THEN, got EOF\n",
+      "stdout": "survived:1\n"
+    }
+  ]
+}
