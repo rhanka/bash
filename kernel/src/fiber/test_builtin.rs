@@ -1,6 +1,6 @@
 //! Iterative, host-suspendable evaluator for the `test` and `[` builtins.
 use super::file_pred::{file_bin_op_of, FileBinProbe};
-use super::predicate::{binary_op_of_arg, cmp_utf16_bytes, is_char_device, parse_test_int, test_predicate, TestOp};
+use super::predicate::{cmp_utf16_bytes, is_char_device, parse_test_int, test_predicate, TestOp};
 use super::syntax::CondBinOp;
 use super::*;
 use crate::cmd::{VfsAccess, VfsPoll, VfsReply};
@@ -38,6 +38,25 @@ fn push_node(nodes: &mut KVec<Node>, kind: NodeKind) -> Result<usize, Fail> {
 fn arg_is(args: &[KBytes], i: usize, w: &[u8]) -> bool { args.get(i).is_some_and(|a| a.as_slice() == w) }
 
 fn follow_ok(args: &[KBytes], i: usize) -> bool { i >= args.len() || arg_is(args, i, b"-a") || arg_is(args, i, b"-o") || arg_is(args, i, b")") }
+
+fn binary_op_of_arg(op: &[u8]) -> Option<CondBinOp> {
+    Some(match op {
+        b"=" | b"==" => CondBinOp::StrEq,
+        b"!=" => CondBinOp::StrNe,
+        b"<" => CondBinOp::StrLt,
+        b">" => CondBinOp::StrGt,
+        b"-eq" => CondBinOp::Eq,
+        b"-ne" => CondBinOp::Ne,
+        b"-lt" => CondBinOp::Lt,
+        b"-le" => CondBinOp::Le,
+        b"-gt" => CondBinOp::Gt,
+        b"-ge" => CondBinOp::Ge,
+        b"-nt" => CondBinOp::Nt,
+        b"-ot" => CondBinOp::Ot,
+        b"-ef" => CondBinOp::Ef,
+        _ => return None,
+    })
+}
 
 fn unary_kind(w: &[u8]) -> Option<UnKind> {
     Some(match w {

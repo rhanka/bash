@@ -160,25 +160,6 @@ fn parse_leading_radix(rest: &[u8]) -> i64 {
     acc
 }
 
-pub(crate) fn binary_op_of_arg(op: &[u8]) -> Option<CondBinOp> {
-    Some(match op {
-        b"=" | b"==" => CondBinOp::StrEq,
-        b"!=" => CondBinOp::StrNe,
-        b"<" => CondBinOp::StrLt,
-        b">" => CondBinOp::StrGt,
-        b"-eq" => CondBinOp::Eq,
-        b"-ne" => CondBinOp::Ne,
-        b"-lt" => CondBinOp::Lt,
-        b"-le" => CondBinOp::Le,
-        b"-gt" => CondBinOp::Gt,
-        b"-ge" => CondBinOp::Ge,
-        b"-nt" => CondBinOp::Nt,
-        b"-ot" => CondBinOp::Ot,
-        b"-ef" => CondBinOp::Ef,
-        _ => return None,
-    })
-}
-
 /// Resumes one pending `VfsAccess::stat` for `Frame::Conditional`, storing its `Stat` on `Vm`.
 pub(super) struct StatProbe {
     pub(super) access: VfsAccess,
