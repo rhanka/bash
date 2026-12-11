@@ -61,6 +61,8 @@ indexing for top-level strings, and registered divergences V42-V44.
 ## Feedback Loop
 - Review 129 R3 confirms that all behavioral blockers are closed. The conductor
   approval of scope exception `BR06b1-EX1` is pending.
+- Review 129 R4 confirms that there are no behavioral blockers. Its sole
+  blocking finding is the pending conductor approval of `BR06b1-EX1`.
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
@@ -84,6 +86,9 @@ indexing for top-level strings, and registered divergences V42-V44.
 - [x] **Lot 4 — Review 129 R2 fix round**
   - [x] Limit replay to the six S4 cases and assert V44 coverage counts per case.
 - [x] **Lot 5 — Review 129 R3 behavior scope**
+  - [x] Confirm the review identifies no remaining behavioral blocker.
+- [x] **Lot 6 — Review 129 R4 behavior scope**
+  - [x] Merge `origin/main` with the owner's slice-cap amendment (PR #139).
   - [x] Confirm the review identifies no remaining behavioral blocker.
 - [x] **Lot N — Final validation**
   - [x] Merge `origin/main`; `make size` run: all caps and r1-r10 pass, the
