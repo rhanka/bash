@@ -562,7 +562,7 @@ impl Fiber {
 
     /// Follows the nameref chain for `name`; `None` after emitting the circular diagnostic.
     #[inline(never)]
-    fn ref_end(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
+    pub(super) fn ref_end(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
         match self.ref_chain(name)? {
             Some(e) => Ok(Some(e)),
             None => {
