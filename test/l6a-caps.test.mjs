@@ -41,3 +41,29 @@ for (const [script, limit, value, label] of [
     assert.equal((await bash.exec("echo alive")).stdout, "alive\n");
   });
 }
+
+test("eval keeps 10,000 runtime frames on the VM stack", async () => {
+  const script = 'd=0; rec=\'((d++)); if ((d==10000)); then eval "echo reached:$d"; else eval "$rec"; fi\'; eval "$rec"';
+  for (const [maxSourceDepth, exitCode] of [[10001, 0], [10000, 126]]) {
+    const bash = kernelBash({ executionLimitProfile: "normal", executionLimits: {
+      maxSourceDepth, maxCommandCount: 50000, maxWorkUnits: 5000000,
+    } });
+    const result = await bash.exec(script);
+    assert.equal(result.exitCode, exitCode, result.stderr);
+    assert.equal(result.stdout, exitCode === 0 ? "reached:10000\n" : "");
+    assert.equal(result.env.d, "10000");
+  }
+});
+
+test("10,000 executable child scripts return through VM frames", async () => {
+  const content = '((++d)); if ((d==10000)); then echo reached:$d; else /r; fi';
+  const bash = kernelBash({
+    files: { "/r": { content, mode: 493 } },
+    executionLimitProfile: "normal",
+    executionLimits: { maxSourceDepth: 10001, maxCommandCount: 50000, maxWorkUnits: 5000000 },
+  });
+  const child = await bash.exec("export d=0; /r");
+  assert.equal(child.exitCode, 0, child.stderr);
+  assert.equal(child.stdout, "reached:10000\n");
+  assert.equal(child.env.d, "0");
+});

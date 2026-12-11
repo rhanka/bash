@@ -1603,6 +1603,7 @@ impl Fiber {
     fn end_fail(&mut self, fail: Fail) -> Step {
         let lim = self.shell.lim.vals;
         let mut text = Diagnostic::new();
+        let runtime_depth = matches!(fail, Fail::SourceDepth(_) | Fail::EvalDepth { trap: false, .. });
         let label = match fail {
             Fail::Output => {
                 text.push(b"bash: ");
@@ -1653,7 +1654,7 @@ impl Fiber {
                     text.push_u64(lim[index]);
                     text.push(b" bytes)\n");
                 }
-                self.finish_msg(126, Status::LimitExceeded, Some(limits::name_of(limits::id_of_index(index))), true, &[b"bash: ", &name, text.bytes()]);
+                self.finish_msg(126, Status::LimitExceeded, Some(limits::name_of(limits::id_of_index(index))), false, &[b"bash: ", &name, text.bytes()]);
                 return self.done_step();
             }
             Fail::SourceBytes(cap) => {
@@ -1814,7 +1815,7 @@ impl Fiber {
             text.push(label.as_bytes());
             text.push(b" exceeded\n");
         }
-        self.finish_msg(126, Status::LimitExceeded, Some(label), true, &[text.bytes()]);
+        self.finish_msg(126, Status::LimitExceeded, Some(label), !runtime_depth, &[text.bytes()]);
         self.done_step()
     }
 
