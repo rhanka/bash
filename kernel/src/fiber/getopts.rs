@@ -16,11 +16,21 @@ enum Ci {
     Bad,
 }
 
-/// JS `parseInt(s, 10)` prefix: leading whitespace, sign, digit prefix.
+/// JS `parseInt(s, 10)` prefix: leading JS whitespace scalars (the
+/// ECMAScript WhiteSpace and LineTerminator sets, recorded in
+/// `getopts-optind-unicode-ws`), sign, digit prefix.
 fn parse_int_prefix(s: &[u8]) -> Option<i64> {
     let mut i = 0usize;
-    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
-        i += 1;
+    'ws: for chunk in s.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if !matches!(c, '\u{9}'..='\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}') {
+                break 'ws;
+            }
+            i += c.len_utf8();
+        }
+        if !chunk.invalid().is_empty() {
+            break;
+        }
     }
     let neg = s.get(i) == Some(&b'-');
     if matches!(s.get(i), Some(b'-' | b'+')) {
