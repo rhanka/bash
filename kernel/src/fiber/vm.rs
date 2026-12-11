@@ -2852,7 +2852,16 @@ impl Fiber {
         Ok(core::mem::replace(args, KVec::new_in(&self.live)))
     }
 
-    fn invoke(&mut self, command: Dispatch, name: &[u8], args: KVec<KBytes>) -> Result<Flow, Fail> {
+    #[inline(never)]
+    fn invoke_resolved(&mut self, replace: bool, command: Dispatch, name: &[u8], args: KVec<KBytes>, path: Option<KBytes>) -> Result<Flow, Fail> {
+        if replace {
+            if matches!(command, Dispatch::Custom) && !self.shell.granted(G_CUSTOM) {
+                self.last_exit = 126;
+                self.write_out(Chan::Stderr, b"bash: permission denied\n")?;
+                return self.exec_resolution_failure(true);
+            }
+            self.vm.frames.try_push(Frame::ExecEnd)?;
+        }
         match command {
             Dispatch::Custom => self.custom_call(name, args),
             Dispatch::Kernel(spec) => {
@@ -2871,8 +2880,9 @@ impl Fiber {
                 self.invoke_kernel_cmd(spec, args)
             }
             Dispatch::Script => {
-                self.command_error(name, b"command not found", 127)?;
-                Ok(Flow::Next)
+                let path = path.ok_or(Fail::Mem(MemError::Ceiling))?;
+                let display = if name.contains(&b'/') { name } else { &path };
+                self.exec_script(bytes_in(display, &self.live)?, path, args)
             }
         }
     }
@@ -2956,12 +2966,12 @@ impl Fiber {
     fn explicit_path(
         &mut self,
         original: &[u8],
-        path: &[u8],
+        path: KBytes,
         search: &mut PathSearch,
         args: &mut KVec<KBytes>,
         last_arg: &mut KBytes,
     ) -> Result<Option<Flow>, Fail> {
-        let outcome = match self.stat_lookup(search, path)? {
+        let outcome = match self.stat_lookup(search, &path)? {
             Lookup::Ready(outcome) => outcome,
             Lookup::Suspend(path) => return self.emit_resolve(path),
         };
@@ -2969,18 +2979,13 @@ impl Fiber {
         match outcome {
             ResolveOutcome::File(mode) => {
                 let base = path.rsplit(|&c| c == b'/').next().unwrap_or_default();
-                if let Some(command) = self.file_dispatch(path, base, mode) {
-                    return self
-                        .invoke(
-                            command,
-                            if matches!(command, Dispatch::Script) {
-                                original
-                            } else {
-                                base
-                            },
-                            args,
-                        )
-                        .map(Some);
+                if let Some(command) = self.file_dispatch(&path, base, mode) {
+                    let replace = search.mode.exec_replace;
+                    return if matches!(command, Dispatch::Script) {
+                        self.invoke_resolved(replace, command, original, args, Some(path))
+                    } else {
+                        self.invoke_resolved(replace, command, base, args, None)
+                    }.map(Some);
                 }
                 self.command_error(original, b"Permission denied", 126)?;
             }
@@ -2991,7 +2996,7 @@ impl Fiber {
                 self.command_error(original, b"Permission denied", 126)?
             }
         }
-        Ok(Some(Flow::Next))
+        self.exec_resolution_failure(search.mode.exec_replace).map(Some)
     }
 
     fn resolve_path(&self, cwd: &[u8], name: &[u8]) -> Result<KBytes, Fail> {
@@ -3009,7 +3014,7 @@ impl Fiber {
         if name.is_empty() {
             return Ok(Some(Find::Ready(None)));
         }
-        if !search.started {
+        if !search.started && !search.mode.default_path && search.mode.query == 0 {
             let recorded: Option<KBytes> = self
                 .shell
                 .paths
@@ -3023,6 +3028,7 @@ impl Fiber {
                     Lookup::Ready(outcome) => {
                         search.started = true;
                         if let Some(command) = self.lookup_outcome(&path, name, outcome) {
+                            search.matched = Some(path);
                             return Ok(Some(Find::Ready(Some(command))));
                         }
                         self.shell.paths.borrow_mut().remove(name);
@@ -3032,10 +3038,10 @@ impl Fiber {
                 None => search.started = true,
             }
         }
-        let path = self
-            .env
-            .get(b"PATH")
-            .map_or(b"/usr/bin:/bin".as_slice(), |e| &e.value);
+        search.started = true;
+        let path = if search.mode.default_path { b"/usr/bin:/bin" } else {
+            self.env.get(b"PATH").map_or(b"/usr/bin:/bin".as_slice(), |e| &e.value)
+        };
         loop {
             if let Some((dir, left)) = &mut search.candidate {
                 if !self.pay_bytes(left) {
@@ -3047,10 +3053,10 @@ impl Fiber {
                     Lookup::Ready(outcome) => {
                         search.candidate = None;
                         if let Some(command) = self.lookup_outcome(&resolved, name, outcome) {
-                            self.shell
-                                .paths
-                                .borrow_mut()
-                                .try_insert(bytes_in(name, &self.shell.meta)?, resolved)?;
+                            if !search.mode.default_path && search.mode.query == 0 {
+                                self.shell.paths.borrow_mut().try_insert(bytes_in(name, &self.shell.meta)?, bytes_in(&resolved, &self.shell.meta)?)?;
+                            }
+                            search.matched = Some(resolved);
                             return Ok(Some(Find::Ready(Some(command))));
                         }
                     }
