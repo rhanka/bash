@@ -185,17 +185,21 @@ impl Fiber {
         let script = matches!(self.vm.frames.last(), Some(Frame::ScriptEnd(_)));
         let kind = if trap_flags != 0 {
             ProgKind::Trap { flags: trap_flags, saved_exit: trap_exit }
-        } else if src_rc.is_some() {
-            ProgKind::Source { prior_source: self.vm.cur_source.clone(), saved_pos: None }
-        } else if script { ProgKind::Script } else { ProgKind::Eval };
-        let mut pe = KBox::try_new_in(ProgEnd { prior, kind }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
-        if let ProgKind::Source { saved_pos, .. } = &mut pe.kind {
-            if let Some(args) = extra_args.filter(|a| !a.is_empty()) {
-                *saved_pos = Some(self.enter_source_params(args)?);
-            }
-            self.vm.cur_source = src_rc;
+        } else if let Some(source) = src_rc {
+            let saved_pos = match extra_args {
+                Some(args) if !args.is_empty() => Some(self.enter_source_params(args)?),
+                _ => None,
+            };
+            let prior_source = self.vm.cur_source.replace(source);
             self.vm.source_frames += 1;
-        }
+            ProgKind::Source { prior_source, saved_pos }
+        } else if script { ProgKind::Script } else { ProgKind::Eval };
+        let pe = KBox::try_new_in(ProgEnd { prior, kind }, &self.live).map_err(|(frame, error)| {
+            if let ProgKind::Source { prior_source, saved_pos } = frame.kind {
+                let _ = reserve_scope(|| self.leave_source(prior_source, saved_pos));
+            }
+            Fail::Mem(error)
+        })?;
         let in_cond = trap_flags == 0 && self.cur_in_cond();
         self.switch_program(prog);
         if !matches!(pe.kind, ProgKind::Script) { self.vm.source_depth += 1; }
@@ -212,12 +216,8 @@ impl Fiber {
         match kind {
             ProgKind::Eval | ProgKind::Script => {}
             ProgKind::Source { prior_source, saved_pos } => {
-                self.vm.source_frames = self.vm.source_frames.saturating_sub(1);
-                self.vm.cur_source = prior_source;
-                if let Some(sp) = saved_pos {
-                    let res = self.exit_source_params(sp);
-                    if check_budget { res?; }
-                }
+                let res = self.leave_source(prior_source, saved_pos);
+                if check_budget { res?; }
             }
             ProgKind::Trap { flags, saved_exit } => {
                 let f = if check_budget { flags } else { flags | trap_exec::TRAP_UNWIND };
@@ -226,5 +226,14 @@ impl Fiber {
             }
         }
         Ok(())
+    }
+
+    fn leave_source(&mut self, prior_source: Option<KRc<KBytes>>, saved_pos: Option<SavedSourceParams>) -> Result<(), Fail> {
+        self.vm.source_frames = self.vm.source_frames.saturating_sub(1);
+        self.vm.cur_source = prior_source;
+        match saved_pos {
+            Some(saved) => self.exit_source_params(saved),
+            None => Ok(()),
+        }
     }
 }
