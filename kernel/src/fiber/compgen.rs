@@ -339,12 +339,16 @@ impl Fiber {
         Ok(out)
     }
 
-    /// One piece through the ordinary fields job with globbing turned off for this call.
+    /// Snapshot-pinned coverage: piece expansion fires no coverage hits at all.
     #[inline(never)]
     fn compgen_piece_run(&mut self, prog: &Program, wid: WordId, slot: &mut Option<KBox<WordEval>>, out: &mut KVec<KBytes>) -> Result<bool, Fail> {
         let was = self.opts.noglob;
         self.opts.noglob = true;
-        let r = self.fields_job(&prog.ast, wid, slot, out);
+        let r = (|| -> Result<bool, Fail> {
+            let Some(ev) = self.fields_word_job(&prog.ast, slot, Src::Word(wid))? else { return Ok(false) };
+            self.finish_fields(&prog.ast, &ev.segs, out, false)?;
+            Ok(true)
+        })();
         self.opts.noglob = was;
         r
     }
@@ -403,7 +407,6 @@ impl Fiber {
                     }
                 }
                 if let Some(u) = literal {
-                    self.hit("bash:expansion:word_glob")?;
                     if st.word.as_ref().is_none_or(|w| u.starts_with(w)) {
                         self.compgen_push_cand(st, &u)?;
                     }
