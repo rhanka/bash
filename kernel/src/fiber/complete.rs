@@ -33,15 +33,16 @@ fn opt_valid(name: &[u8]) -> bool {
 /// Validated `-o` names are bare words and need no quoting.
 fn render_spec(
     out: &mut KBytes,
-    options: &KVec<KBytes>,
+    args: &[KBytes],
+    options: &[usize],
     action: Option<&[u8]>,
     wordlist: Option<&[u8]>,
     function: Option<&[u8]>,
     command: Option<&[u8]>,
 ) -> Result<(), Fail> {
-    for o in options.iter() {
+    for &idx in options {
         out.try_extend_from_slice(b" -o ")?;
-        out.try_extend_from_slice(o)?;
+        out.try_extend_from_slice(args.get(idx).map(KBytes::as_slice).unwrap_or(b""))?;
     }
     let field = |out: &mut KBytes, flag: &[u8], v: Option<&[u8]>| -> Result<(), Fail> {
         if let Some(v) = v {
@@ -55,6 +56,11 @@ fn render_spec(
     field(out, b" -F ", function)?;
     field(out, b" -C ", command)?;
     Ok(())
+}
+
+#[inline(never)]
+fn arg_at<'a>(args: &'a [KBytes], o: Option<usize>) -> Option<&'a [u8]> {
+    o.and_then(|i| args.get(i)).map(KBytes::as_slice)
 }
 
 impl Fiber {
@@ -314,11 +320,11 @@ impl Fiber {
         if compopt {
             return self.exec_compopt(args);
         }
-        let (mut wordlist, mut function, mut command, mut action): (Option<KBytes>, Option<KBytes>, Option<KBytes>, Option<KBytes>) =
+        let (mut wordlist, mut function, mut command, mut action): (Option<usize>, Option<usize>, Option<usize>, Option<usize>) =
             (None, None, None, None);
-        let mut options: KVec<KBytes> = KVec::new_in(&self.live);
+        let mut options: KVec<usize> = KVec::new_in(&self.scratch);
         let mut names: KVec<usize> = KVec::new_in(&self.scratch);
-        let (mut print, mut remove, mut default, mut seen_f, mut end_of_opts) = (false, false, false, false, false);
+        let (mut print, mut remove, mut default, mut end_of_opts) = (false, false, false, false);
         let mut i = 0;
         while let Some(arg) = args.get(i) {
             let a = arg.as_slice();
@@ -330,33 +336,33 @@ impl Fiber {
             }
             match a {
                 b"--" => end_of_opts = true,
-                b"-p" => print = true,
-                b"-r" => remove = true,
-                b"-D" => default = true,
-                b"-E" | b"-I" => {}
-                b"-W" | b"-F" | b"-C" | b"-A" | b"-G" | b"-X" | b"-P" | b"-S" | b"-o" => {
-                    let Some(v) = args.get(i).map(KBytes::as_slice) else {
-                        return self.comp_diag(&[b"complete: ", a, b": option requires an argument"], 2);
-                    };
-                    self.charge_work(1 + v.len() as u64 / BYTE_CHUNK as u64)?;
-                    i += 1;
-                    match a.get(1) {
-                        Some(b'W') => wordlist = Some(bytes_in(v, &self.live)?),
-                        Some(b'F') => {
-                            function = Some(bytes_in(v, &self.live)?);
-                            seen_f = true;
-                        }
-                        Some(b'C') => command = Some(bytes_in(v, &self.live)?),
-                        Some(b'A') => action = Some(bytes_in(v, &self.live)?),
-                        Some(b'o') => {
-                            if !opt_valid(v) {
-                                return self.comp_diag(&[b"complete: ", v, b": invalid option name"], 2);
+                [b'-', flag] => match flag {
+                    b'p' => print = true,
+                    b'r' => remove = true,
+                    b'D' => default = true,
+                    b'E' | b'I' => {}
+                    b'W' | b'F' | b'C' | b'A' | b'G' | b'X' | b'P' | b'S' | b'o' => {
+                        let Some(v) = args.get(i).map(KBytes::as_slice) else {
+                            return self.comp_diag(&[b"complete: ", a, b": option requires an argument"], 2);
+                        };
+                        self.charge_work(1 + v.len() as u64 / BYTE_CHUNK as u64)?;
+                        match flag {
+                            b'W' => wordlist = Some(i),
+                            b'F' => function = Some(i),
+                            b'C' => command = Some(i),
+                            b'A' => action = Some(i),
+                            b'o' => {
+                                if !opt_valid(v) {
+                                    return self.comp_diag(&[b"complete: ", v, b": invalid option name"], 2);
+                                }
+                                options.try_push(i)?;
                             }
-                            options.try_push(bytes_in(v, &self.live)?)?;
+                            _ => {} // `-G`/`-X`/`-P`/`-S` consume and vanish.
                         }
-                        _ => {} // `-G`/`-X`/`-P`/`-S` consume and vanish.
+                        i += 1;
                     }
-                }
+                    _ => {}
+                },
                 _ if a.first() == Some(&b'-') => {}
                 _ => names.try_push(i - 1)?,
             }
@@ -382,33 +388,19 @@ impl Fiber {
         if default {
             self.vm.comp_default.clear();
             self.vm.comp_default.try_push(1)?;
-            render_spec(
-                &mut self.vm.comp_default,
-                &options,
-                action.as_ref().map(KBytes::as_slice),
-                wordlist.as_ref().map(KBytes::as_slice),
-                function.as_ref().map(KBytes::as_slice),
-                command.as_ref().map(KBytes::as_slice),
-            )?;
+            render_spec(&mut self.vm.comp_default, args, &options, arg_at(args, action), arg_at(args, wordlist), arg_at(args, function), arg_at(args, command))?;
             self.last_exit = 0;
             return Ok(());
         }
         if names.is_empty() {
-            if seen_f {
+            if function.is_some() {
                 return self.comp_diag(&[b"complete: -F: option requires a command name"], 2);
             }
             self.last_exit = 0;
             return Ok(());
         }
         let mut blob = KBytes::new_in(&self.live);
-        render_spec(
-            &mut blob,
-            &options,
-            action.as_ref().map(KBytes::as_slice),
-            wordlist.as_ref().map(KBytes::as_slice),
-            function.as_ref().map(KBytes::as_slice),
-            command.as_ref().map(KBytes::as_slice),
-        )?;
+        render_spec(&mut blob, args, &options, arg_at(args, action), arg_at(args, wordlist), arg_at(args, function), arg_at(args, command))?;
         for &idx in &names {
             let Some(name) = args.get(idx) else { continue };
             self.charge_work(1 + name.len() as u64 / BYTE_CHUNK as u64)?;
