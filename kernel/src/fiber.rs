@@ -4,7 +4,7 @@ use crate::cmd::{CmdCtx, CmdFrame, CmdPoll};
 use crate::fs::{BatchList, BatchOk, BatchOp, BatchResult, Code};
 use crate::limits::{
     self, I_ARRAY_ELEMENTS, I_CALL_DEPTH, I_COMMAND_COUNT, I_EXEC_DEPTH, I_FS_BYTES, I_INPUT_BYTES,
-    I_LIVE_BYTES, I_OUTPUT_SIZE, I_SOURCE_BYTES, I_SOURCE_DEPTH, I_STRING_LENGTH, I_WORK_UNITS,
+    I_LIVE_BYTES, I_OUTPUT_SIZE, I_SOURCE_BYTES, I_STRING_LENGTH, I_WORK_UNITS,
 };
 use crate::mem::{
     reserve_scope, Budget, KBox, KBytes, KChunks, KRc, KString, KVec, LimitId, MemError, MemResult,
@@ -1643,7 +1643,7 @@ impl Fiber {
             }
             Fail::ProgramLimit { name, index } => {
                 text.push(b": ");
-                if index == I_SOURCE_DEPTH {
+                if index == array::I_SOURCE_DEPTH {
                     text.push(b"maximum nesting depth (");
                     text.push_u64(lim[index]);
                     text.push(b") exceeded, increase executionLimits.maxSourceDepth\n");
