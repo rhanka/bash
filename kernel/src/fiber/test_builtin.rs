@@ -158,16 +158,20 @@ fn parse_entry(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) ->
     if n == 0 { return Ok(Ok(push_node(nodes, NodeKind::False)?)); }
     if n == 1 { return Ok(Ok(push_node(nodes, NodeKind::Str(0))?)); }
     if n == 2 && args[0].as_slice() != b"(" { return Ok(Ok(unary2_node(args, nodes)?)); }
-    if n == 3 {
-        if let Some(op) = binary_op_of_arg(args[1].as_slice()) { return Ok(Ok(push_node(nodes, NodeKind::Binary(op, 0, 2, true))?)); }
-    }
-    if n == 4 && args[0].as_slice() == b"!" {
-        if let Some(op) = binary_op_of_arg(args[2].as_slice()) {
-            let b = push_node(nodes, NodeKind::Binary(op, 1, 3, true))?;
-            return Ok(Ok(push_node(nodes, NodeKind::Not(b))?));
+    match parse_descent(ctx, args, nodes)? {
+        Err(e) => Ok(Err(e)),
+        Ok(root) => {
+            let t = match nodes[root].kind {
+                NodeKind::Binary(..) if n == 3 => Some(root),
+                NodeKind::Not(inner) if n == 4 && args[0].as_slice() == b"!" => Some(inner),
+                _ => None,
+            };
+            if let Some(t) = t {
+                if let NodeKind::Binary(op, l, rr, _) = nodes[t].kind { nodes[t].kind = NodeKind::Binary(op, l, rr, true); }
+            }
+            Ok(Ok(root))
         }
     }
-    parse_descent(ctx, args, nodes)
 }
 
 struct TestFrame {
