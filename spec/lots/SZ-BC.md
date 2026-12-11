@@ -755,47 +755,66 @@ lot BC-0 starts. Lot BC-0 commits them as a data file; from lot BC-3 on they sit
 and are not edited. They are set knowing the lane numbers of 2.2 and 2.3. None of the quantities of 5.3 to
 5.7 has been measured.
 
-### 6.1 Validity gates
+### 6.1 Validity gates, per track
 
-A verdict exists only if every gate below holds. A failed gate gives the outcome `invalid evidence`, which
-is neither `go` nor `no-go`: the lot repairs the cause and reruns. After three void CI runs the conductor
-returns to the owner.
+A track has a verdict only if every gate of that track holds at the freeze tag (7.1). A failed gate gives
+that track the outcome `invalid evidence`, which is neither `go` nor `no-go`: the lot repairs the cause and
+measures again. After three void CI runs the conductor returns to the owner.
 
-| Id | Gate |
-|---|---|
-| EV1 | `K0` is byte-identical to the base build; builds are reproducible (5.8) |
-| EV2 | `sh2` gives the expected result on every `ok` and `err` case of every stage corpus and on the replay set, and satisfies the rejection contract on every `unsupported` case |
-| EV3 | every reduction is at a fixed point; the control of 5.3 holds |
-| EV4 | slicing invariance, limit invariance, the suspension matrix and the compile-charge test pass (4.5) |
-| EV5 | the adversarial set passes (4.9); at most 1 % of the fresh-seed set fails, and each failure is listed |
-| EV6 | every timed row is valid: equal conditions, valid slopes, controls (5.6) |
-| EV7 | the rule counts of 5.8 hold |
-| EV8 | the thresholds file, the harness, the reducer and the corpus are those of the judges tag |
+| Id | Gate | Interpreter track | Program track |
+|---|---|---|---|
+| EV1 | `K0` is byte-identical to the base build; builds are reproducible (5.8) | yes | yes |
+| EV2 | `sh2` gives the expected result, streams and side effects, on every `ok` and `err` case, and satisfies the rejection contract on every `unsupported` case | corpora A to D, replay set | corpus P, on `NAT` and on `P2` |
+| EV3 | every measured module is valid: closure rule, retention check and control (5.2, 5.3) | `C[n]`, `N[n]`, `N*[n]` | the chain of 4.8 |
+| EV4 | every test of 4.5 passes | corpora A to D | corpus P |
+| EV5 | the adversarial set passes (4.9); the fresh-seed set shows no unexplained mismatch | stage D grammar | stage P surface |
+| EV6 | every timed row is valid: equal conditions, valid slopes, controls (5.6) | its rows | its rows |
+| EV7 | the rule counts of 5.8 hold | on `K` | on `K[P]` |
+| EV8 | the thresholds file, the harness, the reducer and the corpus are those of the judges tag | yes | yes |
+
+- **Dependence.** Programs run on the stage C loop. A gate that fails for the interpreter track on stages
+  A to C also fails for the program track. A failure of the program track leaves the interpreter track
+  untouched.
+- **Fresh-seed rule (EV5).** A mismatch is explained in two cases only: the script lies outside the stage
+  and the rejection contract holds; or today's core gives two different results for the script in two
+  runs, and the script is listed and left out. Any other mismatch, in streams or in side effects, is a
+  defect of `sh2` and fails the gate. `sh2` is then repaired, a new freeze tag is set, every size and
+  speed quantity is measured again at that tag, and a new CI run draws a new seed. After two such cycles
+  the conductor returns to the owner.
 
 ### 6.2 Size rows
 
 A row is `fail` if its fail condition holds; otherwise `pass` if its pass condition holds; otherwise
-`open`. The fail condition is tested first, so a row has exactly one state.
+`open`. The fail condition is tested first, so a row has exactly one state. A condition on a quantity that
+does not exist (5.3, 5.4) is false: such a row can only be `open`.
 
 | Id | Track | Quantity | `fail` if | `pass` if |
-|---|---|---|---:|---:|
-| Z1 | interpreter | projection | `INT_proj` > 41,410 B | `INT_pess` <= 41,410 B and the projection is not `unproven` |
-| Z2 | interpreter | stage ratio `r = S_D / W_D` | > 0.40 | <= 0.25 |
+|---|---|---|---|---|
+| Z1 | interpreter | saving on the whole core | `SAVE_D` < 171,000 B; or the projection exists and `SAVE_proj` < 171,000 B | the projection exists and `SAVE_pess` >= 171,000 B |
+| Z2 | interpreter | stage density `r`, fixed part `G_A` | `r` > 0.40, or `G_A` < 0 | `r` <= 0.25 and `G_A` >= 0 |
 | Z3 | programs | `rho_cut` | > 0.50 | <= 0.35 |
 | Z4 | programs | fixed part `F_P` | > 10,000 B | <= 5,000 B |
 
+A `fail` of Z1 therefore rests on measured files (`SAVE_D`) or on a projection that is neither `unproven`
+nor `unstable`. With an `unproven` or `unstable` projection and `SAVE_D` at or above the threshold, Z1 is
+`open` and the track is `inconclusive`.
+
 Derivation (E).
 
-- **Z1.** The SZ 2.2 budget of the interpreter.
-- **Z2.** That budget is about 0.20 of today's interpreter: 41,410 B over 207,000 B (`W_full` of the spike
-  at 0.403) or over 212,600 B (2.1). A stage that carries its whole fixed part and stays at or under 0.25
-  is consistent with it; the owner's example value is kept.
+- **Z1.** The SZ 2.2 budget of the interpreter is 41,410 B, and today's interpreter weighs about 212,600 B
+  in the file (2.1). Reaching the budget removes 171,190 B from the core, rounded to 171,000 B. The row
+  tests that removal on whole files and needs the weight of neither interpreter alone. The 212,600 B is an
+  estimate: KA sets it against the stub reading before any size of `sh2` exists (5.3, risk K19).
+- **Z2.** The budget is about 0.20 of today's interpreter (41,410 B over 212,600 B). A replacement that
+  grows by at most 0.25 B per byte of today's growth, and is no larger than today's code at stage A, is
+  consistent with it; the owner's example value is kept.
 - **Z3, Z4.** The seven families of plain commands (`fs`, `txa`, `txb`, `find`, `arch`, `hash`, `fmt`) are
   allocated 33,000 B. That allocation assumes SZ P10, half of today's density, so about 66,000 B in today's
   style. Programs cost `F_P + rho x 66,000`. With `F_P` = 5,000 and `rho` = 0.35 that is 28,100 B, under the
   allocation. With `rho` = 0.50, or with `F_P` = 10,000 at `rho` = 0.35, programs do no better than the
-  families already assume. `re`, `sed`, `awk` and `jq` stay Rust engines at their allocations in both cases:
-  no density is applied to them.
+  families already assume. This arithmetic sets the thresholds. It is not a result: a single measured
+  `rho_cut` does not give the density of seven families (6.4, 6.5). `re`, `sed`, `awk` and `jq` stay Rust
+  engines at their allocations in both cases: no density is applied to them.
 
 ### 6.3 Speed and memory rows
 
