@@ -59,6 +59,8 @@ indexing for top-level strings, and registered divergences V42-V44.
     `history.rs` and revert the visibility line.
 
 ## Feedback Loop
+- Review 129 R3 confirms that all behavioral blockers are closed. The conductor
+  approval of scope exception `BR06b1-EX1` is pending.
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
@@ -79,8 +81,10 @@ indexing for top-level strings, and registered divergences V42-V44.
   - [x] One-pass span collection (`collect_spans`); shared `push_char`.
   - [x] Top-level strings indexed by UTF-16 unit (oracle case recorded).
   - [x] Register V43 depth cap and V44 coverage drops; renumber V31 to V42.
-- [ ] **Lot 4 — Review 129 R2 fix round**
-  - Limit replay to the six S4 cases and assert V44 coverage counts per case.
+- [x] **Lot 4 — Review 129 R2 fix round**
+  - [x] Limit replay to the six S4 cases and assert V44 coverage counts per case.
+- [x] **Lot 5 — Review 129 R3 behavior scope**
+  - [x] Confirm the review identifies no remaining behavioral blocker.
 - [x] **Lot N — Final validation**
   - [x] Merge `origin/main`; `make size` run: all caps and r1-r10 pass, the
     no-growth rows report +2895 B gzip, which needs a conductor raise.
