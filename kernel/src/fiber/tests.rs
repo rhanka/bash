@@ -738,7 +738,7 @@ fn conditional_globs_regex_escapes_arith_and_test_operands() {
          [ ! a = b ]; echo $?; [ ! '' -o x ]; echo $?; [ \\( -z -a \\) ]; echo $?; \
          [ -n x -o -z y -a '' ]; echo $?; [ ! -n x -o -n y ]; echo $?"
     );
-    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n1\n1\n0\n0\n0\n0\n0\n1\n0\n0\n"));
+    assert_eq!((exit, err.as_str(), out.as_str()), (0, "", "0\n1\n1\n0\n0\n0\n0\n1\n1\n0\n0\n"));
 }
 
 #[test]

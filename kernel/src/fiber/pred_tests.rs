@@ -109,6 +109,20 @@ fn cond_var_and_option_tests() {
 }
 
 #[test]
+fn cond_var_v_keeps_l5_answers() -> Result<(), String> {
+    // PR #130 review r2 B2: `[[ -v ]]` keeps its L5 answers; only `test -v` follows the
+    // reference for a bare `0` and a dangling nameref (`test_tests.rs`). `@` is the one
+    // shared-helper fix slice S1 is authorized to make.
+    let s = "set -- p1 p2; [[ -v 0 ]]; echo zero:$?; [[ -v 00 ]]; echo dzero:$?; \
+             declare -n d=nosuchvar; [[ -v d ]]; echo dang:$?; [[ -v @ ]]; echo at:$?";
+    let (code, o, e) = run(s);
+    if (code, o.as_str(), e.as_str()) != (0, "zero:0\ndzero:0\ndang:1\nat:0\n", "") {
+        return Err(format!("[[ -v ]] L5 answers changed: code={code} out={o:?} err={e:?}"));
+    }
+    Ok(())
+}
+
+#[test]
 fn cond_error_boundary_catches_non_limit() {
     assert_eq!(run("set -u; [[ $nope ]]; echo after:$?"), (0, "after:2\n".into(), "bash: conditional expression: nope: unbound variable\n".into()));
     assert_eq!(run("[[ -n ${x:?boom} ]]; echo after:$?"), (0, "after:2\n".into(), "bash: conditional expression: exit\n".into()));

@@ -65,6 +65,14 @@ fn grammar_missing_paren() -> Result<(), String> {
 }
 
 #[test]
+fn entry_arity_forms_and_group_operands() -> Result<(), String> {
+    chk3("test '(' ')'; echo rc:$?; test '(' '('; echo rc:$?; test '(' '(' ')' ')'; echo rc:$?", 0, "rc:2\nrc:2\nrc:2\n", "test: '(' without matching ')'\ntest: '(' without matching ')'\ntest: '(' without matching ')'\n")?;
+    chk("test '(' ')' ')'; echo rc:$?; test '(' ')' '(' ')'; echo rc:$?; test a b; echo rc:$?; test '!' = '!'; echo rc:$?; test '(' '=' ')'; echo rc:$?", "rc:0\nrc:1\nrc:1\nrc:0\nrc:1\n")?;
+    chk("test '(' ')' -a x; echo rc:$?; test x -o '(' a; echo rc:$?; test '' -a '(' a; echo rc:$?; test x -a '(' ')'; echo rc:$?; test '(' ')' -o ''; echo rc:$?", "rc:0\nrc:0\nrc:1\nrc:0\nrc:0\n")?;
+    chk("test x -a '(' a; echo rc:$?; test '(' a -a b; echo rc:$?; test '(' a -a x; echo rc:$?; test '(' x ')' -a '('; echo rc:$?", "rc:0\nrc:0\nrc:0\nrc:1\n")
+}
+
+#[test]
 fn grammar_dangling_paren_is_silent_false() -> Result<(), String> {
     chk("test '(' x ')' ')'; echo rc:$?; test a ')'; echo rc:$?", "rc:1\nrc:1\n")
 }
