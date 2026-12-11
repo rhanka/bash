@@ -90,6 +90,8 @@ impl Fiber {
         // positional parameters. Only the taken values are copied out.
         let words: &[KBytes] = if args.len() > 2 { &args[2..] } else { self.params.as_slice() };
         let argc = words.len() as i64;
+        let scanned = self.env.get(b"OPTIND").map_or(0, |e| e.value.len()) + self.env.get(b"__GETOPTS_CHARINDEX").map_or(0, |e| e.value.len());
+        self.charge_work(1 + (scanned / BYTE_CHUNK) as u64)?;
         let ind0: Option<i64> = match self.env.get(b"OPTIND") {
             None => Some(1),
             Some(e) if e.value.is_empty() => Some(1),
@@ -144,7 +146,7 @@ impl Fiber {
                     let count = char_count(w);
                     let cursor = match ci {
                         Ci::Start => 1usize,
-                        Ci::At(n) if n >= 1 && (n as usize) < count => n as usize,
+                        Ci::At(n) if n >= 1 && n < count as i64 => n as usize,
                         _ => {
                             ind += 1;
                             ci = Ci::Start;

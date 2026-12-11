@@ -132,3 +132,11 @@ fn getopts_function_scope_shared_cursor() -> Result<(), String> {
         (0, "o1:a:1:2\nin:y\nmid:1:0\no2:a:1:2\no3:b:2\ncap:sub:a:2:1\n", ""),
     )
 }
+
+#[test]
+fn getopts_wide_cursor_is_not_truncated() -> Result<(), String> {
+    eq(
+        run("OPTIND=1; __GETOPTS_CHARINDEX=4294967297; getopts abc o -ab -c; echo \"$?:$o:$OPTIND\"")?,
+        (0, "0:c:3\n", ""),
+    )
+}
