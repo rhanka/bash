@@ -5,7 +5,7 @@ use crate::fs::BatchOk;
 const HOST_READ_CHUNK: u64 = 262_144;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum HostReadKind { Input, ReadWrite, Shorthand, Source }
+pub(super) enum HostReadKind { Input, ReadWrite, Shorthand, Source, Script }
 
 /// Compact decoded reply for `Pending::RedirRead` (1-op stat/chunk or 2-op snapshot pair).
 pub(super) struct ReadReply {
@@ -33,9 +33,15 @@ impl HostRead {
         let byte_cap = match kind {
             HostReadKind::Input | HostReadKind::ReadWrite => in_cap,
             HostReadKind::Shorthand => in_cap.min(fiber.shell.lim.vals[I_STRING_LENGTH]),
-            HostReadKind::Source => fiber.source_read_cap().0,
+            HostReadKind::Source | HostReadKind::Script => fiber.shell.lim.vals[fiber.program_byte_limit(kind == HostReadKind::Script)],
         };
         Self { path, fd, kind, byte_cap, phase: 0, req_len: 0, total: 0, buf: KChunks::new_in(&fiber.live) }
+    }
+
+    fn program(&self) -> bool { matches!(self.kind, HostReadKind::Source | HostReadKind::Script) }
+
+    fn trusts_size(&self, fiber: &Fiber) -> bool {
+        !self.program() || (self.kind == HostReadKind::Source && fiber.program_byte_limit(false) == I_INPUT_BYTES)
     }
 
     fn next_len(&self) -> u32 {
@@ -43,8 +49,8 @@ impl HostRead {
     }
 
     fn cap_fail(&self, fiber: &Fiber) -> Fail {
-        if self.kind == HostReadKind::Source {
-            fiber.source_read_cap().1
+        if self.program() {
+            Fail::SourceBytes(self.byte_cap)
         } else if self.kind == HostReadKind::Shorthand && fiber.shell.lim.vals[I_STRING_LENGTH] < fiber.shell.lim.vals[I_INPUT_BYTES] {
             Fail::StringLength
         } else {
@@ -63,7 +69,16 @@ impl Fiber {
                 for i in 0..b.len() {
                     match b.at(i) {
                         Some(Ok(BatchOk::Info(st))) => stat = Some(Ok((matches!(st.kind, HostKind::Directory), st.size))),
-                        Some(Ok(BatchOk::Data(d))) => data = Some(Ok(bytes_in(d, &self.live)?)),
+                        Some(Ok(BatchOk::Data(d))) => {
+                            if let Some(hr) = &self.vm.host_read {
+                                if hr.program() && hr.total.saturating_add(d.len() as u64) > hr.byte_cap {
+                                    if let Some(Frame::SourceLoad(st)) = self.vm.frames.last() {
+                                        return Err(self.source_byte_fail(st));
+                                    }
+                                }
+                            }
+                            data = Some(Ok(bytes_in(d, &self.live)?));
+                        }
                         Some(Err((c, _))) => if i == 0 && stat.is_none() { stat = Some(Err(c)); } else { data = Some(Err(c)); },
                         _ => data = Some(Err(Code::Io)),
                     }
@@ -87,8 +102,14 @@ impl Fiber {
 
     fn step_host_read_inner(&mut self, hr: &mut HostRead) -> Result<HostReadStep, Fail> {
         let (paired_stat, offset) = if hr.phase == 0 {
-            hr.phase = 1;
-            (true, None)
+            if !hr.trusts_size(self) {
+                hr.req_len = hr.next_len();
+                hr.phase = 2;
+                (true, Some((0, hr.req_len)))
+            } else {
+                hr.phase = 1;
+                (true, None)
+            }
         } else {
             let reply = self.vm.read_reply.take().unwrap_or(ReadReply { stat: Some(Err(Code::Io)), data: None });
             if hr.phase <= 2 {
@@ -98,10 +119,10 @@ impl Fiber {
                     None => return Ok(HostReadStep::Err(Code::Io)),
                 };
                 if is_dir { return Ok(HostReadStep::Err(Code::IsDirectory)); }
-                if size > hr.byte_cap { return Err(hr.cap_fail(self)); }
+                if hr.trusts_size(self) && size > hr.byte_cap { return Err(hr.cap_fail(self)); }
                 let loaded = if hr.phase == 2 { reply.data.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |d| d.len() as u64) } else { 0 };
                 let rem = (usize::try_from(size).map_err(|_| hr.cap_fail(self))? as u64).saturating_sub(loaded);
-                if rem > 0 { self.live.charge(rem)?; self.live.release(rem); }
+                if hr.trusts_size(self) && rem > 0 { self.live.charge(rem)?; self.live.release(rem); }
             }
             if hr.phase == 1 {
                 hr.req_len = hr.next_len();

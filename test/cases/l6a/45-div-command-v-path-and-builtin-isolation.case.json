@@ -1,0 +1,13 @@
+{
+  "id": "l6a/45-div-command-v-path-and-builtin-isolation",
+  "title": "div command v path and builtin isolation",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": "V48",
+  "files": {"/mybin/u.sh":{"content":":\n","mode":493},"/mybin/ls":{"content":"echo fake\n","mode":493},"/usr/bin/caller":{"content":"echo ESCAPE_CALLER\n","mode":493},"/mybin/echo":{"content":"echo ESCAPE_ECHO\n","mode":493}},
+  "steps": [
+    {"script":"PATH=/mybin:/usr/bin; fn(){ :; }; command -v fn u.sh; command -V fn u.sh"},
+    {"script":"PATH=/mybin:/usr/bin; command -v ls; command -pv ls; command -pV ls"},
+    {"script":"PATH=/mybin:/usr/bin; builtin echo safe; builtin caller; echo \"caller:$?\""}
+  ]
+}

@@ -109,6 +109,9 @@ impl Fiber {
                         self.vm.frames.pop();
                     }
                     self.last_exit = 1;
+                    if policy == RedirPolicy::Persistent && self.opts.posix
+                        && matches!(self.unwind_scope_exit()?, Flow::Exit)
+                    { self.vm.exit_script = true; }
                     return Ok(None);
                 }
             }

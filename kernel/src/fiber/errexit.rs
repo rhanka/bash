@@ -18,7 +18,7 @@ impl Fiber {
         for f in self.vm.frames.iter().rev() {
             match f {
                 Frame::PipelineEnd { in_cond, negated, .. } => return *in_cond || *negated,
-                Frame::StageEnd(e) => return e.in_cond, Frame::SubstEnd(_) => return false, _ => {}
+                Frame::StageEnd(e) => return e.in_cond, Frame::SubstEnd(_) | Frame::ScriptEnd(_) => return false, _ => {}
             }
         }
         false
@@ -85,7 +85,9 @@ impl Fiber {
         }
         if negated { self.last_exit = i32::from(self.last_exit == 0); self.vm.opt.errexit_safe = true; }
         if is_last && !in_cond && self.last_exit != 0 && !self.vm.opt.errexit_safe {
-            if self.traps.can_fire_err(self.vm.call_depth) {
+            if self.traps.can_fire_err(self.vm.call_depth)
+                && !self.vm.frames.iter().rev().take_while(|f| !f.is_scope_end()).any(|f| matches!(f, Frame::ExecEnd))
+            {
                 self.fire_trap(true, self.opts.errexit)?;
                 return Ok(true);
             }
@@ -101,7 +103,7 @@ impl Fiber {
         Ok(())
     }
     fn has_isolation_frame(&self) -> bool {
-        self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)))
+        self.vm.frames.iter().any(|f| f.is_scope_end())
     }
     fn is_body_boundary(frame: &Frame) -> bool {
         match frame {
@@ -142,7 +144,7 @@ impl Fiber {
         for f in self.vm.frames.iter().rev() {
             if Self::is_body_boundary(f) { kind = 1; break; }
             if matches!(f, Frame::ProgEnd(_)) { kind = 2; break; }
-            if matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_)) { break; }
+            if f.is_scope_end() { break; }
         }
         if kind == 1 {
             if let Some(name) = nounset { self.write_parts(Chan::Stderr, &[&name, b": unbound variable\n"])?; }

@@ -107,19 +107,19 @@ fn shopt_errors_and_listings() {
     assert_eq!(run("shopt -o bogus; echo s:$?"), (0, "s:1\n".into(), "shopt: bogus: invalid option name\n".into()));
     assert_eq!(run("shopt -s -u extglob; echo s:$?"), (0, "s:1\n".into(), "shopt: cannot set and unset shell options simultaneously\n".into()));
     assert_eq!(out("shopt").lines().next(), Some("extglob\t\toff"));
-    assert_eq!(out("shopt").lines().count(), 11);
+    assert_eq!((out("shopt").lines().count(), out("shopt -p").lines().last()), (12, Some("shopt -u execfail")));
     assert_eq!(out("shopt -p").lines().nth(5), Some("shopt -s globskipdots"));
     assert_eq!(run("shopt -o -p errexit"), (1, "set +o errexit\n".into(), "".into()));
     assert_eq!(run("shopt -o history nolog"), (1, "history\t\toff\nnolog\t\toff\n".into(), "".into()));
 }
 
 #[test]
-fn shopt_all_effective_and_43_stubs() {
-    let eff = "for s in extglob dotglob nullglob failglob globstar globskipdots nocaseglob nocasematch expand_aliases lastpipe xpg_echo; do \
+fn shopt_all_effective_and_42_stubs() {
+    let eff = "for s in extglob dotglob nullglob failglob globstar globskipdots nocaseglob nocasematch expand_aliases lastpipe xpg_echo execfail; do \
                shopt -s $s; shopt -q $s || echo fail-on:$s; shopt -u $s; shopt -q $s && echo fail-off:$s; done; echo ok";
     assert_eq!(out(eff), "ok\n");
     let stubs = "for s in autocd cdable_vars cdspell checkhash checkjobs checkwinsize cmdhist compat31 compat32 compat40 compat41 compat42 compat43 compat44 \
-                 complete_fullquote direxpand dirspell execfail extdebug extquote force_fignore globasciiranges gnu_errfmt histappend histreedit histverify \
+                 complete_fullquote direxpand dirspell extdebug extquote force_fignore globasciiranges gnu_errfmt histappend histreedit histverify \
                  hostcomplete huponexit inherit_errexit interactive_comments lithist localvar_inherit localvar_unset login_shell mailwarn no_empty_cmd_completion \
                  progcomp progcomp_alias promptvars restricted_shell shift_verbose sourcepath; do \
                  shopt -s $s; shopt -q $s && echo bad:$s; done; shopt -p autocd sourcepath";

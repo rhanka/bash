@@ -19,7 +19,7 @@ impl Fiber {
                     seen = true;
                 }
                 Frame::Restore { undo, .. } if undo.position(name).is_some() => return Some((i, false, false)),
-                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => break,
+                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_) => break,
                 _ => {}
             }
         }
@@ -69,7 +69,7 @@ impl Fiber {
         for f in self.vm.frames.iter_mut().rev() {
             match f {
                 Frame::Restore { undo, .. } => if let Some(p) = undo.position(t) { hit = Some(undo.remove_at(p)); break; },
-                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => break,
+                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_) => break,
                 _ => {}
             }
         }

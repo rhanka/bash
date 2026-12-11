@@ -50,7 +50,7 @@ fn builtin_table_matches_all_59_coverage_features() {
         if builtins::is_posix_special(name) { special += 1; }
         if builtins::posix_persist_assign(id) { persist += 1; }
     }
-    assert_eq!((special, persist), (14, 12));
+    assert_eq!((special, persist), (14, 11));
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn posix_special_builtin_fndef_all_14_and_predefined_shadowing() {
              (trap(){ echo FT:$*; }; exec(){ echo FE:$*; }; set -o posix; trap a; exec echo b)";
     let (res, out, _) = run(sh, None, s);
     assert_eq!(res.exit, 0);
-    assert!(out.ends_with("unset:2\nFT:a\nFE:echo b\n"), "{out}");
+    assert!(out.ends_with("unset:2\nFT:a\nb\n"), "{out}");
 }
 
 #[test]
@@ -129,4 +129,55 @@ fn eval_shares_stdin_unless_redirected() {
     let sh = make_shell(&[], &[], false);
     let (res, out, err) = run(sh, None, "{ eval 'cat'; } <<<shared; eval 'cat' <<<redir");
     assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "shared\nredir\n", ""));
+}
+
+macro_rules! dispatch_case {
+    ($name:ident, $script:literal, $code:literal, $out:literal, $err:literal) => {
+        #[test]
+        fn $name() -> Result<(), std::string::String> {
+            let shell = make_shell(&[(b"/source", b"echo sourced:$1\n")], &[], false);
+            let (result, stdout, stderr) = run(shell, None, $script);
+            if (result.exit, stdout.as_str(), stderr.as_str()) == ($code, $out, $err) {
+                Ok(())
+            } else {
+                Err(std::format!("exit {:?}, stdout {:?}, stderr {:?}", result.exit, stdout, stderr))
+            }
+        }
+    };
+}
+
+dispatch_case!(wrapper_command_empty, "command --", 0, "", "");
+dispatch_case!(wrapper_command_flags, "command - -x -- echo ok", 0, "ok\n", "");
+dispatch_case!(wrapper_command_skips_functions, "echo(){ :; }; command echo ok", 0, "ok\n", "");
+dispatch_case!(wrapper_command_shadowed, "command(){ echo shadow; }; command true", 0, "shadow\n", "");
+dispatch_case!(wrapper_nested, "command builtin command echo hi", 0, "hi\n", "");
+dispatch_case!(wrapper_query_keywords, "command -V if", 0, "if is a shell keyword\n", "");
+dispatch_case!(wrapper_query_builtin, "true(){ :; }; command -V true", 0, "true is a shell builtin\n", "");
+dispatch_case!(wrapper_query_function, "f(){ :; }; command -v f", 0, "f\n", "");
+dispatch_case!(wrapper_query_sticky_error, "command -V missing true", 1, "true is a shell builtin\n", "missing: not found\n");
+dispatch_case!(wrapper_query_empty_name, "command -v ''", 1, "", "");
+dispatch_case!(wrapper_builtin_missing, "builtin ls", 1, "", "bash: builtin: ls: not a shell builtin\n");
+dispatch_case!(wrapper_builtin_unimplemented, "builtin caller", 127, "", "bash: caller: command not found\n");
+dispatch_case!(wrapper_builtin_dash, "builtin -- echo ok", 0, "ok\n", "");
+dispatch_case!(wrapper_exec_redirections, "exec 3>/f; echo hi >&3; cat /f", 0, "hi\n", "");
+dispatch_case!(wrapper_exec_replace, "exec -- echo hi; echo no", 0, "hi\n", "");
+dispatch_case!(wrapper_exec_no_exit_trap, "trap 'echo no' EXIT; exec true", 0, "", "");
+dispatch_case!(wrapper_exec_no_err_trap, "trap 'echo no' ERR; exec false", 1, "", "");
+dispatch_case!(wrapper_exec_failure, "exec missing; echo no", 127, "", "bash: missing: command not found\n");
+dispatch_case!(wrapper_execfail, "shopt -s execfail; exec missing; echo ok", 0, "ok\n", "bash: missing: command not found\n");
+dispatch_case!(wrapper_exec_subshell, "(exec false; echo no); echo $?", 0, "1\n", "");
+dispatch_case!(wrapper_exec_pipeline, "exec echo ok | cat; echo alive", 0, "ok\nalive\n", "");
+dispatch_case!(wrapper_exec_prefix, "T=before; shopt -s execfail; T=temp exec missing 2>/dev/null; echo $T", 0, "before\n", "");
+dispatch_case!(wrapper_eval_blank, "eval ' '", 0, "", "");
+dispatch_case!(wrapper_eval_double_dash, "eval -- echo ok", 0, "ok\n", "");
+dispatch_case!(wrapper_source_params, "set -- caller; source /source child; echo $1", 0, "sourced:child\ncaller\n", "");
+dispatch_case!(wrapper_source_missing, ". /no; echo $?", 0, "1\n", "bash: /no: No such file or directory\n");
+
+#[test]
+fn wrapper_depth_is_iterative() -> Result<(), std::string::String> {
+    let script = "command ".repeat(10_000) + "true";
+    let shell = make_shell(&[], &[], false);
+    let (res, stdout, stderr) = run(shell, None, &script);
+    if res.exit == 0 && stdout.is_empty() && stderr.is_empty() { Ok(()) }
+    else { Err(std::format!("{:?}: {stderr}", res.exit)) }
 }

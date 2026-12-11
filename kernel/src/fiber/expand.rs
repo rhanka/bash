@@ -40,6 +40,7 @@ impl<'a> Expander<'a> {
             b"?" => Value::Number(f.last_exit as i64),
             b"#" => Value::Number(f.params.len() as i64),
             b"$" => Value::Number(info.pid as i64),
+            b"LINENO" => Value::Number(i64::from(f.current_line)),
             b"BASHPID" => Value::Number(f.bash_pid as i64),
             b"PPID" => Value::Number(info.ppid as i64),
             b"UID" | b"EUID" => Value::Number(info.uid as i64),
@@ -60,7 +61,7 @@ impl<'a> Expander<'a> {
                     return Err(Fail::BadSubstitution(bytes_in(name, &f.live)?));
                 }
                 match parse_u64(name) {
-                    Some(0) => Value::Text(b"bash"),
+                    Some(0) => f.env.position(b"0").map_or(Value::Text(b"bash"), Value::Env),
                     Some(n) if f.positional_arg(n).is_some() => Value::Arg(n as usize - 1),
                     _ => Value::Text(b""),
                 }
@@ -73,7 +74,7 @@ impl<'a> Expander<'a> {
         let f = self.fiber;
         match name {
             b"?" | b"#" | b"$" | b"BASHPID" | b"PPID" | b"UID" | b"EUID" | b"!" | b"-"
-            | b"BASH_VERSION" | b"RANDOM" | b"SECONDS" => true,
+            | b"BASH_VERSION" | b"RANDOM" | b"SECONDS" | b"LINENO" => true,
             b"_" => f.last_arg.as_deref().is_some_and(|v| !check_empty || !v.is_empty()),
             b"@" | b"*" => !f.params.is_empty(),
             b"" => false,

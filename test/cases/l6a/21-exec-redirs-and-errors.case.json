@@ -1,0 +1,14 @@
+{
+  "id": "l6a/21-exec-redirs-and-errors",
+  "title": "exec redirs and errors",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"exec 3>/f; echo hi >&3; exec 3>&-; cat /f"},
+    {"script":"P=1 exec --; echo \"[${P-u}]:$?\""},
+    {"script":"exec </nosuch; echo after:$?"},
+    {"script":"(exec -c); echo c:$?"},
+    {"script":"(exec nosuch_cmd); echo nf:$?"}
+  ]
+}

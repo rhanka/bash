@@ -1,7 +1,8 @@
 // L6a-2 security suite: adversarial `unset` operands stay bounded and never leak scope state.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Bash } from "@sentropic/bash";
+import { Bash, MountableFs, defineCommand } from "@sentropic/bash";
+import { bash as kernelBash } from "./kt.mjs";
 
 const run = (script) => new Bash({ executionLimitProfile: "normal" }).exec(script).then((r) => [r.stdout, r.stderr, r.exitCode]);
 
@@ -23,4 +24,60 @@ test("repeated cross-frame unset of the same name stays consistent", async () =>
 test("malformed unset operands cannot crash the shell", async () => {
   const [out, , code] = await run("unset 'a[' ']' '[]' '' 'a[]' 'a[1' ; echo done");
   assert.deepEqual([out, code], ["done\n", 0]);
+});
+
+test("source reports cyclic in-VFS links as missing", async () => {
+  const bash = kernelBash({}, { onHostCall: () => assert.fail("symlink lookup emitted a host call") });
+  await bash.fs.symlink("loop", "/loop");
+  const r = await bash.exec(". /loop; echo $?");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["1\n", "bash: /loop: No such file or directory\n", 0]);
+});
+
+test("source maps host read failures and executable scripts retain permission errors", async () => {
+  const stat = async () => ({ isFile: true, isDirectory: false, isSymbolicLink: false, mode: 493, size: 1, mtime: new Date(0) });
+  for (const code of ["EACCES", "ELOOP", "EIO"]) {
+    const hostFs = {
+      stat, lstat: stat, exists: async () => true, readdir: async () => ["p"],
+      readFileBuffer: async () => { throw Object.assign(new Error(code), { code }); },
+    };
+    const fs = new MountableFs({ mounts: [{ mountPoint: "/mounted", filesystem: hostFs }] });
+    const bash = new Bash({ fs });
+    const r = await bash.exec(". /mounted/p; echo $?");
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["1\n", "bash: /mounted/p: No such file or directory\n", 0], code);
+    if (code === "EACCES") {
+      const child = await bash.exec("/mounted/p");
+      assert.deepEqual([child.stdout, child.stderr, child.exitCode], ["", "bash: /mounted/p: Permission denied\n", 126]);
+    }
+  }
+});
+
+test("runtime source limits apply to host content even when the reported file size is small", async () => {
+  const stat = async () => ({ isFile: true, isDirectory: false, isSymbolicLink: false, mode: 493, size: 1, mtime: new Date(0) });
+  const hostFs = {
+    stat, lstat: stat, exists: async () => true, readdir: async () => ["p"],
+    readFileBuffer: async () => Buffer.from("echo " + "x".repeat(100_000)),
+  };
+  const reads = [];
+  const bash = kernelBash({
+    fs: new MountableFs({ mounts: [{ mountPoint: "/mounted", filesystem: hostFs }] }),
+    executionLimitProfile: "normal",
+    executionLimits: { maxStringLength: 64 },
+  }, { onHostCall: req => {
+    for (const op of req.val.ops ?? []) if (op.tag === "read-file") reads.push(op.val.len);
+  } });
+  for (const [script, subject] of [[". /mounted/p", "source"], ["/mounted/p", "/mounted/p"]]) {
+    const r = await bash.exec(script);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["", `bash: ${subject}: string length limit exceeded (64 bytes)\n`, 126]);
+  }
+  assert.deepEqual(reads, [65, 65]);
+  assert.equal((await bash.exec("echo alive")).stdout, "alive\n");
+});
+
+test("builtin never dispatches to a colliding custom command", async () => {
+  const caller = defineCommand("caller", () => assert.fail("builtin dispatched the custom command"));
+  const bash = kernelBash({ customCommands: [caller] }, {
+    onHostCall: () => assert.fail("builtin emitted a host call"),
+  });
+  const r = await bash.exec("builtin caller");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["", "bash: caller: command not found\n", 127]);
 });

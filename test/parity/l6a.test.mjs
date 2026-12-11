@@ -125,3 +125,53 @@ test("l6a/57-div-unset-cross-frame-retire (V45): writes and second unset survive
     ["out:w\nout:[u]\nout:[w]\n", "", 0],
   );
 });
+
+test("L6a-3 case 39 replaces only the current shell scope", async () => {
+  const steps = [
+    ["trap 'echo EXIT_RAN' EXIT; trap 'echo ERR_RAN' ERR; exec echo replaced; echo unreachable", "replaced\n", 0],
+    ["trap 'echo TOP_ERR' ERR; (trap 'echo SUB_EXIT' EXIT; trap 'echo SUB_ERR' ERR; exec false; echo no); echo parent:$?", "TOP_ERR\nparent:1\n", 0],
+    ["exec echo left | cat; echo pipe:$?", "left\npipe:0\n", 0],
+    ["PATH=/mybin:/usr/bin; trap 'echo NO' EXIT; FOO=temp exec -- show; echo no", "FOO=temp\n", 4],
+    ["(trap 'echo FAIL_EXIT:$?' EXIT; trap 'echo NO_ERR' ERR; exec nosuch_cmd 2>/dev/null; echo no); echo rc:$?", "FAIL_EXIT:127\nrc:127\n", 0],
+    ["shopt -s execfail; trap 'echo TOP_ERR:$?' ERR; trap 'echo TOP_EXIT:$?' EXIT; FOO=t exec nosuch_cmd >/f 2>/dev/null; echo \"cont:$?:[${FOO-u}]\"; cat /f; (trap 'echo SUB_FAIL:$?' EXIT; exec nosuch_cmd 2>/dev/null; echo no); echo sub:$?", "", 0],
+    ["(trap 'echo E126:$?' EXIT; exec /noexec 2>/dev/null); echo a:$?; (trap 'echo E127:$?' EXIT; exec caller 2>/dev/null); echo b:$?", "E126:126\na:126\nE127:127\nb:127\n", 0],
+  ];
+  for (const [script, stdout, exitCode] of steps) {
+    const bash = new Bash({ files: { "/mybin/show": { content: 'echo "FOO=$FOO"\nexit 4\n', mode: 493 }, "/noexec": ":" } });
+    const r = await bash.exec(script);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], [stdout, "", exitCode], script);
+    if (script.startsWith("shopt")) {
+      assert.equal(await bash.fs.readFile("/f"), "TOP_ERR:127\ncont:127:[u]\n".repeat(2) + "SUB_FAIL:127\nTOP_ERR:127\nsub:127\nTOP_EXIT:0\n");
+    }
+  }
+});
+
+test("L6a-3 case 45 uses effective PATH and restricts builtin dispatch", async () => {
+  const bash = new Bash({ files: {
+    "/mybin/u.sh": { content: ":", mode: 493 },
+    "/mybin/ls": { content: "echo fake", mode: 493 },
+    "/usr/bin/caller": { content: "echo ESCAPE_CALLER", mode: 493 },
+    "/mybin/echo": { content: "echo ESCAPE_ECHO", mode: 493 },
+  } });
+  const r = await bash.exec("PATH=/mybin:/usr/bin; fn(){ :; }; command -v fn u.sh; command -V fn u.sh; command -v ls; command -pv ls; command -pV ls; builtin echo safe; builtin caller; builtin echo caller:$?");
+  assert.deepEqual([r.stdout, r.stderr, r.exitCode], [
+    "fn\n/mybin/u.sh\nfn is a function\nu.sh is /mybin/u.sh\n/mybin/ls\n/usr/bin/ls\nls is /usr/bin/ls\nsafe\ncaller:127\n",
+    "bash: caller: command not found\n", 0,
+  ]);
+});
+
+test("L6a-3 case 46 isolates executable scripts from caller state", async () => {
+  const content = `#!/no/such/interp
+echo "L=$LINENO|EX=${"${EX-u}"}|UN=${"${UN-u}"}|10=${"${10-u}"}|-=$-"
+fn 2>/dev/null; echo "fn:$?"
+local z=1; echo "loc:$?"
+return 7; echo "ret:$?"
+break
+trap 'echo CHILD_EXIT' EXIT
+`;
+  const bash = new Bash({ files: { "/mybin/iso": { content, mode: 493 } } });
+  const r = await bash.exec("export EX=1; UN=2; set -e; fn(){ echo LEAK; }; trap 'echo PARENT_EXIT' EXIT; wrap(){ local UN=loc; for i in 1 2; do iso p1 p2 p3 p4 p5 p6 p7 p8 p9 p10; echo iter:$i:$?; done; }; PATH=/mybin:/usr/bin; wrap");
+  assert.equal(r.exitCode, 0);
+  assert.equal(r.stdout, [1, 2].map(i => `L=2|EX=1|UN=u|10=p10|-=hBs\nfn:127\nloc:1\nret:1\nCHILD_EXIT\niter:${i}:0\n`).join("") + "PARENT_EXIT\n");
+  assert.equal(r.stderr, "bash: local: can only be used in a function\nbash: return: can only `return' from a function or sourced script\n".repeat(2));
+});

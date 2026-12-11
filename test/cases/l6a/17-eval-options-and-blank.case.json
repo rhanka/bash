@@ -1,0 +1,12 @@
+{
+  "id": "l6a/17-eval-options-and-blank",
+  "title": "eval options and blank",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "steps": [
+    {"script":"eval; echo $?; eval \"\"; echo $?; eval $' \\t '; echo $?"},
+    {"script":"eval -- echo dash-ok; eval - 2>/dev/null; echo d:$?"},
+    {"script":"eval -x; echo x:$?; set -o posix; T=1 eval 'echo in:$T'; echo \"out:[${T-u}]\""}
+  ]
+}

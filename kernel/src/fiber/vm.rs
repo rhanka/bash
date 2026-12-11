@@ -47,6 +47,8 @@ mod cond;
 mod cond_ops;
 #[path = "opts.rs"] mod opts;
 #[path = "builtins.rs"] mod builtins;
+#[path = "dispatch_builtins.rs"] mod dispatch_builtins;
+use dispatch_builtins::DispatchMode;
 #[path = "program.rs"] mod program;
 #[path = "source_io.rs"] mod source_io;
 #[path = "trap_cmd.rs"] mod trap_cmd;
@@ -271,6 +273,8 @@ enum Frame {
         in_cond: bool,
     },
     SubshellEnd(KBox<SubshellEnd>),
+    ScriptEnd(KBox<ScriptEnd>),
+    ExecEnd,
     Restore {
         undo: OrderedNames<Option<EnvValue>>,
         remaining: Option<usize>,
@@ -330,6 +334,20 @@ struct CStyleForState {
     iter: u64,
     last_body_exit: i32,
     in_cond: bool,
+}
+
+impl Frame {
+    fn is_scope_end(&self) -> bool {
+        matches!(self, Self::SubshellEnd(_) | Self::ScriptEnd(_) | Self::StageEnd(_) | Self::SubstEnd(_))
+    }
+}
+
+struct ScriptEnd {
+    parent: SubshellEnd,
+    source: Option<KRc<KBytes>>,
+    call_depth: u64,
+    source_frames: u32,
+    source_tail: KVec<KBytes>,
 }
 
 struct SubshellEnd {
@@ -406,6 +424,9 @@ pub(super) struct Simple {
 
 #[derive(Default)]
 pub(super) struct PathSearch {
+    prepared: bool,
+    mode: DispatchMode,
+    query_index: usize,
     started: bool,
     explicit_left: Option<usize>,
     start: usize,
@@ -487,7 +508,7 @@ impl Fiber {
             return false;
         }
         match frame {
-            Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
+            Frame::SubshellEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_) => true,
             Frame::StageEnd(e) => !e.abort,
             Frame::FdRestore(_) => match self.vm.frames.last() {
                 Some(Frame::StageEnd(e)) => !e.abort,
@@ -821,6 +842,8 @@ impl Fiber {
                     let Command::Simple(scmd) = ast.commands[cmd_id.0 as usize] else {
                         unreachable!();
                     };
+                    self.vm.call_line = scmd.line;
+                    self.current_line = scmd.line;
                     let mut simple = self.vm.simple.take().unwrap_or_else(|| Simple {
                         entered: false,
                         assign_idx: 0,
@@ -1189,6 +1212,12 @@ impl Fiber {
                 }
                 Frame::Case(st) => return self.step_case(program, st),
                 Frame::Conditional(st) => return self.step_conditional(program, st),
+                Frame::ScriptEnd(saved) => self.restore_script(saved),
+                Frame::ExecEnd => {
+                    self.traps = Traps::new_in(&self.live);
+                    if matches!(self.unwind_scope_exit()?, Flow::Exit) { self.vm.exit_script = true; }
+                    return Ok(None);
+                }
                 Frame::SubshellEnd(saved) => {
                     let SubshellEnd { env, state, .. } = KBox::into_inner(saved);
                     self.env = env;
@@ -1358,7 +1387,7 @@ impl Fiber {
                     return Ok(());
                 }
                 let parent_in_loop = self.vm.frames.iter().rev()
-                    .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
+                    .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_)))
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
                 let env = self.env.try_clone()?;
                 let state = self.save_state()?;
@@ -1843,21 +1872,21 @@ impl Fiber {
             }
             s.dispatch_ready = true;
             if !scmd.redirs.is_empty() {
-                let policy = if is_redir_exec(s.name.as_deref(), &s.args) { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
+                let policy = if self.unshadowed_exec(s.name.as_deref()) { RedirPolicy::Persistent } else { RedirPolicy::Scoped };
                 self.vm.redir_req = Some((scmd.redirs, policy));
                 return Ok(None);
             }
         }
-        if is_redir_exec(s.name.as_deref(), &s.args) {
+        if self.unshadowed_exec(s.name.as_deref()) && is_redir_exec(s.name.as_deref(), &s.args) {
             self.last_exit = 0;
             return Ok(Some(Flow::Next));
         }
         if self.opts.xtrace && !s.trace.done && !self.trace_simple_cmd(s)? { return Ok(None); }
 
-        let name = s.name.as_ref().expect("command word expanded");
+        let name = s.name.as_mut().expect("command word expanded");
         let last_arg = s.args.last().unwrap_or(name);
         s.last_arg
-            .try_reserve_exact(last_arg.len() - s.last_arg.len())?;
+            .try_reserve_exact(last_arg.len().saturating_sub(s.last_arg.len()))?;
         while s.last_arg.len() < last_arg.len() {
             if !self.tick() {
                 return Ok(None);
@@ -1867,7 +1896,6 @@ impl Fiber {
                 &last_arg[start..(start + BYTE_CHUNK).min(last_arg.len())],
             )?;
         }
-        self.vm.call_line = scmd.line;
         self.dispatch(name, &mut s.args, &mut s.last_arg, &mut s.path)
     }
 
@@ -1885,73 +1913,108 @@ impl Fiber {
         self.last_exit = self.finish_cmd_io(self.last_exit); Ok(Some(Flow::Next))
     }
 
+    fn unshadowed_exec(&self, name: Option<&[u8]>) -> bool {
+        name == Some(b"exec") && (self.opts.posix || !self.vm.functions.contains_key(b"exec".as_slice()))
+    }
+
+    #[inline(never)]
     fn dispatch(
         &mut self,
-        name: &[u8],
+        name: &mut KBytes,
         args: &mut KVec<KBytes>,
         last_arg: &mut KBytes,
         search: &mut PathSearch,
     ) -> Result<Option<Flow>, Fail> {
-        search.local_only = name
-            .rsplit(|&c| c == b'/')
-            .next()
-            .is_some_and(|base| matches!(base, [b'_', b'_', ..]));
+        if !search.prepared {
+            self.peel_wrappers(name, args, &mut search.mode)?;
+            search.prepared = true;
+        }
+        if search.mode.query != 0 {
+            let flow = self.query_command(args, search)?;
+            if matches!(flow, Some(Flow::Next)) {
+                self.finish_dispatch(args, last_arg)?;
+                if search.mode.exec_replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
+            }
+            return Ok(flow);
+        }
+        let replace = search.mode.exec_replace;
+        let only = search.mode.builtin_only;
+        let skip = search.mode.skip_functions;
+        if search.mode.no_operand {
+            self.finish_dispatch(args, last_arg)?;
+            self.last_exit = 0;
+            if replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
+            return Ok(Some(Flow::Next));
+        }
+        search.local_only = name.rsplit(|&c| c == b'/').next().is_some_and(|base| base.starts_with(b"__"));
         if !search.started {
-            if search.explicit_left.is_some() || name.contains(&b'/') {
+            if !only && (search.explicit_left.is_some() || name.contains(&b'/')) {
                 let left = search.explicit_left.get_or_insert_with(|| {
                     name.len() + if name.starts_with(b"/") { 0 } else { self.cwd.len() }
                 });
-                if !self.pay_bytes(left) {
-                    return Ok(None);
-                }
+                if !self.pay_bytes(left) { return Ok(None); }
                 let path = self.resolve_path(&self.cwd, name)?;
-                return self.explicit_path(name, &path, search, args, last_arg);
+                return self.explicit_path(name, path, search, args, last_arg);
             }
             let bid = builtins::lookup(name);
             if let Some(id) = bid {
-                if self.shell.coverage {
-                    self.hit_coverage_id(builtins::cov_id(id))?;
-                }
+                if self.shell.coverage { self.hit_coverage_id(builtins::cov_id(id))?; }
                 if builtins::is_pre(id, self.opts.posix) {
-                    if let Some(flow) = self.dispatch_builtin(id, name, args, last_arg)? {
+                    if let Some(flow) = self.dispatch_wrapped_builtin(replace, id, name, args, last_arg)? {
                         return Ok(Some(flow));
                     }
                 }
             }
-            if !self.vm.functions.is_empty() {
-                if let Some(flow) = self.try_call_function(name, args, last_arg)? {
-                    return Ok(Some(flow));
-                }
+            if !skip && !self.vm.functions.is_empty() {
+                if let Some(flow) = self.try_call_function(name, args, last_arg)? { return Ok(Some(flow)); }
             }
             if let Some(id) = bid.filter(|&id| builtins::is_post(id, self.opts.posix)) {
-                if let Some(flow) = self.dispatch_builtin(id, name, args, last_arg)? {
+                if let Some(flow) = self.dispatch_wrapped_builtin(replace, id, name, args, last_arg)? {
                     return Ok(Some(flow));
                 }
             }
+            if only || (replace && bid.is_some()) {
+                let args = self.finish_dispatch(args, last_arg)?;
+                if matches!(name.as_slice(), b"echo" | b"printf" | b"pwd") {
+                    if let Some(spec) = self.shell.command(name) {
+                        return self.invoke_resolved(replace, Dispatch::Kernel(spec), name, args, None).map(Some);
+                    }
+                }
+                if only && bid.is_none() {
+                    self.diag(&[b"builtin: ", name, b": not a shell builtin"], 1)?;
+                } else {
+                    self.command_error(name, b"command not found", 127)?;
+                }
+                return self.exec_resolution_failure(replace).map(Some);
+            }
         }
-        let Some(found) = self.find_command(name, search)? else {
-            return Ok(None);
-        };
-        let command = match found {
-            Find::Suspend(path) => return self.emit_resolve(path),
-            Find::Ready(command) => command,
+        let command = match self.find_command(name, search)? {
+            None => return Ok(None),
+            Some(Find::Suspend(path)) => return self.emit_resolve(path),
+            Some(Find::Ready(command)) => command,
         };
         let args = self.finish_dispatch(args, last_arg)?;
         if let Some(command) = command {
-            return self.invoke(command, name, args).map(Some);
+            return self.invoke_resolved(replace, command, name, args, search.resolve_cache.take().map(|(path, _)| path)).map(Some);
         }
         #[cfg(feature = "test-commands")]
-        if name.starts_with(b"__") {
+        if !replace && name.starts_with(b"__") {
             let mut borrowed = KVec::new_in(&self.live);
-            for arg in args.iter() {
-                borrowed.try_push(arg.as_slice())?;
-            }
-            if let Some(flow) = self.exec_test(name, &borrowed) {
-                return Ok(Some(flow));
-            }
+            for arg in args.iter() { borrowed.try_push(arg.as_slice())?; }
+            if let Some(flow) = self.exec_test(name, &borrowed) { return Ok(Some(flow)); }
         }
         self.command_error(name, b"command not found", 127)?;
-        Ok(Some(Flow::Next))
+        self.exec_resolution_failure(replace).map(Some)
+    }
+
+    #[inline(never)]
+    fn dispatch_wrapped_builtin(
+        &mut self, replace: bool, id: u8, name: &[u8], args: &mut KVec<KBytes>, last_arg: &mut KBytes,
+    ) -> Result<Option<Flow>, Fail> {
+        if replace { self.vm.frames.try_push(Frame::ExecEnd)?; }
+        let flow = self.dispatch_builtin(id, name, args, last_arg)?;
+        if replace && flow.is_none() { self.vm.frames.pop(); }
+        Ok(flow)
     }
 
     /// Expands one argument word through the mutating L4 path: brace words branch first,
@@ -2552,7 +2615,7 @@ impl Fiber {
                     parent_in_loop = s.parent_in_loop;
                     break;
                 }
-                Frame::SubstEnd(_) => break,
+                Frame::SubstEnd(_) | Frame::ScriptEnd(_) => break,
                 Frame::ProgEnd(pe) if matches!(pe.kind, program::ProgKind::Trap { .. }) => break,
                 _ => {}
             }
@@ -2580,7 +2643,7 @@ impl Fiber {
             let code = if is_continue || args.len() > 1 { 1 } else { 128 };
             if args.len() == 1 { self.diag(&[name, &args[0], b": numeric argument required"], code)?; }
             else { self.diag(&[name, b"too many arguments"], code)?; }
-            if self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_))) {
+            if self.vm.frames.iter().any(Frame::is_scope_end) {
                 return self.unwind_scope_exit();
             }
             self.vm.early_exit = true;
@@ -2660,7 +2723,7 @@ impl Fiber {
         let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
             let stop = match &frame {
-                Frame::Func(_) | Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
+                Frame::Func(_) | Frame::SubshellEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_) => true,
                 Frame::ProgEnd(pe) => matches!(pe.kind, program::ProgKind::Source { .. }),
                 _ => false,
             };
@@ -2715,7 +2778,8 @@ impl Fiber {
                     trap_exec::mark_trap_unwind(&mut frame);
                     undo.try_push(frame)?;
                 }
-                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {
+                Frame::ExecEnd => self.traps = Traps::new_in(&self.live),
+                _ if frame.is_scope_end() => {
                     self.vm.frames.try_push(frame)?;
                     flow = Flow::Next;
                     break;
@@ -2787,7 +2851,16 @@ impl Fiber {
         Ok(core::mem::replace(args, KVec::new_in(&self.live)))
     }
 
-    fn invoke(&mut self, command: Dispatch, name: &[u8], args: KVec<KBytes>) -> Result<Flow, Fail> {
+    #[inline(never)]
+    fn invoke_resolved(&mut self, replace: bool, command: Dispatch, name: &[u8], args: KVec<KBytes>, path: Option<KBytes>) -> Result<Flow, Fail> {
+        if replace {
+            if matches!(command, Dispatch::Custom) && !self.shell.granted(G_CUSTOM) {
+                self.last_exit = 126;
+                self.write_out(Chan::Stderr, b"bash: permission denied\n")?;
+                return self.exec_resolution_failure(true);
+            }
+            self.vm.frames.try_push(Frame::ExecEnd)?;
+        }
         match command {
             Dispatch::Custom => self.custom_call(name, args),
             Dispatch::Kernel(spec) => {
@@ -2806,8 +2879,9 @@ impl Fiber {
                 self.invoke_kernel_cmd(spec, args)
             }
             Dispatch::Script => {
-                self.command_error(name, b"command not found", 127)?;
-                Ok(Flow::Next)
+                let path = path.ok_or(Fail::Mem(MemError::Ceiling))?;
+                let display = if name.contains(&b'/') { name } else { &path };
+                self.exec_script(bytes_in(display, &self.live)?, path, args)
             }
         }
     }
@@ -2891,12 +2965,12 @@ impl Fiber {
     fn explicit_path(
         &mut self,
         original: &[u8],
-        path: &[u8],
+        path: KBytes,
         search: &mut PathSearch,
         args: &mut KVec<KBytes>,
         last_arg: &mut KBytes,
     ) -> Result<Option<Flow>, Fail> {
-        let outcome = match self.stat_lookup(search, path)? {
+        let outcome = match self.stat_lookup(search, &path)? {
             Lookup::Ready(outcome) => outcome,
             Lookup::Suspend(path) => return self.emit_resolve(path),
         };
@@ -2904,18 +2978,13 @@ impl Fiber {
         match outcome {
             ResolveOutcome::File(mode) => {
                 let base = path.rsplit(|&c| c == b'/').next().unwrap_or_default();
-                if let Some(command) = self.file_dispatch(path, base, mode) {
-                    return self
-                        .invoke(
-                            command,
-                            if matches!(command, Dispatch::Script) {
-                                original
-                            } else {
-                                base
-                            },
-                            args,
-                        )
-                        .map(Some);
+                if let Some(command) = self.file_dispatch(&path, base, mode) {
+                    let replace = search.mode.exec_replace;
+                    return if matches!(command, Dispatch::Script) {
+                        self.invoke_resolved(replace, command, original, args, Some(path))
+                    } else {
+                        self.invoke_resolved(replace, command, base, args, None)
+                    }.map(Some);
                 }
                 self.command_error(original, b"Permission denied", 126)?;
             }
@@ -2926,7 +2995,7 @@ impl Fiber {
                 self.command_error(original, b"Permission denied", 126)?
             }
         }
-        Ok(Some(Flow::Next))
+        self.exec_resolution_failure(search.mode.exec_replace).map(Some)
     }
 
     fn resolve_path(&self, cwd: &[u8], name: &[u8]) -> Result<KBytes, Fail> {
@@ -2944,7 +3013,7 @@ impl Fiber {
         if name.is_empty() {
             return Ok(Some(Find::Ready(None)));
         }
-        if !search.started {
+        if !search.started && !search.mode.default_path && search.mode.query == 0 {
             let recorded: Option<KBytes> = self
                 .shell
                 .paths
@@ -2958,6 +3027,7 @@ impl Fiber {
                     Lookup::Ready(outcome) => {
                         search.started = true;
                         if let Some(command) = self.lookup_outcome(&path, name, outcome) {
+                            search.resolve_cache = Some((path, outcome));
                             return Ok(Some(Find::Ready(Some(command))));
                         }
                         self.shell.paths.borrow_mut().remove(name);
@@ -2967,10 +3037,10 @@ impl Fiber {
                 None => search.started = true,
             }
         }
-        let path = self
-            .env
-            .get(b"PATH")
-            .map_or(b"/usr/bin:/bin".as_slice(), |e| &e.value);
+        search.started = true;
+        let path = if search.mode.default_path { b"/usr/bin:/bin" } else {
+            self.env.get(b"PATH").map_or(b"/usr/bin:/bin".as_slice(), |e| &e.value)
+        };
         loop {
             if let Some((dir, left)) = &mut search.candidate {
                 if !self.pay_bytes(left) {
@@ -2982,10 +3052,10 @@ impl Fiber {
                     Lookup::Ready(outcome) => {
                         search.candidate = None;
                         if let Some(command) = self.lookup_outcome(&resolved, name, outcome) {
-                            self.shell
-                                .paths
-                                .borrow_mut()
-                                .try_insert(bytes_in(name, &self.shell.meta)?, resolved)?;
+                            if !search.mode.default_path && search.mode.query == 0 {
+                                self.shell.paths.borrow_mut().try_insert(bytes_in(name, &self.shell.meta)?, bytes_in(&resolved, &self.shell.meta)?)?;
+                            }
+                            search.resolve_cache = Some((resolved, outcome));
                             return Ok(Some(Find::Ready(Some(command))));
                         }
                     }
@@ -3025,6 +3095,7 @@ impl Fiber {
         }
         match self.stat_lookup(search, b"/usr/bin")? {
             Lookup::Ready(ResolveOutcome::Missing) => {
+                search.resolve_cache = None;
                 Ok(Some(Find::Ready(self.active_command(name))))
             }
             Lookup::Ready(_) => Ok(Some(Find::Ready(None))),

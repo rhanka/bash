@@ -1,0 +1,17 @@
+{
+  "id": "l6a/39-div-exec-replacement-and-traps",
+  "title": "div exec replacement and traps",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": "V46",
+  "files": {"/mybin/show":{"content":"echo \"FOO=$FOO\"\nexit 4\n","mode":493},"/w/noexec":{"content":":\n","mode":420}},
+  "steps": [
+    {"script":"trap 'echo EXIT_RAN' EXIT; trap 'echo ERR_RAN' ERR; exec echo replaced; echo unreachable"},
+    {"script":"trap 'echo TOP_ERR' ERR; (trap 'echo SUB_EXIT' EXIT; trap 'echo SUB_ERR' ERR; exec false; echo no); echo \"parent:$?\""},
+    {"script":"exec echo left | cat; echo \"pipe:$?\""},
+    {"script":"PATH=/mybin:/usr/bin; trap 'echo NO' EXIT; FOO=temp exec -- show; echo no"},
+    {"script":"(trap 'echo FAIL_EXIT:$?' EXIT; trap 'echo NO_ERR' ERR; exec nosuch_cmd 2>/dev/null; echo no); echo \"rc:$?\""},
+    {"script":"shopt -s execfail; trap 'echo TOP_ERR:$?' ERR; trap 'echo TOP_EXIT:$?' EXIT; FOO=t exec nosuch_cmd >/f 2>/dev/null; echo \"cont:$?:[${FOO-u}]\"; cat /f; (trap 'echo SUB_FAIL:$?' EXIT; exec nosuch_cmd 2>/dev/null; echo no); echo \"sub:$?\""},
+    {"script":"(trap 'echo E126:$?' EXIT; exec ./noexec 2>/dev/null); echo \"a:$?\"; (trap 'echo E127:$?' EXIT; exec caller 2>/dev/null); echo \"b:$?\"","cwd":"/w"}
+  ]
+}

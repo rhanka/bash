@@ -1,0 +1,15 @@
+{
+  "id": "l6a/50-div-cap-mixed-depth-and-script-bytes",
+  "title": "div cap mixed depth and script bytes",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": "V52",
+  "files": {"/a.sh":"eval '. /b.sh'\n","/b.sh":"/mybin/c.sh\n","/mybin/c.sh":{"content":"#!/bin/sh\n. /a.sh\n","mode":493},"/mybin/self.sh":{"content":"/mybin/self.sh\n","mode":493},"/mybin/oversrc.sh":{"content":"echo 01234567890123456789012345\n","mode":493}},
+  "engine": {"executionLimits":{"maxSourceDepth":7,"maxCommandCount":24}},
+  "steps": [
+    {"script":". /a.sh"},
+    {"script":"/mybin/self.sh"},
+    {"script":"/mybin/oversrc.sh"},
+    {"script":"/mybin/oversrc.sh"}
+  ]
+}

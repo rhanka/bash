@@ -1,0 +1,7 @@
+{
+  "case": "l6a/45-div-command-v-path-and-builtin-isolation",
+  "caseHash": "912f87a0a3a3ab4ed98d29a4cd3a28697933d1851c4d86024f0a28c49fb538c3",
+  "defect": {"message":"Maximum call stack size exceeded","step":2},
+  "engine": {"name":"just-bash","version":"3.6.0"},
+  "status": "engine-defect"
+}

@@ -10,6 +10,7 @@ pub(super) struct SavedSourceParams {
 
 pub(super) enum ProgKind {
     Eval,
+    Script,
     Source { prior_source: Option<KRc<KBytes>>, saved_pos: Option<SavedSourceParams> },
     Trap { flags: u8, saved_exit: i32 },
 }
@@ -45,7 +46,8 @@ impl Fiber {
             total = total.checked_add(a.len() as u64).ok_or(Fail::StringLength)?;
             if all_blank && !is_blank_bytes(a) { all_blank = false; }
         }
-        if total > self.shell.lim.vals[I_STRING_LENGTH] { return Err(Fail::StringLength); }
+        let index = self.program_byte_limit(true);
+        if total > self.shell.lim.vals[index] { return Err(self.program_limit(b"eval", index)); }
         if all_blank { self.last_exit = 0; return Ok(Flow::Next); }
         let cap = self.shell.lim.vals[I_SOURCE_DEPTH];
         if self.vm.source_depth >= cap { return Err(Fail::EvalDepth { trap: false, cap }); }
@@ -57,6 +59,78 @@ impl Fiber {
         }
         self.parse_and_enter(joined, b"eval", None, None)?;
         Ok(Flow::Next)
+    }
+
+    pub(super) fn program_byte_limit(&self, script: bool) -> usize {
+        let lim = self.shell.lim.vals;
+        let index = if lim[I_STRING_LENGTH] <= lim[I_SOURCE_BYTES] { I_STRING_LENGTH } else { I_SOURCE_BYTES };
+        if !script && lim[I_INPUT_BYTES] < lim[index] { I_INPUT_BYTES } else { index }
+    }
+
+    pub(super) fn program_limit(&self, name: &[u8], index: usize) -> Fail {
+        if index == I_INPUT_BYTES { return Fail::Input; }
+        match bytes_in(name, &self.scratch) {
+            Ok(name) => Fail::ProgramLimit { name, index },
+            Err(error) => Fail::Mem(error),
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn enter_child_program(
+        &mut self, data: KBytes, label: &[u8], invoked: KBytes, args: KVec<KBytes>,
+    ) -> Result<(), Fail> {
+        let mut env = Env::new_in(&self.live);
+        for (name, value) in self.env.iter().filter(|(_, v)| v.exported) {
+            env.insert_shared(name, value.clone())?;
+        }
+        let level = env.get(b"SHLVL").map_or(0, |value| parse_int(&value.value));
+        env.set(b"SHLVL", number(level.saturating_add(1)).bytes(), true)?;
+        env.set(b"PWD", &self.cwd, true)?;
+        env.set(b"0", &invoked, false)?;
+        let source = KRc::try_new_in(invoked, &self.live).map_err(|(_, e)| e)?;
+        self.vm.frames.try_reserve(1)?;
+        let state = self.save_state()?;
+        let parent = SubshellEnd { env: core::mem::replace(&mut self.env, env), state, parent_in_loop: false };
+        let end = ScriptEnd {
+            parent,
+            source: self.vm.cur_source.replace(source),
+            call_depth: core::mem::take(&mut self.vm.call_depth),
+            source_frames: core::mem::take(&mut self.vm.source_frames),
+            source_tail: core::mem::replace(&mut self.vm.source_tail, KVec::new_in(&self.live)),
+        };
+        let end = KBox::try_new_in(end, &self.live).map_err(|(state, error)| {
+            self.restore_script_state(state);
+            error
+        })?;
+        self.vm.frames.try_push(Frame::ScriptEnd(end))?;
+        self.vm.source_depth += 1;
+        self.arrays = ArrayStore::new_in(&self.live);
+        self.opts = ShellOpts { posix: self.env.get(b"POSIXLY_CORRECT").is_some(), ..ShellOpts::default() };
+        self.shopt = ShoptOpts::default();
+        self.vm.functions = KMap::new_in(&self.live);
+        self.traps = Traps::new_in(&self.live);
+        self.last_arg = None;
+        self.params = args;
+        self.last_exit = 0;
+        self.sync_positional_env(0, true)?;
+        self.sync_bashopts()?;
+        self.sync_shellopts()?;
+        self.update_status()?;
+        self.parse_and_enter(data, label, None, None)
+    }
+
+    pub(super) fn restore_script(&mut self, frame: KBox<ScriptEnd>) {
+        self.vm.source_depth = self.vm.source_depth.saturating_sub(1);
+        self.restore_script_state(KBox::into_inner(frame));
+    }
+
+    fn restore_script_state(&mut self, state: ScriptEnd) {
+        self.env = state.parent.env;
+        self.vm.cur_source = state.source;
+        self.vm.call_depth = state.call_depth;
+        self.vm.source_frames = state.source_frames;
+        self.vm.source_tail = state.source_tail;
+        self.restore_state(state.parent.state);
     }
 
     /// Pre-charges work, normalizes, parses on L5-5's explicit-stack parser, and pushes `ProgEnd`.
@@ -81,7 +155,7 @@ impl Fiber {
         let units = utf16_len(&source);
         if units > 1_000_000 {
             let n = number(units as i64);
-            return self.diag(&[label, b": Parse error at 1:1: Input too large: ", n.bytes(), b" bytes exceeds limit of 1000000"], 1);
+            return self.diag(&[label, b": Parse error at 1:1: Input too large: ", n.bytes(), b" bytes exceeds limit of 1000000"], 2);
         }
         let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
         let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
@@ -107,20 +181,28 @@ impl Fiber {
         let prog_source = src_rc.clone().or_else(|| self.vm.cur_source.clone());
         let prog = KRc::try_new_in(Program { source, ast, source_name: prog_source }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
         self.vm.frames.try_reserve(2)?;
+        let prior = self.vm.cur.clone().ok_or(Fail::Mem(MemError::Ceiling))?;
+        let script = matches!(self.vm.frames.last(), Some(Frame::ScriptEnd(_)));
         let kind = if trap_flags != 0 {
             ProgKind::Trap { flags: trap_flags, saved_exit: trap_exit }
-        } else if let Some(rc) = src_rc {
-            let saved_pos = match extra_args { Some(a) if !a.is_empty() => Some(self.enter_source_params(a)?), _ => None };
-            let prior_source = self.vm.cur_source.replace(rc);
-            self.vm.source_frames = self.vm.source_frames.saturating_add(1);
+        } else if let Some(source) = src_rc {
+            let saved_pos = match extra_args {
+                Some(args) if !args.is_empty() => Some(self.enter_source_params(args)?),
+                _ => None,
+            };
+            let prior_source = self.vm.cur_source.replace(source);
+            self.vm.source_frames += 1;
             ProgKind::Source { prior_source, saved_pos }
-        } else {
-            ProgKind::Eval
-        };
+        } else if script { ProgKind::Script } else { ProgKind::Eval };
+        let pe = KBox::try_new_in(ProgEnd { prior, kind }, &self.live).map_err(|(frame, error)| {
+            if let ProgKind::Source { prior_source, saved_pos } = frame.kind {
+                let _ = reserve_scope(|| self.leave_source(prior_source, saved_pos));
+            }
+            Fail::Mem(error)
+        })?;
         let in_cond = trap_flags == 0 && self.cur_in_cond();
-        let prior = self.switch_program(prog);
-        self.vm.source_depth = self.vm.source_depth.saturating_add(1);
-        let pe = KBox::try_new_in(ProgEnd { prior, kind }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
+        self.switch_program(prog);
+        if !matches!(pe.kind, ProgKind::Script) { self.vm.source_depth += 1; }
         self.vm.frames.try_push(Frame::ProgEnd(pe))?;
         self.vm.frames.try_push(Frame::StmtList { list: root, index: 0, top: false, in_cond })?;
         Ok(())
@@ -130,16 +212,12 @@ impl Fiber {
     pub(super) fn end_program(&mut self, frame: KBox<ProgEnd>, check_budget: bool) -> Result<(), Fail> {
         let ProgEnd { prior, kind } = KBox::into_inner(frame);
         self.switch_program(prior);
-        self.vm.source_depth = self.vm.source_depth.saturating_sub(1);
+        if !matches!(kind, ProgKind::Script) { self.vm.source_depth = self.vm.source_depth.saturating_sub(1); }
         match kind {
-            ProgKind::Eval => {}
+            ProgKind::Eval | ProgKind::Script => {}
             ProgKind::Source { prior_source, saved_pos } => {
-                self.vm.source_frames = self.vm.source_frames.saturating_sub(1);
-                self.vm.cur_source = prior_source;
-                if let Some(sp) = saved_pos {
-                    let res = self.exit_source_params(sp);
-                    if check_budget { res?; }
-                }
+                let res = self.leave_source(prior_source, saved_pos);
+                if check_budget { res?; }
             }
             ProgKind::Trap { flags, saved_exit } => {
                 let f = if check_budget { flags } else { flags | trap_exec::TRAP_UNWIND };
@@ -148,5 +226,14 @@ impl Fiber {
             }
         }
         Ok(())
+    }
+
+    fn leave_source(&mut self, prior_source: Option<KRc<KBytes>>, saved_pos: Option<SavedSourceParams>) -> Result<(), Fail> {
+        self.vm.source_frames = self.vm.source_frames.saturating_sub(1);
+        self.vm.cur_source = prior_source;
+        match saved_pos {
+            Some(saved) => self.exit_source_params(saved),
+            None => Ok(()),
+        }
     }
 }
