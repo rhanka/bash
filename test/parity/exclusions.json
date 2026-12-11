@@ -14,7 +14,8 @@
     "l5/74-redir-fd-bounds": "V19",
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
-    "l5/81-div-rematch-array-cap": "V26"
+    "l5/81-div-rematch-array-cap": "V26",
+    "l6a/13-unset-scoping-cells-tempenv": "V37"
   },
   "divergences": {
     "V11": "sandbox",
