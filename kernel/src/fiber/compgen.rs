@@ -443,7 +443,35 @@ impl Fiber {
                 }
             }
         }
-        st.c_done = true;
+        if !st.c_done {
+            st.c_done = true;
+            if let Some(cmd) = st.cmd.as_ref().map(|c| bytes_in(c, &self.live)).transpose()? {
+                match self.compgen_parse_check(&cmd)? {
+                    Some((line, col, msg)) => {
+                        self.write_out(Chan::Stderr, b"compgen: -C: Parse error at ")?;
+                        self.write_out(Chan::Stderr, super::super::expand::number(line).bytes())?;
+                        self.write_out(Chan::Stderr, b":")?;
+                        self.write_out(Chan::Stderr, super::super::expand::number(col).bytes())?;
+                        self.write_out(Chan::Stderr, b": ")?;
+                        self.write_out(Chan::Stderr, &msg)?;
+                        self.write_out(Chan::Stderr, b"\n")?;
+                        st.force_exit = Some(2);
+                    }
+                    None => {
+                        let idx = self.vm.pipes.len();
+                        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+                        let saved_fd1 = core::mem::replace(&mut self.fds.std[1], FdEntry::Pipe(idx));
+                        let taken = core::mem::replace(st, CompgenState::new(&self.live));
+                        self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(
+                            CompgenCollect { discard: false, mode: MODE_C, state: taken, saved: None, pipe: idx, saved_fd1: Some(saved_fd1), prog: None, word: None, slot: None },
+                            &self.live,
+                        ).map_err(|(_, e)| e)?))?;
+                        self.parse_and_enter(cmd, b"compgen", None, None)?;
+                        return Ok(Advance::Pushed);
+                    }
+                }
+            }
+        }
         Ok(Advance::Finished(self.compgen_finish(st, false)?))
     }
 
@@ -736,6 +764,28 @@ impl Fiber {
         Ok(())
     }
 
+    /// Pre-parses `-C` text so its diagnostics keep the reference `compgen: -C:` shape.
+    #[inline(never)]
+    fn compgen_parse_check(&mut self, text: &[u8]) -> Result<Option<(i64, i64, KBytes)>, Fail> {
+        let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
+        let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
+        let mut charge = |u: u64| -> Result<(), ()> {
+            let next = work_cell.get().checked_add(u).ok_or(())?;
+            if next > work_cap { return Err(()); }
+            work_cell.set(next);
+            Ok(())
+        };
+        match Ast::parse(text, max_hd, &self.live, &mut charge) {
+            Ok(_) => Ok(None),
+            Err(super::super::syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
+            Err(super::super::syntax::Error::Work) => Err(Fail::Work),
+            Err(super::super::syntax::Error::Lexer { line, message }) => Ok(Some((i64::from(line), 1, bytes_in(&message, &self.live)?))),
+            Err(super::super::syntax::Error::Parser { line, col, message }) => {
+                Ok(Some((i64::from(line), i64::from(col), bytes_in(&message, &self.live)?)))
+            }
+        }
+    }
+
     #[inline(never)]
     fn compgen_save_comp(&mut self) -> Result<SavedComp, Fail> {
         let arr = |this: &Self, name: &[u8]| -> Result<Option<ShellArray>, Fail> {
@@ -886,6 +936,39 @@ impl Fiber {
                 }
                 c.slot = slot;
                 Ok(Self::compgen_step_of(self.compgen_suspend_w(c)?))
+            }
+            MODE_C => {
+                if let Some(fd) = c.saved_fd1.take() {
+                    self.fds.std[1] = fd;
+                }
+                let pipe = if c.pipe < self.vm.pipes.len() {
+                    self.vm.pipes.remove(c.pipe)
+                } else {
+                    KChunks::new_in(&self.live)
+                };
+                let mut data = KBytes::new_in(&self.live);
+                for chunk in pipe.chunks() {
+                    self.charge_work(1 + (chunk.len() / BYTE_CHUNK) as u64)?;
+                    data.try_extend_from_slice(chunk)?;
+                }
+                let mut start = 0usize;
+                for i in 0..data.len() {
+                    if data[i] == b'\n' {
+                        let line = bytes_in(&data[start..i], &self.live)?;
+                        self.compgen_push_cand(&mut c.state, &line)?;
+                        start = i + 1;
+                    }
+                }
+                if start < data.len() {
+                    let line = bytes_in(&data[start..], &self.live)?;
+                    self.compgen_push_cand(&mut c.state, &line)?;
+                }
+                if c.discard {
+                    self.compgen_finish(&mut c.state, true)?;
+                    return Ok(None);
+                }
+                let mut st = core::mem::replace(&mut c.state, CompgenState::new(&self.live));
+                Ok(Self::compgen_step_of(self.compgen_advance(&mut st)?))
             }
             _ => Ok(None),
         }
