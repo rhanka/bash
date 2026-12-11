@@ -41,7 +41,7 @@ Tags as in SZ: **(M)** measured, with source; **(E)** estimated from measured nu
 | Shipped core wasm, gzip-9 | 399,392 B | M, SZ-MAP headline |
 | JS browser graph (eager 22,334 + lazy 9,510) | 31,844 B | M, SZ-MAP |
 | Family allocations / reserve | 74,500 B / 5,000 B | `size-budget.json` |
-| Projected gate total today | 510,736 B | M, SZ-MAP |
+| Projected gate total today | 510,736 B | M plus the caps above, SZ-MAP |
 | Growth of the approved parity work (about 25 commands) | about +65,000 B | E, conductor (competition prompt) |
 | Projected gate total at parity, current architecture | 575,736 B | E, sum of the rows above |
 | Target `P_total` / `P_cold` | 176,000 B / 87,500 B | owner |
@@ -224,9 +224,9 @@ The slice is defined in executable form. Both sides run the same scripts and mus
 
 | Part | Content | Notes |
 |---|---|---|
-| Frame stack | records of code id, program counter, slot base, arena mark | fixed cap of 256 frames; overflow is a kernel error |
+| Frame stack | records of code id, program counter, slot base | fixed cap, sized so that the compiler's depth cap (4.7) is always reached first; overflow is a kernel error |
 | Slot stack | typed values: `nil`, 64-bit integer, byte string (arena span), list (handle) | a frame addresses at most 32 slots |
-| Arena | bump region for strings and lists, with mark and release | released at `RET` and at loop marks; growth is charged to the live budget |
+| Arena | bump region for strings and lists, with mark and release | released only at explicit marks: after each simple command and each loop iteration; growth is charged to the live budget |
 | Variable store | name to value, plus a save stack for temporary assignments | one byte-keyed table, no generic container (SZ R1) |
 | Streams | standard input cursor, output buffers for fd 1 and 2, stack of pipeline buffers | the sequential pipeline model of 2.3 |
 | Chunk under construction | code bytes and constant pool of the script being compiled | becomes an executable chunk at `RUN` |
@@ -285,9 +285,9 @@ Notes that bind the builder:
 
 ### 4.5 Frames, the restart rule and suspension across host calls
 
-- **Frames.** `CALL` pushes a frame and continues the loop. `RET` pops it, copies the result into the
-  caller's slot and releases the arena to the frame's mark. There is no Rust recursion: nesting depth costs
-  frame records, not native stack.
+- **Frames.** `CALL` pushes a frame and continues the loop. `RET` pops it and copies the result into the
+  caller's slot. It does not release arena memory; only `RELEASE` does (4.7). There is no Rust recursion:
+  nesting depth costs frame records, not native stack.
 - **Outcome of an instruction.** A handler returns one of four values: `next`, `fail(code)`, `host` or
   `fuel`. Only `next` advances the program counter.
 - **Restart rule.** A handler that needs the host stores a request in the host slot and returns `host`
@@ -338,7 +338,9 @@ Notes that bind the builder:
    assignments, `LOOKUP`, `CMDCK`, `CALLI` to the builtin, "command not found", status.
 3. A pipeline compiles each stage between `VMARK`, `OPUSH` and `OPOP`, `ISET`; the last stage restores the
    input with `IREST`. `&&`, `||` and `for` compile to `GETST`, branches and list instructions; they need no
-   shipped routine. A `for` body is bracketed by `MARK` and `RELEASE` so a long loop does not grow the arena.
+   shipped routine. A simple command and a `for` body are each bracketed by `MARK` and `RELEASE`,
+   so a long script or loop does not grow the arena. Values that outlive a release are copied first:
+   `VSET` copies into the variable store, and pipeline buffers are stream objects outside the arena.
 4. `RUN` executes the chunk. The chunk is dropped at the end of the exec.
 
 ### 4.8 How a builtin becomes a program
@@ -425,7 +427,8 @@ still runs.
 8. **Engine exclusion.** The prototype has no file store and no pattern engine (3.7, 3.8). Bytes that the
    reduced named module still holds in `fs.rs`, `regex/**` and `glob/**` are removed pro rata:
    `B_Sn = B_exec x (1 - x)`, where `x` is their share of the reduced code bytes (E). Attribution of a
-   function to an area uses the demangled module path, as in SZ-MAP.
+   function to an area uses the demangled module path, as in SZ-MAP. The SZ-MAP script sits in the
+   git-ignored `tmp/` of lane `perf/sz-map`, so lot BC-0b carries its own attribution function.
 9. **Report.** For each stage: `B_file`, `B_code`, `B_data`, `x`, `B_Sn`; reduced bytes per area (first
    path component under `kernel/src`); the function-level figure (bodies of every function entered at least
    once) as a cross-check in the manner of SZ 6.4; and `B_Sn` without `glue/**`, `bindings/**` and the
@@ -435,10 +438,10 @@ Direction of the bias. The reduction also removes error branches of today's code
 reach, while the prototype carries all of its checks. The baseline is therefore a low figure for today's
 cost, which makes a `go` harder, not easier.
 
-**Calibration gate (end of lot BC-0, before any prototype code).** The lot publishes the three baselines and
-the caps they imply (`0.25 x B_S2` for the whole prototype). The slice is large enough to judge only if
+**Calibration gate (end of lot BC-0b; lot BC-2 does not start before it).** The lot publishes the three
+baselines and the caps they imply (`0.25 x B_S2` for the whole prototype). The slice is large enough to judge only if
 `B_S2 >= 40,000 B`, `B_S1 - B_S0 >= 8,000 B` and the `cmd/**` bytes added between S1 and S2 are at least
-3,000 B. Otherwise the conductor returns to the owner with the table (question Q3) before lot BC-1 starts.
+3,000 B. Otherwise the conductor returns to the owner with the table (question Q3).
 
 ### 5.3 Prototype accounting
 
@@ -472,8 +475,9 @@ the caps they imply (`0.25 x B_S2` for the whole prototype). The slice is large 
   `W_new = P_S0 + rho_sh x (SHL - B_S0) + rho_cmd x CMD_par + kappa x ENG`
   `P_total_proj = J + W_new + 5,000`
   `P_cold_proj = J_eager + P_S0 + lambda x rho_sh x (SHL - B_S0) + kappa x 38,062 + rho_cmd x 5,000`
-  where 38,062 B is the share of the engines every script needs (`glob`, `fs.rs`, `num`) and `lambda` is the
-  fraction of shell programs loaded eagerly.
+  where 38,062 B is the share of the engines every script needs (`glob`, `fs.rs`, `num`), 5,000 B stands for
+  today's bytes of the commands kept in the eager module (E), and `lambda` is the fraction of shell programs
+  loaded eagerly.
 
 | Scenario | `kappa` (engine bytes kept) | `J` / `J_eager` | `lambda` |
 |---|---:|---:|---:|
@@ -508,7 +512,7 @@ the difference divided by the size difference. The fixed part cancels on each si
 
 - Samples: at least 1,000 and 2 s per size for W1 to W3 and W5; at least 200 for W4. The job runs three
   times; the verdict uses the median of the three ratios `P / T`. The spread is reported.
-- Against just-bash: the ratios `P / R` and `T / R` on W1 to W5, end to end. A synthetic cold start is
+- Against just-bash: the slope ratios `P / R` and `T / R` on W1 to W5. A synthetic cold start is
   reported: today's measured M1 minus today's W6 plus the prototype's W6 and its first exec.
 - **Evidence.** The numbers of the verdict come from a GitHub-hosted CI run on the spike branch (SZ 8.1),
   produced by a dedicated workflow that needs an owner-approved scope exception (question Q2). Local runs
@@ -516,7 +520,7 @@ the difference divided by the size difference. The fixed part cancels on each si
 
 ## 6. Go / no-go thresholds
 
-Proposed values; the owner ratifies or changes them before lot BC-1 starts (question Q1). They are fixed
+Proposed values; the owner ratifies or changes them before lot BC-2 starts (question Q1). They are fixed
 before any prototype number exists and are not adjusted afterwards.
 
 ### 6.1 Size
@@ -601,7 +605,7 @@ The verdict table lists, for every row: the measured value, its tag, the CI run 
 | BC-3 | S1: word builder, variables, parameter subset, assignments, `simple_command`, `&&` and `\|\|` | 900 | the S1 cases without pipeline or `for` pass |
 | BC-4 | S1: pipelines, `for`, the four limits, fuel and work | 800 | `C1`, `G1` pass; checkpoint KC |
 | BC-5 | S2: `OPTS`, `FS` and the restart rule, `RD`, `RDREC`, `KCOUNT`, `ERRSTR`, `wc` (K and R), `ls`; stage features | 1,000 | `C2`, `G2` pass; three stage builds |
-| BC-6 | size and projection report, speed harness W1 to W7 and its CI steps, adversarial set, verdict table | 1,000 | verdict of section 6 from CI |
+| BC-6 | size and projection report, speed harness W1 to W7 and its CI steps, adversarial set, kernel inventory per family (K3), verdict table | 1,000 | verdict of section 6 from CI |
 
 Order: BC-0a first. BC-0b and BC-1 run in parallel (disjoint directories: `proto/bc/tools` and
 `proto/bc/corpus` against `proto/bc/src`, `proto/bc/asm` and `proto/bc/programs`). BC-2 starts after the
