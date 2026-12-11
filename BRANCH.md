@@ -3,7 +3,9 @@
 ## Objective
 Implement slice S4 of lot L6b-1 (`spec/lots/L6b-1.md` section 5.5): the `history`
 builtin over the `BASH_HISTORY` JSON env var, with Room-1 oracle cases 32-35
-recorded against just-bash 3.6.0 and strict parity replay.
+recorded against just-bash 3.6.0 and strict parity replay. Fix round for
+review 129 R1: single-pass span collection, shared UTF-8 push, UTF-16 unit
+indexing for top-level strings, and registered divergences V36-V38.
 
 ## Scope / Guardrails
 - Scope limited to the S4 allowed paths below.
@@ -24,12 +26,14 @@ recorded against just-bash 3.6.0 and strict parity replay.
   - `kernel/src/fiber/builtins.rs` (only the id 54 EXT -> POST flag)
   - `test/parity/l6b1-s4.test.mjs`
   - `test/parity/exclusions.json` (Room-1 pending entries for cases 32-35,
-    removed at slice exit, plus the V31 divergence kind entry)
-  - `DIVERGENCES.md` (only the V31 row)
+    removed at slice exit, plus the V36/V37/V38 divergence kind entries)
+  - `DIVERGENCES.md` (only the V36, V37 and V38 rows)
   - `test/cases/l6b1/history-empty.case.json` + `.snap.json` (Room 1, delegated)
   - `test/cases/l6b1/history-list.case.json` + `.snap.json` (Room 1, delegated)
   - `test/cases/l6b1/history-json.case.json` + `.snap.json` (Room 1, delegated)
   - `test/cases/l6b1/history-clear.case.json` + `.snap.json` (Room 1, delegated)
+  - `test/cases/l6b1/history-depth.case.json` + `.snap.json` (fix round, V37)
+  - `test/cases/l6b1/history-astral-string.case.json` + `.snap.json` (fix round, V36)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `package.json`
@@ -40,32 +44,41 @@ recorded against just-bash 3.6.0 and strict parity replay.
   - `kernel/src/fiber.rs` beyond the one mod line, `host/**`, `wit/**`,
     `tools/**`, `harness/**`, `size-budget.json`, `kernel/src/limits.rs`,
     `kernel/build.rs`, `kernel/src/cmd/mod.rs`
-  - `DIVERGENCES.md` except the single V31 row (lone-surrogate transport,
-    registered at Room-1 recording per the lane brief)
+  - `DIVERGENCES.md` except the V36, V37 and V38 rows
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - none planned; any need stops the slice for a `BR06b1-EXn` exception
+  - `kernel/src/fiber/xform.rs` (one-line visibility exception below only)
 - **Exception process**:
   - Declare exception ID `BR06b1-EXn` in `## Feedback Loop` before touching any
     conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
+  - `BR06b1-EX1` (`kernel/src/fiber/xform.rs`): `push_char` becomes
+    `pub(super)` so `history.rs` reuses the shared UTF-8 encoder instead of a
+    hand-rolled copy (review 129 size saving 3). Impact: +0 lines of logic,
+    deletes 17 lines in `history.rs`. Rollback: restore the private copy in
+    `history.rs` and revert the visibility line.
 
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
 - conductor/owner: `clarification` / `acknowledge` / `refuse`
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
+- [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm worktree and branch `feat/l6b1-s4-history` from main.
   - [x] Baseline core gzip measured: 399401 B (raw 987484 B).
-- [ ] **Lot 1 — Room 1 prerequisite (delegated by the lane brief)**
-  - [ ] Record cases 32-35 with the black-box oracle adapter; no
-    hand-crafted snapshots; no section 9 row covers S4, so no
-    `DIVERGENCES.md` registration.
-  - [ ] Add `pending-l6b1-s4` exclusions for cases 32-35.
-- [ ] **Lot 2 — Implementation**
-  - [ ] `history.rs` per spec section 5.5 plus >= 10 unit tests.
-  - [ ] Dispatch arm, mod line, id 54 POST flip.
-  - [ ] Parity test file; remove own pending entries.
-- [ ] **Lot N — Final validation**
-  - [ ] Merge `origin/main`; `make size` per the lane brief.
+- [x] **Lot 1 — Room 1 prerequisite (delegated by the lane brief)**
+  - [x] Record cases 32-35 with the black-box oracle adapter; no
+    hand-crafted snapshots. Snapshot-forced registrations: V36 (lone
+    surrogates), V37 (scanner depth cap), V38 (dropped flag coverage hits).
+  - [x] Add `pending-l6b1-s4` exclusions for cases 32-35 (removed at exit).
+- [x] **Lot 2 — Implementation**
+  - [x] `history.rs` per spec section 5.5 plus >= 10 unit tests (15 tests).
+  - [x] Dispatch arm, mod line, id 54 POST flip.
+  - [x] Parity test file; remove own pending entries.
+- [x] **Lot 3 — Review 129 R1 fix round**
+  - [x] One-pass span collection (`collect_spans`); shared `push_char`.
+  - [x] Top-level strings indexed by UTF-16 unit (oracle case recorded).
+  - [x] Register V37 depth cap and V38 coverage drops; renumber V31 to V36.
+- [x] **Lot N — Final validation**
+  - [x] Merge `origin/main`; `make size` run: all caps and r1-r10 pass, the
+    no-growth rows report +2895 B gzip, which needs a conductor raise.
   - [ ] PR body = this `BRANCH.md` (conductor side); owner sign-off.
