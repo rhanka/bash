@@ -3,7 +3,9 @@
 //! Oracle snapshot rulings that depart from the section 5.5 text: only a first
 //! argument of exactly `-c` clears (`-awrnpdsc`, `-clean`, `-cc` list), compound
 //! entries print by JavaScript `String()` rules, a top-level JSON string lists
-//! its scalars, and a top-level `null` fails with the reference diagnostic.
+//! its UTF-16 code units, and a top-level `null` fails with the reference
+//! diagnostic. Nesting past the scanner depth cap lists nothing (V37).
+use super::xform::push_char;
 use super::*;
 
 const MAX_JSON_DEPTH: usize = 256;
@@ -99,6 +101,7 @@ fn scan_literal(bytes: &[u8], pos: usize, literal: &[u8]) -> Option<usize> {
 }
 
 /// End of the JSON value at `pos` (first byte, no leading whitespace), validated.
+#[inline(never)]
 fn scan_value(bytes: &[u8], pos: usize, depth: usize) -> Option<usize> {
     if depth > MAX_JSON_DEPTH {
         return None;
@@ -149,25 +152,6 @@ fn scan_value(bytes: &[u8], pos: usize, depth: usize) -> Option<usize> {
     }
 }
 
-fn push_codepoint(out: &mut KBytes, cp: u32) -> Result<(), Fail> {
-    if cp < 0x80 {
-        out.try_push(cp as u8)?;
-    } else if cp < 0x800 {
-        out.try_push(0xc0 | (cp >> 6) as u8)?;
-        out.try_push(0x80 | (cp & 0x3f) as u8)?;
-    } else if cp < 0x1_0000 {
-        out.try_push(0xe0 | (cp >> 12) as u8)?;
-        out.try_push(0x80 | ((cp >> 6) & 0x3f) as u8)?;
-        out.try_push(0x80 | (cp & 0x3f) as u8)?;
-    } else {
-        out.try_push(0xf0 | (cp >> 18) as u8)?;
-        out.try_push(0x80 | ((cp >> 12) & 0x3f) as u8)?;
-        out.try_push(0x80 | ((cp >> 6) & 0x3f) as u8)?;
-        out.try_push(0x80 | (cp & 0x3f) as u8)?;
-    }
-    Ok(())
-}
-
 /// Decodes a validated JSON string span (quotes included) into `out`.
 #[inline(never)]
 fn decode_string(span: &[u8], out: &mut KBytes) -> Result<(), Fail> {
@@ -203,15 +187,16 @@ fn decode_string(span: &[u8], out: &mut KBytes) -> Result<(), Fail> {
                     };
                     match paired {
                         Some(low) => {
-                            push_codepoint(out, 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00))?;
+                            let pair = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
+                            push_char(out, char::from_u32(pair).unwrap_or('\u{fffd}'))?;
                             p += 6;
                         }
-                        None => push_codepoint(out, 0xfffd)?,
+                        None => push_char(out, '\u{fffd}')?,
                     }
                 } else if (0xdc00..0xe000).contains(&cp) {
-                    push_codepoint(out, 0xfffd)?;
+                    push_char(out, '\u{fffd}')?;
                 } else {
-                    push_codepoint(out, cp)?;
+                    push_char(out, char::from_u32(cp).unwrap_or('\u{fffd}'))?;
                 }
             }
             _ => out.try_push(escaped)?,
@@ -230,6 +215,7 @@ fn push_number(token: &[u8], out: &mut KBytes, budget: &Budget) -> Result<(), Fa
 
 /// Appends one validated entry by JavaScript `String()` rules; inside an array
 /// join (`join`), `null` renders empty.
+#[inline(never)]
 fn render_entry(span: &[u8], out: &mut KBytes, budget: &Budget, join: bool) -> Result<(), Fail> {
     match span.first() {
         Some(b'"') => decode_string(span, out),
@@ -270,33 +256,28 @@ fn render_entry(span: &[u8], out: &mut KBytes, budget: &Budget, join: bool) -> R
     }
 }
 
-/// Calls `visit(index, start, end)` per array entry of the top-level JSON array
-/// in `raw`; `Ok(None)` when the text is not exactly one valid JSON array.
-fn array_pass<F: FnMut(usize, usize, usize) -> Result<(), Fail>>(
-    raw: &[u8],
-    visit: &mut F,
-) -> Result<Option<usize>, Fail> {
+/// Validates the top-level JSON array in `raw` in one pass, collecting each
+/// entry span as a packed (start, end) pair of `u32` into `spans`; `Ok(false)`
+/// when the text is not exactly one valid JSON array.
+fn collect_spans(raw: &[u8], spans: &mut KVec<u32>) -> Result<bool, Fail> {
     let mut p = skip_ws(raw, 0);
     if raw.get(p) != Some(&b'[') {
-        return Ok(None);
+        return Ok(false);
     }
     p = skip_ws(raw, p + 1);
     if raw.get(p) == Some(&b']') {
-        return Ok(if skip_ws(raw, p + 1) == raw.len() { Some(0) } else { None });
+        return Ok(skip_ws(raw, p + 1) == raw.len());
     }
-    let mut index = 0usize;
     loop {
         let start = p;
-        let Some(end) = scan_value(raw, start, 0) else { return Ok(None) };
-        visit(index, start, end)?;
-        index += 1;
+        let Some(end) = scan_value(raw, start, 0) else { return Ok(false) };
+        spans.try_push(start as u32)?;
+        spans.try_push(end as u32)?;
         p = skip_ws(raw, end);
         match raw.get(p) {
             Some(b',') => p = skip_ws(raw, p + 1),
-            Some(b']') => {
-                return Ok(if skip_ws(raw, p + 1) == raw.len() { Some(index) } else { None });
-            }
-            _ => return Ok(None),
+            Some(b']') => return Ok(skip_ws(raw, p + 1) == raw.len()),
+            _ => return Ok(false),
         }
     }
 }
@@ -335,20 +316,22 @@ impl Fiber {
 
     #[inline(never)]
     fn list_history_array(&mut self, raw: &[u8], keep_arg: Option<usize>) -> Result<(), Fail> {
-        let total = match array_pass(raw, &mut |_, _, _| Ok(()))? {
-            Some(count) => count,
-            None => return Ok(()),
-        };
+        let mut spans = KVec::<u32>::new_in(&self.scratch);
+        if !collect_spans(raw, &mut spans)? {
+            return Ok(());
+        }
+        let total = spans.len() / 2;
         let skip = total.saturating_sub(keep_arg.unwrap_or(total));
         let mut buf = KBytes::new_in(&self.scratch);
-        array_pass(raw, &mut |index, s, e| {
-            if index >= skip {
-                buf.clear();
-                render_entry(&raw[s..e], &mut buf, &self.scratch, false)?;
-                self.write_history_line(index + 1, &buf)?;
-            }
-            Ok(())
-        })?;
+        let mut index = skip;
+        while index < total {
+            let s = spans[index * 2] as usize;
+            let e = spans[index * 2 + 1] as usize;
+            buf.clear();
+            render_entry(&raw[s..e], &mut buf, &self.scratch, false)?;
+            self.write_history_line(index + 1, &buf)?;
+            index += 1;
+        }
         Ok(())
     }
 
@@ -365,24 +348,26 @@ impl Fiber {
         }
         let mut decoded = KBytes::new_in(&self.scratch);
         decode_string(&raw[start..end], &mut decoded)?;
-        let mut total = 0usize;
-        let mut q = 0usize;
-        while q < decoded.len() {
-            let (_, len) = crate::num::next_utf8_recovery(&decoded[q..]);
-            total += 1;
-            q += len.max(1);
-        }
+        // The reference indexes the string by UTF-16 code unit: an astral
+        // scalar is two entries (its surrogate halves, printed as U+FFFD).
+        let total = super::syntax::utf16_len(&decoded) as usize;
         let skip = total.saturating_sub(keep_arg.unwrap_or(total));
         let mut index = 0usize;
         let mut p = 0usize;
         while p < decoded.len() {
-            let (_, len) = crate::num::next_utf8_recovery(&decoded[p..]);
+            let (cp, len) = crate::num::next_utf8_recovery(&decoded[p..]);
             let len = len.max(1);
-            if index >= skip {
-                let entry = bytes_in(&decoded[p..p + len], &self.scratch)?;
-                self.write_history_line(index + 1, &entry)?;
+            let units = if cp >= 0x1_0000 { 2 } else { 1 };
+            for _ in 0..units {
+                if index >= skip {
+                    if units == 2 {
+                        self.write_history_line(index + 1, b"\xef\xbf\xbd")?;
+                    } else {
+                        self.write_history_line(index + 1, &decoded[p..p + len])?;
+                    }
+                }
+                index += 1;
             }
-            index += 1;
             p += len;
         }
         Ok(())

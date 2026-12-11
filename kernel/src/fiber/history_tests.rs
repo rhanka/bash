@@ -144,6 +144,20 @@ fn json_non_array_top_level_values() -> Result<(), String> {
 }
 
 #[test]
+fn json_top_level_string_indexes_utf16_units() -> Result<(), String> {
+    check_stdout(
+        "history; echo rc:$?; history 2; echo rc:$?; history 99; echo rc:$?",
+        &[(b"BASH_HISTORY", "\"a\u{1f600}b\"".as_bytes(), false)],
+        "    1  a\n    2  \u{fffd}\n    3  \u{fffd}\n    4  b\nrc:0\n    3  \u{fffd}\n    4  b\nrc:0\n    1  a\n    2  \u{fffd}\n    3  \u{fffd}\n    4  b\nrc:0\n",
+    )?;
+    check_stdout(
+        "history; echo rc:$?; history 0; echo rc:$?",
+        &[(b"BASH_HISTORY", "\"\u{1f600}\"".as_bytes(), false)],
+        "    1  \u{fffd}\n    2  \u{fffd}\nrc:0\nrc:0\n",
+    )
+}
+
+#[test]
 fn json_top_level_null_reports_reference_diagnostic() -> Result<(), String> {
     let (code, out, err, _) = run("history; echo rc:$?", &[(b"BASH_HISTORY", b"null", false)])?;
     let want_err = "history: Cannot read properties of null (reading 'length')\n";
