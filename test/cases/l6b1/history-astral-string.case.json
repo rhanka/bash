@@ -1,0 +1,13 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "divergence": "V36",
+  "id": "l6b1/history-astral-string",
+  "steps": [
+    {
+      "script": "BASH_HISTORY='\"a😀b\"'; history; echo rc:$?; history 2; echo rc:$?; history 99; echo rc:$?; BASH_HISTORY='\"😀\"'; history; echo rc:$?; history 0; echo rc:$?"
+    }
+  ],
+  "title": "history top-level JSON string with an astral character"
+}
