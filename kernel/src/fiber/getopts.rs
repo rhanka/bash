@@ -5,7 +5,7 @@
 //! with no digit prefix ends the scan without writing state).
 use crate::limits::I_STRING_LENGTH;
 use super::expand::number;
-use super::syntax::{identifier, utf16_len};
+use super::syntax::{identifier, space, utf16_len};
 use super::xform::{char_count, char_slice};
 use super::*;
 
@@ -16,52 +16,31 @@ enum Ci {
     Bad,
 }
 
-/// JS `parseInt(s, 10)` prefix: leading JS whitespace scalars (the
-/// ECMAScript WhiteSpace and LineTerminator sets, recorded in
-/// `getopts-optind-unicode-ws`), sign, digit prefix.
+/// JS `parseInt(s, 10)` prefix: leading JS whitespace (recorded in
+/// `getopts-optind-unicode-ws`), sign, digit prefix; saturating.
 fn parse_int_prefix(s: &[u8]) -> Option<i64> {
-    let mut i = 0usize;
-    'ws: for chunk in s.utf8_chunks() {
-        for c in chunk.valid().chars() {
-            if !matches!(c, '\u{9}'..='\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}') {
-                break 'ws;
-            }
-            i += c.len_utf8();
-        }
-        if !chunk.invalid().is_empty() {
-            break;
-        }
+    let lead = s.utf8_chunks().next().map_or("", |c| c.valid());
+    let t = s.get(lead.len() - lead.trim_start_matches(space).len()..).unwrap_or_default();
+    let (neg, digits) = match t {
+        [b'-', r @ ..] => (true, r),
+        [b'+', r @ ..] => (false, r),
+        _ => (false, t),
+    };
+    let mut n = 0;
+    let mut v = 0i64;
+    for d in digits.iter().take_while(|b| b.is_ascii_digit()) {
+        v = v.saturating_mul(10).saturating_add(i64::from(d - b'0'));
+        n += 1;
     }
-    let neg = s.get(i) == Some(&b'-');
-    if matches!(s.get(i), Some(b'-' | b'+')) {
-        i += 1;
-    }
-    let start = i;
-    let mut v = 0.0f64;
-    while i < s.len() && s[i].is_ascii_digit() {
-        v = v * 10.0 + f64::from(s[i] - b'0');
-        i += 1;
-    }
-    (i > start).then_some((if neg { -v } else { v }) as i64)
+    (n > 0).then_some(if neg { -v } else { v })
 }
 
-/// `Some(has_arg)` when `ch` is an option scalar in the optstring remainder:
-/// the first occurrence wins and `has_arg` when the next scalar is `:`.
-/// One pass over the scalars of `def` (same counting as `char_slice`).
+/// `Some(has_arg)` when `ch` (one non-empty scalar) occurs in the optstring
+/// remainder: the first occurrence wins and `has_arg` when the next byte is
+/// `:`. Byte search is scalar-aligned on valid UTF-8.
 fn find_opt(def: &[u8], ch: &[u8]) -> Option<bool> {
-    let (mut pos, mut pending) = (0usize, false);
-    for chunk in def.utf8_chunks() {
-        let widths = chunk.valid().chars().map(char::len_utf8).chain(chunk.invalid().iter().map(|_| 1));
-        for w in widths {
-            let s = &def[pos..pos + w];
-            if pending {
-                return Some(s == b":".as_slice());
-            }
-            pending = s == ch;
-            pos += w;
-        }
-    }
-    pending.then_some(false)
+    let at = def.windows(ch.len().max(1)).position(|w| w == ch)?;
+    Some(def.get(at + ch.len()) == Some(&b':'))
 }
 
 /// Direct env write preserving any existing exported flag, ignoring
