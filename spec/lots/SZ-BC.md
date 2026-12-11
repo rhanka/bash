@@ -380,3 +380,136 @@ done:   RET     c0
   NUL and invalid UTF-8 bytes, every out-of-slice construct of 3.7, a stale epoch, a reply of the wrong
   kind, and 10,000 random byte strings from a seeded generator as scripts. Required: no trap, no kernel
   error on any script input, memory under the ceiling.
+
+## 5. Measurement protocol
+
+### 5.1 Two artefacts that run the same corpus
+
+The comparison is between two real modules, built with the same compiler pin, the same release profile
+(`opt-level = "z"`, fat LTO, one codegen unit, `panic = "abort"`), the same `RUSTFLAGS` as the shipped core
+and the same `wasm-opt` arguments (`tools/components.json`, kernel entry):
+
+- **`B_Sn`, the baseline.** Today's core reduced to the code that the stage corpus executes (5.2).
+- **`P_Sn`, the prototype.** The substrate with the image of stage `n` (5.3).
+
+Both must give the expected results of 3.8 on `Cn` and `Gn`. A number is valid only with that pass.
+
+### 5.2 Baseline: today's core reduced by execution coverage
+
+A function list would overstate today's cost: `ParseCtx::step_one_frame` is 38,448 B (M) and the slice uses
+a few of its arms. The baseline is therefore reduced below function level, and the result is a module that
+still runs.
+
+1. **Named core.** Build it with `buildNamedCore` (`tools/size-gate.mjs`), before `wasm-opt`.
+2. **Instrument.** A first-party Node tool decodes every function body and inserts a one-byte store into a
+   coverage map at each *leader*: the start of a function body, the start of every `block`, `loop`, `if`
+   and `else` body, and the position after every `end` inside a body. The tool adds no import and changes no
+   function index and no byte of memory 0 (a second memory, or appended globals; point P2). An unknown
+   opcode aborts the tool.
+3. **Run.** Load the instrumented module through the facade's internal kernel option (the mechanism of
+   `test/kt.mjs`; point P1), run `Cn` and `Gn` and read the map.
+4. **Reduce.** In structured Wasm control flow, the code between two leaders of one sequence is straight-line
+   code followed by at most one nested construct. A leader that never ran therefore proves that nothing
+   after it in the same sequence ran. For each sequence, the tool replaces everything from the first leader
+   with a zero count up to the closing `end` or `else` by one `unreachable`. That is type-correct because
+   `unreachable` is stack-polymorphic.
+5. **Closure rule.** The reduced module must validate (`wasm-tools validate`, shipped feature list) and give
+   the expected results on `Cn` and `Gn`. A different result means the map was incomplete: the failing
+   script joins `Cn`, and steps 3 to 5 repeat. The reduction is valid at a fixed point with zero failures.
+6. **Optimize and measure.** Strip the custom sections, run the shipped `wasm-opt` arguments, check the
+   corpus once more on the optimized module. `B_file` is its gzip-9 size.
+7. **Data.** The linker merges read-only data into two segments that the optimizer cannot split. `B_code` is
+   the gzip-9 size of the optimized reduced module with its data payload zero-filled. The data share is
+   estimated: `B_data` = gzip-9 of the original data payload x (reduced code bytes / original code bytes),
+   tagged (E). `B_exec = B_code + B_data`.
+8. **Engine exclusion.** The prototype has no file store and no pattern engine (3.7, 3.8). Bytes that the
+   reduced named module still holds in `fs.rs`, `regex/**` and `glob/**` are removed pro rata:
+   `B_Sn = B_exec x (1 - x)`, where `x` is their share of the reduced code bytes (E). Attribution of a
+   function to an area uses the demangled module path, as in SZ-MAP.
+9. **Report.** For each stage: `B_file`, `B_code`, `B_data`, `x`, `B_Sn`; reduced bytes per area (first
+   path component under `kernel/src`); the function-level figure (bodies of every function entered at least
+   once) as a cross-check in the manner of SZ 6.4; and `B_Sn` without `glue/**`, `bindings/**` and the
+   `wit-bindgen` origin, so the effect of the ABI change can be read separately.
+
+Direction of the bias. The reduction also removes error branches of today's code that the corpus does not
+reach, while the prototype carries all of its checks. The baseline is therefore a low figure for today's
+cost, which makes a `go` harder, not easier.
+
+**Calibration gate (end of lot BC-0, before any prototype code).** The lot publishes the three baselines and
+the caps they imply (`0.25 x B_S2` for the whole prototype). The slice is large enough to judge only if
+`B_S2 >= 40,000 B`, `B_S1 - B_S0 >= 8,000 B` and the `cmd/**` bytes added between S1 and S2 are at least
+3,000 B. Otherwise the conductor returns to the owner with the table (question Q3) before lot BC-1 starts.
+
+### 5.3 Prototype accounting
+
+- **Three builds from one commit.** Cargo features `s1` and `s2` gate the program files and the primitives
+  first needed at that stage. `P_S0`, `P_S1`, `P_S2` are the gzip-9 sizes of the three optimized modules,
+  each built at the final commit of lot BC-5. A stage build must pass its stage corpus and fail closed on
+  the features of later stages.
+- **Substrate and image.** For each stage, the image share is a file delta in the manner of SZ 6.4:
+  `I_Sn` = gzip-9 of the build minus gzip-9 of the same build with a header-only image.
+- **Reported with the sizes:** raw bytes of code, data and image; opcode count per stage; the 15 largest
+  functions of the named prototype build; rule counts R1, R3, R5, R6 (`ruleCounts`); non-test Rust lines
+  and `*.bcs` lines per program group (compiler, shell routines, `echo`, `wc`, `ls`) next to today's
+  non-test Rust lines for the same files, as the authoring-cost reading.
+- **Host side.** The gzip-9 size of the prototype's JS driver is reported, not gated: today's facade is not
+  part of the comparison.
+- **Reproducibility.** Two builds in CI from an empty cache give byte-identical modules.
+
+### 5.4 Ratios and projection
+
+- **Slice ratio.** `r = P_S2 / B_S2`. This is the owner's example measure: the whole prototype, substrate
+  included, against today's bytes for the same behaviour.
+- **Marginal densities.** `rho_sh = (P_S1 - P_S0) / (B_S1 - B_S0)` for shell semantics.
+  `rho_cmd = (P_S2 - P_S1) / dB_cmd` for builtins, where `dB_cmd` is the growth of the `cmd/**` bytes of the
+  baseline between S1 and S2. The narrower denominator charges the whole S2 step of the prototype to the
+  command code alone, which is the less favourable reading.
+- **Shares of today's core (E).** Area shares of named code bodies (SZ-MAP) applied to the shipped gzip:
+  engines `ENG` = 16.46 % = 65,740 B (`regex`, `glob`, `fs.rs`, `format`, `num`); commands 9.23 % =
+  36,864 B; everything else `SHL` = 74.31 % = 296,788 B. Commands at parity in today's style: `CMD_par` =
+  36,864 + 65,000 + 74,500 = 176,364 B, the accounting of the competition prompt.
+- **Projection (E; linearity beyond the slice is U).**
+  `W_new = P_S0 + rho_sh x (SHL - B_S0) + rho_cmd x CMD_par + kappa x ENG`
+  `P_total_proj = J + W_new + 5,000`
+  `P_cold_proj = J_eager + P_S0 + lambda x rho_sh x (SHL - B_S0) + kappa x 38,062 + rho_cmd x 5,000`
+  where 38,062 B is the share of the engines every script needs (`glob`, `fs.rs`, `num`) and `lambda` is the
+  fraction of shell programs loaded eagerly.
+
+| Scenario | `kappa` (engine bytes kept) | `J` / `J_eager` | `lambda` |
+|---|---:|---:|---:|
+| pessimistic | 1.00: no engine work | 31,844 / 22,334 (M, today) | 1.0 |
+| central | 0.70: the reductions SZ already plans for glob and VFS (C7, C13) | 27,844 / 19,500 (E, flat ABI, SZ P5) | 0.6 (U) |
+| optimistic | 0.50: one shared pattern engine in addition | 26,000 / 18,000 (E) | 0.4 (U) |
+
+- **Validity of the extrapolation.** The report states the coverage `(B_S1 - B_S0) / SHL` and
+  `dB_cmd / 36,864`. Below 5 % and 8 % respectively the projection is printed as `unproven` and cannot
+  satisfy threshold Z4 or Z5. The report also recomputes `CMD_par` at -30 % and +30 %.
+
+### 5.5 Speed
+
+All timed runs follow Annex H: Node built-ins only, `LC_ALL=C`, `TZ=UTC`, engines interleaved in one job,
+20 discarded warm-up iterations, interpolated median and nearest-rank p95, and a workload is timed only when
+its output equals the expected result. Engines: the prototype (`P`), today's core at the base commit of the
+spike (`T`), and just-bash 3.6.0 (`R`) installed by `installReference` from the pin of `bench/pins.json`.
+
+The drivers differ (a thin prototype driver against today's facade), so fixed per-exec overhead is not
+comparable. Gated quantities are therefore slopes: the same workload at two sizes, timed end to end, and
+the difference divided by the size difference. The fixed part cancels on each side.
+
+| Id | Workload | Sizes | Slope unit |
+|---|---|---|---|
+| W1 | a script of `echo hi` lines | 100 and 1,000 commands | time per simple command, parse included |
+| W2 | `for i in <N words>; do echo $i; done` | 1,000 and 10,000 words | time per iteration |
+| W3 | `v=a; echo "$v" \| wc -c` repeated on N lines | 100 and 1,000 | time per two-stage pipeline with expansion |
+| W4 | `wc` on standard input, 40-byte lines | 10,000 and 100,000 lines | time per line (variant K; variant R reported) |
+| W5 | `ls` of a host-mounted directory | 100 and 1,000 entries | time per entry, host handler included on both sides |
+| W6 | compile and instantiate the module bytes in a fresh process | — | milliseconds, 30 interleaved processes x 3 seeds |
+| W7 | peak linear memory after W2 and W4 at the larger size | — | bytes |
+
+- Samples: at least 1,000 and 2 s per size for W1 to W3 and W5; at least 200 for W4. The job runs three
+  times; the verdict uses the median of the three ratios `P / T`. The spread is reported.
+- Against just-bash: the ratios `P / R` and `T / R` on W1 to W5, end to end. A synthetic cold start is
+  reported: today's measured M1 minus today's W6 plus the prototype's W6 and its first exec.
+- **Evidence.** The numbers of the verdict come from a GitHub-hosted CI run on the spike branch (SZ 8.1),
+  produced by a dedicated workflow that needs an owner-approved scope exception (question Q2). Local runs
+  are development feedback only and are never copied into the verdict table.
