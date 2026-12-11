@@ -249,3 +249,134 @@ is a first-party bump allocator over `memory.grow` with a ceiling. The crate doe
   mismatches and unknown names at build time.
 - **Script chunks** use the same instruction set and the same loop. They are produced at run time by the
   compiler program (4.7), never loaded from outside.
+
+### 4.4 Instruction vocabulary
+
+Normative by family. The builder may rename, merge or add instructions inside a hard cap of 64 opcodes at
+S2, and records every change with its reason in the lot report. The opcode count per stage is a reported
+measure (5.3): its growth from S0 to S2 is the first reading of H2.
+
+| Family | Instructions (operands) | Role |
+|---|---|---|
+| Control | `JMP j`, `JZ r j`, `JNZ r j`, `SWITCH r u j..`, `CALL k u r`, `CALLI r u r`, `RET r`, `FAIL u` | branches, dense jump table, direct and indirect routine call, typed failure |
+| Data | `LDN r n`, `LDK r k`, `MOV r r`, `ADD r r r`, `SUB r r r`, `CMP r r r`, `SEQ r r r`, `LEN r r`, `CAT r r r`, `SUBSTR r r r r`, `ITOA r r u`, `ATOI r r` | integers and byte strings; `ITOA` takes a pad width |
+| Lists | `LNEW r`, `LPUSH r r`, `LGET r r r`, `LLEN r r`, `LSORT r` | argument vectors, word lists, directory names |
+| Variables | `VGET r r`, `VSET r r`, `VMARK r`, `VREST r` | shell variables; mark and restore for temporary assignments and pipeline stages |
+| Words | `WNEW`, `WLIT r u`, `WEXP r u`, `WEND r` | word builder: literal or expanded text, quoted flag, field splitting, empty-field removal |
+| Compile | `LEX r u`, `UNLEX`, `EMIT u`, `EMITV r`, `EMITK r`, `HERE r`, `PATCH r r`, `RUN r` | next token under a lexer mode, emission into the chunk, back-patching, execution of the chunk |
+| Exec | `LOOKUP r r k`, `OPUSH`, `OPOP r`, `ISET r`, `IREST`, `GETST r`, `SETST r` | name lookup in a packed table, pipeline buffers, exit status |
+| I/O | `RD r u`, `RDREC r u u`, `WR u r`, `FS u r r r`, `ERRSTR r r`, `KCOUNT r r` | chunk and record input, output, filesystem request, error text, counting kernel |
+| Options | `OPTS r r k` | one `getopt` interpreter over a byte table (SZ R7) |
+| Budget | `LOOPCK`, `CMDCK`, `MARK r`, `RELEASE r` | loop and command charges, arena marks |
+
+Notes that bind the builder:
+
+- `LEX` is the Rust lexer primitive. It returns a token kind and a text span, driven by a character-class
+  table and a mode operand (command position, word, inside double quotes). It never allocates per byte.
+- The word builder owns field splitting. The compiler program turns `${NAME:-word}` into `VGET`, a branch and
+  word instructions; no primitive knows that operator.
+- `KCOUNT` updates four counters (lines, words, bytes, characters) over one chunk and carries the in-word
+  state between chunks. It is the only primitive written for one builtin; 4.8 explains why it is measured
+  both ways.
+- `FS` is the single filesystem primitive: operation code, path, argument, result. Operations of the slice:
+  `stat`, `read-dir`, `read-file`.
+- Each instruction handler is a small function; the loop dispatches through one table. No handler exceeds
+  1,000 B of body in the named build, the loop itself excepted.
+
+### 4.5 Frames, the restart rule and suspension across host calls
+
+- **Frames.** `CALL` pushes a frame and continues the loop. `RET` pops it, copies the result into the
+  caller's slot and releases the arena to the frame's mark. There is no Rust recursion: nesting depth costs
+  frame records, not native stack.
+- **Outcome of an instruction.** A handler returns one of four values: `next`, `fail(code)`, `host` or
+  `fuel`. Only `next` advances the program counter.
+- **Restart rule.** A handler that needs the host stores a request in the host slot and returns `host`
+  without advancing the program counter and without a visible side effect. After the resume, the same
+  instruction runs again and finds the reply in the host slot. A primitive that works in several steps keeps
+  its cursor in slots, never in Rust locals. This rule replaces every per-command and per-construct
+  continuation of today's core (`CmdFrame::resume`, `VfsAccess::poll`, the `Pending` kinds).
+- **Fuel.** When the slice fuel is spent, the loop returns `fuel` before the next instruction. The host
+  calls `run` again. A primitive over unbounded input processes at most 64 KiB per execution and loops in
+  bytecode, so no single instruction runs unbounded.
+- **Flat ABI.** D4 keeps its shape; the canonical ABI and the resources are not used. Eight exports at most:
+
+| Export | Role |
+|---|---|
+| `bc_alloc(len) -> ptr` | staging area for inputs written by the host |
+| `bc_new(cfg_ptr, cfg_len) -> i32` | creates the machine: limits, environment, working directory |
+| `bc_stdin(ptr, len)` | appends standard input |
+| `bc_exec(ptr, len) -> i32` | loads a script |
+| `bc_run(fuel) -> i32` | returns 0 `done`, 1 `out-of-fuel`, 2 `host-call`, negative for a kernel error |
+| `bc_request() -> ptr` | record of the pending request: epoch, operation, path span, argument span |
+| `bc_resume(epoch, code, ptr, len) -> i32` | stores the reply; a stale epoch is rejected with an error code |
+| `bc_result(which) -> ptr` | spans of standard output and error, exit status, limit name |
+
+- **Requests of the slice.** Only `FS` suspends. Standard input is written before `run`; output is buffered
+  in the machine and read at `done`, as today.
+
+### 4.6 Budget accounting
+
+- **Tick.** One tick per dispatched instruction, plus one per 256 bytes processed by a primitive. Sixteen
+  ticks cost one unit of fuel and one unit of work, the granularity of today's `take_fuel` credit.
+- **Fuel** bounds a `run` slice (4.5). **Work** is the aggregate cap: beyond it the exec ends as a limit
+  result named `maxWorkUnits`. The compiler program is charged like any other program.
+- **Semantic limits.** `LOOPCK` charges `maxLoopIterations`; `CMDCK` charges `maxCommandCount`; `WR` charges
+  `maxOutputSize`; every primitive that produces a string checks `maxStringLength`; arena and variable-store
+  growth charge `maxLiveBytes`. The compiler emits `LOOPCK` and `CMDCK`; the assembler rejects a backward
+  jump in a shipped routine whose loop body contains neither a charging instruction nor a primitive that
+  ticks per byte.
+- **Limit result.** A limit failure unwinds every frame and ends the exec with status 126 and the limit
+  name. It is never a trap.
+
+### 4.7 From script to execution
+
+1. `bc_exec` runs the compiler program over the script text. The compiler is recursive descent written in
+   bytecode: it calls `LEX`, decides with `SWITCH` on token kinds, and emits instructions into the chunk.
+   A depth counter caps nesting at today's `DEPTH_CAP` (200).
+2. A simple command compiles to: build the assignment list and the argument list with word instructions,
+   then `CALL` the shipped routine `simple_command`. That routine holds the semantics of 3.4 once: temporary
+   assignments, `LOOKUP`, `CMDCK`, `CALLI` to the builtin, "command not found", status.
+3. A pipeline compiles each stage between `VMARK`, `OPUSH` and `OPOP`, `ISET`; the last stage restores the
+   input with `IREST`. `&&`, `||` and `for` compile to `GETST`, branches and list instructions; they need no
+   shipped routine. A `for` body is bracketed by `MARK` and `RELEASE` so a long loop does not grow the arena.
+4. `RUN` executes the chunk. The chunk is dropped at the end of the exec.
+
+### 4.8 How a builtin becomes a program
+
+- **Registration.** One sorted, packed name table maps a name to a routine index (SZ R9, R11). `LOOKUP` is a
+  binary search. There is no per-command Rust symbol.
+- **Shape.** A builtin is an option table, message constants and one routine. The routine decodes options
+  with `OPTS`, loops over operands, obtains input with `RD`, `RDREC` or `FS`, calls primitives for per-byte
+  work, formats with `ITOA` and `CAT`, writes with `WR` and returns its status.
+- **Errors.** `OPTS` produces the invalid-option message from the command name and the table. `ERRSTR` maps
+  a filesystem error code to its text. The routine assembles the rest.
+- **`wc`, two variants, both measured.** Variant K calls `KCOUNT` once per chunk; it is the variant of the
+  size and speed thresholds. Variant R is restricted to `wc -l` and counts with `RDREC` in a bytecode loop,
+  a few instructions per line. Variant R is not shipped in the measured artefact; its cost per line is a
+  required observation, because it prices a command for which no dedicated kernel would exist (risk K3).
+- **`ls`.** `FS stat`, then `FS read-dir`, `LSORT`, one `WR` per name. Each `FS` suspends once (4.5).
+- **Illustration** (not normative), variant K of `wc` for one input:
+
+```
+routine wc_one fd -> counts            ; counts = 4 integers in slots c0..c3
+loop:   RD      buf, fd                ; next chunk of at most 64 KiB, nil at end of input
+        JZ      buf, done
+        KCOUNT  c0, buf                ; lines, words, bytes, characters; ticks per 256 bytes
+        JMP     loop
+done:   RET     c0
+```
+
+### 4.9 Security position
+
+- **First party, immutable.** The image is built from this repository and embedded in the module. No export
+  loads bytecode. A script chunk is written only by the embedded compiler program.
+- **Checked execution.** Slot, constant, table and jump operands are bounds-checked at use; a failed check
+  is a kernel error (negative `bc_run` result) and the machine refuses further calls. `unsafe` is allowed in
+  the allocator and at the ABI boundary only; each site is listed in the lot report.
+- **Default deny.** Zero imports. The host sees a closed set of request kinds (the three `FS` operations).
+- **No panic machinery.** No `core::fmt`, no panic message strings, no `unwrap` or `expect` outside tests
+  (SZ R3, R4), checked on the named build of the prototype.
+- **Adversarial set (lot BC-6).** Nesting at and beyond the depth cap, a 1 MiB word, unterminated quotes,
+  NUL and invalid UTF-8 bytes, every out-of-slice construct of 3.7, a stale epoch, a reply of the wrong
+  kind, and 10,000 random byte strings from a seeded generator as scripts. Required: no trap, no kernel
+  error on any script input, memory under the ceiling.
