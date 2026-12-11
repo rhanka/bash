@@ -181,22 +181,23 @@ impl Fiber {
         let prog_source = src_rc.clone().or_else(|| self.vm.cur_source.clone());
         let prog = KRc::try_new_in(Program { source, ast, source_name: prog_source }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
         self.vm.frames.try_reserve(2)?;
-        let initial = self.vm.cur.clone().ok_or(Fail::Mem(MemError::Ceiling))?;
-        let mut pe = KBox::try_new_in(ProgEnd { prior: initial, kind: ProgKind::Eval }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
-        pe.kind = if trap_flags != 0 {
+        let prior = self.vm.cur.clone().ok_or(Fail::Mem(MemError::Ceiling))?;
+        let script = matches!(self.vm.frames.last(), Some(Frame::ScriptEnd(_)));
+        let kind = if trap_flags != 0 {
             ProgKind::Trap { flags: trap_flags, saved_exit: trap_exit }
-        } else if let Some(rc) = src_rc {
-            let saved_pos = match extra_args { Some(a) if !a.is_empty() => Some(self.enter_source_params(a)?), _ => None };
-            let prior_source = self.vm.cur_source.replace(rc);
-            self.vm.source_frames = self.vm.source_frames.saturating_add(1);
-            ProgKind::Source { prior_source, saved_pos }
-        } else if matches!(self.vm.frames.last(), Some(Frame::ScriptEnd(_))) {
-            ProgKind::Script
-        } else {
-            ProgKind::Eval
-        };
+        } else if src_rc.is_some() {
+            ProgKind::Source { prior_source: self.vm.cur_source.clone(), saved_pos: None }
+        } else if script { ProgKind::Script } else { ProgKind::Eval };
+        let mut pe = KBox::try_new_in(ProgEnd { prior, kind }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
+        if let ProgKind::Source { saved_pos, .. } = &mut pe.kind {
+            if let Some(args) = extra_args.filter(|a| !a.is_empty()) {
+                *saved_pos = Some(self.enter_source_params(args)?);
+            }
+            self.vm.cur_source = src_rc;
+            self.vm.source_frames += 1;
+        }
         let in_cond = trap_flags == 0 && self.cur_in_cond();
-        pe.prior = self.switch_program(prog);
+        self.switch_program(prog);
         if !matches!(pe.kind, ProgKind::Script) { self.vm.source_depth += 1; }
         self.vm.frames.try_push(Frame::ProgEnd(pe))?;
         self.vm.frames.try_push(Frame::StmtList { list: root, index: 0, top: false, in_cond })?;
