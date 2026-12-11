@@ -223,6 +223,29 @@ fn f_invocation_sets_comp_vars_and_restores() {
 }
 
 #[test]
+fn wordlist_astral_ifs_splits_utf16_units() -> Result<(), &'static str> {
+    // Reference (just-bash) tokenising is by UTF-16 code unit: a lone surrogate half is a
+    // piece, carried in kernel bytes as its WTF-8 form (DE01 = ED B8 81, D83D = ED A0 BD).
+    let cases: [(&str, &[u8]); 5] = [
+        ("IFS=\u{1F600} compgen -W '\u{1F601}\u{1F600}x'", b"\xED\xB8\x81\nx\n"),
+        ("IFS=\u{1F600} compgen -W 'x\u{1F601}y'", b"x\n\xED\xB8\x81y\n"),
+        ("IFS=\u{1F601} compgen -W '\u{1F601}\u{1F600}x'", b"\xED\xB8\x80x\n"),
+        ("IFS=\u{1F600} compgen -W 'a\\\u{1F600}b'", b"a\xED\xA0\xBD\nb\n"),
+        ("IFS=\u{1F600} compgen -W 'a\u{1F600}b'", b"a\nb\n"),
+    ];
+    for (script, want) in cases {
+        let mut fiber = completion_fiber(script.as_bytes(), &[], &[])?;
+        let Step::Done(result) = fiber.run(100_000) else {
+            return Err("astral wordlist run did not finish without a host call");
+        };
+        if result.exit != 0 || fiber.stdout_chunk(1024) != want || !fiber.stderr_chunk(1024).is_empty() {
+            return Err("astral IFS split did not produce the reference code-unit pieces");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn f_global_assoc_and_missing_function() -> Result<(), &'static str> {
     let (code, out, err) = run("f(){ declare -gA COMPREPLY; COMPREPLY[k]=first; COMPREPLY[z]=second; }; compgen -F f -- x; compgen -F nosuchfn -- x; echo rc:$?");
     if (code, out.as_str(), err.as_str()) != (0, "first\nsecond\nrc:1\n", "") {
@@ -234,7 +257,7 @@ fn f_global_assoc_and_missing_function() -> Result<(), &'static str> {
 #[test]
 fn f_collects_a_scalar_after_the_reply_array_is_removed() -> Result<(), &'static str> {
     // L6a-2 owns the unset builtin. Supply its removal at the host boundary for this native probe.
-    let script = b"f(){ unset COMPREPLY; COMPREPLY=solo; }; COMPREPLY=before; compgen -F f -- x; echo $COMPREPLY";
+    let script = b"f(){ unset COMPREPLY; COMPREPLY=solo; }; COMPREPLY=before; compgen -F f -- x; echo rc:$?; echo $COMPREPLY";
     let mut fiber = completion_fiber(script, &[], &["unset"])?;
     let Step::Host { epoch, req: HostReq::Custom { .. } } = fiber.run(100_000) else {
         return Err("completion function did not request unset");
@@ -247,8 +270,8 @@ fn f_collects_a_scalar_after_the_reply_array_is_removed() -> Result<(), &'static
     };
     let restored = result.env.get(b"COMPREPLY").map(|v| v.value.as_slice());
     if result.exit != 0 || restored != Some(b"before") ||
-        fiber.stdout_chunk(1024) != b"solo\nbefore\n" || !fiber.stderr_chunk(1024).is_empty() {
-        return Err("expected the scalar candidate followed by the restored caller value");
+        fiber.stdout_chunk(1024) != b"solo\nrc:0\nbefore\n" || !fiber.stderr_chunk(1024).is_empty() {
+        return Err("expected the scalar candidate, immediate compgen status 0, and the restored caller value");
     }
     Ok(())
 }
