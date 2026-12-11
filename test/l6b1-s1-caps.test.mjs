@@ -29,6 +29,22 @@ test("l6b1-s1 caps: bracket diagnostic and reuse", async () => {
   assert.deepEqual([ok.stdout, ok.stderr, ok.exitCode], ["rc:0\n", "", 0]);
 });
 
+test("l6b1-s1 caps: operand scans consume aggregate work", async () => {
+  for (const [script, maxWorkUnits] of [
+    ["test x", 4],
+    ["test ! x", 5],
+    ["test -n abc", 5],
+    ["test ! ! '(' ')' -a x", 10],
+    [`[ -n ${"x".repeat(256)} ]`, 6],
+  ]) {
+    const bash = new Bash({ executionLimits: { maxWorkUnits } });
+    const result = await bash.exec(script);
+    assert.equal(result.exitCode, 126, script);
+    assert.equal(result.stderr, `bash: execution: aggregate work limit exceeded (${maxWorkUnits})\n`);
+    assert.equal((await bash.exec("echo ok")).stdout, "ok\n");
+  }
+});
+
 test("l6b1-s1 caps: deep negation and parenthesis lists do not overflow", async () => {
   const bash = new Bash({ executionLimitProfile: "normal" });
   const neg = await bash.exec(`test ${"! ".repeat(2000)}x; echo rc:$?`);
