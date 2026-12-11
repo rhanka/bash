@@ -818,48 +818,77 @@ Derivation (E).
 
 ### 6.3 Speed and memory rows
 
-Same rule: `fail` first, then `pass`, else `open`. Values are verdict values of 5.6.
+Same rule: `fail` first, then `pass`, else `open`. Values are verdict values of 5.6: the median of three
+CI jobs. No row is evaluated on a single job.
 
 | Id | Track | Quantity | `fail` if | `pass` if |
 |---|---|---|---:|---:|
 | V1 | interpreter | M3a, `k`, `sh2 / cur` | > 1.30 | <= 1.00 |
 | V2 | interpreter | M3b forms F and W, `k`, `sh2 / cur` | > 1.30 on either | <= 1.00 on both |
 | V3 | interpreter | slopes L1 to L4, `k`, `sh2 / cur` | > 1.50 on any | <= 1.10 on each |
-| V4 | interpreter | M4 `grep -c`, `k`, `sh2 / cur` (call path) | > 1.30 | <= 1.05 |
-| V5 | interpreter | M1, M2, M5: `sh2-only / base` | > 1.10 on any | <= 1.00 on each, and parts (a) and (b) of the SZ 8.3 rule hold for `sh2-only` |
-| V6 | interpreter | MEM1, MEM2, and the growth per iteration of MEM3: `sh2 / cur` | > 1.50 on any | <= 1.00 on each |
-| V7 | programs | M4 `cut`, slope per line, `k`, `sh2 / cur` | > 1.50 | <= 1.10 |
-| V8 | programs | M4 `wc`, slope per line, `k`, `sh2 / cur` | > 1.50 | <= 1.10 |
-| V9 | both | each of M3a, M3b, L1 to L4 and the M4 rows, `e`, against `ref` | `sh2 / ref` > 1.00 | `sh2 / ref` <= 1.10 x `cur / ref` |
+| V4 | interpreter | M4g, `k`, `sh2 / cur` (call path) | > 1.30 | <= 1.05 |
+| V5 | interpreter | M1, M2, M5: `new-only / cur-only` and `new-only* / cur-only` | > 1.10 on any | <= 1.00 on each, and parts (a) and (b) of the SZ 8.3 rule hold for `new-only` |
+| V6 | interpreter | MEM1, MEM2 and the growth per iteration of MEM3, reading `A`: `sh2 / cur`; gap `U` of `sh2` on MEM1 and MEM2 | a ratio > 1.50, or `U` above both the gap of `cur` and 0.25 x `A` | each ratio <= 1.00, and `U` at most the larger of the gap of `cur` and 0.10 x `A` |
+| V7 | programs | M4p `cut`, slope per line, `k`, `prog / nat` | > 1.50 | <= 1.10 |
+| V8 | programs | M4p `wc`, slope per line, `k`, `prog / nat` | > 1.50 | <= 1.10 |
+| V9 | both | `e` against `ref`: M3a, M3b, L1 to L4 and M4g with `sh2` and `cur`; M4p with `prog` and `nat` | `sh2 / ref` or `prog / ref` > 1.00 | at most 1.10 x `cur / ref`, or 1.10 x `nat / ref` |
 
 - V1 and V2 are the G-C0 criterion (SZ 6.4, 8.3). V4 is the call-cost criterion of G-B1. V3, V7 and V8 use
   the owner's example of 10 %.
 - **Pre-existing breach.** A workload on which today's core is already slower than the reference
-  (`cur / ref` > 1.00) is listed as a breach of today's core, and its V9 row is not evaluated: the bytecode
-  is judged on that workload by its `sh2 / cur` row only. The same holds in V5 for a part of the SZ 8.3
-  rule that `base` already misses.
+  (`cur / ref` or `nat / ref` > 1.00) is listed as a breach of today's core, and its V9 row is not
+  evaluated: the bytecode is judged on that workload by its ratio inside this repository only. The same
+  holds in V5 for a part of the SZ 8.3 rule that `base` already misses.
 - In MEM3, when the growth per iteration of `cur` is zero, `fail` is a growth of `sh2` above 64 B per
   iteration and `pass` is zero.
 
 ### 6.4 Decision rule
 
-Applied in this order. A step is reached only if the previous one did not conclude.
+Applied per track, at the freeze tag, in this order.
 
-1. **`invalid evidence`**: a validity gate of 6.1 fails. No track verdict is given.
-2. **Per track**, over its rows (interpreter: Z1, Z2, V1 to V6 and its V9 rows; programs: Z3, Z4, V7, V8 and
-   its V9 rows): `no-go` if any row is `fail`; else `go` if every row is `pass`; else `inconclusive`.
-3. **Outcome for the owner.**
+1. **`invalid evidence`**: a validity gate of the track fails (6.1).
+2. **`no-go`**: a row of the track is `fail`. Interpreter rows: Z1, Z2, V1 to V6 and its V9 rows. Program
+   rows: Z3, Z4, V7, V8 and its V9 rows.
+3. **`go`**: every row of the track is `pass`.
+4. **`inconclusive`**: otherwise, so at least one row is `open`.
 
 | Interpreter track | Program track | Outcome |
 |---|---|---|
-| `go` | `go` | the bytecode core is feasible; plain commands may be programs, with Rust engines as families |
-| `go` | `no-go` or `inconclusive` | the bytecode core is feasible with commands as Rust families: path R of SZ 6.2 |
+| `go` | `go` | the interpreter component is feasible at its allocation; `cut` and `wc` are feasible as programs |
+| `go` | any other | the interpreter component is feasible at its allocation; commands stay Rust families: path R of SZ 6.2 |
 | `inconclusive` | any | owner decision on the table: extend the spike, or decide OD5 with the open rows named |
 | `no-go` | any | the bytecode core fails, and programs have no loop to run on: OD5 options (I) or (c) |
+| `invalid evidence` | any | no verdict: repair and measure again |
 
 The outcomes separate an architectural failure (`no-go`: a measured value in a fail band), evidence that is
-valid but not strong enough (`inconclusive`: at least one `open` row) and a defect of the experiment
-(`invalid evidence`). The verdict table lists, for every row: the value, its tag, the CI runs and the commit.
+valid but not strong enough (`inconclusive`), a defect of the experiment (`invalid evidence`) and a stop
+before the end (`stopped`, 7.3). The verdict table lists, for every row: the value, its tag, the CI runs
+and the commit.
+
+**What a `go` states.**
+
+- **Component level.** A `go` on the interpreter track states that the interpreter term can meet its SZ
+  allocation at the measured speed. It is conditional on the other SZ budgets: JS graph 29,000 B, rest of
+  the core 24,190 B, families 74,500 B, reserve 5,000 B. This lot establishes none of them.
+- **Not the package targets.** `P_total` <= 176,000 B and `P_cold` <= 87,500 B are not verdict conditions.
+  No outcome of this lot shows them. The report gives the distance (5.5).
+- **Programs.** A `go` on the program track is established for `cut` and `wc`. It does not give the
+  density of the seven plain-command families. No family allocation is recomputed from `rho_cut` and `F_P`
+  before the hold-out of 6.5.
+
+### 6.5 Program hold-out, required before program packs are generalized
+
+A lot outside this experiment and its caps, `SZ-BC-PH`, opened only by an owner decision at DP-BC.
+
+- **Selection.** Two commands of today's core, from two families other than the family of `cut`, chosen by
+  the owner after the freeze tag. The builder lanes of this experiment do not choose them.
+- **Fixed means.** The loop, the routine machinery and the generic primitives are those of the freeze tag.
+  A new primitive is admitted only by the rule of 4.8.
+- **Measure.** For each command x, the chain of 4.8 extended by two builds gives `m_x` and `w_x`. The
+  prediction is `m_x = rho_cut x w_x`.
+- **Condition for generalizing.** Each `m_x / w_x` is at most 0.50, the ratio of the two sums
+  `(m_x + m_y) / (w_x + w_y)` is at most 0.35, and the speed row of each command passes like V7. Otherwise
+  program packs are adopted for no command beyond those measured, and the families stay Rust.
 
 ## 7. Builder lots
 
