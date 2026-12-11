@@ -22,6 +22,9 @@ fn lookup_shopt(name: &[u8]) -> Option<Option<u8>> {
 }
 
 impl Fiber {
+    /// The two name tables for `compgen -A shopt` (L6b-1 S5 access without a second stored copy).
+    pub(crate) fn shopt_name_tables(&self) -> (&'static [u8], &'static [u8]) { (SHOPT_EFF, SHOPT_STUBS) }
+
     #[inline(never)]
     fn shopt_diag(&mut self, parts: &[&[u8]]) -> Result<(), Fail> {
         self.write_out(Chan::Stderr, b"shopt: ")?;

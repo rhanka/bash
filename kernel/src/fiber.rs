@@ -1958,9 +1958,6 @@ mod testcmd;
 mod file_pred;
 mod predicate;
 mod completion;
-mod compgen;
-#[cfg(test)]
-mod compgen_tests;
 mod test_builtin;
 
 #[cfg(not(feature = "test-commands"))]
