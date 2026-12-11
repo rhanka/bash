@@ -35,8 +35,6 @@ fn push_node(nodes: &mut KVec<NodeKind>, kind: NodeKind) -> Result<usize, Fail> 
 
 fn arg_is(args: &[KBytes], i: usize, w: &[u8]) -> bool { args.get(i).is_some_and(|a| a.as_slice() == w) }
 
-fn follow_ok(args: &[KBytes], i: usize) -> bool { i >= args.len() || arg_is(args, i, b"-a") || arg_is(args, i, b"-o") || arg_is(args, i, b")") }
-
 fn binary_op_of_arg(op: &[u8]) -> Option<CondBinOp> {
     Some(match op {
         b"=" | b"==" => CondBinOp::StrEq,
@@ -88,7 +86,7 @@ fn parse_primary(args: &[KBytes], nodes: &mut KVec<NodeKind>, pos: &mut usize) -
         }
     }
     if let Some(u) = unary_kind(args[*pos].as_slice()) {
-        if *pos + 1 < args.len() && follow_ok(args, *pos + 2) {
+        if *pos + 1 < args.len() && (*pos + 2 >= args.len() || arg_is(args, *pos + 2, b"-a") || arg_is(args, *pos + 2, b"-o") || arg_is(args, *pos + 2, b")")) {
             let arg = *pos + 1;
             *pos += 2;
             return push_node(nodes, NodeKind::Unary(u, arg));
