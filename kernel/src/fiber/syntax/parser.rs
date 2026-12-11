@@ -1140,6 +1140,20 @@ pub fn root_ctx<'a, 'w>(
     ParseCtx::new(budget, work, 0, 0, DEPTH_CAP)
 }
 
+pub(super) fn parse_word(
+    source: &[u8],
+    budget: &Budget,
+    work: &mut dyn FnMut(u64) -> Result<(), ()>,
+) -> Result<(Ast, WordId), Error> {
+    let mut ctx = root_ctx(budget, work);
+    let raw = ctx.push_temp_raw(crate::util::bytes_in(source, budget)?).map_err(|()| ctx.take_err())?;
+    let pos = Pos { line: 1, col: 1 };
+    ctx.start_word(raw, pos, OriginInfo::NONE, false, true, false, true).map_err(|()| ctx.take_err())?;
+    ctx.run_parse_loop(source)?;
+    let word = ctx.ret_word();
+    Ok((ctx.ast, word))
+}
+
 // ============================================================================
 // Parser frame types (all Copy, zero heap Drop)
 // ============================================================================

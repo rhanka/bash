@@ -221,6 +221,15 @@ pub(super) fn parser_err(pos: Pos, budget: &Budget, args: fmt::Arguments<'_>) ->
 }
 
 impl Ast {
+    /// Parses one already delimited word without applying command grammar.
+    pub(super) fn parse_word(
+        source: &[u8],
+        budget: &Budget,
+        work: &mut dyn FnMut(u64) -> Result<(), ()>,
+    ) -> Result<(Self, WordId), Error> {
+        parser::parse_word(source, budget, work)
+    }
+
     /// Lexes and parses a normalized (or raw) script into a flat-arena `Ast`.
     pub fn parse(
         source: &[u8],

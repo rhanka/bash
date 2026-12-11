@@ -9,6 +9,7 @@ use super::*;
 use crate::cmd::{CmdCtx, CmdFrame, CmdPoll, VfsAccess, VfsPoll, VfsReply, COVERAGE_FEATURES};
 use crate::fs::Kind;
 use crate::limits;
+use crate::regex::decode_scalar;
 
 const MODE_F: u8 = 1;
 const MODE_C: u8 = 2;
@@ -108,6 +109,18 @@ fn nul_has(mut table: &[u8], name: &[u8]) -> bool {
     false
 }
 
+fn compgen_ifs_has(ifs: &[u8], ch: u32) -> bool {
+    let mut i = 0;
+    while i < ifs.len() {
+        let (delimiter, width) = decode_scalar(ifs, i);
+        if delimiter == ch {
+            return true;
+        }
+        i += width;
+    }
+    false
+}
+
 #[inline(never)]
 fn ilog2(k: u64) -> u64 {
     if k == 0 { 0 } else { 63 - k.leading_zeros() as u64 }
@@ -143,6 +156,7 @@ impl Fiber {
                         return Ok(None);
                     };
                     i += 1;
+                    self.charge_work(1 + (raw.len() / BYTE_CHUNK) as u64)?;
                     let val = bytes_in(raw, &self.live)?;
                     match arg {
                         b"-W" => st.wordlist = Some(val),
@@ -286,39 +300,19 @@ impl Fiber {
         Ok(code)
     }
 
-    /// Parses one `-W` piece as a single word; `None` asks the caller for the literal fallback.
     #[inline(never)]
     fn compgen_ast_parse(&mut self, text: &[u8]) -> Result<Ast, super::super::syntax::Error> {
         let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
-        let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
-        let mut charge = |u: u64| -> Result<(), ()> {
-            let next = work_cell.get().checked_add(u).ok_or(())?;
-            if next > work_cap { return Err(()); }
-            work_cell.set(next);
-            Ok(())
-        };
-        Ast::parse(text, max_hd, &self.live, &mut charge)
+        Ast::parse(text, max_hd, &self.live, &mut |u| self.charge_work(u).map_err(|_| ()))
     }
 
+    /// Parses one `-W` piece; `None` asks the caller for the literal fallback.
     fn compgen_parse_piece(&mut self, text: &[u8]) -> Result<Option<(KRc<Program>, WordId)>, Fail> {
-        let ast = match self.compgen_ast_parse(text) {
+        let (ast, wid) = match Ast::parse_word(text, &self.live, &mut |u| self.charge_work(u).map_err(|_| ())) {
             Ok(a) => a,
             Err(super::super::syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
             Err(super::super::syntax::Error::Work) => return Err(Fail::Work),
             Err(_) => return Ok(None),
-        };
-        let [first] = &ast.stmt_lists[ast.root.range()] else { return Ok(None) };
-        let stmt = ast.stmts[first.0 as usize];
-        let [pipe] = &ast.pipelines[stmt.pipelines.range()] else { return Ok(None) };
-        let [cmd] = &ast.cmd_lists[pipe.commands.range()] else { return Ok(None) };
-        let Command::Simple(s) = ast.commands[cmd.0 as usize] else { return Ok(None) };
-        // The piece is one word: reject multi-word scripts, assignments and redirections.
-        let words = &ast.word_lists[s.args.range()];
-        if !s.assigns.is_empty() || !s.redirs.is_empty() || words.len() > 1 || (s.name.is_some() && !words.is_empty()) {
-            return Ok(None);
-        }
-        let Some(wid) = s.name.or_else(|| words.first().copied()) else {
-            return Ok(None);
         };
         let source = bytes_in(text, &self.live)?;
         let prog = KRc::try_new_in(Program { source, ast, source_name: None }, &self.live).map_err(|(_, e)| Fail::Mem(e))?;
@@ -508,16 +502,14 @@ impl Fiber {
     #[inline(never)]
     fn compgen_emit_set(&mut self, st: &mut CompgenCollect, set: &mut KVec<KBytes>) -> Result<(), Fail> {
         self.compgen_charge_sort(set.len())?;
+        self.charge_work(set.len() as u64)?;
         set.as_mut_slice().sort_unstable();
-        let mut i = 1usize;
-        while i < set.len() {
-            if set.as_slice()[i] == set.as_slice()[i - 1] {
-                set.remove(i);
-            } else {
-                i += 1;
-            }
-        }
+        let mut previous = None;
         for cand in set.iter() {
+            if previous == Some(cand) {
+                continue;
+            }
+            previous = Some(cand);
             if st.word.as_ref().is_some_and(|w| !cand.starts_with(w)) {
                 continue;
             }
@@ -673,27 +665,24 @@ impl Fiber {
         self.compgen_wordlist_pieces(st)
     }
 
-    /// `-W` steps 1-2 (snapshot-pinned): split the raw list on every current `IFS` byte
-    /// (backslash escapes the next byte; empty tokens dropped), then brace-comma splitting.
+    /// Split on Unicode IFS characters, then split each token at brace alternatives.
     #[inline(never)]
     fn compgen_wordlist_pieces(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> {
         let Some(list) = st.wordlist.take() else { return Ok(()) };
-        let ifs: KBytes = match self.env.get(b"IFS") {
-            Some(v) => bytes_in(&v.value, &self.live)?,
-            None => bytes_in(b" \t\n", &self.live)?,
-        };
+        let ifs = self.env.get(b"IFS").map_or(b" \t\n".as_slice(), |v| v.value.as_slice());
+        self.charge_work(1 + (list.len().saturating_mul(ifs.len().max(1)) / BYTE_CHUNK) as u64)?;
         let mut toks = KVec::new_in(&self.live);
         let mut cur = KBytes::new_in(&self.live);
-        // Snapshot-pinned: `IFS` bytes inside a substitution do not split (`$(echo a b)` is
+        // Snapshot-pinned: `IFS` characters inside a substitution do not split (`$(echo a b)` is
         // one token); quote characters do not group. Track `$(`, `${`, `$((` and backticks.
         let mut stack: KVec<u8> = KVec::new_in(&self.live);
         let mut i = 0usize;
         while i < list.len() {
             let b = list[i];
             if b == b'\\' && i + 1 < list.len() {
-                cur.try_push(b)?;
-                cur.try_push(list[i + 1])?;
-                i += 2;
+                let end = i + 1 + decode_scalar(&list, i + 1).1;
+                cur.try_extend_from_slice(&list[i..end])?;
+                i = end;
                 continue;
             }
             if b == b'$' && list.get(i + 1) == Some(&b'(') {
@@ -731,15 +720,15 @@ impl Fiber {
                 i += 1;
                 continue;
             }
-            if stack.is_empty() && ifs.contains(&b) {
+            let (ch, width) = decode_scalar(&list, i);
+            if stack.is_empty() && compgen_ifs_has(ifs, ch) {
                 if !cur.is_empty() {
                     toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
                 }
-                i += 1;
-                continue;
+            } else {
+                cur.try_extend_from_slice(&list[i..i + width])?;
             }
-            cur.try_push(b)?;
-            i += 1;
+            i += width;
         }
         if !cur.is_empty() {
             toks.try_push(cur)?;

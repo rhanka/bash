@@ -70,7 +70,7 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
 
 - Replay the completion review cases, then fix word parsing, IFS delimiters, brace
   expansion, work accounting, completion reply collection and the mount grant probe.
-- Allow `kernel/src/fiber/syntax/parser.rs` and `kernel/src/fiber/syntax.rs` for the
+- Allow `kernel/src/fiber/syntax/{parser,word}.rs` and `kernel/src/fiber/syntax.rs` for the
   existing standalone word parser entry point. Allow `kernel/src/fiber.rs` and
   `kernel/src/fiber/vm.rs` for the completion exit path.
 - Preserve main's divergence IDs. Reserve V42 for the S-L6b1-2 candidate cap
