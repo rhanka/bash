@@ -24,6 +24,9 @@
     },
     {
       "script": "base64 -w 4 short.txt"
+    },
+    {
+      "script": "printf -v v x; printf '%s' \"$v\""
     }
   ],
   "files": {
