@@ -1,0 +1,17 @@
+{
+  "cwd": "/home/user",
+  "id": "l16ca/06-unexpand-basic-c",
+  "title": "unexpand blank conversion forms (part 3)",
+  "files": {
+    "/home/user/s.txt": "        a\n    b c\n"
+  },
+  "steps": [
+    {
+      "script": "unexpand -t 8 -a",
+      "stdin": "a               b\n"
+    },
+    {
+      "script": "unexpand s.txt"
+    }
+  ]
+}

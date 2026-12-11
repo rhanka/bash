@@ -1,7 +1,7 @@
 //! Resumable execution, cap checks, and framed output for `head` and `tail` (spec L9b-1 §5.3, §5.7),
 //! plus the folded state of the L9b S3 line filters (one drop glue for every frame).
 use super::super::{dyn_frame, finish_frame, CmdCtx, CmdFrame, CmdPoll, VfsAccess};
-use super::lines::{K_NL, K_PASTE, K_REV, K_TAC, K_UNIQ};
+use super::lines::{LineScan, K_NL, K_PASTE, K_REV, K_TAC, K_UNIQ};
 use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{check_out_cap, help, wants_help, Count, Dash, Inputs};
@@ -9,7 +9,12 @@ use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
 use crate::fs::Kind;
 use crate::mem::{Budget, KBox, KBytes, KChunks, KVec};
 
-enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64 } }
+pub(crate) enum LeafPhase { Acquire, Collect, Process, Merge, Emit, Flush, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64 } }
+
+type Phase = LeafPhase;
+
+#[repr(u8)]
+pub(crate) enum LeafKind { Comm = 5, Expand, Unexpand, Fold, Column, Join }
 
 const K_CP: u8 = 254;
 pub(crate) const K_SLICE: u8 = 255;
@@ -51,6 +56,18 @@ pub(crate) struct SliceFrame {
     pub(crate) run_first: KVec<u8>,
     pub(crate) output: Option<KBytes>, pub(crate) write: Option<VfsAccess>, pub(crate) write_failed: bool,
     pub(crate) delims: KVec<KBytes>,
+    pub leaf_lines: LineScan,
+    pub leaf_sep: Option<KBytes>, pub out_sep: Option<KBytes>,
+    pub table: bool, pub no_merge: bool,
+    pub breaks: bool, pub bytes_mode: bool, pub initial: bool, pub all: bool,
+    pub stops: KVec<u64>,
+    pub text_lines: KVec<KBytes>, pub cur: KBytes, pub cur_open: bool,
+    pub suppress: [bool; 3], pub left: KVec<KBytes>, pub right: KVec<KBytes>,
+    pub f1: u64, pub f2: u64, pub ignore: bool, pub a_flag: [bool; 2], pub v_flag: [bool; 2],
+    pub e_str: Option<KBytes>, pub format: KVec<KBytes>,
+    pub left_all: KVec<KBytes>, pub left_start: KVec<usize>, pub left_count: KVec<usize>, pub left_keys: KVec<KBytes>,
+    pub right_all: KVec<KBytes>, pub right_start: KVec<usize>, pub right_count: KVec<usize>, pub right_keys: KVec<KBytes>,
+    pub matched: KVec<bool>, pub mi: usize, pub mj: usize,
 }
 
 /// A frame of the given line kind (`K_SLICE` for `head`/`tail`), all state empty.
@@ -72,7 +89,25 @@ pub(crate) fn line_frame(kind: u8, inputs: Inputs, b: &Budget) -> SliceFrame {
         run_first: KVec::new_in(b),
         output: None, write: None, write_failed: false,
         delims: KVec::new_in(b),
+        leaf_lines: LineScan::new(b),
+        leaf_sep: None, out_sep: None,
+        table: false, no_merge: false,
+        breaks: false, bytes_mode: false, initial: false, all: false,
+        stops: KVec::new_in(b),
+        text_lines: KVec::new_in(b), cur: KBytes::new_in(b), cur_open: false,
+        suppress: [false; 3], left: KVec::new_in(b), right: KVec::new_in(b),
+        f1: 1, f2: 1, ignore: false, a_flag: [false; 2], v_flag: [false; 2],
+        e_str: None, format: KVec::new_in(b),
+        left_all: KVec::new_in(b), left_start: KVec::new_in(b), left_count: KVec::new_in(b), left_keys: KVec::new_in(b),
+        right_all: KVec::new_in(b), right_start: KVec::new_in(b), right_count: KVec::new_in(b), right_keys: KVec::new_in(b),
+        matched: KVec::new_in(b), mi: 0, mj: 0,
     }
+}
+
+pub(crate) fn leaf_frame(kind: LeafKind, inputs: Inputs, budget: &Budget) -> SliceFrame {
+    let mut frame = line_frame(kind as u8, inputs, budget);
+    frame.width = 80;
+    frame
 }
 
 fn copy_seg(dst: &mut [u8], filled: &mut usize, seg: &[u8], seg_start: usize, pos: usize) {
@@ -192,6 +227,12 @@ impl CmdFrame for SliceFrame {
             K_REV => super::super::cmd_rev::resume(self, ctx, outcome),
             K_NL => super::super::cmd_nl::resume(self, ctx, outcome),
             K_PASTE => super::super::cmd_paste::resume(self, ctx, outcome),
+            kind if kind == LeafKind::Comm as u8 => self.resume_comm(ctx, outcome),
+            kind if kind == LeafKind::Expand as u8 => self.resume_expand(ctx, outcome),
+            kind if kind == LeafKind::Unexpand as u8 => self.resume_unexpand(ctx, outcome),
+            kind if kind == LeafKind::Fold as u8 => self.resume_fold(ctx, outcome),
+            kind if kind == LeafKind::Column as u8 => self.resume_column(ctx, outcome),
+            kind if kind == LeafKind::Join as u8 => self.resume_join(ctx, outcome),
             _ => self.resume_slice(ctx, outcome),
         }
     }
