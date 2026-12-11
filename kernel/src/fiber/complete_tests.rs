@@ -141,6 +141,16 @@ fn compopt_errors() -> Result<(), String> {
 }
 
 #[test]
+fn compopt_remove_drops_every_duplicate() -> Result<(), String> {
+    check(
+        "complete -o nospace -o bashdefault -o nospace dupcmd; compopt +o nospace dupcmd; complete -p dupcmd; compopt -o nospace -o nospace dupcmd; complete -p dupcmd; compopt +o bashdefault dupcmd; complete -p dupcmd",
+        0,
+        "complete -o bashdefault dupcmd\ncomplete -o bashdefault -o nospace dupcmd\ncomplete -o nospace dupcmd\n",
+        "",
+    )
+}
+
+#[test]
 fn scope_subshell_isolates_pipeline_and_substitution_leak() -> Result<(), String> {
     check(
         "complete -W outer outcmd; (complete -W inner incmd; complete -p incmd); complete -p incmd; echo a:$?; complete -p outcmd; complete -W pipe pipe1 | cat; complete -p pipe1; x=$(complete -W sub subcmd); complete -p subcmd; f(){ complete -W fnw fncmd; }; f; complete -p fncmd",
