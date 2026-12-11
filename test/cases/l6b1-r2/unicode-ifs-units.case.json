@@ -1,0 +1,20 @@
+{
+  "id": "l6b1-r2/unicode-ifs-units",
+  "title": "Astral IFS code units delimit independently of each other",
+  "cwd": "/w",
+  "tags": [
+    "l6b1-s5",
+    "compgen"
+  ],
+  "steps": [
+    {
+      "script": "IFS=😁 compgen -W '😁😀x'"
+    },
+    {
+      "script": "IFS='😀x' compgen -W 'a😁xb'"
+    },
+    {
+      "script": "IFS=😀 compgen -W '😀😀x'"
+    }
+  ]
+}
