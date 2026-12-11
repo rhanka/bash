@@ -10,6 +10,7 @@ pub(super) struct SavedSourceParams {
 
 pub(super) enum ProgKind {
     Eval,
+    Script,
     Source { prior_source: Option<KRc<KBytes>>, saved_pos: Option<SavedSourceParams> },
     Trap { flags: u8, saved_exit: i32 },
 }
@@ -99,6 +100,7 @@ impl Fiber {
             error
         })?;
         self.vm.frames.try_push(Frame::ScriptEnd(end))?;
+        self.vm.source_depth += 1;
         self.arrays = ArrayStore::new_in(&self.live);
         self.opts = ShellOpts { posix: self.env.get(b"POSIXLY_CORRECT").is_some(), ..ShellOpts::default() };
         self.shopt = ShoptOpts::default();
@@ -115,6 +117,7 @@ impl Fiber {
     }
 
     pub(super) fn restore_script(&mut self, frame: KBox<ScriptEnd>) {
+        self.vm.source_depth = self.vm.source_depth.saturating_sub(1);
         self.restore_script_state(KBox::into_inner(frame));
     }
 
@@ -184,12 +187,14 @@ impl Fiber {
             let prior_source = self.vm.cur_source.replace(rc);
             self.vm.source_frames = self.vm.source_frames.saturating_add(1);
             ProgKind::Source { prior_source, saved_pos }
+        } else if matches!(self.vm.frames.last(), Some(Frame::ScriptEnd(_))) {
+            ProgKind::Script
         } else {
             ProgKind::Eval
         };
         let in_cond = trap_flags == 0 && self.cur_in_cond();
         pe.prior = self.switch_program(prog);
-        self.vm.source_depth = self.vm.source_depth.saturating_add(1);
+        if !matches!(pe.kind, ProgKind::Script) { self.vm.source_depth += 1; }
         self.vm.frames.try_push(Frame::ProgEnd(pe))?;
         self.vm.frames.try_push(Frame::StmtList { list: root, index: 0, top: false, in_cond })?;
         Ok(())
@@ -199,9 +204,9 @@ impl Fiber {
     pub(super) fn end_program(&mut self, frame: KBox<ProgEnd>, check_budget: bool) -> Result<(), Fail> {
         let ProgEnd { prior, kind } = KBox::into_inner(frame);
         self.switch_program(prior);
-        self.vm.source_depth = self.vm.source_depth.saturating_sub(1);
+        if !matches!(kind, ProgKind::Script) { self.vm.source_depth = self.vm.source_depth.saturating_sub(1); }
         match kind {
-            ProgKind::Eval => {}
+            ProgKind::Eval | ProgKind::Script => {}
             ProgKind::Source { prior_source, saved_pos } => {
                 self.vm.source_frames = self.vm.source_frames.saturating_sub(1);
                 self.vm.cur_source = prior_source;
