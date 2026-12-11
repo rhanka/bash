@@ -1,6 +1,6 @@
 {
   "case": "l6b1/compgen-wordlist-expansion",
-  "caseHash": "cf01b72ddeefe1598db172473b984a4903f04bf87429da9abf8021c83815651e",
+  "caseHash": "588fc53843487bb9265ec1e227c8107593df728f32a47bc88ef3b96b3b87df53",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:cmd:SimpleCommand",
@@ -87,9 +87,6 @@
     "bash:builtin:echo",
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
-    "bash:builtin:unset",
-    "bash:cmd:SimpleCommand",
-    "bash:expansion:word_glob",
     "bash:expansion:word_glob",
     "bash:builtin:compgen",
     "bash:cmd:SimpleCommand",
@@ -111,6 +108,7 @@
         "HOME": "/",
         "HOSTNAME": "localhost",
         "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
         "MACHTYPE": "x86_64-pc-linux-gnu",
         "OLDPWD": "/w",
         "OPTIND": "1",

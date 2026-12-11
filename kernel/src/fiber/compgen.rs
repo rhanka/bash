@@ -306,7 +306,12 @@ impl Fiber {
         let [pipe] = &ast.pipelines[stmt.pipelines.range()] else { return Ok(None) };
         let [cmd] = &ast.cmd_lists[pipe.commands.range()] else { return Ok(None) };
         let Command::Simple(s) = ast.commands[cmd.0 as usize] else { return Ok(None) };
-        let Some(wid) = s.name.or_else(|| ast.word_lists[s.args.range()].first().copied()) else {
+        // The piece is one word: reject multi-word scripts, assignments and redirections.
+        let words = &ast.word_lists[s.args.range()];
+        if !s.assigns.is_empty() || !s.redirs.is_empty() || words.len() > 1 || (s.name.is_some() && !words.is_empty()) {
+            return Ok(None);
+        }
+        let Some(wid) = s.name.or_else(|| words.first().copied()) else {
             return Ok(None);
         };
         let source = bytes_in(text, &self.live)?;
@@ -377,6 +382,12 @@ impl Fiber {
                         }
                         None => piece,
                     }
+                } else if piece.first() == Some(&b'~') {
+                    // Bare `~` and `~user` stay literal in the reference (snapshot-pinned):
+                    // escape the tilde so the fields expansion does not expand it.
+                    let mut t = bytes_in(b"\\", &self.live)?;
+                    t.try_extend_from_slice(&piece)?;
+                    t
                 } else {
                     piece
                 };
@@ -655,6 +666,9 @@ impl Fiber {
         };
         let mut toks = KVec::new_in(&self.live);
         let mut cur = KBytes::new_in(&self.live);
+        // Snapshot-pinned: `IFS` bytes inside a substitution do not split (`$(echo a b)` is
+        // one token); quote characters do not group. Track `$(`, `${`, `$((` and backticks.
+        let mut stack: KVec<u8> = KVec::new_in(&self.live);
         let mut i = 0usize;
         while i < list.len() {
             let b = list[i];
@@ -664,7 +678,42 @@ impl Fiber {
                 i += 2;
                 continue;
             }
-            if ifs.contains(&b) {
+            if b == b'$' && list.get(i + 1) == Some(&b'(') {
+                cur.try_push(b)?;
+                cur.try_push(b'(')?;
+                stack.try_push(b')')?;
+                i += 2;
+                if list.get(i) == Some(&b'(') {
+                    cur.try_push(b'(')?;
+                    stack.try_push(b')')?;
+                    i += 1;
+                }
+                continue;
+            }
+            if b == b'$' && list.get(i + 1) == Some(&b'{') {
+                cur.try_push(b)?;
+                cur.try_push(b'{')?;
+                stack.try_push(b'}')?;
+                i += 2;
+                continue;
+            }
+            if b == b'`' {
+                if stack.last() == Some(&b'`') {
+                    stack.pop();
+                } else {
+                    stack.try_push(b'`')?;
+                }
+                cur.try_push(b)?;
+                i += 1;
+                continue;
+            }
+            if stack.last() == Some(&b) {
+                stack.pop();
+                cur.try_push(b)?;
+                i += 1;
+                continue;
+            }
+            if stack.is_empty() && ifs.contains(&b) {
                 if !cur.is_empty() {
                     toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
                 }
