@@ -105,8 +105,11 @@ and this list is the spec-issue report:
 - [x] **Lot 3 — `complete`/`compopt` implementation**
   - [x] `complete.rs` scan/storage/print/edit logic; `vm.rs` fields, clone
     wiring and dispatch arms; unit tests (spec §7 item 6: S6 >= 12; 14 landed).
-- [ ] **Lot 4 — Final validation**
-  - [ ] Parity replay green with zero failed/not-covered; remove own
-    pending exclusions; narrow cargo/node tests; size gate vs `origin/main`.
+- [x] **Lot 4 — Final validation**
+  - [x] Parity replay green with zero failed/not-covered; remove own
+    pending exclusions; narrow cargo/node tests; size gate vs `origin/main`
+    (merged: already up to date at b284057f; gate passes every rule except
+    no-growth-over-base, core +5099 B gzip by the gate's measure — no signed
+    raise exists yet, per the conductor brief).
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
