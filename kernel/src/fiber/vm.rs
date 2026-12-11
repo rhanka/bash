@@ -47,6 +47,8 @@ mod cond;
 mod cond_ops;
 #[path = "opts.rs"] mod opts;
 #[path = "builtins.rs"] mod builtins;
+#[path = "dispatch_builtins.rs"] mod dispatch_builtins;
+use dispatch_builtins::DispatchMode;
 #[path = "program.rs"] mod program;
 #[path = "source_io.rs"] mod source_io;
 #[path = "trap_cmd.rs"] mod trap_cmd;
@@ -271,6 +273,8 @@ enum Frame {
         in_cond: bool,
     },
     SubshellEnd(KBox<SubshellEnd>),
+    ScriptEnd(KBox<ScriptEnd>),
+    ExecEnd,
     Restore {
         undo: OrderedNames<Option<EnvValue>>,
         remaining: Option<usize>,
@@ -330,6 +334,20 @@ struct CStyleForState {
     iter: u64,
     last_body_exit: i32,
     in_cond: bool,
+}
+
+impl Frame {
+    fn is_scope_end(&self) -> bool {
+        matches!(self, Self::SubshellEnd(_) | Self::ScriptEnd(_) | Self::StageEnd(_) | Self::SubstEnd(_))
+    }
+}
+
+struct ScriptEnd {
+    parent: SubshellEnd,
+    source: Option<KRc<KBytes>>,
+    call_depth: u64,
+    source_frames: u32,
+    source_tail: KVec<KBytes>,
 }
 
 struct SubshellEnd {
@@ -406,6 +424,10 @@ pub(super) struct Simple {
 
 #[derive(Default)]
 pub(super) struct PathSearch {
+    prepared: bool,
+    mode: DispatchMode,
+    matched: Option<KBytes>,
+    query_index: usize,
     started: bool,
     explicit_left: Option<usize>,
     start: usize,
@@ -487,7 +509,7 @@ impl Fiber {
             return false;
         }
         match frame {
-            Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
+            Frame::SubshellEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_) => true,
             Frame::StageEnd(e) => !e.abort,
             Frame::FdRestore(_) => match self.vm.frames.last() {
                 Some(Frame::StageEnd(e)) => !e.abort,
@@ -821,6 +843,8 @@ impl Fiber {
                     let Command::Simple(scmd) = ast.commands[cmd_id.0 as usize] else {
                         unreachable!();
                     };
+                    self.vm.call_line = scmd.line;
+                    self.current_line = scmd.line;
                     let mut simple = self.vm.simple.take().unwrap_or_else(|| Simple {
                         entered: false,
                         assign_idx: 0,
@@ -1189,6 +1213,12 @@ impl Fiber {
                 }
                 Frame::Case(st) => return self.step_case(program, st),
                 Frame::Conditional(st) => return self.step_conditional(program, st),
+                Frame::ScriptEnd(saved) => self.restore_script(saved),
+                Frame::ExecEnd => {
+                    self.traps = Traps::new_in(&self.live);
+                    if matches!(self.unwind_scope_exit()?, Flow::Exit) { self.vm.exit_script = true; }
+                    return Ok(None);
+                }
                 Frame::SubshellEnd(saved) => {
                     let SubshellEnd { env, state, .. } = KBox::into_inner(saved);
                     self.env = env;
@@ -1358,7 +1388,7 @@ impl Fiber {
                     return Ok(());
                 }
                 let parent_in_loop = self.vm.frames.iter().rev()
-                    .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_)))
+                    .take_while(|f| !matches!(f, Frame::SubshellEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_)))
                     .any(|f| matches!(f, Frame::CStyleFor(_) | Frame::ForLoop(_) | Frame::Loop { .. }));
                 let env = self.env.try_clone()?;
                 let state = self.save_state()?;
@@ -2552,7 +2582,7 @@ impl Fiber {
                     parent_in_loop = s.parent_in_loop;
                     break;
                 }
-                Frame::SubstEnd(_) => break,
+                Frame::SubstEnd(_) | Frame::ScriptEnd(_) => break,
                 Frame::ProgEnd(pe) if matches!(pe.kind, program::ProgKind::Trap { .. }) => break,
                 _ => {}
             }
@@ -2580,7 +2610,7 @@ impl Fiber {
             let code = if is_continue || args.len() > 1 { 1 } else { 128 };
             if args.len() == 1 { self.diag(&[name, &args[0], b": numeric argument required"], code)?; }
             else { self.diag(&[name, b"too many arguments"], code)?; }
-            if self.vm.frames.iter().any(|f| matches!(f, Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_))) {
+            if self.vm.frames.iter().any(Frame::is_scope_end) {
                 return self.unwind_scope_exit();
             }
             self.vm.early_exit = true;
@@ -2660,7 +2690,7 @@ impl Fiber {
         let mut undo = KVec::new_in(&self.live);
         while let Some(frame) = self.vm.frames.pop() {
             let stop = match &frame {
-                Frame::Func(_) | Frame::SubshellEnd(_) | Frame::SubstEnd(_) => true,
+                Frame::Func(_) | Frame::SubshellEnd(_) | Frame::SubstEnd(_) | Frame::ScriptEnd(_) => true,
                 Frame::ProgEnd(pe) => matches!(pe.kind, program::ProgKind::Source { .. }),
                 _ => false,
             };
@@ -2715,7 +2745,8 @@ impl Fiber {
                     trap_exec::mark_trap_unwind(&mut frame);
                     undo.try_push(frame)?;
                 }
-                Frame::SubshellEnd(_) | Frame::StageEnd(_) | Frame::SubstEnd(_) => {
+                Frame::ExecEnd => self.traps = Traps::new_in(&self.live),
+                _ if frame.is_scope_end() => {
                     self.vm.frames.try_push(frame)?;
                     flow = Flow::Next;
                     break;
