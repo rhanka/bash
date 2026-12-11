@@ -359,13 +359,42 @@ impl Fiber {
             self.alias_push_quoted(&mut text, field, &eff_name)?;
         }
         // Depth was already enforced before the classification parse (B4).
-        // Spliced commands that do not re-emit per-argument word_glob hits in the ordinary
-        // simple loop (assignment builtins) and the trailing-blank shape keep only the
-        // hits recorded before argument expansion; the entered program re-emits the rest.
-        let trunc_args = single && shape.named && (shape.lit_assign || skip > 0);
-        if trunc_args {
-            let keep = cov_bounds.first().copied().unwrap_or(self.coverage.len());
-            self.coverage.truncate(keep.min(self.coverage.len()));
+        // Assignment-builtin splices expand operands without the outer loop's
+        // word_glob/word_split hits for assign-shaped operands, and the
+        // trailing-blank shape consumes the first word as a command name: drop
+        // only those consumed own hits and keep every expansion hit (B2).
+        if single && (shape.lit_assign || skip > 0) {
+            let wg_id = crate::cmd::coverage_id("bash:expansion:word_glob");
+            let ws_id = crate::cmd::coverage_id("bash:expansion:word_split");
+            let cov_len = self.coverage.len();
+            let args_at = cov_bounds.first().copied().unwrap_or(cov_len).min(cov_len);
+            let mut write = args_at;
+            for seg in 0..arg_words.len() {
+                let from = cov_bounds.get(seg).copied().unwrap_or(cov_len).clamp(args_at, cov_len);
+                let to = cov_bounds.get(seg + 1).copied().unwrap_or(cov_len).clamp(from, cov_len);
+                let f0 = bounds.get(seg).copied().unwrap_or(args.len());
+                let assign_shaped = args.get(f0).is_some_and(|f| {
+                    f.iter().position(|&b| b == b'=').is_some_and(|eq| {
+                        let lhs = &f[..eq];
+                        super::syntax::identifier(lhs.strip_suffix(b"+").unwrap_or(lhs))
+                    })
+                });
+                let drop_own = (skip > 0 && seg == 0) || (shape.lit_assign && assign_shaped);
+                let mut pos = from;
+                if drop_own && pos < to && Some(self.coverage[pos]) == wg_id {
+                    pos += 1;
+                    if pos < to && Some(self.coverage[pos]) == ws_id {
+                        pos += 1;
+                    }
+                }
+                while pos < to {
+                    let id = self.coverage[pos];
+                    self.coverage[write] = id;
+                    write += 1;
+                    pos += 1;
+                }
+            }
+            self.coverage.truncate(write);
         }
         if !single {
             // Eval-shaped value: emit the eval dispatch hits and replay the outer hits
@@ -401,6 +430,11 @@ impl Fiber {
             }
         }
         let live_text = bytes_in(&text, &self.live)?;
+        let args_at = if single && shape.named { cov_bounds.first().copied().unwrap_or(self.coverage.len()) } else { self.coverage.len() };
+        let entered_at = self.coverage.len();
+        self.vm.alias_cov_stack.try_push(args_at)?;
+        self.vm.alias_cov_stack.try_push(entered_at)?;
+        self.vm.alias_dispatch_at = 0;
         let active = bytes_in(&eff_name, &self.live)?;
         self.vm.alias_active.try_push(active)?;
         self.vm.frames.try_push(super::vm::Frame::AliasPop)?;
@@ -408,12 +442,9 @@ impl Fiber {
         self.parse_and_enter(live_text, b"syntax error", None, None)?;
         if single && shape.named && self.vm.frames.len() == frames_before + 2 {
             // The spliced simple command reuses the outer hits already recorded; suppress
-            // its duplicate SimpleCommand hit and, outside `trunc_args`, the word_glob
-            // hits of rendered arguments.
+            // its duplicate SimpleCommand hit and the word_glob hits of rendered arguments.
             self.vm.io.skip_cmd_hit = true;
-            if !trunc_args {
-                self.vm.alias_wg_from = shape.argc;
-            }
+            self.vm.alias_wg_from = shape.argc;
         }
         Ok(true)
     }
