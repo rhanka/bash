@@ -6,10 +6,12 @@ use super::slice_opts::{parse_slice_opts, HeaderMode, SliceMode};
 use super::slice_scan::{poll_range, RangeScan};
 use super::{check_out_cap, help, wants_help, Count, Dash, Inputs};
 use crate::fiber::{Fail, Outcome, BYTE_CHUNK};
+use crate::fs::Kind;
 use crate::mem::{Budget, KBox, KBytes, KChunks, KVec};
 
 enum Phase { Acquire, Compute, Write { idx: usize, hdr_pos: usize, data_pos: u64 } }
 
+const K_CP: u8 = 254;
 pub(crate) const K_SLICE: u8 = 255;
 
 /// The one frame type of `head`/`tail` and the three S3 line filters. `sphase`
@@ -25,6 +27,17 @@ pub(crate) struct SliceFrame {
     pub(crate) starts: KVec<usize>,
     pub(crate) style: u8, pub(crate) fmt: u8, pub(crate) width: u64, pub(crate) sep: KBytes,
     pub(crate) num: f64, pub(crate) incr: f64,
+    pub(crate) flags: u8,
+    pub(crate) cphase: u8,
+    pub(crate) failed: bool,
+    pub(crate) dest_is_dir: bool,
+    pub(crate) src_kind: Kind,
+    pub(crate) cur_dest: KBytes,
+    pub(crate) dst_real: Option<KBytes>,
+    pub(crate) out: KVec<u8>,
+    pub(crate) err: KVec<u8>,
+    pub(crate) fpos: usize,
+    pub(crate) fchecked: bool,
 }
 
 /// A frame of the given line kind (`K_SLICE` for `head`/`tail`), all state empty.
@@ -39,6 +52,9 @@ pub(crate) fn line_frame(kind: u8, inputs: Inputs, b: &Budget) -> SliceFrame {
         starts: KVec::new_in(b),
         style: b't', fmt: b'r', width: 6, sep: KBytes::new_in(b),
         num: 1.0, incr: 1.0,
+        flags: 0, cphase: 0, failed: false, dest_is_dir: false,
+        src_kind: Kind::File, cur_dest: KBytes::new_in(b), dst_real: None,
+        out: KVec::new_in(b), err: KVec::new_in(b), fpos: 0, fchecked: false,
     }
 }
 
@@ -142,6 +158,7 @@ impl CmdFrame for SliceFrame {
     #[inline(never)]
     fn resume(&mut self, ctx: &mut CmdCtx<'_>, outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         match self.lkind {
+            K_CP => self.run_once(ctx, outcome),
             K_TAC => super::super::cmd_tac::resume(self, ctx, outcome),
             K_REV => super::super::cmd_rev::resume(self, ctx, outcome),
             K_NL => super::super::cmd_nl::resume(self, ctx, outcome),
@@ -152,6 +169,16 @@ impl CmdFrame for SliceFrame {
 
 /// Entry point shared by `head` (`head = true`) and `tail` (`head = false`).
 #[inline(never)]
+pub(crate) fn cp_frame(ctx: &mut CmdCtx<'_>, flags: u8, operands: KVec<KBytes>, dest_is_dir: bool, cphase: u8) -> Result<SliceFrame, Fail> {
+    let inputs = Inputs::new(ctx, "cp", operands, Dash::Path)?;
+    let mut frame = line_frame(K_CP, inputs, ctx.live_budget());
+    frame.cmd = "cp";
+    frame.flags = flags;
+    frame.dest_is_dir = dest_is_dir;
+    frame.cphase = cphase;
+    Ok(frame)
+}
+
 pub(crate) fn run_slice(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>, cmd: &'static str, head: bool, help_text: &'static str) -> Result<CmdPoll, Fail> {
     if wants_help(&args) { return help(ctx, help_text); }
     ctx.charge_work((args.len() as u64).saturating_add(1))?;

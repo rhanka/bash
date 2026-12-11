@@ -1,0 +1,24 @@
+{
+  "id": "l9b-s6/01-help",
+  "title": "help text of every S6 command",
+  "tags": [
+    "s6",
+    "help"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "cp --help"
+    }
+  ]
+}

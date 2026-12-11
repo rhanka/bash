@@ -101,6 +101,12 @@ impl Inputs {
         Ok(None)
     }
 
+    /// The cursor cp rides on (`BR109-EX1`): its current operand index, advanced per source.
+    pub(crate) fn index(&self) -> usize { self.cursor }
+    pub(crate) fn advance(&mut self) { self.cursor = self.cursor.saturating_add(1); }
+    /// The in-flight slot cp rides on (`BR109-EX1`): `poll` never runs for cp, so it stays free.
+    pub(crate) fn access(&mut self) -> &mut Option<VfsAccess> { &mut self.in_flight }
+
     #[allow(dead_code)]
     pub(crate) fn operands(&self) -> &[KBytes] { &self.operands }
     /// Inputs that were read, in operand order. Unreadable operands are absent.

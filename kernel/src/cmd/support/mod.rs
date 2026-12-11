@@ -20,7 +20,7 @@ pub(crate) mod wc_fmt;
 pub(crate) use count::{parse_count, Count};
 #[allow(unused_imports)]
 pub(crate) use inputs::{Dash, Input, Inputs};
-pub(crate) use slice::run_slice;
+pub(crate) use slice::{cp_frame, run_slice, SliceFrame};
 
 /// `true` when one argument is exactly `--help`.
 pub(crate) fn wants_help(args: &[KBytes]) -> bool {

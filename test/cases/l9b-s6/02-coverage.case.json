@@ -1,0 +1,39 @@
+{
+  "id": "l9b-s6/02-coverage",
+  "title": "exact flag words of section 5.33 for S6",
+  "tags": [
+    "s6",
+    "coverage"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "capture": {
+    "coverage": true
+  },
+  "steps": [
+    {
+      "script": "cp -r a.txt cov-r.txt"
+    },
+    {
+      "script": "cp -R a.txt cov-R.txt"
+    },
+    {
+      "script": "cp -n a.txt cov-n.txt"
+    },
+    {
+      "script": "cp -p a.txt cov-p.txt"
+    },
+    {
+      "script": "cp -v a.txt /home/user/cov-v.txt"
+    }
+  ]
+}
