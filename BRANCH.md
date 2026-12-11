@@ -75,17 +75,20 @@ and this list is the spec-issue report:
    pipeline/substitution isolation via the `ShellState` clone.
 9. Bare `-p` order is insertion order (Case 44: `delta` before `alpha`),
    so `Vm.comps` is an insertion-ordered vec rather than the `KMap` named
-   in §4.2. Specs are stored as encoded byte blobs in a
-   `KVec<(KBytes, KBytes)>` (plus one blob for `-D`): the size gate's r10
-   ceiling equals the base count, so the slice may add zero new drop-glue
-   types, which rules out a `CompSpec` struct, its `Option<KBox<_>>`
-   default, and registry tuples (each measured as new glue). Observable
-   behaviour is identical. Relatedly, the registry is saved only at `(...)`
-   subshell boundaries — putting it in `ShellState` would also isolate
-   pipelines/substitutions, which item 8 shows the reference does not do.
-   The `fd_sched.rs` subshell site (a `vm.rs` submodule) gets the same
-   two-line save wiring the `vm.rs` site has. Formalised below as exception
-   BR06b1-EX1 (review r1 finding B2).
+   in §4.2. Specs are stored as rendered `-p` suffixes in a flat
+   `KVec<KBytes>` of alternating name and suffix (plus one sentinel-prefixed
+   suffix for `-D`): the size gate's r10 ceiling equals the base count, so
+   the slice may add zero new drop-glue types, which rules out a `CompSpec`
+   struct, its `Option<KBox<_>>` default, and registry tuples (each measured
+   as new glue). Observable behaviour is identical. Relatedly, the registry
+   is saved only at `(...)` subshell boundaries — putting it in `ShellState`
+   would also isolate pipelines/substitutions, which item 8 shows the
+   reference does not do. Both subshell sites share one
+   `push_subshell_end` helper in `vm.rs`. Formalised below as exception
+   BR06b1-EX1 (review r1 finding B2). Work accounting (review r1 finding
+   B3): printing, `compopt` editing, and deletion charge work units
+   prospectively before the step they pay for, and option lists are walked
+   sequentially in a single pass (no repeated scans).
 
 ## Scope exception BR06b1-EX1 — `kernel/src/fiber/fd_sched.rs` (review r1 finding B2)
 
@@ -129,5 +132,23 @@ and this list is the spec-issue report:
     (merged: already up to date at b284057f; gate passes every rule except
     no-growth-over-base, core +5099 B gzip by the gate's measure — no signed
     raise exists yet, per the conductor brief).
+- [x] **Lot 5 — Review r1 fix round (findings B1–B3)**
+  - [x] B3: sequential single-pass option handling; prospective work charges
+    for printing, `compopt` editing, and deletion (named and clear-all).
+    Direct caps tests in `test/l6b1-s6-caps.test.mjs` (5 cases, exit 126
+    `maxWorkUnits` per phase); one added unit test (17 total).
+  - [x] B2: exception BR06b1-EX1 declared above for `fd_sched.rs`; both
+    subshell sites now share `push_subshell_end` in `vm.rs`.
+  - [x] B1: implementation shrunk (rendered-suffix flat storage, index-based
+    scan, in-place `compopt` edits, shared helpers, `#[inline(never)]`
+    splits). Gate on merged `origin/main` (`make size`): every absolute cap
+    passes (core 403502 B gzip, raw 998375 B, under cap 421847 B) and every
+    rule passes (r1 35/49, r3 41/61, R4 panic sites 3466/3599, r5 0/6,
+    r6 19/21, r10 266/266). Core growth over the base CI build is
+    +4110 B gzip by the gate's measure (+3870 B by `gzip -9c` CLI:
+    403271 B vs base 399401 B; raw +10891 B): still above the S6 slice cap
+    of +1300 B gzip / +3500 B raw (spec §3), so finding B1 additionally
+    needs the spec amendment or the owner raise that the finding itself
+    names — neither is a lane edit (caps are never raised in this branch).
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
