@@ -513,3 +513,107 @@ the difference divided by the size difference. The fixed part cancels on each si
 - **Evidence.** The numbers of the verdict come from a GitHub-hosted CI run on the spike branch (SZ 8.1),
   produced by a dedicated workflow that needs an owner-approved scope exception (question Q2). Local runs
   are development feedback only and are never copied into the verdict table.
+
+## 6. Go / no-go thresholds
+
+Proposed values; the owner ratifies or changes them before lot BC-1 starts (question Q1). They are fixed
+before any prototype number exists and are not adjusted afterwards.
+
+### 6.1 Size
+
+| Id | Quantity | `go` if | `no-go` if |
+|---|---|---:|---:|
+| Z1 | slice ratio `r = P_S2 / B_S2` | <= 0.25 | > 0.40 |
+| Z2 | shell density `rho_sh` | reported | > 0.30 |
+| Z3 | command density `rho_cmd` | reported | > 0.35 |
+| Z4 | `P_total_proj`, valid extrapolation (5.4) | central <= 176,000 B | optimistic > 176,000 B |
+| Z5 | `P_cold_proj`, valid extrapolation | central <= 87,500 B | optimistic > 87,500 B |
+| Z6 | substrate at S2, `P_S2 - I_S2` | <= 20,000 B | > 32,000 B |
+| Z7 | opcodes at S2 | <= 64 | — |
+
+Derivation (E).
+
+- **Z1.** Today's style at parity is 399,392 + 65,000 + 74,500 = 538,892 B on the Wasm side. The target
+  leaves 176,000 - 27,844 (JS, central) - 5,000 (reserve) = 143,156 B, which is 26.6 % of it. A slice that
+  carries its whole substrate and still stays at or under 25 % is consistent with the target; the owner's
+  example value is kept.
+- **Z2, Z3.** In the central scenario the engines keep 0.70 x 65,740 = 46,018 B, which leaves 97,138 B for
+  `P_S0 + rho_sh x (296,788 - B_S0) + rho_cmd x 176,364`. With `P_S0` = 10,000 B and `B_S0` = 30,000 B
+  (placeholders until measured), `rho_sh` = 0.18 and `rho_cmd` = 0.22 give 96,822 B: about the densities a
+  `go` needs. They are not thresholds by themselves, because Z4 combines them with measured values. At a
+  `no-go` bound, even the optimistic scenario reaches the target only if the other density is under about
+  0.15 (same placeholders).
+- **Z6.** The competition answer that proposes this architecture allocates 62,000 B to the full substrate.
+  The slice contains every kind of substrate part except the engines, so about a third of that allocation
+  is the expected ceiling at S2.
+
+### 6.2 Speed
+
+| Id | Quantity (median of three CI runs) | `go` if | `no-go` if |
+|---|---|---:|---:|
+| V1 | W1 slope, `P / T` | <= 1.00 | > 1.30 |
+| V2 | W2 slope, `P / T` | <= 1.00 | > 1.30 |
+| V3 | W3 slope, `P / T` | <= 1.10 | > 1.50 |
+| V4 | W4 slope, variant K, `P / T` | <= 1.10 | > 1.50 |
+| V5 | W5 slope, `P / T` | <= 1.10 | > 1.50 |
+| V6 | W6 compile and instantiate, `P / T` | <= 1.00 | — |
+| V7 | W7 peak memory, `P / T` | <= 1.00 | > 1.50 |
+| V8 | W1 to W5 against the reference | `P / R` <= 1.10 x `T / R` on each | `P` slower than `R` on any |
+
+V1 and V2 use 1.00, the value SZ 8.3 and G-C0 already require of a new VM on M3a and M3b. V3 to V5 use the
+owner's example of 10 %. Variant R of `wc` has no threshold: its slope and its ratio to variant K are
+reported, and a ratio above 3 is flagged as evidence for risk K3.
+
+### 6.3 Decision rule
+
+- **`go`**: every `go` condition of 6.1 and 6.2 holds, the three reductions are valid (5.2), the prototype passes
+  `C2`, `G2` and the adversarial set, and the builds are reproducible.
+- **`no-go`**: any `no-go` condition holds.
+- **`owner decision`**: anything else. The report then states H1 for shell semantics (Z2, V1 to V3), H1 for
+  builtins (Z3, V4, V5), H2 (Z6, Z7) and H3 separately, because a partial result maps onto existing options:
+  shell part passes and builtin part fails supports path R of SZ 6.2 with commands as Rust families; the
+  reverse supports command programs on a smaller change of the interpreter.
+
+The verdict table lists, for every row: the measured value, its tag, the CI run and the commit.
+
+## 7. Builder lots
+
+### 7.1 Rules
+
+- One PR per lot against `spike/sz-bc`; at most 1,000 changed lines; commits of at most 150 lines.
+- Counting rule: every added or changed line counts, corpus files, `*.bcs`, tools, tests and the prototype's
+  `Cargo.lock` included. Generated files (image, map, generated scripts, reports under `tmp/`) are not
+  committed.
+- Gate of every lot: `make check` green with the shipped core byte-identical to the base (sha256 printed by
+  `tools/build.mjs`); `cargo test` in the prototype workspace on the host target; `node --test
+  proto/bc/test/`; `make check-attribution ATTRIBUTION_RANGE=main..HEAD`.
+- A lot report under `proto/bc/reports/` gives sizes, deviations from section 4 and answers to the points of
+  section 9 that the lot meets.
+
+### 7.2 Lot table
+
+| Lot | Content | Cap (lines) | Exit |
+|---|---|---:|---|
+| BC-0a | hand-written corpus C, seeded generator, host-mount fixture, runner on today's core; frozen builtin surfaces and limit texts in the branch file | 900 | C and G give stable results on today's core, twice |
+| BC-0b | coverage instrumenter, reducer, closure loop, area attribution, baseline report, CI workflow | 1,000 | calibration gate of 5.2 |
+| BC-1 | prototype workspace; assembler, image, map; machine core: slots, arena, frames, loop, control, data and list families, meters; host-target tests | 1,000 | routines written in `*.bcs` run under test |
+| BC-2 | flat ABI, JS driver, `LEX`, compile family, compiler program for S0, `echo`, prototype corpus runner | 1,000 | `C0`, `G0` pass; checkpoint KB |
+| BC-3 | S1: word builder, variables, parameter subset, assignments, `simple_command`, `&&` and `\|\|` | 900 | the S1 cases without pipeline or `for` pass |
+| BC-4 | S1: pipelines, `for`, the four limits, fuel and work | 800 | `C1`, `G1` pass; checkpoint KC |
+| BC-5 | S2: `OPTS`, `FS` and the restart rule, `RD`, `RDREC`, `KCOUNT`, `ERRSTR`, `wc` (K and R), `ls`; stage features | 1,000 | `C2`, `G2` pass; three stage builds |
+| BC-6 | size and projection report, speed harness W1 to W7 and its CI steps, adversarial set, verdict table | 1,000 | verdict of section 6 from CI |
+
+Order: BC-0a first. BC-0b and BC-1 run in parallel (disjoint directories: `proto/bc/tools` and
+`proto/bc/corpus` against `proto/bc/src`, `proto/bc/asm` and `proto/bc/programs`). BC-2 starts after the
+calibration gate. The total is at most 7,600 changed lines.
+
+### 7.3 Checkpoints that stop the spike early
+
+| Id | When | Stop if |
+|---|---|---|
+| KA | end of BC-0b | the calibration gate fails: the slice is too small to judge; back to the owner (Q3) |
+| KB | end of BC-2 | `P_S0 > B_S0`: the fixed cost alone exceeds today's reduced minimal slice |
+| KC | end of BC-4 | `rho_sh > 0.30` on the S1 build, or a local W1 or W2 slope above 1.30 confirmed by one CI run |
+
+A stop produces the same verdict table with the rows measured so far and the verdict `no-go` or `owner
+decision`. Only an owner decision restarts a stopped spike.
