@@ -160,6 +160,7 @@ fn unary2_node(args: &[KBytes], nodes: &mut KVec<Node>) -> Result<usize, Fail> {
     push_node(nodes, NodeKind::False)
 }
 
+#[inline(never)]
 fn parse_entry(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) -> Result<Result<usize, ParseErr>, Fail> {
     let n = args.len();
     if n == 1 { return Ok(Ok(push_node(nodes, NodeKind::Str(0))?)); }
