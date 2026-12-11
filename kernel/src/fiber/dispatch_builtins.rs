@@ -113,8 +113,12 @@ impl Fiber {
                     self.write_parts(Chan::Stderr, &[name, b": not found\n"])?;
                 }
             }
-            let index = search.query_index + 1;
-            *search = PathSearch { prepared: true, mode: core::mem::take(&mut search.mode), query_index: index, ..PathSearch::default() };
+            search.query_index += 1;
+            search.started = false;
+            search.start = 0;
+            search.end = 0;
+            search.candidate = None;
+            search.resolve_cache = None;
         }
         self.last_exit = i32::from(search.mode.query_failed);
         Ok(Some(Flow::Next))

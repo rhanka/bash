@@ -50,7 +50,7 @@ impl Fiber {
     pub(super) fn exec_script(&mut self, display_name: KBytes, path: KBytes, extra_args: KVec<KBytes>) -> Result<Flow, Fail> {
         let cap = self.shell.lim.vals[I_SOURCE_DEPTH];
         if self.vm.source_depth >= cap {
-            return Err(self.program_limit(&display_name, I_SOURCE_DEPTH)?);
+            return Err(self.program_limit(&display_name, I_SOURCE_DEPTH));
         }
         let mut candidates = KVec::new_in(&self.live);
         candidates.try_push(path)?;
@@ -64,7 +64,7 @@ impl Fiber {
         loop {
             if st.reading_host {
                 let read = match self.step_host_read() {
-                    Err(Fail::SourceBytes(_)) => return Err(self.source_byte_fail(&st)?),
+                    Err(Fail::SourceBytes(_)) => return Err(self.source_byte_fail(&st)),
                     other => other?,
                 };
                 match read {
@@ -99,7 +99,7 @@ impl Fiber {
                 continue;
             }
             let read = match self.read_vfs_source(path, st.script) {
-                Err(Fail::SourceBytes(_)) => return Err(self.source_byte_fail(&st)?),
+                Err(Fail::SourceBytes(_)) => return Err(self.source_byte_fail(&st)),
                 other => other?,
             };
             match read {
@@ -125,7 +125,7 @@ impl Fiber {
         else { self.parse_and_enter(data, &label, Some(display_name), Some(extra_args)) }
     }
 
-    pub(super) fn source_byte_fail(&self, st: &SourceLoad) -> Result<Fail, Fail> {
+    pub(super) fn source_byte_fail(&self, st: &SourceLoad) -> Fail {
         self.program_limit(if st.script { &st.display_name } else { b"source" }, self.program_byte_limit(st.script))
     }
 

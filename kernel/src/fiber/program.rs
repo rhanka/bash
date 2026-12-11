@@ -47,7 +47,7 @@ impl Fiber {
             if all_blank && !is_blank_bytes(a) { all_blank = false; }
         }
         let index = self.program_byte_limit(true);
-        if total > self.shell.lim.vals[index] { return Err(self.program_limit(b"eval", index)?); }
+        if total > self.shell.lim.vals[index] { return Err(self.program_limit(b"eval", index)); }
         if all_blank { self.last_exit = 0; return Ok(Flow::Next); }
         let cap = self.shell.lim.vals[I_SOURCE_DEPTH];
         if self.vm.source_depth >= cap { return Err(Fail::EvalDepth { trap: false, cap }); }
@@ -67,9 +67,12 @@ impl Fiber {
         if !script && lim[I_INPUT_BYTES] < lim[index] { I_INPUT_BYTES } else { index }
     }
 
-    pub(super) fn program_limit(&self, name: &[u8], index: usize) -> Result<Fail, Fail> {
-        if index == I_INPUT_BYTES { return Ok(Fail::Input); }
-        Ok(Fail::ProgramLimit { name: bytes_in(name, &self.scratch)?, index })
+    pub(super) fn program_limit(&self, name: &[u8], index: usize) -> Fail {
+        if index == I_INPUT_BYTES { return Fail::Input; }
+        match bytes_in(name, &self.scratch) {
+            Ok(name) => Fail::ProgramLimit { name, index },
+            Err(error) => Fail::Mem(error),
+        }
     }
 
     #[inline(never)]

@@ -73,7 +73,7 @@ impl Fiber {
                             if let Some(hr) = &self.vm.host_read {
                                 if hr.program() && hr.total.saturating_add(d.len() as u64) > hr.byte_cap {
                                     if let Some(Frame::SourceLoad(st)) = self.vm.frames.last() {
-                                        return Err(self.source_byte_fail(st)?);
+                                        return Err(self.source_byte_fail(st));
                                     }
                                 }
                             }
