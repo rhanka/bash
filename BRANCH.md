@@ -1,42 +1,22 @@
-# Fix: Restore merge-train integration behavior
+# Integration: Parity merge train 2
 
 ## Objective
-
-Restore the L1b kernel and LA1 shell integration checks on train/parity-1-pr while preserving the merged parity behavior.
+Merge the remaining approved parity branches onto the main branch after PR #136.
 
 ## Scope / Guardrails
+- Work and commit in the lane clone with the repository commit hook enabled.
+- Preserve both approved intents and verify the combined tree using the shared Rust targets.
 
-- Work in the local lane clone, commit atomically, and deliver a fast-forward bundle.
-- Use release builds, the shared targets, and the clean-room sources specified by the lane brief.
-- Keep code, comments, commits, and reports in English.
-
-## Branch Scope Boundaries
-
-- **Allowed Paths**
-  - `kernel/src/fs.rs`
-  - `kernel/src/shell.rs`
-  - `BRANCH.md`
-  - `kernel/src/fiber/**`
-  - `kernel/src/cmd/**`
-  - `host/core/**`
-  - `test/l1b-kernel.test.mjs`
-  - `test/la1-shell.test.mjs`
-  - `test/cases/train1-fix/**`
-  - `test/parity/train1-fix.test.mjs`
-- **Forbidden Paths**
-  - `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**`, `LICENSE`
-  - `size-budget.json`, `tools/size-gate.mjs`, `.track/**`
-- **Conditional Paths**
-  - `DIVERGENCES.md` and `test/parity/exclusions.json` only for a verified oracle divergence.
-- **Exception process**
-  - Record the rationale, impact, and rollback in the feedback loop before touching a conditional path.
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**: approved lot paths and the kernel, specifications, and tests directly affected by integration.
+- **Forbidden Paths (must not change in this branch)**: `size-budget.json`, `tools/size-gate.mjs`, `.track/**`, `Makefile`, `package.json`, `.github/workflows/**`, `.githooks/**`, `LICENSE`.
+- **Conditional Paths**: none.
+- **Exception process**: record any authorized scope exception with rationale, impact, and rollback in the feedback loop.
 
 ## Feedback Loop
+- Record resolutions, skipped branches, and validation in the lane report.
 
-- Record attribution, test evidence, and size measurements in the lane report.
-
-## Plan / Todo
-
-- [ ] **Lot 0 — Baseline** Reproduce the three regressions and measure gzip size and R4.
-- [ ] **Lot 1 — Integration fixes** Attribute the failures and restore both existing and merged behavior.
-- [ ] **Lot 2 — Final validation** Build, run the scoped Node and kernel Rust tests, and verify the bundle.
+## Plan / Todo (lot-based)
+- [ ] Lot 0 — establish the main baseline.
+- [ ] Lot 1 — merge approved branches with their original ancestry.
+- [ ] Lot 2 — build, run kernel and parity tests, measure size, and verify the bundle.
