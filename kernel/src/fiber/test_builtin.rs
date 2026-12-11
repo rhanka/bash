@@ -156,15 +156,12 @@ fn unary2_node(args: &[KBytes], nodes: &mut KVec<Node>) -> Result<usize, Fail> {
         let s = push_node(nodes, NodeKind::Str(1))?;
         return push_node(nodes, NodeKind::Not(s));
     }
-    if a0.len() == 2 && a0[0] == b'-' {
-        if let Some(u) = unary_kind(a0) { return push_node(nodes, NodeKind::Unary(u, 1)); }
-    }
+    if let Some(u) = unary_kind(a0) { return push_node(nodes, NodeKind::Unary(u, 1)); }
     push_node(nodes, NodeKind::False)
 }
 
 fn parse_entry(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) -> Result<Result<usize, ParseErr>, Fail> {
     let n = args.len();
-    if n == 0 { return Ok(Ok(push_node(nodes, NodeKind::False)?)); }
     if n == 1 { return Ok(Ok(push_node(nodes, NodeKind::Str(0))?)); }
     if n == 2 && args[0].as_slice() != b"(" { return Ok(Ok(unary2_node(args, nodes)?)); }
     match parse_descent(ctx, args, nodes)? {
