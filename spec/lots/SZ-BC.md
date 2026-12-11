@@ -553,34 +553,72 @@ the removal of the snapshot (OD12).
   the interface into the `re` family. Reported: the per-file gzip sum of that build and M4 `grep -c`. If the
   merge cannot be built inside the lot cap, the rows read `unmeasured` with the reason.
 
-### 5.5 Speed
+### 5.6 Speed
 
-All timed runs follow Annex H: Node built-ins only, `LC_ALL=C`, `TZ=UTC`, engines interleaved in one job,
-20 discarded warm-up iterations, interpolated median and nearest-rank p95, and a workload is timed only when
-its output equals the expected result. Engines: the prototype (`P`), today's core at the base commit of the
-spike (`T`), and just-bash 3.6.0 (`R`) installed by `installReference` from the pin of `bench/pins.json`.
+Protocol of Annex H: Node built-ins only, `LC_ALL=C`, `TZ=UTC`, engines interleaved in one job, 20 discarded
+warm-up iterations, interpolated median, and a workload is timed only when its output equals the expected
+result.
 
-The drivers differ (a thin prototype driver against today's facade), so fixed per-exec overhead is not
-comparable. Gated quantities are therefore slopes: the same workload at two sizes, timed end to end, and
-the difference divided by the size difference. The fixed part cancels on each side.
+- **Two timings.** `e`, end to end: the facade's `exec`. `k`, kernel time: the sum of the durations of the
+  core export calls of that exec, taken by a wrapper that the harness installs through the internal kernel
+  option, identical for `sh2` and `cur`. Ratios between `sh2` and `cur` are gated on `k`: the host cost
+  that both share inside `e` would pull a ratio towards 1. `ref` has only `e`.
+- **Equal conditions.** Timed runs use unbounded fuel and limits that no engine reaches. For each cell the
+  harness records the number of export calls, the host requests by kind and the bytes in and out. A row
+  that compares `sh2` with `cur` is valid only if these are equal. Fuel slices are measured apart (row Y).
+- **Cold start is measured directly**, in fresh processes, on real modules. Nothing is synthesized.
 
-| Id | Workload | Sizes | Slope unit |
+| Id | Workload | Engines | Quantity |
 |---|---|---|---|
-| W1 | a script of `echo hi` lines | 100 and 1,000 commands | time per simple command, parse included |
-| W2 | `for i in <N words>; do echo $i; done` | 1,000 and 10,000 words | time per iteration |
-| W3 | `v=a; echo "$v" \| wc -c` repeated on N lines | 100 and 1,000 | time per two-stage pipeline with expansion |
-| W4 | `wc` on standard input, 40-byte lines | 10,000 and 100,000 lines | time per line (variant K; variant R reported) |
-| W5 | `ls` of a host-mounted directory | 100 and 1,000 entries | time per entry, host handler included on both sides |
-| W6 | compile and instantiate the module bytes in a fresh process | — | milliseconds, 30 interleaved processes x 3 seeds |
-| W7 | peak linear memory after W2 and W4 at the larger size | — | bytes |
+| M1 | fresh process: import, constructor, first `echo hi`; 30 processes x 3 seeds | `sh2-only`, `base`, `ref` | ms |
+| M2 | warm `new Bash()`, method of `bench/` | `sh2-only`, `base`, `ref` | ms |
+| M3a | `echo hi`, method of `bench/` | `sh2`, `cur`, `base`, `ref` | `k` and `e` |
+| M3b | 1,000 iterations. Form F: `for i in <1,000 words>; do true; done`. Form W, once stage D exists: `while` with `$((i+1))` and `[[ != ]]` | `sh2`, `cur`, `base`, `ref` | `k` and `e` |
+| M4 | lines of 40 bytes on standard input: `grep -c hit` (today's command behind the interface), `wc -l` and `cut -d, -f2` (programs) | `sh2`, `cur`, `ref` | `k` and `e` at 10,000 lines; slope per line from 1,000 and 10,000 |
+| M5 | RSS delta after the first exec, Annex H method | `sh2-only`, `base`, `ref` | bytes |
+| L1 | script of `echo hi` lines, 100 and 1,000 | `sh2`, `cur`, `ref` | slope per command, compilation included |
+| L2 | `v=a; echo "$v" \| wc -c`, repeated 100 and 1,000 times | `sh2`, `cur`, `ref` | slope per pipeline |
+| L3 | `x=$(echo $(echo a))`, repeated 100 and 1,000 times | `sh2`, `cur`, `ref` | slope per nested evaluation |
+| L4 | a function called in a loop, 1,000 and 10,000 calls | `sh2`, `cur`, `ref` | slope per call |
+| Y | M3b form F with a fuel slice of 4,096 | `sh2`, `cur` | time per slice, reported |
 
-- Samples: at least 1,000 and 2 s per size for W1 to W3 and W5; at least 200 for W4. The job runs three
-  times; the verdict uses the median of the three ratios `P / T`. The spread is reported.
-- Against just-bash: the slope ratios `P / R` and `T / R` on W1 to W5. A synthetic cold start is
-  reported: today's measured M1 minus today's W6 plus the prototype's W6 and its first exec.
-- **Evidence.** The numbers of the verdict come from a GitHub-hosted CI run on the spike branch (SZ 8.1),
-  produced by a dedicated workflow that needs an owner-approved scope exception (question Q2). Local runs
-  are development feedback only and are never copied into the verdict table.
+`sed`, `awk` and `sort` of M4 do not exist in today's core: `N-A`. In the `wc` and `cut` rows, `sh2` is
+build `prog2`, where the programs replace the commands, and `cur` runs today's Rust commands.
+
+- **Rounds.** A CI job runs five rounds; a round times every cell once, in an order rotated per round. A
+  cell has at least 1,000 samples and 2 s (200 samples for the 10,000-line cells). The job value of a row is
+  the median of its five round values. The verdict value is the median of three jobs. The spread, largest
+  minus smallest round value over the verdict value, is reported.
+- **Valid slope.** For each engine and in every round, the time at the larger size is at least three times
+  the time at the smaller size, and the spread of the row is at most 0.20. Otherwise both sizes are
+  multiplied by four, once, and the job is rerun. A row still not valid reads `invalid`.
+- **Controls.** `cur / base` on M3a and M3b lies within 0.95 to 1.05. The reference's value of M1, M2 and
+  M3a lies within 0.6x to 1.25x of its recorded value (SZ 8.3); for the new workloads the judged run of lot
+  BC-3 records the value. A run that misses a control is void and is rerun, at most three times.
+
+### 5.7 Heap
+
+Live bytes are read through the limit itself, with no new export: for a script and an interpreter, a
+bisection on `maxLiveBytes` finds the smallest value at which the exec succeeds (point PT12). Both
+interpreters allocate through the same budgets, so the two readings are comparable.
+
+| Id | Script | Reading |
+|---|---|---|
+| MEM1 | 1,000 distinct simple commands | compile-dominated: stands for "live heap after compile" (SZ 6.3) |
+| MEM2 | 200 function definitions, then one call | code that must stay live |
+| MEM3 | M3b form F at 1,000 and at 10,000 iterations | growth per iteration |
+
+### 5.8 Replay and named-build rules
+
+- **Replay.** The 120 ids pass on `sh2` at stage B once lot BC-5 closes, and in every later lot (point
+  PT13).
+- **EVOL D4.** Its existing acceptance tests are replayed with `sh2` selected (SZ 6.3).
+- **Rule counts.** `ruleCounts` and `countPanicSites` of the base commit run on the named feature build. The
+  ceilings of `size-budget.json` hold (r1 49, r3 61, r4 3,599, r5 6, r6 21, r10 266), and no function of
+  `sh2` appears in the r1, r3, r5, r6 or r10 lists.
+- **Rules without a gate.** R2 by the existing `size_of` test; R7, R9 and R11 by the option and name tables
+  of 4.6 and 4.8; R8 and R13 by review. The report lists the 15 largest functions of `sh2`.
+- **Reproducibility.** Two CI builds from an empty cache give byte-identical `K0`, `K` and reduced modules.
 
 ## 6. Go / no-go thresholds
 
