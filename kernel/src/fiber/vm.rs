@@ -2205,6 +2205,8 @@ impl Fiber {
                 }
             }
             b"test" => return self.exec_test_builtin(args).map(Some),
+            b"complete" => return self.exec_complete_builtin(args, false).map(|()| Some(Flow::Next)),
+            b"compopt" => return self.exec_complete_builtin(args, true).map(|()| Some(Flow::Next)),
             b"set" => return self.exec_set_builtin(args).map(|()| Some(Flow::Next)),
             b"shopt" => return self.exec_shopt_builtin(args).map(|()| Some(Flow::Next)),
             b"cd" => return self.exec_cd_builtin(args).map(|()| Some(Flow::Next)),

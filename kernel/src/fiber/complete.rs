@@ -281,3 +281,100 @@ impl Fiber {
         Ok(())
     }
 
+    /// `complete` (spec section 5.7.1 as pinned by Cases 44–46): exact
+    /// two-byte value words consume the next argument; exact `-p`/`-r` set
+    /// the mode (remove beats print); `-D` flags the default spec; every
+    /// other dash word is ignored and registration proceeds.
+    #[inline(never)]
+    pub(super) fn exec_complete_builtin(&mut self, args: &[KBytes], compopt: bool) -> Result<(), Fail> {
+        if compopt {
+            return self.exec_compopt(args);
+        }
+        let mut spec = CompSpec::new_in(&self.live);
+        let mut names: KVec<usize> = KVec::new_in(&self.scratch);
+        let (mut print, mut remove, mut default, mut seen_f, mut end_of_opts) = (false, false, false, false, false);
+        let mut i = 0;
+        while let Some(arg) = args.get(i) {
+            let a = arg.as_slice();
+            self.charge_work(1 + a.len() as u64 / BYTE_CHUNK as u64)?;
+            i += 1;
+            if end_of_opts {
+                names.try_push(i - 1)?;
+                continue;
+            }
+            match a {
+                b"--" => end_of_opts = true,
+                b"-p" => print = true,
+                b"-r" => remove = true,
+                b"-D" => default = true,
+                b"-E" | b"-I" => {}
+                b"-W" | b"-F" | b"-C" | b"-A" | b"-G" | b"-X" | b"-P" | b"-S" | b"-o" => {
+                    let Some(v) = args.get(i).map(KBytes::as_slice) else {
+                        return self.comp_diag(&[b"complete: ", a, b": option requires an argument"], 2);
+                    };
+                    i += 1;
+                    match a.get(1) {
+                        Some(b'W') => spec.wordlist = Some(bytes_in(v, &self.live)?),
+                        Some(b'F') => {
+                            spec.function = Some(bytes_in(v, &self.live)?);
+                            seen_f = true;
+                        }
+                        Some(b'C') => spec.command = Some(bytes_in(v, &self.live)?),
+                        Some(b'A') => spec.action = Some(bytes_in(v, &self.live)?),
+                        Some(b'o') => {
+                            if !opt_valid(v) {
+                                return self.comp_diag(&[b"complete: ", v, b": invalid option name"], 2);
+                            }
+                            spec.options.try_push(bytes_in(v, &self.live)?)?;
+                        }
+                        _ => {} // `-G`/`-X`/`-P`/`-S` consume and vanish.
+                    }
+                }
+                _ if a.first() == Some(&b'-') => {}
+                _ => names.try_push(i - 1)?,
+            }
+        }
+        if remove {
+            if names.is_empty() {
+                self.vm.comps.clear();
+                self.vm.comp_default = None;
+            } else {
+                for &idx in &names {
+                    if let Some(n) = args.get(idx).map(KBytes::as_slice) {
+                        self.unregister_spec(n);
+                    }
+                }
+            }
+            self.last_exit = 0;
+            return Ok(());
+        }
+        if print {
+            return self.print_comps(args, &names);
+        }
+        if default {
+            self.vm.comp_default = Some(KBox::try_new_in(spec, &self.live).map_err(|(_, e)| e)?);
+            self.last_exit = 0;
+            return Ok(());
+        }
+        if names.is_empty() {
+            if seen_f {
+                return self.comp_diag(&[b"complete: -F: option requires a command name"], 2);
+            }
+            self.last_exit = 0;
+            return Ok(());
+        }
+        let total = names.len();
+        for (pos, &idx) in names.iter().enumerate() {
+            let Some(name) = args.get(idx) else { continue };
+            self.charge_work(1 + name.len() as u64 / BYTE_CHUNK as u64)?;
+            let value = if pos + 1 == total {
+                core::mem::replace(&mut spec, CompSpec::new_in(&self.live))
+            } else {
+                spec.try_clone()?
+            };
+            self.register_spec(name, value)?;
+        }
+        self.last_exit = 0;
+        Ok(())
+    }
+}
