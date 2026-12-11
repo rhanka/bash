@@ -147,17 +147,14 @@ impl Fiber {
             set_preserve(&mut self.env, name, name_v)?;
         }
         set_preserve(&mut self.env, b"OPTARG", optarg_v)?;
-        if let Some(v) = optind_v {
-            set_preserve(&mut self.env, b"OPTIND", number(v).bytes())?;
-        }
-        if let Some(v) = ci_v {
-            set_preserve(&mut self.env, b"__GETOPTS_CHARINDEX", number(v).bytes())?;
+        if optind_v > 0 {
+            set_preserve(&mut self.env, b"OPTIND", number(optind_v).bytes())?;
+            set_preserve(&mut self.env, b"__GETOPTS_CHARINDEX", number(ci_v).bytes())?;
         }
         self.last_exit = code;
-        if !bad_name && diag_on {
-            let text: &[u8] = if diag_missing { b"option requires an argument -- " } else { b"illegal option -- " };
+        if !bad_name && !diag_t.is_empty() {
             let diag_ch = bytes_in(diag_ch, &self.live)?;
-            self.diag(&[text, &diag_ch], code)?;
+            self.diag(&[diag_t, &diag_ch], code)?;
         }
         Ok(Flow::Next)
     }
