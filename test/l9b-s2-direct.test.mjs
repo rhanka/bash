@@ -106,11 +106,11 @@ test("limits: seq iteration and output, yes caps", async () => {
 });
 
 test("registry: new names, coverage tail and restricted shells", async () => {
-  assert.deepEqual(getCommandNames(), ["base64", "basename", "cat", "clear", "cut", "dirname", "echo", "egrep", "env", "expr", "fgrep", "grep", "head", "hostname", "ls", "nl", "printenv", "printf", "pwd", "rev", "seq", "sleep", "sort", "tac", "tail", "tee", "tr", "wc", "which", "whoami", "yes"]);
+  assert.deepEqual(getCommandNames(), ["base64", "basename", "cat", "chmod", "clear", "column", "comm", "cp", "cut", "date", "dirname", "echo", "egrep", "env", "expand", "expr", "fgrep", "fold", "grep", "head", "hostname", "join", "ln", "ls", "mkdir", "mktemp", "mv", "nl", "paste", "printenv", "printf", "pwd", "readlink", "rev", "rm", "rmdir", "seq", "sleep", "sort", "stat", "tac", "tail", "tee", "touch", "tr", "unexpand", "uniq", "wc", "which", "whoami", "yes"]);
   const { engine } = new Instance(module, internal());
   engine.configure(256n << 20n);
   const names = engine.coverageFeatures();
-  assert.equal(names.length, 261);
+  assert.equal(names.length, 328);
   for (const id of [
     "cmd:flag:seq:-w", "cmd:flag:seq:-s",
     "cmd:flag:base64:-d", "cmd:flag:base64:-w",

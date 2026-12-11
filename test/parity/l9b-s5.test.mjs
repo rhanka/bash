@@ -39,7 +39,7 @@ test("l9b-s5 parity report", () => {
   writeReport(report, reportPath);
   assert.equal(report.failed, 0);
   assert.equal(report.notCovered, 0);
-  assert.equal(report.cases, 20);
+  assert.equal(report.cases, 38);
 });
 
 async function runCaseDirect(caseFile, expectedSteps, wantFlags) {
