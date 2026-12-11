@@ -55,24 +55,25 @@ fn binary_op_of_arg(op: &[u8]) -> Option<CondBinOp> {
 }
 
 fn unary_kind(w: &[u8]) -> Option<UnKind> {
-    Some(match w {
-        b"-z" => UnKind::Z,
-        b"-n" => UnKind::N,
-        b"-o" => UnKind::Opt,
-        b"-v" => UnKind::Var,
-        b"-t" | b"-b" | b"-p" | b"-S" => UnKind::File(TestOp::NotStored),
-        b"-a" | b"-e" | b"-O" | b"-G" | b"-N" => UnKind::File(TestOp::Exists),
-        b"-c" => UnKind::File(TestOp::CharDevice),
-        b"-d" => UnKind::File(TestOp::Dir),
-        b"-f" => UnKind::File(TestOp::File),
-        b"-r" => UnKind::File(TestOp::Perm(0o400)),
-        b"-w" => UnKind::File(TestOp::Perm(0o200)),
-        b"-x" => UnKind::File(TestOp::Perm(0o100)),
-        b"-u" => UnKind::File(TestOp::Perm(0o4000)),
-        b"-g" => UnKind::File(TestOp::Perm(0o2000)),
-        b"-k" => UnKind::File(TestOp::Perm(0o1000)),
-        b"-s" => UnKind::File(TestOp::Size),
-        b"-h" | b"-L" => UnKind::File(TestOp::Symlink),
+    if w.len() != 2 || w[0] != b'-' { return None; }
+    Some(match w[1] {
+        b'z' => UnKind::Z,
+        b'n' => UnKind::N,
+        b'o' => UnKind::Opt,
+        b'v' => UnKind::Var,
+        b't' | b'b' | b'p' | b'S' => UnKind::File(TestOp::NotStored),
+        b'a' | b'e' | b'O' | b'G' | b'N' => UnKind::File(TestOp::Exists),
+        b'c' => UnKind::File(TestOp::CharDevice),
+        b'd' => UnKind::File(TestOp::Dir),
+        b'f' => UnKind::File(TestOp::File),
+        b'r' => UnKind::File(TestOp::Perm(0o400)),
+        b'w' => UnKind::File(TestOp::Perm(0o200)),
+        b'x' => UnKind::File(TestOp::Perm(0o100)),
+        b'u' => UnKind::File(TestOp::Perm(0o4000)),
+        b'g' => UnKind::File(TestOp::Perm(0o2000)),
+        b'k' => UnKind::File(TestOp::Perm(0o1000)),
+        b's' => UnKind::File(TestOp::Size),
+        b'h' | b'L' => UnKind::File(TestOp::Symlink),
         _ => return None,
     })
 }
