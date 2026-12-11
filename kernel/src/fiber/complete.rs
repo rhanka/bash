@@ -28,9 +28,7 @@ fn opt_valid(name: &[u8]) -> bool {
 
 /// One `-p` line: `complete` fields in `-o`/`-A`/`-W`/`-F`/`-C` order (Case 44),
 /// then the quoted name, or ` -D` for the default spec.
-#[inline(never)]
-fn spec_line(name: Option<&[u8]>, spec: &CompSpec, budget: &Budget) -> Result<KBytes, Fail> {
-    let mut line = KBytes::new_in(budget);
+fn spec_line(name: Option<&[u8]>, spec: &CompSpec, line: &mut KBytes) -> Result<(), Fail> {
     line.try_extend_from_slice(b"complete")?;
     for o in spec.options.iter() {
         line.try_extend_from_slice(b" -o ")?;
@@ -55,7 +53,7 @@ fn spec_line(name: Option<&[u8]>, spec: &CompSpec, budget: &Budget) -> Result<KB
         None => line.try_extend_from_slice(b" -D")?,
     }
     line.try_push(b'\n')?;
-    Ok(line)
+    Ok(())
 }
 
 /// One stored completion spec (§4.2): the last `-W`/`-F`/`-C`/`-A` values and
@@ -75,7 +73,6 @@ impl CompSpec {
 }
 
 impl TryClone for CompSpec {
-    #[inline(never)]
     fn try_clone(&self) -> MemResult<Self> {
         let field = |f: &Option<KBytes>| -> MemResult<Option<KBytes>> {
             f.as_ref().map(|b| b.try_clone()).transpose()
@@ -96,7 +93,6 @@ impl TryClone for CompSpec {
 
 impl CompSpec {
     /// Work units of cloning this spec (subshell save, §4.3).
-    #[inline(never)]
     fn cost(&self) -> u64 {
         let bytes = |b: &KBytes| 1 + (b.len() / BYTE_CHUNK) as u64;
         let field = |f: &Option<KBytes>| f.as_ref().map_or(0, bytes);
@@ -107,7 +103,6 @@ impl CompSpec {
 
 impl Fiber {
     /// Work units of cloning the whole registry (subshell save, §4.3).
-    #[inline(never)]
     pub(super) fn comp_cost(&self) -> u64 {
         let mut cost = self.vm.comp_default.as_ref().map_or(0, |d| d.cost());
         for (name, spec) in self.vm.comps.iter() {
@@ -118,7 +113,6 @@ impl Fiber {
 
     /// Clones the registry aside for a subshell boundary (Case 48: pipeline
     /// stages and substitutions share the live registry instead).
-    #[inline(never)]
     pub(super) fn save_comps(&self) -> Result<CompRegistry, Fail> {
         let mut comps = KVec::with_capacity_in(self.vm.comps.len(), &self.live)?;
         for (name, spec) in self.vm.comps.iter() {
@@ -130,7 +124,6 @@ impl Fiber {
 
     /// Index of `name` in the registry, charging one work unit per entry
     /// examined (registries are script-sized; the scan is linear).
-    #[inline(never)]
     fn comp_find(&self, name: &[u8]) -> Result<Option<usize>, Fail> {
         for (i, (n, _)) in self.vm.comps.iter().enumerate() {
             self.charge_work(1 + n.len() as u64 / BYTE_CHUNK as u64)?;
@@ -142,7 +135,6 @@ impl Fiber {
     }
 
     /// Inserts `spec` under `name`; replacement keeps the original position.
-    #[inline(never)]
     fn register_spec(&mut self, name: &[u8], spec: CompSpec) -> Result<(), Fail> {
         match self.comp_find(name)? {
             Some(i) => {
@@ -156,7 +148,6 @@ impl Fiber {
     }
 
     /// Drops `name` from the registry, if present.
-    #[inline(never)]
     fn unregister_spec(&mut self, name: &[u8]) {
         let mut i = 0;
         while i < self.vm.comps.len() {
@@ -179,23 +170,34 @@ impl Fiber {
 
     /// `complete -p` printing: borrow each spec only to build its line, then
     /// write it out, so no whole listing is ever materialised (§4.3).
-    #[inline(never)]
     fn print_comps(&mut self, args: &[KBytes], names: &[usize]) -> Result<(), Fail> {
+        let mut line = KBytes::new_in(&self.scratch);
         if names.is_empty() {
             let mut pos = 0;
             while pos < self.vm.comps.len() {
-                let line = match self.vm.comps.get(pos) {
-                    Some((name, spec)) => Some(spec_line(Some(name), spec, &self.scratch)?),
-                    None => None,
+                line.clear();
+                let ready = match self.vm.comps.get(pos) {
+                    Some((name, spec)) => {
+                        spec_line(Some(name), spec, &mut line)?;
+                        true
+                    }
+                    None => false,
                 };
                 pos += 1;
-                if let Some(line) = line {
+                if ready {
                     self.charge_work(1 + line.len() as u64 / BYTE_CHUNK as u64)?;
                     self.write_out(Chan::Stdout, &line)?;
                 }
             }
-            let def_line = self.vm.comp_default.as_ref().map(|d| spec_line(None, d, &self.scratch)).transpose()?;
-            if let Some(line) = def_line {
+            line.clear();
+            let has_def = match self.vm.comp_default.as_ref() {
+                Some(def) => {
+                    spec_line(None, def, &mut line)?;
+                    true
+                }
+                None => false,
+            };
+            if has_def {
                 self.write_out(Chan::Stdout, &line)?;
             }
             self.last_exit = 0;
@@ -204,13 +206,14 @@ impl Fiber {
         for &idx in names {
             let name = args.get(idx).map(KBytes::as_slice).unwrap_or(b"");
             let found = self.comp_find(name)?;
-            let line = match found.and_then(|i| self.vm.comps.get(i)) {
-                Some((n, spec)) => spec_line(Some(n), spec, &self.scratch)?,
+            line.clear();
+            match found.and_then(|i| self.vm.comps.get(i)) {
+                Some((n, spec)) => spec_line(Some(n), spec, &mut line)?,
                 None => {
                     self.comp_diag(&[b"complete: ", name, b": no completion specification"], 1)?;
                     return Ok(());
                 }
-            };
+            }
             self.write_out(Chan::Stdout, &line)?;
         }
         self.last_exit = 0;
@@ -218,7 +221,6 @@ impl Fiber {
     }
 
     /// `compopt`: apply the scanned `-o`/`+o` edits to each named spec.
-    #[inline(never)]
     fn exec_compopt(&mut self, args: &[KBytes]) -> Result<(), Fail> {
         let mut ops: KVec<(bool, usize)> = KVec::new_in(&self.scratch);
         let mut names: KVec<usize> = KVec::new_in(&self.scratch);
