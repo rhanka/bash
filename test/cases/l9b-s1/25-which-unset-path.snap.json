@@ -1,0 +1,51 @@
+{
+  "case": "l9b-s1/25-which-unset-path",
+  "caseHash": "f0fa57207d1d656ff22f69ff2b3d860e08cc17f037b4fe9bf2a9e5c97e17305a",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "HOME": "/home/user"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/usr/bin/cat\n"
+    },
+    {
+      "env": {
+        "?": "1",
+        "HOME": "/home/user",
+        "PATH": "/nonexistent"
+      },
+      "exitCode": 1,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "HOME": "/home/user",
+        "PATH": ""
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/usr/bin/cat\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "HOME": "/home/user",
+        "PATH": "/home/user"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "/home/user/mytool\n"
+    }
+  ]
+}

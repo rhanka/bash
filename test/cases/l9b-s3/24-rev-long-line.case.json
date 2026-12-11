@@ -1,0 +1,6 @@
+{ "id": "l9b-s3/24-rev-long-line", "title": "300-byte single line reversal", "tags": ["l9b-s3","rev"], "cwd": "/home/user"
+, "files": {"/home/user/long.txt":"abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\n"}
+, "steps": [
+  {"script":"rev long.txt | wc -c"},
+  {"script":"rev long.txt | head -c 6"}
+]}

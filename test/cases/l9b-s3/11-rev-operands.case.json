@@ -1,0 +1,9 @@
+{ "id": "l9b-s3/11-rev-operands", "title": "unreadable operands, invalid option, no double dash", "tags": ["l9b-s3","rev","divergence"], "cwd": "/home/user"
+, "files": {"/home/user/f1.txt":"f1a\nf1b\nf1c\nf1d\n","/home/user/f2.txt":"f2a\nf2b\n"}
+, "steps": [
+  {"script":"rev nope.txt"},
+  {"script":"rev f1.txt nope.txt"},
+  {"script":"rev -x f1.txt"},
+  {"script":"rev f1.txt f2.txt"},
+  {"script":"rev -- f1.txt"}
+]}

@@ -4,6 +4,7 @@ use crate::format::{
     resume_format_escapes, resume_printf, FormatEscapeState, FormatLimitKind, PrintfOpts, PrintfOutput, PrintfState,
 };
 use crate::limits::{I_OUTPUT_SIZE, I_STRING_LENGTH};
+use crate::mem::KString;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec {
     name: "printf",
@@ -17,7 +18,11 @@ fn start(ctx: &mut CmdCtx<'_>, args: KVec<KBytes>) -> Result<CmdPoll, Fail> {
         ctx.stderr(b"printf: usage: printf format [arguments]\n")?;
         return Ok(CmdPoll::Done(2));
     }
-    let mut frame = Printf { args, escape_state: None, state: None, output: None, written: 0 };
+    let mut frame = Printf {
+        args, escape_state: None, state: None,
+        bytes: KBytes::new_in(ctx.live_budget()), diagnostic: KString::new_in(ctx.live_budget()),
+        had_error: false, ready: false, written: 0,
+    };
     let poll = frame.resume(ctx, None)?;
     if matches!(poll, CmdPoll::Yield) {
         let frame = KBox::try_new_in(frame, ctx.live_budget()).map_err(|(_, err)| err)?;
@@ -30,7 +35,10 @@ struct Printf {
     args: KVec<KBytes>,
     escape_state: Option<FormatEscapeState>,
     state: Option<PrintfState>,
-    output: Option<PrintfOutput>,
+    bytes: KBytes,
+    diagnostic: KString,
+    had_error: bool,
+    ready: bool,
     written: usize,
 }
 
@@ -41,7 +49,7 @@ impl CmdFrame for Printf {
 }
 
 fn resume(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
-    if frame.output.is_some() {
+    if frame.ready {
         return flush(ctx, frame);
     }
     let fiber = &*ctx.fiber;
@@ -57,7 +65,7 @@ fn resume(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
     let mut work_exceeded = false;
     let mut work = |units| fiber.charge_work(units).map_err(|_| work_exceeded = true);
     let result = (|| {
-        let (format, values) = frame.args.split_first_mut().expect("printf has a format");
+        let Some((format, values)) = frame.args.split_first_mut() else { return Ok(None) };
         let ready = || !ctx.should_yield();
         if frame.state.is_none() {
             let Some(decoded) = resume_format_escapes(
@@ -78,7 +86,12 @@ fn resume(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
     })? else {
         return Ok(CmdPoll::Yield);
     };
-    frame.output = Some(result);
+    // Keep the output fields in the frame (no Option slot).
+    let PrintfOutput { bytes, had_error, stderr, stopped: _ } = result;
+    frame.bytes = bytes;
+    frame.diagnostic = stderr;
+    frame.had_error = had_error;
+    frame.ready = true;
     flush(ctx, frame)
 }
 
@@ -90,9 +103,9 @@ fn flush(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
         frame.args.pop();
     }
     frame.args.shrink_to_fit();
-    let result = frame.output.as_ref().unwrap();
-    let stdout = result.bytes.as_slice();
-    let stderr = result.stderr.as_bytes();
+    if !frame.ready { return Err(Fail::Output); }
+    let stdout = frame.bytes.as_slice();
+    let stderr = frame.diagnostic.as_bytes();
     if frame.written == 0 && !ctx.fiber.out_len_ok(stdout.len() as u64) {
         return Err(Fail::Output);
     }
@@ -117,5 +130,5 @@ fn flush(ctx: &mut CmdCtx<'_>, frame: &mut Printf) -> Result<CmdPoll, Fail> {
         frame.written += end - offset;
         offset = end;
     }
-    Ok(CmdPoll::Done(i32::from(result.had_error)))
+    Ok(CmdPoll::Done(i32::from(frame.had_error)))
 }

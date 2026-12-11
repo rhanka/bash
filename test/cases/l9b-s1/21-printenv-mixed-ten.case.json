@@ -1,0 +1,18 @@
+{
+  "env": {
+    "MYA": "1",
+    "MYB": "two",
+    "MYC": "3"
+  },
+  "id": "l9b-s1/21-printenv-mixed-ten",
+  "steps": [
+    {
+      "script": "printenv MYA NOPE1 MYB NOPE2 MYC HOME NOPE3 PATH PWD NOPE4"
+    }
+  ],
+  "tags": [
+    "s1",
+    "printenv"
+  ],
+  "title": "printenv with ten mixed hit and miss names"
+}

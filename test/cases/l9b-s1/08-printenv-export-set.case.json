@@ -1,0 +1,23 @@
+{
+  "id": "l9b-s1/08-printenv-export-set",
+  "steps": [
+    {
+      "script": "U=3; printenv U; echo \"[$?]\""
+    },
+    {
+      "script": "U=3; printenv"
+    },
+    {
+      "script": "export U=3; printenv U"
+    },
+    {
+      "script": "export U=3; printenv"
+    }
+  ],
+  "tags": [
+    "s1",
+    "printenv",
+    "divergence"
+  ],
+  "title": "Expected divergence (P-L9b1-1): printenv lists exported variables only"
+}

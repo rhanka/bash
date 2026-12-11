@@ -1,0 +1,53 @@
+{
+  "id": "l9b-s2/15-base64-encode",
+  "title": "base64 encoding and wrapping",
+  "tags": [
+    "s2",
+    "base64"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/short.txt": "hello\n",
+    "/home/user/sixty.txt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "/home/user/bin.dat": {
+      "base64": "AP8KYYD/Cg=="
+    },
+    "/home/user/enc.txt": "AAEC\n",
+    "/home/user/d/k.txt": "k\n"
+  },
+  "steps": [
+    {
+      "script": "base64",
+      "stdin": "hello\n"
+    },
+    {
+      "script": "base64 short.txt"
+    },
+    {
+      "script": "base64; echo end",
+      "stdin": ""
+    },
+    {
+      "script": "base64 sixty.txt"
+    },
+    {
+      "script": "base64 -w 0",
+      "stdin": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "script": "base64 -w10 sixty.txt"
+    },
+    {
+      "script": "base64 --wrap=4 short.txt"
+    },
+    {
+      "script": "base64 --wrap 4 short.txt"
+    },
+    {
+      "script": "base64 -w 1.5 short.txt"
+    }
+  ]
+}
