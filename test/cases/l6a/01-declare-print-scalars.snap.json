@@ -1,0 +1,28 @@
+{
+  "case": "l6a/01-declare-print-scalars",
+  "caseHash": "e2ba8dad8105f7434f0b0b3bc15c756bee6957a765e15ca2b490a42477a999ed",
+  "engine": {
+    "name": "just-bash",
+    "version": "3.6.0"
+  },
+  "fs": {},
+  "status": "recorded",
+  "steps": [
+    {
+      "env": {
+        "?": "0",
+        "iv": "4",
+        "lv": "hi",
+        "rv": "2",
+        "s1": "plain",
+        "s2": "a b",
+        "s3": "a\tb\n",
+        "uv": "UP",
+        "xv": "1"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "lu:u\n"
+    }
+  ]
+}

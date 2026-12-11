@@ -1,0 +1,29 @@
+{
+  "id": "l9b-s2/19-sleep-basic",
+  "title": "sleep valid intervals",
+  "tags": [
+    "s2",
+    "sleep"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "steps": [
+    {
+      "script": "sleep 0; echo ok"
+    },
+    {
+      "script": "sleep 0.01; echo ok"
+    },
+    {
+      "script": "sleep 0.01 0.02; echo ok"
+    },
+    {
+      "script": "sleep 0.01s; echo ok"
+    },
+    {
+      "script": "sleep 0.0001m; echo ok"
+    }
+  ]
+}

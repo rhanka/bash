@@ -1,0 +1,25 @@
+{
+  "id": "l9b-s1/16-clear",
+  "steps": [
+    {
+      "script": "clear"
+    },
+    {
+      "script": "clear some words"
+    },
+    {
+      "script": "clear -x --bogus"
+    },
+    {
+      "script": "TERM= clear"
+    },
+    {
+      "script": "TERM=dumb clear"
+    }
+  ],
+  "tags": [
+    "s1",
+    "clear"
+  ],
+  "title": "clear writes the escape sequence and ignores words"
+}
