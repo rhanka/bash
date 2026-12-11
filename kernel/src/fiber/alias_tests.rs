@@ -170,6 +170,13 @@ fn alias_expansion_string_length_cap() {
 }
 
 #[test]
+fn alias_expansion_depth_cap_before_parse() {
+    let defs = (0..10).map(|i| format!("alias a{i}='eval a{}'", i + 1)).collect::<Vec<_>>().join("; ");
+    let (res, _out, err) = run_with(&format!("shopt -s expand_aliases; {defs}; a0"), &[("maxSourceDepth", 4)]);
+    assert_eq!((res.exit, res.limit_name.as_deref(), err.as_str()), (126, Some("maxSourceDepth"), "bash: a2: maximum nesting depth (4) exceeded, increase executionLimits.maxSourceDepth\n"));
+}
+
+#[test]
 fn expand_syntax_error_value_reports_syntax_error_label() {
     let (res, out, err) = run_with("shopt -s expand_aliases; alias bad='if'; bad; echo rc:$?", &[]);
     assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "rc:1\n", "bash: syntax error: Parse error at 1:3: Expected THEN, got EOF\n"));

@@ -254,6 +254,22 @@ impl Fiber {
         Ok(())
     }
 
+    /// `maxSourceDepth` for an expansion, enforced before the value is parsed (§S-L6b1-1).
+    #[inline(never)]
+    fn alias_depth_check(&self, name: &[u8]) -> Result<(), Fail> {
+        let depth_cap = self.shell.lim.vals[I_SOURCE_DEPTH];
+        if self.vm.source_depth < depth_cap {
+            return Ok(());
+        }
+        let mut msg = KBytes::with_capacity_in(name.len() + 80, &self.live)?;
+        msg.try_extend_from_slice(name)?;
+        msg.try_extend_from_slice(b": maximum nesting depth (")?;
+        let n = super::expand::number(i64::try_from(depth_cap).unwrap_or(i64::MAX));
+        msg.try_extend_from_slice(n.bytes())?;
+        msg.try_extend_from_slice(b") exceeded, increase executionLimits.maxSourceDepth")?;
+        Err(Fail::CmdLimit { text: msg, limit: "maxSourceDepth" })
+    }
+
     fn alias_push(&mut self, text: &mut KBytes, chunk: &[u8], name: &[u8]) -> Result<(), Fail> {
         self.alias_check(text.len() as u64 + chunk.len() as u64, name)?;
         text.try_extend_from_slice(chunk)?;
@@ -293,6 +309,7 @@ impl Fiber {
             return Ok(false);
         }
         let mut eff_name = bytes_in(name, &self.live)?;
+        self.alias_depth_check(&eff_name)?;
         let mut skip = 0usize;
         let mut shape = self.value_shape(&eff_value);
         // Recorded reference behaviour (§9.1 contrary to §5.4.3 text): a bare-name value
@@ -341,16 +358,7 @@ impl Fiber {
         for field in args.get(covered..).unwrap_or(&[]) {
             self.alias_push_quoted(&mut text, field, &eff_name)?;
         }
-        let depth_cap = self.shell.lim.vals[I_SOURCE_DEPTH];
-        if self.vm.source_depth >= depth_cap {
-            let mut msg = KBytes::with_capacity_in(eff_name.len() + 80, &self.live)?;
-            msg.try_extend_from_slice(&eff_name)?;
-            msg.try_extend_from_slice(b": maximum nesting depth (")?;
-            let n = super::expand::number(i64::try_from(depth_cap).unwrap_or(i64::MAX));
-            msg.try_extend_from_slice(n.bytes())?;
-            msg.try_extend_from_slice(b") exceeded, increase executionLimits.maxSourceDepth")?;
-            return Err(Fail::CmdLimit { text: msg, limit: "maxSourceDepth" });
-        }
+        // Depth was already enforced before the classification parse (B4).
         // Spliced commands that do not re-emit per-argument word_glob hits in the ordinary
         // simple loop (assignment builtins) and the trailing-blank shape keep only the
         // hits recorded before argument expansion; the entered program re-emits the rest.
