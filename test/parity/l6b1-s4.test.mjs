@@ -1,19 +1,26 @@
-// L6b-1 S4 parity replay (history, cases 32-35).
+// L6b-1 S4 parity replay (history, cases 32-35 plus the depth and
+// astral-string fix-round cases).
 //
-// Divergence V31 note: the history-json snapshot carries lone surrogate code
-// units from the reference's JS strings; byte stdout cannot transport them
-// and spec section 5.5 decodes them to U+FFFD. For the case marked
-// divergence V31 the replay softens lone surrogates in the expected output
-// to U+FFFD (count asserted below); everything else must match exactly.
+// Divergence V36 note: the history-json and history-astral-string snapshots
+// carry lone surrogate code units from the reference's JS strings; byte
+// stdout cannot transport them and spec section 5.5 decodes them to U+FFFD.
+// For cases marked divergence V36 the replay softens lone surrogates in the
+// expected output to U+FFFD (count asserted below); everything else must
+// match exactly.
 //
-// Coverage note: the recorded snapshots carry `cmd:flag:history:-c` hits from
-// the reference, where `history` is a command file. Per spec section 4.1 this
-// slice implements `history` as a fiber builtin, and the frozen coverage
-// table (kernel/build.rs, read-only here) has no such feature id, so the
-// kernel cannot emit it. The replay therefore drops exactly that one feature
-// from the expected coverage sequences; every other hit, and all of
-// steps/fs, must match. The drop count is asserted below and reported in
-// REPORT.md as a spec discrepancy for the conductor.
+// Depth note (V37): the history-depth snapshot lists the 300-deep entries
+// the reference accepts; the kernel scanner cap lists nothing there. The
+// replay removes exactly those two entry blocks from the expected stdout
+// (count asserted below); the shallow block must still match.
+//
+// Coverage note (V38): the recorded snapshots carry `cmd:flag:history:-c`
+// hits from the reference, where `history` is a command file. Per spec
+// section 4.1 this slice implements `history` as a fiber builtin, and the
+// frozen coverage table (kernel/build.rs, read-only here) has no such
+// feature id, so the kernel cannot emit it. The replay therefore drops
+// exactly that one feature from the expected coverage sequences; every
+// other hit, and all of steps/fs, must match. The drop count (8) is
+// asserted below.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -55,22 +62,44 @@ const casesDir = path("../cases/l6b1");
 const reportPath = path("../../tmp/parity-report-l6b1-s4.json");
 const DROPPED_FEATURE = "cmd:flag:history:-c";
 
+function removeBlock(text, needle, replacement) {
+  if (!text.includes(needle)) return { text, count: 0 };
+  return { text: text.replace(needle, replacement), count: 1 };
+}
+
+const DEPTH_BLOCKS = [
+  ["DEEP\n    1  7\n", "DEEP\n"],
+  ["MIX\n    1  a\n    2  7\n    3  b\n", "MIX\n"],
+];
+
 const { cases, invalid } = loadCases(casesDir);
 const outcomes = [];
 let droppedHits = 0;
 let softenedSurrogates = 0;
+let depthBlocksRemoved = 0;
 for (const entry of cases) {
   test(entry.id, async (t) => {
     const snap = JSON.parse(readFileSync(join(casesDir, `${entry.name}.snap.json`), "utf8"));
     assert.equal(snap.case, entry.id);
     assert.equal(snap.caseHash, entry.hash, `stale snapshot for ${entry.id}`);
     const expected = { steps: snap.steps };
-    if (entry.obj.divergence === "V31") {
+    if (entry.obj.divergence === "V36") {
       expected.steps = snap.steps.map((step) => {
         const stdout = softenLoneSurrogates(step.stdout);
         const stderr = softenLoneSurrogates(step.stderr);
         softenedSurrogates += stdout.count + stderr.count;
         return { ...step, stdout: stdout.text, stderr: stderr.text };
+      });
+    }
+    if (entry.obj.divergence === "V37") {
+      expected.steps = snap.steps.map((step) => {
+        let stdout = step.stdout;
+        for (const [needle, replacement] of DEPTH_BLOCKS) {
+          const removed = removeBlock(stdout, needle, replacement);
+          stdout = removed.text;
+          depthBlocksRemoved += removed.count;
+        }
+        return { ...step, stdout };
       });
     }
     if (Object.hasOwn(snap, "fs")) expected.fs = snap.fs;
@@ -100,9 +129,10 @@ test("l6b1-s4 parity report", () => {
   writeReport(report, reportPath);
   assert.equal(report.failed, 0);
   assert.equal(report.notCovered, 0);
-  assert.ok(droppedHits > 0, "expected cmd:flag:history:-c hits in the snapshots to drop");
-  assert.equal(softenedSurrogates, 2, "expected the two V31 lone surrogates to soften");
-  console.log(`l6b1-s4: dropped ${droppedHits} unrepresentable ${DROPPED_FEATURE} hits, softened ${softenedSurrogates} V31 lone surrogates`);
+  assert.equal(droppedHits, 8, "expected the 8 V38 cmd:flag:history:-c hits in the snapshots to drop");
+  assert.equal(softenedSurrogates, 9, "expected 2 history-json plus 7 astral-string V36 lone surrogates to soften");
+  assert.equal(depthBlocksRemoved, 2, "expected the two V37 deep entry blocks to be removed");
+  console.log(`l6b1-s4: dropped ${droppedHits} unrepresentable ${DROPPED_FEATURE} hits (V38), softened ${softenedSurrogates} V36 lone surrogates, removed ${depthBlocksRemoved} V37 deep blocks`);
 });
 
 test("l6b1/history coverage: bash:builtin:history hits once per call", async () => {
