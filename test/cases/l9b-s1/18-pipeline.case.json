@@ -9,6 +9,9 @@
     },
     {
       "script": "printenv MYA | wc -c"
+    },
+    {
+      "script": "which cat | head -n 1"
     }
   ],
   "tags": [
