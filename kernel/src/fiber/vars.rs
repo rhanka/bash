@@ -85,6 +85,7 @@ impl Fiber {
             b"#" => Some(self.params.len() as i64),
             b"$" => Some(info.pid as i64),
             b"BASHPID" => Some(self.bash_pid as i64),
+            b"LINENO" => Some(i64::from(self.current_line)),
             b"RANDOM" | b"SECONDS" => self.dynamic_special(name),
             b"PPID" => Some(info.ppid as i64),
             b"UID" | b"EUID" => Some(info.uid as i64),

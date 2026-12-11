@@ -293,6 +293,7 @@ impl Fiber {
                         continue;
                     }
                     Frame::SubshellEnd(e) => { let SubshellEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
+                    Frame::ScriptEnd(e) => { self.restore_script(e); swapped = true; continue; }
                     Frame::StageEnd(e) => { let StageEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     Frame::SubstEnd(e) => { let SubstEnd { env, state, .. } = KBox::into_inner(e); (env, state) }
                     _ => continue,
@@ -422,6 +423,7 @@ impl Fiber {
         let mut prog = self.vm.cur.as_deref();
         for frame in self.vm.frames.iter().rev() {
             match frame {
+                Frame::ScriptEnd(_) => break,
                 Frame::ProgEnd(pe) => prog = Some(&pe.prior),
                 Frame::Xtrace(st) => prog = Some(&st.prior_prog),
                 Frame::Func(f) => {
@@ -554,8 +556,12 @@ impl Fiber {
         for p in tail_src { next_tail.try_push(bytes_in(p, &self.live)?)?; }
         let prior_tail = core::mem::replace(&mut self.vm.source_tail, next_tail);
         let prior_params = core::mem::replace(&mut self.params, args);
-        self.sync_source_pos_env()?;
-        Ok(super::program::SavedSourceParams { prior_params, prior_tail })
+        let saved = super::program::SavedSourceParams { prior_params, prior_tail };
+        if let Err(error) = self.sync_source_pos_env() {
+            let _ = reserve_scope(|| self.exit_source_params(saved));
+            return Err(error);
+        }
+        Ok(saved)
     }
 
     pub(super) fn exit_source_params(&mut self, sp: super::program::SavedSourceParams) -> Result<(), Fail> {
