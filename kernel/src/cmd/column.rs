@@ -4,7 +4,7 @@ use super::support::{
     lines::{LineOut, LineStep},
     Dash, Inputs,
 };
-use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
+use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
 use super::support::{fields::{is_blank_line, split_fields}, utf8::utf16_len};
 use crate::mem::TryClone;
 

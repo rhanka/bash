@@ -73,12 +73,12 @@ fn parse_offset(t: &[u8]) -> Option<(i64, &[u8])> {
         Some(b'-') => (-1i64, t.get(1..)?),
         _ => return None,
     };
-    let (h, r) = digits(r, 1, 2)?;
+    let (h, r) = digits(r, 2, 2)?;
     let (m, r) = match r.strip_prefix(b":") {
         Some(r2) => digits(r2, 2, 2)?,
         None => digits(r, 2, 2)?,
     };
-    if m > 59 { return None; }
+    if h > 23 || m > 59 { return None; }
     Some((sign * (h * 3600 + m * 60) * 1000, r))
 }
 
@@ -237,7 +237,7 @@ pub(crate) fn parse_stamp_ms(text: &[u8], now_ms: i64) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{days_from_civil, parse_date_ms, parse_stamp_ms};
+    use super::{days_from_civil, parse_date_ms, parse_stamp_ms, DAY_MS};
 
     #[test]
     fn grammar_rows() -> Result<(), String> {
@@ -272,10 +272,6 @@ mod tests {
         if parse_stamp_ms(b"abc", 0).is_some() { return Err("stamp garbage".into()); }
         Ok(())
     }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn date_rows() -> Result<(), String> {

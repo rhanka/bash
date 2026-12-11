@@ -502,8 +502,6 @@ impl VfsAccess {
 
 include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 
-pub(crate) use coverage_id as coverage_lookup;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,9 +514,7 @@ mod tests {
         assert_eq!(COVERAGE_FEATURES.len(), 328);
         for (id, feature) in COVERAGE_FEATURES.iter().enumerate() {
             assert_eq!(coverage_id(feature), Some(id as u16));
-            assert_eq!(coverage_lookup(feature), Some(id as u16));
         }
         assert_eq!(coverage_id("bash:cmd:NoSuchFeature"), None);
-        assert_eq!(coverage_lookup("bash:cmd:NoSuchFeature"), None);
     }
 }

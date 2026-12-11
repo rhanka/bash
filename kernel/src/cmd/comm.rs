@@ -4,7 +4,7 @@ use super::support::{
     lines::{LineOut, LineStep},
     Dash, Inputs,
 };
-use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KChunks, KVec, Outcome};
+use super::{dyn_frame, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome};
 use crate::mem::TryClone;
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "comm", kind: CommandKind::Standard, flags: &["-1", "-2", "-3"], start }];

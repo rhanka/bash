@@ -216,11 +216,7 @@ test("cp flush suspends and resumes mid-buffer under one-unit fuel (normal compl
 // and resuming mid-buffer, then raise the limit.
 test("mv flush suspends and resumes mid-buffer under one-unit fuel (traversal failure)", async () => {
   const { files, names } = flushFixture();
-  const probe = fuelProbe({
-    executionLimitProfile: "normal",
-    executionLimits: { maxTraversalDepth: 1, maxTraversalEntries: 100 },
-    cwd: "/home/user", files,
-  });
+  const probe = probed({ maxTraversalDepth: 1, maxTraversalEntries: 100 }, true, { files });
   const r = await probe.bash.exec(`mv -v ${names.join(" ")} d destdir`);
   const out = names.map((n) => `renamed '${n}' -> 'destdir/${n}'\n`).join("");
   assert.deepEqual([r.exitCode, probe.last.limit, r.stdout, r.stderr], [126, "maxTraversalDepth", out, "bash: maxTraversalDepth exceeded\n"]);
@@ -234,7 +230,7 @@ test("mv flush suspends and resumes mid-buffer under one-unit fuel (traversal fa
 
 test("mv flush suspends and resumes mid-buffer under one-unit fuel (normal completion)", async () => {
   const { files, names } = flushFixture();
-  const probe = fuelProbe({ cwd: "/home/user", files });
+  const probe = probed(undefined, true, { files });
   const r = await probe.bash.exec(`mv -v ${names.join(" ")} missing.txt destdir`);
   const out = names.map((n) => `renamed '${n}' -> 'destdir/${n}'\n`).join("");
   assert.deepEqual([r.stdout, r.stderr, r.exitCode],
@@ -244,7 +240,7 @@ test("mv flush suspends and resumes mid-buffer under one-unit fuel (normal compl
 });
 
 test("ln completes under one-unit fuel through the shared flush", async () => {
-  const probe = fuelProbe({ cwd: "/home/user", files: { "/home/user/a.txt": "alpha\n" } });
+  const probe = probed(undefined, true, { files: { "/home/user/a.txt": "alpha\n" } });
   const r = await probe.bash.exec("ln -v a.txt hardlink");
   assert.deepEqual([r.stdout, r.stderr, r.exitCode], ["'hardlink' -> 'a.txt'\n", "", 0]);
   assert.ok(probe.yields > 0, "the ln run was sliced by fuel yields");
@@ -374,4 +370,3 @@ test("case 22-stat-links proved directly (pending-ln-fixtures-s6b)", async () =>
   assert.equal(String(await bash.fs.readlink("/home/user/dlink")), "d");
   assert.equal(String(await bash.fs.readlink("/home/user/dang")), "missing");
 });
-

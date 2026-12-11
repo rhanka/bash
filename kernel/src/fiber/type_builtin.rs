@@ -197,4 +197,3 @@ impl Fiber {
         Ok(())
     }
 }
-
