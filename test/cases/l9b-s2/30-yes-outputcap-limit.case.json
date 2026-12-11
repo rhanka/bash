@@ -1,0 +1,29 @@
+{
+  "id": "l9b-s2/30-yes-outputcap-limit",
+  "title": "yes line over output cap",
+  "tags": [
+    "s2",
+    "yes",
+    "limits"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 5
+    }
+  },
+  "steps": [
+    {
+      "script": "yes abcdefghij"
+    },
+    {
+      "script": "yes x"
+    },
+    {
+      "script": "echo pre; yes abcdefghij"
+    }
+  ]
+}

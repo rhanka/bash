@@ -1,0 +1,32 @@
+{
+  "id": "l9b-s2/33-seq-outputcap",
+  "title": "seq output cap",
+  "tags": [
+    "s2",
+    "seq",
+    "limits"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "env": {
+    "TZ": "UTC"
+  },
+  "engine": {
+    "executionLimits": {
+      "maxOutputSize": 25
+    }
+  },
+  "steps": [
+    {
+      "script": "seq 20"
+    },
+    {
+      "script": "seq 5"
+    },
+    {
+      "script": "echo pre; seq 20"
+    }
+  ]
+}

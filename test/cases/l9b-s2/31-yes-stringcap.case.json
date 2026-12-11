@@ -1,0 +1,30 @@
+{
+  "id": "l9b-s2/31-yes-stringcap",
+  "title": "yes string length cap",
+  "tags": [
+    "s2",
+    "yes",
+    "limits"
+  ],
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/home/user",
+  "engine": {
+    "executionLimits": {
+      "maxStringLength": 25,
+      "maxOutputSize": 1000
+    }
+  },
+  "steps": [
+    {
+      "script": "yes x | wc -c"
+    },
+    {
+      "script": "yes abcdefghij"
+    },
+    {
+      "script": "yes abcdefghijklmnopqrstuvwxy"
+    }
+  ]
+}

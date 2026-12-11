@@ -1,0 +1,11 @@
+{
+  "id": "l6a/01-declare-print-scalars",
+  "title": "declare scalar flags and declared-unset with local probe (bare listings deferred, V38)",
+  "tags": ["l6a-1"],
+  "steps": [
+    {
+      "script": "s1=plain; s2='a b'; s3=$'a\\tb\\n'; declare -i iv=4; declare -l lv=hi; declare -u uv=UP; export xv=1; readonly rv=2; declare unset_v; declare u1; f(){ local lu; echo \"lu:${lu-u}\"; }; f",
+      "replaceEnv": true
+    }
+  ]
+}
