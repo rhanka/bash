@@ -1,6 +1,6 @@
 //! Iterative, host-suspendable evaluator for the `test` and `[` builtins.
 use super::file_pred::{file_bin_op_of, FileBinProbe};
-use super::predicate::{binary_op_of_arg, cmp_utf16_bytes, is_char_device, parse_test_int, test_op_of_arg, test_predicate, TestOp};
+use super::predicate::{binary_op_of_arg, cmp_utf16_bytes, is_char_device, parse_test_int, test_predicate, TestOp};
 use super::syntax::CondBinOp;
 use super::*;
 use crate::cmd::{VfsAccess, VfsPoll, VfsReply};
@@ -45,8 +45,20 @@ fn unary_kind(w: &[u8]) -> Option<UnKind> {
         b"-n" => UnKind::N,
         b"-o" => UnKind::Opt,
         b"-v" => UnKind::Var,
-        b"-t" => UnKind::File(TestOp::NotStored),
-        _ => UnKind::File(test_op_of_arg(w)?),
+        b"-t" | b"-b" | b"-p" | b"-S" => UnKind::File(TestOp::NotStored),
+        b"-a" | b"-e" | b"-O" | b"-G" | b"-N" => UnKind::File(TestOp::Exists),
+        b"-c" => UnKind::File(TestOp::CharDevice),
+        b"-d" => UnKind::File(TestOp::Dir),
+        b"-f" => UnKind::File(TestOp::File),
+        b"-r" => UnKind::File(TestOp::Perm(0o400)),
+        b"-w" => UnKind::File(TestOp::Perm(0o200)),
+        b"-x" => UnKind::File(TestOp::Perm(0o100)),
+        b"-u" => UnKind::File(TestOp::Perm(0o4000)),
+        b"-g" => UnKind::File(TestOp::Perm(0o2000)),
+        b"-k" => UnKind::File(TestOp::Perm(0o1000)),
+        b"-s" => UnKind::File(TestOp::Size),
+        b"-h" | b"-L" => UnKind::File(TestOp::Symlink),
+        _ => return None,
     })
 }
 

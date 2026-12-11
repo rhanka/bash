@@ -40,25 +40,6 @@ pub(crate) fn test_op_of_unary(op: CondUnaryOp) -> Option<TestOp> {
     })
 }
 
-pub(crate) fn test_op_of_arg(arg: &[u8]) -> Option<TestOp> {
-    Some(match arg {
-        b"-a" | b"-e" | b"-O" | b"-G" | b"-N" => TestOp::Exists,
-        b"-b" | b"-p" | b"-S" => TestOp::NotStored,
-        b"-c" => TestOp::CharDevice,
-        b"-d" => TestOp::Dir,
-        b"-f" => TestOp::File,
-        b"-r" => TestOp::Perm(0o400),
-        b"-w" => TestOp::Perm(0o200),
-        b"-x" => TestOp::Perm(0o100),
-        b"-u" => TestOp::Perm(0o4000),
-        b"-g" => TestOp::Perm(0o2000),
-        b"-k" => TestOp::Perm(0o1000),
-        b"-s" => TestOp::Size,
-        b"-h" | b"-L" => TestOp::Symlink,
-        _ => return None,
-    })
-}
-
 pub(crate) fn test_predicate(op: TestOp, info: Option<Stat>) -> bool {
     let Some(info) = info else { return false };
     match op {
