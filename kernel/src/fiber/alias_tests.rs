@@ -177,9 +177,32 @@ fn alias_expansion_depth_cap_before_parse() {
 }
 
 #[test]
-fn expand_syntax_error_value_reports_syntax_error_label() {
-    let (res, out, err) = run_with("shopt -s expand_aliases; alias bad='if'; bad; echo rc:$?", &[]);
-    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "rc:1\n", "bash: syntax error: Parse error at 1:3: Expected THEN, got EOF\n"));
+fn expand_syntax_error_value_is_fatal_at_top_level() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias bad='if'; bad; echo survived", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (2, "", "bash: syntax error: Parse error at 1:3: Expected THEN, got EOF\n"));
+}
+
+#[test]
+fn expand_syntax_error_contained_in_subshell_function_and_if_body() {
+    let bare = "Parse error at 1:3: Expected THEN, got EOF\n";
+    let (r1, o1, e1) = run_with("shopt -s expand_aliases; alias bad='if'; (bad; echo in-sub); echo survived:$?", &[]);
+    assert_eq!((r1.exit, o1.as_str(), e1.as_str()), (0, "survived:1\n", bare));
+    let (r2, o2, e2) = run_with("shopt -s expand_aliases; alias bad='if'; f() { bad; echo in-f; }; f; echo survived:$?", &[]);
+    assert_eq!((r2.exit, o2.as_str(), e2.as_str()), (0, "survived:1\n", bare));
+    let (r3, o3, e3) = run_with("shopt -s expand_aliases; alias bad='if'; if true; then bad; echo in-if; fi; echo survived:$?", &[]);
+    assert_eq!((r3.exit, o3.as_str(), e3.as_str()), (0, "survived:1\n", bare));
+}
+
+#[test]
+fn expand_syntax_error_contained_in_eval_context() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias bad='if'; eval bad; echo survived:$?", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "survived:1\n", "bash: eval: Parse error at 1:3: Expected THEN, got EOF\n"));
+}
+
+#[test]
+fn expand_lexer_error_value_falls_back_to_unexpanded_word() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias bad='echo \"x'; bad; echo survived:$?", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "survived:127\n", "bash: bad: command not found\n"));
 }
 
 #[test]

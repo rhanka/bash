@@ -270,6 +270,26 @@ impl Fiber {
         Err(Fail::CmdLimit { text: msg, limit: "maxSourceDepth" })
     }
 
+    /// Builds the bare `Parse error at L:C: msg` text for a malformed joined
+    /// alias expansion and aborts through `alias_syntax_abort` (B3). `Ok(true)`
+    /// means the abort was contained; `Err` carries the fatal failure.
+    #[inline(never)]
+    fn alias_syntax_fail(&mut self, line: u32, col: u32, message: &[u8]) -> Result<bool, Fail> {
+        let mut bare = KBytes::with_capacity_in(message.len() + 24, &self.live)?;
+        bare.try_extend_from_slice(b"Parse error at ")?;
+        let l = super::expand::number(i64::from(line));
+        bare.try_extend_from_slice(l.bytes())?;
+        bare.try_push(b':')?;
+        let c = super::expand::number(i64::from(col));
+        bare.try_extend_from_slice(c.bytes())?;
+        bare.try_extend_from_slice(b": ")?;
+        bare.try_extend_from_slice(message)?;
+        match self.alias_syntax_abort(&bare)? {
+            Some(fail) => Err(fail),
+            None => Ok(true),
+        }
+    }
+
     fn alias_push(&mut self, text: &mut KBytes, chunk: &[u8], name: &[u8]) -> Result<(), Fail> {
         self.alias_check(text.len() as u64 + chunk.len() as u64, name)?;
         text.try_extend_from_slice(chunk)?;
@@ -357,6 +377,44 @@ impl Fiber {
         let covered = bounds.last().copied().unwrap_or(0).min(args.len());
         for field in args.get(covered..).unwrap_or(&[]) {
             self.alias_push_quoted(&mut text, field, &eff_name)?;
+        }
+        // Parse the joined text before entering it (B3): a parser failure
+        // terminates or is contained like the reference; a lexer failure
+        // falls back to executing the unexpanded word.
+        {
+            let fast = text.is_ascii()
+                && !text.contains(&b'\n')
+                && text.first().is_some_and(|&b| !matches!(b, b'\t'..=b'\r' | b' '));
+            let mut norm = KBytes::new_in(&self.scratch);
+            let src: &[u8] = if fast {
+                &text
+            } else {
+                norm = super::syntax::normalize(&text, &self.live).map_err(Fail::Mem)?;
+                &norm
+            };
+            if super::syntax::utf16_len(src) <= 1_000_000 {
+                let max_hd = crate::limits::index_of("maxHeredocSize")
+                    .and_then(|i| self.shell.lim.vals.get(i).copied())
+                    .unwrap_or(u64::MAX);
+                let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
+                let mut charge = |u: u64| -> Result<(), ()> {
+                    let next = work_cell.get().checked_add(u).ok_or(())?;
+                    if next > work_cap {
+                        return Err(());
+                    }
+                    work_cell.set(next);
+                    Ok(())
+                };
+                match Ast::parse(src, max_hd, &self.live, &mut charge) {
+                    Ok(_) => {}
+                    Err(super::syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
+                    Err(super::syntax::Error::Work) => return Err(Fail::Work),
+                    Err(super::syntax::Error::Lexer { .. }) => return Ok(false),
+                    Err(super::syntax::Error::Parser { line, col, message }) => {
+                        return self.alias_syntax_fail(line, col, &message);
+                    }
+                }
+            }
         }
         // Depth was already enforced before the classification parse (B4).
         // Assignment-builtin splices expand operands without the outer loop's
