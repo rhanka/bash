@@ -451,10 +451,26 @@ behaviour is today's core on the corpus.
   delimiter), character boundaries, `ITOA` with padding, `WR`, `ERRSTR`.
 - **Dedicated primitive.** `KCOUNT`, for `wc` only: lines, words, bytes and characters over one chunk.
 - **Admission rule.** The lot report lists, for each primitive, the commands of the 84 names that would use
-  it (E). A primitive with one user is dedicated: its bytes are charged to that command (5.3) and it is
-  listed as evidence for risk K3. `cut` may use generic primitives only.
-- **Three builds.** `prog0`: stage C plus the routine machinery and the generic primitives, with an empty
-  image. `prog1`: `prog0` plus `wc`. `prog2`: `prog1` plus `cut`.
+  it (E). A primitive with one user is dedicated: it is compiled by that command's feature, so its bytes
+  fall into that command's cost (5.3), and it is listed as evidence for risk K3. `cut` may use generic primitives only.
+- **Command table.** Feature `sh2-p` adds the routine machinery and the generic primitives, with an empty
+  image. `sh2-p-wc` and `sh2-p-cut` each add one routine (and `KCOUNT` for `wc`) and map the name to it in
+  the sorted table of 4.6. No file under `kernel/src/cmd/` changes: the Rust code of a replaced command
+  leaves a module through the reducer, as the area `A_x` of its exclusive functions (5.2).
+- **Builds.** All six have the stage C interpreter, the same ABI and the same command names. Each passes
+  corpus P, streams and side effects, with `sh2` selected.
+
+| Build | Routines in the image | `wc` served by | `cut` served by | Rust code in the file |
+|---|---|---|---|---|
+| `NAT` | no machinery | Rust | Rust | `wc`, `cut` |
+| `P0` | none | Rust | Rust | `wc`, `cut` |
+| `P1a` | `wc` | routine | Rust | `wc`, `cut` |
+| `P1` | `wc` | routine | Rust | `cut` |
+| `P2a` | `wc`, `cut` | routine | routine | `cut` |
+| `P2` | `wc`, `cut` | routine | routine | neither |
+
+`NAT` is the retained-native build and `P2` the program-replacement build. Each step of the chain changes
+one thing, so each cost and each saving of 5.3 is a difference of two working modules.
 
 ### 4.9 Security position
 
@@ -464,8 +480,8 @@ behaviour is today's core on the corpus.
   check is a kernel error and the fiber refuses further calls. No `unsafe` is added.
 - **Default deny.** No import is added. The host sees the request kinds it sees today.
 - **No panic machinery.** No `core::fmt`, no `unwrap` or `expect` outside tests (SZ R3, R4).
-- **Adversarial set (lot BC-10).** Nesting at and beyond the depth limit, a 1 MiB word, unterminated quotes
-  and here-documents, NUL and invalid UTF-8 bytes, every class `unsupported` construct, a stale epoch, a
+- **Adversarial set (lot BC-10).** Nesting at and beyond the depth limit, a 1 MiB word, a statement of
+  100,000 tokens, 16 MiB of standard input, unterminated quotes and here-documents, NUL and invalid UTF-8 bytes, every class `unsupported` construct, a stale epoch, a
   reply of the wrong kind, and 10,000 random byte strings from a seeded generator. Required: no trap, no
   kernel error on any script input, memory under the configured limit.
 
@@ -478,48 +494,76 @@ Every artefact is built from one commit with the compiler pin, the release profi
 
 | Name | What it is | Use |
 |---|---|---|
-| `K0` | default build, no feature | must equal the base build byte for byte |
-| `K` | feature build with every stage; `K[n]` is the build of stage n | both interpreters, one module |
-| `Kn` | named, pre-optimizer twin of a feature build (`buildNamedCore`) | input of the reducer |
-| `stub(X)` | a module whose functions of area X are replaced by `unreachable` | floors and buckets (5.3) |
-| `red(X, c)` | a module whose area X keeps only the code that corpus c executes | baselines; engine `sh2-only` |
+| `K0` | default build, no feature: the complete current module | must equal the base build byte for byte |
+| `K`, `K[n]` | feature build with every stage; build of stage n; both interpreters | timed rows `sh2` against `cur` |
+| `K[P]` | feature build of stage P with both routines mapped | timed program rows |
+| `Kn` | named, pre-optimizer twin of a build (`buildNamedCore`) | input of the reducer |
+| `C[n]` | current module of stage n: `K0` with area `A_old` reduced to what corpus n executes | sizes; engine `cur-only` |
+| `N[n]` | replacement module of stage n: `K[n]` with `A_old` reduced to what corpus n executes when `sh2` is selected, and `A_new` whole | sizes; engine `new-only` |
+| `N*[n]` | `N[n]` with `A_new` reduced by the same rule | second reading; engine `new-only*` |
+| chain of 4.8 | the six stage P builds, reduced like `N[C]` on corpora C and P | program sizes |
+| `stub(X)` | a module whose functions of area X are replaced by `unreachable` | diagnostic only |
+
+A **measured module** passes its corpus after optimization (streams and side effects), carries the
+retention set of 5.2 and exports the unchanged ABI. Only measured modules enter a threshold. A stubbed module
+does not run and is never one.
 
 | Engine | Module and selection |
 |---|---|
-| `sh2` | `K`, `sh2` selected |
-| `cur` | `K`, current VM selected |
+| `sh2` / `cur` | `K`, with `sh2` or the current VM selected |
 | `base` | `K0` |
-| `sh2-only` | `red(A_old, every corpus run with sh2 selected)` of `K`: the closest real module to a core without the current interpreter |
+| `new-only`, `new-only*` | `N[D]`, `N*[D]` |
+| `cur-only` | `C[D]` |
+| `nat` / `prog` | `K[C]` / `K[P]`, both with `sh2` selected: Rust `wc` and `cut` behind the interface, or the routines |
 | `ref` | just-bash 3.6.0, installed by `installReference` from `bench/pins.json` |
 
-Because `sh2` and `cur` are one module behind one facade, they share the ABI, the engines, the commands and
-the driver. A difference between them is a difference between the two interpreters.
+`sh2` and `cur` are one module behind one facade: a difference between them is a difference between the
+two interpreters. `nat` and `prog` run the same interpreter and differ only by the command table.
 
 ### 5.2 The reducer
 
 1. **Instrument.** A first-party Node tool decodes every function body of `Kn` and inserts a one-byte store
    into a coverage map at each *leader*: the start of a body, the start of every `block`, `loop`, `if` and
    `else`, and the position after every `end` inside a body. It adds no import and changes no function index
-   and no byte of memory 0 (point PT2). An unknown opcode aborts the tool.
+   and no byte of memory 0 (point PT2). An unknown opcode aborts the tool. In counting mode the tool adds
+   one 64-bit counter of executed leaders, which the harness reads between two export calls (4.5).
 2. **Run.** The instrumented module loads through the internal kernel option (point PT1) and runs a corpus
-   with one interpreter selected.
+   with one interpreter selected, three times under each condition in which the reduced module runs later:
+   fuel 1, 7, 4,096 and unbounded. The map is the union of these runs.
 3. **Reduce inside an area.** An area is a set of functions given by demangled path prefixes, frozen in the
    branch file. Inside the area, in each sequence, everything from the first leader that never ran up to
-   the closing `end` or `else` becomes one `unreachable`. This is type-correct because `unreachable` is
-   stack-polymorphic. Functions outside the area are not touched.
-4. **Closure rule.** The reduced module must validate and give the expected results on the corpus. A
-   different result means the map was incomplete: the failing case joins the corpus and steps 2 to 4 repeat.
-   A reduction is valid at a fixed point with zero failures.
-5. **Optimize and measure.** Strip the custom sections, run the shipped `wasm-opt` arguments, check the
-   corpus again on the optimized module. The measure is the gzip-9 size of that file.
-6. **Stub.** `stub(X)` is the reduction of area X with an empty map. It must validate and instantiate.
+   the closing `end` or `else` becomes one `unreachable`, recorded in a side table (function, leader). This
+   is type-correct because `unreachable` is stack-polymorphic. Functions outside the area are not touched.
+4. **Retention set.** `R` is the set of functions of `K0` outside `A_old` and `A_new`. In every measured
+   module each function of `R` is made a root for the optimizer by one construct, identical byte for byte
+   in every module (point PT16); `K0` with that construct is written `K0r`. The commands, the engines and
+   the ABI code are thus the same functions in all modules of a comparison, whatever each interpreter
+   reaches. In a chain build, `R` loses the area `A_x` of each replaced command, and those functions are
+   stubbed: the module passes corpus P, which shows that nothing reaches them.
+5. **Closure rule.** The reduced module must validate and give the expected results on its corpus under
+   the four slicings. When a case fails:
+   - a diagnostic twin, in which each inserted `unreachable` first stores its identifier, names the leader
+     that was reached;
+   - the case runs ten more times, alone, on the instrumented module;
+   - if the leader runs at least once there, the execution is not deterministic: the cause is recorded,
+     the leader joins a committed pin list, and steps 3 to 5 repeat;
+   - if it never runs there, the reduced module and the instrumented one behave differently: a tool
+     defect. The tool is repaired under a new judges tag (7.1).
+
+   A module is valid after at most three repetitions and with at most 16 pinned leaders. Beyond either
+   bound the module is `invalid`: no quantity that uses it exists, gate EV3 fails, and no stub stands in.
+6. **Optimize and measure.** Strip the custom sections, run the shipped `wasm-opt` arguments, check the
+   corpus again on the optimized module. The measure is the gzip-9 size of that file. A twin optimized with
+   names kept must show the same functions of `R` in every module of a comparison (point PT7).
+7. **Stub.** `stub(X)` is the reduction of area X with an empty map, with the retention set. It must
+   validate and instantiate. It is a diagnostic.
 
 Areas: `A_old` = `fiber/**` and `fiber.rs` without `fiber/sh2*`; `A_new` = `fiber/sh2*`; `A_cmd` =
 `cmd/**`; `A_x` = the functions of one command x that no other command uses; `A_eng` = `regex/**`,
 `glob/**`, `fs.rs`, `format/**`, `num/**`; `A_abi` = `glue/**`, `bindings/**` and the `wit-bindgen` origin.
 
-The reducer applies no proportional rule and attributes no data. Read-only data stays in every module and
-cancels in every difference; the report gives its size as a separate diagnostic.
+The reducer applies no proportional rule and attributes no data. Nothing is subtracted as a floor: read-only
+data, the bytecode image and the retained Rust code stay inside every measured file.
 
 ### 5.3 Size quantities
 
