@@ -58,6 +58,13 @@ conductor-delegated prerequisite before code.
   unary is false, shared file-probe empty operands) invalidate them, and spec 7.6 requires
   `cargo test --lib` green. Impact: test expectations and one comment only, no production code.
   Rollback: revert the four expectation lines.
+- `BR06b1-EX2` (declared by this lane, pending conductor approval): register divergence `V31`
+  in `DIVERGENCES.md` and `test/parity/exclusions.json` for the PR #130 review-r1 B2 probe
+  divergences (empty parenthesis group in a compound; missing `)` on a short-circuited side),
+  pinned by case `l6b1/test-paren-divergence`. Reason: review B2 requires registration or a
+  fix; matching the oracle needs lazy parse/evaluation intertwining, which the parse-first
+  descent parser (needed for host suspension) does not support. Impact: docs and one exclusion
+  entry only, no behaviour change. Rollback: remove the `V31` row and entries.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline & constraints**
