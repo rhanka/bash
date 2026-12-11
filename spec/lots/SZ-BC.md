@@ -105,44 +105,76 @@ Two corrections to the figures quoted from PR #95:
 B1 shows that the link works and that a module costs a few hundred bytes. It does not reduce the total by
 itself: the families contain today's code, and the 27,134 B above are a second copy of the regex engine.
 
-### 2.3 Facts of the current core that bind the design (M, read from `kernel/src` at `9a3a1fab6`)
+### 2.4 What PR #95 leaves unmeasured, and the cause found in the spike
+
+| Not measured | Cause (M, read at `0ffed7a6b4`) | Supplied by |
+|---|---|---|
+| Speed M1, M2, M3a, M3b, M5 | No script reaches `sh2`: `Fiber::spawn` calls `sh2_keep()` behind a flag that is always false. The bench rows of the PR comment time the current VM | 4.2, 5.6 |
+| Replay of 120 parity cases | `CmdSvc` has two implementations, a test mock and an empty one; the 120 ids sit in a git-ignored file | 3.7, 4.6 |
+| Live heap | No entry point; `OP_STR` and `OP_VAR` copy each string twice and the pool only grows during a run | 4.3, 5.7 |
+| Named-build rules on a wired interpreter | The counts of 2.2 are lane-machine counts on the retained build | 5.8 |
+| Size at the branch tip | Measured before five rework commits; an `#[inline(never)]` now keeps `exec_step` under the R6 size | lot BC-0 |
+| Resumable dispatch | The loop returns at an instruction boundary, but `exec_inner` owns and drops the `Vm`, `$(...)` runs a nested `Vm` by native recursion, and `CmdSvc::exec` is synchronous | 4.3 to 4.5 |
+| Behaviour of stages A and B | Thirteen gaps against the frozen stage definition (N1 to N13 in 4.7) | 4.7 |
+
+The last row matters for the size reading too: `S_B` was measured on an interpreter that does less than the
+stage it is credited with.
+
+### 2.5 Hypotheses under test
+
+- **H1, interpreter density (SZ P2).** The whole shell language on the `sh2` design fits the interpreter
+  budget of 41,410 B gzip.
+- **H2, bounded fixed part.** Lexer, emitter, loop, frames and arena stay small when stages are added.
+- **H3, speed (SZ P14).** `sh2` is not slower than the current VM, and the Annex H positions hold.
+- **H4, builtins as programs.** A command written as a program for the same loop, with per-byte work in
+  generic Rust primitives, takes at most 0.35 of today's compressed bytes for the same behaviour and stays
+  inside the speed bands. This is the alternative that SZ 4.6 rejects on an estimated speed risk and that the
+  owner decision puts under measurement.
+
+H1 to H3 are the open exit criteria of gate G-C0 (SZ 6.4), re-specified with a measured basis. H4 is new.
+Gate G-B1 keeps its own criteria in PR #93; section 5.5 states how the two spikes add up. The verdict has
+two tracks: the interpreter track (H1 to H3) and the program track (H4).
+
+### 2.6 Facts of the current core that bind the design (M, read from `kernel/src` at `9a3a1fab6`)
 
 - **Execution model (EVOL D4).** One `Fiber` per exec; `run(fuel)` returns `done`, `out-of-fuel` or
   `host-call`; the host answers with `resume(epoch, outcome)`; a stale epoch is rejected. The kernel has no
   import and never calls out.
 - **Interpreter.** The parser builds an arena AST in one pass (`Ast::parse`, 23 parse-frame kinds); the VM
-  interprets that AST directly through an explicit stack of 31 `Frame` variants. There is no intermediate
-  form for shell code.
+  interprets that AST through an explicit stack of 31 `Frame` variants.
 - **Pipelines.** Stages run one after another in one fiber. The output of a stage is fully buffered in the
   kernel before the next stage starts, and each stage runs on a saved copy of the shell state.
 - **Builtins.** A kernel command is a `CommandSpec` with a `start` function and a `CmdFrame::resume` state
-  machine. It reads fully buffered standard input, writes to buffered output, and waits on the host only
-  for paths under a host mount (`HostReq::FsBatch`) or lazy files. Fourteen command names exist: `basename`,
-  `cat`, `cut`, `echo`, `egrep`, `env`, `fgrep`, `grep`, `head`, `ls`, `printf`, `pwd`, `tail`, `wc`.
+  machine. It reads buffered standard input, writes to buffered output, and waits on the host only for paths
+  under a host mount or lazy files. Fourteen command names exist: `basename`, `cat`, `cut`, `echo`, `egrep`,
+  `env`, `fgrep`, `grep`, `head`, `ls`, `printf`, `pwd`, `tail`, `wc`.
 - **Budgets.** Fuel bounds one `run` slice and is not an error. `maxWorkUnits`, `maxCommandCount`,
   `maxLoopIterations`, `maxStringLength`, `maxOutputSize` and `maxLiveBytes` are hard limits: the exec ends
   with exit status 126, status `LimitExceeded` and the limit name.
-- **Measurement tooling.** `bench/` runs in CI only and has start-up workloads (M1, M2, M3a, M1c); it has no
-  loop, pipeline or per-builtin workload. `tools/wasm-sections.mjs` (`parseWasm`, `demangle`) lists function
-  bodies of a named build. The pinned optimizer is binaryen 132 with the flags of `tools/components.json`.
+- **Measurement tooling.** `bench/` runs in CI only and has M1, M2, M3a and M1c. It has no M3b, M4 or M5
+  workload. `tools/wasm-sections.mjs` lists the function bodies of a named build. The pinned optimizer is
+  binaryen 132 with the flags of `tools/components.json`.
 
-### 2.4 What is decided afterwards
+### 2.7 What is decided afterwards
 
-The owner decides at decision point DP-BC, on the verdict table only. The options are listed in section 11.
-A `go` does not start a rewrite by itself: it opens a design lot for the rewrite plan and the SZ amendments.
+The owner decides at decision point DP-BC, on the verdict table only (options in section 11). A `go` does
+not start a rewrite by itself: it opens a design lot for the rewrite plan and the SZ amendments.
 
-## 3. The vertical slice
+## 3. Stages and corpus
 
-### 3.1 Three nested stages
+### 3.1 Stages
 
-The slice is built and measured at three stages, S0 inside S1 inside S2. Two differences between stages give
-marginal costs, which separate the fixed substrate from the cost of adding behaviour (section 5.4).
+| Stage | Status | Content | Role |
+|---|---|---|---|
+| A | exists, with gaps (4.7) | as frozen in the branch file of `spike/sz-c0`: simple commands, pipelines, lists with `!`, `if`, `while`, `for`, scalar assignment, `$NAME`, `${NAME}`, `$?`, `$#`, `$0` to `$9`, quoting | fit point |
+| B | exists, with gaps (4.7) | A plus `$(...)` one level, `>`, `>>`, `<`, `${NAME:-WORD}`, `$((A+B))` and `$((A-B))`, `[[ A == B ]]`, `echo -n -e -E` | fit point |
+| C-exec | new, no new syntax | execution: wiring, suspension, accounting, real commands, the corrections of 4.7 | makes A and B measurable |
+| C-lang | new | redirections on every command, here-documents, nested evaluation, functions, `case`, groups, subshells, `until`, `break`, `continue` (3.2) | fit point |
+| D | new, hold-out | arithmetic, `[[ ]]` operators, parameter operators (3.3) | validates the extrapolation; never used to fit |
+| P | new | `wc` and `cut` as programs on the `sh2` loop (3.4) | H4 |
 
-| Stage | Content added | What it measures |
-|---|---|---|
-| S0 | lists of simple commands with literal words; comments; `echo` | the fixed cost on both sides |
-| S1 | quoting, variables, assignments, a parameter subset, field splitting, pipelines, `&&` and `\|\|`, `for`, four limits | shell semantics as programs |
-| S2 | `wc` and `ls`: option decoding, streamed standard input, host filesystem calls, command errors | builtins as programs |
+Stage builds are cumulative: A inside B inside C inside D. Stage C is C-exec plus C-lang; A and B are
+measured after C-exec. P is built on C.
 
 ### 3.2 Grammar (complete for S1 and S2; S0 uses the rows marked S0)
 
