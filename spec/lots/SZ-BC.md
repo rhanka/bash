@@ -420,63 +420,55 @@ behaviour is today's core on the corpus.
 
 ## 5. Measurement protocol
 
-### 5.1 Two artefacts that run the same corpus
+### 5.1 Artefacts and engines
 
-The comparison is between two real modules, built with the same compiler pin, the same release profile
-(`opt-level = "z"`, fat LTO, one codegen unit, `panic = "abort"`), the same `RUSTFLAGS` as the shipped core
-and the same `wasm-opt` arguments (`tools/components.json`, kernel entry):
+Every artefact is built from one commit with the compiler pin, the release profile, the `RUSTFLAGS` and the
+`wasm-opt` arguments of the shipped core.
 
-- **`B_Sn`, the baseline.** Today's core reduced to the code that the stage corpus executes (5.2).
-- **`P_Sn`, the prototype.** The substrate with the image of stage `n` (5.3).
+| Name | What it is | Use |
+|---|---|---|
+| `K0` | default build, no feature | must equal the base build byte for byte |
+| `K` | feature build with every stage; `K[n]` is the build of stage n | both interpreters, one module |
+| `Kn` | named, pre-optimizer twin of a feature build (`buildNamedCore`) | input of the reducer |
+| `stub(X)` | a module whose functions of area X are replaced by `unreachable` | floors and buckets (5.3) |
+| `red(X, c)` | a module whose area X keeps only the code that corpus c executes | baselines; engine `sh2-only` |
 
-Both must give the expected results of 3.8 on `Cn` and `Gn`. A number is valid only with that pass.
+| Engine | Module and selection |
+|---|---|
+| `sh2` | `K`, `sh2` selected |
+| `cur` | `K`, current VM selected |
+| `base` | `K0` |
+| `sh2-only` | `red(A_old, every corpus run with sh2 selected)` of `K`: the closest real module to a core without the current interpreter |
+| `ref` | just-bash 3.6.0, installed by `installReference` from `bench/pins.json` |
 
-### 5.2 Baseline: today's core reduced by execution coverage
+Because `sh2` and `cur` are one module behind one facade, they share the ABI, the engines, the commands and
+the driver. A difference between them is a difference between the two interpreters.
 
-A function list would overstate today's cost: `ParseCtx::step_one_frame` is 38,448 B (M) and the slice uses
-a few of its arms. The baseline is therefore reduced below function level, and the result is a module that
-still runs.
+### 5.2 The reducer
 
-1. **Named core.** Build it with `buildNamedCore` (`tools/size-gate.mjs`), before `wasm-opt`.
-2. **Instrument.** A first-party Node tool decodes every function body and inserts a one-byte store into a
-   coverage map at each *leader*: the start of a function body, the start of every `block`, `loop`, `if`
-   and `else` body, and the position after every `end` inside a body. The tool adds no import and changes no
-   function index and no byte of memory 0 (a second memory, or appended globals; point P2). An unknown
-   opcode aborts the tool.
-3. **Run.** Load the instrumented module through the facade's internal kernel option (the mechanism of
-   `test/kt.mjs`; point P1), run `Cn` and `Gn` and read the map.
-4. **Reduce.** In structured Wasm control flow, the code between two leaders of one sequence is straight-line
-   code followed by at most one nested construct. A leader that never ran therefore proves that nothing
-   after it in the same sequence ran. For each sequence, the tool replaces everything from the first leader
-   with a zero count up to the closing `end` or `else` by one `unreachable`. That is type-correct because
-   `unreachable` is stack-polymorphic.
-5. **Closure rule.** The reduced module must validate (`wasm-tools validate`, shipped feature list) and give
-   the expected results on `Cn` and `Gn`. A different result means the map was incomplete: the failing
-   script joins `Cn`, and steps 3 to 5 repeat. The reduction is valid at a fixed point with zero failures.
-6. **Optimize and measure.** Strip the custom sections, run the shipped `wasm-opt` arguments, check the
-   corpus once more on the optimized module. `B_file` is its gzip-9 size.
-7. **Data.** The linker merges read-only data into two segments that the optimizer cannot split. `B_code` is
-   the gzip-9 size of the optimized reduced module with its data payload zero-filled. The data share is
-   estimated: `B_data` = gzip-9 of the original data payload x (reduced code bytes / original code bytes),
-   tagged (E). `B_exec = B_code + B_data`.
-8. **Engine exclusion.** The prototype has no file store and no pattern engine (3.7, 3.8). Bytes that the
-   reduced named module still holds in `fs.rs`, `regex/**` and `glob/**` are removed pro rata:
-   `B_Sn = B_exec x (1 - x)`, where `x` is their share of the reduced code bytes (E). Attribution of a
-   function to an area uses the demangled module path, as in SZ-MAP. The SZ-MAP script sits in the
-   git-ignored `tmp/` of lane `perf/sz-map`, so lot BC-0b carries its own attribution function.
-9. **Report.** For each stage: `B_file`, `B_code`, `B_data`, `x`, `B_Sn`; reduced bytes per area (first
-   path component under `kernel/src`); the function-level figure (bodies of every function entered at least
-   once) as a cross-check in the manner of SZ 6.4; and `B_Sn` without `glue/**`, `bindings/**` and the
-   `wit-bindgen` origin, so the effect of the ABI change can be read separately.
+1. **Instrument.** A first-party Node tool decodes every function body of `Kn` and inserts a one-byte store
+   into a coverage map at each *leader*: the start of a body, the start of every `block`, `loop`, `if` and
+   `else`, and the position after every `end` inside a body. It adds no import and changes no function index
+   and no byte of memory 0 (point PT2). An unknown opcode aborts the tool.
+2. **Run.** The instrumented module loads through the internal kernel option (point PT1) and runs a corpus
+   with one interpreter selected.
+3. **Reduce inside an area.** An area is a set of functions given by demangled path prefixes, frozen in the
+   branch file. Inside the area, in each sequence, everything from the first leader that never ran up to
+   the closing `end` or `else` becomes one `unreachable`. This is type-correct because `unreachable` is
+   stack-polymorphic. Functions outside the area are not touched.
+4. **Closure rule.** The reduced module must validate and give the expected results on the corpus. A
+   different result means the map was incomplete: the failing case joins the corpus and steps 2 to 4 repeat.
+   A reduction is valid at a fixed point with zero failures.
+5. **Optimize and measure.** Strip the custom sections, run the shipped `wasm-opt` arguments, check the
+   corpus again on the optimized module. The measure is the gzip-9 size of that file.
+6. **Stub.** `stub(X)` is the reduction of area X with an empty map. It must validate and instantiate.
 
-Direction of the bias. The reduction also removes error branches of today's code that the corpus does not
-reach, while the prototype carries all of its checks. The baseline is therefore a low figure for today's
-cost, which makes a `go` harder, not easier.
+Areas: `A_old` = `fiber/**` and `fiber.rs` without `fiber/sh2*`; `A_new` = `fiber/sh2*`; `A_cmd` =
+`cmd/**`; `A_x` = the functions of one command x that no other command uses; `A_eng` = `regex/**`,
+`glob/**`, `fs.rs`, `format/**`, `num/**`; `A_abi` = `glue/**`, `bindings/**` and the `wit-bindgen` origin.
 
-**Calibration gate (end of lot BC-0b; lot BC-2 does not start before it).** The lot publishes the three
-baselines and the caps they imply (`0.25 x B_S2` for the whole prototype). The slice is large enough to judge only if
-`B_S2 >= 40,000 B`, `B_S1 - B_S0 >= 8,000 B` and the `cmd/**` bytes added between S1 and S2 are at least
-3,000 B. Otherwise the conductor returns to the owner with the table (question Q3).
+The reducer applies no proportional rule and attributes no data. Read-only data stays in every module and
+cancels in every difference; the report gives its size as a separate diagnostic.
 
 ### 5.3 Prototype accounting
 
