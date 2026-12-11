@@ -1,0 +1,39 @@
+{
+  "capture": {
+    "coverage": true
+  },
+  "cwd": "/w",
+  "files": {
+    "/w/f": {
+      "content": "x",
+      "mode": 420
+    },
+    "/w/e": {
+      "content": "",
+      "mode": 292
+    },
+    "/w/x": {
+      "content": "echo xi\n",
+      "mode": 493
+    },
+    "/w/su": {
+      "content": "x",
+      "mode": 4095
+    },
+    "/w/d/k": "",
+    "/w/a.txt": "a\n",
+    "/w/b.txt": "b\n",
+    "/w/.hid": "h\n"
+  },
+  "id": "l6b1/alias-expand-coverage",
+  "steps": [
+    {
+      "script": "shopt -s expand_aliases; alias e='echo'; e $(echo sub) ${x:-def}; echo rc:$?; V=$(echo sub) e ${y:-def}; echo rc:$? $V; alias p='printf'; p '[%s]' $(echo sub) ${x:-def}; echo; alias ea='echo pre'; ea hello world; alias d='declare'; W=$(echo sub) d arr=(x y); echo rc:$? $W ${#arr[@]}; alias m='echo one; echo two'; m tail; echo rc:$?"
+    }
+  ],
+  "tags": [
+    "l6b1-s3",
+    "alias"
+  ],
+  "title": "alias expansion coverage: argument expansion hits preserved, prefix assigns, value arguments, declare splice, eval-shaped value"
+}
