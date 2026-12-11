@@ -338,8 +338,100 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_action_set(&mut self, _st: &CompgenState, _action: &[u8], _out: &mut KVec<KBytes>) -> Result<(), Fail> {
-        Ok(())
+    fn compgen_action_set(&mut self, st: &CompgenState, action: &[u8], out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        match action {
+            b"file" => self.compgen_listing_set(st, false, out),
+            b"directory" => self.compgen_listing_set(st, true, out),
+            b"variable" => {
+                for (name, _) in self.env.iter() {
+                    self.charge_work(1 + (name.bytes().len() / BYTE_CHUNK) as u64)?;
+                    out.try_push(bytes_in(name.bytes(), &self.live)?)?;
+                }
+                for name in self.arrays.arrays.keys() {
+                    out.try_push(bytes_in(name, &self.live)?)?;
+                }
+                if self.arrays.pipestatus.is_some() || self.arrays.arrays.keys().any(|k| k.as_slice() == b"PIPESTATUS") {
+                    out.try_push(bytes_in(b"PIPESTATUS", &self.live)?)?;
+                }
+                Ok(())
+            }
+            b"export" => {
+                for (name, v) in self.env.iter() {
+                    self.charge_work(1 + (name.bytes().len() / BYTE_CHUNK) as u64)?;
+                    if v.exported {
+                        out.try_push(bytes_in(name.bytes(), &self.live)?)?;
+                    }
+                }
+                Ok(())
+            }
+            b"function" => {
+                for name in self.vm.functions.keys() {
+                    out.try_push(bytes_in(name, &self.live)?)?;
+                }
+                Ok(())
+            }
+            b"alias" => {
+                for (name, _) in self.env.iter() {
+                    self.charge_work(1)?;
+                    if let Some(suffix) = name.bytes().strip_prefix(b"BASH_ALIAS_") {
+                        out.try_push(bytes_in(suffix, &self.live)?)?;
+                    }
+                }
+                Ok(())
+            }
+            b"builtin" | b"helptopic" => {
+                for feat in COVERAGE_FEATURES.iter() {
+                    if let Some(name) = feat.as_bytes().strip_prefix(b"bash:builtin:") {
+                        out.try_push(bytes_in(name, &self.live)?)?;
+                    }
+                }
+                Ok(())
+            }
+            b"command" => {
+                self.compgen_action_set(st, b"builtin", out)?;
+                for spec in self.shell.commands.iter() {
+                    out.try_push(bytes_in(spec.name.as_bytes(), &self.live)?)?;
+                }
+                for name in self.shell.custom.borrow().iter() {
+                    out.try_push(bytes_in(name.as_bytes(), &self.live)?)?;
+                }
+                self.compgen_action_set(st, b"alias", out)?;
+                self.compgen_action_set(st, b"function", out)?;
+                for name in st.path_names.iter() {
+                    out.try_push(bytes_in(name, &self.live)?)?;
+                }
+                Ok(())
+            }
+            b"keyword" => {
+                let mut rest = KW_TOKS;
+                while let Some(kw) = nul_next(&mut rest) {
+                    out.try_push(bytes_in(kw, &self.live)?)?;
+                }
+                for extra in [&b"!"[..], b"[[", b"]]", b"{"] {
+                    out.try_push(bytes_in(extra, &self.live)?)?;
+                }
+                Ok(())
+            }
+            b"shopt" => {
+                let (eff, stubs) = self.shopt_name_tables();
+                for table in [eff, stubs] {
+                    let mut rest = table;
+                    while let Some(name) = nul_next(&mut rest) {
+                        if name != b"globskipdots" {
+                            out.try_push(bytes_in(name, &self.live)?)?;
+                        }
+                    }
+                }
+                out.try_push(bytes_in(b"assoc_expand_once", &self.live)?)?;
+                Ok(())
+            }
+            b"user" => {
+                out.try_push(bytes_in(b"nobody", &self.live)?)?;
+                out.try_push(bytes_in(b"root", &self.live)?)?;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Synchronous generators: `-o` dirnames, `-o` default, then actions in appearance order.
