@@ -454,6 +454,127 @@ impl Fiber {
             self.compgen_emit_set(st, &mut set)?;
             set.clear();
         }
+        drop(set);
+        self.compgen_wordlist_pieces(st)
+    }
+
+    /// `-W` steps 1-2 (snapshot-pinned): split the raw list on every current `IFS` byte
+    /// (backslash escapes the next byte; empty tokens dropped), then brace-comma splitting.
+    #[inline(never)]
+    fn compgen_wordlist_pieces(&mut self, st: &mut CompgenState) -> Result<(), Fail> {
+        let Some(list) = st.wordlist.take() else { return Ok(()) };
+        let ifs: KBytes = match self.env.get(b"IFS") {
+            Some(v) => bytes_in(&v.value, &self.live)?,
+            None => bytes_in(b" \t\n", &self.live)?,
+        };
+        let mut toks = KVec::new_in(&self.live);
+        let mut cur = KBytes::new_in(&self.live);
+        let mut i = 0usize;
+        while i < list.len() {
+            let b = list[i];
+            if b == b'\\' && i + 1 < list.len() {
+                cur.try_push(b)?;
+                cur.try_push(list[i + 1])?;
+                i += 2;
+                continue;
+            }
+            if ifs.contains(&b) {
+                if !cur.is_empty() {
+                    toks.try_push(core::mem::replace(&mut cur, KBytes::new_in(&self.live)))?;
+                }
+                i += 1;
+                continue;
+            }
+            cur.try_push(b)?;
+            i += 1;
+        }
+        if !cur.is_empty() {
+            toks.try_push(cur)?;
+        }
+        let mut pieces = KVec::new_in(&self.live);
+        for tok in toks.iter() {
+            self.charge_work(1 + (tok.len() / BYTE_CHUNK) as u64)?;
+            self.compgen_brace_expand(tok, &mut pieces)?;
+        }
+        st.pieces = Some(pieces);
+        Ok(())
+    }
+
+    /// First expandable brace group: matching close brace, at least one top-level comma.
+    #[inline(never)]
+    fn compgen_brace_group(&mut self, s: &[u8]) -> Result<Option<(usize, usize, KVec<usize>)>, Fail> {
+        let mut i = 0usize;
+        while i < s.len() {
+            match s[i] {
+                b'\\' => i += 2,
+                b'{' => {
+                    let mut depth = 1usize;
+                    let mut commas = KVec::new_in(&self.live);
+                    let mut j = i + 1;
+                    let mut close = None;
+                    while j < s.len() {
+                        match s[j] {
+                            b'\\' => j += 1,
+                            b'{' => depth += 1,
+                            b'}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    close = Some(j);
+                                    break;
+                                }
+                            }
+                            b',' if depth == 1 => commas.try_push(j)?,
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    if let Some(c) = close {
+                        if !commas.is_empty() {
+                            return Ok(Some((i, c, commas)));
+                        }
+                    }
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn compgen_brace_expand(&mut self, tok: &[u8], out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        let mut work = KVec::new_in(&self.live);
+        work.try_push(bytes_in(tok, &self.live)?)?;
+        let mut idx = 0usize;
+        while idx < work.len() {
+            let piece = bytes_in(&work[idx], &self.live)?;
+            let Some((open, close, commas)) = self.compgen_brace_group(&piece)? else {
+                idx += 1;
+                continue;
+            };
+            let mut repl = KVec::new_in(&self.live);
+            let mut prev = open + 1;
+            for (n, &c) in commas.iter().enumerate() {
+                let mut p = KBytes::new_in(&self.live);
+                if n == 0 {
+                    p.try_extend_from_slice(&piece[..open])?;
+                }
+                p.try_extend_from_slice(&piece[prev..c])?;
+                repl.try_push(p)?;
+                prev = c + 1;
+            }
+            let mut last = KBytes::new_in(&self.live);
+            last.try_extend_from_slice(&piece[prev..close])?;
+            last.try_extend_from_slice(&piece[close + 1..])?;
+            repl.try_push(last)?;
+            work.remove(idx);
+            for (j, p) in repl.iter().enumerate() {
+                work.try_insert(idx + j, bytes_in(p, &self.live)?)?;
+            }
+        }
+        for p in work.iter() {
+            out.try_push(bytes_in(p, &self.live)?)?;
+        }
         Ok(())
     }
 
