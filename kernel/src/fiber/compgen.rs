@@ -20,7 +20,11 @@ enum Advance {
     Finished(i32),
 }
 
-struct CompgenState {
+/// Continuation payload for `-F`, `-C` and suspended `-W` word jobs (spec 3.2 rule 8).
+/// The `sv_*` fields hold the saved `COMP_*`/`COMPREPLY` slots for `-F` (inlined for size).
+pub(super) struct CompgenCollect {
+    pub(super) discard: bool,
+    mode: u8,
     word: Option<KBytes>,
     has_word: bool,
     opt_dirnames: bool,
@@ -33,42 +37,52 @@ struct CompgenState {
     pre: Option<KBytes>,
     suf: Option<KBytes>,
     candidates: KVec<KBytes>,
-    main_entries: Option<KVec<(KBytes, Kind)>>,
+    main_entries: KVec<(KBytes, Kind)>,
+    main_done: bool,
     path_dirs: KVec<KBytes>,
     path_idx: usize,
     path_names: KVec<KBytes>,
-    pieces: Option<KVec<KBytes>>,
+    pieces: KVec<KBytes>,
+    pieces_on: bool,
     piece_idx: usize,
     f_done: bool,
     c_done: bool,
     force_exit: Option<i32>,
-}
-
-struct SavedComp {
-    cword: Option<EnvValue>,
-    point: Option<EnvValue>,
-    line: Option<EnvValue>,
-    words_env: Option<EnvValue>,
-    words_arr: Option<ShellArray>,
-    reply_env: Option<EnvValue>,
-    reply_arr: Option<ShellArray>,
-}
-
-/// Continuation payload for `-F`, `-C` and suspended `-W` word jobs (spec 3.2 rule 8).
-pub(super) struct CompgenCollect {
-    pub(super) discard: bool,
-    mode: u8,
-    state: CompgenState,
-    saved: Option<SavedComp>,
-    pipe: usize,
-    saved_fd1: Option<FdEntry>,
-    prog: Option<KRc<Program>>,
-    word: Option<WordId>,
-    slot: Option<KBox<WordEval>>,
-}
-struct CompgenFrame {
-    state: CompgenState,
     probe: Option<(u8, VfsAccess)>,
+    pipe: usize,
+    saved_fd1: FdEntry,
+    has_fd1: bool,
+    prog: KRc<Program>,
+    job_word: Option<WordId>,
+    slot: Option<KBox<WordEval>>,
+    sv_cword: Option<EnvValue>,
+    sv_point: Option<EnvValue>,
+    sv_line: Option<EnvValue>,
+    sv_words_env: Option<EnvValue>,
+    sv_words_arr: Option<ShellArray>,
+    sv_reply_env: Option<EnvValue>,
+    sv_reply_arr: Option<ShellArray>,
+}
+
+impl CompgenCollect {
+    fn new(b: &Budget) -> Result<Self, Fail> {
+        let prog = KRc::try_new_in(
+            Program { source: KBytes::new_in(b), ast: Ast::new_in(b), source_name: None },
+            b,
+        )
+        .map_err(|(_, e)| Fail::Mem(e))?;
+        Ok(Self {
+            discard: false, mode: 0, pipe: 0, saved_fd1: FdEntry::Stdout, has_fd1: false,
+            prog, job_word: None, slot: None, sv_cword: None, sv_point: None, sv_line: None,
+            sv_words_env: None, sv_words_arr: None, sv_reply_env: None, sv_reply_arr: None,
+            word: None, has_word: false, opt_dirnames: false, opt_default: false,
+            actions: KVec::new_in(b), wordlist: None, func: None, cmd: None, xpat: None,
+            pre: None, suf: None, candidates: KVec::new_in(b), main_entries: KVec::new_in(b),
+            main_done: false, path_dirs: KVec::new_in(b), path_idx: 0,
+            path_names: KVec::new_in(b), pieces: KVec::new_in(b), pieces_on: false,
+            piece_idx: 0, f_done: false, c_done: false, force_exit: None, probe: None,
+        })
+    }
 }
 
 fn nul_next<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
@@ -99,18 +113,6 @@ fn ilog2(k: u64) -> u64 {
     if k == 0 { 0 } else { 63 - k.leading_zeros() as u64 }
 }
 
-impl CompgenState {
-    fn new(b: &Budget) -> Self {
-        Self {
-            word: None, has_word: false, opt_dirnames: false, opt_default: false,
-            actions: KVec::new_in(b), wordlist: None, func: None, cmd: None, xpat: None,
-            pre: None, suf: None, candidates: KVec::new_in(b), main_entries: None,
-            path_dirs: KVec::new_in(b), path_idx: 0, path_names: KVec::new_in(b),
-            pieces: None, piece_idx: 0, f_done: false, c_done: false, force_exit: None,
-        }
-    }
-}
-
 impl Fiber {
     #[inline(never)]
     fn compgen_diag(&mut self, parts: &[&[u8]]) -> Result<(), Fail> {
@@ -123,8 +125,8 @@ impl Fiber {
 
     /// Exact-spelling option scan (snapshot-pinned: no bundle or glued-value forms).
     #[inline(never)]
-    fn compgen_scan(&mut self, args: &[KBytes]) -> Result<Option<CompgenState>, Fail> {
-        let mut st = CompgenState::new(&self.live);
+    fn compgen_scan(&mut self, args: &[KBytes]) -> Result<Option<CompgenCollect>, Fail> {
+        let mut st = CompgenCollect::new(&self.live)?;
         let mut i = 0usize;
         while i < args.len() {
             let arg = args[i].as_slice();
@@ -195,7 +197,7 @@ impl Fiber {
         if st.actions.iter().any(|a| a.as_slice() == b"command") {
             self.compgen_path_dirs(&mut st)?;
         }
-        let mut frame = CompgenFrame { state: st, probe: None };
+        let mut frame = st;
         let poll = frame.step(&mut CmdCtx { fiber: self, xpg_echo: false }, None)?;
         Ok(match poll {
             CmdPoll::Done(code) => { self.last_exit = code; Flow::Next }
@@ -206,7 +208,7 @@ impl Fiber {
         })
     }
 
-    fn compgen_path_dirs(&mut self, st: &mut CompgenState) -> Result<(), Fail> {
+    fn compgen_path_dirs(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> {
         let Some(raw) = self.env.get(b"PATH").map(|v| v.value.as_slice()) else { return Ok(()) };
         let mut start = 0usize;
         loop {
@@ -224,7 +226,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_push_cand(&mut self, st: &mut CompgenState, cand: &[u8]) -> Result<(), Fail> {
+    fn compgen_push_cand(&mut self, st: &mut CompgenCollect, cand: &[u8]) -> Result<(), Fail> {
         self.charge_work(1 + (cand.len() / BYTE_CHUNK) as u64)?;
         let cap = self.shell.lim.vals[limits::I_ARRAY_ELEMENTS];
         if st.candidates.len() as u64 >= cap {
@@ -246,7 +248,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_finish(&mut self, st: &mut CompgenState, preserve: bool) -> Result<i32, Fail> {
+    fn compgen_finish(&mut self, st: &mut CompgenCollect, preserve: bool) -> Result<i32, Fail> {
         let cands = core::mem::replace(&mut st.candidates, KVec::new_in(&self.live));
         let extglob = self.shopt.extglob;
         let mut printed = 0i64;
@@ -286,7 +288,7 @@ impl Fiber {
 
     /// Parses one `-W` piece as a single word; `None` asks the caller for the literal fallback.
     #[inline(never)]
-    fn compgen_parse_piece(&mut self, text: &[u8]) -> Result<Option<(KRc<Program>, WordId)>, Fail> {
+    fn compgen_ast_parse(&mut self, text: &[u8]) -> Result<Ast, super::super::syntax::Error> {
         let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
         let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
         let mut charge = |u: u64| -> Result<(), ()> {
@@ -295,7 +297,11 @@ impl Fiber {
             work_cell.set(next);
             Ok(())
         };
-        let ast = match Ast::parse(text, max_hd, &self.live, &mut charge) {
+        Ast::parse(text, max_hd, &self.live, &mut charge)
+    }
+
+    fn compgen_parse_piece(&mut self, text: &[u8]) -> Result<Option<(KRc<Program>, WordId)>, Fail> {
+        let ast = match self.compgen_ast_parse(text) {
             Ok(a) => a,
             Err(super::super::syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
             Err(super::super::syntax::Error::Work) => return Err(Fail::Work),
@@ -344,11 +350,14 @@ impl Fiber {
     fn compgen_piece_run(&mut self, prog: &Program, wid: WordId, slot: &mut Option<KBox<WordEval>>, out: &mut KVec<KBytes>) -> Result<bool, Fail> {
         let was = self.opts.noglob;
         self.opts.noglob = true;
-        let r = (|| -> Result<bool, Fail> {
-            let Some(ev) = self.fields_word_job(&prog.ast, slot, Src::Word(wid))? else { return Ok(false) };
-            self.finish_fields(&prog.ast, &ev.segs, out, false)?;
-            Ok(true)
-        })();
+        let r = match self.fields_word_job(&prog.ast, slot, Src::Word(wid)) {
+            Ok(Some(ev)) => match self.finish_fields(&prog.ast, &ev.segs, out, false) {
+                Ok(()) => Ok(true),
+                Err(f) => Err(f),
+            },
+            Ok(None) => Ok(false),
+            Err(f) => Err(f),
+        };
         self.opts.noglob = was;
         r
     }
@@ -360,7 +369,6 @@ impl Fiber {
         let prog = collect.prog.clone();
         self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)?))?;
         let Some(part) = part else { return Ok(Advance::Yielded) };
-        let Some(prog) = prog else { return Ok(Advance::Yielded) };
         let prior = self.switch_program(prog.clone());
         self.vm.source_depth += 1;
         let pe = KBox::try_new_in(ProgEnd { prior, kind: ProgKind::Eval }, &self.live).map_err(|(_, e)| e)?;
@@ -370,10 +378,10 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_advance(&mut self, st: &mut CompgenState) -> Result<Advance, Fail> {
-        if st.pieces.is_some() {
+    fn compgen_advance(&mut self, st: &mut CompgenCollect) -> Result<Advance, Fail> {
+        if st.pieces_on {
             loop {
-                let Some(raw) = st.pieces.as_ref().and_then(|p| p.get(st.piece_idx)).map(|p| p.as_slice()) else { break };
+                let Some(raw) = st.pieces.get(st.piece_idx).map(|p| p.as_slice()) else { break };
                 let piece = bytes_in(raw, &self.live)?;
                 self.charge_work(1 + (piece.len() / BYTE_CHUNK) as u64)?;
                 let text: KBytes = if piece.starts_with(b"~/") {
@@ -425,11 +433,12 @@ impl Fiber {
                     st.piece_idx += 1;
                     continue;
                 }
-                let taken = core::mem::replace(st, CompgenState::new(&self.live));
-                return self.compgen_suspend_w(CompgenCollect {
-                    discard: false, mode: MODE_W, state: taken, saved: None, pipe: 0,
-                    saved_fd1: None, prog: Some(prog), word: Some(wid), slot,
-                });
+                let mut collect = core::mem::replace(st, CompgenCollect::new(&self.live)?);
+                collect.mode = MODE_W;
+                collect.prog = prog;
+                collect.job_word = Some(wid);
+                collect.slot = slot;
+                return self.compgen_suspend_w(collect);
             }
         }
         if !st.f_done {
