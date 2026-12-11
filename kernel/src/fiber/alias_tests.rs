@@ -170,6 +170,12 @@ fn alias_expansion_string_length_cap() {
 }
 
 #[test]
+fn expand_syntax_error_value_reports_syntax_error_label() {
+    let (res, out, err) = run_with("shopt -s expand_aliases; alias bad='if'; bad; echo rc:$?", &[]);
+    assert_eq!((res.exit, out.as_str(), err.as_str()), (0, "rc:1\n", "bash: syntax error: Parse error at 1:3: Expected THEN, got EOF\n"));
+}
+
+#[test]
 fn quote_shell_word_table() {
     let budget = Budget::root(LimitId::HEADROOM, u64::MAX).unwrap();
     let cases: &[(&[u8], &[u8])] = &[

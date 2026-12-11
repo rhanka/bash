@@ -174,6 +174,19 @@ pub(super) fn shell_word_bare(s: &[u8]) -> bool {
     s.iter().all(|&b| b.is_ascii_alphanumeric() || b"_/.:-@%+,=".contains(&b))
 }
 
+/// Single-quoted rendering with `'\''` escapes (no bare or `$'...'` forms).
+pub(super) fn quote_single(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
+    out.try_push(b'\'')?;
+    for &b in s {
+        if b == b'\'' {
+            out.try_extend_from_slice(b"'\\''")?;
+        } else {
+            out.try_push(b)?;
+        }
+    }
+    Ok(out.try_push(b'\'')?)
+}
+
 /// Shell-word quoting (L6b-1 §4.7): bare when safe, else single-quoted with `'\''`,
 /// or `$'...'` ANSI-C when a control byte is present.
 pub(super) fn quote_shell_word(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
@@ -184,15 +197,7 @@ pub(super) fn quote_shell_word(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
         if shell_word_bare(s) {
             return Ok(out.try_extend_from_slice(s)?);
         }
-        out.try_push(b'\'')?;
-        for &b in s {
-            if b == b'\'' {
-                out.try_extend_from_slice(b"'\\''")?;
-            } else {
-                out.try_push(b)?;
-            }
-        }
-        return Ok(out.try_push(b'\'')?);
+        return quote_single(s, out);
     }
     out.try_extend_from_slice(b"$'")?;
     for &b in s {

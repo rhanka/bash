@@ -2,7 +2,7 @@
 use super::array::I_SOURCE_DEPTH;
 use super::syntax::{Ast, Command, WordId, WordPart};
 use super::vm::{literal_assign_builtin, split_builtin_array_arg};
-use super::xform::{quote_shell_word, shell_word_bare};
+use super::xform::{quote_shell_word, quote_single};
 use super::*;
 use crate::limits::{I_SOURCE_BYTES, I_STRING_LENGTH};
 use crate::util::bytes_in;
@@ -25,17 +25,13 @@ impl Fiber {
     }
 
     fn alias_print(&mut self, name: &[u8], value: &[u8]) -> Result<(), Fail> {
+        let mut quoted = KBytes::new_in(&self.scratch);
+        quote_single(value, &mut quoted)?;
         self.write_out(Chan::Stdout, b"alias ")?;
         self.write_out(Chan::Stdout, name)?;
-        self.write_out(Chan::Stdout, b"='")?;
-        let mut rest = value;
-        while let Some(pos) = rest.iter().position(|&b| b == b'\'') {
-            self.write_out(Chan::Stdout, &rest[..pos])?;
-            self.write_out(Chan::Stdout, b"'\\''")?;
-            rest = &rest[pos + 1..];
-        }
-        self.write_out(Chan::Stdout, rest)?;
-        self.write_out(Chan::Stdout, b"'\n")
+        self.write_out(Chan::Stdout, b"=")?;
+        self.write_out(Chan::Stdout, &quoted)?;
+        self.write_out(Chan::Stdout, b"\n")
     }
 
     fn alias_not_found(&mut self, builtin: &[u8], name: &[u8]) -> Result<(), Fail> {
@@ -145,29 +141,6 @@ impl Fiber {
     }
 }
 
-/// Exact output length of `quote_shell_word(s)` without rendering it.
-fn quoted_len(s: &[u8]) -> u64 {
-    if s.is_empty() {
-        return 2;
-    }
-    let ctrl = |b: u8| b < 0x20 || b == 0x7f;
-    if !s.iter().any(|&b| ctrl(b)) {
-        if shell_word_bare(s) {
-            return s.len() as u64;
-        }
-        return 2 + s.len() as u64 + 3 * s.iter().filter(|&&b| b == b'\'').count() as u64;
-    }
-    let mut n = 3u64;
-    for &b in s {
-        n += match b {
-            7 | 8 | 9 | 10 | 11 | 12 | 13 | 0x1b | b'\'' | b'\\' => 2,
-            b if ctrl(b) => 4,
-            _ => 1,
-        };
-    }
-    n
-}
-
 struct ValueShape {
     single: bool,
     name_only: bool,
@@ -188,32 +161,29 @@ impl Fiber {
         Ok(self.env.get(&key).is_some_and(|e| !e.value.is_empty()))
     }
 
-    fn alias_value(&mut self, name: &[u8]) -> Option<KBytes> {
-        if !self.shopt.expand_aliases || self.vm.alias_active.iter().any(|n| n.as_slice() == name) {
-            return None;
+    fn alias_value(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
+        if !self.alias_present(name)? {
+            return Ok(None);
         }
-        let key = alias_key(name, &self.live).ok()?;
-        let value = self.env.get(&key)?;
-        if value.value.is_empty() {
-            return None;
+        let key = alias_key(name, &self.live)?;
+        match self.env.get(&key) {
+            Some(value) if !value.value.is_empty() => Ok(Some(bytes_in(&value.value, &self.scratch)?)),
+            _ => Ok(None),
         }
-        bytes_in(&value.value, &self.scratch).ok()
     }
 
     /// True when the command word is one unquoted literal naming an expandable alias.
-    pub(super) fn alias_pending(&mut self, ast: &Ast, cmd_word: WordId) -> bool {
-        if !self.shopt.expand_aliases {
-            return false;
-        }
-        let Some(word) = ast.words.get(cmd_word.0 as usize) else { return false };
+    pub(super) fn alias_pending(&mut self, ast: &Ast, cmd_word: WordId) -> Result<bool, Fail> {
+        let Some(word) = ast.words.get(cmd_word.0 as usize) else { return Ok(false) };
         let parts = &ast.parts[word.parts.range()];
-        let [WordPart::Literal(span)] = parts else { return false };
-        self.alias_value(ast.bytes(*span)).is_some()
+        let [WordPart::Literal(span)] = parts else { return Ok(false) };
+        self.alias_present(ast.bytes(*span))
     }
 
     /// Parses an alias value to classify it: one simple command (splice shape in the
     /// reference) and, for the trailing-blank rule, a bare command name with no
     /// assignments, arguments or redirections of its own.
+    #[inline(never)]
     fn value_shape(&mut self, value: &[u8]) -> ValueShape {
         let shape = ValueShape { single: false, name_only: false, argc: 0, named: false, lit_assign: false };
         let max_hd = crate::limits::index_of("maxHeredocSize")
@@ -257,6 +227,7 @@ impl Fiber {
         ValueShape { single: true, name_only, argc: scmd.args.len(), named: scmd.name.is_some(), lit_assign }
     }
 
+    #[inline(never)]
     fn alias_cap_fail(&self, name: &[u8], what: &[u8], cap: u64, limit: &'static str) -> Result<Fail, Fail> {
         let mut text = KBytes::with_capacity_in(name.len() + what.len() + 32, &self.live)?;
         text.try_extend_from_slice(name)?;
@@ -269,6 +240,7 @@ impl Fiber {
         Ok(Fail::CmdLimit { text, limit })
     }
 
+    #[inline(never)]
     fn alias_check(&self, total: u64, name: &[u8]) -> Result<(), Fail> {
         let str_cap = self.shell.lim.vals[I_STRING_LENGTH];
         if total > str_cap {
@@ -287,10 +259,13 @@ impl Fiber {
         Ok(())
     }
 
+    #[inline(never)]
     fn alias_push_quoted(&mut self, text: &mut KBytes, field: &[u8], name: &[u8]) -> Result<(), Fail> {
-        self.alias_check(text.len() as u64 + 1 + quoted_len(field), name)?;
+        let mut rendered = KBytes::new_in(&self.scratch);
+        quote_shell_word(field, &mut rendered)?;
+        self.alias_check(text.len() as u64 + 1 + rendered.len() as u64, name)?;
         text.try_push(b' ')?;
-        quote_shell_word(field, text)?;
+        text.try_extend_from_slice(&rendered)?;
         Ok(())
     }
 
@@ -312,7 +287,7 @@ impl Fiber {
         if ast.bytes(*span) != name {
             return Ok(false);
         }
-        let Some(mut eff_value) = self.alias_value(name) else { return Ok(false) };
+        let Some(mut eff_value) = self.alias_value(name)? else { return Ok(false) };
         let mut eff_name = bytes_in(name, &self.live)?;
         let mut skip = 0usize;
         let mut shape = self.value_shape(&eff_value);
@@ -327,7 +302,7 @@ impl Fiber {
                     let f0 = bounds.first().copied().unwrap_or(0);
                     let f1 = bounds.get(1).copied().unwrap_or(args.len());
                     if f1 == f0 + 1 && args.get(f0).is_some_and(|f| f.as_slice() == fname) {
-                        if let Some(v2) = self.alias_value(fname) {
+                        if let Some(v2) = self.alias_value(fname)? {
                             eff_name = bytes_in(fname, &self.live)?;
                             eff_value = v2;
                             skip = 1;
@@ -417,7 +392,7 @@ impl Fiber {
         self.vm.alias_active.try_push(active)?;
         self.vm.frames.try_push(super::vm::Frame::AliasPop)?;
         let frames_before = self.vm.frames.len();
-        self.parse_and_enter(live_text, b"eval", None, None)?;
+        self.parse_and_enter(live_text, b"syntax error", None, None)?;
         if single && shape.named && self.vm.frames.len() == frames_before + 2 {
             // The spliced simple command reuses the outer hits already recorded; suppress
             // its duplicate SimpleCommand hit and, outside `trunc_args`, the word_glob
@@ -432,6 +407,7 @@ impl Fiber {
 
     /// Renders one `name=(...)` argument word per §4.4 item 2 into `text` (with its leading
     /// blank). Returns `false` when the word is not that shape or lacks the outer shape.
+    #[inline(never)]
     fn alias_array_word(
         &mut self, ast: &Ast, parts: &[WordPart], fields: &[KBytes], text: &mut KBytes, eff_name: &[u8],
     ) -> Result<bool, Fail> {
@@ -483,13 +459,17 @@ impl Fiber {
             match keyed {
                 Some(p) => {
                     let (pre, rest) = piece.split_at(p + 2);
-                    self.alias_check(text.len() as u64 + word.len() as u64 + pre.len() as u64 + quoted_len(rest), eff_name)?;
+                    let mut rend = KBytes::new_in(&self.scratch);
+                    quote_shell_word(rest, &mut rend)?;
+                    self.alias_check(text.len() as u64 + word.len() as u64 + pre.len() as u64 + rend.len() as u64, eff_name)?;
                     word.try_extend_from_slice(pre)?;
-                    quote_shell_word(rest, &mut word)?;
+                    word.try_extend_from_slice(&rend)?;
                 }
                 None => {
-                    self.alias_check(text.len() as u64 + word.len() as u64 + quoted_len(piece), eff_name)?;
-                    quote_shell_word(piece, &mut word)?;
+                    let mut rend = KBytes::new_in(&self.scratch);
+                    quote_shell_word(piece, &mut rend)?;
+                    self.alias_check(text.len() as u64 + word.len() as u64 + rend.len() as u64, eff_name)?;
+                    word.try_extend_from_slice(&rend)?;
                 }
             }
         }

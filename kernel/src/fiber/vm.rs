@@ -1791,7 +1791,7 @@ impl Fiber {
         };
 
         if !s.name_done {
-            s.alias_pending = self.alias_pending(ast, cmd_word);
+            s.alias_pending = self.alias_pending(ast, cmd_word)?;
         }
         if !s.alias_pending {
             if let Some(builtin) = literal_assign_builtin(ast, cmd_word) {
