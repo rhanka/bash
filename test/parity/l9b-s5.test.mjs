@@ -19,6 +19,7 @@ const L9BS5_EXCLUSIONS = {
     "l9b-s5/08-rmdir-parents": "P-L9b-10",
     "l9b-s5/15-touch-ref-stamp": "P-L9b-11+P-L9b-16",
     ...baseExclusions.cases,
+    "l9b-s5/20-chmod-x": "P-L9b-12",
   },
 };
 
@@ -113,4 +114,49 @@ test("l9b-s5/15-touch-ref-stamp (P-L9b-11, P-L9b-16)", async () => {
     "/home/user/d/sub", "/home/user/d/sub/g.txt", "/home/user/ref.txt",
     "/home/user/stamped.txt", "/home/user/stamped3.txt",
   ]);
+});
+
+// Group D (P-L9b-12, case 20): the reference treats chmod `X` as `x`
+// unconditionally; this kernel applies `X` only to a directory or a target
+// that already has an execute bit (spec section 5.24). Steps 1-3 agree with
+// the snapshot (empty output, status 0, directory modes); step 0 diverges in
+// the final fs only: xfile.txt keeps 0640 here where the reference stores
+// 0751. The direct assertions below pin every step exactly, plus the final
+// fs modes through `fs.stat`.
+async function runChmodXDirect() {
+  const obj = JSON.parse(readFileSync(path("../cases/l9b-s5/20-chmod-x.case.json"), "utf8"));
+  const files = {};
+  for (const [k, v] of Object.entries(obj.files ?? {})) {
+    files[k] = typeof v === "string" ? v : { content: v.content, mode: v.mode };
+  }
+  const bash = new Bash({ cwd: obj.cwd ?? "/home/user", files });
+  const modes = [];
+  const results = [];
+  for (const step of obj.steps) {
+    results.push(await bash.exec(step.script));
+    modes.push((await bash.fs.stat("/home/user/xdir")).mode);
+  }
+  return { bash, results, modes };
+}
+
+test("l9b-s5/20-chmod-x direct (P-L9b-12)", async () => {
+  const { bash, results, modes } = await runChmodXDirect();
+  assert.deepEqual(results.map((r) => [r.stdout, r.stderr, r.exitCode]), [
+    ["", "", 0], ["", "", 0], ["", "", 0], ["", "", 0],
+  ]);
+  assert.deepEqual(modes, [0o755, 0o755, 0o644, 0o755]);
+  assert.equal((await bash.fs.stat("/home/user/xfile.txt")).mode, 0o640);
+  assert.equal((await bash.fs.stat("/home/user/xdir")).mode, 0o755);
+});
+
+test("l9b-s5/20-chmod-x negative control (empty whitelist fails)", async () => {
+  const entry = cases.find((c) => c.id === "l9b-s5/20-chmod-x");
+  assert.ok(entry, "case 20 loaded");
+  const o = await evaluateCase({
+    adapter: sentropic, entry, snapshotsDir: casesDir,
+    exclusions: { divergences: {}, cases: {} },
+  });
+  assert.equal(o.status, "failed");
+  assert.deepEqual(o.paths, ['fs["/home/user/xfile.txt"]']);
+  assert.match(o.message, /fs\["\/home\/user\/xfile\.txt"\]/);
 });

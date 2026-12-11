@@ -49,6 +49,12 @@
     },
     {
       "script": "touch -m tm.txt"
+    },
+    {
+      "script": "chmod -R 600 covtree"
+    },
+    {
+      "script": "chmod -v 644 rv2.txt"
     }
   ],
   "tags": [

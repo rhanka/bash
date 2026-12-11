@@ -1,6 +1,6 @@
 {
   "case": "l9b-s5/02-coverage",
-  "caseHash": "fd7e53889b54e85d1d169614d8aa4eeb8bb51c1716d53c7e520776eefbd99595",
+  "caseHash": "f0537de0c3148ff6e6eb1c12f706aa88190963c130cf48cbd0680dc9f7a5c124",
   "coverage": [
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
@@ -46,7 +46,17 @@
     "bash:cmd:SimpleCommand",
     "bash:expansion:word_glob",
     "bash:expansion:word_glob",
-    "cmd:flag:touch:-m"
+    "cmd:flag:touch:-m",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:chmod:-R",
+    "bash:cmd:SimpleCommand",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "bash:expansion:word_glob",
+    "cmd:flag:chmod:-v"
   ],
   "engine": {
     "name": "just-bash",
@@ -273,6 +283,46 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": ""
+    },
+    {
+      "env": {
+        "?": "1",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 1,
+      "stderr": "chmod: cannot access 'covtree': No such file or directory\n",
+      "stdout": ""
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "mode of 'rv2.txt' changed to 0644\n"
     }
   ]
 }
