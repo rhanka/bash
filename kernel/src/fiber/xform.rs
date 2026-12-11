@@ -200,8 +200,13 @@ pub(super) fn quote_shell_word(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     if s.is_empty() {
         return Ok(out.try_extend_from_slice(b"''")?);
     }
-    if !s.iter().any(|&b| ctrl(b)) {
-        if s.iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'/' | b'.' | b':' | b'-' | b'@' | b'%' | b'+' | b',' | b'=')) {
+    let (mut bare, mut has_ctrl) = (true, false);
+    for &b in s {
+        has_ctrl |= ctrl(b);
+        bare &= b.is_ascii_alphanumeric() || matches!(b, b'_' | b'/' | b'.' | b':' | b'-' | b'@' | b'%' | b'+' | b',' | b'=');
+    }
+    if !has_ctrl {
+        if bare {
             return Ok(out.try_extend_from_slice(s)?);
         }
         out.try_push(b'\'')?;
@@ -216,20 +221,26 @@ pub(super) fn quote_shell_word(s: &[u8], out: &mut KBytes) -> Result<(), Fail> {
     }
     out.try_extend_from_slice(b"$'")?;
     for &b in s {
-        match b {
-            7 => out.try_extend_from_slice(b"\\a")?,
-            8 => out.try_extend_from_slice(b"\\b")?,
-            9 => out.try_extend_from_slice(b"\\t")?,
-            10 => out.try_extend_from_slice(b"\\n")?,
-            11 => out.try_extend_from_slice(b"\\v")?,
-            12 => out.try_extend_from_slice(b"\\f")?,
-            13 => out.try_extend_from_slice(b"\\r")?,
-            0x1b => out.try_extend_from_slice(b"\\e")?,
-            b'\'' => out.try_extend_from_slice(b"\\'")?,
-            b'\\' => out.try_extend_from_slice(b"\\\\")?,
-            b if ctrl(b) => octal(out, b)?,
-            b => out.try_push(b)?,
-        }
+        let esc = match b {
+            7 => b'a',
+            8 => b'b',
+            0x1b => b'e',
+            0x0c => b'f',
+            b'\n' => b'n',
+            b'\r' => b'r',
+            b'\t' => b't',
+            0x0b => b'v',
+            b'\'' | b'\\' => b,
+            b if ctrl(b) => {
+                octal(out, b)?;
+                continue;
+            }
+            b => {
+                out.try_push(b)?;
+                continue;
+            }
+        };
+        out.try_extend_from_slice(&[b'\\', esc])?;
     }
     Ok(out.try_push(b'\'')?)
 }
