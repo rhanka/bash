@@ -1,0 +1,11 @@
+{
+  "id": "l6a/28-vfs-script-parse-error",
+  "title": "vfs script parse error",
+  "tags": ["l6a-3"],
+  "capture": {"coverage":true},
+  "divergence": null,
+  "files": {"/w/.keep":"","/mybin/bad.sh":{"content":"if then\n","mode":493}},
+  "steps": [
+    {"script":"PATH=/mybin:/usr/bin; bad.sh; echo after_bad:$?","cwd":"/w"}
+  ]
+}
