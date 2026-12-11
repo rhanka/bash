@@ -107,7 +107,7 @@ fn shopt_errors_and_listings() {
     assert_eq!(run("shopt -o bogus; echo s:$?"), (0, "s:1\n".into(), "shopt: bogus: invalid option name\n".into()));
     assert_eq!(run("shopt -s -u extglob; echo s:$?"), (0, "s:1\n".into(), "shopt: cannot set and unset shell options simultaneously\n".into()));
     assert_eq!(out("shopt").lines().next(), Some("extglob\t\toff"));
-    assert_eq!(out("shopt").lines().count(), 11);
+    assert_eq!((out("shopt").lines().count(), out("shopt -p").lines().last()), (12, Some("shopt -u execfail")));
     assert_eq!(out("shopt -p").lines().nth(5), Some("shopt -s globskipdots"));
     assert_eq!(run("shopt -o -p errexit"), (1, "set +o errexit\n".into(), "".into()));
     assert_eq!(run("shopt -o history nolog"), (1, "history\t\toff\nnolog\t\toff\n".into(), "".into()));

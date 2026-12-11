@@ -6,7 +6,9 @@
     "l5/30-redir-numeric-fds-persistent": "V20",
     "l5/32-redir-move-and-close": "V23",
     "l5/33-redir-readwrite": "V17",
+    "l5/40-redir-exec-persistent-std": "V46",
     "l5/41-redir-dev-paths-and-errors": "V22",
+    "l5/52-shopt-errors-and-listing": "V46",
     "l5/68a-div-case-quoting": "V24",
     "l5/68b-div-case-brackets": "V25",
     "l5/69a-div-shared-sink-order": "V17",
@@ -15,6 +17,7 @@
     "l5/78-redir-dual-open-same-file": "V20",
     "l5/79-redir-subshell-and-unlink-identity": "V22",
     "l5/81-div-rematch-array-cap": "V26",
+    "l5/84-dispatch-posix-special-fndef": "V46",
     "l6a/13-unset-scoping-cells-tempenv": "V37"
   },
   "divergences": {
