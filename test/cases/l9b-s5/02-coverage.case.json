@@ -55,6 +55,21 @@
     },
     {
       "script": "chmod -v 644 rv2.txt"
+    },
+    {
+      "script": "(x=$(mktemp -d); echo ${#x})"
+    },
+    {
+      "script": "(x=$(mktemp -u); echo ${#x})"
+    },
+    {
+      "script": "(x=$(mktemp -q); echo ${#x})"
+    },
+    {
+      "script": "(x=$(mktemp -p td); echo ${#x})"
+    },
+    {
+      "script": "(x=$(mktemp -t); echo ${#x})"
     }
   ],
   "tags": [

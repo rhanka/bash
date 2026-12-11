@@ -160,3 +160,49 @@ test("l9b-s5/20-chmod-x negative control (empty whitelist fails)", async () => {
   assert.deepEqual(o.paths, ['fs["/home/user/xfile.txt"]']);
   assert.match(o.message, /fs\["\/home\/user\/xfile\.txt"\]/);
 });
+
+// runCaseDirect-style runner (modelled on test/parity/l9b1.test.mjs): exact
+// per-step [stdout, stderr, exitCode] on one fresh shell, then final fs checks
+// by the caller on the returned shell.
+async function runStepsDirect(steps, expectedSteps, files) {
+  const flags = [];
+  const bash = new Bash({
+    cwd: "/home/user",
+    files,
+    coverage: { hit: (f) => { if (f.startsWith("cmd:flag:")) flags.push(f); } },
+  });
+  for (let i = 0; i < steps.length; i++) {
+    const r = await bash.exec(steps[i]);
+    assert.deepEqual([r.stdout, r.stderr, r.exitCode], expectedSteps[i], `step ${i}: ${steps[i]}`);
+  }
+  return { bash, flags };
+}
+
+test("l9b-s5 mktemp deterministic names (Group D S-L9b-3)", async () => {
+  const { bash, flags } = await runStepsDirect([
+    "mktemp -u foo.XXXXXX",
+    "echo $RANDOM",
+    "mktemp -u foo.XXXXXX",
+    "mktemp",
+    "mktemp -d bar.XXXXXX",
+    "(x=$(mktemp -u sub.XXXXXX); echo $x)",
+  ], [
+    ["foo.MSqDXn\n", "", 0],
+    ["29391\n", "", 0],
+    ["foo.VrxE7H\n", "", 0],
+    ["/tmp/tmp.BOT3jfXVu6\n", "", 0],
+    ["bar.tkcIoI\n", "", 0],
+    ["sub.idaXFy\n", "", 0],
+  ], { "/home/user/a.txt": "hello\n", "/tmp/seed": "x" });
+  assert.deepEqual(flags, ["cmd:flag:mktemp:-u", "cmd:flag:mktemp:-u", "cmd:flag:mktemp:-d", "cmd:flag:mktemp:-u"]);
+  const file = await bash.fs.stat("/tmp/tmp.BOT3jfXVu6");
+  assert.equal(file.mode, 0o600);
+  assert.equal(file.isFile, true);
+  const dir = await bash.fs.stat("/home/user/bar.tkcIoI");
+  assert.equal(dir.mode, 0o700);
+  assert.equal(dir.isDirectory, true);
+  for (const dry of ["/home/user/foo.MSqDXn", "/home/user/foo.VrxE7H", "/home/user/sub.idaXFy"]) {
+    assert.equal(await bash.fs.exists(dry), false, dry);
+  }
+  assert.equal(await bash.fs.readFile("/home/user/a.txt"), "hello\n");
+});

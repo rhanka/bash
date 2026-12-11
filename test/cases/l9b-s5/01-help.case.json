@@ -21,6 +21,9 @@
     },
     {
       "script": "chmod --help"
+    },
+    {
+      "script": "mktemp --help"
     }
   ],
   "tags": [
@@ -29,7 +32,8 @@
     "rmdir",
     "rm",
     "touch",
-    "chmod"
+    "chmod",
+    "mktemp"
   ],
   "title": "help texts and --help rejections"
 }
