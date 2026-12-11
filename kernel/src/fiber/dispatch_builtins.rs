@@ -94,11 +94,11 @@ impl Fiber {
                     None => return Ok(None),
                     Some(Find::Suspend(path)) => return self.emit_resolve(path),
                     Some(Find::Ready(Some(_))) => {
-                        if search.matched.is_none() {
+                        if search.resolve_cache.is_none() {
                             fallback.try_extend_from_slice(b"/usr/bin/")?;
                             fallback.try_extend_from_slice(name)?;
                         }
-                        Some(search.matched.as_deref().unwrap_or(&fallback))
+                        Some(search.resolve_cache.as_ref().map_or(fallback.as_slice(), |(path, _)| path.as_slice()))
                     }
                     Some(Find::Ready(None)) => None,
                 }

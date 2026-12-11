@@ -426,7 +426,6 @@ pub(super) struct Simple {
 pub(super) struct PathSearch {
     prepared: bool,
     mode: DispatchMode,
-    matched: Option<KBytes>,
     query_index: usize,
     started: bool,
     explicit_left: Option<usize>,
@@ -1996,7 +1995,7 @@ impl Fiber {
         };
         let args = self.finish_dispatch(args, last_arg)?;
         if let Some(command) = command {
-            return self.invoke_resolved(replace, command, name, args, search.matched.take()).map(Some);
+            return self.invoke_resolved(replace, command, name, args, search.resolve_cache.take().map(|(path, _)| path)).map(Some);
         }
         #[cfg(feature = "test-commands")]
         if !replace && name.starts_with(b"__") {
@@ -3028,7 +3027,7 @@ impl Fiber {
                     Lookup::Ready(outcome) => {
                         search.started = true;
                         if let Some(command) = self.lookup_outcome(&path, name, outcome) {
-                            search.matched = Some(path);
+                            search.resolve_cache = Some((path, outcome));
                             return Ok(Some(Find::Ready(Some(command))));
                         }
                         self.shell.paths.borrow_mut().remove(name);
@@ -3056,7 +3055,7 @@ impl Fiber {
                             if !search.mode.default_path && search.mode.query == 0 {
                                 self.shell.paths.borrow_mut().try_insert(bytes_in(name, &self.shell.meta)?, bytes_in(&resolved, &self.shell.meta)?)?;
                             }
-                            search.matched = Some(resolved);
+                            search.resolve_cache = Some((resolved, outcome));
                             return Ok(Some(Find::Ready(Some(command))));
                         }
                     }
@@ -3096,6 +3095,7 @@ impl Fiber {
         }
         match self.stat_lookup(search, b"/usr/bin")? {
             Lookup::Ready(ResolveOutcome::Missing) => {
+                search.resolve_cache = None;
                 Ok(Some(Find::Ready(self.active_command(name))))
             }
             Lookup::Ready(_) => Ok(Some(Find::Ready(None))),
