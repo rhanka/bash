@@ -18,10 +18,10 @@
     { "id": "eager", "label": "Eager JS (browser.js + shared.js)", "files": ["dist/js/browser.js", "dist/js/shared.js"], "cap": 22733, "rawCap": 57999 },
     { "id": "lazy", "label": "Lazy JS (core/ext.js)", "files": ["dist/js/core/ext.js"], "cap": 9530, "rawCap": 24159 },
     { "id": "js-graph", "label": "JS browser graph", "derived": ["eager", "lazy"], "cap": 32263, "rawCap": 82158 },
-    { "id": "core", "label": "Core wasm", "files": ["dist/js/kernel/kernel.core.wasm"], "cap": 465879, "rawCap": 1041997 },
+    { "id": "core", "label": "Core wasm", "files": ["dist/js/kernel/kernel.core.wasm"], "cap": 467415, "rawCap": 1041997 },
     { "id": "reserve", "label": "Reserve (owner release only)", "files": [], "cap": 5000 },
-    { "id": "p-total", "label": "P_total = js-graph + core + families + reserve", "derived": ["js-graph", "core", "families", "reserve"], "cap": 577642 },
-    { "id": "p-cold", "label": "P_cold = eager + core", "derived": ["eager", "core"], "cap": 488612 }
+    { "id": "p-total", "label": "P_total = js-graph + core + families + reserve", "derived": ["js-graph", "core", "families", "reserve"], "cap": 579178 },
+    { "id": "p-cold", "label": "P_cold = eager + core", "derived": ["eager", "core"], "cap": 490148 }
   ],
   "families": [
     { "id": "fs", "cap": 7000, "rawCap": 17000, "files": [], "unbuilt": true, "names": ["cat", "ls", "mkdir", "rmdir", "rm", "cp", "mv", "ln", "chmod", "stat", "readlink", "mktemp", "tree", "du", "file"], "merged": [] },
@@ -55,9 +55,9 @@
     "r10": { "ceiling": 266, "target": 53, "method": "functions containing drop_in_place on the named core; G3 target is 20% of the SZ-0a count" }
   },
   "raise": [
-    { "decision": "01M9HCZCFDJ5HQ625EGARP33BT", "node": "core", "bytes": 44032 },
+    { "decision": "01M9HVTNWMRWCJFN9V2MMRQQM7", "node": "core", "bytes": 45568 },
     { "decision": "01M9HNFDAFR35VQNE9D594S929", "node": "eager", "bytes": 256 }
   ],
-  "raiseHistory": ["01M9HCZCFDJ5HQ625EGARP33BT", "01M9HNFDAFR35VQNE9D594S929"],
+  "raiseHistory": ["01M9HVTNWMRWCJFN9V2MMRQQM7", "01M9HNFDAFR35VQNE9D594S929"],
   "projectionEnforced": false
 }
