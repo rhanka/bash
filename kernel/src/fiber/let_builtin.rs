@@ -4,24 +4,14 @@
 //! re-prefixed `bash: let: <expr>: `.
 use super::*;
 
-/// The recorded `let` diagnostic for an invalid-operator syntax error is
-/// `<tok>: syntax error: invalid arithmetic operator (error token is
-/// "<tok>")`, while the shared evaluator payload for the same text is
-/// `syntax error in expression (error token is "<tok>")`. The snapshot
-/// wins (§5.2.2); every other payload passes through unchanged.
-fn shape_arith_msg(m: &[u8], budget: &Budget) -> Result<Option<KBytes>, Fail> {
-    let Some(tok) = m.strip_prefix(b"syntax error in expression (error token is \"".as_slice()) else {
-        return Ok(None);
-    };
-    let Some(tok) = tok.strip_suffix(b"\")".as_slice()) else {
-        return Ok(None);
-    };
-    let mut out = KBytes::new_in(budget);
-    out.try_extend_from_slice(tok)?;
-    out.try_extend_from_slice(b": syntax error: invalid arithmetic operator (error token is \"")?;
-    out.try_extend_from_slice(tok)?;
-    out.try_extend_from_slice(b"\")")?;
-    Ok(Some(out))
+/// The error token of an evaluator payload of the form `syntax error in
+/// expression (error token is "<tok>")`. The recorded `let` diagnostic
+/// reshapes that payload to `<tok>: syntax error: invalid arithmetic
+/// operator (error token is "<tok>")` (§5.2.2, snapshot wins); the caller
+/// emits it from parts so no shaped copy is allocated.
+fn arith_tok(m: &[u8]) -> Option<&[u8]> {
+    m.strip_prefix(b"syntax error in expression (error token is \"".as_slice())
+        .and_then(|t| t.strip_suffix(b"\")".as_slice()))
 }
 
 /// The quote character (`"` or `'`) left open at the end of `s`, or 0.
@@ -85,8 +75,8 @@ impl Fiber {
             match self.eval_arith_str(expr) {
                 Ok(v) => last = v,
                 Err(Fail::Arith(m)) => {
-                    match shape_arith_msg(&m, &self.live)? {
-                        Some(s) => self.diag(&[b"let: ", expr.as_slice(), b": ", s.as_slice()], 1)?,
+                    match arith_tok(&m) {
+                        Some(t) => self.diag(&[b"let: ", expr.as_slice(), b": ", t, b": syntax error: invalid arithmetic operator (error token is \"", t, b"\")"], 1)?,
                         None => self.diag(&[b"let: ", expr.as_slice(), b": ", m.as_slice()], 1)?,
                     }
                     return Ok(Flow::Next);
