@@ -146,3 +146,104 @@ fn wordlist_custom_ifs_splitting() {
         assert_eq!((code, out.as_str(), err.as_str()), (0, want, ""), "script: {script}");
     }
 }
+
+#[test]
+fn actions_state_variable_export_function_alias() {
+    let (code, out, err) = run("A1=1; arr=(x y); compgen -A variable -- A; compgen -v -- arr; export EX1=1; compgen -A export -- E; myfn(){ :; }; compgen -A function -- my; BASH_ALIAS_myali='echo hi'; BASH_ALIAS_empty=''; compgen -A alias -- my; compgen -A alias -- empty; compgen -A arrayvar -- arr; echo rc:$?");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "A1\narr\nEX1\nmyfn\nmyali\nempty\nrc:1\n", ""));
+}
+
+#[test]
+fn actions_variable_includes_pipestatus_after_pipeline() {
+    let (code, out, err) = run("true | true; compgen -A variable -- PIPESTATUS; compgen -v -- PIPESTATUS; echo rc:$?");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "PIPESTATUS\nPIPESTATUS\nrc:0\n", ""));
+}
+
+#[test]
+fn actions_keyword_full_list() {
+    let (code, out, err) = run("compgen -k -- ''");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, KW_LIST, ""));
+}
+
+#[test]
+fn actions_shopt_and_user_tables() {
+    let (code, out, err) = run("compgen -A shopt -- assoc; compgen -A shopt -- globskipdots; echo rc:$?; compgen -A shopt -- xpg; compgen -A user -- ''");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "assoc_expand_once\nrc:1\nxpg_echo\nnobody\nroot\n", ""));
+}
+
+#[test]
+fn actions_builtin_helptopic_command_stable_prefixes() {
+    let (code, out, err) = run("compgen -A builtin -- hi; compgen -A helptopic -- hi; compgen -A builtin -- ec; PATH= compgen -A command -- ec; BASH_ALIAS_echotest='echo x'; echofn(){ :; }; PATH= compgen -A command -- echo");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "history\nhistory\necho\necho\necho\nechofn\nechotest\n", ""));
+}
+
+#[test]
+fn actions_empty_sets_and_dead_shorthands() {
+    let (code, out, err) = run("compgen -A job; echo rc:$?; compgen -A setopt; echo rc:$?; compgen -A signal; echo rc:$?; compgen -A binding; echo rc:$?; compgen -b -- ''; echo rc:$?; compgen -c -- e; echo rc:$?; compgen -a -- e; echo rc:$?");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "rc:0\nrc:0\nrc:0\nrc:0\nrc:1\nrc:1\nrc:1\n", ""));
+}
+
+#[test]
+fn filter_x_exclude_and_include() {
+    let (code, out, err) = run("compgen -W 'aa ab bb' -X 'a*' -- ''; compgen -W 'aa ab bb' -X '!a*' -- ''");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "bb\naa\nab\n", ""));
+}
+
+#[test]
+fn filter_x_over_function_output_and_decoration() {
+    let (code, out, err) = run("f(){ COMPREPLY=(aa bb); }; compgen -F f -X 'a*' -- ''; compgen -W 'aa bb' -P 'pre:' -S ':suf' -- a");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "bb\npre:aa:suf\n", ""));
+}
+
+#[test]
+fn exit_code_matrix() {
+    let (code, out, err) = run("compgen -W 'zz' -X 'z*'; echo rc:$?; compgen -W 'zz' -X 'z*' -- ''; echo rc:$?; compgen -W 'aa' -- zz; echo rc:$?; compgen -W 'aa' -P 'x' -- aa; echo rc:$?; compgen -P 'x' -- ''; echo rc:$?");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "rc:0\nrc:1\nrc:1\nxaa\nrc:0\nrc:1\n", ""));
+}
+
+#[test]
+fn f_invocation_sets_comp_vars_and_restores() {
+    let (code, out, err) = run("COMP_CWORD=99; f(){ echo \"1=$1 2=$2 3=$3 cw=$COMP_CWORD pt=$COMP_POINT ln=[$COMP_LINE] words=${#COMP_WORDS[@]} reply=${#COMPREPLY[@]}\"; COMPREPLY=(zeta alpha); }; compgen -F f -- pre; echo restored:$COMP_CWORD");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "1=compgen 2=pre 3= cw=-1 pt=0 ln=[] words=0 reply=0\nzeta\nalpha\nrestored:99\n", ""));
+}
+
+#[test]
+fn f_scalar_assoc_and_missing_function() {
+    let (code, out, err) = run("g(){ COMPREPLY=solo; }; compgen -F g -- x; declare -A COMPREPLY; h(){ COMPREPLY[k]=v; }; compgen -F h -- x; compgen -F nosuchfn -- x; echo rc:$?");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "solo\nv\nrc:1\n", ""));
+}
+
+#[test]
+fn c_capture_lines_partial_line_and_stderr() {
+    let (code, _, _, out, err, _) = run_with("compgen -C 'echo out1; echo out2' -- zz; echo rc:$?; compgen -C 'cat /w/f'", &[], |v| {
+        wf(v, b"/w/f", b"x");
+    });
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "out1\nout2\nrc:0\nx\n", ""));
+}
+
+#[test]
+fn c_parse_error_is_compgen_diag_rc2() {
+    let (code, out, err) = run("compgen -C 'for do done' -- ''; echo rc:$?");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "rc:2\n", "compgen: -C: Parse error at 1:8: Expected DO, got DONE\n"));
+}
+
+#[test]
+fn c_state_is_shared_not_isolated() {
+    let (code, out, err) = run("compgen -C 'X=inner; echo $X'; echo outer:${X-unset}");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "inner\nouter:inner\n", ""));
+}
+
+#[test]
+fn c_exit_inside_ends_exec_with_candidates_printed() {
+    let (code, out, err) = run("compgen -C 'echo out; echo err >&2; exit 3' -- ''; echo unreachable");
+    assert_eq!((code, out.as_str(), err.as_str()), (3, "out\n", "err\n"));
+}
+
+#[test]
+fn candidate_cap_fires_at_max_array_elements() {
+    let (code, st, lim, out, err, _) = run_with("compgen -W 'a b c d'; echo unreachable", &[("maxArrayElements", 2)], |_| {});
+    assert_eq!(
+        (code, st, lim.as_deref(), out.as_str(), err.as_str()),
+        (126, Status::LimitExceeded, Some("maxArrayElements"), "", "bash: compgen: array element limit exceeded (2)\n")
+    );
+}
