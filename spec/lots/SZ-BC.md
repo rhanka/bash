@@ -176,80 +176,68 @@ not start a rewrite by itself: it opens a design lot for the rewrite plan and th
 Stage builds are cumulative: A inside B inside C inside D. Stage C is C-exec plus C-lang; A and B are
 measured after C-exec. P is built on C.
 
-### 3.2 Grammar (complete for S1 and S2; S0 uses the rows marked S0)
+### 3.2 Stage C-lang (additions to the frozen grammar of A and B)
 
 ```
-script     = [ list ] EOF                                       S0
-list       = and_or { sep and_or } [ sep ]                      S0 (and_or reduced to one simple command)
-sep        = ";" | NEWLINE { NEWLINE }                          S0
-and_or     = pipeline { ( "&&" | "||" ) { NEWLINE } pipeline }
-pipeline   = command { "|" { NEWLINE } command }
-command    = simple | for_clause
-simple     = assignment { assignment } [ word { word } ]  |  word { word }       S0 (words only)
-for_clause = "for" NAME "in" { word } sep "do" list "done"
-assignment = NAME "=" [ word ]            recognised only before the command word
-word       = part { part }
-part       = literal                      S0
-           | "'" chars "'"  |  "\" char  |  '"' { dq_char | "\" char | param } '"'
-           | param
-param      = "$" NAME | "${" NAME "}" | "${" NAME ":-" word "}" | "$?"
-NAME       = [A-Za-z_][A-Za-z0-9_]*
+command      = simple | compound { redirect } | function_def
+compound     = if_clause | while_clause | until_clause | for_clause | case_clause
+             | "{" list "}" | "(" list ")"
+function_def = NAME "(" ")" { NEWLINE } compound
+case_clause  = "case" word "in" { [ "(" ] pattern { "|" pattern } ")" list ";;" } "esac"
+simple       = { assignment | redirect } [ word { word | redirect } ]
+redirect     = [ NUMBER ] ( ">" | ">>" | "<" ) word  |  [ NUMBER ] ">&" NUMBER
+             | "<<" [ "-" ] DELIM NEWLINE body DELIM
 ```
 
-A `#` at the start of a word begins a comment that ends at the newline (S0). A backslash followed by a
-newline is a line continuation. `for`, `in`, `do` and `done` are reserved only in command position.
+- **Nested evaluation.** `$(...)` at any depth up to the depth limit: inside double quotes, in a `for` word
+  list, in an assignment, in a here-document body. It runs on a copy of the shell state; nothing leaks back
+  except the exit status; trailing newlines are removed.
+- **Functions.** Definition, call with positional parameters, `"$@"`, `$*`, `return [N]`, `local NAME[=WORD]`.
+  Recursion ends at the configured depth with a limit result.
+- **`case`.** The word is matched against each pattern with today's glob matcher, called as an engine; the
+  first match runs; `;;` only.
+- **Groups and subshells.** `{ }` shares the shell state; `( )` runs on a copy.
+- **Redirections.** On simple and compound commands, applied left to right and undone after the command;
+  descriptors 0, 1 and 2; files on the VFS or under a host mount, so a redirection can wait on the host.
+- **Here-documents.** Expanded body, literal body (`<<'DELIM'`), and `<<-`.
+- **Loops.** `until`, `break [N]`, `continue [N]`.
 
-### 3.3 Expansion subset (S1)
+### 3.3 Stage D, the hold-out
 
-- Parameter forms of 3.2 only. An unset name expands to the empty string. `$?` is the last exit status.
-- `${NAME:-word}` expands `word` only when `NAME` is unset or empty.
-- Quote removal. Inside double quotes there is no field splitting and an empty result is kept as one field.
-- An unquoted expansion is split on the default `IFS` (space, tab, newline); empty fields are removed.
-- No tilde, brace, pathname, arithmetic or command substitution. The right-hand side of an assignment is not
-  split.
+Stage D is fixed here and is implemented only after the fit parameters of 5.4 are frozen. It is chosen in the
+files where today's code sits in large functions (M, SZ-MAP: `fiber/arith.rs` 34,003 B, `fiber/param.rs`
+35,827 B, `fiber/cond.rs` 11,969 B), the least favourable region for a small interpreter.
 
-### 3.4 Execution semantics (S1)
+- **Arithmetic.** `$(( ))` and `(( ))`: 64-bit integers; decimal, octal and hexadecimal literals; variables;
+  `+ - * / %`, comparisons, `&& || !`, `& | ^ ~ << >>`, the conditional operator, `=` and the compound
+  assignments, `++` and `--`, parentheses; division by zero as today.
+- **`[[ ]]`.** `==` and `!=` with patterns, `<`, `>`, `-z`, `-n`, the six integer comparisons, `-e`, `-f`,
+  `-d`, `!`, `&&`, `||`, parentheses. `=~` stays out: it belongs to the regex engine.
+- **Parameter operators.** `${v:=w}`, `${v:+w}`, `${v:?w}`, `${#v}`, `${v#p}`, `${v##p}`, `${v%p}`,
+  `${v%%p}`, `${v:o:l}`.
 
-- **Simple command.** Words are expanded left to right. With no command word, the assignments change the
-  shell variables. With a command word, the assignments are visible to that command only. Lookup is by name
-  in the builtin table; an unknown name prints today's "command not found" text and returns 127.
-- **Lists.** `&&` and `||` short-circuit on the exit status, left to right, with equal precedence.
-- **Pipelines.** The model of 2.3: a stage runs to completion with its standard output bound to a buffer,
-  and the next stage reads that buffer as standard input. Variable changes made in a stage of a pipeline
-  with two or more stages do not persist. The status of a pipeline is the status of its last stage.
-- **`for`.** The word list is expanded once. The variable keeps its last value after the loop. The status
-  is the status of the last command run in the body, or 0 when the list is empty.
+### 3.4 Stage P: two builtins as programs
 
-### 3.5 Builtins
-
-Each surface below is the surface of today's core, restricted to what the corpus of 3.8 exercises. The
-builder freezes the exact option lists and message texts in the branch file of lot BC-0, from today's
-outputs.
-
-| Builtin | Stage | Surface in the slice |
+| Builtin | Surface (today's core, complete) | Why |
 |---|---|---|
-| `echo` | S0 | operands joined by one space, newline at the end; `-n` (S1) |
-| `wc` | S2 | flags `-l`, `-w`, `-c`, `-m`, alone or combined; no operand reads standard input; file operands; a `total` line for two or more operands; column width as today; a missing file prints an error and the status is 1 |
-| `ls` | S2 | no option; zero or one path operand; a directory lists its names, sorted, one per line; a file prints its name; a missing path prints an error and the status is 2 |
+| `wc` | `-l -w -c -m` and their long forms, alone or combined; standard input; file operands; the `total` line; today's column width; a missing file prints an error and the status is 1 | counting sits in one dedicated primitive: prices a kernel-backed command |
+| `cut` | `-d`, `-f`, `-c`, `-s` and `--only-delimited`, attached and separate option arguments, `--help`, file operands and `-`; today's messages for a missing list, an invalid list and an unknown option | work per record and per field with no dedicated kernel: the least favourable case, and the binding one |
 
-`wc` is the streaming builtin: it reads its whole input, so its cost per line is measurable. `ls` is the
-filesystem builtin: it issues `stat` and `read-dir` and formats the reply.
+The two programs replace the Rust commands only in the stage P build. In every other build `wc` and `cut`
+are today's commands, called through the interface of 4.6.
 
-### 3.6 Limits (S1)
+### 3.5 Limits
 
-The prototype enforces `maxLoopIterations`, `maxCommandCount`, `maxOutputSize` and `maxStringLength` with
-the observable result of today's core: exit status 126, a limit status and the limit name. It also bounds one
-`run` slice by fuel and the whole exec by a work cap (4.6). The exact point at which the work cap fires is
-not compared with today's core; the unit differs by design (risk K9).
+`sh2` enforces `maxLoopIterations`, `maxCommandCount`, `maxOutputSize`, `maxStringLength` and
+`maxLiveBytes` with the observable result of today's core: exit status 126, a limit status and the limit
+name. It bounds one `run` slice by fuel and the whole exec by `maxWorkUnits` (4.5). The exact point at which
+the work cap fires is not compared with today's core: the unit differs by design (risk K9).
 
-### 3.7 Out of the slice: fail closed
+### 3.6 Rejection contract
 
-Any other syntax or option ends the exec with status 2 and the fixed message `bc: unsupported`. This covers
-redirections, `&`, subshells and groups, every other reserved word in command position, functions,
-here-documents, command and arithmetic substitution, backquotes, unquoted `*`, `?`, `[`, `{` and a leading
-`~`, positional and other special parameters, other parameter operators, an assignment to `IFS`, `echo -e`
-and `echo -E`. The prototype never guesses a behaviour outside the slice. The corpus contains no such input
-except in the adversarial set of lot BC-6.
+Input outside the stage that a build implements ends the exec with status 2 and the single line
+`sh2: unsupported` on standard error, before any command of that statement runs. There is no fallback to
+the current VM: a measured run never mixes the two interpreters.
 
 ### 3.8 The corpus is the definition of "the same features"
 
