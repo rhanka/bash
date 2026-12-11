@@ -1,7 +1,7 @@
 use super::cmd_mkdir::{Phase, Task};
 use super::support::fs_err;
 use super::{dyn_frame, support, CmdCtx, CmdFrame, CmdPoll, CommandKind, CommandSpec, Fail, KBox, KBytes, KVec, Outcome, VfsAccess, VfsPoll, VfsReply};
-use crate::fs::{Code, Kind};
+use crate::fs::{Code, Kind, Stat};
 use crate::mem::{Budget, MemError};
 
 pub const SPEC: &[CommandSpec] = &[CommandSpec { name: "chmod", kind: CommandKind::Standard, flags: &["-R", "-v"], start }];
@@ -262,6 +262,36 @@ impl Chmod {
         }
         Ok(())
     }
+
+    /// Cold arms of `resume` for a loaded walk listing (`S_WALK` packs the
+    /// entry keys and enters the first target or starts the depth probe;
+    /// `S_PROBE` enforces the depth limit, then enters the first target).
+    #[inline(never)]
+    fn entries_reply(&mut self, ctx: &mut CmdCtx<'_>, stage: u32, entries: KVec<(KBytes, Stat)>) -> Result<(), Fail> {
+        if stage == S_WALK {
+            let mut pack = KBytes::new_in(ctx.live_budget());
+            for e in entries.iter() {
+                pack.try_extend_from_slice(e.0.as_slice())?;
+                pack.try_push(0)?;
+            }
+            let base_len = entries.len();
+            self.set_pack(pack);
+            if limit_u32(ctx, "maxTraversalDepth", u32::MAX) == u32::MAX {
+                ctx.charge_work(base_len as u64)?;
+                self.enter_target();
+            } else {
+                self.put_state(1, S_PROBE as usize, base_len);
+            }
+        } else {
+            if entries.len() > self.state(1).1 {
+                let ix = crate::limits::index_of("maxTraversalDepth").unwrap_or(0);
+                return Err(MemError::Limit(crate::limits::id_of_index(ix)).into());
+            }
+            ctx.charge_work(self.state(1).1 as u64)?;
+            self.enter_target();
+        }
+        Ok(())
+    }
 }
 
 impl CmdFrame for Chmod {
@@ -291,29 +321,8 @@ impl CmdFrame for Chmod {
                                 diag(ctx, &mut self.args, &p, code)?;
                                 self.settle()?;
                             }
-                            (Phase::Load(S_WALK), Ok(VfsReply::EntriesPlus(entries))) => {
-                                let mut pack = KBytes::new_in(ctx.live_budget());
-                                for e in entries.iter() {
-                                    pack.try_extend_from_slice(e.0.as_slice())?;
-                                    pack.try_push(0)?;
-                                }
-                                let base_len = entries.len();
-                                self.set_pack(pack);
-                                if limit_u32(ctx, "maxTraversalDepth", u32::MAX) == u32::MAX {
-                                    ctx.charge_work(base_len as u64)?;
-                                    self.enter_target();
-                                } else {
-                                    self.put_state(1, S_PROBE as usize, base_len);
-                                }
-                            }
-                            (Phase::Load(S_PROBE), Ok(VfsReply::EntriesPlus(entries))) => {
-                                if entries.len() > self.state(1).1 {
-                                    let ix = crate::limits::index_of("maxTraversalDepth").unwrap_or(0);
-                                    return Err(MemError::Limit(crate::limits::id_of_index(ix)).into());
-                                }
-                                ctx.charge_work(self.state(1).1 as u64)?;
-                                self.enter_target();
-                            }
+                            (Phase::Load(S_WALK), Ok(VfsReply::EntriesPlus(entries))) => self.entries_reply(ctx, S_WALK, entries)?,
+                            (Phase::Load(S_PROBE), Ok(VfsReply::EntriesPlus(entries))) => self.entries_reply(ctx, S_PROBE, entries)?,
                             (Phase::Load(S_WALK) | Phase::Load(S_PROBE), Err(Code::TooLarge)) => {
                                 let ix = crate::limits::index_of("maxTraversalEntries").unwrap_or(0);
                                 return Err(MemError::Limit(crate::limits::id_of_index(ix)).into());
