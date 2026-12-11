@@ -418,7 +418,31 @@ impl Fiber {
                 });
             }
         }
-        st.f_done = true;
+        if !st.f_done {
+            st.f_done = true;
+            if let Some(fname) = st.func.as_ref().map(|f| bytes_in(f, &self.live)).transpose()? {
+                if self.vm.functions.get(&fname).is_some() {
+                    let word2 = match st.word.as_ref() {
+                        Some(w) => bytes_in(w, &self.live)?,
+                        None => bytes_in(b"", &self.live)?,
+                    };
+                    let saved = self.compgen_save_comp()?;
+                    self.compgen_setup_comp()?;
+                    let taken = core::mem::replace(st, CompgenState::new(&self.live));
+                    self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(
+                        CompgenCollect { discard: false, mode: MODE_F, state: taken, saved: Some(saved), pipe: 0, saved_fd1: None, prog: None, word: None, slot: None },
+                        &self.live,
+                    ).map_err(|(_, e)| e)?))?;
+                    let mut fargs = KVec::new_in(&self.live);
+                    fargs.try_push(bytes_in(b"compgen", &self.live)?)?;
+                    fargs.try_push(word2)?;
+                    fargs.try_push(bytes_in(b"", &self.live)?)?;
+                    let mut last = KBytes::new_in(&self.live);
+                    self.try_call_function(&fname, &mut fargs, &mut last)?;
+                    return Ok(Advance::Pushed);
+                }
+            }
+        }
         st.c_done = true;
         Ok(Advance::Finished(self.compgen_finish(st, false)?))
     }
@@ -710,6 +734,122 @@ impl Fiber {
             out.try_push(bytes_in(p, &self.live)?)?;
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    fn compgen_save_comp(&mut self) -> Result<SavedComp, Fail> {
+        let arr = |this: &Self, name: &[u8]| -> Result<Option<ShellArray>, Fail> {
+            match this.arrays.arrays.get(name) {
+                Some(a) => Ok(Some(a.try_clone_in(&this.live)?)),
+                None => Ok(None),
+            }
+        };
+        Ok(SavedComp {
+            cword: self.env.get(b"COMP_CWORD").cloned(),
+            point: self.env.get(b"COMP_POINT").cloned(),
+            line: self.env.get(b"COMP_LINE").cloned(),
+            words_env: self.env.get(b"COMP_WORDS").cloned(),
+            words_arr: arr(self, b"COMP_WORDS")?,
+            reply_env: self.env.get(b"COMPREPLY").cloned(),
+            reply_arr: arr(self, b"COMPREPLY")?,
+        })
+    }
+
+    #[inline(never)]
+    fn compgen_setup_comp(&mut self) -> Result<(), Fail> {
+        self.env.set(b"COMP_CWORD", b"-1", false)?;
+        self.env.set(b"COMP_POINT", b"0", false)?;
+        self.env.set(b"COMP_LINE", b"", false)?;
+        for name in [&b"COMP_WORDS"[..], b"COMPREPLY"] {
+            if let Some(pos) = self.env.position(name) {
+                self.env.remove_at(pos);
+            }
+            self.arrays.arrays.remove(name);
+            self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, ShellArray::Indexed(KVec::new_in(&self.live)))?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn compgen_restore_comp(&mut self, saved: SavedComp) -> Result<(), Fail> {
+        for (name, val) in [
+            (&b"COMP_CWORD"[..], saved.cword),
+            (b"COMP_POINT", saved.point),
+            (b"COMP_LINE", saved.line),
+            (b"COMP_WORDS", saved.words_env),
+            (b"COMPREPLY", saved.reply_env),
+        ] {
+            match (self.env.position(name), val) {
+                (Some(p), Some(v)) => {
+                    self.env.replace_at(p, v);
+                }
+                (Some(p), None) => {
+                    self.env.remove_at(p);
+                }
+                (None, Some(v)) => {
+                    self.env.insert(name, v)?;
+                }
+                (None, None) => {}
+            }
+        }
+        for (name, arr) in [(b"COMP_WORDS".as_slice(), saved.words_arr), (b"COMPREPLY".as_slice(), saved.reply_arr)] {
+            match arr {
+                Some(a) => {
+                    if let Some(s) = self.arrays.arrays.get_mut(name) {
+                        *s = a;
+                    } else {
+                        self.arrays.arrays.try_insert(bytes_in(name, &self.live)?, a)?;
+                    }
+                }
+                None => {
+                    self.arrays.arrays.remove(name);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn compgen_collect_reply(&mut self, st: &mut CompgenState) -> Result<(), Fail> {
+        let mut vals: Option<KVec<KBytes>> = None;
+        if let Some(arr) = self.arrays.arrays.get(b"COMPREPLY".as_slice()) {
+            match arr {
+                ShellArray::Indexed(v) if !v.is_empty() => {
+                    let mut out = KVec::new_in(&self.live);
+                    for (_, val) in v.iter() {
+                        out.try_push(bytes_in(val, &self.live)?)?;
+                    }
+                    vals = Some(out);
+                }
+                ShellArray::Assoc(v) => {
+                    let mut out = KVec::new_in(&self.live);
+                    for (_, val) in v.iter() {
+                        out.try_push(bytes_in(val, &self.live)?)?;
+                    }
+                    vals = Some(out);
+                }
+                ShellArray::Indexed(_) => {}
+            }
+        }
+        if let Some(vals) = vals {
+            for val in vals.iter() {
+                self.compgen_push_cand(st, val)?;
+            }
+            return Ok(());
+        }
+        if let Some(v) = self.env.get(b"COMPREPLY").map(|v| v.value.as_slice()) {
+            let val = bytes_in(v, &self.live)?;
+            self.compgen_push_cand(st, &val)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn compgen_step_of(a: Advance) -> Option<Step> {
+        match a {
+            Advance::Yielded => Some(Step::OutOfFuel),
+            _ => None,
+        }
     }
 
     #[inline(never)]
