@@ -188,12 +188,12 @@ struct TestFrame {
     vals: KVec<bool>,
     probe: Option<Probe>,
     parsed: bool,
-    done: Option<i32>,
+    done: i32,
 }
 
 impl TestFrame {
     fn abort(&mut self, code: i32) {
-        self.done = Some(code);
+        self.done = code;
         self.tasks.clear();
     }
 
@@ -266,10 +266,9 @@ impl TestFrame {
                             if entry { self.abort(2); } else { self.pv(false)?; }
                             return Ok(());
                         };
-                        match op {
-                            CondBinOp::Eq => o == Ordering::Equal, CondBinOp::Ne => o != Ordering::Equal, CondBinOp::Lt => o == Ordering::Less,
-                            CondBinOp::Le => o != Ordering::Greater, CondBinOp::Gt => o == Ordering::Greater, _ => o != Ordering::Less,
-                        }
+                        let mask: u8 = match op { CondBinOp::Eq => 2, CondBinOp::Ne => 5, CondBinOp::Lt => 1, CondBinOp::Le => 3, CondBinOp::Gt => 4, _ => 6 };
+                        let bit: u8 = match o { Ordering::Less => 1, Ordering::Equal => 2, Ordering::Greater => 4 };
+                        mask & bit != 0
                     }
                     _ => false,
                 };
@@ -281,7 +280,7 @@ impl TestFrame {
 
     fn step(&mut self, ctx: &mut CmdCtx<'_>, mut outcome: Option<Outcome<'_>>) -> Result<CmdPoll, Fail> {
         loop {
-            if let Some(code) = self.done { return Ok(CmdPoll::Done(code)); }
+            if self.done != 0 { return Ok(CmdPoll::Done(self.done)); }
             if let Some(probe) = self.probe.take() {
                 match probe {
                     Probe::Stat(op, mut access) => match access.poll(ctx, outcome.take())? {
@@ -333,7 +332,7 @@ impl Fiber {
         let mut args = KVec::with_capacity_in(raw.len(), &self.live)?;
         for a in raw { args.try_push(bytes_in(a, &self.live)?)?; }
         let tasks = KVec::new_in(&self.live);
-        let mut frame = TestFrame { args, nodes: KVec::new_in(&self.live), tasks, vals: KVec::new_in(&self.live), probe: None, parsed: false, done: None };
+        let mut frame = TestFrame { args, nodes: KVec::new_in(&self.live), tasks, vals: KVec::new_in(&self.live), probe: None, parsed: false, done: 0 };
         let poll = frame.step(&mut CmdCtx { fiber: self, xpg_echo: false }, None)?;
         Ok(match poll {
             CmdPoll::Done(code) => { self.last_exit = code; Flow::Next }
