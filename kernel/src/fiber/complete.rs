@@ -177,3 +177,107 @@ impl Fiber {
         Ok(())
     }
 
+    /// `complete -p` printing: borrow each spec only to build its line, then
+    /// write it out, so no whole listing is ever materialised (§4.3).
+    #[inline(never)]
+    fn print_comps(&mut self, args: &[KBytes], names: &[usize]) -> Result<(), Fail> {
+        if names.is_empty() {
+            let mut pos = 0;
+            while pos < self.vm.comps.len() {
+                let line = match self.vm.comps.get(pos) {
+                    Some((name, spec)) => Some(spec_line(Some(name), spec, &self.scratch)?),
+                    None => None,
+                };
+                pos += 1;
+                if let Some(line) = line {
+                    self.charge_work(1 + line.len() as u64 / BYTE_CHUNK as u64)?;
+                    self.write_out(Chan::Stdout, &line)?;
+                }
+            }
+            let def_line = self.vm.comp_default.as_ref().map(|d| spec_line(None, d, &self.scratch)).transpose()?;
+            if let Some(line) = def_line {
+                self.write_out(Chan::Stdout, &line)?;
+            }
+            self.last_exit = 0;
+            return Ok(());
+        }
+        for &idx in names {
+            let name = args.get(idx).map(KBytes::as_slice).unwrap_or(b"");
+            let found = self.comp_find(name)?;
+            let line = match found.and_then(|i| self.vm.comps.get(i)) {
+                Some((n, spec)) => spec_line(Some(n), spec, &self.scratch)?,
+                None => {
+                    self.comp_diag(&[b"complete: ", name, b": no completion specification"], 1)?;
+                    return Ok(());
+                }
+            };
+            self.write_out(Chan::Stdout, &line)?;
+        }
+        self.last_exit = 0;
+        Ok(())
+    }
+
+    /// `compopt`: apply the scanned `-o`/`+o` edits to each named spec.
+    #[inline(never)]
+    fn exec_compopt(&mut self, args: &[KBytes]) -> Result<(), Fail> {
+        let mut ops: KVec<(bool, usize)> = KVec::new_in(&self.scratch);
+        let mut names: KVec<usize> = KVec::new_in(&self.scratch);
+        let mut end_of_opts = false;
+        let mut i = 0;
+        while let Some(arg) = args.get(i) {
+            let a = arg.as_slice();
+            self.charge_work(1 + a.len() as u64 / BYTE_CHUNK as u64)?;
+            i += 1;
+            if end_of_opts {
+                names.try_push(i - 1)?;
+            } else if a == b"--" {
+                end_of_opts = true;
+            } else if a == b"-o" || a == b"+o" {
+                let Some(v) = args.get(i) else {
+                    return self.comp_diag(&[b"compopt: ", a, b": option requires an argument"], 2);
+                };
+                if !opt_valid(v) {
+                    return self.comp_diag(&[b"compopt: ", v, b": invalid option name"], 2);
+                }
+                ops.try_push((a == b"-o", i))?;
+                i += 1;
+            } else if a.first() == Some(&b'-') {
+                // Any other dash word is ignored (Case 47: `-onospace`, `-p`).
+            } else {
+                names.try_push(i - 1)?;
+            }
+        }
+        if names.is_empty() {
+            return self.comp_diag(&[b"compopt: not currently executing completion function"], 1);
+        }
+        for &idx in &names {
+            let name = args.get(idx).map(KBytes::as_slice).unwrap_or(b"");
+            self.charge_work(1 + name.len() as u64 / BYTE_CHUNK as u64)?;
+            if self.comp_find(name)?.is_none() {
+                self.register_spec(name, CompSpec::new_in(&self.live))?;
+            }
+            let Some(at) = self.comp_find(name)? else { continue };
+            let (_key, mut spec) = self.vm.comps.remove(at);
+            for &(add, v_idx) in ops.iter() {
+                let Some(v) = args.get(v_idx).map(KBytes::as_slice) else { continue };
+                if add {
+                    if !spec.options.iter().any(|o| o.as_slice() == v) {
+                        spec.options.try_push(bytes_in(v, &self.live)?)?;
+                    }
+                } else {
+                    let mut j = 0;
+                    while j < spec.options.len() {
+                        if spec.options.get(j).map(KBytes::as_slice) == Some(v) {
+                            drop(spec.options.remove(j));
+                        } else {
+                            j += 1;
+                        }
+                    }
+                }
+            }
+            self.vm.comps.try_insert(at, (bytes_in(name, &self.live)?, spec))?;
+        }
+        self.last_exit = 0;
+        Ok(())
+    }
+
