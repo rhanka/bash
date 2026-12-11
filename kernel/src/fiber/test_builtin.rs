@@ -20,8 +20,6 @@ enum NodeKind {
     Or(usize, usize),
 }
 
-struct Node { kind: NodeKind }
-
 enum ParseErr { TooMany, MissingParen }
 
 enum Probe { Stat(TestOp, VfsAccess), Bin(FileBinProbe) }
@@ -29,9 +27,9 @@ enum Probe { Stat(TestOp, VfsAccess), Bin(FileBinProbe) }
 #[derive(Clone, Copy)]
 enum PTask { Unary, Bin(bool), Cont(bool, Option<usize>), ContGroup(bool) }
 
-fn push_node(nodes: &mut KVec<Node>, kind: NodeKind) -> Result<usize, Fail> {
+fn push_node(nodes: &mut KVec<NodeKind>, kind: NodeKind) -> Result<usize, Fail> {
     let id = nodes.len();
-    nodes.try_push(Node { kind })?;
+    nodes.try_push(kind)?;
     Ok(id)
 }
 
@@ -81,7 +79,7 @@ fn unary_kind(w: &[u8]) -> Option<UnKind> {
     })
 }
 
-fn parse_primary(args: &[KBytes], nodes: &mut KVec<Node>, pos: &mut usize) -> Result<usize, Fail> {
+fn parse_primary(args: &[KBytes], nodes: &mut KVec<NodeKind>, pos: &mut usize) -> Result<usize, Fail> {
     if *pos + 2 < args.len() {
         if let Some(op) = binary_op_of_arg(args[*pos + 1].as_slice()) {
             let (l, r) = (*pos, *pos + 2);
@@ -101,7 +99,7 @@ fn parse_primary(args: &[KBytes], nodes: &mut KVec<Node>, pos: &mut usize) -> Re
     push_node(nodes, NodeKind::Str(i))
 }
 
-fn parse_unary(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>, stack: &mut KVec<PTask>, pos: &mut usize, val: &mut Option<usize>) -> Result<(), Fail> {
+fn parse_unary(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<NodeKind>, stack: &mut KVec<PTask>, pos: &mut usize, val: &mut Option<usize>) -> Result<(), Fail> {
     let mut flip = false;
     while *pos < args.len() && args[*pos].as_slice() == b"!" { flip = !flip; *pos += 1; }
     if *pos >= args.len() || args[*pos].as_slice() == b")" {
@@ -123,7 +121,7 @@ fn parse_unary(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>, st
     Ok(())
 }
 
-fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) -> Result<Result<usize, ParseErr>, Fail> {
+fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<NodeKind>) -> Result<Result<usize, ParseErr>, Fail> {
     let budget = ctx.live_budget().clone();
     let mut stack: KVec<PTask> = KVec::new_in(&budget);
     stack.try_push(PTask::Bin(false))?;
@@ -169,7 +167,7 @@ fn parse_descent(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) 
 
 enum TestTask { EvalNode(usize), Not, LogicNode { and: bool, rhs: usize } }
 
-fn unary2_node(args: &[KBytes], nodes: &mut KVec<Node>) -> Result<usize, Fail> {
+fn unary2_node(args: &[KBytes], nodes: &mut KVec<NodeKind>) -> Result<usize, Fail> {
     let a0 = args[0].as_slice();
     if a0 == b"!" {
         let s = push_node(nodes, NodeKind::Str(1))?;
@@ -180,20 +178,20 @@ fn unary2_node(args: &[KBytes], nodes: &mut KVec<Node>) -> Result<usize, Fail> {
 }
 
 #[inline(never)]
-fn parse_entry(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) -> Result<Result<usize, ParseErr>, Fail> {
+fn parse_entry(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<NodeKind>) -> Result<Result<usize, ParseErr>, Fail> {
     let n = args.len();
     if n == 1 { return Ok(Ok(push_node(nodes, NodeKind::Str(0))?)); }
     if n == 2 && args[0].as_slice() != b"(" { return Ok(Ok(unary2_node(args, nodes)?)); }
     match parse_descent(ctx, args, nodes)? {
         Err(e) => Ok(Err(e)),
         Ok(root) => {
-            let t = match nodes[root].kind {
+            let t = match nodes[root] {
                 NodeKind::Binary(..) if n == 3 => Some(root),
                 NodeKind::Not(inner) if n == 4 && args[0].as_slice() == b"!" => Some(inner),
                 _ => None,
             };
             if let Some(t) = t {
-                if let NodeKind::Binary(op, l, rr, _) = nodes[t].kind { nodes[t].kind = NodeKind::Binary(op, l, rr, true); }
+                if let NodeKind::Binary(op, l, rr, _) = nodes[t] { nodes[t] = NodeKind::Binary(op, l, rr, true); }
             }
             Ok(Ok(root))
         }
@@ -202,7 +200,7 @@ fn parse_entry(ctx: &mut CmdCtx<'_>, args: &[KBytes], nodes: &mut KVec<Node>) ->
 
 struct TestFrame {
     args: KVec<KBytes>,
-    nodes: KVec<Node>,
+    nodes: KVec<NodeKind>,
     tasks: KVec<TestTask>,
     vals: KVec<bool>,
     probe: Option<Probe>,
@@ -242,7 +240,7 @@ impl TestFrame {
     }
 
     fn eval_node(&mut self, ctx: &mut CmdCtx<'_>, id: usize) -> Result<(), Fail> {
-        match self.nodes[id].kind {
+        match self.nodes[id] {
             NodeKind::False => self.pv(false)?,
             NodeKind::Str(i) => { let v = !self.args[i].is_empty(); self.pv(v)?; }
             NodeKind::Not(c) => { self.pt(TestTask::Not)?; self.pt(TestTask::EvalNode(c))?; }
