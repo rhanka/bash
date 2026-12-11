@@ -67,7 +67,27 @@ alias expansion, with just-bash 3.6.0 parity except rows V31-V33 (§9).
   +4000/+1400 exceeded; existing caps pass — see REPORT.md). R10 fixed in code
   (266/266); R4 3495/3599.
 
+## Fix lot (review-131-r1, fix-forward on HEAD)
+- B1: keep `Frame::AliasPop` in `keep_undo` / `unwind_scope_exit_to` (and pop it in
+  `unwind_scopes`); audit the other frame-pop loops; return/break/continue tests.
+- B2: stop truncating argument-expansion coverage hits on alias expansion (single-shape
+  suppression of the spliced command's duplicate hits; non-single replay of saved hits).
+- B3: emit `cmd:flag:unalias:-a` and restore first-word `-a` commands to Case 26 (see EX2).
+- B4/minors: outline pass and shared helpers in `alias.rs`/`xform.rs`; `alias_value`
+  budget failures propagate; alias parse errors use the `syntax error` label.
+- Allowed for this fix lot, in addition to the paths above: `kernel/build.rs` and
+  `kernel/src/cmd/mod.rs` under `BR06b1-EX2` only; new oracle cases under
+  `test/cases/l6b1/` and direct tests in `test/parity/l6b1-s3.test.mjs`.
+
 ## Feedback Loop entries
+- `BR06b1-EX2` (conductor/owner: `acknowledge` requested via REPORT-fix.md): add the
+  single coverage feature `cmd:flag:unalias:-a` in `kernel/build.rs` (`BASE_FEATURES`, one
+  entry) and bump the feature-count assert in `kernel/src/cmd/mod.rs` tests (225 to 226).
+  Reason: review B3 — the oracle emits `cmd:flag:unalias:-a` for every `unalias` operand
+  exactly `-a`; a fiber builtin cannot emit it without a registered feature id, and neither
+  file is otherwise touched (no command spec, no dispatch change). Impact: one feature
+  string and one hit site in `exec_unalias`. Rollback: remove the feature entry, the assert
+  bump and the hit site, and re-cut the `-a` commands from Case 26.
 - `BR06b1-EX1` (conductor/owner: `acknowledge` requested via REPORT.md): `fill_array`
   in `kernel/src/fiber/vm.rs` emits `bash:expansion:word_glob` per element only on the
   plain-assignment path (`words.is_some()`), not for declare-family operands. Reason:
