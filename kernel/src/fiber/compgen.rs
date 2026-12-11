@@ -449,13 +449,11 @@ impl Fiber {
                         Some(w) => bytes_in(w, &self.live)?,
                         None => bytes_in(b"", &self.live)?,
                     };
-                    let saved = self.compgen_save_comp()?;
+                    let mut collect = core::mem::replace(st, CompgenCollect::new(&self.live)?);
+                    collect.mode = MODE_F;
+                    self.compgen_fill_saved(&mut collect)?;
                     self.compgen_setup_comp()?;
-                    let taken = core::mem::replace(st, CompgenState::new(&self.live));
-                    self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(
-                        CompgenCollect { discard: false, mode: MODE_F, state: taken, saved: Some(saved), pipe: 0, saved_fd1: None, prog: None, word: None, slot: None },
-                        &self.live,
-                    ).map_err(|(_, e)| e)?))?;
+                    self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)?))?;
                     let mut fargs = KVec::new_in(&self.live);
                     fargs.try_push(bytes_in(b"compgen", &self.live)?)?;
                     fargs.try_push(word2)?;
@@ -469,28 +467,36 @@ impl Fiber {
         if !st.c_done {
             st.c_done = true;
             if let Some(cmd) = st.cmd.as_ref().map(|c| bytes_in(c, &self.live)).transpose()? {
-                match self.compgen_parse_check(&cmd)? {
-                    Some((line, col, msg)) => {
+                match self.compgen_ast_parse(&cmd) {
+                    Ok(_) => {
+                        let idx = self.vm.pipes.len();
+                        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
+                        let saved_fd1 = core::mem::replace(&mut self.fds.std[1], FdEntry::Pipe(idx));
+                        let mut collect = core::mem::replace(st, CompgenCollect::new(&self.live)?);
+                        collect.mode = MODE_C;
+                        collect.pipe = idx;
+                        collect.saved_fd1 = saved_fd1;
+                        collect.has_fd1 = true;
+                        self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(collect, &self.live).map_err(|(_, e)| e)?))?;
+                        self.parse_and_enter(cmd, b"compgen", None, None)?;
+                        return Ok(Advance::Pushed);
+                    }
+                    Err(super::super::syntax::Error::Memory(e)) => return Err(Fail::Mem(e)),
+                    Err(super::super::syntax::Error::Work) => return Err(Fail::Work),
+                    Err(e) => {
+                        let (line, col, msg): (i64, i64, &[u8]) = match &e {
+                            super::super::syntax::Error::Lexer { line, message } => (i64::from(*line), 1, message),
+                            super::super::syntax::Error::Parser { line, col, message } => (i64::from(*line), i64::from(*col), message),
+                            _ => (1, 1, b"syntax error"),
+                        };
                         self.write_out(Chan::Stderr, b"compgen: -C: Parse error at ")?;
                         self.write_out(Chan::Stderr, super::super::expand::number(line).bytes())?;
                         self.write_out(Chan::Stderr, b":")?;
                         self.write_out(Chan::Stderr, super::super::expand::number(col).bytes())?;
                         self.write_out(Chan::Stderr, b": ")?;
-                        self.write_out(Chan::Stderr, &msg)?;
+                        self.write_out(Chan::Stderr, msg)?;
                         self.write_out(Chan::Stderr, b"\n")?;
                         st.force_exit = Some(2);
-                    }
-                    None => {
-                        let idx = self.vm.pipes.len();
-                        self.vm.pipes.try_push(KChunks::new_in(&self.out_budget))?;
-                        let saved_fd1 = core::mem::replace(&mut self.fds.std[1], FdEntry::Pipe(idx));
-                        let taken = core::mem::replace(st, CompgenState::new(&self.live));
-                        self.vm.frames.try_push(Frame::CompgenCollect(KBox::try_new_in(
-                            CompgenCollect { discard: false, mode: MODE_C, state: taken, saved: None, pipe: idx, saved_fd1: Some(saved_fd1), prog: None, word: None, slot: None },
-                            &self.live,
-                        ).map_err(|(_, e)| e)?))?;
-                        self.parse_and_enter(cmd, b"compgen", None, None)?;
-                        return Ok(Advance::Pushed);
                     }
                 }
             }
@@ -500,7 +506,7 @@ impl Fiber {
 
     /// One sorted action set: sort bytewise, dedup, prefix-filter, append.
     #[inline(never)]
-    fn compgen_emit_set(&mut self, st: &mut CompgenState, set: &mut KVec<KBytes>) -> Result<(), Fail> {
+    fn compgen_emit_set(&mut self, st: &mut CompgenCollect, set: &mut KVec<KBytes>) -> Result<(), Fail> {
         self.compgen_charge_sort(set.len())?;
         set.as_mut_slice().sort_unstable();
         let mut i = 1usize;
@@ -522,8 +528,8 @@ impl Fiber {
 
     /// The shared file listing set of the current `word` (`dirpart + name`, base prefix).
     #[inline(never)]
-    fn compgen_listing_set(&mut self, st: &CompgenState, dirs_only: bool, out: &mut KVec<KBytes>) -> Result<(), Fail> {
-        let Some(entries) = st.main_entries.as_ref() else { return Ok(()) };
+    fn compgen_listing_set(&mut self, st: &CompgenCollect, dirs_only: bool, out: &mut KVec<KBytes>) -> Result<(), Fail> {
+        let entries = &st.main_entries;
         let (dirpart, base): (&[u8], &[u8]) = match st.word.as_ref() {
             Some(w) => match w.iter().rposition(|&b| b == b'/') {
                 Some(i) => (&w[..=i], &w[i + 1..]),
@@ -547,7 +553,7 @@ impl Fiber {
     }
 
     #[inline(never)]
-    fn compgen_action_set(&mut self, st: &CompgenState, action: &[u8], out: &mut KVec<KBytes>) -> Result<(), Fail> {
+    fn compgen_action_set(&mut self, st: &CompgenCollect, action: &[u8], out: &mut KVec<KBytes>) -> Result<(), Fail> {
         match action {
             b"file" => self.compgen_listing_set(st, false, out),
             b"directory" => self.compgen_listing_set(st, true, out),
@@ -645,7 +651,7 @@ impl Fiber {
 
     /// Synchronous generators: `-o` dirnames, `-o` default, then actions in appearance order.
     #[inline(never)]
-    fn compgen_generate(&mut self, st: &mut CompgenState) -> Result<(), Fail> {
+    fn compgen_generate(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> {
         let mut set = KVec::new_in(&self.live);
         if st.opt_dirnames {
             self.compgen_listing_set(st, true, &mut set)?;
@@ -670,7 +676,7 @@ impl Fiber {
     /// `-W` steps 1-2 (snapshot-pinned): split the raw list on every current `IFS` byte
     /// (backslash escapes the next byte; empty tokens dropped), then brace-comma splitting.
     #[inline(never)]
-    fn compgen_wordlist_pieces(&mut self, st: &mut CompgenState) -> Result<(), Fail> {
+    fn compgen_wordlist_pieces(&mut self, st: &mut CompgenCollect) -> Result<(), Fail> {
         let Some(list) = st.wordlist.take() else { return Ok(()) };
         let ifs: KBytes = match self.env.get(b"IFS") {
             Some(v) => bytes_in(&v.value, &self.live)?,
@@ -743,20 +749,21 @@ impl Fiber {
             self.charge_work(1 + (tok.len() / BYTE_CHUNK) as u64)?;
             self.compgen_brace_expand(tok, &mut pieces)?;
         }
-        st.pieces = Some(pieces);
+        st.pieces = pieces;
+        st.pieces_on = true;
         Ok(())
     }
 
     /// First expandable brace group: matching close brace, at least one top-level comma.
     #[inline(never)]
-    fn compgen_brace_group(&mut self, s: &[u8]) -> Result<Option<(usize, usize, KVec<usize>)>, Fail> {
+    fn compgen_brace_group(&mut self, s: &[u8], commas: &mut [usize; 64], ncommas: &mut usize) -> Option<(usize, usize)> {
         let mut i = 0usize;
         while i < s.len() {
             match s[i] {
                 b'\\' => i += 2,
                 b'{' => {
                     let mut depth = 1usize;
-                    let mut commas = KVec::new_in(&self.live);
+                    let mut n = 0usize;
                     let mut j = i + 1;
                     let mut close = None;
                     while j < s.len() {
@@ -770,14 +777,21 @@ impl Fiber {
                                     break;
                                 }
                             }
-                            b',' if depth == 1 => commas.try_push(j)?,
+                            b',' if depth == 1 => {
+                                if n >= commas.len() {
+                                    return None;
+                                }
+                                commas[n] = j;
+                                n += 1;
+                            }
                             _ => {}
                         }
                         j += 1;
                     }
                     if let Some(c) = close {
-                        if !commas.is_empty() {
-                            return Ok(Some((i, c, commas)));
+                        if n > 0 {
+                            *ncommas = n;
+                            return Some((i, c));
                         }
                     }
                     i += 1;
@@ -785,7 +799,7 @@ impl Fiber {
                 _ => i += 1,
             }
         }
-        Ok(None)
+        None
     }
 
     #[inline(never)]
@@ -795,13 +809,15 @@ impl Fiber {
         let mut idx = 0usize;
         while idx < work.len() {
             let piece = bytes_in(&work[idx], &self.live)?;
-            let Some((open, close, commas)) = self.compgen_brace_group(&piece)? else {
+            let mut commas = [0usize; 64];
+            let mut ncommas = 0usize;
+            let Some((open, close)) = self.compgen_brace_group(&piece, &mut commas, &mut ncommas) else {
                 idx += 1;
                 continue;
             };
             let mut repl = KVec::new_in(&self.live);
             let mut prev = open + 1;
-            for (n, &c) in commas.iter().enumerate() {
+            for (n, &c) in commas.iter().take(ncommas).enumerate() {
                 let mut p = KBytes::new_in(&self.live);
                 if n == 0 {
                     p.try_extend_from_slice(&piece[..open])?;
@@ -825,45 +841,22 @@ impl Fiber {
         Ok(())
     }
 
-    /// Pre-parses `-C` text so its diagnostics keep the reference `compgen: -C:` shape.
     #[inline(never)]
-    fn compgen_parse_check(&mut self, text: &[u8]) -> Result<Option<(i64, i64, KBytes)>, Fail> {
-        let max_hd = limits::index_of("maxHeredocSize").and_then(|i| self.shell.lim.vals.get(i).copied()).unwrap_or(u64::MAX);
-        let (work_cell, work_cap) = (self.work.clone(), self.shell.lim.vals[I_WORK_UNITS]);
-        let mut charge = |u: u64| -> Result<(), ()> {
-            let next = work_cell.get().checked_add(u).ok_or(())?;
-            if next > work_cap { return Err(()); }
-            work_cell.set(next);
-            Ok(())
+    fn compgen_fill_saved(&mut self, c: &mut CompgenCollect) -> Result<(), Fail> {
+        c.sv_cword = self.env.get(b"COMP_CWORD").cloned();
+        c.sv_point = self.env.get(b"COMP_POINT").cloned();
+        c.sv_line = self.env.get(b"COMP_LINE").cloned();
+        c.sv_words_env = self.env.get(b"COMP_WORDS").cloned();
+        c.sv_words_arr = match self.arrays.arrays.get(b"COMP_WORDS".as_slice()) {
+            Some(a) => Some(a.try_clone_in(&self.live)?),
+            None => None,
         };
-        match Ast::parse(text, max_hd, &self.live, &mut charge) {
-            Ok(_) => Ok(None),
-            Err(super::super::syntax::Error::Memory(e)) => Err(Fail::Mem(e)),
-            Err(super::super::syntax::Error::Work) => Err(Fail::Work),
-            Err(super::super::syntax::Error::Lexer { line, message }) => Ok(Some((i64::from(line), 1, bytes_in(&message, &self.live)?))),
-            Err(super::super::syntax::Error::Parser { line, col, message }) => {
-                Ok(Some((i64::from(line), i64::from(col), bytes_in(&message, &self.live)?)))
-            }
-        }
-    }
-
-    #[inline(never)]
-    fn compgen_save_comp(&mut self) -> Result<SavedComp, Fail> {
-        let arr = |this: &Self, name: &[u8]| -> Result<Option<ShellArray>, Fail> {
-            match this.arrays.arrays.get(name) {
-                Some(a) => Ok(Some(a.try_clone_in(&this.live)?)),
-                None => Ok(None),
-            }
+        c.sv_reply_env = self.env.get(b"COMPREPLY").cloned();
+        c.sv_reply_arr = match self.arrays.arrays.get(b"COMPREPLY".as_slice()) {
+            Some(a) => Some(a.try_clone_in(&self.live)?),
+            None => None,
         };
-        Ok(SavedComp {
-            cword: self.env.get(b"COMP_CWORD").cloned(),
-            point: self.env.get(b"COMP_POINT").cloned(),
-            line: self.env.get(b"COMP_LINE").cloned(),
-            words_env: self.env.get(b"COMP_WORDS").cloned(),
-            words_arr: arr(self, b"COMP_WORDS")?,
-            reply_env: self.env.get(b"COMPREPLY").cloned(),
-            reply_arr: arr(self, b"COMPREPLY")?,
-        })
+        Ok(())
     }
 
     #[inline(never)]
