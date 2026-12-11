@@ -239,57 +239,61 @@ Input outside the stage that a build implements ends the exec with status 2 and 
 `sh2: unsupported` on standard error, before any command of that statement runs. There is no fallback to
 the current VM: a measured run never mixes the two interpreters.
 
-### 3.8 The corpus is the definition of "the same features"
+### 3.7 Corpus
 
-The slice is defined in executable form. Both sides run the same scripts and must give the same results.
+A case is a script, optional standard input, an optional filesystem fixture and optional limit overrides.
+Its result is standard output, standard error, exit status and limit name. Each case belongs to one class:
 
-- **Cases.** A case is a script, optional standard input, an optional filesystem fixture and optional limit
-  overrides. The result is standard output, standard error, exit status and limit name.
-- **Hand-written set C.** At least 20 cases for S0, 60 more for S1 and 40 more for S2. At least 15 % are
-  error cases: unknown command, missing file, invalid option, each of the four limits.
-- **Generated set G.** 2,000 scripts from a seeded generator over the grammar of 3.2 and the builtin
-  surfaces of 3.5, split by stage in the proportions of C. The generator and its seed are committed; the
-  scripts are not.
-- **Expected results.** Today's shipped core at the base commit of the spike, through the public facade.
-  Today's core is the comparison baseline here; just-bash stays the parity authority for the product.
-- **Filesystem.** Every case runs with its working directory on a host mount backed by one first-party
-  in-memory JS object, so each file operation of `wc` and `ls` reaches the host as a request on both sides
-  (confirmation point P3). The prototype has no file store of its own.
-- **Stage corpora.** `C0`, `C1` and `C2` are cumulative: `C1` contains `C0`, and `C2` contains `C1`. The
-  same holds for `G0`, `G1` and `G2`.
+| Class | Content | Requirement on `sh2` | Used for |
+|---|---|---|---|
+| `ok` | input inside the stage, status 0 or a plain non-zero status | equals the expected result | baselines, timing, verdict |
+| `err` | input inside the stage that is erroneous: syntax error, unknown command, missing file, invalid option of a command, each limit | equals the expected result | baselines, verdict |
+| `unsupported` | input outside the stage | rejection contract of 3.6 | verdict only; never in a baseline, never timed |
 
-## 4. Architecture to prototype
+An invalid option is always class `err`: every command of the corpus is either today's command behind the
+interface or a program that implements the complete surface of 3.4.
+
+- **Replay set.** The 120 case ids frozen by spike C0, committed by lot BC-0, with their committed
+  expectations. The report also classifies every committed case of `test/cases/l2` to `l5` as pass, fail or
+  `unsupported`, per stage build.
+- **Hand-written set.** For each of A, B, C, D and P: at least 40 cases, of which at least 20 % are
+  class `err`. A further 40 cases are class `unsupported`.
+- **Generated set G.** 2,000 scripts per stage from a seeded generator over the stage grammar. The generator
+  and its seed are committed; the scripts are not.
+- **Fresh-seed set G'.** 2,000 scripts from a seed that does not exist while `sh2` is written: the first
+  eight hexadecimal digits of the last commit of lot BC-7. It runs once, in lot BC-10 (risk K15).
+- **Expected results.** The committed expectation where one exists; otherwise today's core at the base
+  commit, through the public facade. just-bash stays the parity authority for the product.
+- **Filesystem.** File cases run with the working directory on a host mount backed by one first-party
+  in-memory JS object, so file operations reach the host as requests with either interpreter (point PT3).
+- **Stage corpora** are cumulative, like the stage builds.
+
+## 4. What stage C adds to `sh2`
 
 ### 4.1 Principles
 
-1. **One interpreter.** A single dispatch loop executes every program: the script compiler, the shell
-   semantics, the builtins and the compiled user script. It is the only resumable code (SZ R6).
-2. **Programs are data.** Programs are assembled at build time into one image, embedded as read-only bytes.
-   Adding behaviour adds image bytes; it adds Rust only when a new primitive is needed.
-3. **No per-byte interpretation.** Bytecode iterates over tokens, words, records and chunks. Loops over
-   bytes (scanning, splitting, counting, copying, comparing) are Rust primitives driven by small tables.
-4. **No continuation in Rust.** Between two instructions the native stack is empty and every piece of state
-   is in the machine. Suspension is "keep the program counter and return" (4.5).
-5. **Accounting in the substrate.** Fuel, work, memory, output and loop charges are taken by primitives.
-   A program cannot skip a charge (4.6).
-6. **Fail closed.** Every operand is checked when used. A malformed instruction is a kernel error, never
-   undefined behaviour (4.9).
+1. **One loop.** A single dispatch loop executes compiled scripts and, in stage P, shipped routines. It is
+   the only resumable code (SZ R6).
+2. **No continuation in Rust.** Between two instructions the native stack is empty and all state is in the
+   machine. At run time nothing recurses natively; the front end recurses under the depth limit (SZ 6.3).
+3. **Accounting in the loop.** Fuel, work, loop, command, output and memory charges follow the rules of 4.5.
+4. **No per-byte interpretation.** Bytecode iterates over tokens, words, records and chunks. Loops over
+   bytes are Rust.
+5. **Commands are not ported.** Today's commands run unmodified behind one interface (4.6).
+6. **Fail closed.** Every operand is checked when used; a malformed instruction is a kernel error.
 
-### 4.2 Machine state
+### 4.2 Build and selection
 
-| Part | Content | Notes |
-|---|---|---|
-| Frame stack | records of code id, program counter, slot base | fixed cap, sized so that the compiler's depth cap (4.7) is always reached first; overflow is a kernel error |
-| Slot stack | typed values: `nil`, 64-bit integer, byte string (arena span), list (handle) | a frame addresses at most 32 slots |
-| Arena | bump region for strings and lists, with mark and release | released only at explicit marks: after each simple command and each loop iteration; growth is charged to the live budget |
-| Variable store | name to value, plus a save stack for temporary assignments | one byte-keyed table, no generic container (SZ R1) |
-| Streams | standard input cursor, output buffers for fd 1 and 2, stack of pipeline buffers | the sequential pipeline model of 2.3 |
-| Chunk under construction | code bytes and constant pool of the script being compiled | becomes an executable chunk at `RUN` |
-| Host slot | pending request, epoch, reply | one request at a time (4.5) |
-| Meters | fuel, work, loop iterations, command count, output bytes, live bytes | 4.6 |
-
-Containers are byte-erased: one growable byte buffer type and one table type serve every use. The allocator
-is a first-party bump allocator over `memory.grow` with a ceiling. The crate does not link `alloc`.
+- **Feature.** A cargo feature `sh2` of the kernel crate compiles the interpreter. It replaces the retention
+  flag of the spike (`ENABLED`, `sh2_keep`, `Noop`), which is removed. Without the feature the core is
+  byte-identical to the base build (sha256 printed by `tools/build.mjs`).
+- **Stage features.** `sh2` alone is stage A; `sh2-b`, `sh2-c`, `sh2-d` add the stages, each implying the
+  previous one; `sh2-p` implies `sh2-c`. All stage builds come from one commit.
+- **Selector.** In a feature build both interpreters are linked. A reserved environment entry of the exec,
+  `SENTROPIC_INTERP=sh2`, selects `sh2`; the fiber reads it at spawn and removes it from the variable store.
+  No ABI, WIT or host file changes (point PT11). The default is the current VM.
+- **Loading.** Feature builds and reduced modules load through the facade's internal kernel option, the
+  mechanism of `test/kt.mjs`.
 
 ### 4.3 Image and encoding
 
