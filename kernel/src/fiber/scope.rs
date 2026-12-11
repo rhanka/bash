@@ -406,7 +406,7 @@ impl Fiber {
 impl Fiber {
     /// Writes `bash: ` and `parts` as one stderr line and sets the status (§8.2 rule 1).
     #[inline(never)]
-    pub(super) fn diag(&mut self, parts: &[&[u8]], code: i32) -> Result<(), Fail> {
+    pub(in crate::fiber) fn diag(&mut self, parts: &[&[u8]], code: i32) -> Result<(), Fail> {
         let len = 7 + parts.iter().map(|p| p.len()).sum::<usize>();
         if !self.out_len_ok(len as u64) {
             return Err(Fail::Output);
