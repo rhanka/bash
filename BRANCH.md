@@ -73,10 +73,16 @@ and this list is the spec-issue report:
    pipeline/substitution isolation via the `ShellState` clone.
 9. Bare `-p` order is insertion order (Case 44: `delta` before `alpha`),
    so `Vm.comps` is an insertion-ordered vec rather than the `KMap` named
-   in §4.2 (measured ~1.3 KB raw smaller; observable behaviour identical).
-   Relatedly, the registry is saved only at `(...)` subshell boundaries —
-   putting it in `ShellState` would also isolate pipelines/substitutions,
-   which item 8 shows the reference does not do.
+   in §4.2. Specs are stored as encoded byte blobs in a
+   `KVec<(KBytes, KBytes)>` (plus one blob for `-D`): the size gate's r10
+   ceiling equals the base count, so the slice may add zero new drop-glue
+   types, which rules out a `CompSpec` struct, its `Option<KBox<_>>`
+   default, and registry tuples (each measured as new glue). Observable
+   behaviour is identical. Relatedly, the registry is saved only at `(...)`
+   subshell boundaries — putting it in `ShellState` would also isolate
+   pipelines/substitutions, which item 8 shows the reference does not do.
+   The `fd_sched.rs` subshell site (a `vm.rs` submodule) gets the same
+   two-line save wiring the `vm.rs` site has.
 
 ## Feedback Loop
 - subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
