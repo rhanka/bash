@@ -1,20 +1,25 @@
-# fix: bring R6 large-function count back within ceiling
+# Fix: merge-train 2 integration regressions
 
 ## Objective
-CI fails size rule R6 ("23 exceeds ceiling 21"): functions above 6000 B on the
-named core. Outline cold arms of the new offenders into `#[inline(never)]`
-helpers so the count is at most 21, with no behaviour change.
+Restore near-ceiling cancellation, instance-local trap handling, and mounted
+listing work accounting on PR #141 while preserving approved parity behavior.
 
 ## Scope / Guardrails
-- Scope limited to `kernel/src/**` outlining/splitting only, plus this file.
-- Work in a lane clone under the worktree `tmp/`; shared `cargo-target` only.
-- Commits via `make commit`; no AI/agent attribution (hook + CI).
+- Use the lane clone and shared Cargo targets for release builds.
+- Commit with the attribution hook enabled. Deliver a fast-forward bundle.
+- Keep R6 at or below 21 and measure the core gzip and R4 deltas.
 - Zero Python. All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `kernel/src/**`
+  - `host/core/**`
+  - `test/l1b-kernel.test.mjs`
+  - `test/l1b-membrane.test.mjs`
+  - `test/la1-shell.test.mjs`
+  - `test/cases/train2-fix/**`
+  - `test/parity/train2-fix.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `size-budget.json`
   - `tools/size-gate.mjs`
@@ -25,22 +30,20 @@ helpers so the count is at most 21, with no behaviour change.
   - `.githooks/**`
   - `LICENSE`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `tools/wasm-sections.mjs`
+  - `DIVERGENCES.md`
+  - `test/parity/exclusions.json`
 - **Exception process**:
-  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Declare exception ID `BR141-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- subagent/agent: `blocked` / `deferred` / `cancelled` / `attention`
-- conductor/owner: `clarification` / `acknowledge` / `refuse`
+- The lane brief specifies scoped verification and bundle delivery.
 
 ## Plan / Todo (lot-based)
 - [ ] **Lot 0 — Baseline & constraints**
-  - [ ] Build the named core as `size-budget.json:namedCoreBuild` says.
-  - [ ] List functions above 6000 B; compare with `origin/main` for the new ones.
-- [ ] **Lot 1 — Outline new R6 offenders**
-  - [ ] Move cold arms into separate `#[inline(never)]` functions; no behaviour change.
-  - [ ] Lot gate: named-core R6 count at most 21; R1/R3/R4/R5/R10 within ceilings.
-- [ ] **Lot N — Final validation**
-  - [ ] Kernel cargo tests for touched modules; parity suites of touched commands.
-  - [ ] `node tools/build.mjs` builds; report `tmp/REPORT-r6.md` with counts and gzip delta.
+  - [ ] Reproduce the three failures and attribute them to first-parent changes.
+- [ ] **Lot 1 — Integration fixes**
+  - [ ] Preserve cancellation output, trap isolation, and mounted listing limits.
+- [ ] **Lot 2 — Final validation**
+  - [ ] Run the release build, scoped Node and kernel tests, and size measurements.
+  - [ ] Verify the fast-forward bundle and write the lane report.
