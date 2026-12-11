@@ -161,14 +161,15 @@ impl Fiber {
         Ok(self.env.get(&key).is_some_and(|e| !e.value.is_empty()))
     }
 
-    fn alias_value(&mut self, name: &[u8]) -> Result<Option<KBytes>, Fail> {
+    /// The alias value, or empty when absent (a present value is never empty).
+    fn alias_value(&mut self, name: &[u8]) -> Result<KBytes, Fail> {
         if !self.alias_present(name)? {
-            return Ok(None);
+            return Ok(KBytes::new_in(&self.live));
         }
         let key = alias_key(name, &self.live)?;
         match self.env.get(&key) {
-            Some(value) if !value.value.is_empty() => Ok(Some(bytes_in(&value.value, &self.scratch)?)),
-            _ => Ok(None),
+            Some(value) if !value.value.is_empty() => Ok(bytes_in(&value.value, &self.scratch)?),
+            _ => Ok(KBytes::new_in(&self.live)),
         }
     }
 
@@ -287,7 +288,10 @@ impl Fiber {
         if ast.bytes(*span) != name {
             return Ok(false);
         }
-        let Some(mut eff_value) = self.alias_value(name)? else { return Ok(false) };
+        let mut eff_value = self.alias_value(name)?;
+        if eff_value.is_empty() {
+            return Ok(false);
+        }
         let mut eff_name = bytes_in(name, &self.live)?;
         let mut skip = 0usize;
         let mut shape = self.value_shape(&eff_value);
@@ -302,7 +306,8 @@ impl Fiber {
                     let f0 = bounds.first().copied().unwrap_or(0);
                     let f1 = bounds.get(1).copied().unwrap_or(args.len());
                     if f1 == f0 + 1 && args.get(f0).is_some_and(|f| f.as_slice() == fname) {
-                        if let Some(v2) = self.alias_value(fname)? {
+                        let v2 = self.alias_value(fname)?;
+                        if !v2.is_empty() {
                             eff_name = bytes_in(fname, &self.live)?;
                             eff_value = v2;
                             skip = 1;
@@ -362,7 +367,7 @@ impl Fiber {
             let sc_id = crate::cmd::coverage_id("bash:cmd:SimpleCommand");
             let wg_id = crate::cmd::coverage_id("bash:expansion:word_glob");
             let cov_len = self.coverage.len();
-            let mut saved: KVec<u16> = KVec::new_in(&self.scratch);
+            let mut saved: KVec<usize> = KVec::new_in(&self.scratch);
             for seg in 0..=cov_bounds.len() {
                 let from = (if seg == 0 { cov_mark } else { cov_bounds[seg - 1] }).clamp(cov_mark.min(cov_len), cov_len);
                 let to = (if seg < cov_bounds.len() { cov_bounds[seg] } else { cov_len }).clamp(from, cov_len);
@@ -376,7 +381,7 @@ impl Fiber {
                         dropped_wg = true;
                         continue;
                     }
-                    saved.try_push(id)?;
+                    saved.try_push(id as usize)?;
                 }
             }
             self.coverage.truncate(cov_mark.min(self.coverage.len()));
@@ -384,7 +389,7 @@ impl Fiber {
             self.hit_coverage("bash:expansion:word_glob")?;
             self.hit_coverage("bash:builtin:eval")?;
             for id in saved.as_slice() {
-                self.hit_coverage_id(*id)?;
+                self.hit_coverage_id(u16::try_from(*id).unwrap_or(0))?;
             }
         }
         let live_text = bytes_in(&text, &self.live)?;
