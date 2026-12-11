@@ -78,6 +78,12 @@ alias expansion, with just-bash 3.6.0 parity except rows V31-V33 (§9).
 - Allowed for this fix lot, in addition to the paths above: `kernel/build.rs` and
   `kernel/src/cmd/mod.rs` under `BR06b1-EX2` only; new oracle cases under
   `test/cases/l6b1/` and direct tests in `test/parity/l6b1-s3.test.mjs`.
+- Done (see `tmp/REPORT-fix.md` in the worktree): B1 `ab7740c1f`, B3 `8367d104b`,
+  B2 `6d65486a8` + cases, minors/size `53d3d2ef1`, R10 storage `b4576e13e`.
+  Exit measurement (gate judges, base `1b6d32f3a2`): raw 1006382 / gz 406677 vs
+  base 987484 / 399392 (delta +17898 / +7285; pre-fix PR was +15345 / +5936).
+  All caps and rules r1-r10 pass (R4 3501/3599, R10 266/266); only the no-growth
+  rows fail, which need a conductor raise (B4 escalation, unchanged).
 
 ## Feedback Loop entries
 - `BR06b1-EX2` (conductor/owner: `acknowledge` requested via REPORT-fix.md): add the
