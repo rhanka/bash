@@ -1,6 +1,6 @@
 {
   "case": "l9b-s3/26-pipelines",
-  "caseHash": "56cdadf5c2677ae421a0584e3bbb702360ad912d984fbd1cf9a696083c0cb7cc",
+  "caseHash": "a868ae9d1b6295d89bfaa3d616d5d21135f0fc31cb33434f89038fadb07dc4ac",
   "engine": {
     "name": "just-bash",
     "version": "3.6.0"
@@ -167,6 +167,26 @@
       "exitCode": 0,
       "stderr": "",
       "stdout": "d1f\nc1f\nb1f\na1f\n"
+    },
+    {
+      "env": {
+        "?": "0",
+        "BASHOPTS": "globskipdots",
+        "HOME": "/",
+        "HOSTNAME": "localhost",
+        "HOSTTYPE": "x86_64",
+        "IFS": " \t\n",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "OLDPWD": "/home/user",
+        "OPTIND": "1",
+        "OSTYPE": "linux-gnu",
+        "PATH": "/usr/bin:/bin",
+        "PWD": "/home/user",
+        "SHELLOPTS": "braceexpand:hashall:interactive-comments"
+      },
+      "exitCode": 0,
+      "stderr": "",
+      "stdout": "f1d\tf1d\nf1c\tf1c\nf1b\tf1b\nf1a\tf1a\n"
     }
   ]
 }

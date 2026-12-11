@@ -34,6 +34,9 @@
     },
     {
       "script": "rev f1.txt | tac"
+    },
+    {
+      "script": "paste f1.txt f1.txt | tac"
     }
   ]
 }

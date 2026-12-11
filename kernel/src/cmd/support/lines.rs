@@ -1,5 +1,5 @@
 //! One line index for the whole-input filters of spec L9b section 4.2 (slice S3):
-//! `tac`, `rev`, `nl` and `uniq` agree byte for byte on what a line is.
+//! `tac`, `rev`, `nl`, `uniq` and `paste` agree byte for byte on what a line is.
 //! The five commands share the `head`/`tail` frame type (`slice::SliceFrame`),
 //! so the slice pays no extra frame instantiation and a frame dropped while
 //! suspended drops every buffer through the one existing drop glue.
@@ -98,9 +98,12 @@ pub(crate) const K_UNIQ: u8 = 0;
 pub(crate) const K_TAC: u8 = 1;
 pub(crate) const K_REV: u8 = 2;
 pub(crate) const K_NL: u8 = 3;
+pub(crate) const K_PASTE: u8 = 4;
 
-/// The resumable frame of the three S3 filters: the shared slice frame, with
-/// its field groups filled only by the command that reads them.
+/// The resumable frame of the S3 filters: the shared slice frame, with
+/// its field groups filled only by the command that reads them. `paste`
+/// acquires through `inputs` like the others, but cancels all output when
+/// any operand failed (section 5.17.2).
 pub(crate) type LineFrame = super::slice::SliceFrame;
 pub(crate) use super::slice::line_frame;
 
