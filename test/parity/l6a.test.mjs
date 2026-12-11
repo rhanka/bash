@@ -80,7 +80,7 @@ test("l6a/13-unset-scoping-cells-tempenv (V37): declare -p half deferred, scopin
   assert.deepEqual(await run('x=global; f(){ unset x; echo "in:$x"; }; x=temp f; echo "out:$x"'), ["in:global\nout:global\n", "", 0]);
 });
 
-test("l6a/40-div-unset-var-first (V42): variable first, function kept", async () => {
+test("l6a/40-div-unset-var-first (V54): variable first, function kept", async () => {
   assert.deepEqual(
     await run('both(){ echo fn_ok; }; both=val; unset both; echo "v=[${both-u}]"; both; unset -v both; both; unset both; both 2>/dev/null; echo "gone:$?"; declare decl_only; decl_only(){ echo fn2_ok; }; unset decl_only; decl_only'),
     ["v=[u]\nfn_ok\nfn_ok\ngone:127\nfn2_ok\n", "", 0],

@@ -1,0 +1,36 @@
+{
+  "id": "l9b-s6/24-stat-operands",
+  "title": "missing middle operand, dot and root, trailing -c",
+  "tags": [
+    "s6",
+    "stat"
+  ],
+  "cwd": "/home/user",
+  "files": {
+    "/home/user/a.txt": "alpha\n",
+    "/home/user/b.txt": "beta\n",
+    "/home/user/d/f.txt": "eff\n",
+    "/home/user/d/sub/g.txt": "gee\n",
+    "/home/user/modefile": {
+      "content": "M\n",
+      "mode": 384
+    }
+  },
+  "steps": [
+    {
+      "script": "stat missing.txt"
+    },
+    {
+      "script": "stat -c '%n' a.txt missing.txt d"
+    },
+    {
+      "script": "stat -c '%F' ."
+    },
+    {
+      "script": "stat -c '%F' /"
+    },
+    {
+      "script": "stat -c"
+    }
+  ]
+}

@@ -18,7 +18,8 @@
     "l5/79-redir-subshell-and-unlink-identity": "V22",
     "l5/81-div-rematch-array-cap": "V26",
     "l5/84-dispatch-posix-special-fndef": "V46",
-    "l6a/13-unset-scoping-cells-tempenv": "V37"
+    "l6a/13-unset-scoping-cells-tempenv": "V37",
+    "l16ca/22-empty-operand-a": "V42"
   },
   "divergences": {
     "V11": "sandbox",
@@ -45,7 +46,7 @@
     "V37": "deferred-l6a-1b",
     "V38": "deferred-l6a-1b",
     "V41": "deferred-l6a-1b",
-    "V42": "upstream-defect",
+    "V42": "sandbox",
     "V43": "upstream-defect",
     "V44": "sandbox",
     "V45": "upstream-defect",
@@ -56,6 +57,7 @@
     "V50": "sandbox",
     "V51": "upstream-defect",
     "V52": "sandbox",
-    "V53": "sandbox"
+    "V53": "sandbox",
+    "V54": "upstream-defect"
   }
 }
