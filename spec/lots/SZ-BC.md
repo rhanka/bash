@@ -567,51 +567,66 @@ data, the bytecode image and the retained Rust code stay inside every measured f
 
 ### 5.3 Size quantities
 
-All are gzip-9 sizes of optimized files, or differences of two of them. A reduced module passes its corpus.
+Every quantity is the gzip-9 size of a measured module, or a difference of two of them. A lower-case name
+is the size of the module of the same name.
 
-| Quantity | Definition |
-|---|---|
-| `floor` | `stub(A_old + A_new)`, taken on the same build as the module it is subtracted from |
-| `W_full` | `stub(A_new)` of `K`, minus `floor`: today's interpreter, complete |
-| `W_n`, n in A, B, C, D | `red(A_old, corpus n run on the current VM)` with `A_new` stubbed, minus `floor` |
-| `S_n` | `K[n]` with `A_old` reduced to what corpus n executes when `sh2` is selected and `A_new` left whole, minus `floor` |
-| `F_P` | `S` of build `prog0` minus `S_C` |
-| `m_wc`, `m_cut` | `S` of `prog1` minus `S` of `prog0`; `S` of `prog2` minus `S` of `prog1` |
-| `W_wc`, `W_cut` | today's commands: `stub(A_new)` minus `stub(A_new + A_x)`, on `K` |
-| Buckets | successive stubs of `A_old`, `A_cmd`, `A_eng`, `A_abi` on `stub(A_new)` of `K`; a bucket is the decrease of its step; `REST` is what remains |
+| Quantity | Definition | Reading |
+|---|---|---|
+| `c_n`, n in A, B, C, D | size of `C[n]` | today's interpreter at stage n, in a whole core |
+| `c_full` | size of `K0r` | the complete current core |
+| `n_n` | size of `N[n]` | `sh2` at stage n, in a whole core |
+| `G_n` | `c_n - n_n` | saving of the replacement at stage n |
+| `s_AB`, `s_BC`, `s_CD` | `(n_B - n_A) / (c_B - c_A)`, and so on | bytes of `sh2` per byte of today's interpreter, per stage step |
+| `F_P` | `p0 - nat` | routine machinery and generic primitives, empty image |
+| `m_wc`, `m_cut` | `p1a - p0`, `p2a - p1` | cost of adding one program: routine, image bytes, table entry, dedicated primitive |
+| `w_wc`, `w_cut` | `p1a - p1`, `p2a - p2` | bytes that leave the file with the Rust command |
+| `G_P` | `nat - p2` | saving of the program replacement, as built |
 
-- **`S_n` carries every check of `sh2`**; `W_n` has lost the branches of today's code that the corpus does
-  not reach. The densities of 5.4 are therefore high readings. The symmetric figure (`A_new` reduced too) is
-  reported as a diagnostic and never used in a threshold.
-- **Buckets are mutually exclusive by construction**: they are the steps of one sequence and sum to the
-  file. A helper used by several areas falls into the last of them in that order. The order is fixed here.
-- **Control.** `stub(A_new)` of `K` must be within 1 % of `K0`. Otherwise the feature build distorts
-  today's interpreter and every baseline is invalid.
-- **Diagnostics, never in a threshold:** raw code and data bytes; function-body bytes per area; the
-  function-list figure of SZ 6.4; bytes per non-test line of `sh2` (SZ 7).
+- **Identity.** `G_P = w_wc + w_cut - m_wc - m_cut - F_P`, exactly: the six builds form one chain.
+- **Denominators.** A ratio exists only if its denominator is large enough: at least 6,000 B for each of
+  `c_B - c_A`, `c_C - c_B` and `c_D - c_C`; at least 1,500 B for `w_cut`; `c_full - c_D` above zero. A ratio
+  that does not exist passes no row and fails no row (6.2).
+- **No direction is claimed.** `N[n]` keeps all of `sh2`, while `C[n]` has lost the branches of today's
+  interpreter that the corpus does not reach. Gzip is not additive, so this does not make a ratio a bound.
+  The rows use `N[n]`; the report gives every quantity a second time with `N*[n]`.
+- **Control.** The retention construct costs at most 1 % of the size of `K0`, and the check of step 6 of
+  5.2 holds for every comparison.
+- **Diagnostics, never in a threshold or a gate:** raw code and data bytes; function-body bytes per area;
+  stub readings (`c_full` minus the size of `stub(A_old)` as a reading of today's interpreter; the buckets
+  of `A_cmd`, `A_eng`, `A_abi` by successive stubs); the function-list figure of SZ 6.4; bytes per non-test
+  line of `sh2` (SZ 7).
 
-**Calibration gate KA (end of lot BC-2c).** Every baseline comes from the current VM, so all of them are
-measurable before `sh2` changes. The lot publishes `floor`, `W_full`, `W_A` to `W_D`, `W_wc`, `W_cut` and
-the buckets. The experiment continues only if `W_D >= 0.20 x W_full`, each stage step (`W_B - W_A`,
-`W_C - W_B`, `W_D - W_C`) is at least `0.03 x W_full`, and `W_cut >= 1,500 B`. Otherwise the conductor
-returns to the owner with the table (question Q3).
+**Calibration gate KA (end of lot BC-2c).** `c_A` to `c_D` and `c_full` come from the current VM, so they
+are measurable before `sh2` changes. The lot publishes them with the diagnostics. The experiment continues
+only if the three interpreter denominators exist and `c_D - c_A >= 0.20 x (c_full - c_A)`, an extrapolation
+factor of at most 5. Otherwise the conductor returns to the owner with the table (question Q3). The lot
+also sets the stub reading of today's interpreter against the 212,600 B on which threshold Z1 rests (6.2).
+A distance above 15 % goes to the owner with the table, before any size of `sh2` exists (question Q1).
 
 ### 5.4 Density, projection and hold-out
 
-- **Stage ratio.** `r = S_D / W_D`: the whole stage D interpreter, fixed part included, against today's
-  bytes for the same corpus. This is the owner's example measure and needs no extrapolation.
-- **Fit.** `rho = (S_C - S_A) / (W_C - W_A)` and `F = S_A - rho x W_A`. The residual at B is reported.
-  `rho_max` is the largest of the three stage-to-stage slopes (A to B, B to C, C to D).
-- **Freeze.** `F` and `rho` are computed by the CI run that closes lot BC-6 and committed before lot BC-7
-  starts.
-- **Hold-out.** `S_D_pred = F + rho x W_D` and `e_D = (S_D - S_D_pred) / S_D_pred`.
-- **Projection.** Central: `INT_proj = F + rho x W_full`. Pessimistic:
-  `INT_pess = max(S_D, S_D_pred) + rho_max x (W_full - W_D)`, which is never below the central value.
-- **When the projection is `unproven`.** If `W_D < 0.20 x W_full` (extrapolation factor above 5), or if
-  `e_D > +0.15` (the fit underestimates the hold-out). An `unproven` projection cannot pass. With
-  `e_D < -0.15` the projection is kept and flagged as an upper reading.
-- **Programs.** `rho_cut = m_cut / W_cut`. `rho_wc = m_wc / W_wc` is reported only, since `wc` relies on a
-  dedicated primitive.
+- **Stage density.** `r = (n_D - n_A) / (c_D - c_A)`, with `G_A` for the fixed part: the growth of the
+  replacement from A to D per byte of today's growth, and the saving already present at stage A.
+- **Fit.** `rho = (n_C - n_A) / (c_C - c_A)`. `rho_min` and `rho_max` are the smallest and the largest of
+  `s_AB`, `s_BC` and `s_CD`.
+- **Freeze.** `rho`, `n_A` and `c_A` are computed by the CI run that closes lot BC-6 and committed before
+  lot BC-7 starts.
+- **Hold-out.** `n_D_pred = n_A + rho x (c_D - c_A)` and `e_D = (n_D - n_D_pred) / (n_D_pred - n_A)`.
+- **Projection of the whole core.** Central: `CORE_proj = n_A + rho x (c_full - c_A)`. Pessimistic:
+  `CORE_pess = max(n_D, n_D_pred) + rho_max x (c_full - c_D)`, never below the central value. Savings:
+  `SAVE_proj = c_full - CORE_proj` and `SAVE_pess = c_full - CORE_pess`.
+- **Measured bound.** `SAVE_D = c_full - n_D` is the saving if the rest of the language cost nothing. It
+  is a difference of two measured files and involves no fit.
+- **Validity of the projection.** The projection exists only if neither condition below holds.
+  - `unproven`: `e_D > +0.15`, the fit underestimates the hold-out.
+  - `unstable`: a stage slope is zero or negative; or the central formula evaluated with `rho_min` and
+    with `rho_max` gives savings that differ by more than `0.20 x SAVE_proj`.
+
+  With `e_D < -0.15` the projection is kept and flagged as an upper reading of the core.
+- **Programs.** `rho_cut = m_cut / w_cut`, which exists only if `w_cut >= 1,500 B` and `m_cut > 0`.
+  `rho_wc = m_wc / w_wc` is reported only, since `wc` relies on a dedicated primitive. The report also
+  gives `G_P` and the break-even count `F_P / (w_cut - m_cut)`: the number of commands like `cut` that pay
+  for the machinery.
 
 ### 5.5 How `sh2` and the families add up to 176,000 B
 
@@ -622,28 +637,29 @@ the removal of the snapshot (OD12).
 | Term | Budget | Evidence so far | Measured by |
 |---|---:|---|---|
 | JS graph | 29,000 | 31,844 today (M) | probe A7p (flat ABI), not this lot |
-| Interpreter | 41,410 | spike: 25,100 B raw projected, about 10,300 B gzip (E, low reading) | this lot: `INT_proj`, `INT_pess` |
-| Rest of the core | 24,190 | no measure from C0 or B1 | this lot reports today's buckets; SZ-A, C7 and C13 reduce them |
+| Interpreter | 41,410 | spike: 25,100 B raw projected, about 10,300 B gzip (E, low reading) | this lot: `SAVE_proj`, `SAVE_pess` (row Z1) |
+| Rest of the core | 24,190 | no measure from C0 or B1 | not this lot: SZ-A, C7 and C13; the stub buckets are a diagnostic |
 | Families | 74,500 | B1: at most 511 B raw per module (L), so 13 modules cost under 2,800 B gzip (E); the commands inside keep today's density | G-B1, trigger T1 (SZ P10), and the program track here |
 | Reserve | 5,000 | — | owner |
 
 - **What each spike contributes.** C0 can only lower the interpreter term. B1 moves bytes out of the core
   at a small fixed cost per module and shortens the cold path; it lowers no total. Neither reduces the
   bytes of the commands themselves: that is SZ P10, and the program track here.
-- **Headroom.** `H_int = 41,410 - INT_pess`. If the spike's projection held, `H_int` would be about
-  31,000 B (E). The report sets `H_int` against the known gaps of the other terms, first of all the `re`
+- **Headroom.** `H_int = SAVE_pess - 171,000 B` (6.2). If the spike's projection held, `H_int` would be
+  about 31,000 B (E). The report sets `H_int` against the known gaps of the other terms, first of all the `re`
   family: built from today's engine, the four pilots weigh 27,134 B gzip (L), almost all of it `re`,
   against a cap of 10,250 B.
-- **Two readings of `P_total`, both reported, neither a threshold.**
-  - *Plan reading:* every term other than the interpreter at its SZ budget. It holds exactly when
-    `INT_proj <= 41,410`.
-  - *Measured reading:* JS today, `INT_proj`, and today's buckets for commands, engines, ABI and `REST` at
-    their full measured cost, plus the parity growth of 2.1. No reduction that this lot does not measure is
-    credited. The distance between this reading and 176,000 B is the part that rests on other lots.
+- **Two readings of `P_total`, both reported. Neither is a threshold or a verdict condition (6.4).**
+  - *Plan reading:* every term other than the interpreter at its SZ budget. It holds when row Z1 passes
+    and every other SZ budget is met; this lot measures none of the others.
+  - *Measured reading:* the JS graph of today, plus `CORE_proj`, which contains today's commands, engines
+    and ABI code at their full size, plus the parity growth of 2.1. No reduction that this lot does not
+    measure is credited. The distance between this reading and 176,000 B is the part that rests on other
+    lots.
 - **`P_cold`.** `P_cold` = eager JS + core. `sh2` is compiled Rust in the core: no part of it is assumed
-  lazy. Program images are counted in the core unless the pack probe of lot BC-8c measures a lazy pack: its
-  file size, the bytes duplicated between the eager image and the pack, and the first-use time. Without the
-  probe, any lazy-pack saving reads `unproven`.
+  lazy. Program images are counted in the core, inside every measured file of the chain, unless the pack
+  probe of lot BC-8c measures a lazy pack: its file size, the bytes duplicated between the eager image and
+  the pack, and the first-use time. Without the probe, any lazy-pack saving reads `unproven`.
 - **Combined build (lot BC-9).** A merge of `spike/sz-bc` and `spike/sz-b1`: `grep` runs from `sh2` through
   the interface into the `re` family. Reported: the per-file gzip sum of that build and M4 `grep -c`. If the
   merge cannot be built inside the lot cap, the rows read `unmeasured` with the reason.
