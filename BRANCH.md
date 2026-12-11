@@ -29,7 +29,8 @@ raw 987484 B, gzip 399400 B (delta ~0; tables are dead-stripped until referenced
   - `kernel/src/fiber/syntax/lexer.rs`, `kernel/src/fiber/syntax.rs` (byte-identical `KW_TOKS`
     hoist and re-export only)
   - `test/cases/l6b1/compgen-*.case.json` and recorded `.snap.json` (Room 1, delegated)
-  - `test/parity/l6b1-s5.test.mjs`, `test/l6b1-s5-caps.test.mjs`
+  - `test/cases/l6b1-r1*/**` (round-one cases and recorded snapshots)
+  - `test/parity/l6b1-s5.test.mjs`, `test/parity/l6b1-r1.test.mjs`, `test/l6b1-s5-caps.test.mjs`
   - `test/parity/exclusions.json` (own `pending-l6b1-s5` entries; registration, then removal)
   - `DIVERGENCES.md` (Room 1 row for `S-L6b1-2` only, see exception below)
   - `BRANCH.md`
