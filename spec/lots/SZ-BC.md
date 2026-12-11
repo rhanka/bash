@@ -305,7 +305,8 @@ interface or a program that implements the complete surface of 3.4.
   flag of the spike (`ENABLED`, `sh2_keep`, `Noop`), which is removed. Without the feature the core is
   byte-identical to the base build (sha256 printed by `tools/build.mjs`).
 - **Stage features.** `sh2` alone is stage A; `sh2-b`, `sh2-c`, `sh2-d` add the stages, each implying the
-  previous one; `sh2-p` implies `sh2-c`. All stage builds come from one commit.
+  previous one; `sh2-p` implies `sh2-c`, and `sh2-p-wc` and `sh2-p-cut` imply `sh2-p` (4.8). All stage
+  builds come from one commit.
 - **Selector.** In a feature build both interpreters are linked. A reserved environment entry of the exec,
   `SENTROPIC_INTERP=sh2`, selects `sh2`; the fiber reads it at spawn and removes it from the variable store.
   No ABI, WIT or host file changes (point PT11). The default is the current VM.
@@ -452,7 +453,8 @@ behaviour is today's core on the corpus.
 - **Dedicated primitive.** `KCOUNT`, for `wc` only: lines, words, bytes and characters over one chunk.
 - **Admission rule.** The lot report lists, for each primitive, the commands of the 84 names that would use
   it (E). A primitive with one user is dedicated: it is compiled by that command's feature, so its bytes
-  fall into that command's cost (5.3), and it is listed as evidence for risk K3. `cut` may use generic primitives only.
+  fall into that command's cost (5.3), and it is listed as evidence for risk K3. `cut` may use generic
+  primitives only.
 - **Command table.** Feature `sh2-p` adds the routine machinery and the generic primitives, with an empty
   image. `sh2-p-wc` and `sh2-p-cut` each add one routine (and `KCOUNT` for `wc`) and map the name to it in
   the sorted table of 4.6. No file under `kernel/src/cmd/` changes: the Rust code of a replaced command
@@ -481,9 +483,10 @@ one thing, so each cost and each saving of 5.3 is a difference of two working mo
 - **Default deny.** No import is added. The host sees the request kinds it sees today.
 - **No panic machinery.** No `core::fmt`, no `unwrap` or `expect` outside tests (SZ R3, R4).
 - **Adversarial set (lot BC-10).** Nesting at and beyond the depth limit, a 1 MiB word, a statement of
-  100,000 tokens, 16 MiB of standard input, unterminated quotes and here-documents, NUL and invalid UTF-8 bytes, every class `unsupported` construct, a stale epoch, a
-  reply of the wrong kind, and 10,000 random byte strings from a seeded generator. Required: no trap, no
-  kernel error on any script input, memory under the configured limit.
+  100,000 tokens, 16 MiB of standard input, unterminated quotes and here-documents, NUL and invalid UTF-8
+  bytes, every class `unsupported` construct, a stale epoch, a reply of the wrong kind, and 10,000 random
+  byte strings from a seeded generator. Required: no trap, no kernel error on any script input, memory
+  under the configured limit.
 
 ## 5. Measurement protocol
 

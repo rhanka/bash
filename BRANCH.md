@@ -54,6 +54,10 @@ protocol, the go/no-go thresholds, the builder lots and the open questions.
   - [x] Rebuild the experiment on spike C0 (`sh2`, PR #95) and spike B1 (PR #93); no new prototype crate.
   - [x] Address the blocking findings B1 to B10 of the review.
   - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
+- [x] **Lot 3 — Revision 3 after the second review of PR #142**
+  - [x] Address the blocking findings B1 to B9: whole-module sizes, native and program builds, quanta and
+        tested effects, bounded closure, paired engines, per-track verdict, lot dependencies, side effects.
+  - [x] Lot gate: `make check-attribution ATTRIBUTION_RANGE=main..HEAD`; every commit at most 150 lines.
 - [ ] **Lot N — Final validation**
   - [ ] PR body = this `BRANCH.md`; CI green on the PR.
   - [ ] Owner sign-off; remove `BRANCH.md` in the last commit before merge.
